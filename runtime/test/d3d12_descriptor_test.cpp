@@ -32,6 +32,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <span>
@@ -333,18 +334,20 @@ int main() {
         info.device = d.device;
         info.queue = d.queue;
         info.queue_family = d.family;
+        info.a8_render_target = d.a8_render_target;
         info.texture_compression_bc = d.bc;
         info.bindless = d.bindless;
         info.bindless_partially_bound = d.partially_bound;
         info.image_view_min_lod = d.image_view_min_lod;
         info.sampler_filter_minmax = d.sampler_filter_minmax;
+        info.sampler_filter_minmax_component_mapping = d.sampler_filter_minmax_component_mapping;
         info.custom_border_color = d.custom_border_color;
         info.custom_border_color_without_format = d.custom_border_color_without_format;
         ID3D12Device* inner = nullptr;
         EXPECT(SUCCEEDED(rt::d3d12::create_vulkan_device(info, IID_PPV_ARGS(&inner))));
         Ref<ID3D12Device> device;
         EXPECT(SUCCEEDED(rt::d3d12_xs::create_device_proxy(inner, __uuidof(ID3D12Device),
-                                                           reinterpret_cast<void**>(&device.p))));
+                                                           reinterpret_cast<void**>(&device.p), /*console_lists=*/false)));
         rt::d3d12::set_device_outer(inner, device.p);  // the proxy now owns `inner`
 
         D3D12_FEATURE_DATA_D3D12_OPTIONS8 options8{};
@@ -491,8 +494,10 @@ int main() {
         EXPECT((support.Support1 & D3D12_FORMAT_SUPPORT1_SHADER_SAMPLE) != 0);
         EXPECT((support.Support1 & D3D12_FORMAT_SUPPORT1_SHADER_GATHER) != 0);
         EXPECT((support.Support1 & D3D12_FORMAT_SUPPORT1_MIP) != 0);
-        EXPECT(!(support.Support1 & (D3D12_FORMAT_SUPPORT1_RENDER_TARGET | D3D12_FORMAT_SUPPORT1_BLENDABLE |
-                                     D3D12_FORMAT_SUPPORT1_TYPED_UNORDERED_ACCESS_VIEW)) && !support.Support2);
+        // Render targets where the device has VK_FORMAT_A8_UNORM_KHR (they are then blendable too); never UAVs.
+        const bool a8_render_target = (support.Support1 & D3D12_FORMAT_SUPPORT1_RENDER_TARGET) != 0;
+        EXPECT(a8_render_target == ((support.Support1 & D3D12_FORMAT_SUPPORT1_BLENDABLE) != 0));
+        EXPECT(!(support.Support1 & D3D12_FORMAT_SUPPORT1_TYPED_UNORDERED_ACCESS_VIEW) && !support.Support2);
         for (UINT count : {1u, 4u}) {
             D3D12_FEATURE_DATA_MULTISAMPLE_QUALITY_LEVELS quality_levels{DXGI_FORMAT_A8_UNORM, count};
             EXPECT(SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_MULTISAMPLE_QUALITY_LEVELS, &quality_levels,
@@ -504,10 +509,12 @@ int main() {
             auto desc = texture_desc;
             desc.Format = DXGI_FORMAT_A8_UNORM;
             desc.Flags = flag;
-            EXPECT(FAILED(device->CreateCommittedResource(&default_heap, D3D12_HEAP_FLAG_NONE, &desc,
-                                                          D3D12_RESOURCE_STATE_COMMON, nullptr,
-                                                          __uuidof(ID3D12Resource), nullptr)));
-            EXPECT(device->GetResourceAllocationInfo(0, 1, &desc).SizeInBytes == UINT64_MAX);
+            const bool allowed = flag == D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET && a8_render_target;
+            // With no output, a valid description is S_FALSE.
+            EXPECT(SUCCEEDED(device->CreateCommittedResource(&default_heap, D3D12_HEAP_FLAG_NONE, &desc,
+                                                             D3D12_RESOURCE_STATE_COMMON, nullptr,
+                                                             __uuidof(ID3D12Resource), nullptr)) == allowed);
+            EXPECT((device->GetResourceAllocationInfo(0, 1, &desc).SizeInBytes == UINT64_MAX) == !allowed);
         }
         Ref<ID3D12Resource> byte_textures[2];
         D3D12_PLACED_SUBRESOURCE_FOOTPRINT byte_placed[2]{}, a8_mip_placed{};
@@ -526,6 +533,17 @@ int main() {
         }
         EXPECT(byte_placed[0].Offset == byte_placed[1].Offset &&
                byte_placed[0].Footprint.RowPitch == byte_placed[1].Footprint.RowPitch);
+        // An A8 render target (VK_FORMAT_A8_UNORM_KHR where the device has it) gets the same bytes, and its SRVs must
+        // read them as the R8-backed A8 texture's do. Without render-target support, slots 5 and 6 view that one.
+        Ref<ID3D12Resource> a8_target;
+        if (a8_render_target) {
+            auto desc = texture_desc;
+            desc.Format = DXGI_FORMAT_A8_UNORM;
+            desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+            EXPECT(SUCCEEDED(device->CreateCommittedResource(&default_heap, D3D12_HEAP_FLAG_NONE, &desc,
+                                                              D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
+                                                              IID_PPV_ARGS(&a8_target.p))));
+        }
         for (UINT y = 0; y < size; ++y) {
             auto* row = static_cast<std::uint8_t*>(mapped) + byte_placed[0].Offset + y * byte_placed[0].Footprint.RowPitch;
             for (UINT x = 0; x < size; ++x) row[x] = std::uint8_t(1 + 3 * (y * size + x));
@@ -731,7 +749,10 @@ int main() {
         device->CreateSampler(&sampler_desc, D3D12_CPU_DESCRIPTOR_HANDLE{SIZE_T(sampler_cpu)});
         const auto* sampler_bytes = reinterpret_cast<const std::uint8_t*>(sampler_cpu);
         EXPECT(!std::all_of(sampler_bytes, sampler_bytes + 16, [](std::uint8_t byte) { return byte == 0; }));
-        EXPECT(sampler_step >= 16);
+        EXPECT(step == 32);
+        EXPECT(sampler_step == 16);
+        EXPECT(device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV) == 32);
+        EXPECT(device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_DSV) == 32);
 
         // What the slots hold says what the view and the sampler are, in the structures the console's shaders read.
         namespace g = leonida::gfx10;
@@ -1194,7 +1215,7 @@ int main() {
                     }
         }
 
-        constexpr UINT a8_mip_slot = 4, byte_view_count = a8_mip_slot + 1;
+        constexpr UINT a8_mip_slot = 4, a8_target_slot = 5, byte_view_count = a8_target_slot + 2;
         D3D12_DESCRIPTOR_HEAP_DESC byte_heap_desc{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, byte_view_count,
                                                   D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
         Ref<ID3D12DescriptorHeap> byte_heap;
@@ -1224,6 +1245,18 @@ int main() {
         byte_view.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
         byte_view.Texture2D.MostDetailedMip = 1;
         device->CreateShaderResourceView(byte_textures[0].p, &byte_view, byte_slot(a8_mip_slot));
+        {
+            // The A8 render target: a default view (null description) and the remapped one of slot 1.
+            ID3D12Resource* const a8_source = a8_target.p ? a8_target.p : byte_textures[0].p;
+            device->CreateShaderResourceView(a8_source, nullptr, byte_slot(a8_target_slot));
+            D3D12_SHADER_RESOURCE_VIEW_DESC remapped = byte_view;
+            remapped.Texture2D.MostDetailedMip = 0;
+            remapped.Shader4ComponentMapping = D3D12_ENCODE_SHADER_4_COMPONENT_MAPPING(
+                D3D12_SHADER_COMPONENT_MAPPING_FROM_MEMORY_COMPONENT_3,
+                D3D12_SHADER_COMPONENT_MAPPING_FROM_MEMORY_COMPONENT_0, D3D12_SHADER_COMPONENT_MAPPING_FORCE_VALUE_1,
+                D3D12_SHADER_COMPONENT_MAPPING_FORCE_VALUE_0);
+            device->CreateShaderResourceView(a8_source, &remapped, byte_slot(a8_target_slot + 1));
+        }
 
         // D3D-75: plane 1 of a depth-stencil texture is its stencil. The T# is 8_UINT at the texture's own address,
         // with the eight bits read as G and R, B, A as 0, 0, 1 (D3D12's X24_TYPELESS_G8_UINT / X32_..._G8X24_UINT).
@@ -1484,6 +1517,18 @@ int main() {
                 list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
             }
             const auto ready = transition(to.pResource, D3D12_RESOURCE_STATE_COPY_DEST,
+                                          D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+            list->ResourceBarrier(1, &ready);
+        }
+        if (a8_target.p) {
+            D3D12_TEXTURE_COPY_LOCATION to{}, from{};
+            to.pResource = a8_target.p;
+            to.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+            from.pResource = upload.p;
+            from.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+            from.PlacedFootprint = byte_placed[0];
+            list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
+            const auto ready = transition(a8_target.p, D3D12_RESOURCE_STATE_COPY_DEST,
                                           D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
             list->ResourceBarrier(1, &ready);
         }
@@ -1976,12 +2021,17 @@ int main() {
                                                  {value, 0, 0, 255}, {255, value, 255, 0}};
             for (UINT k = 0; k < 4; ++k)
                 EXPECT(std::memcmp(byte_results.data() + k * bytes + 4 * i, expected[k], 4) == 0);
+            // The A8 render target's default and remapped views read as the A8 texture's (slots 0 and 1).
+            EXPECT(std::memcmp(byte_results.data() + a8_target_slot * bytes + 4 * i, expected[0], 4) == 0);
+            EXPECT(std::memcmp(byte_results.data() + (a8_target_slot + 1) * bytes + 4 * i, expected[1], 4) == 0);
             const UINT mip_texel = (i / size / 2) * mip_size + (i % size) / 2;
             const std::uint8_t mip_expected[] = {0, 0, 0, std::uint8_t(208 + mip_texel)};
             EXPECT(std::memcmp(byte_results.data() + a8_mip_slot * bytes + 4 * i, mip_expected, 4) == 0);
         }
         std::printf("A8 mip 1: %u samples matched across %u texels\n", texels, mip_size * mip_size);
         std::printf("A8 and R8 default and remapped views: %u texels matched each\n", texels);
+        std::printf("A8 render target (%s) default and remapped views: %u texels matched each\n",
+                    a8_target.p ? "VK_FORMAT_A8_UNORM_KHR" : "not supported: the R8-backed texture", texels);
 
         // A gather across the center of each 2x2 block uses the A8 view's R-to-A swizzle.
         // The remapped view of the same image forces alpha to zero.
@@ -2558,24 +2608,28 @@ int main() {
                 (bc1_props.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_MINMAX_BIT) != 0;
             constexpr std::array<std::uint8_t, 4> want_min{16, 16, 16, 255};
             constexpr std::array<std::uint8_t, 4> want_max{240, 240, 240, 255};
+            // Without filterMinmaxImageComponentMapping only R of a reduced sample is defined (D3D-994): compare R
+            // there, all four channels where the device maps every component.
+            const std::size_t mm_compared = d.sampler_filter_minmax_component_mapping ? 4 : 1;
             UINT min_matches = 0, max_matches = 0, blend_diff_min = 0, blend_diff_max = 0;
             for (UINT i = 0; i < texels; ++i) {
                 const auto* got_min = &mm_pixels[0 * bytes + i * 4];
                 const auto* got_max = &mm_pixels[1 * bytes + i * 4];
                 const auto* got_blend = &mm_pixels[2 * bytes + i * 4];
                 if (rgba8_minmax) {
-                    min_matches += std::memcmp(got_min, want_min.data(), 4) == 0;
-                    max_matches += std::memcmp(got_max, want_max.data(), 4) == 0;
-                    blend_diff_min += std::memcmp(got_blend, want_min.data(), 4) != 0;
-                    blend_diff_max += std::memcmp(got_blend, want_max.data(), 4) != 0;
+                    min_matches += std::memcmp(got_min, want_min.data(), mm_compared) == 0;
+                    max_matches += std::memcmp(got_max, want_max.data(), mm_compared) == 0;
+                    blend_diff_min += std::memcmp(got_blend, want_min.data(), mm_compared) != 0;
+                    blend_diff_max += std::memcmp(got_blend, want_max.data(), mm_compared) != 0;
                 } else {
                     min_matches += std::memcmp(got_min, got_blend, 4) == 0;
                     max_matches += std::memcmp(got_max, got_blend, 4) == 0;
                 }
             }
-            std::printf("sampler reduction min/max (RGBA8=%s, BC1=%s): min %u/%u, max %u/%u (blend differed: %u/%u vs "
-                        "min, %u/%u vs max)\n",
-                        rgba8_minmax ? "yes" : "no", bc1_minmax ? "yes" : "no", min_matches, texels, max_matches,
+            std::printf("sampler reduction min/max (RGBA8=%s, BC1=%s, compared %s): min %u/%u, max %u/%u (blend "
+                        "differed: %u/%u vs min, %u/%u vs max)\n",
+                        rgba8_minmax ? "yes" : "no", bc1_minmax ? "yes" : "no", mm_compared == 4 ? "RGBA" : "R only",
+                        min_matches, texels, max_matches,
                         texels, blend_diff_min, texels, blend_diff_max, texels);
             EXPECT(min_matches == texels && max_matches == texels);
             if (rgba8_minmax) EXPECT(blend_diff_min == texels && blend_diff_max == texels);
@@ -2879,6 +2933,203 @@ int main() {
             EXPECT(d.validation_errors() == validation_before_depth);
         }
 
+        // 16-byte sampler descriptor stride regression: adjacent CreateSampler / CreateSampler2 / CreateSamplerX
+        // writes, packed CopyDescriptors / CopyDescriptorsSimple (including odd slots 1, 3, 67=0x430, 75=0x4b0),
+        // title-backed CreateSamplerX write-through, and even/odd 16-byte direct sampler lookup + GPU sampling.
+        {
+            const UINT validation_before_sampler16 = d.validation_errors();
+            const bool have_sampler_room = rt::d3d12::bindless_room(device.p).samplers >= 8;
+            EXPECT(device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER) == 16);
+            EXPECT(device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV) == 32);
+            EXPECT(device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV) == 32);
+            EXPECT(device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_DSV) == 32);
+
+            constexpr UINT kPackedCount = 80;  // covers slots 0..3, 66 (0x420), 67 (0x430), 74 (0x4a0), 75 (0x4b0)
+            const D3D12_DESCRIPTOR_HEAP_DESC cpu_sampler_desc{
+                D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, kPackedCount, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0};
+            const D3D12_DESCRIPTOR_HEAP_DESC gpu_sampler_desc{
+                D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, kPackedCount, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
+            Ref<ID3D12DescriptorHeap> cpu_samplers, gpu_samplers, scatter_samplers, xmem_samplers;
+            EXPECT(SUCCEEDED(device->CreateDescriptorHeap(&cpu_sampler_desc, IID_PPV_ARGS(&cpu_samplers.p))));
+            EXPECT(SUCCEEDED(device->CreateDescriptorHeap(&gpu_sampler_desc, IID_PPV_ARGS(&gpu_samplers.p))));
+            EXPECT(SUCCEEDED(device->CreateDescriptorHeap(&gpu_sampler_desc, IID_PPV_ARGS(&scatter_samplers.p))));
+            const auto cpu_base = reinterpret_cast<XboxHeapHandleFn>(slot(cpu_samplers.p, 9))(cpu_samplers.p);
+            const auto gpu_base = reinterpret_cast<XboxHeapHandleFn>(slot(gpu_samplers.p, 9))(gpu_samplers.p);
+            const auto scatter_base = reinterpret_cast<XboxHeapHandleFn>(slot(scatter_samplers.p, 9))(scatter_samplers.p);
+            EXPECT(cpu_base && gpu_base && scatter_base);
+
+            const auto cpu_at = [&](UINT i) { return D3D12_CPU_DESCRIPTOR_HANDLE{SIZE_T(cpu_base + i * 16u)}; };
+            const auto gpu_at = [&](UINT i) { return D3D12_CPU_DESCRIPTOR_HANDLE{SIZE_T(gpu_base + i * 16u)}; };
+            const auto scatter_at = [&](UINT i) { return D3D12_CPU_DESCRIPTOR_HANDLE{SIZE_T(scatter_base + i * 16u)}; };
+            const auto read_words = [](std::uint64_t base, UINT i) {
+                g::SamplerWords w{};
+                std::memcpy(w.data(), reinterpret_cast<const void*>(base + i * 16u), sizeof(w));
+                return w;
+            };
+            const auto make_desc = [](D3D12_FILTER filter, D3D12_TEXTURE_ADDRESS_MODE addr_u, float max_lod) {
+                D3D12_SAMPLER_DESC s{};
+                s.Filter = filter;
+                s.AddressU = addr_u;
+                s.AddressV = s.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+                s.MaxAnisotropy = 1;
+                s.ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER;
+                s.MaxLOD = max_lod;
+                return s;
+            };
+
+            // Adjacent writes at +0, +16, +32, +48 using CreateSampler and CreateSampler2 must not clobber neighbors.
+            Ref<ID3D12Device11> inner11;
+            EXPECT(SUCCEEDED(inner->QueryInterface(IID_PPV_ARGS(&inner11.p))));
+            const D3D12_SAMPLER_DESC s0 = make_desc(D3D12_FILTER_MIN_MAG_MIP_LINEAR, D3D12_TEXTURE_ADDRESS_MODE_WRAP, 4.0f);
+            const D3D12_SAMPLER_DESC s1 = make_desc(D3D12_FILTER_MIN_MAG_MIP_POINT, D3D12_TEXTURE_ADDRESS_MODE_CLAMP, 5.0f);
+            D3D12_SAMPLER_DESC2 s2{};
+            s2.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
+            s2.AddressU = D3D12_TEXTURE_ADDRESS_MODE_MIRROR;
+            s2.AddressV = s2.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+            s2.MaxAnisotropy = 1;
+            s2.ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER;
+            s2.MaxLOD = 6.0f;
+            D3D12_SAMPLER_DESC2 s3 = s2;
+            s3.Filter = D3D12_FILTER_MIN_MAG_MIP_POINT;
+            s3.AddressU = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
+            s3.MaxLOD = 7.0f;
+            // Populate odd slots first, then even slots, to catch any 32-byte zero/write clobbering slot N+1.
+            device->CreateSampler(&s1, cpu_at(1));
+            inner11->CreateSampler2(&s3, cpu_at(3));
+            const g::SamplerWords w1_before = read_words(cpu_base, 1);
+            const g::SamplerWords w3_before = read_words(cpu_base, 3);
+            device->CreateSampler(&s0, cpu_at(0));
+            inner11->CreateSampler2(&s2, cpu_at(2));
+            EXPECT(read_words(cpu_base, 1) == w1_before);
+            EXPECT(read_words(cpu_base, 3) == w3_before);
+            const g::SamplerWords w0 = read_words(cpu_base, 0);
+            const g::SamplerWords w2 = read_words(cpu_base, 2);
+            EXPECT(w0 != w1_before && w1_before != w2 && w2 != w3_before);
+            // Writing null CreateSampler to slot 2 must zero ONLY bytes [32..47], leaving slot 3 ([48..63]) intact.
+            device->CreateSampler(nullptr, cpu_at(2));
+            EXPECT((read_words(cpu_base, 2) == g::SamplerWords{0, 0, 0, 0}));
+            EXPECT(read_words(cpu_base, 3) == w3_before);
+            // Restore slot 2 for copy tests.
+            inner11->CreateSampler2(&s2, cpu_at(2));
+
+            // Populate high even/odd slots matching retail road/world offsets: 66 (0x420), 67 (0x430), 74 (0x4a0), 75 (0x4b0).
+            const D3D12_SAMPLER_DESC s66 = make_desc(D3D12_FILTER_MIN_MAG_MIP_POINT, D3D12_TEXTURE_ADDRESS_MODE_WRAP, 8.0f);
+            const D3D12_SAMPLER_DESC s67 = make_desc(D3D12_FILTER_MIN_MAG_MIP_POINT, D3D12_TEXTURE_ADDRESS_MODE_CLAMP, 9.0f);
+            const D3D12_SAMPLER_DESC s74 = make_desc(D3D12_FILTER_MIN_MAG_MIP_LINEAR, D3D12_TEXTURE_ADDRESS_MODE_CLAMP, 10.0f);
+            const D3D12_SAMPLER_DESC s75 = make_desc(D3D12_FILTER_MIN_MAG_MIP_POINT, D3D12_TEXTURE_ADDRESS_MODE_WRAP, 11.0f);
+            device->CreateSampler(&s67, cpu_at(67));
+            device->CreateSampler(&s75, cpu_at(75));
+            device->CreateSampler(&s66, cpu_at(66));
+            device->CreateSampler(&s74, cpu_at(74));
+            const g::SamplerWords w66 = read_words(cpu_base, 66);
+            const g::SamplerWords w67 = read_words(cpu_base, 67);
+            const g::SamplerWords w74 = read_words(cpu_base, 74);
+            const g::SamplerWords w75 = read_words(cpu_base, 75);
+            EXPECT(w66 != w67 && w74 != w75 && w66 != w75);
+
+            // CreateSamplerX (Xbox device slot 61) on a title-backed 16-byte sampler heap must write 16 bytes AND
+            // mirror via local_write_through without clobbering adjacent slot N+1.
+            {
+                rt::d3d12_xs::set_descriptor_heap_allocator(
+                    [](std::size_t n, std::uint64_t) -> void* { return std::calloc(1, n); },
+                    [](void* p, std::uint64_t) { std::free(p); });
+                const D3D12_DESCRIPTOR_HEAP_DESC xmem_desc{
+                    D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, 4, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
+                EXPECT(SUCCEEDED(device->CreateDescriptorHeap(&xmem_desc, IID_PPV_ARGS(&xmem_samplers.p))));
+                rt::d3d12_xs::set_descriptor_heap_allocator(nullptr, nullptr);
+                const auto xmem_cpu = reinterpret_cast<XboxHeapHandleFn>(slot(xmem_samplers.p, 9))(xmem_samplers.p);
+                const auto xmem_real = rt::d3d12_xs::translate_cpu_descriptor_handle(device.p, {SIZE_T(xmem_cpu)});
+                EXPECT(xmem_cpu && xmem_real.ptr && xmem_real.ptr != xmem_cpu);
+                using CreateSamplerXFn = void(WINAPI*)(void*, const D3D12_SAMPLER_DESC*, std::uint64_t);
+                rt::d3d12_xs::set_console_caller([](std::uint64_t) { return true; });
+                reinterpret_cast<CreateSamplerXFn>(slot(device.p, 61))(device.p, &s1, xmem_cpu + 16u);
+                reinterpret_cast<CreateSamplerXFn>(slot(device.p, 61))(device.p, &s0, xmem_cpu + 0u);
+                reinterpret_cast<CreateSamplerXFn>(slot(device.p, 61))(device.p, &s75, xmem_cpu + 48u);
+                reinterpret_cast<CreateSamplerXFn>(slot(device.p, 61))(device.p, &s66, xmem_cpu + 32u);
+                rt::d3d12_xs::set_console_caller(nullptr);
+                EXPECT(read_words(xmem_cpu, 0) == w0 && read_words(xmem_real.ptr, 0) == w0);
+                EXPECT(read_words(xmem_cpu, 1) == w1_before && read_words(xmem_real.ptr, 1) == w1_before);
+                EXPECT(read_words(xmem_cpu, 2) == w66 && read_words(xmem_real.ptr, 2) == w66);
+                EXPECT(read_words(xmem_cpu, 3) == w75 && read_words(xmem_real.ptr, 3) == w75);
+            }
+
+            // CopyDescriptorsSimple copies all 80 packed 16-byte slots intact.
+            device->CopyDescriptorsSimple(kPackedCount, gpu_at(0), cpu_at(0), D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER);
+            EXPECT(std::memcmp(reinterpret_cast<const void*>(gpu_base), reinterpret_cast<const void*>(cpu_base),
+                               kPackedCount * 16u) == 0);
+
+            // CopyDescriptors copies scattered odd/even 16-byte ranges without clobbering adjacent untouched slots.
+            const D3D12_CPU_DESCRIPTOR_HANDLE dst_ranges[4] = {scatter_at(1), scatter_at(3), scatter_at(67), scatter_at(75)};
+            const D3D12_CPU_DESCRIPTOR_HANDLE src_ranges[4] = {cpu_at(1), cpu_at(3), cpu_at(67), cpu_at(75)};
+            const UINT one_each[4] = {1, 1, 1, 1};
+            device->CopyDescriptors(4, dst_ranges, one_each, 4, src_ranges, one_each, D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER);
+            EXPECT((read_words(scatter_base, 0) == g::SamplerWords{0, 0, 0, 0}));
+            EXPECT(read_words(scatter_base, 1) == w1_before);
+            EXPECT((read_words(scatter_base, 2) == g::SamplerWords{0, 0, 0, 0}));
+            EXPECT(read_words(scatter_base, 3) == w3_before);
+            EXPECT((read_words(scatter_base, 66) == g::SamplerWords{0, 0, 0, 0}));
+            EXPECT(read_words(scatter_base, 67) == w67);
+            EXPECT((read_words(scatter_base, 68) == g::SamplerWords{0, 0, 0, 0}));
+            EXPECT((read_words(scatter_base, 74) == g::SamplerWords{0, 0, 0, 0}));
+            EXPECT(read_words(scatter_base, 75) == w75);
+            EXPECT((read_words(scatter_base, 76) == g::SamplerWords{0, 0, 0, 0}));
+
+            if (have_sampler_room) {
+                // Flush bindless table and confirm both even and odd 16-byte slots resolve to distinct non-fallback entries.
+                EXPECT(SUCCEEDED(allocator->Reset()) && SUCCEEDED(list->Reset(allocator.p, nullptr)));
+                EXPECT(list->Close() == S_OK);
+                queue->ExecuteCommandLists(1, lists);
+                EXPECT(rt::d3d12::last_execute_result(queue.p) == leonida::ReplayResult::success);
+                ++packed_signal;
+                EXPECT(SUCCEEDED(queue->Signal(fence.p, packed_signal)) &&
+                       SUCCEEDED(fence->SetEventOnCompletion(packed_signal, nullptr)));
+
+                const auto lookup_sampler_at = [&](std::uint64_t base, UINT idx) {
+                    std::uint32_t key[8]{~0u, ~0u, ~0u, ~0u, ~0u, ~0u, ~0u, ~0u};
+                    std::memcpy(key, reinterpret_cast<const void*>(base + idx * 16u), 16);
+                    return rt::d3d12::bindless_hash_lookup(device.p, key);
+                };
+                const std::uint32_t idx0 = lookup_sampler_at(gpu_base, 0);
+                const std::uint32_t idx1 = lookup_sampler_at(gpu_base, 1);
+                const std::uint32_t idx66 = lookup_sampler_at(gpu_base, 66);
+                const std::uint32_t idx67 = lookup_sampler_at(gpu_base, 67);
+                const std::uint32_t idx75 = lookup_sampler_at(gpu_base, 75);
+                EXPECT(idx0 != 0 && idx1 != 0 && idx66 != 0 && idx67 != 0 && idx75 != 0);
+                EXPECT(idx0 != idx1 && idx66 != idx67 && idx67 != idx75);
+                EXPECT(lookup_sampler_at(scatter_base, 67) == idx67 && lookup_sampler_at(scatter_base, 75) == idx75);
+
+#ifdef LEONIDA_TEST_CS_SAMPLE_SPV
+                // Sample live B8G8R8X8 gradient texture (one tile to the right in U) using packed even slot 66 (WRAP),
+                // odd slot 67 (CLAMP), and odd slot 75 (WRAP) read directly at 16-byte offsets 0x420, 0x430, 0x4b0.
+                SampleKeys s16_keys[3]{};
+                const UINT s16_slots[3] = {66, 67, 75};
+                for (UINT k = 0; k < 3; ++k) {
+                    std::memcpy(s16_keys[k].tsharp, view_bytes(bgrx_slot), sizeof(s16_keys[k].tsharp));
+                    std::memcpy(s16_keys[k].ssharp, reinterpret_cast<const void*>(gpu_base + s16_slots[k] * 16u), 16);
+                    s16_keys[k].first = k * texels;
+                }
+                std::vector<std::uint8_t> s16_pixels(3 * bytes);
+                EXPECT(sample_through_set(d, rt::d3d12::bindless_set(device.p), set0_layout, s16_keys, s16_pixels.data()));
+                UINT s16_differ = 0;
+                for (UINT k = 0; k < 3; ++k) {
+                    const bool wraps = k != 1;  // slot 66 (even) wraps, slot 67 (odd) clamps, slot 75 (odd) wraps
+                    for (UINT i = 0; i < texels; ++i) {
+                        const UINT x = i % size, y = i / size;
+                        const auto want = texel(wraps ? x : size - 1, y);
+                        const std::uint8_t* got = s16_pixels.data() + k * bytes + i * 4;
+                        if (std::memcmp(got, want.data(), 4) != 0 && s16_differ++ < 4)
+                            std::fprintf(stderr, "16-byte sampler slot %u texel %u: got %u,%u,%u,%u, want %u,%u,%u,%u\n",
+                                         s16_slots[k], i, unsigned(got[0]), unsigned(got[1]), unsigned(got[2]),
+                                         unsigned(got[3]), unsigned(want[0]), unsigned(want[1]), unsigned(want[2]),
+                                         unsigned(want[3]));
+                    }
+                }
+                EXPECT(s16_differ == 0);
+#endif
+            }
+            EXPECT(d.validation_errors() == validation_before_sampler16);
+        }
+
         upload.reset();
         array_texture.reset();
         line.reset();
@@ -2887,6 +3138,7 @@ int main() {
         typeless_heap.reset();
         uint_texture.reset();
         for (auto& resource : byte_textures) resource.reset();
+        a8_target.reset();
         byte_heap.reset();
         ms_texture.reset();
         ms_array.reset();

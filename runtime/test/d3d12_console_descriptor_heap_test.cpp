@@ -6,11 +6,22 @@
 #include "vk_test_device.h"
 #include "../shims/d3d12_com.h"
 #include "../shims/d3d12_xs_device.h"
+#include "../src/title_page_watch.h"
 
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 
 namespace {
+
+// The pages a test write watch made read-only, and its opener: the D3D12 layer's slot-133 shadows protect the title's
+// pages the same way and give them back through leonida::kernel_writes.
+std::uintptr_t g_watched_begin = 0, g_watched_end = 0;
+void open_watched(std::uintptr_t from, std::uintptr_t to) {
+    DWORD old = 0;
+    if (from < g_watched_end && to > g_watched_begin)
+        VirtualProtect(reinterpret_cast<void*>(g_watched_begin), g_watched_end - g_watched_begin, PAGE_READWRITE, &old);
+}
 
 template <class T>
 struct Ref {
@@ -64,14 +75,17 @@ bool check_console_addressed_heap(ID3D12Device* device) {
     return true;
 }
 
-bool check_xs_proxy_slot14(ID3D12Device* real_device) {
-    Ref<ID3D12Device> proxy;
-    real_device->AddRef();  // create_device_proxy takes ownership of one reference on success
-    if (FAILED(rt::d3d12_xs::create_device_proxy(real_device, IID_PPV_ARGS(&proxy.p))) || !proxy.p) {
-        real_device->Release();  // the caller keeps its reference on failure
+bool check_xs_proxy_slot14(ID3D12Device* real_device, bool expect_console) {
+    void* proxy_raw = nullptr;
+    // The proxy takes one reference to the device on success; the caller's Ref keeps its own.
+    real_device->AddRef();
+    if (FAILED(rt::d3d12_xs::create_device_proxy(real_device, __uuidof(ID3D12Device), &proxy_raw)) || !proxy_raw) {
+        real_device->Release();
         std::fprintf(stderr, "create_device_proxy failed\n");
         return false;
     }
+    Ref<ID3D12Device> proxy;
+    proxy.p = static_cast<ID3D12Device*>(proxy_raw);
 
     struct ConsoleDescriptorHeapDesc {
         D3D12_DESCRIPTOR_HEAP_DESC desc{};
@@ -81,28 +95,96 @@ bool check_xs_proxy_slot14(ID3D12Device* real_device) {
     console.desc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
     console.desc.NumDescriptors = 4;
     console.desc.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
-    console.address = 0x556677880000ull;
-    console.size = 4ull * 32ull;
+    alignas(64) unsigned char storage[4096]{};
+    console.address = reinterpret_cast<std::uintptr_t>(storage);
+    console.size = console.desc.NumDescriptors * real_device->GetDescriptorHandleIncrementSize(console.desc.Type);
+    if (console.size > sizeof(storage)) return false;
+    D3D12_DESCRIPTOR_HEAP_DESC ordinary = console.desc;
+    Ref<ID3D12DescriptorHeap> ordinary_heap;
+    if (FAILED(proxy->CreateDescriptorHeap(&ordinary, IID_PPV_ARGS(ordinary_heap.put())))) return false;
 
-    Ref<ID3D12DescriptorHeap> heap;
-    const HRESULT hr = proxy->CreateDescriptorHeap(&console.desc, IID_PPV_ARGS(heap.put()));
-    if (FAILED(hr) || !heap.get()) {
-        std::fprintf(stderr, "proxy CreateDescriptorHeap(console) failed: 0x%08lx\n",
-                     static_cast<unsigned long>(hr));
+    auto check_start = [&](const char* label, bool uses_console_address) {
+        Ref<ID3D12DescriptorHeap> heap;
+        const HRESULT hr = proxy->CreateDescriptorHeap(&console.desc, IID_PPV_ARGS(heap.put()));
+        if (FAILED(hr) || !heap.get()) {
+            std::fprintf(stderr, "%s: CreateDescriptorHeap failed: 0x%08lx\n", label, static_cast<unsigned long>(hr));
+            return false;
+        }
+        // Xbox heap slot 9 returns the handle in RAX rather than through a hidden PC return pointer.
+        using GetCpuHandleFn = D3D12_CPU_DESCRIPTOR_HANDLE(WINAPI*)(ID3D12DescriptorHeap*);
+        void** const vtbl = *reinterpret_cast<void***>(heap.get());
+        const auto cpu = reinterpret_cast<GetCpuHandleFn>(vtbl[9])(heap.get());
+        if (!cpu.ptr || (cpu.ptr == console.address) != uses_console_address) {
+            std::fprintf(stderr, "%s: expected %s handle, got 0x%llx (console address 0x%llx)\n",
+                         label, uses_console_address ? "console" : "ordinary",
+                         static_cast<unsigned long long>(cpu.ptr), static_cast<unsigned long long>(console.address));
+            return false;
+        }
+        return true;
+    };
+    if (!expect_console) return check_start("host device", false);
+    if (!check_start("writable backing", true)) return false;
+    ++console.size;
+    if (!check_start("size mismatch", false)) return false;
+    --console.size;
+
+    void* read_only = VirtualAlloc(nullptr, console.size, MEM_RESERVE | MEM_COMMIT, PAGE_READONLY);
+    if (!read_only) return false;
+    console.address = reinterpret_cast<std::uintptr_t>(read_only);
+    const bool ok = check_start("read-only backing", false);
+    VirtualFree(read_only, 0, MEM_RELEASE);
+    if (!ok) return false;
+
+    // Writable memory a write watch has made read-only (the retail title places a slot-133 buffer over the memory it
+    // carves its heap from, and that buffer's shadow watches it) is still the title's writable memory.
+    void* watched = VirtualAlloc(nullptr, console.size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    DWORD old = 0;
+    if (!watched || !VirtualProtect(watched, console.size, PAGE_READONLY, &old)) return false;
+    g_watched_begin = reinterpret_cast<std::uintptr_t>(watched);
+    g_watched_end = g_watched_begin + console.size;
+    leonida::kernel_writes::set_opener(&open_watched);
+    console.address = g_watched_begin;
+    const bool watched_ok = check_start("watched backing", true);
+    leonida::kernel_writes::set_opener(nullptr);
+    VirtualFree(watched, 0, MEM_RELEASE);
+    if (!watched_ok) return false;
+
+    // Console-extended SAMPLER heap uses 16-byte stride (4-dword S#), NOT 32 bytes.
+    const UINT sampler_inc = real_device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER);
+    if (sampler_inc != 16) {
+        std::fprintf(stderr, "expected SAMPLER increment 16, got %u\n", sampler_inc);
         return false;
     }
-    // The proxy's own GetCPUDescriptorHandleForHeapStart answers the console (RAX) convention; this test is a PC
-    // caller, so read the wrapped heap's PC method. The address proves slot 14 passed the console VA through.
-    ID3D12DescriptorHeap* real = rt::d3d12_xs::heap_proxy_real_heap(heap.p);
-    if (!real) {
-        std::fprintf(stderr, "heap proxy has no real heap\n");
+    console.desc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER;
+    console.desc.NumDescriptors = 8;
+    console.desc.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+    console.address = reinterpret_cast<std::uintptr_t>(storage);
+    console.size = console.desc.NumDescriptors * 16ull;
+    if (!check_start("sampler 16-byte backing", true)) return false;
+    console.size = console.desc.NumDescriptors * 32ull;
+    if (!check_start("sampler 32-byte size mismatch", false)) return false;
+    console.size = console.desc.NumDescriptors * 16ull;
+
+    // Adjacent 16-byte CreateSampler writes in a console sampler heap must not clobber slot N+1.
+    Ref<ID3D12DescriptorHeap> smp_heap;
+    if (FAILED(proxy->CreateDescriptorHeap(&console.desc, IID_PPV_ARGS(smp_heap.put()))) || !smp_heap.get())
         return false;
-    }
-    const auto cpu = real->GetCPUDescriptorHandleForHeapStart();
-    if (cpu.ptr != static_cast<SIZE_T>(console.address)) {
-        std::fprintf(stderr, "proxy CPU heap start mismatch: got 0x%llx want 0x%llx\n",
-                     static_cast<unsigned long long>(cpu.ptr),
-                     static_cast<unsigned long long>(console.address));
+    D3D12_SAMPLER_DESC sd0{}, sd1{};
+    sd0.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
+    sd0.AddressU = sd0.AddressV = sd0.AddressW = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
+    sd0.MaxAnisotropy = 1;
+    sd0.ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER;
+    sd0.MaxLOD = 4.0f;
+    sd1 = sd0;
+    sd1.Filter = D3D12_FILTER_MIN_MAG_MIP_POINT;
+    sd1.AddressU = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+    sd1.MaxLOD = 5.0f;
+    proxy->CreateSampler(&sd1, D3D12_CPU_DESCRIPTOR_HANDLE{static_cast<SIZE_T>(console.address + 16)});
+    unsigned char slot1_before[16]{};
+    std::memcpy(slot1_before, storage + 16, 16);
+    proxy->CreateSampler(&sd0, D3D12_CPU_DESCRIPTOR_HANDLE{static_cast<SIZE_T>(console.address)});
+    if (std::memcmp(storage + 16, slot1_before, 16) != 0 || std::memcmp(storage, storage + 16, 16) == 0) {
+        std::fprintf(stderr, "console sampler heap slot 0 clobbered slot 1 at +16\n");
         return false;
     }
     return true;
@@ -150,7 +232,10 @@ int main() {
 
     if (!check_normal_heap_unchanged(device.get())) return 1;
     if (!check_console_addressed_heap(device.get())) return 1;
-    if (!check_xs_proxy_slot14(device.get())) return 1;
+    Ref<ID3D12Device> host;
+    if (FAILED(D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(host.put())))) return 1;
+    if (!check_xs_proxy_slot14(host.get(), false)) return 1;
+    if (!check_xs_proxy_slot14(device.get(), true)) return 1;
     std::fprintf(stderr, "ok\n");
     return 0;
 }

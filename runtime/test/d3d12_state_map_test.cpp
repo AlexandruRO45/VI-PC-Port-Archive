@@ -4,7 +4,19 @@
 #define VK_NO_PROTOTYPES
 #endif
 #include "../src/vulkan_replay.h"
-#include "../src/vulkan_memory.h"  // resizable_bar, memory_type_order
+#include "../src/vulkan_index_view.h"
+#include <cstring>
+#include "../src/vulkan_memory.h"  // resizable_bar, bar_window_type, memory_type_order
+
+// Argument-buffer bounds only, no Vulkan calls. A 64-byte compound record has padding to an
+// 80-byte stride between records, but needs none after the last. A terminal DRAW_INDEXED alone is only 20 bytes.
+static_assert(leonida::indirect_records_fit(2048, 1904, 2, 80, 64));
+static_assert(!leonida::indirect_records_fit(2048, 1908, 2, 80, 64));
+static_assert(leonida::indirect_records_fit(2048, 1908, 2, 80, 20));
+static_assert(leonida::indirect_records_fit(0, UINT64_MAX - 3, 0, 80, 64));
+static_assert(!leonida::indirect_records_fit(UINT64_MAX, UINT64_MAX - 3, 1, 80, 64));
+static_assert(leonida::indirect_records_fit(UINT64_MAX, 0, UINT32_MAX, UINT32_MAX - 3, UINT32_MAX - 3));
+static_assert(!leonida::indirect_records_fit(UINT32_MAX, 0, UINT32_MAX, UINT32_MAX - 3, UINT32_MAX - 3));
 
 #ifdef _WIN32
 #include <windows.h>
@@ -159,7 +171,7 @@ static_assert(leonida::query_result_size(leonida::d3d12_query::pipeline_statisti
     }                                                            \
 } while (0)
 
-int main() {
+static int state_map_tests() {
     using namespace leonida;
     namespace s = d3d12_state;
     const auto layout = [](std::uint32_t states, bool presentable = false) {
@@ -367,9 +379,86 @@ int main() {
         CHECK(bc_copy(3, 0, 0, 2, true, {4, 4, 0, 8, 8, 1}, p) == ReplayResult::success && staged(p));
         CHECK(p.staged_reads[0].imageOffset.x == 4 && extent_is(p.staged_reads[0].imageExtent, 2, 2) &&
               extent_is(p.staged_writes[0].imageExtent, 3, 3));
-        // What does not fit the destination's padded mip is refused, staged or not.
+        // With LEONIDA_COPY_CLIP=0 (opt-out), what does not fit the destination's padded mip is refused, staged or not.
+        detail::copy_clip_override().store(0, std::memory_order_release);
         CHECK(bc_copy(3, 0, 0, 0, true, {0, 0, 0, 16, 16, 1}, p) == ReplayResult::invalid_copy);
         CHECK(bc_copy(0, 16, 16, 1, false, {}, p) == ReplayResult::invalid_copy);
+        // With LEONIDA_COPY_CLIP=1 (default), oversized texture-to-texture copies clip to fit the destination mip.
+        detail::copy_clip_override().store(1, std::memory_order_release);
+        CHECK(bc_copy(3, 0, 0, 0, true, {0, 0, 0, 16, 16, 1}, p) == ReplayResult::success && staged(p));
+        CHECK(extent_is(p.staged_reads[0].imageExtent, 4, 4) && extent_is(p.staged_writes[0].imageExtent, 3, 3));
+        CHECK(bc_copy(0, 16, 16, 1, false, {}, p) == ReplayResult::success && p.image_copies.size() == 1);
+        CHECK(extent_is(p.image_copies[0].extent, 8, 8));
+        // Nothing fits past the destination mip edge -> dropped cleanly (no image copies or staged ops).
+        CHECK(bc_copy(3, 4, 0, 0, true, {0, 0, 0, 4, 4, 1}, p) == ReplayResult::success);
+        CHECK(p.image_copies.empty() && p.staged_reads.empty() && p.staged_writes.empty() &&
+              p.buffer_image_copies.empty());
+
+        // Decoration bake parity (Mandy 2ba139390): 32x32 R32G32B32A32_UINT scratch copied whole (no box) into every
+        // mip of a 128x128 8-mip BC7 texture (mips 0..7 = 32x32..1x1 blocks, with mips 6=2x2 and 7=1x1 staged).
+        ResourceBinding bc7 = color;
+        bc7.format = VK_FORMAT_BC7_UNORM_BLOCK;
+        bc7.width = bc7.height = 128;
+        bc7.depth = 1;
+        bc7.mip_levels = 8;
+        bc7.array_layers = 1;
+        ResourceBinding scratch = color;
+        scratch.format = VK_FORMAT_R32G32B32A32_UINT;
+        scratch.width = scratch.height = 32;
+        scratch.depth = 1;
+        scratch.mip_levels = 1;
+        scratch.array_layers = 1;
+        const auto bake_copy = [&](std::uint32_t dst_mip, std::uint32_t x, std::uint32_t y, bool has_box, CopyBox box,
+                                   detail::Prepared& out) {
+            out = {};
+            out.binding = bc7;
+            out.source = scratch;
+            CopyTexture c{};
+            c.dst = {1, false, dst_mip, 0, 0, 0, 0, 0};
+            c.src = {2, false, 0, 0, 0, 0, 0, 0};
+            c.x = x;
+            c.y = y;
+            c.has_box = has_box;
+            c.box = box;
+            return detail::prepare_texture_copy(c, out);
+        };
+        // Mip 0 (128x128 = 32x32 blocks): fits whole without clipping.
+        CHECK(bake_copy(0, 0, 0, false, {}, p) == ReplayResult::success && p.image_copies.size() == 1);
+        CHECK(extent_is(p.image_copies[0].extent, 32, 32));
+        // Mip 1 (64x64 = 16x16 blocks) and mip 5 (4x4 = 1x1 block): clipped to 16x16 and 1x1 scratch texels.
+        CHECK(bake_copy(1, 0, 0, false, {}, p) == ReplayResult::success && p.image_copies.size() == 1);
+        CHECK(extent_is(p.image_copies[0].extent, 16, 16));
+        CHECK(bake_copy(5, 0, 0, false, {}, p) == ReplayResult::success && p.image_copies.size() == 1);
+        CHECK(extent_is(p.image_copies[0].extent, 1, 1));
+        // Mip 6 (2x2 texels = 1x1 block) and mip 7 (1x1 texel = 1x1 block): clipped to 1x1 texel and staged!
+        CHECK(bake_copy(6, 0, 0, false, {}, p) == ReplayResult::success && staged(p));
+        CHECK(extent_is(p.staged_reads[0].imageExtent, 1, 1) && extent_is(p.staged_writes[0].imageExtent, 2, 2));
+        CHECK(bake_copy(7, 0, 0, false, {}, p) == ReplayResult::success && staged(p));
+        CHECK(extent_is(p.staged_reads[0].imageExtent, 1, 1) && extent_is(p.staged_writes[0].imageExtent, 1, 1));
+        // Offset box partially outside mip 2 (32x32 = 8x8 blocks) at x=16 (4 blocks): clipped to 4x8 texels.
+        CHECK(bake_copy(2, 16, 0, true, {0, 0, 0, 32, 32, 1}, p) == ReplayResult::success &&
+              p.image_copies.size() == 1);
+        CHECK(extent_is(p.image_copies[0].extent, 4, 8));
+        // Nothing fits at x=32 (8 blocks) on mip 2 (8x8 blocks): dropped cleanly.
+        CHECK(bake_copy(2, 32, 0, false, {}, p) == ReplayResult::success);
+        CHECK(p.image_copies.empty() && p.staged_reads.empty() && p.staged_writes.empty());
+        // LEONIDA_COPY_CLIP=0 rejects the 32x32 -> mip 1 (16x16 blocks) copy with invalid_copy.
+        detail::copy_clip_override().store(0, std::memory_order_release);
+        CHECK(bake_copy(1, 0, 0, false, {}, p) == ReplayResult::invalid_copy);
+        CHECK(bake_copy(6, 0, 0, false, {}, p) == ReplayResult::invalid_copy);
+        CHECK(bake_copy(2, 32, 0, false, {}, p) == ReplayResult::invalid_copy);
+        detail::copy_clip_override().store(-1, std::memory_order_release);
+
+        // prepare_resource_copy staging for 32x32 8-mip R32G32B32A32_UINT -> 128x128 8-mip BC7 (sub-block mips 6 & 7).
+        ResourceBinding scratch_mips = scratch;
+        scratch_mips.mip_levels = 8;
+        p = {};
+        p.binding = bc7;
+        p.source = scratch_mips;
+        CHECK(detail::prepare_resource_copy(p) == ReplayResult::success);
+        CHECK(p.image_copies.empty() && p.staged_reads.size() == 8 && p.staged_writes.size() == 8);
+        CHECK(extent_is(p.staged_reads[6].imageExtent, 1, 1) && extent_is(p.staged_writes[6].imageExtent, 2, 2));
+        CHECK(extent_is(p.staged_reads[7].imageExtent, 1, 1) && extent_is(p.staged_writes[7].imageExtent, 1, 1));
     }
 
     ResourceBinding depth_stencil = color;
@@ -404,7 +493,10 @@ int main() {
     CHECK(vulkan_sync(y::split) == VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT);
     CHECK(vulkan_sync(y::render_target) == VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT);
     CHECK(vulkan_sync(y::copy | y::pixel_shading) ==
-          (VK_PIPELINE_STAGE_2_COPY_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT));
+          (VK_PIPELINE_STAGE_2_COPY_BIT | VK_PIPELINE_STAGE_2_CLEAR_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT));
+    // SYNC_COPY covers WriteBufferImmediate (vkCmdUpdateBuffer) and ResolveQueryData's zero fill (vkCmdFillBuffer),
+    // which synchronization2 runs in the CLEAR stage, not COPY (D3D-838).
+    CHECK(vulkan_sync(y::copy) == (VK_PIPELINE_STAGE_2_COPY_BIT | VK_PIPELINE_STAGE_2_CLEAR_BIT));
     CHECK(vulkan_sync(y::raytracing) == VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT);
     CHECK(vulkan_barrier_access(a::no_access) == VK_ACCESS_2_NONE);
     const auto cb_scope = vulkan_barrier_scope(y::pixel_shading, a::constant_buffer);
@@ -427,7 +519,8 @@ int main() {
         widened = scope(y::clear_unordered_access_view, a::copy_source);  // CLEAR only writes
         CHECK(widened.stages & VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT);
         widened = scope(y::copy, a::unordered_access);
-        CHECK(widened.stages == (VK_PIPELINE_STAGE_2_COPY_BIT | VK_PIPELINE_STAGE_2_PRE_RASTERIZATION_SHADERS_BIT |
+        CHECK(widened.stages == (VK_PIPELINE_STAGE_2_COPY_BIT | VK_PIPELINE_STAGE_2_CLEAR_BIT |
+                                 VK_PIPELINE_STAGE_2_PRE_RASTERIZATION_SHADERS_BIT |
                                  VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT));
         // Pairs Vulkan already accepts are left exactly as vulkan_sync / vulkan_barrier_access map them.
         const std::pair<std::uint32_t, std::uint32_t> unchanged[] = {
@@ -480,6 +573,93 @@ int main() {
     CHECK(image_layout(simultaneous, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL) == VK_IMAGE_LAYOUT_GENERAL);
     CHECK(image_layout(simultaneous, VK_IMAGE_LAYOUT_UNDEFINED) == VK_IMAGE_LAYOUT_UNDEFINED);
     CHECK(image_layout(color, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL) == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    CHECK(image_layout(depth_stencil, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL) ==
+          VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
+    // With bindless set 0 (sampled_in_general), shader-resource and read-only depth/stencil layouts map to GENERAL,
+    // while writable depth/stencil and color attachment layouts keep their optimal attachment layouts.
+    ResourceBinding bindless_ds = depth_stencil;
+    bindless_ds.sampled_in_general = true;
+    CHECK(image_layout(bindless_ds, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) == VK_IMAGE_LAYOUT_GENERAL);
+    CHECK(image_layout(bindless_ds, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL) == VK_IMAGE_LAYOUT_GENERAL);
+    CHECK(image_layout(bindless_ds, VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL) == VK_IMAGE_LAYOUT_GENERAL);
+    CHECK(image_layout(bindless_ds, VK_IMAGE_LAYOUT_STENCIL_READ_ONLY_OPTIMAL) == VK_IMAGE_LAYOUT_GENERAL);
+    CHECK(image_layout(bindless_ds, VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_STENCIL_ATTACHMENT_OPTIMAL) ==
+          VK_IMAGE_LAYOUT_GENERAL);
+    CHECK(image_layout(bindless_ds, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_STENCIL_READ_ONLY_OPTIMAL) ==
+          VK_IMAGE_LAYOUT_GENERAL);
+    CHECK(image_layout(bindless_ds, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL) ==
+          VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+    {
+        // detail::depth_attachment_state(): separate vs coupled read-only depth/stencil layout choices.
+        detail::PreparedDraw::Attachment att{};
+        att.id = 9;
+        att.binding = bindless_ds;
+        GraphicsPipeline gp{};
+        gp.depth_aspects = VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT;
+
+        // Writable DSV: both planes stay DEPTH_STENCIL_ATTACHMENT_OPTIMAL.
+        auto st = detail::depth_attachment_state(att, gp, true);
+        CHECK(st.aspects == (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT));
+        CHECK(st.depth_layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+        CHECK(st.stencil_layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+        CHECK(!st.read_only_depth && !st.read_only_stencil);
+
+        // Mixed read-only depth + writable stencil (separate=true, sampled_in_general=true).
+        att.read_only_depth = true;
+        att.read_only_stencil = false;
+        st = detail::depth_attachment_state(att, gp, true);
+        CHECK(st.depth_layout == VK_IMAGE_LAYOUT_GENERAL);
+        CHECK(st.stencil_layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+        CHECK(st.read_only_depth && !st.read_only_stencil);
+
+        // Same with separate=false, sampled_in_general=false -> DEPTH_READ_ONLY_STENCIL_ATTACHMENT_OPTIMAL.
+        att.binding.sampled_in_general = false;
+        st = detail::depth_attachment_state(att, gp, false);
+        CHECK(st.depth_layout == VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_STENCIL_ATTACHMENT_OPTIMAL);
+        CHECK(st.stencil_layout == VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_STENCIL_ATTACHMENT_OPTIMAL);
+
+        // Writable depth + read-only stencil, separate=false, sampled_in_general=false.
+        att.read_only_depth = false;
+        att.read_only_stencil = true;
+        st = detail::depth_attachment_state(att, gp, false);
+        CHECK(st.depth_layout == VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_STENCIL_READ_ONLY_OPTIMAL);
+        CHECK(st.stencil_layout == VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_STENCIL_READ_ONLY_OPTIMAL);
+
+        // Both read-only with sampled_in_general=true -> both GENERAL.
+        att.binding.sampled_in_general = true;
+        att.read_only_depth = true;
+        att.read_only_stencil = true;
+        st = detail::depth_attachment_state(att, gp, true);
+        CHECK(st.depth_layout == VK_IMAGE_LAYOUT_GENERAL && st.stencil_layout == VK_IMAGE_LAYOUT_GENERAL);
+
+        // Fix U1b: Writable DSV (Flags == 0) + PSO depth_writes == false -> depth treated as read-only (GENERAL).
+        att.read_only_depth = false;
+        att.read_only_stencil = false;
+        gp.depth_writes = false;
+        gp.stencil_writes = true;
+        st = detail::depth_attachment_state(att, gp, true);
+        CHECK(st.read_only_depth && !st.read_only_stencil);
+        CHECK(st.depth_layout == VK_IMAGE_LAYOUT_GENERAL);
+        CHECK(st.stencil_layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+
+        // Same with separate=false, sampled_in_general=false -> DEPTH_READ_ONLY_STENCIL_ATTACHMENT_OPTIMAL.
+        att.binding.sampled_in_general = false;
+        st = detail::depth_attachment_state(att, gp, false);
+        CHECK(st.depth_layout == VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_STENCIL_ATTACHMENT_OPTIMAL);
+        CHECK(st.stencil_layout == VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_STENCIL_ATTACHMENT_OPTIMAL);
+
+        // Writable DSV + PSO depth_writes == false && stencil_writes == false -> both read-only.
+        att.binding.sampled_in_general = true;
+        gp.stencil_writes = false;
+        st = detail::depth_attachment_state(att, gp, true);
+        CHECK(st.read_only_depth && st.read_only_stencil);
+        CHECK(st.depth_layout == VK_IMAGE_LAYOUT_GENERAL && st.stencil_layout == VK_IMAGE_LAYOUT_GENERAL);
+
+        // Pipeline without depth/stencil aspects -> aspects == 0 (no transition).
+        gp.depth_aspects = 0;
+        st = detail::depth_attachment_state(att, gp, true);
+        CHECK(st.aspects == 0);
+    }
 
     // D3D12_BARRIER_SUBRESOURCE_RANGE.
     CHECK(barrier_range(color, {7, 0, 0, 0, 0, 0}, range));  // a subresource index
@@ -604,7 +784,8 @@ int main() {
         CHECK(list.execute_indirect({IndirectKind::dispatch, 20, 2, 1, 20, 0, 0}));
         CHECK(list.close());
         CHECK(replay(list, VK_NULL_HANDLE, resolve, vk) == ReplayResult::success);
-        const std::vector<VkDeviceSize> expected{260, 264, 268, 516, 272, 520, 276, 296};
+        // Only the two dispatch records emit: legacy graphics IR carries no captured draw state.
+        const std::vector<VkDeviceSize> expected{276, 296};
         CHECK(offsets == expected);
 
         // Reject invalid spans before invoking Vulkan, including after adding the backing-buffer base.
@@ -624,6 +805,184 @@ int main() {
         CHECK(offsets == expected);
     }
 
+    return 0;
+}
+
+static int indirect_tests(bool bounded_only) {
+    using namespace leonida;
+    // Pure CPU recorder: both indirect actions use the current draw's scope, pipeline,
+    // pushed data and (when indexed) IA binding. The opaque argument buffer is never mapped.
+    {
+        static std::string events;
+        static VkDeviceSize argument_offset, count_offset;
+        static VkBuffer argument_handle, count_handle, index_handle;
+        static VkDeviceSize index_offset, index_size;
+        static VkIndexType index_type;
+        static std::uint32_t argument_count, argument_stride;
+        GraphicsPipeline pipeline{};
+        pipeline.pipeline = reinterpret_cast<VkPipeline>(std::uintptr_t{1});
+        ResourceBinding args{};
+        args.buffer = reinterpret_cast<VkBuffer>(std::uintptr_t{2});
+        args.size = 36; args.buffer_offset = 256; args.indirect_arguments = true;
+        ResourceBinding counts{};
+        counts.buffer = args.buffer; counts.size = 8; counts.buffer_offset = 512; counts.indirect_arguments = true;
+        ReplayFunctions vk{};
+        vk.draw_indirect_first_instance = true;
+        vk.graphics_pipeline = [&](std::uintptr_t) { return &pipeline; };
+        vk.buffer_at = [](std::uint64_t, std::uint64_t&, VkBuffer& buffer, VkDeviceSize& offset) {
+            buffer = reinterpret_cast<VkBuffer>(std::uintptr_t{3}); offset = 16; return true;
+        };
+        vk.image_view = [](const ResourceBinding&, const VkImageSubresourceRange&) { return VkImageView{}; };
+        const auto ignore = [](auto...) {};
+        vk.bind_vertex_buffers2 = ignore; vk.set_viewport = ignore; vk.set_scissor = ignore;
+        vk.set_primitive_topology = ignore; vk.set_primitive_restart_enable = ignore;
+        vk.set_stencil_reference = ignore; vk.set_blend_constants = ignore;
+        vk.begin_rendering = [](auto...) { events += '['; };
+        vk.end_rendering = [](auto...) { events += ']'; };
+        vk.bind_pipeline = [](auto...) { events += 'P'; };
+        vk.push_constants = [](auto...) { events += 'C'; };
+        vk.bind_index_buffer = [](auto...) { events += 'L'; };  // direct, legacy bind
+        const auto bounded = [](VkCommandBuffer, VkBuffer b, VkDeviceSize off, VkDeviceSize size, VkIndexType t) {
+            index_handle = b; index_offset = off; index_size = size; index_type = t; events += 'I';
+        };
+        vk.draw = [](auto...) { events += 'D'; };
+        vk.draw_indexed = [](auto...) { events += 'X'; };
+        vk.draw_indirect = [](VkCommandBuffer, VkBuffer, VkDeviceSize offset, std::uint32_t count, std::uint32_t stride) {
+            argument_offset = offset; argument_count = count; argument_stride = stride; events += 'd';
+        };
+        vk.draw_indexed_indirect = [](VkCommandBuffer, VkBuffer, VkDeviceSize offset, std::uint32_t count, std::uint32_t stride) {
+            argument_offset = offset; argument_count = count; argument_stride = stride; events += 'x';
+        };
+        vk.draw_indirect_count = [](VkCommandBuffer, VkBuffer arg, VkDeviceSize offset, VkBuffer cnt, VkDeviceSize coff,
+                                    std::uint32_t max_count, std::uint32_t stride) {
+            argument_handle = arg; count_handle = cnt; argument_offset = offset; count_offset = coff;
+            argument_count = max_count; argument_stride = stride; events += 'n';
+        };
+        vk.draw_indexed_indirect_count = [](VkCommandBuffer, VkBuffer arg, VkDeviceSize offset, VkBuffer cnt,
+                                            VkDeviceSize coff, std::uint32_t max_count, std::uint32_t stride) {
+            argument_handle = arg; count_handle = cnt; argument_offset = offset; count_offset = coff;
+            argument_count = max_count; argument_stride = stride; events += 'y';
+        };
+        Draw d{}; d.pipeline = 1; d.topology = 4; d.viewport = {0,0,8,8,0,1}; d.scissor = {0,0,8,8};
+        IndirectDrawArgs arg{9,16,24};  // one record, legal padding must not be read
+        {
+            // Copying the rare command shares a stable snapshot and reuses the original views block.
+            auto views = std::make_shared<const DrawViews>();
+            Draw source = d; source.views = views;
+            auto mutable_args = arg;
+            CommandList list;
+            CHECK(list.draw_indirect(std::move(source), mutable_args) && list.commands().size() == 1);
+            mutable_args.argument_buffer = 123;
+            const Command command_copy = list.commands().front();
+            const auto captured = draw_command(command_copy);
+            CHECK(captured.state && captured.arguments && captured.state == draw_command(list.commands().front()).state);
+            CHECK(captured.state->views == views && captured.arguments->argument_buffer == arg.argument_buffer);
+            CHECK(!draw_command(Command{Draw{}}).arguments && !draw_command(Command{UavBarrier{}}).state);
+        }
+        const auto run = [&] {
+            CommandList list;
+            events.clear();
+            if (!list.draw_indirect(Draw{d}, arg) || !list.close()) return ReplayResult::invalid_draw;
+            return replay(list, VK_NULL_HANDLE, [&](ResourceId id) {
+                return id == 9 ? &args : id == 10 ? &counts : nullptr;
+            }, vk);
+        };
+        CHECK(run() == ReplayResult::success && events == "[PCd]");
+        CHECK(argument_offset == 272 && argument_count == 1 && argument_stride == 24);
+        d.indexed = true; d.index = {0x1000, 8, 57};
+        CHECK(run() == ReplayResult::success && events.empty());  // supported draw, no safe index binding
+        vk.bind_robust_index_view = bounded;
+        // Resolver returns the rest of a larger allocation. Only complete elements inside the IBV are bindable.
+        vk.buffer_at = [](std::uint64_t, std::uint64_t& size, VkBuffer& b, VkDeviceSize& off) {
+            b = reinterpret_cast<VkBuffer>(std::uintptr_t{3}); off = 16; size = 64; return true;
+        };
+        const auto ib = reinterpret_cast<VkBuffer>(std::uintptr_t{3});
+        CHECK(run() == ReplayResult::success && events == "[PCIx]" && index_handle == ib &&
+              index_offset == 16 && index_size == 8 && index_type == VK_INDEX_TYPE_UINT16);
+        d.index = {0x1000, 15, 42};
+        CHECK(run() == ReplayResult::success && events == "[PCIx]" && index_size == 12 &&
+              index_type == VK_INDEX_TYPE_UINT32);
+        vk.draw_indirect_count_enabled = true; vk.max_draw_indirect_count = UINT32_MAX;
+        arg.count_buffer = 10; arg.count_offset = 4; d.index.size = 20;
+        CHECK(run() == ReplayResult::success && events == "[PCIy]" && index_size == 20 &&
+              index_offset == 16 && index_type == VK_INDEX_TYPE_UINT32);
+        // The ordinary direct draw still uses its original unsized binding.
+        CommandList direct;
+        Draw direct_state = d;
+        direct_state.count = 3; direct_state.instances = 1;
+        CHECK(direct.draw(direct_state) && direct.close()); events.clear();
+        CHECK(replay(direct, VK_NULL_HANDLE, [](ResourceId) -> const ResourceBinding* { return nullptr; }, vk)
+              == ReplayResult::success && events == "[PCLX]");
+        CHECK(!can_enable_robust_index_view({}, nullptr, false, true, false));
+        CHECK(!can_enable_robust_index_view({}, nullptr, true, false, false));
+        CHECK(!can_enable_robust_index_view({}, nullptr, true, true, true));
+        CHECK(can_enable_robust_index_view({}, nullptr, true, true, false));
+        const auto compatible = [](VkPhysicalDevice, VkPhysicalDeviceProperties2* p) {
+            static_cast<VkPhysicalDeviceVulkan12Properties*>(p->pNext)->robustBufferAccessUpdateAfterBind = VK_TRUE;
+        };
+        CHECK(can_enable_robust_index_view({}, compatible, true, true, true));
+        const auto incompatible = [](VkPhysicalDevice, VkPhysicalDeviceProperties2*) {};  // remains VK_FALSE
+        CHECK(!can_enable_robust_index_view({}, incompatible, true, true, true));
+        if (bounded_only) return 0;
+        d.index = {0x1000, 8, 57};
+        vk.draw_indirect_count_enabled = false; vk.max_draw_indirect_count = 1;
+        arg.count_buffer = 0; arg.count_offset = 0;
+        CHECK(run() == ReplayResult::success && events == "[PCIx]");
+        CHECK(argument_offset == 272 && argument_count == 1 && argument_stride == 24);
+        d.index.va = 0; CHECK(run() == ReplayResult::success && events.empty()); d.index.va = 0x1000;
+        // An unresolvable indexed argument buffer never turns into a direct indexed draw.
+        arg.argument_buffer = 999;
+        const auto missing = run();
+        CHECK((missing == ReplayResult::success || missing == ReplayResult::unresolved_resource) && events.empty());
+        arg.argument_buffer = 9;
+        arg.argument_offset = 20; CHECK(run() == ReplayResult::invalid_indirect_arguments && events.empty());
+        arg.argument_offset = 16; args.buffer_offset = UINT64_MAX - 3;
+        CHECK(run() == ReplayResult::invalid_indirect_arguments && events.empty()); args.buffer_offset = 256;
+        args.indirect_arguments = false; CHECK(run() == ReplayResult::success && events.empty()); args.indirect_arguments = true;
+        pipeline.nonunit_vertex_divisor = true; CHECK(run() == ReplayResult::success && events.empty());
+        pipeline.nonunit_vertex_divisor = false; vk.draw_indirect_first_instance = false;
+        CHECK(run() == ReplayResult::success && events.empty());
+        vk.draw_indirect_first_instance = true; d.topology = topology_quad_list;
+        CHECK(run() == ReplayResult::success && events.empty());
+
+        // Multi-record fixed count, then counted, both forms. Ranges end exactly
+        // at the final payload and uint32 count, after nonzero backing-buffer bases.
+        d.topology = 4; d.indexed = false; arg.max_count = 2;
+        vk.max_draw_indirect_count = 2; vk.multi_draw_indirect = true;
+        args.size = 56; CHECK(run() == ReplayResult::success && events == "[PCd]");
+        CHECK(argument_count == 2 && argument_stride == 24 && argument_offset == 272);
+        d.indexed = true; CHECK(run() == ReplayResult::invalid_indirect_arguments && events.empty());
+        args.size = 60; CHECK(run() == ReplayResult::success && events == "[PCIx]");
+        CHECK(argument_count == 2 && argument_stride == 24);
+        vk.max_draw_indirect_count = 1; CHECK(run() == ReplayResult::success && events.empty());
+        vk.max_draw_indirect_count = UINT32_MAX; vk.multi_draw_indirect = false;
+        CHECK(run() == ReplayResult::success && events.empty());
+        // Counted commands have their own drawIndirectCount feature; leave multiDrawIndirect disabled.
+        arg.count_offset = 4; CHECK(run() == ReplayResult::invalid_indirect_arguments && events.empty());
+        arg.count_buffer = 10; CHECK(run() == ReplayResult::success && events.empty());
+        vk.draw_indirect_count_enabled = true; d.indexed = false;
+        CHECK(run() == ReplayResult::success && events == "[PCn]");
+        CHECK(argument_offset == 272 && count_offset == 516 && argument_handle == args.buffer &&
+              count_handle == counts.buffer && argument_count == 2 && argument_stride == 24);
+        d.indexed = true; CHECK(run() == ReplayResult::success && events == "[PCIy]");
+        CHECK(argument_offset == 272 && count_offset == 516 && argument_count == 2 && argument_stride == 24);
+        vk.max_draw_indirect_count = 128; CHECK(run() == ReplayResult::success && events.empty()); // unknown raw count
+        vk.max_draw_indirect_count = UINT32_MAX; counts.indirect_arguments = false;
+        CHECK(run() == ReplayResult::success && events.empty()); counts.indirect_arguments = true;
+        counts.size = 7; CHECK(run() == ReplayResult::invalid_indirect_arguments && events.empty()); counts.size = 8;
+        counts.buffer_offset = UINT64_MAX - 3; CHECK(run() == ReplayResult::invalid_indirect_arguments && events.empty());
+        counts.buffer_offset = 512; arg.count_offset = 1;
+        CHECK(run() == ReplayResult::invalid_indirect_arguments && events.empty());
+        arg.count_offset = 4; vk.draw_indexed_indirect_count = nullptr;
+        CHECK(run() == ReplayResult::success && events.empty());
+        arg.max_count = 0; CHECK(run() == ReplayResult::success && events.empty());
+    }
+
+    return 0;
+}
+
+static int memory_tests() {
+    using namespace leonida;
     // Resizable BAR detection (D3D-96) on the heap layouts real cards report.
     {
         constexpr VkDeviceSize mib = VkDeviceSize(1) << 20;
@@ -698,14 +1057,28 @@ int main() {
         CHECK(memory_type_order(memory, 0xF, host, local, 128 * mib) == (order{3, 1, 2}));  // fits the BAR heap
         CHECK(memory_type_order(memory, 0xF, host, local, 224395264) == (order{3, 1, 2}));  // exactly fits
         CHECK(memory_type_order(memory, 0x7, host, local, 128 * mib) == (order{1, 2}));     // type 3 not allowed
-        CHECK(memory_type_order(memory, 0xF, 0, local, 1 * mib) == (order{0, 3, 1, 2}));
+        // A texture that wants no host access tries the BAR window last, after system memory: there it would take
+        // the window from the arena, and with VRAM full the window is full too.
+        CHECK(memory_type_order(memory, 0xF, 0, local, 1 * mib) == (order{0, 1, 2, 3}));
+        CHECK(memory_type_order(memory, 0x8, 0, local, 1 * mib) == (order{3}));            // the only type allowed
+        // A staging buffer (host access, no VRAM preference) also leaves the window to the arena.
+        memory.memoryTypes[1] = {local | host, 2};
+        memory.memoryTypes[3] = {host, 1};
+        CHECK(memory_type_order(memory, 0xF, host, 0, 1 * mib) == (order{2, 3, 1}));
+        CHECK(memory_type_order(memory, 0xF, host, local, 1 * mib) == (order{1, 2, 3}));  // the arena keeps it first
+        memory.memoryTypes[1] = {host, 1};
+        memory.memoryTypes[3] = {local | host, 2};
+        CHECK(bar_window_type(memory, 3));
+        CHECK(!bar_window_type(memory, 0) && !bar_window_type(memory, 1) && !bar_window_type(memory, 4));
         // D3D-299: types 1 and 2 lack DEVICE_LOCAL; when preferred local fails, allocations fall back to them (host spill).
         const order spill_order = memory_type_order(memory, 0xF, 0, local, 1 * mib);
+        CHECK((memory.memoryTypes[spill_order[1]].propertyFlags & local) == 0);
         CHECK((memory.memoryTypes[spill_order[2]].propertyFlags & local) == 0);
-        CHECK((memory.memoryTypes[spill_order[3]].propertyFlags & local) == 0);
         CHECK(memory_type_order(memory, 0xF, host, local, 64ull << 30).empty());           // nothing that large
         memory.memoryHeaps[2].size = 24ull << 30;                                         // Resizable BAR on
         CHECK(memory_type_order(memory, 0xF, host, local, 256 * mib) == (order{3, 1, 2}));
+        CHECK(!bar_window_type(memory, 3));
+        CHECK(memory_type_order(memory, 0xF, 0, local, 1 * mib) == (order{0, 3, 1, 2}));
     }
 
     // block_format: bytes per texel, or per 4x4 block for block-compressed formats, of one aspect as a copy lays a
@@ -782,4 +1155,10 @@ int main() {
     std::printf("state map, enhanced barriers, subresource decoding, layout tracking, discard ranges, block formats, "
                 "BAR detection and memory types OK\n");
     return 0;
+}
+
+int main(int argc, char** argv) {
+    if (argc == 2 && !std::strcmp(argv[1], "--bounded-index-view")) return indirect_tests(true);
+    if (argc != 1) return 1;
+    return state_map_tests() || indirect_tests(false) || memory_tests();
 }

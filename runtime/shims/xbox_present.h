@@ -28,6 +28,7 @@
 // the present is submitted after the work already executed on it.
 
 #include "d3d12_com.h"
+#include "../src/display_white_cache.h"
 #include "../src/frame_pacer.h"
 #include "../src/vulkan_present.h"
 
@@ -100,7 +101,8 @@ class XboxPresentation {
 public:
     // `clock` null: real time (a steady high-resolution timer). Tests pass a leonida::ManualFrameClock, which must
     // outlive this object. `presenter` is what create_window_presenter returned.
-    explicit XboxPresentation(std::unique_ptr<WindowPresenter> presenter, leonida::FrameClock* clock = nullptr);
+    explicit XboxPresentation(std::unique_ptr<WindowPresenter> presenter, leonida::FrameClock* clock = nullptr,
+                              std::shared_ptr<leonida::FrameTokenSource> tokens = nullptr, bool current_origin_poll = false);
     ~XboxPresentation();
     XboxPresentation(const XboxPresentation&) = delete;
     XboxPresentation& operator=(const XboxPresentation&) = delete;
@@ -171,12 +173,14 @@ public:
     std::uint64_t presents() const { return presents_; }
     // Frames shown mid-scan because of ImmediateThresholdPercent.
     std::uint64_t immediate_presents() const { return pacer_.immediate_presents(); }
+    // Frame-time percentiles, mean drift against target interval, and origin-to-present latency (BL-6).
+    leonida::FramePacingSummary pacing_summary() const { return pacer_.pacing_summary(); }
+    void log_pacing_summary() const;
 
 private:
     // PresentX without its `[d3d12-trace]` line.
     HRESULT present_x(UINT plane_count, const XboxPresentPlaneParameters* planes, const XboxPresentParameters* params);
     float effective_sdr_white_nits();  // override, else the cached Windows setting while HDR10, else 203
-    void display_white_worker();       // refreshes display_white_ off the present path
     std::unique_ptr<WindowPresenter> presenter_;
     std::unique_ptr<leonida::FrameClock> own_clock_;
     leonida::FramePacer pacer_;
@@ -187,17 +191,22 @@ private:
     std::atomic<float> sdr_white_override_{0.0f};  // > 0: set_sdr_white_nits
     std::atomic<leonida::PresentPlanes::SdrEotf> sdr_eotf_{leonida::PresentPlanes::SdrEotf::srgb};
     std::atomic<float> hdr_peak_nits_{1000.0f};
-    // The last good Windows SDR white level (nits, 0: none yet), refreshed by display_white_thread_ about once a second while
-    // an HDR10 swapchain is in use (white_wanted_); a failed query keeps the previous value.
-    std::atomic<float> display_white_{0.0f};
-    std::atomic<bool> white_wanted_{false};
-    std::mutex worker_mutex_;
-    std::condition_variable worker_wake_;
-    bool worker_stop_ = false;
-    std::thread display_white_thread_;
+    // The last good Windows SDR white level, read on its own thread: at the first HDR10 present, then about once a
+    // second (src/display_white_cache.h). Made last in the constructor and dropped first in the destructor.
+    std::unique_ptr<leonida::DisplayWhiteCache> display_white_;
     bool logged_null_token_ = false, logged_stale_token_ = false, logged_repeated_token_ = false;
 };
 
 inline constexpr UINT xbox_frame_event_origin = leonida::frame_event_origin;
+inline constexpr UINT xbox_frame_event_vblank = leonida::frame_event_vblank;
+inline constexpr UINT xbox_frame_event_flip = leonida::frame_event_flip;
+inline constexpr UINT xbox_frame_wait_token_on_timeout = leonida::frame_wait_flag_token_on_timeout;
+
+// Seam for the presenter, not yet called by the runtime: gta6rt creates no XboxPresentation, and only
+// d3d12_boot_movie_test and xbox_present_test construct one. Wires it into a d3d12_xs device proxy's frame-event
+// slots (78–81) and queue PresentX (slot 30, or LEONIDA_XS_PRESENT_X_SLOT); SuspendX and ResumeX are routed only
+// when LEONIDA_XS_SUSPEND_X_SLOT / LEONIDA_XS_RESUME_X_SLOT are set. Passing nullptr detaches the presentation.
+bool attach_xbox_presentation(void* device_proxy, XboxPresentation* presentation);
+bool detach_xbox_presentation(void* device_proxy);
 
 }  // namespace rt::d3d12

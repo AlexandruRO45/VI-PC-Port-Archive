@@ -8,9 +8,17 @@
 #include <filesystem>
 #include <fstream>
 #include <initializer_list>
+#include <limits>
 #include <sstream>
 #include <string>
 #include <vector>
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 #define CHECK(condition) do {                                    \
     if (!(condition)) {                                          \
@@ -540,6 +548,16 @@ int main() {
         input.seekg(0, std::ios::end);
         CHECK(read_spirv_words(input, input.tellg()) == header);
     }
+    {
+        const std::vector<std::uint32_t> module = {0x07230203, 0x00010300, 0, 1, 0, 0x00010000};
+        std::string reversed(reinterpret_cast<const char*>(module.data()), module.size() * sizeof(module.front()));
+        for (std::size_t offset = 0; offset < reversed.size(); offset += sizeof(module.front())) {
+            std::reverse(reversed.begin() + offset, reversed.begin() + offset + sizeof(module.front()));
+        }
+        std::istringstream input(reversed);
+        input.seekg(0, std::ios::end);
+        CHECK(read_spirv_words(input, input.tellg()) == module);
+    }
     for (const auto& bad : {std::string{}, header_bytes.substr(0, 16), header_bytes + 'x',
                             std::string("bad!") + header_bytes.substr(4)}) {
         std::istringstream input(bad);
@@ -561,6 +579,22 @@ int main() {
     CHECK(zlib_inflate(stored, out) && out.size() == 40);
     for (std::uint8_t i = 0; i < 40; ++i) CHECK(out[i] == i);
     CHECK(zlib_inflate(fixed, out) && out == bytes("hello hello hello leonida"));
+    {
+        // Python zlib.compress(b'\xff' * 5553 + b'abc' * 5553). Exercises overlapping
+        // matches with periods one and three across multiple Adler reduction boundaries.
+        const std::vector<std::uint8_t> repeated = {
+            0x78, 0x9c, 0xed, 0xc2, 0x41, 0x11, 0x00, 0x00, 0x08, 0x03, 0xa0, 0xac,
+            0xd3, 0xfe, 0x19, 0x66, 0x0d, 0x1f, 0x70, 0xb4, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0xbc, 0x90, 0x59, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55,
+            0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0xd5, 0x3c, 0x7b, 0xa2, 0x71,
+            0x87, 0x48,
+        };
+        std::vector<std::uint8_t> expected(5553, 0xff);
+        for (int i = 0; i < 5553; ++i) expected.insert(expected.end(), {'a', 'b', 'c'});
+        CHECK(zlib_inflate(repeated, out, expected.size()) && out == expected);
+        ZlibError why{};
+        CHECK(!zlib_inflate(repeated, out, expected.size() - 1, &why) && why == ZlibError::limit);
+    }
     CHECK(zlib_inflate(dynamic, out) && out == skewed(600));
     CHECK(sha256_hex(out) == "9cd6848f765bff2a9f42a8b42f6164042dad67d3e9f82e0044ddc7d1ecdeebb2");
     auto broken = dynamic;
@@ -570,7 +604,21 @@ int main() {
     broken.resize(100);  // truncated
     CHECK(!zlib_inflate(broken, out));
     CHECK(!zlib_inflate(dynamic, out, 599));  // larger than the limit
+    const auto max_limit = (std::numeric_limits<std::size_t>::max)();
+    CHECK(zlib_inflate(stored, out, max_limit) && out.size() == 40);
+    CHECK(zlib_inflate(fixed, out, max_limit) && out == bytes("hello hello hello leonida"));
+    CHECK(zlib_inflate(dynamic, out, max_limit) && out == skewed(600));
     CHECK(!zlib_inflate(bytes("not zlib"), out));
+    // The reason a caller can ask for (dstorage.cpp reports each with its own HRESULT).
+    ZlibError why = ZlibError::limit;
+    CHECK(zlib_inflate(dynamic, out, 600, &why) && why == ZlibError::none);
+    CHECK(!zlib_inflate(dynamic, out, 599, &why) && why == ZlibError::limit);
+    CHECK(!zlib_inflate(bytes("not zlib"), out, 1 << 20, &why) && why == ZlibError::header);
+    broken = dynamic;
+    broken.back() ^= 1;
+    CHECK(!zlib_inflate(broken, out, 1 << 20, &why) && why == ZlibError::checksum);
+    broken.resize(100);
+    CHECK(!zlib_inflate(broken, out, 1 << 20, &why) && why == ZlibError::data);
 
     Json json;
     // "s" holds an escaped quote and a \u escape for U+00E9, which the reader must turn into UTF-8.
@@ -628,6 +676,33 @@ int main() {
     std::filesystem::create_directories(dir);
     const std::string hash = sha256_hex(skewed(600));
     const std::string hash2 = sha256_hex(bytes("another program"));
+#ifdef _WIN32
+    // A complete JSON object in the readable prefix must not hide a read error in the tail.
+    {
+        const auto locked_dir = dir / "locked-tail";
+        std::filesystem::create_directory(locked_dir);
+        const auto path = locked_dir / "index.json";
+        constexpr DWORD lock_offset = 64 * 1024;
+        {
+            std::ofstream index(path, std::ios::binary);
+            index << "{}" << std::string(lock_offset - 2, ' ') << '!';
+            CHECK(index.good());
+        }
+        const HANDLE lock = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                        nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        CHECK(lock != INVALID_HANDLE_VALUE);
+        OVERLAPPED range{};
+        range.Offset = lock_offset;
+        const BOOL locked = LockFileEx(lock, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &range);
+        ShaderLibrary partial;
+        std::string error;
+        const bool loaded = locked && partial.load(locked_dir, &error);
+        CloseHandle(lock);
+        CHECK(locked);
+        CHECK(!loaded);
+        CHECK(!partial.loaded() && error == "index.json could not be read");
+    }
+#endif
     {
         std::ofstream index(dir / "index.json", std::ios::binary);
         index << "\xef\xbb\xbf" "{\"cs_test\": {\"stage\": \"cs\", \"fssm_sha256\": \"" << hash
@@ -642,7 +717,9 @@ int main() {
                  "{\"semantic\": \"TEXCOORD\", \"semantic_index\": 3, \"register\": -1, \"system_value\": 0, "
                  "\"component_type\": \"float\"}]},\n"
                  " \"ps_out\": {\"stage\": \"ps\", \"fssm_sha256\": \"" << hash << "\", \"inputs\": [0, 1, 28, 29], "
-                 "\"outputs\": [0, 2], \"f16_halves\": {\"0\": [28, 29], \"bad\": [1], \"7\": [20, 21]}},\n"
+                 "\"outputs\": [0, 2], \"f16_halves\": {\"0\": [28, 29], \"bad\": [1], \"-1\": [1, 2], "
+                 "\"+2\": [3, 4], \" 3\": [5, 6], \"4294967296\": [9, 10], \"99999999999999999999\": [11, 12], "
+                 "\"7\": [20, 21]}, \"needs_maintenance8\": true},\n"
                  " \"ps_native\": {\"stage\": \"ps\", \"fssm_sha256\": \"" << hash2 << "\", \"wave64\": true, "
                  "\"subgroup_size\": 64},\n"
                  " \"cs_emulated\": {\"stage\": \"cs\", \"fssm_sha256\": \"" << hash2 << "\", \"wave64\": true, "
@@ -671,6 +748,7 @@ int main() {
           vs_all[1]->input_signature[0].register_index == 0);
     const ShaderEntry* ps = library.find("ps", hash);
     CHECK(ps && ps->outputs.size() == 2 && ps->outputs[1] == 2);
+    CHECK(ps->needs_maintenance8 && !vs->needs_maintenance8);  // read from the index; absent means false
     CHECK(ps->inputs.size() == 4 && ps->inputs[0] == 0 && ps->inputs[3] == 29);
     CHECK(ps->f16_halves.size() == 2 && ps->f16_halves.at(0)[0] == 28 && ps->f16_halves.at(0)[1] == 29 &&
           ps->f16_halves.at(7)[0] == 20 && ps->f16_halves.at(7)[1] == 21);
@@ -687,6 +765,36 @@ int main() {
           emulated->emulated());
     CHECK(emulated->lds_bytes == 33332 && entry->lds_bytes == 0);  // workgroup bytes, emulation included (SHADER-309)
     CHECK(library.spirv(*entry).size() == 5);
+
+    // JSON names are UTF-8 even when the host filesystem's narrow encoding is not.
+    {
+        const auto folder = dir / "utf8";
+        std::filesystem::create_directories(folder);
+        {
+            std::ofstream index(folder / "index.json", std::ios::binary);
+            index << "{\"cs_\\u00e9\": {\"stage\": \"cs\", \"fssm_sha256\": \"" << hash << "\"},"
+                     "\"cs_alias\": {\"stage\": \"cs\", \"spv\": \"explicit_\\u00e9.spv\", \"fssm_sha256\": \""
+                  << hash2 << "\"}}";
+        }
+        const std::uint32_t words[5] = {0x07230203, 0x00010500, 0, 1, 0};
+        for (const auto* name : {u8"cs_\u00e9.spv", u8"explicit_\u00e9.spv"}) {
+            std::ofstream module(folder / name, std::ios::binary);
+            module.write(reinterpret_cast<const char*>(words), sizeof(words));
+            CHECK(module.good());
+        }
+        ShaderLibrary utf8;
+        CHECK(utf8.load(folder));
+        for (const auto& key : {hash, hash2}) {
+            const auto* module = utf8.find("cs", key);
+            CHECK(module && utf8.spirv_bytes(*module) == sizeof(words));
+            CHECK(utf8.spirv(*module).size() == 5);
+        }
+        auto fallback = *utf8.find("cs", hash2);
+        fallback.name = "\xc3";  // an incomplete UTF-8 sequence in the default name
+        CHECK(utf8.spirv_bytes(fallback) == sizeof(words));
+        CHECK(utf8.spirv(fallback).size() == 5);
+    }
+
     // A relative folder (LEONIDA_SHADERS=spirv) is fixed when it is loaded: the modules are read later, after the title
     // may have changed the current directory, and must still come from the folder that was loaded.
     {
@@ -711,6 +819,225 @@ int main() {
     error.clear();
     CHECK(!library.load(dir.string(), &error) && !error.empty());  // refused, not thrown
     std::filesystem::remove_all(dir);
+
+    // The V# base marker (`vsharp_base_sign_extended` in each module's meta, VsharpBaseCensus): the device names a
+    // buffer below heap_base only when every loaded module, sub-indexes included, sign-extends the 48-bit base. One
+    // module without the marker (an older translation) makes the offsets unsigned again.
+    {
+        const auto root = dir / "vsharp_bases";
+        const auto write_index = [](const std::filesystem::path& folder, const std::string& modules) {
+            std::filesystem::create_directories(folder);
+            std::ofstream index(folder / "index.json", std::ios::binary);
+            index << "{" << modules << "}";
+        };
+        const auto module = [](const char* name, const char* marker) {
+            std::string out = "{\"stage\": \"cs\", \"fssm_sha256\": \"" + std::string(name) + "\"";
+            if (marker) out += ", \"vsharp_base_sign_extended\": " + std::string(marker);
+            return out + "}";
+        };
+        write_index(root, "\"a\": " + module("aa", "true") + ", \"b\": " + module("bb", "true"));
+        ShaderLibrary all_signed;
+        CHECK(all_signed.load(root.string(), &error));
+        CHECK(all_signed.vsharp_base_census().sign_extended == 2 && all_signed.vsharp_base_census().zero_extended == 0);
+        CHECK(all_signed.vsharp_base_census().signed_offsets());
+
+        // An absent marker and an explicit false are both the old zero extension.
+        write_index(root, "\"a\": " + module("aa", "true") + ", \"b\": " + module("bb", nullptr) + ", \"c\": " +
+                              module("cc", "false"));
+        ShaderLibrary mixed;
+        CHECK(mixed.load(root.string(), &error));
+        CHECK(mixed.vsharp_base_census().sign_extended == 1 && mixed.vsharp_base_census().zero_extended == 2);
+        CHECK(!mixed.vsharp_base_census().signed_offsets());
+
+        // An old module in a sub-index counts as well; loading again replaces the census.
+        write_index(root, "\"a\": " + module("aa", "true"));
+        write_index(root / "library", "\"l\": " + module("ll", nullptr));
+        ShaderLibrary old_sub_index;
+        CHECK(old_sub_index.load(root.string(), &error));
+        CHECK(old_sub_index.vsharp_base_census().total() == 2 && !old_sub_index.vsharp_base_census().signed_offsets());
+        std::filesystem::remove_all(root / "library");
+        CHECK(old_sub_index.load(root.string(), &error));
+        CHECK(old_sub_index.vsharp_base_census().total() == 1 && old_sub_index.vsharp_base_census().signed_offsets());
+
+        // Nothing loaded reads a base the old way.
+        CHECK(VsharpBaseCensus{}.signed_offsets());
+        std::filesystem::remove_all(root);
+    }
+
+    // The descriptor-hash marker (`descriptor_hash` in each module's meta, descriptor_table.h): absent is bare fnv1a;
+    // the census covers the root index and every sub-index, and the majority decides. LEONIDA_DESCRIPTOR_HASH overrides
+    // in the device, through descriptor_hash_kind_from_env.
+    {
+        const auto root = dir / "hash_kinds";
+        const auto write_index = [](const std::filesystem::path& folder, const std::string& modules) {
+            std::filesystem::create_directories(folder);
+            std::ofstream index(folder / "index.json", std::ios::binary);
+            index << "{" << modules << "}";
+        };
+        const auto module = [](const char* name, const char* marker) {
+            std::string out = "{\"stage\": \"vs\", \"fssm_sha256\": \"" + std::string(name) + "\"";
+            if (marker) out += ", \"descriptor_hash\": \"" + std::string(marker) + "\"";
+            return out + "}";
+        };
+        const auto census = [](const ShaderLibrary& library, std::size_t fmix32, std::size_t fnv1a) {
+            return library.descriptor_hash_census().fnv1a_fmix32 == fmix32 &&
+                   library.descriptor_hash_census().fnv1a == fnv1a;
+        };
+
+        // All-new and all-old: every module agrees, so that is the kind.
+        write_index(root, "\"a\": " + module("aa", "fnv1a_fmix32") + ", \"b\": " + module("bb", "fnv1a_fmix32"));
+        ShaderLibrary all_new;
+        CHECK(all_new.load(root.string(), &error));
+        CHECK(census(all_new, 2, 0) && all_new.descriptor_hash_kind() == DescriptorHashKind::fnv1a_fmix32);
+
+        write_index(root, "\"a\": " + module("aa", nullptr) + ", \"b\": " + module("bb", nullptr));
+        ShaderLibrary all_old;
+        CHECK(all_old.load(root.string(), &error));
+        CHECK(census(all_old, 0, 2) && all_old.descriptor_hash_kind() == DescriptorHashKind::fnv1a);
+
+        // Mixed: the majority wins (an explicit "fnv1a" counts as fnv1a, like an absent marker).
+        write_index(root, "\"a\": " + module("aa", "fnv1a_fmix32") + ", \"b\": " + module("bb", "fnv1a_fmix32") +
+                              ", \"c\": " + module("cc", nullptr));
+        ShaderLibrary mixed_majority;
+        CHECK(mixed_majority.load(root.string(), &error));
+        CHECK(census(mixed_majority, 2, 1) &&
+              mixed_majority.descriptor_hash_kind() == DescriptorHashKind::fnv1a_fmix32);
+
+        write_index(root, "\"a\": " + module("aa", "fnv1a_fmix32") + ", \"b\": " + module("bb", "fnv1a") +
+                              ", \"c\": " + module("cc", nullptr) + ", \"d\": " + module("dd", nullptr));
+        ShaderLibrary mixed_minority;
+        CHECK(mixed_minority.load(root.string(), &error));
+        CHECK(census(mixed_minority, 1, 3) && mixed_minority.descriptor_hash_kind() == DescriptorHashKind::fnv1a);
+
+        // A tie has no majority: the old bare FNV-1a stays.
+        write_index(root, "\"a\": " + module("aa", "fnv1a_fmix32") + ", \"b\": " + module("bb", nullptr));
+        ShaderLibrary tied;
+        CHECK(tied.load(root.string(), &error));
+        CHECK(census(tied, 1, 1) && tied.descriptor_hash_kind() == DescriptorHashKind::fnv1a);
+
+        // A sub-index's marker is counted too: two old modules in the root and one new one in fspx/ is a 1 fnv1a_fmix32
+        // / 2 fnv1a library, and loading a folder replaces the census rather than adding to it.
+        write_index(root, "\"a\": " + module("aa", nullptr) + ", \"b\": " + module("bb", nullptr));
+        write_index(root / "fspx", "\"upscaler\": " + module("cc", "fnv1a_fmix32"));
+        ShaderLibrary sub_index;
+        CHECK(sub_index.load(root.string(), &error));
+        CHECK(census(sub_index, 1, 2) && sub_index.descriptor_hash_kind() == DescriptorHashKind::fnv1a);
+        CHECK(sub_index.load(root.string(), &error) && census(sub_index, 1, 2));  // reload, not accumulate
+        std::filesystem::remove_all(root / "fspx");
+        CHECK(sub_index.load(root.string(), &error) && census(sub_index, 0, 2));
+
+        // LEONIDA_DESCRIPTOR_HASH: an exact kind name wins over the census; anything else is ignored.
+        DescriptorHashKind chosen = DescriptorHashKind::fnv1a_fmix32;
+        CHECK(descriptor_hash_kind_from_env("fnv1a", &chosen) && chosen == DescriptorHashKind::fnv1a);
+        CHECK(descriptor_hash_kind_from_env("fnv1a_fmix32", &chosen) &&
+              chosen == DescriptorHashKind::fnv1a_fmix32);
+        CHECK(!descriptor_hash_kind_from_env(nullptr, &chosen));
+        CHECK(!descriptor_hash_kind_from_env("", &chosen));
+        CHECK(!descriptor_hash_kind_from_env("Fnv1a", &chosen));
+        CHECK(!descriptor_hash_kind_from_env("other", &chosen));
+        CHECK(chosen == DescriptorHashKind::fnv1a_fmix32);  // a refused value leaves the caller's kind alone
+        std::filesystem::remove_all(dir);
+    }
+
+    // The T# index-word marker (`"tsharp_index": "dword6"`, TsharpIndexCensus): the modules that take a heap T#'s
+    // bindless index from its dword 6, which the device then writes into every heap, and the older ones (no key, or
+    // a value this runtime does not know), which look such T#s up in the hash table.
+    {
+        const auto root = dir / "tsharp_index";
+        const auto write_index = [](const std::filesystem::path& folder, const std::string& modules) {
+            std::filesystem::create_directories(folder);
+            std::ofstream index(folder / "index.json", std::ios::binary);
+            index << "{" << modules << "}";
+        };
+        const auto module = [](const char* name, const char* marker) {
+            std::string out = "{\"stage\": \"ps\", \"fssm_sha256\": \"" + std::string(name) + "\"";
+            if (marker) out += ", \"tsharp_index\": \"" + std::string(marker) + "\"";
+            return out + "}";
+        };
+        write_index(root, "\"a\": " + module("aa", "dword6") + ", \"b\": " + module("bb", nullptr) + ", \"c\": " +
+                              module("cc", "dword7") + ", \"d\": " + module("dd", "dword6"));
+        ShaderLibrary mixed;
+        CHECK(mixed.load(root.string(), &error));
+        CHECK(mixed.tsharp_index_census().dword6 == 2 && mixed.tsharp_index_census().none == 2);
+        write_index(root, "\"a\": " + module("aa", nullptr));
+        CHECK(mixed.load(root.string(), &error));  // a reload replaces the census
+        CHECK(mixed.tsharp_index_census().dword6 == 0 && mixed.tsharp_index_census().none == 1);
+        std::filesystem::remove_all(root);
+    }
+
+    // The descriptor-table layout marker (`descriptor_table` in each module's meta, descriptor_table.h): absent is
+    // the old plain layout. The kind word is additive - a tagged module reads it, a plain one ignores it and reads
+    // the index at the same place - so one tagged module needs the tagged layout however many plain ones a merged or
+    // partial index holds; counting entries would let a plain majority hand every tagged module an all-zero kind, and
+    // every image read through another dimension's array would fall back. LEONIDA_DESCRIPTOR_TABLE overrides in the
+    // device, through descriptor_table_layout_from_env.
+    {
+        const auto root = dir / "table_layouts";
+        const auto write_index = [](const std::filesystem::path& folder, const std::string& modules) {
+            std::filesystem::create_directories(folder);
+            std::ofstream index(folder / "index.json", std::ios::binary);
+            index << "{" << modules << "}";
+        };
+        const auto module = [](const char* name, const char* marker) {
+            std::string out = "{\"stage\": \"vs\", \"fssm_sha256\": \"" + std::string(name) + "\"";
+            if (marker) out += ", \"descriptor_table\": \"" + std::string(marker) + "\"";
+            return out + "}";
+        };
+        const auto census = [](const ShaderLibrary& library, std::size_t tagged, std::size_t plain) {
+            return library.descriptor_table_census().tagged == tagged &&
+                   library.descriptor_table_census().plain == plain;
+        };
+
+        // A library translated before the kind word (or with --descriptor-table plain) is plain.
+        write_index(root, "\"a\": " + module("aa", nullptr) + ", \"b\": " + module("bb", nullptr));
+        ShaderLibrary all_plain;
+        CHECK(all_plain.load(root.string(), &error));
+        CHECK(census(all_plain, 0, 2) &&
+              all_plain.descriptor_table_layout() == DescriptorTableLayout::plain);
+
+        write_index(root, "\"a\": " + module("aa", "tagged") + ", \"b\": " + module("bb", "tagged"));
+        ShaderLibrary all_tagged;
+        CHECK(all_tagged.load(root.string(), &error));
+        CHECK(census(all_tagged, 2, 0) &&
+              all_tagged.descriptor_table_layout() == DescriptorTableLayout::tagged);
+
+        // One tagged module among plain ones: the tagged layout (the old vote gave the plain majority's choice and
+        // every image of another dimension fell back).
+        write_index(root, "\"a\": " + module("aa", "tagged") + ", \"b\": " + module("bb", nullptr) + ", \"c\": " +
+                              module("cc", "plain") + ", \"d\": " + module("dd", nullptr));
+        ShaderLibrary tagged_minority;
+        CHECK(tagged_minority.load(root.string(), &error));
+        CHECK(census(tagged_minority, 1, 3) &&
+              tagged_minority.descriptor_table_layout() == DescriptorTableLayout::tagged);
+
+        write_index(root, "\"a\": " + module("aa", nullptr) + ", \"b\": " + module("bb", "tagged"));
+        ShaderLibrary tied;
+        CHECK(tied.load(root.string(), &error));
+        CHECK(census(tied, 1, 1) && tied.descriptor_table_layout() == DescriptorTableLayout::tagged);
+
+        // A sub-index's marker counts too, and loading a folder replaces the census rather than adding to it.
+        write_index(root, "\"a\": " + module("aa", nullptr) + ", \"b\": " + module("bb", nullptr));
+        write_index(root / "fspx", "\"upscaler\": " + module("cc", "tagged"));
+        ShaderLibrary sub_index;
+        CHECK(sub_index.load(root.string(), &error));
+        CHECK(census(sub_index, 1, 2) && sub_index.descriptor_table_layout() == DescriptorTableLayout::tagged);
+        CHECK(sub_index.load(root.string(), &error) && census(sub_index, 1, 2));  // reload, not accumulate
+        std::filesystem::remove_all(root / "fspx");
+        CHECK(sub_index.load(root.string(), &error) && census(sub_index, 0, 2) &&
+              sub_index.descriptor_table_layout() == DescriptorTableLayout::plain);
+
+        // LEONIDA_DESCRIPTOR_TABLE: an exact layout name wins over the vote; anything else is ignored, and a refused
+        // value leaves the caller's layout alone.
+        DescriptorTableLayout chosen = DescriptorTableLayout::tagged;
+        CHECK(descriptor_table_layout_from_env("plain", &chosen) && chosen == DescriptorTableLayout::plain);
+        CHECK(descriptor_table_layout_from_env("tagged", &chosen) && chosen == DescriptorTableLayout::tagged);
+        CHECK(!descriptor_table_layout_from_env(nullptr, &chosen));
+        CHECK(!descriptor_table_layout_from_env("", &chosen));
+        CHECK(!descriptor_table_layout_from_env("Plain", &chosen));
+        CHECK(!descriptor_table_layout_from_env("other", &chosen));
+        CHECK(chosen == DescriptorTableLayout::tagged);
+        std::filesystem::remove_all(dir);
+    }
 
     if (const int line = fspx_checks()) return line;
 
@@ -737,6 +1064,7 @@ int main() {
         const auto found = fspx.fspx_candidates("cs", code_hash);
         CHECK(found.size() == 1 && found[0]->name == "fspx/upscaler_00" && found[0]->local_size[0] == 8 &&
               found[0]->wave64 && found[0]->fssm_sha256.empty());
+        CHECK(found[0]->code_base_known && !found[0]->uses_code_base);
         CHECK(fspx.spirv(*found[0]).size() == 5);  // <dir>/fspx/upscaler_00.spv
         // The key computed both ways finds the entry: from the container slot 62 gets, from the bare program.
         CHECK(fspx.program_candidates("cs", compute_program(accc_container(fspx_payload(code)))) == found);
@@ -757,6 +1085,17 @@ int main() {
               fspx.fspx_candidates("cs", code_hash).empty());
         std::filesystem::remove(dir / "fspx" / "index.json");
         CHECK(fspx.load(dir.string(), &error) && fspx.size() == 2 && fspx.fspx_size() == 0 && fspx.find("cs", hash));
+        std::filesystem::rename(dir / "fspx", dir / "fspx_compute");
+        {
+            std::ofstream sub(dir / "fspx_compute" / "index.json", std::ios::binary);
+            sub << "{\"upscaler_00\": {\"stage\": \"cs\", \"fspx_code_sha256\": \"" << code_hash
+                << "\", \"fspx_state_sha256\": \"" << sha256_hex(std::vector<std::uint8_t>(28, 0x11)) << "\"}}";
+        }
+        CHECK(fspx.load(dir.string(), &error) && fspx.size() == 3 && fspx.fspx_size() == 0 &&
+              fspx.fspx_compute_size() == 1);
+        const auto compute = fspx.program_candidates("cs", compute_program(fspx_payload(code)));
+        CHECK(compute.size() == 1 && compute[0]->name == "fspx_compute/upscaler_00" &&
+              fspx.spirv(*compute[0]).size() == 5);
         std::filesystem::remove_all(dir);
     }
 
@@ -843,7 +1182,7 @@ int main() {
         std::filesystem::create_directories(dir / "fspx");
         write(dir / "index.json", "{" + game + "}");
         write(dir / "fspx" / "index.json",
-              "{\"upscaler_00\": {\"stage\": \"cs\", \"fspx_code_sha256\": \"" + sha256_hex(code) + "\"}}");
+              "{\"upscaler_00\": {\"stage\": \"cs\", \"uses_code_base\": false, \"fspx_code_sha256\": \"" + sha256_hex(code) + "\"}}");
         // The second entry is a program whose metadata failed: no key, so nothing can find it and it is not counted.
         write(dir / "bvh" / "index.json",
               "{\"BuilderProgram\": " + program_entry + ",\n \"NoKey\": {\"error\": \"ValueError: synthetic\"}}");
@@ -858,11 +1197,14 @@ int main() {
         const auto found = bvh.program_candidates("cs", program);
         CHECK(found.size() == 1 && found[0]->name == "bvh/BuilderProgram" && found[0] == bvh.find("cs", builder_hash));
         CHECK(found[0]->lds_bytes == 32768 && found[0]->wave64 && found[0]->subgroup_size == 64 &&
-              found[0]->uses_code_base && found[0]->local_size[0] == 64 && found[0]->fspx_code_sha256.empty());
+              found[0]->code_base_known && found[0]->uses_code_base && found[0]->local_size[0] == 64 && found[0]->fspx_code_sha256.empty());
         CHECK(bvh.spirv(*found[0]).size() == 5);  // <dir>/bvh/BuilderProgram.spv
         // The other indexes are untouched: the game's shader and the FSPX program are found as before, each by its
         // own key, and a builder program is neither an FSPX program nor a shader of another stage.
         CHECK(bvh.find("cs", hash) && bvh.find("cs", hash)->name == "cs_game");
+        CHECK(!bvh.find("cs", hash)->code_base_known);
+        const auto* no_code_base = bvh.program_candidates("cs", compute_program(code)).at(0);
+        CHECK(no_code_base->code_base_known && !no_code_base->uses_code_base);
         CHECK(bvh.program_candidates("cs", compute_program(code)).at(0)->name == "fspx/upscaler_00");
         CHECK(bvh.fspx_candidates("cs", builder_hash).empty() && bvh.candidates("vs", builder_hash).empty());
         // A program the translator left out (Box16Rehydration today) has no entry: nothing is found, and no other
@@ -886,6 +1228,98 @@ int main() {
         write(dir / "fspx" / "index.json", "{broken");
         CHECK(bvh.load(dir.string(), &error) && bvh.size() == 2 && bvh.bvh_size() == 1 && bvh.fspx_size() == 0 &&
               bvh.program_candidates("cs", program).size() == 1);
+        std::filesystem::remove_all(dir);
+    }
+
+    // game_scarlett_master.exe's inline containers (docs/embedded_shaders.md, "Retail executable"): translated into
+    // <dir>/exe (entries named "exe/<name>") and found by fssm_sha256, like the game's and the builder's shaders.
+    {
+        const std::string exe_hash = sha256_hex(bytes("scarlett master executable shader"));
+        const std::uint32_t words[5] = {0x07230203, 0x00010500, 0, 1, 0};
+        std::filesystem::create_directories(dir / "exe");
+        {
+            std::ofstream index(dir / "exe" / "index.json", std::ios::binary);
+            index << "{\"container_00\": {\"stage\": \"vs\", \"fssm_sha256\": \"" << exe_hash
+                  << "\", \"bindings\": [], \"push_constant_bytes\": 144, \"wave64\": true, \"subgroup_size\": 64, "
+                     "\"input_signature\": [{\"semantic\": \"SV_VertexID\", \"semantic_index\": 0, \"register\": 0, "
+                     "\"system_value\": 6, \"component_type\": \"uint\"}]}}";
+            std::ofstream spv(dir / "exe" / "container_00.spv", std::ios::binary);
+            spv.write(reinterpret_cast<const char*>(words), sizeof(words));
+        }
+        {
+            std::ofstream index(dir / "index.json", std::ios::binary | std::ios::trunc);
+            index << "{\"vs_game\": {\"stage\": \"vs\", \"fssm_sha256\": \"" << hash << "\"}}";
+        }
+        ShaderLibrary exe;
+        CHECK(exe.load(dir.string(), &error) && exe.size() == 2 && exe.exe_size() == 1);
+        const auto found = exe.candidates("vs", exe_hash);
+        CHECK(found.size() == 1 && found[0]->name == "exe/container_00" && found[0]->wave64 &&
+              found[0]->push_constant_bytes == 144 && found[0]->input_signature.size() == 1 &&
+              found[0]->input_signature[0].semantic == "SV_VertexID");
+        CHECK(exe.spirv(*found[0]).size() == 5);  // <dir>/exe/container_00.spv
+        CHECK(exe.candidates("vs", hash).at(0)->name == "vs_game");
+        CHECK(exe.candidates("ps", exe_hash).empty());
+        std::filesystem::remove_all(dir / "exe");
+        std::filesystem::remove_all(dir);
+    }
+
+    // Executable embedded shaders (<dir>/exe/index.json): graphics (vs/ps) FSSM programs indexed alongside the game's
+    // own shaders, counted apart via exe_size(), and optional when missing or malformed.
+    {
+        const auto vs_container = container({{fixed, 25}});
+        const auto ps_container = container({{stored, 40}});
+        const std::string vs_hash = sha256_hex(fssm_program(vs_container));
+        const std::string ps_hash = sha256_hex(fssm_program(ps_container));
+        const auto code = fspx_code(0x5000);
+        const std::uint32_t words[5] = {0x07230203, 0x00010500, 0, 1, 0};
+        const auto write = [&](const std::filesystem::path& file, const std::string& text) {
+            std::ofstream out(file, std::ios::binary | std::ios::trunc);
+            out << text;
+        };
+        const std::string game = "\"cs_game\": {\"stage\": \"cs\", \"fssm_sha256\": \"" + hash + "\"}";
+        const std::string vs_entry = "{\"stage\": \"vs\", \"fssm_sha256\": \"" + vs_hash +
+                                     "\", \"input_signature\": [{\"semantic\": \"POSITION\", \"semantic_index\": 0, "
+                                     "\"register\": 0, \"system_value\": 0, \"component_type\": \"float\"}]}";
+        const std::string ps_entry = "{\"stage\": \"ps\", \"fssm_sha256\": \"" + ps_hash + "\"}";
+        std::filesystem::create_directories(dir / "fspx");
+        std::filesystem::create_directories(dir / "bvh");
+        std::filesystem::create_directories(dir / "exe");
+        write(dir / "index.json", "{" + game + "}");
+        write(dir / "fspx" / "index.json",
+              "{\"upscaler_00\": {\"stage\": \"cs\", \"fspx_code_sha256\": \"" + sha256_hex(code) + "\"}}");
+        write(dir / "bvh" / "index.json",
+              "{\"BuilderProgram\": {\"stage\": \"cs\", \"fssm_sha256\": \"" + hash + "\"}}");
+        write(dir / "exe" / "index.json",
+              "{\"container_00\": " + vs_entry + ",\n \"container_01\": " + ps_entry +
+                  ",\n \"NoKey\": {\"error\": \"ValueError: synthetic\"}}");
+        {
+            std::ofstream spv(dir / "exe" / "container_00.spv", std::ios::binary);
+            spv.write(reinterpret_cast<const char*>(words), sizeof(words));
+            std::ofstream spv_ps(dir / "exe" / "container_01.spv", std::ios::binary);
+            spv_ps.write(reinterpret_cast<const char*>(words), sizeof(words));
+        }
+        ShaderLibrary exe;
+        CHECK(exe.load(dir.string(), &error) && exe.size() == 5 && exe.fspx_size() == 1 && exe.bvh_size() == 1 &&
+              exe.exe_size() == 2);
+        const ShaderEntry* vs = exe.find("vs", vs_hash);
+        const ShaderEntry* ps = exe.find("ps", ps_hash);
+        CHECK(vs && vs->name == "exe/container_00" && vs->input_signature.size() == 1 &&
+              vs->input_signature[0].semantic == "POSITION" && exe.spirv(*vs).size() == 5);
+        CHECK(ps && ps->name == "exe/container_01" && exe.spirv(*ps).size() == 5);
+        CHECK(exe.candidates("ps", vs_hash).empty() && exe.candidates("vs", ps_hash).empty() &&
+              exe.fspx_candidates("vs", vs_hash).empty());
+        // Same program in main index and exe/: main comes first (index order).
+        write(dir / "index.json", "{" + game + ",\n \"vs_same\": " + vs_entry + "}");
+        CHECK(exe.load(dir.string(), &error) && exe.size() == 6 && exe.exe_size() == 2);
+        const auto both = exe.candidates("vs", vs_hash);
+        CHECK(both.size() == 2 && both[0]->name == "vs_same" && both[1]->name == "exe/container_00");
+        write(dir / "index.json", "{" + game + "}");
+        // Broken or missing exe/index.json leaves main, fspx, and bvh loaded and resets exe_size() to 0.
+        write(dir / "exe" / "index.json", "{broken");
+        CHECK(exe.load(dir.string(), &error) && exe.size() == 3 && exe.exe_size() == 0 && exe.bvh_size() == 1 &&
+              exe.fspx_size() == 1 && !exe.find("vs", vs_hash));
+        std::filesystem::remove(dir / "exe" / "index.json");
+        CHECK(exe.load(dir.string(), &error) && exe.size() == 3 && exe.exe_size() == 0 && exe.find("cs", hash));
         std::filesystem::remove_all(dir);
     }
 
@@ -999,6 +1433,124 @@ int main() {
     }
 
     CHECK(huffman_lut_checks() == 0);
+
+    // Round 3B metadata: reads_glc_buffer, writes_buffer (default true when absent + all_have_writes_buffer_meta()),
+    // buffer_write_slots (array of ints or "dynamic"), and literal_sampler_spec_base (absent vs present including 0).
+    {
+        const std::string h1 = sha256_hex(bytes("r3b_cs_glc_ro"));
+        const std::string h2 = sha256_hex(bytes("r3b_ps_rw_slots"));
+        const std::string h3 = sha256_hex(bytes("r3b_cs_dynamic_slots"));
+        const std::string h4 = sha256_hex(bytes("r3b_legacy_no_meta"));
+        std::filesystem::create_directories(dir);
+        const auto write_index = [&](const std::string& body) {
+            std::ofstream f(dir / "index.json", std::ios::binary | std::ios::trunc);
+            f << body;
+        };
+
+        // 1. All modules declare writes_buffer -> all_have_writes_buffer_meta() is true.
+        write_index(
+            "{"
+            "\"cs_glc\": {\"stage\": \"cs\", \"fssm_sha256\": \"" + h1 +
+            "\", \"reads_glc_buffer\": true, \"writes_buffer\": false, \"buffer_write_slots\": [], "
+            "\"literal_samplers\": [[1, 2, 3, 4], [5, 6, 7, 8]], \"literal_sampler_spec_base\": 0},"
+            "\"ps_rw\": {\"stage\": \"ps\", \"fssm_sha256\": \"" + h2 +
+            "\", \"reads_glc_buffer\": false, \"writes_buffer\": true, \"buffer_write_slots\": [2, 5, 11], "
+            "\"literal_samplers\": [[9, 10, 11, 12]], \"literal_sampler_spec_base\": 100},"
+            "\"cs_dyn\": {\"stage\": \"cs\", \"fssm_sha256\": \"" + h3 +
+            "\", \"writes_buffer\": true, \"buffer_write_slots\": \"dynamic\"}"
+            "}");
+        ShaderLibrary lib;
+        CHECK(!lib.all_have_writes_buffer_meta());  // empty library: false
+        CHECK(lib.load(dir.string(), &error) && lib.size() == 3);
+        CHECK(lib.all_have_writes_buffer_meta());
+        CHECK(lib.writes_buffer_census().present == 3 && lib.writes_buffer_census().missing == 0);
+
+        const ShaderEntry* e1 = lib.find("cs", h1);
+        CHECK(e1 != nullptr);
+        CHECK(e1->reads_glc_buffer == true);
+        CHECK(e1->has_writes_buffer == true && e1->writes_buffer == false);
+        CHECK(!e1->buffer_write_slots_dynamic && e1->buffer_write_slots.empty());
+        CHECK(e1->literal_sampler_spec_base.has_value() && *e1->literal_sampler_spec_base == 0u);
+        CHECK(e1->literal_samplers.size() == 2);
+
+        const ShaderEntry* e2 = lib.find("ps", h2);
+        CHECK(e2 != nullptr);
+        CHECK(e2->reads_glc_buffer == false);
+        CHECK(e2->has_writes_buffer == true && e2->writes_buffer == true);
+        CHECK(!e2->buffer_write_slots_dynamic &&
+              e2->buffer_write_slots == std::vector<std::uint32_t>({2u, 5u, 11u}));
+        CHECK(e2->literal_sampler_spec_base.has_value() && *e2->literal_sampler_spec_base == 100u);
+
+        const ShaderEntry* e3 = lib.find("cs", h3);
+        CHECK(e3 != nullptr);
+        CHECK(e3->reads_glc_buffer == false);
+        CHECK(e3->has_writes_buffer == true && e3->writes_buffer == true);
+        CHECK(e3->buffer_write_slots_dynamic && e3->buffer_write_slots.empty());
+        CHECK(!e3->literal_sampler_spec_base.has_value());
+
+        // 2. Mixed pack (one legacy module omitting writes_buffer) -> legacy defaults to writes_buffer == true,
+        //    reads_glc_buffer == false, literal_sampler_spec_base absent, and all_have_writes_buffer_meta() is false.
+        write_index(
+            "{"
+            "\"cs_glc\": {\"stage\": \"cs\", \"fssm_sha256\": \"" + h1 + "\", \"writes_buffer\": false},"
+            "\"cs_legacy\": {\"stage\": \"cs\", \"fssm_sha256\": \"" + h4 + "\"}"
+            "}");
+        CHECK(lib.load(dir.string(), &error) && lib.size() == 2);
+        CHECK(!lib.all_have_writes_buffer_meta());
+        CHECK(lib.writes_buffer_census().present == 1 && lib.writes_buffer_census().missing == 1);
+        const ShaderEntry* e4 = lib.find("cs", h4);
+        CHECK(e4 != nullptr);
+        CHECK(e4->reads_glc_buffer == false);
+        CHECK(e4->has_writes_buffer == false && e4->writes_buffer == true);
+        CHECK(!e4->buffer_write_slots_dynamic && e4->buffer_write_slots.empty());
+        CHECK(!e4->literal_sampler_spec_base.has_value());
+
+        // 3. FSPX bare program ambiguity when reads_glc_buffer, writes_buffer, or literal_sampler_spec_base differ.
+        const auto code = fspx_code(0x6000);
+        std::vector<std::uint8_t> st_a(28, 0), st_b(28, 0);
+        st_a[12] = 32;
+        st_b[12] = 64;
+        const std::uint32_t spv_words[5] = {0x07230203, 0x00010500, 7, 1, 0};
+        std::filesystem::create_directories(dir / "fspx");
+        for (const char* nm : {"a.spv", "b.spv"}) {
+            std::ofstream s(dir / "fspx" / nm, std::ios::binary | std::ios::trunc);
+            s.write(reinterpret_cast<const char*>(spv_words), sizeof(spv_words));
+        }
+        write_index("{}");
+        {
+            std::ofstream sub(dir / "fspx" / "index.json", std::ios::binary | std::ios::trunc);
+            sub << "{\"a\": {\"stage\": \"cs\", \"fspx_code_sha256\": \"" << sha256_hex(code)
+                << "\", \"fspx_state_sha256\": \"" << sha256_hex(st_a)
+                << "\", \"reads_glc_buffer\": true, \"writes_buffer\": false, \"literal_sampler_spec_base\": 10},"
+                << "\"b\": {\"stage\": \"cs\", \"fspx_code_sha256\": \"" << sha256_hex(code)
+                << "\", \"fspx_state_sha256\": \"" << sha256_hex(st_b)
+                << "\", \"reads_glc_buffer\": false, \"writes_buffer\": false, \"literal_sampler_spec_base\": 10}}";
+        }
+        CHECK(lib.load(dir.string(), &error) && lib.size() == 2 && lib.all_have_writes_buffer_meta());
+        bool ambig = false;
+        CHECK(lib.program_candidates("cs", compute_program(code), &ambig).empty() && ambig);
+
+        // 4. Fix 4E: uses_image_int64_atomics set from features ("shaderImageInt64Atomics") or bindings (29).
+        std::filesystem::remove_all(dir / "fspx");
+        write_index(
+            "{"
+            "\"cs_feat64\": {\"stage\": \"cs\", \"fssm_sha256\": \"" + h1 +
+            "\", \"features\": [\"shaderInt64\", \"shaderImageInt64Atomics\"], \"bindings\": [2, 4]},"
+            "\"cs_bind29\": {\"stage\": \"cs\", \"fssm_sha256\": \"" + h2 +
+            "\", \"features\": [\"shaderInt64\"], \"bindings\": [2, 29]},"
+            "\"cs_plain\": {\"stage\": \"cs\", \"fssm_sha256\": \"" + h3 +
+            "\", \"features\": [\"shaderInt64\"], \"bindings\": [2, 4]}"
+            "}");
+        CHECK(lib.load(dir.string(), &error) && lib.size() == 3);
+        const ShaderEntry* f64 = lib.find("cs", h1);
+        const ShaderEntry* b29 = lib.find("cs", h2);
+        const ShaderEntry* pln = lib.find("cs", h3);
+        CHECK(f64 && f64->uses_image_int64_atomics);
+        CHECK(b29 && b29->uses_image_int64_atomics);
+        CHECK(pln && !pln->uses_image_int64_atomics);
+
+        std::filesystem::remove_all(dir);
+    }
 
     std::printf("SHA-256, inflate (stored/fixed/dynamic), JSON, FSSM extraction, FSPX programs and index lookup OK\n");
     return 0;

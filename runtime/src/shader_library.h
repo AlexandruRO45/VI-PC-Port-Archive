@@ -8,6 +8,7 @@
 // writes into `spirv/index.json`, next to `<name>.spv`. This header needs no Windows, Vulkan or third-party code:
 // it carries its own inflate (RFC 1950/1951), SHA-256 (FIPS 180-4) and a minimal JSON reader.
 
+#include "descriptor_table.h"
 #include "spirv_words.h"
 
 #include <algorithm>
@@ -15,18 +16,25 @@
 #include <bit>
 #include <cerrno>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
-#include <iterator>
 #include <map>
+#include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <tuple>
 #include <utility>
 #include <vector>
+
+#ifdef _WIN32
+#include <share.h>
+#endif
 
 namespace leonida {
 
@@ -220,7 +228,7 @@ inline int decode(BitReader& in, const Huffman& h) {
 }
 
 inline ZlibError inflate_codes(BitReader& in, std::vector<std::uint8_t>& out, const Huffman& lengths,
-                          const Huffman& distances, std::size_t limit) {
+                          const Huffman& distances, std::size_t limit, bool bulk = true) {
     static constexpr std::int16_t length_base[29] = {3,  4,  5,  6,  7,  8,  9,  10, 11,  13,  15,  17,  19,  23, 27,
                                                      31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258};
     static constexpr std::int16_t length_extra[29] = {0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2,
@@ -246,9 +254,26 @@ inline ZlibError inflate_codes(BitReader& in, std::vector<std::uint8_t>& out, co
         if (d < 0 || d >= 30) return ZlibError::data;
         const std::size_t distance = std::size_t(distance_base[d]) + in.bits(distance_extra[d]);
         if (in.failed() || distance > out.size()) return ZlibError::data;
-        if (out.size() + length > limit) return ZlibError::limit;
-        const std::size_t from = out.size() - distance;
-        for (std::size_t i = 0; i < length; ++i) out.push_back(out[from + i]);
+        if (out.size() > limit || length > limit - out.size()) return ZlibError::limit;
+        const std::size_t start = out.size();
+        if (!bulk) {
+            for (std::size_t i = 0; i < length; ++i) out.push_back(out[start - distance + i]);
+            continue;
+        }
+        out.resize(start + length);
+        auto* dest = out.data() + start;
+        if (distance == 1) {
+            std::fill_n(dest, length, dest[-1]);
+        } else {
+            // Overlapping matches repeat their first distance bytes. Each copy reads only completed output.
+            std::size_t copied = std::min(distance, length);
+            std::memcpy(dest, dest - distance, copied);
+            while (copied < length) {
+                const auto count = std::min(copied, length - copied);
+                std::memcpy(dest + copied, dest, count);
+                copied += count;
+            }
+        }
     }
 }
 
@@ -260,7 +285,7 @@ inline ZlibError inflate_codes(BitReader& in, std::vector<std::uint8_t>& out, co
 // dictionary), `data` for the deflate data or a missing trailer, `checksum` for an Adler-32 mismatch, `limit` for
 // output beyond `limit`. Bytes after the Adler-32 trailer are not read.
 inline bool zlib_inflate(std::span<const std::uint8_t> in, std::vector<std::uint8_t>& out,
-                         std::size_t limit = std::size_t(1) << 30, ZlibError* why = nullptr) {
+                         std::size_t limit = std::size_t(1) << 30, ZlibError* why = nullptr, bool bulk = true) {
     out.clear();
     const auto fail = [why](ZlibError reason) {
         if (why) *why = reason;
@@ -284,7 +309,7 @@ inline bool zlib_inflate(std::span<const std::uint8_t> in, std::vector<std::uint
                 if (!reader.byte(x)) return fail(ZlibError::data);
             const unsigned length = b[0] | (b[1] << 8), complement = b[2] | (b[3] << 8);
             if (length != (~complement & 0xffff)) return fail(ZlibError::data);
-            if (out.size() + length > limit) return fail(ZlibError::limit);
+            if (out.size() > limit || length > limit - out.size()) return fail(ZlibError::limit);
             for (unsigned i = 0; i < length; ++i) {
                 std::uint8_t x;
                 if (!reader.byte(x)) return fail(ZlibError::data);
@@ -303,7 +328,7 @@ inline bool zlib_inflate(std::span<const std::uint8_t> in, std::vector<std::uint
                 detail::build_huffman(t.second, lengths, 30);
                 return t;
             }();
-            if (const ZlibError e = detail::inflate_codes(reader, out, tables.first, tables.second, limit); e != ZlibError::none)
+            if (const ZlibError e = detail::inflate_codes(reader, out, tables.first, tables.second, limit, bulk); e != ZlibError::none)
                 return fail(e);
         } else if (type == 2) {  // dynamic Huffman
             const int literal_count = int(reader.bits(5)) + 257, distance_count = int(reader.bits(5)) + 1;
@@ -340,7 +365,7 @@ inline bool zlib_inflate(std::span<const std::uint8_t> in, std::vector<std::uint
             if (!detail::build_huffman(literal, lengths, literal_count) ||
                 !detail::build_huffman(distance, lengths + literal_count, distance_count))
                 return fail(ZlibError::data);
-            if (const ZlibError e = detail::inflate_codes(reader, out, literal, distance, limit); e != ZlibError::none)
+            if (const ZlibError e = detail::inflate_codes(reader, out, literal, distance, limit, bulk); e != ZlibError::none)
                 return fail(e);
         } else {
             return fail(ZlibError::data);
@@ -349,11 +374,25 @@ inline bool zlib_inflate(std::span<const std::uint8_t> in, std::vector<std::uint
     }
     // Adler-32, big-endian, after the deflate data's last whole byte.
     const std::size_t at = 2 + reader.position();
-    if (at + 4 > in.size()) return fail(ZlibError::data);
+    if (at > in.size() || in.size() - at < 4) return fail(ZlibError::data);
     std::uint32_t a = 1, b = 0;
-    for (const std::uint8_t x : out) {
-        a = (a + x) % 65521;
-        b = (b + a) % 65521;
+    if (bulk) {
+        // At most 5,552 bytes of 0xff fit in both 32-bit accumulators between reductions.
+        for (std::span<const std::uint8_t> tail(out); !tail.empty();) {
+            const auto block = tail.first(std::min<std::size_t>(tail.size(), 5552));
+            for (const auto x : block) {
+                a += x;
+                b += a;
+            }
+            a %= 65521;
+            b %= 65521;
+            tail = tail.subspan(block.size());
+        }
+    } else {
+        for (const std::uint8_t x : out) {
+            a = (a + x) % 65521;
+            b = (b + a) % 65521;
+        }
     }
     const std::uint32_t expected = (std::uint32_t(in[at]) << 24) | (std::uint32_t(in[at + 1]) << 16) |
                                    (std::uint32_t(in[at + 2]) << 8) | in[at + 3];
@@ -808,7 +847,8 @@ struct SignatureElement {
 
 struct ShaderEntry {
     std::string name;
-    std::string stage;  // "vs", "ps", "cs", "ms", "gs"
+    std::string spv_file;  // optional "<prefix><spv>" filename when the index key is a hash
+    std::string stage;     // "vs", "ps", "cs", "ms", "gs"
     std::string fssm_sha256;
     std::string fspx_code_sha256;   // an FSPX program (docs/fspx.md): the SHA-256 of its kind-6 bytes
     std::string fspx_state_sha256;  // and of its kind-0 entry (dispatch state)
@@ -819,6 +859,10 @@ struct ShaderEntry {
     // pipeline needs it at or under the device's maxComputeSharedMemorySize (32768 on some drivers).
     std::uint32_t lds_bytes = 0;
     bool uses_code_base = false;
+    bool code_base_known = false;
+    // The index's needs_maintenance8: an image sample takes a texel offset outside a gather (the SPIR-V Offset image
+    // operand), valid only with VK_KHR_maintenance8; a pipeline on a device without it is refused.
+    bool needs_maintenance8 = false;
     bool wave64 = false;
     // The subgroup size the translator assumed (64 for a wave64 shader, 32 otherwise); 0 when the entry says null,
     // as one translated with --wave64-emulate does, or has none.
@@ -826,7 +870,14 @@ struct ShaderEntry {
     // "workgroup" for a shader translated with --wave64-emulate: it uses no subgroup operation and is exact on any
     // subgroup size. Empty for a native translation.
     std::string wave64_exchange;
+    // Wave64 VS/PS/GS only: the translator's partition-invariance tier (index.json `wave64_graphics`; docs/design.md,
+    // "Wave64 graphics"). A and B are exact when the wave is cut into two 32-lane halves, C is not. Empty for other
+    // stages or an index written without the analysis.
+    std::string wave64_graphics;
     bool emulated() const { return wave64_exchange == "workgroup"; }
+    // Mesh shaders: the index's "root_window" is {"sgpr": 16, "dword": 8}, so the module reads its root arguments
+    // from the graphics window (push dword 8 = root dword 0, D3D-448 follow-up). False for one translated before it.
+    bool graphics_root_window = false;
     std::vector<SignatureElement> input_signature;  // vertex shaders: what the input layout must feed
     std::vector<std::uint32_t> inputs;              // pixel shaders: input locations declared
     std::vector<std::uint32_t> outputs;             // pixel/vertex shaders: output locations written
@@ -835,24 +886,155 @@ struct ShaderEntry {
     // The S#s the shader builds from immediates (the index's literal_samplers): no heap slot names them, so a
     // pipeline that uses the shader registers them in the bindless set itself (docs/design.md, Literal samplers).
     std::vector<std::array<std::uint32_t, 4>> literal_samplers;
+    // Optional SPIR-V SpecId base for literal_samplers (index.json `literal_sampler_spec_base`). Absent when the
+    // shader was translated without literal-sampler specialization constants.
+    std::optional<std::uint32_t> literal_sampler_spec_base;
+    // Whether the shader performs coherent (glc/dlc) buffer/global loads (index.json `reads_glc_buffer`). False when
+    // absent (older shader packs).
+    bool reads_glc_buffer = false;
+    // Whether the shader can write buffer/global/flat memory (index.json `writes_buffer`). Defaults to true when
+    // absent so older shader packs conservatively keep full mirror write-back.
+    bool has_writes_buffer = false;
+    bool writes_buffer = true;
+    // Optional descriptor slot list written by buffer stores (index.json `buffer_write_slots`: array of ints or
+    // `"dynamic"`).
+    bool buffer_write_slots_dynamic = false;
+    std::vector<std::uint32_t> buffer_write_slots;
     // Mesh shaders: the output array sizes the SPIR-V declares (OutputVertices / OutputPrimitivesEXT), checked
     // against the device's maxMeshOutputVertices / maxMeshOutputPrimitives when a pipeline is created. 0: not given.
     std::uint32_t max_vertices = 0;
     std::uint32_t max_primitives = 0;
+    // Set when the module requires VK_EXT_shader_image_atomic_int64 (index.json "features" names
+    // "shaderImageInt64Atomics" or "bindings" includes set-0 binding 29).
+    bool uses_image_int64_atomics = false;
+};
+
+// Which descriptor-table hash finalizer the loaded modules probe with (descriptor_table.h). Each module's index.json
+// meta may carry `"descriptor_hash": "fnv1a_fmix32"`; an absent key means the old bare `"fnv1a"`. The runtime has one
+// table for all shaders, so it counts the kinds over every loaded module (the root index and each sub-index) and picks
+// the majority; a mixed library still works, because the minority's lookups simply miss to index 0.
+struct DescriptorHashCensus {
+    std::size_t fnv1a = 0;
+    std::size_t fnv1a_fmix32 = 0;
+    std::size_t total() const { return fnv1a + fnv1a_fmix32; }
+};
+
+// The kind most modules declare. A tie (or no modules) is fnv1a, the behaviour before the marker existed.
+inline DescriptorHashKind majority_descriptor_hash_kind(const DescriptorHashCensus& census) {
+    return census.fnv1a_fmix32 > census.fnv1a ? DescriptorHashKind::fnv1a_fmix32 : DescriptorHashKind::fnv1a;
+}
+
+// Which descriptor-table entry layout the loaded modules read (descriptor_table.h, tools/rdna2spirv.py
+// --descriptor-table). A module whose meta carries `"descriptor_table": "tagged"` also reads the kind word next to
+// each index and uses it to tell which array an index belongs to; an absent key is the old plain layout, which reads
+// only the index. The runtime fills the kind word for a tagged table and leaves it alone for a plain one, so a
+// library translated before the marker (or with --descriptor-table plain) behaves exactly as it did.
+enum class DescriptorTableLayout : std::uint8_t { plain = 0, tagged = 1 };
+
+inline constexpr const char* descriptor_table_layout_name(DescriptorTableLayout layout) {
+    return layout == DescriptorTableLayout::tagged ? "tagged" : "plain";
+}
+
+struct DescriptorTableCensus {
+    std::size_t plain = 0;
+    std::size_t tagged = 0;
+    std::size_t total() const { return plain + tagged; }
+};
+
+// The tagged layout when any module reads it. The kind word is additive: a tagged module reads it and a plain
+// module ignores it (it reads the index at the same place), so one tagged module in the corpus needs the tagged
+// layout, however many plain ones there are. Counting entries would let a merged or partial index whose plain
+// modules outnumber the tagged ones hand every tagged module an all-zero kind, and every image of another
+// dimension would then fall back. No tagged module is the old plain layout.
+inline DescriptorTableLayout majority_descriptor_table_layout(const DescriptorTableCensus& census) {
+    return census.tagged > 0 ? DescriptorTableLayout::tagged : DescriptorTableLayout::plain;
+}
+
+// Which modules read a T#'s bindless index from its dword 6 (gfx10_descriptors.h, tsharp_index_word; tools/rdna2spirv.py
+// TSHARP_INDEX): index.json meta `"tsharp_index": "dword6"`. Such a module takes the index of a T# it loaded from a
+// heap from that word and nothing else, so the layer must write it into every heap it keeps; a module translated
+// before has no key and finds its T#s by their words in the hash table, which the written word changes (the copy's
+// dword 6 is no longer the title's). The device writes the word when any module reads it, and says so when modules
+// of both kinds are loaded: the older ones then miss the T#s of the heaps and read the fallback, so a library is to be
+// translated by one translator.
+struct TsharpIndexCensus {
+    std::size_t dword6 = 0;
+    std::size_t none = 0;
+    std::size_t total() const { return dword6 + none; }
+};
+
+// LEONIDA_DESCRIPTOR_TABLE=plain|tagged overrides the modules' vote. False when `value` is null, empty or not one
+// of the two layouts (an unrecognised value is ignored rather than failing startup).
+inline bool descriptor_table_layout_from_env(const char* value, DescriptorTableLayout* layout) {
+    if (!value || !*value) return false;
+    if (std::strcmp(value, "tagged") == 0) {
+        if (layout) *layout = DescriptorTableLayout::tagged;
+        return true;
+    }
+    if (std::strcmp(value, "plain") == 0) {
+        if (layout) *layout = DescriptorTableLayout::plain;
+        return true;
+    }
+    return false;
+}
+
+// LEONIDA_DESCRIPTOR_HASH=fnv1a|fnv1a_fmix32 overrides the modules' majority. False when `value` is null, empty or not
+// one of the two kinds (an unrecognised value is ignored rather than failing startup).
+inline bool descriptor_hash_kind_from_env(const char* value, DescriptorHashKind* kind) {
+    if (!value || !*value) return false;
+    if (std::strcmp(value, "fnv1a_fmix32") == 0) {
+        if (kind) *kind = DescriptorHashKind::fnv1a_fmix32;
+        return true;
+    }
+    if (std::strcmp(value, "fnv1a") == 0) {
+        if (kind) *kind = DescriptorHashKind::fnv1a;
+        return true;
+    }
+    return false;
+}
+
+// How the loaded modules read a buffer V#'s 48-bit base (docs/design.md, "Heap-relative buffer device addresses"): a
+// module translated since the marker sign-extends it (index.json meta `"vsharp_base_sign_extended": true`), so a base
+// may name a buffer on either side of heap_base, within 2^47; an older module zero-extends it, so only a positive
+// offset below 2^48 reaches the right address. One zero-extending module is enough to forbid a negative offset: the
+// runtime has one heap_base and one V# encoding for every shader.
+struct VsharpBaseCensus {
+    std::size_t sign_extended = 0;
+    std::size_t zero_extended = 0;
+    std::size_t total() const { return sign_extended + zero_extended; }
+    // Every loaded module reads the base sign-extended (true with none loaded: nothing reads it the old way).
+    bool signed_offsets() const { return zero_extended == 0; }
+};
+
+// Whether every loaded module declared `"writes_buffer"` in its index.json metadata. Passive write-back gating is
+// enabled only when at least one module is loaded and none omits the key, preserving conservative write-back for
+// older shader packs and shader-less tests.
+struct WritesBufferCensus {
+    std::size_t present = 0;
+    std::size_t missing = 0;
+    std::size_t total() const { return present + missing; }
+    bool all_present() const { return present > 0 && missing == 0; }
 };
 
 class ShaderLibrary {
 public:
-    // Reads <dir>/index.json, then the indexes of the programs make_game.py translates from the package's DLLs, each
-    // when it is there:
+    // Reads <dir>/index.json, then the indexes of the programs make_game.py translates from the package's DLLs and the
+    // game executable, each when it is there:
     //   - <dir>/fspx/index.json, the FidelityFX DLL's FSPX programs, entries named "fspx/<name>" (docs/fspx.md);
+    //   - <dir>/fspx_compute/index.json, the compute programs from shaders.rpf's pipeline library;
+    //   - <dir>/fspx_gfx/index.json, the graphics programs from the same library;
     //   - <dir>/bvh/index.json, XboxBvhBuilder.dll's FSSM programs, entries named "bvh/<name>" and found by
     //     fssm_sha256 like the game's own shaders (docs/embedded_shaders.md);
+    //   - <dir>/exe/index.json, game_scarlett_master.exe's own DXBC containers, entries named "exe/<name>" and found
+    //     the same way (docs/embedded_shaders.md, "Retail executable");
     //   - <dir>/library/index.json, the compute programs of the pipeline library in shaders.rpf, which the executable
     //     creates with slot 67; entries named "library/<name>" and found by fspx_code_sha256 and fspx_state_sha256
     //     like the FSPX ones (docs/shader_library.md).
-    // Entries with neither fssm_sha256 nor fspx_code_sha256 cannot be found by content and are skipped. Both folders
-    // are optional: a missing or unreadable index there leaves the main one, and the other folder's, loaded.
+    // fspx_compute/ and library/ are two builds of the same slot-67 programs (make_game.py's library_shaders() writes
+    // library/; fspx_compute/ is the set translated from every console-path miss): both go into the same FSPX lookup
+    // by kind-6 and kind-0 SHA-256, and fspx_compute/ is read first, so its entry is the one found when both hold a
+    // program. Entries with neither fssm_sha256 nor fspx_code_sha256 cannot be found by content and are skipped. The
+    // sub-indexes are optional: a missing or unreadable index there leaves the main one and the other folders loaded.
     bool load(const std::filesystem::path& dir, std::string* error = nullptr) {
         const auto fail = [&](const std::string& why) {
             if (error) *error = why;
@@ -870,7 +1052,7 @@ public:
         } catch (...) {
             return fail("index.json could not be read");
         }
-        for (const char* sub_folder : {"fspx", "bvh", "library"}) {
+        for (const char* sub_folder : {"fspx", "fspx_compute", "fspx_gfx", "bvh", "exe", "library"}) {
             try {
                 const auto ignore = [](const std::string&) { return false; };
                 const std::filesystem::path sub = folder / sub_folder;
@@ -882,17 +1064,72 @@ public:
         return true;
     }
 
+    // Loads only the optional FSPX sub-indexes (<dir>/fspx/index.json and <dir>/fspx_gfx/index.json) without parsing
+    // the 26,565-entry main index.json, for fast stage/hash lookups in the Xbox device proxy.
+    bool load_fspx_only(const std::filesystem::path& dir) {
+        dir_ = dir;
+        entries_.clear();
+        fspx_entries_.clear();
+        count_ = 0;
+        fspx_count_ = 0;
+        fspx_compute_count_ = 0;
+        fspx_gfx_count_ = 0;
+        bvh_count_ = 0;
+        exe_count_ = 0;
+        descriptor_hash_census_ = {};
+        descriptor_table_census_ = {};
+        tsharp_index_census_ = {};
+        vsharp_base_census_ = {};
+        writes_buffer_census_ = {};
+        for (const char* folder : {"fspx", "fspx_gfx"}) {
+            try {
+                const auto ignore = [](const std::string&) { return false; };
+                const std::filesystem::path sub = dir / folder;
+                if (std::ifstream(sub / "index.json", std::ios::binary))
+                    load_index(sub, std::string(folder) + "/", ignore);
+            } catch (...) {
+            }
+        }
+        return (fspx_count_ + fspx_gfx_count_) > 0;
+    }
+
     bool loaded() const { return !dir_.empty(); }
     // The folder load() read, made absolute; empty before.
     const std::filesystem::path& directory() const { return dir_; }
     std::size_t size() const { return count_; }
+    // The descriptor-hash kinds the loaded modules declare, and the kind the majority of them probe with (fnv1a when
+    // they tie or none declares one). The device takes this once, before its descriptor table's first insert, unless
+    // LEONIDA_DESCRIPTOR_HASH names a kind.
+    const DescriptorHashCensus& descriptor_hash_census() const { return descriptor_hash_census_; }
+    DescriptorHashKind descriptor_hash_kind() const { return majority_descriptor_hash_kind(descriptor_hash_census_); }
+    // The entry layouts the loaded modules read, and the layout to use: tagged as soon as one module reads the kind
+    // word (it is additive, see majority_descriptor_table_layout), plain when none does. The device takes this once,
+    // before its descriptor table's first insert, unless LEONIDA_DESCRIPTOR_TABLE names a layout.
+    const DescriptorTableCensus& descriptor_table_census() const { return descriptor_table_census_; }
+    DescriptorTableLayout descriptor_table_layout() const {
+        return majority_descriptor_table_layout(descriptor_table_census_);
+    }
+    // The modules that read a T#'s index from its dword 6 (TsharpIndexCensus) and those that do not.
+    const TsharpIndexCensus& tsharp_index_census() const { return tsharp_index_census_; }
+    // How the loaded modules read a V#'s 48-bit base: the device names buffers below heap_base (negative offsets) only
+    // when every one of them sign-extends it.
+    const VsharpBaseCensus& vsharp_base_census() const { return vsharp_base_census_; }
+    // Whether every loaded module declared `"writes_buffer"` in its index.json metadata.
+    const WritesBufferCensus& writes_buffer_census() const { return writes_buffer_census_; }
+    bool all_have_writes_buffer_meta() const { return writes_buffer_census_.all_present(); }
     // Entries loaded from <dir>/fspx/index.json and <dir>/library/index.json. A corpus of RPF containers never
     // reaches these: their programs come from FidelityFX DLLs and the pipeline library, so callers comparing reached
     // entries with size() must leave them out.
     std::size_t fspx_size() const { return fspx_count_; }
+    std::size_t fspx_compute_size() const { return fspx_compute_count_; }
+    // Entries loaded from <dir>/fspx_gfx/index.json (graphics FSPX programs from shaders.rpf's pipeline library).
+    std::size_t fspx_gfx_size() const { return fspx_gfx_count_; }
     // Entries loaded from <dir>/bvh/index.json. No RPF container reaches these either: XboxBvhBuilder.dll passes
     // their containers itself.
     std::size_t bvh_size() const { return bvh_count_; }
+    // Entries loaded from <dir>/exe/index.json: game_scarlett_master.exe's inline containers, which no shader
+    // archive holds.
+    std::size_t exe_size() const { return exe_count_; }
 
     // The first entry for this program. Two containers can hold the same FSSM program with different input
     // signatures; `candidates` returns all of them.
@@ -908,6 +1145,15 @@ public:
     // The entries of an FSPX program, by the SHA-256 of its kind-6 bytes (fspx_code_sha256).
     std::vector<const ShaderEntry*> fspx_candidates(std::string_view stage, std::string_view fspx_code_sha256) const {
         return lookup(fspx_entries_, stage, fspx_code_sha256);
+    }
+
+    // Finds an FSPX program by its kind-6 SHA-256 across all stages so the stage comes from the index entry itself.
+    const ShaderEntry* find_fspx_by_code(std::string_view fspx_code_sha256) const {
+        for (std::string_view st : {"vs", "ps", "ms", "gs", "cs"}) {
+            const auto all = fspx_candidates(st, fspx_code_sha256);
+            if (!all.empty()) return all.front();
+        }
+        return nullptr;
     }
 
     // The entries for a program compute_program() found, by the key of its kind (docs/fspx.md, "Build and run-time
@@ -933,7 +1179,9 @@ public:
             const auto first = spirv(*all.front());
             const auto runtime_metadata = [](const ShaderEntry& e) {
                 return std::tie(e.binding_count, e.push_constant_bytes, e.local_size, e.lds_bytes, e.uses_code_base,
-                                e.wave64, e.subgroup_size, e.wave64_exchange, e.literal_samplers);
+                                e.wave64, e.subgroup_size, e.wave64_exchange, e.literal_samplers,
+                                e.literal_sampler_spec_base, e.reads_glc_buffer, e.has_writes_buffer, e.writes_buffer,
+                                e.buffer_write_slots_dynamic, e.buffer_write_slots, e.uses_image_int64_atomics);
             };
             for (std::size_t i = 1; i < all.size(); ++i) {
                 if (first.empty() || runtime_metadata(*all[i]) != runtime_metadata(*all.front()) ||
@@ -946,15 +1194,62 @@ public:
         return all;
     }
 
-    // The module's words, or empty when <dir>/<name>.spv is missing or not SPIR-V.
-    std::vector<std::uint32_t> spirv(const ShaderEntry& entry) const {
+    // The module's file: <dir>/<name>.spv, or the index's spv file name when that one is missing.
+    std::filesystem::path spirv_file(const ShaderEntry& entry) const {
+        std::error_code ec;
         auto path = dir_;
         path += "/" + entry.name + ".spv";
-        std::ifstream file(path, std::ios::binary | std::ios::ate);
+        if (!std::filesystem::exists(path, ec) && !entry.spv_file.empty()) {
+            auto alt = dir_;
+            alt += "/" + entry.spv_file;
+            return alt;
+        }
+        return path;
+    }
+
+    // The size of the module's file in bytes, or 0 when it is missing: what spirv() would read, without reading it.
+    std::size_t spirv_bytes(const ShaderEntry& entry) const {
+        std::error_code ec;
+        auto size = std::filesystem::file_size(module_path(entry.name + ".spv"), ec);
+        if (ec && !entry.spv_file.empty()) size = std::filesystem::file_size(module_path(entry.spv_file), ec);
+        return ec ? 0 : static_cast<std::size_t>(size);
+    }
+
+    // Every entry of `stage` once, in name order, from every index (an entry reachable both by its FSSM and its FSPX
+    // hash is one entry). gta6rt --precompile-pipelines builds them all.
+    std::vector<const ShaderEntry*> stage_entries(std::string_view stage) const {
+        std::map<std::pair<std::string_view, std::string_view>, const ShaderEntry*> unique;
+        for (const Entries* map : {&entries_, &fspx_entries_})
+            for (const auto& [key, list] : *map)
+                for (const ShaderEntry& e : list)
+                    if (e.stage == stage) unique.emplace(std::pair<std::string_view, std::string_view>{e.name, e.spv_file}, &e);
+        std::vector<const ShaderEntry*> out;
+        out.reserve(unique.size());
+        for (const auto& [key, e] : unique) out.push_back(e);
+        return out;
+    }
+
+    // The module's words, or empty when <dir>/<name>.spv is missing or not SPIR-V.
+    std::vector<std::uint32_t> spirv(const ShaderEntry& entry) const {
+        std::ifstream file(module_path(entry.name + ".spv"), std::ios::binary | std::ios::ate);
+        if (!file && !entry.spv_file.empty()) file.open(module_path(entry.spv_file), std::ios::binary | std::ios::ate);
         return read_spirv_words(file, file.tellg());
     }
 
 private:
+    std::filesystem::path module_path(std::string_view filename) const {
+        // Index strings are UTF-8, including the optional explicit SPIR-V filename.
+        try {
+            std::u8string suffix = u8"/";
+            suffix.append(filename.begin(), filename.end());
+            auto path = dir_;
+            path += suffix;
+            return path;
+        } catch (const std::system_error&) {
+            return {};  // a filename the host cannot decode is an unavailable module
+        }
+    }
+
     // A non-negative integer field, or 0 when it is missing, not a number or out of range.
     static std::uint32_t u32(const Json* value) {
         if (!value || value->kind != Json::Kind::number) return 0;
@@ -982,12 +1277,22 @@ private:
     template<typename Fail>
     bool load_index(const std::filesystem::path& dir, const std::string& prefix, Fail&& fail) {
         const auto index = dir / "index.json";
-        std::ifstream file(index, std::ios::binary);
+#ifdef _WIN32
+        auto* handle = _wfsopen(index.c_str(), L"rb", _SH_DENYNO);
+#else
+        auto* handle = std::fopen(index.c_str(), "rb");
+#endif
+        const auto close = [](std::FILE* f) { std::fclose(f); };
+        std::unique_ptr<std::FILE, decltype(close)> file(handle, close);
         if (!file) {
             const auto path = index.u8string();
             return fail("cannot open " + std::string(path.begin(), path.end()));
         }
-        const std::string text((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+        std::string text;
+        char block[16 * 1024];
+        while (const auto count = std::fread(block, 1, sizeof block, file.get()))
+            text.append(block, count);
+        if (std::ferror(file.get())) return fail("index.json could not be read");
         constexpr std::string_view utf8_bom = "\xef\xbb\xbf";
         std::string_view json(text);
         if (json.starts_with(utf8_bom)) json.remove_prefix(utf8_bom.size());
@@ -999,7 +1304,15 @@ private:
             fspx_entries_.clear();
             count_ = 0;
             fspx_count_ = 0;
+            fspx_compute_count_ = 0;
+            fspx_gfx_count_ = 0;
             bvh_count_ = 0;
+            exe_count_ = 0;
+            descriptor_hash_census_ = {};
+            descriptor_table_census_ = {};
+            tsharp_index_census_ = {};
+            vsharp_base_census_ = {};
+            writes_buffer_census_ = {};
         }
         for (const auto& [name, meta] : root.object) {
             const Json* hash = meta.find("fssm_sha256");
@@ -1010,22 +1323,49 @@ private:
             if ((!by_fssm && !by_fspx) || !stage || stage->kind != Json::Kind::string) continue;
             ShaderEntry e;
             e.name = prefix + name;
+            if (const Json* spv = meta.find("spv"); spv && spv->kind == Json::Kind::string && !spv->string.empty())
+                e.spv_file = prefix + spv->string;
             e.stage = stage->string;
             if (by_fssm) e.fssm_sha256 = hash->string;
             if (by_fspx) e.fspx_code_sha256 = code_hash->string;
             if (const Json* s = meta.find("fspx_state_sha256"); s && s->kind == Json::Kind::string)
                 e.fspx_state_sha256 = s->string;
-            if (const Json* b = meta.find("bindings"); b && b->kind == Json::Kind::array) e.binding_count = b->array.size();
+            if (const Json* b = meta.find("bindings"); b && b->kind == Json::Kind::array) {
+                e.binding_count = b->array.size();
+                for (const Json& item : b->array)
+                    if (item.kind == Json::Kind::number && u32(&item) == 29u) e.uses_image_int64_atomics = true;
+            }
+            if (const Json* feats = meta.find("features"); feats && feats->kind == Json::Kind::array) {
+                for (const Json& item : feats->array)
+                    if (item.kind == Json::Kind::string && item.string == "shaderImageInt64Atomics")
+                        e.uses_image_int64_atomics = true;
+            }
             e.push_constant_bytes = u32(meta.find("push_constant_bytes"));
             e.lds_bytes = u32(meta.find("lds_bytes"));
             if (const Json* l = meta.find("local_size"); l && l->kind == Json::Kind::array)
                 for (std::size_t i = 0; i < l->array.size() && i < 3; ++i) e.local_size[i] = u32(&l->array[i]);
-            if (const Json* c = meta.find("uses_code_base"); c && c->kind == Json::Kind::boolean) e.uses_code_base = c->boolean;
+            // The paired FSPX translator emits uses_code_base only when true. Older
+            // key-only indexes have no such contract; retain their program bytes.
+            e.code_base_known = !e.fspx_state_sha256.empty();
+            if (const Json* c = meta.find("uses_code_base"); c && c->kind == Json::Kind::boolean) {
+                e.uses_code_base = c->boolean;
+                e.code_base_known = true;
+            }
+            if (const Json* m = meta.find("needs_maintenance8"); m && m->kind == Json::Kind::boolean)
+                e.needs_maintenance8 = m->boolean;
             if (const Json* w = meta.find("wave64"); w && w->kind == Json::Kind::boolean) e.wave64 = w->boolean;
             if (const Json* g = meta.find("subgroup_size"); g && g->kind == Json::Kind::number)
                 e.subgroup_size = u32(g);
             if (const Json* x = meta.find("wave64_exchange"); x && x->kind == Json::Kind::string)
                 e.wave64_exchange = x->string;
+            if (const Json* r = meta.find("root_window"); r && r->kind == Json::Kind::object) {
+                const Json* sgpr = r->find("sgpr");
+                const Json* dword = r->find("dword");
+                e.graphics_root_window = sgpr && dword && sgpr->kind == Json::Kind::number &&
+                                         dword->kind == Json::Kind::number && u32(sgpr) == 16 && u32(dword) == 8;
+            }
+            if (const Json* wg = meta.find("wave64_graphics"); wg && wg->kind == Json::Kind::string)
+                e.wave64_graphics = wg->string;
             if (const Json* s = meta.find("input_signature"); s && s->kind == Json::Kind::array) {
                 for (const Json& item : s->array) {
                     SignatureElement element;
@@ -1045,9 +1385,20 @@ private:
             if (const Json* fh = meta.find("f16_halves"); fh && fh->kind == Json::Kind::object) {
                 for (const auto& [key, val] : fh->object) {
                     if (key.empty() || val.kind != Json::Kind::array || val.array.size() != 2) continue;
-                    char* end = nullptr;
-                    const unsigned long param = std::strtoul(key.c_str(), &end, 10);
-                    if (!end || *end != '\0') continue;
+                    std::uint64_t param = 0;
+                    bool ok = true;
+                    for (const char c : key) {
+                        if (c < '0' || c > '9') {
+                            ok = false;
+                            break;
+                        }
+                        param = param * 10u + std::uint64_t(c - '0');
+                        if (param > UINT32_MAX) {
+                            ok = false;
+                            break;
+                        }
+                    }
+                    if (!ok) continue;
                     e.f16_halves[std::uint32_t(param)] = {u32(&val.array[0]), u32(&val.array[1])};
                 }
             }
@@ -1059,12 +1410,60 @@ private:
                     e.literal_samplers.push_back(words);
                 }
             }
+            if (const Json* lsb = meta.find("literal_sampler_spec_base");
+                lsb && lsb->kind == Json::Kind::number && lsb->number >= 0 && lsb->number <= 4294967295.0)
+                e.literal_sampler_spec_base = u32(lsb);
+            if (const Json* glc = meta.find("reads_glc_buffer"); glc && glc->kind == Json::Kind::boolean)
+                e.reads_glc_buffer = glc->boolean;
+            if (const Json* wb = meta.find("writes_buffer"); wb && wb->kind == Json::Kind::boolean) {
+                e.has_writes_buffer = true;
+                e.writes_buffer = wb->boolean;
+                ++writes_buffer_census_.present;
+            } else {
+                ++writes_buffer_census_.missing;
+            }
+            if (const Json* bws = meta.find("buffer_write_slots")) {
+                if (bws->kind == Json::Kind::string && bws->string == "dynamic") {
+                    e.buffer_write_slots_dynamic = true;
+                } else if (bws->kind == Json::Kind::array) {
+                    for (const Json& item : bws->array)
+                        if (item.kind == Json::Kind::number && item.number >= 0 && item.number <= 4294967295.0)
+                            e.buffer_write_slots.push_back(u32(&item));
+                }
+            }
             e.max_vertices = u32(meta.find("max_vertices"));
             e.max_primitives = u32(meta.find("max_primitives"));
+            // Which finalizer this module's shader probes the descriptor table with (descriptor_table.h). Absent, or not
+            // a kind this runtime knows, is the old bare FNV-1a.
+            if (const Json* dh = meta.find("descriptor_hash");
+                dh && dh->kind == Json::Kind::string && dh->string == "fnv1a_fmix32")
+                ++descriptor_hash_census_.fnv1a_fmix32;
+            else
+                ++descriptor_hash_census_.fnv1a;
+            // Which entry layout this module reads (descriptor_table.h). Absent, or not a layout this runtime knows,
+            // is the old plain one.
+            if (const Json* dt = meta.find("descriptor_table");
+                dt && dt->kind == Json::Kind::string && dt->string == "tagged")
+                ++descriptor_table_census_.tagged;
+            else
+                ++descriptor_table_census_.plain;
+            // Whether this module reads a T#'s index from its dword 6 (TsharpIndexCensus). Absent is the hash lookup.
+            if (const Json* ti = meta.find("tsharp_index"); ti && ti->kind == Json::Kind::string && ti->string == "dword6")
+                ++tsharp_index_census_.dword6;
+            else
+                ++tsharp_index_census_.none;
+            // How this module reads a V#'s 48-bit base (VsharpBaseCensus). Absent is the old zero extension.
+            if (const Json* sx = meta.find("vsharp_base_sign_extended"); sx && sx->kind == Json::Kind::boolean && sx->boolean)
+                ++vsharp_base_census_.sign_extended;
+            else
+                ++vsharp_base_census_.zero_extended;
             if (by_fspx) fspx_entries_[{e.stage, e.fspx_code_sha256}].push_back(e);
             if (by_fssm) entries_[{e.stage, e.fssm_sha256}].push_back(std::move(e));
             if (by_fspx && (prefix == "fspx/" || prefix == "library/")) ++fspx_count_;
+            if (by_fspx && prefix == "fspx_compute/") ++fspx_compute_count_;
+            if (by_fspx && prefix == "fspx_gfx/") ++fspx_gfx_count_;
             if (prefix == "bvh/") ++bvh_count_;
+            if (prefix == "exe/") ++exe_count_;
             ++count_;
         }
         return true;
@@ -1073,10 +1472,18 @@ private:
     std::filesystem::path dir_;
     std::size_t count_ = 0;
     std::size_t fspx_count_ = 0;
+    std::size_t fspx_compute_count_ = 0;
+    std::size_t fspx_gfx_count_ = 0;
     std::size_t bvh_count_ = 0;
+    std::size_t exe_count_ = 0;
     // Entries by (stage, fssm_sha256) and by (stage, fspx_code_sha256), in index order.
     Entries entries_;
     Entries fspx_entries_;
+    DescriptorHashCensus descriptor_hash_census_;
+    DescriptorTableCensus descriptor_table_census_;
+    TsharpIndexCensus tsharp_index_census_;
+    VsharpBaseCensus vsharp_base_census_;
+    WritesBufferCensus writes_buffer_census_;
 };
 
 } // namespace leonida

@@ -10,7 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import MagicMock, patch
+from unittest.mock import ANY, MagicMock, patch
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
@@ -286,7 +286,7 @@ class StageValidationAndSequencingTest(unittest.TestCase):
         self.assertIsNotNone(manager.assets.call_args.kwargs["dump_jobs"])
         manager.runtime.assert_called_once_with(
             os.path.abspath(self.game_dir), os.path.abspath(self.out_dir), unittest.mock.ANY, None,
-            unittest.mock.ANY, work=os.path.abspath(self.work_dir))
+            unittest.mock.ANY, work=os.path.abspath(self.work_dir), sdl3=True)
         manager.pipelines.assert_called_once_with(
             os.path.abspath(self.work_dir), os.path.abspath(self.out_dir), unittest.mock.ANY,
             runtime_build=None)
@@ -309,7 +309,7 @@ class StageValidationAndSequencingTest(unittest.TestCase):
                         with patch("make_game.shaders") as mock_shaders:
                             ret = make_game.main()
                             self.assertEqual(ret, 0)
-                            mock_check.assert_called_once_with(os.path.abspath(self.game_dir), False)
+                            mock_check.assert_called_once_with(os.path.abspath(self.game_dir), False, jobs=ANY)
                             mock_preflight.assert_not_called()
                             mock_shaders.assert_not_called()
 
@@ -365,13 +365,15 @@ class JobsHandlingTest(unittest.TestCase):
                                         patch("make_game.runtime_gpu_per_vertex", return_value=None), \
                                         patch("make_game.runtime_gpu_barycentric_fallback", return_value=None), \
                                         patch("make_game.runtime_gpu_max_push_constants", return_value=None), \
-                                        patch("make_game.runtime_gpu_mesh_draws_crash", return_value=None):
+                                        patch("make_game.runtime_gpu_mesh_draws_crash", return_value=None), \
+                                        patch("make_game.runtime_gpu_integer_dot_product", return_value=None), \
+                                        patch("make_game.runtime_gpu_denorm_ftz_f32", return_value=None):
                                     ret = make_game.main()
                                     self.assertEqual(ret, 0)
                                     probe.assert_called_once_with("auto", mesh_compute=False)
                                     mock_preflight.assert_called_once_with(
                                         ["shaders"], os.path.abspath(work), False, None,
-                                        emulate=True, keep_emulated=True, fallbacks=(), jobs=6)
+                                        emulate=True, keep_emulated=True, fallbacks=(), jobs=6, overlap=True)
                                     mock_shaders.assert_called_once_with(os.path.abspath(game), os.path.abspath(work), 6,
                                                                          emulate=True, keep_emulated=True, fallbacks=())
 

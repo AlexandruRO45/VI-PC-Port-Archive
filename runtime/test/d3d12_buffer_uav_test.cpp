@@ -161,7 +161,7 @@ int run_shaders(vktest::Device& d, const std::filesystem::path& root_dir, unsign
     EXPECT(SUCCEEDED(rt::d3d12::create_vulkan_device(info, IID_PPV_ARGS(&inner))));
     Ref<ID3D12Device> device;
     EXPECT(SUCCEEDED(rt::d3d12_xs::create_device_proxy(inner, __uuidof(ID3D12Device),
-                                                       reinterpret_cast<void**>(&device.p))));
+                                                       reinterpret_cast<void**>(&device.p), /*console_lists=*/false)));
     rt::d3d12::set_device_outer(inner, device.p);
     EXPECT(rt::d3d12::bindless_set(device.p) != VK_NULL_HANDLE);
 
@@ -252,13 +252,13 @@ int run_shaders(vktest::Device& d, const std::filesystem::path& root_dir, unsign
     EXPECT(expect_typed(5, out5, 21, 4, lanes, 0));                  // 32_SINT
     {
         const Vsharp v = vsharp(at(6)), c = vsharp(at(6), 4);
-        EXPECT(v.address == buf[records]->GetGPUVirtualAddress() && v.stride == 8 && v.records == lanes && v.format == 0 &&
-               v.oob == 0);
+        EXPECT(v.address == buf[records]->GetGPUVirtualAddress() && v.stride == 8 && v.records == lanes &&
+               v.format == 20 && v.oob == 0);
         EXPECT(c.address == buf[counter]->GetGPUVirtualAddress() + counter_offset && c.stride == 0 && c.records == 4 &&
-               c.format == 0 && c.oob == 3);
+               c.format == 20 && c.oob == 3);
         const Vsharp r = vsharp(at(7));
         EXPECT(r.address == buf[consumed_out]->GetGPUVirtualAddress() && r.stride == 0 && r.records == consumed * 8 &&
-               r.oob == 3);
+               r.format == 20 && r.oob == 3);
         // A view with no counter leaves the slot's upper half zero.
         const Vsharp none = vsharp(at(7), 4);
         EXPECT(!none.address && !none.records);
