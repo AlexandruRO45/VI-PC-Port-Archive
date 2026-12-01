@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T01:46:41Z",
+  "generated_at": "2026-12-01T01:52:14Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 539,
-    "needing_tests": 211,
-    "ready_to_merge": 33,
-    "llm_cached": 211,
-    "llm_calls_this_run": 1
+    "needing_tests": 210,
+    "ready_to_merge": 34,
+    "llm_cached": 210,
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -174,40 +174,6 @@
         "Diff is truncated mid-test (\"asse\"), so the test bodies are incomplete in this copy.",
         "reserve(Some(at)) can leak a placeholder when the address is taken and the returned pointer differs from the requested one.",
         "Module is unused (dead_code allowed), so runtime risk is low but the unsafe Send/Sync impls and placeholder APIs are untested in-game."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1552,
-      "title": "D3D12.X: XCL_BACKGROUND_COMPILES=0 stops the driver's second compiles",
-      "url": "https://github.com/xcl-dev/xcl/pull/1552",
-      "author": "Digit4w",
-      "base": "main",
-      "head_sha": "9367bf02fdc9b5342a1ab22235e67bc72a4890b6",
-      "updated_at": "2026-12-01T00:40:39Z",
-      "goal": true,
-      "gpu_targets": [
-        "nvidia"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:shaders",
-        "area:tests"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "brainhay5"
-      ],
-      "disagrees": false,
-      "testing_hint": "With XCL_BACKGROUND_COMPILES=0 on an NVIDIA device, confirm the log line appears and the second background compile is gone. Unset, confirm behavior is unchanged, and check that a refusal logs its reason.",
-      "red_flags": [
-        "The switch applies to any vendor's adapter, but the rationale is NVIDIA-specific and no vendor gate is present.",
-        "The doc comment cites timings (98 s, 198 s) with no source or measurement attached.",
-        "Developer Mode is inferred from DXGI_ERROR_SDK_COMPONENT_MISSING alone; other refusal codes are not checked."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -1559,7 +1525,7 @@
       "author": "BBareth",
       "base": "main",
       "head_sha": "3cf3ebb4cc27f82e5499835427c8229dda988cdb",
-      "updated_at": "2026-11-30T22:48:19Z",
+      "updated_at": "2026-12-01T01:50:27Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -2088,7 +2054,7 @@
       "author": "Foniass",
       "base": "main",
       "head_sha": "39f4df5416a4bb108ac1fb1fe708b292f590ac4d",
-      "updated_at": "2026-11-30T23:07:43Z",
+      "updated_at": "2026-12-01T01:45:58Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -6588,6 +6554,16 @@
       "checked_by": [
         "BBareth",
         "Elytes"
+      ]
+    },
+    {
+      "number": 1552,
+      "title": "D3D12.X: XCL_BACKGROUND_COMPILES=0 stops the driver's second compiles",
+      "url": "https://github.com/xcl-dev/xcl/pull/1552",
+      "head_sha": "9367bf02fdc9b5342a1ab22235e67bc72a4890b6",
+      "checked_by": [
+        "Parakeet-Wheat",
+        "brainhay5"
       ]
     },
     {
