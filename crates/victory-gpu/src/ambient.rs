@@ -774,6 +774,60 @@ pub(crate) fn note_miss(note: MissNote) {
     );
 }
 
+/// By the title's program followed (resolve, radiance, air, miss): how often
+/// the stand-in recorded its passes after it, how often it left the title's
+/// output as it was because no frame's light had been kept yet, and the frame
+/// of the first time it recorded (`u64::MAX`: never).
+static FOLLOWED: [[AtomicU64; 2]; 4] = [const { [const { AtomicU64::new(0) }; 2] }; 4];
+static FOLLOWED_FIRST: [AtomicU64; 4] = [const { AtomicU64::new(u64::MAX) }; 4];
+
+/// Counts a call of [`after`] for `role`; every ten seconds an info line says
+/// the counts since the start. A room left dark (the walls unlit where no
+/// lamp reaches: one start in four or five from the same save, 2026-12-01)
+/// is told from a lit one by it: whether the diffuse resolve was followed at
+/// all, from which frame on, and whether the light was kept before it.
+fn note_role(role: Role, recorded: bool) {
+    use AtomicOrdering::Relaxed;
+    let at = match role {
+        Role::Resolve => 0,
+        Role::Radiance => 1,
+        Role::Air => 2,
+        Role::Miss => 3,
+    };
+    FOLLOWED[at][usize::from(!recorded)].fetch_add(1, Relaxed);
+    if recorded {
+        let _ = FOLLOWED_FIRST[at].compare_exchange(u64::MAX, crate::frame::current(), Relaxed, Relaxed);
+    }
+    static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    let now = std::time::Instant::now();
+    if last.is_some_and(|since| now.duration_since(since).as_secs_f32() < 10.0) {
+        return;
+    }
+    *last = Some(now);
+    let n = |at: usize, which: usize| FOLLOWED[at][which].load(Relaxed);
+    let first = |at: usize| match FOLLOWED_FIRST[at].load(Relaxed) {
+        u64::MAX => "never".to_owned(),
+        frame => format!("first in frame {frame}"),
+    };
+    tracing::info!(
+        "the indirect light's stand-in since the start (frame {} now): the surfaces' light kept {} times ({}); the diffuse \
+         resolve raised {} times ({}) and left as the title had it {} times before a frame's light was kept; the air's \
+         light {} times ({}); reflections {} times ({}), {} left before a frame's light was kept",
+        crate::frame::current(),
+        n(1, 0),
+        first(1),
+        n(0, 0),
+        first(0),
+        n(0, 1),
+        n(2, 0),
+        first(2),
+        n(3, 0),
+        first(3),
+        n(3, 1),
+    );
+}
+
 /// After the title's program of that role, in `list` with the program's view
 /// heap set. Replaces the list's compute root signature and pipeline; false
 /// if it recorded nothing.
@@ -797,11 +851,13 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
         if role == Role::Miss {
             note_miss(MissNote::NotReady);
         }
+        note_role(role, false);
         return false;
     }
     if role == Role::Air && (constant > 0.0 || air() == 0.0) {
         return false;
     }
+    note_role(role, true);
     static SAID: Mutex<u32> = Mutex::new(0);
     {
         let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
