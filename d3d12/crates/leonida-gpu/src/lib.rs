@@ -46,6 +46,10 @@ mod draw;
 mod drops;
 #[cfg(windows)]
 mod rootcache;
+/// The title's acceleration-structure builder, watched for sizes answered
+/// at its call (`LEONIDA_BVH_SIZE_ANSWER`); `hwrt` uses its records.
+#[cfg(windows)]
+pub mod dxr;
 pub mod dxgi;
 pub mod fence;
 pub mod frame;
@@ -69,6 +73,10 @@ mod fg;
 mod fsr;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod smooth;
+/// Hardware ray tracing (`LEONIDA_HW_RT=1`): DXR 1.1 structures for the
+/// title's `XboxBvhBuilder` calls (`leonida-hle`'s `xboxbvh` module).
+#[cfg(windows)]
+pub mod hwrt;
 #[cfg(windows)]
 mod indirect;
 #[cfg(windows)]

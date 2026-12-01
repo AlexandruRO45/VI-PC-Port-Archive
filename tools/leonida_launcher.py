@@ -45,6 +45,7 @@ DEFAULTS: dict = {
     "mods_dir": "",
     "dlss": True,            # off = -NoDlss
     "ray_tracing": False,    # -RayTracing
+    "hardware_rt": False,    # -HardwareRT (a trial, in place of -RayTracing)
     "smooth_motion": False,  # -SmoothMotion
     "precompile": True,      # off = -NoPrecompile
     "series_x": False,       # -SeriesX
@@ -137,7 +138,9 @@ def switch_args(settings: dict) -> list[str]:
         args += ["-Dlss", settings["dlss_mode"]]
     if settings["frame_gen"]:
         args += ["-FrameGen", str(settings["frame_gen"])]
-    if settings["ray_tracing"]:
+    if settings.get("hardware_rt"):
+        args.append("-HardwareRT")
+    elif settings["ray_tracing"]:
         args.append("-RayTracing")
     if settings["smooth_motion"]:
         args.append("-SmoothMotion")
@@ -678,6 +681,7 @@ def run_gui() -> int:
             options.columnconfigure(1, weight=1)
             checks = (("dlss", "DLSS (off = -NoDlss: the picture is stretched)"),
                       ("ray_tracing", "Ray tracing (-RayTracing, slower)"),
+                      ("hardware_rt", "Hardware ray tracing (-HardwareRT, a trial)"),
                       ("smooth_motion", "Smooth Motion (-SmoothMotion, RTX 40 and 50)"),
                       ("precompile", "Prepare shaders before starting (off = -NoPrecompile)"),
                       ("series_x", "Series X profile (-SeriesX, much slower)"),
@@ -689,11 +693,11 @@ def run_gui() -> int:
                 self.vars[key] = var
                 ttk.Checkbutton(options, text=text, variable=var).grid(row=index // 2, column=index % 2,
                                                                        sticky="w", pady=3)
-            ttk.Label(options, text="Resolution (-Resolution)").grid(row=4, column=0, sticky="w", pady=(10, 0))
+            ttk.Label(options, text="Resolution (-Resolution)").grid(row=5, column=0, sticky="w", pady=(10, 0))
             res = tk.StringVar(value=self.settings["resolution"] or "default")
             self.vars["resolution"] = res
             ttk.Combobox(options, textvariable=res, state="readonly", width=12,
-                         values=["default"] + [r for r in RESOLUTIONS if r]).grid(row=4, column=1, sticky="w",
+                         values=["default"] + [r for r in RESOLUTIONS if r]).grid(row=5, column=1, sticky="w",
                                                                                   pady=(10, 0))
             if not WINDOWS:
                 ttk.Label(inner, text="On Linux the launcher starts scripts/play-linux.sh, which takes the "
