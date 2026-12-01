@@ -1327,19 +1327,6 @@
       "test_tier": 2,
       "testing_hint": "With XCL_FRAME_PERIOD=1, confirm SetFrameIntervalX periodicity 0 or above 4 returns E_INVALIDARG and that a GPU-bound title's frames in flight stay within the periodicity. Also confirm default behaviour is unchanged with"
     },
-    "3169:656ede245a743aab5c91941cef821966c364b21f": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Diff is truncated, so the translated_graphics_stream_once hunk cannot be verified.",
-        "adapter_vendor creates a DXGI factory on each uncached LUID lookup, and unknown vendors fail closed, which may slow shader loads on NVIDIA."
-      ],
-      "test_tier": 3,
-      "testing_hint": "On NVIDIA, a translated graphics pipeline with static samplers made by another process should not load from a disk blob or the pipeline library, so its linear sampling holds. Confirm AMD still uses both caches and in-pro"
-    },
     "316:a9ce85eaf70e082b55b3b0180755e39c5a79418c": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
@@ -2063,6 +2050,19 @@
       ],
       "test_tier": 2,
       "testing_hint": "With XCL_L0_VRAM_MARGIN_MB unset, behavior should match main. With it set, confirm pools spill to L0 only when DXGI local usage nears budget, and that the spill log lines and heap names appear."
+    },
+    "3621:cdb365bd6bc70ca0b55b6dcec6828aa22d0fb2ae": {
+      "gpu_targets": [
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated, so the full test body and its completion are unverified",
+        "New test re-execs the test binary per case and depends on OnceLock and env vars, which may be fragile or slow in CI",
+        "collapse_enabled() duplicates the env parsing and only changes visibility; the stated cache-key fix is not verified by the visible diff"
+      ],
+      "test_tier": 1,
+      "testing_hint": "Run a default translated-cache fill, then a run with XCL_RDNA_FLOAT=0 and another with XCL_WATERFALL_COLLAPSE=0; each should miss and recompile, while a default rerun still hits. Confirm the reverse order too."
     },
     "431:940f7cb7341c80a4bf493163962d1c0c2a0ee506": {
       "gpu_targets": [],
