@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T01:11:05Z",
+  "generated_at": "2026-12-01T01:14:05Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 539,
@@ -1470,7 +1470,7 @@
       "author": "lucsoft",
       "base": "main",
       "head_sha": "797541b71c2323b03386935994f9e0a975fe21da",
-      "updated_at": "2026-12-01T00:49:08Z",
+      "updated_at": "2026-12-01T01:12:22Z",
       "goal": false,
       "gpu_targets": [
         "amd"
