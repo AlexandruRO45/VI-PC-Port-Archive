@@ -149,6 +149,25 @@ const PLAY_ACTION: u32 = 0x8fd0_15d8; // INPUT_MOVE_UP_ONLY
 /// Actions active only on the Map screen (inactive on foot; bit 2 set when map is open).
 const MAP_MOVE_ACTION: u32 = 0x6140_af6c; // INPUT_FRONTEND_MAP_MOVE_LR
 const MAP_ACCEPT_ACTION: u32 = 0x8ddd_c16e; // INPUT_MAP_MENU_ACCEPT
+/// Actions of a menu's own: one of them is active in each menu the title shows (its start
+/// screens, the pause menu, the map: `INPUT_FRONTEND_ACCEPT` there in every run), none where only
+/// walking is off. In the first mission's boat, looking through the binoculars (run
+/// play-1201-1845), the keys found `INPUT_AIM`, `INPUT_SKIP_CUTSCENE` and `INPUT_SCRIPT_PAD_*`
+/// active and every one of these not.
+const MENU_ACTIONS: [u32; 12] = [
+    joaat("INPUT_FRONTEND_ACCEPT"),
+    joaat("INPUT_FRONTEND_CANCEL"),
+    joaat("INPUT_FRONTEND_UP"),
+    joaat("INPUT_FRONTEND_DOWN"),
+    joaat("INPUT_GAME_MENU_ACCEPT"),
+    joaat("INPUT_GAME_MENU_CANCEL"),
+    joaat("INPUT_GAME_MENU_UP"),
+    joaat("INPUT_GAME_MENU_DOWN"),
+    joaat("INPUT_MAP_MENU_ACCEPT"),
+    joaat("INPUT_MAP_MENU_CANCEL"),
+    joaat("INPUT_CURSOR_ACCEPT"),
+    joaat("INPUT_FRONTEND_MAP_MOVE_LR"),
+];
 /// Action active only in vehicles (used to seamlessly re-translate held keys when entering/exiting).
 const VEH_ACCEL_ACTION: u32 = 0x5b9f_d4e2; // INPUT_VEH_ACCELERATE
 /// Actions active only while a radial wheel (Weapon / Item / Emote Wheel) is open.
@@ -283,16 +302,41 @@ fn wheel_hold_active(now: std::time::Instant) -> bool {
 }
 
 /// Whether the title is in a menu, and whether a radial wheel is open: from
-/// whether [`PLAY_ACTION`] is active, a wheel's key is held ([`WHEEL_HOLD`]),
-/// and the wheel's own actions are active. Walking alone said "menu", but
-/// scripted scenes take walking away too (the first mission's boat, run
-/// play-1201-1830: two minutes "in a menu" with the world drawn at
-/// 1,500-5,800 draws a frame), and a wheel opened there read as a menu: the
-/// mouse stepped through it as through a menu and picked nothing. A wheel
-/// held open is play.
-fn context(play: bool, held: bool, radial: bool) -> (bool, bool) {
-    let menu = !play && !held;
+/// whether [`PLAY_ACTION`] is active, one of [`MENU_ACTIONS`] is, a wheel's
+/// key is held ([`WHEEL_HOLD`]), and the wheel's own actions are active.
+/// Walking alone said "menu", but scripted scenes take walking away too (the
+/// first mission's boat, run play-1201-1830: two minutes "in a menu" with the
+/// world drawn at 1,500-5,800 draws a frame). There the mouse stepped as
+/// through a menu: on the weapon wheel it picked nothing, and through the
+/// binoculars it zoomed (the d-pad's steps) instead of looking around. A menu
+/// is walking off with a menu's own action on; a wheel held open is play.
+fn context(play: bool, nav: bool, held: bool, radial: bool) -> (bool, bool) {
+    let menu = !play && nav && !held;
     (menu, held || (!menu && radial))
+}
+
+/// [`context`]'s menu as the title's action table says it now (one pass over
+/// it): [`PLAY_ACTION`] inactive and one of [`MENU_ACTIONS`] active.
+fn in_menu_now(base: usize) -> bool {
+    // SAFETY (both): the title's action array and its objects, read only.
+    let read32 = |at: usize| unsafe { std::ptr::read_volatile(at as *const u32) };
+    let read = |at: usize| unsafe { std::ptr::read_volatile(at as *const usize) };
+    let count = read32(base + ACTION_COUNT) as usize;
+    let array = read(base + ACTION_ARRAY);
+    if array == 0 {
+        return false;
+    }
+    let (mut play, mut nav) = (false, false);
+    for a in (0..count).map(|i| array + i * 0x160) {
+        let id = read32(a + 0x128);
+        let active = read32(a + 0x158) & 2 != 0;
+        if id == PLAY_ACTION {
+            play = active;
+        } else if active && MENU_ACTIONS.contains(&id) {
+            nav = true;
+        }
+    }
+    context(play, nav, false, false).0
 }
 
 /// Looks up an action pointer by id in the live action array (read-only).
@@ -327,6 +371,7 @@ fn watch_menus(base: usize) {
     let mut rad_next_ptr = 0usize;
     let mut rad_prev_ptr = 0usize;
     let mut rad_tab_ptr = 0usize;
+    let mut menu_ptrs = [0usize; MENU_ACTIONS.len()];
     let mut was_veh = false;
     loop {
         let ramp_running = STEER_RAMP.lock().unwrap_or_else(|p| p.into_inner()).active;
@@ -356,7 +401,11 @@ fn watch_menus(base: usize) {
         let radial = action_active(find_action(base, RADIAL_SLOT_NEXT, &mut rad_next_ptr))
             || action_active(find_action(base, RADIAL_SLOT_PREV, &mut rad_prev_ptr))
             || action_active(find_action(base, SELECT_NEXT_WHEEL, &mut rad_tab_ptr));
-        let (menu, wheel) = context(action_active(play), wheel_hold_active(now), radial);
+        let nav = MENU_ACTIONS
+            .iter()
+            .zip(menu_ptrs.iter_mut())
+            .any(|(&id, cached)| action_active(find_action(base, id, cached)));
+        let (menu, wheel) = context(action_active(play), nav, wheel_hold_active(now), radial);
         let map_move = find_action(base, MAP_MOVE_ACTION, &mut map_move_ptr);
         let map_acc = find_action(base, MAP_ACCEPT_ACTION, &mut map_acc_ptr);
         let map = menu && (action_active(map_move) || action_active(map_acc));
@@ -791,18 +840,7 @@ unsafe fn translate(me: &Relay, e: &Event) {
         (play.clone(), menu.clone())
     };
     let base = IMAGE.load(Ordering::Relaxed);
-    // SAFETY (both): the title's action array and its objects, read only.
-    let read32 = |at: usize| unsafe { std::ptr::read_volatile(at as *const u32) };
-    let read = |at: usize| unsafe { std::ptr::read_volatile(at as *const usize) };
-    let in_menu = {
-        let count = read32(base + ACTION_COUNT) as usize;
-        let array = read(base + ACTION_ARRAY);
-        (0..count)
-            .map(|i| array + i * 0x160)
-            .find(|&a| read32(a + 0x128) == PLAY_ACTION)
-            .is_some_and(|a| read32(a + 0x158) & 2 == 0)
-            && !IN_WHEEL.load(Ordering::Relaxed)
-    };
+    let in_menu = in_menu_now(base) && !IN_WHEEL.load(Ordering::Relaxed);
     // In play only the play actions; in a menu the menu actions first.
     let actions: Vec<u32> = if in_menu {
         menu.iter().chain(play.iter()).copied().collect()
@@ -1268,19 +1306,30 @@ mod tests {
         assert_eq!(joaat("input_jump"), 0xd9d0_e1c0);
     }
 
-    /// A wheel held open is play, also where the title took walking away (a
-    /// scripted scene); a menu stays a menu; in play the wheel's own actions
-    /// say it is open.
+    /// A menu is walking off with a menu's own action on: a scripted scene
+    /// that only took walking away is play (the mouse looks around there), a
+    /// wheel held open is play also in a menu's place, and in play the
+    /// wheel's own actions say it is open.
     #[test]
-    fn a_wheel_held_open_is_play_even_without_walking() {
-        // (play, wheel key held, wheel's actions) -> (menu, wheel)
-        assert_eq!(context(false, true, false), (false, true));
-        assert_eq!(context(false, true, true), (false, true));
-        assert_eq!(context(false, false, false), (true, false));
-        assert_eq!(context(false, false, true), (true, false));
-        assert_eq!(context(true, false, true), (false, true));
-        assert_eq!(context(true, false, false), (false, false));
-        assert_eq!(context(true, true, false), (false, true));
+    fn a_menu_needs_its_own_actions_and_a_wheel_held_open_is_play() {
+        // (walking, a menu's action, wheel key held, wheel's actions) -> (menu, wheel)
+        assert_eq!(context(false, true, false, false), (true, false));
+        assert_eq!(context(false, true, false, true), (true, false));
+        assert_eq!(context(false, false, false, false), (false, false));
+        assert_eq!(context(false, false, false, true), (false, true));
+        assert_eq!(context(false, false, true, false), (false, true));
+        assert_eq!(context(false, true, true, false), (false, true));
+        assert_eq!(context(true, false, false, true), (false, true));
+        assert_eq!(context(true, true, false, false), (false, false));
+        assert_eq!(context(true, false, true, false), (false, true));
+    }
+
+    #[test]
+    fn menu_actions_hash_to_the_titles_ids() {
+        // (Ids the keys found active in a menu: run play-1201-1650.)
+        assert_eq!(MENU_ACTIONS[0], 0xc7b5_340a);
+        assert_eq!(MENU_ACTIONS[11], MAP_MOVE_ACTION);
+        assert_eq!(joaat("INPUT_MAP_MENU_ACCEPT"), MAP_ACCEPT_ACTION);
     }
 
     #[test]
