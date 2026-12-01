@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T16:24:29Z",
+  "generated_at": "2026-12-01T16:28:58Z",
   "counts": {
     "total_open_scanned": 936,
     "gate_passing_candidates": 498,
@@ -109,6 +109,38 @@
         "The new mesh-pass test ends with a comment and no assertions or cleanup checks, so it does not verify the stated behaviour.",
         "Failures with other codes such as E_FAIL now keep a blob that may be stale and are retried every run, so a persistent failure could repeat i",
         "The diff text is truncated mid-sentence in the summary, so the full change list is not fully visible."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2349,
+      "title": "Recompiler: split native wave32 compute groups beyond [32, 1, 1]",
+      "url": "https://github.com/xcl-dev/xcl/pull/2349",
+      "author": "saintwolf",
+      "base": "main",
+      "head_sha": "04f0bb6ff085f84a939388b739612f3eb2b8746f",
+      "updated_at": "2026-12-01T16:27:22Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "fromthemoonx"
+      ],
+      "disagrees": false,
+      "testing_hint": "Verify that native wave32 compute dispatches with shapes such as [8,4,1], [4,4,2] and [128,1,1] produce output identical to the unsplit path. Confirm 1-D multi-wave shaders with wave or quad intrinsics still execute whol",
+      "red_flags": [
+        "Diff is truncated; the Feature::WaveOps recomputation and remaining split.rs changes could not be reviewed.",
+        "Barrier removal on multi-wave 2D/3D groups without xcl_lds sharing needs a race check.",
+        "Unchecked cs.threads[1] * cs.threads[2] multiplication in kernel.rs can overflow before the checked total is used."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -344,36 +376,6 @@
         "uma_bytes signature changed from borrowed slice to Vec<u8>; callers outside this diff may not compile or may gain a per-call copy",
         "Every texture read now allocates and copies via ReadProcessMemory, which may add significant overhead on hot paths",
         "Test relies on a fixed sparse offset (base + 1<<32) assumed to be unmapped, which may depend on reservation layout"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2349,
-      "title": "Recompiler: split native wave32 compute groups beyond [32, 1, 1]",
-      "url": "https://github.com/xcl-dev/xcl/pull/2349",
-      "author": "saintwolf",
-      "base": "main",
-      "head_sha": "04f0bb6ff085f84a939388b739612f3eb2b8746f",
-      "updated_at": "2026-12-01T16:15:13Z",
-      "goal": true,
-      "gpu_targets": [
-        "nvidia"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:recompiler"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify that native wave32 compute dispatches with shapes such as [8,4,1], [4,4,2] and [128,1,1] produce output identical to the unsplit path. Confirm 1-D multi-wave shaders with wave or quad intrinsics still execute whol",
-      "red_flags": [
-        "Diff is truncated; the Feature::WaveOps recomputation and remaining split.rs changes could not be reviewed.",
-        "Barrier removal on multi-wave 2D/3D groups without xcl_lds sharing needs a race check.",
-        "Unchecked cs.threads[1] * cs.threads[2] multiplication in kernel.rs can overflow before the checked total is used."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
