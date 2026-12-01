@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T00:45:44Z",
+  "generated_at": "2026-12-01T00:55:42Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 537,
     "needing_tests": 210,
     "ready_to_merge": 32,
     "llm_cached": 210,
-    "llm_calls_this_run": 0
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -3250,39 +3250,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 3282,
-      "title": "D3D12.X: XCL_PAIR_PAGES=1 puts a GPU-owned texture on pages at an address its layout allows",
-      "url": "https://github.com/xcl-dev/xcl/pull/3282",
-      "author": "Pipodi",
-      "base": "main",
-      "head_sha": "475a5325cb58454390f8c98aa5b4283b6d970cf8",
-      "updated_at": "2026-11-30T08:10:31Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:hle",
-        "area:memory"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "With XCL_PAIR_PAGES=1, confirm GPU-owned UAV textures not 64 KiB-aligned land on shared pages and that overlapping views are capped. With the flag unset, behaviour should match main. Run the new placements and device_x u",
-      "red_flags": [
-        "Expected alignment and size values come from measuring a proprietary DLL; confirm the provenance and licensing of those test expectations.",
-        "The change applies to every UAV texture with a known console size when the flag is set, which is broader than the single case described.",
-        "The diff and the summary are truncated mid-sentence, so the full behaviour of the stacked commits cannot be fully verified."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 3280,
       "title": "D3D12.X: fix default_dsv MSAA/1D dimensions and DXGI_FORMAT_UNKNOWN on typeless depth buffers",
       "url": "https://github.com/xcl-dev/xcl/pull/3280",
@@ -6054,6 +6021,39 @@
       "red_flags": [
         "Known keys come from serializing Config::default(); any Option field that is None there is omitted and would be flagged as unknown when the ",
         "unknown_keys uses unwrap_or_default on the Config serialization, so a failure would make every key appear unknown with no error."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1113,
+      "title": "D3D12.X: only a title's run reads and writes used-pipelines.txt",
+      "url": "https://github.com/xcl-dev/xcl/pull/1113",
+      "author": "einfachama",
+      "base": "main",
+      "head_sha": "9e4ff7607ae6c0451cf3756ccca8ac584f424476",
+      "updated_at": "2026-12-01T00:46:19Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:shaders",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the suite and confirm used-pipelines.txt is unchanged after test runs, then confirm a title run still reads and writes it. Check that used-shaders.txt behaves the same.",
+      "red_flags": [
+        "The PR description is truncated mid-sentence, so the boot() ordering it relies on is not fully specified.",
+        "The new test depends on XCL_PSO_AHEAD and XCL_DXIL_CACHE being read once per process, so it must stay the only test in its binary.",
+        "used-shaders.txt shares the same gate, but the new test does not cover it and its effect is unmeasured on current main."
       ],
       "triaged_by": "claude-haiku-5-5"
     },

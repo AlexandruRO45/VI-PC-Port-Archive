@@ -36,6 +36,20 @@
       "test_tier": 1,
       "testing_hint": "On Windows, run the new move_path and atomic_write_commits_past_max_path tests, then extract a record into a deep output folder past 260 characters. Confirm the record lands with no temp file left behind."
     },
+    "1113:9e4ff7607ae6c0451cf3756ccca8ac584f424476": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "The PR description is truncated mid-sentence, so the boot() ordering it relies on is not fully specified.",
+        "The new test depends on XCL_PSO_AHEAD and XCL_DXIL_CACHE being read once per process, so it must stay the only test in its binary.",
+        "used-shaders.txt shares the same gate, but the new test does not cover it and its effect is unmeasured on current main."
+      ],
+      "test_tier": 2,
+      "testing_hint": "Run the suite and confirm used-pipelines.txt is unchanged after test runs, then confirm a title run still reads and writes it. Check that used-shaders.txt behaves the same."
+    },
     "1171:a74e3513c2d17c8a27efc1aefe5af9969d990a04": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
@@ -1585,20 +1599,6 @@
       ],
       "test_tier": 2,
       "testing_hint": "Verify CreateDepthStencilView with NULL desc and with DXGI_FORMAT_UNKNOWN on MSAA, 1D, and array typeless depth buffers succeeds without device removal, and that D16_UNORM over R24G8_TYPELESS maps to D24."
-    },
-    "3282:475a5325cb58454390f8c98aa5b4283b6d970cf8": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Expected alignment and size values come from measuring a proprietary DLL; confirm the provenance and licensing of those test expectations.",
-        "The change applies to every UAV texture with a known console size when the flag is set, which is broader than the single case described.",
-        "The diff and the summary are truncated mid-sentence, so the full behaviour of the stacked commits cannot be fully verified."
-      ],
-      "test_tier": 2,
-      "testing_hint": "With XCL_PAIR_PAGES=1, confirm GPU-owned UAV textures not 64 KiB-aligned land on shared pages and that overlapping views are capped. With the flag unset, behaviour should match main. Run the new placements and device_x u"
     },
     "3291:37fc811b087ae6067493e8865613017c24add47e": {
       "gpu_targets": [
