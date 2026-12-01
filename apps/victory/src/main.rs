@@ -128,6 +128,11 @@ enum Command {
         /// (What the processes it starts are given.)
         #[arg(long, hide = true)]
         these: Option<String>,
+        /// Only the pipelines a run would wait for (compute pipelines and
+        /// passes over the screen) that no earlier run drew with: the driver
+        /// has them when a run first asks for one.
+        #[arg(long, conflicts_with = "used")]
+        waited: bool,
     },
     /// Prepare, map and bind a title executable; with --execute, run it.
     Run {
@@ -243,7 +248,7 @@ fn main() -> Result<()> {
         }
         Command::Shaders { paths, jobs } => translate::precompile(paths, jobs),
         #[cfg(windows)]
-        Command::Warm { jobs, limit, again, used, these } => warm::run(jobs, limit, again, used, these),
+        Command::Warm { jobs, limit, again, used, these, waited } => warm::run(jobs, limit, again, used, these, waited),
         Command::Run {
             exe,
             unimplemented,
