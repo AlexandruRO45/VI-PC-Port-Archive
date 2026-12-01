@@ -1,12 +1,12 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T06:10:00Z",
+  "generated_at": "2026-12-01T06:13:16Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 535,
+    "gate_passing_candidates": 534,
     "needing_tests": 191,
-    "ready_to_merge": 41,
+    "ready_to_merge": 40,
     "llm_cached": 191,
     "llm_calls_this_run": 0
   },
@@ -53,7 +53,7 @@
       "author": "zondy1i",
       "base": "main",
       "head_sha": "e22a0a6e781b3080f124fd6832b656fc66ff0820",
-      "updated_at": "2026-12-01T05:54:44Z",
+      "updated_at": "2026-12-01T06:11:42Z",
       "goal": true,
       "gpu_targets": [
         "nvidia"
@@ -66,7 +66,7 @@
         "area:tests"
       ],
       "safe_checks": 1,
-      "not_yet_checks": 1,
+      "not_yet_checks": 2,
       "checked_by": [
         "throny"
       ],
@@ -424,7 +424,7 @@
         "area:d3d12"
       ],
       "safe_checks": 1,
-      "not_yet_checks": 1,
+      "not_yet_checks": 2,
       "checked_by": [
         "Kalmarv"
       ],
@@ -5890,16 +5890,6 @@
       "checked_by": [
         "Blelle",
         "Pipodi"
-      ]
-    },
-    {
-      "number": 1208,
-      "title": "PE loader: a broken delay-import table fails the load",
-      "url": "https://github.com/xcl-dev/xcl/pull/1208",
-      "head_sha": "959e7a829f2108ebf93c10e5f924f476df4c5549",
-      "checked_by": [
-        "coolpersonnn",
-        "saintwolf"
       ]
     },
     {
