@@ -1670,20 +1670,6 @@
       "test_tier": 3,
       "testing_hint": "Verify that the compact form with a block-PC table matches the plain form on wave64 GPU runs, and that words() matches the emitted table sizes in the DXIL. Check build memory for a large plan under the raised 32768 table"
     },
-    "3476:b47d0eb8178579d635d54187438ce853d79b7f1a": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "The lock-free path skips forget_released, so buffers waiting in release may be reported differently; the description is cut off mid-sentence",
-        "The new test relies on 50ms and 500ms receive timeouts and shared globals (STATE, MAPPED_GEN, LAST_MAPPED_RANGES), so it may be timing-sensi",
-        "init bumps MAPPED_GEN, and the cache write relies on the submit lock being held; the ordering argument is only described in comments and sho"
-      ],
-      "test_tier": 2,
-      "testing_hint": "Verify that mapped_ranges returns the same results as before with the lock-free cache, and that a sparse map or unmap (which bumps MAPPED_GEN) forces a fresh locked read. Check that the XCL_LOOK_STATS=2 counts appear."
-    },
     "3477:d8c75c5c135a368f4ea46efe026dad572d3abe74": {
       "gpu_targets": [
         "nvidia",
