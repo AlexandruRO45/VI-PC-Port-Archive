@@ -45,13 +45,17 @@ unsafe impl Send for Composer {}
 unsafe impl Sync for Composer {}
 
 fn compile(entry: PCSTR, target: PCSTR) -> windows::core::Result<ID3DBlob> {
+    compile_from(SOURCE, entry, target)
+}
+
+fn compile_from(source: &str, entry: PCSTR, target: PCSTR) -> windows::core::Result<ID3DBlob> {
     let mut code: Option<ID3DBlob> = None;
     // SAFETY: the source and names live through the call; the out pointer is
     // ours.
     unsafe {
         D3DCompile(
-            SOURCE.as_ptr().cast(),
-            SOURCE.len(),
+            source.as_ptr().cast(),
+            source.len(),
             s!("compose"),
             None,
             None,
@@ -189,6 +193,182 @@ impl Composer {
             list.DrawInstanced(3, 1, 0, 0);
         }
         Ok(())
+    }
+}
+
+/// One plane drawn over the whole of another texture of any size, linearly
+/// filtered, its colour and alpha as they are (a premultiplied interface
+/// stays premultiplied). For frame generation, whose proxy composes an
+/// interface plane only at the screen's size: the title's interface plane
+/// is larger than the screen when `VICTORY_UI_PLANE` asks for the size it is
+/// laid out for (3840x2160) and the output is smaller.
+const SCALE_SOURCE: &str = r#"
+#define RS "DescriptorTable(SRV(t0, numDescriptors=1), visibility=SHADER_VISIBILITY_PIXEL), StaticSampler(s0, filter=FILTER_MIN_MAG_MIP_LINEAR, addressU=TEXTURE_ADDRESS_CLAMP, addressV=TEXTURE_ADDRESS_CLAMP)"
+Texture2D<float4> plane : register(t0);
+SamplerState smooth_ : register(s0);
+struct V { float4 at : SV_Position; float2 uv : TEXCOORD0; };
+[RootSignature(RS)]
+V vs(uint id : SV_VertexID) {
+    V v;
+    v.uv = float2((id << 1) & 2, id & 2);
+    v.at = float4(v.uv * float2(2, -2) + float2(-1, 1), 0, 1);
+    return v;
+}
+[RootSignature(RS)]
+float4 ps(V v) : SV_Target {
+    return plane.SampleLevel(smooth_, v.uv, 0);
+}
+"#;
+
+/// Views made in turn: a view is written again only after this many draws,
+/// by which time the presents that read it have run (the presenter keeps far
+/// fewer frames in flight).
+const SCALE_RING: u32 = 16;
+
+pub(crate) struct Scaler {
+    root: ID3D12RootSignature,
+    pso: ID3D12PipelineState,
+    views: ID3D12DescriptorHeap,
+    targets: ID3D12DescriptorHeap,
+    view_step: u32,
+    target_step: u32,
+    next: u32,
+}
+// SAFETY: D3D12 objects are free-threaded.
+unsafe impl Send for Scaler {}
+// SAFETY: as above.
+unsafe impl Sync for Scaler {}
+
+impl Scaler {
+    pub(crate) fn new(device: &ID3D12Device, format: DXGI_FORMAT) -> windows::core::Result<Self> {
+        let (vs, ps) = (
+            compile_from(SCALE_SOURCE, s!("vs"), s!("vs_5_1"))?,
+            compile_from(SCALE_SOURCE, s!("ps"), s!("ps_5_1"))?,
+        );
+        // SAFETY: the blobs' own bytes, alive through the calls.
+        unsafe {
+            let bytes = |b: &ID3DBlob| {
+                std::slice::from_raw_parts(b.GetBufferPointer().cast::<u8>(), b.GetBufferSize())
+            };
+            let root: ID3D12RootSignature = device.CreateRootSignature(0, bytes(&vs))?;
+            let code = |b: &ID3DBlob| D3D12_SHADER_BYTECODE {
+                pShaderBytecode: b.GetBufferPointer(),
+                BytecodeLength: b.GetBufferSize(),
+            };
+            let mut desc = D3D12_GRAPHICS_PIPELINE_STATE_DESC {
+                pRootSignature: std::mem::transmute_copy(&root),
+                VS: code(&vs),
+                PS: code(&ps),
+                SampleMask: u32::MAX,
+                RasterizerState: D3D12_RASTERIZER_DESC {
+                    FillMode: D3D12_FILL_MODE_SOLID,
+                    CullMode: D3D12_CULL_MODE_NONE,
+                    ..Default::default()
+                },
+                PrimitiveTopologyType: D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE,
+                NumRenderTargets: 1,
+                SampleDesc: DXGI_SAMPLE_DESC {
+                    Count: 1,
+                    Quality: 0,
+                },
+                ..Default::default()
+            };
+            desc.RTVFormats[0] = format;
+            desc.BlendState.RenderTarget[0].RenderTargetWriteMask =
+                D3D12_COLOR_WRITE_ENABLE_ALL.0 as u8;
+            let pso = device.CreateGraphicsPipelineState(&desc)?;
+            let views = device.CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
+                Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+                NumDescriptors: SCALE_RING,
+                Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
+                NodeMask: 0,
+            })?;
+            let targets = device.CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
+                Type: D3D12_DESCRIPTOR_HEAP_TYPE_RTV,
+                NumDescriptors: SCALE_RING,
+                Flags: D3D12_DESCRIPTOR_HEAP_FLAG_NONE,
+                NodeMask: 0,
+            })?;
+            Ok(Scaler {
+                root,
+                pso,
+                views,
+                targets,
+                view_step: device
+                    .GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV),
+                target_step: device
+                    .GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV),
+                next: 0,
+            })
+        }
+    }
+
+    /// Records in `list` a draw of `source` (pixel-shader readable, viewed as
+    /// `source_format`) over the whole of `target` (a render target of
+    /// `size`, in render-target state).
+    pub(crate) fn record(
+        &mut self,
+        device: &ID3D12Device,
+        list: &ID3D12GraphicsCommandList,
+        (source, source_format): (&ID3D12Resource, DXGI_FORMAT),
+        target: &ID3D12Resource,
+        (width, height): (u32, u32),
+    ) {
+        let at = self.next;
+        self.next = (self.next + 1) % SCALE_RING;
+        // SAFETY: an open list; the views written are in a slot no present
+        // still in flight reads; live textures.
+        unsafe {
+            let view_cpu = D3D12_CPU_DESCRIPTOR_HANDLE {
+                ptr: self.views.GetCPUDescriptorHandleForHeapStart().ptr
+                    + (at * self.view_step) as usize,
+            };
+            let view_gpu = D3D12_GPU_DESCRIPTOR_HANDLE {
+                ptr: self.views.GetGPUDescriptorHandleForHeapStart().ptr
+                    + u64::from(at * self.view_step),
+            };
+            let rtv = D3D12_CPU_DESCRIPTOR_HANDLE {
+                ptr: self.targets.GetCPUDescriptorHandleForHeapStart().ptr
+                    + (at * self.target_step) as usize,
+            };
+            device.CreateShaderResourceView(
+                Some(source),
+                Some(&D3D12_SHADER_RESOURCE_VIEW_DESC {
+                    Format: source_format,
+                    ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,
+                    Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+                    Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
+                        Texture2D: D3D12_TEX2D_SRV {
+                            MipLevels: 1,
+                            ..Default::default()
+                        },
+                    },
+                }),
+                view_cpu,
+            );
+            device.CreateRenderTargetView(Some(target), None, rtv);
+            list.OMSetRenderTargets(1, Some(&rtv), false, None);
+            list.SetDescriptorHeaps(&[Some(self.views.clone())]);
+            list.SetGraphicsRootSignature(&self.root);
+            list.SetPipelineState(&self.pso);
+            list.SetGraphicsRootDescriptorTable(0, view_gpu);
+            list.IASetPrimitiveTopology(
+                windows::Win32::Graphics::Direct3D::D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST,
+            );
+            list.RSSetViewports(&[D3D12_VIEWPORT {
+                Width: width as f32,
+                Height: height as f32,
+                MaxDepth: 1.0,
+                ..Default::default()
+            }]);
+            list.RSSetScissorRects(&[windows::Win32::Foundation::RECT {
+                left: 0,
+                top: 0,
+                right: width as i32,
+                bottom: height as i32,
+            }]);
+            list.DrawInstanced(3, 1, 0, 0);
+        }
     }
 }
 
