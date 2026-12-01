@@ -1010,12 +1010,17 @@ fn vram_budget_cap() -> Option<u64> {
 }
 
 /// What of a `budget` (bytes) of the card's memory is left free while frame generation runs and
-/// no limit is given (`VICTORY_VRAM_BUDGET_MB`): an eighth, 1,024 MB at least and 2,560 MB at
+/// no limit is given (`VICTORY_VRAM_BUDGET_MB`): a sixteenth, 256 MB at least and 512 MB at
 /// most (`VICTORY_FRAMEGEN_RESERVE_MB=<n>` says another, 0: none). Frame generation makes its own
 /// textures at its first present and the system lowers the budget then (15,209 MB to 13,691 MB
 /// on a 16 GB card, foxhound#153's log); planned up to the whole budget, the card was full some
 /// 20 to 30 minutes in, DLSS answered "out of VRAM" for every upscaling and no generated frame
 /// was shown (foxhound#106, #169, #202).
+///
+/// Small on purpose: an eighth (1,403 MB of 11,229 MB on a 12 GB card) took the texture queue's
+/// line from some 10,300 MB to 8,630 MB, and in a 95 s run 12 of 21 looks found no room and
+/// 5,000 textures (827 MB) were made in the PC's memory. What a long session needs beyond
+/// this comes off the budget when DLSS does run out ([`dlss_out_of_memory`]).
 fn framegen_reserve(budget: u64) -> u64 {
     static ASKED: OnceLock<Option<u64>> = OnceLock::new();
     let asked = *ASKED.get_or_init(|| {
@@ -1041,7 +1046,7 @@ fn framegen_reserve(budget: u64) -> u64 {
 
 /// [`framegen_reserve`]'s own rule for a `budget` in bytes.
 fn framegen_reserve_of(budget: u64) -> u64 {
-    (budget / 8).clamp(1024 << 20, 2560 << 20)
+    (budget / 16).clamp(256 << 20, 512 << 20)
 }
 
 /// Bytes taken off the budget of the card's memory since DLSS ran out of it ([`dlss_out_of_memory`]).
@@ -1326,14 +1331,14 @@ pub(crate) fn warp_adapter() -> windows::core::Result<IDXGIAdapter> {
 
 #[cfg(test)]
 mod tests {
-    /// Frame generation's share of the budget: an eighth, between 1,024 MB and 2,560 MB.
+    /// Frame generation's share of the budget: a sixteenth, between 256 MB and 512 MB.
     #[test]
-    fn frame_generation_is_left_an_eighth_of_the_budget_within_its_bounds() {
+    fn frame_generation_is_left_a_sixteenth_of_the_budget_within_its_bounds() {
         let mb = |n: u64| n << 20;
-        assert_eq!(super::framegen_reserve_of(mb(5600)), mb(1024)); // an 8 GB card's budget
-        assert_eq!(super::framegen_reserve_of(mb(11_013)), mb(11_013) / 8); // 12 GB: 1,376 MB
-        assert_eq!(super::framegen_reserve_of(mb(15_209)), mb(15_209) / 8); // 16 GB: 1,901 MB
-        assert_eq!(super::framegen_reserve_of(mb(28_400)), mb(2560)); // 32 GB
+        assert_eq!(super::framegen_reserve_of(mb(3000)), mb(256)); // a 4 GB card's budget
+        assert_eq!(super::framegen_reserve_of(mb(5600)), mb(350)); // 8 GB
+        assert_eq!(super::framegen_reserve_of(mb(11_013)), mb(512)); // 12 GB
+        assert_eq!(super::framegen_reserve_of(mb(28_400)), mb(512)); // 32 GB
     }
 
     /// What DLSS's failures take off the budget grows in steps and stops.
