@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T12:53:53Z",
+  "generated_at": "2026-12-01T12:55:36Z",
   "counts": {
-    "total_open_scanned": 992,
-    "gate_passing_candidates": 529,
+    "total_open_scanned": 982,
+    "gate_passing_candidates": 522,
     "needing_tests": 162,
     "ready_to_merge": 43,
     "llm_cached": 162,
-    "llm_calls_this_run": 0
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -596,39 +596,6 @@
         "Mutex is held while calling avail() (a GlobalMemoryStatusEx syscall) and wanted(), which may serialize admission and add latency.",
         "Test wait_for_memory_drains_concurrent_waiters_within_cap calls MemoryGate::wait_with, not wait_for_memory, so the public entry point is unt",
         "Admission-count tests depend on WANTED_AT_ONCE and timing sleeps, which may be flaky on loaded CI."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2568,
-      "title": "Recompiler: simplify integer min/max (dx.op.binary.i32) via range bounds and absorption in direct DXIL opt",
-      "url": "https://github.com/xcl-dev/xcl/pull/2568",
-      "author": "ramon-victor",
-      "base": "main",
-      "head_sha": "4094ff9cb9c3eea2af33f2556dae05a28987bb05",
-      "updated_at": "2026-12-01T08:23:24Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:recompiler"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 2,
-      "checked_by": [
-        "throny"
-      ],
-      "disagrees": true,
-      "testing_hint": "Verify that integer min/max folding in translated shaders preserves output: compare clamp-heavy (med3, pack-saturate) shader renders before and after, and confirm the new unit tests pass.",
-      "red_flags": [
-        "simplify_op now returns early for every Op::Call, which may bypass any existing Call folding in the match below it.",
-        "The diff is truncated, so the absorption rule list and the new test module cannot be fully verified from the excerpt.",
-        "Signed/unsigned interval logic (And, LShr, AShr, SExt, Select) is subtle and changes emitted shader DXIL, so wrong bounds could silently alt"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -4804,6 +4771,33 @@
         "The PR description is truncated mid-sentence, so the boot() ordering it relies on is not fully specified.",
         "The new test depends on XCL_PSO_AHEAD and XCL_DXIL_CACHE being read once per process, so it must stay the only test in its binary.",
         "used-shaders.txt shares the same gate, but the new test does not cover it and its effect is unmeasured on current main."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1077,
+      "title": "VFS: protect game folders on network shares from direct writes (#961)",
+      "url": "https://github.com/xcl-dev/xcl/pull/1077",
+      "author": "mahfuzinam0045-spec",
+      "base": "main",
+      "head_sha": "b028903ed838bcc1ac669dc2045fc177939aab06",
+      "updated_at": "2026-12-01T04:46:20Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Confirm that UNC paths inside the game root, data root, or own XCL folders still classify as Game/Data/own targets, and that external UNC paths still pass through. Check a game root given with a trailing backslash.",
+      "red_flags": [
+        "Unit test covers only the game-root branch; data_root_lc and own_roots_lc UNC matches are untested",
+        "Prefix matching depends on game_root_lc having no trailing separator; a root with a trailing backslash may fail to match its children"
       ],
       "triaged_by": "claude-haiku-5-5"
     },

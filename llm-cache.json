@@ -36,6 +36,16 @@
       "test_tier": 1,
       "testing_hint": "On Windows, run the new move_path and atomic_write_commits_past_max_path tests, then extract a record into a deep output folder past 260 characters. Confirm the record lands with no temp file left behind."
     },
+    "1077:b028903ed838bcc1ac669dc2045fc177939aab06": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Unit test covers only the game-root branch; data_root_lc and own_roots_lc UNC matches are untested",
+        "Prefix matching depends on game_root_lc having no trailing separator; a root with a trailing backslash may fail to match its children"
+      ],
+      "test_tier": 1,
+      "testing_hint": "Confirm that UNC paths inside the game root, data root, or own XCL folders still classify as Game/Data/own targets, and that external UNC paths still pass through. Check a game root given with a trailing backslash."
+    },
     "1113:9e4ff7607ae6c0451cf3756ccca8ac584f424476": {
       "gpu_targets": [
         "nvidia",
@@ -712,20 +722,6 @@
       ],
       "test_tier": 2,
       "testing_hint": "With XCL_PIX=1, confirm a PIX capture shows 'xcl <stage> <hash>' markers matching XCL shader dumps, and that XCL_DRED fault attribution and breadcrumb indices are unchanged."
-    },
-    "2568:4094ff9cb9c3eea2af33f2556dae05a28987bb05": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "simplify_op now returns early for every Op::Call, which may bypass any existing Call folding in the match below it.",
-        "The diff is truncated, so the absorption rule list and the new test module cannot be fully verified from the excerpt.",
-        "Signed/unsigned interval logic (And, LShr, AShr, SExt, Select) is subtle and changes emitted shader DXIL, so wrong bounds could silently alt"
-      ],
-      "test_tier": 3,
-      "testing_hint": "Verify that integer min/max folding in translated shaders preserves output: compare clamp-heavy (med3, pack-saturate) shader renders before and after, and confirm the new unit tests pass."
     },
     "2620:6acae83ad18727740cfbf2602ce0a10fbc3d8d73": {
       "gpu_targets": [
