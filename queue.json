@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T16:16:41Z",
+  "generated_at": "2026-12-01T16:19:05Z",
   "counts": {
     "total_open_scanned": 936,
-    "gate_passing_candidates": 499,
+    "gate_passing_candidates": 498,
     "needing_tests": 168,
     "ready_to_merge": 42,
     "llm_cached": 168,
