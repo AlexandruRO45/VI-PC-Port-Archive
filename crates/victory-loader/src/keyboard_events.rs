@@ -345,11 +345,11 @@ fn watch_menus(base: usize) {
         let map_acc = find_action(base, MAP_ACCEPT_ACTION, &mut map_acc_ptr);
         let map = menu && (action_active(map_move) || action_active(map_acc));
         let veh = !menu && action_active(find_action(base, VEH_ACCEL_ACTION, &mut veh_ptr));
-        let wheel = !menu
+        let wheel = (!menu
             && (action_active(find_action(base, RADIAL_SLOT_NEXT, &mut rad_next_ptr))
                 || action_active(find_action(base, RADIAL_SLOT_PREV, &mut rad_prev_ptr))
-                || action_active(find_action(base, SELECT_NEXT_WHEEL, &mut rad_tab_ptr))
-                || wheel_hold_active(now));
+                || action_active(find_action(base, SELECT_NEXT_WHEEL, &mut rad_tab_ptr))))
+            || (!map && wheel_hold_active(now));
 
         let menu_changed = IN_MENU.swap(menu, Ordering::Relaxed) != menu;
         let map_changed = IN_MAP.swap(map, Ordering::Relaxed) != map;
@@ -360,9 +360,11 @@ fn watch_menus(base: usize) {
         }
         if menu_changed {
             WALKING.store(false, Ordering::Relaxed);
-            *WHEEL_HOLD.lock().unwrap_or_else(|p| p.into_inner()) = None;
-            STEER_RAMP.lock().unwrap_or_else(|p| p.into_inner()).reset();
-            release_all_held();
+            if !wheel_hold_active(now) {
+                *WHEEL_HOLD.lock().unwrap_or_else(|p| p.into_inner()) = None;
+                STEER_RAMP.lock().unwrap_or_else(|p| p.into_inner()).reset();
+                release_all_held();
+            }
         } else if veh != was_veh {
             if veh {
                 WALKING.store(false, Ordering::Relaxed);
@@ -856,19 +858,40 @@ unsafe fn translate(me: &Relay, e: &Event) {
             if held.iter().any(|h| h.key == key) {
                 return;
             }
-            if let Some((id, sources)) = resolve_active_sources(base, &actions) {
-                if !in_menu {
-                    if matches!(id, OPEN_WHEEL_ACTION | OPEN_EMOTE_WHEEL | SELECT_ITEM_WHEEL) {
-                        *WHEEL_HOLD.lock().unwrap_or_else(|p| p.into_inner()) =
-                            Some((key, std::time::Instant::now(), std::time::Duration::ZERO));
-                        IN_WHEEL.store(true, Ordering::Relaxed);
-                    } else if id == VEH_RADIO_ACTION && in_veh {
-                        *WHEEL_HOLD.lock().unwrap_or_else(|p| p.into_inner()) = Some((
-                            key,
-                            std::time::Instant::now(),
-                            std::time::Duration::from_millis(160),
-                        ));
-                    }
+            let wheel_override = if IN_WHEEL.load(Ordering::Relaxed) {
+                match key {
+                    0x52 => Some([
+                        joaat("INPUT_FRONTEND_X"),
+                        joaat("INPUT_FRONTEND_RLEFT"),
+                        joaat("INPUT_SCRIPT_RLEFT"),
+                        joaat("INPUT_CONTEXT_X"),
+                    ]),
+                    0x46 => Some([
+                        joaat("INPUT_FRONTEND_Y"),
+                        joaat("INPUT_FRONTEND_RUP"),
+                        joaat("INPUT_SCRIPT_RUP"),
+                        joaat("INPUT_CONTEXT_Y"),
+                    ]),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            let resolved = wheel_override
+                .as_ref()
+                .and_then(|ids| resolve_active_sources(base, ids))
+                .or_else(|| resolve_active_sources(base, &actions));
+            if let Some((id, sources)) = resolved {
+                if matches!(id, OPEN_WHEEL_ACTION | OPEN_EMOTE_WHEEL | SELECT_ITEM_WHEEL) {
+                    *WHEEL_HOLD.lock().unwrap_or_else(|p| p.into_inner()) =
+                        Some((key, std::time::Instant::now(), std::time::Duration::ZERO));
+                    IN_WHEEL.store(true, Ordering::Relaxed);
+                } else if !in_menu && id == VEH_RADIO_ACTION && in_veh {
+                    *WHEEL_HOLD.lock().unwrap_or_else(|p| p.into_inner()) = Some((
+                        key,
+                        std::time::Instant::now(),
+                        std::time::Duration::from_millis(160),
+                    ));
                 }
                 let (source, value) = (sources[0].0, sources[0].2);
                 let chord = sources.len();
