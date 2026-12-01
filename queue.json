@@ -1,12 +1,12 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T05:48:28Z",
+  "generated_at": "2026-12-01T05:51:29Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 535,
     "needing_tests": 195,
-    "ready_to_merge": 37,
+    "ready_to_merge": 38,
     "llm_cached": 195,
     "llm_calls_this_run": 0
   },
@@ -1018,7 +1018,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "8868613ffb76bfeb10c6b65f08983b35f3508751",
-      "updated_at": "2026-12-01T05:41:21Z",
+      "updated_at": "2026-12-01T05:48:08Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -1403,6 +1403,39 @@
         "Diff is truncated; the readback and error-count assertions in the new test cannot be fully verified from the visible text.",
         "Test runs only on WARP and silently returns via skip_test when the debug layer, SM 6.6, or GPU-based validation is unavailable, which can hi",
         "Reordering null_window_views after fill_nulls changes descriptor initialization order; hardware paths using the window views are not exercis"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3315,
+      "title": "D3D12.X: apply buffer_delta on console_list copies and guard null/sampler records",
+      "url": "https://github.com/xcl-dev/xcl/pull/3315",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "d9b869edd6ae7e8fe12839bc74dfbb740098f6be",
+      "updated_at": "2026-12-01T05:49:50Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Foniass"
+      ],
+      "disagrees": false,
+      "testing_hint": "Verify console-list buffer and texture copies on shifted UMA buffers land at the correct offsets, and that null-pointer recordings are skipped without crashing. Then run the D3D12.X smoke test.",
+      "red_flags": [
+        "Diff ends mid-test (gpu_console_list_copies_apply_buffer_delta is cut off), so the test may not compile",
+        "Doc comment for close() now sits above clear_uav_slot_usable, leaving close() undocumented",
+        "pc_copy_location uses ptr::read to reinterpret raw u64 words as D3D12_TEXTURE_COPY_LOCATION, relying on an unverified layout"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -2627,37 +2660,6 @@
         "The test's last-wins check runs against a local map, not the production cache path, so it does not exercise the real race.",
         "The test is single-threaded and simulates the race via a nested call; it does not prove behavior under true concurrent misses.",
         "The PR description is truncated mid-sentence in the test summary."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3315,
-      "title": "D3D12.X: apply buffer_delta on console_list copies and guard null/sampler records",
-      "url": "https://github.com/xcl-dev/xcl/pull/3315",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "d9b869edd6ae7e8fe12839bc74dfbb740098f6be",
-      "updated_at": "2026-11-29T14:57:10Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify console-list buffer and texture copies on shifted UMA buffers land at the correct offsets, and that null-pointer recordings are skipped without crashing. Then run the D3D12.X smoke test.",
-      "red_flags": [
-        "Diff ends mid-test (gpu_console_list_copies_apply_buffer_delta is cut off), so the test may not compile",
-        "Doc comment for close() now sits above clear_uav_slot_usable, leaving close() undocumented",
-        "pc_copy_location uses ptr::read to reinterpret raw u64 words as D3D12_TEXTURE_COPY_LOCATION, relying on an unverified layout"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -6277,6 +6279,16 @@
       "checked_by": [
         "BBareth",
         "saintwolf"
+      ]
+    },
+    {
+      "number": 3323,
+      "title": "D3D12.X: count Wait32/64BitValueX waits made on the CPU, by reason",
+      "url": "https://github.com/xcl-dev/xcl/pull/3323",
+      "head_sha": "60ee4e99489e47ef497379ccd48b453ac7f8f33e",
+      "checked_by": [
+        "Foniass",
+        "tiagonleal"
       ]
     },
     {
