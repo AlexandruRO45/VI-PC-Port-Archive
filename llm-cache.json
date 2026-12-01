@@ -1211,6 +1211,16 @@
       "test_tier": 3,
       "testing_hint": "With XCL_SAMPLE_MASK=1, a draw whose quad mask is partial should discard exactly the masked pixels in both HLSL and direct DXIL pixel shaders. With the flag off, output should be unchanged."
     },
+    "3083:36c542ad28609c694381b0fb0d2e332281f63efb": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Only is_relative() is checked; on Windows, root-relative or drive-relative data roots (e.g. \\data or D:data) are not made absolute by this p",
+        "std::path::absolute does not normalize '..' components, so the stored boot.json path may contain unresolved segments."
+      ],
+      "test_tier": 1,
+      "testing_hint": "Launch the launcher from a directory other than the data root with a relative XCL_DATA_ROOT, then confirm boot.json stores an absolute data_dir and the host reaches guest start."
+    },
     "3089:e228ed5da75ca7ef661149cee358985a5b263cc6": {
       "gpu_targets": [
         "nvidia",
@@ -1365,17 +1375,6 @@
       "test_tier": 2,
       "testing_hint": "Verify that tiles with no CPU pages stay unwatched until their first commit, that the first commit updates the watched runs, and that GPU-written texture sources leave and rejoin write-watch. Run the sparse and title_tex"
     },
-    "3245:ae474ad1d7b2736fcea85bce04db3369e29c8c10": {
-      "gpu_targets": [],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Fallback reads a frame-buffer pointer at a hardcoded handle offset (0xB0) that is not verified in the visible diff",
-        "Writes to registered plane memory on Windows depend on VirtualQuery checks; a wrong pointer could corrupt game memory",
-        "Diff is truncated, so BinkClose cleanup of OPENED_HANDLES and REGISTERED_BUFFERS cannot be confirmed"
-      ],
-      "test_tier": 1,
-      "testing_hint": "Run the unit tests bink_frame_buffers_abi_offsets and neutralize_frame_buffers_fills_yuv_black_and_skips_null_planes. Then play a title with XCL_SKIP_BINK set and confirm skipped movies show black, not green."
-    },
     "3248:5a3a97c94a484d2a5a4c16b6596715f86e3cdd61": {
       "gpu_targets": [
         "nvidia",
@@ -1430,17 +1429,6 @@
       ],
       "test_tier": 2,
       "testing_hint": "With XCL_PAIR_PAGES=1, confirm GPU-owned UAV textures at non-64 KiB-aligned addresses land on shared pages and that views are capped. With it unset, behavior should match main."
-    },
-    "3310:cf735734a83ceef280d408d981d64afad0c1499d": {
-      "gpu_targets": [],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Group layouts for swizzle modes 1-4 are derived from mode names and unverified against a real title or console output.",
-        "execute() slices unpacked[..n] without a bounds check; a zlib-only stage shorter than n would panic.",
-        "The swizzle path adds a destination-size check at request time, but the swizzled end-to-end test is truncated in the diff and its coverage i"
-      ],
-      "test_tier": 1,
-      "testing_hint": "Run the xcl unit tests for swizzle_interleave and the request check. Confirm modes 1-4 interleave into 16/32 KiB groups, non-whole-group destinations return E_DESTINATION_SIZE, and modes above 4 return E_DECOMPRESSION."
     },
     "3315:d9b869edd6ae7e8fe12839bc74dfbb740098f6be": {
       "gpu_targets": [
@@ -1537,20 +1525,6 @@
       ],
       "test_tier": 3,
       "testing_hint": "Verify typed buffer views for B8G8R8A8, B8G8R8X8, and A8 load correct channels with the BGRA/BGR1/000X swizzles, and that >77 image-only formats now fall back to R32_FLOAT. Confirm the GPU test runs or skips cleanly."
-    },
-    "3437:f4f2bff7e828e486f45ec2eb4823a342d3b2ac08": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Test returns early without failing when XCL_WATCH_HOT=0, so it can pass without checking anything",
-        "Test calls a vtable slot by hardcoded index (+8) via transmute; a layout change would fail silently or crash",
-        "Global HOT state is shared and mutated by the test; parallel tests touching the same blocks could interfere"
-      ],
-      "test_tier": 2,
-      "testing_hint": "Run hle::xg::tests::a_subresource_copy_makes_its_blocks_hot with XCL_WATCH_HOT unset, then repeat the 'texture in title memory follows CPU writes' check in whole-suite runs to confirm a copy-then-submit reaches the GPU i"
     },
     "3438:c55e582919bfeda195dcf3137771da39b01c9051": {
       "gpu_targets": [],
