@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T05:32:26Z",
+  "generated_at": "2026-12-01T05:34:11Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 539,
-    "needing_tests": 198,
+    "gate_passing_candidates": 540,
+    "needing_tests": 199,
     "ready_to_merge": 36,
-    "llm_cached": 198,
-    "llm_calls_this_run": 0
+    "llm_cached": 199,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -1014,7 +1014,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "fb594f1539b4bd4796d9801782af247bbfab0582",
-      "updated_at": "2026-12-01T03:51:11Z",
+      "updated_at": "2026-12-01T05:32:37Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -1408,7 +1408,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "5dc64ea70b240d48ee0da31b1deff64ae1260710",
-      "updated_at": "2026-12-01T05:31:03Z",
+      "updated_at": "2026-12-01T05:31:15Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -1681,6 +1681,36 @@
       "red_flags": [
         "Test rva_to_offset_in_file_layout_rejects_offsets_past_eof depends on a system kernel32.dll being present and having a suitable section, so ",
         "Test truncates data then reuses offsets from a parse of the untruncated image, so the boundary assertions rely on the section layout of that"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1362,
+      "title": "VFS: preserve whiteouts when CreateFile fails on a deleted game file",
+      "url": "https://github.com/xcl-dev/xcl/pull/1362",
+      "author": "b3IKK",
+      "base": "main",
+      "head_sha": "b69731e6588009fb25c840a76594469b129ea3fd",
+      "updated_at": "2026-12-01T05:31:11Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "BBareth"
+      ],
+      "disagrees": false,
+      "testing_hint": "Verify that a failed CreateFileW/A/2 on a whiteouted path leaves the original hidden, and that a successful OPEN_ALWAYS or CREATE_ALWAYS still reports ERROR_ALREADY_EXISTS via GetLastError.",
+      "red_flags": [
+        "The diff is truncated before the new unit test body, so test coverage of the failure path cannot be confirmed from the submission.",
+        "prepare_write_staged can copy the original into the overlay before the open runs; a failed open may leave an orphaned overlay file behind.",
+        "The commit_if_ok closure moves commit_rel, making it FnOnce; this compiles only because each match arm calls it once, so future edits could "
       ],
       "triaged_by": "claude-haiku-5-5"
     },

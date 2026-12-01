@@ -223,6 +223,17 @@
       "test_tier": 1,
       "testing_hint": "Run gpu_cmp_class_f32_modifiers_keep_the_bits in both wave32 and wave64, and confirm abs/neg on -denormal and sNaN match the expected class masks. Also check that the f16/f64 class paths are unchanged."
     },
+    "1362:b69731e6588009fb25c840a76594469b129ea3fd": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "The diff is truncated before the new unit test body, so test coverage of the failure path cannot be confirmed from the submission.",
+        "prepare_write_staged can copy the original into the overlay before the open runs; a failed open may leave an orphaned overlay file behind.",
+        "The commit_if_ok closure moves commit_rel, making it FnOnce; this compiles only because each match arm calls it once, so future edits could "
+      ],
+      "test_tier": 1,
+      "testing_hint": "Verify that a failed CreateFileW/A/2 on a whiteouted path leaves the original hidden, and that a successful OPEN_ALWAYS or CREATE_ALWAYS still reports ERROR_ALREADY_EXISTS via GetLastError."
+    },
     "1397:1e920a01147c135577d1e6dae3b185f5d72de5c6": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
