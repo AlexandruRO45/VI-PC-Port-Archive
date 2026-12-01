@@ -15,8 +15,8 @@ with every number masked as `#` (`slot 31` counts as `slot #`; a name such as `d
 
 The end uses the `RUN` block's `END` words (`docs/agent_collaboration.md`): `device lost` when the runtime logged
 `vulkan: the device was lost ...`, `title breakpoint` for exit 3 with an `0x80000003` exception, and `time limit`
-when `timeout` stopped it. A guest exit or the time limit is checked first, so a loss line written during teardown
-does not rename a clean end.
+when `timeout` stopped it. The time limit is checked first and a guest exit before a device-lost line, so a loss
+written during teardown does not rename a clean end.
 
 It never prints a log line. The logs and traces in the run folder can quote what the title prints (debug strings,
 file paths, the title's own messages), so they stay on the machine that made them: share this summary in issues and
@@ -157,14 +157,14 @@ def summarize(run: str, limit_seconds: int | None = None, top: int = 12) -> dict
                else "no exit code recorded: the run did not start or the session ended first")
     elif code in TIMEOUT_CODES and not finished_before_limit:
         end = f"time limit{f' ({limit_seconds} s)' if limit_seconds else ''} reached, stopped (exit {code})"
+    elif code == 3 and not device_lost and any(_same_code(c, "0x80000003") for c in exception_codes):
+        end = f"title breakpoint (process exit {code})"
     elif exit_event and exit_event[0] == "exit":
         end = f"guest returned {exit_event[1]} (process exit {code})"
     elif exit_event:
         end = f"loader error event (process exit {code})"
     elif device_lost:
         end = f"device lost (process exit {code})"
-    elif code == 3 and any(_same_code(c, "0x80000003") for c in exception_codes):
-        end = f"title breakpoint (process exit {code})"
     else:
         end = f"process exit {code} (0x{code & 0xFFFFFFFF:08x}), no exit event in the startup trace"
 
