@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T12:27:14Z",
+  "generated_at": "2026-12-01T12:31:59Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 534,
-    "needing_tests": 157,
+    "needing_tests": 156,
     "ready_to_merge": 44,
-    "llm_cached": 157,
-    "llm_calls_this_run": 1
+    "llm_cached": 156,
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -2535,37 +2535,6 @@
         "Diff is truncated mid-function (vulkan_vendor raw vtable call), so the full GetVulkanHandles path and its lifetime handling cannot be fully ",
         "before_execute now returns bool and new error/stop paths (MappingUnmarked) were added across submit, probe, and wait code; these need direct",
         "Summary says it is stacked on #3566 (commit 69700342), so the diff may not apply or be reviewable standalone"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3527,
-      "title": "D3D12.X: a new texture leaves the undefined layout from its creation state",
-      "url": "https://github.com/xcl-dev/xcl/pull/3527",
-      "author": "afpruivo",
-      "base": "main",
-      "head_sha": "0d61b2c268e7f8f650a4f0781604bcf7f249f635",
-      "updated_at": "2026-12-01T10:43:25Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run a 60s smoke test with the D3D12 debug layer on and confirm no errors 538 or 527 appear for render targets or depth buffers made in COMMON and drawn into before their first barrier. Check that discard-count logs appea",
-      "red_flags": [
-        "Diff is truncated; call sites of note_created in device_x.rs and real.rs cannot be verified from the visible hunks.",
-        "note_legacy_state and forget no longer check COUNTS, so LAST lookups and removals now run on every legacy barrier and release. Check the ove",
-        "note_created calls GetDesc on every texture creation even when barrier groups are unused; the cost is unmeasured."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
