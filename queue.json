@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T05:26:20Z",
+  "generated_at": "2026-12-01T05:32:26Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 537,
-    "needing_tests": 199,
+    "gate_passing_candidates": 539,
+    "needing_tests": 198,
     "ready_to_merge": 36,
-    "llm_cached": 199,
-    "llm_calls_this_run": 1
+    "llm_cached": 198,
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -886,7 +886,7 @@
       "author": "throny",
       "base": "main",
       "head_sha": "cc606cc1254765ec08fc2a89a09ac7e7bea42cd2",
-      "updated_at": "2026-12-01T05:24:49Z",
+      "updated_at": "2026-12-01T05:25:18Z",
       "goal": false,
       "gpu_targets": [
         "amd"
@@ -1402,6 +1402,40 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3349,
+      "title": "D3D12.X: write MEM_NULL_LOAD/MEM_NULL_STORE raw UAVs after fill_nulls in shared_heap",
+      "url": "https://github.com/xcl-dev/xcl/pull/3349",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "5dc64ea70b240d48ee0da31b1deff64ae1260710",
+      "updated_at": "2026-12-01T05:31:03Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:memory"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Foniass"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the new WARP test shared_heap_preserves_null_window_raw_uavs and confirm it passes with zero debug/GBV errors. Then check that XCL_HEAP_WINDOWS=1 out-of-layout loads and stores through MEM_NULL_LOAD/MEM_NULL_STORE wo",
+      "red_flags": [
+        "Diff is truncated; the readback and error-count assertions in the new test cannot be fully verified from the visible text.",
+        "Test runs only on WARP and silently returns via skip_test when the debug layer, SM 6.6, or GPU-based validation is unavailable, which can hi",
+        "Reordering null_window_views after fill_nulls changes descriptor initialization order; hardware paths using the window views are not exercis"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3323,
       "title": "D3D12.X: count Wait32/64BitValueX waits made on the CPU, by reason",
       "url": "https://github.com/xcl-dev/xcl/pull/3323",
@@ -1647,36 +1681,6 @@
       "red_flags": [
         "Test rva_to_offset_in_file_layout_rejects_offsets_past_eof depends on a system kernel32.dll being present and having a suitable section, so ",
         "Test truncates data then reuses offsets from a parse of the untruncated image, so the boundary assertions rely on the section layout of that"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1362,
-      "title": "VFS: preserve whiteouts when CreateFile fails on a deleted game file",
-      "url": "https://github.com/xcl-dev/xcl/pull/1362",
-      "author": "b3IKK",
-      "base": "main",
-      "head_sha": "b69731e6588009fb25c840a76594469b129ea3fd",
-      "updated_at": "2026-11-30T23:38:23Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 2,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "BBareth"
-      ],
-      "disagrees": false,
-      "testing_hint": "Delete a game file through the overlay, then force a failing CreateFileW/A/2 (e.g. sharing violation). Confirm the original stays hidden and OPEN_ALWAYS/CREATE_ALWAYS still report ERROR_ALREADY_EXISTS on success.",
-      "red_flags": [
-        "commit_if_ok moves commit_rel inside a Fn closure via 'if let Some(rel) = commit_rel'; this likely fails to compile and needs as_ref/as_dere",
-        "A failed CreateFile* leaves the staged overlay copy on disk; verify it cannot make the deleted original visible again.",
-        "Unit test failed_create_file_preserves_whiteout_and_last_error is cut off in the diff, so its assertions cannot be reviewed."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -2558,38 +2562,6 @@
         "Test returns early without failing when XCL_WATCH_HOT=0, so it can pass without checking anything",
         "Test calls a vtable slot by hardcoded index (+8) via transmute; a layout change would fail silently or crash",
         "Global HOT state is shared and mutated by the test; parallel tests touching the same blocks could interfere"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3349,
-      "title": "D3D12.X: write MEM_NULL_LOAD/MEM_NULL_STORE raw UAVs after fill_nulls in shared_heap",
-      "url": "https://github.com/xcl-dev/xcl/pull/3349",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "5dc64ea70b240d48ee0da31b1deff64ae1260710",
-      "updated_at": "2026-11-29T09:57:20Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:memory"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the new WARP test shared_heap_preserves_null_window_raw_uavs and confirm it passes with zero debug/GBV errors. Then check that XCL_HEAP_WINDOWS=1 out-of-layout loads and stores through MEM_NULL_LOAD/MEM_NULL_STORE wo",
-      "red_flags": [
-        "Diff is truncated; the readback and error-count assertions in the new test cannot be fully verified from the visible text.",
-        "Test runs only on WARP and silently returns via skip_test when the debug layer, SM 6.6, or GPU-based validation is unavailable, which can hi",
-        "Reordering null_window_views after fill_nulls changes descriptor initialization order; hardware paths using the window views are not exercis"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
