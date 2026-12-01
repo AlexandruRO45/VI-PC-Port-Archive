@@ -203,6 +203,97 @@ pub(crate) fn system_memory() -> Option<[u64; 4]> {
     Some([m.ullTotalPhys, m.ullAvailPhys, m.ullTotalPageFile, m.ullAvailPageFile])
 }
 
+/// With `VICTORY_MEMORY_MAP=1`: what the process has committed by kind, from a walk of its
+/// address space on a thread of its own, logged with every fifth line of the PC's memory (the
+/// first one too). The kinds tell the title's own memory from the host's: the title's heaps and
+/// page views lie at console addresses (below 1 TiB), everything the host allocates lies far
+/// above, and what the driver shares with the card is write-combined. Off unless asked for: a
+/// query of a mapping of gigabytes holds up other threads' memory calls for its length (89 ms
+/// was measured for the title's page pool), which is a long frame.
+pub(crate) fn memory_map_line() {
+    static ASKED: OnceLock<bool> = OnceLock::new();
+    static LINES: AtomicU64 = AtomicU64::new(0);
+    if !*ASKED.get_or_init(|| crate::switch::on("VICTORY_MEMORY_MAP")) || !LINES.fetch_add(1, Ordering::Relaxed).is_multiple_of(5) {
+        return;
+    }
+    let spawned = std::thread::Builder::new().name("victory-memory-map".into()).spawn(|| {
+        let started = std::time::Instant::now();
+        let (regions, committed) = memory_map();
+        let text: Vec<String> = MAP_KINDS.iter().zip(committed).map(|(kind, bytes)| format!("{kind} {} MB", bytes / MIB)).collect();
+        tracing::info!(
+            "memory map ({regions} regions, {} ms; VICTORY_MEMORY_MAP=1): committed: {}",
+            started.elapsed().as_millis(),
+            text.join("; ")
+        );
+    });
+    if let Err(e) = spawned {
+        tracing::warn!(error = %e, "no thread for the memory map");
+    }
+}
+
+/// The kinds [`memory_map`] sums.
+const MAP_KINDS: [&str; 7] = [
+    "the title's heaps (private, console addresses)",
+    "views of the title's pages (mapped, console addresses)",
+    "write-combined (shared with the card: command lists, uploads)",
+    "private allocations of 64 MB and more",
+    "other private allocations",
+    "files and other mappings at host addresses",
+    "programs and libraries",
+];
+
+/// Regions walked, and the committed bytes of each of [`MAP_KINDS`].
+fn memory_map() -> (usize, [u64; 7]) {
+    use windows_sys::Win32::System::Memory::{
+        MEM_COMMIT, MEM_FREE, MEM_IMAGE, MEM_MAPPED, MEMORY_BASIC_INFORMATION, PAGE_WRITECOMBINE, VirtualQuery,
+    };
+    let mut committed = [0u64; 7];
+    let mut regions = 0usize;
+    let mut at = 0usize;
+    loop {
+        // SAFETY: plain data filled in by the query.
+        let mut m: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+        // SAFETY: a valid out pointer of the right size.
+        if unsafe { VirtualQuery(at as *const _, &mut m, size_of_val(&m)) } == 0 {
+            break;
+        }
+        if m.State != MEM_FREE {
+            regions += 1;
+        }
+        if m.State == MEM_COMMIT {
+            let kind = map_kind(m.AllocationBase as usize, m.RegionSize, m.Type == MEM_IMAGE, m.Type == MEM_MAPPED, m.Protect & PAGE_WRITECOMBINE != 0);
+            committed[kind] += m.RegionSize as u64;
+        }
+        let next = (m.BaseAddress as usize).saturating_add(m.RegionSize);
+        if next <= at {
+            break;
+        }
+        at = next;
+    }
+    (regions, committed)
+}
+
+/// Which of [`MAP_KINDS`] a committed region of `size` bytes is, by where its allocation lies
+/// and what it is. (A region's own size stands for its allocation's here: one walk, no table.)
+fn map_kind(allocation: usize, size: usize, image: bool, mapped: bool, write_combined: bool) -> usize {
+    /// Console addresses lie below this.
+    const HOST: usize = 1 << 40;
+    let console = allocation < HOST;
+    if image {
+        6
+    } else if mapped {
+        if console { 1 } else { 5 }
+    } else if console {
+        0
+    } else if write_combined {
+        2
+    } else if size >= 64 << 20 {
+        3
+    } else {
+        4
+    }
+}
+
 // The texture sweep may run for seconds inside a single submitted frame.
 static NEXT_COMMIT_SAMPLE: AtomicU64 = AtomicU64::new(0);
 static AVAILABLE_COMMIT: AtomicU64 = AtomicU64::new(u64::MAX);
@@ -366,6 +457,22 @@ pub(crate) fn prefetch_limit(bytes: u64, pressure: bool, critical: bool, limited
 
 #[cfg(test)]
 mod tests {
+    /// A committed region is told by where it lies and what it is.
+    #[test]
+    fn a_region_is_the_titles_or_the_hosts_by_its_address() {
+        use super::map_kind;
+        let (console, host) = (0x4_0000_0000usize, 0x200_0000_0000usize);
+        assert_eq!(map_kind(console, 1 << 20, false, false, false), 0);
+        assert_eq!(map_kind(console, 1 << 30, false, true, false), 1);
+        assert_eq!(map_kind(host, 4 << 20, false, false, true), 2);
+        assert_eq!(map_kind(host, 64 << 20, false, false, false), 3);
+        assert_eq!(map_kind(host, 4 << 20, false, false, false), 4);
+        assert_eq!(map_kind(host, 1 << 30, false, true, false), 5);
+        assert_eq!(map_kind(host, 1 << 20, true, false, false), 6);
+        // Write-combined at a console address is still the title's.
+        assert_eq!(map_kind(console, 1 << 20, false, false, true), 0);
+    }
+
     use super::*;
 
     #[test]

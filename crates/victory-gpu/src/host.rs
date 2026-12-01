@@ -11683,12 +11683,14 @@ impl Meter {
                     let mirrors = crate::shadow::live_span_bytes();
                     let staging = crate::texture::live_staging_bytes();
                     let in_pc = crate::resource::IN_PC_MADE[1].load(Ordering::Relaxed);
+                    let read_back = crate::texback::pool_bytes();
                     tracing::info!(
                         "the PC's memory: this process has {} MB committed, {} MB of it in physical memory; \
                          the PC has {} MB of {} MB physical memory free and {} MB of {} MB left to commit; \
                          of the layer's: copies of title buffers and windows {} MB, texture staging {} MB, \
                          the lists' scratch chunks {} MB ({} MB of them kept spare), their other upload \
-                         buffers {} MB, textures made in the PC's memory since the start {} MB",
+                         buffers {} MB, read-back buffers kept {} MB, textures made in the PC's memory \
+                         since the start {} MB; {} host lists and {} preludes alive",
                         mb(committed),
                         mb(in_memory),
                         mb(free),
@@ -11700,8 +11702,12 @@ impl Meter {
                         mb(alive[2]),
                         mb(alive[4]),
                         mb(alive[7]),
-                        mb(in_pc)
+                        mb(read_back),
+                        mb(in_pc),
+                        alive[0],
+                        PRELUDES_ALIVE.load(Ordering::Relaxed)
                     );
+                    crate::residency::memory_map_line();
                 }
             }
         }
