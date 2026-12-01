@@ -1402,6 +1402,19 @@
       "test_tier": 2,
       "testing_hint": "Run queue_tests, including newer_layout_maps_dispatch_mesh_to_slot_129_not_128. Then confirm on a newer-layout command list that RSSetShadingRate and RSSetShadingRateImage reach the PC handlers and DispatchMesh still rou"
     },
+    "3236:0dffe8a003611c70f96726e287d7ca18d0d3e075": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Dropping split-barrier flags on UAV barriers removes Xbox-side ordering hints; sync behavior change is not verified against a real PC runtim",
+        "Unit tests check only captured barrier output, not D3D12 validation results or rendering correctness"
+      ],
+      "test_tier": 2,
+      "testing_hint": "Run the resource_barrier_console_flags unit tests, then a smoke run with the D3D12 debug layer enabled to confirm no flag-validation errors appear for UAV or aliasing barriers."
+    },
     "3242:5f3fdbe49bf008823ad2c648c480705e1d63f69a": {
       "gpu_targets": [
         "nvidia",
