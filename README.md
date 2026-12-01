@@ -1,6 +1,6 @@
 # Kelvaroq GitHub export
 
-Issues, pull requests and comments from `stellarr-studio/kelvaroq`, exported from the GitHub REST API on 2026-11-30.
+Issues, pull requests and comments from `stellarr-studio/kelvaroq`, exported from the GitHub REST API on 2026-12-01.
 
 Each file in `data/` is gzipped JSON Lines: one API object per line, unchanged.
 
