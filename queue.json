@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T08:05:07Z",
+  "generated_at": "2026-12-01T08:06:48Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 528,
-    "needing_tests": 166,
+    "needing_tests": 165,
     "ready_to_merge": 36,
-    "llm_cached": 164,
+    "llm_cached": 165,
     "llm_calls_this_run": 1
   },
   "items": [
@@ -462,39 +462,6 @@
         "has_hs in fallback path relies on HS pointer/length; verify stripped HS/DS state is consistent with the stream used for topology decision",
         "WARP test depends on adapter availability and may skip silently in CI",
         "Diff is truncated; full WARP test body and skip_test behavior not visible for review"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2652,
-      "title": "Recompiler: serialize dxc::wait_for_memory slot admission (#2463)",
-      "url": "https://github.com/xcl-dev/xcl/pull/2652",
-      "author": "fixgep",
-      "base": "main",
-      "head_sha": "88d7b0a19a276f81491e8430acb5d7dd501ebb1e",
-      "updated_at": "2026-12-01T05:58:30Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:recompiler"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 2,
-      "checked_by": [
-        "throny"
-      ],
-      "disagrees": true,
-      "testing_hint": "Run the memory_gate_tests unit tests repeatedly to confirm admission caps hold under contention. Check that wait_for_memory still admits on commit recovery, on WANTED_AT_ONCE, and after the 60s timeout.",
-      "red_flags": [
-        "Mutex is held while calling avail() (a GlobalMemoryStatusEx syscall) and wanted(), which may serialize admission and add latency.",
-        "Test wait_for_memory_drains_concurrent_waiters_within_cap calls MemoryGate::wait_with, not wait_for_memory, so the public entry point is unt",
-        "Admission-count tests depend on WANTED_AT_ONCE and timing sleeps, which may be flaky on loaded CI."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -1006,6 +973,41 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3546,
+      "title": "Memory: plan the coherent GPU heaps on the commit the page files can grow to",
+      "url": "https://github.com/xcl-dev/xcl/pull/3546",
+      "author": "Chrysana",
+      "base": "main",
+      "head_sha": "ae8050f16375a210d3a3f12f56293d039cfe54bc",
+      "updated_at": "2026-12-01T08:03:46Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:memory",
+        "area:recompiler"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Foniass"
+      ],
+      "disagrees": false,
+      "testing_hint": "On a PC with growable page files, confirm the coherent heaps are planned when growth is counted, and that compile admission still gates on free-now commit. Under a job commit limit, confirm growth is excluded.",
+      "red_flags": [
+        "Uses undocumented NtQuerySystemInformation class 144 via raw-dylib linking and reads its struct by pointer cast.",
+        "Job-limit detection can't see limits on outer jobs of nested jobs, so growth may be counted wrongly there.",
+        "Summary text is truncated mid-measurement, so the claimed 1.7 GB reading and its context can't be verified from the PR."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3514,
       "title": "D3D12.X: reuse the command objects and readback buffers of texture downloads",
       "url": "https://github.com/xcl-dev/xcl/pull/3514",
@@ -1035,40 +1037,6 @@
         "Diff is truncated; the is_complete helper and the rest of prepare_texture_download are not visible, so the full change cannot be verified.",
         "Idle pool entries hold device references up to 1 GiB of readback buffers and 1024 command sets, which may delay device release.",
         "A stale comment about rejected entries sits above a doc comment on drain_buffers, and the wording does not match the code."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3473,
-      "title": "Recompiler: compact literal indices are read from one table word on AMD",
-      "url": "https://github.com/xcl-dev/xcl/pull/3473",
-      "author": "Foniass",
-      "base": "main",
-      "head_sha": "4afd8a55bd63e82cee8ac1d33a1941d78d50e456",
-      "updated_at": "2026-12-01T07:47:19Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "BBareth"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the compact-form literal test at 200 and 300 copies on both AMD and NVIDIA, and confirm compact and plain results match. Also confirm the one-word read test passes and fails without the fix.",
-      "red_flags": [
-        "The AMD driver miscompile diagnosis is unverified; the fix is a workaround that changes shared DXIL emission for all GPUs.",
-        "The new test asserts an exact count of disassembly lines matching a text pattern, which is brittle to disassembler output changes.",
-        "The PR description is truncated mid-sentence in the test file summary."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
