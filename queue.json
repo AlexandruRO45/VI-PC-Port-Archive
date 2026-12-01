@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T05:59:42Z",
+  "generated_at": "2026-12-01T06:02:44Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 536,
+    "gate_passing_candidates": 537,
     "needing_tests": 194,
-    "ready_to_merge": 39,
+    "ready_to_merge": 40,
     "llm_cached": 193,
-    "llm_calls_this_run": 3
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -76,39 +76,6 @@
         "Test file diff is truncated, so the full batching assertions could not be reviewed",
         "may_use_lds pre-scan heuristic (DS op classification, GDS check) gates batching; a miss could expand XCL_X_SLOT into LDS",
         "Single first_lane(exec) call is shared across the batch; correctness depends on no batched instruction writing EXEC"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2426,
-      "title": "D3D12.X: a create that fails on a lost device keeps the driver's blob",
-      "url": "https://github.com/xcl-dev/xcl/pull/2426",
-      "author": "Digit4w",
-      "base": "main",
-      "head_sha": "f607b7803f5b1c28a89a8192ff5347a1f03ba956",
-      "updated_at": "2026-11-30T23:59:29Z",
-      "goal": true,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "AAsobu"
-      ],
-      "disagrees": false,
-      "testing_hint": "Verify that a pipeline create failing with device-removed, device-hung, or out-of-memory keeps the driver blob in memory and on disk, while E_INVALIDARG, ADAPTER_NOT_FOUND, and DRIVER_VERSION_MISMATCH still evict it. Con",
-      "red_flags": [
-        "The new mesh-pass test ends with a comment and no assertions or cleanup checks, so it does not verify the stated behaviour.",
-        "Failures with other codes such as E_FAIL now keep a blob that may be stale and are retried every run, so a persistent failure could repeat i",
-        "The diff text is truncated mid-sentence in the summary, so the full change list is not fully visible."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -378,7 +345,7 @@
       "author": "fixgep",
       "base": "main",
       "head_sha": "88d7b0a19a276f81491e8430acb5d7dd501ebb1e",
-      "updated_at": "2026-12-01T05:54:44Z",
+      "updated_at": "2026-12-01T05:58:30Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -411,7 +378,7 @@
       "author": "ramon-victor",
       "base": "main",
       "head_sha": "4094ff9cb9c3eea2af33f2556dae05a28987bb05",
-      "updated_at": "2026-12-01T05:54:39Z",
+      "updated_at": "2026-12-01T05:58:29Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -5286,6 +5253,37 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 1764,
+      "title": "D3D12.X: respect compute lists and retain root signature in execute_i\u2026",
+      "url": "https://github.com/xcl-dev/xcl/pull/1764",
+      "author": "fixgep",
+      "base": "main",
+      "head_sha": "f5a93c3696aa6075f67a516fb989e3c8a9f8183d",
+      "updated_at": "2026-11-30T16:37:03Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify that ExecuteIndirect on COMPUTE lists binds only the compute root signature, and that DIRECT/BUNDLE lists bind both. Confirm root signatures stay valid after the title releases its reference.",
+      "red_flags": [
+        "Diff is truncated mid-function in set_graphics_root_signature, so the full bind logic and the list_type call sites cannot be fully reviewed.",
+        "retain_root_signature probes raw pointers and vtable entries for readability and non-null slots, a heuristic that is fragile and unsafe.",
+        "list_type calls orig_fn slot 8 and transmutes it without a visible check that 'this' is a valid adopted command list."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 1480,
       "title": "D3D12.X: fix XG optimal_mode overflow, BCn UAV bits_per_pixel, and get_texel_offset bounds",
       "url": "https://github.com/xcl-dev/xcl/pull/1480",
@@ -6247,6 +6245,16 @@
       "checked_by": [
         "BBareth",
         "saintwolf"
+      ]
+    },
+    {
+      "number": 3309,
+      "title": "D3D12.X: page_owners counts the pages a lazy texture holds by level",
+      "url": "https://github.com/xcl-dev/xcl/pull/3309",
+      "head_sha": "494aa53dd1c45fb8f0487baa468ac1eec2eea909",
+      "checked_by": [
+        "Foniass",
+        "tiagonleal"
       ]
     },
     {
