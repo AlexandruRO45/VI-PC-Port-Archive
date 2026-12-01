@@ -28,10 +28,10 @@ use crate::shadow::Shadow;
 /// What is done: a list of ours goes to the card in front of the
 /// submission's lists, in the same call. It copies the bytes read from the
 /// host copy that the flights write into a buffer of ours, and from there
-/// to the destination's host copy (a copy), or the fill's descriptor slot
-/// is pointed at that buffer (a fill; the slot is the fill's alone, the
+/// to the destination's host copy (a copy), or the fill's descriptor slots
+/// are pointed at that buffer (a fill; the slots are the fill's alone, the
 /// root signatures say such descriptors are volatile, and the list that
-/// names it has not gone to the card).
+/// names them has not gone to the card).
 ///
 /// Why that is the value the CPU would have read after the wait. After the
 /// wait title memory holds, for every byte read, what the title wrote, or
@@ -188,9 +188,11 @@ const MOST: usize = 12288;
 /// them.
 #[derive(Clone)]
 pub(super) enum FillTo {
-    /// A descriptor slot that shows the fill's memory, and nothing else does
-    /// (title heap, slot): it is made to show our buffer instead.
-    Slot(usize, u32),
+    /// The descriptor slots that show the fill's memory, and nothing else
+    /// does (title heap, slot): they are made to show our buffer instead.
+    /// More than one when the list asked for the same bytes again
+    /// (`LEONIDA_CONSTANTS_ONCE`, [`super::HostList::constants`]).
+    Slots(Vec<(usize, u32)>),
     /// A buffer the card can write, filled from its beginning.
     Buffer(ID3D12Resource),
 }
@@ -621,6 +623,18 @@ enum To {
     Buffer(ID3D12Resource),
 }
 
+/// Where the card puts a fill's bytes (`None`: it does not take the fill):
+/// one op for each slot that shows them, all at the same place in the
+/// buffer between, so the bytes are read once.
+fn fill_tos(to: Option<FillTo>) -> Option<Vec<To>> {
+    Some(match to? {
+        FillTo::Slots(slots) => {
+            slots.into_iter().map(|(heap, index)| To::Slot(heap, index)).collect()
+        }
+        FillTo::Buffer(buffer) => vec![To::Buffer(buffer)],
+    })
+}
+
 /// Whether a level's reads go into the buffer between by one dispatch for
 /// each host copy read, not by a copy command each (`LEONIDA_STEP_GATHER=1`;
 /// off by default; `LEONIDA_AB` can name it).
@@ -1040,7 +1054,7 @@ impl Host {
                     at
                 }
             };
-            let to = match does[i] {
+            let tos = match does[i] {
                 Does::Copy { .. } => {
                     let to = holder(&writers, dst, dst + len)?;
                     if elsewhere(&does, Arc::as_ptr(&to) as usize, dst, dst + len) {
@@ -1058,21 +1072,22 @@ impl Host {
                         copy: true,
                     });
                     held.clear();
-                    To::Copy(to, dst)
+                    vec![To::Copy(to, dst)]
                 }
-                _ => match fill_to(runs, steps[i]) {
-                    Some(FillTo::Slot(heap, index)) => To::Slot(heap, index),
-                    Some(FillTo::Buffer(buffer)) => To::Buffer(buffer),
+                _ => match fill_tos(fill_to(runs, steps[i])) {
+                    Some(tos) => tos,
                     None => continue,
                 },
             };
-            ops.push(Op {
-                from: (from, src),
-                len,
-                at,
-                level,
-                to,
-            });
+            for to in tos {
+                ops.push(Op {
+                    from: (from.clone(), src),
+                    len,
+                    at,
+                    level,
+                    to,
+                });
+            }
         }
         spent.next("steps on the card: the list");
         let Some(mut own) = self.own_list() else {
@@ -1257,6 +1272,23 @@ pub(super) fn log(frames: f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// (`LEONIDA_CONSTANTS_ONCE`) A fill several slots show re-points each
+    /// of them, not only the first: the others would read scratch memory
+    /// nothing filled.
+    #[test]
+    fn a_fill_shown_by_several_slots_points_every_one_at_its_bytes() {
+        let tos = fill_tos(Some(FillTo::Slots(vec![(7, 1), (7, 2), (9, 1)]))).expect("taken");
+        let slots: Vec<(usize, u32)> = tos
+            .iter()
+            .map(|to| match to {
+                To::Slot(heap, index) => (*heap, *index),
+                _ => panic!("a slot fill went somewhere else"),
+            })
+            .collect();
+        assert_eq!(slots, [(7, 1), (7, 2), (9, 1)]);
+        assert!(fill_tos(None).is_none(), "a fill the card does not take stays the CPU's");
+    }
 
     fn copy(dst: usize, src: usize, len: usize, asked: bool) -> Does {
         Does::Copy { dst, src, len, asked }

@@ -3545,6 +3545,18 @@ struct Deferred {
     /// Scratch memory [`HostList::fill_scratch`] fills since the list last
     /// wrote title memory (source, bytes): its host address.
     filled: std::collections::HashMap<(usize, usize), u64, std::hash::BuildHasherDefault<AddressHash>>,
+    /// Table constant buffers [`HostList::constants`] filled since the list
+    /// last wrote title memory (source, bytes): the scratch buffer and
+    /// address they were filled into and the fill's step, whose slots any
+    /// other table showing the same bytes joins (`LEONIDA_CONSTANTS_ONCE`).
+    constants: std::collections::HashMap<
+        (usize, usize),
+        (ID3D12Resource, u64, usize),
+        std::hash::BuildHasherDefault<AddressHash>,
+    >,
+    /// The same, every one asked, for [`constants_line`].
+    #[cfg(feature = "diagnostics")]
+    constants_seen: std::collections::HashSet<(usize, usize), std::hash::BuildHasherDefault<AddressHash>>,
     /// Textures whose contents the list brings up to date.
     textures: std::collections::HashSet<usize, std::hash::BuildHasherDefault<AddressHash>>,
     /// Last GPU source copied into each aliased host texture in this list.
@@ -3613,6 +3625,9 @@ impl Deferred {
         self.refreshed.clear();
         self.gpu_written.clear();
         self.filled.clear();
+        self.constants.clear();
+        #[cfg(feature = "diagnostics")]
+        self.constants_seen.clear();
     }
 }
 
@@ -5490,6 +5505,42 @@ impl RelayBack {
             let _ = (from, to);
         }
     }
+}
+
+/// Table constant buffers filled ([`HostList::defer_constants`]) since the
+/// last [`constants_line`]: asked, of them the first of their bytes in
+/// their list, and the bytes of each (diagnostics).
+#[cfg(feature = "diagnostics")]
+static CONSTANTS: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
+
+#[cfg(feature = "diagnostics")]
+fn count_constants(len: usize, first: bool) {
+    CONSTANTS[0].fetch_add(1, Ordering::Relaxed);
+    CONSTANTS[2].fetch_add(len as u64, Ordering::Relaxed);
+    if first {
+        CONSTANTS[1].fetch_add(1, Ordering::Relaxed);
+        CONSTANTS[3].fetch_add(len as u64, Ordering::Relaxed);
+    }
+}
+
+/// For the frame-rate line: how many of the table constant buffers filled
+/// a frame were filled before in their list with the same bytes.
+#[cfg(feature = "diagnostics")]
+fn constants_line(frames: f64) {
+    let c: Vec<f64> =
+        CONSTANTS.iter().map(|n| n.swap(0, Ordering::Relaxed) as f64 / frames).collect();
+    if c[0] == 0.0 {
+        return;
+    }
+    tracing::info!(
+        "table constant buffers filled per frame: {:.0} ({:.0} KB), {:.0} of them the first of their bytes in their list \
+         ({:.1} %, {:.0} KB)",
+        c[0],
+        c[2] / 1024.0,
+        c[1],
+        100.0 * c[1] / c[0],
+        c[3] / 1024.0
+    );
 }
 
 /// For the frame-rate line, with [`late`]: what the line of flights did
@@ -9560,12 +9611,53 @@ impl HostList {
         Some(gpu)
     }
 
-    /// As [`HostList::defer_fill`], for upload memory that only `slot` (a
-    /// title heap's address, and the slot) shows.
-    pub(crate) fn defer_constants(&self, dst: *mut u8, src: *const u8, len: usize, slot: (usize, u32)) {
-        self.deferred()
-            .copies
-            .push(Step::Fill(dst as usize, src as usize, len, Some(card_steps::FillTo::Slot(slot.0, slot.1))));
+    /// The scratch memory a table constant buffer of `len` bytes at `src`
+    /// is filled into at the list's submission, as [`HostList::defer_fill`]
+    /// (its buffer and address), for upload memory that only `slot` (a title
+    /// heap's address, and the slot) shows. With `LEONIDA_CONSTANTS_ONCE` (on
+    /// by default; `0`: one fill each, as before) the same bytes asked again
+    /// before the list next writes title memory get the first fill's memory,
+    /// and `slot` joins that fill: the fills run in the steps' order at
+    /// submission, and no step between the two writes title memory
+    /// ([`Deferred::title_written`]), so a second fill would copy the same
+    /// bytes. Standing in the world, 71 % of these fills repeated bytes
+    /// already filled in their list (11,600 a frame, 5.8 MB; 3,300 and
+    /// 1.6 MB the first of theirs; RTX 3080, 2026-12-01). Switched every
+    /// 20 s in one run (13 pairs): the lists' steps on the submitting thread
+    /// -0.99 ms a frame, its copies and fills -0.85, the card idle behind it
+    /// -0.77, the frame's median -0.39 (+-0.14); the card's work the same.
+    pub(crate) fn constants(
+        &self,
+        src: *const u8,
+        len: usize,
+        slot: (usize, u32),
+    ) -> Option<(ID3D12Resource, u64)> {
+        let key = (src as usize, len);
+        let once = crate::toggled!("LEONIDA_CONSTANTS_ONCE");
+        if once {
+            let mut deferred = self.deferred();
+            let deferred = &mut *deferred;
+            if let Some((buffer, gpu, step)) = deferred.constants.get(&key)
+                && let Some(Step::Fill(_, _, _, Some(card_steps::FillTo::Slots(slots)))) =
+                    deferred.copies.get_mut(*step)
+            {
+                slots.push(slot);
+                #[cfg(feature = "diagnostics")]
+                count_constants(len, deferred.constants_seen.insert(key));
+                return Some((buffer.clone(), *gpu));
+            }
+        }
+        let (buffer, gpu, dst) = self.scratch_held(len as u64)?;
+        let to = Some(card_steps::FillTo::Slots(vec![slot]));
+        let mut deferred = self.deferred();
+        deferred.copies.push(Step::Fill(dst as usize, src as usize, len, to));
+        #[cfg(feature = "diagnostics")]
+        count_constants(len, deferred.constants_seen.insert(key));
+        if once {
+            let step = deferred.copies.len() - 1;
+            deferred.constants.insert(key, (buffer.clone(), gpu, step));
+        }
+        Some((buffer, gpu))
     }
 
     /// As [`HostList::defer_fill`], for the beginning of a buffer
@@ -10524,6 +10616,54 @@ mod read_back_pool_tests {
 mod batch_scratch_tests {
     use super::*;
     use windows::core::Interface;
+
+    /// The fill steps of a list's table constant buffers: (source, bytes,
+    /// the slots that show them).
+    fn constant_fills(list: &HostList) -> Vec<(usize, usize, Vec<(usize, u32)>)> {
+        list.deferred()
+            .copies
+            .iter()
+            .filter_map(|step| match step {
+                Step::Fill(_, src, len, Some(card_steps::FillTo::Slots(slots))) => {
+                    Some((*src, *len, slots.clone()))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// (`LEONIDA_CONSTANTS_ONCE`, on by default) The same bytes shown by
+    /// several tables of a list are filled once, into memory every slot
+    /// shows; bytes asked again after the list wrote title memory, or other
+    /// bytes, get a fill of their own.
+    #[test]
+    fn constant_buffers_with_the_same_bytes_share_one_fill_until_title_memory_is_written() {
+        let Some(host) = host() else {
+            eprintln!("no D3D12 device; constant buffer fills not tested");
+            return;
+        };
+        let list = host.new_list().unwrap();
+        let bytes = [7u8; 512];
+        let src = bytes.as_ptr();
+        let (_, a) = list.constants(src, 256, (1, 10)).expect("scratch");
+        let (_, b) = list.constants(src, 256, (1, 11)).expect("scratch");
+        let (_, c) = list.constants(src, 128, (2, 3)).expect("scratch");
+        assert_eq!(a, b, "the second ask shows the first fill's memory");
+        assert_ne!(a, c, "other bytes have their own");
+        let at = src as usize;
+        assert_eq!(
+            constant_fills(&list),
+            [(at, 256, vec![(1, 10), (1, 11)]), (at, 128, vec![(2, 3)])]
+        );
+        // A step that writes title memory: what was filled before may not
+        // be what the title memory holds after it.
+        list.deferred().title_written();
+        let (_, d) = list.constants(src, 256, (1, 12)).expect("scratch");
+        assert_ne!(a, d, "asked again after title memory was written: a fill of its own");
+        assert_eq!(constant_fills(&list).len(), 3);
+        list.close();
+        list.reset();
+    }
 
     #[test]
     fn the_table_of_batch_scratch_buffers_takes_what_it_has_room_for() {
@@ -13004,6 +13144,8 @@ impl Meter {
         crate::descriptor::sync_line(frames);
         crate::port_descriptors::line(frames);
         late_line(frames);
+        #[cfg(feature = "diagnostics")]
+        constants_line(frames);
         crate::queue::behind_line(frames);
         card_clock_line(frames, ms);
         #[cfg(feature = "diagnostics")]
