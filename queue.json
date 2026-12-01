@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T05:42:44Z",
+  "generated_at": "2026-12-01T05:48:28Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 538,
-    "needing_tests": 196,
+    "gate_passing_candidates": 535,
+    "needing_tests": 195,
     "ready_to_merge": 37,
-    "llm_cached": 196,
-    "llm_calls_this_run": 2
+    "llm_cached": 195,
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -281,7 +281,7 @@
       "author": "Pipodi",
       "base": "main",
       "head_sha": "51f9a05ab846e2a0888295aa58c0b35c2a719ae0",
-      "updated_at": "2026-11-30T08:10:21Z",
+      "updated_at": "2026-12-01T05:47:27Z",
       "goal": true,
       "gpu_targets": [
         "nvidia",
@@ -1018,7 +1018,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "8868613ffb76bfeb10c6b65f08983b35f3508751",
-      "updated_at": "2026-12-01T04:17:07Z",
+      "updated_at": "2026-12-01T05:41:21Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -1403,39 +1403,6 @@
         "Diff is truncated; the readback and error-count assertions in the new test cannot be fully verified from the visible text.",
         "Test runs only on WARP and silently returns via skip_test when the debug layer, SM 6.6, or GPU-based validation is unavailable, which can hi",
         "Reordering null_window_views after fill_nulls changes descriptor initialization order; hardware paths using the window views are not exercis"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3323,
-      "title": "D3D12.X: count Wait32/64BitValueX waits made on the CPU, by reason",
-      "url": "https://github.com/xcl-dev/xcl/pull/3323",
-      "author": "Prime1997",
-      "base": "main",
-      "head_sha": "60ee4e99489e47ef497379ccd48b453ac7f8f33e",
-      "updated_at": "2026-11-30T20:20:03Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "tiagonleal"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the two new list_x unit tests, then a 60s D3D12.X smoke run that forces CPU waits and confirm the 'memory waits on the CPU' line appears at most every 10 s with counts matching the waits. Check that submit timing is ",
-      "red_flags": [
-        "Adds an extra SYNC_GRAPH lock acquisition on every CPU-blocking wait, on the submit path",
-        "Report counters are swapped separately, so a report can split counts across intervals under concurrent waits",
-        "Report is only emitted after a subsequent CPU wait, so counts can be delayed indefinitely on idle submit paths"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -3506,7 +3473,7 @@
       "author": "imnicho",
       "base": "main",
       "head_sha": "ee7196a76222f4a4c08d8219f75202bc17f967cd",
-      "updated_at": "2026-12-01T02:43:13Z",
+      "updated_at": "2026-12-01T05:46:33Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",

@@ -1695,20 +1695,6 @@
       "test_tier": 2,
       "testing_hint": "Verify null-resource SRV, image UAV, and RTV creation with depth, typeless, sRGB, promoted, and unsupported formats completes without D3D12 error-severity messages or device removal. Confirm non-null views are unchanged."
     },
-    "3323:60ee4e99489e47ef497379ccd48b453ac7f8f33e": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Adds an extra SYNC_GRAPH lock acquisition on every CPU-blocking wait, on the submit path",
-        "Report counters are swapped separately, so a report can split counts across intervals under concurrent waits",
-        "Report is only emitted after a subsequent CPU wait, so counts can be delayed indefinitely on idle submit paths"
-      ],
-      "test_tier": 2,
-      "testing_hint": "Run the two new list_x unit tests, then a 60s D3D12.X smoke run that forces CPU waits and confirm the 'memory waits on the CPU' line appears at most every 10 s with counts matching the waits. Check that submit timing is "
-    },
     "3349:5dc64ea70b240d48ee0da31b1deff64ae1260710": {
       "gpu_targets": [
         "nvidia",
