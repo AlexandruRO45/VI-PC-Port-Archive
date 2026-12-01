@@ -10,7 +10,13 @@ impl<'a> Lower<'a> {
     /// Lowers partial-channel (`count < 4`) typed buffer stores via a guarded
     /// load-modify-store (`bufferLoad` + `bufferStore` with mask `0xF`), using
     /// an integer-typed handle `(10 | u, 0x405)` when `VIEW_INTEGER` is set so
-    /// untouched channels on wider integer and float views are preserved bit-exact.
+    /// untouched channels on wider integer and float views are preserved.
+    ///
+    /// Note: DXIL requires mask `0xF` on typed `bufferStore`, and the resource
+    /// view's `DXGI_FORMAT` is dynamic at runtime, so a typed load-modify-store
+    /// canonicalizes redundant float encodings (e.g., `-1.0` `0x80` -> `0x81`
+    /// in `SNORM`) and is not atomic across concurrent partial writes to the
+    /// same element.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn partial_typed_buffer_store(
         &mut self,

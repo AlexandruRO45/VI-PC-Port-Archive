@@ -12541,13 +12541,16 @@ impl<'a> Lower<'a> {
             let o = vaddr(self, u8::from(*idxen))?;
             off = self.s.m.bin(c, Bin::Add, off, o);
         }
-        let has_soffset = !matches!(
+        let mut has_soffset = false;
+        if !matches!(
             soffset,
             Operand::Scalar { code: NULL, .. } | Operand::Const(128)
-        );
-        if has_soffset {
+        ) {
             let so = self.operand(inst, soffset)?;
-            off = self.s.m.bin(c, Bin::Add, off, so);
+            if so != self.s.m.i32(0) {
+                has_soffset = true;
+                off = self.s.m.bin(c, Bin::Add, off, so);
+            }
         }
         let src = self
             .descriptors

@@ -107,6 +107,40 @@ fn typed_buffer_store_refuses_nonzero_soffset() {
 }
 
 #[test]
+fn typed_buffer_store_accepts_provably_zero_soffset() {
+    let layout = table_uav_layout();
+    // Both full-width (`format_xyzw`, op 0x007) and partial (`format_x`, op 0x004)
+    // typed stores accept an SGPR soffset proven to be 0 (`s_mov_b32 s6, 0`).
+    for op in [0x004u32, 0x007] {
+        let words = [
+            0xBE84_0300, // s_mov_b32 s4, s0
+            0xBE85_0380, // s_mov_b32 s5, 0
+            0xBE86_0380, // s_mov_b32 s6, 0
+            0xF408_0202,
+            0xFA00_0000, // s_load_dwordx4 s[8:11], s[4:5], 0x0
+            0x7E02_02F2, // v_mov_b32 v1, 1.0
+            0x7E04_02F2, // v_mov_b32 v2, 1.0
+            0x7E06_02F2, // v_mov_b32 v3, 1.0
+            0x7E08_02F2, // v_mov_b32 v4, 1.0
+            0xBF8C_C07F, // s_waitcnt lgkmcnt(0)
+            0xE000_2000 | (op << 18),
+            0x0602_0100, // buffer_store_format_{x,xyzw} v[1:...], v0, s[8:11], s6 idxen
+            S_ENDPGM,
+        ];
+        let emitted = lower_with(&words, layout.clone(), table_uav_used(0))
+            .unwrap_or_else(|e| panic!("typed store op {op:#x} with zero SGPR soffset failed: {e}"));
+        assert!(!emitted.dxil.is_empty());
+        #[cfg(windows)]
+        if let Ok(mut v) = crate::emit::validator::Validator::load(
+            crate::emit::validator::Validator::default_path().as_deref(),
+        ) {
+            v.validate(&mut emitted.dxil.clone())
+                .unwrap_or_else(|e| panic!("typed store op {op:#x} invalid DXIL: {e}"));
+        }
+    }
+}
+
+#[test]
 fn straddling_half_and_soffset_structured_stores_lower_and_validate() {
     let layout = table_uav_layout();
     // Static offset 3 (straddling dword boundary), dynamic offen, and soffset = 8.
