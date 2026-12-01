@@ -14,14 +14,16 @@
 #include <vulkan/vulkan.h>
 
 #include "../src/arena_staging.h"
+#include "../src/memory_breakdown.h"
 
 namespace rt::d3d12 {
 
 // Storage for shader-addressed mirrors when the main arena has no usable offset.
-// Sub-ranges freed via free() are coalesced for reuse; one empty standard 4 MiB block is kept as a spare and any
-// other empty block releases its Vulkan buffer and memory. When staged mode is enabled (for BAR-restricted GPUs with
-// a staged DEVICE_LOCAL arena), blocks are 64 MiB pure DEVICE_LOCAL VRAM slabs paired with a HOST_VISIBLE staging
-// mirror and an exact byte-range dirty tracker, kept pooled until release().
+// Sub-ranges freed via free() are coalesced for reuse; one empty standard block (4 MiB unstaged or 64 MiB staged) is
+// kept as a spare and any other empty block releases its Vulkan buffer and memory. When staged mode is enabled (for
+// BAR-restricted GPUs with a staged DEVICE_LOCAL arena), blocks are 64 MiB pure DEVICE_LOCAL VRAM slabs paired with a
+// HOST_VISIBLE staging mirror and an exact byte-range dirty tracker; both VRAM and host staging bytes count against
+// `reserved_` and `cap`.
 class TitleBufferWindows {
     static constexpr VkDeviceSize kBlockSize = 4ull << 20;
     static constexpr VkDeviceSize kStagedBlockSize = 64ull << 20;
@@ -79,6 +81,7 @@ class TitleBufferWindows {
         VkBuffer buffer{};
         VkBuffer staging_buffer{};
         StagedSlot* staged{};
+        bool host_cached{false};
     };
     std::array<Published, kPublished> published_{};
     std::atomic<std::size_t> published_count_{0};
@@ -237,28 +240,31 @@ public:
         };
         auto drop_unfitting_spare = [&] {
             for (auto it = blocks_.begin(); it != blocks_.end(); ++it) {
-                if (!it->staged && it->live == 0 && bytes > it->capacity) {
+                if (it->live == 0 && bytes > it->capacity) {
                     destroy_block(d, it);
                     return true;
                 }
             }
             return false;
         };
+        const bool make_staged = staged_ && !device_local;
+        const VkDeviceSize min_budget = make_staged ? (bytes <= UINT64_MAX / 2 ? bytes * 2 : UINT64_MAX) : bytes;
         VkDeviceSize remaining_cap = reserved_ < cap ? cap - reserved_ : 0;
-        if (bytes > remaining_cap) {
+        if (min_budget > remaining_cap) {
             if (drop_unfitting_spare()) remaining_cap = reserved_ < cap ? cap - reserved_ : 0;
-            if (bytes > remaining_cap) {
+            if (min_budget > remaining_cap) {
                 if (at_cap) *at_cap = true;
                 return false;
             }
         }
-        const bool make_staged = staged_ && !device_local;
         const VkDeviceSize slab_size = make_staged ? kStagedBlockSize : kBlockSize;
+        const VkDeviceSize max_single = make_staged ? remaining_cap / 2 : remaining_cap;
         Block b{};
-        b.capacity = std::max(bytes, std::min(slab_size, remaining_cap));
+        b.capacity = std::max(bytes, std::min(slab_size, max_single));
         VkBufferCreateInfo info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
         info.size = b.capacity;
-        info.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
+        info.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
+                     VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
         if (make_staged) {
             info.usage |= VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
                           VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT |
@@ -285,23 +291,32 @@ public:
         void* host{};
         VkResult bound = VK_ERROR_OUT_OF_DEVICE_MEMORY, mapped_result = VK_ERROR_MEMORY_MAP_FAILED;
         bool block_staged = false;
+        bool block_host_cached = false;
+        VkDeviceSize staging_reserved = 0;
         if (make_staged && !local_refused_) {
             VkMemoryPropertyFlags vram_chosen = 0;
-            VkDeviceMemory vram_mem = d.allocate(req, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0, &vram_chosen, true);
+            VkDeviceMemory vram_mem = VK_NULL_HANDLE;
+            {
+                leonida::memory_breakdown::Owner owner(leonida::memory_breakdown::Consumer::windows);
+                vram_mem = d.allocate(req, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0, &vram_chosen, true);
+            }
             VkBuffer staging_buf = VK_NULL_HANDLE;
             VkDeviceMemory staging_mem = VK_NULL_HANDLE;
+            VkMemoryRequirements sreq{};
             if (vram_mem && (vram_chosen & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)) {
                 VkBufferCreateInfo sinfo{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
                 sinfo.size = b.capacity;
                 sinfo.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
                 d.share(sinfo);
                 if (vk.vkCreateBuffer(d.info.device, &sinfo, nullptr, &staging_buf) == VK_SUCCESS) {
-                    VkMemoryRequirements sreq{};
                     vk.vkGetBufferMemoryRequirements(d.info.device, staging_buf, &sreq);
-                    sreq.memoryTypeBits = system_memory_types(d, sreq.memoryTypeBits, /*cached=*/true);
-                    staging_mem = d.allocate(sreq,
-                                             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-                                             VK_MEMORY_PROPERTY_HOST_CACHED_BIT, nullptr, false);
+                    if (req.size <= remaining_cap && sreq.size <= remaining_cap - req.size) {
+                        sreq.memoryTypeBits = system_memory_types(d, sreq.memoryTypeBits, /*cached=*/true);
+                        leonida::memory_breakdown::Owner owner(leonida::memory_breakdown::Consumer::staging);
+                        staging_mem = d.allocate(
+                            sreq, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                            VK_MEMORY_PROPERTY_HOST_CACHED_BIT, nullptr, false);
+                    }
                 }
             }
             if (vram_mem && staging_buf && staging_mem &&
@@ -314,6 +329,8 @@ public:
                 bound = VK_SUCCESS;
                 mapped_result = VK_SUCCESS;
                 block_staged = true;
+                block_host_cached = true;
+                staging_reserved = sreq.size;
             } else {
                 if (staging_buf) vk.vkDestroyBuffer(d.info.device, staging_buf, nullptr);
                 if (staging_mem) vk.vkFreeMemory(d.info.device, staging_mem, nullptr);
@@ -355,6 +372,7 @@ public:
                                      "this and later blocks are in host memory\n",
                              static_cast<unsigned long long>(req.size >> 10));
             }
+            if (b.memory) block_host_cached = (chosen & VK_MEMORY_PROPERTY_HOST_CACHED_BIT) != 0;
             if (!b.memory) note_block_failure("vkAllocateMemory (DeviceState::allocate)", bound, req.size);
             else if ((bound = vk.vkBindBufferMemory(d.info.device, b.buffer, b.memory, 0)) != VK_SUCCESS)
                 note_block_failure("vkBindBufferMemory", bound, req.size);
@@ -370,7 +388,7 @@ public:
             if constexpr (requires { d.vsharp_offsets_signed(); }) signed_offsets = d.vsharp_offsets_signed();
             if (shader_reachable(b.address, b.capacity, d.arena.address, signed_offsets)) {
                 b.mapped = static_cast<std::uint8_t*>(host);
-                b.reserved_bytes = req.size;
+                b.reserved_bytes = req.size + staging_reserved;
                 b.free_ranges.emplace(0, b.capacity);
                 if (block_staged) {
                     b.staged = std::make_unique<StagedSlot>();
@@ -382,12 +400,13 @@ public:
                     published_[n].buffer = b.buffer;
                     published_[n].staging_buffer = b.staging_buffer;
                     published_[n].staged = b.staged.get();
+                    published_[n].host_cached = block_host_cached;
                     published_[n].address.store(b.address, std::memory_order_relaxed);
                     published_count_.store(n + 1, std::memory_order_release);
                 }
                 layout_generation_.fetch_add(1, std::memory_order_release);
                 blocks_.push_back(std::move(b));
-                reserved_ += req.size;
+                reserved_ += blocks_.back().reserved_bytes;
                 if (blocks_.size() == 1 || !(blocks_.size() & (blocks_.size() - 1)))
                     std::fprintf(stderr, "[rt] d3d12: title buffer shadows outside the arena%s: %zu blocks, "
                                          "new block %llu KiB at shader VA 0x%llx\n",
@@ -446,7 +465,8 @@ public:
             b.free_ranges.emplace(merged_begin, merged_end - merged_begin);
             if (b.live > 0) --b.live;
             if (b.live == 0) {
-                if (b.staged || (b.capacity == kBlockSize && empty_blocks() == 1)) {
+                const VkDeviceSize std_cap = b.staged ? kStagedBlockSize : kBlockSize;
+                if (b.capacity == std_cap && empty_blocks() == 1) {
                     b.free_ranges.clear();
                     b.free_ranges.emplace(0, b.capacity);
                     b.used = 0;
@@ -560,6 +580,28 @@ public:
             const Published& b = published_[slot];
             if (b.staged) b.staged->staging.note_readback(it->second);
         }
+    }
+
+    // If [ptr, ptr+len) lies in an uncached (e.g. ReBAR WC BAR1) non-staged block, returns true with its VkBuffer
+    // and byte offset so callers can DMA-read it into a HOST_CACHED scratch buffer instead of doing slow WC reads.
+    bool find_uncached_buffer(const std::uint8_t* ptr, std::size_t len, VkBuffer& out_buffer,
+                              VkDeviceSize& out_offset) const {
+        if (staged_ || !ptr || !len) return false;
+        const auto p = reinterpret_cast<std::uintptr_t>(ptr);
+        const std::size_t n = published_count_.load(std::memory_order_acquire);
+        for (std::size_t i = 0; i < n; ++i) {
+            const Published& b = published_[i];
+            if (b.host_cached || b.staged || !b.mapped || !b.buffer || !b.address.load(std::memory_order_acquire))
+                continue;
+            const auto lo = reinterpret_cast<std::uintptr_t>(b.mapped);
+            const auto hi = lo + static_cast<std::uintptr_t>(b.capacity);
+            if (p >= lo && p < hi && len <= hi - p) {
+                out_buffer = b.buffer;
+                out_offset = static_cast<VkDeviceSize>(p - lo);
+                return true;
+            }
+        }
+        return false;
     }
 
     // Synchronously reads back GPU-written ranges from each staged block's VRAM buffer into its staging mirror

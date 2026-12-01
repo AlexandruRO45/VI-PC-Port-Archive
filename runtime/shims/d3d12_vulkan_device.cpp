@@ -462,8 +462,35 @@ public:
     //
     // `only` (a retired window's copy, when it is freed): that copy alone goes back, where no live copy changed the
     // bytes; the live copies' own results wait for their submissions' batches.
+    struct ReadbackLookup {
+        struct Entry {
+            std::uintptr_t src_lo = 0;
+            std::uintptr_t src_hi = 0;
+            const std::uint8_t* cached = nullptr;
+        };
+        const Entry* entries = nullptr;
+        std::size_t count = 0;
+        const std::uint8_t* map(const std::uint8_t* ptr, std::size_t len) const {
+            if (!entries || !count || !ptr || !len) return ptr;
+            const auto p = reinterpret_cast<std::uintptr_t>(ptr);
+            std::size_t lo = 0, hi = count;
+            while (lo < hi) {
+                const std::size_t mid = lo + (hi - lo) / 2;
+                if (entries[mid].src_lo <= p)
+                    lo = mid + 1;
+                else
+                    hi = mid;
+            }
+            if (lo == 0) return ptr;
+            const Entry& e = entries[lo - 1];
+            if (p >= e.src_lo && p < e.src_hi && len <= e.src_hi - p) return e.cached + (p - e.src_lo);
+            return ptr;
+        }
+    };
+
     std::size_t write_back(const std::pair<std::uintptr_t, std::uintptr_t>* ranges, std::size_t count,
-                           std::size_t* reached = nullptr, const std::uint8_t* only = nullptr) {
+                           std::size_t* reached = nullptr, const std::uint8_t* only = nullptr,
+                           const ReadbackLookup* readback = nullptr) {
         if (reached) *reached = 0;
         std::uintptr_t lo = last_, hi = first_;  // the pages the ranges cover
         for (std::size_t r = 0; r < count; ++r) {
@@ -562,7 +589,8 @@ public:
                                 if (t->retired != (pass == 1) || (only && pass == 1 && t->shadow != only)) continue;
                                 const std::uintptr_t x = std::max(c, t->begin), y = std::min(e, t->end);
                                 if (x >= y) continue;
-                                const std::uint8_t* copy = t->shadow + (x - t->begin);
+                                const std::uint8_t* raw_copy = t->shadow + (x - t->begin);
+                                const std::uint8_t* copy = readback ? readback->map(raw_copy, y - x) : raw_copy;
                                 const void* now = saved ? static_cast<const void*>(before + (x - c))
                                                         : reinterpret_cast<const void*>(x);
                                 if (std::memcmp(now, copy, y - x) == 0) continue;
@@ -603,9 +631,13 @@ public:
                                             if (o == t) continue;
                                             const std::uintptr_t lo = std::max(i, o->begin);
                                             const std::uintptr_t hi = std::min(j, o->end);
+                                            const std::uint8_t* o_read =
+                                                readback && lo < hi
+                                                    ? readback->map(o->shadow + (lo - o->begin), hi - lo)
+                                                    : (o->shadow + (lo - o->begin));
                                             std::uintptr_t run_start = hi;
                                             for (std::uintptr_t v = lo; v < hi; ++v) {
-                                                if (o->shadow[v - o->begin] == before[v - c]) {
+                                                if (o_read[v - lo] == before[v - c]) {
                                                     o->shadow[v - o->begin] = copy[v - x];
                                                     if (dirty_fn_ && run_start == hi) run_start = v;
                                                 } else if (dirty_fn_ && run_start < v) {
@@ -4304,13 +4336,18 @@ struct DeviceState {
             if (!s.has_target(mapped)) continue;
             const std::pair<std::uintptr_t, std::uintptr_t> range{static_cast<std::uintptr_t>(start),
                                                                   static_cast<std::uintptr_t>(start + size)};
+            ShadowPages::ReadbackLookup rebar_lookup{};
             if (arena.staged) {
                 std::vector<VkBufferCopy> readbacks;
                 std::map<std::size_t, std::vector<VkBufferCopy>> ext_readbacks;
                 collect_staged_shadow_readbacks(s, &range, 1, mapped, readbacks, ext_readbacks);
                 sync_retired_readbacks_to_host(readbacks, ext_readbacks);
+            } else {
+                prepare_rebar_readbacks(
+                    [&](const auto& add) { s.for_each_target_range(&range, 1, mapped, add); }, rebar_lookup);
             }
-            title_write_back_total += s.write_back(&range, 1, nullptr, mapped);
+            title_write_back_total +=
+                s.write_back(&range, 1, nullptr, mapped, rebar_lookup.count ? &rebar_lookup : nullptr);
             s.remove_target(mapped);
             if (!s.targets()) shadows.erase(it);
             return;
@@ -4559,12 +4596,29 @@ struct DeviceState {
         }
     }
 
+    static VkDeviceSize external_window_cap(bool staged) {
+        static const VkDeviceSize env_cap = []() -> VkDeviceSize {
+            char text[32] = {};
+            const DWORD n = GetEnvironmentVariableA("LEONIDA_EXTERNAL_WINDOWS_MB", text, sizeof(text));
+            if (n > 0 && n < sizeof(text)) {
+                const unsigned long long mb = std::strtoull(text, nullptr, 10);
+                if (mb > 0) return VkDeviceSize(mb) << 20;
+            }
+            return 0;
+        }();
+        if (env_cap) return env_cap;
+        // Staged mode counts both VRAM and host staging mirror in reserved_; 4 GiB total = up to 2 GiB VRAM + 2 GiB
+        // sysmem mirror. Unstaged mode caps at 2 GiB.
+        return staged ? (4096ull << 20) : (2048ull << 20);
+    }
+
     bool external_windows_allocate(VkDeviceSize bytes, VkDeviceSize& offset, std::uint8_t*& mapped,
                                    VkBuffer* out_buffer = nullptr, VkDeviceSize* out_buffer_offset = nullptr,
                                    VkDeviceAddress* out_address = nullptr) {
         std::lock_guard lock(external_windows_mutex);
         drain_deferred_external_frees_locked();
-        if (!external_windows.allocate(*this, bytes, offset, mapped, false, UINT64_MAX, nullptr, out_buffer,
+        if (!external_windows.allocate(*this, bytes, offset, mapped, false,
+                                       external_window_cap(external_windows.staged()), nullptr, out_buffer,
                                        out_buffer_offset, out_address))
             return false;
         external_window_made.store(true, std::memory_order_release);
@@ -4606,6 +4660,159 @@ struct DeviceState {
                 if (external_windows.find_staged_range(ptr, len, slot, region)) ext_out[slot].push_back(region);
             }
         });
+    }
+
+    // Grow-only HOST_VISIBLE | HOST_CACHED scratch buffer for DMA readback from uncached ReBAR (WC BAR1) arena
+    // and external window buffers during ShadowPages::write_back. Guarded by shadow_mutex.
+    struct RebarReadbackScratch {
+        VkBuffer buffer = VK_NULL_HANDLE;
+        VkDeviceMemory memory = VK_NULL_HANDLE;
+        std::uint8_t* mapped = nullptr;
+        VkDeviceSize capacity = 0;
+        bool coherent = true;
+        std::vector<ShadowPages::ReadbackLookup::Entry> entries;
+    } rebar_readback;
+
+    void destroy_rebar_readback() {
+        if (!context) return;
+        auto& vk = context->vk;
+        if (rebar_readback.mapped && rebar_readback.memory) {
+            vk.vkUnmapMemory(info.device, rebar_readback.memory);
+            rebar_readback.mapped = nullptr;
+        }
+        if (rebar_readback.buffer) {
+            vk.vkDestroyBuffer(info.device, rebar_readback.buffer, nullptr);
+            rebar_readback.buffer = VK_NULL_HANDLE;
+        }
+        if (rebar_readback.memory) {
+            vk.vkFreeMemory(info.device, rebar_readback.memory, nullptr);
+            rebar_readback.memory = VK_NULL_HANDLE;
+        }
+        rebar_readback.capacity = 0;
+        rebar_readback.entries.clear();
+    }
+
+    bool ensure_rebar_readback(VkDeviceSize need) {
+        if (need <= rebar_readback.capacity && rebar_readback.buffer && rebar_readback.mapped) return true;
+        if (!context) return false;
+        VkDeviceSize cap = std::max<VkDeviceSize>(rebar_readback.capacity ? rebar_readback.capacity * 2 : (16ull << 20),
+                                                  (need + 65535ull) & ~65535ull);
+        auto& vk = context->vk;
+        VkBufferCreateInfo binfo{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+        binfo.size = cap;
+        binfo.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+        share(binfo);
+        VkBuffer buf = VK_NULL_HANDLE;
+        if (vk.vkCreateBuffer(info.device, &binfo, nullptr, &buf) != VK_SUCCESS) return false;
+        VkMemoryRequirements req{};
+        vk.vkGetBufferMemoryRequirements(info.device, buf, &req);
+        VkMemoryPropertyFlags chosen = 0;
+        VkDeviceMemory mem = VK_NULL_HANDLE;
+        {
+            leonida::memory_breakdown::Owner owner(leonida::memory_breakdown::Consumer::staging);
+            mem = allocate(req,
+                           VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT |
+                               VK_MEMORY_PROPERTY_HOST_CACHED_BIT,
+                           0, &chosen, false);
+        }
+        void* ptr = nullptr;
+        if (!mem || vk.vkBindBufferMemory(info.device, buf, mem, 0) != VK_SUCCESS ||
+            vk.vkMapMemory(info.device, mem, 0, VK_WHOLE_SIZE, 0, &ptr) != VK_SUCCESS) {
+            if (buf) vk.vkDestroyBuffer(info.device, buf, nullptr);
+            if (mem) vk.vkFreeMemory(info.device, mem, nullptr);
+            return false;
+        }
+        destroy_rebar_readback();
+        rebar_readback.buffer = buf;
+        rebar_readback.memory = mem;
+        rebar_readback.mapped = static_cast<std::uint8_t*>(ptr);
+        rebar_readback.capacity = cap;
+        rebar_readback.coherent = (chosen & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0;
+        return true;
+    }
+
+    bool arena_uncached_rebar() const {
+        if (arena.staged || !arena.buffer || !arena.mapped || !arena.size) return false;
+        if (arena.memory_type >= memory.memoryTypeCount) return false;
+        const VkMemoryPropertyFlags flags = memory.memoryTypes[arena.memory_type].propertyFlags;
+        return (flags & VK_MEMORY_PROPERTY_HOST_CACHED_BIT) == 0;
+    }
+
+    template <class Emit>
+    bool prepare_rebar_readbacks(Emit&& emit, ShadowPages::ReadbackLookup& out) {
+        out = {};
+        if (arena.staged || !context) return false;
+        const bool arena_wc = arena_uncached_rebar();
+        const auto arena_lo = reinterpret_cast<std::uintptr_t>(arena.mapped);
+        const auto arena_hi = arena_lo + static_cast<std::uintptr_t>(arena.size);
+        struct Req {
+            VkBuffer buf;
+            VkDeviceSize src_off;
+            std::uintptr_t src_ptr;
+            VkDeviceSize len;
+        };
+        std::vector<Req> reqs;
+        emit([&](const std::uint8_t* ptr, std::size_t len) {
+            if (!ptr || !len) return;
+            const auto p = reinterpret_cast<std::uintptr_t>(ptr);
+            if (arena_wc && p >= arena_lo && p < arena_hi && len <= arena_hi - p) {
+                reqs.push_back({arena.buffer, static_cast<VkDeviceSize>(p - arena_lo), p, static_cast<VkDeviceSize>(len)});
+                return;
+            }
+            VkBuffer ext_buf = VK_NULL_HANDLE;
+            VkDeviceSize ext_off = 0;
+            if (external_windows.find_uncached_buffer(ptr, len, ext_buf, ext_off))
+                reqs.push_back({ext_buf, ext_off, p, static_cast<VkDeviceSize>(len)});
+        });
+        if (reqs.empty()) return false;
+        std::sort(reqs.begin(), reqs.end(), [](const Req& a, const Req& b) {
+            if (a.buf != b.buf) return a.buf < b.buf;
+            if (a.src_off != b.src_off) return a.src_off < b.src_off;
+            return a.len > b.len;
+        });
+        // Merge overlapping/adjacent ranges per VkBuffer.
+        std::vector<Req> merged;
+        merged.reserve(reqs.size());
+        for (const Req& r : reqs) {
+            if (!merged.empty() && merged.back().buf == r.buf &&
+                r.src_off <= merged.back().src_off + merged.back().len) {
+                const VkDeviceSize end = std::max(merged.back().src_off + merged.back().len, r.src_off + r.len);
+                merged.back().len = end - merged.back().src_off;
+            } else {
+                merged.push_back(r);
+            }
+        }
+        VkDeviceSize total = 0;
+        for (const Req& r : merged) total = ((total + 63ull) & ~63ull) + r.len;
+        if (!ensure_rebar_readback(total)) return false;
+        std::vector<std::vector<VkBufferCopy>> per_buf_copies;
+        std::vector<VkBuffer> bufs;
+        rebar_readback.entries.clear();
+        rebar_readback.entries.reserve(merged.size());
+        VkDeviceSize dst_off = 0;
+        for (const Req& r : merged) {
+            dst_off = (dst_off + 63ull) & ~63ull;
+            if (bufs.empty() || bufs.back() != r.buf) {
+                bufs.push_back(r.buf);
+                per_buf_copies.emplace_back();
+            }
+            per_buf_copies.back().push_back({r.src_off, dst_off, r.len});
+            rebar_readback.entries.push_back(
+                {r.src_ptr, r.src_ptr + static_cast<std::uintptr_t>(r.len), rebar_readback.mapped + dst_off});
+            dst_off += r.len;
+        }
+        std::vector<leonida::VulkanContext::BufferCopyBatch> batches;
+        batches.reserve(bufs.size());
+        for (std::size_t i = 0; i < bufs.size(); ++i)
+            batches.push_back({bufs[i], rebar_readback.buffer, per_buf_copies[i]});
+        if (!context->copy_buffers_sync(batches, info.queue, info.queue_family)) {
+            rebar_readback.entries.clear();
+            return false;
+        }
+        std::sort(rebar_readback.entries.begin(), rebar_readback.entries.end(),
+                  [](const auto& a, const auto& b) { return a.src_lo < b.src_lo; });
+        out = {rebar_readback.entries.data(), rebar_readback.entries.size()};
+        return true;
     }
     std::vector<TitleWindow> title_windows;
     std::atomic<std::size_t> title_window_count{0};  // title_windows.size(), read without the mutex
@@ -5253,6 +5460,7 @@ struct DeviceState {
                 // Each shadow takes all the ranges over it in one call, in address order (batches can overlap), and
                 // decides which of its pages are held once for all of them (ShadowPages::write_back).
                 std::vector<std::pair<std::uintptr_t, std::uintptr_t>> over;
+                ShadowPages::ReadbackLookup rebar_lookup{};
                 if (arena.staged) {
                     std::vector<VkBufferCopy> readbacks;
                     std::map<std::size_t, std::vector<VkBufferCopy>> ext_readbacks;
@@ -5266,6 +5474,19 @@ struct DeviceState {
                                                             ext_readbacks);
                     }
                     sync_retired_readbacks_to_host(readbacks, ext_readbacks);
+                } else {
+                    prepare_rebar_readbacks(
+                        [&](const auto& add) {
+                            for (const ShadowPagesPtr& s : shadows) {
+                                over.clear();
+                                for (const auto& [begin, end] : finished)
+                                    if (end > s->first() && begin < s->last())
+                                        over.push_back(
+                                            {static_cast<std::uintptr_t>(begin), static_cast<std::uintptr_t>(end)});
+                                if (!over.empty()) s->for_each_target_range(over.data(), over.size(), nullptr, add);
+                            }
+                        },
+                        rebar_lookup);
                 }
                 for (const ShadowPagesPtr& s : shadows) {
                     over.clear();
@@ -5274,7 +5495,8 @@ struct DeviceState {
                             over.push_back({static_cast<std::uintptr_t>(begin), static_cast<std::uintptr_t>(end)});
                     if (over.empty()) continue;
                     std::size_t reached = 0;
-                    written += s->write_back(over.data(), over.size(), &reached);
+                    written += s->write_back(over.data(), over.size(), &reached, nullptr,
+                                             rebar_lookup.count ? &rebar_lookup : nullptr);
                     ranges += reached;
                 }
             }
@@ -24125,6 +24347,7 @@ public:
         state_.report_arena();
         state_.destroy_address_guard();
         if (state_.context) state_.destroy_page_mirror();
+        state_.destroy_rebar_readback();
         if (state_.context && state_.arena.buffer) {
             state_.context->set_arena_upload(nullptr, nullptr);
             leonida::fsdraw::forget_arena(&state_);

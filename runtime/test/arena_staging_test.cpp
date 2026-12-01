@@ -3,6 +3,7 @@
 // coalescing, requeue, persistent mapped ranges, and readback subtraction.
 // No game data.
 #include "../src/arena_staging.h"
+#include "../shims/d3d12_title_buffer_windows.h"
 
 #include <cstdio>
 #include <vector>
@@ -273,6 +274,133 @@ int test_compaction_under_many_small_marks() {
     return 0;
 }
 
+int test_staged_slab_budget_and_reclamation() {
+    using leonida::memory_breakdown::Consumer;
+    struct MockVk {
+        std::vector<std::uint64_t> buf_sizes;
+        std::vector<std::vector<std::uint8_t>> mem_storage;
+        std::size_t live_buffers = 0;
+        std::size_t live_memories = 0;
+
+        VkResult vkCreateBuffer(VkDevice, const VkBufferCreateInfo* info, const VkAllocationCallbacks*,
+                                VkBuffer* out) {
+            buf_sizes.push_back(info->size);
+            *out = reinterpret_cast<VkBuffer>(static_cast<std::uintptr_t>(buf_sizes.size()));
+            ++live_buffers;
+            return VK_SUCCESS;
+        }
+        void vkDestroyBuffer(VkDevice, VkBuffer b, const VkAllocationCallbacks*) {
+            if (b && live_buffers) --live_buffers;
+        }
+        void vkGetBufferMemoryRequirements(VkDevice, VkBuffer b, VkMemoryRequirements* req) {
+            const auto idx = reinterpret_cast<std::uintptr_t>(b) - 1;
+            req->size = buf_sizes[idx];
+            req->alignment = 64;
+            req->memoryTypeBits = 0x3u;  // bit 0 = VRAM, bit 1 = host cached
+        }
+        VkResult vkBindBufferMemory(VkDevice, VkBuffer, VkDeviceMemory, VkDeviceSize) { return VK_SUCCESS; }
+        VkResult vkMapMemory(VkDevice, VkDeviceMemory m, VkDeviceSize, VkDeviceSize, VkMemoryMapFlags, void** out) {
+            const auto idx = reinterpret_cast<std::uintptr_t>(m) - 1;
+            *out = mem_storage[idx].data();
+            return VK_SUCCESS;
+        }
+        void vkUnmapMemory(VkDevice, VkDeviceMemory) {}
+        void vkFreeMemory(VkDevice, VkDeviceMemory m, const VkAllocationCallbacks*) {
+            if (m && live_memories) --live_memories;
+        }
+        static VkDeviceAddress get_bda(VkDevice, const VkBufferDeviceAddressInfo* info) {
+            const auto idx = reinterpret_cast<std::uintptr_t>(info->buffer);
+            return 0x100000000ull + idx * (128ull << 20);
+        }
+        VkDeviceAddress (*vkGetBufferDeviceAddress)(VkDevice, const VkBufferDeviceAddressInfo*) = &get_bda;
+    };
+    struct MockContext {
+        MockVk vk;
+    };
+    struct MockDevice {
+        MockContext ctx;
+        MockContext* context = &ctx;
+        struct {
+            VkDevice device = nullptr;
+        } info;
+        struct {
+            VkDeviceAddress address = 0x100000000ull;
+        } arena;
+        VkPhysicalDeviceMemoryProperties memory{};
+        std::size_t vram_owner_hits = 0;
+        std::size_t staging_owner_hits = 0;
+
+        MockDevice() {
+            memory.memoryTypeCount = 2;
+            memory.memoryHeapCount = 2;
+            memory.memoryHeaps[0] = {24ull << 30, VK_MEMORY_HEAP_DEVICE_LOCAL_BIT};
+            memory.memoryHeaps[1] = {64ull << 30, 0};
+            memory.memoryTypes[0] = {VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0};
+            memory.memoryTypes[1] = {VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT |
+                                         VK_MEMORY_PROPERTY_HOST_CACHED_BIT,
+                                     1};
+        }
+        void share(VkBufferCreateInfo&) const {}
+        bool vsharp_offsets_signed() const { return false; }
+        VkDeviceMemory allocate(const VkMemoryRequirements& req, VkMemoryPropertyFlags required,
+                                VkMemoryPropertyFlags /*preferred*/, VkMemoryPropertyFlags* chosen,
+                                bool /*device_local*/) {
+            if (required & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) {
+                if (leonida::memory_breakdown::current_owner() == Consumer::windows) ++vram_owner_hits;
+                if (chosen) *chosen = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+                ctx.vk.mem_storage.emplace_back(1);  // VRAM doesn't need host backing
+            } else {
+                if (leonida::memory_breakdown::current_owner() == Consumer::staging) ++staging_owner_hits;
+                if (chosen)
+                    *chosen = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT |
+                              VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
+                ctx.vk.mem_storage.emplace_back(64);
+            }
+            ++ctx.vk.live_memories;
+            return reinterpret_cast<VkDeviceMemory>(static_cast<std::uintptr_t>(ctx.vk.mem_storage.size()));
+        }
+        void invalidate_backed_table() {}
+    };
+
+    MockDevice dev;
+    rt::d3d12::TitleBufferWindows pool;
+    pool.set_staged(true);
+    // Cap = 256 MiB total -> fits at most TWO 64 MiB staged slabs (2 * (64 MiB VRAM + 64 MiB staging) = 256 MiB).
+    constexpr VkDeviceSize kCap = 256ull << 20;
+    VkDeviceSize off1 = 0, off2 = 0, off3 = 0;
+    std::uint8_t *m1 = nullptr, *m2 = nullptr, *m3 = nullptr;
+    bool at_cap = false;
+
+    // 1st staged slab (64 MiB VRAM + 64 MiB staging = 128 MiB reserved).
+    CHECK(pool.allocate(dev, 40ull << 20, off1, m1, false, kCap, &at_cap));
+    CHECK(!at_cap);
+    CHECK(pool.reserved() == (128ull << 20));
+    CHECK(dev.vram_owner_hits == 1 && dev.staging_owner_hits == 1);
+
+    // 2nd staged slab (40 MiB doesn't fit in 1st slab's remaining 24 MiB -> new 64 MiB slab -> 256 MiB reserved).
+    CHECK(pool.allocate(dev, 40ull << 20, off2, m2, false, kCap, &at_cap));
+    CHECK(!at_cap);
+    CHECK(pool.reserved() == (256ull << 20));
+    CHECK(dev.vram_owner_hits == 2 && dev.staging_owner_hits == 2);
+
+    // 3rd allocation exceeds the 256 MiB cap (both VRAM + host mirror accounted for) -> refused with at_cap.
+    CHECK(!pool.allocate(dev, 40ull << 20, off3, m3, false, kCap, &at_cap));
+    CHECK(at_cap);
+
+    // Freeing off1 leaves 1 empty 64 MiB spare (kept -> 256 MiB reserved); freeing off2 makes 2 empty slabs, so the
+    // 2nd is destroyed, leaving 1 spare (128 MiB reserved, 2 buffers + 2 memories live).
+    CHECK(pool.free(dev, off1, 40ull << 20));
+    CHECK(pool.reserved() == (256ull << 20));
+    CHECK(pool.free(dev, off2, 40ull << 20));
+    CHECK(pool.reserved() == (128ull << 20));
+    CHECK(dev.ctx.vk.live_buffers == 2 && dev.ctx.vk.live_memories == 2);
+
+    pool.release(dev);
+    CHECK(pool.reserved() == 0);
+    CHECK(dev.ctx.vk.live_buffers == 0 && dev.ctx.vk.live_memories == 0);
+    return 0;
+}
+
 }  // namespace
 
 int main() {
@@ -281,6 +409,7 @@ int main() {
     if (test_exact_byte_dirty_coalescing()) return 1;
     if (test_mapped_ranges_and_readback_subtract()) return 1;
     if (test_compaction_under_many_small_marks()) return 1;
+    if (test_staged_slab_budget_and_reclamation()) return 1;
     std::printf("arena_staging_test: OK\n");
     return 0;
 }

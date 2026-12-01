@@ -24174,7 +24174,7 @@ def main():
     ap.add_argument("--compact-spirv", action="store_true",
                     help="remove redundant local loads, repeated values and dead instructions with spirv-opt")
     ap.add_argument("--spirv-opt", action="store_true",
-                    help="run spirv-opt (-O below 750 KiB, safe SSA pass set at >= 750 KiB) with automatic fallback "
+                    help="run spirv-opt (-O below 512 KiB, safe SSA pass set at >= 512 KiB) with automatic fallback "
                          "to unoptimized SPIR-V if spirv-opt or spirv-val rejects the optimized module")
     ap.add_argument("--opt", action="store_true",
                     help="run basic-block SPIR-V peephole optimization (tools/spirv_opt.py: register store-to-load "
