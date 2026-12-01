@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T19:00:00Z",
+  "generated_at": "2026-12-01T19:04:47Z",
   "counts": {
     "total_open_scanned": 935,
     "gate_passing_candidates": 502,
-    "needing_tests": 174,
-    "ready_to_merge": 46,
-    "llm_cached": 174,
+    "needing_tests": 173,
+    "ready_to_merge": 47,
+    "llm_cached": 173,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -2729,35 +2729,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 1201,
-      "title": "XGameRuntime: XAsyncGetResultSize writes 0 while the operation is pending",
-      "url": "https://github.com/xcl-dev/xcl/pull/1201",
-      "author": "Longno242",
-      "base": "main",
-      "head_sha": "8b57a0daf1f78cd20c7478db53c65336191de540",
-      "updated_at": "2026-12-01T18:58:26Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "BBareth"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the xasync unit tests and confirm XAsyncGetResultSize writes 0 to *size while pending and after completion. Check that a failed finished block now also writes 0.",
-      "red_flags": [
-        "Finished-block branch drops the `h.status >= 0` guard, so *size is now written even when the operation failed; this behavior change is not c",
-        "Compatibility rationale (libHttpClient always writes *bufferSize) is asserted in a comment and summary without a referenced source or test a"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 974,
       "title": "kbm: the window takes the cursor when it has the focus at attach",
       "url": "https://github.com/xcl-dev/xcl/pull/974",
@@ -2882,7 +2853,7 @@
       "author": "Foniass",
       "base": "main",
       "head_sha": "868e466247463f7292036d94e367f13104d63f44",
-      "updated_at": "2026-12-01T18:08:12Z",
+      "updated_at": "2026-12-01T19:01:46Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -5480,6 +5451,16 @@
       "checked_by": [
         "Blelle",
         "Pipodi"
+      ]
+    },
+    {
+      "number": 1201,
+      "title": "XGameRuntime: XAsyncGetResultSize writes 0 while the operation is pending",
+      "url": "https://github.com/xcl-dev/xcl/pull/1201",
+      "head_sha": "8b57a0daf1f78cd20c7478db53c65336191de540",
+      "checked_by": [
+        "BBareth",
+        "cj-tomlin"
       ]
     },
     {

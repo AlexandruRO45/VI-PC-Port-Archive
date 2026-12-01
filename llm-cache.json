@@ -97,16 +97,6 @@
       "test_tier": 2,
       "testing_hint": "Verify that VirtualAlloc with MEM_GRAPHICS and near-usize::MAX sizes returns null without aborting, and that normal-sized graphics reservations and commits still succeed in both sparse VRAM and UMA paths."
     },
-    "1201:8b57a0daf1f78cd20c7478db53c65336191de540": {
-      "gpu_targets": [],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Finished-block branch drops the `h.status >= 0` guard, so *size is now written even when the operation failed; this behavior change is not c",
-        "Compatibility rationale (libHttpClient always writes *bufferSize) is asserted in a comment and summary without a referenced source or test a"
-      ],
-      "test_tier": 1,
-      "testing_hint": "Run the xasync unit tests and confirm XAsyncGetResultSize writes 0 to *size while pending and after completion. Check that a failed finished block now also writes 0."
-    },
     "1202:859e6ae0aaa7ceec963f8c0f7d50978558c52ce4": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
