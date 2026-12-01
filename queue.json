@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T04:24:02Z",
+  "generated_at": "2026-12-01T04:29:03Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 537,
-    "needing_tests": 204,
+    "gate_passing_candidates": 536,
+    "needing_tests": 205,
     "ready_to_merge": 35,
     "llm_cached": 204,
-    "llm_calls_this_run": 2
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -1174,6 +1174,38 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3401,
+      "title": "D3D12.X: clean up indirect_guard state on ExecuteIndirect skip paths",
+      "url": "https://github.com/xcl-dev/xcl/pull/3401",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "f59aa43937d0669c23fa33b34312d4986d8cfeb4",
+      "updated_at": "2026-12-01T04:27:39Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Foniass"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the new CPU test and the capability-guarded GPU test on a compute list. Confirm skipped ExecuteIndirect dispatches keep the list's root signature and PSO, and that a later dispatch still succeeds.",
+      "red_flags": [
+        "GPU regression test is capability-guarded and may not run in standard CI, so the real-GPU path may go unverified",
+        "Reordering whole-program resolution ahead of indirect_guard::check changes skip ordering on the compute path and needs a check for regressio"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3323,
       "title": "D3D12.X: count Wait32/64BitValueX waits made on the CPU, by reason",
       "url": "https://github.com/xcl-dev/xcl/pull/3323",
@@ -1723,7 +1755,7 @@
       "author": "BBareth",
       "base": "main",
       "head_sha": "3cf3ebb4cc27f82e5499835427c8229dda988cdb",
-      "updated_at": "2026-12-01T01:50:27Z",
+      "updated_at": "2026-12-01T04:24:34Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -2330,36 +2362,6 @@
         "Test returns early without failing when XCL_WATCH_HOT=0, so it can pass without checking anything",
         "Test calls a vtable slot by hardcoded index (+8) via transmute; a layout change would fail silently or crash",
         "Global HOT state is shared and mutated by the test; parallel tests touching the same blocks could interfere"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3401,
-      "title": "D3D12.X: clean up indirect_guard state on ExecuteIndirect skip paths",
-      "url": "https://github.com/xcl-dev/xcl/pull/3401",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "f59aa43937d0669c23fa33b34312d4986d8cfeb4",
-      "updated_at": "2026-11-29T14:20:49Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the new CPU test and the capability-guarded GPU test on a compute list. Confirm skipped ExecuteIndirect dispatches keep the list's root signature and PSO, and that a later dispatch still succeeds.",
-      "red_flags": [
-        "GPU regression test is capability-guarded and may not run in standard CI, so the real-GPU path may go unverified",
-        "Reordering whole-program resolution ahead of indirect_guard::check changes skip ordering on the compute path and needs a check for regressio"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -4259,6 +4261,32 @@
       "testing_hint": "Confirm the README Memory row renders correctly and that the XCL_HEAP_WINDOWS and XCL_UMA_WINDOWS names and defaults match the current source.",
       "red_flags": [
         "Documents environment variable names and window counts that are not verified by this diff alone"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2679,
+      "title": "Use an effective trace import exclusion example",
+      "url": "https://github.com/xcl-dev/xcl/pull/2679",
+      "author": "luckyteagirl",
+      "base": "main",
+      "head_sha": "5d994c1aad53e6997bd1f77256471f0b871b6db5",
+      "updated_at": "2026-11-30T08:42:57Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:docs-ci"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Confirm the README example string parses as documented: a '-' prefixed kernelx.dll!VirtualAlloc exclusion alongside the gameinput inclusion, and that the described prefix-match behavior matches the implementation.",
+      "red_flags": [
+        "Docs-only change; verify the described prefix-match semantics against the actual XCL_TRACE_IMPORTS parser before merging"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
