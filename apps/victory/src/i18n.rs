@@ -1,41 +1,45 @@
-use std::collections::HashMap;
+use std::borrow::Cow;
 use std::ffi::OsString;
 use std::fmt::{Display, Write};
 use std::path::PathBuf;
-use std::sync::{LazyLock, OnceLock};
-
-use serde::Deserialize;
+use std::sync::OnceLock;
 
 include!(concat!(env!("OUT_DIR"), "/locales.rs"));
 
-#[derive(Deserialize)]
 struct Catalog {
-    tag: String,
-    #[serde(default)]
-    aliases: Vec<String>,
-    messages: HashMap<String, String>,
+    tag: &'static str,
+    aliases: &'static [&'static str],
+    messages: &'static [(&'static str, &'static str)],
+    #[cfg(windows)]
+    d3d12_messages: &'static str,
 }
 
-static LOCALES: LazyLock<Vec<Catalog>> = LazyLock::new(|| {
-    CATALOGS
-        .iter()
-        .map(|json| serde_json::from_str(json.trim_start_matches('\u{feff}')).expect("valid locale catalog"))
-        .collect()
-});
+impl Catalog {
+    fn message(&self, key: &str) -> Option<&'static str> {
+        let index = self.messages.binary_search_by_key(&key, |&(key, _)| key).ok()?;
+        Some(self.messages[index].1)
+    }
+}
+
 static LANGUAGE: OnceLock<&Catalog> = OnceLock::new();
 
 fn english() -> &'static Catalog {
-    find("en").expect("English locale catalog")
+    &CATALOGS[ENGLISH]
 }
 
 fn find(tag: &str) -> Option<&'static Catalog> {
-    let tag = tag.trim().replace('_', "-");
-    let mut candidate = tag.as_str();
+    let tag = tag.trim();
+    let normalized = if tag.contains('_') {
+        Cow::Owned(tag.replace('_', "-"))
+    } else {
+        Cow::Borrowed(tag)
+    };
+    let mut candidate = normalized.as_ref();
     loop {
-        if let Some(locale) = LOCALES
+        if let Some(locale) = CATALOGS
             .iter()
             .find(|locale| locale.tag.eq_ignore_ascii_case(candidate))
-            .or_else(|| LOCALES.iter().find(|locale| {
+            .or_else(|| CATALOGS.iter().find(|locale| {
                 locale.aliases.iter().any(|alias| alias.eq_ignore_ascii_case(candidate))
             }))
         {
@@ -68,8 +72,8 @@ pub fn select(args: &[OsString]) {
     };
     let requested = [explicit, env.as_deref()].into_iter().flatten()
         .find(|tag| !tag.trim().is_empty())
-        .map(str::to_owned)
-        .or_else(saved);
+        .map(Cow::Borrowed)
+        .or_else(|| saved().map(Cow::Owned));
     let locale = match requested.as_deref().map(str::trim) {
         Some(tag) if !tag.eq_ignore_ascii_case("auto") && !tag.eq_ignore_ascii_case("system") => find(tag),
         _ => system_languages().iter().find_map(|tag| find(tag)),
@@ -112,14 +116,12 @@ fn selected() -> &'static Catalog {
 }
 
 pub fn text(key: &'static str) -> &'static str {
-    selected().messages.get(key)
-        .or_else(|| english().messages.get(key))
-        .map_or(key, String::as_str)
+    selected().message(key).or_else(|| english().message(key)).unwrap_or(key)
 }
 
 pub fn format(key: &'static str, args: &[&dyn Display]) -> String {
     let mut message = text(key);
-    let mut out = String::new();
+    let mut out = String::with_capacity(message.len());
     while let Some((before, rest)) = message.split_once('{') {
         out.push_str(before);
         if let Some((index, after)) = rest.split_once('}')
@@ -145,12 +147,8 @@ macro_rules! tr {
 pub(crate) use tr;
 
 #[cfg(windows)]
-pub fn d3d12_messages() -> String {
-    let messages: HashMap<_, _> = english().messages.keys()
-        .filter(|key| key.starts_with("script.d3d12_"))
-        .map(|key| (key, text(key)))
-        .collect();
-    serde_json::to_string(&messages).expect("serialize D3D12 messages")
+pub fn d3d12_messages() -> &'static str {
+    selected().d3d12_messages
 }
 
 pub fn exit_clap(error: clap::Error) -> ! {

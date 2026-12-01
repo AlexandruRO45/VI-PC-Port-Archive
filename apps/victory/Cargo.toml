@@ -19,9 +19,11 @@ anyhow.workspace = true
 blake3.workspace = true
 memchr.workspace = true
 clap.workspace = true
+walkdir.workspace = true
+
+[build-dependencies]
 serde.workspace = true
 serde_json = "1.0.154"
-walkdir.workspace = true
 
 [features]
 # Debug-level logs and the debugging switches (frame capture, stack dumps,
