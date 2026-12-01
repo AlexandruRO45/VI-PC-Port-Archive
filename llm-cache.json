@@ -296,6 +296,18 @@
       "test_tier": 3,
       "testing_hint": "Verify that compact and normal recompiler outputs render identically on large (20k+ instruction) shaders, and that PSO creation succeeds on both NVIDIA and AMD. Confirm XCL_COMPACT_CS and XCL_COMPACT_NEST change the warm"
     },
+    "1480:47e5ef07a33420099a17ff4bec0c240228ac2412": {
+      "gpu_targets": [
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Test comment says 'tail mip with non-zero origin' but the call passes origin 0, so the described overflow path may not be exercised.",
+        "The BCn bits-per-pixel change divides by side*side; the result is only checked against one hardcoded value (0x115), with no comparison to re"
+      ],
+      "test_tier": 1,
+      "testing_hint": "Run the xcl unit tests, including the two new ones, and confirm the 128x128 BC7 UAV case returns 0x115 and out-of-range get_texel_offset calls return 0 without aborting."
+    },
     "1555:f27e63dee989771062f075a7ce85fe9e0e9239b7": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
@@ -713,6 +725,20 @@
       "test_tier": 2,
       "testing_hint": "With XCL_PIX=1, confirm a PIX capture shows 'xcl <stage> <hash>' markers matching XCL shader dumps, and that XCL_DRED fault attribution and breadcrumb indices are unchanged."
     },
+    "2568:4094ff9cb9c3eea2af33f2556dae05a28987bb05": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "simplify_op now returns early for every Op::Call, which may bypass any existing Call folding in the match below it.",
+        "The diff is truncated, so the absorption rule list and the new test module cannot be fully verified from the excerpt.",
+        "Signed/unsigned interval logic (And, LShr, AShr, SExt, Select) is subtle and changes emitted shader DXIL, so wrong bounds could silently alt"
+      ],
+      "test_tier": 3,
+      "testing_hint": "Verify that integer min/max folding in translated shaders preserves output: compare clamp-heavy (med3, pack-saturate) shader renders before and after, and confirm the new unit tests pass."
+    },
     "2620:6acae83ad18727740cfbf2602ce0a10fbc3d8d73": {
       "gpu_targets": [
         "nvidia",
@@ -784,6 +810,20 @@
       ],
       "test_tier": 0,
       "testing_hint": "Run smoke.ps1 with -OutDir pointing at the source log directory, using '.' and a case-variant path. Confirm xcl.log and report.json are unchanged and manifest.json and the smoke block are produced."
+    },
+    "2652:88d7b0a19a276f81491e8430acb5d7dd501ebb1e": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Mutex is held while calling avail() (a GlobalMemoryStatusEx syscall) and wanted(), which may serialize admission and add latency.",
+        "Test wait_for_memory_drains_concurrent_waiters_within_cap calls MemoryGate::wait_with, not wait_for_memory, so the public entry point is unt",
+        "Admission-count tests depend on WANTED_AT_ONCE and timing sleeps, which may be flaky on loaded CI."
+      ],
+      "test_tier": 1,
+      "testing_hint": "Run the memory_gate_tests unit tests repeatedly to confirm admission caps hold under contention. Check that wait_for_memory still admits on commit recovery, on WANTED_AT_ONCE, and after the 60s timeout."
     },
     "2653:fe5fe6c75a279dad918e3005c04e72a862eb92f7": {
       "gpu_targets": [],
@@ -1574,19 +1614,6 @@
       ],
       "test_tier": 2,
       "testing_hint": "Confirm a GPU wait held only by a long PC call expires about 25 s after the cap (default 20 s), that XCL_HELD_WAIT_CAP_MS=0 disables the cap, and that a pipeline-build hold still pauses the watchdog indefinitely."
-    },
-    "3309:494aa53dd1c45fb8f0487baa468ac1eec2eea909": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "The page_owners log output is not asserted by any test; only held_pages is checked directly.",
-        "Pages in group_tiles and used/used_extra are summed without deduplication, so overlap between them would inflate the count; the PR does not "
-      ],
-      "test_tier": 2,
-      "testing_hint": "Run the unit test page_owners_counts_the_pages_a_texture_holds_by_level, then a smoke run with XCL_TEXTURE_LEVEL_PAGES=1 and confirm the 'pages by level' MB figure is nonzero and the log line is otherwise unchanged."
     },
     "3310:cf735734a83ceef280d408d981d64afad0c1499d": {
       "gpu_targets": [],

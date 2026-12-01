@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T05:55:26Z",
+  "generated_at": "2026-12-01T05:59:42Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 533,
-    "needing_tests": 191,
+    "gate_passing_candidates": 536,
+    "needing_tests": 194,
     "ready_to_merge": 39,
-    "llm_cached": 191,
-    "llm_calls_this_run": 0
+    "llm_cached": 193,
+    "llm_calls_this_run": 3
   },
   "items": [
     {
@@ -53,7 +53,7 @@
       "author": "zondy1i",
       "base": "main",
       "head_sha": "e22a0a6e781b3080f124fd6832b656fc66ff0820",
-      "updated_at": "2026-12-01T04:32:46Z",
+      "updated_at": "2026-12-01T05:54:44Z",
       "goal": true,
       "gpu_targets": [
         "nvidia"
@@ -76,6 +76,39 @@
         "Test file diff is truncated, so the full batching assertions could not be reviewed",
         "may_use_lds pre-scan heuristic (DS op classification, GDS check) gates batching; a miss could expand XCL_X_SLOT into LDS",
         "Single first_lane(exec) call is shared across the batch; correctness depends on no batched instruction writing EXEC"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2426,
+      "title": "D3D12.X: a create that fails on a lost device keeps the driver's blob",
+      "url": "https://github.com/xcl-dev/xcl/pull/2426",
+      "author": "Digit4w",
+      "base": "main",
+      "head_sha": "f607b7803f5b1c28a89a8192ff5347a1f03ba956",
+      "updated_at": "2026-11-30T23:59:29Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "AAsobu"
+      ],
+      "disagrees": false,
+      "testing_hint": "Verify that a pipeline create failing with device-removed, device-hung, or out-of-memory keeps the driver blob in memory and on disk, while E_INVALIDARG, ADAPTER_NOT_FOUND, and DRIVER_VERSION_MISMATCH still evict it. Con",
+      "red_flags": [
+        "The new mesh-pass test ends with a comment and no assertions or cleanup checks, so it does not verify the stated behaviour.",
+        "Failures with other codes such as E_FAIL now keep a blob that may be stale and are retried every run, so a persistent failure could repeat i",
+        "The diff text is truncated mid-sentence in the summary, so the full change list is not fully visible."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -339,13 +372,79 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 2652,
+      "title": "Recompiler: serialize dxc::wait_for_memory slot admission (#2463)",
+      "url": "https://github.com/xcl-dev/xcl/pull/2652",
+      "author": "fixgep",
+      "base": "main",
+      "head_sha": "88d7b0a19a276f81491e8430acb5d7dd501ebb1e",
+      "updated_at": "2026-12-01T05:54:44Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 2,
+      "checked_by": [
+        "throny"
+      ],
+      "disagrees": true,
+      "testing_hint": "Run the memory_gate_tests unit tests repeatedly to confirm admission caps hold under contention. Check that wait_for_memory still admits on commit recovery, on WANTED_AT_ONCE, and after the 60s timeout.",
+      "red_flags": [
+        "Mutex is held while calling avail() (a GlobalMemoryStatusEx syscall) and wanted(), which may serialize admission and add latency.",
+        "Test wait_for_memory_drains_concurrent_waiters_within_cap calls MemoryGate::wait_with, not wait_for_memory, so the public entry point is unt",
+        "Admission-count tests depend on WANTED_AT_ONCE and timing sleeps, which may be flaky on loaded CI."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2568,
+      "title": "Recompiler: simplify integer min/max (dx.op.binary.i32) via range bounds and absorption in direct DXIL opt",
+      "url": "https://github.com/xcl-dev/xcl/pull/2568",
+      "author": "ramon-victor",
+      "base": "main",
+      "head_sha": "4094ff9cb9c3eea2af33f2556dae05a28987bb05",
+      "updated_at": "2026-12-01T05:54:39Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 2,
+      "checked_by": [
+        "throny"
+      ],
+      "disagrees": true,
+      "testing_hint": "Verify that integer min/max folding in translated shaders preserves output: compare clamp-heavy (med3, pack-saturate) shader renders before and after, and confirm the new unit tests pass.",
+      "red_flags": [
+        "simplify_op now returns early for every Op::Call, which may bypass any existing Call folding in the match below it.",
+        "The diff is truncated, so the absorption rule list and the new test module cannot be fully verified from the excerpt.",
+        "Signed/unsigned interval logic (And, LShr, AShr, SExt, Select) is subtle and changes emitted shader DXIL, so wrong bounds could silently alt"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 2511,
       "title": "D3D12.X: fix null UAV fallback and MSAA/typeless companion SRVs",
       "url": "https://github.com/xcl-dev/xcl/pull/2511",
       "author": "ChalanaGimhanaX",
       "base": "main",
       "head_sha": "ba93ea4418e3b8440fc563ad3b270e4f328cd166",
-      "updated_at": "2026-12-01T01:57:54Z",
+      "updated_at": "2026-12-01T05:54:35Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -952,7 +1051,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "f59aa43937d0669c23fa33b34312d4986d8cfeb4",
-      "updated_at": "2026-12-01T04:27:39Z",
+      "updated_at": "2026-12-01T05:54:27Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -1313,7 +1412,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "ea2aead7aadaa1505eb83c4a92a1832ee51e8baa",
-      "updated_at": "2026-11-29T14:57:52Z",
+      "updated_at": "2026-12-01T05:55:23Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -1369,39 +1468,6 @@
         "Diff ends mid-test (gpu_console_list_copies_apply_buffer_delta is cut off), so the test may not compile",
         "Doc comment for close() now sits above clear_uav_slot_usable, leaving close() undocumented",
         "pc_copy_location uses ptr::read to reinterpret raw u64 words as D3D12_TEXTURE_COPY_LOCATION, relying on an unverified layout"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3309,
-      "title": "D3D12.X: page_owners counts the pages a lazy texture holds by level",
-      "url": "https://github.com/xcl-dev/xcl/pull/3309",
-      "author": "grahamster2",
-      "base": "main",
-      "head_sha": "494aa53dd1c45fb8f0487baa468ac1eec2eea909",
-      "updated_at": "2026-11-30T21:21:07Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:memory"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "tiagonleal"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the unit test page_owners_counts_the_pages_a_texture_holds_by_level, then a smoke run with XCL_TEXTURE_LEVEL_PAGES=1 and confirm the 'pages by level' MB figure is nonzero and the log line is otherwise unchanged.",
-      "red_flags": [
-        "The page_owners log output is not asserted by any test; only held_pages is checked directly.",
-        "Pages in group_tiles and used/used_extra are summed without deduplication, so overlap between them would inflate the count; the PR does not "
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5216,6 +5282,35 @@
         "Diff is truncated mid-function in set_graphics_root_signature, so the full bind logic and the list_type call sites cannot be fully reviewed.",
         "retain_root_signature probes raw pointers and vtable entries for readability and non-null slots, a heuristic that is fragile and unsafe.",
         "list_type calls orig_fn slot 8 and transmutes it without a visible check that 'this' is a valid adopted command list."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1480,
+      "title": "D3D12.X: fix XG optimal_mode overflow, BCn UAV bits_per_pixel, and get_texel_offset bounds",
+      "url": "https://github.com/xcl-dev/xcl/pull/1480",
+      "author": "b3IKK",
+      "base": "main",
+      "head_sha": "47e5ef07a33420099a17ff4bec0c240228ac2412",
+      "updated_at": "2026-12-01T05:54:06Z",
+      "goal": false,
+      "gpu_targets": [
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the xcl unit tests, including the two new ones, and confirm the 128x128 BC7 UAV case returns 0x115 and out-of-range get_texel_offset calls return 0 without aborting.",
+      "red_flags": [
+        "Test comment says 'tail mip with non-zero origin' but the call passes origin 0, so the described overflow path may not be exercised.",
+        "The BCn bits-per-pixel change divides by side*side; the result is only checked against one hardcoded value (0x115), with no comparison to re"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
