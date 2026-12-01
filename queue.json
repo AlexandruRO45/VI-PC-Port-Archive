@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T18:47:38Z",
+  "generated_at": "2026-12-01T18:49:25Z",
   "counts": {
     "total_open_scanned": 940,
     "gate_passing_candidates": 504,
-    "needing_tests": 175,
-    "ready_to_merge": 45,
-    "llm_cached": 175,
+    "needing_tests": 174,
+    "ready_to_merge": 46,
+    "llm_cached": 174,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -2006,7 +2006,7 @@
       "author": "Raul-Paiva",
       "base": "main",
       "head_sha": "efb879063f590a6c8725486bda8264d45a09c577",
-      "updated_at": "2026-12-01T18:41:34Z",
+      "updated_at": "2026-12-01T18:46:49Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -2065,39 +2065,6 @@
         "The warm_replay.rs hunk is cut off mid-function (capture_for_test, checkpoint, discard_since), so the receipt logic cannot be fully reviewed",
         "The switch-form test depends on thread-local capture state and fixed temp-dir file names; it may be flaky under parallel test execution.",
         "Legacy VS+GS two-pass classification relies on is_console heuristics; misclassification would either block or wrongly defer valid recipes."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3052,
-      "title": "D3D12.X: two-pass mesh stages never bind a memory window at GPU VA 0",
-      "url": "https://github.com/xcl-dev/xcl/pull/3052",
-      "author": "Raul-Paiva",
-      "base": "main",
-      "head_sha": "0364b388c60719f24e9043321f2c162e87a4ef5d",
-      "updated_at": "2026-12-01T18:40:08Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "Foniass"
-      ],
-      "disagrees": false,
-      "testing_hint": "Verify DispatchMesh and ExecuteIndirect(DispatchMesh) two-pass stages bind u2-u5 to valid window addresses, with no null root view, and that bind_abi output is unchanged. Exercise a layout with a windowless slot if one i",
-      "red_flags": [
-        "Author states the change is defensive and does not alter bound addresses on the reported setup, so the fix is unexercised there.",
-        "New unit test covers window_view only, not prepare_two_pass_stage itself; the two-pass bind path lacks direct coverage.",
-        "Cross-reference to #2920 is incomplete (trailing comment cut off) and the link to that issue is only described as possibly related."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5743,6 +5710,16 @@
       "checked_by": [
         "BBareth",
         "coolpersonnn"
+      ]
+    },
+    {
+      "number": 3052,
+      "title": "D3D12.X: two-pass mesh stages never bind a memory window at GPU VA 0",
+      "url": "https://github.com/xcl-dev/xcl/pull/3052",
+      "head_sha": "0364b388c60719f24e9043321f2c162e87a4ef5d",
+      "checked_by": [
+        "Foniass",
+        "cj-tomlin"
       ]
     },
     {

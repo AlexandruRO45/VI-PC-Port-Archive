@@ -1267,20 +1267,6 @@
       "test_tier": 3,
       "testing_hint": "With XCL_BVH_WATERTIGHT=1, trace a ray through a shared triangle edge in a bvh_intersect shader and confirm at least one triangle hits. With the switch unset, confirm the emitted HLSL and DXC cache keys match main."
     },
-    "3052:0364b388c60719f24e9043321f2c162e87a4ef5d": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Author states the change is defensive and does not alter bound addresses on the reported setup, so the fix is unexercised there.",
-        "New unit test covers window_view only, not prepare_two_pass_stage itself; the two-pass bind path lacks direct coverage.",
-        "Cross-reference to #2920 is incomplete (trailing comment cut off) and the link to that issue is only described as possibly related."
-      ],
-      "test_tier": 3,
-      "testing_hint": "Verify DispatchMesh and ExecuteIndirect(DispatchMesh) two-pass stages bind u2-u5 to valid window addresses, with no null root view, and that bind_abi output is unchanged. Exercise a layout with a windowless slot if one i"
-    },
     "3101:01c2a85a834169218466f27acf3477c365f1b0f2": {
       "gpu_targets": [
         "nvidia",
