@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T10:02:39Z",
+  "generated_at": "2026-12-01T10:06:36Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 526,
-    "needing_tests": 164,
-    "ready_to_merge": 36,
-    "llm_cached": 164,
+    "needing_tests": 163,
+    "ready_to_merge": 37,
+    "llm_cached": 163,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -472,7 +472,7 @@
       "author": "ArtuArtaza",
       "base": "main",
       "head_sha": "12713ec6a4f0f87320f7ee7206d64796ec69421f",
-      "updated_at": "2026-12-01T09:00:57Z",
+      "updated_at": "2026-12-01T10:04:56Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -1248,7 +1248,7 @@
       "author": "KDenKC",
       "base": "main",
       "head_sha": "2d3e3fe111598096165b7ec2a41e1fcc788cc91d",
-      "updated_at": "2026-12-01T09:20:53Z",
+      "updated_at": "2026-12-01T10:03:35Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -1570,39 +1570,6 @@
         "Diff ends mid-test (gpu_console_list_copies_apply_buffer_delta is cut off), so the test may not compile",
         "Doc comment for close() now sits above clear_uav_slot_usable, leaving close() undocumented",
         "pc_copy_location uses ptr::read to reinterpret raw u64 words as D3D12_TEXTURE_COPY_LOCATION, relying on an unverified layout"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3281,
-      "title": "D3D12.X: XCL_PAIR_PAGES=1 caps a texture in a live one's memory to its pages",
-      "url": "https://github.com/xcl-dev/xcl/pull/3281",
-      "author": "Pipodi",
-      "base": "main",
-      "head_sha": "b0192a8546b3e5e26d7372ffa296c18cca9c8fd7",
-      "updated_at": "2026-12-01T09:47:49Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:memory"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "Foniass"
-      ],
-      "disagrees": false,
-      "testing_hint": "With XCL_PAIR_PAGES=1, confirm a sampled R9G9B9E5 view placed over a GPU-written R32_UINT target still reads its data after the neighbouring texture is placed. With the switch off, confirm behaviour matches main.",
-      "red_flags": [
-        "The changed-files list includes vram.rs, but the shown diff omits it, so pair_capped_bytes and the place_on_pages cap cannot be reviewed.",
-        "current() takes the REGISTRY lock and must not run while vram's PAGES lock is held; this ordering is stated in comments, not enforced."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5347,6 +5314,16 @@
         "BBareth",
         "Foniass",
         "brainhay5"
+      ]
+    },
+    {
+      "number": 3281,
+      "title": "D3D12.X: XCL_PAIR_PAGES=1 caps a texture in a live one's memory to its pages",
+      "url": "https://github.com/xcl-dev/xcl/pull/3281",
+      "head_sha": "b0192a8546b3e5e26d7372ffa296c18cca9c8fd7",
+      "checked_by": [
+        "BBareth",
+        "Foniass"
       ]
     },
     {
