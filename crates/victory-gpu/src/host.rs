@@ -2291,6 +2291,16 @@ const SPARE_MOST: u64 = 128 << 20;
 /// The same with [`keep_freed`].
 const SPARE_KEPT: u64 = 1 << 30;
 
+/// [`SPARE_MOST`], or `VICTORY_SPARE_MOST_MB` (local tuning). Under memory pressure the cap fell to
+/// 128 MiB and lists made new write-back chunks again: a twenty-seventh of the list threads' time
+/// in the driver's resource creation (profile of 2026-12-01).
+fn spare_most() -> u64 {
+    static MOST: OnceLock<u64> = OnceLock::new();
+    *MOST.get_or_init(|| {
+        std::env::var("VICTORY_SPARE_MOST_MB").ok().and_then(|v| v.trim().parse::<u64>().ok()).map_or(SPARE_MOST, |mb| mb.clamp(16, 4096) << 20)
+    })
+}
+
 /// Whether lists share their scratch chunks: a list takes a chunk when it
 /// first needs one, a small one first, and gives all of them back when it
 /// is reset or dropped, for the next list. Before, a list kept every chunk
@@ -2391,7 +2401,7 @@ fn give_chunks(chunks: Vec<(Chunk, u64)>) {
                 let limit = if keep_freed() && !crate::residency::limited_host_ram() {
                     SPARE_KEPT
                 } else {
-                    SPARE_MOST
+                    spare_most()
                 };
                 spare.give(chunk, size, limit)
             } else {
