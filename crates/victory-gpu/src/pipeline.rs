@@ -599,11 +599,34 @@ pub(crate) fn note_why(why: String) {
     *drops.get_or_insert_with(HashMap::new).entry(why).or_default() += 1;
 }
 
+/// Dispatches dropped as stages of the ray-tracing structure builder while it is off, since the last
+/// [`take_drops`]. With the builder off these are hundreds a frame (260 to 1,060 in a loaded scene,
+/// 2026-12-01), on the threads that translate lists: counted here, without [`DROPS`]'s lock or a string
+/// made for each.
+#[cfg(windows)]
+static BUILDER_OFF: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Why [`BUILDER_OFF`]'s dispatches were dropped, as the log says it.
+#[cfg(windows)]
+const BUILDER_OFF_WHY: &str = "a stage of the ray-tracing structure builder, which is off";
+
+/// Counts a dispatch dropped as a stage of the ray-tracing structure builder, which is off.
+#[cfg(windows)]
+pub(crate) fn note_builder_off() {
+    #[cfg(feature = "diagnostics")]
+    crate::capture::op(0, || format!("DROPPED {BUILDER_OFF_WHY}"));
+    BUILDER_OFF.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// The drops counted since the last call, most first.
 #[cfg(windows)]
 pub(crate) fn take_drops() -> Vec<(String, u64)> {
     let drops = DROPS.lock().unwrap_or_else(|e| e.into_inner()).take();
     let mut drops: Vec<(String, u64)> = drops.into_iter().flatten().collect();
+    let builder_off = BUILDER_OFF.swap(0, std::sync::atomic::Ordering::Relaxed);
+    if builder_off > 0 {
+        drops.push((BUILDER_OFF_WHY.to_owned(), builder_off));
+    }
     // Frame reports only show the first 40 reasons. Keep ties ordered so
     // a HashMap iteration order change cannot change which reasons appear.
     drops.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
