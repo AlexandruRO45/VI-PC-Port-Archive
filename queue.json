@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T23:09:21Z",
+  "generated_at": "2026-12-01T23:15:04Z",
   "counts": {
     "total_open_scanned": 935,
     "gate_passing_candidates": 506,
-    "needing_tests": 176,
+    "needing_tests": 175,
     "ready_to_merge": 51,
-    "llm_cached": 176,
+    "llm_cached": 175,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -2857,38 +2857,6 @@
         "Diff is truncated, so the full test body and its completion are unverified",
         "New test re-execs the test binary per case and depends on OnceLock and env vars, which may be fragile or slow in CI",
         "collapse_enabled() duplicates the env parsing and only changes visibility; the stated cache-key fix is not verified by the visible diff"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3620,
-      "title": "D3D12.X: opt-in XCL_L0_VRAM_MARGIN_MB spills sparse and sampled texture pools to L0",
-      "url": "https://github.com/xcl-dev/xcl/pull/3620",
-      "author": "saintwolf",
-      "base": "main",
-      "head_sha": "3008ae08c0e3c146c26654a1c63f035f7e70eb83",
-      "updated_at": "2026-12-01T22:44:08Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:memory"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "With XCL_L0_VRAM_MARGIN_MB unset, behavior should match main. With it set, confirm pools spill to L0 only when DXGI local usage nears budget, and that the spill log lines and heap names appear.",
-      "red_flags": [
-        "Diff is truncated mid-function in vram.rs (texture_pool_heap_desc), so the texture-pool spill path cannot be fully reviewed.",
-        "sparse.rs falls back to an L0 heap whenever the default heap create fails, even when the margin is not reached; this changes behavior outsid",
-        "L0 spill skips set_heap_priority and uses a different heap name; priority behavior for spilled pools is unverified."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
