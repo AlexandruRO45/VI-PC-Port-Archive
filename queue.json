@@ -1,16 +1,48 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T20:06:01Z",
+  "generated_at": "2026-12-01T20:08:17Z",
   "counts": {
     "total_open_scanned": 939,
-    "gate_passing_candidates": 509,
-    "needing_tests": 181,
+    "gate_passing_candidates": 507,
+    "needing_tests": 180,
     "ready_to_merge": 48,
-    "llm_cached": 181,
-    "llm_calls_this_run": 1
+    "llm_cached": 180,
+    "llm_calls_this_run": 0
   },
   "items": [
+    {
+      "number": 2349,
+      "title": "Recompiler: split native wave32 compute groups beyond [32, 1, 1]",
+      "url": "https://github.com/xcl-dev/xcl/pull/2349",
+      "author": "saintwolf",
+      "base": "main",
+      "head_sha": "04f0bb6ff085f84a939388b739612f3eb2b8746f",
+      "updated_at": "2026-12-01T16:27:39Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 1,
+      "checked_by": [
+        "fromthemoonx"
+      ],
+      "disagrees": true,
+      "testing_hint": "Verify that native wave32 compute dispatches with shapes such as [8,4,1], [4,4,2] and [128,1,1] produce output identical to the unsplit path. Confirm 1-D multi-wave shaders with wave or quad intrinsics still execute whol",
+      "red_flags": [
+        "Diff is truncated; the Feature::WaveOps recomputation and remaining split.rs changes could not be reviewed.",
+        "Barrier removal on multi-wave 2D/3D groups without xcl_lds sharing needs a race check.",
+        "Unchecked cs.threads[1] * cs.threads[2] multiplication in kernel.rs can overflow before the checked total is used."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
     {
       "number": 2038,
       "title": "D3D12.X: drop conservative rasterization where the GPU has none",
@@ -109,38 +141,6 @@
         "The new mesh-pass test ends with a comment and no assertions or cleanup checks, so it does not verify the stated behaviour.",
         "Failures with other codes such as E_FAIL now keep a blob that may be stale and are retried every run, so a persistent failure could repeat i",
         "The diff text is truncated mid-sentence in the summary, so the full change list is not fully visible."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2349,
-      "title": "Recompiler: split native wave32 compute groups beyond [32, 1, 1]",
-      "url": "https://github.com/xcl-dev/xcl/pull/2349",
-      "author": "saintwolf",
-      "base": "main",
-      "head_sha": "04f0bb6ff085f84a939388b739612f3eb2b8746f",
-      "updated_at": "2026-12-01T16:27:39Z",
-      "goal": true,
-      "gpu_targets": [
-        "nvidia"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:recompiler"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "fromthemoonx"
-      ],
-      "disagrees": false,
-      "testing_hint": "Verify that native wave32 compute dispatches with shapes such as [8,4,1], [4,4,2] and [128,1,1] produce output identical to the unsplit path. Confirm 1-D multi-wave shaders with wave or quad intrinsics still execute whol",
-      "red_flags": [
-        "Diff is truncated; the Feature::WaveOps recomputation and remaining split.rs changes could not be reviewed.",
-        "Barrier removal on multi-wave 2D/3D groups without xcl_lds sharing needs a race check.",
-        "Unchecked cs.threads[1] * cs.threads[2] multiplication in kernel.rs can overflow before the checked total is used."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -1294,39 +1294,6 @@
         "Commit 27332a4e is a port of code from an external GPL-3.0 fork; confirm license compatibility and provenance before merge.",
         "Diff is truncated and the last commit message is cut off, so the full change and the 44b3dcd0 behavior could not be fully reviewed.",
         "The f16 test depends on DXC and a working draw path, and returns early (passing silently) when either is unavailable, so coverage may be ski"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3553,
-      "title": "D3D12.X: hand the title reserved textures with live page tables",
-      "url": "https://github.com/xcl-dev/xcl/pull/3553",
-      "author": "lucsoft",
-      "base": "main",
-      "head_sha": "ee13d5ada0b55f7348f4da27cd514936c9839e2f",
-      "updated_at": "2026-12-01T15:07:25Z",
-      "goal": false,
-      "gpu_targets": [
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:memory"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "Foniass"
-      ],
-      "disagrees": false,
-      "testing_hint": "Under Wine on an AMD GPU (RADV), place reserved textures mid-frame and confirm no GPU page fault or device removal. Check that XCL_LIVE_RESERVED=0 and =1 override the default, and that NVIDIA behavior is unchanged.",
-      "red_flags": [
-        "Diff is truncated mid-function (vulkan_vendor raw vtable call), so the full GetVulkanHandles path and its lifetime handling cannot be fully ",
-        "before_execute now returns bool and new error/stop paths (MappingUnmarked) were added across submit, probe, and wait code; these need direct",
-        "Summary says it is stacked on #3566 (commit 69700342), so the diff may not apply or be reviewable standalone"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
