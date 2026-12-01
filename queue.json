@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T22:23:42Z",
+  "generated_at": "2026-12-01T22:30:05Z",
   "counts": {
     "total_open_scanned": 934,
     "gate_passing_candidates": 505,
@@ -1299,6 +1299,40 @@
         "Commit 27332a4e is a port of code from an external GPL-3.0 fork; confirm license compatibility and provenance before merge.",
         "Diff is truncated and the last commit message is cut off, so the full change and the 44b3dcd0 behavior could not be fully reviewed.",
         "The f16 test depends on DXC and a working draw path, and returns early (passing silently) when either is unavailable, so coverage may be ski"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3566,
+      "title": "D3D12.X: cover tile mappings whose Signal failed",
+      "url": "https://github.com/xcl-dev/xcl/pull/3566",
+      "author": "lucsoft",
+      "base": "main",
+      "head_sha": "94b0d76108c326118783374a8a1fc7e5568a4129",
+      "updated_at": "2026-12-01T22:28:22Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:memory"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Foniass"
+      ],
+      "disagrees": false,
+      "testing_hint": "Verify that sparse texture tile-mapping workloads still submit and retire normally, and that a forced Signal failure stops the title with the new MappingUnmarked message instead of hanging on an unreachable fence value. ",
+      "red_flags": [
+        "The diff is truncated mid-file (ends at 'diff --git a/cr'), so the vram.rs changes (signal_now, mark, before_execute, recycle_ready) cannot ",
+        "Failure-path behavior (forced Signal failure, UNMARKED recycling) is hard to exercise in normal runs and is not described as covered by test",
+        "upload_all now returns a PreparationOutcome and calls before_execute after lazy-level preparation, which changes queue wait ordering on the "
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -2913,38 +2947,6 @@
         "Fabricated output on a foreign-owned display contradicts the DXGI adapter-output contract; the PR itself calls it non-contractual.",
         "Hard-coded [usize;19] vtable and raw transmute of vtable slots (e.g. slot 6, 7) are fragile against binding or layout changes.",
         "Diff is truncated mid-line in raw_call_enum_outputs and dxgi_device.rs description is cut off, so the full change cannot be reviewed."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3566,
-      "title": "D3D12.X: cover tile mappings whose Signal failed",
-      "url": "https://github.com/xcl-dev/xcl/pull/3566",
-      "author": "lucsoft",
-      "base": "main",
-      "head_sha": "94b0d76108c326118783374a8a1fc7e5568a4129",
-      "updated_at": "2026-12-01T22:07:47Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:memory"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify that sparse texture tile-mapping workloads still submit and retire normally, and that a forced Signal failure stops the title with the new MappingUnmarked message instead of hanging on an unreachable fence value. ",
-      "red_flags": [
-        "The diff is truncated mid-file (ends at 'diff --git a/cr'), so the vram.rs changes (signal_now, mark, before_execute, recycle_ready) cannot ",
-        "Failure-path behavior (forced Signal failure, UNMARKED recycling) is hard to exercise in normal runs and is not described as covered by test",
-        "upload_all now returns a PreparationOutcome and calls before_execute after lazy-level preparation, which changes queue wait ordering on the "
       ],
       "triaged_by": "claude-haiku-5-5"
     },
