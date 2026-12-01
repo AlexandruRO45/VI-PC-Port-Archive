@@ -6,10 +6,9 @@
 //! passes write: 8,600 a frame standing at the waterside, clamped by 955 batch passes (run d275,
 //! `LEONIDA_BATCH_WHY`). Each pass is a compute dispatch of ours between the draws, with a wait
 //! for its result: on an RTX 4060 Ti (driver 616.64) 9,000 mesh draws of about one microsecond
-//! each took 10.8 ms from records clamped every 9 draws against 10.6 ms read as they were; the
-//! same draws through this stage 10.7 ms (`indirect/asbench.rs`, kept local). The frame's pass
-//! count was measured at about 10 us of the frame a pass (`LEONIDA_INDIRECT_BATCH=2` against `1`,
-//! docs/findings.md).
+//! each took 23.9 ms from records clamped every 9 draws against 10.8 ms read as they were, and
+//! 10.7 to 11.5 ms through this stage (a benchmark kept local). The frame's passes were measured
+//! at about 10 us of the frame each (`LEONIDA_INDIRECT_BATCH=2` against `1`, docs/findings.md).
 //!
 //! What it does. One thread a draw reads the execution's record through a root view the host
 //! appends to the pipeline's root signature (`t0` in [`SPACE`], the record's own address), and
@@ -24,9 +23,9 @@
 //! and only the 65,535 groups of a draw bound them. (The largest record of the title's in 55 runs
 //! with batches asked for 2,828 groups.)
 //!
-//! shortcut: the stage's code is read from the file `LEONIDA_MESH_AMPLIFY_DXIL` names (DXC's
-//! `as_6_6` of `amplify.hlsl`, beside this file); the translator's own DXIL writer does not make
-//! it yet.
+//! The stage's code is DXC's (`as_6_6`) of `amplify.hlsl`, written into `amplify_dxil.rs` by
+//! `tools/make_amplify_dxil.py`: the translator's own DXIL writer makes no amplification stage.
+//! `LEONIDA_MESH_AMPLIFY_DXIL=<file>` takes another build of it from that file, to try one.
 
 use std::sync::OnceLock;
 
@@ -39,9 +38,11 @@ fn asked() -> bool {
     *ON.get_or_init(|| std::env::var_os("LEONIDA_MESH_AMPLIFY").is_some_and(|v| v != "0"))
 }
 
-/// The stage's code, if the switch is set and the file it names can be read: mesh pipelines are
-/// then made with the stage beside their plain form ([`crate::pipeline`]), whether the
-/// executions go through it now or not ([`now`]).
+#[path = "amplify_dxil.rs"]
+mod code;
+
+/// The stage's code, if the switch is set: mesh pipelines are then made with the stage beside their
+/// plain form ([`crate::pipeline`]), whether the executions go through it now or not ([`now`]).
 pub(crate) fn dxil() -> Option<&'static [u8]> {
     static CODE: OnceLock<Option<Vec<u8>>> = OnceLock::new();
     CODE.get_or_init(|| {
@@ -49,16 +50,16 @@ pub(crate) fn dxil() -> Option<&'static [u8]> {
             return None;
         }
         let Some(path) = std::env::var_os("LEONIDA_MESH_AMPLIFY_DXIL") else {
-            tracing::warn!("LEONIDA_MESH_AMPLIFY without LEONIDA_MESH_AMPLIFY_DXIL: no amplification stage");
-            return None;
+            tracing::info!("mesh pipelines get the amplification stage");
+            return Some(code::DXIL.to_vec());
         };
         match std::fs::read(&path) {
             Ok(code) => {
-                tracing::info!(path = %std::path::Path::new(&path).display(), bytes = code.len(), "mesh pipelines get the amplification stage");
+                tracing::info!(path = %std::path::Path::new(&path).display(), bytes = code.len(), "mesh pipelines get the amplification stage, from a file");
                 Some(code)
             }
             Err(e) => {
-                tracing::warn!(error = %e, "the amplification stage's code could not be read: none");
+                tracing::warn!(error = %e, "the amplification stage's file could not be read: none");
                 None
             }
         }
