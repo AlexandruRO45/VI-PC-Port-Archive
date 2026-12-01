@@ -340,6 +340,18 @@ class ExeChecklistEdgeCases(unittest.TestCase):
             "plus bullet item",
         ])
 
+    def test_without_marker_keeps_the_note_when_the_bold_run_closes_after_it(self):
+        for text, want in (
+            ("**VERIFY: check the stride** before release", "check the stride before release"),
+            ("**VERIFY: check the offset**", "check the offset"),
+            ("**VERIFY:** check the base", "check the base"),
+            ("**VERIFY**: check the size", "check the size"),
+            ("**ASSUMPTION (GFX10)**: wave32", "wave32"),
+            ("**Note** not a marker", "**Note** not a marker"),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(ec.without_marker(text), want)
+
     def test_without_marker_preserves_text_before_later_colon_on_colonless_markers(self):
         doc_path = os.path.join(self.root, "docs", "colonless.md")
         with open(doc_path, "w", encoding="utf-8", newline="\n") as f:

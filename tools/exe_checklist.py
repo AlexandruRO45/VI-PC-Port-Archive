@@ -54,8 +54,18 @@ def comment_text(line: str) -> str | None:
 def without_marker(text: str) -> str:
     """The note without its leading marker word ("ASSUMPTION: x" -> "x"), which the list already shows."""
     if text.startswith("**"):
-        return re.sub(r"^\*\*\s*(?:ASSUMPTION|UNVERIFIED|VERIFY)S?\b[^*]*\*\*\s*:?\s*", "", text,
-                      count=1, flags=re.IGNORECASE)
+        # The bold run is either a label that ends before the note ("**VERIFY:** x", "**VERIFY**: x",
+        # "**Assumptions to confirm:** x"), which goes whole, or it holds the note ("**VERIFY: x** y"), and then
+        # only the marker word goes and the note stays.
+        m = re.match(r"^\*\*\s*(?:ASSUMPTION|UNVERIFIED|VERIFY)S?\b(?:\s*\([^)]*\))?", text, re.IGNORECASE)
+        close = text.find("**", m.end()) if m else -1
+        if close < 0:
+            return text
+        inside, tail = text[m.end():close], text[close + 2:]
+        colon = inside.find(":")
+        if colon >= 0 and inside[colon + 1:].strip():
+            return inside[colon + 1:].strip() + tail
+        return tail.lstrip().lstrip(":").lstrip()
     return re.sub(r"^(?:ASSUMPTION|UNVERIFIED|VERIFY)S?\b(?:\s*\([^)]*\))?(?:\s*:\s*|\s+)", "", text,
                   count=1, flags=re.IGNORECASE)
 
