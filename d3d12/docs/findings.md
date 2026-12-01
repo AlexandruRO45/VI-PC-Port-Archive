@@ -1529,6 +1529,13 @@ either a rendered one (mean grey difference 0.05 to 0.3 of 255 against its own r
   program of a few instructions) did not show that cost. Off; the switch stays, mesh pipelines are made only with
   it, and translations are as before without it. (Its first runs also compiled some 570 of the stage's pipelines in
   the game after a warm that had made them, not found why; with the switch off nothing of it is made.)
+- **The title told at its first signal, and three frames ahead, do nothing here** (after ImTaneax's
+  VIctory-RTX3050-4gb bd79bb1 and 5f0a1d5, measured there on a 4 GB laptop card where the title polled 32 to 81 ms
+  a frame for the card). Both by turns of 4 s in one run standing (d280, 112 phases): the relay landing up to the
+  title's first signal and telling it at once (`LEONIDA_RELAY_EACH`) the frame's median +0.73 +-0.46 ms, means +0.85
+  +-0.49, the card +0.32 +-0.28; three frames ahead against one (`LEONIDA_SUBMIT_FRAMES=3`) +0.60 +-0.46, means
+  -0.31 +-0.50, the card -0.06 +-0.28. Here the card is the wall (about 95 % busy): the title learning sooner, or
+  running further ahead, has nothing to win. Both off.
 - **A full driver cache file made every start compile in the game, and the launcher stopped seeing it.** The
   launcher's precompile makes the pipelines in eight processes, which NVIDIA's driver gives one cache file each; the
   first of each series (`...cffeec2.nvph`, the runtime's) had reached the 4 GB "Shader Cache Size" cap, so the

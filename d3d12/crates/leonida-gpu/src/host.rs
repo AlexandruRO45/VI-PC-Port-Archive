@@ -3608,6 +3608,8 @@ pub(crate) fn relay() -> bool {
 /// Leonida: whether the relay lands at a time only up to and with the first signal the title
 /// waits for, of the flights the card has run (`LEONIDA_RELAY_EACH=1`; off by default;
 /// `LEONIDA_AB` can name it): the title learns of its signal before the flights behind it land.
+/// Measured on an RTX 4060 Ti, where the card is the wall: nothing (run d280, the frame +0.73
+/// +-0.46 ms; docs/findings.md).
 fn relay_each() -> bool {
     #[cfg(feature = "diagnostics")]
     if let Some(on) = crate::ab::pick("LEONIDA_RELAY_EACH") {
