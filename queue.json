@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T12:48:32Z",
+  "generated_at": "2026-12-01T12:50:08Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 541,
-    "needing_tests": 162,
+    "gate_passing_candidates": 537,
+    "needing_tests": 161,
     "ready_to_merge": 43,
-    "llm_cached": 162,
-    "llm_calls_this_run": 1
+    "llm_cached": 161,
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -1506,41 +1506,6 @@
         "Diff ends mid-test (gpu_console_list_copies_apply_buffer_delta is cut off), so the test may not compile",
         "Doc comment for close() now sits above clear_uav_slot_usable, leaving close() undocumented",
         "pc_copy_location uses ptr::read to reinterpret raw u64 words as D3D12_TEXTURE_COPY_LOCATION, relying on an unverified layout"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3282,
-      "title": "D3D12.X: XCL_PAIR_PAGES=1 puts a GPU-owned texture on pages at an address its layout allows",
-      "url": "https://github.com/xcl-dev/xcl/pull/3282",
-      "author": "Pipodi",
-      "base": "main",
-      "head_sha": "12a5bb2df9dab3c4ba45201fcfa0dd1ecf22d63e",
-      "updated_at": "2026-12-01T10:09:36Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:hle",
-        "area:memory"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "Foniass"
-      ],
-      "disagrees": false,
-      "testing_hint": "With XCL_PAIR_PAGES=1, confirm GPU-owned UAV textures at non-64 KiB-aligned addresses land on shared pages and that views are capped. With it unset, behavior should match main.",
-      "red_flags": [
-        "Diff is truncated mid-hunk in title_textures.rs (ends at link_src call), so the full change cannot be reviewed",
-        "Stacked on unmerged #3281; the base dependency and the related-issue reference are incomplete",
-        "Opt-in switch changes placement for every qualifying UAV texture, not only the reported case; wide blast radius"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
