@@ -56,6 +56,15 @@ $RunRoot = (Resolve-Path $RunRoot).Path
 # A run writes gigabytes of logs and a copy of the saves: never into a checkout.
 if (($RunRoot + '\').StartsWith($repo + '\', [StringComparison]::OrdinalIgnoreCase)) { throw "-RunRoot is inside the checkout: $RunRoot" }
 if (-not (Test-Path $exe)) { throw "no ${exe}: build it first (d3d12\scripts\build-nvidia.ps1), the play script would build it inside the run" }
+# The play script also makes a build noted as made without DLSS again once NVIDIA's SDK is there, whatever the start's
+# switches ask for (d3d12\scripts\play-nvidia.ps1; not with -NoDlss, and not without cargo): that build too would be
+# made inside the run, after the exe's hash and what it was built with were written down below.
+$builtWith = Join-Path $repo 'd3d12\target\diag\built-with.txt'
+$dlssSdk = Join-Path $repo 'd3d12\nvidia-sdk\DLSS\lib\Windows_x86_64\x64\nvsdk_ngx_d.lib'
+if ((Test-Path $builtWith) -and (Get-Content $builtWith -Raw) -notmatch 'dlss' -and (Test-Path $dlssSdk) -and
+    $PlayArgs -notmatch '(^|\s)-NoD(l(s(s)?)?)?(:\$true)?(\s|$)' -and (Get-Command cargo -ErrorAction SilentlyContinue)) {
+    throw "$exe was built without DLSS and NVIDIA's SDK is here: build it again first (d3d12\scripts\build-nvidia.ps1), the play script would do it inside the run"
+}
 if (-not $RunDir) { $RunDir = Join-Path $RunRoot ('{0}-{1}' -f (Get-Date -Format 'yyyyMMdd-HHmmss'), ($Name -replace '[^\w.-]', '_')) }
 
 function Get-RunningGame {
@@ -115,7 +124,6 @@ $moreText
 "@
 
 $gpu = Get-CimInstance Win32_VideoController | Sort-Object { [uint64]$_.AdapterRAM } -Descending | Select-Object -First 1
-$builtWith = Join-Path $repo 'd3d12\target\diag\built-with.txt'
 [ordered]@{
     name             = $Name
     started_utc      = (Get-Date).ToUniversalTime().ToString('o')
