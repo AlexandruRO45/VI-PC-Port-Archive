@@ -203,7 +203,7 @@ of RAM, no swap, 12 threads; NVIDIA 620.70.10; Debian 13, kernel 6.12.118; Wine 
   writes it too.
 - **What to expect:** the first-run UI at 30 frames/s, the account picker, then the story load; with a warm journal
   the first world frame is 20-34 minutes in. The opening sequence draws at 1-3 frames per 10-16 s, 0.06-0.30
-  frames/s, with host memory at 19-20 GB and up to 23.6 GB later in the sequence. 12 GB of VRAM does not hold the
+  frames/s, with cgroup memory at 19-20 GB and up to 23.6 GB later in the sequence. 12 GB of VRAM does not hold the
   scene; the earlier runs spilled VRAM to host memory once the 12 GB card was full.
 - **Known problems:** the night scene ends a run in one of two ways. With the list values on, one console value
   wait stayed unmet for 101 minutes with no presents and no queue calls, and no gate was released unmet, including
