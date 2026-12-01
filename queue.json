@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T13:49:21Z",
+  "generated_at": "2026-12-01T13:55:00Z",
   "counts": {
     "total_open_scanned": 951,
     "gate_passing_candidates": 503,
     "needing_tests": 164,
     "ready_to_merge": 43,
     "llm_cached": 164,
-    "llm_calls_this_run": 1
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -2525,7 +2525,7 @@
       "author": "imnicho",
       "base": "main",
       "head_sha": "196c24cb131637d4fd69682fac86d03c17c69c2b",
-      "updated_at": "2026-12-01T13:36:22Z",
+      "updated_at": "2026-12-01T13:52:38Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
