@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T08:27:15Z",
+  "generated_at": "2026-12-01T08:28:54Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 530,
-    "needing_tests": 165,
-    "ready_to_merge": 36,
-    "llm_cached": 165,
-    "llm_calls_this_run": 1
+    "gate_passing_candidates": 531,
+    "needing_tests": 167,
+    "ready_to_merge": 35,
+    "llm_cached": 166,
+    "llm_calls_this_run": 2
   },
   "items": [
     {
@@ -398,6 +398,41 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3521,
+      "title": "D3D12.X: XboxBvhBuilder builds give their destinations video memory",
+      "url": "https://github.com/xcl-dev/xcl/pull/3521",
+      "author": "Lakanya",
+      "base": "main",
+      "head_sha": "0744aa01bf720c214e9a52ee94a0315fad6aa647",
+      "updated_at": "2026-12-01T08:25:58Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:hle",
+        "area:memory"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 1,
+      "checked_by": [
+        "Foniass"
+      ],
+      "disagrees": true,
+      "testing_hint": "With XCL_SPARSE_LAZY=1, confirm the builder's build and compaction-copy destinations get video memory and their contents are non-zero when read back. Without the switch, confirm no hooks are installed.",
+      "red_flags": [
+        "Hooks call builder prebuild with a null stream; behavior for inputs that need a stream is unverified",
+        "Unsafe transmute of raw addresses to function pointers, and a global Mutex taken on every hooked build and copy",
+        "Size from prebuild may underestimate some top levels (per the PR), so some destination tiles could still lack memory"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3504,
       "title": "Recompiler/D3D12.X: rebase #2353 (multi-wave/LDS dispatch chains) and split two-pass mesh producers",
       "url": "https://github.com/xcl-dev/xcl/pull/3504",
@@ -561,6 +596,35 @@
         "Diff is truncated; the D3D12 debug-layer test body cannot be fully reviewed",
         "concrete_srv_format is applied to all companion SRVs, remapping depth formats such as D24_UNORM_S8_UINT to typeless-X variants, which may no",
         "Null UAV fallback now routes through null_uav_desc, changing the format from R32_FLOAT for some dimension paths and needs confirmation"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2041,
+      "title": "hle/acphal: track cumulative XApu enqueued and dequeued totals",
+      "url": "https://github.com/xcl-dev/xcl/pull/2041",
+      "author": "Decodere",
+      "base": "main",
+      "head_sha": "b591ccc73547b072cdf854ebf8e56dfdb0d58b1d",
+      "updated_at": "2026-12-01T07:14:36Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 2,
+      "checked_by": [
+        "brainhay5"
+      ],
+      "disagrees": true,
+      "testing_hint": "Run the xcl unit tests, including the new cumulative-totals and wrap-at-u32::MAX tests. Confirm XApuEnqueueCommand's count is cumulative and XApuGetResultCount's total reports dequeued results, with pending as the return",
+      "red_flags": [
+        "XApuGetResultCount's return value and total out-parameter semantics changed; verify no existing caller relies on the old meaning",
+        "The wrap test writes internal counters directly through the lock, so it depends on the private XApuResults layout"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -2080,39 +2144,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 3522,
-      "title": "D3D12.X: a ray-tracing build's scratch gets window tiles of its own",
-      "url": "https://github.com/xcl-dev/xcl/pull/3522",
-      "author": "Lakanya",
-      "base": "main",
-      "head_sha": "b46e9e3331f3e05965386fe78d28d26d4fb3ff63",
-      "updated_at": "2026-12-01T02:52:29Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12",
-        "area:hle",
-        "area:memory"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "With XCL_SPARSE_LAZY=1, confirm a ray-tracing build's destination and scratch ranges get video memory and that BVH results read back non-zero. Confirm behavior is unchanged with the switch off.",
-      "red_flags": [
-        "Prebuild query is called with a null XDXR stream desc, which may give wrong sizes for builds that use stream descriptors.",
-        "SIZES is a global HashMap that is never pruned; a copy may use a stale size after the destination address is reused.",
-        "Scratch and destination ranges are given video memory on every build, which may raise VRAM use; the diff is truncated, so the test coverage "
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 3517,
       "title": "Memory: the 16-window layout keeps 4 runtime sparse windows",
       "url": "https://github.com/xcl-dev/xcl/pull/3517",
@@ -2668,6 +2699,37 @@
         "Diff is truncated mid-hunk in title_textures.rs (ends at link_src call), so the full change cannot be reviewed",
         "Stacked on unmerged #3281; the base dependency and the related-issue reference are incomplete",
         "Opt-in switch changes placement for every qualifying UAV texture, not only the reported case; wide blast radius"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3281,
+      "title": "D3D12.X: XCL_PAIR_PAGES=1 caps a texture in a live one's memory to its pages",
+      "url": "https://github.com/xcl-dev/xcl/pull/3281",
+      "author": "Pipodi",
+      "base": "main",
+      "head_sha": "b0192a8546b3e5e26d7372ffa296c18cca9c8fd7",
+      "updated_at": "2026-12-01T08:14:59Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:memory"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "With XCL_PAIR_PAGES=1, confirm a sampled R9G9B9E5 view placed over a GPU-written R32_UINT target still reads its data after the neighbouring texture is placed. With the switch off, confirm behaviour matches main.",
+      "red_flags": [
+        "The changed-files list includes vram.rs, but the shown diff omits it, so pair_capped_bytes and the place_on_pages cap cannot be reviewed.",
+        "current() takes the REGISTRY lock and must not run while vram's PAGES lock is held; this ordering is stated in comments, not enforced."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5129,16 +5191,6 @@
       "checked_by": [
         "coolpersonnn",
         "saintwolf"
-      ]
-    },
-    {
-      "number": 1339,
-      "title": "D3D12.X: force MipLevels=1 and skip mip arithmetic for MSAA descriptors in image_d3d12",
-      "url": "https://github.com/xcl-dev/xcl/pull/1339",
-      "head_sha": "ad9c154d7734be7d78d8ea00a2cbe455f9246077",
-      "checked_by": [
-        "BBareth",
-        "tiagonleal"
       ]
     },
     {

@@ -1387,6 +1387,19 @@
       "test_tier": 3,
       "testing_hint": "Confirm SV_Coverage appears in OSG1 only when a direct PS writes mrtz channel 2 (uncompressed and compressed), and that a GPU draw with mask 0 and 0xFFFFFFFF matches the HLSL path."
     },
+    "3281:b0192a8546b3e5e26d7372ffa296c18cca9c8fd7": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "The changed-files list includes vram.rs, but the shown diff omits it, so pair_capped_bytes and the place_on_pages cap cannot be reviewed.",
+        "current() takes the REGISTRY lock and must not run while vram's PAGES lock is held; this ordering is stated in comments, not enforced."
+      ],
+      "test_tier": 2,
+      "testing_hint": "With XCL_PAIR_PAGES=1, confirm a sampled R9G9B9E5 view placed over a GPU-written R32_UINT target still reads its data after the neighbouring texture is placed. With the switch off, confirm behaviour matches main."
+    },
     "3282:12a5bb2df9dab3c4ba45201fcfa0dd1ecf22d63e": {
       "gpu_targets": [
         "nvidia",
@@ -1809,19 +1822,19 @@
       "test_tier": 2,
       "testing_hint": "With XCL_UMA_WINDOWS=16, confirm windows 0..3 are sparse and the coherent window is 4. Check XCL_SPARSE_WINDOWS=3 and =8 apply, and that 4- and 8-window layouts still use 3."
     },
-    "3522:b46e9e3331f3e05965386fe78d28d26d4fb3ff63": {
+    "3521:0744aa01bf720c214e9a52ee94a0315fad6aa647": {
       "gpu_targets": [
         "nvidia",
         "amd"
       ],
       "model": "claude-haiku-5-5",
       "red_flags": [
-        "Prebuild query is called with a null XDXR stream desc, which may give wrong sizes for builds that use stream descriptors.",
-        "SIZES is a global HashMap that is never pruned; a copy may use a stale size after the destination address is reused.",
-        "Scratch and destination ranges are given video memory on every build, which may raise VRAM use; the diff is truncated, so the test coverage "
+        "Hooks call builder prebuild with a null stream; behavior for inputs that need a stream is unverified",
+        "Unsafe transmute of raw addresses to function pointers, and a global Mutex taken on every hooked build and copy",
+        "Size from prebuild may underestimate some top levels (per the PR), so some destination tiles could still lack memory"
       ],
-      "test_tier": 3,
-      "testing_hint": "With XCL_SPARSE_LAZY=1, confirm a ray-tracing build's destination and scratch ranges get video memory and that BVH results read back non-zero. Confirm behavior is unchanged with the switch off."
+      "test_tier": 2,
+      "testing_hint": "With XCL_SPARSE_LAZY=1, confirm the builder's build and compaction-copy destinations get video memory and their contents are non-zero when read back. Without the switch, confirm no hooks are installed."
     },
     "3540:3ef4593deff1d8484c763040b75416143d70cb59": {
       "gpu_targets": [
