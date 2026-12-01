@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T12:35:42Z",
+  "generated_at": "2026-12-01T12:40:18Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 534,
-    "needing_tests": 156,
+    "gate_passing_candidates": 535,
+    "needing_tests": 158,
     "ready_to_merge": 44,
-    "llm_cached": 156,
-    "llm_calls_this_run": 0
+    "llm_cached": 158,
+    "llm_calls_this_run": 2
   },
   "items": [
     {
@@ -2975,6 +2975,39 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3120,
+      "title": "Shaders: a Series S cache starts from the manifests both profiles shared",
+      "url": "https://github.com/xcl-dev/xcl/pull/3120",
+      "author": "Raul-Paiva",
+      "base": "main",
+      "head_sha": "e5fac00fa06b24e4b789a1e41865a87b558e481a",
+      "updated_at": "2026-12-01T12:36:56Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci",
+        "area:shaders"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the two new unit tests, then start a Series S profile against a shared-only cache and confirm the -lockhart manifests are seeded once and Series X is unaffected. Check that an empty Series S manifest is not re-copied",
+      "red_flags": [
+        "seeded_used_path re-copies whenever the Series S file is empty and the shared one has entries, so 'starts once' may not hold; the test asser",
+        "std::fs::copy overwrites the Series S file with no lock, and seeding runs from several call sites, so a concurrent writer could race with it",
+        "The gfx test uses read, shader_entry, Added and Writer, and the diff is truncated before that test ends, so its body could not be checked."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3026,
       "title": "D3D12.X: XCL_RT_LEAVE_OUT leaves out named compute programs while rays cannot hit",
       "url": "https://github.com/xcl-dev/xcl/pull/3026",
@@ -3065,6 +3098,37 @@
         "Diff is truncated mid-test; the index file lock and the remaining unit tests cannot be reviewed from the excerpt",
         "No eviction and a 32 GiB default cap could fill disk without warning",
         "Cache validity depends only on path, size and mtime; same-mtime content changes or CACHE_VERIFY=0 could serve stale bytes"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2858,
+      "title": "D3D12.X: the depth bias of a 16-bit depth buffer is in 24-bit units",
+      "url": "https://github.com/xcl-dev/xcl/pull/2858",
+      "author": "tiagonleal",
+      "base": "main",
+      "head_sha": "c3467c18e0cccebd224e0ee3c260d3fa3bead52f",
+      "updated_at": "2026-12-01T09:04:20Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "On a D16_UNORM_S8_UINT-backed depth buffer, confirm constant depth bias is applied 256x stronger on PC, via both RSSetDepthBias and pipeline rasterizer state. Other depth formats should be unchanged.",
+      "red_flags": [
+        "Diff is truncated; the pipeline-stream RASTERIZER1/2 scaling and the patched-PSO fallback cannot be fully verified.",
+        "Leftover empty `if try_native_depth_bias(...) {}` blocks after removing the native_bias assignments; should be cleaned up or simplified.",
+        "Changes PSO creation and dynamic depth bias state tracking, so regressions could affect rendering on any title using biased depth buffers."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
