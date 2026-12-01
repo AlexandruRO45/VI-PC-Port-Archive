@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T14:22:26Z",
+  "generated_at": "2026-12-01T14:23:46Z",
   "counts": {
     "total_open_scanned": 952,
     "gate_passing_candidates": 505,
@@ -216,7 +216,7 @@
       "author": "Pipodi",
       "base": "main",
       "head_sha": "51f9a05ab846e2a0888295aa58c0b35c2a719ae0",
-      "updated_at": "2026-12-01T14:11:39Z",
+      "updated_at": "2026-12-01T14:21:48Z",
       "goal": true,
       "gpu_targets": [
         "nvidia",
@@ -378,7 +378,7 @@
       "author": "Pipodi",
       "base": "main",
       "head_sha": "cf6d415843984e9c86eef29220fa2f188bfbcb60",
-      "updated_at": "2026-12-01T06:30:26Z",
+      "updated_at": "2026-12-01T14:22:04Z",
       "goal": true,
       "gpu_targets": [
         "nvidia",
@@ -984,6 +984,39 @@
         "Lod_min references {tw1}, which is not defined in the shown block; it appears to be an unbound variable that will fail to compile or read th",
         "The S# word indices (w[1], w[2]) and the T# MIN_LOD bit ranges are hardcoded and rely on the layout described in comments; a mismatch would ",
         "The test diff is cut off mid-function (the helper ends at a doc comment), so the new test coverage cannot be fully verified from the provide"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3553,
+      "title": "D3D12.X: hand the title reserved textures with live page tables",
+      "url": "https://github.com/xcl-dev/xcl/pull/3553",
+      "author": "lucsoft",
+      "base": "main",
+      "head_sha": "ee13d5ada0b55f7348f4da27cd514936c9839e2f",
+      "updated_at": "2026-12-01T10:59:42Z",
+      "goal": false,
+      "gpu_targets": [
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:memory"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Foniass"
+      ],
+      "disagrees": false,
+      "testing_hint": "Under Wine on an AMD GPU (RADV), place reserved textures mid-frame and confirm no GPU page fault or device removal. Check that XCL_LIVE_RESERVED=0 and =1 override the default, and that NVIDIA behavior is unchanged.",
+      "red_flags": [
+        "Diff is truncated mid-function (vulkan_vendor raw vtable call), so the full GetVulkanHandles path and its lifetime handling cannot be fully ",
+        "before_execute now returns bool and new error/stop paths (MappingUnmarked) were added across submit, probe, and wait code; these need direct",
+        "Summary says it is stacked on #3566 (commit 69700342), so the diff may not apply or be reviewable standalone"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -2613,37 +2646,6 @@
         "Fabricated output on a foreign-owned display contradicts the DXGI adapter-output contract; the PR itself calls it non-contractual.",
         "Hard-coded [usize;19] vtable and raw transmute of vtable slots (e.g. slot 6, 7) are fragile against binding or layout changes.",
         "Diff is truncated mid-line in raw_call_enum_outputs and dxgi_device.rs description is cut off, so the full change cannot be reviewed."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3553,
-      "title": "D3D12.X: hand the title reserved textures with live page tables",
-      "url": "https://github.com/xcl-dev/xcl/pull/3553",
-      "author": "lucsoft",
-      "base": "main",
-      "head_sha": "ee13d5ada0b55f7348f4da27cd514936c9839e2f",
-      "updated_at": "2026-12-01T10:59:42Z",
-      "goal": false,
-      "gpu_targets": [
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:memory"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Under Wine on an AMD GPU (RADV), place reserved textures mid-frame and confirm no GPU page fault or device removal. Check that XCL_LIVE_RESERVED=0 and =1 override the default, and that NVIDIA behavior is unchanged.",
-      "red_flags": [
-        "Diff is truncated mid-function (vulkan_vendor raw vtable call), so the full GetVulkanHandles path and its lifetime handling cannot be fully ",
-        "before_execute now returns bool and new error/stop paths (MappingUnmarked) were added across submit, probe, and wait code; these need direct",
-        "Summary says it is stacked on #3566 (commit 69700342), so the diff may not apply or be reviewable standalone"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
