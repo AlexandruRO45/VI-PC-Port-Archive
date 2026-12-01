@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T15:44:53Z",
+  "generated_at": "2026-12-01T15:58:32Z",
   "counts": {
-    "total_open_scanned": 948,
-    "gate_passing_candidates": 504,
+    "total_open_scanned": 946,
+    "gate_passing_candidates": 501,
     "needing_tests": 167,
     "ready_to_merge": 42,
-    "llm_cached": 167,
+    "llm_cached": 166,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -177,6 +177,38 @@
         "Diff is truncated mid-function (resolve_nest), so the full nesting logic and its tests cannot be reviewed",
         "Description says RADV builds of ~700-case programs were up to 28% slower nested, yet auto threshold is 512 on all GPUs",
         "Stacked rebase history with multiple conflict resolutions across build.rs, pso.rs and shaders.rs warm-settings key"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1752,
+      "title": "D3D12.X: a new kind of translation error is logged after the first 40",
+      "url": "https://github.com/xcl-dev/xcl/pull/1752",
+      "author": "tippythetaidum",
+      "base": "main",
+      "head_sha": "cf84f9b37db1a0cd4aa0c4e9a7a4b46fd27d5373",
+      "updated_at": "2026-12-01T13:27:00Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "fromthemoonx"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the translation_error_tests unit tests. In a D3D12.X run, confirm that a new error kind after 40 same-kind refusals appears in the log and in report.json, and that the list stops at 120.",
+      "red_flags": [
+        "Numbers and 16-hex-digit words are both stripped from the kind, so distinct failures that differ only by a size or count may be merged.",
+        "Test strings include a non-ASCII en dash, and some test lines are long, which may trip rustfmt."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -4643,37 +4675,6 @@
         "graphics_bound returns None on skip before trace_ui_draw; check that callers and pending state stay consistent when a draw is dropped",
         "Per-draw pso_async::resolve and pso_shaders lookups run whenever the variable is set; no test covers the skip path, only the hash parser",
         "Malformed or 0x-prefixed hash entries are silently dropped with no warning, so a typo can look like a no-op bisect step"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1764,
-      "title": "D3D12.X: respect compute lists and retain root signature in execute_i\u2026",
-      "url": "https://github.com/xcl-dev/xcl/pull/1764",
-      "author": "fixgep",
-      "base": "main",
-      "head_sha": "f5a93c3696aa6075f67a516fb989e3c8a9f8183d",
-      "updated_at": "2026-12-01T06:42:31Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify that ExecuteIndirect on COMPUTE lists binds only the compute root signature, and that DIRECT/BUNDLE lists bind both. Confirm root signatures stay valid after the title releases its reference.",
-      "red_flags": [
-        "Diff is truncated mid-function in set_graphics_root_signature, so the full bind logic and the list_type call sites cannot be fully reviewed.",
-        "retain_root_signature probes raw pointers and vtable entries for readability and non-null slots, a heuristic that is fragile and unsafe.",
-        "list_type calls orig_fn slot 8 and transmutes it without a visible check that 'this' is a valid adopted command list."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
