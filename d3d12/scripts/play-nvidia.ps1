@@ -52,6 +52,8 @@
 #                  pipelines earlier runs drew with are made before the title starts (minutes the first time
 #                  and after a change of the layer, seconds otherwise), so that the world does not come up
 #                  half drawn or stall while they are made.
+# -PrecompileAll   every pipeline the title has created in earlier runs, not only those drawn with (as foxhound's
+#                  launcher): fewer stalls in new places; an hour or more and gigabytes the first time.
 # -Log             the layer's log goes to a file in %LOCALAPPDATA%\Leonida\logs instead of this window
 # -Capture         F9 in the game saves that frame and the pictures it drew, in %LOCALAPPDATA%\Leonida\captures
 # -WindowsBarMB    maximum MiB of title memory windows in CPU-mapped VRAM, which needs resizable BAR (by default
@@ -85,6 +87,7 @@ param(
     [string]$DlssDir,
     [string]$StreamlineDir,
     [switch]$NoPrecompile,
+    [switch]$PrecompileAll,
     [switch]$Log,
     [switch]$Capture,
     [hashtable]$More = @{},
@@ -690,7 +693,7 @@ $settings.LEONIDA_MENU_CONSOLE = $console
 $settings.LEONIDA_MENU_FILE = $menuFile
 $settings.LEONIDA_MENU_PLAY = $MyInvocation.MyCommand.Path
 $again = @("-Exe '$($Exe -replace "'", "''")'", "-Build $Build")
-foreach ($s in 'NoSmoothMotion', 'MotionBlur', 'NoDlss', 'NoFrameGen', 'SeriesX', 'Quality', 'RayTracing', 'FsrFrameGen', 'NoPrecompile', 'Log', 'Capture', 'Fullscreen') {
+foreach ($s in 'NoSmoothMotion', 'MotionBlur', 'NoDlss', 'NoFrameGen', 'SeriesX', 'Quality', 'RayTracing', 'FsrFrameGen', 'NoPrecompile', 'PrecompileAll', 'Log', 'Capture', 'Fullscreen') {
     if ($PSBoundParameters[$s]) { $again += "-$s" }
 }
 foreach ($s in 'Resolution', 'Lowest', 'Dlss', 'FrameGen', 'Aspect', 'PresentScale', 'Adapter', 'DlssDir', 'StreamlineDir', 'FidelityFxDir') {
@@ -870,7 +873,12 @@ if (-not $NoPrecompile) {
         }
         $pipelineDir = if ($cacheRoot) { Join-Path $cacheRoot 'pipelines' } else { $null }
         $dxNoted = if ($pipelineDir) { Join-Path $pipelineDir 'driver-cache-files.txt' } else { $null }
-        $warmArgs = @('warm', '--used')
+        # Leonida: -PrecompileAll makes every pipeline the title has created in any earlier run
+        # (known-pipelines.bin), as foxhound's launcher does, not only those drawn with: places and effects not yet
+        # drawn in then have theirs ready too. Some 88,000 against 4,000: long the first time, and gigabytes.
+        $warmArgs = @('warm')
+        if (-not $PrecompileAll) { $warmArgs += '--used' }
+        else { Write-Host '  -PrecompileAll: every pipeline the title has created (long the first time).' }
         $gone = @()
         if ($dxNoted -and (Test-Path $dxNoted)) {
             # Lines are "<file>" (older launchers) or "<file> <bytes>".
