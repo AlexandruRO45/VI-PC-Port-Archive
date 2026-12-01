@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T06:43:49Z",
+  "generated_at": "2026-12-01T06:45:26Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 530,
+    "gate_passing_candidates": 531,
     "needing_tests": 188,
     "ready_to_merge": 40,
     "llm_cached": 188,
-    "llm_calls_this_run": 1
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -1470,6 +1470,40 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3252,
+      "title": "Recompiler: export SV_Coverage from exp mrtz in direct DXIL pixel shaders",
+      "url": "https://github.com/xcl-dev/xcl/pull/3252",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "638368431945303a576a8eea067f21767aa630f3",
+      "updated_at": "2026-12-01T06:43:49Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Foniass"
+      ],
+      "disagrees": false,
+      "testing_hint": "Confirm SV_Coverage appears in OSG1 only when a direct PS writes mrtz channel 2 (uncompressed and compressed), and that a GPU draw with mask 0 and 0xFFFFFFFF matches the HLSL path.",
+      "red_flags": [
+        "Removes the dummy SV_Target7 fallback, changing output signatures for pixel shaders with no color or depth exports",
+        "GPU draw and DXC checks return early when draw is not ready or DXC is missing, so the rendering path may not run in CI",
+        "Diff is truncated, so the mrtz channel-2 export and mask default-init lowering could not be fully reviewed"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3190,
       "title": "Tests: alloc_pool checks for STATE held by the caller, not by a parallel test",
       "url": "https://github.com/xcl-dev/xcl/pull/3190",
@@ -2812,38 +2846,6 @@
         "Diff is truncated mid-test (ends at 'use windows:'), so the new WARP child-process test likely does not compile or run as submitted",
         "Explicit DSV with UNKNOWN format on a non-typeless resource yields format 0 with no fallback; the intended behavior there is unclear",
         "Test spawns a child process with a self-referential --exact path, which is fragile and depends on the test binary and harness"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3252,
-      "title": "Recompiler: export SV_Coverage from exp mrtz in direct DXIL pixel shaders",
-      "url": "https://github.com/xcl-dev/xcl/pull/3252",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "638368431945303a576a8eea067f21767aa630f3",
-      "updated_at": "2026-11-29T15:42:41Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Confirm SV_Coverage appears in OSG1 only when a direct PS writes mrtz channel 2 (uncompressed and compressed), and that a GPU draw with mask 0 and 0xFFFFFFFF matches the HLSL path.",
-      "red_flags": [
-        "Removes the dummy SV_Target7 fallback, changing output signatures for pixel shaders with no color or depth exports",
-        "GPU draw and DXC checks return early when draw is not ready or DXC is missing, so the rendering path may not run in CI",
-        "Diff is truncated, so the mrtz channel-2 export and mask default-init lowering could not be fully reviewed"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
