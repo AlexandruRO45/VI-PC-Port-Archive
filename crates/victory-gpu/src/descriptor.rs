@@ -351,7 +351,16 @@ struct Views {
     /// The shapes of views of placed memory, and where each is.
     shapes: Vec<Shape>,
     shape_index: std::collections::BTreeMap<Shape, u32>,
+    /// For the log, from [`SHAPES_NOTED`] shapes on: of each new shape, the
+    /// words it differs in from the one kept just before it in order
+    /// (whether it is unordered access, the resource description's 14, the
+    /// view description's 14 kept): which words make new shapes.
+    differs: [u64; 29],
 }
+
+/// From how many shapes on new ones are looked at for [`Views::differs`]
+/// (the title's kinds of textures and buffers are some thousands).
+const SHAPES_NOTED: usize = 4096;
 
 static VIEWS: std::sync::Mutex<Views> = std::sync::Mutex::new(Views {
     list: Vec::new(),
@@ -360,6 +369,7 @@ static VIEWS: std::sync::Mutex<Views> = std::sync::Mutex::new(Views {
     free: Vec::new(),
     shapes: Vec::new(),
     shape_index: std::collections::BTreeMap::new(),
+    differs: [0; 29],
 });
 const VIEW_TAG: u32 = u32::from_le_bytes(*b"vVIE");
 
@@ -462,9 +472,44 @@ impl Views {
         if self.shapes.len() >= SHAPES {
             return None;
         }
+        if self.shapes.len() >= SHAPES_NOTED
+            && let Some((near, _)) = self.shape_index.range(..shape).next_back()
+        {
+            let words = |s: &Shape| {
+                let mut w = [0u32; 29];
+                w[0] = u32::from(s.0);
+                w[1..15].copy_from_slice(&s.1);
+                w[15..].copy_from_slice(&s.2);
+                w
+            };
+            let (a, b) = (words(near), words(&shape));
+            for (n, (x, y)) in self.differs.iter_mut().zip(a.iter().zip(&b)) {
+                *n += u64::from(x != y);
+            }
+        }
         let at = self.shapes.len() as u32;
         self.shapes.push(shape);
         self.shape_index.insert(shape, at);
+        let n = self.shapes.len();
+        if n >= SHAPES_NOTED && (n.is_power_of_two() || n.is_multiple_of(1 << 18) || n == SHAPES) {
+            // (The view description's words kept are its 0-9 and 12-15.)
+            tracing::info!(
+                "shapes of placed views: {n} kept (at most {SHAPES}; VICTORY_SHAPE_FILLER={}); the new ones from \
+                 {SHAPES_NOTED} on differ from the one before them in: unordered {}, resource words {:?}, view words \
+                 0-9 {:?} and 12-15 {:?}",
+                filler_mode(),
+                self.differs[0],
+                &self.differs[1..15],
+                &self.differs[15..25],
+                &self.differs[25..],
+            );
+        }
+        if n == SHAPES {
+            tracing::warn!(
+                "the shapes of placed views are full: placed views at new addresses are table entries from here on, \
+                 kept for the run"
+            );
+        }
         Some(at)
     }
 
@@ -792,6 +837,105 @@ pub(crate) extern "system" fn create_uav(
     record(handle, view);
 }
 
+/// Which filler words of placed views' descriptions are left out
+/// ([`without_filler`]), `VICTORY_SHAPE_FILLER`: 0 (the default) the
+/// resource description's and the view description's; 2 the resource
+/// description's alone; 1 none, as before.
+fn filler_mode() -> u8 {
+    static MODE: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+    *MODE.get_or_init(|| match std::env::var("VICTORY_SHAPE_FILLER").as_deref() {
+        Ok("1") => 1,
+        Ok("2") => 2,
+        _ => 0,
+    })
+}
+
+/// Where the words a view description of `dimension` uses end (of its ten
+/// plain words, in the host's layout: format, dimension, then for shader
+/// views the component mapping, a filler word and the union from word 4;
+/// for unordered views the union from word 2); `None` for a dimension not
+/// known here (all its words are kept).
+fn view_words_used(unordered: bool, dimension: u32) -> Option<usize> {
+    Some(if unordered {
+        match dimension {
+            // FirstElement (2 words), NumElements, StructureByteStride,
+            // CounterOffsetInBytes (2 words), Flags.
+            1 => 9,
+            // MipSlice.
+            2 => 3,
+            // MipSlice, FirstArraySlice, ArraySize.
+            3 => 5,
+            // MipSlice, PlaneSlice.
+            4 => 4,
+            // MipSlice, FirstArraySlice, ArraySize, PlaneSlice.
+            5 => 6,
+            // (Nothing to define.)
+            6 => 3,
+            // FirstArraySlice, ArraySize.
+            7 => 4,
+            // MipSlice, FirstWSlice, WSize.
+            8 => 5,
+            _ => return None,
+        }
+    } else {
+        match dimension {
+            // FirstElement (2 words), NumElements, StructureByteStride, Flags.
+            1 => 9,
+            // MostDetailedMip, MipLevels, ResourceMinLODClamp.
+            2 | 8 | 9 => 7,
+            // MostDetailedMip, MipLevels, FirstArraySlice, ArraySize,
+            // ResourceMinLODClamp; for cubes First2DArrayFace and NumCubes.
+            3 | 10 => 9,
+            // MostDetailedMip, MipLevels, PlaneSlice, ResourceMinLODClamp.
+            4 => 8,
+            // MostDetailedMip, MipLevels, FirstArraySlice, ArraySize,
+            // PlaneSlice, ResourceMinLODClamp.
+            5 => 10,
+            // (Nothing to define.)
+            6 => 5,
+            // FirstArraySlice, ArraySize.
+            7 => 6,
+            // The structure's address (2 words).
+            11 => 6,
+            _ => return None,
+        }
+    })
+}
+
+/// A placed view's descriptions without the filler of their layouts: the
+/// words the title leaves holding what its stack held, which no part of
+/// the host reads (it reads the descriptions as the host's structures).
+///
+/// Words 1 and 13 of the resource description (after the dimension, and at
+/// the end) are such filler (`crate::resource::texture_at` leaves them out
+/// of its key for that reason), and so are, in the view description, the
+/// word after a shader view's component mapping and the words of the union
+/// past the member its dimension uses. Kept, they made every placed view
+/// written with other filler a new shape ([`Views`]): the run of
+/// 2026-11-28 kept 3.4 million shapes after 30 minutes (some 600 new a
+/// second), filled all 4,194,304 at 35, and from then on every placed view
+/// at a new address was a table entry that is never let go: 23.5 million
+/// entries, 10 GB, after 90 minutes, with the PC out of memory and the
+/// frame's preparing three times as long. `VICTORY_SHAPE_FILLER=1` keeps
+/// the filler, as before ([`filler_mode`]).
+fn without_filler(unordered: bool, mut resource: [u32; 14], mut desc: [u32; 16]) -> ([u32; 14], [u32; 16]) {
+    let mode = filler_mode();
+    if mode == 1 {
+        return (resource, desc);
+    }
+    resource[1] = 0;
+    resource[13] = 0;
+    if mode == 0
+        && let Some(end) = view_words_used(unordered, desc[1])
+    {
+        if !unordered {
+            desc[3] = 0;
+        }
+        desc[end..10].fill(0);
+    }
+    (resource, desc)
+}
+
 /// Device methods 0x230 and 0x238: shader resource and unordered access
 /// views of memory the title placed itself, `(resource desc, view desc,
 /// handle)`.
@@ -802,6 +946,7 @@ pub(crate) extern "system" fn create_placed_srv(
     handle: u64,
 ) {
     if let (Some(resource), Some(desc)) = (words(resource), words(desc)) {
+        let (resource, desc) = without_filler(false, resource, desc);
         record(handle, View::Placed(false, resource, desc));
     }
 }
@@ -813,6 +958,7 @@ pub(crate) extern "system" fn create_placed_uav(
     handle: u64,
 ) {
     if let (Some(resource), Some(desc)) = (words(resource), words(desc)) {
+        let (resource, desc) = without_filler(true, resource, desc);
         record(handle, View::Placed(true, resource, desc));
     }
 }
@@ -1368,13 +1514,19 @@ mod tests {
         // A resource description and a view no other test uses.
         let resource: [u32; 14] = std::array::from_fn(|k| 0x5ee0_0000 + k as u32);
         let mut desc: [u32; 16] = std::array::from_fn(|k| 0x7a70_0000 + k as u32);
+        // The resource description as kept (without its filler words).
+        let kept = without_filler(false, resource, desc).0;
+        let kept_view = |unordered: bool, desc: [u32; 16]| {
+            let (resource, desc) = without_filler(unordered, resource, desc);
+            View::Placed(unordered, resource, desc)
+        };
         let mine = |v: &View| match v {
             View::Constant(address, _) => (0x6_0000_0000..0x6_1000_0000).contains(address),
-            View::Placed(_, r, _) => *r == resource,
+            View::Placed(_, r, _) => *r == kept,
             _ => false,
         };
         let entries = || VIEWS.lock().unwrap().list.iter().filter(|(v, _)| mine(v)).count();
-        let shapes = || VIEWS.lock().unwrap().shapes.iter().filter(|s| s.1 == resource).count();
+        let shapes = || VIEWS.lock().unwrap().shapes.iter().filter(|s| s.1 == kept).count();
         for n in 0..20_000u64 {
             let address = 0x6_0000_0000 + n * 0x100;
             create_cbv(null, &[address as u32, (address >> 32) as u32, 512, 0], at);
@@ -1382,18 +1534,18 @@ mod tests {
             let placed = 0xd_4940_0000 + n * 0x1_0000;
             (desc[10], desc[11]) = (placed as u32, (placed >> 32) as u32);
             create_placed_srv(null, &resource, &desc, at);
-            assert_eq!(view(at), Some(View::Placed(false, resource, desc)));
+            assert_eq!(view(at), Some(kept_view(false, desc)));
         }
         assert_eq!(entries(), 0, "no table entries");
         assert_eq!(shapes(), 1, "one shape for 20,000 placed views");
         // The same shape, unordered: another shape.
         create_placed_uav(null, &resource, &desc, at);
-        assert_eq!(view(at), Some(View::Placed(true, resource, desc)));
+        assert_eq!(view(at), Some(kept_view(true, desc)));
         assert_eq!(shapes(), 2);
         // Placed memory past 1 TiB (not title memory) is a table entry.
         (desc[10], desc[11]) = (0, 0x100);
         create_placed_srv(null, &resource, &desc, at);
-        assert_eq!(view(at), Some(View::Placed(false, resource, desc)));
+        assert_eq!(view(at), Some(kept_view(false, desc)));
         assert_eq!(entries(), 1);
         // A record's words are the same for the same view (the host knows
         // a slot's view by them), and differ with the address.
@@ -1405,6 +1557,79 @@ mod tests {
         assert_eq!(words(at), words(other.as_ptr() as u64));
         create_cbv(null, &[0x140, 6, 512, 0], other.as_ptr() as u64);
         assert_ne!(words(at), words(other.as_ptr() as u64));
+    }
+
+    /// The creep of 2026-11-28: placed views that differ only in the filler
+    /// of their descriptions' layouts (what the title's stack held there)
+    /// are one shape, and the views read back hold no filler; every word the
+    /// host reads is kept.
+    #[test]
+    fn filler_makes_no_new_shapes() {
+        if !inline() || filler_mode() != 0 {
+            return;
+        }
+        let null = std::ptr::null();
+        let slots = [0u64; 4];
+        let at = slots.as_ptr() as u64;
+        // A texture (dimension 3) as the title describes it, the filler set
+        // as the run's were (13 after the dimension, 0x7ffd at the end), and
+        // a two-dimensional shader view of it (dimension 4).
+        let mut resource: [u32; 14] = [3, 13, 0, 0, 0x5ef0, 0, 256, 0x7_0001, 99, 1, 0, 0x105, 0x30_0000, 0x7ffd];
+        let mut desc: [u32; 16] = [99, 4, 0x1688, 0, 0, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        let mine = || VIEWS.lock().unwrap().shapes.iter().filter(|s| s.1[4] == 0x5ef0).count();
+        for n in 0..5_000u32 {
+            let address = 0xd_0000_0000u64 + u64::from(n) * 0x1_0000;
+            (desc[10], desc[11]) = (address as u32, (address >> 32) as u32);
+            (resource[1], resource[13]) = (n.wrapping_mul(2_654_435_761), 0x7ff0 + n % 16);
+            // The shader view's filler word, and the union past Texture2D's
+            // four words.
+            (desc[3], desc[8], desc[9]) = (n, n ^ 0x55, n.rotate_left(7));
+            create_placed_srv(null, &resource, &desc, at);
+            let mut want_resource = resource;
+            (want_resource[1], want_resource[13]) = (0, 0);
+            let mut want_desc = desc;
+            (want_desc[3], want_desc[8], want_desc[9]) = (0, 0, 0);
+            assert_eq!(view(at), Some(View::Placed(false, want_resource, want_desc)));
+        }
+        assert_eq!(mine(), 1, "one shape for 5,000 views with other filler");
+        // What the host reads is part of the shape: another mip count is
+        // another shape, and so is another resource height.
+        desc[5] = 6;
+        create_placed_srv(null, &resource, &desc, at);
+        assert_eq!(mine(), 2);
+        resource[6] = 128;
+        create_placed_srv(null, &resource, &desc, at);
+        assert_eq!(mine(), 3);
+    }
+
+    /// Of a buffer view every word of its member is kept (where it begins,
+    /// how many elements, their stride, its flags, an unordered view's
+    /// counter offset), and of a dimension not known here every word.
+    #[test]
+    fn filler_leaves_what_the_host_reads() {
+        if filler_mode() != 0 {
+            return;
+        }
+        let resource: [u32; 14] = [1, 9, 0, 0, 4096, 0, 1, 0x1_0001, 0, 1, 0, 1, 0, 9];
+        let srv: [u32; 16] = [0, 1, 0x1688, 77, 5, 6, 7, 8, 9, 99, 10, 11, 12, 13, 14, 15];
+        let (r, d) = without_filler(false, resource, srv);
+        assert_eq!(r, [1, 0, 0, 0, 4096, 0, 1, 0x1_0001, 0, 1, 0, 1, 0, 0]);
+        assert_eq!(d, [0, 1, 0x1688, 0, 5, 6, 7, 8, 9, 0, 10, 11, 12, 13, 14, 15]);
+        let uav: [u32; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 99, 10, 11, 12, 13, 14, 15];
+        let (_, d) = without_filler(true, resource, uav);
+        assert_eq!(d, [0, 1, 2, 3, 4, 5, 6, 7, 8, 0, 10, 11, 12, 13, 14, 15]);
+        // A two-dimensional unordered view: MipSlice and PlaneSlice.
+        let uav: [u32; 16] = [28, 4, 3, 1, 44, 45, 46, 47, 48, 49, 10, 11, 12, 13, 14, 15];
+        let (_, d) = without_filler(true, resource, uav);
+        assert_eq!(d, [28, 4, 3, 1, 0, 0, 0, 0, 0, 0, 10, 11, 12, 13, 14, 15]);
+        // A two-dimensional array shader view uses the whole union.
+        let srv: [u32; 16] = [28, 5, 0x1688, 3, 1, 2, 3, 4, 5, 6, 10, 11, 12, 13, 14, 15];
+        assert_eq!(without_filler(false, resource, srv).1[4..], srv[4..]);
+        // A dimension not known here: all of it as it is.
+        let mut odd: [u32; 16] = std::array::from_fn(|k| 100 + k as u32);
+        odd[1] = 40;
+        assert_eq!(without_filler(false, resource, odd).1, odd);
+        assert_eq!(without_filler(true, resource, odd).1, odd);
     }
 
     /// A released resource's views go stale; the same view of a new
