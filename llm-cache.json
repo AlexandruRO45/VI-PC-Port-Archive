@@ -1434,20 +1434,6 @@
       "test_tier": 3,
       "testing_hint": "Confirm SV_Coverage appears in OSG1 only when a direct PS writes mrtz channel 2 (uncompressed and compressed), and that a GPU draw with mask 0 and 0xFFFFFFFF matches the HLSL path."
     },
-    "3282:475a5325cb58454390f8c98aa5b4283b6d970cf8": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Entry::extent, owned_extent and retire_overlapping changes run regardless of the flag, so the default-off claim needs verifying",
-        "PR description is truncated mid-sentence (the #3094 reference)",
-        "xg.rs test hardcodes layout sizes and alignments measured from a proprietary GDK DLL; provenance should be reviewed"
-      ],
-      "test_tier": 2,
-      "testing_hint": "With XCL_PAIR_PAGES=1, confirm a UAV texture at a non-64 KiB-aligned address lands on shared pages and its R9G9B9E5 view is capped, not superseded. With the switch off, confirm behaviour matches main."
-    },
     "3310:cf735734a83ceef280d408d981d64afad0c1499d": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
@@ -1976,6 +1962,20 @@
       ],
       "test_tier": 1,
       "testing_hint": "Run the recompiler unit tests, including v_swaprel_b32_uses_the_m0_relative_switch and gpu_v_swaprel_b32. Confirm m0=(2<<16)|3 swaps v7 and v13 with v5 untouched, and that bits outside M0[25:16] and M0[9:0] are ignored."
+    },
+    "814:343bd2f37c7c30f138372fbc58c637062f55a269": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "GPU execution test returns early when no GPU is ready, so it can pass without running any checks.",
+        "Nothing asserts that s_bitreplicate_b64_b32 leaves SCC unchanged, despite the summary claiming it.",
+        "Translation test relies on exact HLSL substring matches, which is brittle to emitter refactors."
+      ],
+      "test_tier": 1,
+      "testing_hint": "Run the scalar_quadmask_and_bitreplicate and gpu_scalar_quadmask_and_bitreplicate tests, confirming quadmask nibble results, bitreplicate doubling, and SCC set/clear. Confirm the GPU test actually executes rather than re"
     },
     "823:66d892164d14eb091f175c2763574d02e348fd2e": {
       "gpu_targets": [

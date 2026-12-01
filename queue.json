@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T07:35:26Z",
+  "generated_at": "2026-12-01T07:37:37Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 528,
     "needing_tests": 169,
     "ready_to_merge": 36,
     "llm_cached": 168,
-    "llm_calls_this_run": 6
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -2406,39 +2406,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 3282,
-      "title": "D3D12.X: XCL_PAIR_PAGES=1 puts a GPU-owned texture on pages at an address its layout allows",
-      "url": "https://github.com/xcl-dev/xcl/pull/3282",
-      "author": "Pipodi",
-      "base": "main",
-      "head_sha": "475a5325cb58454390f8c98aa5b4283b6d970cf8",
-      "updated_at": "2026-12-01T00:54:14Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:hle",
-        "area:memory"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "With XCL_PAIR_PAGES=1, confirm a UAV texture at a non-64 KiB-aligned address lands on shared pages and its R9G9B9E5 view is capped, not superseded. With the switch off, confirm behaviour matches main.",
-      "red_flags": [
-        "Entry::extent, owned_extent and retire_overlapping changes run regardless of the flag, so the default-off claim needs verifying",
-        "PR description is truncated mid-sentence (the #3094 reference)",
-        "xg.rs test hardcodes layout sizes and alignments measured from a proprietary GDK DLL; provenance should be reviewed"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 3249,
       "title": "D3D12.X: ignore console DCC-only ClearRenderTargetView sentinel",
       "url": "https://github.com/xcl-dev/xcl/pull/3249",
@@ -3400,6 +3367,32 @@
       "testing_hint": "Confirm the README Memory row renders correctly and that the XCL_HEAP_WINDOWS and XCL_UMA_WINDOWS names and defaults match the current source.",
       "red_flags": [
         "Documents environment variable names and window counts that are not verified by this diff alone"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2679,
+      "title": "Use an effective trace import exclusion example",
+      "url": "https://github.com/xcl-dev/xcl/pull/2679",
+      "author": "luckyteagirl",
+      "base": "main",
+      "head_sha": "5d994c1aad53e6997bd1f77256471f0b871b6db5",
+      "updated_at": "2026-11-30T08:42:57Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:docs-ci"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Confirm the README example string parses as documented: a '-' prefixed kernelx.dll!VirtualAlloc exclusion alongside the gameinput inclusion, and that the described prefix-match behavior matches the implementation.",
+      "red_flags": [
+        "Docs-only change; verify the described prefix-match semantics against the actual XCL_TRACE_IMPORTS parser before merging"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5015,9 +5008,13 @@
       "not_yet_checks": 0,
       "checked_by": [],
       "disagrees": false,
-      "testing_hint": "Tier 1: clean merge + full cargo test suite + diff review [recompiler, tests; NVIDIA/AMD]",
-      "red_flags": [],
-      "triaged_by": "deterministic"
+      "testing_hint": "Run the scalar_quadmask_and_bitreplicate and gpu_scalar_quadmask_and_bitreplicate tests, confirming quadmask nibble results, bitreplicate doubling, and SCC set/clear. Confirm the GPU test actually executes rather than re",
+      "red_flags": [
+        "GPU execution test returns early when no GPU is ready, so it can pass without running any checks.",
+        "Nothing asserts that s_bitreplicate_b64_b32 leaves SCC unchanged, despite the summary claiming it.",
+        "Translation test relies on exact HLSL substring matches, which is brittle to emitter refactors."
+      ],
+      "triaged_by": "claude-haiku-5-5"
     },
     {
       "number": 750,
