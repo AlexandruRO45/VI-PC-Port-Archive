@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T08:20:49Z",
+  "generated_at": "2026-12-01T08:25:34Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 527,
-    "needing_tests": 167,
+    "gate_passing_candidates": 526,
+    "needing_tests": 164,
     "ready_to_merge": 35,
-    "llm_cached": 165,
+    "llm_cached": 164,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -505,7 +505,7 @@
       "author": "ramon-victor",
       "base": "main",
       "head_sha": "4094ff9cb9c3eea2af33f2556dae05a28987bb05",
-      "updated_at": "2026-12-01T05:58:29Z",
+      "updated_at": "2026-12-01T08:23:24Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -1012,7 +1012,7 @@
       "author": "BBareth",
       "base": "main",
       "head_sha": "3c29d4bcb7baea22aae59b5893e8aa03b00d276f",
-      "updated_at": "2026-12-01T08:19:19Z",
+      "updated_at": "2026-12-01T08:19:31Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -1066,6 +1066,38 @@
         "Uses undocumented NtQuerySystemInformation class 144 via raw-dylib linking and reads its struct by pointer cast.",
         "Job-limit detection can't see limits on outer jobs of nested jobs, so growth may be counted wrongly there.",
         "Summary text is truncated mid-measurement, so the claimed 1.7 GB reading and its context can't be verified from the PR."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3540,
+      "title": "D3D12.X: GPU profilers time only direct lists unless asked for compute",
+      "url": "https://github.com/xcl-dev/xcl/pull/3540",
+      "author": "KOLESNiii",
+      "base": "main",
+      "head_sha": "3ef4593deff1d8484c763040b75416143d70cb59",
+      "updated_at": "2026-12-01T08:23:59Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Foniass"
+      ],
+      "disagrees": false,
+      "testing_hint": "Confirm direct-list GPU profiling still emits timings by default, and that compute lists are untimed unless XCL_GPU_PROFILE_COMPUTE=1 is set. Run the timed_list unit test and a 60s smoke run on NVIDIA.",
+      "red_flags": [
+        "Default behavior change: compute-list timings disappear from XCL_GPU_PROFILE and XCL_GPU_TIMES output unless the new env var is set.",
+        "The fix is justified by a single NVIDIA driver version and GPU; no reproduction or regression check is included for other vendors or driver "
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -1692,39 +1724,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 2791,
-      "title": "Tests: add AMD vs NVIDIA D3D12 tiling, budget, and pipeline memory parity suite",
-      "url": "https://github.com/xcl-dev/xcl/pull/2791",
-      "author": "GustavoEllwanger",
-      "base": "main",
-      "head_sha": "442775d9b55a25341799a622b3bfb36ca9fe8b6c",
-      "updated_at": "2026-11-28T00:15:56Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:tests"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "KOLESNiii"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run with XCL_ADAPTER set to each vendor's adapter and confirm the adapter, tier, and DXGI budget output is reported, and that WARP or no-GPU hosts skip cleanly. Check the tiling and memory snapshots are plausible.",
-      "red_flags": [
-        "Adds windows_sys ProcessStatus/Threading imports, but Cargo.toml is not in the changed-files list; the build may fail without a feature/depe",
-        "NON_LOCAL query failures are silently mapped to None via .ok(), which can hide real driver errors in the memory report.",
-        "Tiling and memory tests are measurement-only in the visible portion; confirm they assert anything rather than only printing numbers."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 2766,
       "title": "Recompiler: skip scalar-load analysis for direct compact emission",
       "url": "https://github.com/xcl-dev/xcl/pull/2766",
@@ -1812,35 +1811,6 @@
         "wave_mode_line re-derives the split decision separately from the real wave32_only/graphics_wave32 call sites, so the log can drift from the ",
         "Forced and unknown-range cases are hardcoded as (true, true) in the log, not taken from the decision logic that actually runs",
         "Only the logging path is changed; no runtime check confirms the logged form matches what the shader compiler actually emits"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1397,
-      "title": "PE loader: saturate TlsDir::total_len and bound rva_to_offset in Layout::File",
-      "url": "https://github.com/xcl-dev/xcl/pull/1397",
-      "author": "b3IKK",
-      "base": "main",
-      "head_sha": "1e920a01147c135577d1e6dae3b185f5d72de5c6",
-      "updated_at": "2026-12-01T05:37:18Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "BBareth"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the xcl pe.rs unit tests and confirm TlsDir::total_len saturates at u64::MAX and Layout::File rva_to_offset returns None at and past data.len(), including the header and section boundaries.",
-      "red_flags": [
-        "Test rva_to_offset_in_file_layout_rejects_offsets_past_eof depends on a system kernel32.dll being present and having a suitable section, so ",
-        "Test truncates data then reuses offsets from a parse of the untruncated image, so the boundary assertions rely on the section layout of that"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -2106,36 +2076,6 @@
       "red_flags": [
         "Per-component to_lowercase uses full Unicode lowercasing (e.g. \u0130 expands to two code points), which may not match NTFS simple case-folding; ",
         "Case-insensitive matching splits root_lc on '\\' without handling empty components, so roots with repeated separators may behave unexpectedly"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3540,
-      "title": "D3D12.X: GPU profilers time only direct lists unless asked for compute",
-      "url": "https://github.com/xcl-dev/xcl/pull/3540",
-      "author": "KOLESNiii",
-      "base": "main",
-      "head_sha": "3ef4593deff1d8484c763040b75416143d70cb59",
-      "updated_at": "2026-12-01T07:23:59Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": false,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:docs-ci"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Confirm direct-list GPU profiling still emits timings by default, and that compute lists are untimed unless XCL_GPU_PROFILE_COMPUTE=1 is set. Run the timed_list unit test and a 60s smoke run on NVIDIA.",
-      "red_flags": [
-        "Default behavior change: compute-list timings disappear from XCL_GPU_PROFILE and XCL_GPU_TIMES output unless the new env var is set.",
-        "The fix is justified by a single NVIDIA driver version and GPU; no reproduction or regression check is included for other vendors or driver "
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -2967,39 +2907,6 @@
       "red_flags": [
         "When breadcrumbs are off, the `_` arm also catches Err, so the HRESULT from GetAutoBreadcrumbsOutput is dropped and the 'not switched on' me",
         "dred_breadcrumbs_on() re-reads XCL_DRED at log time, duplicating the logic in enable_dred_once and risking drift between the two."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3101,
-      "title": "Shaders: verify native two-pass recipe receipts",
-      "url": "https://github.com/xcl-dev/xcl/pull/3101",
-      "author": "thehollowedone",
-      "base": "main",
-      "head_sha": "01c2a85a834169218466f27acf3477c365f1b0f2",
-      "updated_at": "2026-11-30T22:35:05Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12",
-        "area:docs-ci",
-        "area:shaders"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify that warm-replay defers a two-pass recipe only when both mesh and compute passes are accepted and their cache files still match. Confirm v2 indexes revalidate and receipts from failed heap-window attempts are disc",
-      "red_flags": [
-        "The warm_replay.rs hunk is cut off mid-function (capture_for_test, checkpoint, discard_since), so the receipt logic cannot be fully reviewed",
-        "The switch-form test depends on thread-local capture state and fixed temp-dir file names; it may be flaky under parallel test execution.",
-        "Legacy VS+GS two-pass classification relies on is_console heuristics; misclassification would either block or wrongly defer valid recipes."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -4039,7 +3946,7 @@
       "author": "mokkamokacaffe",
       "base": "main",
       "head_sha": "7f108b8d0378be39cfa6b546d87c5fe465743056",
-      "updated_at": "2026-11-29T22:08:06Z",
+      "updated_at": "2026-12-01T08:23:08Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -4071,7 +3978,7 @@
       "author": "mokkamokacaffe",
       "base": "main",
       "head_sha": "b8b9044b3fbbd83caf291d42be5029a8eb06a4aa",
-      "updated_at": "2026-11-30T00:06:06Z",
+      "updated_at": "2026-12-01T08:22:20Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -4105,7 +4012,7 @@
       "author": "tiagonleal",
       "base": "main",
       "head_sha": "f169911a9e5d53faebca1b5b56958bfc5c49a5b0",
-      "updated_at": "2026-11-29T12:01:36Z",
+      "updated_at": "2026-12-01T08:21:32Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -4137,7 +4044,7 @@
       "author": "tiagonleal",
       "base": "main",
       "head_sha": "72843a1d4d9f2194cee4a1ab41d397e84ba13554",
-      "updated_at": "2026-11-29T19:17:41Z",
+      "updated_at": "2026-12-01T08:21:16Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -4168,7 +4075,7 @@
       "author": "tiagonleal",
       "base": "main",
       "head_sha": "3407d22183bda181f3d90f9122bb0a518d040c07",
-      "updated_at": "2026-11-29T12:01:44Z",
+      "updated_at": "2026-12-01T08:20:59Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
