@@ -275,19 +275,23 @@ pub fn run(
             }
         }
     }
-    // The output size and render scale (VICTORY_OUTPUT, VICTORY_RENDER_SCALE,
-    // VICTORY_UPSCALER; each off without it).
+    // The output size, render scale and interface plane (VICTORY_OUTPUT,
+    // VICTORY_RENDER_SCALE, VICTORY_UPSCALER, VICTORY_UI_PLANE; each off
+    // without it).
     #[cfg(windows)]
-    if execute && fsr.is_none() {
+    if execute {
         let size = image.info().size_of_image as usize;
         // SAFETY: the image stays mapped and nothing of it has run yet.
-        unsafe { victory_loader::resolution::apply_asked(image.base(), size) };
-    } else if execute {
-        // FSR sets the upscaler and its scale; only the output size comes
-        // from VICTORY_OUTPUT (the other switches would fight its patch).
-        let size = image.info().size_of_image as usize;
-        // SAFETY: as above.
-        unsafe { victory_loader::resolution::apply_output_only(image.base(), size) };
+        unsafe {
+            if fsr.is_none() {
+                victory_loader::resolution::apply_asked(image.base(), size)
+            } else {
+                // FSR sets the upscaler and its scale; only the output size
+                // and interface plane come from here (the other switches would
+                // fight its patch).
+                victory_loader::resolution::apply_output_only(image.base(), size)
+            }
+        };
     }
     if !execute {
         println!("not executing (pass --execute to start the title)");
