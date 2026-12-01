@@ -13,7 +13,7 @@ use crate::{HleModule, HostPolicy, hle_export, registry, runtime};
 
 /// `GetModuleHandleW(NULL)` must return the title's image, not our exe;
 /// title images and our console modules are found by name.
-pub extern "system" fn GetModuleHandleW(name: *const u16) -> *mut c_void {
+pub(crate) extern "system" fn GetModuleHandleW(name: *const u16) -> *mut c_void {
     if name.is_null() {
         return runtime::main_image().unwrap_or(0) as *mut c_void;
     }
@@ -21,7 +21,7 @@ pub extern "system" fn GetModuleHandleW(name: *const u16) -> *mut c_void {
 }
 
 /// See [`GetModuleHandleW`].
-pub extern "system" fn GetModuleHandleA(name: *const u8) -> *mut c_void {
+pub(crate) extern "system" fn GetModuleHandleA(name: *const u8) -> *mut c_void {
     if name.is_null() {
         return runtime::main_image().unwrap_or(0) as *mut c_void;
     }
@@ -47,7 +47,11 @@ fn wide(text: *const u16) -> String {
 
 /// A title image's path is its original file, not our cache copy;
 /// `NULL` means the title's exe.
-pub extern "system" fn GetModuleFileNameW(module: *mut c_void, out: *mut u16, size: u32) -> u32 {
+pub(crate) extern "system" fn GetModuleFileNameW(
+    module: *mut c_void,
+    out: *mut u16,
+    size: u32,
+) -> u32 {
     let Some(path) = title_path(module) else {
         return host::get_module_file_name_w(module, out, size);
     };
@@ -56,7 +60,11 @@ pub extern "system" fn GetModuleFileNameW(module: *mut c_void, out: *mut u16, si
 }
 
 /// See [`GetModuleFileNameW`].
-pub extern "system" fn GetModuleFileNameA(module: *mut c_void, out: *mut u8, size: u32) -> u32 {
+pub(crate) extern "system" fn GetModuleFileNameA(
+    module: *mut c_void,
+    out: *mut u8,
+    size: u32,
+) -> u32 {
     let Some(path) = title_path(module) else {
         return host::get_module_file_name_a(module, out, size);
     };
@@ -106,7 +114,7 @@ const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
 /// Console-only DLLs we implement load as a pseudo handle (titles load
 /// `xgameruntime.dll` this way), the title's DLLs as the images we map
 /// (on first use if nothing imports them); anything else loads on the host.
-pub extern "system" fn LoadLibraryExA(
+pub(crate) extern "system" fn LoadLibraryExA(
     name: *const u8,
     file: *mut c_void,
     flags: u32,
@@ -120,7 +128,7 @@ pub extern "system" fn LoadLibraryExA(
 }
 
 /// See [`LoadLibraryExA`].
-pub extern "system" fn LoadLibraryExW(
+pub(crate) extern "system" fn LoadLibraryExW(
     name: *const u16,
     file: *mut c_void,
     flags: u32,
@@ -140,17 +148,17 @@ fn runs_code(flags: u32) -> bool {
     flags & (0x1 | 0x2 | 0x20 | 0x40) == 0
 }
 
-pub extern "system" fn LoadLibraryA(name: *const u8) -> *mut c_void {
+pub(crate) extern "system" fn LoadLibraryA(name: *const u8) -> *mut c_void {
     LoadLibraryExA(name, std::ptr::null_mut(), 0)
 }
 
-pub extern "system" fn LoadLibraryW(name: *const u16) -> *mut c_void {
+pub(crate) extern "system" fn LoadLibraryW(name: *const u16) -> *mut c_void {
     LoadLibraryExW(name, std::ptr::null_mut(), 0)
 }
 
 /// Looks up our implementations behind a pseudo handle; real modules go to
 /// the host.
-pub extern "system" fn GetProcAddress(module: *mut c_void, name: *const u8) -> *mut c_void {
+pub(crate) extern "system" fn GetProcAddress(module: *mut c_void, name: *const u8) -> *mut c_void {
     // `NULL` is the process's exe, which for the title is its own image.
     let module = if module.is_null() {
         runtime::main_image().unwrap_or(0) as *mut c_void
@@ -201,7 +209,7 @@ fn host_override(module: *mut c_void, name: *const u8) -> Option<*mut c_void> {
 
 /// Our pseudo modules and the title's images stay loaded: `LoadLibrary`
 /// took no reference on them, so the host's count must not drop.
-pub extern "system" fn FreeLibrary(module: *mut c_void) -> i32 {
+pub(crate) extern "system" fn FreeLibrary(module: *mut c_void) -> i32 {
     if registry().iter().any(|m| handle(m) == module)
         || runtime::image_path(module as usize).is_some()
     {
@@ -212,12 +220,12 @@ pub extern "system" fn FreeLibrary(module: *mut c_void) -> i32 {
 
 /// Title images hear of thread starts and ends from us, not from the
 /// Windows loader (`victory_loader::disable_thread_calls`).
-pub extern "system" fn DisableThreadLibraryCalls(module: *mut c_void) -> i32 {
+pub(crate) extern "system" fn DisableThreadLibraryCalls(module: *mut c_void) -> i32 {
     host::disable_thread_library_calls(module)
 }
 
 /// Title debug output goes to our log (no debugger needs to be attached).
-pub extern "system" fn OutputDebugStringA(text: *const u8) {
+pub(crate) extern "system" fn OutputDebugStringA(text: *const u8) {
     if !text.is_null() {
         let text = narrow(text);
         host::note_title_output(text.trim());
@@ -226,7 +234,7 @@ pub extern "system" fn OutputDebugStringA(text: *const u8) {
 }
 
 /// See [`OutputDebugStringA`].
-pub extern "system" fn OutputDebugStringW(text: *const u16) {
+pub(crate) extern "system" fn OutputDebugStringW(text: *const u16) {
     if !text.is_null() {
         let text = wide(text);
         host::note_title_output(text.trim());
@@ -236,26 +244,26 @@ pub extern "system" fn OutputDebugStringW(text: *const u16) {
 
 /// The CRT's `exit`, through which the title's entry point returns: logs
 /// the code and the caller, then exits on the host.
-pub extern "C" fn exit(code: i32) -> ! {
+pub(crate) extern "C" fn exit(code: i32) -> ! {
     tracing::warn!(code, from = %host::callers(), "title exits");
     host::exit(code)
 }
 
 /// The CRT's `abort` (also reached from `terminate`): logged like [`exit`].
-pub extern "C" fn abort() -> ! {
+pub(crate) extern "C" fn abort() -> ! {
     tracing::error!(from = %host::callers(), "title aborts");
     host::abort()
 }
 
 /// The CRT's `terminate` and the STL's invalid-argument exit: logged, then
 /// the host's `abort`.
-pub extern "C" fn terminate() -> ! {
+pub(crate) extern "C" fn terminate() -> ! {
     tracing::error!(from = %host::callers(), "title calls terminate");
     host::abort()
 }
 
 /// See [`terminate`].
-pub extern "C" fn _invalid_parameter_noinfo_noreturn() -> ! {
+pub(crate) extern "C" fn _invalid_parameter_noinfo_noreturn() -> ! {
     tracing::error!(from = %host::callers(), "title passed an invalid parameter");
     host::abort()
 }
@@ -264,7 +272,7 @@ pub extern "C" fn _invalid_parameter_noinfo_noreturn() -> ! {
 /// reports the crash first; the title still gets its own back.
 static TITLE_FILTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-pub extern "system" fn SetUnhandledExceptionFilter(filter: usize) -> usize {
+pub(crate) extern "system" fn SetUnhandledExceptionFilter(filter: usize) -> usize {
     host::set_unhandled_exception_filter(report_unhandled);
     TITLE_FILTER.swap(filter, std::sync::atomic::Ordering::AcqRel)
 }
@@ -283,7 +291,7 @@ extern "system" fn report_unhandled(info: *const c_void) -> i32 {
 }
 
 /// See [`exit`]; only the current process is logged.
-pub extern "system" fn TerminateProcess(process: *mut c_void, code: u32) -> i32 {
+pub(crate) extern "system" fn TerminateProcess(process: *mut c_void, code: u32) -> i32 {
     if process as isize == -1 {
         tracing::warn!(code, from = %host::callers(), "title terminates the process");
     }
@@ -397,39 +405,17 @@ fn argv() -> &'static TitleArgv {
 }
 
 /// See [`TitleArgv`].
-pub extern "C" fn __p___argc() -> *mut i32 {
+pub(crate) extern "C" fn __p___argc() -> *mut i32 {
     argv().count.get()
 }
 
 /// See [`TitleArgv`].
-pub extern "C" fn __p___argv() -> *mut *mut *mut c_char {
+pub(crate) extern "C" fn __p___argv() -> *mut *mut *mut c_char {
     argv().list.get()
 }
 
-/// The title's thread priorities, but for the lowest two, which become
-/// "below normal". Six of the title's threads run at "idle", the streaming
-/// pager's among them; on the console they have what the rest of the title
-/// leaves of its cores. A PC's processors are also wanted by other programs
-/// and by our own workers (sixteen when pipelines are made): with every
-/// one of them busy such a thread ran once in four seconds or so, when the
-/// host's scheduler took pity, and the loading that waits for it with it
-/// (run stream-3: loads seen to be done 1.1 s late on average, 4.8 s at
-/// worst). `VICTORY_TITLE_PRIORITIES=0`: as the title sets them.
-fn title_priority(asked: i32) -> i32 {
-    const IDLE: i32 = -15;
-    const LOWEST: i32 = -2;
-    const BELOW_NORMAL: i32 = -1;
-    match asked {
-        IDLE..=LOWEST => BELOW_NORMAL,
-        other => other,
-    }
-}
-
-/// [`title_priority`].
-pub extern "system" fn SetThreadPriority(thread: *mut c_void, priority: i32) -> i32 {
-    static AS_SET: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    let as_set = *AS_SET.get_or_init(|| std::env::var_os("VICTORY_TITLE_PRIORITIES").is_some_and(|v| v == "0"));
-    let priority = if as_set { priority } else { title_priority(priority) };
+/// The priority the title asks for, as it asks.
+pub(crate) extern "system" fn SetThreadPriority(thread: *mut c_void, priority: i32) -> i32 {
     // SAFETY: the title passes a thread handle.
     unsafe { windows_sys::Win32::System::Threading::SetThreadPriority(thread, priority) }
 }
@@ -682,24 +668,6 @@ mod host {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// The title's idle and lowest threads run below normal; the others as
-    /// it sets them.
-    #[test]
-    fn no_title_thread_waits_for_idle_processors() {
-        let given: Vec<i32> = [-15, -2, -1, 0, 1, 2, 15].into_iter().map(title_priority).collect();
-        assert_eq!(given, [-1, -1, -1, 0, 1, 2, 15]);
-        use windows_sys::Win32::System::Threading::{GetCurrentThread, GetThreadPriority};
-        std::thread::spawn(|| {
-            // SAFETY: plain calls on this thread.
-            let thread = unsafe { GetCurrentThread() };
-            assert_eq!(SetThreadPriority(thread, -15), 1);
-            // SAFETY: as above.
-            assert_eq!(unsafe { GetThreadPriority(thread) }, -1);
-        })
-        .join()
-        .unwrap();
-    }
 
     #[test]
     fn title_images_report_their_original_path() {

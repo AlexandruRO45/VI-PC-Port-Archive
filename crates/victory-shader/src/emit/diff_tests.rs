@@ -93,7 +93,10 @@ const CASES: &[(&str, &str)] = &[
         r#"[RootSignature(RS)] float4 ps(V i) : SV_Target {
             uint2 p = uint2(i.pos.xy);
             uint s = 0;
-            for (uint n = 0; n < (p.x & 7); n++) s += n;
+            // `s += n` alone has a closed form, which the PC compiler writes
+            // with an i33 its own validator then refuses (helper 6, 28 Nov):
+            // an accumulator with no closed form keeps the loop.
+            for (uint n = 0; n < (p.x & 7); n++) s += n ^ p.y;
             return float4(s, 0, 0, 1);
         }"#,
     ),
@@ -140,6 +143,17 @@ const CASES: &[(&str, &str)] = &[
                 tex.CalculateLevelOfDetailUnclamped(smp, i.uv * 7), 0, 1);
         }"#,
     ),
+    // The pixel's position used only as integers, which a GFX10 compiler can read from the
+    // fixed-point position (SPI_PS_INPUT_ADDR bit 15) instead of the float one, as Mesa's
+    // `nir_opt_frag_coord_to_pixel_coord` does. Whether the console compiler does so for this
+    // HLSL is not known: the title's own programs do it (`docs/royale/p4-1c8-code.md`).
+    (
+        "pixel position as integers",
+        r#"[RootSignature(RS)] float4 ps(V i) : SV_Target {
+            uint2 p = uint2(i.pos.xy);
+            return float4(p & 7, (p >> 3) & 7) * 0.125 + i.col * 0.0625;
+        }"#,
+    ),
     // 16-bit outputs and inputs (one value per dword with the 2020
     // compiler; the title's two per dword cannot be compiled
     // here) and the front face.
@@ -163,7 +177,7 @@ const CASES: &[(&str, &str)] = &[
 
 const CS_RS: &str = "RootConstants(num32BitConstants=4, b0), \
                      DescriptorTable(SRV(t0, numDescriptors=4)), DescriptorTable(Sampler(s0)), \
-                     DescriptorTable(UAV(u0, numDescriptors=4)), CBV(b1), SRV(t4), \
+                     DescriptorTable(UAV(u0, numDescriptors=5)), CBV(b1), SRV(t4), \
                      DescriptorTable(SRV(t0, space=2, numDescriptors=9)), \
 \
                      StaticSampler(s3, filter=FILTER_COMPARISON_MIN_MAG_LINEAR_MIP_POINT, \
@@ -203,6 +217,147 @@ TextureCube cubet : register(t8, space2);
 /// Compute shaders, each `cs`, dispatched as 2×2 groups of 8×8 threads
 /// over a 16×16 texture and a 256-dword buffer.
 const CS_CASES: &[(&str, &str)] = &[
+    // Two integers saturated to 16 bits and packed, low half first: what
+    // `v_cvt_pk_u16_u32` / `v_cvt_pk_i16_i32` compute (P.4, 0x1c8 step 52), written as
+    // the console compiler may fold it into them. Whether it does is not known: the title's
+    // uses come from 16-bit integer colour exports, which this harness does not reach. If
+    // it emits a min/max and a shift instead, the case still checks the arithmetic but
+    // not the instructions.
+    (
+        "saturating 16-bit integer packs",
+        r#"CS {
+            uint n = d.y * 16 + d.x;
+            uint a = raw.Load(4 * (n & 31)) ^ (n * 2654435761u);
+            uint b = (n * 40503u) ^ asuint(k.y);
+            uint pu = min(a, 0xffffu) | (min(b, 0xffffu) << 16);
+            int sa = clamp((int)a >> (n & 15), -32768, 32767);
+            int sb = clamp((int)b >> (n & 7), -32768, 32767);
+            uint ps = ((uint)sa & 0xffffu) | ((uint)sb << 16);
+            outb.Store2(8 * n, uint2(pu, ps));
+        }"#,
+    ),
+    // Unsigned differences that stop at zero and sums that stop at the top:
+    // the console compiler can use the `clamp` of `v_sub_nc_u32` /
+    // `v_add_nc_u32` (P.4: integer output modifiers).
+    (
+        "saturating unsigned add and subtract",
+        r#"CS {
+            uint n = d.y * 16 + d.x;
+            uint a = raw.Load(4 * (n & 31)) ^ (n * 2654435761u);
+            uint b = (n * 40503u) ^ asuint(k.x);
+            uint dif = a > b ? a - b : 0;
+            uint s = a + b;
+            uint sat = s < a ? 0xffffffffu : s;
+            outb.Store2(8 * n, uint2(dif, sat));
+        }"#,
+    ),
+    // An atomic subtraction on a raw buffer (the console compiler's
+    // `buffer_atomic_sub`), with and without the old value.
+    (
+        "buffer atomic sub",
+        r#"CS {
+            uint n = d.y * 16 + d.x;
+            // Each invocation owns one word. Both atomic results can therefore
+            // be compared across runs regardless of wave scheduling.
+            uint addr = 4 * n;
+            outb.Store(addr, 1000 + n);
+            uint delta = (n & 7) + 1;
+            uint old;
+            outb.InterlockedAdd(addr, -delta, old);
+            outb.InterlockedAdd(addr, -delta);
+            uint finalValue = outb.Load(addr);
+            outb.Store(addr, (old << 16) | (finalValue & 0xffff));
+        }"#,
+    ),
+    // A constant table indexed per lane: the console compiler keeps it in the
+    // code and reads it through a buffer descriptor built around it
+    // (P.4: "a descriptor built around a table in the code").
+    (
+        "constant table indexed per lane",
+        r#"static const uint lut[24] = {
+            0x9e3779b9, 0x7f4a7c15, 0xf39cc060, 0x5ced96c6, 0x1b873593, 0xcc9e2d51,
+            0x85ebca6b, 0xc2b2ae35, 0x27d4eb2f, 0x165667b1, 0xd3a2646c, 0xfd7046c5,
+            0xb55a4f09, 0x8ebc6af0, 0x5bd1e995, 0x6a09e667, 0xbb67ae85, 0x3c6ef372,
+            0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19, 0x428a2f98 };
+        CS {
+            uint n = d.y * 16 + d.x;
+            uint a = lut[(n * 7) % 24];
+            uint b = lut[(raw.Load(4 * (n & 31)) + n) % 24];
+            outb.Store2(8 * n, uint2(a, b ^ a));
+        }"#,
+    ),
+    // A compare against a quad neighbour's value: the console compiler can
+    // fold the lane read into the compare as DPP (P.4: `v_cmp_* … dpp`).
+    (
+        "compare with a quad neighbour",
+        r#"CS {
+            uint n = d.y * 16 + d.x;
+            float f = asfloat(raw.Load(4 * (n & 31)) & 0x3fffffff) + float(n) * 0.5;
+            float qd = QuadReadAcrossDiagonal(f);
+            float qx = QuadReadAcrossX(f);
+            outb.Store(4 * n, (qd > f ? 1u : 0u) | (qx < f ? 2u : 0u));
+        }"#,
+    ),
+    // An LDS counter bumped by 1 in some lanes, the old value kept: the
+    // console compiler makes it `ds_append` (P.4: family 0x1cd48770).
+    (
+        "lds append",
+        r#"groupshared uint cnt[4];
+        CS {
+            if (i < 4) cnt[i] = 0;
+            GroupMemoryBarrierWithGroupSync();
+            uint old = 0;
+            if ((d.x & 3) != 0) InterlockedAdd(cnt[2], 1, old);
+            GroupMemoryBarrierWithGroupSync();
+            outb.Store(4 * (d.y * 16 + d.x), old + cnt[2] * 1000);
+        }"#,
+    ),
+    // P.4 step 27 (docs/royale/p4-shortcuts.md #1): a store of the alpha
+    // channel alone, which the console compiler makes an image store of
+    // mask 0x8 and the translation a read of the texel, the channel
+    // replaced, all four written.
+    (
+        "half alpha-only store",
+        // A half-precision texture (the title's mask-0x8 stores are `d16`):
+        // a texel read, its alpha set, written back; others written whole.
+        r#"RWTexture2D<half4> outh : register(u4);
+        CS {
+            half4 c = outh[d.xy];
+            if (((d.x ^ d.y) & 1) != 0) {
+                c.w = (half)1.0;
+                outh[d.xy] = c;
+            } else {
+                outh[d.xy] = half4(d.x * 0.25, d.y * 0.5, k.x, 0.5);
+            }
+        }"#,
+    ),
+    (
+        "alpha-only store, read and written back",
+        // The texel read, its alpha changed, written back: the colour is
+        // the one read, so the console compiler may store the alpha alone.
+        r#"CS {
+            float4 c = outt[d.xy];
+            if (((d.x ^ d.y) & 1) != 0) {
+                c.w = k.z + d.x;
+                outt[d.xy] = c;
+            } else {
+                outt[d.xy] = float4(d.x * 0.25, d.y * 0.5, k.x, 1.0);
+            }
+        }"#,
+    ),
+    (
+        "alpha-only store",
+        // Each thread writes its texel; after the barrier, half of them set
+        // the alpha of their neighbour's texel, whose colour they do not
+        // know: the compiler must keep it (one writer per texel there).
+        r#"CS {
+            outt[d.xy] = float4(d.x * 0.25, d.y * 0.5, k.x, 0.125);
+            DeviceMemoryBarrierWithGroupSync();
+            if ((d.x & 1) != 0) {
+                outt[uint2(d.x ^ 1, d.y)].w = k.z + d.x;
+            }
+        }"#,
+    ),
     (
         "ids and stores",
         r#"CS {
@@ -352,6 +507,32 @@ const CS_CASES: &[(&str, &str)] = &[
             float r = tex.Load(int3(d.xy & 3, 0)).x + typed[i & 15].y + structured[i & 7].a;
             outb.Store4(16 * (d.y * 16 + d.x),
                 uint4(w * 7 + h, l + asuint(r), n * 5 + ns * 3 + st, b + raw.Load(4 * (i & 31))));
+        }"#,
+    ),
+    // A structured buffer's size read only to test it for zero, the view
+    // itself never read (the depth-pyramid builder `218_…02331f00` skips its
+    // whole dispatch so): the console compiler reads one dword of the
+    // descriptor, its record count, and compares it with 0.
+    (
+        "structured size tested for zero",
+        r#"CS {
+            uint ns, st;
+            structured.GetDimensions(ns, st);
+            if (ns == 0)
+                return;
+            outb.Store(4 * (d.y * 16 + d.x), d.x * 3 + d.y + 1);
+        }"#,
+    ),
+    // A written texture's size clamping the coordinates, as a blur pass of
+    // the depth-pyramid family does (`218_…05af3a00`): the console compiler
+    // reads the size from the view's descriptor and tests it for a null view.
+    (
+        "written texture size clamping coordinates",
+        r#"CS {
+            uint w, h;
+            outt.GetDimensions(w, h);
+            int2 p = min(int2(d.xy) + 7, int2(w, h) - 1);
+            outb.Store2(8 * (d.y * 16 + d.x), uint2(p));
         }"#,
     ),
     // Typed loads (`tbuffer_load_format_*`, the title's vertex
@@ -532,6 +713,147 @@ const CS_CASES: &[(&str, &str)] = &[
             outb.Store2(8 * n, uint2(uint(q >> 7) ^ z, uint(w >> (n & 15))));
         }"#,
     ),
+    // Wave-wide boolean tests stored as data without `v_mbcnt`: SCC of a mask
+    // operation read via `s_cselect_b32` and `s_not_b64`.
+    (
+        "wave any and all as data",
+        r#"CS {
+            uint n = d.y * 16 + d.x;
+            uint x = raw.Load(4 * (n & 31));
+            bool a = (x & 3) == 1;
+            bool b = (d.x + d.y) < 32;
+            uint r0 = WaveActiveAnyTrue(a) ? 11 : 22;
+            uint r1 = WaveActiveAllTrue(b) ? 33 : 44;
+            uint r2 = WaveActiveAllTrue(!a) ? 55 : 66;
+            uint r3 = WaveActiveAllEqual(g.x) ? 77 : 88;
+            outb.Store4(16 * n, uint4(r0, r1, r2, r3));
+        }"#,
+    ),
+    // Lane masks carried across divergent branches and reconvergence, then
+    // read as ballots and bit counts.
+    (
+        "lane mask across branches",
+        r#"CS {
+            uint n = d.y * 16 + d.x;
+            uint x = raw.Load(4 * (n & 31));
+            bool c = false;
+            [branch] if ((i & 3) != 0) {
+                c = (x & 1) != 0;
+            } else {
+                c = (x & 2) != 0;
+            }
+            uint4 bal = WaveActiveBallot(c);
+            uint cnt = WaveActiveCountBits(c);
+            uint pre = WavePrefixCountBits(c);
+            outb.Store4(16 * n, uint4(bal.x, bal.y, cnt, pre));
+        }"#,
+    ),
+    // Negated and combined lane masks inside and outside divergent branches
+    // (exercises scalar bitwise mask reconstruction and `s_bcnt0`/`s_ff0`).
+    (
+        "negated and combined lane masks",
+        r#"CS {
+            uint n = d.y * 16 + d.x;
+            uint x = raw.Load(4 * (n & 31));
+            bool a = (x & 1) != 0;
+            uint4 ba = WaveActiveBallot(a);
+            uint4 nba = ~ba;
+            uint r0 = countbits(nba.x) + countbits(nba.y);
+            uint r1 = firstbitlow(nba.x);
+            uint r2 = 0, r3 = 0;
+            [branch] if ((i & 1) == 0) {
+                bool b = (x & 4) != 0;
+                uint4 bb = WaveActiveBallot(b);
+                uint4 diff = ba & ~bb;
+                r2 = countbits(diff.x) + countbits(diff.y);
+                r3 = firstbitlow(diff.x | diff.y);
+            }
+            outb.Store4(16 * n, uint4(r0, r1, r2, r3));
+        }"#,
+    ),
+    // Whole-wave reductions with hoisted non-inline identities (+inf, -inf,
+    // INT_MAX, INT_MIN) and bit/prefix ops inside a divergent branch.
+    (
+        "wave min and max of floats and ints",
+        r#"CS {
+            uint n = d.y * 16 + d.x;
+            float f = float(int(n) - 120) * k.x + float(i & 7) * 0.25;
+            int si = int(n * 17) - 2000;
+            uint ui = (n * 2654435761u) ^ asuint(k.y);
+            float fmin = 0, fmax = 0;
+            int imin = 0, imax = 0;
+            uint umin = 0, umax = 0, bor = 0, band = 0, bxor = 0, psum = 0;
+            [branch] if ((i & 3) != 3) {
+                fmin = WaveActiveMin(f);
+                fmax = WaveActiveMax(f);
+                imin = WaveActiveMin(si);
+                imax = WaveActiveMax(si);
+                umin = WaveActiveMin(ui);
+                umax = WaveActiveMax(ui);
+                bor = WaveActiveBitOr(ui & 0xFFFF);
+                band = WaveActiveBitAnd(ui | 0xFF00);
+                bxor = WaveActiveBitXor(ui & 0xFF);
+                psum = WavePrefixSum(i & 7);
+            }
+            outb.Store4(16 * n, uint4(asuint(fmin) ^ asuint(fmax), uint(imin ^ imax), umin ^ umax, bor ^ band ^ bxor ^ psum));
+        }"#,
+    ),
+    // Consecutive wave reductions and prefix sums inside a divergent branch,
+    // followed by a lane-0 store through shared memory: the console compiler
+    // emits constant bitmask EXEC updates (`s_bfm`, `s_bitreplicate`, `s_brev`),
+    // cross-section `v_readlane_b32`, and ends a pure reduction at
+    // `s_mov_b64 exec, 1` before `ds_write`. 32 threads: one wave on both
+    // console (wave64) and host (wave32 or wave64).
+    (
+        "consecutive wave reductions and lane-zero store",
+        r#"groupshared uint wsum[2];
+        [RootSignature(RS)] [numthreads(8, 4, 1)]
+        void cs(uint3 d : SV_DispatchThreadID, uint i : SV_GroupIndex) {
+            uint n = d.y * 16 + d.x;
+            uint u = raw.Load(4 * (i & 31));
+            float f = float(i) * k.x + float(d.y) * k.z;
+            if (i < 2) wsum[i] = 0;
+            GroupMemoryBarrierWithGroupSync();
+            uint s1 = 0, s2 = 0, s3 = 0, p1 = 0;
+            float fsum = 0;
+            [branch] if ((u & 3) != 0) {
+                s1 = WaveActiveSum(u & 0xFF);
+                s2 = WaveActiveBitOr(u & 0xFFFF);
+                s3 = WaveActiveMax(u & 0xFFF);
+                p1 = WavePrefixSum(i + 1);
+                fsum = WaveActiveSum(f);
+                if (WaveIsFirstLane()) {
+                    wsum[0] = s1 ^ s2;
+                    wsum[1] = s3;
+                }
+            }
+            GroupMemoryBarrierWithGroupSync();
+            outb.Store4(16 * n, uint4(s1 ^ wsum[0], s2 ^ wsum[1], p1, asuint(fsum)));
+        }"#,
+    ),
+    // Per-lane descriptor indexing with `NonUniformResourceIndex`: the console
+    // compiler emits a waterfall loop (`v_readfirstlane`, `v_cmpx_eq`/`v_cmp_eq`,
+    // scalar descriptor load at index * 32, resource access, `s_andn2_wrexec` +
+    // retry branch). Uses the four `Buffer<float4>` views already bound at
+    // slots 0, 1, 3 and 7 of `t0, space2`.
+    (
+        "non-uniform descriptor indexing (waterfall)",
+        r#"Buffer<float4> typed_bufs[8] : register(t0, space2);
+        static const uint buf_slots[4] = { 0, 1, 3, 7 };
+        CS {
+            uint n = d.y * 16 + d.x;
+            uint h = raw.Load(4 * (n & 31)) ^ (n * 2654435761u);
+            uint idx0 = buf_slots[h & 3];
+            uint elem = (n * 5 + (h >> 8)) & 31;
+            float4 a = typed_bufs[NonUniformResourceIndex(idx0)][elem];
+            float4 b = float4(0, 0, 0, 0);
+            [branch] if ((i & 3) != 3) {
+                uint idx1 = buf_slots[(h >> 2) & 3];
+                b = typed_bufs[NonUniformResourceIndex(idx1)][(elem + 7) & 31];
+            }
+            outb.Store4(16 * n, asuint(a + b * 0.5));
+        }"#,
+    ),
 ];
 
 const MS_COMMON: &str = r#"
@@ -704,8 +1026,8 @@ fn user_data(s: &HostShader, k: &[u32; 4]) -> Vec<u32> {
             (RootType::Table, 1) => 32,
             (RootType::Table, 2) => 16,
             (RootType::Table, 3) => 5 * 32,
-            // The typed views of `raw` (compute) from 9.
-            (RootType::Table, 6) => 9 * 32,
+            // The typed views of `raw` (compute) from 10.
+            (RootType::Table, 6) => 10 * 32,
             other => panic!("unexpected user data {other:?}"),
         };
     }
@@ -1148,6 +1470,8 @@ fn translated_compute_matches_pc() {
         View::TextureUav(16, 16),
         View::UintTextureUav(16, 16),
         View::HalfUav(256),
+        // u4: an RGBA16F texture (half-precision stores, `d16`).
+        View::HalfTextureUav(16, 16),
     ];
     let typed_view = |format, bytes| View::Buffer {
         data: &raw_data,
@@ -1167,6 +1491,43 @@ fn translated_compute_matches_pc() {
             View::Cube(4, 1, &cube_texels),
         ])
         .collect();
+    // The layer's table of strides for these views, by heap slot: bytes per
+    // element (structured: the stride; raw: 1; typed: the format's), and
+    // for typed views of integer formats `VIEW_INTEGER` (and `VIEW_SIGNED`).
+    let strides: Vec<u32> = {
+        let mut t = vec![0u32; (super::SLOT_STRIDES_BYTES / 4) as usize];
+        for (i, v) in views.iter().enumerate() {
+            t[i] = match *v {
+                View::Buffer {
+                    stride: Stride::Raw,
+                    ..
+                }
+                | View::RawUav(_) => 1,
+                View::Buffer {
+                    stride: Stride::Typed,
+                    ..
+                } => 16,
+                View::Buffer {
+                    stride: Stride::Structured(n),
+                    ..
+                } => n,
+                View::Buffer {
+                    stride: Stride::Format(f, n),
+                    ..
+                } => {
+                    n | match f {
+                        DXGI_FORMAT_R8G8B8A8_UINT | DXGI_FORMAT_R16G16B16A16_UINT => {
+                            super::VIEW_INTEGER
+                        }
+                        _ => 0,
+                    }
+                }
+                View::HalfUav(_) => 8,
+                _ => 0,
+            };
+        }
+        t
+    };
     let root_cbv = floats(64, -0.125);
     let root_srv: Vec<u32> = (0..32u32).map(|i| i * 0x0001_0003 + 7).collect();
     let samplers = [D3D12_SAMPLER_DESC {
@@ -1187,112 +1548,180 @@ fn translated_compute_matches_pc() {
     let mut failures = Vec::new();
     let only = std::env::var("VICTORY_DIFF_ONLY").ok();
     let warp = std::env::var("VICTORY_WARP").is_ok_and(|v| v == "1");
+    let mut not_run: Vec<String> = Vec::new();
     for (name, src) in CS_CASES
         .iter()
         .filter(|c| only.as_ref().is_none_or(|o| o == c.0))
         .filter(|c| warp || !c.0.starts_with("terminates"))
     {
-        let console_cs = compile(&console, &dir, src, "cs", "cs_6_5");
+        let console_full = compile(&console, &dir, src, "cs", "cs_6_5");
         if let Ok(out) = std::env::var("VICTORY_EMIT_DUMP") {
             let stem = name.replace([' ', ','], "_");
-            std::fs::write(format!("{out}/{stem}.cs.cdxil"), &console_cs).unwrap();
+            std::fs::write(format!("{out}/{stem}.cs.cdxil"), &console_full).unwrap();
         }
-        let cs_c = match translate(&console_cs) {
-            Ok(s) => s,
-            Err(e) => {
-                failures.push(format!("{name}: {e}"));
-                continue;
-            }
+        // The console compiler's container carries the program's native code
+        // twice: in the `DXIL` part's index, and as an `ACCC` part (FSPX), the
+        // form the title's own compute programs come in (device method 0x218).
+        // The two differ (29 Nov: a structured buffer's record count is a
+        // whole-descriptor load in one, a one-dword load in the other), and
+        // `translate` reads the `DXIL` part's when there is one. Each case runs
+        // both: the `ACCC` form alone in a container without the `DXIL` part.
+        let accc_only = {
+            let c = crate::Container::parse(&console_full).unwrap();
+            let parts: Vec<(crate::FourCC, &[u8])> = c
+                .parts
+                .iter()
+                .filter(|p| p.fourcc != crate::FourCC::DXIL)
+                .map(|p| (p.fourcc, p.data))
+                .collect();
+            parts
+                .iter()
+                .any(|p| p.0 == crate::FourCC::ACCC)
+                .then(|| crate::dxbc::build(&parts))
         };
-        if let Ok(out) = std::env::var("VICTORY_EMIT_DUMP") {
-            let stem = name.replace([' ', ','], "_");
-            std::fs::write(format!("{out}/{stem}.cs.dxil"), &cs_c.dxil).unwrap();
-        }
-        if let Ok(mut v) = super::validator::Validator::load(
-            super::validator::Validator::default_path().as_deref(),
-        ) {
-            v.validate(&mut cs_c.dxil.clone())
-                .unwrap_or_else(|e| panic!("{name}: {e}"));
-        }
-        let (root_t, pso_t) = match host.compute_pipeline(&cs_c) {
-            Ok(p) => p,
-            // WARP runs no fixed wave size of 64.
-            Err(e) if std::env::var("VICTORY_WARP").is_ok_and(|v| v == "1") => {
-                eprintln!("{name}: skipped on WARP ({e})");
-                continue;
-            }
-            Err(e) => panic!("{name}: {e}"),
-        };
-        // Our root views follow the user data in root parameter order.
-        let mut roots = vec![(0, Root::Constants(user_data(&cs_c, &k)))];
-        let mut root_views: Vec<(u8, bool)> = cs_c.root_cbvs.iter().map(|&s| (s, false)).collect();
-        root_views.extend(cs_c.root_srvs.iter().map(|&s| (s, true)));
-        root_views.sort_unstable();
-        for (n, (slot, srv)) in root_views.into_iter().enumerate() {
-            assert_eq!(slot, 4 + u8::from(srv), "{name}: root view");
-            let data = if srv {
-                root_srv.clone()
-            } else {
-                root_cbv.clone()
+        let forms: Vec<(String, Vec<u8>)> =
+            std::iter::once((name.to_string(), console_full.clone()))
+                .chain(accc_only.map(|c| (format!("{name} [ACCC]"), c)))
+                .collect();
+        for (label, console_cs) in forms {
+            let name = &label.as_str();
+            let cs_c = match translate(&console_cs) {
+                Ok(s) => s,
+                // The title's form not translated yet: a known gap, listed (cards #27, #31),
+                // not a wrong result. The `XDAT` form refusing stays a failure.
+                Err(e) if name.ends_with("[ACCC]") => {
+                    eprintln!("{name}: refused: {e}");
+                    not_run.push(format!("{name} (refused)"));
+                    continue;
+                }
+                Err(e) => {
+                    failures.push(format!("{name}: {e}"));
+                    continue;
+                }
             };
-            roots.push((1 + n as u32, Root::View { srv, data }));
-        }
-        let ours = host.dispatch(&root_t, &pso_t, &dispatch(roots));
-        if name.starts_with("terminates") {
-            match ours {
-                Ok(_) => eprintln!("{name}: finished"),
-                Err(e) => failures.push(format!("{name}: {e}")),
+            if let Ok(out) = std::env::var("VICTORY_EMIT_DUMP") {
+                let stem = name.replace([' ', ','], "_");
+                std::fs::write(format!("{out}/{stem}.cs.dxil"), &cs_c.dxil).unwrap();
             }
-            continue;
+            if let Ok(mut v) = super::validator::Validator::load(
+                super::validator::Validator::default_path().as_deref(),
+            ) {
+                v.validate(&mut cs_c.dxil.clone())
+                    .unwrap_or_else(|e| panic!("{name}: {e}"));
+            }
+            let (root_t, pso_t) = match host.compute_pipeline(&cs_c) {
+                Ok(p) => p,
+                // WARP runs no fixed wave size of 64.
+                Err(e) if std::env::var("VICTORY_WARP").is_ok_and(|v| v == "1") => {
+                    eprintln!("{name}: skipped on WARP ({e})");
+                    continue;
+                }
+                Err(e) => panic!("{name}: {e}"),
+            };
+            // Values the layer computes in game (a view's title address, a
+            // heap's console start…) that this bench does not give yet: such a
+            // case is listed, not run (the `ACCC` form asks for some, 29 Nov).
+            if let Some(u) = cs_c.user_data.iter().find(|u| {
+                !matches!(
+                    (u.root, u.slot),
+                    (RootType::Constants, 0) | (RootType::Table, 1 | 2 | 3 | 6)
+                )
+            }) {
+                eprintln!(
+                    "{name}: not run, the bench gives no user data {:?} slot {}",
+                    u.root, u.slot
+                );
+                not_run.push(name.to_string());
+                continue;
+            }
+            // Our root views follow the user data in root parameter order.
+            let mut roots = vec![(0, Root::Constants(user_data(&cs_c, &k)))];
+            let mut root_views: Vec<(u8, bool)> =
+                cs_c.root_cbvs.iter().map(|&s| (s, false)).collect();
+            root_views.extend(cs_c.root_srvs.iter().map(|&s| (s, true)));
+            root_views.sort_unstable();
+            for (n, (slot, srv)) in root_views.into_iter().enumerate() {
+                // The table of strides by heap slot (`SLOT_STRIDES`), as the
+                // layer fills it (victory-gpu `view_stride`, `view_kind`).
+                let data = if srv && slot == super::SLOT_STRIDES {
+                    strides.clone()
+                } else {
+                    assert_eq!(slot, 4 + u8::from(srv), "{name}: root view");
+                    if srv {
+                        root_srv.clone()
+                    } else {
+                        root_cbv.clone()
+                    }
+                };
+                roots.push((1 + n as u32, Root::View { srv, data }));
+            }
+            let ours = host.dispatch(&root_t, &pso_t, &dispatch(roots));
+            if name.starts_with("terminates") {
+                match ours {
+                    Ok(_) => eprintln!("{name}: finished"),
+                    Err(e) => failures.push(format!("{name}: {e}")),
+                }
+                continue;
+            }
+            let ours = ours.unwrap();
+            let cs_p = compile(&pc, &dir, src, "cs", "cs_6_5");
+            // SAFETY: the PC container carries its root signature.
+            let root_p: ID3D12RootSignature =
+                unsafe { host.device.CreateRootSignature(0, &cs_p) }.unwrap();
+            let pso_p = host.compute_pipeline_with(&root_p, &cs_p).unwrap();
+            let table = |sampler, index| Root::Table { sampler, index };
+            let theirs = host
+                .dispatch(
+                    &root_p,
+                    &pso_p,
+                    &dispatch(vec![
+                        (0, Root::Constants(k.to_vec())),
+                        (1, table(false, 1)),
+                        (2, table(true, 1)),
+                        (3, table(false, 5)),
+                        (
+                            4,
+                            Root::View {
+                                srv: false,
+                                data: root_cbv.clone(),
+                            },
+                        ),
+                        (
+                            5,
+                            Root::View {
+                                srv: true,
+                                data: root_srv.clone(),
+                            },
+                        ),
+                        (6, table(false, 10)),
+                    ]),
+                )
+                .unwrap();
+            // This counter case returns integer bit patterns. Floating-point
+            // tolerance could hide a one-count difference in the packed word.
+            let exact = name.starts_with("buffer atomic sub");
+            if exact && ours.iter().map(Vec::len).ne(theirs.iter().map(Vec::len)) {
+                failures.push(format!("{name}: output buffer lengths differ"));
+                continue;
+            }
+            let mismatch = ours
+                .iter()
+                .flatten()
+                .zip(theirs.iter().flatten())
+                .enumerate()
+                .find(|(_, (a, b))| if exact { a != b } else { !close(**a, **b) });
+            match mismatch {
+                None => eprintln!("{name}: equal"),
+                Some((at, (a, b))) => failures.push(format!(
+                    "{name}: word {at}: {a:#x} ({}) vs {b:#x} ({})",
+                    f32::from_bits(*a),
+                    f32::from_bits(*b)
+                )),
+            }
         }
-        let ours = ours.unwrap();
-        let cs_p = compile(&pc, &dir, src, "cs", "cs_6_5");
-        // SAFETY: the PC container carries its root signature.
-        let root_p: ID3D12RootSignature =
-            unsafe { host.device.CreateRootSignature(0, &cs_p) }.unwrap();
-        let pso_p = host.compute_pipeline_with(&root_p, &cs_p).unwrap();
-        let table = |sampler, index| Root::Table { sampler, index };
-        let theirs = host
-            .dispatch(
-                &root_p,
-                &pso_p,
-                &dispatch(vec![
-                    (0, Root::Constants(k.to_vec())),
-                    (1, table(false, 1)),
-                    (2, table(true, 1)),
-                    (3, table(false, 5)),
-                    (
-                        4,
-                        Root::View {
-                            srv: false,
-                            data: root_cbv.clone(),
-                        },
-                    ),
-                    (
-                        5,
-                        Root::View {
-                            srv: true,
-                            data: root_srv.clone(),
-                        },
-                    ),
-                    (6, table(false, 9)),
-                ]),
-            )
-            .unwrap();
-        let mismatch = ours
-            .iter()
-            .flatten()
-            .zip(theirs.iter().flatten())
-            .enumerate()
-            .find(|(_, (a, b))| !close(**a, **b));
-        match mismatch {
-            None => eprintln!("{name}: equal"),
-            Some((at, (a, b))) => failures.push(format!(
-                "{name}: word {at}: {a:#x} ({}) vs {b:#x} ({})",
-                f32::from_bits(*a),
-                f32::from_bits(*b)
-            )),
-        }
+    }
+    if !not_run.is_empty() {
+        eprintln!("not run ({}): {not_run:?}", not_run.len());
     }
     let _ = std::fs::remove_dir_all(&dir);
     assert!(failures.is_empty(), "{failures:#?}");

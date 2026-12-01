@@ -105,7 +105,7 @@ fn shader_model(device: &ID3D12Device) -> windows::core::Result<D3D_SHADER_MODEL
 /// Otherwise prefer a high-performance SM 6.6 adapter, then try DXGI's
 /// default if there is no suitable enumerated adapter.
 pub fn create_preferred_device() -> windows::core::Result<ID3D12Device> {
-    let requested = std::env::var("VICTORY_D3D12_ADAPTER").unwrap_or_default();
+    let requested = crate::envs::var("VICTORY_D3D12_ADAPTER").unwrap_or_default();
     let requested = requested.trim();
     // SAFETY: plain adapter queries and device creation.
     unsafe {
@@ -125,7 +125,8 @@ pub fn create_preferred_device() -> windows::core::Result<ID3D12Device> {
                 };
                 let desc = adapter.GetDesc1()?;
                 let name = String::from_utf16_lossy(&desc.Description);
-                if !software(&desc) && adapter_matches(requested, index, name.trim_end_matches('\0'))
+                if !software(&desc)
+                    && adapter_matches(requested, index, name.trim_end_matches('\0'))
                 {
                     return create(Some(&adapter));
                 }
@@ -170,12 +171,12 @@ fn an_explicit_adapter_matches_an_index_or_name() {
 impl Host {
     /// The preferred hardware adapter, or WARP with `warp` (or `VICTORY_WARP=1`).
     pub fn new(warp: bool) -> Result<Self, String> {
-        let warp = warp || std::env::var("VICTORY_WARP").is_ok_and(|v| v == "1");
+        let warp = warp || crate::envs::var("VICTORY_WARP").is_ok_and(|v| v == "1");
         // SAFETY: plain D3D12/DXGI calls with valid out pointers.
         unsafe {
             // `VICTORY_D3D12_DEBUG`: the debug layer, whose messages a
             // refused pipeline's error then carries.
-            if std::env::var_os("VICTORY_D3D12_DEBUG").is_some() {
+            if crate::envs::var_os("VICTORY_D3D12_DEBUG").is_some() {
                 let mut debug: Option<ID3D12Debug> = None;
                 if D3D12GetDebugInterface(&mut debug).is_ok()
                     && let Some(debug) = debug
@@ -213,7 +214,11 @@ impl Host {
     /// The name of the adapter that actually created the device.
     pub fn adapter_name(&self) -> Option<String> {
         let desc = adapter_desc(&self.device).ok()?;
-        Some(String::from_utf16_lossy(&desc.Description).trim_end_matches('\0').to_owned())
+        Some(
+            String::from_utf16_lossy(&desc.Description)
+                .trim_end_matches('\0')
+                .to_owned(),
+        )
     }
 
     /// The maximum wave size and whether the adapter is AMD RDNA, for
@@ -235,6 +240,22 @@ impl Host {
         Some((waves.WaveLaneCountMax, rdna))
     }
 
+    /// Whether the adapter runs 32-lane waves. A pipeline that declares
+    /// `WaveSize(32)` cannot be made on a host that runs 64-lane waves only
+    /// (GCN cards such as Polaris).
+    pub fn runs_wave32(&self) -> bool {
+        let mut waves = D3D12_FEATURE_DATA_D3D12_OPTIONS1::default();
+        // SAFETY: a feature structure of the requested type and size.
+        unsafe {
+            self.device.CheckFeatureSupport(
+                D3D12_FEATURE_D3D12_OPTIONS1,
+                (&raw mut waves).cast(),
+                size_of_val(&waves) as u32,
+            )
+        }
+        .is_ok_and(|()| (waves.WaveLaneCountMin..=waves.WaveLaneCountMax).contains(&32))
+    }
+
     /// The root signature translated shaders expect: user data per stage
     /// at `b0`, immediate samplers per stage at `s<n>`, heaps directly
     /// indexed.
@@ -251,7 +272,7 @@ impl Host {
 
     /// The root signature for these stages: user data of stage k is root
     /// parameter k, root views follow.
-    pub fn root_signature_for(
+    pub(crate) fn root_signature_for(
         &self,
         stages: &[(&HostShader, D3D12_SHADER_VISIBILITY)],
     ) -> Result<ID3D12RootSignature, String> {
@@ -369,7 +390,7 @@ impl Host {
         Ok((root, pso))
     }
 
-    pub fn compute_pipeline_with(
+    pub(crate) fn compute_pipeline_with(
         &self,
         root: &ID3D12RootSignature,
         cs: &[u8],
@@ -404,7 +425,10 @@ impl Host {
                 let message = buffer.as_mut_ptr().cast::<D3D12_MESSAGE>();
                 if queue.GetMessage(i, Some(message), &mut len).is_ok() {
                     let m = &*message;
-                    let bytes = std::slice::from_raw_parts(m.pDescription, m.DescriptionByteLength.saturating_sub(1));
+                    let bytes = std::slice::from_raw_parts(
+                        m.pDescription,
+                        m.DescriptionByteLength.saturating_sub(1),
+                    );
                     text.push_str(" | ");
                     text.push_str(&String::from_utf8_lossy(bytes));
                 }
@@ -428,7 +452,7 @@ impl Host {
 
     /// A graphics pipeline with the given root signature; vertex inputs
     /// packed in register order.
-    pub fn pipeline_with(
+    pub(crate) fn pipeline_with(
         &self,
         root: &ID3D12RootSignature,
         vs: &[u8],
@@ -439,7 +463,7 @@ impl Host {
 
     /// As [`Host::pipeline_with`], with a geometry shader between the two
     /// (the rectangle stage, `rect_list_gs`).
-    pub fn pipeline_with_gs(
+    pub(crate) fn pipeline_with_gs(
         &self,
         root: &ID3D12RootSignature,
         vs: &[u8],
@@ -477,9 +501,11 @@ impl Host {
                 pShaderBytecode: ps.as_ptr().cast(),
                 BytecodeLength: ps.len(),
             },
-            GS: gs.map_or(D3D12_SHADER_BYTECODE::default(), |gs| D3D12_SHADER_BYTECODE {
-                pShaderBytecode: gs.as_ptr().cast(),
-                BytecodeLength: gs.len(),
+            GS: gs.map_or(D3D12_SHADER_BYTECODE::default(), |gs| {
+                D3D12_SHADER_BYTECODE {
+                    pShaderBytecode: gs.as_ptr().cast(),
+                    BytecodeLength: gs.len(),
+                }
             }),
             SampleMask: u32::MAX,
             RasterizerState: D3D12_RASTERIZER_DESC {
@@ -539,7 +565,7 @@ impl Host {
 
     /// A mesh pipeline with the given root signature: the pipeline-state
     /// stream form, with the targets [`Host::pipeline_with`] would use.
-    pub fn mesh_pipeline_with(
+    pub(crate) fn mesh_pipeline_with(
         &self,
         root: &ID3D12RootSignature,
         ms: &[u8],
@@ -1115,12 +1141,17 @@ pub enum View<'a> {
     TextureUav(u32, u32),
     /// An R32_UINT texture UAV (width, height), zeroed (atomics).
     UintTextureUav(u32, u32),
+    /// An RGBA16F texture UAV (width, height), zeroed (half-precision
+    /// stores: the console's `d16` image stores).
+    HalfTextureUav(u32, u32),
     /// A typed RGBA16F buffer UAV of this many elements, zeroed.
     HalfUav(u32),
     /// A constant buffer of these dwords.
     Cbv(&'a [u32]),
     /// A buffer SRV over these dwords.
     Buffer { data: &'a [u32], stride: Stride },
+    /// A null 2D texture SRV (RGBA32F): no resource, its sizes 0 (D3D12 null descriptor).
+    NullTexture,
 }
 
 /// How [`View::Buffer`] is viewed.
@@ -1282,6 +1313,20 @@ impl Host {
                 let mut at = views.GetCPUDescriptorHandleForHeapStart();
                 at.ptr += i * view_size;
                 match *v {
+                    View::NullTexture => {
+                        let desc = D3D12_SHADER_RESOURCE_VIEW_DESC {
+                            Format: DXGI_FORMAT_R32G32B32A32_FLOAT,
+                            ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,
+                            Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+                            Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
+                                Texture2D: D3D12_TEX2D_SRV {
+                                    MipLevels: 1,
+                                    ..Default::default()
+                                },
+                            },
+                        };
+                        dev.CreateShaderResourceView(None, Some(&desc), at);
+                    }
                     View::Texture(..) | View::Cube(..) => {
                         let (w, h, mut texels, faces, mips) = match *v {
                             View::Texture(w, h, t) => (w, h, t, 1, 1),
@@ -1406,6 +1451,26 @@ impl Host {
                             D3D12_RESOURCE_STATE_COPY_DEST,
                         )?;
                         uavs.push((t, Some((w, h)), 4, rb));
+                    }
+                    View::HalfTextureUav(w, h) => {
+                        let t = make(
+                            D3D12_HEAP_TYPE_DEFAULT,
+                            &texture_as(
+                                w,
+                                h,
+                                D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                                DXGI_FORMAT_R16G16B16A16_FLOAT,
+                            ),
+                            D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                        )?;
+                        dev.CreateUnorderedAccessView(&t, None, None, at);
+                        let pitch = (w * 8).next_multiple_of(256);
+                        let rb = make(
+                            D3D12_HEAP_TYPE_READBACK,
+                            &buffer(u64::from(pitch * h), D3D12_RESOURCE_FLAG_NONE),
+                            D3D12_RESOURCE_STATE_COPY_DEST,
+                        )?;
+                        uavs.push((t, Some((w, h)), 2, rb));
                     }
                     View::UintTextureUav(w, h) => {
                         let t = make(

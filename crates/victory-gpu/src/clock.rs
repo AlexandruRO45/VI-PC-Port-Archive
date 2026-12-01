@@ -15,8 +15,9 @@ fn scale() -> &'static Option<Scale> {
         let began = std::time::Instant::now();
         #[cfg(target_arch = "x86_64")]
         {
-            let invariant = std::arch::x86_64::__cpuid(0x8000_0000).eax >= 0x8000_0007 && std::arch::x86_64::__cpuid(0x8000_0007).edx & 1 << 8 != 0;
-            if !invariant || std::env::var_os("VICTORY_CLOCK").is_some_and(|v| v == "system") {
+            let invariant = std::arch::x86_64::__cpuid(0x8000_0000).eax >= 0x8000_0007
+                && std::arch::x86_64::__cpuid(0x8000_0007).edx & 1 << 8 != 0;
+            if !invariant {
                 return None;
             }
             let read = || {
@@ -28,12 +29,18 @@ fn scale() -> &'static Option<Scale> {
             let (ticks, at) = read();
             std::thread::sleep(Duration::from_millis(12));
             let (later, then) = read();
-            let (ticked, nanos) = (later.wrapping_sub(ticks), then.duration_since(at).as_nanos() as u64);
+            let (ticked, nanos) = (
+                later.wrapping_sub(ticks),
+                then.duration_since(at).as_nanos() as u64,
+            );
             if ticked < 1_000_000 || nanos == 0 {
                 return None;
             }
             let mult = ((u128::from(nanos) << 32) / u128::from(ticked)) as u64;
-            let base = ticks.wrapping_sub(((u128::from(at.duration_since(began).as_nanos() as u64) << 32) / u128::from(mult.max(1))) as u64);
+            let base = ticks.wrapping_sub(
+                ((u128::from(at.duration_since(began).as_nanos() as u64) << 32)
+                    / u128::from(mult.max(1))) as u64,
+            );
             Some(Scale { base, mult })
         }
         #[cfg(not(target_arch = "x86_64"))]
@@ -85,13 +92,6 @@ impl std::ops::Add<Duration> for Instant {
     #[inline]
     fn add(self, more: Duration) -> Instant {
         Instant(self.0.saturating_add(more.as_nanos() as u64))
-    }
-}
-
-impl std::ops::AddAssign<Duration> for Instant {
-    #[inline]
-    fn add_assign(&mut self, more: Duration) {
-        *self = *self + more;
     }
 }
 

@@ -50,7 +50,7 @@ const RESULT_EVENT: u32 = 8;
 const MAX_FRAMES: usize = 5760;
 
 #[repr(C)]
-pub struct ConnectInput {
+pub(crate) struct ConnectInput {
     process: u32,
     streams: u32,
     commands_per_stream: u32,
@@ -60,7 +60,7 @@ pub struct ConnectInput {
 }
 
 #[repr(C)]
-pub struct ConnectOutput {
+pub(crate) struct ConnectOutput {
     memory: *mut c_void,
     result_event: HANDLE,
 }
@@ -68,7 +68,7 @@ pub struct ConnectOutput {
 /// What every command starts with, and what its result echoes.
 #[repr(C, packed)]
 #[derive(Clone, Copy)]
-pub struct CommandId {
+pub(crate) struct CommandId {
     kind: u32,
     stream: u32,
     sequence: u32,
@@ -103,7 +103,7 @@ struct Process {
 
 #[repr(C, packed)]
 #[derive(Clone, Copy)]
-pub struct ApuResult {
+pub(crate) struct ApuResult {
     id: CommandId,
     state: u32,
     state_data: u64,
@@ -121,7 +121,7 @@ pub struct ApuResult {
 // dereferenced after the result is made.
 unsafe impl Send for ApuResult {}
 
-pub struct Connection {
+pub(crate) struct Connection {
     memory: *mut u8,
     layout: Layout,
     event: HANDLE,
@@ -143,7 +143,7 @@ fn lock(c: &Connection) -> std::sync::MutexGuard<'_, State> {
     c.state.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-pub extern "system" fn XApuConnect(
+pub(crate) extern "system" fn XApuConnect(
     input: *const ConnectInput,
     output: *mut ConnectOutput,
     handle: *mut *mut Connection,
@@ -223,7 +223,7 @@ pub extern "system" fn XApuConnect(
     S_OK
 }
 
-pub extern "system" fn XApuDisconnect(handle: *mut Connection) -> HRESULT {
+pub(crate) extern "system" fn XApuDisconnect(handle: *mut Connection) -> HRESULT {
     if handle.is_null() {
         return E_INVALIDARG;
     }
@@ -238,7 +238,7 @@ pub extern "system" fn XApuDisconnect(handle: *mut Connection) -> HRESULT {
     S_OK
 }
 
-pub extern "system" fn XApuEnqueueCommand(
+pub(crate) extern "system" fn XApuEnqueueCommand(
     handle: *mut Connection,
     command: *const CommandId,
     total: *mut u32,
@@ -371,7 +371,10 @@ fn process(decoder: &mut OpusDecoder, options: u32, command: &Process, result: &
     result.output_length = bytes as u32;
 }
 
-pub extern "system" fn XApuDequeueResult(handle: *mut Connection, out: *mut ApuResult) -> HRESULT {
+pub(crate) extern "system" fn XApuDequeueResult(
+    handle: *mut Connection,
+    out: *mut ApuResult,
+) -> HRESULT {
     if handle.is_null() || out.is_null() {
         return E_INVALIDARG;
     }
@@ -388,7 +391,7 @@ pub extern "system" fn XApuDequeueResult(handle: *mut Connection, out: *mut ApuR
     S_OK
 }
 
-pub extern "system" fn XApuGetResultCount(handle: *mut Connection, total: *mut u32) -> u32 {
+pub(crate) extern "system" fn XApuGetResultCount(handle: *mut Connection, total: *mut u32) -> u32 {
     if handle.is_null() {
         return 0;
     }

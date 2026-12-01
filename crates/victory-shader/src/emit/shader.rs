@@ -104,6 +104,18 @@ pub const USER_ROOT_ADDRESS: u32 = 0x104;
 /// the group's width. Asked for by the structure builder's programs
 /// ([`crate::spill::is_spilled`]).
 pub const USER_DISPATCH_THREADS_X: u32 = 0x106;
+/// `RootType::Other` code of four user-data dwords the host computes, for
+/// the ray-tracing node test run by the card's own instruction
+/// (`lower::set_host_bvh`): where the card holds title memory. Dwords 0 and
+/// 1: the card's address of the first title byte it holds, in 256-byte units
+/// (32 bits, then 8). Dword 2: that byte's title address in 64-byte nodes.
+/// Dword 3: how many nodes the card holds from that one on (0: none yet).
+pub const USER_MEMORY_CARD: u32 = 0x10A;
+/// The DXIL operation of ours the node test is written as on such a host:
+/// a descriptor (four dwords), a 64-bit node pointer (two), the ray's
+/// extent, origin, direction and inverse direction (ten floats); four
+/// dwords back. The host's shader compiler makes the instruction of it.
+pub const OP_BVH64_INTERSECT_RAY: u32 = 0x5642_4836;
 
 pub const USER_RECORDS: u32 = 0x107;
 pub const RECORDS_SPACE: u32 = 0x40_0000;
@@ -112,8 +124,29 @@ pub const RECORD_TAG: u32 = u32::from_le_bytes(*b"vVIE");
 pub const RECORD_SLOTS: u32 = (1 << 20) - 1;
 pub const RECORDS_ENTRIES: u32 = 1 << 20;
 pub const RECORDS_SHAPES: u32 = 1 << 22;
-pub const RECORDS_REVISION: u32 = 8;
+pub const RECORDS_REVISION: u32 = 9;
 pub const RECORD_TWINS: u32 = 1 << 21;
+pub const RECORD_PLACES: u32 = 1 << 22;
+pub(crate) const RECORD_PLACE_SHIFT: u32 = 10;
+pub(crate) const RECORD_PLACE_MIX: [u32; 6] = [
+    0x9E37_79B1,
+    0x85EB_CA77,
+    0x2C1B_3C6D,
+    0x7FEB_352D,
+    0x846C_A68B,
+    0xC2B2_AE3D,
+];
+
+pub fn record_places(first: u32, second: u32) -> [u32; 2] {
+    let [a, b, c, d, e, f] = RECORD_PLACE_MIX;
+    let x = first.wrapping_mul(a) ^ second.wrapping_mul(b);
+    let x = (x ^ x >> 15).wrapping_mul(c);
+    let y = (first ^ first >> 16)
+        .wrapping_mul(d)
+        .wrapping_add(second.wrapping_mul(e));
+    let y = (y ^ y >> 15).wrapping_mul(f);
+    [x >> RECORD_PLACE_SHIFT, y >> RECORD_PLACE_SHIFT]
+}
 
 static RECORDS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 static TWINS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -133,23 +166,32 @@ pub fn set_records(first: u32) {
 pub fn records() -> u32 {
     RECORDS.load(std::sync::atomic::Ordering::Relaxed)
 }
+/// [`RootType::Other`] user words the host fills with the console address
+/// of the bound view heap's (and sampler heap's) first descriptor, low 32
+/// bits: a descriptor the code loads through an address it read from memory
+/// (a table the title keeps in its constant data, P.4) is at
+/// `(address - start) / size` in that heap.
+pub const USER_VIEW_HEAP_START: u32 = 0x108;
+pub const USER_SAMPLER_HEAP_START: u32 = 0x109;
 
 /// `ShaderFlags` bits (metadata) and their `SFI0` feature bits.
 pub(crate) mod flags {
-    pub const RAW_BUFFERS: u64 = 1 << 4;
-    pub const DOUBLES: u64 = 1 << 2;
-    pub const STENCIL_REF: u64 = 1 << 11;
-    pub const TYPED_UAV_LOADS: u64 = 1 << 13;
+    pub(crate) const RAW_BUFFERS: u64 = 1 << 4;
+    pub(crate) const DOUBLES: u64 = 1 << 2;
+    /// ForceEarlyDepthStencil in the DXIL entry properties.
+    pub(crate) const EARLY_DEPTH_STENCIL: u64 = 1 << 3;
+    pub(crate) const STENCIL_REF: u64 = 1 << 11;
+    pub(crate) const TYPED_UAV_LOADS: u64 = 1 << 13;
     /// Unordered views in a vertex, geometry or mesh program.
-    pub const UAVS_EVERY_STAGE: u64 = 1 << 16;
-    pub const ROVS: u64 = 1 << 18;
-    pub const WAVE_OPS: u64 = 1 << 19;
-    pub const BARYCENTRICS: u64 = 1 << 22;
-    pub const INT64: u64 = 1 << 20;
-    pub const ATOMIC_TYPED64: u64 = 1 << 27;
-    pub const ATOMIC_HEAP64: u64 = 1 << 32;
-    pub const RESOURCE_HEAP: u64 = 1 << 30;
-    pub const SAMPLER_HEAP: u64 = 1 << 31;
+    pub(crate) const UAVS_EVERY_STAGE: u64 = 1 << 16;
+    pub(crate) const ROVS: u64 = 1 << 18;
+    pub(crate) const WAVE_OPS: u64 = 1 << 19;
+    pub(crate) const BARYCENTRICS: u64 = 1 << 22;
+    pub(crate) const INT64: u64 = 1 << 20;
+    pub(crate) const ATOMIC_TYPED64: u64 = 1 << 27;
+    pub(crate) const ATOMIC_HEAP64: u64 = 1 << 32;
+    pub(crate) const RESOURCE_HEAP: u64 = 1 << 30;
+    pub(crate) const SAMPLER_HEAP: u64 = 1 << 31;
 }
 
 pub(crate) struct Types {
@@ -221,27 +263,6 @@ thread_local! {
 pub fn set_raw_views(first: u32) {
     debug_assert!(first == 0 || first.is_power_of_two());
     RAW_VIEWS.store(first, std::sync::atomic::Ordering::Relaxed);
-}
-
-#[cfg(test)]
-thread_local! {
-    /// For a test's thread alone: [`constants_raw`].
-    pub(crate) static CONSTANTS_RAW_HERE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
-}
-
-/// Renderer port 5 (`VICTORY_PORT_CBV=1`; off by default): constant buffers are read as raw
-/// bytes, a table's through the raw twin of its slot ([`raw_views`]), a root one as a root SRV,
-/// so the host can give the card the title's bytes where they are (16-byte aligned, which a
-/// constant buffer view cannot take) instead of a copy made at every submission. The host's
-/// views must follow: the twin of every constant buffer's slot a raw view of its bytes. Part of
-/// the translation: the shader cache keys on the switch.
-pub fn constants_raw() -> bool {
-    #[cfg(test)]
-    if let Some(on) = CONSTANTS_RAW_HERE.get() {
-        return on;
-    }
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("VICTORY_PORT_CBV").is_ok_and(|v| v.trim() == "1"))
 }
 
 /// See [`RAW_VIEWS`]: where shaders translated now read the buffers they pick (0: in place).
@@ -347,7 +368,7 @@ impl Shader {
 
     /// The thread-group shared memory: `[lds_dwords x i32]` in address
     /// space 3.
-    pub fn lds(&mut self) -> V {
+    pub(crate) fn lds(&mut self) -> V {
         if let Some(g) = self.lds {
             return g;
         }
@@ -380,7 +401,7 @@ impl Shader {
     }
 
     /// The handle of the user-data constant buffer, made in the entry block.
-    pub fn user_data_handle(&mut self) -> V {
+    pub(crate) fn user_data_handle(&mut self) -> V {
         let bind = [
             self.m.i32(0),
             self.m.i32(0),
@@ -404,7 +425,7 @@ impl Shader {
 
     /// The handle of the root CBV of root parameter `slot`, made in the
     /// entry block.
-    pub fn root_cbv_handle(&mut self, slot: u8) -> V {
+    pub(crate) fn root_cbv_handle(&mut self, slot: u8) -> V {
         if let Some(&(_, h)) = self.root_cbvs.iter().find(|r| r.0 == slot) {
             return h;
         }
@@ -427,7 +448,7 @@ impl Shader {
     }
 
     /// The handle of the root SRV (a raw buffer) of root parameter `slot`.
-    pub fn root_srv_handle(&mut self, slot: u8) -> V {
+    pub(crate) fn root_srv_handle(&mut self, slot: u8) -> V {
         if let Some(&(_, h)) = self.root_srvs.iter().find(|r| r.0 == slot) {
             return h;
         }
@@ -452,7 +473,7 @@ impl Shader {
 
     /// The handle of the root UAV (a raw buffer) of root parameter `slot`:
     /// `u<slot>` in [`ROOT_CBV_SPACE`].
-    pub fn root_uav_handle(&mut self, slot: u8) -> V {
+    pub(crate) fn root_uav_handle(&mut self, slot: u8) -> V {
         if let Some(&(_, h)) = self.root_uavs.iter().find(|r| r.0 == slot) {
             return h;
         }
@@ -477,7 +498,7 @@ impl Shader {
 
     /// The handle of immediate sampler `n` (a comparison sampler when its
     /// bit in `cmp_samplers` is set).
-    pub fn sampler_handle(&mut self, block: usize, n: u32) -> V {
+    pub(crate) fn sampler_handle(&mut self, block: usize, n: u32) -> V {
         let bind = [
             self.m.i32(n),
             self.m.i32(n),
@@ -502,7 +523,7 @@ impl Shader {
         self.annotate(block, h, 14 | cmp, 0)
     }
 
-    pub fn annotate(&mut self, block: usize, h: V, props0: u32, props1: u32) -> V {
+    pub(crate) fn annotate(&mut self, block: usize, h: V, props0: u32, props1: u32) -> V {
         let p = [self.m.i32(props0), self.m.i32(props1)];
         let p = self.m.aggregate(self.t.props, &p);
         self.op(
@@ -517,20 +538,19 @@ impl Shader {
 
     /// A descriptor heap handle, annotated with `props`; `nonuniform` when
     /// the index may differ between lanes (`NonUniformResourceIndex`).
-    pub fn heap_handle(
+    pub(crate) fn heap_handle(
         &mut self,
         block: usize,
         index: V,
-        sampler: bool,
         nonuniform: bool,
         props: (u32, u32),
     ) -> V {
-        self.heap_handle_at(block, index, sampler, nonuniform, props, false)
+        self.heap_handle_at(block, index, false, nonuniform, props, false)
     }
 
     /// [`Shader::heap_handle`]; `bounded`: the index is inside the host's heap already
     /// ([`raw_views`]).
-    pub fn heap_handle_at(
+    pub(crate) fn heap_handle_at(
         &mut self,
         block: usize,
         index: V,
@@ -541,12 +561,23 @@ impl Shader {
     ) -> V {
         // a view index past the host heap (`set_view_heap_limit`) reads its null slot instead
         // (the raw twins of buffer views lie past it: such an index comes bounded)
-        let limit = if bounded { 0 } else { VIEW_LIMIT.load(std::sync::atomic::Ordering::Relaxed) };
+        let limit = if bounded {
+            0
+        } else {
+            VIEW_LIMIT.load(std::sync::atomic::Ordering::Relaxed)
+        };
         // (as `dx.op.binary` UMin: a compare and select emitted here made the bitcode invalid)
         let index = if !sampler && limit != 0 {
             let null = self.m.i32(limit);
             let i32t = self.t.i32;
-            let v = self.op(block, "binary.i32", Attr::ReadNone, i32t, 40, &[index, null]);
+            let v = self.op(
+                block,
+                "binary.i32",
+                Attr::ReadNone,
+                i32t,
+                40,
+                &[index, null],
+            );
             self.m.tag(v, super::bitcode::Tag::Clamp);
             v
         } else if sampler {
@@ -557,7 +588,14 @@ impl Shader {
             // heap smaller than 2,048 would need.
             let last = self.m.i32(2047);
             let i32t = self.t.i32;
-            let v = self.op(block, "binary.i32", Attr::ReadNone, i32t, 40, &[index, last]);
+            let v = self.op(
+                block,
+                "binary.i32",
+                Attr::ReadNone,
+                i32t,
+                40,
+                &[index, last],
+            );
             self.m.tag(v, super::bitcode::Tag::Clamp);
             v
         } else {
@@ -593,7 +631,9 @@ impl Shader {
                 if unused.kind != 0 || unused.usage != 0 || unused.row.is_none() {
                     continue;
                 }
-                let mut modes = self.inputs.iter()
+                let mut modes = self
+                    .inputs
+                    .iter()
                     .filter(|e| e.row == unused.row && e.usage != 0)
                     .map(|e| e.interp);
                 if let Some(mode) = modes.next()
@@ -939,6 +979,7 @@ impl Shader {
         self.m.named_md("dx.shaderModel", vec![sm]);
         self.m.named_md("dx.entryPoints", vec![entry]);
 
+        self.m.single_latches();
         let bitcode = self.m.write();
         super::bitcode::census::note(&self.m, &bitcode);
         let mut dxil = Vec::with_capacity(24 + bitcode.len());

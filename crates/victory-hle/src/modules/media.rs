@@ -185,7 +185,7 @@ impl Host {
 }
 
 #[repr(C)]
-pub struct Resolver {
+pub(crate) struct Resolver {
     vtable: &'static Methods,
     host: *mut Host,
     refs: AtomicU32,
@@ -448,7 +448,7 @@ extern "system" fn cancel(this: *mut Resolver, cookie: Unknown) -> HRESULT {
 }
 
 /// The host's resolver behind our proxy.
-pub extern "system" fn MFCreateSourceResolver(out: *mut *mut Resolver) -> HRESULT {
+pub(crate) extern "system" fn MFCreateSourceResolver(out: *mut *mut Resolver) -> HRESULT {
     if out.is_null() {
         return E_POINTER;
     }

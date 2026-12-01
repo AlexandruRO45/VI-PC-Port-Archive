@@ -33,16 +33,16 @@ pub const TLS64_ADDRESS_OF_CALLBACKS: usize = 24;
 /// Data directory indices.
 pub mod dir {
     pub const IMPORT: usize = 1;
-    pub const EXCEPTION: usize = 3;
+    pub(crate) const EXCEPTION: usize = 3;
     pub const BASERELOC: usize = 5;
-    pub const LOAD_CONFIG: usize = 10;
+    pub(crate) const LOAD_CONFIG: usize = 10;
     pub const BOUND_IMPORT: usize = 11;
     pub const IAT: usize = 12;
 }
 
 /// `IMAGE_FILE_HEADER::Characteristics` flags.
 pub mod file_flags {
-    pub const RELOCS_STRIPPED: u16 = 0x0001;
+    pub(crate) const RELOCS_STRIPPED: u16 = 0x0001;
     pub const DLL: u16 = 0x2000;
 }
 
@@ -58,10 +58,10 @@ pub mod dll_flags {
 
 /// `IMAGE_OPTIONAL_HEADER64::Subsystem` values.
 pub mod subsystem {
-    pub const WINDOWS_GUI: u16 = 2;
-    pub const WINDOWS_CUI: u16 = 3;
-    pub const XBOX: u16 = 14;
-    pub const XBOX_CODE_CATALOG: u16 = 17;
+    pub(crate) const WINDOWS_GUI: u16 = 2;
+    pub(crate) const WINDOWS_CUI: u16 = 3;
+    pub(crate) const XBOX: u16 = 14;
+    pub(crate) const XBOX_CODE_CATALOG: u16 = 17;
 }
 
 /// Offset of the optional header from the start of the file.

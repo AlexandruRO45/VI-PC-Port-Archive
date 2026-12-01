@@ -13,7 +13,7 @@ use super::xgameruntime::{
 };
 use crate::runtime;
 
-pub const PROVIDER: Guid = Guid::new(
+pub(crate) const PROVIDER: Guid = Guid::new(
     0xaf40_6016,
     0xe850,
     0x4aa8,
@@ -23,22 +23,22 @@ pub const PROVIDER: Guid = Guid::new(
 /// As the title (2026) asks for it. Its slots up to 0xd0 take the
 /// arguments the public API lists in the same order; 0x110 uninstalls a
 /// package, 0x128/0x130 mount one with UI, 0x138 enumerates packages.
-pub const IID_2026: Guid = Guid::new(
+pub(crate) const IID_2026: Guid = Guid::new(
     0x0b9d_556e,
     0xab70,
     0x43f4,
     [0xba, 0xa0, 0x99, 0x99, 0xac, 0x4c, 0xb0, 0x40],
 );
 
-pub static OBJECT: Object = Object::new("package", &VTABLE);
-pub const INTERFACES: &[Interface] = &[(PROVIDER, IID_2026, &OBJECT)];
+pub(crate) static OBJECT: Object = Object::new("package", &VTABLE);
+pub(crate) const INTERFACES: &[Interface] = &[(PROVIDER, IID_2026, &OBJECT)];
 
 /// The documented "could not resolve an identifier for the package".
-pub const NO_PACKAGE: HRESULT = 0x8924_5208_u32 as i32;
+pub(crate) const NO_PACKAGE: HRESULT = 0x8924_5208_u32 as i32;
 
 /// Our installation's identifier: the title id in hex (titles keep it in 33
 /// bytes and hand it back to us).
-pub fn identifier() -> String {
+pub(crate) fn identifier() -> String {
     format!("{:08X}", runtime::title().id)
 }
 
@@ -103,7 +103,7 @@ extern "system" fn close_monitor(_: This, _: *const c_void) {}
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Progress {
+pub(crate) struct Progress {
     pub total_bytes: u64,
     pub installed_bytes: u64,
     pub launch_bytes: u64,
@@ -328,8 +328,13 @@ mod tests {
 
     #[test]
     fn completed_installation_unregisters_progress_immediately() {
-        type Register =
-            extern "system" fn(This, *const c_void, *mut c_void, *const c_void, *mut u64) -> HRESULT;
+        type Register = extern "system" fn(
+            This,
+            *const c_void,
+            *mut c_void,
+            *const c_void,
+            *mut u64,
+        ) -> HRESULT;
         type Unregister = extern "system" fn(This, *const c_void, u64, bool) -> bool;
         extern "system" fn callback(_: *mut c_void, _: *const c_void) {}
 

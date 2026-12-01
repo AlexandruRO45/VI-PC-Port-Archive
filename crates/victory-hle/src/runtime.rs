@@ -13,7 +13,7 @@ pub fn set_main_image(base: usize) {
     crate::image_watch::start(base);
 }
 
-pub fn main_image() -> Option<usize> {
+pub(crate) fn main_image() -> Option<usize> {
     match MAIN_IMAGE_BASE.load(Ordering::Acquire) {
         0 => None,
         base => Some(base),
@@ -39,7 +39,7 @@ pub fn forget_image(base: usize) {
     paths.retain(|(b, _)| *b != base);
 }
 
-pub fn image_path(base: usize) -> Option<PathBuf> {
+pub(crate) fn image_path(base: usize) -> Option<PathBuf> {
     let paths = IMAGE_PATHS.lock().unwrap_or_else(|e| e.into_inner());
     paths
         .iter()
@@ -64,13 +64,13 @@ pub fn set_title_args(args: Vec<String>) {
     let _ = TITLE_ARGS.set(args);
 }
 
-pub fn title_args() -> &'static [String] {
+pub(crate) fn title_args() -> &'static [String] {
     TITLE_ARGS.get().map_or(&[], Vec::as_slice)
 }
 
 /// Maps a title DLL the title loads itself (`LoadLibrary`) and returns its
 /// base; `Ok(None)` if `file` is not one of the title's DLLs.
-pub type TitleDllLoader = Box<dyn Fn(&str) -> Result<Option<usize>, String> + Send + Sync>;
+pub(crate) type TitleDllLoader = Box<dyn Fn(&str) -> Result<Option<usize>, String> + Send + Sync>;
 
 static TITLE_DLL_LOADER: std::sync::OnceLock<TitleDllLoader> = std::sync::OnceLock::new();
 
@@ -80,7 +80,7 @@ pub fn set_title_dll_loader(loader: TitleDllLoader) {
     let _ = TITLE_DLL_LOADER.set(loader);
 }
 
-pub fn load_title_dll(file: &str) -> Result<Option<usize>, String> {
+pub(crate) fn load_title_dll(file: &str) -> Result<Option<usize>, String> {
     TITLE_DLL_LOADER.get().map_or(Ok(None), |load| load(file))
 }
 
@@ -120,7 +120,7 @@ impl Title {
 
     /// Where game saves live: next to persistent local storage, under the
     /// data directory, never the cache.
-    pub fn saves(&self) -> PathBuf {
+    pub(crate) fn saves(&self) -> PathBuf {
         self.storage.with_file_name("saves")
     }
 }
@@ -188,9 +188,15 @@ fn elements(text: &str) -> Vec<(String, String)> {
             .unwrap_or("");
         path.push(name);
         let body = field_text(rest);
-        let body = [("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""), ("&apos;", "'"), ("&amp;", "&")]
-            .iter()
-            .fold(body, |b, (entity, c)| b.replace(entity, c));
+        let body = [
+            ("&lt;", "<"),
+            ("&gt;", ">"),
+            ("&quot;", "\""),
+            ("&apos;", "'"),
+            ("&amp;", "&"),
+        ]
+        .iter()
+        .fold(body, |b, (entity, c)| b.replace(entity, c));
         out.push((path.join("/"), body));
         if closed {
             path.pop();
@@ -221,7 +227,7 @@ pub fn set_title(title: Title) {
 }
 
 /// The running title; the default (id 0, no storage) until set.
-pub fn title() -> Title {
+pub(crate) fn title() -> Title {
     TITLE
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -239,9 +245,9 @@ pub fn title() -> Title {
 pub fn use_console_timers() {
     use windows_sys::Win32::Media::timeBeginPeriod;
     use windows_sys::Win32::System::Threading::{
-        GetCurrentProcess, PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
-        PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION, PROCESS_POWER_THROTTLING_STATE,
-        ProcessPowerThrottling, SetProcessInformation,
+        GetCurrentProcess, PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+        PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
+        PROCESS_POWER_THROTTLING_STATE, ProcessPowerThrottling, SetProcessInformation,
     };
     // Also: the system does not run this process at reduced speed (its
     // "efficiency mode": lower clock, the slow cores of a hybrid processor)
@@ -280,13 +286,18 @@ pub fn use_console_timers() {
 /// `VICTORY_PROCESS_PRIORITY=normal`: as it was started.
 #[cfg(windows)]
 fn ahead_of_other_programs() {
-    use windows_sys::Win32::System::Threading::{ABOVE_NORMAL_PRIORITY_CLASS, GetCurrentProcess, SetPriorityClass};
+    use windows_sys::Win32::System::Threading::{
+        ABOVE_NORMAL_PRIORITY_CLASS, GetCurrentProcess, SetPriorityClass,
+    };
     if std::env::var_os("VICTORY_PROCESS_PRIORITY").is_some_and(|v| v == "normal" || v == "0") {
         return;
     }
     // SAFETY: a plain process setting.
     let set = unsafe { SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS) } != 0;
-    tracing::info!(set, "the process runs above normal priority (VICTORY_PROCESS_PRIORITY=normal: not)");
+    tracing::info!(
+        set,
+        "the process runs above normal priority (VICTORY_PROCESS_PRIORITY=normal: not)"
+    );
 }
 
 #[cfg(test)]

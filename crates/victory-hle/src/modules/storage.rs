@@ -14,13 +14,13 @@ use super::xgameruntime::{
 };
 use crate::runtime;
 
-pub const PROVIDER: Guid = Guid::new(
+pub(crate) const PROVIDER: Guid = Guid::new(
     0xf4fa_f4d4,
     0x2d04,
     0x4fce,
     [0xb3, 0xe0, 0x47, 0x4a, 0x71, 0x3a, 0x3e, 0x84],
 );
-pub const IID: Guid = Guid::new(
+pub(crate) const IID: Guid = Guid::new(
     0xd294_11df,
     0x0794,
     0x4553,
@@ -29,15 +29,16 @@ pub const IID: Guid = Guid::new(
 
 /// As the title (2026) asks for it; it calls 0x20 (path) and 0x28
 /// (space) with the same arguments.
-pub const IID_2026: Guid = Guid::new(
+pub(crate) const IID_2026: Guid = Guid::new(
     0x41a4_e10c,
     0x5a7e,
     0x41d9,
     [0x8c, 0x37, 0x37, 0xbd, 0xe6, 0x2a, 0x07, 0xd6],
 );
 
-pub static OBJECT: Object = Object::new("persistent local storage", &VTABLE);
-pub const INTERFACES: &[Interface] = &[(PROVIDER, IID, &OBJECT), (PROVIDER, IID_2026, &OBJECT)];
+pub(crate) static OBJECT: Object = Object::new("persistent local storage", &VTABLE);
+pub(crate) const INTERFACES: &[Interface] =
+    &[(PROVIDER, IID, &OBJECT), (PROVIDER, IID_2026, &OBJECT)];
 
 const E_FAIL: HRESULT = 0x8000_4005_u32 as i32;
 
@@ -78,7 +79,7 @@ extern "system" fn path(_: This, size: usize, buffer: *mut u8, used: *mut usize)
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SpaceInfo {
+pub(crate) struct SpaceInfo {
     /// Writable now.
     pub available_free: u64,
     /// Left in the quota.
@@ -293,7 +294,10 @@ mod tests {
             };
             assert_eq!(prompt(this, bytes, &mut block), S_OK);
             assert_eq!(
-                (xasync::XAsyncGetStatus(&mut block, true), result(this, &mut block)),
+                (
+                    xasync::XAsyncGetStatus(&mut block, true),
+                    result(this, &mut block)
+                ),
                 (expect, expect),
                 "{bytes} bytes"
             );

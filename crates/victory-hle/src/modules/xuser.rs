@@ -12,7 +12,7 @@ use super::xgameruntime::{
 };
 
 /// The user provider.
-pub const PROVIDER: Guid = Guid {
+pub(crate) const PROVIDER: Guid = Guid {
     data1: 0x01ac_d177,
     data2: 0x91f9,
     data3: 0x4763,
@@ -20,7 +20,7 @@ pub const PROVIDER: Guid = Guid {
 };
 
 /// Its main interface.
-pub const IID: Guid = Guid {
+pub(crate) const IID: Guid = Guid {
     data1: 0xeb9b_f948,
     data2: 0x18dc,
     data3: 0x4d82,
@@ -28,7 +28,7 @@ pub const IID: Guid = Guid {
 };
 
 /// The interface titles ask for to read a gamertag.
-pub const GAMERTAG_IID: Guid = Guid {
+pub(crate) const GAMERTAG_IID: Guid = Guid {
     data1: 0xcef4_fac0,
     data2: 0x7676,
     data3: 0x4a94,
@@ -36,7 +36,7 @@ pub const GAMERTAG_IID: Guid = Guid {
 };
 
 /// The user's devices and audio endpoints.
-pub const DEVICE_PROVIDER: Guid = Guid::new(
+pub(crate) const DEVICE_PROVIDER: Guid = Guid::new(
     0x7d82_4997,
     0x10dc,
     0x45ab,
@@ -44,7 +44,7 @@ pub const DEVICE_PROVIDER: Guid = Guid::new(
 );
 
 /// The device interface as Minecraft (2022) asks for it.
-pub const DEVICE_IID: Guid = Guid::new(
+pub(crate) const DEVICE_IID: Guid = Guid::new(
     0x0cc6_a956,
     0xe7e1,
     0x4fdf,
@@ -52,14 +52,14 @@ pub const DEVICE_IID: Guid = Guid::new(
 );
 
 /// The documented "no such user" error.
-pub const USER_NOT_FOUND: HRESULT = 0x8924_5104_u32 as i32;
+pub(crate) const USER_NOT_FOUND: HRESULT = 0x8924_5104_u32 as i32;
 
-pub const XUID: u64 = 0x0009_0000_0000_0001;
-pub const LOCAL_ID: u64 = 1;
+pub(crate) const XUID: u64 = 0x0009_0000_0000_0001;
+pub(crate) const LOCAL_ID: u64 = 1;
 const GAMERTAG: &str = "Player";
 
 /// The only user; a handle is its address, duplicating and closing are free.
-pub struct User;
+pub(crate) struct User;
 static USER: User = User;
 type Handle = *const User;
 
@@ -75,11 +75,11 @@ fn found(found: bool, out: *mut Handle) -> HRESULT {
     }
 }
 
-pub static OBJECT: Object = Object::new("user", &VTABLE);
-pub static GAMERTAG_OBJECT: Object = Object::new("user gamertag", &GAMERTAG_VTABLE);
-pub static DEVICE_OBJECT: Object = Object::new("user devices", &DEVICE_VTABLE);
+pub(crate) static OBJECT: Object = Object::new("user", &VTABLE);
+pub(crate) static GAMERTAG_OBJECT: Object = Object::new("user gamertag", &GAMERTAG_VTABLE);
+pub(crate) static DEVICE_OBJECT: Object = Object::new("user devices", &DEVICE_VTABLE);
 
-pub const INTERFACES: &[Interface] = &[
+pub(crate) const INTERFACES: &[Interface] = &[
     (PROVIDER, IID, &OBJECT),
     // The title (2026) asks with the provider's id; its thunks call
     // the same slots with the same arguments (0x108/0x110 change events).
@@ -212,7 +212,7 @@ extern "system" fn resolve_privilege_result(_: This, block: *mut AsyncBlock) -> 
 }
 
 /// The documented "failed to get token": tokens come from the service.
-pub const FAILED_TO_GET_TOKEN: HRESULT = 0x8924_5111_u32 as i32;
+pub(crate) const FAILED_TO_GET_TOKEN: HRESULT = 0x8924_5111_u32 as i32;
 
 #[allow(clippy::too_many_arguments)]
 extern "system" fn token_async(

@@ -25,11 +25,6 @@ void main(uint tid:SV_DispatchThreadID){
 }
 "#;
 
-pub(crate) fn on() -> bool {
-    static V: OnceLock<bool> = OnceLock::new();
-    *V.get_or_init(|| std::env::var_os("VICTORY_CARD_ARENAS").is_some_and(|v| v == "1"))
-}
-
 struct Kernel(ID3D12RootSignature, ID3D12PipelineState);
 unsafe impl Send for Kernel {}
 unsafe impl Sync for Kernel {}

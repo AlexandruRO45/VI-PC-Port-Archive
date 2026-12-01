@@ -34,32 +34,48 @@ fetch() {
 }
 
 source_of() {
-  local name=$1 url=$2 ref=$3 dir=$deps/$1 patch=$root/patches/$1.patch
-  local stamp="$ref $(sha256sum < "$patch")"
+  local name=$1 url=$2 ref=$3 dir=$deps/$1 patch=$root/patches/$1.patch sub
+  local subs=()
+  for sub in "$root/patches/$name".*.patch; do
+    if [ -f "$sub" ]; then subs+=("$sub"); fi
+  done
+  local stamp="$ref $(cat "$patch" ${subs[@]+"${subs[@]}"} | sha256sum)"
   if [ ! -d "$dir/.git" ]; then
     git init -q "$dir"
-    git -C "$dir" remote add origin "$url"
+  fi
+
+  if git -C "$dir" remote get-url origin >/dev/null 2>&1; then
+      git -C "$dir" remote set-url origin "$url"
+  else
+      git -C "$dir" remote add origin "$url"
   fi
   if [ "$(cat "$dir/.git/um-stamp" 2>/dev/null)" = "$stamp" ]; then return; fi
-  if [ -f "$dir/.git/um-patch" ] && ! git -C "$dir" diff HEAD | cmp -s - "$dir/.git/um-patch"; then
+  if [ -f "$dir/.git/um-patch" ] && [ "$(patched "$dir" | sha256sum)" != "$(sha256sum < "$dir/.git/um-patch")" ]; then
     echo "deps/$name has changes the patch does not: keep them with tools/patch.sh $name"
     exit 1
   fi
   echo "fetching $name $ref"
   git -C "$dir" fetch -q --depth 1 origin "$ref"
+  git -C "$dir" submodule -q foreach --recursive 'git reset -q --hard'
   git -C "$dir" reset -q --hard
   git -C "$dir" checkout -q --detach FETCH_HEAD
   git -C "$dir" submodule update -q --init --recursive --depth 1
   git -C "$dir" apply --index "$patch"
-  git -C "$dir" diff HEAD > "$dir/.git/um-patch"
+  for sub in ${subs[@]+"${subs[@]}"}; do
+    git -C "$dir/$(submodule_of "$dir" "$sub")" apply --index "$sub"
+  done
+  patched "$dir" > "$dir/.git/um-patch"
   echo "$stamp" > "$dir/.git/um-stamp"
 }
 
 step_tools() {
   local missing=()
-  for t in git curl unzip tar xz python3 ninja glslangValidator clang-cl lld-link llvm-lib x86_64-w64-mingw32-gcc x86_64-w64-mingw32-strip widl cargo rustup wine wineboot make flex bison systemd-run unshare; do
+  for t in git curl unzip tar xz python3 ninja glslangValidator clang-cl lld-link llvm-lib x86_64-w64-mingw32-gcc x86_64-w64-mingw32-strip widl cargo rustup make flex bison systemd-run unshare; do
     command -v "$t" >/dev/null || missing+=("$t")
   done
+  if [ -z "${PROTON_DIR:-}" ]; then
+    command -v wine >/dev/null || missing+=(wine)
+  fi
   if (( ${#missing[@]} )); then echo "install first: ${missing[*]}"; exit 1; fi
   if ! "$deps/venv/bin/python3" -c "import mesonbuild, mako, yaml, packaging" 2>/dev/null; then
     python3 -m venv "$deps/venv"
@@ -115,10 +131,32 @@ step_vkd3d() {
 }
 
 step_wine() {
-  local ver
-  ver=$(wine --version)
-  source_of wine "${WINE[@]}" "${ver%% *}"
-  local b=$deps/wineserver
+  if [ -n "${PROTON_DIR:-}" ]; then
+    echo "using Proton (${PROTON_DIR}); skipping vanilla wineserver patch build"
+    return
+  fi
+  local ver dir=$deps/wine patch=$root/patches/wine.patch b=$deps/wineserver
+  ver=$("$WINE_BIN" --version)
+  local ref="${ver%% *}"
+  if [ ! -d "$dir/.git" ]; then
+    git init -q "$dir"
+    git -C "$dir" remote add origin "${WINE[0]}"
+  fi
+  local stamp="$ref $(sha256sum < "$patch")"
+  if [ "$(cat "$dir/.git/um-stamp" 2>/dev/null)" != "$stamp" ]; then
+    echo "fetching wine $ref"
+    git -C "$dir" fetch -q --depth 1 origin "$ref" || { echo "note: could not fetch tag $ref; using system wineserver"; return; }
+    git -C "$dir" reset -q --hard
+    git -C "$dir" checkout -q --detach FETCH_HEAD
+    if ! git -C "$dir" apply --index "$patch" 2>/dev/null; then
+      echo "note: patches/wine.patch does not apply to $ref (newer Wine 11.x already refactored mapped views); using system wineserver"
+      git -C "$dir" reset -q --hard
+      rm -rf "$b"
+      return
+    fi
+    git -C "$dir" diff HEAD > "$dir/.git/um-patch"
+    echo "$stamp" > "$dir/.git/um-stamp"
+  fi
   if [ "$(cat "$b/version" 2>/dev/null)" != "$ver" ]; then rm -rf "$b"; fi
   mkdir -p "$b"
   if [ ! -f "$b/Makefile" ]; then
@@ -131,11 +169,12 @@ step_wine() {
 
 step_prefix() {
   if [ ! -f "$WINEPREFIX/system.reg" ]; then
-    echo "creating the prefix"
+    echo "creating the prefix (runtime: ${PROTON_DIR:-$WINE_BIN})"
     mkdir -p "$state"
-    WINEDLLOVERRIDES='mscoree,mshtml=d;winemenubuilder.exe=d' wineboot -i
-    wineserver -w
+    WINEDLLOVERRIDES='mscoree,mshtml=d;winemenubuilder.exe=d' WINESERVER="$WINESERVER_BIN" "$WINE_BIN" wineboot -u
+    "$WINESERVER_BIN" -w
   fi
+  mkdir -p "$sys"
   x86_64-w64-mingw32-strip -o "$sys/d3d12.dll" "$deps/vkd3d/build/libs/d3d12/d3d12.dll"
   x86_64-w64-mingw32-strip -o "$sys/d3d12core.dll" "$deps/vkd3d/build/libs/d3d12core/d3d12core.dll"
   install -m 644 "$deps/dxgi.dll" "$deps/d3dcompiler_47.dll" "$sys/"

@@ -287,8 +287,10 @@ struct CpuBuffer {
     /// read.
     through: Option<(usize, u64)>,
     size: usize,
-    /// What it held at the submission before (zeros before the first).
-    kept: Vec<u8>,
+    /// What each page held at the submission before, as [`mark`] has it
+    /// (zeros before the first). Marks, not the bytes: a buffer over title
+    /// memory is gigabytes, and a second copy of it was more than the PC had.
+    kept: Vec<u64>,
 }
 
 // SAFETY: the mapping is of a buffer the struct holds.
@@ -671,7 +673,7 @@ impl Capture {
                 live,
                 through,
                 size,
-                kept: vec![0; size],
+                kept: vec![0; size.div_ceil(PAGE)],
             });
         }
         Ok(())
@@ -726,7 +728,7 @@ impl Capture {
             })
             .collect();
         // Each chunk is one thread's; threads share what is kept by parts.
-        struct Kept(*mut u8);
+        struct Kept(*mut u64);
         // SAFETY: parts of it are used by one thread each.
         unsafe impl Sync for Kept {}
         let kept: Vec<Kept> = self
@@ -746,22 +748,28 @@ impl Capture {
             for _ in 0..threads {
                 scope.spawn(|| {
                     let mut mine = Vec::new();
+                    // A buffer over title memory spans what the title never
+                    // committed, or frees meanwhile: what is there is read
+                    // into `read`, zeros for the rest.
+                    let mut read = vec![0u8; CHUNK];
                     loop {
                         let i = next.fetch_add(1, Ordering::Relaxed);
                         let Some(&(b, at, len)) = chunks.get(i) else {
                             break;
                         };
-                        // SAFETY: a chunk of the buffer's memory (it may
-                        // change meanwhile: what is kept is what was read)
-                        // and of what is kept, which no other thread has.
-                        let runs = unsafe {
-                            changed_runs(buffers[b].live.add(at), kept[b].0.add(at), len)
+                        // SAFETY: a chunk of the buffer's address range.
+                        let live = unsafe { buffers[b].live.add(at) };
+                        crate::host::read_there(live, &mut read[..len]);
+                        // SAFETY: the marks of the chunk's pages (chunks
+                        // start at whole pages), which no other thread has.
+                        let marks = unsafe {
+                            std::slice::from_raw_parts_mut(
+                                kept[b].0.add(at / PAGE),
+                                len.div_ceil(PAGE),
+                            )
                         };
-                        for (from, to) in runs {
-                            // SAFETY: as above.
-                            let bytes = unsafe {
-                                std::slice::from_raw_parts(kept[b].0.add(at + from), to - from)
-                            };
+                        for (from, to) in changed_runs(&read[..len], marks) {
+                            let bytes = &read[from..to];
                             let file_at = end.fetch_add(bytes.len() as u64, Ordering::Relaxed);
                             if let Err(e) = write_at(file, bytes, file_at) {
                                 lock(&failed).get_or_insert(e);
@@ -1253,29 +1261,30 @@ fn write_at(file: &File, mut bytes: &[u8], mut at: u64) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Compares `len` bytes at `live` with those at `kept`, page by page, brings
-/// the changed ones in `kept` up to date, and answers their runs.
-///
-/// # Safety
-/// Both are `len` bytes; `kept` is the caller's alone.
-unsafe fn changed_runs(live: *const u8, kept: *mut u8, len: usize) -> Vec<(usize, usize)> {
+/// What a page is known by: zero for one of zeros, else a number its bytes
+/// give.
+fn mark(page: &[u8]) -> u64 {
+    if page.iter().all(|&b| b == 0) {
+        return 0;
+    }
+    let d = crate::texture::digest(page);
+    (d.0 as u64 ^ (d.0 >> 64) as u64) | 1
+}
+
+/// Compares the pages of `live` with their marks in `kept`, brings the
+/// changed marks up to date, and answers the runs of bytes that changed.
+fn changed_runs(live: &[u8], kept: &mut [u64]) -> Vec<(usize, usize)> {
     let mut runs: Vec<(usize, usize)> = Vec::new();
-    let mut at = 0;
-    while at < len {
-        let n = PAGE.min(len - at);
-        // SAFETY: the caller's.
-        unsafe {
-            let same = std::slice::from_raw_parts(live.add(at), n)
-                == std::slice::from_raw_parts(kept.add(at), n);
-            if !same {
-                std::ptr::copy_nonoverlapping(live.add(at), kept.add(at), n);
-                match runs.last_mut() {
-                    Some(last) if last.1 == at => last.1 = at + n,
-                    _ => runs.push((at, at + n)),
-                }
+    for (i, page) in live.chunks(PAGE).enumerate() {
+        let now = mark(page);
+        if now != kept[i] {
+            kept[i] = now;
+            let at = i * PAGE;
+            match runs.last_mut() {
+                Some(last) if last.1 == at => last.1 = at + page.len(),
+                _ => runs.push((at, at + page.len())),
             }
         }
-        at += n;
     }
     runs
 }
@@ -1287,11 +1296,8 @@ mod tests {
     #[test]
     fn changes_are_found_by_page() {
         let mut live = vec![0u8; 5 * PAGE + 100];
-        let mut kept = live.clone();
-        let find = |live: &[u8], kept: &mut [u8]| {
-            // SAFETY: two arrays of one length.
-            unsafe { changed_runs(live.as_ptr(), kept.as_mut_ptr(), live.len()) }
-        };
+        let mut kept = vec![0u64; 6];
+        let find = |live: &[u8], kept: &mut [u64]| changed_runs(live, kept);
         assert!(find(&live, &mut kept).is_empty());
         live[PAGE + 5] = 1;
         live[2 * PAGE] = 2;
@@ -1300,7 +1306,6 @@ mod tests {
             find(&live, &mut kept),
             [(PAGE, 3 * PAGE), (5 * PAGE, 5 * PAGE + 100)]
         );
-        assert_eq!(live, kept);
         assert!(find(&live, &mut kept).is_empty());
     }
 

@@ -14,22 +14,22 @@ use super::xgameruntime::{
 };
 
 /// Closed captions, high contrast, speech to text and synthesis.
-pub const PROVIDER: Guid = Guid::new(
+pub(crate) const PROVIDER: Guid = Guid::new(
     0x3e24_1977,
     0x6237,
     0x41e9,
     [0x85, 0x59, 0x10, 0x2c, 0x2d, 0x99, 0x83, 0xf1],
 );
 /// Unchanged since 2020.
-pub const IID: Guid = Guid::new(
+pub(crate) const IID: Guid = Guid::new(
     0xd722_b373,
     0x8c4d,
     0x4692,
     [0x9e, 0x51, 0xd6, 0xad, 0x9b, 0x37, 0xaa, 0x7d],
 );
 
-pub static OBJECT: Object = Object::new("accessibility", &VTABLE);
-pub const INTERFACES: &[Interface] = &[(PROVIDER, IID, &OBJECT)];
+pub(crate) static OBJECT: Object = Object::new("accessibility", &VTABLE);
+pub(crate) const INTERFACES: &[Interface] = &[(PROVIDER, IID, &OBJECT)];
 
 /// A WAVE file of 16 kHz mono 16-bit PCM with no samples: RIFF size 36,
 /// a 16-byte format chunk (PCM, 1 channel, 16,000 Hz, 32,000 bytes/s,

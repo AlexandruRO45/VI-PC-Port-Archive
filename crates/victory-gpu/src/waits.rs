@@ -50,7 +50,13 @@ impl Asked {
                 return Asked::ALL;
             }
             for b in 0..group.count as usize {
-                let scope = unsafe { group.barriers.add(b * stride).cast::<Scope>().read_unaligned() };
+                let scope = unsafe {
+                    group
+                        .barriers
+                        .add(b * stride)
+                        .cast::<Scope>()
+                        .read_unaligned()
+                };
                 #[cfg(all(windows, feature = "diagnostics"))]
                 seen(group.kind, scope);
                 asked |= waited(group.kind, scope);
@@ -88,11 +94,13 @@ fn waited(kind: u32, scope: Scope) -> u8 {
         return 0;
     }
     let reads = |access: u32| access != 0 && access & !READS == 0;
-    if reads(scope.access_before) && (reads(scope.access_after) || scope.access_after == NO_ACCESS) {
+    if reads(scope.access_before) && (reads(scope.access_after) || scope.access_after == NO_ACCESS)
+    {
         return 0;
     }
     if kind == TEXTURE {
-        let unordered = |access: u32| access == 0 || (access != NO_ACCESS && access & UNORDERED != 0);
+        let unordered =
+            |access: u32| access == 0 || (access != NO_ACCESS && access & UNORDERED != 0);
         if !unordered(scope.access_before) && !unordered(scope.access_after) {
             return 0;
         }
@@ -114,10 +122,9 @@ fn waited(kind: u32, scope: Scope) -> u8 {
 pub(crate) fn precise() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        if std::env::var_os("VICTORY_PRECISE_WAITS").is_some_and(|v| v == "0") {
+        let Some(host) = crate::host::host() else {
             return false;
-        }
-        let Some(host) = crate::host::host() else { return false };
+        };
         let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS12::default();
         let known = unsafe {
             host.device.CheckFeatureSupport(
@@ -163,7 +170,9 @@ pub(crate) unsafe fn record(list: &ID3D12GraphicsCommandList7, barrier: &D3D12_G
         list.Barrier(&[D3D12_BARRIER_GROUP {
             Type: D3D12_BARRIER_TYPE_GLOBAL,
             NumBarriers: 1,
-            Anonymous: D3D12_BARRIER_GROUP_0 { pGlobalBarriers: barrier },
+            Anonymous: D3D12_BARRIER_GROUP_0 {
+                pGlobalBarriers: barrier,
+            },
         }]);
     }
 }
@@ -182,7 +191,8 @@ pub(crate) enum Count {
 }
 
 #[cfg(all(windows, feature = "diagnostics"))]
-static COUNTS: [std::sync::atomic::AtomicU64; 8] = [const { std::sync::atomic::AtomicU64::new(0) }; 8];
+static COUNTS: [std::sync::atomic::AtomicU64; 8] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 8];
 
 #[cfg(all(windows, feature = "diagnostics"))]
 pub(crate) fn count(what: Count) {
@@ -202,7 +212,8 @@ pub(crate) fn count_groups(asked: Asked, precise: bool) {
 
 #[cfg(all(windows, feature = "diagnostics"))]
 #[cfg(all(windows, feature = "diagnostics"))]
-static SEEN: std::sync::Mutex<Option<std::collections::HashMap<(u32, Scope), u64>>> = std::sync::Mutex::new(None);
+static SEEN: std::sync::Mutex<Option<std::collections::HashMap<(u32, Scope), u64>>> =
+    std::sync::Mutex::new(None);
 
 #[cfg(all(windows, feature = "diagnostics"))]
 fn seen(kind: u32, scope: Scope) {
@@ -215,7 +226,9 @@ fn seen(kind: u32, scope: Scope) {
 
 #[cfg(all(windows, feature = "diagnostics"))]
 pub(crate) fn line(frames: f64) {
-    let c = COUNTS.each_ref().map(|c| c.swap(0, std::sync::atomic::Ordering::Relaxed) as f64 / frames);
+    let c = COUNTS
+        .each_ref()
+        .map(|c| c.swap(0, std::sync::atomic::Ordering::Relaxed) as f64 / frames);
     if c.iter().all(|&v| v == 0.0) {
         return;
     }
@@ -231,8 +244,21 @@ pub(crate) fn line(frames: f64) {
         c[6],
         c[7]
     );
-    let mut seen: Vec<_> = SEEN.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap_or_default().into_iter().collect();
-    seen.sort_by_key(|&(shape, count)| (std::cmp::Reverse(count), shape.0, shape.1.sync_before, shape.1.access_before));
+    let mut seen: Vec<_> = SEEN
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
+    seen.sort_by_key(|&(shape, count)| {
+        (
+            std::cmp::Reverse(count),
+            shape.0,
+            shape.1.sync_before,
+            shape.1.access_before,
+        )
+    });
     let top: Vec<String> = seen
         .iter()
         .take(24)
@@ -240,7 +266,10 @@ pub(crate) fn line(frames: f64) {
             format!(
                 "{:.1}x {}{:#x}/{:#x}>{:#x}/{:#x}={}",
                 *count as f64 / frames,
-                ["global ", "texture ", "buffer "].get(*kind as usize).copied().unwrap_or("? "),
+                ["global ", "texture ", "buffer "]
+                    .get(*kind as usize)
+                    .copied()
+                    .unwrap_or("? "),
                 s.sync_before,
                 s.access_before,
                 s.sync_after,
@@ -249,5 +278,8 @@ pub(crate) fn line(frames: f64) {
             )
         })
         .collect();
-    tracing::info!("the title's barriers per frame, sync/access before>after=stages waited for: {}", top.join("; "));
+    tracing::info!(
+        "the title's barriers per frame, sync/access before>after=stages waited for: {}",
+        top.join("; ")
+    );
 }

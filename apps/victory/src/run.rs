@@ -68,9 +68,14 @@ pub fn run(
 
     let images = cfg.cache_subdir("images")?;
     victory_hle::modules::d3d12x::use_shader_cache(cfg.cache_subdir("shaders")?);
-    if execute { victory_hle::known_pipelines::prepare_start()?; }
+    if execute {
+        victory_hle::known_pipelines::prepare_start()?;
+    }
     let image = if let Some(preset) = fsr {
-        anyhow::ensure!(matches!(console, Console::SeriesX), "FSR 4K requires Series X mode");
+        anyhow::ensure!(
+            matches!(console, Console::SeriesX),
+            "FSR 4K requires Series X mode"
+        );
         fsr_4k::prepare_fsr_4k(&mut prepared, preset)?;
         let dir = cfg.fidelityfx_dir.as_deref().context(
             "FSR 4K requires amd_fidelityfx_upscaler_dx12.dll. Set VICTORY_FIDELITYFX_DIR or [paths].fidelityfx_dir to its folder.",
@@ -94,11 +99,11 @@ pub fn run(
     // and their patched copy are not read again, and were held for the
     // whole run (two blocks of 114.7 MB each for the title, in
     // physical memory: run 65's memory map).
-    let image_name = prepared.file_name();
     drop(prepared);
     drop(original);
     victory_hle::runtime::set_main_image(image.base());
     victory_hle::runtime::set_image_path(image.base(), exe);
+    victory_loader::keyboard_events::start(image.base());
     println!(
         "mapped at      {:#x} (preferred {:#x})",
         image.base(),
@@ -172,6 +177,10 @@ pub fn run(
         inner: &resolver,
         dlls: &dlls,
     };
+    // The title's Bink exports go through the movie skipper when
+    // VICTORY_SKIP_BINK asks for it (bound as before otherwise); beneath
+    // the FidelityFX interposer, which only looks at its own DLL.
+    let with_dlls = victory_hle::modules::bink::SkipMovies { inner: &with_dlls };
     let show = |name: &str, report: BindReport| {
         println!(
             "bound          {name}: {} hle, {} host, {} title, {} missing",
@@ -189,35 +198,51 @@ pub fn run(
     }
     let exe_name = exe.file_name().unwrap_or_default().to_string_lossy();
     show(&exe_name, image.bind_imports(&with_dlls, policy)?);
+    #[cfg(windows)]
     if execute {
-        let size = image.info().size_of_image as usize;
-        // SAFETY: the image stays mapped, and nothing of it has run yet.
-        unsafe { victory_loader::write_sites::apply_asked(&image_name, image.base(), size) };
+        victory_hle::require_unified_memory();
     }
-    // Renderer port #2 (VICTORY_PORT_DESCRIPTORS=1): the title's stores of
+    // Renderer port #2: the title's stores of
     // descriptor records tell the layer their slots.
     #[cfg(windows)]
-    if execute && victory_hle::port_descriptors::on() {
+    if execute {
         use victory_loader::descriptor_sites::{Hooked, SITES, apply};
         let size = image.info().size_of_image as usize;
         // SAFETY: the image stays mapped, nothing of it has run yet, and the
         // marks are a static.
-        let done = unsafe { apply(image.base(), size, victory_hle::port_descriptors::marks_address(), &SITES) };
+        let done = unsafe {
+            apply(
+                image.base(),
+                size,
+                victory_hle::port_descriptors::marks_address(),
+                &SITES,
+            )
+        };
         let patched = done.iter().filter(|d| **d == Hooked::Done).count();
-        println!("renderer port 2: {patched} of {} descriptor record stores of the title patched", SITES.len());
+        println!(
+            "renderer port 2: {patched} of {} descriptor record stores of the title patched",
+            SITES.len()
+        );
         victory_hle::port_descriptors::hooked(image.base(), size, patched);
-        // VICTORY_PORT_COPIES=1: the frame allocator's table copies the six
-        // stores miss (its own memcpy, a 128-byte copy) mark their slots too.
-        // A third fewer records left to the fallback (runs pop-4/pop-5), no
-        // change seen in the picture (POPIN.md): off by default.
-        if std::env::var("VICTORY_PORT_COPIES").is_ok_and(|v| v.trim() == "1") {
-            use victory_loader::descriptor_sites::{TITLE_MEMCPY, apply_copies};
-            let hook = victory_hle::port_descriptors::title_copy_hook(image.base() + TITLE_MEMCPY);
-            // SAFETY: as above; the hook is a function of ours.
-            let done = unsafe { apply_copies(image.base(), size, victory_hle::port_descriptors::marks_address(), hook) };
-            let copies = done.iter().filter(|d| **d == Hooked::Done).count();
-            println!("renderer port 2: {copies} of {} table copies of the title patched", done.len());
-        }
+        // The frame allocator's table copies the six stores miss (its own
+        // memcpy, a 128-byte copy) mark their slots too: a third fewer
+        // records left to the fallback (runs pop-4/pop-5).
+        use victory_loader::descriptor_sites::{TITLE_MEMCPY, apply_copies};
+        let hook = victory_hle::port_descriptors::title_copy_hook(image.base() + TITLE_MEMCPY);
+        // SAFETY: as above; the hook is a function of ours.
+        let done = unsafe {
+            apply_copies(
+                image.base(),
+                size,
+                victory_hle::port_descriptors::marks_address(),
+                hook,
+            )
+        };
+        let copies = done.iter().filter(|d| **d == Hooked::Done).count();
+        println!(
+            "renderer port 2: {copies} of {} table copies of the title patched",
+            done.len()
+        );
     }
     // The frame rate (VICTORY_FRAME_INTERVAL_MS, off without it): our frame
     // clock ticks at that interval (victory-gpu), and the title is given
@@ -239,7 +264,9 @@ pub fn run(
                     title_interval_us(rate, false)
                 );
             }
-            None => println!("frame rate: our clock {ms} ms; the title's own rate (30) left as it is"),
+            None => {
+                println!("frame rate: our clock {ms} ms; the title's own rate (30) left as it is")
+            }
         }
     }
     // The output size and render scale (VICTORY_OUTPUT, VICTORY_RENDER_SCALE,
@@ -263,6 +290,8 @@ pub fn run(
     victory_loader::report_crashes();
     victory_loader::set_before_thread_shutdown(victory_hle::known_pipelines::flush);
     victory_loader::log_crashes_to(temp.with_file_name("crashes.log"));
+    #[cfg(windows)]
+    hang_watch();
     victory_hle::runtime::use_console_timers();
     #[cfg(feature = "diagnostics")]
     diagnostics(&image, &cfg);
@@ -285,6 +314,37 @@ pub fn run(
     victory_hle::known_pipelines::flush();
     println!("title exited with {code}");
     Ok(())
+}
+
+#[cfg(windows)]
+fn hang_watch() {
+    let after = std::env::var("VICTORY_HANG_WATCH_S")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .unwrap_or(10);
+    if after == 0 {
+        return;
+    }
+    let _ = std::thread::Builder::new().name("victory-hang-watch".into()).spawn(move || {
+        let (mut last, mut since, mut dumps) = (0u64, std::time::Instant::now(), 0u32);
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            let frame = victory_hle::frames_begun();
+            if frame != last {
+                (last, since, dumps) = (frame, std::time::Instant::now(), 0);
+                continue;
+            }
+            if frame == 0 {
+                continue;
+            }
+            let stood = since.elapsed().as_secs();
+            if (dumps == 0 && stood >= after) || (dumps == 1 && stood >= 2 * after) {
+                dumps += 1;
+                eprintln!("VIctory: hang watch: no frame begun for {stood} s (frame {frame}); every thread's stack:");
+                victory_loader::dump_stacks();
+            }
+        }
+    });
 }
 
 /// The debugging aids (README): scheduled stack dumps, watched values and
@@ -354,7 +414,11 @@ fn timers(base: usize, size: usize) {
     if std::env::var("VICTORY_TIMER_LOG").ok().as_deref() != Some("1") {
         return;
     }
-    if TIMERS.iter().chain([&FRAME_US, &LIMITER_ON]).any(|&rva| rva + 0x14 > size) {
+    if TIMERS
+        .iter()
+        .chain([&FRAME_US, &LIMITER_ON])
+        .any(|&rva| rva + 0x14 > size)
+    {
         return;
     }
     std::thread::spawn(move || {
@@ -369,7 +433,12 @@ fn timers(base: usize, size: usize) {
                 .iter()
                 .map(|&t| {
                     let step = f32::from_bits(u32_at(t + 0xc));
-                    format!("{} {} {step:.4} {}", u32_at(t), u32_at(t + 4), u32_at(t + 0x10))
+                    format!(
+                        "{} {} {step:.4} {}",
+                        u32_at(t),
+                        u32_at(t + 4),
+                        u32_at(t + 0x10)
+                    )
                 })
                 .collect();
             eprintln!(
@@ -486,6 +555,9 @@ impl LateDlls {
                     inner: &old,
                     dlls: &new,
                 };
+                // As at startup: Bink imports of DLLs loaded later too
+                // (VICTORY_SKIP_BINK; bound as before otherwise).
+                let resolver = victory_hle::modules::bink::SkipMovies { inner: &resolver };
                 for (name, dll) in &new {
                     println!(
                         "title dll      {name} at {:#x} (loaded by the title)",

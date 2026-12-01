@@ -7,17 +7,17 @@ use std::collections::HashMap;
 
 use super::wire::{ALL, Barrier, Cmd, Loc};
 
-pub const COMMON: u32 = 0;
-pub const RENDER_TARGET: u32 = 0x4;
-pub const UNORDERED_ACCESS: u32 = 0x8;
-pub const DEPTH_WRITE: u32 = 0x10;
-pub const COPY_DEST: u32 = 0x400;
-pub const COPY_SOURCE: u32 = 0x800;
-pub const RESOLVE_DEST: u32 = 0x1000;
+pub(crate) const COMMON: u32 = 0;
+pub(crate) const RENDER_TARGET: u32 = 0x4;
+pub(crate) const UNORDERED_ACCESS: u32 = 0x8;
+pub(crate) const DEPTH_WRITE: u32 = 0x10;
+pub(crate) const COPY_DEST: u32 = 0x400;
+pub(crate) const COPY_SOURCE: u32 = 0x800;
+pub(crate) const RESOLVE_DEST: u32 = 0x1000;
 
 /// A change of state a list makes, to apply when it runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Change {
+pub(crate) struct Change {
     pub res: u32,
     pub sub: u32,
     pub after: u32,
@@ -39,7 +39,7 @@ struct One {
 
 /// The states of textures, by id.
 #[derive(Clone, Debug, Default)]
-pub struct States {
+pub(crate) struct States {
     map: HashMap<u32, One>,
     touched: Vec<u32>,
     /// When a placed resource was last the one in use (made, or named by an
@@ -63,7 +63,7 @@ impl States {
     }
 
     /// A placed resource is the one in use now.
-    pub fn in_use(&mut self, res: u32) {
+    pub(crate) fn in_use(&mut self, res: u32) {
         self.clock += 1;
         self.used.insert(res, self.clock);
     }
@@ -131,7 +131,7 @@ impl States {
 }
 
 /// The changes a command makes.
-pub fn changes(cmd: &Cmd, out: &mut Vec<Change>) {
+pub(crate) fn changes(cmd: &Cmd, out: &mut Vec<Change>) {
     let promoted = |res, sub| Change {
         res,
         sub,

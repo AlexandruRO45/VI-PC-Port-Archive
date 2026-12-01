@@ -9,41 +9,42 @@
 //! `xaudio2`, `xstore` stubs.
 
 #[cfg(windows)]
-pub mod apu;
+pub(crate) mod apu;
 pub mod audio;
+pub mod bink;
 pub mod d3d12x;
-pub mod display;
-pub mod dsp;
+pub(crate) mod display;
+pub(crate) mod dsp;
 #[cfg(windows)]
-pub mod dstorage;
+pub(crate) mod dstorage;
 #[cfg(windows)]
 pub mod fidelityfx;
 #[cfg(windows)]
 pub mod files;
-pub mod gameinput;
-pub mod kernel;
+pub(crate) mod gameinput;
+pub(crate) mod kernel;
 #[cfg(windows)]
 pub mod lifecycle;
 #[cfg(windows)]
-pub mod media;
+pub(crate) mod media;
 #[cfg(windows)]
-pub mod net;
-pub mod rpcrt4;
-pub mod speech;
-pub mod storage;
-pub mod xasync;
-pub mod xg;
-pub mod xgame;
-pub mod xgameruntime;
-pub mod xgamesave;
-pub mod xgameui;
+pub(crate) mod net;
+pub(crate) mod rpcrt4;
+pub(crate) mod speech;
+pub(crate) mod storage;
+pub(crate) mod xasync;
+pub(crate) mod xg;
+pub(crate) mod xgame;
+pub(crate) mod xgameruntime;
+pub(crate) mod xgamesave;
+pub(crate) mod xgameui;
 #[cfg(windows)]
-pub mod xmem;
-pub mod xnetworking;
-pub mod xpackage;
-pub mod xstore;
-pub mod xsystem;
-pub mod xuser;
+pub(crate) mod xmem;
+pub(crate) mod xnetworking;
+pub(crate) mod xpackage;
+pub(crate) mod xstore;
+pub(crate) mod xsystem;
+pub(crate) mod xuser;
 
 use crate::HleModule;
 

@@ -1,15 +1,13 @@
-//! Textures shaders write that the title's own code then reads on the CPU.
-//! On the console the CPU and the GPU share memory, so what a compute pass
-//! stores into a texture is in title memory for the CPU to read. Here it stays
-//! in the texture's host copy. The title's ocean is one: its wave passes write
-//! a 256x256 height map (R32_FLOAT) and a displacement map (R32G32_FLOAT), and
+//! Textures shaders write that the title's own code then reads on the CPU. On
+//! the console the CPU and the GPU share memory, so what a compute pass stores
+//! into a texture is in title memory for the CPU to read. Here it stays in the
+//! texture's host copy. The title's ocean is one: its wave passes write a
+//! 256x256 height map (R32_FLOAT) and a displacement map (R32G32_FLOAT), and
 //! its CPU code samples both, which is what boats float on; it read memory
-//! nothing had written (run rw1, `VICTORY_READ_WATCH=1`: about 30 places in
-//! the title read those two kinds), and boats sank.
+//! nothing had written, and boats sank.
 //!
-//! For textures of the kinds in `VICTORY_TEXTURE_BACK` (comma-separated
-//! `<width>x<height>f<format>`; unset or `1`: the four water formats found by
-//! the upstream trace; `0`: none), a list in which shaders write one copies it
+//! For textures of the four water formats found by the upstream trace
+//! ([`kinds`]), a list in which shaders write one copies it
 //! into a read-back buffer of ours when it closes, and once the list has run
 //! the texels are tiled into the texture's title memory in the console's
 //! layout, as the console's GPU would have left them.
@@ -31,10 +29,7 @@ fn kinds() -> &'static [(u64, u32, u32)] {
     static KINDS: OnceLock<Vec<(u64, u32, u32)>> = OnceLock::new();
     KINDS.get_or_init(|| {
         const DEFAULT: &str = "256x256f41,256x256f16,64x64f16,128x128f36";
-        let list = match std::env::var("VICTORY_TEXTURE_BACK").as_deref() {
-            Ok("1") | Err(_) => DEFAULT.to_owned(),
-            Ok(spec) => spec.to_owned(),
-        };
+        let list = DEFAULT.to_owned();
         let kinds: Vec<(u64, u32, u32)> = list
             .split(',')
             .filter_map(|k| {
@@ -44,7 +39,10 @@ fn kinds() -> &'static [(u64, u32, u32)] {
             })
             .collect();
         if !kinds.is_empty() {
-            tracing::info!(?kinds, "textures of these kinds that shaders write are copied back into title memory (VICTORY_TEXTURE_BACK)");
+            tracing::info!(
+                ?kinds,
+                "textures of these kinds that shaders write are copied back into title memory"
+            );
         }
         kinds
     })
@@ -53,8 +51,7 @@ fn kinds() -> &'static [(u64, u32, u32)] {
 /// Whether title texture `resource` is of a kind copied back.
 pub(crate) fn wanted(resource: This) -> bool {
     let kinds = kinds();
-    !kinds.is_empty()
-        && crate::resource::texture_kind(resource).is_some_and(|k| kinds.contains(&k))
+    !kinds.is_empty() && crate::resource::texture_kind(resource).is_some_and(|k| kinds.contains(&k))
 }
 
 /// An outstanding write to a specific allocation. Mapping and resource
@@ -77,11 +74,13 @@ struct Pool {
     bytes: u64,
 }
 
-static POOL: Mutex<Pool> = Mutex::new(Pool { by_size: std::collections::BTreeMap::new(), bytes: 0 });
+static POOL: Mutex<Pool> = Mutex::new(Pool {
+    by_size: std::collections::BTreeMap::new(),
+    bytes: 0,
+});
 
 fn pooled(size: u64) -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    (1..=1 << 20).contains(&size) && *ON.get_or_init(|| crate::switch::on("VICTORY_RECYCLE_READBACK"))
+    (1..=1 << 20).contains(&size)
 }
 
 fn ready_buffer(size: u64) -> Option<ID3D12Resource> {
@@ -114,7 +113,13 @@ static WAITING: Mutex<Vec<Back>> = Mutex::new(Vec::new());
 static WAITS: AtomicBool = AtomicBool::new(false);
 
 fn track(owner: usize, at: usize, end: usize) -> Arc<Ticket> {
-    let ticket = Arc::new(Ticket { owner, at, end, valid: AtomicBool::new(true), busy: Mutex::new(()) });
+    let ticket = Arc::new(Ticket {
+        owner,
+        at,
+        end,
+        valid: AtomicBool::new(true),
+        busy: Mutex::new(()),
+    });
     let mut tickets = TICKETS.lock().unwrap_or_else(|e| e.into_inner());
     tickets.retain(|weak| weak.strong_count() != 0);
     tickets.push(Arc::downgrade(&ticket));
@@ -130,7 +135,9 @@ fn invalidate(matches: impl Fn(usize, usize, usize) -> bool) {
         let mut tickets = TICKETS.lock().unwrap_or_else(|e| e.into_inner());
         let mut hit = Vec::new();
         tickets.retain(|weak| {
-            let Some(ticket) = weak.upgrade() else { return false };
+            let Some(ticket) = weak.upgrade() else {
+                return false;
+            };
             if matches(ticket.owner, ticket.at, ticket.end) {
                 ticket.valid.store(false, Ordering::Release);
                 hit.push(ticket);
@@ -139,7 +146,9 @@ fn invalidate(matches: impl Fn(usize, usize, usize) -> bool) {
         });
         hit
     };
-    KEPT.lock().unwrap_or_else(|e| e.into_inner()).retain(|((owner, at, end), _)| !matches(*owner, *at, *end));
+    KEPT.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|((owner, at, end), _)| !matches(*owner, *at, *end));
     for ticket in hit {
         drop(ticket.busy.lock().unwrap_or_else(|e| e.into_inner()));
     }
@@ -171,10 +180,16 @@ impl Target {
         let (layout, at, size) = crate::resource::title_texture(resource)?;
         let end = at.checked_add(size).filter(|&end| at != 0 && end > at)?;
         let ticket = track(resource as usize, at, end);
-        Some(Self { copy, layout, ticket })
+        Some(Self {
+            copy,
+            layout,
+            ticket,
+        })
     }
 
-    pub(crate) fn owner(&self) -> usize { self.ticket.owner }
+    pub(crate) fn owner(&self) -> usize {
+        self.ticket.owner
+    }
 }
 
 /// The readback resources and the allocation the pixels belong to.
@@ -237,18 +252,30 @@ pub(crate) fn record(list: &ID3D12GraphicsCommandList, target: Target) -> Option
             // SAFETY: a borrowed pointer the location never releases.
             pResource: unsafe { std::mem::transmute_copy(&buffer) },
             Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
-            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { PlacedFootprint: *footprint },
+            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+                PlacedFootprint: *footprint,
+            },
         };
         let from = D3D12_TEXTURE_COPY_LOCATION {
             // SAFETY: as above.
             pResource: unsafe { std::mem::transmute_copy(texture) },
             Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
-            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: i as u32 },
+            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+                SubresourceIndex: i as u32,
+            },
         };
         // SAFETY: an open list; the texture is in the copy-source state.
         unsafe { list.CopyTextureRegion(&to, 0, 0, 0, &from, None) };
     }
-    Some(Back { buffer, size: total, footprints, rows, mips, layout: target.layout, ticket: target.ticket })
+    Some(Back {
+        buffer,
+        size: total,
+        footprints,
+        rows,
+        mips,
+        layout: target.layout,
+        ticket: target.ticket,
+    })
 }
 
 impl Back {
@@ -275,17 +302,9 @@ pub(crate) fn land(backs: Vec<Back>) {
 }
 
 pub(crate) fn flush() {
-    static LEFT: AtomicU64 = AtomicU64::new(0);
     if !WAITS.load(Ordering::Acquire) {
         return;
     }
-    let Some(_mapping) = crate::watch::title_memory_reading_now() else {
-        let left = LEFT.fetch_add(1, Ordering::Relaxed) + 1;
-        if left.is_power_of_two() {
-            tracing::info!(left, "texture readbacks left for the next landing while title memory is remapped");
-        }
-        return;
-    };
     let backs = {
         let mut waiting = WAITING.lock().unwrap_or_else(|e| e.into_inner());
         WAITS.store(false, Ordering::Release);
@@ -305,7 +324,10 @@ fn put(back: &Back) {
     if !back.ticket.valid.load(Ordering::Acquire) {
         let skipped = STALE.fetch_add(1, Ordering::Relaxed) + 1;
         if skipped.is_power_of_two() {
-            tracing::info!(skipped, "skipping texture readbacks whose title allocation changed");
+            tracing::info!(
+                skipped,
+                "skipping texture readbacks whose title allocation changed"
+            );
         }
         return;
     }
@@ -314,7 +336,9 @@ fn put(back: &Back) {
     let key = back.key();
     let kept = {
         let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
-        kept.iter().position(|(k, bytes)| *k == key && bytes.len() == size).map(|i| kept.swap_remove(i).1)
+        kept.iter()
+            .position(|(k, bytes)| *k == key && bytes.len() == size)
+            .map(|i| kept.swap_remove(i).1)
     };
     let mut tiled = match kept {
         Some(tiled) => tiled,
@@ -339,14 +363,29 @@ fn put(back: &Back) {
         let pitch = f.RowPitch as usize;
         let len = pitch * rows as usize * f.Depth as usize;
         // SAFETY: the subresource's part of the mapped buffer.
-        let linear = unsafe { std::slice::from_raw_parts(data.cast::<u8>().add(footprint.Offset as usize), len) };
-        if let Err(e) = back.layout.tile(&mut tiled, mip, slice, linear, pitch, pitch * rows as usize) {
+        let linear = unsafe {
+            std::slice::from_raw_parts(data.cast::<u8>().add(footprint.Offset as usize), len)
+        };
+        if let Err(e) =
+            back.layout
+                .tile(&mut tiled, mip, slice, linear, pitch, pitch * rows as usize)
+        {
             // Counted, not said once: a texture that never lands is one the
             // title's CPU keeps reading stale, every list that writes it.
             let failed = UNTILED.fetch_add(1, Ordering::Relaxed) + 1;
             if failed.is_power_of_two() {
                 let d = &back.layout.desc;
-                tracing::warn!(?e, failed, mip, slice, swizzle = d.swizzle.0, width = d.width, height = d.height, element_bytes = d.element_bytes, "a texture copied back could not be tiled; title memory keeps what it had");
+                tracing::warn!(
+                    ?e,
+                    failed,
+                    mip,
+                    slice,
+                    swizzle = d.swizzle.0,
+                    width = d.width,
+                    height = d.height,
+                    element_bytes = d.element_bytes,
+                    "a texture copied back could not be tiled; title memory keeps what it had"
+                );
             }
             // SAFETY: mapped above.
             unsafe { back.buffer.Unmap(0, None) };
@@ -357,14 +396,21 @@ fn put(back: &Back) {
     unsafe { back.buffer.Unmap(0, None) };
     crate::host::copy_mapped(at as *mut u8, tiled.as_ptr(), size, true);
     if back.ticket.valid.load(Ordering::Acquire) {
-        KEPT.lock().unwrap_or_else(|e| e.into_inner()).push((key, tiled));
+        KEPT.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((key, tiled));
     }
     let copied = COPIED.fetch_add(1, Ordering::Relaxed) + 1;
     if copied == 1 || copied.is_multiple_of(128) {
-        tracing::info!(copied, bytes = size, swizzle = back.layout.desc.swizzle.0, not_tiled = UNTILED.load(Ordering::Relaxed), "texture readback landed");
+        tracing::info!(
+            copied,
+            bytes = size,
+            swizzle = back.layout.desc.swizzle.0,
+            not_tiled = UNTILED.load(Ordering::Relaxed),
+            "texture readback landed"
+        );
     }
 }
-
 
 #[cfg(test)]
 mod tests {

@@ -1,6 +1,4 @@
-//! Renderer port #7: the submitting lane's last waits
-//! (`VICTORY_PORT_JOURNAL=1`, off by default; the switch is
-//! [`crate::watch::port_journal`]).
+//! Renderer port #7: the submitting lane's last waits.
 //!
 //! What the lane ("victory-submit", `crate::queue`'s line) waited for most
 //! with ports 1, 2, 5 and 6 on (runs guard-4, guard-6, merge-4): the heaps'
@@ -34,11 +32,6 @@
 
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
-/// Whether the switch is on (`crate::watch::port_journal`).
-pub(crate) fn on() -> bool {
-    crate::watch::port_journal()
-}
-
 // ---------------------------------------------------------------------------
 // The heaps' records: rounds asked for at the title's submit.
 
@@ -49,7 +42,11 @@ pub(crate) fn on() -> bool {
 /// yet (`asked >= done + 2`: the one before it is not done) begins after
 /// now; with `asked == done + 1` round `asked` may be running already.
 pub(crate) fn round_after(asked: u64, done: u64) -> (u64, bool) {
-    if asked >= done + 2 { (asked, false) } else { (asked + 1, true) }
+    if asked >= done + 2 {
+        (asked, false)
+    } else {
+        (asked + 1, true)
+    }
 }
 
 thread_local! {
@@ -85,9 +82,6 @@ pub(crate) fn prep_wrote() {
 /// The round the submission about to be prepared needs ([`mark`], at least
 /// [`PREP_FLOOR`]); 0 if none is known (or the switch is off).
 pub(crate) fn needed() -> u64 {
-    if !on() {
-        return 0;
-    }
     match mark() {
         0 => {
             STATS[NO_MARK].fetch_add(1, Relaxed);
@@ -103,54 +97,35 @@ pub(crate) fn needed() -> u64 {
 /// Since the last frame line: rounds of the heaps' records asked for at a
 /// submit; submissions that waited for a round asked earlier; preparings
 /// that wrote a heap's memory (or may have); nanoseconds the lane waited for
-/// the heaps' records, and how many times, with the switch and without.
+/// the heaps' records, and how many times.
 /// Also preparings with no mark (a round asked then, as before) and those
 /// whose round had to be asked for at the preparing (a wait's floor or our
 /// own writes asked for a later one).
-pub(crate) static STATS: [AtomicU64; 9] = [const { AtomicU64::new(0) }; 9];
+pub(crate) static STATS: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
 pub(crate) const ROUNDS_ASKED: usize = 0;
 pub(crate) const EARLY_ROUNDS: usize = 1;
 const PREP_WRITES: usize = 2;
-const HEAPS_NS_ON: usize = 3;
-const HEAPS_NS_OFF: usize = 4;
-const HEAPS_ON: usize = 5;
-const HEAPS_OFF: usize = 6;
-const NO_MARK: usize = 7;
-pub(crate) const LATE_ROUNDS: usize = 8;
+const HEAPS_NS: usize = 3;
+const HEAPS: usize = 4;
+const NO_MARK: usize = 5;
+pub(crate) const LATE_ROUNDS: usize = 6;
 
-/// The lane waited `ns` for the heaps' records; `on`: with the switch.
-pub(crate) fn heaps_waited(ns: u64, on: bool) {
-    let (time, count) = if on { (HEAPS_NS_ON, HEAPS_ON) } else { (HEAPS_NS_OFF, HEAPS_OFF) };
-    STATS[time].fetch_add(ns, Relaxed);
-    STATS[count].fetch_add(1, Relaxed);
-}
-
-/// Whether the switch is on, or changes in this run (`VICTORY_AB`).
-fn named() -> bool {
-    #[cfg(feature = "diagnostics")]
-    if crate::ab::bit("VICTORY_PORT_JOURNAL").is_some() {
-        return true;
-    }
-    on()
+/// The lane waited `ns` for the heaps' records.
+pub(crate) fn heaps_waited(ns: u64) {
+    STATS[HEAPS_NS].fetch_add(ns, Relaxed);
+    STATS[HEAPS].fetch_add(1, Relaxed);
 }
 
 /// Renderer port #7's line of the frame lines, per frame.
 pub(crate) fn line(frames: f64) {
     let s: Vec<f64> = STATS.iter().map(|s| s.swap(0, Relaxed) as f64).collect();
     let journal = crate::watch::port_journal_counts();
-    if !named() {
-        return;
-    }
     let f = frames.max(1.0);
-    // The heaps' wait per frame, with the switch and without (an A/B line
-    // covers both).
-    let (on_ms, off_ms) = (s[HEAPS_NS_ON] / 1e6 / f, s[HEAPS_NS_OFF] / 1e6 / f);
+    let wait_ms = s[HEAPS_NS] / 1e6 / f;
     tracing::info!(
-        "renderer port 7 (VICTORY_PORT_JOURNAL=1) per frame: heaps' records: the lane waited {on_ms:.2} ms ({:.1} preparings) with \
-         the switch, {off_ms:.2} ms ({:.1}) without; {:.1} rounds asked for at the title's submit, {:.1} preparings found theirs \
+        "renderer port 7 per frame: heaps' records: the lane waited {wait_ms:.2} ms ({:.1} preparings); {:.1} rounds asked for at the title's submit, {:.1} preparings found theirs \
          asked earlier, {:.1} asked it at the preparing, {:.1} had no mark; {:.1} preparings wrote a heap's memory; journal: {}",
-        s[HEAPS_ON] / f,
-        s[HEAPS_OFF] / f,
+        s[HEAPS] / f,
         s[ROUNDS_ASKED] / f,
         s[EARLY_ROUNDS] / f,
         s[LATE_ROUNDS] / f,
@@ -217,7 +192,10 @@ mod tests {
         }
         for (call, round) in given {
             if let Some(&at) = began.get(&round) {
-                assert!(at > call, "round {round} began at {at}, before the call at {call}");
+                assert!(
+                    at > call,
+                    "round {round} began at {at}, before the call at {call}"
+                );
             }
         }
     }

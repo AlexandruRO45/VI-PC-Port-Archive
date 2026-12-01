@@ -28,8 +28,18 @@ fn probe() -> Option<&'static Probe> {
     PROBE
         .get_or_init(|| {
             let dir = PathBuf::from(std::env::var_os("VICTORY_PROBE").filter(|v| !v.is_empty())?);
-            let number = |name: &str, or: u64| std::env::var(name).ok().and_then(|v| v.trim().parse().ok()).unwrap_or(or);
-            let shaders = std::env::var("VICTORY_PROBE_SHADERS").unwrap_or_default().split(',').filter(|w| !w.is_empty()).map(str::to_owned).collect();
+            let number = |name: &str, or: u64| {
+                std::env::var(name)
+                    .ok()
+                    .and_then(|v| v.trim().parse().ok())
+                    .unwrap_or(or)
+            };
+            let shaders = std::env::var("VICTORY_PROBE_SHADERS")
+                .unwrap_or_default()
+                .split(',')
+                .filter(|w| !w.is_empty())
+                .map(str::to_owned)
+                .collect();
             let _ = std::fs::create_dir_all(&dir);
             let text = std::fs::File::create(dir.join("probe.txt")).ok();
             Some(Probe {
@@ -48,7 +58,9 @@ fn probe() -> Option<&'static Probe> {
 
 pub(crate) fn wanted(hash: &str) -> Option<(u64, bool)> {
     let p = probe()?;
-    if !p.shaders.iter().any(|w| hash.starts_with(w.as_str())) || crate::host::now_ms() < p.at * 1000 {
+    if !p.shaders.iter().any(|w| hash.starts_with(w.as_str()))
+        || crate::host::now_ms() < p.at * 1000
+    {
         return None;
     }
     let frame = crate::frame::current();
@@ -87,37 +99,52 @@ pub(crate) fn snap(list: &HostList, seq: u64, tag: &'static str, ranges: &[(u64,
             continue;
         }
         done.push((start, len));
-        let source = if crate::records::on() {
-            crate::um::mirror_at(start, len)
-        } else {
-            crate::shadow::find(start, len).map(|s| (s.buffer.clone(), s.offset(start)))
-        };
+        let source = crate::um::mirror_at(start, len);
         let Some((source, offset)) = source else {
             note(&format!("{seq} {tag} {start:#x} {len:#x} no host buffer"));
             continue;
         };
-        let heap = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_READBACK, ..Default::default() };
+        let heap = D3D12_HEAP_PROPERTIES {
+            Type: D3D12_HEAP_TYPE_READBACK,
+            ..Default::default()
+        };
         let desc = D3D12_RESOURCE_DESC {
             Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
             Width: len,
             Height: 1,
             DepthOrArraySize: 1,
             MipLevels: 1,
-            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
             Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
             ..Default::default()
         };
         let mut back: Option<ID3D12Resource> = None;
-        let made = unsafe { host.device.CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COPY_DEST, None, &mut back) };
+        let made = unsafe {
+            host.device.CreateCommittedResource(
+                &heap,
+                D3D12_HEAP_FLAG_NONE,
+                &desc,
+                D3D12_RESOURCE_STATE_COPY_DEST,
+                None,
+                &mut back,
+            )
+        };
         let Some(back) = back.filter(|_| made.is_ok()) else {
-            note(&format!("{seq} {tag} {start:#x} {len:#x} no read-back buffer"));
+            note(&format!(
+                "{seq} {tag} {start:#x} {len:#x} no read-back buffer"
+            ));
             continue;
         };
         let barrier = D3D12_RESOURCE_BARRIER {
             Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
             Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
             Anonymous: D3D12_RESOURCE_BARRIER_0 {
-                UAV: std::mem::ManuallyDrop::new(D3D12_RESOURCE_UAV_BARRIER { pResource: std::mem::ManuallyDrop::new(None) }),
+                UAV: std::mem::ManuallyDrop::new(D3D12_RESOURCE_UAV_BARRIER {
+                    pResource: std::mem::ManuallyDrop::new(None),
+                }),
             },
         };
         unsafe {
@@ -125,7 +152,9 @@ pub(crate) fn snap(list: &HostList, seq: u64, tag: &'static str, ranges: &[(u64,
             list.list.CopyBufferRegion(&back, 0, &source, offset, len);
         }
         let path = p.dir.join(format!("{seq:05}-{tag}-{start:x}-{len:x}.bin"));
-        let cpu = p.dir.join(format!("{seq:05}-{tag}cpu-{start:x}-{len:x}.bin"));
+        let cpu = p
+            .dir
+            .join(format!("{seq:05}-{tag}cpu-{start:x}-{len:x}.bin"));
         let small = len <= 1 << 16;
         if small {
             // What title memory holds now, when the list is recorded: against
@@ -139,7 +168,10 @@ pub(crate) fn snap(list: &HostList, seq: u64, tag: &'static str, ranges: &[(u64,
             let mut data = std::ptr::null_mut();
             unsafe {
                 if back.Map(0, None, Some(&mut data)).is_ok() {
-                    let _ = std::fs::write(&path, std::slice::from_raw_parts(data.cast::<u8>(), len as usize));
+                    let _ = std::fs::write(
+                        &path,
+                        std::slice::from_raw_parts(data.cast::<u8>(), len as usize),
+                    );
                     back.Unmap(0, None);
                 }
             }

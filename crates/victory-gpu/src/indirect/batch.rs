@@ -277,9 +277,17 @@ impl Table {
         {
             self.times[i as usize] += 1;
             // SAFETY: the job's own word of the table ([`Table::new`]).
-            unsafe { table.add(4 + 4 * i as usize).write_volatile(job(source, kind, self.times[i as usize])) };
+            unsafe {
+                table.add(4 + 4 * i as usize).write_volatile(job(
+                    source,
+                    kind,
+                    self.times[i as usize],
+                ))
+            };
             #[cfg(feature = "diagnostics")]
-            { self.meshes += u32::from(kind == 10); }
+            {
+                self.meshes += u32::from(kind == 10);
+            }
             return Some(place(i));
         }
         let i = self.times.len() as u32;
@@ -301,7 +309,9 @@ impl Table {
             table.write_volatile(i + 1);
         }
         #[cfg(feature = "diagnostics")]
-        { self.meshes += u32::from(kind == 10); }
+        {
+            self.meshes += u32::from(kind == 10);
+        }
         Some(place(i))
     }
 }
@@ -319,7 +329,16 @@ pub(super) fn record(
     sources: [u64; SOURCES],
     jobs: u64,
 ) {
-    record_sized(c, l, dst.0, Around::States(dst.1), budget, sources, jobs, None)
+    record_sized(
+        c,
+        l,
+        dst.0,
+        Around::States(dst.1),
+        budget,
+        sources,
+        jobs,
+        None,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -377,7 +396,8 @@ pub(super) fn record_sized(
 }
 
 #[cfg(feature = "diagnostics")]
-static WORK: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
+static WORK: [std::sync::atomic::AtomicU64; 3] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 3];
 
 #[cfg(feature = "diagnostics")]
 impl Table {
@@ -401,9 +421,13 @@ impl Drop for Table {
 
 #[cfg(feature = "diagnostics")]
 pub(crate) fn line(frames: f64) {
-    let [batches, groups, meshes] = WORK.each_ref().map(|c| c.swap(0, std::sync::atomic::Ordering::Relaxed) as f64 / frames);
+    let [batches, groups, meshes] = WORK
+        .each_ref()
+        .map(|c| c.swap(0, std::sync::atomic::Ordering::Relaxed) as f64 / frames);
     if batches > 0.0 {
         let reserve = batches * f64::from(JOBS.div_ceil(64));
-        tracing::info!("sized indirect batches per frame: {batches:.1} passes, {groups:.1} of {reserve:.1} GPU groups, {meshes:.1} mesh draws");
+        tracing::info!(
+            "sized indirect batches per frame: {batches:.1} passes, {groups:.1} of {reserve:.1} GPU groups, {meshes:.1} mesh draws"
+        );
     }
 }

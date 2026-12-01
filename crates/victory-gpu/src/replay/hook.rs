@@ -131,6 +131,26 @@ pub(super) unsafe fn install(
     true
 }
 
+/// Around a call the system checks the object's own table in (it tells its
+/// lists from other objects by it, and takes one with another table for
+/// none): the object points at its own table, and what is answered is
+/// where it pointed, to be written back after the call. `None` if it has
+/// no shim.
+///
+/// # Safety
+/// `this` is a live COM object no other thread calls meanwhile.
+pub(super) unsafe fn bare(this: *mut c_void) -> Option<usize> {
+    // SAFETY: the caller's.
+    unsafe {
+        if !ours(this) {
+            return None;
+        }
+        let before = table(this);
+        this.cast::<usize>().write((*shim(this)).orig as usize);
+        Some(before)
+    }
+}
+
 /// The table the object points at.
 ///
 /// # Safety
@@ -195,7 +215,7 @@ pub(super) unsafe fn remove(this: *mut c_void) {
     }
 }
 
-/// Classes of [`uncounted`] calls.
+/// Classes of calls.
 pub(super) const LIST: usize = 0;
 pub(super) const DEVICE: usize = 1;
 pub(super) const QUEUE: usize = 2;

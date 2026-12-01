@@ -9,10 +9,10 @@
 use std::path::{Component, Path, PathBuf};
 
 /// Marker file at the root of the source tree.
-pub const ROOT_MARKER: &str = ".victory-root";
+pub(crate) const ROOT_MARKER: &str = ".victory-root";
 
 /// The one git-ignored folder of a source tree that may hold game-derived data.
-pub const LOCAL_DIR: &str = "local";
+pub(crate) const LOCAL_DIR: &str = "local";
 
 /// The source tree this binary was compiled from.
 fn compiled_workspace_root() -> PathBuf {
@@ -57,8 +57,7 @@ pub fn ensure_outside_repo(path: &Path) -> Result<(), PolicyError> {
     }
 
     for ancestor in resolved.ancestors() {
-        if ancestor.join(ROOT_MARKER).is_file() && !resolved.starts_with(ancestor.join(LOCAL_DIR))
-        {
+        if ancestor.join(ROOT_MARKER).is_file() && !resolved.starts_with(ancestor.join(LOCAL_DIR)) {
             return Err(PolicyError::InsideRepo {
                 path: path.to_path_buf(),
                 root: ancestor.to_path_buf(),

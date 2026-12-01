@@ -104,22 +104,19 @@ extern "system" fn set_event_on_completion(this: This, value: u64, event: *mut c
     #[cfg(all(windows, feature = "diagnostics"))]
     crate::timeline::told("an event asked for", this as usize, value);
     if event.is_null() {
-        // With submissions sent to the card and not waited for
-        // (`crate::host::late`) the signal may be behind them: they are
-        // settled, which sets it.
+        // The signal may be behind submissions on the card
+        // (`crate::host::Flight`): they are settled, which sets it.
         #[cfg(windows)]
-        if crate::host::late() {
+        {
             drop(waiters);
             crate::queue::before_sync();
             crate::host::settle_for_fence();
             if fence.value.load(Ordering::Acquire) >= value {
                 return S_OK;
             }
-            tracing::warn!(value, "blocking fence wait not implemented");
-            return E_NOTIMPL;
         }
-        // shortcut: a null event means "block until reached"; nothing can
-        // reach it while no GPU work runs, so fail instead of hanging.
+        // shortcut: a null event means "block until reached"; what could
+        // reach it has run, so fail instead of hanging.
         tracing::warn!(value, "blocking fence wait not implemented");
         return E_NOTIMPL;
     }
@@ -144,9 +141,9 @@ pub(crate) fn set(this: This, value: u64) {
 pub(crate) extern "system" fn signal(this: This, value: u64) -> HRESULT {
     let _called = crate::timeline::span("a fence set");
     set(this, value);
-    // A queue may have waited for it: what it held runs now.
+    // A queue may stand at it in the line.
     #[cfg(windows)]
-    crate::queue::release_held(false);
+    crate::queue::line_moved();
     S_OK
 }
 

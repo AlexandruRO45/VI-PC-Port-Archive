@@ -14,7 +14,7 @@ use super::xgameruntime::{
 use super::xpackage;
 use crate::runtime;
 
-pub const PROVIDER: Guid = Guid::new(
+pub(crate) const PROVIDER: Guid = Guid::new(
     0x0dd1_12ac,
     0x7c24,
     0x448c,
@@ -22,28 +22,28 @@ pub const PROVIDER: Guid = Guid::new(
 );
 /// As the title (2026) asks for it; every slot it calls takes
 /// the public API's arguments in the 2020 order.
-pub const IID_2026: Guid = Guid::new(
+pub(crate) const IID_2026: Guid = Guid::new(
     0xb09d_803c,
     0x2414,
     0x4a05,
     [0x82, 0xc6, 0x66, 0xdf, 0xdc, 0x9e, 0x9a, 0x44],
 );
 /// The same table extended by durables licensing (0x238, 0x240).
-pub const DURABLES_IID: Guid = Guid::new(
+pub(crate) const DURABLES_IID: Guid = Guid::new(
     0x2d42_fea5,
     0xe71d,
     0x4b76,
     [0x97, 0xcd, 0xc5, 0x0a, 0xfb, 0xb3, 0xae, 0x5d],
 );
 
-pub static OBJECT: Object = Object::new("store", &VTABLE);
-pub const INTERFACES: &[Interface] = &[
+pub(crate) static OBJECT: Object = Object::new("store", &VTABLE);
+pub(crate) const INTERFACES: &[Interface] = &[
     (PROVIDER, IID_2026, &OBJECT),
     (PROVIDER, DURABLES_IID, &OBJECT),
 ];
 
 /// The documented "failed to communicate with the store network".
-pub const NETWORK_ERROR: HRESULT = 0x8924_5301_u32 as i32;
+pub(crate) const NETWORK_ERROR: HRESULT = 0x8924_5301_u32 as i32;
 
 type This = *const Object;
 type Handle = *const c_void;
@@ -164,7 +164,7 @@ extern "system" fn is_license_valid(_: This, license: Handle) -> bool {
 /// The game licence, as the public API lays it out.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
-pub struct GameLicense {
+pub(crate) struct GameLicense {
     pub sku_store_id: [u8; 18],
     pub is_active: bool,
     pub is_trial_owned_by_this_user: bool,

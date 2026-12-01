@@ -19,17 +19,15 @@ impl FourCC {
     pub const DXIL: FourCC = FourCC(*b"DXIL");
     /// Native code another compiler made, in place of `DXIL` (VIctory upstream 0b35b7f).
     pub const ACCC: FourCC = FourCC(*b"ACCC");
-    pub const STAT: FourCC = FourCC(*b"STAT");
-    pub const RTS0: FourCC = FourCC(*b"RTS0");
-    pub const PSV0: FourCC = FourCC(*b"PSV0");
-    pub const ISG1: FourCC = FourCC(*b"ISG1");
-    pub const OSG1: FourCC = FourCC(*b"OSG1");
+    pub(crate) const PSV0: FourCC = FourCC(*b"PSV0");
+    pub(crate) const ISG1: FourCC = FourCC(*b"ISG1");
+    pub(crate) const OSG1: FourCC = FourCC(*b"OSG1");
     /// Per-primitive outputs of a mesh shader.
-    pub const PSG1: FourCC = FourCC(*b"PSG1");
-    pub const SFI0: FourCC = FourCC(*b"SFI0");
-    pub const HASH: FourCC = FourCC(*b"HASH");
-    pub const ILDB: FourCC = FourCC(*b"ILDB");
-    pub const ILDN: FourCC = FourCC(*b"ILDN");
+    pub(crate) const PSG1: FourCC = FourCC(*b"PSG1");
+    #[cfg(test)]
+    pub(crate) const SFI0: FourCC = FourCC(*b"SFI0");
+    #[cfg(test)]
+    pub(crate) const HASH: FourCC = FourCC(*b"HASH");
 }
 
 impl std::fmt::Debug for FourCC {
@@ -134,8 +132,8 @@ pub(crate) fn u64_at(data: &[u8], at: usize) -> Result<u64, ShaderError> {
         .ok_or(ShaderError::Malformed("truncated"))
 }
 
-/// Builds a container from parts (test helper).
-#[cfg(test)]
+/// Builds a container from parts, its digest zero (tests, and the 0x1c8 stages'
+/// containers, [`crate::emit::graphics_container`], which write their own digest).
 pub fn build(parts: &[(FourCC, &[u8])]) -> Vec<u8> {
     let table = HEADER_SIZE + 4 * parts.len();
     let total = table + parts.iter().map(|(_, d)| 8 + d.len()).sum::<usize>();

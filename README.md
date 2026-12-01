@@ -64,18 +64,26 @@ You can override settings directly when calling `./play-best.sh` or `./run.sh`:
 
 | Setting | Effect |
 |---------|--------|
-| `RT=1` (`VICTORY_BVH_BUILDER=1`) | Enable ray tracing |
+| `RT=1` (`VICTORY_BVH_BUILDER=1`) | Enable ray tracing (`VICTORY_BVH_BUILDER=0` disables it) |
+| `VICTORY_BVH_HARDWARE=0` | Ray tracing without the card's own node test |
 | `CONSOLE=series-s` | Series S profile (default in `play-best.sh`: `series-x`) |
-| `OUT=3840x2160` | 4K FSR output (default in `play-best.sh`: `2560x1440`) |
-| `FSR=0` | Disable FSR 4 upscaler |
+| `OUT=3840x2160` (`VICTORY_OUTPUT`) | FSR output / render size (default in `play-best.sh`: `2560x1440`) |
+| `VICTORY_FULLSCREEN=1` | Borderless full screen |
+| `VICTORY_FULLSCREEN_RES=2560x1440` | Full screen size, if not the screen's |
+| `FSR=0` (`VICTORY_FSR_4K=performance`) | Disable/configure FSR 4 upscaler |
 | `ROOM=75` | Lower texture VRAM budget percent (default in `play-best.sh`: `85`) |
+| `VICTORY_PAGES=0` | Title memory stays where it starts, RAM or card |
+| `VICTORY_SKIP_BINK=1` | Skip the title's movies that play once (logos, intro); `all` skips the looping menu backgrounds too (they stay dark). Off by default |
 | `GAMESCOPE=0` | Run without `gamescope` |
 | `SAFE=1` (`./run.sh play SAFE=1`) | Without the newer, faster paths |
 | `MUTE=1` (`./run.sh play MUTE=1`) | No sound |
 
 ## Patches
 
-`patches/` holds what changes in Mesa, vkd3d-proton and Wine. Edit under `deps/<name>`, rebuild with `./setup.sh <name>`, save with `tools/patch.sh <name>`.
+`patches/` holds what changes in Mesa, vkd3d-proton and Wine
+(`<name>.<submodule>.patch`: in a submodule of it). Edit under
+`deps/<name>`, rebuild with `./setup.sh <name>`, save with
+`tools/patch.sh <name>`.
 
 ## Credits
 
@@ -90,8 +98,8 @@ through [avatarmanz](https://github.com/avatarmanz/VIctory-7900XTX),
 [myokex](https://github.com/myokex/victory-amd),
 [triippywhale](https://github.com/triippywhale/VIctory-7900XTX),
 [trustno1-coder](https://github.com/trustno1-coder/VIctory-NVIDIA),
-[PastiiJay](https://github.com/PastiiJay/klbf-lab), Geckomacabre and
-cxy0072019-sketch.
+[PastiiJay](https://github.com/PastiiJay/klbf-lab), Geckomacabre,
+cxy0072019-sketch and [gassy](https://codeberg.org/erry/coasting/src/branch/sex) for being a larper
 
 ## License
 

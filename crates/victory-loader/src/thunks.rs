@@ -36,7 +36,7 @@ pub enum UnimplementedPolicy {
 
 /// Identifies one unresolved import. Leaked: lives as long as the process.
 #[derive(Debug)]
-pub struct ImportSite {
+pub(crate) struct ImportSite {
     pub dll: String,
     pub symbol: String,
     pub policy: UnimplementedPolicy,

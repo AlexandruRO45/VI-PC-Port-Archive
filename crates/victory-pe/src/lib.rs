@@ -32,4 +32,4 @@ impl From<object::read::Error> for PeError {
 }
 
 /// `IMAGE_FILE_MACHINE_AMD64`.
-pub const MACHINE_AMD64: u16 = 0x8664;
+pub(crate) const MACHINE_AMD64: u16 = 0x8664;

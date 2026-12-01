@@ -11,45 +11,45 @@ use super::xgameruntime::{
 use crate::runtime;
 
 /// Title id and launching another title.
-pub const TITLE_PROVIDER: Guid = Guid::new(
+pub(crate) const TITLE_PROVIDER: Guid = Guid::new(
     0x973a_344e,
     0x24bf,
     0x4d0f,
     [0x84, 0x57, 0x56, 0xc5, 0x34, 0x89, 0x2b, 0x29],
 );
 /// As Minecraft (2022) asks for it.
-pub const TITLE_IID: Guid = Guid::new(
+pub(crate) const TITLE_IID: Guid = Guid::new(
     0x2549_f142,
     0x6419,
     0x4a06,
     [0x97, 0xb5, 0x93, 0x1a, 0xab, 0x7c, 0x2f, 0x34],
 );
 /// Feature checks; the interface id is the provider's, as for the next two.
-pub const FEATURES: Guid = Guid::new(
+pub(crate) const FEATURES: Guid = Guid::new(
     0x8836_fe87,
     0xedb9,
     0x4fe3,
     [0x8d, 0xad, 0x05, 0xf0, 0xd2, 0xcd, 0x5b, 0x40],
 );
-pub const INVITES: Guid = Guid::new(
+pub(crate) const INVITES: Guid = Guid::new(
     0x0651_aae2,
     0x4012,
     0x4077,
     [0xbf, 0x84, 0x8b, 0x90, 0x97, 0x09, 0x0e, 0x2c],
 );
-pub const EVENTS: Guid = Guid::new(
+pub(crate) const EVENTS: Guid = Guid::new(
     0xbbfb_dcc7,
     0xbfe7,
     0x409b,
     [0xa5, 0xca, 0xed, 0xf0, 0x54, 0x96, 0x0b, 0x4d],
 );
 
-pub static TITLE_OBJECT: Object = Object::new("title", &TITLE_VTABLE);
-pub static FEATURES_OBJECT: Object = Object::new("features", &FEATURES_VTABLE);
-pub static INVITES_OBJECT: Object = Object::new("invites", &INVITES_VTABLE);
-pub static EVENTS_OBJECT: Object = Object::new("events", &EVENTS_VTABLE);
+pub(crate) static TITLE_OBJECT: Object = Object::new("title", &TITLE_VTABLE);
+pub(crate) static FEATURES_OBJECT: Object = Object::new("features", &FEATURES_VTABLE);
+pub(crate) static INVITES_OBJECT: Object = Object::new("invites", &INVITES_VTABLE);
+pub(crate) static EVENTS_OBJECT: Object = Object::new("events", &EVENTS_VTABLE);
 
-pub const INTERFACES: &[Interface] = &[
+pub(crate) const INTERFACES: &[Interface] = &[
     (TITLE_PROVIDER, TITLE_IID, &TITLE_OBJECT),
     (FEATURES, FEATURES, &FEATURES_OBJECT),
     (INVITES, INVITES, &INVITES_OBJECT),
@@ -74,7 +74,10 @@ extern "system" fn launch_new_game(
     args: *const c_char,
     _user: *const c_void,
 ) {
-    let (exe, args) = (text(exe).unwrap_or_default(), text(args).unwrap_or_default());
+    let (exe, args) = (
+        text(exe).unwrap_or_default(),
+        text(args).unwrap_or_default(),
+    );
     tracing::info!(exe, args, "XLaunchNewGame");
     let current = runtime::main_image()
         .and_then(runtime::image_path)
@@ -238,15 +241,32 @@ mod tests {
 
     #[test]
     fn a_relaunch_keeps_our_options() {
-        let ours: Vec<std::ffi::OsString> =
-            ["run", "G:/game.exe", "--execute", "--console", "series-s", "--", "-old"]
-                .map(Into::into)
-                .into();
+        let ours: Vec<std::ffi::OsString> = [
+            "run",
+            "G:/game.exe",
+            "--execute",
+            "--console",
+            "series-s",
+            "--",
+            "-old",
+        ]
+        .map(Into::into)
+        .into();
         let current = std::ffi::OsStr::new("G:/game.exe");
         let again = relaunch_args(ours.clone(), current, "G:/game.exe", " -config=x  -y ");
-        let expected = ["run", "G:/game.exe", "--execute", "--console", "series-s", "--"];
+        let expected = [
+            "run",
+            "G:/game.exe",
+            "--execute",
+            "--console",
+            "series-s",
+            "--",
+        ];
         assert_eq!(again[..6], expected.map(std::ffi::OsString::from));
-        assert_eq!(again[6..], ["-config=x", "-y"].map(std::ffi::OsString::from));
+        assert_eq!(
+            again[6..],
+            ["-config=x", "-y"].map(std::ffi::OsString::from)
+        );
         let other = relaunch_args(ours, current, "G:/other.exe", "");
         assert_eq!(other.len(), 5);
         assert_eq!(other[1], "G:/other.exe");
@@ -256,10 +276,17 @@ mod tests {
     fn a_relaunch_replaces_a_relative_startup_executable() {
         // `runtime::set_image_path` makes this absolute before the launch.
         let current = std::path::absolute("game.exe").unwrap();
-        let ours: Vec<std::ffi::OsString> =
-            ["run", "game.exe", "--execute", "--console", "series-s", "--", "-old"]
-                .map(Into::into)
-                .into();
+        let ours: Vec<std::ffi::OsString> = [
+            "run",
+            "game.exe",
+            "--execute",
+            "--console",
+            "series-s",
+            "--",
+            "-old",
+        ]
+        .map(Into::into)
+        .into();
         let again = relaunch_args(
             ours,
             current.as_os_str(),

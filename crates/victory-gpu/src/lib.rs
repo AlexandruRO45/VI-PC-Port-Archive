@@ -17,13 +17,9 @@
 
 #[cfg(windows)]
 mod ambient;
+#[cfg(all(windows, feature = "diagnostics"))]
+mod book;
 mod brlock;
-#[cfg(windows)]
-mod lightprobe;
-#[cfg(windows)]
-mod texlate;
-#[cfg(windows)]
-mod texstore;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod capture;
 #[cfg(windows)]
@@ -31,57 +27,57 @@ mod compose;
 pub mod console;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod copystat;
-#[cfg(all(windows, feature = "diagnostics"))]
-mod faultbook;
-#[cfg(all(windows, feature = "diagnostics"))]
-mod gpuvm;
 #[cfg(windows)]
 mod cores;
-pub mod descriptor;
+pub(crate) mod descriptor;
 pub mod device;
 #[cfg(windows)]
 mod draw;
-pub mod dxgi;
+pub(crate) mod dxgi;
 #[cfg(windows)]
 pub mod external;
-pub mod fence;
+#[cfg(all(windows, feature = "diagnostics"))]
+mod faultbook;
+pub(crate) mod fence;
 pub mod frame;
 #[cfg(all(windows, feature = "diagnostics"))]
-mod book;
-#[cfg(windows)]
-mod port_heap;
+mod gpuvm;
 #[cfg(windows)]
 mod host;
 #[cfg(windows)]
 mod indirect;
-mod waits;
 #[cfg(windows)]
 mod inplace;
 #[cfg(windows)]
-mod port;
+mod jobs;
 #[cfg(windows)]
-mod port_cbv;
+mod lightprobe;
+pub(crate) mod list;
 #[cfg(windows)]
-pub mod port_descriptors;
+mod material_demand;
 #[cfg(windows)]
-mod port_journal;
-#[cfg(windows)]
-mod port_rt;
-#[cfg(windows)]
-mod land;
-pub mod list;
+mod memory;
 pub mod object;
-pub mod pipeline;
 #[cfg(windows)]
-mod picked;
+pub mod pipeline;
 #[cfg(windows)]
 mod pool;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod popwatch;
 #[cfg(windows)]
+#[cfg(windows)]
+mod port_cbv;
+#[cfg(windows)]
+pub mod port_descriptors;
+#[cfg(windows)]
+mod port_heap;
+#[cfg(windows)]
+mod port_journal;
+#[cfg(windows)]
+#[cfg(windows)]
 mod primitive;
-pub mod query;
-pub mod queue;
+pub(crate) mod query;
+pub(crate) mod queue;
 #[cfg(all(windows, feature = "diagnostics"))]
 pub mod replay;
 #[cfg(windows)]
@@ -95,48 +91,40 @@ mod sampler;
 #[cfg(windows)]
 pub mod shader_cache;
 #[cfg(windows)]
-mod material_demand;
-#[cfg(windows)]
-mod memory;
-#[cfg(windows)]
 mod shadow;
-#[cfg(windows)]
-mod tiles;
-pub mod signature;
+pub(crate) mod signature;
 mod switch;
-#[cfg(all(windows, feature = "diagnostics"))]
-mod ab;
 #[cfg(windows)]
 mod tdr;
 #[cfg(windows)]
+mod texback;
+#[cfg(windows)]
+mod texlate;
+#[cfg(windows)]
+#[cfg(windows)]
 mod texture;
+#[cfg(windows)]
 pub mod timeline;
 #[cfg(windows)]
-pub mod titlewrite;
 #[cfg(windows)]
 mod upload;
+mod waits;
 #[cfg(windows)]
 mod watch;
-#[cfg(windows)]
-mod texback;
 
-#[cfg(windows)]
-pub mod um;
-#[cfg(windows)]
-mod records;
+mod clock;
 #[cfg(feature = "diagnostics")]
 mod probe;
-mod clock;
+#[cfg(windows)]
+mod records;
+#[cfg(windows)]
+pub mod um;
 
 #[cfg(windows)]
 pub use host::on_failure;
-
-/// Whether `switch` is on now, if it is one of those `VICTORY_AB` turns on and
-/// off while the title runs (`ab`).
-#[cfg(all(windows, feature = "diagnostics"))]
-pub fn switched(switch: &str) -> Option<bool> {
-    ab::pick(switch)
-}
+/// `victory node-probe` (see `host::node_test`).
+#[cfg(windows)]
+pub use host::node_test::standalone as node_probe;
 
 /// What the frame is at (`copystat::phase`), for the sampling profiler.
 #[cfg(all(windows, feature = "diagnostics"))]
@@ -148,11 +136,18 @@ pub fn frame_phase() -> u32 {
 pub fn frames_begun() -> u64 {
     frame::current()
 }
+
+pub(crate) fn two(x: f64) -> f64 {
+    (x * 100.0).round() / 100.0
+}
 #[cfg(windows)]
-pub use inplace::{title_memory_freeing, title_memory_section, title_memory_section_gone, title_memory_section_window, title_memory_view};
+pub use inplace::{
+    page_shown_at, title_memory_freeing, title_memory_section, title_memory_section_gone,
+    title_memory_view,
+};
 #[cfg(windows)]
 pub use watch::{
-    kernel_writing, stream_completed, title_memory_allocated, title_memory_freed, title_memory_reading, title_memory_remapped,
-    Remapping, title_memory_remapping, title_memory_splitting, title_memory_unmapping, title_memory_written,
-    writing as kernel_will_write,
+    Remapping, kernel_writing, reading as kernel_will_read, stream_completed,
+    title_memory_allocated, title_memory_freed, title_memory_remapped, title_memory_remapping,
+    title_memory_unmapping, writing as kernel_will_write,
 };

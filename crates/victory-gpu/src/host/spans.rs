@@ -76,7 +76,11 @@ pub(super) fn feeding() -> bool {
 }
 
 pub(super) fn milestone() -> u64 {
-    if feeding() { crate::timeline::ticks() } else { 0 }
+    if feeding() {
+        crate::timeline::ticks()
+    } else {
+        0
+    }
 }
 
 struct Feed {
@@ -92,8 +96,13 @@ struct Feed {
 
 impl Feed {
     fn measure(&mut self, previous: u64, start: u64, marks: [u64; 5]) {
-        if previous == 0 || start < previous || marks[0] == 0 || marks[4] == 0 { return; }
-        let at = |t: u64| (self.cpu as f64 + (i128::from(t) - i128::from(self.gpu)) as f64 * self.rate).round() as u64;
+        if previous == 0 || start < previous || marks[0] == 0 || marks[4] == 0 {
+            return;
+        }
+        let at = |t: u64| {
+            (self.cpu as f64 + (i128::from(t) - i128::from(self.gpu)) as f64 * self.rate).round()
+                as u64
+        };
         let (mut from, to) = (at(previous), at(start));
         if to < marks[3] || marks.windows(2).any(|w| w[1] < w[0]) {
             self.rejected += 1;
@@ -114,10 +123,14 @@ impl Feed {
 }
 
 pub(super) fn sent() {
-    if !feeding() { return; }
+    if !feeding() {
+        return;
+    }
     let at = crate::timeline::ticks();
     let mut made = SPANS_MADE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(Some(spans)) = made.as_mut() && let Some(feed) = spans.feed.as_mut() {
+    if let Some(Some(spans)) = made.as_mut()
+        && let Some(feed) = spans.feed.as_mut()
+    {
         feed.stamps[(SPANS + spans.next - 1) % SPANS][4] = at;
     }
 }
@@ -152,7 +165,9 @@ impl Host {
             read
         };
         if let Some(feed) = spans.feed.as_mut() {
-            if end >= start { feed.measure(spans.sums.last, start, feed.stamps[i]); }
+            if end >= start {
+                feed.measure(spans.sums.last, start, feed.stamps[i]);
+            }
             feed.stamps[i] = [phases[0], phases[1], phases[2], crate::timeline::ticks(), 0];
         }
         spans.sums.add(start, end);
@@ -174,37 +189,68 @@ impl Host {
                 &mut heap,
             )?;
             let heap = heap.ok_or_else(windows::core::Error::empty)?;
-            let back = self.read_back_buffer(16 * SPANS as u64).ok_or_else(windows::core::Error::empty)?;
+            let back = self
+                .read_back_buffer(16 * SPANS as u64)
+                .ok_or_else(windows::core::Error::empty)?;
             let mut data = std::ptr::null_mut();
             back.Map(0, None, Some(&mut data))?;
             std::ptr::write_bytes(data.cast::<u8>(), 0, 16 * SPANS);
-            let allocator: ID3D12CommandAllocator = device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT)?;
+            let allocator: ID3D12CommandAllocator =
+                device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT)?;
             let mut lists = Vec::with_capacity(2 * SPANS);
-            let group = if crate::switch::on("VICTORY_STAMP_GROUPS") { 128 } else { 1 };
+            let group = if crate::switch::on("VICTORY_STAMP_GROUPS") {
+                128
+            } else {
+                1
+            };
             for i in 0..2 * SPANS as u32 {
-                let list: ID3D12GraphicsCommandList =
-                    device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, None)?;
+                let list: ID3D12GraphicsCommandList = device.CreateCommandList(
+                    0,
+                    D3D12_COMMAND_LIST_TYPE_DIRECT,
+                    &allocator,
+                    None,
+                )?;
                 list.EndQuery(&heap, D3D12_QUERY_TYPE_TIMESTAMP, i);
                 if (i + 1) % group == 0 {
                     let first = i + 1 - group;
-                    list.ResolveQueryData(&heap, D3D12_QUERY_TYPE_TIMESTAMP, first, group, &back, u64::from(first) * 8);
+                    list.ResolveQueryData(
+                        &heap,
+                        D3D12_QUERY_TYPE_TIMESTAMP,
+                        first,
+                        group,
+                        &back,
+                        u64::from(first) * 8,
+                    );
                 }
                 list.Close()?;
                 lists.push(list.cast()?);
             }
             let freq = self.queue.GetTimestampFrequency()?;
-            let feed = feeding().then(|| super::stamps::calibration(&self.queue).ok()).flatten().map(|(gpu, cpu)| Feed {
-                stamps: vec![[0; 5]; SPANS], gpu, cpu, rate: crate::timeline::frequency() as f64 / freq as f64,
-                ticks: [0; 6], measured: 0, rejected: 0,
-                trace: std::env::var_os("VICTORY_FEED_FILE").and_then(|path| {
-                    use std::io::Write;
-                    let mut file = std::fs::File::create(path).ok()?;
-                    let t = crate::timeline::ticks();
-                    let wall = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos() as u64;
-                    for value in [crate::timeline::frequency(), t, wall] { file.write_all(&value.to_le_bytes()).ok()?; }
-                    Some((file, Vec::with_capacity(128 * 1024)))
-                }),
-            });
+            let feed = feeding()
+                .then(|| super::stamps::calibration(&self.queue).ok())
+                .flatten()
+                .map(|(gpu, cpu)| Feed {
+                    stamps: vec![[0; 5]; SPANS],
+                    gpu,
+                    cpu,
+                    rate: crate::timeline::frequency() as f64 / freq as f64,
+                    ticks: [0; 6],
+                    measured: 0,
+                    rejected: 0,
+                    trace: std::env::var_os("VICTORY_FEED_FILE").and_then(|path| {
+                        use std::io::Write;
+                        let mut file = std::fs::File::create(path).ok()?;
+                        let t = crate::timeline::ticks();
+                        let wall = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .ok()?
+                            .as_nanos() as u64;
+                        for value in [crate::timeline::frequency(), t, wall] {
+                            file.write_all(&value.to_le_bytes()).ok()?;
+                        }
+                        Some((file, Vec::with_capacity(128 * 1024)))
+                    }),
+                });
             Ok(Spans {
                 feed,
                 _allocator: allocator,
@@ -237,7 +283,11 @@ pub(crate) fn stamped(at: usize, now: u64) {
     s.2 = now;
     if s.3.len() < 64 && !s.3.contains(&at) {
         s.3.push(at);
-        tracing::info!(address = format_args!("{at:#x}"), now, "a GPU timestamp of the title");
+        tracing::info!(
+            address = format_args!("{at:#x}"),
+            now,
+            "a GPU timestamp of the title"
+        );
     }
 }
 
@@ -276,28 +326,44 @@ pub(super) fn line(frames: f64) {
     if let Some(feed) = spans.feed.as_mut() {
         if let Some((file, rows)) = feed.trace.as_mut() {
             use std::io::Write;
-            if let Err(error) = file.write_all(rows) { tracing::warn!(%error, "could not record queue timing"); }
+            if let Err(error) = file.write_all(rows) {
+                tracing::warn!(%error, "could not record queue timing");
+            }
             rows.clear();
         }
         let q = crate::timeline::frequency() as f64 * frames / 1000.0;
-        let [before, prepare, steps, finish, sending, driver] = std::mem::take(&mut feed.ticks).map(|v| v as f64 / q);
+        let [before, prepare, steps, finish, sending, driver] =
+            std::mem::take(&mut feed.ticks).map(|v| v as f64 / q);
         let measured = std::mem::take(&mut feed.measured);
         let rejected = std::mem::take(&mut feed.rejected);
-        tracing::info!(measured, rejected, "GPU gaps per frame: before submit {before:.3}, preparation {prepare:.3}, list steps {steps:.3}, final preparation {finish:.3}, queue call {sending:.3}, after queue call {driver:.3} ms");
-        if let Some(host) = super::host() && let Ok((gpu, cpu)) = super::stamps::calibration(&host.queue) {
+        tracing::info!(
+            measured,
+            rejected,
+            "GPU gaps per frame: before submit {before:.3}, preparation {prepare:.3}, list steps {steps:.3}, final preparation {finish:.3}, queue call {sending:.3}, after queue call {driver:.3} ms"
+        );
+        if let Some(host) = super::host()
+            && let Ok((gpu, cpu)) = super::stamps::calibration(&host.queue)
+        {
             feed.gpu = gpu;
             feed.cpu = cpu;
         }
     }
     let last = spans.sums.last;
-    let s = std::mem::replace(&mut spans.sums, Sums { last, ..Sums::default() });
+    let s = std::mem::replace(
+        &mut spans.sums,
+        Sums {
+            last,
+            ..Sums::default()
+        },
+    );
     let ms = |ticks: u64| ticks as f64 / spans.ticks_per_ms / frames;
     tracing::info!(
-        "the card's own stamps per frame: {:.1} submissions, working {:.1} ms, idle between them {:.1} ms, the longest {:.1} ms",
-        s.count as f64 / frames,
-        ms(s.busy),
-        ms(s.between),
-        s.longest as f64 / spans.ticks_per_ms
+        target: "stats",
+        submissions = crate::two(s.count as f64 / frames),
+        busy_ms = crate::two(ms(s.busy)),
+        idle_ms = crate::two(ms(s.between)),
+        longest_ms = crate::two(s.longest as f64 / spans.ticks_per_ms),
+        "card"
     );
 }
 
@@ -311,7 +377,10 @@ mod tests {
         s.add(100, 150);
         s.add(140, 200); // began before the last one ended
         s.add(260, 270);
-        assert_eq!((s.count, s.busy, s.between, s.longest, s.last), (3, 110, 60, 50, 270));
+        assert_eq!(
+            (s.count, s.busy, s.between, s.longest, s.last),
+            (3, 110, 60, 50, 270)
+        );
         // Never written, or nonsense: nothing.
         s.add(0, 0);
         s.add(300, 290);

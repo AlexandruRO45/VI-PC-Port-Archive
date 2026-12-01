@@ -91,6 +91,150 @@ impl Default for GraphicsState {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Bound {
+    pub(crate) targets: Vec<DXGI_FORMAT>,
+    pub(crate) depth: DXGI_FORMAT,
+    pub(crate) samples: u32,
+    pub(crate) topology: u32,
+}
+
+impl GraphicsState {
+    pub(crate) fn from_render_state(r: &victory_shader::native::RenderState, bound: &Bound) -> Result<GraphicsState, &'static str> {
+        let mut g = GraphicsState::default();
+        let factor = |f: u32| -> Result<D3D12_BLEND, &'static str> {
+            Ok(match f {
+                0 => D3D12_BLEND_ZERO,
+                1 => D3D12_BLEND_ONE,
+                2 => D3D12_BLEND_SRC_COLOR,
+                3 => D3D12_BLEND_INV_SRC_COLOR,
+                4 => D3D12_BLEND_SRC_ALPHA,
+                5 => D3D12_BLEND_INV_SRC_ALPHA,
+                6 => D3D12_BLEND_DEST_ALPHA,
+                7 => D3D12_BLEND_INV_DEST_ALPHA,
+                8 => D3D12_BLEND_DEST_COLOR,
+                9 => D3D12_BLEND_INV_DEST_COLOR,
+                10 => D3D12_BLEND_SRC_ALPHA_SAT,
+                13 => D3D12_BLEND_BLEND_FACTOR,
+                14 => D3D12_BLEND_INV_BLEND_FACTOR,
+                15 => D3D12_BLEND_SRC1_COLOR,
+                16 => D3D12_BLEND_INV_SRC1_COLOR,
+                17 => D3D12_BLEND_SRC1_ALPHA,
+                18 => D3D12_BLEND_INV_SRC1_ALPHA,
+                19 => D3D12_BLEND_ALPHA_FACTOR,
+                20 => D3D12_BLEND_INV_ALPHA_FACTOR,
+                _ => return Err("a blend factor with no D3D12 counterpart"),
+            })
+        };
+        let op = |c: u32| -> Result<D3D12_BLEND_OP, &'static str> {
+            Ok(match c {
+                0 => D3D12_BLEND_OP_ADD,
+                1 => D3D12_BLEND_OP_SUBTRACT,
+                2 => D3D12_BLEND_OP_MIN,
+                3 => D3D12_BLEND_OP_MAX,
+                4 => D3D12_BLEND_OP_REV_SUBTRACT,
+                _ => return Err("a blend function with no D3D12 counterpart"),
+            })
+        };
+        if r.color_control >> 4 & 7 != 1 || r.color_control >> 16 & 0xff != 0xcc {
+            return Err("CB_COLOR_CONTROL other than normal with ROP3 copy");
+        }
+        g.blend.IndependentBlendEnable = true.into();
+        for (t, &b) in r.blend.iter().enumerate() {
+            let rt = &mut g.blend.RenderTarget[t];
+            rt.RenderTargetWriteMask = (r.target_mask >> (4 * t) & 0xf) as u8;
+            if b >> 30 & 1 == 0 {
+                continue;
+            }
+            let (sc, comb, dc) = (b & 31, b >> 5 & 7, b >> 8 & 31);
+            let (sa, ca, da) = if b >> 29 & 1 == 1 { (b >> 16 & 31, b >> 21 & 7, b >> 24 & 31) } else { (sc, comb, dc) };
+            rt.BlendEnable = true.into();
+            rt.SrcBlend = factor(sc)?;
+            rt.DestBlend = factor(dc)?;
+            rt.BlendOp = op(comb)?;
+            rt.SrcBlendAlpha = factor(sa)?;
+            rt.DestBlendAlpha = factor(da)?;
+            rt.BlendOpAlpha = op(ca)?;
+        }
+        let mode = r.mode_cntl;
+        g.rasterizer.CullMode = match mode & 3 {
+            0 => D3D12_CULL_MODE_NONE,
+            1 => D3D12_CULL_MODE_FRONT,
+            2 => D3D12_CULL_MODE_BACK,
+            _ => return Err("both faces culled"),
+        };
+        g.rasterizer.FrontCounterClockwise = (mode >> 2 & 1 == 0).into();
+        if mode >> 3 & 3 != 0 {
+            return Err("a polygon mode other than solid");
+        }
+        if r.poly_offset != [0; 3] {
+            return Err("a polygon offset (its units not located)");
+        }
+        if r.clip_cntl >> 26 & 1 != r.clip_cntl >> 27 & 1 {
+            return Err("near and far depth clipping set apart");
+        }
+        g.rasterizer.DepthClipEnable = (r.clip_cntl >> 26 & 1 == 0).into();
+        g.rasterizer.MultisampleEnable = (bound.samples > 1).into();
+        let dc = r.depth_control;
+        if dc >> 3 & 1 == 1 {
+            return Err("a depth bounds test");
+        }
+        let func = |f: u32| D3D12_COMPARISON_FUNC(f as i32 + 1);
+        g.depth.DepthEnable = (dc >> 1 & 1 == 1).into();
+        g.depth.DepthWriteMask = if dc >> 2 & 1 == 1 { D3D12_DEPTH_WRITE_MASK_ALL } else { D3D12_DEPTH_WRITE_MASK_ZERO };
+        g.depth.DepthFunc = func(dc >> 4 & 7);
+        g.depth.StencilEnable = (dc & 1 == 1).into();
+        let stencil_op = |o: u32| -> Result<D3D12_STENCIL_OP, &'static str> {
+            Ok(match o {
+                0 => D3D12_STENCIL_OP_KEEP,
+                1 => D3D12_STENCIL_OP_ZERO,
+                3 => D3D12_STENCIL_OP_REPLACE,
+                5 => D3D12_STENCIL_OP_INCR_SAT,
+                6 => D3D12_STENCIL_OP_DECR_SAT,
+                7 => D3D12_STENCIL_OP_INVERT,
+                8 => D3D12_STENCIL_OP_INCR,
+                9 => D3D12_STENCIL_OP_DECR,
+                _ => return Err("a stencil operation with no D3D12 counterpart"),
+            })
+        };
+        let sc = r.stencil_control;
+        let face = |at: u32, f: u32| -> Result<D3D12_DEPTH_STENCILOP_DESC, &'static str> {
+            Ok(D3D12_DEPTH_STENCILOP_DESC {
+                StencilFailOp: stencil_op(sc >> at & 0xf)?,
+                StencilPassOp: stencil_op(sc >> (at + 4) & 0xf)?,
+                StencilDepthFailOp: stencil_op(sc >> (at + 8) & 0xf)?,
+                StencilFunc: func(f),
+            })
+        };
+        g.depth.FrontFace = face(0, dc >> 8 & 7)?;
+        g.depth.BackFace = if dc >> 7 & 1 == 1 { face(12, dc >> 20 & 7)? } else { g.depth.FrontFace };
+        if r.stencil_ref_mask & !0xff != r.stencil_ref_mask_bf & !0xff {
+            return Err("stencil masks that differ by face");
+        }
+        if g.depth.StencilEnable.as_bool() && r.stencil_ref_mask >> 24 != 1 {
+            return Err("a stencil increment other than 1");
+        }
+        g.depth.StencilReadMask = (r.stencil_ref_mask >> 8) as u8;
+        g.depth.StencilWriteMask = (r.stencil_ref_mask >> 16) as u8;
+        if bound.targets.len() > 8 {
+            return Err("more than eight render targets");
+        }
+        g.targets.NumRenderTargets = bound.targets.len() as u32;
+        for (t, &f) in bound.targets.iter().enumerate() {
+            g.targets.RTFormats[t] = f;
+        }
+        g.depth_format = bound.depth;
+        g.samples = DXGI_SAMPLE_DESC { Count: bound.samples.max(1), Quality: 0 };
+        g.topology = match bound.topology {
+            1 => D3D12_PRIMITIVE_TOPOLOGY_TYPE_POINT,
+            2 | 3 | 10 | 11 => D3D12_PRIMITIVE_TOPOLOGY_TYPE_LINE,
+            4 | 5 | 12 | 13 | 17 => D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE,
+            _ => return Err("a topology of another type"),
+        };
+        Ok(g)
+    }
+}
+
 /// Integer render target formats: D3D12 cannot blend into them.
 fn integer_format(f: DXGI_FORMAT) -> bool {
     matches!(
@@ -229,9 +373,8 @@ impl GraphicsState {
                 15 => {
                     self.targets = data.cast::<D3D12_RT_FORMAT_ARRAY>().read_unaligned();
                     for f in &mut self.targets.RTFormats {
-                        f.0 = crate::resource::target_format(crate::resource::pc_format(
-                            f.0 as u32,
-                        )) as i32;
+                        f.0 = crate::resource::target_format(crate::resource::pc_format(f.0 as u32))
+                            as i32;
                     }
                 }
                 16 => {
@@ -254,7 +397,12 @@ impl GraphicsState {
             .map(|(e, name)| {
                 format!(
                     "{name:?} {} {} {} {} {} {}",
-                    e.SemanticIndex, e.Format.0, e.InputSlot, e.AlignedByteOffset, e.InputSlotClass.0, e.InstanceDataStepRate
+                    e.SemanticIndex,
+                    e.Format.0,
+                    e.InputSlot,
+                    e.AlignedByteOffset,
+                    e.InputSlotClass.0,
+                    e.InstanceDataStepRate
                 )
             })
             .collect();
@@ -344,17 +492,6 @@ pub(crate) struct Input {
 const RECTANGLES: i32 = 19;
 const QUADS: i32 = 32;
 
-/// Whether the title's root SRVs are bound as one-view tables of the
-/// buffer's host copy, whose reads past its end return zeros, rather than
-/// as root descriptors, which have no size: a mesh shader's vertex fetch
-/// has no record limit, and a read past the copy reaches whatever the host
-/// placed after it (memory it has freed: the device is removed, upstream
-/// PR #493). `VICTORY_ROOT_SRV_DIRECT=1` goes back to root descriptors.
-pub(crate) fn bounded_root_srvs() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_ROOT_SRV_DIRECT").is_none())
-}
-
 /// One stage of a host pipeline and where its bindings go.
 pub(crate) struct Stage {
     pub(crate) shader: Arc<Shader>,
@@ -363,8 +500,7 @@ pub(crate) struct Stage {
     /// Root parameters of its root views: (title root parameter, ours).
     pub(crate) root_cbvs: Vec<(u8, u32)>,
     pub(crate) root_srvs: Vec<(u8, u32)>,
-    /// Root UAVs: one-view tables like the SRVs (or root descriptors with
-    /// `VICTORY_ROOT_SRV_DIRECT=1`).
+    /// Root UAVs: one-view tables like the SRVs.
     pub(crate) root_uavs: Vec<(u8, u32)>,
     pub(crate) page_param: Option<u32>,
 }
@@ -382,7 +518,6 @@ pub(crate) struct HostPipeline {
     pub(crate) compute: bool,
     /// A mesh pipeline (graphics without vertex input).
     pub(crate) mesh: bool,
-    pub(crate) depth_writes: bool,
     pub(crate) pso: ID3D12PipelineState,
     pub(crate) root: ID3D12RootSignature,
     /// Vertex, then pixel stage, or the compute stage.
@@ -449,7 +584,10 @@ impl HostPipeline {
             stages
         };
         if mesh.is_some() && !host()?.mesh_shaders() {
-            return refuse("the host GPU has no mesh shaders (or no shader model 6.6)", shaders);
+            return refuse(
+                "the host GPU has no mesh shaders (or no shader model 6.6)",
+                shaders,
+            );
         }
         {
             let _shaders = crate::timeline::span("pipeline: get translated shaders");
@@ -526,15 +664,19 @@ impl HostPipeline {
                     // Ours, not the title's, stay root descriptors: the
                     // table of strides, the directory of title memory by
                     // address and its fault notes.
-                    let page_slot = uav && slot == victory_shader::emit::write_pages::SLOT && victory_shader::emit::write_pages::applies_to(&shader.container);
-                    if page_slot { stage.page_param = Some(params.len() as u32); }
+                    let page_slot = uav
+                        && slot == victory_shader::emit::write_pages::SLOT
+                        && victory_shader::emit::write_pages::applies_to(&shader.container);
+                    if page_slot {
+                        stage.page_param = Some(params.len() as u32);
+                    }
                     let ours = if uav {
                         slot == victory_shader::emit::SLOT_FAULTS || page_slot
                     } else {
                         slot == victory_shader::emit::SLOT_STRIDES
                             || slot == victory_shader::emit::SLOT_MEMORY
                     };
-                    if (uav || kind == D3D12_ROOT_PARAMETER_TYPE_SRV) && !ours && bounded_root_srvs() {
+                    if (uav || kind == D3D12_ROOT_PARAMETER_TYPE_SRV) && !ours {
                         // A one-view table: the view's size bounds the
                         // reads (and a root UAV's writes), which a root
                         // descriptor leaves unbounded.
@@ -599,13 +741,14 @@ impl HostPipeline {
             }
             bound.push(stage);
         }
-        let (root, root_blob) = match root_signature(&host.device, &params, &samplers, compute.is_some()) {
-            Ok(root) => root,
-            Err(e) => {
-                tracing::warn!(error = %e, ?shaders, "host root signature refused");
-                return None;
-            }
-        };
+        let (root, root_blob) =
+            match root_signature(&host.device, &params, &samplers, compute.is_some()) {
+                Ok(root) => root,
+                Err(e) => {
+                    tracing::warn!(error = %e, ?shaders, "host root signature refused");
+                    return None;
+                }
+            };
         let code = |i: usize| {
             stages.get(i).and_then(|(s, _)| s.translated()).map_or(
                 D3D12_SHADER_BYTECODE::default(),
@@ -629,7 +772,10 @@ impl HostPipeline {
                 |library, name| unsafe { library.LoadComputePipeline(name, &desc) },
                 // SAFETY: as above.
                 |cache| unsafe {
-                    let local = D3D12_COMPUTE_PIPELINE_STATE_DESC { CachedPSO: cache, ..std::ptr::read(&desc) };
+                    let local = D3D12_COMPUTE_PIPELINE_STATE_DESC {
+                        CachedPSO: cache,
+                        ..std::ptr::read(&desc)
+                    };
                     host.device.CreateComputePipelineState(&local)
                 },
             );
@@ -643,9 +789,10 @@ impl HostPipeline {
             };
             tracing::info!(?shaders, "host pipeline");
             crate::host::name(&pso, || format!("{shaders:?}"));
+            #[cfg(feature = "diagnostics")]
+            crate::host::tiles::named(windows::core::Interface::as_raw(&pso) as usize, true, &format!("{shaders:?}"));
             return Some(HostPipeline {
                 compute: true,
-                depth_writes: false,
                 mesh: false,
                 pso,
                 root,
@@ -675,12 +822,6 @@ impl HostPipeline {
         } else {
             false
         };
-        let d = &g.depth;
-        let writes_stencil = |op: &D3D12_DEPTH_STENCILOP_DESC| {
-            [op.StencilFailOp, op.StencilDepthFailOp, op.StencilPassOp].iter().any(|&v| v != D3D12_STENCIL_OP_KEEP)
-        };
-        let depth_writes = d.DepthEnable.as_bool() && d.DepthWriteMask != D3D12_DEPTH_WRITE_MASK_ZERO
-            || d.StencilEnable.as_bool() && d.StencilWriteMask != 0 && (writes_stencil(&d.FrontFace) || writes_stencil(&d.BackFace));
         let state = g.describe();
         if mesh.is_some() {
             // "triangles": the stream names its topology since it did not
@@ -693,7 +834,15 @@ impl HostPipeline {
                 &[&code_bytes(&code(0)), &code_bytes(&code(1))],
                 &state,
             );
-            let pso = match mesh_pipeline(&host.device, &root, code(0), code(1), g, depth_bounds, &name) {
+            let pso = match mesh_pipeline(
+                &host.device,
+                &root,
+                code(0),
+                code(1),
+                g,
+                depth_bounds,
+                &name,
+            ) {
                 Ok(pso) => pso,
                 Err(e) => {
                     tracing::warn!(error = %e, ?shaders, "host mesh pipeline refused");
@@ -703,9 +852,10 @@ impl HostPipeline {
             };
             tracing::info!(?shaders, "host mesh pipeline");
             crate::host::name(&pso, || format!("{shaders:?}"));
+            #[cfg(feature = "diagnostics")]
+            crate::host::tiles::named(windows::core::Interface::as_raw(&pso) as usize, false, &format!("{shaders:?}"));
             return Some(HostPipeline {
                 compute: false,
-                depth_writes,
                 mesh: true,
                 pso,
                 root,
@@ -736,12 +886,14 @@ impl HostPipeline {
             pRootSignature: unsafe { std::mem::transmute_copy(&root) },
             VS: code(0),
             PS: code(1),
-            GS: rect_gs.as_ref().map_or(D3D12_SHADER_BYTECODE::default(), |gs| {
-                D3D12_SHADER_BYTECODE {
-                    pShaderBytecode: gs.as_ptr().cast(),
-                    BytecodeLength: gs.len(),
-                }
-            }),
+            GS: rect_gs
+                .as_ref()
+                .map_or(D3D12_SHADER_BYTECODE::default(), |gs| {
+                    D3D12_SHADER_BYTECODE {
+                        pShaderBytecode: gs.as_ptr().cast(),
+                        BytecodeLength: gs.len(),
+                    }
+                }),
             BlendState: host_blend(&g.blend, &g.targets),
             SampleMask: g.sample_mask,
             RasterizerState: g.rasterizer,
@@ -789,7 +941,10 @@ impl HostPipeline {
                 |library, name| unsafe { library.LoadGraphicsPipeline(name, desc) },
                 // SAFETY: as above.
                 |cache| unsafe {
-                    let local = D3D12_GRAPHICS_PIPELINE_STATE_DESC { CachedPSO: cache, ..std::ptr::read(desc) };
+                    let local = D3D12_GRAPHICS_PIPELINE_STATE_DESC {
+                        CachedPSO: cache,
+                        ..std::ptr::read(desc)
+                    };
                     host.device.CreateGraphicsPipelineState(&local)
                 },
             )
@@ -797,7 +952,10 @@ impl HostPipeline {
         let mut made = make(&desc, &name(rect_gs.as_ref()));
         if made.is_err() && rect_gs.is_some() {
             // The host refused the geometry stage: once more without it.
-            tracing::warn!(?shaders, "host pipeline refused with the rectangle geometry stage");
+            tracing::warn!(
+                ?shaders,
+                "host pipeline refused with the rectangle geometry stage"
+            );
             host.log_messages();
             desc.GS = D3D12_SHADER_BYTECODE::default();
             rect_gs = None;
@@ -813,6 +971,8 @@ impl HostPipeline {
         };
         tracing::info!(?shaders, "host pipeline");
         crate::host::name(&pso, || format!("{shaders:?}"));
+        #[cfg(feature = "diagnostics")]
+        crate::host::tiles::named(windows::core::Interface::as_raw(&pso) as usize, false, &format!("{shaders:?}"));
         tracing::debug!(
             ?shaders,
             depth = ?g.depth,
@@ -825,7 +985,6 @@ impl HostPipeline {
         );
         Some(HostPipeline {
             compute: false,
-            depth_writes,
             mesh: false,
             pso,
             root,
@@ -839,7 +998,10 @@ impl HostPipeline {
                 let face = |f: &D3D12_DEPTH_STENCILOP_DESC| {
                     format!(
                         "fail {} depth-fail {} pass {} func {}",
-                        f.StencilFailOp.0, f.StencilDepthFailOp.0, f.StencilPassOp.0, f.StencilFunc.0
+                        f.StencilFailOp.0,
+                        f.StencilDepthFailOp.0,
+                        f.StencilPassOp.0,
+                        f.StencilFunc.0
                     )
                 };
                 let bounds = if depth_bounds { " bounds true" } else { "" };
@@ -877,10 +1039,22 @@ fn stream_pipeline<S>(
 ) -> windows::core::Result<ID3D12PipelineState> {
     use windows::core::Interface;
     #[repr(C)]
-    struct Native<S> { stream: S, cache: Sub<D3D12_CACHED_PIPELINE_STATE> }
-    let mut native = Native { stream, cache: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_CACHED_PSO, Default::default()) };
+    struct Native<S> {
+        stream: S,
+        cache: Sub<D3D12_CACHED_PIPELINE_STATE>,
+    }
+    let mut native = Native {
+        stream,
+        cache: Sub(
+            D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_CACHED_PSO,
+            Default::default(),
+        ),
+    };
     let base = std::ptr::addr_of_mut!(native).cast();
-    let desc = D3D12_PIPELINE_STATE_STREAM_DESC { SizeInBytes: size_of::<S>(), pPipelineStateSubobjectStream: base };
+    let desc = D3D12_PIPELINE_STATE_STREAM_DESC {
+        SizeInBytes: size_of::<S>(),
+        pPipelineStateSubobjectStream: base,
+    };
     let native = std::ptr::addr_of_mut!(native);
     let device = device.cast::<ID3D12Device2>()?;
     super::library::pipeline(
@@ -890,8 +1064,15 @@ fn stream_pipeline<S>(
         // SAFETY: as above.
         |cache| unsafe {
             (*native).cache.1 = cache;
-            let len = if cache.CachedBlobSizeInBytes == 0 { size_of::<S>() } else { size_of::<Native<S>>() };
-            device.CreatePipelineState(&D3D12_PIPELINE_STATE_STREAM_DESC { SizeInBytes: len, pPipelineStateSubobjectStream: base })
+            let len = if cache.CachedBlobSizeInBytes == 0 {
+                size_of::<S>()
+            } else {
+                size_of::<Native<S>>()
+            };
+            device.CreatePipelineState(&D3D12_PIPELINE_STATE_STREAM_DESC {
+                SizeInBytes: len,
+                pPipelineStateSubobjectStream: base,
+            })
         },
     )
 }
@@ -933,19 +1114,46 @@ fn graphics_depth_bounds_pipeline(
         NumRenderTargets: d.NumRenderTargets,
     };
     let base = Stream {
-        root: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_ROOT_SIGNATURE, root.as_raw()),
+        root: Sub(
+            D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_ROOT_SIGNATURE,
+            root.as_raw(),
+        ),
         vs: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_VS, d.VS),
         ps: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PS, d.PS),
         blend: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_BLEND, d.BlendState),
-        mask: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_SAMPLE_MASK, d.SampleMask),
-        raster: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RASTERIZER, d.RasterizerState),
+        mask: Sub(
+            D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_SAMPLE_MASK,
+            d.SampleMask,
+        ),
+        raster: Sub(
+            D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RASTERIZER,
+            d.RasterizerState,
+        ),
         depth: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL1, depth),
-        input: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_INPUT_LAYOUT, d.InputLayout),
-        strip_cut: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_IB_STRIP_CUT_VALUE, d.IBStripCutValue),
-        topology: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PRIMITIVE_TOPOLOGY, d.PrimitiveTopologyType),
-        targets: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RENDER_TARGET_FORMATS, targets),
-        dsv: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL_FORMAT, d.DSVFormat),
-        samples: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_SAMPLE_DESC, d.SampleDesc),
+        input: Sub(
+            D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_INPUT_LAYOUT,
+            d.InputLayout,
+        ),
+        strip_cut: Sub(
+            D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_IB_STRIP_CUT_VALUE,
+            d.IBStripCutValue,
+        ),
+        topology: Sub(
+            D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PRIMITIVE_TOPOLOGY,
+            d.PrimitiveTopologyType,
+        ),
+        targets: Sub(
+            D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RENDER_TARGET_FORMATS,
+            targets,
+        ),
+        dsv: Sub(
+            D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL_FORMAT,
+            d.DSVFormat,
+        ),
+        samples: Sub(
+            D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_SAMPLE_DESC,
+            d.SampleDesc,
+        ),
     };
     if d.GS.pShaderBytecode.is_null() {
         let stream = base;
@@ -996,15 +1204,30 @@ fn mesh_pipeline(
     }
     let build = |depth: Sub<_>| {
         let stream = Stream {
-            root: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_ROOT_SIGNATURE, root.as_raw()),
+            root: Sub(
+                D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_ROOT_SIGNATURE,
+                root.as_raw(),
+            ),
             ms: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_MS, ms),
             ps: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PS, ps),
-            blend: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_BLEND, host_blend(&g.blend, &g.targets)),
-            mask: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_SAMPLE_MASK, g.sample_mask),
+            blend: Sub(
+                D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_BLEND,
+                host_blend(&g.blend, &g.targets),
+            ),
+            mask: Sub(
+                D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_SAMPLE_MASK,
+                g.sample_mask,
+            ),
             raster: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RASTERIZER, g.rasterizer),
             depth,
-            targets: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RENDER_TARGET_FORMATS, g.targets),
-            dsv: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL_FORMAT, g.depth_format),
+            targets: Sub(
+                D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RENDER_TARGET_FORMATS,
+                g.targets,
+            ),
+            dsv: Sub(
+                D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL_FORMAT,
+                g.depth_format,
+            ),
             samples: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_SAMPLE_DESC, g.samples),
             topology: Sub(
                 D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PRIMITIVE_TOPOLOGY,
@@ -1015,15 +1238,33 @@ fn mesh_pipeline(
     };
     if depth_bounds {
         let stream = Stream {
-            root: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_ROOT_SIGNATURE, root.as_raw()),
+            root: Sub(
+                D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_ROOT_SIGNATURE,
+                root.as_raw(),
+            ),
             ms: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_MS, ms),
             ps: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PS, ps),
-            blend: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_BLEND, host_blend(&g.blend, &g.targets)),
-            mask: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_SAMPLE_MASK, g.sample_mask),
+            blend: Sub(
+                D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_BLEND,
+                host_blend(&g.blend, &g.targets),
+            ),
+            mask: Sub(
+                D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_SAMPLE_MASK,
+                g.sample_mask,
+            ),
             raster: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RASTERIZER, g.rasterizer),
-            depth: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL1, g.depth1()),
-            targets: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RENDER_TARGET_FORMATS, g.targets),
-            dsv: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL_FORMAT, g.depth_format),
+            depth: Sub(
+                D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL1,
+                g.depth1(),
+            ),
+            targets: Sub(
+                D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RENDER_TARGET_FORMATS,
+                g.targets,
+            ),
+            dsv: Sub(
+                D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL_FORMAT,
+                g.depth_format,
+            ),
             samples: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_SAMPLE_DESC, g.samples),
             topology: Sub(
                 D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PRIMITIVE_TOPOLOGY,
@@ -1032,7 +1273,10 @@ fn mesh_pipeline(
         };
         stream_pipeline(device, stream, name)
     } else {
-        build(Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL, g.depth))
+        build(Sub(
+            D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL,
+            g.depth,
+        ))
     }
 }
 
@@ -1042,7 +1286,8 @@ fn code_bytes(code: &D3D12_SHADER_BYTECODE) -> Vec<u8> {
         return Vec::new();
     }
     // SAFETY: a translation's own bytes, alive while its shader is.
-    unsafe { std::slice::from_raw_parts(code.pShaderBytecode.cast::<u8>(), code.BytecodeLength) }.to_vec()
+    unsafe { std::slice::from_raw_parts(code.pShaderBytecode.cast::<u8>(), code.BytecodeLength) }
+        .to_vec()
 }
 
 fn root_signature(
@@ -1171,7 +1416,8 @@ mod tests {
         let name = super::super::library::name("mesh test", &root_blob, &[&ms, &ps], &g.describe());
         mesh_pipeline(&host.device, &root, code(&ms), code(&ps), &g, false, &name).expect("made");
         let loaded = super::super::library::LOADED.load(Ordering::Relaxed);
-        mesh_pipeline(&host.device, &root, code(&ms), code(&ps), &g, false, &name).expect("made again");
+        mesh_pipeline(&host.device, &root, code(&ms), code(&ps), &g, false, &name)
+            .expect("made again");
         assert!(
             super::super::library::LOADED.load(Ordering::Relaxed) > loaded,
             "the mesh pipeline was compiled again instead of loaded from the library"
@@ -1343,7 +1589,14 @@ mod tests {
             // SAFETY: valid heap and resource descriptions.
             unsafe {
                 host.device
-                    .CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &rd, state, Some(&clear), &mut out)
+                    .CreateCommittedResource(
+                        &heap,
+                        D3D12_HEAP_FLAG_NONE,
+                        &rd,
+                        state,
+                        Some(&clear),
+                        &mut out,
+                    )
                     .unwrap();
             }
             out.unwrap()
@@ -1433,14 +1686,17 @@ mod tests {
             // SAFETY: open command list, live resources and views.
             unsafe {
                 list.list.ClearRenderTargetView(rtv, &[0.0; 4], None);
-                list.list.ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, 0.5, 0, None);
-                list.list.OMSetRenderTargets(1, Some(&rtv), false, Some(&dsv));
+                list.list
+                    .ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, 0.5, 0, None);
+                list.list
+                    .OMSetRenderTargets(1, Some(&rtv), false, Some(&dsv));
                 list.list.RSSetViewports(&[vp]);
                 list.list.RSSetScissorRects(&[rect]);
                 list.list.SetGraphicsRootSignature(&root);
                 list.list.SetPipelineState(&pso);
-                list.list
-                    .IASetPrimitiveTopology(windows::Win32::Graphics::Direct3D::D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+                list.list.IASetPrimitiveTopology(
+                    windows::Win32::Graphics::Direct3D::D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST,
+                );
                 list.list.DrawInstanced(3, 1, 0, 0);
                 list.list.ResourceBarrier(&[crate::host::transition(
                     &color,
@@ -1466,7 +1722,9 @@ mod tests {
                 let src = D3D12_TEXTURE_COPY_LOCATION {
                     pResource: std::mem::transmute_copy(&color),
                     Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
-                    Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 },
+                    Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+                        SubresourceIndex: 0,
+                    },
                 };
                 list.list.CopyTextureRegion(&dst, 0, 0, 0, &src, None);
                 list.list.ResourceBarrier(&[crate::host::transition(
@@ -1487,8 +1745,16 @@ mod tests {
             }
         };
 
-        assert_eq!(run_draw(0.6, 1.0), 0, "depth 0.5 outside [0.6, 1.0] must be rejected");
-        assert_eq!(run_draw(0.4, 0.6), 255, "depth 0.5 inside [0.4, 0.6] must pass");
+        assert_eq!(
+            run_draw(0.6, 1.0),
+            0,
+            "depth 0.5 outside [0.6, 1.0] must be rejected"
+        );
+        assert_eq!(
+            run_draw(0.4, 0.6),
+            255,
+            "depth 0.5 inside [0.4, 0.6] must pass"
+        );
     }
 
     fn element(format: DXGI_FORMAT, offset: u32) -> D3D12_INPUT_ELEMENT_DESC {

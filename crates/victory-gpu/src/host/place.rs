@@ -1,6 +1,4 @@
-//! The title's buffer copies, done on the card at their place in the list
-//! (`VICTORY_COPIES_IN_PLACE`, on by default; `0`: all at submission, on the
-//! CPU, as before).
+//! The title's buffer copies, done on the card at their place in the list.
 //!
 //! A buffer copy was done in title memory when its list was submitted, before
 //! any draw of the submission ran, and the host copies refreshed after it.
@@ -38,17 +36,13 @@
 use super::*;
 use crate::shadow::Shadow;
 
-pub(super) fn on() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_COPIES_IN_PLACE").is_none_or(|v| v != "0"))
-}
-
 /// The most bytes copied out of memory shaders do not write.
 const MOST: usize = 8 << 20;
 
 /// Since the last frame-rate line: copies at their place, their bytes, those
 /// out of a host copy, and texture copies out of one.
-pub(super) static STATS: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
+pub(super) static STATS: [std::sync::atomic::AtomicU64; 4] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 4];
 
 /// What the CPU does at submission for a copy at its place in a list.
 pub(super) struct Placed {
@@ -63,13 +57,6 @@ pub(super) struct Placed {
 }
 
 impl Placed {
-    /// Whether the card copies the bytes the CPU takes out of the source at
-    /// submission (out of the list's upload memory), not a host copy that
-    /// shaders write.
-    pub(super) fn from_upload(&self) -> bool {
-        self.from.is_some()
-    }
-
     pub(super) fn card_only(&self) -> bool {
         self.card_only
     }
@@ -125,37 +112,24 @@ pub(super) enum Waits {
 }
 
 /// Whether a step of `runs` reads on the CPU what one of their copies at its
-/// place, ahead of it, waits for its readers ([`Waits::ForReaders`]) with. (A
-/// reader ahead of the copy wants what was there before it, and the steps are
-/// done in this order: `VICTORY_PLACED_READERS=0` counts those as well, as
-/// before.)
+/// place, ahead of it, waits for its readers ([`Waits::ForReaders`]) with.
 pub(super) fn read_by(runs: &[&HostList], written: &[(usize, usize)]) -> bool {
-    static ALL: OnceLock<bool> = OnceLock::new();
-    let all = *ALL.get_or_init(|| std::env::var_os("VICTORY_PLACED_READERS").is_some_and(|v| v == "0"));
     let mut ranges: Vec<(usize, usize)> = Vec::new();
     let waits = |p: &Placed| matches!(p.waits(written), Waits::ForReaders);
-    if all {
-        for list in runs {
-            let steps = &list.deferred().copies;
-            let placed = steps.iter().filter_map(|s| if let Step::Placed(p) = s { Some(p) } else { None });
-            let placed: Vec<_> = placed.filter(|p| waits(p)).map(|p| (p.dst, p.dst + p.len)).collect();
-            join_ranges(&mut ranges, placed);
-        }
-    }
     runs.iter().any(|list| {
         list.deferred().copies.iter().any(|step| {
             // What reads, by kind ([`READERS`]).
             let (read, kind) = match step {
                 Step::Placed(p) => {
                     let read = p.from.is_some() && touches(&ranges, p.src, p.src + p.len);
-                    if !all && waits(p) {
+                    if waits(p) {
                         join_ranges(&mut ranges, [(p.dst, p.dst + p.len)]);
                     }
                     (read, 0)
                 }
                 _ if ranges.is_empty() => (false, 0),
                 &Step::Copy(_, src, len) => (touches(&ranges, src, src + len), 1),
-                &Step::Fill(_, src, len, _) => (touches(&ranges, src, src + len), 2),
+                &Step::Fill(_, src, len) => (touches(&ranges, src, src + len), 2),
                 Step::Texture(staging) => {
                     let (at, len) = staging.memory();
                     (touches(&ranges, at, at + len), 3)
@@ -177,7 +151,8 @@ pub(super) fn read_by(runs: &[&HostList], written: &[(usize, usize)]) -> bool {
 /// ([`read_by`]) since the last frame line: another such copy, a buffer copy,
 /// a fill, a texture, a step of ours.
 #[cfg(feature = "diagnostics")]
-pub(super) static READERS: [std::sync::atomic::AtomicU64; 5] = [const { std::sync::atomic::AtomicU64::new(0) }; 5];
+pub(super) static READERS: [std::sync::atomic::AtomicU64; 5] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 5];
 
 /// Everything recorded so far is done, and seen, before what follows.
 ///
@@ -246,16 +221,13 @@ fn shaders_own(src: usize, len: usize) -> Option<std::sync::Arc<Shadow>> {
     {
         return Some(placed);
     }
-    crate::shadow::peek(src as u64, len as u64).filter(|s| s.in_place() || s.written())
+    crate::shadow::peek(src as u64, len as u64).filter(|s| s.in_place())
 }
 
 impl HostList {
     /// Copies `len` bytes of title memory at `src` to `dst`, at this place of
     /// the list (see the file). `false` if it is to be done at submission.
     pub(crate) fn place_copy(&self, dst: usize, src: usize, len: usize) -> bool {
-        if !on() {
-            return false;
-        }
         let Some(host) = host() else {
             return false;
         };
@@ -294,18 +266,28 @@ impl HostList {
                         return false;
                     };
                     unsafe {
-                        self.list.CopyBufferRegion(&between, 0, &from.buffer, offset, len as u64);
-                        self.list.ResourceBarrier(&[transition(&between, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE)]);
+                        self.list
+                            .CopyBufferRegion(&between, 0, &from.buffer, offset, len as u64);
+                        self.list.ResourceBarrier(&[transition(
+                            &between,
+                            D3D12_RESOURCE_STATE_COPY_DEST,
+                            D3D12_RESOURCE_STATE_COPY_SOURCE,
+                        )]);
                         wait_for_all(host, &self.list);
-                        self.list.CopyBufferRegion(&to.buffer, at, &between, 0, len as u64);
+                        self.list
+                            .CopyBufferRegion(&to.buffer, at, &between, 0, len as u64);
                     }
                 } else {
-                    unsafe { self.list.CopyBufferRegion(&to.buffer, at, &from.buffer, offset, len as u64) };
+                    unsafe {
+                        self.list
+                            .CopyBufferRegion(&to.buffer, at, &from.buffer, offset, len as u64)
+                    };
                 }
                 STATS[2].fetch_add(1, Ordering::Relaxed);
             }
             (None, Some((from, offset, _))) => unsafe {
-                self.list.CopyBufferRegion(&to.buffer, at, from, *offset, len as u64);
+                self.list
+                    .CopyBufferRegion(&to.buffer, at, from, *offset, len as u64);
             },
             (None, None) => return false,
         }
@@ -333,9 +315,6 @@ impl HostList {
     /// copies) that holds what shaders wrote there, at this place of the list.
     /// `None` where shaders do not write it.
     pub(crate) fn place_source(&self, src: usize, len: usize) -> Option<ID3D12Resource> {
-        if !on() {
-            return None;
-        }
         let host = host()?;
         let from = shaders_own(src, len)?;
         let between = self.between(host, len as u64)?;
@@ -346,8 +325,18 @@ impl HostList {
         // SAFETY: an open list; live buffers, ranges inside them.
         unsafe {
             wait_for_all(host, &self.list);
-            self.list.CopyBufferRegion(&between, 0, &from.buffer, from.offset(src as u64), len as u64);
-            self.list.ResourceBarrier(&[transition(&between, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE)]);
+            self.list.CopyBufferRegion(
+                &between,
+                0,
+                &from.buffer,
+                from.offset(src as u64),
+                len as u64,
+            );
+            self.list.ResourceBarrier(&[transition(
+                &between,
+                D3D12_RESOURCE_STATE_COPY_DEST,
+                D3D12_RESOURCE_STATE_COPY_SOURCE,
+            )]);
             wait_for_all(host, &self.list);
         }
         Some(between)
@@ -364,9 +353,8 @@ impl HostList {
 
 #[cfg(test)]
 mod tests {
-    /// What copies with two sides cost to make (ignored: a measurement for
-    /// `VICTORY_CARD_ALL`): buffers of 64 KiB on the card and in the PC's
-    /// memory.
+    /// What copies with two sides cost to make: buffers of 64 KiB on the card
+    /// and in the PC's memory.
     #[test]
     #[ignore]
     fn small_buffers_cost() {

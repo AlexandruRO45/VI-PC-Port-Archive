@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 
 pub mod census;
-pub mod opt;
+pub(crate) mod opt;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) struct Ty(u32);
@@ -57,9 +57,7 @@ struct Global {
     space: u32,
     /// An internal constant with this initialiser (a constant table).
     init: Option<u32>,
-    /// With `init`: an internal variable of each thread's own (HLSL's
-    /// `static`), not a constant.
-    mutable: bool,
+    written: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -116,35 +114,35 @@ pub(crate) enum Cast {
 
 /// Compare predicates: floats 0-15, integers 32-41.
 pub(crate) mod pred {
-    pub const FALSE: u8 = 0;
-    pub const OEQ: u8 = 1;
-    pub const OGT: u8 = 2;
-    pub const OGE: u8 = 3;
-    pub const OLT: u8 = 4;
-    pub const OLE: u8 = 5;
+    pub(crate) const FALSE: u8 = 0;
+    pub(crate) const OEQ: u8 = 1;
+    pub(crate) const OGT: u8 = 2;
+    pub(crate) const OGE: u8 = 3;
+    pub(crate) const OLT: u8 = 4;
+    pub(crate) const OLE: u8 = 5;
     // Not emitted: the AMD D3D12 driver treats it as UNE, so `v_cmp_lg`
     // lowers as OLT | OGT instead.
     #[allow(dead_code)]
-    pub const ONE: u8 = 6;
-    pub const ORD: u8 = 7;
-    pub const UNO: u8 = 8;
-    pub const UEQ: u8 = 9;
-    pub const UGT: u8 = 10;
-    pub const UGE: u8 = 11;
-    pub const ULT: u8 = 12;
-    pub const ULE: u8 = 13;
-    pub const UNE: u8 = 14;
-    pub const TRUE: u8 = 15;
-    pub const EQ: u8 = 32;
-    pub const NE: u8 = 33;
-    pub const IUGT: u8 = 34;
-    pub const IUGE: u8 = 35;
-    pub const IULT: u8 = 36;
-    pub const IULE: u8 = 37;
-    pub const SGT: u8 = 38;
-    pub const SGE: u8 = 39;
-    pub const SLT: u8 = 40;
-    pub const SLE: u8 = 41;
+    pub(crate) const ONE: u8 = 6;
+    pub(crate) const ORD: u8 = 7;
+    pub(crate) const UNO: u8 = 8;
+    pub(crate) const UEQ: u8 = 9;
+    pub(crate) const UGT: u8 = 10;
+    pub(crate) const UGE: u8 = 11;
+    pub(crate) const ULT: u8 = 12;
+    pub(crate) const ULE: u8 = 13;
+    pub(crate) const UNE: u8 = 14;
+    pub(crate) const TRUE: u8 = 15;
+    pub(crate) const EQ: u8 = 32;
+    pub(crate) const NE: u8 = 33;
+    pub(crate) const IUGT: u8 = 34;
+    pub(crate) const IUGE: u8 = 35;
+    pub(crate) const IULT: u8 = 36;
+    pub(crate) const IULE: u8 = 37;
+    pub(crate) const SGT: u8 = 38;
+    pub(crate) const SGE: u8 = 39;
+    pub(crate) const SLT: u8 = 40;
+    pub(crate) const SLE: u8 = 41;
 }
 
 #[derive(Debug, Clone)]
@@ -246,7 +244,7 @@ impl Module {
     pub fn void(&mut self) -> Ty {
         self.ty(TypeDef::Void)
     }
-    pub fn int(&mut self, bits: u32) -> Ty {
+    pub(crate) fn int(&mut self, bits: u32) -> Ty {
         self.ty(TypeDef::Int(bits))
     }
     pub fn float(&mut self) -> Ty {
@@ -258,16 +256,16 @@ impl Module {
     pub fn ptr(&mut self, to: Ty) -> Ty {
         self.ty(TypeDef::Ptr(to, 0))
     }
-    pub fn ptr_in(&mut self, to: Ty, space: u32) -> Ty {
+    pub(crate) fn ptr_in(&mut self, to: Ty, space: u32) -> Ty {
         self.ty(TypeDef::Ptr(to, space))
     }
     pub fn array(&mut self, n: u32, of: Ty) -> Ty {
         self.ty(TypeDef::Array(n, of))
     }
-    pub fn named_struct(&mut self, name: &str, fields: Vec<Ty>) -> Ty {
+    pub(crate) fn named_struct(&mut self, name: &str, fields: Vec<Ty>) -> Ty {
         self.ty(TypeDef::Struct(Some(name.into()), fields))
     }
-    pub fn func_ty(&mut self, ret: Ty, params: Vec<Ty>) -> Ty {
+    pub(crate) fn func_ty(&mut self, ret: Ty, params: Vec<Ty>) -> Ty {
         self.ty(TypeDef::Func(ret, params))
     }
 
@@ -285,7 +283,7 @@ impl Module {
         V::Const(i)
     }
 
-    pub fn int_const(&mut self, ty: Ty, v: i64) -> V {
+    pub(crate) fn int_const(&mut self, ty: Ty, v: i64) -> V {
         self.constant(ty, Const::Int(v))
     }
     pub fn i32(&mut self, v: u32) -> V {
@@ -304,11 +302,11 @@ impl Module {
         let t = self.float();
         self.constant(t, Const::Float(bits))
     }
-    pub fn undef(&mut self, ty: Ty) -> V {
+    pub(crate) fn undef(&mut self, ty: Ty) -> V {
         self.constant(ty, Const::Undef)
     }
     /// A constant struct or array of constants.
-    pub fn aggregate(&mut self, ty: Ty, fields: &[V]) -> V {
+    pub(crate) fn aggregate(&mut self, ty: Ty, fields: &[V]) -> V {
         let ids = fields
             .iter()
             .map(|f| match f {
@@ -320,7 +318,7 @@ impl Module {
     }
 
     /// The value of an integer constant; `None` for anything else.
-    pub fn int_value(&self, v: V) -> Option<i64> {
+    pub(crate) fn int_value(&self, v: V) -> Option<i64> {
         match v {
             V::Const(i) => match self.consts[i as usize].1 {
                 Const::Int(x) => Some(x),
@@ -331,7 +329,7 @@ impl Module {
     }
 
     /// Gives constant `old` the content of `new` (both stay valid).
-    pub fn replace_const(&mut self, old: V, new: V) {
+    pub(crate) fn replace_const(&mut self, old: V, new: V) {
         if let (V::Const(o), V::Const(n)) = (old, new) {
             self.consts[o as usize] = self.consts[n as usize].clone();
         }
@@ -363,23 +361,21 @@ impl Module {
             ptr,
             space,
             init: None,
-            mutable: false,
+            written: false,
         });
         V::Global(self.globals.len() as u32 - 1)
     }
 
-    /// An internal variable of each thread's own (HLSL's `static`), first
-    /// holding the constant `init`.
-    pub fn private_global(&mut self, name: &str, init: V) -> V {
+    pub(crate) fn variable(&mut self, name: &str, init: V) -> V {
         let g = self.constant_global(name, init);
         if let V::Global(n) = g {
-            self.globals[n as usize].mutable = true;
+            self.globals[n as usize].written = true;
         }
         g
     }
 
     /// An internal constant global initialised with the constant `init`.
-    pub fn constant_global(&mut self, name: &str, init: V) -> V {
+    pub(crate) fn constant_global(&mut self, name: &str, init: V) -> V {
         let V::Const(i) = init else {
             panic!("a global initialised with a non-constant")
         };
@@ -406,16 +402,7 @@ impl Module {
         self.blocks.len() - 1
     }
 
-    pub fn cursor(&self, block: usize) -> usize {
-        self.blocks[block].body.len()
-    }
-
-    pub fn shortcut(&mut self, block: usize, start: usize, cond: V, yes: [V; 4], no: [V; 4]) -> [V; 4] {
-        self.shortcuts.push((block, start, self.cursor(block), cond));
-        [0, 1, 2, 3].map(|n| self.select(block, cond, yes[n], no[n]))
-    }
-
-    pub fn finish_shortcuts(&mut self) {
+    pub(crate) fn finish_shortcuts(&mut self) {
         for (head, start, end, cond) in std::mem::take(&mut self.shortcuts).into_iter().rev() {
             let (slow, join) = (self.new_block(), self.new_block());
             let old = self.blocks[head].term;
@@ -423,7 +410,9 @@ impl Module {
                 for &id in &self.blocks[succ].phis {
                     if let Op::Phi(incoming) = &mut self.insts[id as usize].op {
                         for (_, pred) in incoming.iter_mut() {
-                            if *pred == head { *pred = join; }
+                            if *pred == head {
+                                *pred = join;
+                            }
                         }
                     }
                 }
@@ -431,7 +420,9 @@ impl Module {
             let mut rest = self.blocks[head].body.split_off(end);
             self.blocks[join].body = rest.split_off(4);
             for &id in &rest {
-                let Op::Select(_, fast, cold) = self.insts[id as usize].op else { unreachable!() };
+                let Op::Select(_, fast, cold) = self.insts[id as usize].op else {
+                    unreachable!()
+                };
                 self.insts[id as usize].op = Op::Phi(vec![(fast, head), (cold, slow)]);
             }
             self.blocks[join].phis = rest;
@@ -442,7 +433,7 @@ impl Module {
         }
     }
 
-    pub fn type_of(&self, v: V) -> Ty {
+    pub(crate) fn type_of(&self, v: V) -> Ty {
         match v {
             V::Global(i) => self.globals[i as usize].ptr,
             V::Const(i) => self.consts[i as usize].0,
@@ -482,7 +473,7 @@ impl Module {
         let ty = self.type_of(t);
         self.push(block, ty, Op::Select(c, t, f))
     }
-    pub fn extract(&mut self, block: usize, agg: V, index: u32) -> V {
+    pub(crate) fn extract(&mut self, block: usize, agg: V, index: u32) -> V {
         let ty = match &self.types[self.type_of(agg).0 as usize] {
             TypeDef::Struct(_, f) => f[index as usize],
             TypeDef::Array(_, t) => *t,
@@ -500,7 +491,7 @@ impl Module {
         self.push(block, ret, Op::Call(i, args))
     }
     /// A phi at the top of `block`; incoming values come with [`Module::set_phi`].
-    pub fn phi(&mut self, block: usize, ty: Ty) -> V {
+    pub(crate) fn phi(&mut self, block: usize, ty: Ty) -> V {
         let i = self.insts.len() as u32;
         self.insts.push(Inst {
             ty,
@@ -536,35 +527,125 @@ impl Module {
         self.push(block, ty, Op::AtomicRmw(op, ptr, value))
     }
     /// The old value of a compare-exchange.
-    pub fn cmpxchg(&mut self, block: usize, ptr: V, expected: V, new: V) -> V {
+    pub(crate) fn cmpxchg(&mut self, block: usize, ptr: V, expected: V, new: V) -> V {
         let (i32t, i1) = (self.type_of(new), self.int(1));
         let pair = self.ty(TypeDef::Struct(None, vec![i32t, i1]));
         let r = self.push(block, pair, Op::CmpXchg(ptr, expected, new));
         self.extract(block, r, 0)
     }
 
-    pub fn set_phi(&mut self, phi: V, incoming: Vec<(V, usize)>) {
+    pub(crate) fn set_phi(&mut self, phi: V, incoming: Vec<(V, usize)>) {
         let V::Inst(i) = phi else { panic!() };
         self.insts[i as usize].op = Op::Phi(incoming);
     }
+    /// The one block `block` branches to, if it branches to one only.
+    pub fn only_successor(&self, block: usize) -> Option<usize> {
+        match self.blocks.get(block)?.term {
+            Some(Term::Br(t)) => Some(t),
+            _ => None,
+        }
+    }
+
     pub fn terminate(&mut self, block: usize, t: Term) {
         self.blocks[block].term = Some(t);
     }
 
-    pub fn md_str(&mut self, s: &str) -> Md {
+    /// Gives every loop header one back edge: where several blocks branch
+    /// back to a header (an edge to a block not after them in reverse
+    /// postorder), they branch to a new latch instead, which branches to
+    /// the header; the header's phis take those blocks' values through
+    /// phis of the latch. DXC's loops always have one latch, and
+    /// dxil-spirv (vkd3d-proton, so every Proton run) asserts on a header
+    /// with two back edges, and without asserts recursed without end in
+    /// its dominator search (the compile's thread died in the stack
+    /// overflow; three of the title's compute programs, faces missing).
+    pub fn single_latches(&mut self) {
+        let n = self.blocks.len();
+        if n == 0 {
+            return;
+        }
+        let succs = |m: &Self, b: usize| successors(m.blocks[b].term);
+        // Reverse postorder from the entry, as `write` lays blocks out.
+        let mut seen = vec![false; n];
+        let mut post = Vec::new();
+        let mut stack = vec![(0usize, 0usize)];
+        seen[0] = true;
+        while let Some(top) = stack.last_mut() {
+            let (b, k) = *top;
+            top.1 += 1;
+            match succs(self, b).get(k) {
+                Some(&s) if !seen[s] => {
+                    seen[s] = true;
+                    stack.push((s, 0));
+                }
+                Some(_) => {}
+                None => {
+                    post.push(b);
+                    stack.pop();
+                }
+            }
+        }
+        post.reverse();
+        let mut pos = vec![usize::MAX; n];
+        for (i, &b) in post.iter().enumerate() {
+            pos[b] = i;
+        }
+        // Each header's back-edge sources, in layout order.
+        let mut back: std::collections::BTreeMap<usize, Vec<usize>> = Default::default();
+        for &b in &post {
+            for &s in succs(self, b).iter() {
+                if pos[s] <= pos[b] && !back.get(&s).is_some_and(|v| v.contains(&b)) {
+                    back.entry(s).or_default().push(b);
+                }
+            }
+        }
+        for (header, sources) in back {
+            if sources.len() < 2 {
+                continue;
+            }
+            let latch = self.new_block();
+            for &src in &sources {
+                let swap = |t: usize| if t == header { latch } else { t };
+                self.blocks[src].term = match self.blocks[src].term {
+                    Some(Term::Br(t)) => Some(Term::Br(swap(t))),
+                    Some(Term::CondBr(c, t, f)) => Some(Term::CondBr(c, swap(t), swap(f))),
+                    other => other,
+                };
+            }
+            for phi in self.blocks[header].phis.clone() {
+                let ty = self.insts[phi as usize].ty;
+                let Op::Phi(incoming) = self.insts[phi as usize].op.clone() else {
+                    continue;
+                };
+                let (from_back, mut kept): (Vec<_>, Vec<_>) = incoming
+                    .into_iter()
+                    .partition(|&(_, b)| sources.contains(&b));
+                if from_back.is_empty() {
+                    continue;
+                }
+                let joined = self.phi(latch, ty);
+                self.set_phi(joined, from_back);
+                kept.push((joined, latch));
+                self.insts[phi as usize].op = Op::Phi(kept);
+            }
+            self.blocks[latch].term = Some(Term::Br(header));
+        }
+    }
+
+    pub(crate) fn md_str(&mut self, s: &str) -> Md {
         self.mds.push(MdDef::Str(s.into()));
         Md(self.mds.len() as u32 - 1)
     }
-    pub fn md_value(&mut self, v: V) -> Md {
+    pub(crate) fn md_value(&mut self, v: V) -> Md {
         let ty = self.type_of(v);
         self.mds.push(MdDef::Value(ty, v));
         Md(self.mds.len() as u32 - 1)
     }
-    pub fn md_node(&mut self, ops: Vec<Option<Md>>) -> Md {
+    pub(crate) fn md_node(&mut self, ops: Vec<Option<Md>>) -> Md {
         self.mds.push(MdDef::Node(ops));
         Md(self.mds.len() as u32 - 1)
     }
-    pub fn named_md(&mut self, name: &str, nodes: Vec<Md>) {
+    pub(crate) fn named_md(&mut self, name: &str, nodes: Vec<Md>) {
         self.named.push((name.into(), nodes));
     }
 
@@ -670,7 +751,7 @@ impl Module {
             // + 1, linkage (external 0, internal 3), log2 alignment + 1,
             // section]
             let (constant, init, linkage) = match g.init {
-                Some(i) => (u64::from(!g.mutable), first_const + u64::from(i) + 1, 3),
+                Some(i) => (u64::from(!g.written), first_const + u64::from(i) + 1, 3),
                 None => (0, 0, 0),
             };
             w.record(
@@ -886,6 +967,19 @@ impl Module {
                 let inst = &self.insts[i as usize];
                 let rel = |v: V| {
                     let a = abs(v);
+                    if a >= inst_id {
+                        // Which instruction, reading what (to find the lowering that
+                        // put a use before its definition).
+                        eprintln!(
+                            "FORWARD-REF in {:?} reads {:?}",
+                            inst.op,
+                            match v {
+                                V::Inst(k) =>
+                                    self.insts.get(k as usize).map(|d| format!("{:?}", d.op)),
+                                _ => None,
+                            }
+                        );
+                    }
                     assert!(a < inst_id, "forward reference outside a phi");
                     u64::from(inst_id - a)
                 };
@@ -1091,6 +1185,243 @@ impl Writer {
     fn finish(mut self) -> Vec<u8> {
         self.align();
         self.words.iter().flat_map(|w| w.to_le_bytes()).collect()
+    }
+}
+
+/// A test's input values: from (the call's name, its arguments after the opcode) to the value.
+#[cfg(test)]
+pub(crate) type EvalInputs = Box<dyn Fn(&str, &[u64]) -> Option<u64>>;
+
+#[cfg(test)]
+thread_local! {
+    /// Test only: what [`Module::eval_stores`] gives the input calls it meets, in this thread
+    /// (each test runs in its own); none, an input call is an error.
+    pub(crate) static EVAL_INPUTS: std::cell::RefCell<Option<EvalInputs>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Test only: a small evaluator, so that unit tests on any host can check the values a lowered
+/// program stores, not only that it lowers. It runs the module from its first block for one
+/// lane that reads no inputs, and knows only the operations a straight-line export lowers to:
+/// integer and float `add`/`sub`/`mul`, the bit operations, casts between integers and
+/// bitcasts, compares, selects, phis, branches, and two `dx.op` calls: `legacyF16ToF32` (IEEE
+/// widening of the low 16 bits: exact, denormals kept, a NaN stays a NaN with its payload) and
+/// `storeOutput.*`, whose (element, column, bits) it returns in order. Anything else is an
+/// error naming it, so a test never passes on an operation the evaluator does not model.
+///
+/// Inputs, where a test gives them ([`EVAL_INPUTS`]): `loadInput.*` and `attributeAtVertex.*`
+/// return what the test's function says for (the call's name, its arguments after the opcode);
+/// `tertiary.f32` (`fmad`) is `a * b + c` rounded once after each operation, which equals the
+/// fused result only where the product is exact, so tests choose such values; `fptoui` of a
+/// float in [0, 2^32) truncates toward zero, and is an error elsewhere (LLVM's poison);
+/// `uitofp` rounds to the nearest float.
+#[cfg(test)]
+impl Module {
+    pub(crate) fn eval_stores(&self) -> Result<Vec<(u32, u8, u32)>, String> {
+        let width = |ty: Ty| match self.types[ty.0 as usize] {
+            TypeDef::Int(n) => Ok(n),
+            TypeDef::Float => Ok(32),
+            ref t => Err(format!("a value of type {t:?}")),
+        };
+        let float = |ty: Ty| matches!(self.types[ty.0 as usize], TypeDef::Float);
+        let mask = |bits: u32, x: u64| {
+            if bits >= 64 {
+                x
+            } else {
+                x & ((1u64 << bits) - 1)
+            }
+        };
+        let value = |vals: &HashMap<u32, u64>, v: V| -> Result<u64, String> {
+            match v {
+                V::Const(i) => {
+                    let (ty, c) = &self.consts[i as usize];
+                    match c {
+                        Const::Int(x) => Ok(mask(width(*ty)?, *x as u64)),
+                        Const::Float(bits) => Ok(u64::from(*bits)),
+                        Const::Undef => Ok(0),
+                        Const::Aggregate(_) => Err("an aggregate constant".into()),
+                    }
+                }
+                V::Inst(i) => vals
+                    .get(&i)
+                    .copied()
+                    .ok_or(format!("instruction {i} read before set")),
+                other => Err(format!("{other:?} as a value")),
+            }
+        };
+        let f = |x: u64| f32::from_bits(x as u32);
+        let (mut vals, mut out) = (HashMap::new(), Vec::new());
+        let (mut b, mut prev) = (0usize, usize::MAX);
+        for _ in 0..100_000 {
+            let block = &self.blocks[b];
+            let mut phis = Vec::new();
+            for &i in &block.phis {
+                let Op::Phi(incoming) = &self.insts[i as usize].op else {
+                    return Err("a phi that is none".into());
+                };
+                let (v, _) = incoming
+                    .iter()
+                    .find(|(_, from)| *from == prev)
+                    .ok_or("a phi without the edge taken")?;
+                phis.push((i, value(&vals, *v)?));
+            }
+            vals.extend(phis);
+            for &i in &block.body {
+                let inst = &self.insts[i as usize];
+                let r = match &inst.op {
+                    Op::Bin(op, a, c) => {
+                        let (x, y) = (value(&vals, *a)?, value(&vals, *c)?);
+                        let w = width(inst.ty)?;
+                        if float(inst.ty) {
+                            let r = match op {
+                                Bin::Add => f(x) + f(y),
+                                Bin::Sub => f(x) - f(y),
+                                Bin::Mul => f(x) * f(y),
+                                op => return Err(format!("float {op:?}")),
+                            };
+                            u64::from(r.to_bits())
+                        } else {
+                            let s = |x: u64| ((x << (64 - w)) as i64) >> (64 - w);
+                            mask(
+                                w,
+                                match op {
+                                    Bin::Add => x.wrapping_add(y),
+                                    Bin::Sub => x.wrapping_sub(y),
+                                    Bin::Mul => x.wrapping_mul(y),
+                                    Bin::And => x & y,
+                                    Bin::Or => x | y,
+                                    Bin::Xor => x ^ y,
+                                    Bin::Shl => x.checked_shl(y as u32).unwrap_or(0),
+                                    Bin::LShr => x.checked_shr(y as u32).unwrap_or(0),
+                                    Bin::AShr => (s(x) >> (y as u32).min(63)) as u64,
+                                    op => return Err(format!("integer {op:?}")),
+                                },
+                            )
+                        }
+                    }
+                    Op::Cast(op, v) => {
+                        let x = value(&vals, *v)?;
+                        let (from, to) = (width(self.type_of(*v))?, width(inst.ty)?);
+                        match op {
+                            Cast::Bitcast | Cast::ZExt => x,
+                            Cast::Trunc => mask(to, x),
+                            Cast::FpToUi if float(self.type_of(*v)) => {
+                                let x = f(x);
+                                if !(0.0..4_294_967_296.0).contains(&x) {
+                                    return Err(format!("fptoui of {x}"));
+                                }
+                                mask(to, x.trunc() as u64)
+                            }
+                            // Rounded to nearest, ties to even, as LLVM's `uitofp`.
+                            Cast::UiToFp if float(inst.ty) => {
+                                u64::from((mask(from, x) as f32).to_bits())
+                            }
+                            Cast::SExt => {
+                                mask(to, (((x << (64 - from)) as i64) >> (64 - from)) as u64)
+                            }
+                            op => return Err(format!("cast {op:?}")),
+                        }
+                    }
+                    Op::Cmp(p, a, c) => {
+                        let (x, y) = (value(&vals, *a)?, value(&vals, *c)?);
+                        let w = width(self.type_of(*a))?;
+                        let s = |x: u64| ((x << (64 - w)) as i64) >> (64 - w);
+                        let r = if *p < 32 {
+                            let (x, y) = (f(x), f(y));
+                            let unordered = x.is_nan() || y.is_nan();
+                            let ordered = |r: bool| !unordered && r;
+                            let either = |r: bool| unordered || r;
+                            match *p {
+                                pred::FALSE => false,
+                                pred::OEQ => ordered(x == y),
+                                pred::OGT => ordered(x > y),
+                                pred::OGE => ordered(x >= y),
+                                pred::OLT => ordered(x < y),
+                                pred::OLE => ordered(x <= y),
+                                pred::ORD => !unordered,
+                                pred::UNO => unordered,
+                                pred::UEQ => either(x == y),
+                                pred::UGT => either(x > y),
+                                pred::UGE => either(x >= y),
+                                pred::ULT => either(x < y),
+                                pred::ULE => either(x <= y),
+                                pred::UNE => either(x != y),
+                                pred::TRUE => true,
+                                p => return Err(format!("float compare {p}")),
+                            }
+                        } else {
+                            match *p {
+                                pred::EQ => x == y,
+                                pred::NE => x != y,
+                                pred::IUGT => x > y,
+                                pred::IUGE => x >= y,
+                                pred::IULT => x < y,
+                                pred::IULE => x <= y,
+                                pred::SGT => s(x) > s(y),
+                                pred::SGE => s(x) >= s(y),
+                                pred::SLT => s(x) < s(y),
+                                pred::SLE => s(x) <= s(y),
+                                p => return Err(format!("integer compare {p}")),
+                            }
+                        };
+                        u64::from(r)
+                    }
+                    Op::Select(c, t, e) => {
+                        let pick = if value(&vals, *c)? & 1 != 0 { t } else { e };
+                        value(&vals, *pick)?
+                    }
+                    Op::Call(func, args) => {
+                        let name = self.funcs[*func as usize].name.as_str();
+                        let arg = |k: usize| -> Result<u64, String> {
+                            value(&vals, *args.get(k).ok_or(format!("{name}: argument {k}"))?)
+                        };
+                        if name == "dx.op.legacyF16ToF32" {
+                            let h = arg(1)? as u32 & 0xFFFF;
+                            let (sign, exp, man) = (h >> 15 << 31, h >> 10 & 0x1F, h & 0x3FF);
+                            let bits = match (exp, man) {
+                                (0, 0) => sign,
+                                // A denormal half is m * 2^-24: exact in f32 (a normal).
+                                (0, m) => sign | (m as f32 * 2f32.powi(-24)).to_bits(),
+                                (31, m) => sign | 0x7F80_0000 | m << 13,
+                                (e, m) => sign | (e + 112) << 23 | m << 13,
+                            };
+                            u64::from(bits)
+                        } else if name.starts_with("dx.op.storeOutput.") {
+                            out.push((arg(1)? as u32, arg(3)? as u8, arg(4)? as u32));
+                            0
+                        } else if name == "dx.op.tertiary.f32" {
+                            let (a, b, c) = (f(arg(1)?), f(arg(2)?), f(arg(3)?));
+                            u64::from((a * b + c).to_bits())
+                        } else if name.starts_with("dx.op.loadInput.")
+                            || name.starts_with("dx.op.attributeAtVertex.")
+                        {
+                            let given = (1..args.len()).map(arg).collect::<Result<Vec<_>, _>>()?;
+                            EVAL_INPUTS
+                                .with(|i| i.borrow().as_ref().and_then(|i| i(name, &given)))
+                                .ok_or(format!("{name}{given:?} without a test input"))?
+                        } else {
+                            return Err(format!("a call to {name}"));
+                        }
+                    }
+                    other => return Err(format!("{other:?}")),
+                };
+                vals.insert(i, r);
+            }
+            prev = b;
+            b = match block.term {
+                Some(Term::Ret) => return Ok(out),
+                Some(Term::Br(n)) => n,
+                Some(Term::CondBr(c, t, e)) => {
+                    if value(&vals, c)? & 1 != 0 {
+                        t
+                    } else {
+                        e
+                    }
+                }
+                None => return Err(format!("block {b} has no terminator")),
+            };
+        }
+        Err("no return within 100,000 blocks".into())
     }
 }
 

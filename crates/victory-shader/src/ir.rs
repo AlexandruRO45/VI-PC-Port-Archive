@@ -32,11 +32,11 @@ pub enum Reg {
     V(u8),
 }
 
-pub const VCC: u8 = 106;
-pub const M0: u8 = 124;
+pub(crate) const VCC: u8 = 106;
+pub(crate) const M0: u8 = 124;
 pub const EXEC: u8 = 126;
 /// The first scalar code past the machine's (0-127): see [`Reg`].
-pub const PARKED: u8 = 128;
+pub(crate) const PARKED: u8 = 128;
 
 /// An SSA value: the content of one register dword (SCC: one bit).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -83,7 +83,7 @@ pub enum Exit {
 }
 
 impl Exit {
-    pub fn successors(&self) -> Vec<usize> {
+    pub(crate) fn successors(&self) -> Vec<usize> {
         match *self {
             Exit::Jump(b) => vec![b],
             Exit::Branch { taken, not_taken } => vec![taken, not_taken],
@@ -129,7 +129,7 @@ impl Inst {
 /// Decodes `code` and builds its SSA form; `vgprs` is the program's VGPR
 /// count. Fails on instructions the IR cannot express yet
 /// ([`ShaderError::Unsupported`]).
-pub fn build(code: &[u8], wave64: bool, vgprs: u16) -> Result<Program, ShaderError> {
+pub(crate) fn build(code: &[u8], wave64: bool, vgprs: u16) -> Result<Program, ShaderError> {
     let mut list = gfx10::decode(code)?;
     let lanes = 1 + u8::from(wave64);
     let isa = |offset, reason| ShaderError::Isa { offset, reason };
@@ -182,7 +182,11 @@ pub fn build(code: &[u8], wave64: bool, vgprs: u16) -> Result<Program, ShaderErr
         // A move to or from a scalar parked in a VGPR lane (`unspill`): its register
         // codes may be ones the machine word cannot hold.
         if let Ok(k) = parked.binary_search_by_key(&n, |m| m.0)
-            && let Fields::Sop { dst: Some(Operand::Scalar { code: to, .. }), src, .. } = &mut fields
+            && let Fields::Sop {
+                dst: Some(Operand::Scalar { code: to, .. }),
+                src,
+                ..
+            } = &mut fields
             && let Some(Operand::Scalar { code: from, .. }) = src.first_mut()
         {
             (*to, *from) = (parked[k].1, parked[k].2);
@@ -277,7 +281,14 @@ fn unspill(
     /// `v_writelane_b32 vN, sX, K` / `v_readlane_b32 sX, vN, K`: (save, N, X, K).
     fn parked(inst: &gfx10::Instruction, fields: &Fields) -> Option<(bool, u8, u8, u32)> {
         let Fields::Valu(v) = fields else { return None };
-        if v.abs != 0 || v.neg != 0 || v.opsel != 0 || v.clamp || v.omod != 0 || v.sdwa.is_some() || v.dpp.is_some() {
+        if v.abs != 0
+            || v.neg != 0
+            || v.opsel != 0
+            || v.clamp
+            || v.omod != 0
+            || v.sdwa.is_some()
+            || v.dpp.is_some()
+        {
             return None;
         }
         let lane = |op: &Operand| match *op {
@@ -285,10 +296,17 @@ fn unspill(
             _ => None,
         };
         match (inst.name()?, v.dst?, v.src.as_slice()) {
-            ("v_writelane_b32", Operand::Vector { reg, .. }, [Operand::Scalar { code, .. }, k]) if *code < 105 => {
+            // SGPRs s0-s105 (s105 was left out: `< 105`) and VCC (106/107: a scalar pair like any other; the
+            // console compiler parks it beside the rest, and one such save
+            // used to keep the whole VGPR from being unspilled).
+            ("v_writelane_b32", Operand::Vector { reg, .. }, [Operand::Scalar { code, .. }, k])
+                if *code <= 105 || matches!(*code, VCC | 107) =>
+            {
                 Some((true, reg, *code, lane(k)?))
             }
-            ("v_readlane_b32", Operand::Scalar { code, .. }, [Operand::Vector { reg, .. }, k]) if code < 105 => {
+            ("v_readlane_b32", Operand::Scalar { code, .. }, [Operand::Vector { reg, .. }, k])
+                if code <= 105 || matches!(code, VCC | 107) =>
+            {
                 Some((false, *reg, code, lane(k)?))
             }
             _ => None,
@@ -298,15 +316,20 @@ fn unspill(
     // per instruction the scalar codes it writes.
     let mut stores = [false; 256];
     let mut other: [Option<usize>; 256] = [None; 256]; // the last such use
-    let mut used = [false; 128];
+    let mut used = [false; 256];
     let mut parks: Vec<Option<(bool, u8, u8, u32)>> = Vec::with_capacity(list.len());
     let mut written: Vec<Vec<u8>> = Vec::with_capacity(list.len());
     let mut read: Vec<Vec<u8>> = Vec::with_capacity(list.len());
     for inst in list.iter() {
-        let Some(name) = inst.name() else { return Vec::new() };
+        let Some(name) = inst.name() else {
+            return Vec::new();
+        };
         let fields = inst.fields(wave64);
         let park = parked(inst, &fields);
         let Ok(effects) = effects(inst, &fields, name, lanes, vgprs) else {
+            if crate::envs::var_os("VICTORY_WHY_UNSPILL").is_some() {
+                eprintln!("WHY-UNSPILL none: effects unknown for {name}");
+            }
             return Vec::new();
         };
         let mut codes = Vec::new();
@@ -354,14 +377,33 @@ fn unspill(
             let mut saved = Vec::new();
             last < first
                 && !(first + 1..=end).any(leader)
-                && parks[first..=end].iter().filter_map(of).all(|(save, _, _, lane)| {
-                    if save {
-                        saved.push(lane);
-                    }
-                    saved.contains(&lane)
-                })
+                && parks[first..=end]
+                    .iter()
+                    .filter_map(of)
+                    .all(|(save, _, _, lane)| {
+                        if save {
+                            saved.push(lane);
+                        }
+                        saved.contains(&lane)
+                    })
         });
-        let from = if late { first.unwrap_or(0) } else { parks.len() };
+        let from = if late {
+            first.unwrap_or(0)
+        } else {
+            parks.len()
+        };
+        if crate::envs::var_os("VICTORY_WHY_UNSPILL").is_some() && stores[reg] {
+            let first_name = first.and_then(|f| list[f].name()).unwrap_or("-");
+            let other_name = list[last].name().unwrap_or("?");
+            eprintln!(
+                "WHY-UNSPILL v{reg}: other use {other_name} at {last}, first save at {first:?} ({first_name}): {}",
+                if late {
+                    "from the first save on"
+                } else {
+                    "not parked"
+                }
+            );
+        }
         for park in &mut parks[..from] {
             if of(park).is_some() {
                 *park = None;
@@ -516,7 +558,10 @@ fn unspill(
         }
         // Lives of one lane that move alike share a code, as they share the lane.
         let role = |n: usize| {
-            let (lower, upper) = (pairs.iter().any(|p| p.0 == n), pairs.iter().any(|p| p.1 == n));
+            let (lower, upper) = (
+                pairs.iter().any(|p| p.0 == n),
+                pairs.iter().any(|p| p.1 == n),
+            );
             (stores[n], u8::from(lower) + 2 * u8::from(upper))
         };
         let mut shared: Vec<_> = (0..stores.len()).map(role).collect();
@@ -524,7 +569,9 @@ fn unspill(
             let all = shared.clone();
             shared.sort_unstable();
             shared.dedup();
-            all.iter().filter_map(|r| shared.binary_search(r).ok()).collect()
+            all.iter()
+                .filter_map(|r| shared.binary_search(r).ok())
+                .collect()
         };
         for o in of.iter_mut().filter(|o| **o != usize::MAX) {
             *o = place[*o];
@@ -547,7 +594,10 @@ fn unspill(
         free[past..255].fill(true);
         let mut codes: Vec<Option<u8>> = vec![None; shared.len()];
         for &(lower, upper) in &pairs {
-            let at = (108..123).chain((0..104).rev()).chain(past..254).find(|&c| free[c] && free[c + 1]);
+            let at = (108..123)
+                .chain((0..104).rev())
+                .chain(past..254)
+                .find(|&c| free[c] && free[c + 1]);
             // Not enough spare codes: leave the program as it is.
             let c = at?;
             (free[c], free[c + 1]) = (false, false);
@@ -555,18 +605,25 @@ fn unspill(
             codes[upper] = Some(c as u8 + 1);
         }
         for code in codes.iter_mut().filter(|c| c.is_none()) {
-            let c = (108..=123).chain((0..105).rev()).chain(past..255).find(|&c| free[c])?;
+            let c = (108..=123)
+                .chain((0..105).rev())
+                .chain(past..255)
+                .find(|&c| free[c])?;
             free[c] = false;
             *code = Some(c as u8);
         }
         Some((of, pairs, codes.into_iter().flatten().collect()))
     };
-    let Some(mut chosen) = plan(false) else { return Vec::new() };
+    let Some(mut chosen) = plan(false) else {
+        return Vec::new();
+    };
     let lonely = |(of, pairs, _): &(Vec<usize>, Vec<(usize, usize)>, Vec<u8>)| {
         (0..list.len()).any(|i| {
             parks[i].is_some_and(|p| p.0)
                 && partner(i).is_some()
-                && !pairs.iter().any(|&(lower, upper)| of[i] == lower || of[i] == upper)
+                && !pairs
+                    .iter()
+                    .any(|&(lower, upper)| of[i] == lower || of[i] == upper)
         })
     };
     if wave64
@@ -583,7 +640,9 @@ fn unspill(
     // `s_mov_b32` / `s_mov_b64 dst, src` (SOP1, opcodes 3 and 4); `s_nop`. A code
     // from `PARKED` up does not fit the word: s0 stands in for it there.
     let field = |code: u8| if code < PARKED { u32::from(code) } else { 0 };
-    let mov = |wide: bool, dst: u8, src: u8| 0xBE80_0000 | field(dst) << 16 | (3 + u32::from(wide)) << 8 | field(src);
+    let mov = |wide: bool, dst: u8, src: u8| {
+        0xBE80_0000 | field(dst) << 16 | (3 + u32::from(wide)) << 8 | field(src)
+    };
     const NOP: u32 = 0xBF80_0000;
     let mut edits: Vec<(usize, Option<(bool, u8, u8)>)> = Vec::new();
     for i in 0..list.len() {
@@ -592,7 +651,9 @@ fn unspill(
         };
         let slot = codes[store[i]];
         if pairs.iter().any(|p| p.0 == store[i]) {
-            let Some(j) = partner(i) else { return Vec::new() };
+            let Some(j) = partner(i) else {
+                return Vec::new();
+            };
             // A save moves the pair where its second half is saved; a
             // restore where its first half is restored.
             let (at, gone) = if save { (j, i) } else { (i, j) };
@@ -610,7 +671,13 @@ fn unspill(
     for (i, edit) in edits {
         match edit {
             Some((wide, dst, src)) => {
-                put(list, i, gfx10::Encoding::Sop1, 3 + u16::from(wide), mov(wide, dst, src));
+                put(
+                    list,
+                    i,
+                    gfx10::Encoding::Sop1,
+                    3 + u16::from(wide),
+                    mov(wide, dst, src),
+                );
                 moves.push((i, dst, src));
             }
             None => put(list, i, gfx10::Encoding::Sopp, 0, NOP),
@@ -721,12 +788,137 @@ pub(crate) fn thread_edges(
     Ok(rename(blocks, p.wave64, p.vgprs))
 }
 
+/// Blocks reached by falling through the branch and stopping at its skip
+/// destination, and their membership for testing incoming edges at the join.
+fn skipped_region(
+    p: &Program,
+    branch: usize,
+    first: usize,
+    target: usize,
+) -> Option<(Vec<usize>, Vec<bool>)> {
+    let mut seen = vec![false; p.blocks.len()];
+    let mut pending = vec![first];
+    let mut region = Vec::new();
+    while let Some(b) = pending.pop() {
+        if b == target || seen[b] {
+            continue;
+        }
+        if b == branch {
+            return None;
+        }
+        seen[b] = true;
+        region.push(b);
+        pending.extend(p.blocks[b].exit.successors());
+    }
+    // A saved value used here must have been defined during this walk.
+    // With other entrances a loop could carry one from before the skip.
+    if region.iter().any(|&b| {
+        p.blocks[b]
+            .preds
+            .iter()
+            .any(|&pred| !seen[pred] && pred != branch)
+    }) {
+        return None;
+    }
+    Some((region, seen))
+}
+
+/// A scalar restore can re-enable lanes even when the region was entered
+/// with empty EXEC. A subsequent vector store would then be observable.
+fn walks_with_empty_exec(p: &Program, region: &[usize]) -> bool {
+    // An inner save captures the still-empty EXEC, so restoring that SSA
+    // value also keeps it empty. A mask saved outside the region is unknown.
+    let mut saved = std::collections::HashSet::new();
+    let mask = |op: &Operand| {
+        matches!(
+            op,
+            Operand::Scalar {
+                code: 126,
+                dwords: 1 | 2
+            } | Operand::Scalar {
+                code: 127,
+                dwords: 1
+            }
+        )
+    };
+    for &b in region {
+        for inst in &p.blocks[b].insts {
+            let Fields::Sop {
+                dst: Some(Operand::Scalar { code, dwords }),
+                src,
+                ..
+            } = &inst.fields
+            else {
+                continue;
+            };
+            if inst.name().contains("_saveexec_")
+                || matches!(inst.name(), "s_mov_b32" | "s_mov_b64") && src.first().is_some_and(mask)
+            {
+                for i in 0..*dwords {
+                    if let Some(value) = inst.write(Reg::S(code + i)) {
+                        saved.insert(value);
+                    }
+                }
+            }
+        }
+    }
+    for &b in region {
+        for inst in &p.blocks[b].insts {
+            let name = inst.name();
+            if !inst
+                .writes
+                .iter()
+                .any(|(reg, _)| matches!(reg, Reg::S(126 | 127)))
+            {
+                continue;
+            }
+            if name.starts_with("v_cmpx_")
+                || matches!(name, "s_and_saveexec_b32" | "s_and_saveexec_b64")
+            {
+                continue;
+            }
+            let Fields::Sop { src, .. } = &inst.fields else {
+                return false;
+            };
+            let empty = |op: &Operand| {
+                mask(op)
+                    || match op {
+                        Operand::Const(128) | Operand::Literal(0) => true,
+                        Operand::Scalar { code, dwords } => (0..*dwords).all(|i| {
+                            inst.read(Reg::S(code + i))
+                                .is_some_and(|v| saved.contains(&v))
+                        }),
+                        _ => false,
+                    }
+            };
+            let stays_empty = match name {
+                "s_and_b32" | "s_and_b64" => src.iter().any(empty),
+                "s_xor_b32" | "s_xor_b64" | "s_or_b32" | "s_or_b64" => src.iter().all(empty),
+                "s_or_saveexec_b32"
+                | "s_or_saveexec_b64"
+                | "s_xor_saveexec_b32"
+                | "s_xor_saveexec_b64"
+                | "s_andn2_saveexec_b32"
+                | "s_andn2_saveexec_b64"
+                | "s_andn2_b32"
+                | "s_andn2_b64"
+                | "s_mov_b32"
+                | "s_mov_b64" => src.first().is_some_and(empty),
+                _ => false,
+            };
+            if !stays_empty {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 /// The program without its early-outs: an `s_cbranch_execz` to a block that
 /// only ends the program (`if (!inBounds) return;`, the outermost branch of
 /// most compute programs) is left out, so the lanes that would have left
-/// walk the body with EXEC clear. Vector instructions and every effect are
-/// masked by EXEC already, as on the console, where the branch is taken
-/// only when no lane of the wave is left; scalar code has no effects. The
+/// walk the body with EXEC clear. The region must keep EXEC clear, so a
+/// scalar restore there cannot activate vector operations for those lanes. The
 /// body is then code every lane runs, which a console wave run as two host
 /// waves needs for the barriers of its exchanges and LDS accesses.
 /// A program too long for the branch to reach its end has the other form of the same
@@ -736,7 +928,10 @@ pub(crate) fn without_early_outs(p: &Program) -> Option<Program> {
     let mut blocks = p.blocks.clone();
     let mut any = false;
     for (b, block) in blocks.iter_mut().enumerate() {
-        if let Some(next) = early_out_continuation(p, b) {
+        if let Some((next, skip_target)) = early_out_continuation(p, b)
+            && skipped_region(p, b, next, skip_target)
+                .is_some_and(|(region, _)| walks_with_empty_exec(p, &region))
+        {
             block.insts.pop();
             block.exit = Exit::Jump(next);
             any = true;
@@ -756,32 +951,42 @@ pub(crate) fn without_early_outs(p: &Program) -> Option<Program> {
 /// Whether block `b` only ends the program.
 fn ends_program(p: &Program, b: usize) -> bool {
     p.blocks[b].exit == Exit::End
-        && p.blocks[b].insts.iter().all(|i| matches!(i.fields, crate::gfx10::Fields::Sopp { .. }))
-}
-
-/// Whether block `b` is the far jump of a console branch whose target is too far for the
-/// branch's 16-bit offset (`s_getpc_b64`, an address added to it, `s_setpc_b64`) to a block
-/// that only ends the program. Code that does any work on the way stays what it is.
-fn far_jump_to_end(p: &Program, b: usize) -> bool {
-    let block = &p.blocks[b];
-    matches!(block.exit, Exit::Jump(target) if ends_program(p, target))
-        && block
+        && p.blocks[b]
             .insts
             .iter()
-            .all(|i| matches!(i.name(), "s_getpc_b64" | "s_add_u32" | "s_addc_u32" | "s_setpc_b64"))
+            .all(|i| matches!(i.fields, crate::gfx10::Fields::Sopp { .. }))
 }
 
-/// Where the lanes that stay go when block `b` ends in an early-out: `s_cbranch_execz` to a
-/// block that only ends the program, or `s_cbranch_execnz` whose other way is a far jump to
-/// such a block (a program too long for the branch to reach its end). The branch is then
-/// left out and the code goes on there.
-fn early_out_continuation(p: &Program, b: usize) -> Option<usize> {
+/// If block `b` is the far jump of a console branch whose target is too far for
+/// the branch's 16-bit offset (`s_getpc_b64`, an address added to it,
+/// `s_setpc_b64`) to a block that only ends the program, returns that end block.
+/// Code that does any work on the way stays what it is.
+fn far_jump_to_end(p: &Program, b: usize) -> Option<usize> {
+    let block = &p.blocks[b];
+    let Exit::Jump(target) = block.exit else {
+        return None;
+    };
+    (ends_program(p, target)
+        && block.insts.iter().all(|i| {
+            matches!(
+                i.name(),
+                "s_getpc_b64" | "s_add_u32" | "s_addc_u32" | "s_setpc_b64"
+            )
+        }))
+    .then_some(target)
+}
+
+/// Where the lanes that stay go (and the exit block skipped to) when block `b`
+/// ends in an early-out: `s_cbranch_execz` to a block that only ends the
+/// program, or `s_cbranch_execnz` whose other way is a far jump to such a block
+/// (a program too long for the branch to reach its end).
+fn early_out_continuation(p: &Program, b: usize) -> Option<(usize, usize)> {
     let Exit::Branch { taken, not_taken } = p.blocks[b].exit else {
         return None;
     };
     match p.blocks[b].insts.last()?.name() {
-        "s_cbranch_execz" if ends_program(p, taken) => Some(not_taken),
-        "s_cbranch_execnz" if far_jump_to_end(p, not_taken) => Some(taken),
+        "s_cbranch_execz" if ends_program(p, taken) => Some((not_taken, taken)),
+        "s_cbranch_execnz" => far_jump_to_end(p, not_taken).map(|end| (taken, end)),
         _ => None,
     }
 }
@@ -831,7 +1036,11 @@ pub(crate) fn without_skips(p: &Program, deep: bool) -> Option<Program> {
         for inst in &block.insts {
             if matches!(inst.name(), "s_mov_b32" | "s_mov_b64")
                 && inst.reads.len() == inst.writes.len()
-                && inst.reads.iter().chain(&inst.writes).all(|r| matches!(r.0, Reg::S(_)))
+                && inst
+                    .reads
+                    .iter()
+                    .chain(&inst.writes)
+                    .all(|r| matches!(r.0, Reg::S(_)))
             {
                 copy.extend(inst.writes.iter().zip(&inst.reads).map(|(w, r)| (w.1, r.1)));
             }
@@ -861,29 +1070,9 @@ pub(crate) fn without_skips(p: &Program, deep: bool) -> Option<Program> {
         copy_through_phis(p, &mut copy);
     }
     let root = |v: Value| if deep { follow(&copy, v) } else { v };
-    // The region a skip of `b` to `target` leaves out, if it is a pure skip.
-    let skipped = |b: usize, target: usize, first: usize| -> Option<Vec<bool>> {
-        let mut inside = vec![false; n];
-        let mut stack = vec![first];
-        while let Some(x) = stack.pop() {
-            if x == target || inside[x] {
-                continue;
-            }
-            if x == b {
-                return None; // a loop back to the branch
-            }
-            inside[x] = true;
-            match p.blocks[x].exit {
-                Exit::End | Exit::Indirect => return None,
-                exit => stack.extend(exit.successors()),
-            }
-        }
-        // entered only through the branch
-        for x in (0..n).filter(|&x| inside[x]) {
-            if p.blocks[x].preds.iter().any(|&q| q != b && !inside[q]) {
-                return None;
-            }
-        }
+    // The region a skip of `b` to `target` leaves out, if it is a pure skip
+    // whose scalar changes are invisible at the join and whose EXEC stays empty.
+    let scalars_unchanged = |b: usize, target: usize, inside: &[bool]| -> bool {
         // the join sees no scalar the region changed
         let join = &p.blocks[target];
         for phi in &join.phis {
@@ -896,20 +1085,27 @@ pub(crate) fn without_skips(p: &Program, deep: bool) -> Option<Program> {
             if !scalar || deep && !live.contains(&phi.value) {
                 continue;
             }
-            let before: Vec<Value> =
-                join.preds.iter().zip(&phi.args).filter(|(q, _)| **q == b).map(|(_, a)| root(*a)).collect();
-            let within = join.preds.iter().zip(&phi.args).filter(|(q, _)| inside[**q]).map(|(_, a)| root(*a));
+            let before: Vec<Value> = join
+                .preds
+                .iter()
+                .zip(&phi.args)
+                .filter(|(q, _)| **q == b)
+                .map(|(_, a)| root(*a))
+                .collect();
+            let within = join
+                .preds
+                .iter()
+                .zip(&phi.args)
+                .filter(|(q, _)| inside[**q])
+                .map(|(_, a)| root(*a));
             if within.into_iter().any(|a| !before.contains(&a)) {
-                return None;
+                return false;
             }
         }
         // Other ways into the join than the branch and the region (an inner branch that ends
         // together with an outer one) change nothing in that: the lanes that would have
         // skipped arrive from the region instead, with the same scalars.
-        if !deep && join.preds.iter().any(|&q| q != b && !inside[q]) {
-            return None;
-        }
-        Some(inside)
+        deep || join.preds.iter().all(|&q| q == b || inside[q])
     };
     let mut blocks = p.blocks.clone();
     let mut any = false;
@@ -917,10 +1113,27 @@ pub(crate) fn without_skips(p: &Program, deep: bool) -> Option<Program> {
         let Exit::Branch { taken, not_taken } = p.blocks[b].exit else {
             continue;
         };
-        let next = early_out_continuation(p, b).or_else(|| {
-            let skip = p.blocks[b].insts.last().is_some_and(|i| i.name() == "s_cbranch_execz");
-            (skip && skipped(b, taken, not_taken).is_some()).then_some(not_taken)
-        });
+        let next = early_out_continuation(p, b)
+            .filter(|&(stay, skip_target)| {
+                skipped_region(p, b, stay, skip_target)
+                    .is_some_and(|(region, _)| walks_with_empty_exec(p, &region))
+            })
+            .map(|(stay, _)| stay)
+            .or_else(|| {
+                let skip = p.blocks[b]
+                    .insts
+                    .last()
+                    .is_some_and(|i| i.name() == "s_cbranch_execz");
+                if !skip {
+                    return None;
+                }
+                let (region, inside) = skipped_region(p, b, not_taken, taken)?;
+                let pure = region
+                    .iter()
+                    .all(|&x| !matches!(p.blocks[x].exit, Exit::End | Exit::Indirect));
+                (pure && scalars_unchanged(b, taken, &inside) && walks_with_empty_exec(p, &region))
+                    .then_some(not_taken)
+            });
         if let Some(next) = next {
             blocks[b].insts.pop();
             blocks[b].exit = Exit::Jump(next);
@@ -950,7 +1163,12 @@ fn follow(copy: &std::collections::HashMap<Value, Value>, mut v: Value) -> Value
 /// aside, as a loop's back edge brings it), if there is one.
 fn single_source(copy: &std::collections::HashMap<Value, Value>, phi: &Phi) -> Option<Value> {
     let mut one = None;
-    for x in phi.args.iter().map(|&a| follow(copy, a)).filter(|&x| x != phi.value) {
+    for x in phi
+        .args
+        .iter()
+        .map(|&a| follow(copy, a))
+        .filter(|&x| x != phi.value)
+    {
         if *one.get_or_insert(x) != x {
             return None;
         }
@@ -1013,17 +1231,19 @@ fn contains(set: &RegSet, reg: Reg) -> bool {
 /// In [`Reg`] order, which is also index order.
 fn members(set: &RegSet) -> impl Iterator<Item = Reg> + '_ {
     let (mut word, mut bits) = (0, set[0]);
-    std::iter::from_fn(move || loop {
-        if bits != 0 {
-            let b = bits.trailing_zeros() as usize;
-            bits &= bits - 1;
-            return Some(reg_at(word * 64 + b));
+    std::iter::from_fn(move || {
+        loop {
+            if bits != 0 {
+                let b = bits.trailing_zeros() as usize;
+                bits &= bits - 1;
+                return Some(reg_at(word * 64 + b));
+            }
+            word += 1;
+            if word >= set.len() {
+                return None;
+            }
+            bits = set[word];
         }
-        word += 1;
-        if word >= set.len() {
-            return None;
-        }
-        bits = set[word];
     })
 }
 
@@ -1785,6 +2005,25 @@ mod tests {
         build(&code, wave64, 256).unwrap()
     }
 
+    /// A scalar destination field of 128 or more (a constant's code, not a
+    /// register) is refused or ignored, never an index past the scalar
+    /// codes the parking search keeps (found by fuzzing the translator).
+    #[test]
+    fn scalar_codes_past_the_registers_do_not_panic() {
+        // v_writelane_b32 v1, s0, 0: a program that parks a scalar, so the
+        // parking search runs.
+        const PARK: [u32; 2] = [0xD761_0001, 0x0001_0000];
+        for (words, wave64) in [
+            ([0xD4C5_A8D7, 0x9342_BFA0], true),
+            ([0xD401_53FF, 0x0509_8D04], false),
+            ([0xD4EC_FE8B, 0x1234_5678], false),
+        ] {
+            let words = [&PARK[..], &words[..], &[S_ENDPGM]].concat();
+            let code: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+            let _ = build(&code, wave64, 256);
+        }
+    }
+
     fn input(p: &Program, reg: Reg) -> Value {
         p.inputs.iter().find(|i| i.0 == reg).expect("input").1
     }
@@ -1808,7 +2047,11 @@ mod tests {
     fn skips(p: &Program) -> usize {
         p.blocks
             .iter()
-            .filter(|b| b.insts.last().is_some_and(|i| i.name() == "s_cbranch_execz"))
+            .filter(|b| {
+                b.insts
+                    .last()
+                    .is_some_and(|i| i.name() == "s_cbranch_execz")
+            })
             .count()
     }
 
@@ -1837,6 +2080,41 @@ mod tests {
         let idle = skip(&[SET, USE], &[0xBEFE_0406, 0xBEFE_040C, 0x7E04_0200]);
         assert!(without_skips(&idle, false).is_none());
         assert_eq!(skips(&without_skips(&idle, true).expect("left out")), 0);
+    }
+
+    #[test]
+    fn an_empty_exec_skip_keeps_a_store_behind_a_mask_restore() {
+        // A comparison rejected all lanes, so the console skips the store. If
+        // the branch disappears, restoring the saved incoming EXEC runs it.
+        const RESTORE: u32 = 0xBEFE_040C; // s_mov_b64 exec, s[12:13]
+        const STORE: [u32; 2] = [0xD834_0000, 0x0000_0C00]; // ds_write_b32 v0, v12
+        let kept = skip(&[RESTORE, STORE[0], STORE[1]], &[]);
+        assert!(without_skips(&kept, false).is_none());
+        assert!(without_skips(&kept, true).is_none());
+        let early = build_words(
+            &[
+                0x7D88_0000,
+                0xBE8C_246A,
+                0xBF88_0003,
+                RESTORE,
+                STORE[0],
+                STORE[1],
+                S_ENDPGM,
+            ],
+            true,
+        );
+        assert!(without_early_outs(&early).is_none());
+        assert!(without_skips(&early, true).is_none());
+        // With no restore the store stays masked and the branch can go.
+        assert_eq!(skips(&without_skips(&skip(&STORE, &[]), true).unwrap()), 0);
+        // A nested save of the already-empty EXEC, restored from precisely
+        // that definition before the store, cannot enable any lanes.
+        let nested = skip(&[0xBE90_246A, 0xBEFE_0410, STORE[0], STORE[1]], &[]);
+        assert_eq!(skips(&without_skips(&nested, true).unwrap()), 0);
+        // OR-save also activates lanes if its operand was saved before
+        // the skip, even though it saves the (empty) current EXEC.
+        let activates = skip(&[0xBE90_250C, STORE[0], STORE[1]], &[]);
+        assert!(without_skips(&activates, true).is_none());
     }
 
     #[test]

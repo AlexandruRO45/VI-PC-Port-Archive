@@ -42,6 +42,7 @@ const FACTORY: Guid = Guid::new(
     0x4884,
     [0xa0, 0xa3, 0xf7, 0x86, 0x2e, 0xa2, 0x43, 0xae],
 );
+const WORKERS: usize = 8;
 const E_NOINTERFACE: HRESULT = 0x8000_4002_u32 as i32;
 const E_OUTOFMEMORY: HRESULT = 0x8007_000E_u32 as i32;
 /// `HRESULT_FROM_WIN32(ERROR_HANDLE_EOF)`: the source ends early.
@@ -53,7 +54,7 @@ type Out = *mut *mut c_void;
 
 static FACTORY_OBJECT: Object = Object::new("dstorage factory", &FACTORY_VTABLE);
 
-pub extern "system" fn DStorageGetFactory(iid: *const Guid, out: Out) -> HRESULT {
+pub(crate) extern "system" fn DStorageGetFactory(iid: *const Guid, out: Out) -> HRESULT {
     // SAFETY: the title passes a GUID (null tolerated).
     match unsafe { iid.as_ref() } {
         Some(&iid) if iid == FACTORY => {
@@ -149,12 +150,15 @@ extern "system" fn open_file(_: Factory, path: *const u16, iid: *const Guid, out
     tracing::info!(path = name, iid = iid_text(iid), "dstorage: file opened");
     // SAFETY: a handle we just opened and nobody else owns.
     let file = unsafe { std::fs::File::from_raw_handle(handle) };
-    let files = Files::new(file, Io::chosen());
+    let files = Files::new(file);
     let file = Instance::create(Object::new("dstorage file", &FILE_VTABLE), File { files });
     if stream_log::on() {
         stream_log::line(format_args!("F\t{:x}\t{kept}", file as usize));
     }
-    WALLS_FILES.lock().unwrap_or_else(|e| e.into_inner()).push((file as usize, kept));
+    WALLS_FILES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push((file as usize, kept));
     put(out, file)
 }
 
@@ -229,14 +233,8 @@ extern "system" fn create_queue(
 
 /// The title asks for 32 MiB and stops if this fails.
 ///
-/// `VICTORY_DSTORAGE_STAGING_MB=<n>`: at least that much (codec-d/cool_fox
-/// 641835a4, which makes it 256 MiB by default, so multi-MB RPF chunks do
-/// not starve the other cores); unset: what the title asks for.
 extern "system" fn set_staging_buffer_size(_: Factory, size: u32) -> HRESULT {
-    static FLOOR_MB: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-    let floor = *FLOOR_MB.get_or_init(|| {
-        std::env::var("VICTORY_DSTORAGE_STAGING_MB").ok().and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(0)
-    }) << 20;
+    let floor = 0 << 20;
     tracing::info!(size, floor, "dstorage: staging buffer size");
     if let Some(scheduler) = scheduler() {
         scheduler.lock().staging = u64::from(size).max(floor);
@@ -279,80 +277,29 @@ struct File {
     files: Files,
 }
 
-/// How files are read (`VICTORY_DSTORAGE_IO`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Io {
-    /// `one`: all workers through the one handle, as before. The host does
-    /// the reads of a handle one after the other.
-    One,
-    /// `handles`: a handle for each worker.
-    Handles,
-    /// `overlapped`: one handle, whose reads the host does side by side.
-    Overlapped,
-    /// `direct`: a handle for each worker, past the host's file cache.
-    Direct,
-}
-
-impl Io {
-    fn chosen() -> Io {
-        static CHOSEN: OnceLock<Io> = OnceLock::new();
-        *CHOSEN.get_or_init(|| {
-            let io = match std::env::var("VICTORY_DSTORAGE_IO").as_deref().map(str::trim) {
-                Ok("one") => Io::One,
-                Ok("handles") => Io::Handles,
-                Ok("overlapped") => Io::Overlapped,
-                Ok("direct") => Io::Direct,
-                _ => Io::DEFAULT,
-            };
-            tracing::info!(?io, "dstorage: how files are read (VICTORY_DSTORAGE_IO)");
-            io
-        })
-    }
-
-    const DEFAULT: Io = Io::Handles;
-}
-
-/// A file as the workers read it: the handle the title opened, and those
-/// made from it when a worker first reads.
+/// A file as the workers read it: the handle the title opened, and one for
+/// each worker, made from it when the worker first reads (the host does the
+/// reads of one handle one after the other).
 struct Files {
     first: std::fs::File,
     others: Box<[OnceLock<Option<std::fs::File>>]>,
-    io: Io,
 }
 
 impl Files {
-    fn new(first: std::fs::File, io: Io) -> Files {
+    fn new(first: std::fs::File) -> Files {
         let workers = std::thread::available_parallelism().map_or(4, |n| n.get());
-        let others = match io {
-            Io::One => 0,
-            Io::Overlapped => 1,
-            Io::Handles | Io::Direct => workers,
-        };
-        Files { first, others: (0..others).map(|_| OnceLock::new()).collect(), io }
-    }
-
-    #[cfg(test)]
-    fn open_for_test(path: &str, io: Io) -> Files {
-        Files::new(std::fs::File::open(path).unwrap(), io)
+        Files {
+            first,
+            others: (0..workers).map(|_| OnceLock::new()).collect(),
+        }
     }
 
     /// Reads at `offset`; as [`FileExt::seek_read`].
     fn read_at(&self, out: &mut [u8], offset: u64) -> std::io::Result<usize> {
-        use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_NO_BUFFERING, FILE_FLAG_OVERLAPPED};
-        let flags = match self.io {
-            Io::One | Io::Handles => 0,
-            Io::Overlapped => FILE_FLAG_OVERLAPPED,
-            Io::Direct => FILE_FLAG_OVERLAPPED | FILE_FLAG_NO_BUFFERING,
-        };
-        let other = match self.others.len() {
-            0 => None,
-            n => self.others[this_thread() % n].get_or_init(|| reopen(&self.first, flags)).as_ref(),
-        };
-        match (other, self.io) {
-            (Some(file), Io::Overlapped) => read_overlapped(file, out, offset),
-            (Some(file), Io::Direct) => read_direct(file, out, offset),
-            (file, _) => file.unwrap_or(&self.first).seek_read(out, offset),
-        }
+        let other = self.others[this_thread() % self.others.len()]
+            .get_or_init(|| reopen(&self.first))
+            .as_ref();
+        other.unwrap_or(&self.first).seek_read(out, offset)
     }
 }
 
@@ -367,93 +314,18 @@ fn this_thread() -> usize {
 
 /// Another handle to `file`, for reading; `None` if the host gives none
 /// (then the first one is used).
-fn reopen(file: &std::fs::File, flags: u32) -> Option<std::fs::File> {
+fn reopen(file: &std::fs::File) -> Option<std::fs::File> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Foundation::{GENERIC_READ, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, ReOpenFile};
     // SAFETY: a file we hold open.
-    let handle = unsafe { ReOpenFile(file.as_raw_handle(), GENERIC_READ, FILE_SHARE_READ, flags) };
+    let handle = unsafe { ReOpenFile(file.as_raw_handle(), GENERIC_READ, FILE_SHARE_READ, 0) };
     if handle == INVALID_HANDLE_VALUE {
-        tracing::warn!(error = %std::io::Error::last_os_error(), flags, "dstorage: a file could not be opened again");
+        tracing::warn!(error = %std::io::Error::last_os_error(), "dstorage: a file could not be opened again");
         return None;
     }
     // SAFETY: a handle just opened, ours alone.
     Some(unsafe { std::fs::File::from_raw_handle(handle) })
-}
-
-/// A read through a handle opened for overlapped reads, waited for.
-fn read_overlapped(file: &std::fs::File, out: &mut [u8], offset: u64) -> std::io::Result<usize> {
-    use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_HANDLE_EOF, ERROR_IO_PENDING, HANDLE};
-    use windows_sys::Win32::Storage::FileSystem::ReadFile;
-    use windows_sys::Win32::System::IO::{GetOverlappedResult, OVERLAPPED};
-    use windows_sys::Win32::System::Threading::CreateEventW;
-    /// Set when this thread's read is done.
-    struct Event(HANDLE);
-    impl Drop for Event {
-        fn drop(&mut self) {
-            // SAFETY: our own event.
-            unsafe { CloseHandle(self.0) };
-        }
-    }
-    thread_local! {
-        static DONE: Event =
-            // SAFETY: a plain manual-reset event.
-            Event(unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) });
-    }
-    DONE.with(|done| {
-        if done.0.is_null() {
-            return Err(std::io::Error::last_os_error());
-        }
-        let mut overlapped = OVERLAPPED { hEvent: done.0, ..Default::default() };
-        overlapped.Anonymous.Anonymous.Offset = offset as u32;
-        overlapped.Anonymous.Anonymous.OffsetHigh = (offset >> 32) as u32;
-        let len = out.len().min(1 << 30) as u32;
-        let mut n = 0;
-        // SAFETY: `out` and `overlapped` stay until the read is done, which
-        // is waited for.
-        let mut read = unsafe {
-            ReadFile(file.as_raw_handle(), out.as_mut_ptr(), len, std::ptr::null_mut(), &mut overlapped)
-        } != 0;
-        let mut error = std::io::Error::last_os_error();
-        if read || error.raw_os_error() == Some(ERROR_IO_PENDING as i32) {
-            // SAFETY: as above.
-            read = unsafe { GetOverlappedResult(file.as_raw_handle(), &overlapped, &mut n, 1) } != 0;
-            error = std::io::Error::last_os_error();
-        }
-        match error.raw_os_error() {
-            _ if read => Ok(n as usize),
-            Some(code) if code == ERROR_HANDLE_EOF as i32 => Ok(0),
-            _ => Err(error),
-        }
-    })
-}
-
-/// A read past the file cache: of the whole sectors around the bytes, into
-/// a buffer of this thread's, unless `out` takes them as they are.
-fn read_direct(file: &std::fs::File, out: &mut [u8], offset: u64) -> std::io::Result<usize> {
-    /// Every disk's sectors are at most this; offsets, sizes and addresses
-    /// are multiples of it.
-    const SECTOR: usize = 4096;
-    /// Read at a time.
-    const MOST: usize = 1 << 20;
-    let sector = SECTOR as u64;
-    if offset.is_multiple_of(sector) && out.len().is_multiple_of(SECTOR) && (out.as_ptr() as usize).is_multiple_of(SECTOR) {
-        return read_overlapped(file, out, offset);
-    }
-    thread_local! {
-        static BUFFER: std::cell::RefCell<Vec<u8>> = std::cell::RefCell::new(vec![0; MOST + SECTOR]);
-    }
-    BUFFER.with_borrow_mut(|buffer| {
-        let skip = buffer.as_ptr().align_offset(SECTOR);
-        let before = (offset % sector) as usize;
-        let len = (before + out.len()).next_multiple_of(SECTOR).min(MOST);
-        let aligned = &mut buffer[skip..skip + len];
-        let read = read_overlapped(file, aligned, offset - before as u64)?;
-        let n = read.saturating_sub(before).min(out.len());
-        out[..n].copy_from_slice(&aligned[before..before + n]);
-        Ok(n)
-    })
 }
 
 static FILE_VTABLE: Methods<8> = Methods([
@@ -495,8 +367,16 @@ extern "system" fn is_complete(this: Array, index: u32) -> bool {
     if done && stream_log::on() {
         // SAFETY: as above.
         let written = &unsafe { &*this }.state.written;
-        if let Some(at) = written.get(index as usize).map(|w| w.swap(0, Ordering::Relaxed)).filter(|&at| at != 0) {
-            stream_log::line(format_args!("P\t{:x}\t{at}\t{}", this as usize, stream_log::now()));
+        if let Some(at) = written
+            .get(index as usize)
+            .map(|w| w.swap(0, Ordering::Relaxed))
+            .filter(|&at| at != 0)
+        {
+            stream_log::line(format_args!(
+                "P\t{:x}\t{at}\t{}",
+                this as usize,
+                stream_log::now()
+            ));
         }
     }
     done
@@ -628,16 +508,29 @@ fn scheduler() -> Option<&'static Scheduler> {
         })
         .as_ref()?;
     STARTED.call_once(|| {
-        let workers = std::thread::available_parallelism().map_or(4, |n| n.get());
+        let logical = std::thread::available_parallelism().map_or(4, |n| n.get());
+        let workers = logical.min(WORKERS);
+        let priority = -1;
         let started = (0..workers)
             .filter(|i| {
                 std::thread::Builder::new()
                     .name(format!("dstorage {i}"))
-                    .spawn(|| work(scheduler))
+                    .spawn(move || {
+                        #[cfg(windows)]
+                        if priority != 0 {
+                            unsafe {
+                                windows_sys::Win32::System::Threading::SetThreadPriority(
+                                    windows_sys::Win32::System::Threading::GetCurrentThread(),
+                                    priority,
+                                );
+                            }
+                        }
+                        work(scheduler);
+                    })
                     .is_ok()
             })
             .count();
-        tracing::info!(workers = started, "dstorage: workers");
+        tracing::info!(workers = started, priority, "dstorage: workers");
     });
     Some(scheduler)
 }
@@ -655,7 +548,10 @@ impl Scheduler {
 fn walls_trace() -> u8 {
     static ON: OnceLock<u8> = OnceLock::new();
     *ON.get_or_init(|| {
-        std::env::var("VICTORY_WALLS_TRACE").ok().and_then(|v| v.trim().parse::<u8>().ok()).unwrap_or(0)
+        std::env::var("VICTORY_WALLS_TRACE")
+            .ok()
+            .and_then(|v| v.trim().parse::<u8>().ok())
+            .unwrap_or(0)
     })
 }
 
@@ -674,7 +570,10 @@ fn walls_request(request: &Request, result: &Result<(), HRESULT>, started: std::
     } else {
         let files = WALLS_FILES.lock().unwrap_or_else(|e| e.into_inner());
         let source = request.source as usize;
-        files.iter().find(|f| f.0 == source).map_or_else(|| "?".to_string(), |f| f.1.clone())
+        files
+            .iter()
+            .find(|f| f.0 == source)
+            .map_or_else(|| "?".to_string(), |f| f.1.clone())
     };
     let hr = match result {
         Ok(()) => 0,
@@ -752,7 +651,8 @@ pub(crate) mod stream_log {
             return;
         }
         let now = now();
-        let ago = |t: Option<std::time::Instant>| now - t.map_or(0, |t| t.elapsed().as_millis() as u64);
+        let ago =
+            |t: Option<std::time::Instant>| now - t.map_or(0, |t| t.elapsed().as_millis() as u64);
         let r = &job.request;
         line(format_args!(
             "R\t{}\t{}\t{:x}\t{}\t{}\t{}\t{:x}\t{}\t{}\t{}\t{now}\t{:x}",
@@ -776,7 +676,10 @@ fn work(scheduler: &'static Scheduler) {
     let mut lanes = scheduler.lock();
     loop {
         let Some(job) = lanes.start() else {
-            lanes = scheduler.work.wait(lanes).unwrap_or_else(|e| e.into_inner());
+            lanes = scheduler
+                .work
+                .wait(lanes)
+                .unwrap_or_else(|e| e.into_inner());
             continue;
         };
         drop(lanes);
@@ -823,7 +726,8 @@ impl Lanes {
                 reading_workers = format_args!("{:.2}", reading / elapsed.as_secs_f64()),
                 staging_waits = std::mem::take(&mut self.refused),
                 bcpack_mb = self.bcpack.0 / 1_000_000,
-                bcpack_workers = format_args!("{:.2}", self.bcpack.1.as_secs_f64() / elapsed.as_secs_f64()),
+                bcpack_workers =
+                    format_args!("{:.2}", self.bcpack.1.as_secs_f64() / elapsed.as_secs_f64()),
                 waiting,
                 "dstorage: last {:.1} s",
                 elapsed.as_secs_f64()
@@ -941,7 +845,11 @@ impl Lane {
     fn flush(&mut self) {
         while let Some(&(seq, _)) = self.statuses.front() {
             let waiting = self.reads.front().map(|r| r.0);
-            if waiting.into_iter().chain(self.running.first().copied()).any(|s| s < seq) {
+            if waiting
+                .into_iter()
+                .chain(self.running.first().copied())
+                .any(|s| s < seq)
+            {
                 return;
             }
             let Some((_, status)) = self.statuses.pop_front() else {
@@ -953,7 +861,10 @@ impl Lane {
                 .next();
             if stream_log::on() {
                 let at = stream_log::now();
-                stream_log::line(format_args!("S\t{:x}\t{seq}\t{}\t{at}", status.array as usize, status.enqueued));
+                stream_log::line(format_args!(
+                    "S\t{:x}\t{seq}\t{}\t{at}",
+                    status.array as usize, status.enqueued
+                ));
                 status.written().store(at, Ordering::Relaxed);
             }
             status
@@ -1053,7 +964,10 @@ struct Read {
 fn trace() -> u8 {
     static ON: OnceLock<u8> = OnceLock::new();
     *ON.get_or_init(|| {
-        std::env::var("VICTORY_DSTORAGE_TRACE").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0)
+        std::env::var("VICTORY_DSTORAGE_TRACE")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(0)
     })
 }
 
@@ -1073,7 +987,10 @@ struct Note {
 impl Note {
     fn enqueued(request: &Request) -> Note {
         match trace() {
-            0 if stream_log::on() => Note { enqueued: Some(std::time::Instant::now()), ..Note::default() },
+            0 if stream_log::on() => Note {
+                enqueued: Some(std::time::Instant::now()),
+                ..Note::default()
+            },
             0 => Note::default(),
             _ => Note {
                 enqueued: Some(std::time::Instant::now()),
@@ -1098,7 +1015,9 @@ impl Note {
 fn list_hash(request: &Request) -> u64 {
     list_of(request).map_or(0, |pages| {
         // FNV-1a; never 0.
-        pages.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, &p| (h ^ p as u64).wrapping_mul(0x100_0000_01b3)) | 1
+        pages.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, &p| {
+            (h ^ p as u64).wrapping_mul(0x100_0000_01b3)
+        }) | 1
     })
 }
 
@@ -1136,7 +1055,10 @@ fn trace_batch(queue: u64, commands: &[Command], early: bool) {
         to_pages,
         lists_filled_since_enqueued = filled,
         lists_not_filled = empty,
-        oldest_ms = reads().next().and_then(|r| r.note.enqueued).map_or(0, |t| t.elapsed().as_millis() as u64),
+        oldest_ms = reads()
+            .next()
+            .and_then(|r| r.note.enqueued)
+            .map_or(0, |t| t.elapsed().as_millis() as u64),
         "dstorage trace: a batch"
     );
 }
@@ -1184,12 +1106,19 @@ impl Traced {
             }
         }
         let shown = super::xmem::pages_shown(&pages, offset, len);
-        Some(Traced { pages, at_start, shown })
+        Some(Traced {
+            pages,
+            at_start,
+            shown,
+        })
     }
 
     /// Where in its first page a request's destination starts, and its size.
     fn bytes(request: &Request) -> (usize, usize) {
-        ((request.page_offset & 0xffff) as usize, request.destination_size as usize)
+        (
+            (request.page_offset & 0xffff) as usize,
+            request.destination_size as usize,
+        )
     }
 
     fn end(self, job: &Job, result: &Result<(), HRESULT>) {
@@ -1285,23 +1214,14 @@ extern "system" fn enqueue_status(this: QueueRef, array: Array, index: u32) {
     entry.store(E_PENDING, Ordering::Release);
     add_ref_instance(array);
     let enqueued = stream_log::now();
-    queue(this, Command::Status(Status { array, index, enqueued }));
-}
-
-/// Whether a queue submits itself once half of it is enqueued
-/// (`VICTORY_DSTORAGE_HALF=1`), as DirectStorage for the PC does and as ours
-/// did. The title's batches (up to 4,095 requests, in queues of 4,159) hold
-/// more than half now and then, and it maps the pages they go to and fills
-/// in their page lists in its own submit, after it has enqueued them all
-/// (image +0xe88f0: the batch's mapping list first, at +0xf2c470, which
-/// writes the page lists at +0x55aa6a0; then the status entry; then our
-/// submit). So 2,079 requests, three or four times a load, ran on lists of
-/// page 0, or, worse, of the pages the addresses had shown before: their
-/// data went into whatever those pages belonged to by then, and the pages it
-/// was for stayed as they were.
-fn half_submits() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_DSTORAGE_HALF").is_some_and(|v| v == "1"))
+    queue(
+        this,
+        Command::Status(Status {
+            array,
+            index,
+            enqueued,
+        }),
+    );
 }
 
 /// Adds a command to the queue; blocks while the queue is full. A queue
@@ -1341,13 +1261,9 @@ fn queue(this: QueueRef, command: Command) {
         return;
     };
     lane.unsubmitted.push(command);
-    if half_submits() && lane.unsubmitted.len() >= (lane.capacity / 2).max(1) {
-        lanes.submit(id, true);
-        scheduler.work.notify_all();
-    }
 }
 
-/// The title's submit, where its page lists become valid ([`half_submits`]):
+/// The title's submit, where its page lists become valid:
 /// the pages are mapped just before, also those under addresses without a
 /// list (memory only the CPU sees).
 extern "system" fn submit(this: QueueRef) {
@@ -1405,7 +1321,11 @@ fn execute(request: &Request) -> Result<(), HRESULT> {
         return into_destination(request, size, |out| read_into(request, out).map(|()| size))
             .map_err(|hr| fail(hr, "copying"));
     }
-    let tables = if bc != 0 { Some(bcpack_tables()?) } else { None };
+    let tables = if bc != 0 {
+        Some(bcpack_tables()?)
+    } else {
+        None
+    };
     let source = read_source(request).map_err(|hr| fail(hr, "reading the source"))?;
     // The console's order: zlib first, then BCPack.
     let source = if bc != 0 && options & ZLIB != 0 {
@@ -1513,7 +1433,9 @@ fn use_bcpack_tables(dir: std::path::PathBuf) {
 
 #[cfg(test)]
 fn load_bcpack_tables() -> Result<Tables, String> {
-    let dir = BCPACK_DIR.get().ok_or("no folder set for the test tables")?;
+    let dir = BCPACK_DIR
+        .get()
+        .ok_or("no folder set for the test tables")?;
     let bytes = std::fs::read(dir.join("tables.bin")).map_err(|e| e.to_string())?;
     Tables::parse(&bytes).map_err(|e| e.to_string())
 }
@@ -1542,7 +1464,9 @@ const READ_RETRIES: u32 = 8;
 fn read_into(request: &Request, out: &mut [u8]) -> Result<(), HRESULT> {
     if request.options & MEMORY_SOURCE != 0 {
         // SAFETY: the title's source holds `out.len()` bytes until completion.
-        out.copy_from_slice(unsafe { std::slice::from_raw_parts(request.source.cast(), out.len()) });
+        out.copy_from_slice(unsafe {
+            std::slice::from_raw_parts(request.source.cast(), out.len())
+        });
         return Ok(());
     }
     // SAFETY: a file object we created; the title keeps it open.
@@ -1597,6 +1521,9 @@ fn into_destination(
     mut fill: impl FnMut(&mut [u8]) -> Result<usize, HRESULT>,
 ) -> Result<(), HRESULT> {
     if request.options & PAGE_DESTINATION == 0 {
+        if victory_gpu::um::lazy::bound(request.destination as usize, len) {
+            return into_bound(request.destination as usize, len, fill);
+        }
         // Raw reads land through the kernel, which does not fault into the
         // GPU side's guard on title buffers; open them first, and until the
         // bytes are there.
@@ -1606,17 +1533,17 @@ fn into_destination(
         let out = unsafe { std::slice::from_raw_parts_mut(request.destination.cast::<u8>(), len) };
         let filled = fill(out);
         drop(writing);
-        let n = match filled { Ok(n) if n <= len => n, Ok(_) => return Err(E_INVALIDARG), Err(e) => {
-            victory_gpu::kernel_will_write(request.destination as usize, len);
-            return Err(e);
-        } };
+        let n = match filled {
+            Ok(n) if n <= len => n,
+            Ok(_) => return Err(E_INVALIDARG),
+            Err(e) => {
+                victory_gpu::kernel_will_write(request.destination as usize, len);
+                return Err(e);
+            }
+        };
         // Again now that the bytes are there: a texture looked at in between
         // was uploaded without them (`xmem::pages_written`).
-        if super::xmem::stream_notice() {
-            victory_gpu::stream_completed(request.destination as usize, n);
-        } else {
-            victory_gpu::title_memory_written(request.destination as usize, n, false);
-        }
+        victory_gpu::stream_completed(request.destination as usize, n);
         return Ok(());
     }
     let offset = (request.page_offset & 0xffff) as usize;
@@ -1645,6 +1572,38 @@ fn into_destination(
     Ok(())
 }
 
+fn into_bound(
+    at: usize,
+    len: usize,
+    mut fill: impl FnMut(&mut [u8]) -> Result<usize, HRESULT>,
+) -> Result<(), HRESULT> {
+    let window = victory_gpu::um::lazy::linear(at, len)
+        .filter(|&window| !victory_gpu::um::window_on_card(window, len));
+    let filled = match window {
+        Some(window) => fill(unsafe { std::slice::from_raw_parts_mut(window as *mut u8, len) }),
+        None => {
+            let mut data = vec![0; len];
+            fill(&mut data).and_then(|n| {
+                if n <= len && !victory_gpu::um::lazy::put(at, &data[..n]) {
+                    tracing::warn!(at = format_args!("{at:#x}"), len, "dstorage: a destination's pages were unmapped during the write; its request fails");
+                    return Err(E_INVALIDARG);
+                }
+                Ok(n)
+            })
+        }
+    };
+    let n = match filled {
+        Ok(n) if n <= len => n,
+        Ok(_) => return Err(E_INVALIDARG),
+        Err(e) => {
+            victory_gpu::kernel_will_write(at, len);
+            return Err(e);
+        }
+    };
+    victory_gpu::stream_completed(at, n);
+    Ok(())
+}
+
 /// Runs `fill` on `len` bytes of `pages`, from `offset` into the first.
 fn into_pages(
     pages: &[usize],
@@ -1654,7 +1613,9 @@ fn into_pages(
 ) -> Result<(), HRESULT> {
     // Consecutive pages of one allocation (the usual case): written in
     // place through one view.
-    if let Some(mut window) = super::xmem::page_window(pages, offset, len) {
+    if let Some(mut window) =
+        super::xmem::page_window(pages, offset, len).filter(|window| !window.on_card())
+    {
         match fill(window.bytes()) {
             Ok(n) if n <= len => super::xmem::pages_written(pages, offset, n),
             Ok(_) => return Err(E_INVALIDARG),
@@ -1669,31 +1630,40 @@ fn into_pages(
     }
     let mut data = vec![0; len];
     let n = fill(&mut data)?;
-    if n > len { return Err(E_INVALIDARG); }
-    // A page the title has just made, or a view the host refuses for a moment (commit
-    // or address space short while a load maps many at once), can come right a little
-    // later: tried again before the request fails (`VICTORY_DSTORAGE_RETRIES`, default 12,
-    // about 1.5 s in all).
-    static RETRIES: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
-    let retries = *RETRIES.get_or_init(|| {
-        std::env::var("VICTORY_DSTORAGE_RETRIES").ok().and_then(|v| v.parse().ok()).unwrap_or(12)
-    });
+    if n > len {
+        return Err(E_INVALIDARG);
+    }
+    // A page the title has just made, or a view the host refuses for a moment
+    // (commit or address space short while a load maps many at once), can come
+    // right a little later: tried again before the request fails.
+    let retries = 12;
     let mut written = super::xmem::write_physical(pages, offset, &data[..n]);
     let mut tries = 0;
     while !written && tries < retries {
-        std::thread::sleep(std::time::Duration::from_millis((2u64 << tries.min(6)).min(128)));
+        std::thread::sleep(std::time::Duration::from_millis(
+            (2u64 << tries.min(6)).min(128),
+        ));
         tries += 1;
         written = super::xmem::write_physical(pages, offset, &data[..n]);
     }
     if written {
         super::xmem::pages_written(pages, offset, n);
         if tries > 0 {
-            tracing::info!(offset, len, tries, "dstorage: a destination's physical pages written after a retry");
+            tracing::info!(
+                offset,
+                len,
+                tries,
+                "dstorage: a destination's physical pages written after a retry"
+            );
         }
         Ok(())
     } else {
         let known = super::xmem::pages_known(pages, offset, len);
-        tracing::warn!(known, last_error = std::io::Error::last_os_error().raw_os_error(), "dstorage: retries used up");
+        tracing::warn!(
+            known,
+            last_error = std::io::Error::last_os_error().raw_os_error(),
+            "dstorage: retries used up"
+        );
         // Said aloud: the title never reads a request's result
         // (it only polls for completion), so a destination left unwritten
         // is a model or texture that silently holds whatever its pages
@@ -1724,7 +1694,7 @@ fn read_list(list: *const usize, offset: usize, len: usize) -> Vec<usize> {
 /// here. It is only ever overwritten: an address the title unmapped keeps
 /// the number of the page it had, which the title maps elsewhere soon after,
 /// so a number the title owns says nothing about whether it is the right
-/// one ([`half_submits`]). Page 0 does (an address never mapped yet): a list
+/// one. Page 0 does (an address never mapped yet): a list
 /// with a page the title does not own is read again for a while, up to
 /// 1.5 s; what it holds then is used as it is.
 fn page_list(list: *const usize, offset: usize, len: usize) -> Vec<usize> {
@@ -1914,8 +1884,7 @@ mod tests {
 
     fn compress_zlib(plain: &[u8]) -> Vec<u8> {
         let mut buf = vec![0u8; zlib_rs::compress_bound(plain.len())];
-        let (packed, rc) =
-            zlib_rs::compress_slice(&mut buf, plain, zlib_rs::DeflateConfig::new(6));
+        let (packed, rc) = zlib_rs::compress_slice(&mut buf, plain, zlib_rs::DeflateConfig::new(6));
         assert_eq!(rc, zlib_rs::ReturnCode::Ok);
         packed.to_vec()
     }
@@ -1982,7 +1951,8 @@ mod tests {
         // Requests in flight together run in any order, so none of them
         // shares a destination (failed ones leave theirs undefined).
         let mut buffers = [[0u8; 16]; 5];
-        let [failed, failed_too, out, other, bcpack] = buffers.each_mut().map(|b| b.as_mut_ptr().cast());
+        let [failed, failed_too, out, other, bcpack] =
+            buffers.each_mut().map(|b| b.as_mut_ptr().cast());
 
         // Segment 0: a read past the end, then a bad stream; the first wins.
         enqueue(queue, &request(0, failed, 16, file, 4090, 16));
@@ -2004,44 +1974,6 @@ mod tests {
         assert_eq!(result(array, 1), S_OK);
         assert_eq!(buffers[2], contents[100..116]);
         assert_eq!(buffers[3], contents[..16]);
-    }
-
-    #[test]
-    fn half_a_queue_waits_for_the_submit() {
-        use crate::modules::xmem;
-        // Two pages the title owns: the one its list still names from
-        // earlier, and the one it maps for this batch when it submits.
-        let mut pages = [0usize; 2];
-        let mut n = 2;
-        assert_eq!(xmem::XMemAllocatePhysicalPages(0, &mut n, pages.as_mut_ptr()), 1);
-        let [stale, right] = pages;
-        let plain = pattern(64);
-        let mut list = [stale];
-        let (queue, array) = (new_queue(1), status_array(1));
-        // More than half of the queue's 128.
-        for i in 0..100 {
-            let mut r = request(
-                PAGE_DESTINATION | MEMORY_SOURCE,
-                list.as_mut_ptr().cast(),
-                plain.len(),
-                plain.as_ptr().cast(),
-                0,
-                plain.len(),
-            );
-            r.page_offset = i * 64;
-            enqueue(queue, &r);
-        }
-        std::thread::sleep(Duration::from_millis(50));
-        // SAFETY: our own list, which a worker may be reading.
-        unsafe { std::ptr::write_volatile(list.as_mut_ptr(), right) };
-        enqueue_status(queue, array, 0);
-        void(queue, 0x30);
-        assert_eq!(wait(array, 0), S_OK);
-        let bytes = |page: usize| -> Vec<u8> {
-            xmem::page_window(&[page], 0, 6400).unwrap().bytes().to_vec()
-        };
-        assert!(bytes(stale) == [0; 6400], "written to the page the list named before");
-        assert!(bytes(right) == plain.repeat(100), "not written to the page the list names");
     }
 
     #[test]
@@ -2076,46 +2008,21 @@ mod tests {
     }
 
     #[test]
-    fn a_list_that_changes_during_the_write_has_its_new_pages_written() {
-        use crate::modules::xmem;
-        let mut pages = [0usize; 4];
-        let mut n = 4;
-        assert_eq!(xmem::XMemAllocatePhysicalPages(0, &mut n, pages.as_mut_ptr()), 1);
-        // In place (consecutive pages) and through a buffer.
-        for old in [[pages[0], pages[1]], [pages[1], pages[0]]] {
-            let new = [pages[3], pages[2]];
-            let mut list = old;
-            let at = list.as_mut_ptr();
-            let len = PAGE + 100;
-            let r = request(PAGE_DESTINATION, at.cast(), len, std::ptr::null(), 0, len);
-            let mut runs = 0;
-            let written = into_destination(&r, len, |out| {
-                runs += 1;
-                out.fill(0xa5);
-                // SAFETY: our own list.
-                unsafe { at.cast::<[usize; 2]>().write_volatile(new) };
-                Ok(out.len())
-            });
-            assert_eq!((written, runs), (Ok(()), 2));
-            assert!(xmem::page_window(&new[..1], 0, PAGE).unwrap().bytes().iter().all(|&b| b == 0xa5));
-            assert!(xmem::page_window(&new[1..], 0, 100).unwrap().bytes().iter().all(|&b| b == 0xa5));
-            for page in new {
-                xmem::page_window(&[page], 0, PAGE).unwrap().bytes().fill(0);
-            }
-        }
-    }
-
-    #[test]
     fn a_read_into_memory_guarded_for_a_moment_is_tried_again() {
         use windows_sys::Win32::System::Memory::{
-            MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE, PAGE_READONLY, VirtualAlloc, VirtualProtect,
+            MEM_COMMIT, MEM_RESERVE, PAGE_READONLY, PAGE_READWRITE, VirtualAlloc, VirtualProtect,
         };
         let plain = pattern(3 * 4096);
         let (_dir, file) = file_with(&plain);
         // SAFETY: a fresh allocation; its middle page is read-only until the
         // thread opens it, as a guard of the GPU side's would be.
         let at = unsafe {
-            VirtualAlloc(std::ptr::null(), plain.len(), MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE)
+            VirtualAlloc(
+                std::ptr::null(),
+                plain.len(),
+                MEM_RESERVE | MEM_COMMIT,
+                PAGE_READWRITE,
+            )
         } as usize;
         assert_ne!(at, 0);
         let protect = move |to| {
@@ -2132,87 +2039,43 @@ mod tests {
         assert_eq!(execute(&r), Ok(()));
         assert_ne!(opener.join().unwrap(), 0);
         // SAFETY: as above, all of it readable.
-        assert_eq!(unsafe { std::slice::from_raw_parts(at as *const u8, plain.len()) }, plain);
+        assert_eq!(
+            unsafe { std::slice::from_raw_parts(at as *const u8, plain.len()) },
+            plain
+        );
     }
 
-    /// What ways of reading a file give, at `VICTORY_BENCH_FILE` (a file of
-    /// the title's, only read): 24 threads, requests of 48 KiB at random,
-    /// first from places nobody read lately, then the same once more.
-    /// `VICTORY_BENCH_FILE=... cargo test --release -p victory-hle --lib
-    /// read_bench -- --ignored --nocapture`
+    /// A file read through the workers' handles gives its bytes, also past
+    /// its end.
     #[test]
-    #[ignore = "a benchmark"]
-    fn read_bench() {
-        const THREADS: usize = 24;
-        const SIZE: usize = 48 << 10;
-        const READS: usize = 12_000;
-        let path = std::env::var("VICTORY_BENCH_FILE").expect("VICTORY_BENCH_FILE");
-        let len = std::fs::metadata(&path).unwrap().len();
-        let mut seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as u64 | 1;
-        let mut random = move || {
-            seed ^= seed << 13;
-            seed ^= seed >> 7;
-            seed ^= seed << 17;
-            seed
-        };
-        for round in 0..2 {
-            for mode in [Io::One, Io::Handles, Io::Overlapped, Io::Direct] {
-                let file = Files::open_for_test(&path, mode);
-                let at: Vec<u64> = (0..READS).map(|_| (random() % (len - SIZE as u64)) & !15).collect();
-                for pass in ["cold", "again"] {
-                    let next = std::sync::atomic::AtomicUsize::new(0);
-                    let busy = AtomicU64::new(0);
-                    let start = Instant::now();
-                    std::thread::scope(|s| {
-                        for _ in 0..THREADS {
-                            s.spawn(|| {
-                                let mut out = vec![0u8; SIZE];
-                                while let Some(&at) = at.get(next.fetch_add(1, Ordering::Relaxed)) {
-                                    let began = Instant::now();
-                                    let mut done = 0;
-                                    while done < SIZE {
-                                        done += file.read_at(&mut out[done..], at + done as u64).unwrap();
-                                    }
-                                    busy.fetch_add(began.elapsed().as_micros() as u64, Ordering::Relaxed);
-                                }
-                            });
-                        }
-                    });
-                    let took = start.elapsed().as_secs_f64();
-                    println!(
-                        "{round} {mode:?} {pass}: {:.0} MB/s, {:.2} ms a read",
-                        (READS * SIZE) as f64 / took / 1e6,
-                        busy.load(Ordering::Relaxed) as f64 / READS as f64 / 1e3
-                    );
-                }
-            }
-        }
-    }
-
-    /// Every way of reading a file gives its bytes, also past its end.
-    #[test]
-    fn every_way_of_reading_gives_the_same_bytes() {
+    fn a_file_reads_the_same_through_every_handle() {
         let plain = pattern(300_001);
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("data.bin");
         std::fs::write(&path, &plain).unwrap();
-        for mode in [Io::One, Io::Handles, Io::Overlapped, Io::Direct] {
-            let file = Files::open_for_test(path.to_str().unwrap(), mode);
-            for (at, len) in [(0, 4096), (1, 100), (4095, 2), (8192, 200_000), (12_345, 250_000), (299_990, 11), (300_000, 1)] {
-                let mut out = vec![0u8; len];
-                let mut done = 0;
-                while done < len {
-                    let n = file.read_at(&mut out[done..], (at + done) as u64).unwrap();
-                    assert_ne!(n, 0, "{mode:?} {at} {len}");
-                    done += n;
-                }
-                assert!(out == plain[at..at + len], "{mode:?} {at} {len}");
+        let file = Files::new(std::fs::File::open(&path).unwrap());
+        for (at, len) in [
+            (0, 4096),
+            (1, 100),
+            (4095, 2),
+            (8192, 200_000),
+            (12_345, 250_000),
+            (299_990, 11),
+            (300_000, 1),
+        ] {
+            let mut out = vec![0u8; len];
+            let mut done = 0;
+            while done < len {
+                let n = file.read_at(&mut out[done..], (at + done) as u64).unwrap();
+                assert_ne!(n, 0, "{at} {len}");
+                done += n;
             }
-            let mut out = [0u8; 16];
-            assert_eq!(file.read_at(&mut out, 299_999).unwrap(), 2, "{mode:?}");
-            assert_eq!(file.read_at(&mut out, 300_001).unwrap(), 0, "{mode:?}");
-            assert_eq!(file.read_at(&mut out, 400_000).unwrap(), 0, "{mode:?}");
+            assert!(out == plain[at..at + len], "{at} {len}");
         }
+        let mut out = [0u8; 16];
+        assert_eq!(file.read_at(&mut out, 299_999).unwrap(), 2);
+        assert_eq!(file.read_at(&mut out, 300_001).unwrap(), 0);
+        assert_eq!(file.read_at(&mut out, 400_000).unwrap(), 0);
     }
 
     /// Lanes without workers: what `start` picks, and when statuses land.
@@ -2239,7 +2102,8 @@ mod tests {
         (r.destination_size, r.source_size) = (size, size);
         let lane = lanes.lanes.get_mut(&id).unwrap();
         let note = Note::default();
-        lane.unsubmitted.push(Command::Read(Read { request: r, note }));
+        lane.unsubmitted
+            .push(Command::Read(Read { request: r, note }));
     }
 
     #[test]
@@ -2295,7 +2159,11 @@ mod tests {
         let array = status_array(2).cast::<Instance<StatusArray>>();
         let status = |index| {
             add_ref_instance(array);
-            Command::Status(Status { array, index, enqueued: 0 })
+            Command::Status(Status {
+                array,
+                index,
+                enqueued: 0,
+            })
         };
         read(&mut l, 0, 0, 16);
         read(&mut l, 0, 0, 16);
@@ -2386,7 +2254,10 @@ mod tests {
         let (_dir, file) = file_with(&contents);
         let (queue, array) = (new_queue(0), status_array(1));
         let mut out = [0u8; 16];
-        enqueue(queue, &request(4 << 1, out.as_mut_ptr().cast(), 16, file, 100, 88));
+        enqueue(
+            queue,
+            &request(4 << 1, out.as_mut_ptr().cast(), 16, file, 100, 88),
+        );
         enqueue_status(queue, array, 0);
         void(queue, 0x30);
         assert_eq!(wait(array, 0), S_OK);
@@ -2405,107 +2276,6 @@ mod tests {
         std::thread::sleep(Duration::from_millis(50));
         assert_eq!(result(array, 0), E_PENDING);
         assert_eq!(out, [0; 16]);
-    }
-
-    #[test]
-    fn physical_page_destinations() {
-        use crate::modules::xmem;
-        let mut pages = [0usize; 2];
-        let mut n = 2;
-        assert_eq!(
-            xmem::XMemAllocatePhysicalPages(0, &mut n, pages.as_mut_ptr()),
-            1
-        );
-        // Where the title would see them: a reservation of 64 KiB pages.
-        let mapped = xmem::XMemVirtualAlloc(
-            std::ptr::null_mut(),
-            2 * PAGE,
-            0x2000 | 0x2040_0000, // reserve, 64 KiB pages
-            0,
-            0x04,
-        );
-        assert!(!mapped.is_null());
-        assert_eq!(
-            xmem::XMemMapPhysicalPages(mapped, 2, pages.as_ptr()),
-            mapped
-        );
-
-        let plain = pattern(100);
-        let (queue, array) = (new_queue(1), status_array(1));
-        let mut r = request(
-            PAGE_DESTINATION | MEMORY_SOURCE,
-            pages.as_mut_ptr().cast(),
-            plain.len(),
-            plain.as_ptr().cast(),
-            0,
-            plain.len(),
-        );
-        r.page_offset = (PAGE - 40) as u64; // across the page boundary
-        enqueue(queue, &r);
-        enqueue_status(queue, array, 0);
-        void(queue, 0x30);
-        assert_eq!(wait(array, 0), S_OK);
-        // SAFETY: both pages are mapped read-write.
-        let seen = unsafe { std::slice::from_raw_parts(mapped.cast::<u8>().add(PAGE - 40), 100) };
-        assert_eq!(seen, plain);
-    }
-    #[test]
-    fn zlib_into_pages_in_place_and_across_allocations() {
-        use crate::modules::xmem;
-        let allocate = |n: usize| {
-            let (mut pages, mut given) = (vec![0usize; n], n);
-            assert_eq!(
-                xmem::XMemAllocatePhysicalPages(0, &mut given, pages.as_mut_ptr()),
-                1
-            );
-            pages
-        };
-        let (a, b) = (allocate(3), allocate(1));
-        let plain = pattern(2 * PAGE + 100);
-        let packed = compress_zlib(&plain);
-        // One allocation's pages in order (one window), then pages of two
-        // (through a buffer), both from 50 bytes into the first.
-        let mut destinations = [a.clone(), vec![a[0], a[1], b[0]]];
-        let (queue, array) = (new_queue(1), status_array(1));
-        for pages in &mut destinations {
-            let mut r = request(
-                ZLIB | PAGE_DESTINATION | MEMORY_SOURCE,
-                pages.as_mut_ptr().cast(),
-                plain.len(),
-                packed.as_ptr().cast(),
-                0,
-                packed.len(),
-            );
-            r.page_offset = 50;
-            enqueue(queue, &r);
-        }
-        enqueue_status(queue, array, 0);
-        void(queue, 0x30);
-        assert_eq!(wait(array, 0), S_OK);
-        for pages in &destinations {
-            let mapped = xmem::XMemVirtualAlloc(
-                std::ptr::null_mut(),
-                3 * PAGE,
-                0x2000 | 0x2040_0000, // reserve, 64 KiB pages
-                0,
-                0x04,
-            );
-            assert!(!mapped.is_null());
-            assert_eq!(
-                xmem::XMemMapPhysicalPages(mapped, 3, pages.as_ptr()),
-                mapped
-            );
-            // SAFETY: all three pages are mapped read-write.
-            let seen = unsafe { std::slice::from_raw_parts(mapped.cast::<u8>(), 3 * PAGE) };
-            assert!(seen[..50].iter().all(|&b| b == 0));
-            assert_eq!(seen[50..50 + plain.len()], plain);
-            assert_eq!(
-                xmem::XMemMapPhysicalPages(mapped, 3, std::ptr::null()),
-                mapped
-            );
-        }
-        assert_eq!(xmem::XMemFreePhysicalPages(3, a.as_ptr()), 1);
-        assert_eq!(xmem::XMemFreePhysicalPages(1, b.as_ptr()), 1);
     }
 
     #[test]

@@ -22,8 +22,7 @@ pub(crate) enum Kind {
     /// Upload recorded to the slot showing a texture new to it.
     New = 3,
     /// A texture first viewed from a smaller level to its first view of its
-    /// whole level 0 (the title's streaming, ours of its files, and ours),
-    /// or to a list that copied its larger levels from the store being sent.
+    /// whole level 0.
     Full = 4,
     /// The last look that found a slot's memory away to its upload: how
     /// late its memory's arrival was noticed, at most.
@@ -32,7 +31,22 @@ pub(crate) enum Kind {
 
 const KINDS: usize = 6;
 /// Upper bounds of the buckets, in ms (the last is open).
-const BOUNDS: [u64; 14] = [16, 33, 66, 100, 166, 250, 500, 1000, 2000, 4000, 8000, 16000, 32000, u64::MAX];
+const BOUNDS: [u64; 14] = [
+    16,
+    33,
+    66,
+    100,
+    166,
+    250,
+    500,
+    1000,
+    2000,
+    4000,
+    8000,
+    16000,
+    32000,
+    u64::MAX,
+];
 
 static COUNTS: [[AtomicU64; BOUNDS.len()]; KINDS] =
     [const { [const { AtomicU64::new(0) }; BOUNDS.len()] }; KINDS];
@@ -44,14 +58,18 @@ pub(crate) fn note(kind: Kind, since: u64) {
         return;
     }
     let ms = crate::host::now_ms().saturating_sub(since);
-    let bucket = BOUNDS.iter().position(|&b| ms < b).unwrap_or(BOUNDS.len() - 1);
+    let bucket = BOUNDS
+        .iter()
+        .position(|&b| ms < b)
+        .unwrap_or(BOUNDS.len() - 1);
     COUNTS[kind as usize][bucket].fetch_add(1, Relaxed);
     SUMS[kind as usize].fetch_add(ms, Relaxed);
 }
 
 /// Textures viewed from a level other than 0 so far: since when, and from
 /// which level.
-static PARTLY: std::sync::Mutex<Option<std::collections::HashMap<usize, u64>>> = std::sync::Mutex::new(None);
+static PARTLY: std::sync::Mutex<Option<std::collections::HashMap<usize, u64>>> =
+    std::sync::Mutex::new(None);
 
 /// A view of placed texture `texture` from level `first` is made.
 pub(crate) fn viewed(texture: usize, first: u32) {
@@ -63,15 +81,6 @@ pub(crate) fn viewed(texture: usize, first: u32) {
         }
     } else if partly.len() < 1 << 20 {
         partly.entry(texture).or_insert_with(crate::host::now_ms);
-    }
-}
-
-/// Texture `texture`'s larger levels were copied from the store (the list
-/// that did it has been sent): shown whole from now on.
-pub(crate) fn whole(texture: usize) {
-    let since = PARTLY.lock().unwrap_or_else(|e| e.into_inner()).as_mut().and_then(|p| p.remove(&texture));
-    if let Some(since) = since {
-        note(Kind::Full, since);
     }
 }
 
@@ -104,28 +113,30 @@ fn under(counts: &[u64], share: f64) -> String {
 
 /// The line: per kind, how many since the start, their mean, and under
 /// which bound half, nine tenths and 99 in 100 of them were.
-pub(crate) fn line() -> String {
+pub(crate) fn line() {
     const NAMES: [&str; KINDS] = [
-        "written to shown up to date, memory there",
-        "the same after waiting for memory",
-        "upload to a sharper level shown",
-        "upload to a new texture shown",
-        "first viewed in part to shown whole",
-        "last look that found the memory away to the upload",
+        "written_to_shown",
+        "after_memory",
+        "sharper_level",
+        "new_texture",
+        "part_to_whole",
+        "away_to_upload",
     ];
-    let mut parts = Vec::new();
     for (k, name) in NAMES.iter().enumerate() {
         let counts: Vec<u64> = COUNTS[k].iter().map(|c| c.load(Relaxed)).collect();
         let n: u64 = counts.iter().sum();
         let mean = SUMS[k].load(Relaxed) as f64 / n.max(1) as f64;
-        parts.push(format!(
-            "{name}: {n}, mean {mean:.0} ms, half {}, 90% {}, 99% {}",
-            under(&counts, 0.5),
-            under(&counts, 0.9),
-            under(&counts, 0.99)
-        ));
+        tracing::info!(
+            target: "stats",
+            kind = *name,
+            n,
+            mean_ms = crate::two(mean),
+            half = ?under(&counts, 0.5),
+            p90 = ?under(&counts, 0.9),
+            p99 = ?under(&counts, 0.99),
+            "texture_late"
+        );
     }
-    parts.join("; ")
 }
 
 #[cfg(test)]

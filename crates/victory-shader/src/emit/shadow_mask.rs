@@ -19,9 +19,7 @@ pub fn applies_to_hash(hash: &[u8]) -> bool {
         0x11, 0xa4, 0x47, 0xb2, 0x0d, 0x41, 0x8c, 0x51, 0x8b, 0x57, 0x55, 0x69, 0x63, 0xbf, 0x92,
         0xc5, 0x00,
     ];
-    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     hash == SHADOW_MASK
-        && *ENABLED.get_or_init(|| std::env::var_os("VICTORY_LIMIT_EXITS").is_none_or(|v| v != "0"))
 }
 
 pub fn applies_to(container: &[u8]) -> bool {

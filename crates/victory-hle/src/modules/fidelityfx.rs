@@ -240,7 +240,7 @@ pub fn use_host_dir(dir: &Path) -> Result<(), String> {
 }
 
 /// Whether the host's FidelityFX serves the title's.
-pub fn serving() -> bool {
+pub(crate) fn serving() -> bool {
     HOST.get().is_some()
 }
 

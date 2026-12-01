@@ -242,7 +242,8 @@ pub(super) fn patterns(header: &str) -> Result<String, String> {
 #[test]
 #[ignore = "needs Mesa's addrlib sources: VICTORY_ADDRLIB"]
 fn patterns_are_generated_from_addrlib() {
-    let path = std::path::PathBuf::from(std::env::var_os("VICTORY_ADDRLIB").expect("VICTORY_ADDRLIB"));
+    let path =
+        std::path::PathBuf::from(std::env::var_os("VICTORY_ADDRLIB").expect("VICTORY_ADDRLIB"));
     let path = if path.is_dir() {
         path.join("src/gfx10/gfx10SwizzlePattern.h")
     } else {

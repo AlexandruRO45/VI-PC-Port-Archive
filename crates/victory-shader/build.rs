@@ -1,7 +1,7 @@
 //! Fingerprint of the translator's own source, for the shader cache key
 //! (`victory-gpu`'s `shader_cache`): a rebuilt executable whose translator did
-//! not change keeps its cached translations. Also lists every `VICTORY_*`
-//! switch the translator reads, whose values join the key at run time.
+//! not change keeps its cached translations. Comments and layout are not
+//! part of it.
 //! Reads only this crate's `src` folder; writes nothing but cargo directives.
 
 use std::path::{Path, PathBuf};
@@ -31,6 +31,125 @@ fn fnv(state: &mut [u64; 2], bytes: &[u8]) {
     }
 }
 
+/// The source without comments, every run of blanks one space: what the
+/// compiler sees of it, near enough.
+fn code(text: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(text.len());
+    let mut i = 0;
+    let blank = |out: &mut Vec<u8>| {
+        if out.last().is_some_and(|b| *b != b' ') {
+            out.push(b' ');
+        }
+    };
+    while i < text.len() {
+        let b = text[i];
+        let next = text.get(i + 1).copied();
+        match b {
+            b'/' if next == Some(b'/') => {
+                while i < text.len() && text[i] != b'\n' {
+                    i += 1;
+                }
+                blank(&mut out);
+            }
+            b'/' if next == Some(b'*') => {
+                let mut depth = 1;
+                i += 2;
+                while i < text.len() && depth > 0 {
+                    if text[i] == b'/' && text.get(i + 1) == Some(&b'*') {
+                        depth += 1;
+                        i += 2;
+                    } else if text[i] == b'*' && text.get(i + 1) == Some(&b'/') {
+                        depth -= 1;
+                        i += 2;
+                    } else {
+                        i += 1;
+                    }
+                }
+                blank(&mut out);
+            }
+            b'"' => {
+                out.push(b);
+                i += 1;
+                while i < text.len() {
+                    out.push(text[i]);
+                    match text[i] {
+                        b'\\' => {
+                            if let Some(&escaped) = text.get(i + 1) {
+                                out.push(escaped);
+                            }
+                            i += 2;
+                        }
+                        b'"' => {
+                            i += 1;
+                            break;
+                        }
+                        _ => i += 1,
+                    }
+                }
+            }
+            b'r' if matches!(next, Some(b'"') | Some(b'#'))
+                && !out
+                    .last()
+                    .is_some_and(|p| p.is_ascii_alphanumeric() || *p == b'_') =>
+            {
+                let mut j = i + 1;
+                while text.get(j) == Some(&b'#') {
+                    j += 1;
+                }
+                if text.get(j) != Some(&b'"') {
+                    out.push(b);
+                    i += 1;
+                    continue;
+                }
+                let hashes = j - (i + 1);
+                let mut end = j + 1;
+                loop {
+                    match text.get(end) {
+                        None => break,
+                        Some(b'"')
+                            if text[end + 1..]
+                                .iter()
+                                .take(hashes)
+                                .filter(|c| **c == b'#')
+                                .count()
+                                == hashes =>
+                        {
+                            end += 1 + hashes;
+                            break;
+                        }
+                        Some(_) => end += 1,
+                    }
+                }
+                let end = end.min(text.len());
+                out.extend_from_slice(&text[i..end]);
+                i = end;
+            }
+            b'\'' => {
+                let len = match (next, text.get(i + 2)) {
+                    (Some(b'\\'), _) => text[i + 2..]
+                        .iter()
+                        .position(|c| *c == b'\'')
+                        .map(|p| p + 3),
+                    (Some(_), Some(b'\'')) => Some(3),
+                    _ => None,
+                };
+                let len = len.unwrap_or(1).min(text.len() - i);
+                out.extend_from_slice(&text[i..i + len]);
+                i += len;
+            }
+            b if b.is_ascii_whitespace() => {
+                blank(&mut out);
+                i += 1;
+            }
+            _ => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
 fn main() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     println!("cargo:rerun-if-changed=src");
@@ -39,27 +158,19 @@ fn main() {
     files(&src, &mut list);
     list.sort();
     let mut state = [0xcbf2_9ce4_8422_2325u64, 0x8422_2325_cbf2_9ce4u64];
-    let mut switches = std::collections::BTreeSet::new();
     for p in &list {
-        let rel = p.strip_prefix(&src).unwrap_or(p).to_string_lossy().replace('\\', "/");
-        let text = std::fs::read(p).unwrap_or_default();
+        let rel = p
+            .strip_prefix(&src)
+            .unwrap_or(p)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let text = code(&std::fs::read(p).unwrap_or_default());
         fnv(&mut state, rel.as_bytes());
         fnv(&mut state, &(text.len() as u64).to_le_bytes());
         fnv(&mut state, &text);
-        let s = String::from_utf8_lossy(&text);
-        let mut rest = &s[..];
-        while let Some(at) = rest.find("\"VICTORY_") {
-            let tail = &rest[at + 1..];
-            let end = tail
-                .find(|c: char| !(c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_'))
-                .unwrap_or(tail.len());
-            if tail[end..].starts_with('"') {
-                switches.insert(tail[..end].to_string());
-            }
-            rest = &tail[end..];
-        }
     }
-    println!("cargo:rustc-env=VICTORY_SHADER_SOURCE_HASH={:016x}{:016x}", state[0], state[1]);
-    let joined: Vec<_> = switches.into_iter().collect();
-    println!("cargo:rustc-env=VICTORY_SHADER_SWITCHES={}", joined.join(","));
+    println!(
+        "cargo:rustc-env=VICTORY_SHADER_SOURCE_HASH={:016x}{:016x}",
+        state[0], state[1]
+    );
 }

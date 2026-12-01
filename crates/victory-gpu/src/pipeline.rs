@@ -86,7 +86,8 @@ static SHADERS: Mutex<Option<HashMap<[u8; 32], Arc<Shader>>>> = Mutex::new(None)
 
 /// For the memory lines: containers kept and their bytes, translations
 /// kept and the bytes of their host code. None of them is ever let go.
-static KEPT: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
+static KEPT: [std::sync::atomic::AtomicU64; 4] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 4];
 
 /// What the shader table and the pipeline library keep in memory:
 /// containers and their bytes, translations and their bytes, the bytes of
@@ -121,15 +122,21 @@ fn shader(stage: &'static str, bytes: &[u8]) -> Arc<Shader> {
                 stage,
                 hash: full.to_hex()[..16].to_owned(),
                 #[cfg(windows)]
-                material_fields: (stage == "pixel" && crate::toggled!("VICTORY_MATERIAL_TEXTURE_DEMAND"))
-                    .then(|| crate::material_demand::fields(&full.to_hex()[..16])).flatten(),
+                material_fields: (stage == "pixel")
+                    .then(|| crate::material_demand::fields(&full.to_hex()[..16]))
+                    .flatten(),
                 container: bytes.to_vec(),
                 #[cfg(windows)]
-                ambient: (stage == "compute").then(|| crate::ambient::role(bytes)).flatten(),
+                ambient: (stage == "compute")
+                    .then(|| crate::ambient::role(bytes))
+                    .flatten(),
                 #[cfg(windows)]
-                probe: crate::lightprobe::on().then(|| crate::lightprobe::role(bytes)).flatten(),
+                probe: crate::lightprobe::on()
+                    .then(|| crate::lightprobe::role(bytes))
+                    .flatten(),
                 #[cfg(windows)]
-                bake: stage == "pixel" && crate::draw::BAKE_PIXEL_SHADERS.contains(&&full.to_hex()[..16]),
+                bake: stage == "pixel"
+                    && crate::draw::BAKE_PIXEL_SHADERS.contains(&&full.to_hex()[..16]),
                 #[cfg(windows)]
                 translated: OnceLock::new(),
             })
@@ -150,9 +157,6 @@ pub(crate) struct Translated {
     pub(crate) stores: bool,
     /// Whether it can store through raw addresses ([`stores_by_address`]).
     pub(crate) stores_by_address: bool,
-    /// Whether it stores through a view it picks from the heap by an index,
-    /// once asked (`crate::picked`).
-    pub(crate) picks: std::sync::atomic::AtomicU8,
 }
 
 #[cfg(windows)]
@@ -179,7 +183,10 @@ impl Shader {
                 }
                 if let Ok(t) = &done {
                     KEPT[2].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    KEPT[3].fetch_add(t.host.dxil.len() as u64, std::sync::atomic::Ordering::Relaxed);
+                    KEPT[3].fetch_add(
+                        t.host.dxil.len() as u64,
+                        std::sync::atomic::Ordering::Relaxed,
+                    );
                 }
                 match &done {
                     Ok(t) => tracing::info!(
@@ -203,15 +210,7 @@ impl Shader {
 }
 
 #[cfg(windows)]
-impl Shader {
-    /// The console programs of the container; `None` if they are not known.
-    pub(crate) fn programs(&self) -> Option<Vec<victory_shader::NativeProgram>> {
-        use victory_shader::{Container, FourCC};
-        let c = Container::parse(&self.container).ok()?;
-        let part = c.part(FourCC::DXIL).or(c.part(FourCC::ACCC))?;
-        victory_shader::native_programs(part.data).ok()
-    }
-}
+impl Shader {}
 
 #[cfg(windows)]
 fn translate(container: &[u8]) -> Result<Translated, String> {
@@ -226,7 +225,9 @@ fn translate(container: &[u8]) -> Result<Translated, String> {
     let host = crate::shader_cache::host_shader(container)?;
     let stores = programs.is_empty() || programs.iter().any(stores);
     let threads = programs.iter().find_map(|p| match &p.io {
-        victory_shader::native::StageIo::Cs(cs) if cs.threads.iter().all(|&n| n > 0) => Some(cs.threads),
+        victory_shader::native::StageIo::Cs(cs) if cs.threads.iter().all(|&n| n > 0) => {
+            Some(cs.threads)
+        }
         _ => None,
     });
     let stores_by_address = programs.is_empty() || programs.iter().any(stores_by_address);
@@ -248,7 +249,6 @@ fn translate(container: &[u8]) -> Result<Translated, String> {
         tables,
         stores,
         stores_by_address,
-        picks: Default::default(),
     })
 }
 
@@ -321,7 +321,8 @@ fn of_builder(shaders: &[Arc<Shader>]) -> bool {
 #[cfg(windows)]
 pub(crate) fn builder_quarantined(this: This) -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    is_builder(this) && *ON.get_or_init(|| std::env::var_os("VICTORY_BVH_QUARANTINE").is_some_and(|v| v == "1"))
+    is_builder(this)
+        && *ON.get_or_init(|| std::env::var_os("VICTORY_BVH_QUARANTINE").is_some_and(|v| v == "1"))
 }
 
 /// Whether the title's pipeline `this` is one of the structure builder's.
@@ -338,7 +339,10 @@ pub(crate) fn builder_rests(why: &'static str) {
     b.rests = crate::frame::current() + 2;
     static SAID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     if SAID.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 20 {
-        tracing::warn!(why, "the ray-tracing structure builder rests for this frame and the next: its stages run all or none");
+        tracing::warn!(
+            why,
+            "the ray-tracing structure builder rests for this frame and the next: its stages run all or none"
+        );
     }
 }
 
@@ -357,7 +361,12 @@ pub(crate) fn builder_runs() -> bool {
     if b.whole {
         return true;
     }
-    let missing: Vec<String> = b.pipelines.iter().filter(|p| !make::now(p)).map(|p| make::hashes(p)).collect();
+    let missing: Vec<String> = b
+        .pipelines
+        .iter()
+        .filter(|p| !make::now(p))
+        .map(|p| make::hashes(p))
+        .collect();
     if !missing.is_empty() {
         b.off = b.pipelines.len();
         tracing::warn!(
@@ -418,8 +427,9 @@ fn stores_by_address(program: &victory_shader::NativeProgram) -> bool {
     };
     code.iter().any(|i| {
         matches!(i.encoding, Encoding::Flat | Encoding::Global)
-            && i.name()
-                .is_none_or(|n| (n.contains("store") || n.contains("atomic")) && !n.contains("scratch"))
+            && i.name().is_none_or(|n| {
+                (n.contains("store") || n.contains("atomic")) && !n.contains("scratch")
+            })
     })
 }
 
@@ -438,8 +448,18 @@ struct Pipeline {
     /// One of the ray-tracing structure builder's ([`Builder`]).
     #[cfg(windows)]
     builder: bool,
+    #[cfg(windows)]
+    native: Option<Box<NativeGraphics>>,
 }
 const _: () = assert!(offset_of!(Pipeline, packet) == 0x10);
+
+#[cfg(windows)]
+struct NativeGraphics {
+    key: u64,
+    state: victory_shader::native::RenderState,
+    made: OnceLock<(host::Bound, Result<Arc<make::Pending>, &'static str>)>,
+    other: std::sync::atomic::AtomicBool,
+}
 
 /// Stage names, in description order.
 const GRAPHICS_STAGES: [&str; 5] = ["vertex", "pixel", "domain", "hull", "geometry"];
@@ -473,7 +493,11 @@ pub(crate) fn host_pipeline<'a>(this: This) -> Option<&'a host::HostPipeline> {
     if this.is_null() {
         return None;
     }
-    make::ready(&pipeline(this).host)
+    let p = pipeline(this);
+    if let Some(n) = &p.native {
+        return make::ready(n.made.get()?.1.as_ref().ok()?);
+    }
+    make::ready(&p.host)
 }
 
 #[cfg(windows)]
@@ -482,6 +506,103 @@ pub(crate) fn host_pipeline_for_dispatch<'a>(this: This) -> Option<&'a host::Hos
         return None;
     }
     make::ready_for_dispatch(&pipeline(this).host)
+}
+
+#[cfg(windows)]
+pub(crate) fn create_native_graphics(
+    key: u64,
+    vertex: &[u8],
+    pixel: Option<&[u8]>,
+    state: victory_shader::native::RenderState,
+    iid: *const Iid,
+    out: *mut This,
+) -> HRESULT {
+    let mut shaders = vec![shader("vertex", vertex)];
+    shaders.extend(pixel.map(|ps| shader("pixel", ps)));
+    let translates = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        shaders.iter().all(|s| s.translated().is_some())
+    }));
+    if !matches!(translates, Ok(true)) {
+        return crate::object::E_NOTIMPL;
+    }
+    let pipeline = Box::new(Pipeline {
+        object: Object::new(&FUNCTIONS),
+        packet: [0; 8],
+        host: Arc::new(make::Pending::without_host()),
+        builder: false,
+        native: Some(Box::new(NativeGraphics {
+            key,
+            state,
+            made: OnceLock::new(),
+            other: std::sync::atomic::AtomicBool::new(false),
+        })),
+        shaders,
+        bound: std::sync::atomic::AtomicBool::new(false),
+    });
+    object::hand_out(PIPELINE, pipeline, iid, &PIPELINE_IIDS, out)
+}
+
+#[cfg(windows)]
+pub(crate) fn is_native_graphics(this: This) -> bool {
+    !this.is_null() && pipeline(this).native.is_some()
+}
+
+#[cfg(windows)]
+pub(crate) fn native_bind(this: This, bound: impl Fn() -> host::Bound) -> bool {
+    let p = pipeline(this);
+    let Some(n) = &p.native else { return true };
+    let mut now = None;
+    let (first, made) = n.made.get_or_init(|| {
+        let b = bound();
+        now = Some(b.clone());
+        let made = host::GraphicsState::from_render_state(&n.state, &b).map(|g| {
+            let pending = Arc::new(make::Pending::new(p.shaders.clone(), Some(Box::new(g))));
+            make::early(&pending, false);
+            pending
+        });
+        match &made {
+            Ok(_) => {
+                crate::device::NATIVE_GRAPHICS[0]
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                tracing::info!(
+                    targets = ?b.targets.iter().map(|f| f.0).collect::<Vec<_>>(),
+                    depth = b.depth.0,
+                    samples = b.samples,
+                    topology = b.topology,
+                    "P.4: 0x1c8 pipeline 1c8_{:016x} started at its first draw",
+                    n.key
+                );
+            }
+            Err(why) => {
+                crate::device::NATIVE_GRAPHICS[1]
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                static SEEN: std::sync::Mutex<Vec<&str>> = std::sync::Mutex::new(Vec::new());
+                let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+                if !seen.contains(why) {
+                    seen.push(why);
+                    tracing::warn!(
+                        key = format_args!("{:016x}", n.key),
+                        "P.4: a 0x1c8 pipeline's state refused: {why} (logged once a reason)"
+                    );
+                }
+            }
+        }
+        (b, made)
+    });
+    if made.is_err() {
+        return false;
+    }
+    let same = match now {
+        Some(_) => true,
+        None => *first == bound(),
+    };
+    if !same && !n.other.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        tracing::warn!(
+            key = format_args!("{:016x}", n.key),
+            "P.4: a 0x1c8 pipeline drawn into other targets than at its first draw: those draws dropped"
+        );
+    }
+    same
 }
 
 /// Host pipelines queued and not made yet.
@@ -559,7 +680,10 @@ pub(crate) fn note_drop(this: This) {
 pub(crate) fn note_why(why: String) {
     crate::capture::op(0, || format!("DROPPED {why}"));
     let mut drops = DROPS.lock().unwrap_or_else(|e| e.into_inner());
-    *drops.get_or_insert_with(HashMap::new).entry(why).or_default() += 1;
+    *drops
+        .get_or_insert_with(HashMap::new)
+        .entry(why)
+        .or_default() += 1;
 }
 
 /// The drops counted since the last call, most first (diagnostics).
@@ -596,19 +720,23 @@ fn hand_out(
     #[cfg(windows)]
     {
         known::note(host.key(), &shaders, host.graphics.as_deref());
-        prepared::at_creation(host.key(), &shaders, host.graphics.as_deref());
-        if variants::enabled() && let Some(g) = host.graphics.as_deref()
-            && let Some(state) = variants::alternate(g, shaders.len() == 2 && shaders[0].stage == "mesh" && shaders[1].stage == "pixel")
+        if let Some(g) = host.graphics.as_deref()
+            && let Some(state) = variants::alternate(
+                g,
+                shaders.len() == 2 && shaders[0].stage == "mesh" && shaders[1].stage == "pixel",
+            )
         {
-            let v = make::Pending::new(shaders.clone(),Some(Box::new(state)));
-            known::note(v.key(),&shaders,v.graphics.as_deref());
-            prepared::at_creation(v.key(),&shaders,v.graphics.as_deref());
+            let v = make::Pending::new(shaders.clone(), Some(Box::new(state)));
+            known::note(v.key(), &shaders, v.graphics.as_deref());
         }
     }
     #[cfg(windows)]
     let builder = of_builder(&shaders);
     #[cfg(windows)]
-    make::early(&host, !builder && shaders.len() == 1 && shaders[0].stage == "compute");
+    make::early(
+        &host,
+        !builder && shaders.len() == 1 && shaders[0].stage == "compute",
+    );
     #[cfg(windows)]
     if builder {
         // Another stage: the group is looked at again at its next dispatch.
@@ -623,6 +751,8 @@ fn hand_out(
         host,
         #[cfg(windows)]
         builder,
+        #[cfg(windows)]
+        native: None,
         shaders,
         bound: std::sync::atomic::AtomicBool::new(false),
     });
@@ -683,6 +813,60 @@ pub(crate) fn create_compute_from(container: &[u8], iid: *const Iid, out: *mut T
     )
 }
 
+#[cfg(windows)]
+pub(crate) fn create_probe(key: u64, iid: *const Iid, out: *mut This) -> HRESULT {
+    let pipeline = Box::new(Pipeline {
+        object: Object::new(&FUNCTIONS),
+        packet: [0; 8],
+        host: Arc::new(make::Pending::without_host()),
+        builder: false,
+        native: None,
+        shaders: Vec::new(),
+        bound: std::sync::atomic::AtomicBool::new(false),
+    });
+    let hr = object::hand_out(PIPELINE, pipeline, iid, &PIPELINE_IIDS, out);
+    if hr >= 0 && !out.is_null() {
+        let made = unsafe { *out } as usize;
+        PROBES
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(made, (key, Vec::new()));
+        ANY_PROBE.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    hr
+}
+
+#[cfg(windows)]
+static PROBES: std::sync::Mutex<std::collections::BTreeMap<usize, (u64, Vec<String>)>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+#[cfg(windows)]
+static ANY_PROBE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(windows)]
+pub(crate) fn is_probe(this: This) -> bool {
+    ANY_PROBE.load(std::sync::atomic::Ordering::Relaxed)
+        && PROBES
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(&(this as usize))
+}
+
+#[cfg(windows)]
+pub(crate) fn probe_note(this: This, state: impl FnOnce() -> String) {
+    let mut probes = PROBES.lock().unwrap_or_else(|e| e.into_inner());
+    let Some((key, seen)) = probes.get_mut(&(this as usize)) else {
+        return;
+    };
+    if seen.len() >= 4 {
+        return;
+    }
+    let state = state();
+    if seen.contains(&state) {
+        return;
+    }
+    tracing::info!("P.4 probe 1c8_{key:016x}: {state}");
+    seen.push(state);
+}
 /// Device method 0x1f0: the plain compute description plus console
 /// extensions `(desc, extension count, extensions, iid, out)`.
 /// shortcut: the extensions (console shader settings) are ignored, as is
@@ -790,7 +974,15 @@ extern "system" fn query(this: This, iid: *const Iid, out: *mut This) -> HRESULT
     object::answer(PIPELINE, iid, found, out)
 }
 extern "system" fn release(this: This) -> u32 {
-    object::release_boxed::<Pipeline>(this)
+    let left = object::release_boxed::<Pipeline>(this);
+    #[cfg(windows)]
+    if left == 0 && ANY_PROBE.load(std::sync::atomic::Ordering::Relaxed) {
+        PROBES
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&(this as usize));
+    }
+    left
 }
 
 /// IUnknown 3, object 4, device child 1, pipeline 3.
@@ -809,11 +1001,11 @@ pub mod known;
 #[cfg(windows)]
 mod library;
 #[cfg(windows)]
+mod make;
+#[cfg(windows)]
 mod prepared;
 #[cfg(windows)]
 mod variants;
-#[cfg(windows)]
-mod make;
 
 /// Lets the pipeline library's mapped file go from memory when no pipeline
 /// has loaded for a while (`library::trim`); called by the host's sweep.

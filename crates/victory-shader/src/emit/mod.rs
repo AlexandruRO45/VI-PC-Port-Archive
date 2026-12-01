@@ -86,48 +86,67 @@ mod container;
 mod cube_lod_tests;
 #[cfg(all(test, windows))]
 mod diff_tests;
-#[cfg(all(test, windows))]
-mod intersect_tests;
 #[cfg(all(windows, any(test, feature = "host")))]
 pub mod host;
+#[cfg(all(test, windows))]
+mod int64_tests;
+#[cfg(all(test, windows))]
+mod intersect_tests;
 mod lower;
+mod node_probe;
 mod own_bits;
 #[cfg(all(test, windows))]
 mod permlane_tests;
+#[cfg(all(test, windows))]
+mod probe_tests;
+#[cfg(all(test, windows))]
+mod raw_load_tests;
+pub mod loop_probe;
+pub mod ray_probe;
 mod rect;
 mod sampler;
 mod shader;
 pub mod shadow_mask;
-pub mod ray_probe;
-pub mod write_pages;
+pub mod sick;
+#[cfg(all(test, windows))]
+mod size_tests;
 mod threading;
 #[cfg(windows)]
 pub mod validator;
 #[cfg(all(test, windows))]
-mod probe_tests;
-#[cfg(all(test, windows))]
-mod size_tests;
-#[cfg(all(test, windows))]
 mod valu_tests;
 #[cfg(all(test, windows))]
 mod waterfall_tests;
+mod wave;
 #[cfg(all(test, windows))]
 mod wave64_tests;
-mod wave;
+pub mod write_pages;
 
 use crate::dxbc::{Container, FourCC};
 use crate::native::{HwStage, NativeProgram, RootType};
 use crate::{ShaderError, io, ir, resource, structure};
 
 pub use bitcode::census;
-pub use sampler::StaticSampler;
-pub use lower::{host_settings, raw_typed_loads, set_host_max_wave, set_host_rdna, set_thread_max_wave};
+pub use lower::{
+    DEAD_MARK, DEAD_MARKS, host_bvh, host_settings, set_host_bvh, set_host_max_wave,
+    set_host_rdna, set_thread_max_wave,
+};
+pub use node_probe::{
+    NODE_PROBE_ADDRESS, NODE_PROBE_BYTES, NODE_PROBE_FOUND, NODE_PROBE_RESULT, node_probe,
+    node_probe_node,
+};
 pub use rect::rect_list_gs;
+pub use sampler::StaticSampler;
 pub use shader::{
-    MEMORY_FAULTS, MEMORY_PAGES, MEMORY_READ_ONLY, ROOT_CBV_SPACE, SAMPLER_SPACE, SLOT_FAULTS, SLOT_MEMORY, SLOT_STRIDES,
-    SLOT_STRIDES_BYTES, SLOT_STRIDES_COUNT, VIEW_ADDRESSES, USER_DATA_SPACE, VIEW_RAW_HALF, VIEW_INTEGER, VIEW_SIGNED, VIEW_STRIDE_BITS, USER_DISPATCH_THREADS_X, USER_MEMORY_BASE, USER_ROOT_ADDRESS, USER_VIEW_ADDRESS, USER_VIEW_BIAS,
-    constants_raw, raw_views, set_raw_views, set_view_heap_limit, view_heap_limit,
-    RECORDS_CHUNKS, RECORDS_ENTRIES, RECORDS_REVISION, RECORDS_SHAPES, RECORDS_SPACE, RECORD_SLOTS, RECORD_TAG, RECORD_TWINS, USER_RECORDS, record_twins, records, set_record_twins, set_records,
+    MEMORY_FAULTS, MEMORY_PAGES, MEMORY_READ_ONLY, RECORD_PLACES, RECORD_SLOTS, RECORD_TAG,
+    RECORD_TWINS, RECORDS_CHUNKS, RECORDS_ENTRIES, RECORDS_REVISION, RECORDS_SHAPES, RECORDS_SPACE,
+    ROOT_CBV_SPACE, SAMPLER_SPACE, SLOT_FAULTS, SLOT_MEMORY, SLOT_STRIDES, SLOT_STRIDES_BYTES,
+    SLOT_STRIDES_COUNT, USER_DATA_SPACE, USER_DISPATCH_THREADS_X, USER_MEMORY_BASE,
+    USER_MEMORY_CARD, USER_RECORDS,
+    USER_ROOT_ADDRESS, USER_SAMPLER_HEAP_START, USER_VIEW_ADDRESS, USER_VIEW_BIAS,
+    USER_VIEW_HEAP_START, VIEW_ADDRESSES, VIEW_INTEGER, VIEW_RAW_HALF, VIEW_SIGNED,
+    VIEW_STRIDE_BITS, raw_views, record_places, record_twins, records, set_raw_views,
+    set_record_twins, set_records, set_view_heap_limit, view_heap_limit,
 };
 
 /// The loop limit without an override: 2^20.
@@ -146,78 +165,28 @@ pub fn loop_limit() -> u32 {
     static LIMIT: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     *LIMIT.get_or_init(|| {
         if cfg!(feature = "diagnostics") {
-            parse_loop_limit(std::env::var("VICTORY_SHADER_LOOP_LIMIT").ok().as_deref())
+            parse_loop_limit(crate::envs::var("VICTORY_SHADER_LOOP_LIMIT").ok().as_deref())
         } else {
             lower::LOOP_LIMIT
         }
     })
 }
 
-/// Whether a pixel shader's helper lane reads its own value where the console reads the first
-/// lane's (`lower.rs` `first_lane`); on unless `VICTORY_HELPER_OWN=0`. Part of the translation:
-/// the shader cache keys on it.
-pub fn helper_own() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_HELPER_OWN").is_none_or(|v| v != "0"))
-}
-
-/// Which of a translated program's group barriers wait for the whole
-/// group (`GroupMemoryBarrierWithGroupSync`); the others keep their memory
-/// fence and lose the wait. A wait that some thread of the group never
-/// reaches is undefined on the host, and NVIDIA's wait is for every
-/// thread: the group stands until Windows resets the card. (The console's
-/// barrier is the wave's, whatever lanes are live, and a wave that ended
-/// is not waited for.) `VICTORY_GROUP_SYNC`:
-/// - unset or `2`: every barrier waits, as before.
-/// - `1`: the title's `s_barrier` waits only in a block every lane runs,
-///   in a program no lane can be cut out of at the iteration limit.
-/// - `0`: no barrier waits, neither the title's nor the ones the
-///   translation adds (wave64 programs in two host waves exchange through
-///   them, so such programs compute wrong values). For one run that tells
-///   whether a barrier is what stops the card: with it no run can stand in
-///   a barrier.
-///
-/// Part of the translation: the shader cache keys on it (`victory-gpu`'s
-/// does).
-pub fn group_sync() -> u8 {
-    static MODE: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
-    *MODE.get_or_init(|| match std::env::var("VICTORY_GROUP_SYNC").ok().as_deref().map(str::trim) {
-        Some("0") => 0,
-        Some("1") => 1,
-        _ => 2,
-    })
-}
-
-/// `VICTORY_BVH_COST` (diagnostics, part of the translation: the shader cache
-/// keys on it): each ray node test done twice, `math` its arithmetic alone,
-/// `all` with its look in the directory and its reads; the result is the
-/// same. 0 off, 1 math, 2 all; `dir`, 3: every look in title memory's
-/// directory waits for two loads in a row.
-pub fn bvh_cost() -> u8 {
-    static ON: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| match std::env::var("VICTORY_BVH_COST").as_deref() {
-        Ok("math") => 1,
-        Ok("all") => 2,
-        Ok("dir") => 3,
-        _ => 0,
-    })
-}
-
 /// Whether buffer atomics of the ray-tracing structure builder stand between
 /// two fences (`VICTORY_BVH_FENCES=0`: they do not). Part of the
 /// translation: the shader cache keys on it.
-pub fn builder_fences() -> bool {
+pub(crate) fn builder_fences() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_BVH_FENCES").is_none_or(|v| v != "0"))
+    *ON.get_or_init(|| crate::envs::var_os("VICTORY_BVH_FENCES").is_none_or(|v| v != "0"))
 }
 
 /// Whether the structure builder's accesses through its root views stay near
 /// them, and a size in a structure's header that cannot be one counts as none
 /// (`VICTORY_BVH_BOUNDS=0`: neither). Part of the translation: the shader
 /// cache keys on it.
-pub fn builder_bounds() -> bool {
+pub(crate) fn builder_bounds() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_BVH_BOUNDS").is_none_or(|v| v != "0"))
+    *ON.get_or_init(|| crate::envs::var_os("VICTORY_BVH_BOUNDS").is_none_or(|v| v != "0"))
 }
 
 /// The clean-up passes that run over a translated program before it is
@@ -239,7 +208,7 @@ pub fn builder_bounds() -> bool {
 /// does).
 pub fn shader_opt() -> u32 {
     static PASSES: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
-    *PASSES.get_or_init(|| parse_shader_opt(std::env::var("VICTORY_SHADER_OPT").ok().as_deref()))
+    *PASSES.get_or_init(|| parse_shader_opt(crate::envs::var("VICTORY_SHADER_OPT").ok().as_deref()))
 }
 
 /// On a host whose shaders run on the console's own kind of hardware (AMD
@@ -256,29 +225,29 @@ pub fn shader_opt() -> u32 {
 /// a wave size for every compute program (32, 64, the console's).
 ///
 /// Part of the translation: the shader cache keys on it ([`host_settings`]).
-pub fn rdna_float() -> u32 {
+pub(crate) fn rdna_float() -> u32 {
     static BITS: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     *BITS.get_or_init(|| {
-        let value = std::env::var("VICTORY_RDNA_FLOAT").ok();
+        let value = crate::envs::var("VICTORY_RDNA_FLOAT").ok();
         parse_set(value.as_deref(), rdna::ALL, rdna::ALL)
     })
 }
 
 /// The bits of [`rdna_float`].
-pub mod rdna {
+pub(crate) mod rdna {
     /// `v_max_f32` and the like: the host's FMax and FMin, without the code
     /// that orders -0 below +0.
-    pub const MAX_MIN: u32 = 1;
+    pub(crate) const MAX_MIN: u32 = 1;
     /// `v_mul_legacy_f32` and the like (0 times anything is 0): a plain product
     /// where no factor can be an infinity or no number where the other is 0,
     /// and one comparison where it can. A zero may have the other sign.
-    pub const LEGACY: u32 = 2;
+    pub(crate) const LEGACY: u32 = 2;
     /// `v_med3_f32` of a value between two ordered constants: a minimum of a
     /// maximum.
-    pub const MED3: u32 = 4;
+    pub(crate) const MED3: u32 = 4;
     /// `v_fract_f32`: the host's Frc as it is.
-    pub const FRACT: u32 = 8;
-    pub const ALL: u32 = 15;
+    pub(crate) const FRACT: u32 = 8;
+    pub(crate) const ALL: u32 = 15;
 }
 
 /// A switch's set of bits; `unset` when it is unset or unreadable. Pure, for
@@ -293,36 +262,8 @@ fn parse_set(value: Option<&str>, unset: u32, all: u32) -> u32 {
     parsed.map_or(unset, |n| n & all)
 }
 
-/// Everything a translation depends on besides the container: the
-/// translator's own source (hashed at build time), the value of every
-/// `VICTORY_*` switch it reads, the host facts the device hands it (widest
-/// wave, view heap limit) and the settings above. The shader cache keys on
-/// this instead of on the whole executable, so a rebuild that leaves the
-/// translator alone keeps its translations. Call it after the device is made.
-pub fn translation_fingerprint() -> Vec<u8> {
-    let mut out = Vec::new();
-    out.extend_from_slice(env!("VICTORY_SHADER_SOURCE_HASH").as_bytes());
-    out.push(u8::from(cfg!(feature = "diagnostics")));
-    out.push(u8::from(cfg!(debug_assertions)));
-    for name in env!("VICTORY_SHADER_SWITCHES").split(',').filter(|n| !n.is_empty()) {
-        out.extend_from_slice(name.as_bytes());
-        out.push(b'=');
-        if let Some(value) = std::env::var_os(name) {
-            out.extend_from_slice(value.as_encoded_bytes());
-        }
-        out.push(0);
-    }
-    out.extend_from_slice(&lower::host_max_wave().to_le_bytes());
-    out.extend_from_slice(&lower::host_rdna().to_le_bytes());
-    out.extend_from_slice(&shader::view_heap_limit().to_le_bytes());
-    out.extend_from_slice(&shader::raw_views().to_le_bytes());
-    out.extend_from_slice(&shader::records().to_le_bytes());
-    out.extend_from_slice(&shader::record_twins().to_le_bytes());
-    out.extend_from_slice(&loop_limit().to_le_bytes());
-    out.push(group_sync());
-    out.extend_from_slice(&shader_opt().to_le_bytes());
-    out
-}
+/// The build of the translator: a hash of this crate's sources (`build.rs`).
+pub const SOURCE: &str = env!("VICTORY_SHADER_SOURCE_HASH");
 
 /// `VICTORY_SHADER_OPT`'s value; every pass when it is unset or
 /// unreadable. Pure, for testing.
@@ -420,6 +361,118 @@ pub struct UserData {
 /// numbers they compute (`lower::with_mask_ops_on_numbers`), and only such
 /// a program: with that on for every program, 69 compute programs that
 /// already translated came out changed (`CS_RaytracingResolve`, ...).
+/// A container for one stage of a 0x1c8 pipeline (P.4, `docs/royale/p4-1c8-format.md`): the
+/// signatures, then the stage's FSPX program of version 2 ([`crate::native::graphics_stages`]) as
+/// the `ACCC` part that [`translate`] reads, as 0x218's programs are carried.
+///
+/// The console description names no semantics, so they are given here, the same for both stages
+/// (D3D12 links them by name and index): a VS writes `SV_Position` (row 0) and `TEXCOORD<k>`
+/// (row k + 1) for its parameter k; a PS reads `TEXCOORD<k>` (row k + 1) for its input k, which is
+/// that parameter (`SPI_PS_INPUT_CNTL_k`'s OFFSET is k in all of the dump), plus `SV_Position`
+/// and `SV_IsFrontFace` where `SPI_PS_INPUT_ADDR` enables them, and writes `SV_Target<n>` where
+/// `SPI_SHADER_COL_FORMAT` gives target n a format and `SV_Depth` where `SPI_SHADER_Z_FORMAT` does.
+/// Elements are declared four channels wide: a channel neither stage uses is read by none.
+pub fn graphics_container(stage: &crate::native::GraphicsStage) -> Result<Vec<u8>, ShaderError> {
+    use container::SigElement;
+    let regs = crate::native::fspx_graphics_regs(&stage.fspx)
+        .ok_or(ShaderError::Malformed("not an FSPX graphics program"))?;
+    let reg = |i: usize| {
+        regs.get(i)
+            .copied()
+            .ok_or(ShaderError::Malformed("FSPX graphics registers too short"))
+    };
+    let el = |name: &str, index: u32, kind: u8, comp: u8, row: Option<u32>, cols: u8| SigElement {
+        name: name.into(),
+        index,
+        kind,
+        comp,
+        interp: 0,
+        row,
+        col: 0,
+        cols,
+        usage: (1u8 << cols) - 1,
+        half: false,
+    };
+    let (mut inputs, mut outputs) = (Vec::new(), Vec::new());
+    match stage.stage {
+        HwStage::Vs => {
+            let config = reg(3)?;
+            let params = if config & 0x80 != 0 {
+                0
+            } else {
+                ((config >> 1) & 0x1f) + 1
+            };
+            outputs.push(el("SV_Position", 0, 3, 9, Some(0), 4));
+            for k in 0..params {
+                outputs.push(el("TEXCOORD", k, 0, 9, Some(k + 1), 4));
+            }
+            // `pos1`/`pos2`: the clip then cull distances (`PA_CL_VS_OUT_CNTL`), four a row after
+            // the parameters, as the translator reads them (in semantic order).
+            let (clip, cull) = crate::native::clip_distances(reg(4)?, reg(6)?)?;
+            let mut row = params + 1;
+            for (name, kind, n) in [("SV_ClipDistance", 6u8, clip), ("SV_CullDistance", 7, cull)] {
+                for index in 0..n.div_ceil(4) {
+                    outputs.push(el(
+                        name,
+                        index,
+                        kind,
+                        9,
+                        Some(row),
+                        (n - 4 * index).min(4) as u8,
+                    ));
+                    row += 1;
+                }
+            }
+        }
+        HwStage::Ps => {
+            let (addr, col_format, z_format, control) = (reg(3)?, reg(5)?, reg(6)?, reg(7)?);
+            let count = control & 0x3f;
+            // SPI_PS_INPUT_ADDR: POS_X..W_FLOAT (bits 8-11), FRONT_FACE (bit 12).
+            if addr & 0xf00 != 0 {
+                inputs.push(el("SV_Position", 0, 3, 9, Some(0), 4));
+            }
+            for k in 0..count {
+                inputs.push(el("TEXCOORD", k, 0, 9, Some(k + 1), 4));
+            }
+            if addr & 0x1000 != 0 {
+                inputs.push(el("SV_IsFrontFace", 0, 13, 5, Some(count + 1), 1));
+            }
+            for n in 0..8 {
+                // The export's format (`SPI_SHADER_COL_FORMAT`): UINT16 (7) and SINT16 (8) are
+                // integer targets, the target's components u32 / i32; the others f32 (the 32-bit
+                // formats keep the bits as exported, which f32 carries unchanged).
+                let comp = match (col_format >> (4 * n)) & 0xf {
+                    0 => continue,
+                    7 => 5,
+                    8 => 4,
+                    _ => 9,
+                };
+                outputs.push(el("SV_Target", n, 16, comp, Some(n), 4));
+            }
+            if z_format != 0 {
+                outputs.push(el("SV_Depth", 0, 17, 9, None, 1));
+            }
+        }
+        _ => return Err(ShaderError::Malformed("FSPX graphics stage")),
+    }
+    let isg1 = container::signature(&inputs, true);
+    let osg1 = container::signature(&outputs, false);
+    let mut c = crate::dxbc::build(&[
+        (FourCC::ISG1, &isg1),
+        (FourCC::OSG1, &osg1),
+        (FourCC::ACCC, &stage.fspx),
+    ]);
+    // The digest (bytes 4-20): the parts' FNV-1a and its complement, as `device::native_compute`
+    // writes for 0x218's, so that two programs never share one.
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in &c[20..] {
+        h = (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3);
+    }
+    c[4..12].copy_from_slice(&h.to_le_bytes());
+    c[12..20].copy_from_slice(&(!h).to_le_bytes());
+    Ok(c)
+}
+
 pub fn translate(container: &[u8]) -> Result<HostShader, ShaderError> {
     match translate_plain(container) {
         Err(ShaderError::Unsupported { what, .. }) if what == lower::FIRST_HALF => {
@@ -438,7 +491,6 @@ fn translate_plain(container: &[u8]) -> Result<HostShader, ShaderError> {
         .part(FourCC::DXIL)
         .or(c.part(FourCC::ACCC))
         .ok_or(ShaderError::Malformed("no DXIL part"))?;
-    crate::native::mark_precompiled(dxil.data);
     let native = crate::native_programs(dxil.data)?
         .into_iter()
         .find(|p| {
@@ -484,7 +536,7 @@ pub fn emit_with_retries(
 }
 
 /// Emits a program whose earlier stages already ran.
-pub fn emit(
+pub(crate) fn emit(
     c: &Container,
     native: &NativeProgram,
     p: &ir::Program,
@@ -494,6 +546,30 @@ pub fn emit(
 ) -> Result<HostShader, ShaderError> {
     // (what an earlier program's lowering on this thread left behind)
     lower::take_needs();
+    if native.stage == HwStage::Cs {
+        let splits = lower::lane_op_splits(p, st).unwrap_or_default();
+        if !splits.is_empty() {
+            let why = crate::envs::var_os("VICTORY_WAVE_WHY").is_some();
+            let halves = native.wave64 && lower::host_max_wave() == 32;
+            match widen(c, native, p, &splits, why) {
+                Ok((shader, wave)) if !(halves && wave == Some(64)) => {
+                    if why {
+                        eprintln!("LANE-OPS {} branches taken wave-wide", splits.len());
+                    }
+                    return Ok(shader);
+                }
+                other => eprintln!(
+                    "victory-shader: lane writes/reads by number kept per lane ({} branches, blocks {splits:?}): {}; lanes the branches leave out lose those writes",
+                    splits.len(),
+                    match &other {
+                        Ok((_, w)) => format!("needs wave {w:?}"),
+                        Err(e) => e.to_string(),
+                    }
+                ),
+            }
+            lower::take_needs();
+        }
+    }
     let original = emit_program(c, native, p, st, io, res);
     // A console wave64 compute program on a host of 32-lane waves that
     // still needs 64 lanes, or whose cross-lane code sits where not every
@@ -509,7 +585,7 @@ pub fn emit(
     // on its own)
     let exact_only = matches!(&original, Err(ShaderError::Unsupported { what, .. }) if *what == lower::MASK_ELSEWHERE);
     if stuck && native.stage == HwStage::Cs && native.wave64 && lower::host_max_wave() == 32 {
-        let why = std::env::var_os("VICTORY_WAVE_WHY").is_some();
+        let why = crate::envs::var_os("VICTORY_WAVE_WHY").is_some();
         let report = |what: &str, r: &Result<(HostShader, Option<u32>), ShaderError>| {
             if why {
                 match r {
@@ -521,18 +597,17 @@ pub fn emit(
         let done = |r: &Result<(HostShader, Option<u32>), ShaderError>| matches!(r, Ok((_, wave)) if *wave != Some(64));
         // Each host wave as a wave of its own (`lower::with_local_waves`),
         // for programs still stopped where not every lane runs.
-        let local_on = std::env::var_os("VICTORY_WAVE_LOCAL").is_none_or(|v| v != "0");
         // Where the wave operations are the allocation idiom
         // ([`lower::wave_local`]) that is exact. Other programs are taken
         // the same way last of all, each half-wave giving its own results
-        // (approximate: a tile-wide result becomes two half-tile ones);
-        // `VICTORY_WAVE_LOCAL=idiom` refuses those instead.
-        let strict = std::env::var_os("VICTORY_WAVE_LOCAL").is_some_and(|v| v == "idiom");
+        // (approximate: a tile-wide result becomes two half-tile ones).
         let idiom = |p: &ir::Program, st: &structure::Structured| match lower::wave_local(p, st) {
             Ok(()) => true,
             Err((offset, what)) => {
                 if why {
-                    eprintln!("WAVE64-RETRY local waves: not the allocation idiom at {offset:#x}: {what}");
+                    eprintln!(
+                        "WAVE64-RETRY local waves: not the allocation idiom at {offset:#x}: {what}"
+                    );
                 }
                 false
             }
@@ -560,12 +635,11 @@ pub fn emit(
                 }
             }
         }
-        // Off unless asked for (`VICTORY_WAVE_WIDE=1`), for a console wave run as two host
+        // Off unless asked for, for a console wave run as two host
         // waves: this form puts group barriers inside branches and loops, and runs 121-124
         // lost the card in a submission of two programs that had just moved to it
         // (`ptfx_CS_lightAtlas_Sprite` and `_Trail`). The 32-lane programs' form below, which
         // has no barrier, stays on.
-        let wide_on = std::env::var_os("VICTORY_WAVE_WIDE").is_some_and(|v| v == "1");
         // exact first: each host wave on its own where that is exact (the idiom, every
         // form; no barriers), then the other exact forms; then approximate
         for exact in [true, false] {
@@ -574,9 +648,7 @@ pub fn emit(
                 // Every skip left out that the code after it cannot see
                 // ([`ir::without_skips`], `deep`): most of the body is then code every
                 // lane runs, where the two host waves can exchange.
-                // (`VICTORY_WAVE_DEEP_SKIPS=0` and `VICTORY_WAVE_WIDE=0` turn the two off.)
-                let deep_on = std::env::var_os("VICTORY_WAVE_DEEP_SKIPS").is_none_or(|v| v != "0");
-                let deep = if deep_on { form(ir::without_skips(p, true)) } else { None };
+                let deep = form(ir::without_skips(p, true));
                 if let Some((p, st, io, res)) = &deep {
                     let again = emit_program(c, native, p, st, io, res);
                     report("without skips, scalars followed", &again);
@@ -587,26 +659,8 @@ pub fn emit(
                 // Still stopped where not every lane runs: the per-lane branches around
                 // those places taken as the console takes them, by the whole wave at once
                 // ([`widen`]), at two group barriers per such branch.
-                if wide_on {
-                    let bases = [
-                        deep.as_ref().map(|f| &f.0),
-                        forms[1].1.as_ref().map(|f| &f.0),
-                        forms[0].1.as_ref().map(|f| &f.0),
-                        Some(p),
-                    ];
-                    if let Some(base) = bases.into_iter().flatten().next() {
-                        let again = widen(c, native, base, why);
-                        report("wave-wide branches", &again);
-                        if done(&again) {
-                            return again.map(|(shader, _)| shader);
-                        }
-                    }
-                }
-                if strict {
-                    break;
-                }
             }
-            if !local_on || exact_only {
+            if exact_only {
                 continue;
             }
             for (name, f) in &forms {
@@ -614,7 +668,13 @@ pub fn emit(
                     && idiom(p, st) == exact
                 {
                     let local = lower::with_local_waves(|| emit_program(c, native, p, st, io, res));
-                    report(&format!("local waves ({}), {name}", if exact { "idiom" } else { "APPROXIMATE" }), &local);
+                    report(
+                        &format!(
+                            "local waves ({}), {name}",
+                            if exact { "idiom" } else { "APPROXIMATE" }
+                        ),
+                        &local,
+                    );
                     if done(&local) {
                         return local.map(|(shader, _)| shader);
                     }
@@ -622,29 +682,38 @@ pub fn emit(
             }
             if idiom(p, st) == exact {
                 let local = lower::with_local_waves(|| emit_program(c, native, p, st, io, res));
-                report(if exact { "local waves (idiom)" } else { "local waves (APPROXIMATE)" }, &local);
+                report(
+                    if exact {
+                        "local waves (idiom)"
+                    } else {
+                        "local waves (APPROXIMATE)"
+                    },
+                    &local,
+                );
                 if done(&local) {
                     return local.map(|(shader, _)| shader);
                 }
             }
         }
-        if local_on && !exact_only {
+        if !exact_only {
             // Last: every mask and lane read per host wave.
-            if !strict {
-                for (name, f) in &forms {
-                    if let Some((p, st, io, res)) = f {
-                        let local = lower::with_local_waves_any(|| emit_program(c, native, p, st, io, res));
-                        report(&format!("local waves (APPROXIMATE, any mask), {name}"), &local);
-                        if done(&local) {
-                            return local.map(|(shader, _)| shader);
-                        }
+            for (name, f) in &forms {
+                if let Some((p, st, io, res)) = f {
+                    let local =
+                        lower::with_local_waves_any(|| emit_program(c, native, p, st, io, res));
+                    report(
+                        &format!("local waves (APPROXIMATE, any mask), {name}"),
+                        &local,
+                    );
+                    if done(&local) {
+                        return local.map(|(shader, _)| shader);
                     }
                 }
-                let local = lower::with_local_waves_any(|| emit_program(c, native, p, st, io, res));
-                report("local waves (APPROXIMATE, any mask)", &local);
-                if done(&local) {
-                    return local.map(|(shader, _)| shader);
-                }
+            }
+            let local = lower::with_local_waves_any(|| emit_program(c, native, p, st, io, res));
+            report("local waves (APPROXIMATE, any mask)", &local);
+            if done(&local) {
+                return local.map(|(shader, _)| shader);
             }
         }
     }
@@ -653,11 +722,9 @@ pub fn emit(
     // lowering has named the skipped blocks).
     let original = match original {
         Err(ShaderError::Unsupported { what, .. })
-            if native.stage == HwStage::Cs
-                && what == lower::LANE_MASK
-                && std::env::var_os("VICTORY_WAVE_WIDE").is_none_or(|v| v != "0") =>
+            if native.stage == HwStage::Cs && what == lower::LANE_MASK =>
         {
-            let again = widen(c, native, p, std::env::var_os("VICTORY_WAVE_WHY").is_some());
+            let again = widen(c, native, p, &[], crate::envs::var_os("VICTORY_WAVE_WHY").is_some());
             match again {
                 Ok(_) => again,
                 Err(_) => emit_program(c, native, p, st, io, res),
@@ -693,6 +760,7 @@ fn widen(
     c: &Container,
     native: &NativeProgram,
     p: &ir::Program,
+    seed: &[usize],
     why: bool,
 ) -> Result<(HostShader, Option<u32>), ShaderError> {
     const NOT: ShaderError = ShaderError::Unsupported {
@@ -711,9 +779,20 @@ fn widen(
         }
         _ => return Err(NOT),
     }
-    let mut wide = std::collections::HashSet::new();
+    let mut wide: std::collections::HashSet<usize> = seed.iter().copied().collect();
     loop {
         let st = structure::structure_wide(p, &wide)?;
+        if !seed.is_empty() {
+            let more: Vec<usize> = lower::lane_op_splits(p, &st)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|b| !wide.contains(b))
+                .collect();
+            if !more.is_empty() {
+                wide.extend(more);
+                continue;
+            }
+        }
         let io = io::raise(p, native)?;
         let res = resource::track(p, &native.layout, native.stage, Some(&st))?;
         lower::take_needs();
@@ -737,7 +816,10 @@ fn widen(
             .collect();
         if more.is_empty() {
             if why {
-                eprintln!("WAVE64-WIDE stopped with {} branches wave-wide: a branch around it cannot be", wide.len());
+                eprintln!(
+                    "WAVE64-WIDE stopped with {} branches wave-wide: a branch around it cannot be",
+                    wide.len()
+                );
             }
             return r;
         }
@@ -763,6 +845,11 @@ fn emit_program(
     let pixel = native.stage == HwStage::Ps;
     let mut inputs = sig(FourCC::ISG1)?;
     let mut outputs = sig(FourCC::OSG1)?;
+    // DXIL reads SV_Coverage via `dx.op.coverage` (NotInSig); keep it out of
+    // pixel ISG1 if a console container listed it there.
+    if pixel {
+        inputs.retain(|e| e.kind != 14);
+    }
     // Interpolation as DXC declares it by default; pixel inputs that are
     // read get the mode their barycentrics say.
     let interpolated = if pixel { &mut inputs } else { &mut outputs };
@@ -817,6 +904,20 @@ fn emit_program(
         }
         _ => 0,
     };
+    // The cell-window prepass must test depth before the shader runs.
+    // With the late test, the pane is visible across the character's hair
+    // (VI-BR-PORT 34ceddaa and ed21d00d). Limit the change to that program.
+    const CELL_WINDOW_PREPASS: &str =
+        "d16aa6328e7f5025ea1252a86a511e4d8dc2a674a8c77aa0db7d8f4c66b51cb9";
+    const DEPTH_BEFORE_SHADER: u32 = 1 << 12;
+    const DEPTH_OR_COVERAGE_EXPORT: u32 = 0b111 | 1 << 8;
+    let early_depth = matches!(
+        &native.io,
+        crate::native::StageIo::Ps { db_shader_control, .. }
+            if db_shader_control & DEPTH_BEFORE_SHADER != 0
+                && db_shader_control & DEPTH_OR_COVERAGE_EXPORT == 0
+    ) && !outputs.iter().any(|out| matches!(out.kind, 14 | 17..=20))
+        && blake3::hash(c.bytes).to_hex().as_str() == CELL_WINDOW_PREPASS;
     let l = lower::lower_with_exits(
         &lower::Parts {
             native,
@@ -832,6 +933,10 @@ fn emit_program(
         shadow_mask::applies_to(c.bytes),
         write_pages::applies_to(c.bytes),
         ray_probe::applies_to(c.bytes),
+        sick::applies_to(c.bytes),
+        early_depth,
+        loop_probe::applies_to(c.bytes),
+        loop_probe::tag_of(c.bytes),
     )?;
     let wave_size = l.wave_size;
     let shader = HostShader {
@@ -845,7 +950,7 @@ fn emit_program(
             .map(|(n, &w)| {
                 let mut s = StaticSampler::from_words(w);
                 if l.cmp_samplers >> n & 1 != 0 {
-                    s.filter |= 0x80;
+                    s.make_comparison();
                 }
                 s
             })
@@ -905,7 +1010,9 @@ fn vertex_output_interpolation(
             continue;
         }
         if record[13] > 7 {
-            return Err(ShaderError::Malformed("invalid vertex output interpolation"));
+            return Err(ShaderError::Malformed(
+                "invalid vertex output interpolation",
+            ));
         }
         let first = u32::from(record[9]);
         let rows = first..first + u32::from(record[8]);
@@ -924,11 +1031,20 @@ fn vertex_output_interpolation(
 /// The rows of an `ISG1`/`OSG1` part.
 fn signature(part: &[u8]) -> Result<Vec<container::SigElement>, ShaderError> {
     use crate::dxbc::u32_at;
+    const MAX_ELEMENTS: usize = 256;
+    const ROW_BYTES: usize = 32;
     let count = u32_at(part, 0)? as usize;
     let base = u32_at(part, 4)? as usize;
+    let table_end = count
+        .checked_mul(ROW_BYTES)
+        .and_then(|bytes| base.checked_add(bytes))
+        .ok_or(ShaderError::Malformed("signature table overflow"))?;
+    if count > MAX_ELEMENTS || table_end > part.len() {
+        return Err(ShaderError::Malformed("signature table out of bounds"));
+    }
     let mut out = Vec::with_capacity(count);
     for i in 0..count {
-        let at = base + 32 * i;
+        let at = base + ROW_BYTES * i;
         let name_at = u32_at(part, at + 4)? as usize;
         let name = part
             .get(name_at..)
@@ -937,6 +1053,9 @@ fn signature(part: &[u8]) -> Result<Vec<container::SigElement>, ShaderError> {
         let mask = *part
             .get(at + 24)
             .ok_or(ShaderError::Malformed("truncated"))?;
+        if mask & !0xF != 0 {
+            return Err(ShaderError::Malformed("invalid signature component mask"));
+        }
         if u32_at(part, at + 28)? != 0 {
             return Err(ShaderError::Unsupported {
                 offset: 0,
@@ -997,6 +1116,13 @@ fn signature(part: &[u8]) -> Result<Vec<container::SigElement>, ShaderError> {
             }
         };
         let register = u32_at(part, at + 20)?;
+        let (col, cols) = if mask == 0 {
+            (0, 1)
+        } else {
+            let col = mask.trailing_zeros() as u8;
+            let last = 7 - mask.leading_zeros() as u8;
+            (col, last - col + 1)
+        };
         out.push(container::SigElement {
             name: String::from_utf8_lossy(name).into_owned(),
             index: u32_at(part, at + 8)?,
@@ -1004,8 +1130,8 @@ fn signature(part: &[u8]) -> Result<Vec<container::SigElement>, ShaderError> {
             comp,
             interp: 0,
             row: (register != u32::MAX).then_some(register),
-            col: mask.trailing_zeros().min(3) as u8,
-            cols: mask.count_ones().max(1) as u8,
+            col,
+            cols,
             usage: 0,
             half: (4..=6).contains(&raw),
         });
@@ -1023,7 +1149,7 @@ mod tests {
     /// is installed.
     #[cfg(windows)]
     fn dump_dxil(container: &[u8]) -> Option<String> {
-        let dxc = match std::env::var_os("VICTORY_PC_DXC") {
+        let dxc = match crate::envs::var_os("VICTORY_PC_DXC") {
             Some(p) => std::path::PathBuf::from(p),
             None => super::validator::Validator::default_path()?.with_file_name("dxc.exe"),
         };
@@ -1067,7 +1193,7 @@ mod tests {
             let [w0, w1] = p2(dst_high, omod, clamp);
             let words = [
                 0x7E06_0301u32, // v_mov_b32 v3, v1
-                0xC808_0000, // v_interp_p1_f32 v2, v0, attr0.x
+                0xC808_0000,    // v_interp_p1_f32 v2, v0, attr0.x
                 w0,
                 w1, // v_interp_p2_f16 v3, attr0, v1, v2
                 0xF800_180F,
@@ -1094,6 +1220,7 @@ mod tests {
                     input_addr: 2,
                     db_shader_control: 0,
                     patches: vec![],
+                    formats: None,
                 },
                 code: words.iter().flat_map(|w| w.to_le_bytes()).collect(),
             };
@@ -1193,6 +1320,7 @@ mod tests {
                 input_addr: 0,
                 db_shader_control: 0,
                 patches: vec![],
+                formats: None,
             },
             code: words.iter().flat_map(|w| w.to_le_bytes()).collect(),
         };
@@ -1281,12 +1409,16 @@ mod tests {
             wave64: false,
             vgprs: 12,
             layout: vec![table(0, 0), table(1, 2)],
-            used: vec![range(ResourceType::Srv, 8, 0, 0), range(ResourceType::Sampler, 4, 1, 2)],
+            used: vec![
+                range(ResourceType::Srv, 8, 0, 0),
+                range(ResourceType::Sampler, 4, 1, 2),
+            ],
             io: StageIo::Ps {
                 inputs: vec![],
                 input_addr: 0,
                 db_shader_control: 0,
                 patches: vec![],
+                formats: None,
             },
             code: words.iter().flat_map(|w| w.to_le_bytes()).collect(),
         };
@@ -1314,7 +1446,8 @@ mod tests {
         if let Ok(mut v) = super::validator::Validator::load(
             super::validator::Validator::default_path().as_deref(),
         ) {
-            v.validate(&mut out.dxil.clone()).expect("the level query validates");
+            v.validate(&mut out.dxil.clone())
+                .expect("the level query validates");
         }
     }
 
@@ -1399,6 +1532,7 @@ mod tests {
                     input_addr: 0,
                     db_shader_control: 0,
                     patches: vec![],
+                    formats: None,
                 },
                 code: words.iter().flat_map(|w| w.to_le_bytes()).collect(),
             };
@@ -1500,6 +1634,7 @@ mod tests {
                 input_addr: 0,
                 db_shader_control: 0,
                 patches: vec![],
+                formats: None,
             },
             code: words.iter().flat_map(|w| w.to_le_bytes()).collect(),
         };
@@ -1525,10 +1660,8 @@ mod tests {
         let out = emit(&c, &native, &p, &st, &io, &res).unwrap();
 
         let sampler = StaticSampler::from_words([0; 4]);
-        let comparison = StaticSampler {
-            filter: sampler.filter | 0x80,
-            ..sampler
-        };
+        let mut comparison = sampler;
+        comparison.make_comparison();
         assert_eq!(out.samplers, [[0; 4]; 2]);
         assert_eq!(out.static_samplers, [sampler, comparison]);
         #[cfg(windows)]
@@ -1621,10 +1754,11 @@ mod tests {
         emit(&c, &native, &p, &st, &io, &res).map(|_| ())
     }
 
-    /// The high dword of a wave64 mask rewritten alone (`s_mov_b32 vcc_hi`
-    /// or `exec_hi`): lanes 32-63 took the mask the low dword was first
-    /// written with (the compare's, EXEC's on entry). Now the store refuses;
-    /// without the write it translates.
+    /// The high dword of a wave64 mask rewritten alone (`s_mov_b32 vcc_hi, 0`
+    /// or `s_mov_b32 exec_hi, 0`): lanes 32-63 are cleared rather than inheriting
+    /// the low dword's compare/EXEC bit. With wave64 split-half tracking, compute
+    /// shaders translate this exactly with `WaveSize(64)` and `Atom::Constant(0xFFFF_FFFF)`
+    /// (`lane < 32`); rewriting the high dword with an unlowerable scalar still refuses.
     #[test]
     fn a_mask_whose_high_dword_is_rewritten_is_refused() {
         // v_cmp_eq_u32 vcc, 0, v0; v_mov_b32 v2, 11; v_cndmask_b32 v1, 0, v2, vcc
@@ -1636,14 +1770,21 @@ mod tests {
         for body in [&select[..], &carry, &mov] {
             stores_v1(body).unwrap();
         }
-        // s_mov_b32 vcc_hi, 0 after the compare.
+        // s_mov_b32 vcc_hi, 0 / s_mov_b32 exec_hi, 0: now tracked exactly as
+        // `low_half & Atom::Constant(0x0000_0000_FFFF_FFFF)` (never bare `Atom::Lane`),
+        // translating cleanly with console lanes.
         let select_hi = [0x7D84_0080, 0xBEEB_0380, 0x7E04_028B, 0x0202_0480];
         let carry_hi = [0x7D84_0080, 0xBEEB_0380, 0x7E04_028B, 0x5002_0480];
-        // s_mov_b32 exec_hi, 0; v_mov_b32 v1, 7, then the same after
-        // s_mov_b64 s[2:3], exec.
         let exec_hi = [0xBEFF_0380, 0x7E02_0287];
         let exec_hi_saved = [0xBE82_047E, 0xBEFF_0380, 0x7E02_0287];
         for body in [&select_hi[..], &carry_hi, &exec_hi, &exec_hi_saved] {
+            stores_v1(body).unwrap();
+        }
+        // Rewriting vcc_hi / exec_hi with an untracked uninitialized SGPR (s20)
+        // still cannot inherit the compare's high half and must refuse.
+        let select_hi_bad = [0x7D84_0080, 0xBEEB_0314, 0x7E04_028B, 0x0202_0480];
+        let exec_hi_bad = [0xBEFF_0314, 0x7E02_0287];
+        for body in [&select_hi_bad[..], &exec_hi_bad] {
             assert!(stores_v1(body).is_err(), "{body:x?}");
         }
     }
@@ -1793,6 +1934,7 @@ mod tests {
                 input_addr,
                 db_shader_control: 0,
                 patches: vec![],
+                formats: None,
             },
             code: words.iter().flat_map(|w| w.to_le_bytes()).collect(),
         }
@@ -1815,19 +1957,16 @@ mod tests {
         // v2, v3: position x, y (input address: POS_X and POS_Y after the
         // two perspective barycentrics).
         let swizzle = |dst: u32, src: u32, pattern: u32| {
-            [
-                0xD800_0000 | 0x35 << 18 | 0x8000 | pattern,
-                dst << 24 | src,
-            ]
+            [0xD800_0000 | 0x35 << 18 | 0x8000 | pattern, dst << 24 | src]
         };
         let mut words = vec![0xBEFC_0380u32]; // s_mov_b32 m0, 0
         words.extend(swizzle(4, 2, 0xB1)); // lanes 1 0 3 2
         words.extend(swizzle(5, 3, 0x4E)); // lanes 2 3 0 1
         words.extend(swizzle(6, 2, 0xA0)); // lanes 0 0 2 2
         words.extend([
-            0x0808_0504,  // v_sub_f32 v4, v4, v2
-            0x080A_0705,  // v_sub_f32 v5, v5, v3
-            0x080C_0506,  // v_sub_f32 v6, v6, v2
+            0x0808_0504, // v_sub_f32 v4, v4, v2
+            0x080A_0705, // v_sub_f32 v5, v5, v3
+            0x080C_0506, // v_sub_f32 v6, v6, v2
             0xF800_180F,
             0x0302_0504, // exp mrt0 v4, v5, v2, v3 done vm
             0xBF81_0000,
@@ -1902,8 +2041,16 @@ mod tests {
                     },
                 )
                 .unwrap_or_else(|e| panic!("{label}: draw: {e}"));
-            let lit: Vec<(usize, &[f32; 4])> = texels.iter().enumerate().filter(|t| t.1[2] != 0.0).collect();
-            assert!((20..240).contains(&lit.len()), "{label}: {} texels lit", lit.len());
+            let lit: Vec<(usize, &[f32; 4])> = texels
+                .iter()
+                .enumerate()
+                .filter(|t| t.1[2] != 0.0)
+                .collect();
+            assert!(
+                (20..240).contains(&lit.len()),
+                "{label}: {} texels lit",
+                lit.len()
+            );
             let bad: Vec<_> = lit
                 .iter()
                 .filter(|(n, t)| {
@@ -1912,7 +2059,13 @@ mod tests {
                     (t[0], t[1]) != (x, y)
                 })
                 .collect();
-            assert!(bad.is_empty(), "{label}: {} of {} texels: {:?}", bad.len(), lit.len(), bad[0]);
+            assert!(
+                bad.is_empty(),
+                "{label}: {} of {} texels: {:?}",
+                bad.len(),
+                lit.len(),
+                bad[0]
+            );
         }
     }
 
@@ -2137,6 +2290,7 @@ mod tests {
                     input_addr,
                     db_shader_control: 0,
                     patches: vec![],
+                    formats: None,
                 },
                 code: words.iter().flat_map(|w| w.to_le_bytes()).collect(),
             };
@@ -2159,8 +2313,7 @@ mod tests {
             let c = super::Container::parse(&bytes).unwrap();
             let p = crate::ir::build(&native.patched_code(), native.wave64, native.vgprs).unwrap();
             let st = crate::structure::structure(&p).unwrap();
-            let res =
-                crate::resource::track(&p, &native.layout, native.stage, Some(&st)).unwrap();
+            let res = crate::resource::track(&p, &native.layout, native.stage, Some(&st)).unwrap();
             let io = crate::io::raise(&p, &native).unwrap();
             let out = super::emit(&c, &native, &p, &st, &io, &res).unwrap();
             // dxil.dll, where there is one, checks PSV0 against the module.
@@ -2209,6 +2362,7 @@ mod tests {
                 input_addr: 0,
                 db_shader_control: 0,
                 patches: vec![],
+                formats: None,
             },
             code: words.iter().flat_map(|w| w.to_le_bytes()).collect(),
         };
@@ -2303,7 +2457,10 @@ mod tests {
                     slot: 1,
                 },
             ],
-            used: vec![table(crate::ResourceType::Srv, 0), table(crate::ResourceType::Uav, 8)],
+            used: vec![
+                table(crate::ResourceType::Srv, 0),
+                table(crate::ResourceType::Uav, 8),
+            ],
             io: crate::native::StageIo::Cs(crate::native::ComputeIo {
                 rsrc2: 5 << 1,
                 threads: [1, 1, 1],
@@ -2334,7 +2491,9 @@ mod tests {
         ) {
             v.validate(&mut dxil).unwrap();
         }
-        let _one = super::valu_tests::ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        let _one = super::valu_tests::ONE_AT_A_TIME
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let Ok(host) = super::host::Host::new(true) else {
             eprintln!("no software adapter; the dispatch is skipped");
             return;
@@ -2353,9 +2512,15 @@ mod tests {
         };
         let (root, pso) = host.compute_pipeline(&cs).unwrap();
         // Twelve dwords: the loads below run across the view's end.
-        let data: Vec<u32> = (0..12u32).map(|i| 0x1111_1111u32.wrapping_mul(i + 1) ^ 0x8000_0000).collect();
+        let data: Vec<u32> = (0..12u32)
+            .map(|i| 0x1111_1111u32.wrapping_mul(i + 1) ^ 0x8000_0000)
+            .collect();
         let dword = |byte: u64| -> u32 {
-            if byte.is_multiple_of(4) && byte + 4 <= 4 * data.len() as u64 { data[(byte / 4) as usize] } else { 0 }
+            if byte.is_multiple_of(4) && byte + 4 <= 4 * data.len() as u64 {
+                data[(byte / 4) as usize]
+            } else {
+                0
+            }
         };
         for (s0, s1) in [(0u32, 0u32), (16, 0), (24, 4), (40, 28), (48, 44), (8, 12)] {
             let out = host
@@ -2381,138 +2546,15 @@ mod tests {
             for (&(_, n), start) in LOADS.iter().zip(starts) {
                 want.extend((0..u64::from(n)).map(|k| dword(start + 4 * k)));
             }
-            eprintln!("offsets {s0} and {s1}, four dwords a call: {wide}: {:x?}", &out[0][..28]);
-            assert_eq!(out[0][..28], want[..], "offsets {s0} and {s1}, four dwords a call: {wide}");
-        }
-    }
-
-    /// Renderer port 5 (`VICTORY_PORT_CBV=1`): a table's constant buffer is
-    /// read as raw bytes through the raw twin of its slot, at a constant and
-    /// at a computed offset, and gives the dwords the constant buffer read
-    /// gives without the switch; the slot itself (a constant buffer view, of
-    /// other bytes here) is not read.
-    #[test]
-    #[cfg(windows)]
-    fn table_constant_buffers_read_as_raw_bytes_through_their_twins() {
-        let mut words: Vec<u32> = vec![
-            0xBE85_0380, // s_mov_b32 s5, 0
-            0xF408_0202,
-            0xFA00_0000, // s_load_dwordx4 s[8:11], s[4:5], 0x0 (the constant buffer)
-            0xF408_0302,
-            0xFA00_0020, // s_load_dwordx4 s[12:15], s[4:5], 0x20 (the UAV)
-            0xF428_0404,
-            0xFA00_0010, // s_buffer_load_dwordx4 s[16:19], s[8:11], 0x10
-            0xF420_0504,
-            0x0000_0000, // s_buffer_load_dword s20, s[8:11], s0
-        ];
-        for (out, s) in (16..21u32).enumerate() {
-            // v_mov_b32 v1, s<s>; buffer_store_dword v1, s[12:15], offset 4 * out
-            words.push(0x7E00_0000 | 1 << 17 | 0x001 << 9 | s);
-            words.push(0x38 << 26 | 0x1C << 18 | (4 * out as u32));
-            words.push(0x80 << 24 | (12 >> 2) << 16 | 1 << 8);
-        }
-        words.push(0xBF81_0000); // s_endpgm
-        let table = |kind, at| crate::UsedResource {
-            kind,
-            root: crate::RootType::Table,
-            table_offset_dwords: at,
-            lower_bound: 0,
-            stride: 4,
-            dwords: 4,
-            user_data: 4,
-            slot: 1,
-        };
-        let native = super::NativeProgram {
-            stage: super::HwStage::Cs,
-            wave64: false,
-            vgprs: 4,
-            layout: vec![
-                crate::RootParam { root: crate::RootType::Constants, table_offset_dwords: 0, sgprs: 4, base_register: 0, user_data: 0, slot: 0 },
-                crate::RootParam { root: crate::RootType::Table, table_offset_dwords: 0, sgprs: 1, base_register: 0, user_data: 4, slot: 1 },
-            ],
-            used: vec![table(crate::ResourceType::Cbv, 0), table(crate::ResourceType::Uav, 8)],
-            io: crate::native::StageIo::Cs(crate::native::ComputeIo { rsrc2: 5 << 1, threads: [1, 1, 1] }),
-            code: words.iter().flat_map(|w| w.to_le_bytes()).collect(),
-        };
-        // The twins start at slot 2: the constant buffer's (slot 0) is 2, the UAV's (1) 3.
-        const TWINS: u32 = 2;
-        let lowered = |raw: bool| {
-            super::shader::CONSTANTS_RAW_HERE.set(Some(raw));
-            super::shader::RAW_VIEWS_HERE.set(Some(if raw { TWINS } else { 0 }));
-            let p = crate::ir::build(&native.code, native.wave64, native.vgprs).unwrap();
-            let res = crate::resource::track(&p, &native.layout, native.stage, None).unwrap();
-            let io = crate::io::raise(&p, &native).unwrap();
-            let st = crate::structure::structure(&p).unwrap();
-            let l = super::lower::lower(&super::lower::Parts {
-                native: &native,
-                p: &p,
-                st: &st,
-                io: &io,
-                res: &res,
-                inputs: Vec::new(),
-                outputs: Vec::new(),
-                prims: Vec::new(),
-                mesh_stride: 0,
-            })
-            .unwrap();
-            super::shader::CONSTANTS_RAW_HERE.set(None);
-            super::shader::RAW_VIEWS_HERE.set(None);
-            l
-        };
-        let (before, after) = (lowered(false), lowered(true));
-        assert_ne!(before.dxil, after.dxil, "the switch changes the translation");
-        let data: Vec<u32> = (0..16u32).map(|i| 0x0101_0101u32.wrapping_mul(i + 3) ^ 0x4000_0000).collect();
-        let other: Vec<u32> = vec![0xdead_beef; 64];
-        let s0 = 8u32;
-        let want: Vec<u32> = vec![data[4], data[5], data[6], data[7], data[(s0 / 4) as usize]];
-        let _one = super::valu_tests::ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
-        for (raw, l) in [(false, before), (true, after)] {
-            let mut dxil = l.dxil;
-            if let Ok(mut v) = super::validator::Validator::load(super::validator::Validator::default_path().as_deref()) {
-                v.validate(&mut dxil).unwrap();
-            }
-            let Ok(host) = super::host::Host::new(true) else {
-                eprintln!("no software adapter; the dispatch is skipped");
-                return;
-            };
-            let cs = super::HostShader {
-                stage: super::HwStage::Cs,
-                dxil,
-                user_data: l.user_data,
-                samplers: Vec::new(),
-                static_samplers: Vec::new(),
-                root_cbvs: l.root_cbvs,
-                root_srvs: l.root_srvs,
-                root_uavs: l.root_uavs,
-                root_indexed_views: Vec::new(),
-                half_views: Vec::new(),
-            };
-            let (root, pso) = host.compute_pipeline(&cs).unwrap();
-            let views: Vec<super::host::View> = if raw {
-                vec![
-                    super::host::View::Cbv(&other),
-                    super::host::View::RawUav(8),
-                    super::host::View::Buffer { data: &data, stride: super::host::Stride::Raw },
-                    super::host::View::RawUav(8),
-                ]
-            } else {
-                vec![super::host::View::Cbv(&data), super::host::View::RawUav(8)]
-            };
-            let out = host
-                .dispatch(
-                    &root,
-                    &pso,
-                    &super::host::Dispatch {
-                        roots: vec![(0, super::host::Root::Constants(vec![s0, 0, 0, 0, 0]))],
-                        views: &views,
-                        samplers: &[],
-                        groups: [1, 1, 1],
-                    },
-                )
-                .unwrap();
-            // The UAV is written where the program reads it: its twin with the switch.
-            let got = out.iter().find(|o| o[..5].iter().any(|&w| w != 0)).map(|o| o[..5].to_vec());
-            assert_eq!(got.as_deref(), Some(&want[..]), "switch {raw}: {out:x?}");
+            eprintln!(
+                "offsets {s0} and {s1}, four dwords a call: {wide}: {:x?}",
+                &out[0][..28]
+            );
+            assert_eq!(
+                out[0][..28],
+                want[..],
+                "offsets {s0} and {s1}, four dwords a call: {wide}"
+            );
         }
     }
 
@@ -2594,7 +2636,7 @@ mod tests {
             ],
             io: crate::native::StageIo::Cs(crate::native::ComputeIo {
                 rsrc2: 5 << 1,
-                threads: [7, 1, 1],
+                threads: [15, 1, 1],
             }),
             code: words.iter().flat_map(|w| w.to_le_bytes()).collect(),
         };
@@ -2622,22 +2664,54 @@ mod tests {
             v.validate(&mut dxil).unwrap();
         }
         #[cfg(windows)]
-        if let Ok(host) = super::host::Host::new(false) {
+        for warp in [false, true] {
+            let Ok(host) = super::host::Host::new(warp) else {
+                continue;
+            };
             let cs = super::HostShader {
                 stage: super::HwStage::Cs,
-                dxil,
-                user_data: l.user_data,
+                dxil: dxil.clone(),
+                user_data: l.user_data.clone(),
                 samplers: Vec::new(),
                 static_samplers: Vec::new(),
-                root_cbvs: l.root_cbvs,
-                root_srvs: l.root_srvs,
-                root_uavs: l.root_uavs,
+                root_cbvs: l.root_cbvs.clone(),
+                root_srvs: l.root_srvs.clone(),
+                root_uavs: l.root_uavs.clone(),
                 root_indexed_views: Vec::new(),
-                half_views: l.half_views,
+                half_views: l.half_views.clone(),
             };
             let (root, pso) = host.compute_pipeline(&cs).unwrap();
             let inputs: Vec<u32> = [
-                7.0f32, 3.0, -1.0, 1e-40, 1.0, 1e35, 1e-35, 1e-36, 0.0, 0.0, -1.0, 0.0, -1e35, 1e35,
+                7.0f32,
+                3.0,
+                -1.0,
+                1e-40,
+                1.0,
+                1e35,
+                1e-35,
+                1e-36,
+                0.0,
+                0.0,
+                -1.0,
+                0.0,
+                -1e35,
+                1e35,
+                0.0,
+                1.0,
+                -0.0,
+                1.0,
+                0.0,
+                -2.0,
+                1.0,
+                f32::INFINITY,
+                -1.0,
+                f32::INFINITY,
+                f32::INFINITY,
+                f32::INFINITY,
+                1e38,
+                1e-38,
+                -1e38,
+                1e-38,
             ]
             .into_iter()
             .map(f32::to_bits)
@@ -2660,28 +2734,48 @@ mod tests {
                     },
                 )
                 .unwrap();
-            let got: Vec<f32> = out[0][..7].iter().copied().map(f32::from_bits).collect();
-            assert!((got[0] - (7.0f32 / 3.0)).abs() < 1e-6, "got {:?}", got);
-            assert_eq!(out[0][1], (-1.0f32 / 1e-40).to_bits());
+            let got: Vec<f32> = out[0][..15].iter().copied().map(f32::from_bits).collect();
+            assert!(
+                (got[0] - (7.0f32 / 3.0)).abs() < 1e-6,
+                "warp={warp} got {:?}",
+                got
+            );
+            assert_eq!(out[0][1], (-1.0f32 / 1e-40).to_bits(), "warp={warp}");
             assert!(
                 (got[2] - 1e-35).abs() <= 1e-40,
-                "lane 2 got {:?} ({:#x})",
+                "warp={warp} lane 2 got {:?} ({:#x})",
                 got[2],
                 out[0][2]
             );
             assert!(
                 (got[3] - 10.0).abs() < 1e-5,
-                "lane 3 got {:?} ({:#x})",
+                "warp={warp} lane 3 got {:?} ({:#x})",
                 got[3],
                 out[0][3]
             );
-            assert_eq!(out[0][4], 0xFFC0_0000);
-            assert_eq!(out[0][5], (-1.0f32 / 0.0).to_bits());
+            assert_eq!(out[0][4], 0xFFC0_0000, "warp={warp} 0/0");
+            assert_eq!(out[0][5], (-1.0f32 / 0.0).to_bits(), "warp={warp} -1/0");
             assert!(
                 (got[6] - (-1.0)).abs() < 1e-6,
-                "lane 6 got {:?} ({:#x})",
+                "warp={warp} lane 6 got {:?} ({:#x})",
                 got[6],
                 out[0][6]
+            );
+            assert_eq!(out[0][7], 0.0f32.to_bits(), "warp={warp} +0/1");
+            assert_eq!(out[0][8], (-0.0f32).to_bits(), "warp={warp} -0/1");
+            assert_eq!(out[0][9], (-0.0f32).to_bits(), "warp={warp} +0/-2");
+            assert_eq!(out[0][10], 0.0f32.to_bits(), "warp={warp} 1/+Inf");
+            assert_eq!(out[0][11], (-0.0f32).to_bits(), "warp={warp} -1/+Inf");
+            assert_eq!(out[0][12], 0xFFC0_0000, "warp={warp} +Inf/+Inf");
+            assert_eq!(
+                out[0][13],
+                f32::INFINITY.to_bits(),
+                "warp={warp} 1e38/1e-38"
+            );
+            assert_eq!(
+                out[0][14],
+                f32::NEG_INFINITY.to_bits(),
+                "warp={warp} -1e38/1e-38"
             );
         }
     }
@@ -2811,7 +2905,11 @@ mod barycentric_tests {
         pixel_with_inputs(words, input_addr, &[element("TEXCOORD", 0, 0)])
     }
 
-    fn pixel_with_inputs(words: &[u32], input_addr: u32, inputs: &[container::SigElement]) -> Result<HostShader, ShaderError> {
+    fn pixel_with_inputs(
+        words: &[u32],
+        input_addr: u32,
+        inputs: &[container::SigElement],
+    ) -> Result<HostShader, ShaderError> {
         let native = NativeProgram {
             stage: HwStage::Ps,
             wave64: false,
@@ -2832,6 +2930,7 @@ mod barycentric_tests {
                 input_addr,
                 db_shader_control: 0,
                 patches: vec![],
+                formats: None,
             },
             code: words.iter().flat_map(|w| w.to_le_bytes()).collect(),
         };
@@ -2853,8 +2952,15 @@ mod barycentric_tests {
         let [e0, e1] = exp_mrt0(3);
         // v_interp_mov_f32 v3, p0, attr0.z followed by exp mrt0.
         let words = [0xC80E_0202, e0, e1, 0xBF81_0000];
-        let xy = container::SigElement { cols: 2, ..element("TEXCOORD", 0, 0) };
-        let zw = container::SigElement { col: 2, cols: 2, ..element("NORMAL", 0, 0) };
+        let xy = container::SigElement {
+            cols: 2,
+            ..element("TEXCOORD", 0, 0)
+        };
+        let zw = container::SigElement {
+            col: 2,
+            cols: 2,
+            ..element("NORMAL", 0, 0)
+        };
         let shader = pixel_with_inputs(&words, PERSP_CENTER, &[xy, zw]).unwrap();
         let c = Container::parse(&shader.dxil).unwrap();
         let psv = c.part(FourCC::PSV0).unwrap().data;
@@ -2873,18 +2979,21 @@ mod barycentric_tests {
     fn a_pixel_first_lane_loop_serves_helper_lanes() {
         let shader = pixel(
             &[
-                0xD765_0000, 0x0001_00C1, // v_mbcnt_lo_u32_b32 v0, -1, 0
+                0xD765_0000,
+                0x0001_00C1, // v_mbcnt_lo_u32_b32 v0, -1, 0
                 0x7E02_0280, // v_mov_b32 v1, 0
                 0xBE97_037E, // s_mov_b32 s23, exec_lo
                 0x7E18_0500, // v_readfirstlane_b32 s12, v0
                 0x7D84_000C, // v_cmp_eq_u32 vcc, s12, v0
                 0xBE95_3C6A, // s_and_saveexec_b32 s21, vcc_lo
                 0xBF80_0000, // s_nop 0
-                0x7E02_02FF, 0x3F80_0000, // v_mov_b32 v1, 1.0
+                0x7E02_02FF,
+                0x3F80_0000, // v_mov_b32 v1, 1.0
                 0x897E_157E, // s_xor_b32 exec_lo, exec_lo, s21
                 0xBF89_FFF8, // s_cbranch_execnz loop
                 0xBEFE_0317, // s_mov_b32 exec_lo, s23
-                0xF800_180F, 0x0101_0101, // exp mrt0 v1 v1 v1 v1 done vm
+                0xF800_180F,
+                0x0101_0101, // exp mrt0 v1 v1 v1 v1 done vm
                 0xBF81_0000, // s_endpgm
             ],
             0,
@@ -3236,5 +3345,52 @@ mod barycentric_tests {
         let [e0, e1] = exp_mrt0(4);
         let words = [0xC812_0000, e0, e1, S_ENDPGM];
         assert!(pixel(&words, PERSP_CENTER).is_err());
+    }
+
+    #[test]
+    fn signature_rejects_unbounded_counts_and_invalid_masks() {
+        // Huge element count on a tiny buffer must return Malformed instead of OOMing.
+        let huge_count = [0xff, 0xff, 0xff, 0xff, 8, 0, 0, 0];
+        assert!(matches!(
+            super::signature(&huge_count),
+            Err(crate::ShaderError::Malformed(_))
+        ));
+
+        // Overflowing table offset must also fail cleanly.
+        let huge_base = [1, 0, 0, 0, 0xff, 0xff, 0xff, 0xff];
+        assert!(matches!(
+            super::signature(&huge_base),
+            Err(crate::ShaderError::Malformed(_))
+        ));
+
+        let make_part = |mask: u8| {
+            let mut part = vec![0u8; 8 + 32];
+            part[0..4].copy_from_slice(&1u32.to_le_bytes()); // count = 1
+            part[4..8].copy_from_slice(&8u32.to_le_bytes()); // base = 8
+            part[8 + 4..8 + 8].copy_from_slice(&40u32.to_le_bytes()); // name offset
+            part[8 + 16..8 + 20].copy_from_slice(&3u32.to_le_bytes()); // float32
+            part[8 + 24] = mask;
+            part.extend_from_slice(b"TEXCOORD\0");
+            part
+        };
+
+        // Upper bits outside 0..=0xF used to yield cols > 4 and panic on shift.
+        assert!(matches!(
+            super::signature(&make_part(0xFF)),
+            Err(crate::ShaderError::Malformed(_))
+        ));
+        assert!(matches!(
+            super::signature(&make_part(0x1F)),
+            Err(crate::ShaderError::Malformed(_))
+        ));
+
+        // Contiguous (.zw) and sparse (.xw) 4-bit masks both satisfy col + cols <= 4.
+        let zw = super::signature(&make_part(0x0C)).unwrap();
+        assert_eq!((zw[0].col, zw[0].cols), (2, 2));
+        let xw = super::signature(&make_part(0x09)).unwrap();
+        assert_eq!((xw[0].col, xw[0].cols), (0, 4));
+        // Round-trips through container::signature without shift overflow.
+        assert!(!super::container::signature(&zw, false).is_empty());
+        assert!(!super::container::signature(&xw, false).is_empty());
     }
 }

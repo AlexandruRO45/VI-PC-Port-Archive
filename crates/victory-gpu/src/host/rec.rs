@@ -1,6 +1,4 @@
-//! A host list's D3D12 list, with barrier calls joined
-//! (`VICTORY_JOIN_BARRIERS=1`; off by default; A/B-able with
-//! `VICTORY_AB=<s>,VICTORY_JOIN_BARRIERS`).
+//! A host list's D3D12 list, with barrier calls joined.
 //!
 //! The state changes the host asks for (`crate::list::ensure_state`, the
 //! aliasing before a texture's first upload) and the title's own barriers
@@ -17,17 +15,6 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 use windows::Win32::Graphics::Direct3D12::*;
 
-/// Whether barriers are held now (`VICTORY_JOIN_BARRIERS=1`, or its phase
-/// of `VICTORY_AB`).
-pub(crate) fn on() -> bool {
-    #[cfg(feature = "diagnostics")]
-    if let Some(on) = crate::ab::pick("VICTORY_JOIN_BARRIERS") {
-        return on;
-    }
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_JOIN_BARRIERS").is_some_and(|v| v == "1"))
-}
-
 /// Barriers held. Their resources are borrowed: the list's states hold the
 /// textures (`HostList::transition`), and the title's barriers name what
 /// the title keeps alive until the list has run.
@@ -38,7 +25,8 @@ unsafe impl Send for Held {}
 
 /// Since the last frame-rate line: barrier calls asked for while held, and
 /// calls made of them.
-pub(crate) static STATS: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+pub(crate) static STATS: [std::sync::atomic::AtomicU64; 2] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 2];
 
 pub(crate) struct Rec {
     list: ID3D12GraphicsCommandList,
@@ -49,14 +37,25 @@ pub(crate) struct Rec {
 
 impl Rec {
     pub(crate) fn new(list: ID3D12GraphicsCommandList) -> Self {
-        Self { list, precise: std::sync::OnceLock::new(), any: AtomicBool::new(false), held: Mutex::new(Held(Vec::new())) }
+        Self {
+            list,
+            precise: std::sync::OnceLock::new(),
+            any: AtomicBool::new(false),
+            held: Mutex::new(Held(Vec::new())),
+        }
     }
 
     pub(crate) fn precise(&self) -> Option<&ID3D12GraphicsCommandList7> {
         use windows::core::Interface;
         let list = self
             .precise
-            .get_or_init(|| if crate::waits::precise() { self.list.cast().ok() } else { None })
+            .get_or_init(|| {
+                if crate::waits::precise() {
+                    self.list.cast().ok()
+                } else {
+                    None
+                }
+            })
             .as_ref()?;
         if self.any.load(Relaxed) {
             self.flush();
@@ -72,29 +71,16 @@ impl Rec {
         if barriers.is_empty() {
             return;
         }
-        if !on() {
-            // (What was held while it was on goes first.)
-            if self.any.load(Relaxed) {
-                self.flush();
-            }
-            // SAFETY: the caller's.
-            unsafe { self.list.ResourceBarrier(barriers) };
-            return;
+        // (What was held while it was on goes first.)
+        if self.any.load(Relaxed) {
+            self.flush();
         }
-        let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
+        // SAFETY: the caller's.
+        unsafe { self.list.ResourceBarrier(barriers) };
         // A resource whose state changes again: what is held goes first, so
         // that no call holds two changes of one resource.
-        if barriers.iter().filter_map(named).any(|r| held.0.iter().filter_map(named).any(|h| h == r)) {
-            // SAFETY: as in `flush`.
-            unsafe { self.list.ResourceBarrier(&held.0) };
-            held.0.clear();
-            STATS[1].fetch_add(1, Relaxed);
-        }
         // SAFETY: a plain copy of the descriptions; nothing is released
         // through them (their pointers are borrowed, `ManuallyDrop`).
-        held.0.extend(barriers.iter().map(|b| unsafe { std::ptr::read(b) }));
-        STATS[0].fetch_add(1, Relaxed);
-        self.any.store(true, Relaxed);
     }
 
     /// What is held goes to the list, in one call.
@@ -109,19 +95,6 @@ impl Rec {
         unsafe { self.list.ResourceBarrier(&held.0) };
         held.0.clear();
         STATS[1].fetch_add(1, Relaxed);
-    }
-}
-
-/// The resource a state change or aliasing names (its interface pointer).
-fn named(b: &D3D12_RESOURCE_BARRIER) -> Option<usize> {
-    // SAFETY: the union's member is the one `Type` says; a pointer read.
-    unsafe {
-        let p: Option<&ID3D12Resource> = match b.Type {
-            D3D12_RESOURCE_BARRIER_TYPE_TRANSITION => b.Anonymous.Transition.pResource.as_ref(),
-            D3D12_RESOURCE_BARRIER_TYPE_ALIASING => b.Anonymous.Aliasing.pResourceAfter.as_ref(),
-            _ => None,
-        };
-        p.map(|r| windows::core::Interface::as_raw(r) as usize)
     }
 }
 
@@ -141,8 +114,6 @@ impl std::ops::Deref for Rec {
 pub(crate) fn line(frames: f64) {
     let [asked, made] = [0, 1].map(|i| STATS[i].swap(0, Relaxed) as f64 / frames);
     if asked > 0.0 {
-        tracing::info!(
-            "barrier calls per frame (VICTORY_JOIN_BARRIERS): {asked:.0} asked for, {made:.0} made of them"
-        );
+        tracing::info!("barrier calls per frame: {asked:.0} asked for, {made:.0} made of them");
     }
 }

@@ -8,7 +8,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 pub type HRESULT = i32;
-pub const S_OK: HRESULT = 0;
+pub(crate) const S_OK: HRESULT = 0;
 pub(crate) const S_FALSE: HRESULT = 1;
 pub(crate) const E_NOTIMPL: HRESULT = 0x8000_4001_u32 as i32;
 pub(crate) const E_NOINTERFACE: HRESULT = 0x8000_4002_u32 as i32;
@@ -23,7 +23,7 @@ pub(crate) const MORE_DATA: HRESULT = 0x887A_0003_u32 as i32;
 pub type Iid = [u8; 16];
 
 /// An interface id from its text form's fields, in memory order.
-pub const fn guid(a: u32, b: u16, c: u16, d: [u8; 8]) -> Iid {
+pub(crate) const fn guid(a: u32, b: u16, c: u16, d: [u8; 8]) -> Iid {
     let (a, b, c) = (a.to_le_bytes(), b.to_le_bytes(), c.to_le_bytes());
     [
         a[0], a[1], a[2], a[3], b[0], b[1], c[0], c[1], d[0], d[1], d[2], d[3], d[4], d[5], d[6],
@@ -31,7 +31,7 @@ pub const fn guid(a: u32, b: u16, c: u16, d: [u8; 8]) -> Iid {
     ]
 }
 
-pub fn guid_text(g: &Iid) -> String {
+pub(crate) fn guid_text(g: &Iid) -> String {
     let a = u32::from_le_bytes([g[0], g[1], g[2], g[3]]);
     let b = u16::from_le_bytes([g[4], g[5]]);
     let c = u16::from_le_bytes([g[6], g[7]]);
@@ -51,10 +51,9 @@ unsafe impl Sync for Object {}
 
 impl Object {
     #[cfg(windows)]
-    pub(crate) fn owners(&self) -> u32 { self.refs.load(Ordering::Acquire) }
-
-    /// Its function table: which kind of our objects it is.
-    pub(crate) fn functions(&self) -> *const *const () { self.functions }
+    pub(crate) fn owners(&self) -> u32 {
+        self.refs.load(Ordering::Acquire)
+    }
 
     pub(crate) const fn new<const N: usize>(table: &'static Table<N>) -> Self {
         Object {
@@ -458,8 +457,8 @@ mod tests {
     #[test]
     #[ignore = "synthetic release benchmark; run with --release --ignored --nocapture"]
     fn benchmark_private_data_release() {
-        use std::hint::black_box;
         use crate::clock::Instant;
+        use std::hint::black_box;
 
         const RELEASES: usize = 50_000;
         for count in [128, 512, 1024] {

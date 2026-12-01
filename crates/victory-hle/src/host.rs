@@ -79,12 +79,11 @@ impl HostPolicy {
             return None;
         }
         let address = imp::resolve(dll, symbol)?;
-        // The title's copies of memory look where they write.
+        // The title's copies of memory mark the view records they copy into
+        // the view heap.
         #[cfg(windows)]
         if let ImportSymbol::Name { name, .. } = symbol {
-            let ours = victory_gpu::titlewrite::import(name, address);
-            // Renderer port #2: records copied into the view heap are marked.
-            let ours = victory_gpu::port_descriptors::import(name, ours);
+            let ours = victory_gpu::port_descriptors::import(name, address);
             if ours != address {
                 return Some(ours);
             }

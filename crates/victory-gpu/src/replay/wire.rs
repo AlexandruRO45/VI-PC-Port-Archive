@@ -3,13 +3,13 @@
 //! compatible between versions beyond the number in [`VERSION`].
 
 /// Changes with every change of the layout.
-pub const VERSION: u32 = 1;
+pub(crate) const VERSION: u32 = 1;
 /// The first bytes of `frame.bin`.
-pub const MAGIC: [u8; 8] = *b"VICFRAME";
+pub(crate) const MAGIC: [u8; 8] = *b"VICFRAME";
 
 /// Why bytes could not be read back.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Bad(pub &'static str);
+pub(crate) struct Bad(pub &'static str);
 
 impl std::fmt::Display for Bad {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -20,7 +20,7 @@ impl std::fmt::Display for Bad {
 impl std::error::Error for Bad {}
 
 /// Bytes being read.
-pub struct Dec<'a> {
+pub(crate) struct Dec<'a> {
     pub bytes: &'a [u8],
 }
 
@@ -40,7 +40,7 @@ impl<'a> Dec<'a> {
 }
 
 /// A value that can be written and read back.
-pub trait Wire: Sized {
+pub(crate) trait Wire: Sized {
     fn put(&self, out: &mut Vec<u8>);
     fn get(from: &mut Dec) -> Result<Self, Bad>;
 }
@@ -130,7 +130,7 @@ impl Wire for String {
 
 /// Bytes copied whole.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
-pub struct Blob(pub Vec<u8>);
+pub(crate) struct Blob(pub Vec<u8>);
 
 impl Wire for Blob {
     fn put(&self, out: &mut Vec<u8>) {
@@ -199,9 +199,9 @@ macro_rules! wire_enum {
 }
 
 /// No object.
-pub const NONE: u32 = 0;
+pub(crate) const NONE: u32 = 0;
 /// All subresources.
-pub const ALL: u32 = u32::MAX;
+pub(crate) const ALL: u32 = u32::MAX;
 
 /// What a descriptor slot holds: the view last made in it. `res` and
 /// `counter` are object ids; `desc` the view's description as D3D12 lays it
@@ -210,7 +210,7 @@ pub const ALL: u32 = u32::MAX;
 /// offset in it.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct Slot {
+pub(crate) struct Slot {
     pub kind: u8,
     /// Whether a description was given.
     pub described: u8,
@@ -221,14 +221,14 @@ pub struct Slot {
 }
 
 /// Kinds of [`Slot`].
-pub mod slot {
-    pub const EMPTY: u8 = 0;
-    pub const CBV: u8 = 1;
-    pub const SRV: u8 = 2;
-    pub const UAV: u8 = 3;
-    pub const SAMPLER: u8 = 4;
-    pub const RTV: u8 = 5;
-    pub const DSV: u8 = 6;
+pub(crate) mod slot {
+    pub(crate) const EMPTY: u8 = 0;
+    pub(crate) const CBV: u8 = 1;
+    pub(crate) const SRV: u8 = 2;
+    pub(crate) const UAV: u8 = 3;
+    pub(crate) const SAMPLER: u8 = 4;
+    pub(crate) const RTV: u8 = 5;
+    pub(crate) const DSV: u8 = 6;
 }
 
 impl Slot {
@@ -274,7 +274,7 @@ impl Slot {
         ])
     }
 
-    pub fn set_address(&mut self, address: u64) {
+    pub(crate) fn set_address(&mut self, address: u64) {
         self.desc[..8].copy_from_slice(&address.to_le_bytes());
     }
 }
@@ -392,7 +392,7 @@ impl Cmd {
     }
 
     /// Whether it makes the card work (and is timed on its own).
-    pub fn works(&self) -> bool {
+    pub(crate) fn works(&self) -> bool {
         self.runs_shaders()
             || matches!(
                 self,
@@ -410,7 +410,7 @@ impl Cmd {
     }
 
     /// Whether it runs the pipeline bound.
-    pub fn runs_shaders(&self) -> bool {
+    pub(crate) fn runs_shaders(&self) -> bool {
         matches!(
             self,
             Cmd::Draw { .. }
@@ -531,7 +531,7 @@ wire_struct! {
 }
 
 /// In [`Submit::lists`].
-pub const MISSING: u32 = u32::MAX;
+pub(crate) const MISSING: u32 = u32::MAX;
 
 wire_struct! {
     /// Contents at the start of the frame, in `contents.bin`: of a buffer,
@@ -548,7 +548,7 @@ wire_struct! {
 }
 
 /// In [`Content::file`].
-pub const ZERO: u64 = u64::MAX;
+pub(crate) const ZERO: u64 = u64::MAX;
 
 wire_struct! {
     /// A frame's picture: a texture as it was when presented (in

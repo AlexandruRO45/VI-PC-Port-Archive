@@ -11,7 +11,7 @@ use super::xgameruntime::{
     Guid, HRESULT, Interface, Methods, Object, add_ref, missing, put, text, token,
 };
 
-pub const PROVIDER: Guid = Guid::new(
+pub(crate) const PROVIDER: Guid = Guid::new(
     0x37e5_6907,
     0x2f10,
     0x41e8,
@@ -20,19 +20,19 @@ pub const PROVIDER: Guid = Guid::new(
 
 /// As the title (2026) asks for it; the slots it calls (0x18-0x88)
 /// take the same arguments as under the provider's own id (older titles).
-pub const IID_2026: Guid = Guid::new(
+pub(crate) const IID_2026: Guid = Guid::new(
     0xbf23_46b2,
     0x39af,
     0x4658,
     [0xb5, 0xea, 0x44, 0x71, 0x3c, 0x7e, 0x83, 0xb3],
 );
 
-pub static OBJECT: Object = Object::new("networking", &VTABLE);
-pub const INTERFACES: &[Interface] =
+pub(crate) static OBJECT: Object = Object::new("networking", &VTABLE);
+pub(crate) const INTERFACES: &[Interface] =
     &[(PROVIDER, PROVIDER, &OBJECT), (PROVIDER, IID_2026, &OBJECT)];
 
 /// `HRESULT_FROM_WIN32(ERROR_NETWORK_UNREACHABLE)`: what needs the service.
-pub const UNREACHABLE: HRESULT = 0x8007_04CF_u32 as i32;
+pub(crate) const UNREACHABLE: HRESULT = 0x8007_04CF_u32 as i32;
 
 /// The documented default for the preferred local UDP multiplayer port.
 const UDP_PORT: u16 = 3074;
@@ -40,7 +40,7 @@ const UDP_PORT: u16 = 3074;
 /// The connectivity hint: level, cost, interface type, then four flags.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ConnectivityHint {
+pub(crate) struct ConnectivityHint {
     pub level: u32,
     pub cost: u32,
     pub interface_type: u32,

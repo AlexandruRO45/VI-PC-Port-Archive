@@ -2,8 +2,8 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use windows::Win32::Graphics::Direct3D12::{D3D12_CACHED_PIPELINE_STATE, ID3D12PipelineState};
 
 thread_local! { static KEY: RefCell<Option<String>> = const { RefCell::new(None) }; }
@@ -13,15 +13,7 @@ thread_local! { static LIVE: Cell<bool> = const { Cell::new(false) }; }
 static NATIVE: OnceLock<String> = OnceLock::new();
 static RESTORED: AtomicU64 = AtomicU64::new(0);
 
-pub(super) fn enabled() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| crate::switch::on("VICTORY_PREPARE_PIPELINES"))
-}
-
 pub(super) fn with<T>(key: &str, f: impl FnOnce() -> T) -> T {
-    if !enabled() {
-        return f();
-    }
     let old = KEY.with_borrow_mut(|k| k.replace(key.to_owned()));
     let result = f();
     KEY.with_borrow_mut(|k| *k = old);
@@ -29,9 +21,6 @@ pub(super) fn with<T>(key: &str, f: impl FnOnce() -> T) -> T {
 }
 
 pub(super) fn restoring<T>(key: &str, f: impl FnOnce() -> T) -> T {
-    if !enabled() {
-        return f();
-    }
     let old = LIVE.replace(true);
     let result = with(key, f);
     LIVE.set(old);
@@ -39,21 +28,13 @@ pub(super) fn restoring<T>(key: &str, f: impl FnOnce() -> T) -> T {
 }
 
 pub(super) fn active() -> bool {
-    enabled() && KEY.with_borrow(Option::is_some)
+    KEY.with_borrow(Option::is_some)
 }
 
 fn root(dir: &Path) -> PathBuf {
     dir.join(NATIVE.get_or_init(|| {
         let name = |key| format!("native-{}-{key}", super::known::SHADOW_REVISION);
-        let current = name(super::known::fingerprint());
-        let to = dir.join(&current);
-        if !to.exists() && let Some(previous) = super::known::matching_old_fingerprint() {
-            let from = dir.join(name(previous));
-            if from.is_dir() && std::fs::rename(&from, &to).is_ok() {
-                tracing::info!(from = %from.display(), to = %to.display(), "adopted compatible native pipeline cache");
-            }
-        }
-        current
+        name(super::known::fingerprint())
     }))
 }
 
@@ -104,9 +85,6 @@ fn save(path: &Path, name: &str, blob: &[u8]) -> io::Result<()> {
 
 pub(super) fn rectangle(vs: &[u8], ps: Option<&[u8]>) -> Result<Vec<u8>, String> {
     let emit = || victory_shader::emit::rect_list_gs(vs, ps).map_err(|e| e.to_string());
-    if !enabled() {
-        return emit();
-    }
     let Some(dir) = super::library::folder() else {
         return emit();
     };
@@ -233,74 +211,6 @@ pub(super) fn pipeline(
     })?;
     super::library::MADE.fetch_add(1, Ordering::Relaxed);
     Ok(pso)
-}
-
-type Built = Mutex<HashSet<String>>;
-
-pub(super) fn at_creation(
-    key: &str,
-    shaders: &[Arc<super::Shader>],
-    state: Option<&super::host::GraphicsState>,
-) {
-    if !enabled() || shaders.is_empty() {
-        return;
-    }
-    static BUILT: OnceLock<Built> = OnceLock::new();
-    static ACTIVE: std::sync::LazyLock<Mutex<(usize, HashSet<String>)>> =
-        std::sync::LazyLock::new(|| Mutex::new((0, HashSet::new())));
-    static FREE: Condvar = Condvar::new();
-    static COUNT: AtomicU64 = AtomicU64::new(0);
-    let built = BUILT.get_or_init(|| {
-        Mutex::new(super::library::folder().map_or_else(HashSet::new, |d| inventory(&d)))
-    });
-    if built
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .contains(key)
-    {
-        return;
-    }
-    let mut active = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
-    while active.0 >= 6 || active.1.contains(key) {
-        active = FREE.wait(active).unwrap_or_else(|e| e.into_inner());
-    }
-    if built
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .contains(key)
-    {
-        return;
-    }
-    active.0 += 1;
-    active.1.insert(key.to_owned());
-    drop(active);
-    let made = with(key, || super::host::HostPipeline::new(shaders, state));
-    if made.is_none() {
-        eprintln!("Could not prepare pipeline {key}. Rerun play to resume.");
-        super::known::flush();
-        std::process::exit(2);
-    }
-    drop(made);
-    built
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert(key.to_owned());
-    let n = COUNT.fetch_add(1, Ordering::Relaxed) + 1;
-    static PROGRESS: AtomicU64 = AtomicU64::new(0);
-    let now = crate::host::now_ms();
-    let last = PROGRESS.load(Ordering::Relaxed);
-    if n == 1
-        || now.saturating_sub(last) >= 3000
-            && PROGRESS
-                .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
-                .is_ok()
-    {
-        println!("{n} new native pipelines prepared");
-    }
-    let mut active = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
-    active.0 -= 1;
-    active.1.remove(key);
-    FREE.notify_all();
 }
 
 pub(super) fn jobs() -> usize {

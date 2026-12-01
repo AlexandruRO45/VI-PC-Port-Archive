@@ -139,7 +139,7 @@ fn heap_free(ptr: *mut u8) {
 /// decide whether the call is valid.
 // shortcut: the cached and non-cached sizes are not enforced as limits;
 // enforce them if a title relies on running out.
-pub extern "system" fn ApuCreateHeap(cached: u32, _non_cached: u32) -> HRESULT {
+pub(crate) extern "system" fn ApuCreateHeap(cached: u32, _non_cached: u32) -> HRESULT {
     const ALREADY_ALLOCATED: HRESULT = 0x8ACA_0001_u32 as i32;
     if cached == 0 {
         return E_INVALIDARG;
@@ -154,7 +154,7 @@ pub extern "system" fn ApuCreateHeap(cached: u32, _non_cached: u32) -> HRESULT {
 }
 
 /// The host address of a device address, null outside the heap.
-pub extern "system" fn ApuMapApuAddress(apu: u32) -> *mut c_void {
+pub(crate) extern "system" fn ApuMapApuAddress(apu: u32) -> *mut c_void {
     heap_unmap(apu).map_or(std::ptr::null_mut(), |p| p.cast())
 }
 
@@ -190,7 +190,7 @@ fn heap_bytes<'a>(apu: u32, len: usize) -> Option<&'a mut [u8]> {
         .then(|| unsafe { std::slice::from_raw_parts_mut((host + offset) as *mut u8, len) })
 }
 
-pub extern "system" fn ApuAlloc(
+pub(crate) extern "system" fn ApuAlloc(
     out: *mut *mut c_void,
     apu: *mut u32,
     size: u32,
@@ -213,15 +213,15 @@ pub extern "system" fn ApuAlloc(
     S_OK
 }
 
-pub extern "system" fn ApuFree(ptr: *mut c_void) {
+pub(crate) extern "system" fn ApuFree(ptr: *mut c_void) {
     heap_free(ptr.cast());
 }
 
-pub extern "system" fn ApuMapVirtualAddress(ptr: *const c_void) -> u32 {
+pub(crate) extern "system" fn ApuMapVirtualAddress(ptr: *const c_void) -> u32 {
     heap_map(ptr as usize)
 }
 
-pub extern "system" fn ApuIsVirtualAddressValid(ptr: *const c_void, align: u32) -> bool {
+pub(crate) extern "system" fn ApuIsVirtualAddressValid(ptr: *const c_void, align: u32) -> bool {
     let apu = heap_map(ptr as usize);
     apu != 0 && (align == 0 || apu.is_multiple_of(align))
 }
@@ -231,7 +231,7 @@ pub extern "system" fn ApuIsVirtualAddressValid(ptr: *const c_void, align: u32) 
 /// Six counts (rate conversion, EQ/compression, filter/volume, DMA, XMA,
 /// PCM), then the six arrays and their device addresses.
 #[repr(C, packed)]
-pub struct ShapeContexts {
+pub(crate) struct ShapeContexts {
     counts: [u32; 6],
     arrays: [*mut c_void; 6],
     apu: [u32; 6],
@@ -243,7 +243,7 @@ const CONTEXT_BYTES: [usize; 6] = [32, 256, 256, 16, 64, 256];
 
 static CONTEXTS: Mutex<Option<[usize; 6]>> = Mutex::new(None);
 
-pub extern "system" fn AcpHalAllocateShapeContexts(contexts: *mut ShapeContexts) -> HRESULT {
+pub(crate) extern "system" fn AcpHalAllocateShapeContexts(contexts: *mut ShapeContexts) -> HRESULT {
     if contexts.is_null() {
         return E_INVALIDARG;
     }
@@ -277,7 +277,7 @@ pub extern "system" fn AcpHalAllocateShapeContexts(contexts: *mut ShapeContexts)
     S_OK
 }
 
-pub extern "system" fn AcpHalReleaseShapeContexts() -> HRESULT {
+pub(crate) extern "system" fn AcpHalReleaseShapeContexts() -> HRESULT {
     match lock(&CONTEXTS).take() {
         Some(arrays) => {
             *XMA.write().unwrap_or_else(|e| e.into_inner()) = Xma::EMPTY;
@@ -497,9 +497,10 @@ impl Xma {
         let start = Instant::now();
         let mut active = 0;
         for index in 0..self.voices.len() as u32 {
-            if let (Some(context), Some(voice)) =
-                (self.context(index), &mut *lock(&self.voices[index as usize]))
-            {
+            if let (Some(context), Some(voice)) = (
+                self.context(index),
+                &mut *lock(&self.voices[index as usize]),
+            ) {
                 pump(context, voice);
                 active += 1;
             }
@@ -517,21 +518,7 @@ fn pump(context: Context, voice: &mut Voice) {
         return;
     }
     while context.field(1, 31, 1) == 1 {
-        if xma_refill() {
-            // (codec-d/cool_fox fabb872a, `VICTORY_XMA_REFILL=1`.) A skipped
-            // frame or an input boundary can advance the decoder without
-            // producing samples: only whole blocks are published, but for the
-            // padded tail at the end, and at most 8 empty steps are taken so
-            // a broken looping voice holds neither its lock nor other voices.
-            for _ in 0..8 {
-                if voice.pcm.len() >= SAMPLES_PER_BLOCK || !decode(context, voice) {
-                    break;
-                }
-            }
-            if voice.pcm.is_empty() || (voice.pcm.len() < SAMPLES_PER_BLOCK && !voice.ended) {
-                return;
-            }
-        } else if voice.pcm.len() < SAMPLES_PER_BLOCK && !decode(context, voice) {
+        if voice.pcm.len() < SAMPLES_PER_BLOCK && !decode(context, voice) {
             return;
         }
         // The write block is the title's too: taken modulo the ring before
@@ -560,28 +547,9 @@ fn pump(context: Context, voice: &mut Voice) {
     }
 }
 
-/// Decodes the next frame of the current input into `voice.pcm`; false
-/// when there is nothing left to decode.
-/// Whether an ended XMA voice goes on when the title gives it input again,
-/// and only whole blocks are published (`VICTORY_XMA_REFILL=1`, from
-/// codec-d/cool_fox fabb872a; off by default).
-fn xma_refill() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_XMA_REFILL").is_some_and(|v| v == "1"))
-}
-
 fn decode(context: Context, voice: &mut Voice) -> bool {
     if voice.ended {
-        // (`VICTORY_XMA_REFILL=1`: the title can refill either input while
-        // the context stays enabled; the voice goes on once a valid buffer is
-        // there, its decoder's overlap reset by the flush at its end.)
-        if !xma_refill() || context.field(0, 20, 2) == 0 {
-            return false;
-        }
-        voice.ended = false;
-        if context.field(2, 26, 5) == INPUT_INVALID {
-            context.set_field(2, 26, 5, 0);
-        }
+        return false;
     }
     let channels = context.channels();
     let mut current = context.field(4, 31, 1);
@@ -692,7 +660,10 @@ fn dump_input(index: u32, context: Context) {
     );
     let _ = std::fs::create_dir_all(&dir);
     let _ = std::fs::write(dir.join(format!("{n:02}-{index}.ctx")), words);
-    let _ = std::fs::write(dir.join(format!("{n:02}-{index}.xma")), input.unwrap_or_default());
+    let _ = std::fs::write(
+        dir.join(format!("{n:02}-{index}.xma")),
+        input.unwrap_or_default(),
+    );
 }
 
 /// Starts the decoding thread on the first enabled voice, and has it fill
@@ -804,7 +775,7 @@ impl State {
 
 /// The interface object: its method table, then our state.
 #[repr(C)]
-pub struct Acp {
+pub(crate) struct Acp {
     vtable: &'static AcpMethods,
     state: Mutex<State>,
 }
@@ -924,7 +895,7 @@ extern "system" fn release(this: *mut Acp) {
     drop(unsafe { Box::from_raw(this) });
 }
 
-pub extern "system" fn AcpHalCreate(out: *mut *mut Acp) -> HRESULT {
+pub(crate) extern "system" fn AcpHalCreate(out: *mut *mut Acp) -> HRESULT {
     if out.is_null() {
         return E_INVALIDARG;
     }
@@ -1202,7 +1173,10 @@ mod tests {
         // Blocks 2, 3 and 0 written (silence), 1 left for the title, and
         // nothing past the ring.
         assert_eq!((write, writable), (1, 0));
-        assert!(ring[0x400..].iter().all(|&b| b == 0x55), "written past the ring");
+        assert!(
+            ring[0x400..].iter().all(|&b| b == 0x55),
+            "written past the ring"
+        );
         let block = |n: usize| &ring[n * 0x100..(n + 1) * 0x100];
         assert!([0, 2, 3].iter().all(|&n| block(n).iter().all(|&b| b == 0)));
         assert!(block(1).iter().all(|&b| b == 0x55));

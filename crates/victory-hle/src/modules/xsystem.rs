@@ -7,7 +7,7 @@ use super::xgameruntime::{
     Guid, HRESULT, Interface, Methods, Object, add_ref, missing, put_string,
 };
 
-pub const PROVIDER: Guid = Guid::new(
+pub(crate) const PROVIDER: Guid = Guid::new(
     0xe349_bd1a,
     0xfc20,
     0x4e40,
@@ -16,7 +16,7 @@ pub const PROVIDER: Guid = Guid::new(
 
 /// The interface as Minecraft (2022) asks for it; an older table
 /// ended before the device id.
-pub const IID: Guid = Guid::new(
+pub(crate) const IID: Guid = Guid::new(
     0x6fd7_1f09,
     0x7513,
     0x49f0,
@@ -24,7 +24,7 @@ pub const IID: Guid = Guid::new(
 );
 
 /// Analytics information; its interface id is the provider's.
-pub const ANALYTICS: Guid = Guid::new(
+pub(crate) const ANALYTICS: Guid = Guid::new(
     0xb884_675d,
     0xb738,
     0x4a9c,
@@ -38,19 +38,19 @@ const SANDBOX: &str = "RETAIL";
 /// Base64 of 32 bytes: 44 characters (45 bytes with the NUL).
 const DEVICE_ID: &str = "VkljdG9yeSBvZmZsaW5lIGRldmljZSBpZGVudGl0eSE=";
 
-pub static OBJECT: Object = Object::new("system", &VTABLE);
-pub static ANALYTICS_OBJECT: Object = Object::new("analytics", &ANALYTICS_VTABLE);
+pub(crate) static OBJECT: Object = Object::new("system", &VTABLE);
+pub(crate) static ANALYTICS_OBJECT: Object = Object::new("analytics", &ANALYTICS_VTABLE);
 
 /// The interface as the title (2026) asks for it; it calls the
 /// same three slots (0x18, 0x20, 0x28) with the same arguments.
-pub const IID_2026: Guid = Guid::new(
+pub(crate) const IID_2026: Guid = Guid::new(
     0x1861_cf2e,
     0xe18b,
     0x4834,
     [0xa9, 0xf5, 0xb4, 0xa4, 0xe6, 0xef, 0xb4, 0xcf],
 );
 
-pub const INTERFACES: &[Interface] = &[
+pub(crate) const INTERFACES: &[Interface] = &[
     (PROVIDER, IID, &OBJECT),
     (PROVIDER, IID_2026, &OBJECT),
     (ANALYTICS, ANALYTICS, &ANALYTICS_OBJECT),
@@ -71,7 +71,7 @@ extern "system" fn device_id(_: This, size: usize, buffer: *mut u8, used: *mut u
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Version {
+pub(crate) struct Version {
     pub major: u16,
     pub minor: u16,
     pub build: u16,
@@ -79,7 +79,7 @@ pub struct Version {
 }
 
 #[repr(C)]
-pub struct AnalyticsInfo {
+pub(crate) struct AnalyticsInfo {
     pub os: Version,
     pub hosting_os: Version,
     /// NUL-terminated.
@@ -196,7 +196,7 @@ mod device_type {
 
     // Our titles import only these registry functions (and `RegOpenKeyExW`
     // below), so no other call can reach the host with our key.
-    pub extern "system" fn RegOpenKeyW(root: Key, sub: *const u16, out: *mut Key) -> u32 {
+    pub(crate) extern "system" fn RegOpenKeyW(root: Key, sub: *const u16, out: *mut Key) -> u32 {
         open(root, sub, out).unwrap_or_else(|| {
             host!("advapi32.dll", "RegOpenKeyW": extern "system" fn(Key, *const u16, *mut Key) -> u32)(
                 root, sub, out,
@@ -204,7 +204,7 @@ mod device_type {
         })
     }
 
-    pub extern "system" fn RegOpenKeyExW(
+    pub(crate) extern "system" fn RegOpenKeyExW(
         root: Key,
         sub: *const u16,
         options: u32,
@@ -218,7 +218,7 @@ mod device_type {
         })
     }
 
-    pub extern "system" fn RegQueryValueExW(
+    pub(crate) extern "system" fn RegQueryValueExW(
         key: Key,
         name: *const u16,
         reserved: *mut u32,
@@ -260,7 +260,7 @@ mod device_type {
         SUCCESS
     }
 
-    pub extern "system" fn RegCloseKey(key: Key) -> u32 {
+    pub(crate) extern "system" fn RegCloseKey(key: Key) -> u32 {
         if key == oem() {
             return SUCCESS;
         }

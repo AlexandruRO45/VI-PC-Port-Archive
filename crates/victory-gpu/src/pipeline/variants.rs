@@ -1,12 +1,6 @@
 use super::host::GraphicsState;
-use std::sync::OnceLock;
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
-
-pub(super) fn enabled() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| super::prepared::enabled() && crate::switch::on("VICTORY_PREPARE_PASSES"))
-}
 
 fn dual_source(t: &mut D3D12_RENDER_TARGET_BLEND_DESC) {
     t.BlendEnable = true.into();

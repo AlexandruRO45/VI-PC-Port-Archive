@@ -135,7 +135,7 @@ impl<'a> DxilProgram<'a> {
 
 /// Builds a standard PC-layout program around `bitcode` (test helper).
 #[cfg(test)]
-pub fn build_standard(kind: u16, sm: (u8, u8), dxil_version: u32, bitcode: &[u8]) -> Vec<u8> {
+pub(crate) fn build_standard(kind: u16, sm: (u8, u8), dxil_version: u32, bitcode: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
     let version = (u32::from(kind) << 16) | (u32::from(sm.0) << 4) | u32::from(sm.1);
     let padded = bitcode.len().next_multiple_of(4);

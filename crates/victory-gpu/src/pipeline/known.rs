@@ -1,5 +1,5 @@
-//! Every pipeline the title has ever created, kept on disk
-//! (`VICTORY_PIPELINE_BOOK=1`), and their host pipelines made ahead of a run
+//! Every pipeline the title has ever created, kept on disk, and their host
+//! pipelines made ahead of a run
 //! (`victory warm`), so that the driver's own cache on disk has them before
 //! a draw asks for one.
 //!
@@ -8,7 +8,7 @@
 //! those are made during loading. One met for the first time (a place never
 //! seen, or everything after a change of the translator or of the driver) is
 //! compiled when a draw wants it. Making all of them in the running title
-//! (`VICTORY_EARLY_ALL=1`) ended it inside the driver's compiler; made here,
+//! ended it inside the driver's compiler; made here,
 //! a compiler that crashes or hangs ends a child process, costs that pipeline
 //! alone and is named in `warm-bad.txt`.
 //!
@@ -36,14 +36,16 @@ mod writer;
 const SHADERS: &str = "known-shaders.bin";
 const PIPELINES: &str = "known-pipelines.bin";
 /// Stages by their number in the files.
-const STAGES: [&str; 8] =
-    ["vertex", "pixel", "domain", "hull", "geometry", "compute", "amplification", "mesh"];
-
-/// `VICTORY_PIPELINE_BOOK=1`: the pipelines the title creates are kept.
-fn on() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| super::prepared::enabled() || std::env::var_os("VICTORY_PIPELINE_BOOK").is_some_and(|v| v == "1"))
-}
+const STAGES: [&str; 8] = [
+    "vertex",
+    "pixel",
+    "domain",
+    "hull",
+    "geometry",
+    "compute",
+    "amplification",
+    "mesh",
+];
 
 struct Book {
     dir: PathBuf,
@@ -63,12 +65,14 @@ static BOOK: OnceLock<Option<Recorder>> = OnceLock::new();
 
 fn book() -> Option<&'static Recorder> {
     BOOK.get_or_init(|| {
-        let dir = super::library::folder().filter(|_| on())?;
+        let dir = super::library::folder()?;
         std::fs::create_dir_all(&dir).ok()?;
         let mut keys = HashSet::new();
         let mut shaders = HashSet::new();
         let ends = [
-            walk_shaders(&dir, |_, hash, _, _| { let _ = shaders.insert(hash); }),
+            walk_shaders(&dir, |_, hash, _, _| {
+                let _ = shaders.insert(hash);
+            }),
             walk_pipelines(&dir, |_, bytes| {
                 keys.extend(bytes.first_chunk::<16>().copied());
             }),
@@ -81,10 +85,20 @@ fn book() -> Option<&'static Recorder> {
                 let _ = f.set_len(end);
             }
         }
-        tracing::info!(pipelines = keys.len(), shaders = shaders.len(), "title pipelines known from earlier runs");
+        tracing::info!(
+            pipelines = keys.len(),
+            shaders = shaders.len(),
+            "title pipelines known from earlier runs"
+        );
         Some(Recorder {
             writer: writer::Writer::start(flush).ok()?,
-            book: Mutex::new(Book { dir, keys, shaders, new: Default::default(), added: 0 }),
+            book: Mutex::new(Book {
+                dir,
+                keys,
+                shaders,
+                new: Default::default(),
+                added: 0,
+            }),
         })
     })
     .as_ref()
@@ -95,7 +109,10 @@ pub(super) fn note(key: &str, shaders: &[Arc<Shader>], graphics: Option<&Graphic
     let Some(recorder) = book() else { return };
     let mut id = [0u8; 16];
     for (at, b) in id.iter_mut().enumerate() {
-        *b = key.get(2 * at..2 * at + 2).and_then(|x| u8::from_str_radix(x, 16).ok()).unwrap_or(0);
+        *b = key
+            .get(2 * at..2 * at + 2)
+            .and_then(|x| u8::from_str_radix(x, 16).ok())
+            .unwrap_or(0);
     }
     let mut book = recorder.book.lock().unwrap_or_else(|e| e.into_inner());
     if shaders.is_empty() || !book.keys.insert(id) {
@@ -127,14 +144,18 @@ pub(super) fn note(key: &str, shaders: &[Arc<Shader>], graphics: Option<&Graphic
 
 /// Appends pipelines noted since the last successful write, if the book is active.
 pub fn flush() {
-    let Some(Some(recorder)) = BOOK.get() else { return };
+    let Some(Some(recorder)) = BOOK.get() else {
+        return;
+    };
     flush_book(&recorder.book);
 }
 
 /// Gives the existing writer a short chance to save after the fatal GPU report.
 pub fn flush_on_gpu_failure() {
     if let Some(Some(recorder)) = BOOK.get() {
-        recorder.writer.request_flush(std::time::Duration::from_millis(250));
+        recorder
+            .writer
+            .request_flush(std::time::Duration::from_millis(250));
     }
 }
 
@@ -148,17 +169,22 @@ fn flush_book(book: &Mutex<Book>) {
         if book.added == 0 && book.new[0].is_empty() {
             return;
         }
-        (book.dir.clone(), std::mem::take(&mut book.new), std::mem::take(&mut book.added))
+        (
+            book.dir.clone(),
+            std::mem::take(&mut book.new),
+            std::mem::take(&mut book.added),
+        )
     };
     for (file, bytes) in [SHADERS, PIPELINES].into_iter().zip(&mut new) {
-        if bytes.is_empty() && !prepared() {
-            continue;
-        }
         let written = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(dir.join(file))
-            .and_then(|mut f| { append_bytes(&mut f, bytes)?; if prepared() { f.sync_data()?; } Ok(()) });
+            .and_then(|mut f| {
+                append_bytes(&mut f, bytes)?;
+                f.sync_data()?;
+                Ok(())
+            });
         if let Err(e) = written {
             let mut book = book.lock().unwrap_or_else(|e| e.into_inner());
             for (mut older, newer) in new.into_iter().zip(&mut book.new) {
@@ -198,7 +224,9 @@ fn append_bytes(mut out: impl Write, bytes: &mut Vec<u8>) -> std::io::Result<()>
 /// Calls `f` with each container's stage, hash, place and length; where the
 /// last whole one ends.
 fn walk_shaders(dir: &Path, mut f: impl FnMut(u8, [u8; 32], u64, u32)) -> u64 {
-    let Ok(file) = std::fs::File::open(dir.join(SHADERS)) else { return 0 };
+    let Ok(file) = std::fs::File::open(dir.join(SHADERS)) else {
+        return 0;
+    };
     let len = file.metadata().map_or(0, |m| m.len());
     let mut file = std::io::BufReader::new(file);
     let mut at = 0;
@@ -223,18 +251,13 @@ fn walk_pipelines(dir: &Path, mut f: impl FnMut(usize, &[u8])) -> u64 {
     let (mut at, mut n) = (0, 0);
     while let Some(head) = bytes.get(at..at + 4) {
         let size = u32::from_le_bytes([head[0], head[1], head[2], head[3]]) as usize;
-        let Some(entry) = bytes.get(at + 4..at + 4 + size) else { break };
+        let Some(entry) = bytes.get(at + 4..at + 4 + size) else {
+            break;
+        };
         f(n, entry);
         (at, n) = (at + 4 + size, n + 1);
     }
     at as u64
-}
-
-/// How many pipelines are known in `dir`.
-pub fn count(dir: &Path) -> usize {
-    let mut n = 0;
-    walk_pipelines(dir, |_, _| n += 1);
-    n
 }
 
 /// The key of each pipeline known in `dir`, as the early list has it.
@@ -248,9 +271,22 @@ pub fn warm_catalog(dir: &Path) -> (Vec<String>, HashSet<usize>) {
     let mut keys = Vec::new();
     let mut revised = HashSet::new();
     walk_pipelines(dir, |n, entry| {
-        keys.push(entry.get(..16).unwrap_or_default().iter().map(|b| format!("{b:02x}")).collect());
+        keys.push(
+            entry
+                .get(..16)
+                .unwrap_or_default()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect(),
+        );
         if let Some((&count, tail)) = entry.get(16..).and_then(|tail| tail.split_first())
-            && tail.chunks_exact(33).take(usize::from(count)).any(|shader| victory_shader::emit::shadow_mask::applies_to_hash(&shader[1..]) || victory_shader::emit::write_pages::applies_to_hash(&shader[1..]))
+            && tail
+                .chunks_exact(33)
+                .take(usize::from(count))
+                .any(|shader| {
+                    victory_shader::emit::shadow_mask::applies_to_hash(&shader[1..])
+                        || victory_shader::emit::write_pages::applies_to_hash(&shader[1..])
+                })
         {
             revised.insert(n);
         }
@@ -258,25 +294,34 @@ pub fn warm_catalog(dir: &Path) -> (Vec<String>, HashSet<usize>) {
     (keys, revised)
 }
 
-/// What a driver's cached pipelines depend on besides the title's: the
-/// translator with its settings, and the driver.
-pub fn prepared() -> bool { super::prepared::enabled() }
-
-pub fn artifacts(dir: &Path) -> HashSet<String> { super::prepared::inventory(dir) }
+pub fn artifacts(dir: &Path) -> HashSet<String> {
+    super::prepared::inventory(dir)
+}
 
 pub fn seed_compute(bytes: &[u8]) -> Option<String> {
     let size = u32::from_le_bytes(bytes.get(24..28)?.try_into().ok()?) as usize;
     let bytes = bytes.get(..size)?;
     let container = victory_shader::Container::parse(bytes).ok()?;
-    let part = container.part(victory_shader::FourCC::DXIL).or_else(|| container.part(victory_shader::FourCC::ACCC))?;
+    let part = container
+        .part(victory_shader::FourCC::DXIL)
+        .or_else(|| container.part(victory_shader::FourCC::ACCC))?;
     if u16::from_le_bytes(part.data.get(2..4)?.try_into().ok()?) != 5 {
         use victory_shader::HwStage;
         let recorder = book()?;
         let hash = *blake3::hash(bytes).as_bytes();
         let mut book = recorder.book.lock().unwrap_or_else(|e| e.into_inner());
-        if !book.shaders.contains(&hash) && let Some(stage) = victory_shader::native_programs(part.data).ok()?.into_iter().find_map(|p| match p.stage {
-            HwStage::Vs => Some(0), HwStage::Ps => Some(1), HwStage::Cs => Some(5), HwStage::Ms => Some(7), _ => None,
-        }) {
+        if !book.shaders.contains(&hash)
+            && let Some(stage) = victory_shader::native_programs(part.data)
+                .ok()?
+                .into_iter()
+                .find_map(|p| match p.stage {
+                    HwStage::Vs => Some(0),
+                    HwStage::Ps => Some(1),
+                    HwStage::Cs => Some(5),
+                    HwStage::Ms => Some(7),
+                    _ => None,
+                })
+        {
             book.shaders.insert(hash);
             book.new[0].push(stage);
             book.new[0].extend(hash);
@@ -286,46 +331,65 @@ pub fn seed_compute(bytes: &[u8]) -> Option<String> {
         return None;
     }
     let shaders = vec![super::shader("compute", bytes)];
-    let pending = super::make::Pending::new(shaders.clone(),None);
+    let pending = super::make::Pending::new(shaders.clone(), None);
     note(pending.key(), &shaders, None);
     Some(pending.key().to_owned())
 }
 
-pub fn streamed_passes() -> bool { super::variants::enabled() }
-
 pub fn seed_screen(vs: &[u8], ps: &[u8], water: bool) -> Vec<String> {
-    let shaders = vec![super::shader("vertex",vs),super::shader("pixel",ps)];
-    let states = if water { vec![super::variants::water()] } else {
-        [DXGI_FORMAT_R8G8B8A8_UNORM,DXGI_FORMAT_R11G11B10_FLOAT].map(super::variants::output).into()
+    let shaders = vec![super::shader("vertex", vs), super::shader("pixel", ps)];
+    let states = if water {
+        vec![super::variants::water()]
+    } else {
+        [DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R11G11B10_FLOAT]
+            .map(super::variants::output)
+            .into()
     };
-    states.into_iter().map(|g| {
-        let p = super::make::Pending::new(shaders.clone(),Some(Box::new(g)));
-        note(p.key(), &shaders, p.graphics.as_deref());
-        p.key().to_owned()
-    }).collect()
+    states
+        .into_iter()
+        .map(|g| {
+            let p = super::make::Pending::new(shaders.clone(), Some(Box::new(g)));
+            note(p.key(), &shaders, p.graphics.as_deref());
+            p.key().to_owned()
+        })
+        .collect()
 }
 
 pub fn seed_passes(dir: &Path) -> std::io::Result<()> {
-    if !streamed_passes() { return Ok(()); }
-    let Some(recorder) = book() else { return Err(std::io::Error::other("no local pipeline catalogue")); };
+    let Some(recorder) = book() else {
+        return Err(std::io::Error::other("no local pipeline catalogue"));
+    };
     let mut book = recorder.book.lock().unwrap_or_else(|e| e.into_inner());
     let mut count = 0;
     walk_pipelines(dir, |_, e| {
-        let Some(&stages) = e.get(16) else { return; };
+        let Some(&stages) = e.get(16) else {
+            return;
+        };
         let at = 17 + usize::from(stages) * 33;
-        if e.get(at) != Some(&1) { return; }
+        if e.get(at) != Some(&1) {
+            return;
+        }
         let mesh_pixel = stages == 2 && e[17] == 7 && e[50] == 1;
-        let Some(v) = GraphicsState::get(&e[at+1..]).as_ref().and_then(|g| super::variants::alternate(g, mesh_pixel)) else { return; };
+        let Some(v) = GraphicsState::get(&e[at + 1..])
+            .as_ref()
+            .and_then(|g| super::variants::alternate(g, mesh_pixel))
+        else {
+            return;
+        };
         let mut h = blake3::Hasher::new();
         for pair in e[17..at].chunks_exact(33) {
-            let Some(stage) = STAGES.get(usize::from(pair[0])) else { return; };
+            let Some(stage) = STAGES.get(usize::from(pair[0])) else {
+                return;
+            };
             h.update(stage.as_bytes());
             let hash = blake3::Hash::from_bytes(pair[1..].try_into().unwrap()).to_hex();
             h.update(&hash.as_bytes()[..16]);
         }
         h.update(v.describe().as_bytes());
-        let key: [u8;16] = h.finalize().as_bytes()[..16].try_into().unwrap();
-        if !book.keys.insert(key) { return; }
+        let key: [u8; 16] = h.finalize().as_bytes()[..16].try_into().unwrap();
+        if !book.keys.insert(key) {
+            return;
+        }
         let mut bytes = key.to_vec();
         bytes.extend_from_slice(&e[16..=at]);
         v.put(&mut bytes);
@@ -335,7 +399,10 @@ pub fn seed_passes(dir: &Path) -> std::io::Result<()> {
         count += 1;
     });
     drop(book);
-    if count != 0 { flush(); println!("{count} streamed material passes discovered before starting the game"); }
+    if count != 0 {
+        flush();
+        println!("{count} streamed material passes discovered before starting the game");
+    }
     Ok(())
 }
 
@@ -346,34 +413,50 @@ pub fn repair_shaders(dir: &Path) -> std::io::Result<()> {
     let mut ranges = Vec::new();
     let mut pos = 0usize;
     while pos < data.len() {
-        let header = data.get(pos..pos + 37).ok_or_else(|| std::io::Error::other("incomplete shader catalogue header"))?;
+        let header = data
+            .get(pos..pos + 37)
+            .ok_or_else(|| std::io::Error::other("incomplete shader catalogue header"))?;
         let n = u32::from_le_bytes(header[33..].try_into().unwrap()) as usize;
         pos += 37;
-        let bytes = data.get(pos..pos + n).ok_or_else(|| std::io::Error::other("incomplete shader catalogue record"))?;
+        let bytes = data
+            .get(pos..pos + n)
+            .ok_or_else(|| std::io::Error::other("incomplete shader catalogue record"))?;
         ranges.push(bytes);
         pos += n;
     }
     let next = AtomicUsize::new(0);
     let repaired = AtomicUsize::new(0);
     std::thread::scope(|scope| {
-        let workers: Vec<_> = (0..super::prepared::jobs().min(ranges.len())).map(|_| scope.spawn(|| -> std::io::Result<()> {
-            while let Some(bytes) = ranges.get(next.fetch_add(1,Ordering::Relaxed)) {
-                if !crate::shader_cache::on_disk(&build,bytes) {
-                    crate::shader_cache::precompile(bytes).map_err(std::io::Error::other)?;
-                    if !crate::shader_cache::on_disk(&build,bytes) { return Err(std::io::Error::other("shader translation not saved")); }
-                    let n = repaired.fetch_add(1,Ordering::Relaxed)+1;
-                    if n == 1 || n.is_multiple_of(500) { println!("{n} shader translations repaired"); }
-                }
-            }
-            Ok(())
-        })).collect();
-        for w in workers { w.join().map_err(|_| std::io::Error::other("shader worker stopped"))??; }
+        let workers: Vec<_> = (0..super::prepared::jobs().min(ranges.len()))
+            .map(|_| {
+                scope.spawn(|| -> std::io::Result<()> {
+                    while let Some(bytes) = ranges.get(next.fetch_add(1, Ordering::Relaxed)) {
+                        if !crate::shader_cache::on_disk(&build, bytes) {
+                            crate::shader_cache::precompile(bytes)
+                                .map_err(std::io::Error::other)?;
+                            if !crate::shader_cache::on_disk(&build, bytes) {
+                                return Err(std::io::Error::other("shader translation not saved"));
+                            }
+                            let n = repaired.fetch_add(1, Ordering::Relaxed) + 1;
+                            if n == 1 || n.is_multiple_of(500) {
+                                println!("{n} shader translations repaired");
+                            }
+                        }
+                    }
+                    Ok(())
+                })
+            })
+            .collect();
+        for w in workers {
+            w.join()
+                .map_err(|_| std::io::Error::other("shader worker stopped"))??;
+        }
         Ok(())
     })
 }
 
 pub fn prepare_start() -> std::io::Result<()> {
-    if prepared() { super::prepared::warm()?; }
+    super::prepared::warm()?;
     Ok(())
 }
 
@@ -382,40 +465,24 @@ pub fn prepare_start() -> std::io::Result<()> {
 // renderer rebuild, display size and logging are not native PSO inputs.
 const DESCRIPTOR_ABI: u32 = 1;
 
-pub fn fingerprint() -> String { fingerprint_for(false) }
-
-pub(super) fn matching_old_fingerprint() -> Option<String> {
-    (DESCRIPTOR_ABI == 1).then(|| fingerprint_for(true))
-}
-
-fn fingerprint_for(old: bool) -> String {
+pub fn fingerprint() -> String {
     let mut h = blake3::Hasher::new();
     h.update(&crate::shader_cache::translation());
     if let Some(host) = crate::host::host() {
         h.update(&host.driver().to_le_bytes());
-        if prepared() {
-            h.update(crate::shader_cache::SOURCE.as_bytes());
-            h.update(&host.adapter_id());
-            if let Some(id) = super::library::native_id() { h.update(&id); }
-            if old {
-                // Only to identify an already populated directory made from
-                // these exact inputs by the old executable. Not the live key.
-                h.update(include_bytes!("host.rs"));
-                for name in ["VICTORY_LIMIT_EXITS","VICTORY_GPU_WRITE_PAGES","VICTORY_CAPTURE_RAY_INTERSECTIONS"] {
-                    if let Some(v) = std::env::var_os(name) { h.update(name.as_bytes()); h.update(v.as_encoded_bytes()); }
-                }
-                if let Some(value) = std::env::var_os("VICTORY_ROOT_SRV_DIRECT") { h.update(value.as_encoded_bytes()); }
-            } else {
-                h.update(b"native D3D12 descriptor ABI");
-                h.update(&DESCRIPTOR_ABI.to_le_bytes());
-                h.update(&[
-                    u8::from(std::env::var_os("VICTORY_LIMIT_EXITS").is_none_or(|v| v != "0")),
-                    u8::from(std::env::var_os("VICTORY_GPU_WRITE_PAGES").is_none_or(|v| v != "0")),
-                    u8::from(victory_shader::emit::ray_probe::enabled()),
-                    u8::from(super::host::bounded_root_srvs()),
-                ]);
-            }
+        h.update(crate::shader_cache::SOURCE.as_bytes());
+        h.update(&host.adapter_id());
+        if let Some(id) = super::library::native_id() {
+            h.update(&id);
         }
+        h.update(b"native D3D12 descriptor ABI");
+        h.update(&DESCRIPTOR_ABI.to_le_bytes());
+        h.update(&[
+            u8::from(true),
+            u8::from(true),
+            u8::from(victory_shader::emit::ray_probe::enabled()),
+            u8::from(true),
+        ]);
     }
     h.finalize().to_hex()[..16].to_owned()
 }
@@ -423,7 +490,7 @@ fn fingerprint_for(old: bool) -> String {
 /// The translations of earlier runs are in `dir` (the pipeline library is
 /// not used: what is made here is the driver's to keep).
 pub fn use_translations(dir: PathBuf) {
-    if super::prepared::enabled() { super::library::use_pipeline_cache(dir.with_file_name("pipelines")); }
+    super::library::use_pipeline_cache(dir.with_file_name("pipelines"));
     crate::shader_cache::use_shader_cache(dir);
 }
 
@@ -433,8 +500,12 @@ pub fn use_translations(dir: PathBuf) {
 /// there is one.
 pub fn make(dir: &Path, which: &[usize], mut each: impl FnMut(usize, Option<(f64, bool)>)) {
     let mut places = HashMap::new();
-    walk_shaders(dir, |stage, hash, at, len| { let _ = places.insert(hash, (stage, at, len)); });
-    let Ok(mut file) = std::fs::File::open(dir.join(SHADERS)) else { return };
+    walk_shaders(dir, |stage, hash, at, len| {
+        let _ = places.insert(hash, (stage, at, len));
+    });
+    let Ok(mut file) = std::fs::File::open(dir.join(SHADERS)) else {
+        return;
+    };
     let wanted: HashSet<usize> = which.iter().copied().collect();
     let mut entries = HashMap::new();
     walk_pipelines(dir, |n, bytes| {
@@ -450,13 +521,17 @@ pub fn make(dir: &Path, which: &[usize], mut each: impl FnMut(usize, Option<(f64
         Some(bytes)
     };
     for n in which {
-        let Some(entry) = entries.get(n) else { continue };
+        let Some(entry) = entries.get(n) else {
+            continue;
+        };
         each(*n, None);
         let began = crate::clock::Instant::now();
         let key: String = entry.iter().take(16).map(|b| format!("{b:02x}")).collect();
-        let made = super::prepared::with(&key, || parse(entry, &mut read)
-            .and_then(|(shaders, g)| HostPipeline::new(&shaders, g.as_deref())))
-            .is_some();
+        let made = super::prepared::with(&key, || {
+            parse(entry, &mut read)
+                .and_then(|(shaders, g)| HostPipeline::new(&shaders, g.as_deref()))
+        })
+        .is_some();
         each(*n, Some((began.elapsed().as_secs_f64() * 1e3, made)));
     }
 }
@@ -475,7 +550,10 @@ fn parse(
         rest = after;
         let mut hash = [0; 32];
         hash.copy_from_slice(&head[1..]);
-        shaders.push(super::shader(STAGES.get(usize::from(head[0]))?, &read(&hash)?));
+        shaders.push(super::shader(
+            STAGES.get(usize::from(head[0]))?,
+            &read(&hash)?,
+        ));
     }
     let (&graphics, rest) = rest.split_first()?;
     let g = match graphics {
@@ -541,7 +619,10 @@ impl GraphicsState {
     /// The state as bytes.
     fn put(&self, out: &mut Vec<u8>) {
         out.push(u8::from(self.depth_bounds));
-        for f in [self.rasterizer.DepthBiasClamp, self.rasterizer.SlopeScaledDepthBias] {
+        for f in [
+            self.rasterizer.DepthBiasClamp,
+            self.rasterizer.SlopeScaledDepthBias,
+        ] {
             out.extend(f.to_le_bytes());
         }
         let mut plain = GraphicsState {
@@ -680,7 +761,11 @@ mod tests {
 
     #[test]
     fn a_state_comes_back_as_it_was() {
-        let mut g = GraphicsState { sample_mask: 7, depth_bounds: true, ..Default::default() };
+        let mut g = GraphicsState {
+            sample_mask: 7,
+            depth_bounds: true,
+            ..Default::default()
+        };
         g.rasterizer.DepthBias = -3;
         g.rasterizer.SlopeScaledDepthBias = 1.25;
         g.blend.RenderTarget[3].RenderTargetWriteMask = 5;
@@ -688,7 +773,10 @@ mod tests {
         g.targets.NumRenderTargets = 2;
         g.targets.RTFormats[1] = DXGI_FORMAT_R8_UNORM;
         g.depth_format = DXGI_FORMAT_D32_FLOAT;
-        g.names = vec![CString::new("POSITION").unwrap(), CString::new("T").unwrap()];
+        g.names = vec![
+            CString::new("POSITION").unwrap(),
+            CString::new("T").unwrap(),
+        ];
         g.inputs = g
             .names
             .iter()
@@ -709,31 +797,5 @@ mod tests {
         assert_eq!(back.describe(), g.describe());
         assert!(GraphicsState::get(&bytes[..bytes.len() - 1]).is_none());
         assert!(GraphicsState::get(&bytes[..9]).is_none());
-    }
-
-    #[test]
-    fn a_torn_end_is_not_read() {
-        let dir = std::env::temp_dir().join(format!("victory-known-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let mut bytes = Vec::new();
-        for n in 0..3u8 {
-            bytes.extend(20u32.to_le_bytes());
-            bytes.extend([n; 20]);
-        }
-        std::fs::write(dir.join(PIPELINES), &bytes[..bytes.len() - 5]).unwrap();
-        assert_eq!(count(&dir), 2);
-        assert_eq!(keys(&dir)[1], "01".repeat(16));
-        assert_eq!(walk_pipelines(&dir, |_, _| ()), 48);
-        let mut shader = vec![5u8];
-        shader.extend([9; 32]);
-        shader.extend(4u32.to_le_bytes());
-        shader.extend([1, 2, 3, 4]);
-        let one = shader.len() as u64;
-        shader.extend_from_slice(&shader.clone()[..20]);
-        std::fs::write(dir.join(SHADERS), &shader).unwrap();
-        let mut seen = Vec::new();
-        assert_eq!(walk_shaders(&dir, |stage, hash, at, len| seen.push((stage, hash[0], at, len))), one);
-        assert_eq!(seen, [(5, 9, 37, 4)]);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

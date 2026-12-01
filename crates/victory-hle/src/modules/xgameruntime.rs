@@ -30,14 +30,14 @@ use super::{
 };
 use crate::{HleModule, hle_export};
 
-pub type HRESULT = i32;
-pub const S_OK: HRESULT = 0;
+pub(crate) type HRESULT = i32;
+pub(crate) const S_OK: HRESULT = 0;
 /// `HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED)`.
-pub const NOT_SUPPORTED: HRESULT = 0x8007_0032_u32 as i32;
+pub(crate) const NOT_SUPPORTED: HRESULT = 0x8007_0032_u32 as i32;
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Guid {
+pub(crate) struct Guid {
     pub data1: u32,
     pub data2: u16,
     pub data3: u16,
@@ -69,7 +69,7 @@ impl std::fmt::Display for Guid {
 /// A runtime object as title code calls it: its first word points at the
 /// method table. Ours are static, so reference counting is a no-op.
 #[repr(C)]
-pub struct Object {
+pub(crate) struct Object {
     vtable: *const *const (),
     /// Named in the log when a title calls a method we lack.
     area: &'static str,
@@ -89,13 +89,13 @@ impl Object {
 
 /// An object's method table, by slot (`QueryInterface`, `AddRef`,
 /// `Release`, then the area's methods from offset 0x18).
-pub struct Methods<const N: usize>(pub [*const (); N]);
+pub(crate) struct Methods<const N: usize>(pub [*const (); N]);
 
 // SAFETY: function addresses only.
 unsafe impl<const N: usize> Sync for Methods<N> {}
 
 /// A (provider, interface id) pair a title may ask for, and our object.
-pub type Interface = (Guid, Guid, &'static Object);
+pub(crate) type Interface = (Guid, Guid, &'static Object);
 
 const AREAS: &[&[Interface]] = &[
     xasync::INTERFACES,
@@ -113,13 +113,13 @@ const AREAS: &[&[Interface]] = &[
 ];
 
 /// `AddRef` and `Release`.
-pub extern "system" fn add_ref(_: *const Object) -> u32 {
+pub(crate) extern "system" fn add_ref(_: *const Object) -> u32 {
     1
 }
 
 /// A slot nobody has needed yet; logged with its area. Wrong for a slot
 /// that returns `bool` or a value.
-pub extern "system" fn missing<const SLOT: usize>(this: *const Object) -> HRESULT {
+pub(crate) extern "system" fn missing<const SLOT: usize>(this: *const Object) -> HRESULT {
     // SAFETY: title code calls methods on objects we handed out.
     let area = unsafe { (*this).area };
     tracing::warn!(
@@ -131,7 +131,7 @@ pub extern "system" fn missing<const SLOT: usize>(this: *const Object) -> HRESUL
 }
 
 /// Writes `value` through `out` if it is non-null.
-pub fn put<T>(out: *mut T, value: T) -> HRESULT {
+pub(crate) fn put<T>(out: *mut T, value: T) -> HRESULT {
     if out.is_null() {
         return xasync::E_INVALIDARG;
     }
@@ -142,7 +142,7 @@ pub fn put<T>(out: *mut T, value: T) -> HRESULT {
 
 /// Copies `text` and a NUL into the title's `size`-byte buffer and reports
 /// the bytes used, as the runtime's string getters do.
-pub fn put_string(text: &str, size: usize, buffer: *mut u8, used: *mut usize) -> HRESULT {
+pub(crate) fn put_string(text: &str, size: usize, buffer: *mut u8, used: *mut usize) -> HRESULT {
     let len = text.len() + 1;
     if buffer.is_null() || size < len {
         return xasync::E_NOT_SUFFICIENT_BUFFER;
@@ -160,14 +160,14 @@ pub fn put_string(text: &str, size: usize, buffer: *mut u8, used: *mut usize) ->
 }
 
 /// The title's NUL-terminated string, if any.
-pub fn text(s: *const c_char) -> Option<String> {
+pub(crate) fn text(s: *const c_char) -> Option<String> {
     // SAFETY: the title passes a NUL-terminated string or null.
     (!s.is_null()).then(|| unsafe { CStr::from_ptr(s) }.to_string_lossy().into_owned())
 }
 
 /// A new registration token for callbacks we never call (events nobody
 /// raises offline).
-pub fn token() -> u64 {
+pub(crate) fn token() -> u64 {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
@@ -180,22 +180,22 @@ pub(crate) fn method<F: Copy>(object: &Object, slot: usize) -> F {
     unsafe { std::mem::transmute_copy(&*object.vtable.add(slot / 8)) }
 }
 
-pub extern "system" fn XGameRuntimeInitialize() -> HRESULT {
+pub(crate) extern "system" fn XGameRuntimeInitialize() -> HRESULT {
     tracing::info!("XGameRuntimeInitialize");
     S_OK
 }
 
-pub extern "system" fn XGameRuntimeUninitialize() {
+pub(crate) extern "system" fn XGameRuntimeUninitialize() {
     tracing::info!("XGameRuntimeUninitialize");
 }
 
 /// The arguments identify the title's build of the stub; not checked.
-pub extern "system" fn InitializeApiImpl(version: u64, build: u64) -> HRESULT {
+pub(crate) extern "system" fn InitializeApiImpl(version: u64, build: u64) -> HRESULT {
     tracing::info!(version, build, "InitializeApiImpl");
     S_OK
 }
 
-pub extern "system" fn InitializeApiImplEx(version: u64, build: u64, flags: u64) -> HRESULT {
+pub(crate) extern "system" fn InitializeApiImplEx(version: u64, build: u64, flags: u64) -> HRESULT {
     tracing::info!(version, build, flags, "InitializeApiImplEx");
     S_OK
 }
@@ -203,7 +203,7 @@ pub extern "system" fn InitializeApiImplEx(version: u64, build: u64, flags: u64)
 /// The stub prefers this one when present. It passes the same three values
 /// and a pointer to the title's initialisation options, null unless the
 /// title initialises with options (the title does not).
-pub extern "system" fn InitializeApiImplEx2(
+pub(crate) extern "system" fn InitializeApiImplEx2(
     version: u64,
     build: u64,
     flags: u64,
@@ -213,13 +213,13 @@ pub extern "system" fn InitializeApiImplEx2(
     S_OK
 }
 
-pub extern "system" fn UninitializeApiImpl() {
+pub(crate) extern "system" fn UninitializeApiImpl() {
     tracing::info!("UninitializeApiImpl");
 }
 
 /// The object for an implemented (provider, interface id); others fail,
 /// each pair logged once.
-pub extern "system" fn QueryApiImpl(
+pub(crate) extern "system" fn QueryApiImpl(
     provider: *const Guid,
     iid: *const Guid,
     out: *mut *mut c_void,
@@ -260,7 +260,7 @@ pub extern "system" fn QueryApiImpl(
     NOT_SUPPORTED
 }
 
-pub extern "system" fn XErrorReport(hr: HRESULT, message: *const c_char) {
+pub(crate) extern "system" fn XErrorReport(hr: HRESULT, message: *const c_char) {
     let message = if message.is_null() {
         "".into()
     } else {

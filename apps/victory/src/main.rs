@@ -32,6 +32,11 @@ struct Cli {
 #[derive(Subcommand)]
 #[allow(clippy::large_enum_variant)]
 enum Command {
+    /// (Internal) Whether the card runs the console's ray-tracing node test,
+    /// asked by a run in a process of its own; exit code 0 when it does.
+    #[cfg(windows)]
+    #[command(hide = true)]
+    NodeProbe,
     /// Summarise one PE image: headers, sections, imports, TLS, build id.
     Inspect {
         file: PathBuf,
@@ -118,7 +123,7 @@ enum Command {
         list: Option<PathBuf>,
     },
     /// Make the host pipelines of every pipeline the title ever created
-    /// (runs with `VICTORY_PIPELINE_BOOK=1` write them down), so that the
+    /// (runs write them down), so that the
     /// driver's cache on disk has them before a run needs one: once per change
     /// of the translator or the driver. Goes on where it was stopped.
     #[cfg(windows)]
@@ -179,8 +184,8 @@ enum Console {
 }
 
 fn main() -> Result<()> {
-    if std::env::var_os("VICTORY_PREPARE_PIPELINES").is_some_and(|v| v != "0") {
-        unsafe { std::env::set_var("VKD3D_SHADER_CACHE_PATH", "0"); }
+    unsafe {
+        std::env::set_var("VKD3D_SHADER_CACHE_PATH", "0");
     }
     victory_core::logging::init("info");
     // The audio recorder `run` starts for `VICTORY_AUDIO_CAPTURE`.
@@ -215,7 +220,10 @@ fn main() -> Result<()> {
             warm,
         } => {
             // `VICTORY_VIEW_LIMIT=<null slot>`: translate as on a host whose view heap is capped
-            if let Some(n) = std::env::var("VICTORY_VIEW_LIMIT").ok().and_then(|v| v.parse().ok()) {
+            if let Some(n) = std::env::var("VICTORY_VIEW_LIMIT")
+                .ok()
+                .and_then(|v| v.parse().ok())
+            {
                 victory_shader::emit::set_view_heap_limit(n);
             }
             let wave = translate::host_wave::select(
@@ -230,7 +238,13 @@ fn main() -> Result<()> {
         }
         Command::Shaders { paths, jobs, list } => translate::precompile(paths, jobs, list),
         #[cfg(windows)]
-        Command::Warm { jobs, limit, again, used, these } => warm::run(jobs, limit, again, used, these),
+        Command::Warm {
+            jobs,
+            limit,
+            again,
+            used,
+            these,
+        } => warm::run(jobs, limit, again, used, these),
         Command::Run {
             exe,
             unimplemented,
@@ -245,6 +259,8 @@ fn main() -> Result<()> {
         #[cfg(all(windows, feature = "diagnostics"))]
         Command::Replay(options) => replay::run(options),
         Command::Config => show_config(),
+        #[cfg(windows)]
+        Command::NodeProbe => std::process::exit(victory_hle::node_probe()),
     }
 }
 

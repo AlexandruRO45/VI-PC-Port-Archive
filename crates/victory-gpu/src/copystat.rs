@@ -1,9 +1,8 @@
 //! Diagnostics: where the submission copies of title memory go (which
 //! ranges, how often, of what memory) and what limits their rate, logged
-//! with the frame-rate line. `VICTORY_COPY_MODE=plain` copies without the
-//! mapped-page guard, `none` skips the copies (both for timing only). Set
-//! `VICTORY_MEMORY_CATEGORIES=1` for one extra periodic line that gathers the
-//! memory categories already counted here into one approximation.
+//! with the frame-rate line. Set `VICTORY_MEMORY_CATEGORIES=1` for one extra
+//! periodic line that gathers the memory categories already counted here
+//! into one approximation.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -16,12 +15,8 @@ pub(crate) enum C {
     CopyBytes,
     Refreshes,
     RefreshBytes,
-    Skipped,
-    SkippedBytes,
     Runs,
     RunUs,
-    Queries,
-    QueryUs,
     MoveUs,
     Unmapped,
     /// Write-watch askings and their time.
@@ -59,11 +54,6 @@ pub(crate) enum C {
     DynamicNs,
     /// Marker texts for device-removed data (`HostList::note`).
     NoteNs,
-    /// Ranges given to shaders (steps), their snapshots, and the bytes
-    /// compared after the submission.
-    GpuWrites,
-    SnapshotUs,
-    BackCompared,
     /// Reading around unmapped pages after a failed bulk read.
     SparseUs,
     /// Guarding view memory (part of the write-watch askings' time).
@@ -71,9 +61,6 @@ pub(crate) enum C {
     /// Bytes copied whole because their memory is neither write-watched
     /// nor a view (`Shadow::update_free`).
     WholeBytes,
-    /// Submissions with ranges shaders write (they need the GPU's results
-    /// before they return).
-    BackSubmissions,
     /// The title's frame waits (`frame::wait`) and the time slept in them,
     /// over all its threads.
     PaceWaits,
@@ -85,15 +72,10 @@ pub(crate) enum C {
     TailUs,
     /// Resetting host lists (`HostList::reset`).
     ResetNs,
-    /// What shaders wrote: finding the 64 KiB pieces that differ, how many
-    /// do, and putting them into title memory.
-    BackScanUs,
-    BackDiffer,
-    BackSyncUs,
     /// Texture uploads recorded, and left out as unchanged.
     TexUploads,
     TexSkipped,
-    /// Held submissions a present ran although their waits were not met.
+    /// Waits of queues that a present passed although they were not met.
     Forced,
     /// Ranges named through unordered access views by shaders that cannot
     /// store to buffers, not given to shaders as written, and their bytes.
@@ -103,13 +85,10 @@ pub(crate) enum C {
     /// nanoseconds the looks took, on every thread.
     WaitChecks,
     WaitCheckNs,
-    /// Host lists made (`Host::new_list`: for the lists a queue holds and
-    /// for the parts of lists cut at waits) and the nanoseconds that took.
+    /// Host lists made (`Host::new_list`: for the lists taken into the line
+    /// and for the parts of lists cut at waits) and the nanoseconds that took.
     HostLists,
     HostListNs,
-    /// Parts of held submissions that ran while the part behind them could
-    /// have run with them (its waits were met already).
-    PartsTogether,
     /// Microseconds of the copies counted in `WholeBytes`.
     WholeUs,
     /// Submissions by how long the card was waited for (under 2 ms, 2-8,
@@ -135,7 +114,7 @@ pub(crate) enum C {
     WaitsForBuffers,
     IndirectBounded,
 }
-const COUNTERS: usize = 80;
+const COUNTERS: usize = C::IndirectBounded as usize + 1;
 /// One of some sets of counters, each in lines of the processor's memory of
 /// its own: a set for all threads had them wait for each other's lines at
 /// every list call (what counts here is summed up for the log alone).
@@ -145,7 +124,8 @@ struct Bank<const N: usize>([AtomicU64; N]);
 /// The sets.
 const BANKS: usize = 32;
 
-static COUNT: [Bank<COUNTERS>; BANKS] = [const { Bank([const { AtomicU64::new(0) }; COUNTERS]) }; BANKS];
+static COUNT: [Bank<COUNTERS>; BANKS] =
+    [const { Bank([const { AtomicU64::new(0) }; COUNTERS]) }; BANKS];
 
 /// This thread's set.
 #[inline]
@@ -178,16 +158,6 @@ fn taken(i: usize) -> u64 {
     COUNT.iter().map(|b| b.0[i].swap(0, Relaxed)).sum()
 }
 
-/// How copies run: 0 guarded (as always), 1 plain, 2 not at all.
-pub(crate) fn mode() -> u8 {
-    static MODE: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
-    *MODE.get_or_init(|| match std::env::var("VICTORY_COPY_MODE").as_deref() {
-        Ok("plain") => 1,
-        Ok("none") => 2,
-        _ => 0,
-    })
-}
-
 /// Per source range (start, length): copies, bytes, microseconds, memory type.
 type Ranges = HashMap<(usize, usize), (u64, u64, u64, u32)>;
 static RANGES: Mutex<Option<Ranges>> = Mutex::new(None);
@@ -201,7 +171,10 @@ static WHOLE: Mutex<Option<HashMap<(usize, usize), (u64, u64)>>> = Mutex::new(No
 pub(crate) fn whole(src: usize, len: usize, us: u64) {
     add(C::WholeUs, us);
     let mut map = WHOLE.lock().unwrap_or_else(|e| e.into_inner());
-    let e = map.get_or_insert_with(HashMap::new).entry((src, len)).or_insert((0, 0));
+    let e = map
+        .get_or_insert_with(HashMap::new)
+        .entry((src, len))
+        .or_insert((0, 0));
     e.0 += 1;
     e.1 += us;
 }
@@ -213,78 +186,6 @@ static LONGEST: Mutex<(u64, String)> = Mutex::new((0, String::new()));
 /// The waits for the card since the last line by what ran (lists and
 /// pipelines): how many, and their microseconds.
 static WAITS_BY_WORK: Mutex<Option<HashMap<String, (u64, u64)>>> = Mutex::new(None);
-
-/// With `VICTORY_GPU_TIMING`: the commands' time on the card since the last
-/// line by what they ran (a pipeline, or the kind of command): how many,
-/// their microseconds, and the longest one's.
-static COMMANDS_BY_WORK: Mutex<Option<HashMap<String, (u64, u64, u64)>>> = Mutex::new(None);
-
-/// What a list of a submission is, for a timing run's sums by list.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Timed {
-    /// A run's prelude: refreshes of the copies its commands read.
-    Prelude,
-    /// The title's list, the run of that place in the submission.
-    Title(usize),
-    /// Ours in front of the lists, the steps done on the card.
-    Steps,
-    /// The compare of copies in the card's memory, behind the lists.
-    Compare,
-    /// Another of ours (the timeline's stamps).
-    Other,
-}
-
-impl Timed {
-    fn index(self) -> usize {
-        match self {
-            Timed::Prelude => 0,
-            Timed::Title(_) => 1,
-            Timed::Steps => 2,
-            Timed::Compare => 3,
-            Timed::Other => 4,
-        }
-    }
-}
-
-/// With `VICTORY_GPU_TIMING`, per kind of list ([`Timed`]): lists, their
-/// microseconds from sending to the card's signal, and the microseconds of
-/// the commands noted in them; then the least time of any list (what a
-/// submission of nothing costs, about).
-static LISTS_TIMED: Mutex<([[u64; 3]; 5], u64)> = Mutex::new(([[0; 3]; 5], u64::MAX));
-
-/// A list of kind `kind` took `wall` microseconds from its sending to the
-/// card's signal, `noted` of them in its noted commands (timing run).
-pub(crate) fn list_took(kind: Timed, wall: u64, noted: u64) {
-    let mut t = LISTS_TIMED.lock().unwrap_or_else(|e| e.into_inner());
-    let e = &mut t.0[kind.index()];
-    e[0] += 1;
-    e[1] += wall;
-    e[2] += noted;
-    t.1 = t.1.min(wall);
-}
-
-/// A command took `ms` on the card (timing run). `op` is its note: the
-/// kind and size first, then the pipeline in brackets, then what it binds.
-pub(crate) fn command_took(op: &str, ms: f64) {
-    let us = (ms * 1e3) as u64;
-    let mut by = COMMANDS_BY_WORK.lock().unwrap_or_else(|e| e.into_inner());
-    let e = by.get_or_insert_with(HashMap::new).entry(command_key(op)).or_insert((0, 0, 0));
-    e.0 += 1;
-    e.1 += us;
-    e.2 = e.2.max(us);
-}
-
-/// What a command's note is summed under: its pipeline (`[compute ...]`,
-/// `[mesh ..., pixel ...]`) with the command's first word, or without a
-/// pipeline its first two words.
-fn command_key(op: &str) -> String {
-    let head = op.split(" | ").next().unwrap_or(op);
-    let word = head.split(' ').next().unwrap_or("");
-    match (head.find('['), head.find(']')) {
-        (Some(a), Some(b)) if a < b => format!("{word} {}", &head[a..=b]),
-        _ => head.split(' ').take(2).collect::<Vec<_>>().join(" "),
-    }
-}
 
 /// The card was waited for `us` for a submission; `what` names it if it is
 /// the longest since the last line.
@@ -303,7 +204,10 @@ pub(crate) fn card_waited(us: u64, what: impl FnOnce() -> String) {
     let text = what();
     {
         let mut by = WAITS_BY_WORK.lock().unwrap_or_else(|e| e.into_inner());
-        let e = by.get_or_insert_with(HashMap::new).entry(text.clone()).or_insert((0, 0));
+        let e = by
+            .get_or_insert_with(HashMap::new)
+            .entry(text.clone())
+            .or_insert((0, 0));
         e.0 += 1;
         e.1 += us;
     }
@@ -311,35 +215,6 @@ pub(crate) fn card_waited(us: u64, what: impl FnOnce() -> String) {
     if us > longest.0 {
         *longest = (us, text);
     }
-}
-
-/// Whether an experiment on barriers is on (`VICTORY_BARRIER_TEST`): bit 0
-/// for `groups` (the title's barrier groups record no wait for earlier
-/// shader writes), bit 1 for `indirect` (the pass that bounds an indirect
-/// command runs without its two such waits; its state changes stay), both
-/// bits for `both`. For timing only: without the waits a shader may read
-/// what another has not finished writing.
-pub(crate) fn barrier_test() -> u8 {
-    static TEST: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
-    *TEST.get_or_init(|| match std::env::var("VICTORY_BARRIER_TEST").as_deref() {
-        Ok("groups") => 1,
-        Ok("indirect") => 2,
-        Ok("both") => 3,
-        _ => 0,
-    })
-}
-
-/// Per range compared after a submission (start, length): times, and the
-/// bytes of it written back to the title.
-static COMPARED: Mutex<Option<HashMap<(usize, usize), (u64, u64)>>> = Mutex::new(None);
-
-/// `len` bytes at `src` were compared after a submission and `written` of
-/// them put back into title memory.
-pub(crate) fn compared(src: usize, len: usize, written: usize) {
-    let mut map = COMPARED.lock().unwrap_or_else(|e| e.into_inner());
-    let e = map.get_or_insert_with(HashMap::new).entry((src, len)).or_insert((0, 0));
-    e.0 += 1;
-    e.1 += written as u64;
 }
 
 /// A copy of `len` bytes from `src` (memory type `kind`) took `us`.
@@ -367,7 +242,8 @@ static OWN: [Bank<8>; BANKS] = [const { Bank([const { AtomicU64::new(0) }; 8]) }
 /// Count `i` of [`OWN`], all sets together (a block made by one thread and
 /// released by another leaves one set below zero: the sum is right).
 fn owned(i: usize) -> u64 {
-    OWN.iter().fold(0u64, |sum, b| sum.wrapping_add(b.0[i].load(Relaxed)))
+    OWN.iter()
+        .fold(0u64, |sum, b| sum.wrapping_add(b.0[i].load(Relaxed)))
 }
 
 /// Formats already-collected byte counts for the optional category line.
@@ -379,7 +255,10 @@ fn category_text(fields: &[(&str, u64)]) -> String {
         if !out.is_empty() {
             out.push_str(", ");
         }
-        out.push_str(&format!("{name} {:.0} MB", *bytes as f64 / (1 << 20) as f64));
+        out.push_str(&format!(
+            "{name} {:.0} MB",
+            *bytes as f64 / (1 << 20) as f64
+        ));
     }
     out
 }
@@ -411,7 +290,8 @@ fn own(size: usize, made: bool) {
 /// by size without saying whose they are (run 65: one of 544 MB, one of
 /// 401 MB, two of 174 MB, two of 115 MB); the sizes here say which of them
 /// are ours.
-static BIG_AT: [std::sync::atomic::AtomicUsize; 64] = [const { std::sync::atomic::AtomicUsize::new(0) }; 64];
+static BIG_AT: [std::sync::atomic::AtomicUsize; 64] =
+    [const { std::sync::atomic::AtomicUsize::new(0) }; 64];
 static BIG_BYTES: [AtomicU64; 64] = [const { AtomicU64::new(0) }; 64];
 const BIG: usize = 32 << 20;
 
@@ -422,7 +302,10 @@ fn big(at: *mut u8, size: usize, made: bool) {
     }
     for (place, bytes) in BIG_AT.iter().zip(&BIG_BYTES) {
         if made {
-            if place.compare_exchange(0, at as usize, Relaxed, Relaxed).is_ok() {
+            if place
+                .compare_exchange(0, at as usize, Relaxed, Relaxed)
+                .is_ok()
+            {
                 bytes.store(size as u64, Relaxed);
                 return;
             }
@@ -436,10 +319,21 @@ fn big(at: *mut u8, size: usize, made: bool) {
 
 /// The sizes of our own big blocks alive, largest first, in MB.
 fn big_blocks() -> String {
-    let mut sizes: Vec<u64> = BIG_BYTES.iter().map(|b| b.load(Relaxed)).filter(|&b| b != 0).collect();
+    let mut sizes: Vec<u64> = BIG_BYTES
+        .iter()
+        .map(|b| b.load(Relaxed))
+        .filter(|&b| b != 0)
+        .collect();
     sizes.sort_unstable_by(|a, b| b.cmp(a));
-    let text: Vec<String> = sizes.iter().map(|b| format!("{:.2}", *b as f64 / (1 << 20) as f64)).collect();
-    if text.is_empty() { "none".into() } else { text.join(", ") }
+    let text: Vec<String> = sizes
+        .iter()
+        .map(|b| format!("{:.2}", *b as f64 / (1 << 20) as f64))
+        .collect();
+    if text.is_empty() {
+        "none".into()
+    } else {
+        text.join(", ")
+    }
 }
 
 struct Counting;
@@ -489,24 +383,7 @@ unsafe impl std::alloc::GlobalAlloc for Counting {
 static HEAP: Counting = Counting;
 
 #[cfg(test)]
-mod command_tests {
-    /// Commands are summed by pipeline and first word; those without a
-    /// pipeline by their first two words.
-    #[test]
-    fn commands_are_named_by_their_pipeline() {
-        use super::command_key;
-        assert_eq!(
-            command_key("dispatch 182x1x1 [compute 24f989b98dcb03f0] | 24f989b98dcb03f0: u4=0xa6b080 [heap 341380: x]"),
-            "dispatch [compute 24f989b98dcb03f0]"
-        );
-        assert_eq!(
-            command_key("indirect kind 10 max 1 at 0xd9358fce0 [mesh 0750cb2d975c7563, pixel 085d374c5a795549] | t"),
-            "indirect [mesh 0750cb2d975c7563, pixel 085d374c5a795549]"
-        );
-        assert_eq!(command_key("texture upload 0x271b61c28b0 (2048x2048x1 f99 mips 10) sub 0"), "texture upload");
-        assert_eq!(command_key("alias copy of 0x26f66aca780 into 0x26fbdc93890"), "alias copy");
-    }
-}
+mod command_tests {}
 
 #[cfg(test)]
 mod own_tests {
@@ -516,10 +393,7 @@ mod own_tests {
     #[test]
     fn the_category_line_formats_megabytes() {
         let fields = [("first", 1u64 << 20), ("zero", 0), ("last", 5u64 << 20)];
-        assert_eq!(
-            category_text(&fields),
-            "first 1 MB, zero 0 MB, last 5 MB"
-        );
+        assert_eq!(category_text(&fields), "first 1 MB, zero 0 MB, last 5 MB");
         assert_eq!(fields[0].0, "first");
     }
 
@@ -542,7 +416,9 @@ mod own_tests {
             super::BIG_AT
                 .iter()
                 .zip(&super::BIG_BYTES)
-                .any(|(place, bytes)| place.load(Relaxed) == at && bytes.load(Relaxed) == size as u64)
+                .any(|(place, bytes)| {
+                    place.load(Relaxed) == at && bytes.load(Relaxed) == size as u64
+                })
         };
         let block = vec![0u8; size];
         let at = block.as_ptr() as usize;
@@ -625,7 +501,11 @@ fn in_memory(asked: &mut Vec<[usize; 2]>, stands: &mut Vec<(usize, u64)>, presen
     // SAFETY: our own process; `asked` holds that many entries of two
     // words each, as the call fills them in.
     let ok = unsafe {
-        K32QueryWorkingSetEx(GetCurrentProcess(), asked.as_mut_ptr().cast(), (asked.len() * 16) as u32)
+        K32QueryWorkingSetEx(
+            GetCurrentProcess(),
+            asked.as_mut_ptr().cast(),
+            (asked.len() * 16) as u32,
+        )
     } != 0;
     if ok {
         for (a, &(kind, bytes)) in asked.iter().zip(stands.iter()) {
@@ -754,7 +634,14 @@ fn log_memory_map() {
     }
     let text: Vec<String> = (0..KINDS.len())
         .filter(|&k| committed[k] > 0)
-        .map(|k| format!("{} {} MB ({} MB in memory)", KINDS[k], committed[k] >> 20, present[k] >> 20))
+        .map(|k| {
+            format!(
+                "{} {} MB ({} MB in memory)",
+                KINDS[k],
+                committed[k] >> 20,
+                present[k] >> 20
+            )
+        })
         .collect();
     tracing::info!(
         "memory map ({} regions, {} ms): {}",
@@ -776,7 +663,9 @@ fn log_memory_map() {
     }
     let mut groups: HashMap<(usize, usize), (u64, u64)> = HashMap::new();
     for (base, &(k, bytes)) in &by_allocation {
-        let group = groups.entry((k, whole.get(base).copied().unwrap_or(0))).or_default();
+        let group = groups
+            .entry((k, whole.get(base).copied().unwrap_or(0)))
+            .or_default();
         group.0 += 1;
         group.1 += bytes;
     }
@@ -807,7 +696,7 @@ fn log_memory_map() {
 fn log_memory() {
     use std::sync::atomic::Ordering::Relaxed;
     let mb = |v: u64| v as f64 / (1 << 20) as f64;
-    let measured=crate::texture::action_memory::room_on().then(crate::clock::Instant::now);
+    let measured = crate::texture::action_memory::room_on().then(crate::clock::Instant::now);
     let (working, private) = process_memory();
     let (free, left) = system_memory();
     let copies = crate::shadow::memory();
@@ -818,7 +707,10 @@ fn log_memory() {
     let windows = crate::shadow::windows();
     let stagings = crate::texture::let_go();
     let census = crate::resource::census();
-    let kinds: Vec<u64> = crate::resource::KINDS.iter().map(|k| k.load(Relaxed)).collect();
+    let kinds: Vec<u64> = crate::resource::KINDS
+        .iter()
+        .map(|k| k.load(Relaxed))
+        .collect();
     let card = crate::host::host()
         .and_then(|h| h.video_memory())
         .unwrap_or_default();
@@ -832,11 +724,14 @@ fn log_memory() {
     static LINES: AtomicU64 = AtomicU64::new(0);
     static WALKING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     let every = memory_map();
-    if every > 0 && LINES.fetch_add(1, Relaxed) % every == every - 1 && !WALKING.swap(true, Relaxed) {
-        let walk = std::thread::Builder::new().name("victory-memory-map".into()).spawn(|| {
-            log_memory_map();
-            WALKING.store(false, Relaxed);
-        });
+    if every > 0 && LINES.fetch_add(1, Relaxed) % every == every - 1 && !WALKING.swap(true, Relaxed)
+    {
+        let walk = std::thread::Builder::new()
+            .name("victory-memory-map".into())
+            .spawn(|| {
+                log_memory_map();
+                WALKING.store(false, Relaxed);
+            });
         if walk.is_err() {
             WALKING.store(false, Relaxed);
         }
@@ -853,36 +748,34 @@ fn log_memory() {
         mb(kept[5]),
     );
     tracing::info!(
-        "memory of textures: {} title textures have no host copy yet ({:.0} MB of title memory); \
-         host copies the host renders to or writes: {} alive {:.0} MB; host copies the title \
-         fills: {} alive {:.0} MB ({} of them placed), {} let go {:.0} MB and {} made again \
-         {:.0} MB since the start; {} host copies made in all; passes that made none for lack of \
-         room: {}; the card: {:.0} MB in use of a budget of {:.0} MB, {:.0} MB of the PC's memory \
-         shared with it in use",
-        census[2],
-        mb(census[3]),
-        census[0],
-        mb(census[1]),
-        census[4],
-        mb(census[5]),
-        census[6],
-        kinds[2],
-        mb(kinds[3]),
-        kinds[4],
-        mb(kinds[5]),
-        kinds[6],
-        crate::draw::HEAP_TEXTURES_FULL.load(Relaxed),
-        mb(card[1]),
-        mb(card[0]),
-        mb(card[3]),
+        target: "stats",
+        without_copy = census[2],
+        without_copy_mb = crate::two(mb(census[3])),
+        host_written = census[0],
+        host_written_mb = crate::two(mb(census[1])),
+        filled = census[4],
+        filled_mb = crate::two(mb(census[5])),
+        filled_placed = census[6],
+        let_go = kinds[2],
+        let_go_mb = crate::two(mb(kinds[3])),
+        made_again = kinds[4],
+        made_again_mb = crate::two(mb(kinds[5])),
+        made = kinds[6],
+        no_room_passes = crate::draw::HEAP_TEXTURES_FULL.load(Relaxed),
+        card_used_mb = crate::two(mb(card[1])),
+        card_budget_mb = crate::two(mb(card[0])),
+        shared_used_mb = crate::two(mb(card[3])),
+        "textures"
     );
     {
         let [textures, staging] = pool;
-        tracing::info!("memory in blocks (VICTORY_TEXTURE_POOL=0 turns them off): {textures} MB of textures, {staging} MB of their staging buffers");
+        tracing::info!(
+            "memory in blocks: {textures} MB of textures, {staging} MB of their staging buffers"
+        );
     }
     let targets = crate::resource::targets_census();
     tracing::info!(
-        "host copies the sweep never lets go: {} the host renders to or writes {:.0} MB ({} of them placed {:.0} MB);          of them {} have title memory that is not mapped now {:.0} MB, {} were not used for 30 s and are held by no          list and no slot {:.0} MB, {} are both {:.0} MB; and {} copies of textures the title fills that the host          copied into {:.0} MB",
+        "host copies the sweep never lets go: {} the host renders to or writes {:.0} MB ({} of them placed {:.0} MB); of them {} have title memory that is not mapped now {:.0} MB, {} were not used for 30 s and are held by no list and no slot {:.0} MB, {} are both {:.0} MB; and {} copies of textures the title fills that the host copied into {:.0} MB",
         targets[0],
         mb(targets[1]),
         targets[10],
@@ -909,7 +802,7 @@ fn log_memory() {
     tracing::info!(
         "memory: {:.0} MB private ({:.0} MB of it in memory; the PC has {:.0} MB free and {:.0} MB \
          left to commit); host copies of title memory: {} alive {:.0} MB, of them {} windows \
-         outside buffers {:.0} MB; snapshot buffers kept: {} reserving {:.0} MB; staging of \
+         outside buffers {:.0} MB; staging of \
          textures: {} alive {:.0} MB, {} kept by their texture; host textures: {} alive {:.0} MB, \
          {} placed in title memory; made so far: {} upload buffers {:.0} MB, {} shared buffers \
          {:.0} MB, {} card buffers {:.0} MB",
@@ -921,8 +814,6 @@ fn log_memory() {
         mb(copies[1]),
         copies[2],
         mb(copies[3]),
-        copies[4],
-        mb(copies[5]),
         staged[0],
         mb(staged[1]),
         staged[2],
@@ -944,7 +835,7 @@ fn log_memory() {
     let views = crate::descriptor::views_kept();
     let own: Vec<u64> = (0..8).map(owned).collect();
     tracing::info!(
-        "memory, what holds it: {} host lists alive; their scratch memory: {} chunks {:.0} MB, of          them {} chunks {:.0} MB spare ({} taken from the spare ones so far); their other upload          buffers: {} alive {:.0} MB; windows outside buffers (grid {} KiB): {:.0} MB of their          pages ever copied, {} shown by descriptor slots {:.0} MB, {} held by lists or the pass          over the heap {:.0} MB, {} asked for without a length {:.0} MB; buffer views of the heap          whose slot showed another copy than the one brought up to date: {}; distinct views          kept: {} ({} free) {:.0} MB; our own allocations: {:.0} MB in {} blocks (under 4 KiB          {:.0} MB in {}, to 64 KiB {:.0} MB in {}, to 1 MiB {:.0} MB in {}, larger {:.0} MB in {})",
+        "memory, what holds it: {} host lists alive; their scratch memory: {} chunks {:.0} MB, of them {} chunks {:.0} MB spare ({} taken from the spare ones so far); their other upload buffers: {} alive {:.0} MB; windows outside buffers (grid {} KiB): {:.0} MB of their pages ever copied, {} shown by descriptor slots {:.0} MB, {} held by lists or the pass over the heap {:.0} MB, {} asked for without a length {:.0} MB; buffer views of the heap whose slot showed another copy than the one brought up to date: {}; distinct views kept: {} ({} free) {:.0} MB; our own allocations: {:.0} MB in {} blocks (under 4 KiB {:.0} MB in {}, to 64 KiB {:.0} MB in {}, to 1 MiB {:.0} MB in {}, larger {:.0} MB in {})",
         alive[0],
         alive[1],
         mb(alive[2]),
@@ -1049,13 +940,22 @@ fn log_memory() {
             category_text(fields)
         );
     }
-    if let Some(start)=measured { tracing::info!(us=start.elapsed().as_micros() as u64,frame=crate::frame::current(),"texture census duration"); }
+    if let Some(start) = measured {
+        tracing::info!(
+            us = start.elapsed().as_micros() as u64,
+            frame = crate::frame::current(),
+            "texture census duration"
+        );
+    }
 }
 
 /// Microseconds since the first call.
 fn now_us() -> u64 {
     static EPOCH: std::sync::OnceLock<crate::clock::Instant> = std::sync::OnceLock::new();
-    EPOCH.get_or_init(crate::clock::Instant::now).elapsed().as_micros() as u64
+    EPOCH
+        .get_or_init(crate::clock::Instant::now)
+        .elapsed()
+        .as_micros() as u64
 }
 
 /// When the last frame was presented and when the last submission returned
@@ -1113,10 +1013,21 @@ fn micros(t: windows_sys::Win32::Foundation::FILETIME) -> u64 {
 pub(crate) fn thread_times() -> (u64, u64) {
     use windows_sys::Win32::Foundation::FILETIME;
     use windows_sys::Win32::System::Threading::{GetCurrentThread, GetThreadTimes};
-    let zero = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+    let zero = FILETIME {
+        dwLowDateTime: 0,
+        dwHighDateTime: 0,
+    };
     let (mut created, mut exited, mut kernel, mut user) = (zero, zero, zero, zero);
     // SAFETY: our own thread and four valid out pointers.
-    unsafe { GetThreadTimes(GetCurrentThread(), &mut created, &mut exited, &mut kernel, &mut user) };
+    unsafe {
+        GetThreadTimes(
+            GetCurrentThread(),
+            &mut created,
+            &mut exited,
+            &mut kernel,
+            &mut user,
+        )
+    };
     (micros(user), micros(kernel))
 }
 
@@ -1124,10 +1035,21 @@ pub(crate) fn thread_times() -> (u64, u64) {
 fn process_times() -> (u64, u64) {
     use windows_sys::Win32::Foundation::FILETIME;
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
-    let zero = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+    let zero = FILETIME {
+        dwLowDateTime: 0,
+        dwHighDateTime: 0,
+    };
     let (mut created, mut exited, mut kernel, mut user) = (zero, zero, zero, zero);
     // SAFETY: our own process and four valid out pointers.
-    unsafe { GetProcessTimes(GetCurrentProcess(), &mut created, &mut exited, &mut kernel, &mut user) };
+    unsafe {
+        GetProcessTimes(
+            GetCurrentProcess(),
+            &mut created,
+            &mut exited,
+            &mut kernel,
+            &mut user,
+        )
+    };
     (micros(user), micros(kernel))
 }
 
@@ -1151,7 +1073,10 @@ pub(crate) fn recorded(started: crate::clock::Instant) {
     add(C::RecordNs, ns);
     if !RECORDED_SINCE.load(Relaxed) && !RECORDED_SINCE.swap(true, Relaxed) {
         let began = now_us().saturating_sub(ns / 1000);
-        add(C::UntilRecordUs, began.saturating_sub(PRESENTED_AT.load(Relaxed)));
+        add(
+            C::UntilRecordUs,
+            began.saturating_sub(PRESENTED_AT.load(Relaxed)),
+        );
     }
     OURS.with(|o| o.set(o.get() + ns));
     let (unsent, calls) = UNSENT.with(|u| u.get());
@@ -1176,7 +1101,10 @@ pub(crate) fn submission_begins() {
     let now = now_us();
     INSIDE.fetch_add(1, Relaxed);
     if !SUBMITTED_SINCE.load(Relaxed) && !SUBMITTED_SINCE.swap(true, Relaxed) {
-        add(C::UntilSubmitUs, now.saturating_sub(PRESENTED_AT.load(Relaxed)));
+        add(
+            C::UntilSubmitUs,
+            now.saturating_sub(PRESENTED_AT.load(Relaxed)),
+        );
     }
     let (user, kernel) = thread_times();
     ENTERED.with(|e| e.set((user, kernel)));
@@ -1227,7 +1155,10 @@ pub(crate) fn phase() -> u32 {
 
 /// The title calls its present (before our own copy to the window runs).
 pub(crate) fn present_begins() {
-    add(C::TailUs, now_us().saturating_sub(SUBMITTED_AT.load(Relaxed)));
+    add(
+        C::TailUs,
+        now_us().saturating_sub(SUBMITTED_AT.load(Relaxed)),
+    );
 }
 
 /// A frame was presented.
@@ -1268,65 +1199,53 @@ pub(crate) fn log(frames: f64) {
     let mb = |v: f64| v / 1e6;
     let ms = |v: f64| v / 1e3;
     tracing::info!(
-        "copies per frame: {:.1} submissions; {:.0} title copies {:.1} MB; {:.0} refreshes {:.1} MB, \
-         {:.0} skipped {:.1} MB; {:.0} runs {:.1} ms; {:.0} queries {:.2} ms, moves {:.2} ms, \
-         {:.2} MB unmapped; {:.0} page faults; {:.0} watches {:.2} ms, {:.1} MB checked, {:.1} MB \
-         unchanged; {:.1} fallbacks; {:.0} guard faults; textures {:.1} MB watched and \
-         changed, {:.1} MB hashed, {:.1} MB of them changed, {:.1} changes the guard did not see",
-        c[C::Submissions as usize],
-        c[C::Copies as usize],
-        mb(c[C::CopyBytes as usize]),
-        c[C::Refreshes as usize],
-        mb(c[C::RefreshBytes as usize]),
-        c[C::Skipped as usize],
-        mb(c[C::SkippedBytes as usize]),
-        c[C::Runs as usize],
-        ms(c[C::RunUs as usize]),
-        c[C::Queries as usize],
-        ms(c[C::QueryUs as usize]),
-        ms(c[C::MoveUs as usize]),
-        mb(c[C::Unmapped as usize]),
-        faults as f64 / frames,
-        c[C::Watches as usize],
-        ms(c[C::WatchUs as usize]),
-        mb(c[C::Checked as usize]),
-        mb(c[C::Unchanged as usize]),
-        c[C::Fallbacks as usize],
-        c[C::GuardFaults as usize],
-        mb(c[C::TexWatched as usize]),
-        mb(c[C::TexHashed as usize]),
-        mb(c[C::TexChanged as usize]),
-        c[C::TexHot as usize],
+        target: "stats",
+        submissions = crate::two(c[C::Submissions as usize]),
+        copies = crate::two(c[C::Copies as usize]),
+        copy_mb = crate::two(mb(c[C::CopyBytes as usize])),
+        refreshes = crate::two(c[C::Refreshes as usize]),
+        refresh_mb = crate::two(mb(c[C::RefreshBytes as usize])),
+        runs = crate::two(c[C::Runs as usize]),
+        run_ms = crate::two(ms(c[C::RunUs as usize])),
+        move_ms = crate::two(ms(c[C::MoveUs as usize])),
+        unmapped_mb = crate::two(mb(c[C::Unmapped as usize])),
+        page_faults = crate::two(faults as f64 / frames),
+        watches = crate::two(c[C::Watches as usize]),
+        watch_ms = crate::two(ms(c[C::WatchUs as usize])),
+        checked_mb = crate::two(mb(c[C::Checked as usize])),
+        unchanged_mb = crate::two(mb(c[C::Unchanged as usize])),
+        fallbacks = crate::two(c[C::Fallbacks as usize]),
+        guard_faults = crate::two(c[C::GuardFaults as usize]),
+        texture_watched_mb = crate::two(mb(c[C::TexWatched as usize])),
+        texture_hashed_mb = crate::two(mb(c[C::TexHashed as usize])),
+        texture_changed_mb = crate::two(mb(c[C::TexChanged as usize])),
+        texture_unguarded_changes = crate::two(c[C::TexHot as usize]),
+        "copies"
     );
-    tracing::info!(frame = crate::frame::current(), ready = c[C::FirstReady as usize] * frames,
-        pending = c[C::FirstPending as usize] * frames, refused = c[C::FirstRefused as usize] * frames,
-        "pipelines at first request");
     tracing::info!(
-        "recording per frame ({frames:.0} frames): {:.0} list calls {:.1} ms (all recording \
-         threads); {:.1} ms waiting for pipelines; dynamic slots: {:.0} tables asked, {:.0} \
-         refused, {:.1} ms searching; notes {:.1} ms; shader-written ranges: {:.0} steps in \
-         {:.1} submissions, snapshots {:.1} ms, {:.1} MB compared back; sparse reads {:.1} ms; \
-         guards {:.1} ms; {:.1} MB copied whole (memory not watched); {:.1} frame waits \
-         sleeping {:.1} ms (all threads); ranges of shaders that cannot store to buffers: \
-         {:.0} steps {:.1} MB left out",
-        c[C::RecordCalls as usize],
-        c[C::RecordNs as usize] / 1e6,
-        ms(c[C::PipelineWaitUs as usize]),
-        c[C::DynamicAsked as usize],
-        c[C::DynamicRefused as usize],
-        c[C::DynamicNs as usize] / 1e6,
-        c[C::NoteNs as usize] / 1e6,
-        c[C::GpuWrites as usize],
-        c[C::BackSubmissions as usize],
-        ms(c[C::SnapshotUs as usize]),
-        mb(c[C::BackCompared as usize]),
-        ms(c[C::SparseUs as usize]),
-        ms(c[C::GuardUs as usize]),
-        mb(c[C::WholeBytes as usize]),
-        c[C::PaceWaits as usize],
-        ms(c[C::PaceUs as usize]),
-        c[C::GpuWritesLeftOut as usize],
-        mb(c[C::GpuWritesLeftOutBytes as usize]),
+        frame = crate::frame::current(),
+        ready = c[C::FirstReady as usize] * frames,
+        pending = c[C::FirstPending as usize] * frames,
+        refused = c[C::FirstRefused as usize] * frames,
+        "pipelines at first request"
+    );
+    tracing::info!(
+        target: "stats",
+        list_calls = crate::two(c[C::RecordCalls as usize]),
+        list_calls_ms = crate::two(c[C::RecordNs as usize] / 1e6),
+        pipeline_wait_ms = crate::two(ms(c[C::PipelineWaitUs as usize])),
+        dynamic_asked = crate::two(c[C::DynamicAsked as usize]),
+        dynamic_refused = crate::two(c[C::DynamicRefused as usize]),
+        dynamic_ms = crate::two(c[C::DynamicNs as usize] / 1e6),
+        notes_ms = crate::two(c[C::NoteNs as usize] / 1e6),
+        sparse_ms = crate::two(ms(c[C::SparseUs as usize])),
+        guards_ms = crate::two(ms(c[C::GuardUs as usize])),
+        whole_mb = crate::two(mb(c[C::WholeBytes as usize])),
+        pace_waits = crate::two(c[C::PaceWaits as usize]),
+        pace_ms = crate::two(ms(c[C::PaceUs as usize])),
+        shader_stores_left = crate::two(c[C::GpuWritesLeftOut as usize]),
+        shader_stores_left_mb = crate::two(mb(c[C::GpuWritesLeftOutBytes as usize])),
+        "recording"
     );
     let [together, written, mapped] =
         [0, 1, 2].map(|n| crate::watch::ALIASES[n].load(std::sync::atomic::Ordering::Relaxed));
@@ -1337,14 +1256,6 @@ pub(crate) fn log(frames: f64) {
     tracing::info!(
         "waits for the write trackers' locks per frame, all threads (number, time): {}",
         crate::watch::lock_waits(frames)
-    );
-    let [copies, blocks, opened, stores, unknown, full, stayed, copied_same, records] =
-        [0, 1, 2, 3, 4, 5, 6, 7, 8].map(|n| crate::titlewrite::DONE[n].load(std::sync::atomic::Ordering::Relaxed));
-    tracing::info!(
-        "the title's writes beside the guards, since the start: {copies} copies (VICTORY_COPY_BESIDE=1), {blocks} blocks, {opened} opened; \
-         {stores} stores (VICTORY_STORE_BESIDE=1), {unknown} not understood, {full} blocks opened for too many; left out for changing nothing: {stayed} stores, {copied_same} parts of copies, {records} copies of descriptors; \
-         the busiest stores (left out/changed): {}",
-        crate::titlewrite::busiest()
     );
     // Where the wall clock of a frame goes: the phases of a frame, the
     // processor time of the whole process, and what each submitting and
@@ -1358,29 +1269,21 @@ pub(crate) fn log(frames: f64) {
         (spent.0 as f64 / 1e3 / frames, spent.1 as f64 / 1e3 / frames)
     };
     tracing::info!(
-        "frame account per frame: after a present {:.1} ms until the first list call and {:.1} ms \
-         until the first submission; {:.1} ms from the last submission to the present call; \
-         lists reset in {:.1} ms; the process ran {user:.0} ms user + {kernel:.0} ms kernel on \
-         all threads; what shaders wrote: {:.1} ms finding {:.0} pieces that differ, {:.1} ms \
-         putting them back; texture uploads: {:.0} recorded, {:.0} left out; {:.1} held \
-         submissions run at the present with their waits not met; waits for memory values: \
-         {:.0} looks {:.1} ms; {:.0} host lists made {:.1} ms; {:.0} parts of held submissions \
-         ran alone that the next part could have run with",
-        ms(c[C::UntilRecordUs as usize]),
-        ms(c[C::UntilSubmitUs as usize]),
-        ms(c[C::TailUs as usize]),
-        c[C::ResetNs as usize] / 1e6,
-        ms(c[C::BackScanUs as usize]),
-        c[C::BackDiffer as usize],
-        ms(c[C::BackSyncUs as usize]),
-        c[C::TexUploads as usize],
-        c[C::TexSkipped as usize],
-        c[C::Forced as usize],
-        c[C::WaitChecks as usize],
-        c[C::WaitCheckNs as usize] / 1e6,
-        c[C::HostLists as usize],
-        c[C::HostListNs as usize] / 1e6,
-        c[C::PartsTogether as usize],
+        target: "stats",
+        until_first_list_ms = crate::two(ms(c[C::UntilRecordUs as usize])),
+        until_first_submit_ms = crate::two(ms(c[C::UntilSubmitUs as usize])),
+        last_submit_to_present_ms = crate::two(ms(c[C::TailUs as usize])),
+        list_reset_ms = crate::two(c[C::ResetNs as usize] / 1e6),
+        user_ms = crate::two(user),
+        kernel_ms = crate::two(kernel),
+        texture_uploads = crate::two(c[C::TexUploads as usize]),
+        texture_uploads_left = crate::two(c[C::TexSkipped as usize]),
+        unmet_waits = crate::two(c[C::Forced as usize]),
+        value_looks = crate::two(c[C::WaitChecks as usize]),
+        value_looks_ms = crate::two(c[C::WaitCheckNs as usize] / 1e6),
+        host_lists = crate::two(c[C::HostLists as usize]),
+        host_lists_ms = crate::two(c[C::HostListNs as usize] / 1e6),
+        "account"
     );
     // What is copied whole, largest first: memory nobody tells us about.
     let whole = WHOLE.lock().unwrap_or_else(|e| e.into_inner()).take();
@@ -1404,24 +1307,25 @@ pub(crate) fn log(frames: f64) {
     // the longest one.
     let longest = std::mem::take(&mut *LONGEST.lock().unwrap_or_else(|e| e.into_inner()));
     tracing::info!(
-        "  waiting for the card per frame: {:.1} submissions under 2 ms ({:.1} ms), {:.1} of 2-8 ms \
-         ({:.1} ms), {:.1} of 8-32 ms ({:.1} ms), {:.1} longer ({:.1} ms); {:.1} submissions hand \
-         nothing back to the title ({:.1} ms of the waiting); the longest since the last line: \
-         {:.1} ms, {}",
-        c[C::CardUnder2 as usize],
-        ms(c[C::CardUnder2Us as usize]),
-        c[C::Card2To8 as usize],
-        ms(c[C::Card2To8Us as usize]),
-        c[C::Card8To32 as usize],
-        ms(c[C::Card8To32Us as usize]),
-        c[C::CardOver32 as usize],
-        ms(c[C::CardOver32Us as usize]),
-        c[C::NothingBack as usize],
-        ms(c[C::NothingBackUs as usize]),
-        longest.0 as f64 / 1e3,
-        longest.1
+        target: "stats",
+        under_2ms = crate::two(c[C::CardUnder2 as usize]),
+        under_2ms_ms = crate::two(ms(c[C::CardUnder2Us as usize])),
+        from_2_to_8ms = crate::two(c[C::Card2To8 as usize]),
+        from_2_to_8ms_ms = crate::two(ms(c[C::Card2To8Us as usize])),
+        from_8_to_32ms = crate::two(c[C::Card8To32 as usize]),
+        from_8_to_32ms_ms = crate::two(ms(c[C::Card8To32Us as usize])),
+        over_32ms = crate::two(c[C::CardOver32 as usize]),
+        over_32ms_ms = crate::two(ms(c[C::CardOver32Us as usize])),
+        nothing_back = crate::two(c[C::NothingBack as usize]),
+        nothing_back_ms = crate::two(ms(c[C::NothingBackUs as usize])),
+        longest_ms = crate::two(longest.0 as f64 / 1e3),
+        longest = ?longest.1,
+        "card_waits"
     );
-    let by = WAITS_BY_WORK.lock().unwrap_or_else(|e| e.into_inner()).take();
+    let by = WAITS_BY_WORK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take();
     let mut by: Vec<_> = by.into_iter().flatten().collect();
     by.sort_by_key(|&(_, (_, us))| std::cmp::Reverse(us));
     for (what, (n, us)) in by.into_iter().take(12) {
@@ -1432,97 +1336,13 @@ pub(crate) fn log(frames: f64) {
             what.chars().take(700).collect::<String>()
         );
     }
-    // The lists of a timing run by kind: the title's, what of their time
-    // their commands account for, and ours.
-    let (timed, least) = std::mem::replace(&mut *LISTS_TIMED.lock().unwrap_or_else(|e| e.into_inner()), ([[0; 3]; 5], u64::MAX));
-    if timed.iter().any(|t| t[0] > 0) {
-        let per = |us: u64| us as f64 / 1e3 / frames;
-        let n = |c: u64| c as f64 / frames;
-        let all: u64 = timed.iter().map(|t| t[1]).sum();
-        let lists: u64 = timed.iter().map(|t| t[0]).sum();
-        let [prelude, title, steps, compare, other] = timed;
-        tracing::info!(
-            "  the card's time by list (timing run), per frame, from sending to the signal: {:.1} ms in {:.0} lists; the \
-             title's {:.1} ms in {:.0} (their noted commands {:.1}, the rest {:.1}: what of ours is recorded among them, \
-             barriers, and the sending); preludes {:.1} ms in {:.0} (refreshes of copies); steps on the card {:.1} ms in \
-             {:.0}; compares of copies in the card's memory {:.1} ms in {:.0}; others of ours {:.1} ms in {:.0}; the least \
-             a list took {:.0} us ({:.1} ms a frame at that for every list)",
-            per(all),
-            n(lists),
-            per(title[1]),
-            n(title[0]),
-            per(title[2]),
-            per(title[1].saturating_sub(title[2])),
-            per(prelude[1]),
-            n(prelude[0]),
-            per(steps[1]),
-            n(steps[0]),
-            per(compare[1]),
-            n(compare[0]),
-            per(other[1]),
-            n(other[0]),
-            if least == u64::MAX { 0 } else { least },
-            if least == u64::MAX { 0.0 } else { per(least * lists) },
-        );
-    }
-    let by = COMMANDS_BY_WORK.lock().unwrap_or_else(|e| e.into_inner()).take();
-    let mut by: Vec<_> = by.into_iter().flatten().collect();
-    by.sort_by_key(|&(_, (_, us, _))| std::cmp::Reverse(us));
-    // All of them together, and by their first word: the forty lines below
-    // are the heaviest only (100 of 226 ms waited in run 102), and what the
-    // commands do not account for is the layer's own lists (the card
-    // copies' passes, preludes) and the waits themselves.
-    if !by.is_empty() {
-        let mut kinds: Vec<(String, u64, u64)> = Vec::new();
-        for (what, (n, us, _)) in &by {
-            let word = what.split(' ').next().unwrap_or("").to_owned();
-            match kinds.iter_mut().find(|k| k.0 == word) {
-                Some(k) => (k.1, k.2) = (k.1 + n, k.2 + us),
-                None => kinds.push((word, *n, *us)),
-            }
-        }
-        kinds.sort_by_key(|k| std::cmp::Reverse(k.2));
-        let all: u64 = kinds.iter().map(|k| k.2).sum();
-        let text: Vec<String> =
-            kinds.iter().map(|(word, n, us)| format!("{word} {:.1} ms in {:.0}", *us as f64 / 1e3 / frames, *n as f64 / frames)).collect();
-        tracing::info!(
-            "  the card's time by command (timing run), all {} kinds together: {:.1} ms a frame; by first word: {}",
-            by.len(),
-            all as f64 / 1e3 / frames,
-            text.join(", ")
-        );
-    }
-    for (what, (n, us, longest)) in by.into_iter().take(40) {
-        tracing::info!(
-            "  the card's time by command (timing run): {:.2} ms a frame in {:.1} commands a frame, the longest {:.2} ms: {what}",
-            us as f64 / 1e3 / frames,
-            n as f64 / frames,
-            longest as f64 / 1e3
-        );
-    }
     tracing::info!(
-        "  waits for every earlier shader write, per frame: {:.0} for the title's barrier groups, {:.0} \
-         for its barriers on buffers; {:.0} indirect commands bounded (a dispatch of ours between two \
-         such waits each); barrier experiment {}",
-        c[C::WaitsForGroups as usize],
-        c[C::WaitsForBuffers as usize],
-        c[C::IndirectBounded as usize],
-        barrier_test()
+        target: "stats",
+        group_waits = crate::two(c[C::WaitsForGroups as usize]),
+        buffer_waits = crate::two(c[C::WaitsForBuffers as usize]),
+        indirect_bounded = crate::two(c[C::IndirectBounded as usize]),
+        "shader_waits"
     );
-    // What is compared after submissions, largest first, and how much of
-    // it shaders had written.
-    let compared = COMPARED.lock().unwrap_or_else(|e| e.into_inner()).take();
-    let mut compared: Vec<_> = compared.into_iter().flatten().collect();
-    compared.sort_by_key(|&((_, len), (n, _))| std::cmp::Reverse(len as u64 * n));
-    tracing::info!("  compared after submissions: {} ranges; the largest follow", compared.len());
-    for ((src, len), (n, written)) in compared.into_iter().take(8) {
-        tracing::info!(
-            "  compared {src:#x}+{len:#x}: {:.1}x/frame, {:.2} MB/frame, {:.3} MB/frame of it written back",
-            n as f64 / frames,
-            (len as u64 * n) as f64 / 1e6 / frames,
-            written as f64 / 1e6 / frames
-        );
-    }
     let mut submitters = std::mem::take(&mut *SUBMITTERS.lock().unwrap_or_else(|e| e.into_inner()));
     submitters.sort_by_key(|s| std::cmp::Reverse(s.1.submissions));
     for (id, s) in submitters.into_iter().take(4) {
@@ -1546,9 +1366,20 @@ pub(crate) fn log(frames: f64) {
     let busiest: Vec<String> = recorders
         .iter()
         .take(6)
-        .map(|r| format!("thread {} {:.0} ms in {:.0} calls", r.0, r.1 as f64 / 1e6 / frames, r.2 as f64 / frames))
+        .map(|r| {
+            format!(
+                "thread {} {:.0} ms in {:.0} calls",
+                r.0,
+                r.1 as f64 / 1e6 / frames,
+                r.2 as f64 / frames
+            )
+        })
         .collect();
-    tracing::info!("  list calls by thread: {} threads; {}", recorders.len(), busiest.join(", "));
+    tracing::info!(
+        "  list calls by thread: {} threads; {}",
+        recorders.len(),
+        busiest.join(", ")
+    );
     log_memory();
     #[cfg(feature = "diagnostics")]
     crate::watch::alone_line(frames);
@@ -1563,13 +1394,22 @@ pub(crate) fn log(frames: f64) {
     static KINDS: Mutex<Option<HashMap<usize, u32>>> = Mutex::new(None);
     for ((src, len), (n, bytes, us, _)) in ranges.into_iter().take(10) {
         use windows_sys::Win32::System::Memory::{MEMORY_BASIC_INFORMATION, VirtualQuery};
-        let known = KINDS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).get(&src).copied();
+        let known = KINDS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_or_insert_with(HashMap::new)
+            .get(&src)
+            .copied();
         let kind = known.unwrap_or_else(|| {
             // SAFETY: plain data filled in by the query.
             let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
             // SAFETY: a valid out pointer of the right size.
             unsafe { VirtualQuery(src as *const _, &mut info, size_of_val(&info)) };
-            KINDS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(src, info.Type);
+            KINDS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get_or_insert_with(HashMap::new)
+                .insert(src, info.Type);
             info.Type
         });
         tracing::info!(

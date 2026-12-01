@@ -21,11 +21,11 @@
 //! its end (run textures-d2, the first after a new translation; Belobug
 //! 18e57db8 found the same).
 
+use crate::clock::Instant;
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
-use crate::clock::Instant;
 
 use super::Shader;
 use super::host::{GraphicsState, HostPipeline};
@@ -59,7 +59,13 @@ impl Pending {
             key.update(s.stage.as_bytes());
             key.update(s.hash.as_bytes());
         }
-        key.update(graphics.as_ref().map(|g| g.describe()).unwrap_or_default().as_bytes());
+        key.update(
+            graphics
+                .as_ref()
+                .map(|g| g.describe())
+                .unwrap_or_default()
+                .as_bytes(),
+        );
         Pending {
             screen: graphics.as_ref().is_some_and(|g| g.screen_pass()),
             shaders,
@@ -70,6 +76,13 @@ impl Pending {
             key: key.finalize().to_hex()[..32].to_owned(),
             used: AtomicBool::new(false),
         }
+    }
+
+    pub(crate) fn without_host() -> Pending {
+        let p = Pending::new(Vec::new(), None);
+        let _ = p.made.set(None);
+        p.used.store(true, Ordering::Relaxed);
+        p
     }
 
     pub(super) fn key(&self) -> &str {
@@ -88,7 +101,9 @@ impl Pending {
             } else {
                 let _building = crate::timeline::span("pipeline: build a host pipeline");
                 let began = Instant::now();
-                let made = super::prepared::restoring(&self.key, || HostPipeline::new(&self.shaders, self.graphics.as_deref()));
+                let made = super::prepared::restoring(&self.key, || {
+                    HostPipeline::new(&self.shaders, self.graphics.as_deref())
+                });
                 super::library::note_time(&self.key, began.elapsed().as_millis() as u64);
                 made
             };
@@ -104,18 +119,14 @@ impl Pending {
 /// crashes on.
 static SKIPPED_BAD: AtomicU64 = AtomicU64::new(0);
 
-/// The keys of the pipelines the driver's compiler crashed on
-/// (`warm-bad.txt` beside the pipeline library, one key to a line, then
-/// anything; `#` begins a comment), loaded on first use. `VICTORY_WARM_BAD=0`
-/// leaves the file unread.
+/// The keys of the pipelines the driver's compiler crashed on (`warm-bad.txt`
+/// beside the pipeline library, one key to a line, then anything; `#` begins a
+/// comment), loaded on first use.
 static BAD_KEYS: Mutex<Option<std::collections::HashSet<String>>> = Mutex::new(None);
 
 fn bad_keys<R>(f: impl FnOnce(&mut std::collections::HashSet<String>) -> R) -> R {
     let mut keys = BAD_KEYS.lock().unwrap_or_else(|e| e.into_inner());
     let keys = keys.get_or_insert_with(|| {
-        if super::prepared::enabled() || std::env::var_os("VICTORY_WARM_BAD").is_some_and(|v| v == "0") {
-            return Default::default();
-        }
         let listed = super::library::folder()
             .and_then(|d| std::fs::read_to_string(d.join("warm-bad.txt")).ok())
             .unwrap_or_default();
@@ -131,13 +142,6 @@ fn bad_keys<R>(f: impl FnOnce(&mut std::collections::HashSet<String>) -> R) -> R
 
 fn is_bad_key(key: &str) -> bool {
     bad_keys(|keys| keys.contains(key))
-}
-
-/// Whether the driver's compiler crashes are caught
-/// (`VICTORY_COMPILER_GUARD=0`: not).
-fn guard_on() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_COMPILER_GUARD").is_none_or(|v| v != "0"))
 }
 
 /// Worker threads that can be told apart by the guard, over the run.
@@ -167,7 +171,7 @@ struct Compile {
 
 impl Compile {
     fn begin(slot: usize, p: &Arc<Pending>, screens_only: bool) -> Compile {
-        if slot < MAX_SLOTS && guard_on() {
+        if slot < MAX_SLOTS {
             let mut jobs = ACTIVE_JOBS.lock().unwrap_or_else(|e| e.into_inner());
             if jobs.len() < MAX_SLOTS {
                 jobs.resize(MAX_SLOTS, None);
@@ -202,9 +206,6 @@ fn guard_start() {
     use windows_sys::Win32::System::Diagnostics::Debug::AddVectoredExceptionHandler;
     use windows_sys::Win32::System::Threading::CreateEventW;
     static ONCE: std::sync::Once = std::sync::Once::new();
-    if !guard_on() {
-        return;
-    }
     ONCE.call_once(|| {
         // SAFETY: an unnamed auto-reset event, no security attributes.
         let event = unsafe { CreateEventW(std::ptr::null(), 0, 0, std::ptr::null()) };
@@ -222,7 +223,7 @@ fn guard_start() {
         unsafe {
             AddVectoredExceptionHandler(1, Some(compiler_crashed));
         }
-        tracing::info!("the driver's compiler crashing on a worker is caught (VICTORY_COMPILER_GUARD=0: not)");
+        tracing::info!("the driver's compiler crashing on a worker is caught");
     });
 }
 
@@ -236,7 +237,10 @@ unsafe extern "system" fn compiler_crashed(
     const CONTINUE_SEARCH: i32 = 0;
     // SAFETY: the system passes a live record.
     let record = unsafe { &*(*info).ExceptionRecord };
-    if record.ExceptionCode != ACCESS_VIOLATION || record.NumberParameters < 2 || record.ExceptionInformation[1] >= 0x10000 {
+    if record.ExceptionCode != ACCESS_VIOLATION
+        || record.NumberParameters < 2
+        || record.ExceptionInformation[1] >= 0x10000
+    {
         return CONTINUE_SEARCH;
     }
     if !COMPILING.try_with(|c| c.get()).unwrap_or(false) {
@@ -297,7 +301,10 @@ fn lost(slot: usize) {
     let known = bad_keys(|keys| !keys.insert(p.key.clone()));
     if !known && let Some(dir) = super::library::folder() {
         use std::io::Write;
-        let file = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("warm-bad.txt"));
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.join("warm-bad.txt"));
         if let Ok(mut f) = file {
             let _ = writeln!(f, "{} ended the compiler in a run: {:?}", p.key, p.shaders);
         }
@@ -355,25 +362,13 @@ static DONE: (Mutex<()>, Condvar) = (Mutex::new(()), Condvar::new());
 
 /// Waiting allowed per title frame, over all threads.
 fn wait_budget() -> Duration {
-    static BUDGET: OnceLock<Duration> = OnceLock::new();
-    *BUDGET.get_or_init(|| {
-        let millis = std::env::var("VICTORY_PIPELINE_WAIT_MS")
-            .ok()
-            .and_then(|value| value.trim().parse::<u64>().ok())
-            .unwrap_or(500);
-        tracing::info!(millis, "host pipeline wait budget per frame");
-        Duration::from_millis(millis)
-    })
+    std::time::Duration::from_millis(500)
 }
 
-/// As [`wait_budget`], for passes over the screen (`VICTORY_SCREEN_WAIT_MS`,
-/// 10 s; 0: like the others). Below the title's 30 s watchdog.
+/// As [`wait_budget`], for passes over the screen. Below the title's 30 s
+/// watchdog.
 fn screen_budget() -> Duration {
-    static BUDGET: OnceLock<Duration> = OnceLock::new();
-    *BUDGET.get_or_init(|| {
-        let millis = std::env::var("VICTORY_SCREEN_WAIT_MS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(10_000);
-        Duration::from_millis(millis)
-    })
+    std::time::Duration::from_millis(10000)
 }
 
 /// Whether passes over the screen go before the others.
@@ -397,12 +392,15 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
     if !p.used.load(Ordering::Relaxed) && !p.used.swap(true, Ordering::Relaxed) {
         #[cfg(feature = "diagnostics")]
         {
-            use crate::copystat::{add, C};
-            add(match p.made.get() {
-                Some(Some(_)) => C::FirstReady,
-                Some(None) => C::FirstRefused,
-                None => C::FirstPending,
-            }, 1);
+            use crate::copystat::{C, add};
+            add(
+                match p.made.get() {
+                    Some(Some(_)) => C::FirstReady,
+                    Some(None) => C::FirstRefused,
+                    None => C::FirstPending,
+                },
+                1,
+            );
         }
         super::library::note_used(&p.key);
     }
@@ -416,24 +414,17 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
 /// Makes `p` on this thread if it is not made yet (waiting for a worker
 /// that is making it); whether it has a host pipeline.
 pub(crate) fn now(p: &Arc<Pending>) -> bool {
-    if one_compiler() {
-        start(p, REQUESTED);
-        join(p, Duration::from_secs(8));
-    } else {
-        p.make();
-    }
+    start(p, REQUESTED);
+    join(p, Duration::from_secs(8));
     p.made.get().is_some_and(|made| made.is_some())
-}
-
-fn one_compiler() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| super::prepared::enabled() || crate::switch::on("VICTORY_PSO_SINGLE_FLIGHT"))
 }
 
 fn join(p: &Pending, budget: Duration) {
     let (lock, done) = &DONE;
     let held = lock.lock().unwrap_or_else(|e| e.into_inner());
-    let _ = done.wait_timeout_while(held, budget, |_| p.made.get().is_none()).unwrap_or_else(|e| e.into_inner());
+    let _ = done
+        .wait_timeout_while(held, budget, |_| p.made.get().is_none())
+        .unwrap_or_else(|e| e.into_inner());
 }
 
 pub(crate) fn ready_for_dispatch(p: &Arc<Pending>) -> Option<&HostPipeline> {
@@ -458,14 +449,12 @@ pub(crate) fn ready_for_dispatch(p: &Arc<Pending>) -> Option<&HostPipeline> {
             }
         };
         let left = MOST.saturating_sub(began.duration_since(first));
-        if left.is_zero() { return None; }
+        if left.is_zero() {
+            return None;
+        }
         left
     };
-    if one_compiler() {
-        join(p, left);
-    } else {
-        p.make();
-    }
+    join(p, left);
     let took = began.elapsed();
     let n = WAITED.fetch_add(1, Ordering::Relaxed) + 1;
     if n <= 64 || n.is_power_of_two() {
@@ -483,19 +472,11 @@ pub(crate) fn ready_for_dispatch(p: &Arc<Pending>) -> Option<&HostPipeline> {
 /// At the title's creation of a pipeline: starts it at once if an earlier
 /// run drew with it (during loading, so the world's first frames find it).
 pub(crate) fn early(p: &Arc<Pending>, compute: bool) {
-    static READY_COMPUTE: OnceLock<bool> = OnceLock::new();
-    let prepare = compute && super::prepared::enabled()
-        && *READY_COMPUTE.get_or_init(|| crate::switch::on("VICTORY_READY_COMPUTE"));
+    let prepare = compute;
     if !p.shaders.is_empty() && (super::library::wanted_early(&p.key) || prepare) {
         super::library::EARLY.fetch_add(1, Ordering::Relaxed);
         start(p, EARLY);
     }
-}
-
-/// On by default; `VICTORY_PIPELINE_WAIT_SHARED=0` counts as before.
-fn shared_budget() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_PIPELINE_WAIT_SHARED").is_none_or(|v| v != "0"))
 }
 
 struct Waited {
@@ -517,19 +498,25 @@ impl Waited {
 /// Waits for `p` while frame `frame` has budget left.
 fn wait(p: &Pending, frame: u64) {
     let screen = p.screen && screens_first();
-    let budget = if screen { screen_budget() } else { wait_budget() };
+    let budget = if screen {
+        screen_budget()
+    } else {
+        wait_budget()
+    };
     if budget.is_zero() {
         return;
-    }
-    if !shared_budget() {
-        return wait_alone(p, frame, budget, screen);
     }
     static WAITED: [Mutex<Option<Waited>>; 2] = [const { Mutex::new(None) }; 2];
     let waited_of = &WAITED[usize::from(screen)];
     let started = Instant::now();
     {
         let mut waited = waited_of.lock().unwrap_or_else(|e| e.into_inner());
-        let waited = waited.get_or_insert(Waited { frame, spent: Duration::ZERO, waiting: 0, since: started });
+        let waited = waited.get_or_insert(Waited {
+            frame,
+            spent: Duration::ZERO,
+            waiting: 0,
+            since: started,
+        });
         waited.count(started);
         if waited.frame != frame {
             waited.frame = frame;
@@ -553,7 +540,10 @@ fn wait(p: &Pending, frame: u64) {
         if left.is_zero() {
             break;
         }
-        held = done.wait_timeout(held, left.min(Duration::from_millis(2))).unwrap_or_else(|e| e.into_inner()).0;
+        held = done
+            .wait_timeout(held, left.min(Duration::from_millis(2)))
+            .unwrap_or_else(|e| e.into_inner())
+            .0;
     }
     drop(held);
     {
@@ -569,48 +559,11 @@ fn wait(p: &Pending, frame: u64) {
             ms = stood.as_millis() as u64,
             made = p.made.get().is_some(),
             shaders = ?p.shaders,
-            "a pass over the screen was waited for (VICTORY_SCREEN_WAIT_MS=0: dropped past half a second a frame)"
+            "a pass over the screen was waited for"
         );
     }
     #[cfg(feature = "diagnostics")]
     crate::copystat::add(crate::copystat::C::PipelineWaitUs, stood.as_micros() as u64);
-}
-
-fn wait_alone(p: &Pending, frame: u64, budget: Duration, screen: bool) {
-    static SPENT: [Mutex<(u64, Duration)>; 2] = [const { Mutex::new((u64::MAX, Duration::ZERO)) }; 2];
-    let spent_of = &SPENT[usize::from(screen)];
-    let left = {
-        let mut spent = spent_of.lock().unwrap_or_else(|e| e.into_inner());
-        if spent.0 != frame {
-            *spent = (frame, Duration::ZERO);
-        }
-        budget.saturating_sub(spent.1)
-    };
-    if left.is_zero() {
-        return;
-    }
-    let waiting = crate::timeline::span("pipeline: first use waits for a host pipeline");
-    let started = Instant::now();
-    let (lock, done) = &DONE;
-    let mut held = lock.lock().unwrap_or_else(|e| e.into_inner());
-    while p.made.get().is_none() {
-        let rest = left.saturating_sub(started.elapsed());
-        if rest.is_zero() {
-            break;
-        }
-        held = done.wait_timeout(held, rest).unwrap_or_else(|e| e.into_inner()).0;
-    }
-    drop(held);
-    let waited = started.elapsed().min(left);
-    waiting.end();
-    {
-        let mut spent = spent_of.lock().unwrap_or_else(|e| e.into_inner());
-        if spent.0 == frame {
-            spent.1 += waited;
-        }
-    }
-    #[cfg(feature = "diagnostics")]
-    crate::copystat::add(crate::copystat::C::PipelineWaitUs, started.elapsed().as_micros() as u64);
 }
 
 const NOT_QUEUED: u8 = 0;
@@ -625,17 +578,7 @@ const MAKING: u8 = 3;
 /// through the whole of the title's loading, 97 pipelines made in 20 s, and
 /// the first minute and a half of the world ran at 0.5 to 1.6 s a frame,
 /// dropping up to 2,900 draws a frame (run shaders-1).
-/// `VICTORY_PIPELINE_SLOW=0`: in the order the title creates them, as before.
-fn slow_limit() -> usize {
-    static LIMIT: OnceLock<usize> = OnceLock::new();
-    *LIMIT.get_or_init(|| {
-        if std::env::var_os("VICTORY_PIPELINE_SLOW").is_some_and(|v| v == "0") {
-            usize::MAX
-        } else {
-            (worker_count(None, std::thread::available_parallelism().map_or(2, |n| n.get())) / 4).max(1)
-        }
-    })
-}
+const SLOW_LIMIT: usize = 4;
 
 struct Ahead {
     entries: BTreeMap<(u32, u64), Arc<Pending>>,
@@ -643,19 +586,30 @@ struct Ahead {
 }
 
 impl Ahead {
-    const fn new() -> Self { Self { entries: BTreeMap::new(), seq: 0 } }
+    const fn new() -> Self {
+        Self {
+            entries: BTreeMap::new(),
+            seq: 0,
+        }
+    }
 
     fn push(&mut self, p: &Arc<Pending>) {
-        self.entries.insert((super::library::rank(&p.key), self.seq), p.clone());
+        self.entries
+            .insert((super::library::rank(&p.key), self.seq), p.clone());
         self.seq += 1;
     }
 
     fn next_key(&mut self, position: u32) -> Option<(u32, u64)> {
         loop {
-            let next = self.entries.range((position, 0)..(u32::MAX, 0)).next()
+            let next = self
+                .entries
+                .range((position, 0)..(u32::MAX, 0))
+                .next()
                 .or_else(|| self.entries.first_key_value())?;
             let key = *next.0;
-            if next.1.queue_state.load(Ordering::Relaxed) == EARLY { return Some(key); }
+            if next.1.queue_state.load(Ordering::Relaxed) == EARLY {
+                return Some(key);
+            }
             self.entries.remove(&key);
         }
     }
@@ -667,7 +621,7 @@ struct Queue {
     screen: VecDeque<Arc<Pending>>,
     early: Ahead,
     /// Those of the early ones known to take long, and how many of them are
-    /// being made ([`slow_limit`]).
+    /// being made ([`SLOW_LIMIT`]).
     slow: Ahead,
     slow_now: usize,
     requested: VecDeque<Arc<Pending>>,
@@ -687,7 +641,7 @@ impl Queue {
     /// Queues an unrequested pipeline or promotes one queued at creation.
     /// Returns whether it is new to the queue, or `None` if nothing changed.
     fn push(&mut self, p: &Arc<Pending>, priority: u8) -> Option<bool> {
-        self.push_as(p, priority, slow_limit() != usize::MAX && super::library::slow(&p.key))
+        self.push_as(p, priority, super::library::slow(&p.key))
     }
 
     fn push_as(&mut self, p: &Arc<Pending>, priority: u8, slow: bool) -> Option<bool> {
@@ -714,9 +668,13 @@ impl Queue {
             p = self.requested.pop_front().or_else(|| {
                 let pos = super::library::position();
                 let quick = self.early.next_key(pos);
-                let slow = (self.slow_now < slow_limit).then(|| self.slow.next_key(pos)).flatten();
+                let slow = (self.slow_now < slow_limit)
+                    .then(|| self.slow.next_key(pos))
+                    .flatten();
                 let priority = |k: (u32, u64)| (k.0 == u32::MAX, k.0 < pos, k.0);
-                if let Some(k) = slow && quick.is_none_or(|q| priority(k) < priority(q)) {
+                if let Some(k) = slow
+                    && quick.is_none_or(|q| priority(k) < priority(q))
+                {
                     let p = self.slow.entries.remove(&k)?;
                     p.was_slow.store(true, Ordering::Relaxed);
                     self.slow_now += 1;
@@ -750,7 +708,10 @@ fn start(p: &Arc<Pending>, priority: u8) {
     let mut queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(new) = queue.push(p, priority) {
         if new {
-            PEAK.fetch_max(WAITING.fetch_add(1, Ordering::Relaxed) + 1, Ordering::Relaxed);
+            PEAK.fetch_max(
+                WAITING.fetch_add(1, Ordering::Relaxed) + 1,
+                Ordering::Relaxed,
+            );
         }
         // (One woken could be a worker that takes passes over the screen
         // alone: it would leave the pipeline to nobody.)
@@ -764,21 +725,18 @@ const SCREEN_WORKERS: usize = 2;
 fn next(screens_only: bool) -> Arc<Pending> {
     let mut queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
     loop {
-        if let Some(p) = queue.pop(screens_only, slow_limit()) {
+        if let Some(p) = queue.pop(screens_only, SLOW_LIMIT) {
             return p;
         }
         queue = AVAILABLE.wait(queue).unwrap_or_else(|e| e.into_inner());
     }
 }
 
-/// How many workers make pipelines: `asked` (`VICTORY_PIPELINE_WORKERS`, 1 to
-/// 64), else two thirds of the logical processors, 2 to 16. They run below the
-/// title's own threads, and a cold cache queues hundreds at once.
-fn worker_count(asked: Option<usize>, processors: usize) -> usize {
-    match asked {
-        Some(n) => n.clamp(1, 64),
-        None => (processors * 2 / 3).clamp(2, 16),
-    }
+/// How many workers make pipelines: `asked`, else two thirds of the logical
+/// processors, 2 to 16. They run below the title's own threads, and a cold
+/// cache queues hundreds at once.
+fn worker_count(processors: usize) -> usize {
+    (processors * 2 / 3).clamp(2, 16)
 }
 
 /// Starts the workers ([`worker_count`]) on first use.
@@ -786,12 +744,7 @@ fn workers() -> bool {
     static RUNNING: OnceLock<bool> = OnceLock::new();
     *RUNNING.get_or_init(|| {
         let mut running = false;
-        let workers = worker_count(
-            std::env::var("VICTORY_PIPELINE_WORKERS")
-                .ok()
-                .and_then(|v| v.trim().parse().ok()),
-            std::thread::available_parallelism().map_or(2, |n| n.get()),
-        );
+        let workers = worker_count(std::thread::available_parallelism().map_or(2, |n| n.get()));
         tracing::info!(workers, "pipeline workers");
         let screens = if screens_first() { SCREEN_WORKERS } else { 0 };
         guard_start();
@@ -810,16 +763,20 @@ fn spawn_worker(screens_only: bool) -> bool {
     let slot = NEXT_SLOT.fetch_add(1, Ordering::Relaxed);
     let spawned = std::thread::Builder::new()
         .name(format!("victory-pipelines-{slot}"))
+        .stack_size(8 << 20)
         .spawn(move || {
             WORKER_SLOT.set(slot);
             // Below the title's own threads (loading, recording),
-            // and the streaming one, which is below normal itself
-            // (`VICTORY_PIPELINE_LOWEST=0`: level with it, as before).
-            let lowest = !screens_only && std::env::var_os("VICTORY_PIPELINE_LOWEST").is_none_or(|v| v != "0");
+            // and the streaming one, which is below normal itself.
+            let lowest = !screens_only;
             // SAFETY: a plain call on our own thread.
             unsafe {
                 use windows::Win32::System::Threading::*;
-                let priority = if lowest { THREAD_PRIORITY_LOWEST } else { THREAD_PRIORITY_BELOW_NORMAL };
+                let priority = if lowest {
+                    THREAD_PRIORITY_LOWEST
+                } else {
+                    THREAD_PRIORITY_BELOW_NORMAL
+                };
                 let _ = SetThreadPriority(GetCurrentThread(), priority);
             }
             loop {
@@ -873,12 +830,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn worker_count_follows_the_processors_and_the_switch() {
-        assert_eq!(worker_count(None, 1), 2);
-        assert_eq!(worker_count(None, 24), 16);
-        assert_eq!(worker_count(None, 64), 16);
-        assert_eq!(worker_count(Some(0), 24), 1);
-        assert_eq!(worker_count(Some(20), 24), 20);
+    fn worker_count_follows_the_processors() {
+        assert_eq!(worker_count(1), 2);
+        assert_eq!(worker_count(24), 16);
+        assert_eq!(worker_count(64), 16);
     }
 
     /// A first use queues the pipeline and, within the budget, gets the

@@ -182,17 +182,15 @@ impl Demand {
         let Some(handle) = table.checked_add(u64::from(TABLE_OFFSET)) else {
             return;
         };
-        if heap.index(handle).is_none_or(|slot| heap.handle(slot) != Some(handle)) {
+        if heap
+            .index(handle)
+            .is_none_or(|slot| heap.handle(slot) != Some(handle))
+        {
             return;
         }
-        let records = crate::records::on();
-        let Some(actual) = bound
-            .checked_add(TABLE_OFFSET)
-            .filter(|at| records || at % 32 == 0)
-            .map(|at| at / 32)
-        else {
+        if bound.checked_add(TABLE_OFFSET).is_none() {
             return;
-        };
+        }
         let stamp = host.material_stamp();
         let Some(view @ View::Placed(false, ..)) = descriptor::checked_view(handle) else {
             return;
@@ -201,11 +199,7 @@ impl Demand {
             return;
         };
         let bytes = fields.last().copied().unwrap_or(STRIDE) + 4;
-        if bytes > STRIDE
-            || offset % 4 != 0
-            || u64::from(offset) + u64::from(bytes) > len
-            || !records && host.shows(actual, &source.buffer) != Some(true)
-        {
+        if bytes > STRIDE || offset % 4 != 0 || u64::from(offset) + u64::from(bytes) > len {
             return;
         }
         let Some(at) = start.checked_add(u64::from(offset)) else {
@@ -218,7 +212,7 @@ impl Demand {
         let Some(sample) = Sample::reserve() else {
             return;
         };
-        let count = if records { heap.count() } else { host.count() };
+        let count = heap.count();
         let start = heap.start;
         let ready = Arc::downgrade(&self.ready);
         let done = AtomicBool::new(false);
@@ -240,9 +234,10 @@ impl Demand {
             let Some(mut slots) = sample.indices(bytes as usize, fields, count) else {
                 return;
             };
-            if records {
-                slots = slots.into_iter().filter_map(|slot| crate::records::slot_at(start + u64::from(slot) * 32)).collect();
-            }
+            slots = slots
+                .into_iter()
+                .filter_map(|slot| crate::records::slot_at(start + u64::from(slot) * 32))
+                .collect();
             let mut ready = ready.lock().unwrap_or_else(|e| e.into_inner());
             if !slots.is_empty() && ready.len() < 32 {
                 static READ: AtomicU64 = AtomicU64::new(0);
@@ -270,7 +265,9 @@ impl Demand {
             std::mem::take(&mut *self.ready.lock().unwrap_or_else(|e| e.into_inner()));
         let mut wanted = Vec::new();
         for obs in observations {
-            if frame.abs_diff(obs.frame) > MAX_AGE || descriptor::checked_view(obs.source).as_ref() != Some(&obs.view) {
+            if frame.abs_diff(obs.frame) > MAX_AGE
+                || descriptor::checked_view(obs.source).as_ref() != Some(&obs.view)
+            {
                 continue;
             }
             for slot in obs.slots {

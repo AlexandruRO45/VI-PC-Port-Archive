@@ -11,9 +11,8 @@
 //! copies ([`crate::shadow`]) and lives as long as the process: the directory
 //! of memory by address ([`crate::memory`]) keeps the copy it found at an
 //! address for good, so the same addresses must stay the same copy.
-//! `VICTORY_UPLOAD_LOW=0`: from the process heap, as before.
 
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 
 /// What blocks are cut on: a page of the directory of memory by address.
 const BLOCK: usize = 64 << 10;
@@ -24,23 +23,15 @@ struct Arena {
     at: usize,
     /// Per block whether it is handed out.
     taken: Vec<bool>,
+    /// Per block whether a request's memory starts there.
+    first: Vec<bool>,
 }
 
 static ARENAS: Mutex<Vec<Arena>> = Mutex::new(Vec::new());
 
-/// Upload memory of one request, zeroed, given back when dropped.
-pub(crate) struct Upload(Kind);
-
-enum Kind {
-    /// Address, bytes.
-    Low(usize, usize),
-    Heap(Vec<u8>),
-}
-
-fn low() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_UPLOAD_LOW").is_none_or(|v| v != "0"))
-}
+/// Upload memory of one request, zeroed, given back when dropped: its
+/// address and bytes.
+pub(crate) struct Upload(usize, usize);
 
 /// The first place of `n` free blocks side by side.
 fn gap(taken: &[bool], n: usize) -> Option<usize> {
@@ -59,8 +50,8 @@ fn gap(taken: &[bool], n: usize) -> Option<usize> {
 /// pools are (copies then take only written pages).
 pub(crate) fn reserve(len: usize) -> Option<usize> {
     use windows_sys::Win32::System::Memory::{
-        MEM_ADDRESS_REQUIREMENTS, MEM_COMMIT, MEM_EXTENDED_PARAMETER, MEM_RESERVE, MemExtendedParameterAddressRequirements,
-        PAGE_READWRITE, VirtualAlloc2,
+        MEM_ADDRESS_REQUIREMENTS, MEM_COMMIT, MEM_EXTENDED_PARAMETER, MEM_RESERVE,
+        MemExtendedParameterAddressRequirements, PAGE_READWRITE, VirtualAlloc2,
     };
     const MEM_WRITE_WATCH: u32 = 0x20_0000;
     let mut requirements = MEM_ADDRESS_REQUIREMENTS {
@@ -89,58 +80,78 @@ pub(crate) fn reserve(len: usize) -> Option<usize> {
 
 impl Upload {
     pub(crate) fn new(len: usize) -> Option<Upload> {
-        if !low() {
-            return Some(Upload(Kind::Heap(vec![0; len])));
-        }
         let n = len.max(1).div_ceil(BLOCK);
         let mut arenas = ARENAS.lock().unwrap_or_else(|e| e.into_inner());
-        let found = arenas.iter().enumerate().find_map(|(a, arena)| Some((a, gap(&arena.taken, n)?)));
+        let found = arenas
+            .iter()
+            .enumerate()
+            .find_map(|(a, arena)| Some((a, gap(&arena.taken, n)?)));
         let (a, first) = match found {
             Some(place) => place,
             None => {
                 let blocks = n.max(ARENA / BLOCK);
                 let at = reserve(blocks * BLOCK)?;
                 crate::shadow::register(at, at as u64, (blocks * BLOCK) as u64);
-                tracing::info!(at = format_args!("{at:#x}"), bytes = blocks * BLOCK, "memory for lists' uploads, where shaders reach it by address");
-                arenas.push(Arena { at, taken: vec![false; blocks] });
+                tracing::info!(
+                    at = format_args!("{at:#x}"),
+                    bytes = blocks * BLOCK,
+                    "memory for lists' uploads, where shaders reach it by address"
+                );
+                arenas.push(Arena {
+                    at,
+                    taken: vec![false; blocks],
+                    first: vec![false; blocks],
+                });
                 (arenas.len() - 1, 0)
             }
         };
         let arena = &mut arenas[a];
         arena.taken[first..first + n].fill(true);
+        arena.first[first..first + n].fill(false);
+        arena.first[first] = true;
         let at = arena.at + first * BLOCK;
         // SAFETY: the blocks are the arena's and nobody else's now.
         unsafe { std::ptr::write_bytes(at as *mut u8, 0, len) };
-        Some(Upload(Kind::Low(at, len)))
+        Some(Upload(at, len))
     }
 
     pub(crate) fn start(&mut self) -> *mut u8 {
-        match &mut self.0 {
-            Kind::Low(at, _) => *at as *mut u8,
-            Kind::Heap(block) => block.as_mut_ptr(),
-        }
+        self.0 as *mut u8
     }
 }
 
 impl Drop for Upload {
     fn drop(&mut self) {
-        let Kind::Low(at, len) = self.0 else { return };
+        let (at, len) = (self.0, self.1);
         let mut arenas = ARENAS.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(arena) = arenas.iter_mut().find(|a| (a.at..a.at + a.taken.len() * BLOCK).contains(&at)) {
+        if let Some(arena) = arenas
+            .iter_mut()
+            .find(|a| (a.at..a.at + a.taken.len() * BLOCK).contains(&at))
+        {
             let first = (at - arena.at) / BLOCK;
             arena.taken[first..first + len.max(1).div_ceil(BLOCK)].fill(false);
         }
     }
 }
 
-/// The block handed out that holds `address`: its start and bytes (whole
+/// Of the request's memory that holds `address`, what lies from its block
+/// on: the block's start and the bytes to the end of that memory (whole
 /// [`BLOCK`]s).
 pub(crate) fn block(address: usize) -> Option<(usize, usize)> {
     let arenas = ARENAS.lock().unwrap_or_else(|e| e.into_inner());
-    let arena = arenas.iter().find(|a| (a.at..a.at + a.taken.len() * BLOCK).contains(&address))?;
+    let arena = arenas
+        .iter()
+        .find(|a| (a.at..a.at + a.taken.len() * BLOCK).contains(&address))?;
     let first = (address - arena.at) / BLOCK;
-    let n = arena.taken[first..].iter().take_while(|t| **t).count();
-    (n > 0).then_some((arena.at + first * BLOCK, n * BLOCK))
+    if !arena.taken[first] {
+        return None;
+    }
+    let n = 1 + arena.taken[first + 1..]
+        .iter()
+        .zip(&arena.first[first + 1..])
+        .take_while(|(taken, first)| **taken && !**first)
+        .count();
+    Some((arena.at + first * BLOCK, n * BLOCK))
 }
 
 #[cfg(test)]
@@ -161,7 +172,11 @@ mod tests {
         // zeroed either way).
         let mut c = Upload::new(100).unwrap();
         // SAFETY: as above.
-        assert!(unsafe { std::slice::from_raw_parts(c.start(), 100) }.iter().all(|&x| x == 0));
+        assert!(
+            unsafe { std::slice::from_raw_parts(c.start(), 100) }
+                .iter()
+                .all(|&x| x == 0)
+        );
         // More than an arena.
         let mut d = Upload::new(ARENA + 1).unwrap();
         // SAFETY: the bytes were handed out.

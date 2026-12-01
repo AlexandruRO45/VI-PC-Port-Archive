@@ -77,18 +77,18 @@ mod tests {
 
     /// `Type` field of the header, a 2-bit value at bit 0.
     mod import_type {
-        pub const CODE: u16 = 0;
-        pub const DATA: u16 = 1;
-        pub const CONST: u16 = 2;
+        pub(crate) const CODE: u16 = 0;
+        pub(crate) const DATA: u16 = 1;
+        pub(crate) const CONST: u16 = 2;
     }
 
     /// `NameType` field of the header, a 3-bit value at bit 2.
     mod name_type {
-        pub const ORDINAL: u16 = 0;
-        pub const NAME: u16 = 1;
-        pub const NAME_NO_PREFIX: u16 = 2;
-        pub const NAME_UNDECORATE: u16 = 3;
-        pub const NAME_EXPORTAS: u16 = 4;
+        pub(crate) const ORDINAL: u16 = 0;
+        pub(crate) const NAME: u16 = 1;
+        pub(crate) const NAME_NO_PREFIX: u16 = 2;
+        pub(crate) const NAME_UNDECORATE: u16 = 3;
+        pub(crate) const NAME_EXPORTAS: u16 = 4;
     }
 
     /// One short-format import object: the 20-byte header followed by the

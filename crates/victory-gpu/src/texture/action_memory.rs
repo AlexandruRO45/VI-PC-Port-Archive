@@ -70,10 +70,16 @@ pub(crate) fn line() {
     );
 }
 
-
 pub(crate) fn room_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_ROOM_TIMING").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| {
+        std::env::var_os("VICTORY_ROOM_TIMING").is_some_and(|v| v == "1" || v == "sum")
+    })
+}
+
+fn room_sum() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_ROOM_TIMING").is_some_and(|v| v == "sum"))
 }
 
 pub(crate) struct Pass {
@@ -85,14 +91,27 @@ pub(crate) struct Pass {
     pub(crate) reused: u32,
     pub(crate) bake: bool,
     pub(crate) admitted: [u32; 3],
-    #[cfg(feature="diagnostics")]
-    cpu: (u64,u64),
-    ns: [u64;9],
-    calls: [u32;9],
+    #[cfg(feature = "diagnostics")]
+    cpu: (u64, u64),
+    ns: [u64; 9],
+    calls: [u32; 9],
 }
 impl Pass {
     pub(crate) fn start() -> Option<Self> {
-        room_on().then(|| Self { start: crate::clock::Instant::now(), frame: crate::frame::current(), full: false, refused: 0, due: 0, reused: 0, bake: super::BAKING.get(), admitted:[0;3], ns: [0; 9], calls:[0;9], #[cfg(feature="diagnostics")] cpu:crate::copystat::thread_times() })
+        room_on().then(|| Self {
+            start: crate::clock::Instant::now(),
+            frame: crate::frame::current(),
+            full: false,
+            refused: 0,
+            due: 0,
+            reused: 0,
+            bake: super::BAKING.get(),
+            admitted: [0; 3],
+            ns: [0; 9],
+            calls: [0; 9],
+            #[cfg(feature = "diagnostics")]
+            cpu: crate::copystat::thread_times(),
+        })
     }
 }
 /// Per-slot timings only when requested; no atomics or logging in the loop.
@@ -100,21 +119,38 @@ impl Pass {
 /// 4 compare entire source, 5 begin copy worker, 6 stage requested read,
 /// 7 update slot/after, 8 check backing range after upload.
 #[inline]
-pub(crate) fn phase<T>(pass: &mut Option<Pass>, n: usize, f: impl FnOnce()->T) -> T {
-    let Some(p)=pass.as_mut() else { return f(); };
-    let start=crate::clock::Instant::now();
-    let val=f();
-    p.ns[n]+=start.elapsed().as_nanos() as u64;
-    p.calls[n]+=1;
+pub(crate) fn phase<T>(pass: &mut Option<Pass>, n: usize, f: impl FnOnce() -> T) -> T {
+    let Some(p) = pass.as_mut() else {
+        return f();
+    };
+    let start = crate::clock::Instant::now();
+    let val = f();
+    p.ns[n] += start.elapsed().as_nanos() as u64;
+    p.calls[n] += 1;
     val
 }
 impl Drop for Pass {
     fn drop(&mut self) {
-        let us=self.start.elapsed().as_micros() as u64;
-        #[cfg(feature="diagnostics")]
-        let active_us={ let (u,k)=crate::copystat::thread_times(); (u+k).saturating_sub(self.cpu.0+self.cpu.1) };
-        #[cfg(not(feature="diagnostics"))]
-        let active_us=0u64;
+        let us = self.start.elapsed().as_micros() as u64;
+        #[cfg(feature = "diagnostics")]
+        let active_us = {
+            let (u, k) = crate::copystat::thread_times();
+            (u + k).saturating_sub(self.cpu.0 + self.cpu.1)
+        };
+        #[cfg(not(feature = "diagnostics"))]
+        let active_us = 0u64;
+        if room_sum() {
+            super::ledger::pass(
+                us,
+                active_us,
+                self.due as u64,
+                self.refused,
+                u64::from(self.reused),
+                self.ns,
+                self.calls,
+            );
+            return;
+        }
         tracing::info!(frame=self.frame, us, active_us, full=self.full, refused=self.refused, due=self.due, reused=self.reused, bake=self.bake, admitted=?self.admitted, phase_us=?self.ns.map(|ns| ns/1000), calls=?self.calls,"index pass duration");
     }
 }

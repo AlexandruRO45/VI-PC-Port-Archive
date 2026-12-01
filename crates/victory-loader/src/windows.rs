@@ -206,7 +206,7 @@ impl LoadedImage {
     }
 
     /// Address of an export, by name or ordinal.
-    pub fn export_symbol(&self, symbol: &ImportSymbol) -> Option<usize> {
+    pub(crate) fn export_symbol(&self, symbol: &ImportSymbol) -> Option<usize> {
         match symbol {
             ImportSymbol::Name { name, .. } => self.export(name),
             // SAFETY: MAKEINTRESOURCE-style ordinal lookup on a valid module.
@@ -305,7 +305,7 @@ impl LoadedImage {
     ///
     /// # Safety
     /// Runs title code. Imports must be bound first.
-    pub unsafe fn run_tls_callbacks(&self, reason: u32) {
+    pub(crate) unsafe fn run_tls_callbacks(&self, reason: u32) {
         // SAFETY: forwarded from the caller.
         unsafe { self.tls_callbacks(reason, std::ptr::null_mut()) }
     }

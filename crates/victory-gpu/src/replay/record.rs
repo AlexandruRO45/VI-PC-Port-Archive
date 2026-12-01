@@ -57,7 +57,7 @@ pub enum At {
 impl Settings {
     /// From `VICTORY_RECORD`, `VICTORY_RECORD_AT` (seconds, or `f<frame>`),
     /// `VICTORY_RECORD_FRAMES` and `VICTORY_RECORD_ALWAYS=1`.
-    pub fn from_env() -> Option<Settings> {
+    pub(crate) fn from_env() -> Option<Settings> {
         let folder = PathBuf::from(std::env::var_os("VICTORY_RECORD").filter(|v| !v.is_empty())?);
         let at = parse_at(&std::env::var("VICTORY_RECORD_AT").unwrap_or_default());
         let frames = std::env::var("VICTORY_RECORD_FRAMES")
@@ -1913,7 +1913,19 @@ unsafe extern "system" fn copy_descriptors(
 unsafe extern "system" fn execute(this: Ptr, n: u32, lists: *const Ptr) {
     // SAFETY: `n` closed lists, as D3D12 asks; the state is the queue's.
     unsafe {
-        let go = || own!(this, ID3D12CommandQueue_Vtbl.ExecuteCommandLists)(this, n, lists);
+        // The system knows a list by its method table: one that points at a
+        // shim is none to it, and the submission reads from address zero.
+        let go = || {
+            let shimmed: Vec<(Ptr, usize)> = std::slice::from_raw_parts(lists, n as usize)
+                .iter()
+                .filter(|p| !p.is_null())
+                .filter_map(|&p| hook::bare(p).map(|table| (p, table)))
+                .collect();
+            own!(this, ID3D12CommandQueue_Vtbl.ExecuteCommandLists)(this, n, lists);
+            for (p, table) in shimmed {
+                p.cast::<usize>().write(table);
+            }
+        };
         let Some(r) = recorder().filter(|_| !ours()) else {
             return go();
         };

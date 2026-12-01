@@ -8,13 +8,11 @@
 //! content-addressed cache, which writes them atomically; an entry that
 //! does not read back is translated again.
 //!
-//! Each entry also names the build of the translator that made it (the
-//! BLAKE3 of its sources, `build.rs`). One of an earlier build is served
-//! as it is, and counted; `victory shaders` ([`precompile`]) translates it
-//! again, keeps the new one and says how many came out different (then
-//! the version should have been bumped). `VICTORY_SHADER_FRESH=1` does the
-//! same in a run; `VICTORY_SHADER_KEY=source` keys by the translator's
-//! source as before (a separate set for each build).
+//! Each entry also names the build of the translator that made it (the BLAKE3
+//! of its sources, `build.rs`). One of an earlier build is served as it is, and
+//! counted; `victory shaders` ([`precompile`]) translates it again, keeps the
+//! new one and says how many came out different (then the version should have
+//! been bumped).
 //!
 //! The entry is our own encoding of [`HostShader`]: a field added to it
 //! must be added to `encode` and `decode` too, and [`FORMAT`] bumped.
@@ -34,28 +32,15 @@ use victory_shader::{HwStage, RootType};
 static CACHE: OnceLock<Cache> = OnceLock::new();
 static HITS: AtomicU64 = AtomicU64::new(0);
 static MISSES: AtomicU64 = AtomicU64::new(0);
-/// Hits on entries an earlier build of the translator made (served as they
-/// are, or when refreshing translated again); of those translated again,
+/// Hits on entries an earlier build of the translator made, which are
+/// translated again; those translated again; of them,
 /// how many came out different.
 static STALE: AtomicU64 = AtomicU64::new(0);
 static REFRESHED: AtomicU64 = AtomicU64::new(0);
 static CHANGED: AtomicU64 = AtomicU64::new(0);
 
-/// The build of the translator (the BLAKE3 of its sources, `build.rs`).
-pub(crate) const SOURCE: &str = env!("VICTORY_TRANSLATOR");
-
-/// How cached translations are keyed (`VICTORY_SHADER_KEY`).
-fn keyed_by_source() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var("VICTORY_SHADER_KEY").is_ok_and(|v| v == "source"))
-}
-
-/// Whether a run translates entries of an earlier build again
-/// (`VICTORY_SHADER_FRESH=1`; [`precompile`] always does).
-fn refresh_in_runs() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| crate::switch::on("VICTORY_PREPARE_PIPELINES") || std::env::var_os("VICTORY_SHADER_FRESH").is_some_and(|v| v == "1"))
-}
+/// The build of the translator.
+pub(crate) const SOURCE: &str = victory_shader::emit::SOURCE;
 
 /// Keeps translated shaders in `dir` from now on.
 pub fn use_shader_cache(dir: PathBuf) {
@@ -75,14 +60,17 @@ pub(crate) fn counts() -> (u64, u64) {
 /// Since the start: entries of an earlier build of the translator met,
 /// those of them translated again, and those that came out different.
 pub fn stale_counts() -> (u64, u64, u64) {
-    (STALE.load(Ordering::Relaxed), REFRESHED.load(Ordering::Relaxed), CHANGED.load(Ordering::Relaxed))
+    (
+        STALE.load(Ordering::Relaxed),
+        REFRESHED.load(Ordering::Relaxed),
+        CHANGED.load(Ordering::Relaxed),
+    )
 }
 
 /// What identifies a translation beside its container: the translator's
-/// version (or with `VICTORY_SHADER_KEY=source` its sources), the form of
-/// entries, the settings it runs with, and what it was told of the host.
-/// Not our executable: a rebuild of anything else used to translate every
-/// shader again.
+/// version, the form of entries, the settings it runs with, and what it was
+/// told of the host. Not our executable: a rebuild of anything else used to
+/// translate every shader again.
 fn build() -> [u8; 32] {
     // The view heap's null slot differs by host GPU: a translation cached
     // without the clamp must not be served (`host_settings` below).
@@ -96,36 +84,25 @@ fn build() -> [u8; 32] {
                 "VICTORY_SHADER_LOOP_LIMIT: translated loops stop sooner"
             );
         }
-        let mut bytes = if keyed_by_source() {
-            SOURCE.as_bytes().to_vec()
-        } else {
-            format!("version {}", victory_shader::TRANSLATOR_VERSION).into_bytes()
-        };
+        let mut bytes = format!("version {}", victory_shader::TRANSLATOR_VERSION).into_bytes();
         bytes.extend_from_slice(&FORMAT.to_le_bytes());
-        bytes.push(u8::from(victory_shader::emit::raw_typed_loads()));
         bytes.extend_from_slice(&limit.to_le_bytes());
-        // Which group barriers wait is part of the translation too.
-        bytes.push(victory_shader::emit::group_sync());
-        // So are the switches that pick the form of a wave64 program:
-        // without them here a run with `VICTORY_WAVE_WIDE=0` was
-        // served the translations an earlier run of the same
-        // executable had cached with the switch unset.
+        // So are the switches of the ray tracing structures.
         for name in [
-            "VICTORY_WAVE_WIDE",
-            "VICTORY_WAVE_DEEP_SKIPS",
-            "VICTORY_WAVE_OWN_BITS",
-            "VICTORY_WAVE_LOCAL",
-            "VICTORY_LDS_FLAGS",
-            "VICTORY_F16_NEAREST",
-            "VICTORY_HELPER_OWN",
-            "VICTORY_FIRSTLANE_OWN",
-            "VICTORY_FIRST_HALF",
-            "VICTORY_STRICT_JOINS",
-            "VICTORY_MESH_OUTPUT_STRICT",
             "VICTORY_BVH_FENCES",
             "VICTORY_BVH_BOUNDS",
-            "VICTORY_BVH_COST",
-            "VICTORY_PAGE_CACHE",
+            "VICTORY_PACK16",
+            "VICTORY_ASSUME_DESCRIPTOR_STRIDE",
+            "VICTORY_NAN_GUARD",
+            "VICTORY_D1_LOOSE",
+            "VICTORY_NULL_VIEW",
+            "VICTORY_NULL_GUARD_PROOF",
+            "VICTORY_DEAD_DESCRIPTOR_JOINS",
+            "VICTORY_DEAD_MARKERS",
+            "VICTORY_PARTIAL_IMAGE_STORES",
+            "VICTORY_GATHER_LEVEL_CONST",
+            "VICTORY_FRONT_FACE_FLOAT",
+            "VICTORY_VIEW_IDENTITY",
         ] {
             bytes.extend_from_slice(name.as_bytes());
             bytes.push(b'=');
@@ -136,12 +113,6 @@ fn build() -> [u8; 32] {
         }
         // And which clean-up passes ran over the translated code.
         bytes.extend_from_slice(&victory_shader::emit::shader_opt().to_le_bytes());
-        // Renderer port 5 (`VICTORY_PORT_CBV=1`): constant buffers read as raw
-        // bytes. Only when on, so the translations cached without it keep
-        // their key.
-        if victory_shader::emit::constants_raw() {
-            bytes.extend_from_slice(b"VICTORY_PORT_CBV=1");
-        }
         bytes
     });
     let mut hash = blake3::Hasher::new();
@@ -152,9 +123,6 @@ fn build() -> [u8; 32] {
     let records = victory_shader::emit::records();
     if records != 0 {
         hash.update(b"records");
-        if std::env::var_os("VICTORY_FAST_INLINE_CBV").is_some_and(|v| v == "1") {
-            hash.update(b"inline-cbv-branch-1");
-        }
         hash.update(&records.to_le_bytes());
         hash.update(&victory_shader::emit::RECORDS_REVISION.to_le_bytes());
         hash.update(&victory_shader::emit::record_twins().to_le_bytes());
@@ -176,7 +144,7 @@ pub fn precompile(container: &[u8]) -> Result<bool, String> {
     let misses = MISSES.load(Ordering::Relaxed);
     let translate = |c: &[u8]| victory_shader::emit::translate(c).map_err(|e| e.to_string());
     match CACHE.get() {
-        Some(cache) => cached(cache, &build(), container, translate, true)?,
+        Some(cache) => cached(cache, &build(), container, translate)?,
         None => translate(container)?,
     };
     // (Counts other threads' misses too: the caller only adds them up.)
@@ -188,7 +156,7 @@ pub fn precompile(container: &[u8]) -> Result<bool, String> {
 pub(crate) fn host_shader(container: &[u8]) -> Result<HostShader, String> {
     let translate = |c: &[u8]| victory_shader::emit::translate(c).map_err(|e| e.to_string());
     match CACHE.get() {
-        Some(cache) => cached(cache, &build(), container, translate, refresh_in_runs()),
+        Some(cache) => cached(cache, &build(), container, translate),
         None => translate(container),
     }
 }
@@ -217,7 +185,7 @@ impl<F: Fn(&[u8]) -> Result<HostShader, String> + Send + Sync> Converter for Tra
     }
 }
 
-fn shader_input(build: &[u8;32], container: &[u8]) -> Vec<u8> {
+fn shader_input(build: &[u8; 32], container: &[u8]) -> Vec<u8> {
     let mut key = *build;
     if victory_shader::emit::shadow_mask::applies_to(container) {
         key = blake3::derive_key(victory_shader::emit::shadow_mask::REVISION, build);
@@ -228,33 +196,58 @@ fn shader_input(build: &[u8;32], container: &[u8]) -> Vec<u8> {
     if victory_shader::emit::ray_probe::applies_to(container) {
         key = blake3::derive_key(victory_shader::emit::ray_probe::REVISION, build);
     }
+    if victory_shader::emit::loop_probe::tags() {
+        key = blake3::derive_key("victory fault tags 2", build);
+    }
+    if victory_shader::emit::loop_probe::applies_to(container) {
+        key = blake3::derive_key(&victory_shader::emit::loop_probe::revision(), build);
+    }
+    if victory_shader::emit::sick::applies_to(container) {
+        key = blake3::derive_key(&victory_shader::emit::sick::revision(), build);
+    }
     [&key[..], container].concat()
 }
 
-pub(crate) fn on_disk(build: &[u8;32], container: &[u8]) -> bool {
-    let Some(cache) = CACHE.get() else { return false; };
-    let key = Translate { translate: |_: &[u8]| Err(String::new()), source: SOURCE, ran: AtomicBool::new(false) };
-    let input = shader_input(build,container);
-    let path = cache.path_for(&victory_pipeline::CacheKey::new(&key,&input));
+pub(crate) fn on_disk(build: &[u8; 32], container: &[u8]) -> bool {
+    let Some(cache) = CACHE.get() else {
+        return false;
+    };
+    let key = Translate {
+        translate: |_: &[u8]| Err(String::new()),
+        source: SOURCE,
+        ran: AtomicBool::new(false),
+    };
+    let input = shader_input(build, container);
+    let path = cache.path_for(&victory_pipeline::CacheKey::new(&key, &input));
     use std::io::Read;
-    let Ok(mut file) = std::fs::File::open(path) else { return false; };
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return false;
+    };
     const END: usize = 8 + SOURCE.len();
     let mut header = [0; END + 8];
-    if file.read_exact(&mut header).is_err() || &header[..4] != MAGIC || u32::from_le_bytes(header[4..8].try_into().unwrap()) as usize != SOURCE.len() || header[8..END] != *SOURCE.as_bytes() { return false; }
-    let code = u32::from_le_bytes(header[END+4..].try_into().unwrap()) as u64;
-    code != 0 && file.metadata().is_ok_and(|m| m.len() >= (END + 8) as u64 + code)
+    if file.read_exact(&mut header).is_err()
+        || &header[..4] != MAGIC
+        || u32::from_le_bytes(header[4..8].try_into().unwrap()) as usize != SOURCE.len()
+        || header[8..END] != *SOURCE.as_bytes()
+    {
+        return false;
+    }
+    let code = u32::from_le_bytes(header[END + 4..].try_into().unwrap()) as u64;
+    code != 0
+        && file
+            .metadata()
+            .is_ok_and(|m| m.len() >= (END + 8) as u64 + code)
 }
 
-/// `refresh`: an entry an earlier build of the translator made is
-/// translated again (and replaced) rather than served.
+/// The translation of `container`, from the cache if it holds one. An entry
+/// an earlier build of the translator made is translated again, and replaced.
 fn cached(
     cache: &Cache,
     build: &[u8; 32],
     container: &[u8],
     translate: impl Fn(&[u8]) -> Result<HostShader, String> + Send + Sync,
-    refresh: bool,
 ) -> Result<HostShader, String> {
-    cached_by(cache, build, SOURCE, container, translate, refresh)
+    cached_by(cache, build, SOURCE, container, translate)
 }
 
 /// [`cached`] with the build of the translator given (`source`).
@@ -264,9 +257,8 @@ fn cached_by(
     source: &str,
     container: &[u8],
     translate: impl Fn(&[u8]) -> Result<HostShader, String> + Send + Sync,
-    refresh: bool,
 ) -> Result<HostShader, String> {
-    let input = shader_input(build,container);
+    let input = shader_input(build, container);
     let converter = Translate {
         translate,
         source,
@@ -281,17 +273,13 @@ fn cached_by(
             let ran = converter.ran.load(Ordering::Relaxed);
             if !ran && made_by != source.as_bytes() {
                 STALE.fetch_add(1, Ordering::Relaxed);
-                if refresh && old.is_none() {
+                if old.is_none() {
                     // Translated again in its place; what came out before
                     // is what the new one is compared with.
                     tracing::debug!(path = %path.display(), "shader cache entry of an earlier translator; translating again");
                     old = Some(shader);
                     let _ = std::fs::remove_file(&path);
                     continue;
-                }
-                static SAID: AtomicBool = AtomicBool::new(false);
-                if !SAID.swap(true, Ordering::Relaxed) {
-                    tracing::info!("shader translations of an earlier build of the translator (same version) are served; `victory shaders` translates them again");
                 }
             }
             if let Some(old) = old.take() {
@@ -328,8 +316,13 @@ const STAGES: [HwStage; 8] = [
     HwStage::Cs,
 ];
 
+const VERTEX_TABLE_CODE: u32 = 0xFFFF_0001;
+const VERTEX_OFFSET_CODE: u32 = 0xFFFF_0002;
+
 fn root_code(r: RootType) -> u32 {
     match r {
+        RootType::VertexBufferTable => VERTEX_TABLE_CODE,
+        RootType::VertexOffset => VERTEX_OFFSET_CODE,
         RootType::Constants => 0,
         RootType::Descriptor => 1,
         RootType::Table => 2,
@@ -342,6 +335,8 @@ fn root_code(r: RootType) -> u32 {
 
 fn root_type(code: u32) -> RootType {
     match code {
+        VERTEX_TABLE_CODE => RootType::VertexBufferTable,
+        VERTEX_OFFSET_CODE => RootType::VertexOffset,
         0 => RootType::Constants,
         1 => RootType::Descriptor,
         2 => RootType::Table,
@@ -492,15 +487,15 @@ fn decode(bytes: &[u8]) -> Option<(HostShader, Vec<u8>)> {
     }
     r.0.is_empty().then_some((
         HostShader {
-        stage,
-        dxil,
-        user_data,
-        samplers,
-        static_samplers,
-        root_cbvs,
-        root_srvs,
-        root_uavs,
-        root_indexed_views,
+            stage,
+            dxil,
+            user_data,
+            samplers,
+            static_samplers,
+            root_cbvs,
+            root_srvs,
+            root_uavs,
+            root_indexed_views,
             half_views,
         },
         made_by,
@@ -553,26 +548,26 @@ mod tests {
             runs.fetch_add(1, Ordering::Relaxed);
             Ok(shader())
         };
-        assert_eq!(cached(&cache, &build, container, translate, false), Ok(shader()));
-        assert_eq!(cached(&cache, &build, container, translate, false), Ok(shader()));
+        assert_eq!(cached(&cache, &build, container, translate), Ok(shader()));
+        assert_eq!(cached(&cache, &build, container, translate), Ok(shader()));
         assert_eq!(runs.load(Ordering::Relaxed), 1, "the second came from disk");
 
         // Another build translates again.
-        assert_eq!(cached(&cache, &[8; 32], container, translate, false), Ok(shader()));
+        assert_eq!(cached(&cache, &[8; 32], container, translate), Ok(shader()));
         assert_eq!(runs.load(Ordering::Relaxed), 2);
 
         // A damaged entry is a miss, translated and stored again.
         for e in walk(dir.path()) {
             std::fs::write(e, b"VSH2 broken").unwrap();
         }
-        assert_eq!(cached(&cache, &build, container, translate, false), Ok(shader()));
+        assert_eq!(cached(&cache, &build, container, translate), Ok(shader()));
         assert_eq!(runs.load(Ordering::Relaxed), 3);
-        assert_eq!(cached(&cache, &build, container, translate, false), Ok(shader()));
+        assert_eq!(cached(&cache, &build, container, translate), Ok(shader()));
         assert_eq!(runs.load(Ordering::Relaxed), 3);
 
         // Failures are not stored.
         let fail = |_: &[u8]| Err::<HostShader, _>("unsupported".to_owned());
-        assert!(cached(&cache, &build, b"other", fail, false).is_err());
+        assert!(cached(&cache, &build, b"other", fail).is_err());
     }
 
     fn walk(dir: &std::path::Path) -> Vec<PathBuf> {
@@ -601,10 +596,10 @@ mod tests {
     }
 
     /// An entry an earlier build of the translator made, under the same
-    /// version: served as it is; when refreshing translated again in its
-    /// place, and a different result counted.
+    /// version, is translated again in its place, and a different result
+    /// counted.
     #[test]
-    fn entries_of_an_earlier_translator_are_served_or_refreshed() {
+    fn entries_of_an_earlier_translator_are_translated_again() {
         let dir = tempfile::tempdir().unwrap();
         let cache = Cache::open(dir.path()).unwrap();
         let build = [9u8; 32];
@@ -619,23 +614,29 @@ mod tests {
             runs.fetch_add(1, Ordering::Relaxed);
             Ok(old())
         };
-        assert_eq!(cached_by(&cache, &build, "build a", container, first, false), Ok(old()));
+        assert_eq!(
+            cached_by(&cache, &build, "build a", container, first),
+            Ok(old())
+        );
         let now = |_: &[u8]| {
             runs.fetch_add(1, Ordering::Relaxed);
             Ok(shader())
         };
         let (stale, refreshed, changed) = stale_counts();
-        // The next build, same version: the old translation, not translated.
-        assert_eq!(cached_by(&cache, &build, "build b", container, now, false), Ok(old()));
-        assert_eq!(runs.load(Ordering::Relaxed), 1);
-        // Refreshing: translated again and kept.
-        assert_eq!(cached_by(&cache, &build, "build b", container, now, true), Ok(shader()));
+        // The next build, same version: translated again and kept.
+        assert_eq!(
+            cached_by(&cache, &build, "build b", container, now),
+            Ok(shader())
+        );
         assert_eq!(runs.load(Ordering::Relaxed), 2);
-        // Now the entry is this build's: served when refreshing too.
-        assert_eq!(cached_by(&cache, &build, "build b", container, now, true), Ok(shader()));
+        // Now the entry is this build's: served.
+        assert_eq!(
+            cached_by(&cache, &build, "build b", container, now),
+            Ok(shader())
+        );
         assert_eq!(runs.load(Ordering::Relaxed), 2);
         // (Other tests count too; these at least.)
         let (s, r, c) = stale_counts();
-        assert!(s >= stale + 2 && r > refreshed && c > changed, "{s} {r} {c}");
+        assert!(s > stale && r > refreshed && c > changed, "{s} {r} {c}");
     }
 }

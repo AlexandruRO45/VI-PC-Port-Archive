@@ -3,7 +3,6 @@ pub const TABLE: (u8, u32) = (0, 1480);
 pub const REVISION: &str = "cull-write-pages-1";
 
 pub fn applies_to_hash(hash: &[u8]) -> bool {
-    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     const SHADERS: [[u8; 32]; 7] = [
         [
             0x17, 0xaf, 0x15, 0xc4, 0x01, 0x5c, 0xb4, 0xb6, 0x03, 0x9a, 0x47, 0x25, 0x82, 0x78,
@@ -41,8 +40,7 @@ pub fn applies_to_hash(hash: &[u8]) -> bool {
             0x3a, 0x63, 0x19, 0x2f,
         ],
     ];
-    *ENABLED.get_or_init(|| std::env::var_os("VICTORY_GPU_WRITE_PAGES").is_none_or(|v| v != "0"))
-        && SHADERS.iter().any(|h| h.as_slice() == hash)
+    SHADERS.iter().any(|h| h.as_slice() == hash)
 }
 
 pub fn applies_to(bytes: &[u8]) -> bool {
