@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T21:05:47Z",
+  "generated_at": "2026-12-01T21:07:35Z",
   "counts": {
     "total_open_scanned": 939,
     "gate_passing_candidates": 508,
-    "needing_tests": 174,
-    "ready_to_merge": 53,
-    "llm_cached": 174,
+    "needing_tests": 173,
+    "ready_to_merge": 54,
+    "llm_cached": 173,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -1230,39 +1230,6 @@
         "before_last runs when the caller held the last reference, but release() can still return non-zero if another thread AddRefs in between. Book",
         "The ended flag is a Cell captured by a closure in alloc_release, so the cleanup ordering depends on control flow that is hard to verify by i",
         "Only a mock-based ordering test covers release_with_probe; no test exercises the real alloc_release path or the concurrent AddRef race."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3600,
-      "title": "Recompiler: keep clamped VOP3 pkrtz when patching 32-bit PS exports",
-      "url": "https://github.com/xcl-dev/xcl/pull/3600",
-      "author": "Foniass",
-      "base": "main",
-      "head_sha": "868e466247463f7292036d94e367f13104d63f44",
-      "updated_at": "2026-12-01T19:26:16Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "fromthemoonx"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the recompiler unit tests and confirm the new clamped-VOP3-pkrtz test passes in both HLSL and direct DXIL backends. Check that an unclamped pkrtz is still patched while a clamped one keeps its conversion.",
-      "red_flags": [
-        "An unknown ENC_VOP3 field name silently reads as 0; other field-name typos in the recompiler could cause the same silent failure",
-        "Test relies on exact string matches in HLSL output and a literal DXIL immediate, which may be brittle to codegen changes"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5896,6 +5863,16 @@
       "checked_by": [
         "Foniass",
         "fromthemoonx"
+      ]
+    },
+    {
+      "number": 3600,
+      "title": "Recompiler: keep clamped VOP3 pkrtz when patching 32-bit PS exports",
+      "url": "https://github.com/xcl-dev/xcl/pull/3600",
+      "head_sha": "868e466247463f7292036d94e367f13104d63f44",
+      "checked_by": [
+        "fromthemoonx",
+        "throny"
       ]
     },
     {
