@@ -479,9 +479,9 @@ details, the mouse settings and the other switches are in [docs/gameinput.md](..
 
 ### Picking a resolution
 
-There is one script per console and resolution in `scripts\`. Each one runs
-`play-nvidia.ps1` with `-Resolution` set, and takes the same `-Exe` path and
-other switches:
+There is one script per console and resolution in `scripts\`. Each runs
+`play-nvidia.ps1` and takes the same `-Exe` path. Fixed presets pass
+`-Resolution`. The dynamic preset passes `-Lowest`.
 
 ```powershell
 scripts\play-S-720p.ps1 -Exe <path of your copy's executable>
@@ -490,8 +490,10 @@ scripts\play-X-1080p.ps1 -Exe <path of your copy's executable> -Quality
 
 The resolution is the height the 3D world is drawn at. The title's own
 upscaler then stretches it to the console's output, and menus, the HUD and
-subtitles stay sharp either way. Series S outputs 1920x1080 and Series X
-3840x2160, so the same height is a different render scale on each:
+subtitles stay sharp either way. Series S outputs 1920x1080. The Series X
+presets up to 1440p output 2560x1440 by default, and the 2160p preset
+outputs 3840x2160. The render scale is the world height divided by that
+preset's output height.
 
 | Script | Console | World drawn at | Render scale | Tested on the RTX 5070 |
 |---|---|---|---|---|
@@ -500,12 +502,12 @@ subtitles stay sharp either way. Series S outputs 1920x1080 and Series X
 | `play-S-540p.ps1` | Series S | 960x540 | 0.5 | yes: the default, about 18-22 fps |
 | `play-S-480p.ps1` | Series S | 853x480 | 0.444 | not yet |
 | `play-X-2160p.ps1` | Series X | 3840x2160 | 1.0 | yes, about 6 fps |
-| `play-X-1440p.ps1` | Series X | 2560x1440 | 0.667 | not yet |
-| `play-X-1080-1440p.ps1` | Series X | 1920x1080 to 2560x1440, picked by the title's own dynamic resolution (`-Lowest 1080`) | 0.5 to 0.667 | not yet (on an RTX 4060 Ti about 13% shorter frames than 1440p: 57.0 and 59.6 ms against 66.0 and 67.9) |
-| `play-X-1080p.ps1` | Series X | 1920x1080 | 0.5 | yes: the `-SeriesX` default, about 7 fps |
-| `play-X-720p.ps1` | Series X | 1280x720 | 0.333 | not yet |
-| `play-X-540p.ps1` | Series X | 960x540 | 0.25 | not yet |
-| `play-X-480p.ps1` | Series X | 853x480 | 0.222 | not yet |
+| `play-X-1440p.ps1` | Series X | 2560x1440 | 1.0 | not yet |
+| `play-X-1080-1440p.ps1` | Series X | 1920x1080 to 2560x1440, picked by the title's own dynamic resolution (`-Lowest 1080`) | 0.75 to 1.0 | not yet (on an RTX 4060 Ti about 13% shorter frames than 1440p: 57.0 and 59.6 ms against 66.0 and 67.9) |
+| `play-X-1080p.ps1` | Series X | 1920x1080 | 0.75 | about 7 fps in the Series X baseline |
+| `play-X-720p.ps1` | Series X | 1280x720 | 0.5 | not yet |
+| `play-X-540p.ps1` | Series X | 960x540 | 0.375 | not yet |
+| `play-X-480p.ps1` | Series X | 853x480 | 0.3333 | not yet |
 
 What to expect:
 

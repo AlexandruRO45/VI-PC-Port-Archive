@@ -176,6 +176,41 @@ $options = @{
             self.assertEqual(r_missing.returncode, 1, r_missing.stdout + r_missing.stderr)
             self.assertIn("Python 3.12 or newer is needed", r_missing.stdout + r_missing.stderr)
 
+    @unittest.skipUnless(POWERSHELL, "requires PowerShell")
+    def test_dynamic_resolution_preset_forwards_explicit_motion_blur_values(self) -> None:
+        preset_source = NVIDIA_LAUNCHER.with_name("play-X-1080-1440p.ps1")
+        stub = r"""
+param([switch]$SeriesX, [string]$Lowest, [switch]$MotionBlur)
+$motionBlurArgument = if ($PSBoundParameters.ContainsKey('MotionBlur')) {
+    $MotionBlur.IsPresent.ToString()
+} else {
+    'omitted'
+}
+"$($SeriesX.IsPresent) $Lowest $motionBlurArgument"
+"""
+        command = r"""
+$ErrorActionPreference = 'Stop'
+& $env:TEST_LAUNCHER_PRESET
+& $env:TEST_LAUNCHER_PRESET -MotionBlur:$false
+& $env:TEST_LAUNCHER_PRESET -MotionBlur
+& $env:TEST_LAUNCHER_PRESET -MotionBlur:$true
+"""
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            preset = root / preset_source.name
+            shutil.copyfile(preset_source, preset)
+            (root / NVIDIA_LAUNCHER.name).write_text(stub, encoding="utf-8", newline="\n")
+            result = subprocess.run(
+                [POWERSHELL, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", command],
+                env={**os.environ, "TEST_LAUNCHER_PRESET": str(preset)},
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(result.stdout.splitlines(),
+                         ["True 1080 omitted", "True 1080 False", "True 1080 True", "True 1080 True"])
+
     def test_dynamic_resolution_preset_binds_motion_blur_switch(self) -> None:
         powershell = shutil.which("pwsh") or shutil.which("powershell.exe")
         if not powershell:
