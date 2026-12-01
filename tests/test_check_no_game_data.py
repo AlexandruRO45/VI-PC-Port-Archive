@@ -215,6 +215,13 @@ class CheckNoGameData(unittest.TestCase):
             f.write(data)
         return path
 
+    def test_help_prints_the_usage_and_checks_nothing(self):
+        result = run(["--help"])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("python3 -I scripts/check_no_game_data.py PATH...", result.stdout)
+        self.assertIn("exits 2", result.stdout)
+        self.assertEqual(result.stderr, "")
+
     def test_each_format_is_caught_under_another_name(self):
         for name, data, fmt in CAUGHT:
             with self.subTest(name=name):

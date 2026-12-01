@@ -62,6 +62,13 @@ class WineSessionTests(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertEqual(log.read_text().splitlines()[-1], f"{other / 'my-wineserver'} -k")
 
+    def test_help_needs_no_prefix_or_wine(self):
+        r = subprocess.run(["bash", str(SCRIPT), "--help"], env={"PATH": "/usr/bin:/bin"},
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("WINEPREFIX", r.stdout)
+        self.assertEqual(r.stderr, "")
+
     def test_missing_wine_is_reported(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
