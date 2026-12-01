@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T18:49:25Z",
+  "generated_at": "2026-12-01T18:50:53Z",
   "counts": {
     "total_open_scanned": 940,
     "gate_passing_candidates": 504,
@@ -718,6 +718,41 @@
         "Only real.rs changes, but the returned window index now covers multiple windows; confirm sparse::place_buffer and its callers map tiles acro",
         "bytes - 1 in the new branch underflows if bytes is 0; the earlier size check likely prevents this, but it is not guarded explicitly.",
         "The PR description is truncated mid-sentence, so the rationale for changing the existing assertion from None to Some is incomplete."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2987,
+      "title": "D3D12.X: sparse tiles outside the GPU heaps can live in system memory",
+      "url": "https://github.com/xcl-dev/xcl/pull/2987",
+      "author": "treybertram06",
+      "base": "main",
+      "head_sha": "15b74314fd7545504f2cf22ea057ff29f4f804cc",
+      "updated_at": "2026-12-01T18:49:20Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:hle",
+        "area:memory"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 1,
+      "checked_by": [
+        "throny"
+      ],
+      "disagrees": true,
+      "testing_hint": "With XCL_SPARSE_SYSMEM unset, confirm sparse behavior is unchanged. With it set to 1, run a 60s smoke test and check that GPU-heap tiles stay in video memory while other sparse tiles use system-memory pools.",
+      "red_flags": [
+        "Diff is truncated; the swap path that replaces parked system-memory tiles at hot addresses is not fully visible for review",
+        "New unsafe code: raw pool indices tagged with a SYS bit, unsafe impl Send for SysPools, and global Mutex state",
+        "Lock ordering across SYS_POOLS, HOT, and State fields (pool_heap, cool, take_sys_tile) is not evident and needs checking for deadlock"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -2199,41 +2234,6 @@
         "The diff is truncated, so not every changed fixture call site could be verified.",
         "A named adapter that is absent produces a skip, which could hide missing GPU coverage in CI.",
         "The PR relies on the test-only label to skip the smoke pair even though list_x.rs is counted as a runtime file."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2987,
-      "title": "D3D12.X: sparse tiles outside the GPU heaps can live in system memory",
-      "url": "https://github.com/xcl-dev/xcl/pull/2987",
-      "author": "treybertram06",
-      "base": "main",
-      "head_sha": "15b74314fd7545504f2cf22ea057ff29f4f804cc",
-      "updated_at": "2026-12-01T18:38:31Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:hle",
-        "area:memory"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "throny"
-      ],
-      "disagrees": false,
-      "testing_hint": "With XCL_SPARSE_SYSMEM unset, confirm sparse behavior is unchanged. With it set to 1, run a 60s smoke test and check that GPU-heap tiles stay in video memory while other sparse tiles use system-memory pools.",
-      "red_flags": [
-        "Diff is truncated; the swap path that replaces parked system-memory tiles at hot addresses is not fully visible for review",
-        "New unsafe code: raw pool indices tagged with a SYS bit, unsafe impl Send for SysPools, and global Mutex state",
-        "Lock ordering across SYS_POOLS, HOT, and State fields (pool_heap, cool, take_sys_tile) is not evident and needs checking for deadlock"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
