@@ -1860,6 +1860,19 @@
       "test_tier": 2,
       "testing_hint": "On a hybrid laptop, confirm EnumOutputs(0) on the render-only adapter returns a virtual output and startup completes. Confirm adapters with real outputs behave unchanged and that unsupported IIDs return E_NOINTERFACE."
     },
+    "3571:b26c76e0275257cbd55018428ab142d9c3c78b41": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "A large XCL_DUMP_WAIT_MS blocks the present thread for up to that long on each dumped frame, which can stall pacing",
+        "The wait value is cached in a OnceLock, so changing the variable mid-run has no effect"
+      ],
+      "test_tier": 2,
+      "testing_hint": "Confirm the default dump wait stays 2000 ms and that XCL_DUMP_WAIT_MS=<ms> lengthens it, so a dumped frame that takes over 2 s still writes its frame or target dump. Check that invalid values fall back to 2000."
+    },
     "3572:196c24cb131637d4fd69682fac86d03c17c69c2b": {
       "gpu_targets": [
         "nvidia",

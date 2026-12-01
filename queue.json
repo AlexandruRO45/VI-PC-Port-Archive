@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T13:47:27Z",
+  "generated_at": "2026-12-01T13:49:21Z",
   "counts": {
     "total_open_scanned": 951,
-    "gate_passing_candidates": 502,
-    "needing_tests": 163,
+    "gate_passing_candidates": 503,
+    "needing_tests": 164,
     "ready_to_merge": 43,
-    "llm_cached": 163,
+    "llm_cached": 164,
     "llm_calls_this_run": 1
   },
   "items": [
@@ -2546,6 +2546,38 @@
         "Diff ends mid-test (the final assert_eq! is incomplete), so the test module may not compile as submitted",
         "PR description example log line is cut off mid-mean-list and does not match the Display format exactly",
         "float_census returns None for the whole target if any texel fails float_texel, so a mixed or unexpected format yields no line at all"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3571,
+      "title": "D3D12.X: XCL_DUMP_WAIT_MS sets how long a dumped frame's present waits for the dump's copies",
+      "url": "https://github.com/xcl-dev/xcl/pull/3571",
+      "author": "imnicho",
+      "base": "main",
+      "head_sha": "b26c76e0275257cbd55018428ab142d9c3c78b41",
+      "updated_at": "2026-12-01T13:39:43Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci",
+        "area:shaders"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Confirm the default dump wait stays 2000 ms and that XCL_DUMP_WAIT_MS=<ms> lengthens it, so a dumped frame that takes over 2 s still writes its frame or target dump. Check that invalid values fall back to 2000.",
+      "red_flags": [
+        "A large XCL_DUMP_WAIT_MS blocks the present thread for up to that long on each dumped frame, which can stall pacing",
+        "The wait value is cached in a OnceLock, so changing the variable mid-run has no effect"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
