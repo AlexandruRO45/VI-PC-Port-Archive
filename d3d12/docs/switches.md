@@ -6,7 +6,7 @@ It says which names exist and what the code's own comments say of them. It is **
 settings and says nothing of what a switch gains: for that read [findings.md](findings.md) first,
 and [how to measure frame rates](../../docs/measuring_fps.md) before trying one.
 
-672 names; 631 have a sentence of a comment below, the others no comment or only a bare list.
+674 names; 634 have a sentence of a comment below, the others no comment or only a bare list.
 
 - **Kind**: how the code reads it, where that can be told. "see the code" is a number, a path, a list or a
   switch read some other way; its default is not given here.
@@ -127,8 +127,10 @@ and [how to measure frame rates](../../docs/measuring_fps.md) before trying one.
 | `LEONIDA_AMBIENT` | see the code |  | yes |  | `leonida-gpu/ambient.rs` +3 | `LEONIDA_AMBIENT`: - unset or `0`/`off`: the title's own output. - a number: that share of the estimate (1: all of it). - `constant:&lt;level&gt;`: the constant, as beloooo's fork has it. |
 | `LEONIDA_AMBIENT_AIR` | see the code |  | yes |  | `leonida-gpu/ambient.rs` +2 | `LEONIDA_AMBIENT_AIR` bounds what the air scatters by a multiple of the light around. |
 | `LEONIDA_AMBIENT_ALPHA` | see the code | yes | yes |  | `leonida-gpu/ambient.rs` +1 | The most light transparent surfaces and particles get from around them, as a multiple of the light around (`LEONIDA_AMBIENT_ALPHA=&lt;multiple&gt;`; unset or 0: what the title has). |
+| `LEONIDA_AMBIENT_BLUE` | off unless set and not `0` |  |  |  | `leonida-gpu/ambient.rs` | The same for a neon green far above red and blue (`LEONIDA_AMBIENT_GREEN=1`) and a blue far above green and above red (`LEONIDA_AMBIENT_BLUE=1`). |
 | `LEONIDA_AMBIENT_FLOOR` | see the code | yes |  |  | `leonida-gpu/ambient.rs` | The least diffuse light the estimate gives (`LEONIDA_AMBIENT_FLOOR=&lt;level&gt;`, with `LEONIDA_AMBIENT` a number; unset or 0: no floor), a warm fill shaded in creases as the constant stand-in is. |
-| `LEONIDA_AMBIENT_MAGENTA` | on, `0` turns it off | yes |  |  | `leonida-gpu/ambient.rs` |  |
+| `LEONIDA_AMBIENT_GREEN` | off unless set and not `0` |  |  |  | `leonida-gpu/ambient.rs` | The same for a neon green far above red and blue (`LEONIDA_AMBIENT_GREEN=1`) and a blue far above green and above red (`LEONIDA_AMBIENT_BLUE=1`). |
+| `LEONIDA_AMBIENT_MAGENTA` | on, `0` turns it off | yes |  |  | `leonida-gpu/ambient.rs` | Leonida: which other colours of garbage the light pass drops from what the title's probe resolve left, as it drops magenta (`LEONIDA_AMBIENT_MAGENTA`): neon green (`LEONIDA_AMBIENT_GREEN=1`) and blue (`LEONIDA_AMBIENT_BL... |
 | `LEONIDA_AMBIENT_MOST` | see the code |  | yes |  | `leonida-gpu/ambient.rs` +1 | Fresh seconds (default 0: none): for that long after such a jump the light the title's own resolve left is bounded by the estimate, not `LEONIDA_AMBIENT_MOST` times it. |
 | `LEONIDA_AMBIENT_NEAR` | off unless set and not `0` |  |  | yes | `leonida-gpu/ambient.rs` | Leonida (`LEONIDA_AMBIENT_NEAR`): without ray tracing the title's probe resolve leaves stale tiles of 16x16 where its probes found nothing, and `max` kept them as a mosaic on faces and hair; near surfaces take the estima... |
 | `LEONIDA_AMBIENT_ON` | on, `0` turns it off | yes |  |  | `leonida-gpu/ambient.rs` | `LEONIDA_AB=&lt;s&gt;,LEONIDA_AMBIENT_ON` measures what the passes cost on the card in one run (off: the title's shading as it is with the rays off); unset, as `LEONIDA_AMBIENT` says. |
