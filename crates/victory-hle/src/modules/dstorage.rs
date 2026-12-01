@@ -719,7 +719,8 @@ fn walls_request(request: &Request, result: &Result<(), HRESULT>, started: std::
 
 /// The streaming log (`VICTORY_DSTORAGE_LOG=<file>`): a line for every
 /// request (`R`: queue, number, file, offset, source bytes, destination
-/// bytes, options, when enqueued, submitted, started, done, result), every
+/// bytes, options, when enqueued, submitted, started, done, result, and where
+/// the bytes went: `p<first page>+<pages>@<offset in it>` or `a<address>`), every
 /// status entry written (`S`: array, number, when enqueued, when written),
 /// the title's first look at it after (`P`: array, when written, when
 /// seen), every file opened (`F`), and each second what the title's mapping
@@ -777,8 +778,16 @@ pub(crate) mod stream_log {
         let now = now();
         let ago = |t: Option<std::time::Instant>| now - t.map_or(0, |t| t.elapsed().as_millis() as u64);
         let r = &job.request;
+        // Where the bytes went, as the list reads now: `p<first page>+<pages>` and where in the first
+        // page (a destination of pages), or `a<address>`. A piece the title reads again is then seen
+        // to go to the same pages as before or to others (2026-12-02: pieces of one pack were read
+        // every 150 ms for minutes).
+        let to = match list_of(r) {
+            Some(pages) => format!("p{:x}+{}@{:x}", pages.first().copied().unwrap_or(0), pages.len(), r.page_offset & 0xffff),
+            None => format!("a{:x}", r.destination as usize),
+        };
         line(format_args!(
-            "R\t{}\t{}\t{:x}\t{}\t{}\t{}\t{:x}\t{}\t{}\t{}\t{now}\t{:x}",
+            "R\t{}\t{}\t{:x}\t{}\t{}\t{}\t{:x}\t{}\t{}\t{}\t{now}\t{:x}\t{to}",
             job.lane,
             job.seq,
             r.source as usize,
