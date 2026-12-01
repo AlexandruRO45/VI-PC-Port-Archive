@@ -6,7 +6,8 @@
 # nvidia-sdk\. Without them the game runs with its picture stretched to the screen instead.
 # The layer is built here if it is not built yet, and built again with DLSS once those files are there.
 # In the game: F1 = settings (arrows pick and change, Enter saves; kept in leonida-settings.txt next to this
-# folder), F3 = the numbers panel.
+# folder), F3 = the numbers panel. The last choice wins, one setting at a time: a setting this command line changes
+# since the last start wins over the menu's saved one (leonida-launch.txt keeps the last start's), the others keep it.
 # -NoSmoothMotion  run target\<build>\leonida.exe itself. By default a copy named leonida_sm.exe is started instead,
 #                  so a Smooth Motion profile set for that exe in the NVIDIA App applies every time.
 # -NoDlss          no DLSS: the picture is stretched (fast, softer)
@@ -507,17 +508,55 @@ if ($PSBoundParameters.ContainsKey('WindowsBarMB')) {
     }
 }
 
-# What the F1 menu saved (leonida-settings.txt, git-ignored), over the settings above. An empty value unsets one.
-$menuFile = Join-Path $root 'leonida-settings.txt'
-$smooth = -not $NoSmoothMotion
-if (Test-Path $menuFile) {
-    foreach ($line in Get-Content $menuFile) {
-        if ($line -notmatch '^\s*(LEONIDA_[A-Z0-9_]+)\s*=(.*)$') { continue }
-        $k = $Matches[1]; $v = $Matches[2].Trim()
-        if ($k -eq 'LEONIDA_MENU_SMOOTH_MOTION') { $smooth = $v -ne '0'; continue }
-        if ($k -eq 'LEONIDA_MENU_CONSOLE') { if ($v) { $console = $v }; continue }
-        if ($v) { $settings[$k] = $v } else { $settings.Remove($k) }
+# What the F1 menu saved (leonida-settings.txt, git-ignored) and the settings above: the user's last choice wins, one
+# setting at a time. leonida-launch.txt (git-ignored, beside it) keeps what the last start's command line made. A
+# setting this command line makes otherwise than that start's did was chosen now: it wins, and the menu file drops its
+# value, so F1 shows and saves this one. A setting the command line makes as before keeps the menu's value, the newer
+# choice. With no leonida-launch.txt yet (the first start with this launcher) the menu's values win, as before. An
+# empty value unsets a setting. -More still wins over both.
+function Read-SettingsFile([string]$path) {
+    $read = [ordered]@{}
+    if (Test-Path $path) {
+        foreach ($line in Get-Content $path) {
+            if ($line -match '^\s*(LEONIDA_[A-Z0-9_]+)\s*=(.*)$') { $read[$Matches[1]] = $Matches[2].Trim() }
+        }
     }
+    $read
+}
+function Write-SettingsFile([string]$path, [string]$header, $values) {
+    # CRLF, as the menu writes the file (host/menu.rs).
+    $text = "# $header`r`n" + (($values.Keys | ForEach-Object { "$_=$($values[$_])`r`n" }) -join '')
+    [IO.File]::WriteAllText($path, $text, [Text.UTF8Encoding]::new($false))
+}
+$menuFile = Join-Path $root 'leonida-settings.txt'
+$lastFile = Join-Path $root 'leonida-launch.txt'
+$smooth = -not $NoSmoothMotion
+# The menu's console and Smooth Motion lines stand for $console and $smooth here.
+$fromLine = @{} + $settings
+$fromLine.LEONIDA_MENU_CONSOLE = $console
+$fromLine.LEONIDA_MENU_SMOOTH_MOTION = if ($smooth) { '1' } else { '0' }
+$menu = Read-SettingsFile $menuFile
+$last = if (Test-Path $lastFile) { Read-SettingsFile $lastFile } else { $null }
+$fromMenu = @(); $replaced = @()
+foreach ($k in @($menu.Keys)) {
+    $v = $menu[$k]; $now = "$($fromLine[$k])"
+    if ($null -ne $last -and "$($last[$k])" -ne $now) {
+        $replaced += "$k $(if ($v) { $v } else { '(unset)' }) -> $(if ($now) { $now } else { '(unset)' })"
+        $menu.Remove($k)
+        continue
+    }
+    $fromMenu += "$k=$(if ($v) { $v } else { '(unset)' })"
+    if ($k -eq 'LEONIDA_MENU_SMOOTH_MOTION') { $smooth = $v -ne '0'; continue }
+    if ($k -eq 'LEONIDA_MENU_CONSOLE') { if ($v) { $console = $v }; continue }
+    if ($v) { $settings[$k] = $v } else { $settings.Remove($k) }
+}
+if ($fromMenu) { Write-Host "F1 menu settings (leonida-settings.txt, newer than the command line): $($fromMenu -join ', ')" }
+if ($replaced) { Write-Host "Command line over the F1 menu's (changed since the last start): $($replaced -join ', ')" }
+if (-not $DryRun) {
+    if ($replaced) { Write-SettingsFile $menuFile 'Saved by the F1 menu; play.ps1 applies these after its own settings (an empty value: unset).' $menu }
+    $lines = [ordered]@{}
+    foreach ($k in $fromLine.Keys | Sort-Object) { $lines[$k] = $fromLine[$k] }
+    Write-SettingsFile $lastFile 'What the last start''s command line made (play-nvidia.ps1): a setting it makes otherwise next time wins over the F1 menu''s.' $lines
 }
 # Leonida: the runs write down the pipelines the title creates (pipeline/known.rs), for the precompile below.
 if (-not $NoPrecompile) { $settings.LEONIDA_PIPELINE_BOOK = '1' }

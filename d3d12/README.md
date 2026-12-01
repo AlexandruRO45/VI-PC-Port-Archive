@@ -330,7 +330,11 @@ still reaches.
   cap, ray tracing, Smooth Motion, console profile, graphics card, and the
   speed switches. Lines marked LIVE change at once; the others are saved to
   `leonida-settings.txt` and apply at the next start, which "SAVE AND RESTART
-  NOW" does for you. F3 shows the numbers panel.
+  NOW" does for you. F3 shows the numbers panel. The last choice wins, one
+  setting at a time: a setting you change on the command line after saving it
+  in the menu takes the command line's value, the menu file drops its own, and
+  the menu shows the new one; settings the command line leaves as they were
+  keep the menu's. Each start says which came from the menu.
 - **DLSS frame generation** (NVIDIA Streamline), 2x to 6x, from the menu. The
   amount changes while playing. Frames are only generated while the game's
   window has the focus.
