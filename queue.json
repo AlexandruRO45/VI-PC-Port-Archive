@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T19:04:47Z",
+  "generated_at": "2026-12-01T19:07:52Z",
   "counts": {
     "total_open_scanned": 935,
     "gate_passing_candidates": 502,
@@ -1166,6 +1166,39 @@
         "Lod_min references {tw1}, which is not defined in the shown block; it appears to be an unbound variable that will fail to compile or read th",
         "The S# word indices (w[1], w[2]) and the T# MIN_LOD bit ranges are hardcoded and rely on the layout described in comments; a mismatch would ",
         "The test diff is cut off mid-function (the helper ends at a doc comment), so the new test coverage cannot be fully verified from the provide"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3600,
+      "title": "Recompiler: keep clamped VOP3 pkrtz when patching 32-bit PS exports",
+      "url": "https://github.com/xcl-dev/xcl/pull/3600",
+      "author": "Foniass",
+      "base": "main",
+      "head_sha": "868e466247463f7292036d94e367f13104d63f44",
+      "updated_at": "2026-12-01T19:06:31Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "fromthemoonx"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the recompiler unit tests and confirm the new clamped-VOP3-pkrtz test passes in both HLSL and direct DXIL backends. Check that an unclamped pkrtz is still patched while a clamped one keeps its conversion.",
+      "red_flags": [
+        "An unknown ENC_VOP3 field name silently reads as 0; other field-name typos in the recompiler could cause the same silent failure",
+        "Test relies on exact string matches in HLSL output and a literal DXIL immediate, which may be brittle to codegen changes"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -2843,37 +2876,6 @@
       "red_flags": [
         "Per-component to_lowercase uses full Unicode lowercasing (e.g. \u0130 expands to two code points), which may not match NTFS simple case-folding; ",
         "Case-insensitive matching splits root_lc on '\\' without handling empty components, so roots with repeated separators may behave unexpectedly"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3600,
-      "title": "Recompiler: keep clamped VOP3 pkrtz when patching 32-bit PS exports",
-      "url": "https://github.com/xcl-dev/xcl/pull/3600",
-      "author": "Foniass",
-      "base": "main",
-      "head_sha": "868e466247463f7292036d94e367f13104d63f44",
-      "updated_at": "2026-12-01T19:01:46Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the recompiler unit tests and confirm the new clamped-VOP3-pkrtz test passes in both HLSL and direct DXIL backends. Check that an unclamped pkrtz is still patched while a clamped one keeps its conversion.",
-      "red_flags": [
-        "An unknown ENC_VOP3 field name silently reads as 0; other field-name typos in the recompiler could cause the same silent failure",
-        "Test relies on exact string matches in HLSL output and a literal DXIL immediate, which may be brittle to codegen changes"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
