@@ -62,7 +62,9 @@ stick press, arrow keys = d-pad.
 Settings
 --------
 Resolution       1080p class = Series S profile (lightest, no DLSS);
-                 1440p or 4K = Series X profile.
+                 1440p, ultrawide presets, or 4K = Series X profile.
+Ultrawide HUD    Off (default) / Centered / Screen edges. Available on
+                 ultrawide presets. Applies after restart.
 DLSS             Off / DLAA / Quality / Balanced / Performance. NVIDIA only,
                  needs the Streamline folder.
 Frame Generation RTX 40 or later, with DLSS. Experimental.

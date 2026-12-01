@@ -28,6 +28,7 @@ No tools, no build, no AI assistant. You need your own copy of the title and abo
    | Setting | Choices |
    |---|---|
    | Resolution | 1080p class (Series S profile: lightest), 1440p (Series X profile, the tested one), 3440x1440 (21:9), 3840x1080 or 5120x1440 (32:9), 4K (Series X profile) |
+   | Ultrawide HUD | Off (default), Centered, Screen edges. Available with an ultrawide Resolution preset and applies after restart. |
    | DLSS | Off, DLAA, Quality, Balanced, Performance (NVIDIA; needs the Streamline folder, see *Set up*) |
    | Frame Generation | Off / On (RTX 40 or later, with DLSS) |
    | Display | Fullscreen (borderless), borderless window, window with a title bar |
