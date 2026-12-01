@@ -2432,9 +2432,19 @@ const SPARE_CARD_MOST: u64 = 256 << 20;
 
 /// Leonida: whether lists' scratch memory lies in the card's own memory, which the CPU maps and
 /// writes through the bus (`D3D12_HEAP_TYPE_GPU_UPLOAD`, a resizable BAR), instead of upload
-/// memory in the PC's: on where the card's budget is 9 GiB or more at the first ask (cards of 12 GB
-/// and up; it holds some hundreds of MB more of the card's memory, at most [`SPARE_CARD_MOST`] of
-/// them idle), `LEONIDA_SCRATCH_CARD=1` or `0` either way, `LEONIDA_AB` by turns.
+/// memory in the PC's: `LEONIDA_SCRATCH_CARD=1` (it holds some hundreds of MB more of the card's
+/// memory, at most [`SPARE_CARD_MOST`] of them idle), `0` or unset not, `LEONIDA_AB` by turns.
+///
+/// Off by default for now ([`scratch_card_chosen`]). It was on where the card's budget is 9 GiB or
+/// more at the first ask and the card has a GPU upload heap, until the card's spare chunks are kept
+/// by size: [`SPARE_CARD`] keeps [`SPARE_CARD_MOST`] in all and gives back an exact size only, so
+/// chunks of other sizes are let go and made again without end. Those releases run in the list
+/// resets on the reaper, which falls behind, and the lists and memory it holds pile up. Measured
+/// (RTX 3090 24 GB with a resizable BAR, standing 600 s, `LEONIDA_AB` on this switch, 23 pairs,
+/// 2026-12-01): the frame's median 64.6 ms with card scratch against 33.3 ms without; 1,158 chunks
+/// made a second against 0; `MakeResident` 35.4 ms a frame against 0.01; the card busy 34.3
+/// against 32.9 ms a frame. What it gave (below) is lost meanwhile; the pool kept by size turns it
+/// back on.
 ///
 /// What lists put there is read by the card at the head of a draw's work: the constant buffers
 /// of tables made afresh (some 23,000 a frame, 9 MB, `port_cbv.rs`), root constant buffers not on
@@ -2455,11 +2465,37 @@ fn scratch_card(host: &Host) -> bool {
         return on;
     }
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| match std::env::var(SWITCH).as_deref() {
-        Ok("0") => false,
-        Ok("1") => true,
-        _ => host.video_memory().is_some_and(|[budget, ..]| budget >= 9 << 30),
+    *ON.get_or_init(|| {
+        let on = scratch_card_chosen(std::env::var(SWITCH).ok().as_deref());
+        // Said once where it used to be on by default, so that a tester knows what changed.
+        let was_on = host.video_memory().is_some_and(|[budget, ..]| budget >= 9 << 30);
+        if !on && was_on && host.mapped_card_memory() {
+            tracing::info!(
+                "lists' scratch stays in the PC's memory: off by default for now ({SWITCH}=1 \
+                 puts it in the card's, which a card like this one used to get)"
+            );
+        }
+        on
     })
+}
+
+/// [`scratch_card`] as `LEONIDA_SCRATCH_CARD` says: on with `1` only, off by default for now.
+fn scratch_card_chosen(switch: Option<&str>) -> bool {
+    switch == Some("1")
+}
+
+#[cfg(test)]
+mod scratch_card_tests {
+    use super::scratch_card_chosen;
+
+    #[test]
+    fn card_scratch_is_off_unless_asked_for() {
+        // Off by default whatever the card (it churned chunks, the reaper piled up); `1` keeps it.
+        assert!(!scratch_card_chosen(None));
+        assert!(!scratch_card_chosen(Some("0")));
+        assert!(!scratch_card_chosen(Some("yes")));
+        assert!(scratch_card_chosen(Some("1")));
+    }
 }
 
 /// Whether a list's read-back buffers are kept, when the list is reset, for
@@ -14765,10 +14801,8 @@ mod refresh_tests {
             assert_eq!(again, []);
             assert_eq!(written, [(2 * PAGE + 128, 2 * PAGE + 132), (2 * PAGE + 136, 2 * PAGE + 144)]);
         } else if crate::toggled!("LEONIDA_TAKE_BLOCKS") {
-            // (On by default since d920d850d, which left this arm out: fiestorra's b9bfae60d in
-            // ubiquitarianism/leonida.) The landed page went up by the 4 KiB blocks that differ,
-            // none of them here, so nothing of it is left to send; the title's writes after it
-            // are one block of the next page.
+            // The page the landing took is no longer reported whole: it went up as the 4 KiB pieces
+            // that differed, so nothing is left dirty for it. The volatile writes are the next page.
             assert_eq!(again, []);
             assert_eq!(written, [(2 * PAGE, 2 * PAGE + 4096)]);
         } else {
