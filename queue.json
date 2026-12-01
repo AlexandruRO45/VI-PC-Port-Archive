@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T09:24:24Z",
+  "generated_at": "2026-12-01T09:26:36Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 531,
-    "needing_tests": 164,
+    "gate_passing_candidates": 530,
+    "needing_tests": 165,
     "ready_to_merge": 35,
-    "llm_cached": 164,
-    "llm_calls_this_run": 0
+    "llm_cached": 165,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -2928,7 +2928,7 @@
       "author": "Raul-Paiva",
       "base": "main",
       "head_sha": "0364b388c60719f24e9043321f2c162e87a4ef5d",
-      "updated_at": "2026-12-01T00:18:20Z",
+      "updated_at": "2026-12-01T09:24:59Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -2959,7 +2959,7 @@
       "author": "tiagonleal",
       "base": "main",
       "head_sha": "5b45711dde12f3877d669bea5200a24c0c2b800e",
-      "updated_at": "2026-11-30T03:35:14Z",
+      "updated_at": "2026-12-01T09:23:55Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -2983,6 +2983,38 @@
         "Diff is truncated mid-test ('fn t'), so the test coverage claimed in the summary cannot be verified from this text.",
         "DXIL lowering off-branch byte equality with main is explicitly not covered by a test.",
         "Ported code from a GPL-3.0-or-later source is added to the codebase; license compatibility needs review."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3032,
+      "title": "D3D12.X: forget a released resource in the console heap's resource map",
+      "url": "https://github.com/xcl-dev/xcl/pull/3032",
+      "author": "Pipodi",
+      "base": "main",
+      "head_sha": "1bebee092551be87a0df87d9d79e000e5934d82a",
+      "updated_at": "2026-12-01T09:23:07Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:memory"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the new unit test a_released_resource_is_forgotten_by_the_resource_map, then a D3D12.X smoke run with XCL_TRACE_FRAME set to confirm resource releases don't break later map lookups. Check that forget_resource runs af",
+      "red_flags": [
+        "forget_resource takes the RES lock and scans the whole map on every resource release, even when diagnostics are off",
+        "Rebase conflict in res_release: call ordering relative to park_recyclable and late_release::hold must be confirmed on the rebased main",
+        "Test uses synthetic addresses only; no coverage of concurrent release and lookup or address reuse after release"
       ],
       "triaged_by": "claude-haiku-5-5"
     },

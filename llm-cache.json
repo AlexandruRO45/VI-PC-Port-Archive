@@ -1155,6 +1155,20 @@
       "test_tier": 3,
       "testing_hint": "With XCL_RT_LEAVE_OUT set to a 6+ byte fragment, confirm matching compute programs get the dummy and dispatches are skipped. Short fragments should be ignored, and the root-node warning should fire once."
     },
+    "3032:1bebee092551be87a0df87d9d79e000e5934d82a": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "forget_resource takes the RES lock and scans the whole map on every resource release, even when diagnostics are off",
+        "Rebase conflict in res_release: call ordering relative to park_recyclable and late_release::hold must be confirmed on the rebased main",
+        "Test uses synthetic addresses only; no coverage of concurrent release and lookup or address reuse after release"
+      ],
+      "test_tier": 2,
+      "testing_hint": "Run the new unit test a_released_resource_is_forgotten_by_the_resource_map, then a D3D12.X smoke run with XCL_TRACE_FRAME set to confirm resource releases don't break later map lookups. Check that forget_resource runs af"
+    },
     "3038:5b45711dde12f3877d669bea5200a24c0c2b800e": {
       "gpu_targets": [
         "nvidia",
