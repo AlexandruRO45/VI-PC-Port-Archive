@@ -41,6 +41,8 @@ pub mod frame;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod book;
 #[cfg(windows)]
+mod gpu_owned;
+#[cfg(windows)]
 mod heap;
 #[cfg(windows)]
 mod heap_marks;

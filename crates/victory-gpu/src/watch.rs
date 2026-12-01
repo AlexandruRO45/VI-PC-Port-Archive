@@ -3571,6 +3571,17 @@ pub(crate) fn install() {
         {
             return EXCEPTION_CONTINUE_EXECUTION;
         }
+        // Lazy GPU-owned memory (`VICTORY_GPU_OWNED=1`): pull the faulted
+        // 64 KiB block on demand for either reads or writes.
+        if r.ExceptionCode == EXCEPTION_ACCESS_VIOLATION as NTSTATUS
+            && r.NumberParameters >= 2
+            && crate::gpu_owned::fault(
+                r.ExceptionInformation[1],
+                r.ExceptionInformation[0] == WRITE,
+            )
+        {
+            return EXCEPTION_CONTINUE_EXECUTION;
+        }
         if r.ExceptionCode != EXCEPTION_ACCESS_VIOLATION as NTSTATUS
             || r.NumberParameters < 2
             || r.ExceptionInformation[0] != WRITE

@@ -75,6 +75,14 @@ unsafe impl Send for Host {}
 // SAFETY: as above.
 unsafe impl Sync for Host {}
 
+impl Host {
+    /// Returns the host's main command queue and submission fence for
+    /// [`crate::gpu_owned`] on-demand block pulls.
+    pub(crate) fn main_queue_and_fence(&self) -> (&ID3D12CommandQueue, &ID3D12Fence) {
+        (&self.queue, &self.fence)
+    }
+}
+
 /// Host objects the title let go of while a submission may still use them
 /// (a texture its descriptors name, a descriptor slot's old resource), by
 /// the submission count they wait for. The title's descriptor writes and
@@ -2922,6 +2930,9 @@ struct Deferred {
     /// memory (host copy, address, bytes): declaring them again would
     /// change nothing.
     gpu_written: std::collections::HashSet<(usize, usize, usize), std::hash::BuildHasherDefault<AddressHash>>,
+    /// Interior 64 KiB ranges kept GPU-owned (`VICTORY_GPU_OWNED=1`) instead
+    /// of eagerly hashed/fetched after submission.
+    gpu_owned: Vec<(std::sync::Arc<crate::shadow::Shadow>, usize, usize)>,
     /// Scratch memory [`HostList::fill_scratch`] fills since the list last
     /// wrote title memory (source, bytes): its host address.
     filled: std::collections::HashMap<(usize, usize), u64, std::hash::BuildHasherDefault<AddressHash>>,
@@ -3452,6 +3463,9 @@ struct Handoff {
     heaps: crate::descriptor::SyncedHeaps,
     /// The slots its steps on the card fill ([`off_line`]).
     slots: Option<card_steps::Slots>,
+    /// Blocks reserved as GPU-owned (`VICTORY_GPU_OWNED=1`), published once
+    /// `self.queue.Signal(&self.fence, self.fence)` succeeds.
+    gpu_owned: Option<crate::gpu_owned::ReserveGuard>,
 }
 
 // SAFETY: D3D12 objects are free-threaded; a handoff is touched by the
@@ -6610,6 +6624,9 @@ impl Host {
         if let Err(e) = signalled {
             fail(format_args!("a submission sent ahead could not be followed by a signal ({e})"));
         }
+        if let Some(guard) = h.gpu_owned {
+            guard.publish(h.fence);
+        }
         split.part(5);
         SEND_STATS[0].fetch_add(1, Ordering::Relaxed);
         SEND_STATS[1].fetch_add(began.elapsed().as_micros() as u64, Ordering::Relaxed);
@@ -7115,6 +7132,15 @@ impl Host {
             lists.push(Some(check));
         }
         split.part(4);
+        let gpu_owned_guard = if crate::gpu_owned::on() {
+            let mut owned = Vec::new();
+            for list in runs {
+                owned.extend(list.deferred().gpu_owned.iter().cloned());
+            }
+            (!owned.is_empty()).then(|| crate::gpu_owned::reserve(&owned))
+        } else {
+            None
+        };
         if publish {
             // Its fence value now, under the lock: what is sent later, by
             // any thread, signals a higher one.
@@ -7139,6 +7165,7 @@ impl Host {
                 flown,
                 heaps: heaps_synced,
                 slots: own.as_mut().and_then(card_steps::Taken::slots),
+                gpu_owned: gpu_owned_guard,
             };
             let sent = Sent {
                 number: this_submission,
@@ -7210,6 +7237,9 @@ impl Host {
             stage.next("submit: noting what is in the air");
             if let Err(e) = signalled {
                 fail(format_args!("a submission sent ahead could not be followed by a signal ({e})"));
+            }
+            if let Some(guard) = gpu_owned_guard {
+                guard.publish(*submitted);
             }
             split.part(5);
             let back = crate::picked::with(declared, &picked.written);
@@ -7314,6 +7344,9 @@ impl Host {
                 }
             }
             let _ = (i, started);
+        }
+        if let Some(guard) = gpu_owned_guard {
+            guard.publish(*submitted);
         }
         let _ = &firsts;
         FINISHED.store(this_submission, Ordering::Release);
@@ -8620,6 +8653,21 @@ impl HostList {
         let key = (std::sync::Arc::as_ptr(shadow) as usize, address, len);
         if deferred.gpu_written.insert(key) || !declare_once() {
             deferred.copies.push(Step::GpuWrite(shadow.clone(), address, len));
+        }
+    }
+
+    /// Shaders of the list write `[address, address + len)` of a carded copy
+    /// kept GPU-owned (`VICTORY_GPU_OWNED=1`).
+    pub(crate) fn defer_gpu_owned(
+        &self,
+        shadow: &std::sync::Arc<crate::shadow::Shadow>,
+        address: usize,
+        len: usize,
+    ) {
+        let mut deferred = self.deferred();
+        let key = (std::sync::Arc::as_ptr(shadow) as usize, address, len);
+        if deferred.gpu_written.insert(key) || !declare_once() {
+            deferred.gpu_owned.push((shadow.clone(), address, len));
         }
     }
 
