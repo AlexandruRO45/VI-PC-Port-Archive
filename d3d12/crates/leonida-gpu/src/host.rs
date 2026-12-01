@@ -6228,6 +6228,13 @@ impl Host {
                     continue;
                 };
                 let compared = twin && u64::from(at + span.pieces) * 4 <= work.differs.2;
+                // (For the five-second lines: which ranges the card compares,
+                // and how much, by the pieces it hashes.)
+                #[cfg(feature = "diagnostics")]
+                if compared {
+                    // (Pieces of 64 KiB, as the compare cuts them.)
+                    crate::copystat::compared(from, span.pieces as usize * (64 << 10), 0);
+                }
                 plan.ranges.push(CardRange {
                     shadow: shadow.clone(),
                     declared: (from, to),
