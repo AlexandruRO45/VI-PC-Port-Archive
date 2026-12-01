@@ -594,6 +594,14 @@ The checks of a precompile against a fresh driver cache use test runs that end b
 which writes neither the library nor (it seems) the driver's cache: a storm in the run after one is
 what the next start of the game would meet too.
 
+A load from the library is quick once the driver's cache for the process's name has seen the pipeline:
+400 loaded as `leonida_sm.exe` (the launcher's name with frame generation off) took 43 s together the
+first time (90th percentile 214 ms), 16 s the next; as `leonida.exe` 28 s. With the precompile's notes
+by translation alone, a start as `leonida_sm.exe` after one as `leonida.exe` made nothing and came up
+with 1,700 pipelines still loading, 5.4 s a frame (run d291). The notes are per name now and the store
+loads what the library has under the new name (61 s for 4,875 instead of a 10-minute compile); the next
+start (d293) came up with 505 loading, at 74 to 110 ms a frame, none left after two and a half minutes.
+
 ## What is next
 
 1. The preparing thread: split what one submission does over two threads in a row; ask
