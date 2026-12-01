@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T22:01:05Z",
+  "generated_at": "2026-12-01T22:02:45Z",
   "counts": {
     "total_open_scanned": 937,
-    "gate_passing_candidates": 506,
-    "needing_tests": 173,
+    "gate_passing_candidates": 507,
+    "needing_tests": 174,
     "ready_to_merge": 54,
-    "llm_cached": 173,
+    "llm_cached": 174,
     "llm_calls_this_run": 1
   },
   "items": [
@@ -2758,6 +2758,34 @@
       "red_flags": [
         "The diff does not show an `import io` in test_discord_mirror.py; confirm it exists or the new setUp will raise NameError.",
         "Patching sys.stdout for every test may hide output from code that binds its stream at import time; confirm the log really goes through the p"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3588,
+      "title": "PE loader: patch a CLWB with one atomic jump under the rewrite lock",
+      "url": "https://github.com/xcl-dev/xcl/pull/3588",
+      "author": "BBareth",
+      "base": "main",
+      "head_sha": "81ad460d7f5eb2f9d662c7a056fd8cfb5da4ab28",
+      "updated_at": "2026-12-01T21:53:24Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the xcl eh unit tests, including the new CLWB-across-word NOP test and the 32-thread CLWB-plus-wait test. Confirm the page reads back as PAGE_EXECUTE_READ and that patched sites decode as the expected jump or NOP.",
+      "red_flags": [
+        "In the visible diff, emulate_console_only reads `code[..2]` and `code[i]` but no binding for `code` appears in the hunk; the removed line th",
+        "The diff is truncated, so the full test set and the remaining changes to rewrite_code and remember_rewritten_wait cannot be fully checked.",
+        "The NOP fallback scans for the first 0F AE byte pair in the instruction, which could match inside prefix or operand bytes if the scan logic "
       ],
       "triaged_by": "claude-haiku-5-5"
     },
