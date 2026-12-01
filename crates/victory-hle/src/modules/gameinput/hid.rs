@@ -190,7 +190,7 @@ fn parse_minimal_ds4(data: &[u8]) -> Option<PadState> {
 /// bus. Bluetooth reports carry the signed CRC; the DualShock's also says
 /// how often to report (4 ms, as USB) and that HID data and a CRC follow;
 /// the DualSense's carries a sequence number that turns over 0 to 15.
-pub(super) fn rumble(kind: Kind, bt: bool, left: u8, right: u8, seq: u8) -> Vec<u8> {
+pub(super) fn rumble(kind: Kind, bt: bool, left: u8, right: u8, seq: u8, output_len: usize) -> Vec<u8> {
     let mut data = match (kind, bt) {
         (Kind::Ds4, false) => {
             let mut d = vec![0u8; 32];
@@ -233,12 +233,19 @@ pub(super) fn rumble(kind: Kind, bt: bool, left: u8, right: u8, seq: u8) -> Vec<
         let n = data.len();
         data[n - 4..].copy_from_slice(&crc);
     }
+    // Windows sizes writes for the collection's longest report. Its padding
+    // is outside the controller's report, including the Bluetooth CRC.
+    data.resize(data.len().max(output_len), 0);
     data
 }
 
 /// The pads' device side: enumeration, one reader thread per pad, rumble.
 #[cfg(windows)]
 pub(super) mod devices {
+    use std::fs::{File, OpenOptions};
+    use std::io::{self, Write};
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::Instant;
@@ -248,7 +255,8 @@ pub(super) mod devices {
         SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInterfaces, SetupDiGetClassDevsW, SetupDiGetDeviceInterfaceDetailW,
     };
     use windows_sys::Win32::Devices::HumanInterfaceDevice::{
-        GUID_DEVINTERFACE_HID, HIDD_ATTRIBUTES, HidD_GetAttributes, HidD_GetFeature, HidD_SetOutputReport,
+        GUID_DEVINTERFACE_HID, HIDD_ATTRIBUTES, HIDP_CAPS, HIDP_STATUS_SUCCESS, HidD_FreePreparsedData,
+        HidD_GetAttributes, HidD_GetFeature, HidD_GetPreparsedData, HidP_GetCaps,
     };
     use windows_sys::Win32::Foundation::{CloseHandle, GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::Storage::FileSystem::{
@@ -264,15 +272,54 @@ pub(super) mod devices {
     /// gone): the slot reads empty until a fresh one arrives.
     const STALE_MS: u128 = 500;
 
-    /// One pad: its reader thread's latest reading, and the handle rumble
-    /// writes to. The thread owns the reading loop; the handle stays open
-    /// until the thread has been cancelled and joined.
+    /// A separate handle keeps output writes independent of the reader's
+    /// blocking ReadFile on the input handle.
+    struct Output {
+        file: File,
+        report_len: usize,
+    }
+
+    impl Output {
+        fn open(path: &str) -> io::Result<Self> {
+            let file = OpenOptions::new()
+                .write(true)
+                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+                .open(path)?;
+            let mut caps = HIDP_CAPS::default();
+            let mut preparsed_data = 0;
+            // SAFETY: the file owns the handle, and both result buffers are writable.
+            let report_len = unsafe {
+                if HidD_GetPreparsedData(file.as_raw_handle(), &mut preparsed_data) {
+                    let status = HidP_GetCaps(preparsed_data, &mut caps);
+                    HidD_FreePreparsedData(preparsed_data);
+                    if status == HIDP_STATUS_SUCCESS { usize::from(caps.OutputReportByteLength) } else { 0 }
+                } else {
+                    0
+                }
+            };
+            Ok(Self { file, report_len })
+        }
+
+        fn send(&mut self, kind: Kind, bt: bool, left: u8, right: u8, seq: u8) -> io::Result<()> {
+            let data = rumble(kind, bt, left, right, seq, self.report_len);
+            // One write per report. A short write cannot be resumed as a new report.
+            if self.file.write(&data)? == data.len() {
+                Ok(())
+            } else {
+                Err(io::ErrorKind::WriteZero.into())
+            }
+        }
+    }
+
+    /// One pad: its latest reading, reader and optional rumble output.
+    /// The input handle stays open until the reader has been cancelled and joined.
     struct Pad {
         kind: Kind,
         bt: bool,
         path: String,
         /// As a number, so the pad (and the host source holding it) is Send.
         handle: usize,
+        output: Option<Output>,
         state: Arc<Mutex<Option<(PadState, Instant)>>>,
         alive: Arc<AtomicBool>,
         reader: Option<std::thread::JoinHandle<()>>,
@@ -316,13 +363,11 @@ pub(super) mod devices {
         pub(in crate::modules::gameinput) fn rumble(&mut self, slot: usize, left: u8, right: u8) {
             self.enumerate();
             let Some(pad) = self.pads.get_mut(slot) else { return };
-            let data = rumble(pad.kind, pad.bt, left, right, pad.seq);
-            pad.seq = (pad.seq + 1) & 0xF;
-            // SAFETY: our handle and a report of the pad's own size.
-            let ok = unsafe { HidD_SetOutputReport(pad.handle as HANDLE, data.as_ptr().cast(), data.len() as u32) };
-            if !ok {
-                tracing::debug!(path = %pad.path, "a Sony pad took no rumble report");
+            let Some(output) = &mut pad.output else { return };
+            if let Err(error) = output.send(pad.kind, pad.bt, left, right, pad.seq) {
+                tracing::debug!(path = %pad.path, %error, "a Sony pad took no rumble report");
             }
+            pad.seq = (pad.seq + 1) & 0xF;
         }
 
         /// Look for new pads, drop the ones whose reader has left.
@@ -412,6 +457,14 @@ pub(super) mod devices {
             return None;
         };
         let bt = bluetooth_path(path);
+        let mut output = match Output::open(path) {
+            Ok(output) => Some(output),
+            Err(error) => {
+                tracing::debug!(path, %error, "no Sony pad output handle");
+                None
+            }
+        };
+        let mut seq = 0;
         if bt {
             // The feature read that switches the pad to its full reports:
             // 0x05 (41 bytes) for the DualShock, 0x20 (64) for the DualSense.
@@ -427,9 +480,12 @@ pub(super) mod devices {
             }
             // An output report too: the DualShock's sets the 4 ms poll, the
             // DualSense's starts its Bluetooth reporting.
-            let init = rumble(kind, true, 0, 0, 0);
-            // SAFETY: our handle and a report of the pad's own size.
-            unsafe { HidD_SetOutputReport(handle, init.as_ptr().cast(), init.len() as u32) };
+            if let Some(output) = &mut output {
+                match output.send(kind, true, 0, 0, seq) {
+                    Ok(()) => seq += 1,
+                    Err(error) => tracing::debug!(path, %error, "a Sony pad took no initial output report"),
+                }
+            }
         }
         let state = Arc::new(Mutex::new(None));
         let alive = Arc::new(AtomicBool::new(true));
@@ -461,7 +517,7 @@ pub(super) mod devices {
                 }
             }
         };
-        Some(Pad { kind, bt, path: path.to_string(), handle: handle as usize, state, alive, reader: Some(reader), seq: 0 })
+        Some(Pad { kind, bt, path: path.to_string(), handle: handle as usize, output, state, alive, reader: Some(reader), seq })
     }
 }
 
@@ -633,19 +689,28 @@ mod tests {
     #[test]
     fn rumble_reports_carry_the_motors_and_a_valid_crc() {
         // DualShock USB: id 0x05, motors at 4 and 5.
-        let d = rumble(Kind::Ds4, false, 0x12, 0x34, 0);
+        let d = rumble(Kind::Ds4, false, 0x12, 0x34, 0, 32);
         assert_eq!((d[0], d[1], d[4], d[5]), (0x05, 0x01, 0x34, 0x12));
         // DualShock Bluetooth: id 0x11, hw control, motors at 6 and 7, CRC.
-        let d = rumble(Kind::Ds4, true, 0x12, 0x34, 0);
+        let d = rumble(Kind::Ds4, true, 0x12, 0x34, 0, 78);
         assert_eq!((d[0], d[1], d[3], d[6], d[7]), (0x11, 0xC4, 0x01, 0x34, 0x12));
         assert_eq!(u32::from_le_bytes(d[74..78].try_into().unwrap()), signed_crc(0xA2, &d[..74]));
         // DualSense USB: id 0x02, haptics flags, motors at 3 and 4.
-        let d = rumble(Kind::DualSense, false, 0x12, 0x34, 0);
+        let d = rumble(Kind::DualSense, false, 0x12, 0x34, 0, 63);
         assert_eq!((d[0], d[1], d[3], d[4]), (0x02, 0x03, 0x34, 0x12));
         // DualSense Bluetooth: id 0x31, tag, sequence, motors at 5 and 6.
-        let d = rumble(Kind::DualSense, true, 0x12, 0x34, 5);
+        let d = rumble(Kind::DualSense, true, 0x12, 0x34, 5, 78);
         assert_eq!((d[0], d[1], d[2], d[3], d[5], d[6]), (0x31, 0x50, 0x10, 0x03, 0x34, 0x12));
         assert_eq!(u32::from_le_bytes(d[74..78].try_into().unwrap()), signed_crc(0xA2, &d[..74]));
+    }
+
+    #[test]
+    fn padded_bluetooth_output_keeps_the_crc_at_the_end_of_the_controller_report() {
+        let report = rumble(Kind::Ds4, true, 0x12, 0x34, 0, 78);
+        let padded = rumble(Kind::Ds4, true, 0x12, 0x34, 0, 547);
+        assert_eq!(padded.len(), 547);
+        assert_eq!(&padded[..78], report);
+        assert!(padded[78..].iter().all(|&byte| byte == 0));
     }
 
     #[test]
