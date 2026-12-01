@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T03:09:37Z",
+  "generated_at": "2026-12-01T03:11:24Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 536,
-    "needing_tests": 207,
+    "gate_passing_candidates": 538,
+    "needing_tests": 209,
     "ready_to_merge": 34,
-    "llm_cached": 207,
-    "llm_calls_this_run": 0
+    "llm_cached": 208,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -912,6 +912,39 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3534,
+      "title": "D3D12.X: a single presented plane in a packed float format goes through the compositor",
+      "url": "https://github.com/xcl-dev/xcl/pull/3534",
+      "author": "throny",
+      "base": "main",
+      "head_sha": "1d54e15edab452f794e814208f6806372b79e561",
+      "updated_at": "2026-12-01T03:09:56Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Foniass"
+      ],
+      "disagrees": false,
+      "testing_hint": "Present a single R11G11B10_FLOAT or R9G9B9E5_SHAREDEXP plane and confirm it is drawn through the compositor into a float swap chain. Also confirm an undrawable packed float plane warns once and leaves the window's pictur",
+      "red_flags": [
+        "The copy branch in present_now is an empty no-op for conversion formats and relies on the earlier can_draw check; a future reordering would ",
+        "Uses Option::is_none_or, which needs a recent Rust toolchain; verify the crate's MSRV.",
+        "The diff is truncated mid-test, so the new unit test's remaining assertions and upload path are not reviewable."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3516,
       "title": "Recompiler: programs whose compact table needs more than 12,288 words take the plain form again",
       "url": "https://github.com/xcl-dev/xcl/pull/3516",
@@ -1641,37 +1674,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 3534,
-      "title": "D3D12.X: a single presented plane in a packed float format goes through the compositor",
-      "url": "https://github.com/xcl-dev/xcl/pull/3534",
-      "author": "throny",
-      "base": "main",
-      "head_sha": "1d54e15edab452f794e814208f6806372b79e561",
-      "updated_at": "2026-11-30T20:23:52Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Present a single R11G11B10_FLOAT or R9G9B9E5_SHAREDEXP plane and confirm it is drawn through the compositor into a float swap chain. Also confirm an undrawable packed float plane warns once and leaves the window's pictur",
-      "red_flags": [
-        "The copy branch in present_now is an empty no-op for conversion formats and relies on the earlier can_draw check; a future reordering would ",
-        "Uses Option::is_none_or, which needs a recent Rust toolchain; verify the crate's MSRV.",
-        "The diff is truncated mid-test, so the new unit test's remaining assertions and upload path are not reviewable."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 3530,
       "title": "Recompiler: folded wave64 lane primitives (thread hand-out, two-ballot masks, lane reads, v_mbcnt)",
       "url": "https://github.com/xcl-dev/xcl/pull/3530",
@@ -1761,6 +1763,41 @@
         "Prebuild query is called with a null XDXR stream desc, which may give wrong sizes for builds that use stream descriptors.",
         "SIZES is a global HashMap that is never pruned; a copy may use a stale size after the destination address is reused.",
         "Scratch and destination ranges are given video memory on every build, which may raise VRAM use; the diff is truncated, so the test coverage "
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3517,
+      "title": "Memory: the 16-window layout keeps 4 runtime sparse windows",
+      "url": "https://github.com/xcl-dev/xcl/pull/3517",
+      "author": "CharlyRien",
+      "base": "main",
+      "head_sha": "0b4283d147b7bd5f93a9cc3d83433cdcdef9762f",
+      "updated_at": "2026-12-01T00:15:05Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci",
+        "area:memory",
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "With XCL_UMA_WINDOWS=16, confirm windows 0..3 are sparse and the coherent window is 4. Check XCL_SPARSE_WINDOWS=3 and =8 apply, and that 4- and 8-window layouts still use 3.",
+      "red_flags": [
+        "Diff is truncated mid-sentence in the runtime_sparse_windows description, so the full change cannot be verified",
+        "New test returns via skip_test when the coherent window is not 3, which can hide a regression as a skip",
+        "Comment says 3.5 GB reservation while the summary cites 3.39 GB; XCL_SPARSE_WINDOWS=8 on small layouts may leave no room for coherent or vie"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -6286,6 +6323,34 @@
         "install() builds a slice with std::slice::from_raw_parts from the image template pointer; the diff shows no validity or lifetime check for t",
         "The diff ends mid-test (carrier_holds_the_template). The two concurrency tests named in the description are not visible, so the thread-exit ",
         "Removing fill_existing_threads relies on ntdll copying the carrier template into already-running threads' blocks. That behavior is asserted "
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 346,
+      "title": "Docs: measured compile-time effects of memory windows and DXC version",
+      "url": "https://github.com/xcl-dev/xcl/pull/346",
+      "author": "heretic1321",
+      "base": "main",
+      "head_sha": "19ea0078abea3bd95356156601a8cdd2b51cd2c3",
+      "updated_at": "2026-12-01T03:08:07Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:docs-ci"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Confirm the page renders and that every cited issue, commit, and tool name (e2_window_compile_time, XCL_TRACE_PSO_TIME, XCL_BIG_PSO_KB) matches its source. Spot-check a few table values against the linked comments.",
+      "red_flags": [
+        "Cites a bench, env var, and threshold (e2_window_compile_time, XCL_TRACE_PSO_TIME, XCL_BIG_PSO_KB) that the page itself says are not on main",
+        "Tables rely on numbers copied from issue and PR comments, which are not reproduced in this PR and cannot be verified from the diff",
+        "Mixes timings from different machines, drivers, and DXC versions; the page notes this but comparisons such as 1.6x vs 12x span them"
       ],
       "triaged_by": "claude-haiku-5-5"
     }

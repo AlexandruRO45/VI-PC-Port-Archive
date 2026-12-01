@@ -2059,6 +2059,17 @@
       "test_tier": 3,
       "testing_hint": "Verify that a rejected prepared pipeline library keeps the real renderer active with runtime PSO creation on normal launch, and that XCL_PREPARE_CACHE_ONLY=1 exits with 0x7C1_0003 before guest entry."
     },
+    "346:19ea0078abea3bd95356156601a8cdd2b51cd2c3": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Cites a bench, env var, and threshold (e2_window_compile_time, XCL_TRACE_PSO_TIME, XCL_BIG_PSO_KB) that the page itself says are not on main",
+        "Tables rely on numbers copied from issue and PR comments, which are not reproduced in this PR and cannot be verified from the diff",
+        "Mixes timings from different machines, drivers, and DXC versions; the page notes this but comparisons such as 1.6x vs 12x span them"
+      ],
+      "test_tier": 0,
+      "testing_hint": "Confirm the page renders and that every cited issue, commit, and tool name (e2_window_compile_time, XCL_TRACE_PSO_TIME, XCL_BIG_PSO_KB) matches its source. Spot-check a few table values against the linked comments."
+    },
     "3472:be8bce2d03a0d5ec485ed28ac236601f0d25f7fa": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
