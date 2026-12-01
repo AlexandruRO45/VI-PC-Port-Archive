@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T20:28:28Z",
+  "generated_at": "2026-12-01T20:30:07Z",
   "counts": {
     "total_open_scanned": 938,
     "gate_passing_candidates": 507,
-    "needing_tests": 178,
-    "ready_to_merge": 49,
-    "llm_cached": 178,
+    "needing_tests": 177,
+    "ready_to_merge": 50,
+    "llm_cached": 177,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -1200,6 +1200,39 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3608,
+      "title": "kernelx: keep physical page release local to the page ID",
+      "url": "https://github.com/xcl-dev/xcl/pull/3608",
+      "author": "Foniass",
+      "base": "main",
+      "head_sha": "95b00f6f54b635f86453e58e3fac7b67056c26a2",
+      "updated_at": "2026-12-01T20:28:34Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "fromthemoonx"
+      ],
+      "disagrees": false,
+      "testing_hint": "Verify that repeated frees of one physical page return 1 without affecting live siblings, that freed pages stop resolving to their home, and that the block home is released only after its last page is freed. Run the UMA ",
+      "red_flags": [
+        "Rebase onto main combines mirrors::page_freed, lazy unmark and source_going in FreeTitlePhysicalPages; the ordering and repeat-free interact",
+        "Lock order (AWAY then PHYS_BLOCKS) changed in FreeTitlePhysicalPages; check for deadlock against map and read paths.",
+        "Test code depends on UMA availability and helpers (write_physical_pages, read_physical_pages); the diff is truncated mid-test, so coverage c"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3607,
       "title": "Recompiler: read shader rodata on sub-dword global/flat loads in HLSL and Direct DXIL",
       "url": "https://github.com/xcl-dev/xcl/pull/3607",
@@ -1273,7 +1306,7 @@
       "author": "BBareth",
       "base": "main",
       "head_sha": "9ac69984280edd2d47b7606bef5cc1d1f1fc7ffe",
-      "updated_at": "2026-12-01T18:07:56Z",
+      "updated_at": "2026-12-01T20:27:57Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -1494,43 +1527,6 @@
         "Diff is truncated, so the full sparse.rs tile ownership, yield and remap logic cannot be fully reviewed",
         "Global Mutex-protected size map and raw function-pointer calls into the builder with a null stream need thread-safety and lifetime review",
         "Scratch and update-scratch sizing heuristics (max of two sizes when unknown) could over-allocate VRAM or mis-size writes"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3516,
-      "title": "Recompiler: programs whose compact table needs more than 12,288 words take the plain form again",
-      "url": "https://github.com/xcl-dev/xcl/pull/3516",
-      "author": "KDenKC",
-      "base": "main",
-      "head_sha": "868dd97145253113e0a903058df1bb3846f64890",
-      "updated_at": "2026-12-01T20:20:47Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12",
-        "area:docs-ci",
-        "area:recompiler",
-        "area:shaders",
-        "area:tests"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "AAsobu"
-      ],
-      "disagrees": false,
-      "testing_hint": "On an NVIDIA adapter, confirm the 16,121-word program takes the plain form and the device survives the first world frame. On AMD, confirm the compact form is still chosen, and that XCL_COMPACT_TABLE_WORDS changes the lim",
-      "red_flags": [
-        "Translated cache identity may depend on whether the main vendor is noted before translation; the vendor is read lazily and falls back to 32,",
-        "Diff is truncated, so the kernel.rs and shaders.rs changes that feed the cache tag and vendor noting were not reviewed.",
-        "The new test returns early when XCL_COMPACT_TABLE_WORDS or compact mode is set, so it can silently skip in some environments."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -2863,44 +2859,13 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 3608,
-      "title": "kernelx: keep physical page release local to the page ID",
-      "url": "https://github.com/xcl-dev/xcl/pull/3608",
-      "author": "Foniass",
-      "base": "main",
-      "head_sha": "95b00f6f54b635f86453e58e3fac7b67056c26a2",
-      "updated_at": "2026-12-01T20:20:25Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify that repeated frees of one physical page return 1 without affecting live siblings, that freed pages stop resolving to their home, and that the block home is released only after its last page is freed. Run the UMA ",
-      "red_flags": [
-        "Rebase onto main combines mirrors::page_freed, lazy unmark and source_going in FreeTitlePhysicalPages; the ordering and repeat-free interact",
-        "Lock order (AWAY then PHYS_BLOCKS) changed in FreeTitlePhysicalPages; check for deadlock against map and read paths.",
-        "Test code depends on UMA availability and helpers (write_physical_pages, read_physical_pages); the diff is truncated mid-test, so coverage c"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 3572,
       "title": "D3D12.X: a target dump says what its float targets hold (NaN, infinity, range, mean)",
       "url": "https://github.com/xcl-dev/xcl/pull/3572",
       "author": "imnicho",
       "base": "main",
       "head_sha": "7a19282e6c9dd13efe6f786ba1a082617a73c293",
-      "updated_at": "2026-12-01T17:20:18Z",
+      "updated_at": "2026-12-01T20:28:13Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -5979,6 +5944,16 @@
       "checked_by": [
         "Foniass",
         "brainhay5"
+      ]
+    },
+    {
+      "number": 3516,
+      "title": "Recompiler: programs whose compact table needs more than 12,288 words take the plain form again",
+      "url": "https://github.com/xcl-dev/xcl/pull/3516",
+      "head_sha": "868dd97145253113e0a903058df1bb3846f64890",
+      "checked_by": [
+        "AAsobu",
+        "cj-tomlin"
       ]
     },
     {
