@@ -2117,6 +2117,20 @@
       "test_tier": 2,
       "testing_hint": "Run the new an_idle_allocators_books_go_before_its_last_release unit test and the existing release_probe tests. Then smoke-test command allocator create/release cycles, including address reuse across threads, to confirm "
     },
+    "3613:24a84ca327cdbed51c37f2622585b2ea89d77336": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "`unsafe impl Send for SysPools` relies on a free-threading claim that is not verified in the diff",
+        "SYS_POOLS mutex is taken from several paths (take_sys_tile, cool, retire, pool pool_heap) with State held; lock ordering and deadlock risk n",
+        "Diff is truncated; the submit-path retire_due and the fence-gated retired-heap release are not fully visible"
+      ],
+      "test_tier": 2,
+      "testing_hint": "Run the new unit test and a 60s sparse smoke with XCL_SPARSE_SYSMEM=1. Check that system-memory pool bytes fall after tiles go free, and that sparse rendering stays correct when heaps are reused."
+    },
     "431:940f7cb7341c80a4bf493163962d1c0c2a0ee506": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
