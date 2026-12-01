@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T19:58:49Z",
+  "generated_at": "2026-12-01T20:00:32Z",
   "counts": {
-    "total_open_scanned": 938,
-    "gate_passing_candidates": 507,
-    "needing_tests": 179,
+    "total_open_scanned": 939,
+    "gate_passing_candidates": 508,
+    "needing_tests": 180,
     "ready_to_merge": 48,
-    "llm_cached": 179,
-    "llm_calls_this_run": 0
+    "llm_cached": 180,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -2833,6 +2833,38 @@
       "red_flags": [
         "Per-component to_lowercase uses full Unicode lowercasing (e.g. \u0130 expands to two code points), which may not match NTFS simple case-folding; ",
         "Case-insensitive matching splits root_lc on '\\' without handling empty components, so roots with repeated separators may behave unexpectedly"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3611,
+      "title": "D3D12.X: an idle allocator's pool state goes before its last Release",
+      "url": "https://github.com/xcl-dev/xcl/pull/3611",
+      "author": "ArtuArtaza",
+      "base": "main",
+      "head_sha": "73a197aa1813b8b813e9bcd8a1fc786b8715ef14",
+      "updated_at": "2026-12-01T19:58:15Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:memory"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the new an_idle_allocators_books_go_before_its_last_release unit test and the existing release_probe tests. Then smoke-test command allocator create/release cycles, including address reuse across threads, to confirm ",
+      "red_flags": [
+        "before_last runs when the caller held the last reference, but release() can still return non-zero if another thread AddRefs in between. Book",
+        "The ended flag is a Cell captured by a closure in alloc_release, so the cleanup ordering depends on control flow that is hard to verify by i",
+        "Only a mock-based ordering test covers release_with_probe; no test exercises the real alloc_release path or the concurrent AddRef race."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
