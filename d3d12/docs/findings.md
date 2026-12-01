@@ -1489,6 +1489,16 @@ either a rendered one (mean grey difference 0.05 to 0.3 of 255 against its own r
   +0.77 +-0.33, means +0.87 +-0.32, p90 +0.99 +-0.72: the submitting thread holds the frame as much as the card does,
   and the compare and the ranges cost it more than the card saves. A recorded tour with it on (run d265, 468 frames)
   had no fault (rooms lit, no torn geometry; the flagged cells were reflections and edges in a fast turn). Off.
+- **The submitting thread, sampled again** (run d267, `LEONIDA_PROFILE` on `leonida-submit` 300 to 360 s standing,
+  9,347 samples): 45 % waits (26 % in the kernel's waits, 20 % on condition variables for the wide threads and the
+  line), and the rest spread out: refreshes on the wide threads 15 % (`Batch::refresh_spans`), the merge under
+  flights' writes 6.4 %, the write watch's askings 7.3 % (`kernel_written`), the driver's calls 6.6 %, the planes'
+  presents 5.9 %, the crossings' search 1.2 %. No one place to take on.
+- **Copies at their place hand their buffers back to the common state** (after TaynanGT/Vice-Tay 6ca29bc1, from
+  upstream Belobug#425 by MamaLeVrai): `HostList::place_copy` left the host copy it wrote promoted to `COPY_DEST`
+  for the rest of the `ExecuteCommandLists` call, where a root view of it later in the list is not allowed (the
+  debug layer's message 538, 369,094 times in a run on an RTX 5070 there): what a shader read there may not have
+  been the copy's bytes.
 - **A driver shader cache moved aside was not told by the launcher** (2026-11-30). NVIDIA's cache files for
   `leonida.exe` were full again (two of 4 GB: every start's precompile made the same 4,873 pipelines, 9 minutes, and
   the driver kept none). Moved aside to `G:\gta6port\DXCache-leonida-old-1130`, the driver made files of the same
