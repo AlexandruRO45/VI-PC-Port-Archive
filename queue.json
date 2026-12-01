@@ -1,11 +1,11 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T03:05:05Z",
+  "generated_at": "2026-12-01T03:06:58Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 538,
-    "needing_tests": 208,
+    "needing_tests": 209,
     "ready_to_merge": 34,
     "llm_cached": 208,
     "llm_calls_this_run": 0
@@ -886,7 +886,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "44eeb0c75acb0b1d55961fbee4c7f6f14e4cf028",
-      "updated_at": "2026-12-01T03:03:37Z",
+      "updated_at": "2026-12-01T03:03:50Z",
       "goal": false,
       "gpu_targets": [
         "nvidia"
@@ -1228,6 +1228,35 @@
       "disagrees": false,
       "testing_hint": "Run the xcl unit tests, especially decodes_the_console_only_instructions, and confirm CLWB and RDPID still decode for valid encodings while the conflicting-prefix #UD cases return None.",
       "red_flags": [],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1397,
+      "title": "PE loader: saturate TlsDir::total_len and bound rva_to_offset in Layout::File",
+      "url": "https://github.com/xcl-dev/xcl/pull/1397",
+      "author": "b3IKK",
+      "base": "main",
+      "head_sha": "1e920a01147c135577d1e6dae3b185f5d72de5c6",
+      "updated_at": "2026-11-30T23:38:21Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "BBareth"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the xcl pe.rs unit tests and confirm TlsDir::total_len saturates at u64::MAX and Layout::File rva_to_offset returns None at and past data.len(), including the header and section boundaries.",
+      "red_flags": [
+        "Test rva_to_offset_in_file_layout_rejects_offsets_past_eof depends on a system kernel32.dll being present and having a suitable section, so ",
+        "Test truncates data then reuses offsets from a parse of the untruncated image, so the boundary assertions rely on the section layout of that"
+      ],
       "triaged_by": "claude-haiku-5-5"
     },
     {
