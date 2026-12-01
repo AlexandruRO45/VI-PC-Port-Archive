@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T05:51:29Z",
+  "generated_at": "2026-12-01T05:55:26Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 535,
-    "needing_tests": 195,
-    "ready_to_merge": 38,
-    "llm_cached": 195,
+    "gate_passing_candidates": 533,
+    "needing_tests": 191,
+    "ready_to_merge": 39,
+    "llm_cached": 191,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -335,72 +335,6 @@
         "uma_bytes signature changed from borrowed slice to Vec<u8>; callers outside this diff may not compile or may gain a per-call copy",
         "Every texture read now allocates and copies via ReadProcessMemory, which may add significant overhead on hot paths",
         "Test relies on a fixed sparse offset (base + 1<<32) assumed to be unmapped, which may depend on reservation layout"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2652,
-      "title": "Recompiler: serialize dxc::wait_for_memory slot admission (#2463)",
-      "url": "https://github.com/xcl-dev/xcl/pull/2652",
-      "author": "fixgep",
-      "base": "main",
-      "head_sha": "88d7b0a19a276f81491e8430acb5d7dd501ebb1e",
-      "updated_at": "2026-11-28T12:40:12Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:recompiler"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 1,
-      "checked_by": [
-        "throny"
-      ],
-      "disagrees": true,
-      "testing_hint": "Run the memory_gate_tests unit tests and confirm concurrent DXC compile admission never exceeds commit headroom or WANTED_AT_ONCE. Also check that a timed-out waiter still gets a slot under low commit.",
-      "red_flags": [
-        "wanted() and the avail closure run while holding the gate mutex, so a slow or re-entrant callback could stall or deadlock admission",
-        "Test named wait_for_memory_drains_concurrent_waiters_within_cap exercises MemoryGate::wait_with, not wait_for_memory, so the name is mislead",
-        "Timeout changed from as_secs() >= 60 to Duration comparison; behavior is equivalent but the diff does not state it"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2568,
-      "title": "Recompiler: simplify integer min/max (dx.op.binary.i32) via range bounds and absorption in direct DXIL opt",
-      "url": "https://github.com/xcl-dev/xcl/pull/2568",
-      "author": "ramon-victor",
-      "base": "main",
-      "head_sha": "4094ff9cb9c3eea2af33f2556dae05a28987bb05",
-      "updated_at": "2026-11-28T04:27:04Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:recompiler"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 1,
-      "checked_by": [
-        "throny"
-      ],
-      "disagrees": true,
-      "testing_hint": "Verify DXIL min/max folding preserves shader output on clamp-heavy RDNA2 shaders (med3 and pack-saturate paths) across signed and unsigned cases, and that the emitted DXIL validates without changed rendering.",
-      "red_flags": [
-        "Diff is truncated; the new int_minmax_tests body and its assertions cannot be fully reviewed",
-        "simplify_op now returns early for every dx.op.call, skipping any other Call simplifications that previously ran",
-        "Range analysis changes emitted code for all shaders using i32 min/max, so regressions would appear broadly in rendering"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -1012,40 +946,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 3408,
-      "title": "DXIL: forward min_lod_clamp on cubemap sample, sample_bias, and sample_cmp",
-      "url": "https://github.com/xcl-dev/xcl/pull/3408",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "8868613ffb76bfeb10c6b65f08983b35f3508751",
-      "updated_at": "2026-12-01T05:48:08Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "Foniass"
-      ],
-      "disagrees": false,
-      "testing_hint": "Confirm cubemap sample_cl, sample_b_cl, and sample_c_cl keep the min_lod_clamp operand in DXIL and pass validation, and that the GPU test returns mip 1 (0.25) for clamped samples while unclamped sample returns 1.0.",
-      "red_flags": [
-        "Diff is truncated, so the GPU test's readback and assertions are not fully visible for review",
-        "GPU test silently returns when draw_ready() is false or the adapter is missing, so it may not run in CI",
-        "Expected sampleCmp results depend on GREATER comparison semantics and a 2-mip R32_FLOAT cube layout; verify against the D3D12 spec"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 3401,
       "title": "D3D12.X: clean up indirect_guard state on ExecuteIndirect skip paths",
       "url": "https://github.com/xcl-dev/xcl/pull/3401",
@@ -1407,13 +1307,46 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3319,
+      "title": "D3D12.X: sanitize null-resource SRV, image UAV, and RTV formats",
+      "url": "https://github.com/xcl-dev/xcl/pull/3319",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "ea2aead7aadaa1505eb83c4a92a1832ee51e8baa",
+      "updated_at": "2026-11-29T14:57:52Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Foniass"
+      ],
+      "disagrees": false,
+      "testing_hint": "Verify null-resource SRV, image UAV, and RTV creation with depth, typeless, sRGB, promoted, and unsupported formats completes without D3D12 error-severity messages or device removal. Confirm non-null views are unchanged.",
+      "red_flags": [
+        "Format remapping in the SRV path uses raw numeric DXGI values (0, 19, 39, 44, 53, 118) instead of named constants, which hurts maintainabili",
+        "The null_view_format_tests harness spawns a child process of the test binary with env vars and depends on WARP and the debug layer, so it ma",
+        "RTV UNKNOWN and promoted-format remapping now applies to null resources, changing behavior that could mask real application format errors."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3315,
       "title": "D3D12.X: apply buffer_delta on console_list copies and guard null/sampler records",
       "url": "https://github.com/xcl-dev/xcl/pull/3315",
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "d9b869edd6ae7e8fe12839bc74dfbb740098f6be",
-      "updated_at": "2026-12-01T05:49:50Z",
+      "updated_at": "2026-12-01T05:50:01Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -2598,37 +2531,6 @@
         "Test returns early without failing when XCL_WATCH_HOT=0, so it can pass without checking anything",
         "Test calls a vtable slot by hardcoded index (+8) via transmute; a layout change would fail silently or crash",
         "Global HOT state is shared and mutated by the test; parallel tests touching the same blocks could interfere"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3319,
-      "title": "D3D12.X: sanitize null-resource SRV, image UAV, and RTV formats",
-      "url": "https://github.com/xcl-dev/xcl/pull/3319",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "ea2aead7aadaa1505eb83c4a92a1832ee51e8baa",
-      "updated_at": "2026-11-29T14:57:52Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify null-resource SRV, image UAV, and RTV creation with depth, typeless, sRGB, promoted, and unsupported formats completes without D3D12 error-severity messages or device removal. Confirm non-null views are unchanged.",
-      "red_flags": [
-        "Format remapping in the SRV path uses raw numeric DXGI values (0, 19, 39, 44, 53, 118) instead of named constants, which hurts maintainabili",
-        "The null_view_format_tests harness spawns a child process of the test binary with env vars and depends on WARP and the debug layer, so it ma",
-        "RTV UNKNOWN and promoted-format remapping now applies to null resources, changing behavior that could mask real application format errors."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5318,35 +5220,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 1480,
-      "title": "D3D12.X: fix XG optimal_mode overflow, BCn UAV bits_per_pixel, and get_texel_offset bounds",
-      "url": "https://github.com/xcl-dev/xcl/pull/1480",
-      "author": "b3IKK",
-      "base": "main",
-      "head_sha": "47e5ef07a33420099a17ff4bec0c240228ac2412",
-      "updated_at": "2026-11-28T20:18:12Z",
-      "goal": false,
-      "gpu_targets": [
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the xcl unit tests, confirming the 128x128 BC7 UAV case returns 0x115, huge widths saturate to 27 without panicking, and out-of-range x/y in get_texel_offset return 0.",
-      "red_flags": [
-        "Division by side*side in the XGSuggestSwizzleMode fallback has no zero guard if element() can return side 0",
-        "Swizzle mode selection depends on AMD-style XG mode constants; verify the expected values against the reference table"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 1415,
       "title": "VFS: synchronize merged directory handle access",
       "url": "https://github.com/xcl-dev/xcl/pull/1415",
@@ -6289,6 +6162,16 @@
       "checked_by": [
         "Foniass",
         "tiagonleal"
+      ]
+    },
+    {
+      "number": 3408,
+      "title": "DXIL: forward min_lod_clamp on cubemap sample, sample_bias, and sample_cmp",
+      "url": "https://github.com/xcl-dev/xcl/pull/3408",
+      "head_sha": "8868613ffb76bfeb10c6b65f08983b35f3508751",
+      "checked_by": [
+        "Foniass",
+        "brainhay5"
       ]
     },
     {
