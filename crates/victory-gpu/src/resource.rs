@@ -316,18 +316,22 @@ fn needed_support(flags: u32, dimension: u32) -> u32 {
 
 /// The format a host texture of console `format` is made in given the
 /// host's support bits: itself where the host takes every feature
-/// `flags` needs, else the stand-in. Only [`FOUR_FOUR`] has one; a host
-/// without the needed support gets [`BGRA8`] instead.
+/// `flags` needs, else the stand-in: a host without the needed support
+/// gets [`BGRA8`] for [`FOUR_FOUR`], R16G16B16A16_FLOAT for R9G9B9E5.
 #[cfg(windows)]
 fn stand_in_format(format: u32, flags: u32, dimension: u32, support: u32) -> u32 {
-    if format != FOUR_FOUR {
-        return format;
-    }
+    let stand_in = match format {
+        FOUR_FOUR => BGRA8,
+        // DXGI_FORMAT_R9G9B9E5_SHAREDEXP: no render-target or UAV support
+        // on NVIDIA; R16G16B16A16_FLOAT covers its range (and more).
+        67 => 10,
+        _ => return format,
+    };
     let need = needed_support(flags, dimension);
     if support & need == need {
         format
     } else {
-        BGRA8
+        stand_in
     }
 }
 
@@ -3340,6 +3344,13 @@ mod tests {
             stand_in_format(115, 8, 3, without(D3D12_FORMAT_SUPPORT1_SHADER_SAMPLE.0)),
             115
         );
+        // R9G9B9E5 without its uses stands in as R16G16B16A16_FLOAT.
+        assert_eq!(stand_in_format(67, 5, 3, all), 67);
+        assert_eq!(
+            stand_in_format(67, 5, 3, without(D3D12_FORMAT_SUPPORT1_RENDER_TARGET.0)),
+            10
+        );
+        assert_eq!(stand_in_format(67, 0, 3, 0), 10);
         // Other formats never stand in.
         assert_eq!(stand_in_format(28, 1, 3, 0), 28);
         assert_eq!(stand_in_format(0, 1, 3, 0), 0);
