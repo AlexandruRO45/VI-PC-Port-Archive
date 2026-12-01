@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T13:59:23Z",
+  "generated_at": "2026-12-01T14:02:13Z",
   "counts": {
     "total_open_scanned": 952,
     "gate_passing_candidates": 504,
     "needing_tests": 165,
     "ready_to_merge": 43,
     "llm_cached": 165,
-    "llm_calls_this_run": 1
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -376,7 +376,7 @@
       "author": "hajduzsolt",
       "base": "main",
       "head_sha": "23da9be703ba710c5a6be61e3d40f9c62e43df83",
-      "updated_at": "2026-12-01T05:38:06Z",
+      "updated_at": "2026-12-01T14:00:20Z",
       "goal": true,
       "gpu_targets": [
         "nvidia",
@@ -3199,7 +3199,7 @@
       "author": "Raul-Paiva",
       "base": "main",
       "head_sha": "efb879063f590a6c8725486bda8264d45a09c577",
-      "updated_at": "2026-12-01T13:53:02Z",
+      "updated_at": "2026-12-01T13:58:39Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
