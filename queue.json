@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T10:35:13Z",
+  "generated_at": "2026-12-01T10:36:44Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 526,
@@ -1071,6 +1071,40 @@
       "testing_hint": "Run the whole xcl test suite repeatedly and confirm `xma2_source_voice_decodes_and_manages_lifetime` and `xma_voice_keeps_the_decoders_ten_channels` pass consistently, with no deadlocks or hangs.",
       "red_flags": [
         "The lock covers only the two named tests. Any other test that submits XMA buffers or moves the shared counters could still race with the cou"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3550,
+      "title": "D3D12.X: download block-compressed texture mip tails",
+      "url": "https://github.com/xcl-dev/xcl/pull/3550",
+      "author": "BBareth",
+      "base": "main",
+      "head_sha": "443ad6381509f78a63bffadf049c151e39c8cedd",
+      "updated_at": "2026-12-01T10:33:30Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Foniass"
+      ],
+      "disagrees": false,
+      "testing_hint": "Verify the new BC3 (12 mips) and RGBA8 (8 mips) GPU download tests pass, and that a GPU-written texture's small mips copy back byte-exact after the title fence. Check the uncompressed path too, since base alignment appli",
+      "red_flags": [
+        "Base alignment change applies to every format, so uncompressed multi-mip downloads change behavior beyond block-compressed mip tails.",
+        "Long unformatted line in reverse_layout_subresource; the test module also gains a stray double blank line.",
+        "validate_download_layout's doc contract changed; callers relying on the old 'never enlarge the work' guarantee need review."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -2306,38 +2340,6 @@
         "The vram.rs diff is truncated mid-statement at the unmap_range Signal call (`let _ = `), so the final logic cannot be reviewed.",
         "FAIL_SIGNALS, used by signal_now under cfg(test), is not defined in the shown diff, and no test cases are included.",
         "Failed-Signal paths now return errors or stop the title (MappingUnmarked, stop_for_unresolved_wait), which changes runtime behavior and need"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3550,
-      "title": "D3D12.X: download block-compressed texture mip tails",
-      "url": "https://github.com/xcl-dev/xcl/pull/3550",
-      "author": "BBareth",
-      "base": "main",
-      "head_sha": "443ad6381509f78a63bffadf049c151e39c8cedd",
-      "updated_at": "2026-12-01T10:33:30Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:docs-ci"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify the new BC3 (12 mips) and RGBA8 (8 mips) GPU download tests pass, and that a GPU-written texture's small mips copy back byte-exact after the title fence. Check the uncompressed path too, since base alignment appli",
-      "red_flags": [
-        "Base alignment change applies to every format, so uncompressed multi-mip downloads change behavior beyond block-compressed mip tails.",
-        "Long unformatted line in reverse_layout_subresource; the test module also gains a stray double blank line.",
-        "validate_download_layout's doc contract changed; callers relying on the old 'never enlarge the work' guarantee need review."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
