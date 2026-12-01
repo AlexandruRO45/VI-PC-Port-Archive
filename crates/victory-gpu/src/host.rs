@@ -2942,6 +2942,10 @@ pub(crate) fn settle_for_fence() {
     settle_now(WHY_FENCE);
 }
 
+pub(crate) fn settle_for_present() {
+    settle_now(WHY_SYNC);
+}
+
 /// Resets the host lists of settled flights and keeps them for reuse, as
 /// a queue does for the lists it ran (`crate::list::recycle`).
 fn land() {
@@ -4693,6 +4697,15 @@ impl HostList {
         // SAFETY: as in `crate::resource::host_resource`; the list's states
         // hold the copy from here on.
         let texture: &'static ID3D12Resource = unsafe { &*std::ptr::from_ref(&copy.texture) };
+        self.move_copy(copy, wanted).map(|before| (texture, before))
+    }
+
+    /// As [`HostList::transition`], for a host copy that outlives its title resource.
+    pub(crate) fn move_copy(
+        &self,
+        copy: std::sync::Arc<crate::resource::HostTexture>,
+        wanted: u32,
+    ) -> Option<u32> {
         let wanted = legal_for(copy.flags(), wanted);
         let mut states = self.states.lock().unwrap_or_else(|e| e.into_inner());
         match states.entry(std::sync::Arc::as_ptr(&copy) as usize) {
@@ -4705,7 +4718,7 @@ impl HostList {
                 if before != wanted {
                     self.changed_something();
                 }
-                (before != wanted).then_some((texture, before))
+                (before != wanted).then_some(before)
             }
         }
     }
@@ -6975,12 +6988,13 @@ struct Presenter {
     /// With presents sent ahead ([`Flight`]): a list for each
     /// present in the air, and the submission it last flew as (it is used
     /// again once that one has finished).
-    ahead: Vec<(HostList, u64)>,
+    ahead: Vec<(HostList, u64, Option<crate::framegen::Inputs>)>,
     hwnd: HWND,
     meter: Meter,
     /// Composes a second presented plane over the first ([`crate::compose`]).
     composer: Option<crate::compose::Composer>,
     panel: panel::Panel,
+    framegen: Option<crate::framegen::Presentation>,
 }
 
 /// The frame rate, shown in the window's caption every second and logged every
@@ -7508,6 +7522,9 @@ impl Host {
             }
         }
         if (p.width, p.height, p.format) != (width, height, format) {
+            if let Some(fg) = &mut p.framegen {
+                fg.disable(&p.swap_chain);
+            }
             // Presents sent ahead hold back buffers until they have run.
             settle_now(WHY_SYNC);
             // SAFETY: no back buffer is held; every submission was waited for.
@@ -7564,11 +7581,11 @@ impl Host {
                 let finished = FINISHED.load(Ordering::Acquire);
                 p.ahead
                     .iter()
-                    .position(|(_, flown)| *flown <= finished)
+                    .position(|(_, flown, _)| *flown <= finished)
                     .or_else(|| {
                         let list = self.new_list().ok()?;
                         list.close();
-                        p.ahead.push((list, 0));
+                        p.ahead.push((list, 0, None));
                         Some(p.ahead.len() - 1)
                     })
             } else {
@@ -7581,6 +7598,28 @@ impl Host {
             copy.reset();
             copy.keep(texture);
             let list = &copy.list;
+            let generated = p.framegen.as_mut().is_some_and(|fg| {
+                fg.prepare(&p.swap_chain, &self.device, copy, [width, height], frame)
+            });
+            // The proxy composes the interface over real and generated frames
+            // alike, so it is not interpolated with the scene.
+            let ui = planes
+                .filter(|_| generated)
+                .and_then(|(over, over_state, ..)| {
+                    copy.keep(over);
+                    p.framegen.as_mut()?.ui_plane(
+                        &self.device,
+                        copy,
+                        over,
+                        over_state,
+                        [width, height],
+                        desc.Format,
+                    )
+                });
+            if let Some(fg) = &mut p.framegen {
+                fg.set_ui(ui.as_ref());
+            }
+            let planes = planes.filter(|_| ui.is_none());
             let composed = if let Some((over, over_state, base_fmt, over_fmt)) = planes {
                 copy.keep(over);
                 if let Some(composer) = p.composer.as_mut() {
@@ -7706,7 +7745,15 @@ impl Host {
             } else {
                 crate::popwatch::take(&self.device, list, texture)
             };
-            p.panel.draw(self, copy, &back, (width, height), format);
+            // With the interface composed by the frame generation proxy, the
+            // panel goes on it too: on the back buffer it would be interpolated
+            // and drawn under the interface.
+            let panel_target = ui.as_ref().map_or(&back, |u| u.texture());
+            p.panel
+                .draw(self, copy, panel_target, (width, height), format);
+            if let Some(u) = &ui {
+                u.finish(copy);
+            }
             #[cfg(not(feature = "diagnostics"))]
             let _ = frame;
             if composed {
@@ -7728,14 +7775,18 @@ impl Host {
                 list.ResourceBarrier(&post);
             }
             copy.close();
+            let held = p.framegen.as_mut().and_then(|fg| fg.take_held());
             let flown = match slot {
                 Some(i) => {
                     let flown = self.execute_own(copy);
                     p.ahead[i].1 = flown;
+                    // Frees the inputs of this slot's previous flight, which has landed.
+                    p.ahead[i].2 = held;
                     flown
                 }
                 None => {
                     self.execute(&[copy]);
+                    drop(held);
                     0
                 }
             };
@@ -7752,7 +7803,20 @@ impl Host {
             #[cfg(feature = "diagnostics")]
             crate::replay::record::present(texture, state);
             let mut showing = crate::timeline::span("the host's Present");
-            let status = p.swap_chain.Present(0, DXGI_PRESENT(0));
+            // The proxy paces generated frames against the display.
+            let status = p.swap_chain.Present(u32::from(generated), DXGI_PRESENT(0));
+            if generated && let Some(fg) = &mut p.framegen {
+                if status.is_ok() {
+                    fg.presented(&p.swap_chain, frame);
+                } else {
+                    tracing::warn!(
+                        ?status,
+                        frame,
+                        "FidelityFX frame generation: present failed; off"
+                    );
+                    fg.disable(&p.swap_chain);
+                }
+            }
             showing.next("the frame meter");
             if status == windows::Win32::Foundation::S_OK {
                 p.panel.frame(p.meter.line_due());
@@ -7796,9 +7860,16 @@ impl Host {
                 SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD,
                 ..Default::default()
             };
-            let swap_chain = factory
-                .CreateSwapChainForHwnd(&self.queue, hwnd, &desc, None, None)?
-                .cast::<IDXGISwapChain3>()?;
+            let proxy = crate::framegen::Presentation::create(&factory, &self.queue, hwnd, &desc);
+            let (swap_chain, framegen) = match proxy {
+                Some((swap_chain, fg)) => (swap_chain, Some(fg)),
+                None => (
+                    factory
+                        .CreateSwapChainForHwnd(&self.queue, hwnd, &desc, None, None)?
+                        .cast::<IDXGISwapChain3>()?,
+                    None,
+                ),
+            };
             let copy = self.new_list()?;
             copy.close();
             tracing::info!(width, height, format = format.0, "presenting to a window");
@@ -7814,6 +7885,7 @@ impl Host {
                 meter: Meter::new(),
                 composer: None,
                 panel: panel::Panel::new(),
+                framegen,
             })
         }
     }

@@ -968,13 +968,18 @@ impl GdiSurface {
             }
         };
         let badge = if compact {
-            format!("{} | FG:OFF", sizes(s.upscaler.short))
+            format!(
+                "{} | {}",
+                sizes(s.upscaler.short),
+                crate::framegen::hud_tag()
+            )
         } else {
             format!(
-                "VIctory {} | {} | {} | FG:OFF",
+                "VIctory {} | {} | {} | {}",
                 env!("VICTORY_BUILD"),
                 s.mode_tag,
-                sizes(s.upscaler.name)
+                sizes(s.upscaler.name),
+                crate::framegen::hud_tag()
             )
         };
         self.text(

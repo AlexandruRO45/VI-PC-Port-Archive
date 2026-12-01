@@ -73,6 +73,8 @@ You can override settings directly when calling `./play-best.sh` or `./run.sh`:
 | `FSR=0` (`VICTORY_FSR_4K=performance`) | Disable/configure FSR 4 upscaler |
 | `ROOM=75` | Lower texture VRAM budget percent (default in `play-best.sh`: `85`) |
 | `VICTORY_PAGES=0` | Title memory stays where it starts, RAM or card |
+| `VICTORY_POOL_MOVE=1` | Move textures in use out of blocks being emptied (reduces VRAM fragmentation and pop-in) |
+| `VICTORY_FIDELITYFX_FRAMEGEN=1` | AMD frame generation (FSR 3.1) on top of `VICTORY_FSR_4K`. An interface the title presents on a plane of its own stays sharp; otherwise it is interpolated with the scene |
 | `VICTORY_SKIP_BINK=1` | Skip the title's movies that play once (logos, intro); `all` skips the looping menu backgrounds too (they stay dark). Off by default |
 | `GAMESCOPE=0` | Run without `gamescope` |
 | `SAFE=1` (`./run.sh play SAFE=1`) | Without the newer, faster paths |

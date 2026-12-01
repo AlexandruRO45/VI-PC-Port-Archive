@@ -84,6 +84,12 @@ pub fn run(
         victory_hle::modules::fidelityfx::use_host_dir(dir)
             .map_err(anyhow::Error::msg)
             .with_context(|| format!("loading FSR 4.1 from {}", dir.display()))?;
+        if std::env::var_os("VICTORY_FIDELITYFX_FRAMEGEN").is_some_and(|v| v == "1") {
+            match victory_hle::modules::fidelityfx::use_frame_generation(dir) {
+                Ok(dll) => println!("frame gen      {dll}"),
+                Err(why) => eprintln!("VIctory: no frame generation: {why}"),
+            }
+        }
         // SAFETY: Windows supports setting the environment across threads.
         // No title code has run or queried DXGI yet.
         // With VICTORY_OUTPUT the FSR output is that size instead of 4K
