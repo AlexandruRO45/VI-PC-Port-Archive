@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T20:19:12Z",
+  "generated_at": "2026-12-01T20:21:49Z",
   "counts": {
     "total_open_scanned": 938,
-    "gate_passing_candidates": 507,
+    "gate_passing_candidates": 508,
     "needing_tests": 178,
     "ready_to_merge": 49,
     "llm_cached": 178,
@@ -1196,6 +1196,40 @@
         "Lod_min references {tw1}, which is not defined in the shown block; it appears to be an unbound variable that will fail to compile or read th",
         "The S# word indices (w[1], w[2]) and the T# MIN_LOD bit ranges are hardcoded and rely on the layout described in comments; a mismatch would ",
         "The test diff is cut off mid-function (the helper ends at a doc comment), so the new test coverage cannot be fully verified from the provide"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3607,
+      "title": "Recompiler: read shader rodata on sub-dword global/flat loads in HLSL and Direct DXIL",
+      "url": "https://github.com/xcl-dev/xcl/pull/3607",
+      "author": "Foniass",
+      "base": "main",
+      "head_sha": "fb986aecec94a839d72cf5bcaf2d5f26fabf6edc",
+      "updated_at": "2026-12-01T20:20:11Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "fromthemoonx"
+      ],
+      "disagrees": false,
+      "testing_hint": "Verify that sub-dword global/flat loads (ubyte, sbyte, ushort, short_d16) read a byte/16-bit rodata table after the program in both HLSL and Direct DXIL, including unaligned boundary crossings. Confirm non-rodata address",
+      "red_flags": [
+        "Test expectation for the window-zero case was changed in a test-only commit to match observed output, so the expected values need independen",
+        "xcl_gload_u32 is emitted whenever any rodata block exists, not per load, so unrelated sub-dword loads in such shaders change codegen.",
+        "PR description is truncated mid-sentence and the test body is cut off in the diff, so the full test cannot be reviewed."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -2856,38 +2890,6 @@
         "Rebase onto main combines mirrors::page_freed, lazy unmark and source_going in FreeTitlePhysicalPages; the ordering and repeat-free interact",
         "Lock order (AWAY then PHYS_BLOCKS) changed in FreeTitlePhysicalPages; check for deadlock against map and read paths.",
         "Test code depends on UMA availability and helpers (write_physical_pages, read_physical_pages); the diff is truncated mid-test, so coverage c"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3607,
-      "title": "Recompiler: read shader rodata on sub-dword global/flat loads in HLSL and Direct DXIL",
-      "url": "https://github.com/xcl-dev/xcl/pull/3607",
-      "author": "Foniass",
-      "base": "main",
-      "head_sha": "fb986aecec94a839d72cf5bcaf2d5f26fabf6edc",
-      "updated_at": "2026-12-01T20:13:47Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify that sub-dword global/flat loads (ubyte, sbyte, ushort, short_d16) read a byte/16-bit rodata table after the program in both HLSL and Direct DXIL, including unaligned boundary crossings. Confirm non-rodata address",
-      "red_flags": [
-        "Test expectation for the window-zero case was changed in a test-only commit to match observed output, so the expected values need independen",
-        "xcl_gload_u32 is emitted whenever any rodata block exists, not per load, so unrelated sub-dword loads in such shaders change codegen.",
-        "PR description is truncated mid-sentence and the test body is cut off in the diff, so the full test cannot be reviewed."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
