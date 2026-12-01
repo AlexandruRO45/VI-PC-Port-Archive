@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T11:15:36Z",
+  "generated_at": "2026-12-01T11:17:20Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 532,
@@ -1649,7 +1649,7 @@
       "author": "thehollowedone",
       "base": "main",
       "head_sha": "01c2a85a834169218466f27acf3477c365f1b0f2",
-      "updated_at": "2026-12-01T11:13:57Z",
+      "updated_at": "2026-12-01T11:14:11Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
