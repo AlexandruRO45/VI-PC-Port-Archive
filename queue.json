@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T23:18:13Z",
+  "generated_at": "2026-12-01T23:23:34Z",
   "counts": {
     "total_open_scanned": 936,
-    "gate_passing_candidates": 504,
-    "needing_tests": 174,
-    "ready_to_merge": 51,
-    "llm_cached": 174,
+    "gate_passing_candidates": 503,
+    "needing_tests": 171,
+    "ready_to_merge": 52,
+    "llm_cached": 171,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -1786,39 +1786,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 3419,
-      "title": "D3D12.X: encode BGRA8, BGRX8, and A8 typed buffer V# formats and swizzles",
-      "url": "https://github.com/xcl-dev/xcl/pull/3419",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "fb594f1539b4bd4796d9801782af247bbfab0582",
-      "updated_at": "2026-12-01T11:48:06Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "Foniass"
-      ],
-      "disagrees": false,
-      "testing_hint": "Verify typed buffer views for B8G8R8A8, B8G8R8X8, and A8 load correct channels with the BGRA/BGR1/000X swizzles, and that >77 image-only formats now fall back to R32_FLOAT. Confirm the GPU test runs or skips cleanly.",
-      "red_flags": [
-        "Formats >77 now fall back to R32_FLOAT, which changes behavior from the previous modulo-128 wrap and may affect existing content.",
-        "A8_UNORM stride change from 4 to 1 alters element offsets for any existing A8 buffer views.",
-        "GPU test depends on DXC and wave32 hardware and skips otherwise, so runtime coverage may be absent; the diff's final assertions are truncate"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 3385,
       "title": "D3D12.X: sanitize descriptor heap flags and NodeMask on CreateDescriptorHeap",
       "url": "https://github.com/xcl-dev/xcl/pull/3385",
@@ -1914,39 +1881,6 @@
         "Diff is truncated; the readback and error-count assertions in the new test cannot be fully verified from the visible text.",
         "Test runs only on WARP and silently returns via skip_test when the debug layer, SM 6.6, or GPU-based validation is unavailable, which can hi",
         "Reordering null_window_views after fill_nulls changes descriptor initialization order; hardware paths using the window views are not exercis"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3317,
-      "title": "D3D12.X: keep the first indirect scaling pipeline per device",
-      "url": "https://github.com/xcl-dev/xcl/pull/3317",
-      "author": "KDenKC",
-      "base": "main",
-      "head_sha": "d848cc4c66905558fa33d017b93d393a1b920d94",
-      "updated_at": "2026-12-01T23:14:42Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "Foniass"
-      ],
-      "disagrees": false,
-      "testing_hint": "Confirm concurrent first use of two-pass ExecuteIndirect scaling returns one shared pipeline pair to all callers. Run gpu_scale_indirect_pipeline_keeps_first_pair, noting whether it skipped for missing device or DXC.",
-      "red_flags": [
-        "Test is sequential and nested, not a real multi-thread race, despite the summary's framing",
-        "Cache miss races now compile and create duplicate compute PSOs, with the losing pair dropped",
-        "Test builds real GPU pipelines and skips silently without a device or DXC, so it may not run in CI"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -3133,38 +3067,6 @@
         "Diff and description are truncated mid-sentence, so the GPU test body and remaining file changes can't be fully reviewed.",
         "Default-on change to compute LDS layout affects all LDS-using compute programs; out-of-bounds or clamp edge cases need coverage.",
         "Performance figures come from one GPU and one title over a limited window and are not independently verified."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3475,
-      "title": "Recompiler: compact block-PC table reads one word, and words() counts it",
-      "url": "https://github.com/xcl-dev/xcl/pull/3475",
-      "author": "Foniass",
-      "base": "main",
-      "head_sha": "70ed9c603b013e6726461378c6c1123e00db61f8",
-      "updated_at": "2026-12-01T23:16:05Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify that the compact form with a block-PC table matches the plain form on wave64 GPU runs, and that words() matches the emitted table sizes in the DXIL. Check build memory for a large plan under the raised 32768 table",
-      "red_flags": [
-        "MAX_TABLE_WORDS raised 12288 to 32768 on all GPUs; build memory for a 16121-word plan is unmeasured on AMD",
-        "Split threshold changed from >=4 to >=2 occurrences, a codegen behavior change despite being described as a comment fix",
-        "Plan selection now depends on the new words() count and a changed literal condition, which can flip the chosen form for existing programs"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5651,6 +5553,16 @@
       "checked_by": [
         "saintwolf",
         "tiagonleal"
+      ]
+    },
+    {
+      "number": 1781,
+      "title": "kernelx: a failed physical page read or write commits no earlier home",
+      "url": "https://github.com/xcl-dev/xcl/pull/1781",
+      "head_sha": "dbdc480262a0c12df0e9e0598bb8759fc1f79a08",
+      "checked_by": [
+        "Pipodi",
+        "saintwolf"
       ]
     },
     {

@@ -1496,20 +1496,6 @@
       "test_tier": 2,
       "testing_hint": "Verify console-list buffer and texture copies on shifted UMA buffers land at the correct offsets, and that null-pointer recordings are skipped without crashing. Then run the D3D12.X smoke test."
     },
-    "3317:d848cc4c66905558fa33d017b93d393a1b920d94": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Test is sequential and nested, not a real multi-thread race, despite the summary's framing",
-        "Cache miss races now compile and create duplicate compute PSOs, with the losing pair dropped",
-        "Test builds real GPU pipelines and skips silently without a device or DXC, so it may not run in CI"
-      ],
-      "test_tier": 2,
-      "testing_hint": "Confirm concurrent first use of two-pass ExecuteIndirect scaling returns one shared pipeline pair to all callers. Run gpu_scale_indirect_pipeline_keeps_first_pair, noting whether it skipped for missing device or DXC."
-    },
     "3349:5dc64ea70b240d48ee0da31b1deff64ae1260710": {
       "gpu_targets": [
         "nvidia",
@@ -1564,20 +1550,6 @@
       ],
       "test_tier": 2,
       "testing_hint": "Verify CreateDescriptorHeap succeeds for CBV_SRV_UAV, sampler, RTV and DSV descs with console-only flag bits or NodeMask > 1, that GetDesc still returns the title's desc for CBV/SRV/UAV and sampler heaps, and that unknow"
-    },
-    "3419:fb594f1539b4bd4796d9801782af247bbfab0582": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Formats >77 now fall back to R32_FLOAT, which changes behavior from the previous modulo-128 wrap and may affect existing content.",
-        "A8_UNORM stride change from 4 to 1 alters element offsets for any existing A8 buffer views.",
-        "GPU test depends on DXC and wave32 hardware and skips otherwise, so runtime coverage may be absent; the diff's final assertions are truncate"
-      ],
-      "test_tier": 3,
-      "testing_hint": "Verify typed buffer views for B8G8R8A8, B8G8R8X8, and A8 load correct channels with the BGRA/BGR1/000X swizzles, and that >77 image-only formats now fall back to R32_FLOAT. Confirm the GPU test runs or skips cleanly."
     },
     "3437:f4f2bff7e828e486f45ec2eb4823a342d3b2ac08": {
       "gpu_targets": [
@@ -1646,20 +1618,6 @@
       ],
       "test_tier": 1,
       "testing_hint": "Run the compact-form literal test at 200 and 300 copies on both AMD and NVIDIA, and confirm compact and plain results match. Also confirm the one-word read test passes and fails without the fix."
-    },
-    "3475:70ed9c603b013e6726461378c6c1123e00db61f8": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "MAX_TABLE_WORDS raised 12288 to 32768 on all GPUs; build memory for a 16121-word plan is unmeasured on AMD",
-        "Split threshold changed from >=4 to >=2 occurrences, a codegen behavior change despite being described as a comment fix",
-        "Plan selection now depends on the new words() count and a changed literal condition, which can flip the chosen form for existing programs"
-      ],
-      "test_tier": 3,
-      "testing_hint": "Verify that the compact form with a block-PC table matches the plain form on wave64 GPU runs, and that words() matches the emitted table sizes in the DXIL. Check build memory for a large plan under the raised 32768 table"
     },
     "3476:b47d0eb8178579d635d54187438ce853d79b7f1a": {
       "gpu_targets": [
