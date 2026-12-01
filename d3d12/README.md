@@ -530,7 +530,8 @@ What to expect:
   64 KiB pages (297 MiB, 710 on the others). At 1080p the first allocation that
   does not fit stops the title at its own breakpoint as soon as it starts, on a
   12 GB card too: it is not video memory. Whenever Series S can render above
-  2/3 (a held scale above it with `-Resolution`, or the title's own upscaler
+  its own 2/3 by more than a thousandth, so that 2/3 itself (0.6667) keeps the
+  console's budgets (a held scale above it with `-Resolution`, or the title's own upscaler
   without a held scale, as `-Lowest` uses it, since that one rises up to 1.0
   on Series S whatever the lowest), the loader gives both the other consoles'
   sizes, both or neither

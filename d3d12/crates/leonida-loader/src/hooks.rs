@@ -174,8 +174,9 @@ impl OwnedPatch {
 }
 
 /// Leonida: the title's memory pools come from a table of nine sizes per console (`.rdata`, the row at 0x6186250 for
-/// Series S and the one 0x50 on for the other consoles, copied at start by the function at 0x1e1ced0). The third
-/// is the pool whose allocator (`.data` 0x71c2808, made at 0x1e1d418) the render targets come from: 1277 MiB on
+/// Series S and the one 0x50 on for the other consoles, copied at start by the function at 0x1e1ced0). Each row is
+/// 8 bytes, then its nine sizes of 8 bytes each from +8 (the copy reads `[row + 0x8]`), so the third size, at
+/// 0x6186268 for Series S, is the pool whose allocator (`.data` 0x71c2808, made at 0x1e1d418) the render targets come from: 1277 MiB on
 /// Series S, 2199 MiB on the others. A Series S render scale above its own 2/3 does not fit it: at 1.0 an
 /// allocation of 1 MiB (64 KiB aligned) fails at the first pipelines and the allocator, which treats a failure as
 /// fatal, stops the title at its breakpoint (0x2219650, called from 0x4fac40e). Given the other consoles' size, it
