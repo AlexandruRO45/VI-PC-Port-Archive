@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T23:23:34Z",
+  "generated_at": "2026-12-01T23:25:02Z",
   "counts": {
     "total_open_scanned": 936,
-    "gate_passing_candidates": 503,
-    "needing_tests": 171,
-    "ready_to_merge": 52,
-    "llm_cached": 171,
-    "llm_calls_this_run": 0
+    "gate_passing_candidates": 501,
+    "needing_tests": 170,
+    "ready_to_merge": 51,
+    "llm_cached": 170,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -1786,6 +1786,39 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3419,
+      "title": "D3D12.X: encode BGRA8, BGRX8, and A8 typed buffer V# formats and swizzles",
+      "url": "https://github.com/xcl-dev/xcl/pull/3419",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "fb594f1539b4bd4796d9801782af247bbfab0582",
+      "updated_at": "2026-12-01T23:22:24Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Foniass"
+      ],
+      "disagrees": false,
+      "testing_hint": "Verify that B8G8R8A8, B8G8R8X8, and A8 typed buffer V# words encode the expected format, stride, and DST_SEL, and that image-only formats above 77 no longer wrap in the 7-bit FORMAT field. Run the new unit test and, wher",
+      "red_flags": [
+        "Formats above 77 now return None and fall back to R32_FLOAT with identity swizzle, which may silently misread data for callers that previous",
+        "The GPU test skips without DXC or wave32 support, so it may give no coverage on some runners.",
+        "The diff for the GPU test is truncated mid-assertion, so its final checks cannot be reviewed."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3385,
       "title": "D3D12.X: sanitize descriptor heap flags and NodeMask on CreateDescriptorHeap",
       "url": "https://github.com/xcl-dev/xcl/pull/3385",
@@ -3094,70 +3127,6 @@
       "red_flags": [
         "Group layouts are derived from mode names only and were not checked against a real title, console output, or reference data.",
         "execute() slices unpacked[..n] without a length check; a short zlib or BCPack output could panic instead of returning an error."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3282,
-      "title": "D3D12.X: XCL_PAIR_PAGES=1 puts a GPU-owned texture on pages at an address its layout allows",
-      "url": "https://github.com/xcl-dev/xcl/pull/3282",
-      "author": "Pipodi",
-      "base": "main",
-      "head_sha": "c3145f9039a2f5aea8e00a7d31ea90f3d2f53195",
-      "updated_at": "2026-12-01T20:46:50Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:hle",
-        "area:memory"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "With XCL_PAIR_PAGES=1, confirm GPU-owned UAV textures at non-64 KiB-aligned addresses land on shared pages and capped views read correct texels; with the switch off, behavior should match main. Run the new placements, de",
-      "red_flags": [
-        "Description is truncated mid-reference (\"Related: #3094 (`\") and the PR is stacked on #3281, so the diff depends on an unmerged base",
-        "Scope applies the page-pairing to every qualifying UAV texture when the switch is on, beyond the single pass the summary motivates",
-        "Glyph-cache exclusion relies on a plane-count heuristic (cpu_filled_small_target); the test covers only one R8 case"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3281,
-      "title": "D3D12.X: XCL_PAIR_PAGES=1 caps a texture in a live one's memory to its pages",
-      "url": "https://github.com/xcl-dev/xcl/pull/3281",
-      "author": "Pipodi",
-      "base": "main",
-      "head_sha": "c9d3abeaaaf0200ec716e4213d392434071f28ee",
-      "updated_at": "2026-12-01T21:06:08Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:memory"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "With XCL_PAIR_PAGES=1, confirm a sampled view placed over a live GPU-written target reads its data rather than zeros. With the variable unset, confirm behaviour matches main.",
-      "red_flags": [
-        "The recheck_gpu_view_sources hunk is cut off mid-expression, so the diff as shown may not compile.",
-        "The new cap logic in place_on_pages and title_textures is off by default and only exercised under an env var, so default-path regressions ne"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5553,16 +5522,6 @@
       "checked_by": [
         "saintwolf",
         "tiagonleal"
-      ]
-    },
-    {
-      "number": 1781,
-      "title": "kernelx: a failed physical page read or write commits no earlier home",
-      "url": "https://github.com/xcl-dev/xcl/pull/1781",
-      "head_sha": "dbdc480262a0c12df0e9e0598bb8759fc1f79a08",
-      "checked_by": [
-        "Pipodi",
-        "saintwolf"
       ]
     },
     {
