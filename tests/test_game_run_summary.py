@@ -116,6 +116,9 @@ class GameRunSummaryTest(unittest.TestCase):
                                  {"kind": "exception", "code": "0x80000003", "at": "game.exe+0x1234"}],
              "title breakpoint (process exit 3)"),
             (dict(exit_code=3), [], "process exit 3 (0x00000003), no exit event"),
+            (dict(exit_code=3), [{"kind": "exception", "code": "0x80000003", "at": "game.exe+0x1234"},
+                                 {"kind": "int3_skipped", "at": "game.exe+0x1234"}],
+             "process exit 3 (0x00000003), no exit event"),
             (dict(exit_code=-1073741819), [], "process exit -1073741819 (0xc0000005), no exit event"),
             (dict(), [], "no exit code recorded"),
         ]
