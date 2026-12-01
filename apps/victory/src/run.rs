@@ -172,8 +172,8 @@ pub fn run(
         }
         let (w, h) = native_1440p::prepare(&mut prepared, render_1080p && upscaler.is_none() && ultrawide.is_none(), output)
             .map_err(|e| if victory_game::identify(&hash).is_some() { e } else { e.context(changed_copy(exe)) })?;
-        let image_profile = if width > 4096 {
-            superwide_memory::prepare(&mut prepared, execute)?;
+        let image_profile = if matches!(output, (3840, 1080) | (5120, 1440)) {
+            superwide_memory::prepare(&mut prepared, width, execute)?;
             format!("images/native-{profile}/wide-memory")
         } else {
             format!("images/native-{profile}")

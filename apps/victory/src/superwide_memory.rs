@@ -1,4 +1,4 @@
-//! Allocation sizes for the opt-in 5120x1440 output.
+//! Allocation sizes for the opt-in 32:9 outputs.
 
 use anyhow::{Context, Result, ensure};
 use victory_loader::PreparedImage;
@@ -14,18 +14,21 @@ const RT_HEAP: u32 = SERIES_X_TABLE + 8 + 2 * 8;
 const STOCK_TOTAL: u64 = 13_312 << 20;
 const STOCK_RT_HEAP: u64 = 2_199 << 20;
 
-pub(super) fn prepare(image: &mut PreparedImage, execute: bool) -> Result<()> {
+pub(super) fn prepare(image: &mut PreparedImage, width: u32, execute: bool) -> Result<()> {
+    let extra_heap = if width > 4096 { LARGE_RT_HEAP - STOCK_RT_HEAP } else { 0 };
     let extra_scene = u64::from(LARGE_SCENE_UNITS - STOCK_UNITS) << 16;
-    let minimum = STOCK_TOTAL + (LARGE_RT_HEAP - STOCK_RT_HEAP) + extra_scene;
+    let minimum = STOCK_TOTAL + extra_heap + extra_scene;
     if execute && let Some(available) = available_commit() {
         ensure!(
             available >= minimum,
-            "5120x1440 needs at least {} MiB of available Windows commit; {} MiB is available",
+            "the {width}-pixel output needs at least {} MiB of available Windows commit; {} MiB is available",
             minimum.div_ceil(MIB),
             available / MIB
         );
     }
-    prepare_rt_heap(image, LARGE_RT_HEAP)?;
+    if extra_heap != 0 {
+        prepare_rt_heap(image, LARGE_RT_HEAP)?;
+    }
     prepare_scene_pool(image, LARGE_SCENE_UNITS)?;
     Ok(())
 }
@@ -216,6 +219,16 @@ mod tests {
     /// With the retail executable named by `VICTORY_DISPLAY_PROFILE_TEST_IMAGE`
     /// (not part of the repository): heap 2 and the total grow by the same
     /// amount, and a patched image is refused; without it, nothing is checked.
+    #[test]
+    fn shorter_superwide_grows_the_scene_pool_only() {
+        let Some(bytes) = retail() else { return };
+        let mut image = victory_loader::prepare(&bytes).unwrap();
+        prepare(&mut image, 3840, false).unwrap();
+        assert_eq!(u64::from_le_bytes(*field::<8>(&mut image, RT_HEAP).unwrap()), STOCK_RT_HEAP);
+        let immediate = field::<10>(&mut image, SCENE_POOL_UNITS).unwrap();
+        assert_eq!(immediate[6..], LARGE_SCENE_UNITS.to_le_bytes());
+    }
+
     #[test]
     fn grows_the_render_target_heap() {
         let Some(bytes) = retail() else { return };
