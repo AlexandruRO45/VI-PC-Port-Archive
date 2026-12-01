@@ -881,15 +881,19 @@ fn stores_declared(p: &HostPipeline, builder: bool) -> bool {
 
 /// Whether a program that picks buffer views from the heap by an index it computes keeps a batch of
 /// indirect records open past it when every store it makes goes through views its bind declares
-/// ([`stores_declared`], `LEONIDA_INDIRECT_BATCH=4`): `LEONIDA_BATCH_HEAP_READS=1` (off by default;
-/// nameable in `LEONIDA_AB`). Off, any such program ends the batch, as it did before the switch.
+/// ([`stores_declared`], `LEONIDA_INDIRECT_BATCH=4`): on unless `LEONIDA_BATCH_HEAP_READS=0`
+/// (nameable in `LEONIDA_AB`). Off, any such program ends the batch, as it did before.
+///
+/// Standing at the waterside save, Series X, 1,080 to 1,440 lines, no generated frames, RTX 4060 Ti
+/// 16 GB (2026-12-01): 175 to 186 batch passes a frame with it against 928 without (run d311
+/// against d275, `LEONIDA_BATCH_WHY`): what ended them, 793 a frame "views picked from the heap"
+/// (the meshlet culling passes and the 934 `CS_RaytracingResolve` dispatches a frame), is 8; the
+/// culling passes, which store through views their binds declare, end a batch for the records
+/// they wrote (44 to 47 a frame, 27 before). By turns of 4 s (run d310, 53 phases): the frame's
+/// median -2.11 +-0.69 ms, means -1.86 +-0.86, the card busy -3.67 +-0.43, the submitting thread
+/// +0.48 +-0.73.
 fn heap_reads_declared() -> bool {
-    #[cfg(feature = "diagnostics")]
-    if let Some(on) = crate::ab::pick("LEONIDA_BATCH_HEAP_READS") {
-        return on;
-    }
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| crate::switch::on("LEONIDA_BATCH_HEAP_READS"))
+    crate::toggled!("LEONIDA_BATCH_HEAP_READS")
 }
 
 /// Diagnostics: why [`stores_declared`] says no of `p`, for the first stage that stores.
