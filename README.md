@@ -30,6 +30,11 @@ and it resumes. With `VICTORY_WARM=0` the game opens at once
 instead and each pipeline is made the first time it is drawn: missing
 geometry and stutter at first, less each run as the cache fills.
 
+Or with a window (GTK 4.10 and its Python bindings): `./launcher.py`. Its boxes
+are on Auto: it looks at the PC and picks what `run.sh` is given. What
+`run.conf` sets is shown as it is and wins. `./launcher.py doctor` says what is
+missing and what a run would be given; `./launcher.py --help` has the rest.
+
 Settings go after the mode, or in `run.conf`:
 
 | Setting | Effect |
