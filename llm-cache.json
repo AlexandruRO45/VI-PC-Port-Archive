@@ -412,6 +412,20 @@
       "test_tier": 3,
       "testing_hint": "Set XCL_DEBUG_SKIP_SHADERS to a VS or PS hash from XCL_TRACE_FRAME output. Confirm matching direct, indexed and ExecuteIndirect draws are skipped, compute is unchanged, xcl.log counts the skips, and an unset variable cha"
     },
+    "1831:c760cbb52c49096ab8f0e868e64d03961946dd4d": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Installs an inline hook on std::alloc::handle_alloc_error; the hook path and the emergency writers may still allocate, which contradicts the",
+        "Diff is truncated mid-test, so the Wine probe, child-process test, and report writer cannot be fully reviewed.",
+        "Changes to vram.rs, real.rs, and sparse.rs touch D3D12 heap OOM paths, which needs regression checks beyond the new cap-off path."
+      ],
+      "test_tier": 2,
+      "testing_hint": "On native Windows, set XCL_TITLE_COMMIT_CAP_MB to a small value and confirm allocations fail with the cap named in xcl.log and report.json. Under Wine, confirm a warning and an inactive cap. With the variable unset, beha"
+    },
     "2010:d30e9a969c20e39a57ba03dbeab176a3ad5718c4": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
