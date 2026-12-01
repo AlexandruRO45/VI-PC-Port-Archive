@@ -2093,6 +2093,16 @@
       "test_tier": 2,
       "testing_hint": "Verify that repeated frees of one physical page return 1 without affecting live siblings, that freed pages stop resolving to their home, and that the block home is released only after its last page is freed. Run the UMA "
     },
+    "3610:4a4ef436ef5fb987ed91728c64eea8fc1168da6f": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "The diff does not show an `import io` in test_discord_mirror.py; confirm it exists or the new setUp will raise NameError.",
+        "Patching sys.stdout for every test may hide output from code that binds its stream at import time; confirm the log really goes through the p"
+      ],
+      "test_tier": 0,
+      "testing_hint": "On Windows, run `python -m unittest discover -s scripts -p \"test_*.py\"` and confirm the 8 test_discord_mirror errors are gone. Also check that the before_first_write shell test still exercises the failure path."
+    },
     "431:940f7cb7341c80a4bf493163962d1c0c2a0ee506": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",

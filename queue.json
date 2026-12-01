@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T19:38:26Z",
+  "generated_at": "2026-12-01T19:40:04Z",
   "counts": {
     "total_open_scanned": 937,
-    "gate_passing_candidates": 506,
-    "needing_tests": 178,
+    "gate_passing_candidates": 507,
+    "needing_tests": 179,
     "ready_to_merge": 48,
-    "llm_cached": 178,
+    "llm_cached": 179,
     "llm_calls_this_run": 1
   },
   "items": [
@@ -2833,6 +2833,33 @@
       "red_flags": [
         "Per-component to_lowercase uses full Unicode lowercasing (e.g. \u0130 expands to two code points), which may not match NTFS simple case-folding; ",
         "Case-insensitive matching splits root_lc on '\\' without handling empty components, so roots with repeated separators may behave unexpectedly"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3610,
+      "title": "Tests: the Discord mirror tests pass on Windows",
+      "url": "https://github.com/xcl-dev/xcl/pull/3610",
+      "author": "fromthemoonx",
+      "base": "main",
+      "head_sha": "4a4ef436ef5fb987ed91728c64eea8fc1168da6f",
+      "updated_at": "2026-12-01T19:28:11Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "On Windows, run `python -m unittest discover -s scripts -p \"test_*.py\"` and confirm the 8 test_discord_mirror errors are gone. Also check that the before_first_write shell test still exercises the failure path.",
+      "red_flags": [
+        "The diff does not show an `import io` in test_discord_mirror.py; confirm it exists or the new setUp will raise NameError.",
+        "Patching sys.stdout for every test may hide output from code that binds its stream at import time; confirm the log really goes through the p"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
