@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T05:19:31Z",
+  "generated_at": "2026-12-01T05:21:49Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 539,
-    "needing_tests": 201,
+    "gate_passing_candidates": 538,
+    "needing_tests": 200,
     "ready_to_merge": 35,
     "llm_cached": 200,
-    "llm_calls_this_run": 0
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -847,6 +847,39 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3534,
+      "title": "D3D12.X: a single presented plane in a packed float format goes through the compositor",
+      "url": "https://github.com/xcl-dev/xcl/pull/3534",
+      "author": "throny",
+      "base": "main",
+      "head_sha": "1d54e15edab452f794e814208f6806372b79e561",
+      "updated_at": "2026-12-01T05:18:03Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Foniass"
+      ],
+      "disagrees": false,
+      "testing_hint": "Present a single full-rect R11G11B10_FLOAT or R9G9B9E5_SHAREDEXP plane and confirm it is drawn via the compositor into a float swap chain. Also confirm a plane with DENY_SHADER_RESOURCE warns once and leaves the window u",
+      "red_flags": [
+        "Diff is truncated mid-test, so the new unit test is incomplete as shown.",
+        "Copy branch in present_now is an empty no-op guarded by an invariant from can_draw, not by a local check.",
+        "Swap chain switches to R16G16B16A16_FLOAT for these planes, a format and resize change on the present path."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3530,
       "title": "Recompiler: folded wave64 lane primitives (thread hand-out, two-ballot masks, lane reads, v_mbcnt)",
       "url": "https://github.com/xcl-dev/xcl/pull/3530",
@@ -1614,36 +1647,6 @@
       "red_flags": [
         "Test rva_to_offset_in_file_layout_rejects_offsets_past_eof depends on a system kernel32.dll being present and having a suitable section, so ",
         "Test truncates data then reuses offsets from a parse of the untruncated image, so the boundary assertions rely on the section layout of that"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1362,
-      "title": "VFS: preserve whiteouts when CreateFile fails on a deleted game file",
-      "url": "https://github.com/xcl-dev/xcl/pull/1362",
-      "author": "b3IKK",
-      "base": "main",
-      "head_sha": "b69731e6588009fb25c840a76594469b129ea3fd",
-      "updated_at": "2026-11-30T23:38:23Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 2,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "BBareth"
-      ],
-      "disagrees": false,
-      "testing_hint": "Delete a game file through the overlay, then force a failing CreateFileW/A/2 (e.g. sharing violation). Confirm the original stays hidden and OPEN_ALWAYS/CREATE_ALWAYS still report ERROR_ALREADY_EXISTS on success.",
-      "red_flags": [
-        "commit_if_ok moves commit_rel inside a Fn closure via 'if let Some(rel) = commit_rel'; this likely fails to compile and needs as_ref/as_dere",
-        "A failed CreateFile* leaves the staged overlay copy on disk; verify it cannot make the deleted original visible again.",
-        "Unit test failed_create_file_preserves_whiteout_and_last_error is cut off in the diff, so its assertions cannot be reviewed."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -2555,37 +2558,6 @@
         "Test returns early without failing when XCL_WATCH_HOT=0, so it can pass without checking anything",
         "Test calls a vtable slot by hardcoded index (+8) via transmute; a layout change would fail silently or crash",
         "Global HOT state is shared and mutated by the test; parallel tests touching the same blocks could interfere"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3366,
-      "title": "d3d12x: clear tracked viewports, scissors, and title index buffer on unbind",
-      "url": "https://github.com/xcl-dev/xcl/pull/3366",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "d56525a003417dd09d9462dbe6f36b63e7b85712",
-      "updated_at": "2026-11-29T10:34:05Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the new unit test, then confirm that unbinding viewports, scissors, or the index buffer on a command list leaves no stale state to replay after KickoffX or a mid-list split. Include a short smoke run.",
-      "red_flags": [
-        "Diff is truncated, so the full test body and its final index-buffer assertions cannot be verified from the excerpt",
-        "apply_scissors now always stores bindings, and the deferred scissor path gained a new clear branch; both change replay behavior beyond the s",
-        "Test relies on a hand-built fake vtable with raw pointer offsets (add(1)) and VirtualAlloc'd VA, which is fragile"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
