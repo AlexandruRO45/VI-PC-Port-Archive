@@ -384,20 +384,6 @@
       "test_tier": 2,
       "testing_hint": "Verify that ExecuteIndirect on COMPUTE lists binds only the compute root signature, and that DIRECT/BUNDLE lists bind both. Confirm root signatures stay valid after the title releases its reference."
     },
-    "1770:6f8cb8b321fb27b9bd0082486c6750b77f657448": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "The second added test is truncated mid-statement ('let mut s = Shader:'), so the diff as submitted will not compile.",
-        "The 39% translation-time speedup is claimed but no benchmark numbers are included to verify it.",
-        "Comps::high uses a Vec that grows per insert; the no-allocation benefit only holds for signatures under 128 components."
-      ],
-      "test_tier": 1,
-      "testing_hint": "Confirm the translated DXIL and PSV0 dependency tables are byte-identical to main on the retail pack, and that the new Comps set and past-row-32 tests pass."
-    },
     "1827:cea3f4fa1ae79e7a956cea6394c0495d1e9f2cfe": {
       "gpu_targets": [
         "nvidia",
@@ -1585,20 +1571,6 @@
       "red_flags": [],
       "test_tier": 0,
       "testing_hint": "Confirm CONTRIBUTING.md renders with the new bullet in the Licence and provenance list, and that the PR template shows the new unchecked checkbox above 'What is in it' with placeholders intact."
-    },
-    "3455:4dd1796fb2d15d7cf1163326327e696e6662ce08": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Translation cache keyed without the new XCL_PS_BALLOT_QUADOP setting; stale on-disk translations may keep the old form unless XCL_TRANSLATED",
-        "Test-only thread_local override is threaded into the production translation thread spawn, adding cfg(test) plumbing to kernel.rs.",
-        "Lane-by-lane form changes helper-lane results versus quadOp; the 16-pixel discrepancy was fixed but needs confirmation on both GPU vendors."
-      ],
-      "test_tier": 3,
-      "testing_hint": "Build pixel shader 7381166e806847c9 on RDNA2 without the amdxc64 null read, and confirm the GPU test output matches the quadOp form (16-pixel helper-lane diff) on both vendors. Toggle XCL_PS_BALLOT_QUADOP=1 to compare."
     },
     "3456:bc5f7dac73dcd4366e575bbe21995d89578b9c0b": {
       "gpu_targets": [],

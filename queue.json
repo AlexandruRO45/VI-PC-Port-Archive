@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T15:17:06Z",
+  "generated_at": "2026-12-01T15:18:41Z",
   "counts": {
     "total_open_scanned": 947,
-    "gate_passing_candidates": 503,
-    "needing_tests": 168,
+    "gate_passing_candidates": 502,
+    "needing_tests": 166,
     "ready_to_merge": 42,
-    "llm_cached": 168,
-    "llm_calls_this_run": 1
+    "llm_cached": 166,
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -407,38 +407,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 1770,
-      "title": "Recompiler: direct DXIL's signature dependency sets are bit masks",
-      "url": "https://github.com/xcl-dev/xcl/pull/1770",
-      "author": "josh-wirick",
-      "base": "main",
-      "head_sha": "6f8cb8b321fb27b9bd0082486c6750b77f657448",
-      "updated_at": "2026-12-01T06:43:51Z",
-      "goal": true,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Confirm the translated DXIL and PSV0 dependency tables are byte-identical to main on the retail pack, and that the new Comps set and past-row-32 tests pass.",
-      "red_flags": [
-        "The second added test is truncated mid-statement ('let mut s = Shader:'), so the diff as submitted will not compile.",
-        "The 39% translation-time speedup is claimed but no benchmark numbers are included to verify it.",
-        "Comps::high uses a Vec that grows per insert; the no-allocation benefit only holds for signatures under 128 components."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 3505,
       "title": "D3D12.X: pipelines not built yet share the copies of equal shaders",
       "url": "https://github.com/xcl-dev/xcl/pull/3505",
@@ -505,39 +473,6 @@
         "Removes the guard that kept split wave64 programs with Spin partners whole; they now become dispatch chains, a behavior change",
         "Barrier under lds_top_word && lds is now conditional; a missing sync on other paths could cause races in cross-piece exchanges",
         "Diff is truncated before the split.rs and d3d12x changes, so the early-exit-safe barrier logic cannot be fully reviewed"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3455,
-      "title": "Recompiler: a pixel shader's carry ballot reads its quad lane by lane, not through quadOp",
-      "url": "https://github.com/xcl-dev/xcl/pull/3455",
-      "author": "ArtuArtaza",
-      "base": "main",
-      "head_sha": "4dd1796fb2d15d7cf1163326327e696e6662ce08",
-      "updated_at": "2026-12-01T14:46:28Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": false,
-      "test_tier": 3,
-      "areas": [
-        "area:recompiler"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 2,
-      "checked_by": [
-        "Chrysana"
-      ],
-      "disagrees": true,
-      "testing_hint": "Build pixel shader 7381166e806847c9 on RDNA2 without the amdxc64 null read, and confirm the GPU test output matches the quadOp form (16-pixel helper-lane diff) on both vendors. Toggle XCL_PS_BALLOT_QUADOP=1 to compare.",
-      "red_flags": [
-        "Translation cache keyed without the new XCL_PS_BALLOT_QUADOP setting; stale on-disk translations may keep the old form unless XCL_TRANSLATED",
-        "Test-only thread_local override is threaded into the production translation thread spawn, adding cfg(test) plumbing to kernel.rs.",
-        "Lane-by-lane form changes helper-lane results versus quadOp; the 16-pixel discrepancy was fixed but needs confirmation on both GPU vendors."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
