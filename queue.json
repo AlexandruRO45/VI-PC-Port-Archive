@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T19:33:04Z",
+  "generated_at": "2026-12-01T19:36:53Z",
   "counts": {
     "total_open_scanned": 937,
-    "gate_passing_candidates": 504,
-    "needing_tests": 176,
+    "gate_passing_candidates": 505,
+    "needing_tests": 177,
     "ready_to_merge": 48,
-    "llm_cached": 176,
-    "llm_calls_this_run": 0
+    "llm_cached": 177,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -3385,6 +3385,39 @@
         "Fallback through console_remap changes resolution for existing NEWER_LIST_SLOTS entries, not only the new #126/#127 entries; regression risk",
         "Unit test uses a hardcoded fake PC table (size 80) rather than the real vtable, so it does not prove the live slot-to-handler mapping.",
         "Hardcoded array length (23 to 25) must stay in sync with the entries; a mismatch would only surface at compile time."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3217,
+      "title": "D3D12.X: skip clean sparse Map readbacks and track buffer copies/clears",
+      "url": "https://github.com/xcl-dev/xcl/pull/3217",
+      "author": "fixgep",
+      "base": "main",
+      "head_sha": "e6fdb91916e0753ef20cadeb1951011fa0917015",
+      "updated_at": "2026-12-01T19:28:20Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci",
+        "area:memory"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Compare sparse Map readback contents with and without XCL_MAP_SYNC=1 after draws, dispatches, indirect draws, and buffer copies/clears, and confirm no stale data is returned.",
+      "red_flags": [
+        "Clean-readback skipping depends on complete untracked-submit invalidation; the truncated diff does not show sparse.rs or real.rs coverage fo",
+        "Copy/clear/ResolveQueryData tracking is described in the summary but the visible diff hunks do not show those hooks.",
+        "Untracked-write hook is added to every draw, dispatch, and indirect path, which adds hot-path overhead and needs a perf check."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
