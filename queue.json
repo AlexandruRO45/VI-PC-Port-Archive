@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T23:15:04Z",
+  "generated_at": "2026-12-01T23:16:23Z",
   "counts": {
     "total_open_scanned": 935,
-    "gate_passing_candidates": 506,
-    "needing_tests": 175,
+    "gate_passing_candidates": 505,
+    "needing_tests": 174,
     "ready_to_merge": 51,
-    "llm_cached": 175,
+    "llm_cached": 174,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -1267,41 +1267,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 3584,
-      "title": "Recompiler: float16 params reach the PS as the floats of their halves",
-      "url": "https://github.com/xcl-dev/xcl/pull/3584",
-      "author": "CharlyRien",
-      "base": "main",
-      "head_sha": "44b3dcd0e170f9a3921cc1e6eaa3a3218ba84aaf",
-      "updated_at": "2026-12-01T20:33:29Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12",
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "fromthemoonx"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the float16 packed-attribute tests with DXC present, confirming each half interpolates per component across all VS/PS stage pairings. Check that flag-1 and flag-3 params land in the right dwords and that no 'nointerp",
-      "red_flags": [
-        "Commit 27332a4e is a port of code from an external GPL-3.0 fork; confirm license compatibility and provenance before merge.",
-        "Diff is truncated and the last commit message is cut off, so the full change and the 44b3dcd0 behavior could not be fully reviewed.",
-        "The f16 test depends on DXC and a working draw path, and returns early (passing silently) when either is unavailable, so coverage may be ski"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 3566,
       "title": "D3D12.X: cover tile mappings whose Signal failed",
       "url": "https://github.com/xcl-dev/xcl/pull/3566",
@@ -1596,6 +1561,40 @@
       "red_flags": [
         "Root signature blob is hand-encoded as a fixed 30-word array; a layout or count error would fail silently or mislead.",
         "Fixed fake list and root-signature pointers (0x7100_0F31-0x7100_0F37) could collide with other tests if the address scheme changes."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3479,
+      "title": "Recompiler: XCL_DIRECT_COMPACT_MIN=<n> takes big compute programs compact",
+      "url": "https://github.com/xcl-dev/xcl/pull/3479",
+      "author": "Foniass",
+      "base": "main",
+      "head_sha": "f9935af1647917d02a585dcdf160af0a5755d988",
+      "updated_at": "2026-12-01T23:07:44Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "fromthemoonx"
+      ],
+      "disagrees": false,
+      "testing_hint": "With XCL_DIRECT_COMPACT_MIN unset, output should match the baseline. With it set, verify compute dispatches produce identical results to the plain form, and that the direct cache identity changes with the value.",
+      "red_flags": [
+        "pso.rs diff is truncated after the index line, so the cache-identity change and its test are not visible",
+        "Commit description is cut off mid-sentence ('the conflicts were only the cac')",
+        "Env var is read once into a OnceLock while caches key its value; confirm the key always matches the translation actually used"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -1925,7 +1924,7 @@
       "author": "KDenKC",
       "base": "main",
       "head_sha": "d848cc4c66905558fa33d017b93d393a1b920d94",
-      "updated_at": "2026-12-01T09:51:45Z",
+      "updated_at": "2026-12-01T23:14:42Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -1958,7 +1957,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "d9b869edd6ae7e8fe12839bc74dfbb740098f6be",
-      "updated_at": "2026-12-01T05:50:01Z",
+      "updated_at": "2026-12-01T23:14:39Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -3101,38 +3100,6 @@
         "Cost of re-uploading whole textures after a GPU copy-back is explicitly unmeasured",
         "HotBlocks/new_blocks refactor is outside the stated texture-remap scope and is not covered by the description",
         "Diff is truncated in refresh_parts, so the call-site logic for recheck cannot be fully verified"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3479,
-      "title": "Recompiler: XCL_DIRECT_COMPACT_MIN=<n> takes big compute programs compact",
-      "url": "https://github.com/xcl-dev/xcl/pull/3479",
-      "author": "Foniass",
-      "base": "main",
-      "head_sha": "f9935af1647917d02a585dcdf160af0a5755d988",
-      "updated_at": "2026-12-01T23:07:44Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "With XCL_DIRECT_COMPACT_MIN unset, output should match the baseline. With it set, verify compute dispatches produce identical results to the plain form, and that the direct cache identity changes with the value.",
-      "red_flags": [
-        "pso.rs diff is truncated after the index line, so the cache-identity change and its test are not visible",
-        "Commit description is cut off mid-sentence ('the conflicts were only the cac')",
-        "Env var is read once into a OnceLock while caches key its value; confirm the key always matches the translation actually used"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
