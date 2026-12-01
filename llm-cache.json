@@ -739,6 +739,16 @@
       "test_tier": 1,
       "testing_hint": "Run gpu_f32_math_and_bit_scans_random at default iterations for wave64 and wave32, then with XCL_DIRECT_DXIL=1. Confirm zero distinct failures and that the lane and worst-error summary prints."
     },
+    "2634:e897ce3032fa482c0f7bd903db0f17cf71e957dd": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "The summary says the logger keeps trying to flush after failure, but the tests only assert one flush attempt and do not check later retries.",
+        "Tests cover only the injected-writer helpers, not the global WRITE_FAILED path in write() or flush() or the real stderr output."
+      ],
+      "test_tier": 1,
+      "testing_hint": "Run the xcl log unit tests and confirm a single injected write or flush failure prints one stderr line and the run continues. Check that later failures stay silent."
+    },
     "2644:61920f94b93ff6cdcf4a1620999a4b6c79757eb2": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
@@ -1786,20 +1796,6 @@
       ],
       "test_tier": 2,
       "testing_hint": "Verify repeated texture downloads return correct data across pooled fences and readback buffers, and that the E_OUTOFMEMORY reclaim-and-retry path works. Check for leaks at device teardown."
-    },
-    "3516:8d7d5091798e6c32c2c9d0dafc6750962043c184": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "The doc comment \"The adapter's name from its description.\" was left above NVIDIA/MAIN_VENDOR items and now sits on the wrong item, detaching",
-        "table_words_tag reads main_vendor(), which is None before the device exists, so the cache identity may differ depending on when it is comput",
-        "The README line is overlong and the kernel.rs compact_nest_tag change is truncated in the diff, so its full effect on the cache identity can"
-      ],
-      "test_tier": 2,
-      "testing_hint": "On an NVIDIA adapter, confirm the record 95cc13288a27a96e takes the plain form and the device survives the first world frame. On AMD, confirm the 32,768 limit is unchanged and that the cache tag appears only for a non-de"
     },
     "3517:0b4283d147b7bd5f93a9cc3d83433cdcdef9762f": {
       "gpu_targets": [

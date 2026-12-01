@@ -1,11 +1,11 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T08:32:23Z",
+  "generated_at": "2026-12-01T08:34:10Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 527,
-    "needing_tests": 166,
+    "gate_passing_candidates": 529,
+    "needing_tests": 165,
     "ready_to_merge": 35,
     "llm_cached": 165,
     "llm_calls_this_run": 1
@@ -1799,7 +1799,7 @@
       "author": "luckyteagirl",
       "base": "main",
       "head_sha": "f2644f0a7ca3c2341e76a3ef34cfd17143d930e6",
-      "updated_at": "2026-12-01T08:30:36Z",
+      "updated_at": "2026-12-01T08:30:49Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -2174,41 +2174,6 @@
         "Diff is truncated mid-sentence in the runtime_sparse_windows description, so the full change cannot be verified",
         "New test returns via skip_test when the coherent window is not 3, which can hide a regression as a skip",
         "Comment says 3.5 GB reservation while the summary cites 3.39 GB; XCL_SPARSE_WINDOWS=8 on small layouts may leave no room for coherent or vie"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3516,
-      "title": "Recompiler: programs whose compact table needs more than 12,288 words take the plain form again",
-      "url": "https://github.com/xcl-dev/xcl/pull/3516",
-      "author": "KDenKC",
-      "base": "main",
-      "head_sha": "8d7d5091798e6c32c2c9d0dafc6750962043c184",
-      "updated_at": "2026-12-01T05:37:26Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:docs-ci",
-        "area:recompiler",
-        "area:shaders",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "On an NVIDIA adapter, confirm the record 95cc13288a27a96e takes the plain form and the device survives the first world frame. On AMD, confirm the 32,768 limit is unchanged and that the cache tag appears only for a non-de",
-      "red_flags": [
-        "The doc comment \"The adapter's name from its description.\" was left above NVIDIA/MAIN_VENDOR items and now sits on the wrong item, detaching",
-        "table_words_tag reads main_vendor(), which is None before the device exists, so the cache identity may differ depending on when it is comput",
-        "The README line is overlong and the kernel.rs compact_nest_tag change is truncated in the diff, so its full effect on the cache identity can"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -2849,35 +2814,6 @@
         "Runtime mapping of newer #126/#127 onto PC #124/#125 is not verified against a real newer-layout vtable; a wrong mapping could misroute exis",
         "Unit test hardcodes remap targets (PC #77/#78) and a fake 80-entry pc table, so it does not validate the real remap contents.",
         "newer_list_target returns None silently when neither handler nor remap exists, so a missing entry skips the slot without any warning."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3232,
-      "title": "xcl run: XCL_THREAD_SAMPLE samples every thread's CPU time and stacks",
-      "url": "https://github.com/xcl-dev/xcl/pull/3232",
-      "author": "CharlyRien",
-      "base": "main",
-      "head_sha": "8eb9a992f82cbbf39a8ad92bb231ff777fecc984",
-      "updated_at": "2026-11-30T09:29:25Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 2,
-      "areas": [
-        "area:docs-ci",
-        "area:hle"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "With XCL_THREAD_SAMPLE set, confirm the sample file is written with the header and 'E' footer, xcl.log has start and end lines, and the title keeps running. With it unset, confirm no sampler thread starts.",
-      "red_flags": [
-        "Suspends and resumes every thread of a live title; check for hangs, deadlocks, or crashes during sampling.",
-        "Diff is truncated mid-file in thread_sample.rs, so the unwind and sampling loop cannot be fully reviewed.",
-        "eh.rs changes thread_name visibility to pub(crate) and lib.rs exports the module as pub; scope is broader than the diagnostic needs."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -3932,7 +3868,7 @@
       "author": "luckyteagirl",
       "base": "main",
       "head_sha": "5310ccce9ff14d9e0faabb4b2af2b770c27b42ff",
-      "updated_at": "2026-12-01T02:32:06Z",
+      "updated_at": "2026-12-01T08:33:18Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -3960,7 +3896,7 @@
       "author": "luckyteagirl",
       "base": "main",
       "head_sha": "61920f94b93ff6cdcf4a1620999a4b6c79757eb2",
-      "updated_at": "2026-12-01T02:32:04Z",
+      "updated_at": "2026-12-01T08:33:02Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -3977,6 +3913,33 @@
       "testing_hint": "Run scripts/test_pr_check.py and confirm a title containing 'xcl-smoke v1' no longer ends the block, while two reports in one fence still parse as separate blocks.",
       "red_flags": [
         "New test asserts only that no problems are reported; it does not check that the block's fields were parsed."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2634,
+      "title": "xcl run: report log write failures once",
+      "url": "https://github.com/xcl-dev/xcl/pull/2634",
+      "author": "luckyteagirl",
+      "base": "main",
+      "head_sha": "e897ce3032fa482c0f7bd903db0f17cf71e957dd",
+      "updated_at": "2026-12-01T08:31:09Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:docs-ci"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the xcl log unit tests and confirm a single injected write or flush failure prints one stderr line and the run continues. Check that later failures stay silent.",
+      "red_flags": [
+        "The summary says the logger keeps trying to flush after failure, but the tests only assert one flush attempt and do not check later retries.",
+        "Tests cover only the injected-writer helpers, not the global WRITE_FAILED path in write() or flush() or the real stderr output."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
