@@ -1606,6 +1606,14 @@ fn bc7<'a>(
         let columns = if prec[3] > 0 { 8 } else { 6 };
         let dst_ep = &mut history[slot].0;
         dst_ep.ctrl = ctrl;
+        if columns == 6 {
+            // Clear alpha columns so a later mode-4..7 block referencing this
+            // history slot sees 0 instead of stale alpha from 256 blocks ago.
+            for row in 0..subsets {
+                dst_ep.rows[row][6] = 0;
+                dst_ep.rows[row][7] = 0;
+            }
+        }
         if subsets == 1 {
             let st0 = [s[4], s[5], s[6], s[7], s[8], s[9], s[10], s[11]];
             for c in 0..columns {
@@ -2612,6 +2620,170 @@ mod tests {
                     "scalar {widths:?} x{per}, {blocks} blocks"
                 );
             }
+        }
+    }
+
+    /// Regression test: when a no-alpha BC7 mode (0..3) overwrites a history
+    /// slot previously occupied by an alpha mode (4..7) 256 blocks earlier, a
+    /// subsequent alpha mode referencing that slot must see zero alpha rather
+    /// than stale alpha from the earlier occupant.
+    #[test]
+    fn bc7_history_wrap_clears_alpha_across_all_modes() {
+        let t = Tables::builtin().unwrap();
+        // Find one valid ctrl7 code for each of the 8 BC7 modes (0..8).
+        let mut mode_code = [0usize; 8];
+        for (code, &ctrl) in t.ctrl7.iter().enumerate() {
+            if ctrl != 0 {
+                let m = usize::from(ctrl & 7);
+                if mode_code[m] == 0 {
+                    mode_code[m] = code;
+                }
+            }
+        }
+        assert!(mode_code.iter().all(|&c| t.ctrl7[c] != 0));
+
+        let blocks = 520usize;
+        let mut seed = 0x1234_5678_9abc_def0u64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed as u8
+        };
+        let mut records = Vec::with_capacity(blocks);
+        for i in 0..blocks {
+            let mut r = vec![0u8; 32];
+            for b in &mut r {
+                *b = next();
+            }
+            // Block 0..255: alpha modes (4..7). Block 256..300: no-alpha modes (0..3)
+            // overwriting the same history slots. Block 301..519: alpha modes referencing
+            // the recently overwritten no-alpha slots (ep_ref = 1..40).
+            let m = if i < 256 {
+                4 + (i % 4)
+            } else if i < 300 {
+                i % 4
+            } else {
+                4 + (i % 4)
+            };
+            let code = mode_code[m];
+            r[30] = (code & 31) as u8;
+            r[31] = ((code >> 5) & 15) as u8;
+            if i >= 300 {
+                // Force ix_ref = 1, delta = 0 -> ep_ref = 1 (pointing at a recent slot).
+                r[0] = 0;
+                r[1] = 0;
+                r[2] = 1;
+                r[3] = 0;
+            }
+            records.push(r);
+        }
+
+        // Reference decode using fresh zeroed Bc7Ep per block.
+        let mut want = vec![0u8; blocks * 16];
+        {
+            let mut history = vec![(Bc7Ep::default(), Bc7Ix::default()); HISTORY];
+            let zero = (Bc7Ep::default(), Bc7Ix::default());
+            let mut refs = [0u64; 3];
+            for (i, (s, block)) in records.iter().zip(want.chunks_exact_mut(16)).enumerate() {
+                let (ep_ref, ix_ref) = references(s, true);
+                let ctrl = t.ctrl7[usize::from(s[31] & 15) << 5 | usize::from(s[30] & 31)];
+                let mode = usize::from(ctrl & 7);
+                let subsets = usize::from((ctrl & 0xff) >> 6);
+                let prec = bc7_precision(ctrl);
+                let three = subsets == 3;
+                let or0 = |v: u8| if three { 0 } else { v };
+                let if3 = |v: u8| if three { v } else { 0 };
+                let stored = [
+                    [s[4], s[5], s[6], s[7], s[8], s[9], or0(s[10]), or0(s[11])],
+                    [
+                        s[12],
+                        s[13],
+                        s[14],
+                        s[15],
+                        s[16],
+                        s[17],
+                        or0(s[18]),
+                        or0(s[19]),
+                    ],
+                    [
+                        s[20],
+                        s[21],
+                        if3(s[10]),
+                        if3(s[11]),
+                        if3(s[18]),
+                        if3(s[19]),
+                        0,
+                        0,
+                    ],
+                ];
+                let r = &pick(i, ep_ref, &history, &t.bc7, &zero, &mut refs).0;
+                let mut ep = Bc7Ep {
+                    ctrl,
+                    ..Default::default()
+                };
+                let common = subsets.min(usize::from((r.ctrl & 0xff) >> 6));
+                let columns = if prec[3] > 0 { 8 } else { 6 };
+                for c in 0..columns {
+                    let p = prec[c / 2];
+                    if p == 0 {
+                        continue;
+                    }
+                    let mask = 0xffffu16 << (16 - p);
+                    for (row, st) in stored.iter().enumerate().take(subsets) {
+                        let v = st[c];
+                        let residual =
+                            (u16::from(v >> 1) ^ (v & 1).wrapping_neg() as i8 as u16) << (16 - p);
+                        let base = r.rows[if row < common { row } else { 0 }][c] & mask;
+                        ep.rows[row][c] = base.wrapping_add(residual);
+                    }
+                }
+                let bits = BC7_INDEX[mode];
+                let rx = &pick(i, ix_ref, &history, &t.bc7, &zero, &mut refs).1;
+                let mut ix = Bc7Ix {
+                    bits,
+                    ..Default::default()
+                };
+                for (set, offsets) in [[22, 24, 26, 28], [12, 14, 16, 20]].into_iter().enumerate() {
+                    if bits[set] == 0 {
+                        continue;
+                    }
+                    for (k, o) in offsets.into_iter().enumerate() {
+                        for (b, &byte) in s[o..o + 2].iter().enumerate() {
+                            let pair = nibbles(byte, k < 3);
+                            for (h, &v) in pair.iter().enumerate() {
+                                let p = 4 * k + 2 * b + h;
+                                let cur_sh = 16 - bits[set];
+                                let ref_up = if rx.bits[set] == 0 {
+                                    0u16
+                                } else {
+                                    (rx.ix[set][p] as u16) << (16 - rx.bits[set])
+                                };
+                                let sum = ((v as u16) << cur_sh).wrapping_add(ref_up) as i16;
+                                ix.ix[set][p] = sum >> cur_sh;
+                            }
+                        }
+                    }
+                }
+                history[i % HISTORY] = (ep, ix);
+                bc7_pack(&ep, &ix, prec, block);
+            }
+        }
+
+        // Fast `bc7` with reused history buffer, run twice to verify scratch reuse.
+        let mut scratch_hist = Vec::new();
+        for run in 0..2 {
+            let mut got = vec![0u8; blocks * 16];
+            let mut refs = [0u64; 3];
+            bc7(
+                records.iter().map(Vec::as_slice),
+                got.chunks_exact_mut(16),
+                &t,
+                &mut scratch_hist,
+                &mut refs,
+            )
+            .unwrap();
+            assert_eq!(got, want, "BC7 mismatch on run {run}");
         }
     }
 
