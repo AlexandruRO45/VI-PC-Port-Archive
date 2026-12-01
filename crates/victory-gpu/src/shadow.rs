@@ -380,6 +380,15 @@ pub(crate) fn card_stats() -> [u64; 10] {
     out
 }
 
+/// Bytes alive in the card's memory of copies and windows, and of their
+/// "before" twins ([`card_stats`] without taking the per-frame counts).
+pub(crate) fn card_stats_alive() -> [u64; 2] {
+    [
+        CARD_BYTES[0].load(Ordering::Relaxed) + WINDOW_CARD_BYTES.load(Ordering::Relaxed) + WINDOW_MAPPED_BYTES.load(Ordering::Relaxed),
+        CARD_BYTES[1].load(Ordering::Relaxed),
+    ]
+}
+
 /// The bytes of the hashes kept on the card for a copy of `size` bytes: 16
 /// for each 64 KiB piece (a copy that does not start on a piece boundary
 /// has one piece more).

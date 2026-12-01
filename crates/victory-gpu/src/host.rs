@@ -11046,7 +11046,6 @@ impl Meter {
         #[cfg(feature = "diagnostics")]
         let slow = crate::watch::slow_asks();
         // Over the same frames as the counts above.
-        #[cfg(feature = "diagnostics")]
         let drops = crate::pipeline::take_drops();
         if self.logged.elapsed() >= std::time::Duration::from_secs(5) {
             self.logged = std::time::Instant::now();
@@ -11332,12 +11331,45 @@ impl Meter {
                 );
                 traffic::line(self.copy_stats_frames as f64);
                 crate::copystat::log(std::mem::take(&mut self.copy_stats_frames) as f64);
-                for (why, n) in drops.iter().take(40) {
-                    tracing::info!(
-                        "dropped {:.1}/frame without a host pipeline: {why}",
-                        *n as f64 / frames
-                    );
-                }
+            }
+            // Which draws and dispatches did not run, by reason (in release
+            // too: the distant flashing on a 12 GB card left 100-360 a frame
+            // with no pipeline being made and no reason in its log).
+            for (why, n) in drops.iter().take(if cfg!(feature = "diagnostics") { 40 } else { 12 }) {
+                tracing::info!("dropped {:.1}/frame: {why}", *n as f64 / frames);
+            }
+            // The card's memory by what holds it, once a minute: its use grows
+            // past the budget over a session while the texture pool stays flat
+            // (#133), and no release line said what grew. What is left over is
+            // not ours to count (driver, pipelines, DLSS and frame generation).
+            static MEMORY_LINES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            if MEMORY_LINES.fetch_add(1, Ordering::Relaxed).is_multiple_of(12)
+                && let Some([budget, used, ..]) = host().and_then(|h| h.video_memory())
+            {
+                let mb = |b: u64| b >> 20;
+                let textures = crate::resource::HOST_TEXTURES[1].load(Ordering::Relaxed);
+                let filled = crate::resource::KINDS[1].load(Ordering::Relaxed);
+                let free_blocks = crate::pool::texture_room();
+                let tiles = crate::tiles::given_total();
+                let card = crate::shadow::card_stats_alive();
+                let ours = textures + free_blocks + tiles + card[0] + card[1];
+                tracing::info!(
+                    "the card's memory by what holds it: {} MB in use of a budget of {} MB; host textures {} MB \
+                     ({} MB the title fills, {} MB render targets and twins); free space in texture blocks {} MB; \
+                     tiles {} MB; copies of title buffers and windows {} MB, their before-twins {} MB; \
+                     {} pipelines made; not counted by the layer {} MB",
+                    mb(used),
+                    mb(budget),
+                    mb(textures),
+                    mb(filled),
+                    mb(textures.saturating_sub(filled)),
+                    mb(free_blocks),
+                    mb(tiles),
+                    mb(card[0]),
+                    mb(card[1]),
+                    crate::pipeline::made(),
+                    mb(used.saturating_sub(ours))
+                );
             }
         }
         if self.caption.is_none() {
