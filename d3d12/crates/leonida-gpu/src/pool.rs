@@ -709,9 +709,9 @@ unsafe extern "system" fn release(this: *mut c_void) -> u32 {
         let left = (*this.cast::<Reclaim>()).references.fetch_sub(1, Ordering::AcqRel) - 1;
         if left == 0 {
             let gone = Box::from_raw(this.cast::<Reclaim>());
+            forget_released(gone.raw);
             HELD.fetch_sub(gone.piece.len, Ordering::Relaxed);
             lock(&TEXTURES).give(gone.piece, now());
-            forget_released(gone.raw);
         }
         left
     }
@@ -1284,19 +1284,19 @@ mod tests {
         assert_eq!((piece.block, memory), (0, 3));
     }
 
-    /// Releasing a pooled texture clears its raw pointer from `RECENT` and
-    /// `UNSEEN` so a new resource at the same address is not treated as fresh.
+    /// `forget_released` removes a raw texture pointer from both `RECENT` and
+    /// `UNSEEN` (the COM last-reference release path is covered by
+    /// `dropping_last_pooled_texture_reference_forgets_recent_and_unseen`).
     #[test]
     fn released_texture_pointer_is_not_kept_in_recent_or_unseen() {
         let raw = 0xDEAD_BEEF_0000usize;
         RECENT.lock().unwrap_or_else(|e| e.into_inner()).push_back((raw, now()));
-        {
-            let mut unseen = UNSEEN.lock().unwrap_or_else(|e| e.into_inner());
-            note_unseen(&mut unseen, raw, 10, 5);
-        }
+        // Insert directly instead of calling `note_unseen(..., finished)` so we do
+        // not evict other parallel tests' entries from process-global `UNSEEN`.
+        UNSEEN.lock().unwrap_or_else(|e| e.into_inner()).insert(raw, u64::MAX);
         forget_released(raw);
         assert!(!RECENT.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|r| r.0 == raw));
-        assert!(unseen_begun(&UNSEEN.lock().unwrap_or_else(|e| e.into_inner()), raw, 5).is_none());
+        assert!(!UNSEEN.lock().unwrap_or_else(|e| e.into_inner()).contains_key(&raw));
     }
 
     /// Dropping the last COM reference to a pooled texture runs `Reclaim::release`
