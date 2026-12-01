@@ -1660,8 +1660,6 @@ mod host {
 
         fn observe(&mut self, _keys: &[KeyState], look: (f32, f32)) {
             let now = clock();
-            let xinput = self.xin_connected.iter().any(|&c| c);
-            family::set_connected_pad(family::connected_pad_from(self.view.present, xinput));
             let mut shared = family::SHARED.lock().unwrap_or_else(|e| e.into_inner());
             match self.view.pad {
                 Some(pad) => {
@@ -1690,6 +1688,11 @@ mod host {
             if self.key_edges.deliberate(&self.real_keys, look) {
                 shared.input(Family::KeyboardMouse, now, "keyboard or mouse input");
             }
+            let xinput = self.xin_connected.iter().any(|&c| c);
+            // A Sony pad mirrored through a remapper (e.g. DS4Windows, Steam Input)
+            // is still PlayStation while XInput is connected and the mirror is active.
+            let sony_pad = self.view.present || (xinput && self.mirror.active(now));
+            family::set_connected_pad(family::connected_pad_from(sony_pad, xinput));
         }
 
         fn keys(&mut self) -> Vec<KeyState> {
@@ -1947,6 +1950,53 @@ mod host {
             ),
             (1.0, -1.0, 1.0, 0.0)
         );
+    }
+
+    #[test]
+    fn observe_publishes_connected_pad_and_treats_mirrored_sony_pad_as_playstation() {
+        struct RestoreConnectedPad(Option<Family>);
+        impl Drop for RestoreConnectedPad {
+            fn drop(&mut self) {
+                family::set_connected_pad(self.0);
+            }
+        }
+
+        let _restore = RestoreConnectedPad(family::connected_pad());
+        let mut host = Host::default();
+
+        // No pad connected.
+        host.observe(&[], (0.0, 0.0));
+        assert_eq!(family::connected_pad(), None);
+
+        // XInput pad connected mid-session.
+        host.xin_connected[0] = true;
+        host.observe(&[], (0.0, 0.0));
+        assert_eq!(family::connected_pad(), Some(Family::Xbox));
+
+        // Remapper-mirrored Sony pad: `view.present` is false, `mirror` is active alongside XInput.
+        let now = clock();
+        host.mirror.sony_input(now);
+        host.mirror.xinput_input(now);
+        host.observe(&[], (0.0, 0.0));
+        assert_eq!(family::connected_pad(), Some(Family::PlayStation));
+
+        // Disconnecting XInput while `mirror` is still within its hold window reports None.
+        host.xin_connected[0] = false;
+        host.observe(&[], (0.0, 0.0));
+        assert_eq!(family::connected_pad(), None);
+
+        // Direct Sony pad alongside XInput also reports PlayStation.
+        host.mirror = family::Mirror::default();
+        host.xin_connected[0] = true;
+        host.view.present = true;
+        host.observe(&[], (0.0, 0.0));
+        assert_eq!(family::connected_pad(), Some(Family::PlayStation));
+
+        // All pads disconnected mid-session.
+        host.view.present = false;
+        host.xin_connected[0] = false;
+        host.observe(&[], (0.0, 0.0));
+        assert_eq!(family::connected_pad(), None);
     }
 }
 
