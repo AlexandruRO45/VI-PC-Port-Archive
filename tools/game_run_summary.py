@@ -14,13 +14,15 @@ endpoint (`LEONIDA_AUDIO=silent`), and the `[rt]` lines counted by category: the
 with every number masked as `#` (`slot 31` counts as `slot #`; a name such as `d3d12` stays) and anything that is not a short list of plain words counted as `(other)`.
 
 The end uses the `RUN` block's `END` words (`docs/agent_collaboration.md`): `device lost` when the runtime logged
-`vulkan: the device was lost ...`, `title breakpoint` for exit 3 whose last exception is `0x80000003`, and `time
-limit` when `timeout` stopped it.
+`vulkan: the device was lost ...`, `title breakpoint` for exit 3 with an `0x80000003` exception, and `time limit`
+when `timeout` stopped it. A guest exit or the time limit is checked first, so a loss line written during teardown
+does not rename a clean end.
 
 It never prints a log line. The logs and traces in the run folder can quote what the title prints (debug strings,
 file paths, the title's own messages), so they stay on the machine that made them: share this summary in issues and
 pull requests, not the files it reads (AGENTS.md, "No game data"). Method names and outcomes come from fixed strings
-in the runtime (runtime/shims/d3d12_trace.h), so they are safe to print.
+in the runtime (runtime/shims/d3d12_trace.h), so they are safe to print. The `[rt]` lines are the C++ `gta6rt`
+runtime's; the native Rust runtime's `Leonida: host GPU failure: ... device removed` lines are not read.
 
 Standard library only; reads files, never runs them. A missing file counts as empty; a truncated last line (the shape
 a crash leaves) is skipped.
@@ -72,6 +74,11 @@ def _read_int(path):
             return int(f.read().strip())
     except (OSError, ValueError):
         return None
+
+
+def _same_code(a: str, b: str) -> bool:
+    """Two exception codes equal after dropping a leading 0x and case."""
+    return a.lower().removeprefix("0x") == b.lower().removeprefix("0x")
 
 
 def rt_category(text: str) -> str:
@@ -145,18 +152,19 @@ def summarize(run: str, limit_seconds: int | None = None, top: int = 12) -> dict
     seconds = _read_int(os.path.join(run, "seconds"))
     # GNU timeout also forwards a child's exit status and can report a SIGKILL before its deadline.
     finished_before_limit = limit_seconds is not None and seconds is not None and 0 <= seconds < limit_seconds
-    if device_lost:
-        end = "device lost" + (f" (process exit {code})" if code is not None else " (no exit code recorded)")
-    elif code is None:
-        end = "no exit code recorded: the run did not start or the session ended first"
+    if code is None:
+        end = ("device lost (no exit code recorded)" if device_lost
+               else "no exit code recorded: the run did not start or the session ended first")
     elif code in TIMEOUT_CODES and not finished_before_limit:
         end = f"time limit{f' ({limit_seconds} s)' if limit_seconds else ''} reached, stopped (exit {code})"
-    elif code == 3 and last_exception and last_exception["code"] == "0x80000003":
-        end = f"title breakpoint (process exit {code})"
     elif exit_event and exit_event[0] == "exit":
         end = f"guest returned {exit_event[1]} (process exit {code})"
     elif exit_event:
         end = f"loader error event (process exit {code})"
+    elif device_lost:
+        end = f"device lost (process exit {code})"
+    elif code == 3 and any(_same_code(c, "0x80000003") for c in exception_codes):
+        end = f"title breakpoint (process exit {code})"
     else:
         end = f"process exit {code} (0x{code & 0xFFFFFFFF:08x}), no exit event in the startup trace"
 

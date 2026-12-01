@@ -132,6 +132,25 @@ class GameRunSummaryTest(unittest.TestCase):
         self.assertEqual(s["end"], "device lost (process exit 3)")
         self.assertNotIn("title breakpoint", s["end"])
 
+    def test_device_lost_does_not_override_a_guest_exit_or_time_limit(self):
+        lost = ("[rt] vulkan: the device was lost (vkWaitSemaphores in the fence dispatcher returned "
+                "VK_ERROR_DEVICE_LOST); its fences now read UINT64_MAX and device calls return DXGI_ERROR_DEVICE_REMOVED")
+        for files, events, want in (
+                (dict(exit_code=0), [{"kind": "exit", "code": 0}], "guest returned 0"),
+                (dict(exit_code=124, seconds=10), [], "time limit (10 s) reached")):
+            with self.subTest(want=want):
+                run = self.run_folder(stderr=STDERR + [lost], startup=[{"kind": "trace_open"}] + events, **files)
+                self.assertIn(want, summary.summarize(run, limit_seconds=10)["end"])
+
+    def test_title_breakpoint_survives_a_later_exception_and_accepts_a_bare_code(self):
+        for code in ("0x80000003", "80000003"):
+            with self.subTest(code=code):
+                run = self.run_folder(exit_code=3, startup=[
+                    {"kind": "trace_open"},
+                    {"kind": "exception", "code": code, "at": "game.exe+0x1234"},
+                    {"kind": "exception", "code": "0xc0000005", "at": "game.exe+0x1234"}])
+                self.assertEqual(summary.summarize(run)["end"], "title breakpoint (process exit 3)")
+
     def test_a_truncated_trace_line_is_counted_not_fatal(self):
         s = summary.summarize(self.run_folder(tail='{"kind": "excep'))
         self.assertEqual(s["startup_bad_lines"], 1)
