@@ -1,6 +1,6 @@
 use super::*;
 use std::sync::atomic::AtomicU8;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
 const TICK: Duration = Duration::from_millis(200);
@@ -389,6 +389,26 @@ pub(super) fn touched(at: usize) {
     strike(&paged, index);
 }
 
+/// `VICTORY_PAGES_CPU_QUIET=<ticks>` (off: 0): a page off the card that our
+/// reads cover is not moved up to the card for that many ticks (of 200 ms)
+/// after the read. The copies that refresh the host's copies read some pages
+/// every frame; moved up, those reads go over the bus to the card's memory
+/// until a wave takes the pages down again, and after their quiet time they
+/// go up again.
+pub(crate) fn cpu_quiet_on() -> bool {
+    cpu_quiet() != 0
+}
+
+fn cpu_quiet() -> u8 {
+    static Q: OnceLock<u8> = OnceLock::new();
+    *Q.get_or_init(|| {
+        std::env::var("VICTORY_PAGES_CPU_QUIET")
+            .ok()
+            .and_then(|v| v.trim().parse::<u8>().ok())
+            .unwrap_or(0)
+    })
+}
+
 /// Our own reads of title memory (texture refreshes, copies of buffers, by
 /// title address): each page of the card's that they read goes down at the
 /// next wave, and stays down a while ([`strike`]), as a page the title
@@ -398,11 +418,12 @@ pub(super) fn touched(at: usize) {
 /// its frames whose texture refreshes read 50-140 MB took one to three
 /// seconds.
 /// Pools the title maps write-combined too: the title does not read them,
-/// we do.
+/// we do. With [`cpu_quiet`], those read off the card stay off.
 pub(crate) fn read_through(at: usize, len: usize) {
     if len < READ || !ACTIVE.load(Ordering::Relaxed) || at >= SPACE.1 {
         return;
     }
+    let quiet = cpu_quiet();
     let end = at.saturating_add(len).min(SPACE.1);
     let mut held: Option<(usize, Arc<Paged>)> = None;
     for page in at >> 16..end.div_ceil(K64) {
@@ -415,8 +436,14 @@ pub(crate) fn read_through(at: usize, len: usize) {
         let Some((_, paged)) = held.as_ref().filter(|(_, p)| index < p.pages()) else {
             continue;
         };
-        if paged.flags[index].load(Ordering::Relaxed) & (ON_CARD | TOUCHED) == ON_CARD {
+        let flags = paged.flags[index].load(Ordering::Relaxed);
+        if flags & (ON_CARD | TOUCHED) == ON_CARD {
             paged.flags[index].fetch_or(TOUCHED, Ordering::AcqRel);
+        } else if quiet != 0
+            && flags & ON_CARD == 0
+            && paged.quiet[index].load(Ordering::Relaxed) < quiet
+        {
+            paged.quiet[index].store(quiet, Ordering::Relaxed);
         }
     }
 }
