@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T10:06:36Z",
+  "generated_at": "2026-12-01T10:10:55Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 526,
@@ -404,7 +404,7 @@
       "author": "Lakanya",
       "base": "main",
       "head_sha": "0744aa01bf720c214e9a52ee94a0315fad6aa647",
-      "updated_at": "2026-12-01T08:25:58Z",
+      "updated_at": "2026-12-01T10:08:25Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -439,7 +439,7 @@
       "author": "BBareth",
       "base": "main",
       "head_sha": "58815f7c3f3c0e17df5cb70f80b33c9ac9a6a319",
-      "updated_at": "2026-12-01T08:48:29Z",
+      "updated_at": "2026-12-01T10:07:05Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -598,6 +598,40 @@
         "has_hs in fallback path relies on HS pointer/length; verify stripped HS/DS state is consistent with the stream used for topology decision",
         "WARP test depends on adapter availability and may skip silently in CI",
         "Diff is truncated; full WARP test body and skip_test behavior not visible for review"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3242,
+      "title": "D3D12.X: port @Saksukella's write-watch changes #2754 and #2891 to main",
+      "url": "https://github.com/xcl-dev/xcl/pull/3242",
+      "author": "KOLESNiii",
+      "base": "main",
+      "head_sha": "5f3fdbe49bf008823ad2c648c480705e1d63f69a",
+      "updated_at": "2026-12-01T09:46:29Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:memory"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 1,
+      "checked_by": [
+        "brainhay5"
+      ],
+      "disagrees": true,
+      "testing_hint": "Verify that tiles with no CPU pages stay unwatched until their first commit, that the first commit updates the watched runs, and that GPU-written texture sources leave and rejoin write-watch. Run the sparse and title_tex",
+      "red_flags": [
+        "Tiles with no CPU page are no longer write-watched. Any CPU write that bypasses commit_range would go unnoticed; this needs a check.",
+        "The diff is truncated before the title_textures rewatch logic, so that part could not be reviewed in full.",
+        "The new lazy_state tests skip when no tiled-resources tier 2 GPU is available, so coverage on the test machine is uncertain."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -1211,7 +1245,7 @@
       "author": "CharlyRien",
       "base": "main",
       "head_sha": "0b4283d147b7bd5f93a9cc3d83433cdcdef9762f",
-      "updated_at": "2026-12-01T09:38:10Z",
+      "updated_at": "2026-12-01T10:07:53Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -1574,6 +1608,41 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3282,
+      "title": "D3D12.X: XCL_PAIR_PAGES=1 puts a GPU-owned texture on pages at an address its layout allows",
+      "url": "https://github.com/xcl-dev/xcl/pull/3282",
+      "author": "Pipodi",
+      "base": "main",
+      "head_sha": "12a5bb2df9dab3c4ba45201fcfa0dd1ecf22d63e",
+      "updated_at": "2026-12-01T10:09:25Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:hle",
+        "area:memory"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Foniass"
+      ],
+      "disagrees": false,
+      "testing_hint": "With XCL_PAIR_PAGES=1, confirm GPU-owned UAV textures at non-64 KiB-aligned addresses land on shared pages and that views are capped. With it unset, behavior should match main.",
+      "red_flags": [
+        "Diff is truncated mid-hunk in title_textures.rs (ends at link_src call), so the full change cannot be reviewed",
+        "Stacked on unmerged #3281; the base dependency and the related-issue reference are incomplete",
+        "Opt-in switch changes placement for every qualifying UAV texture, not only the reported case; wide blast radius"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3252,
       "title": "Recompiler: export SV_Coverage from exp mrtz in direct DXIL pixel shaders",
       "url": "https://github.com/xcl-dev/xcl/pull/3252",
@@ -1637,40 +1706,6 @@
         "Round-trip test only checks self-consistency with the crate's own sampler_d3d12 decoder, not the RDNA2 hardware S# layout.",
         "Point mip is encoded as 1 and linear as 2, a hardware-facing mapping change that needs validation against the ISA spec.",
         "The WARP test spawns a child process via env var and re-invokes the current exe, which is fragile; the diff is truncated mid-test."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3242,
-      "title": "D3D12.X: port @Saksukella's write-watch changes #2754 and #2891 to main",
-      "url": "https://github.com/xcl-dev/xcl/pull/3242",
-      "author": "KOLESNiii",
-      "base": "main",
-      "head_sha": "5f3fdbe49bf008823ad2c648c480705e1d63f69a",
-      "updated_at": "2026-12-01T09:46:29Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:memory"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "brainhay5"
-      ],
-      "disagrees": false,
-      "testing_hint": "Verify that tiles with no CPU pages stay unwatched until their first commit, that the first commit updates the watched runs, and that GPU-written texture sources leave and rejoin write-watch. Run the sparse and title_tex",
-      "red_flags": [
-        "Tiles with no CPU page are no longer write-watched. Any CPU write that bypasses commit_range would go unnoticed; this needs a check.",
-        "The diff is truncated before the title_textures rewatch logic, so that part could not be reviewed in full.",
-        "The new lazy_state tests skip when no tiled-resources tier 2 GPU is available, so coverage on the test machine is uncertain."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -2239,7 +2274,7 @@
       "author": "Longno242",
       "base": "main",
       "head_sha": "c3aa9bdf81c584411922271b58a6db7e8786de37",
-      "updated_at": "2026-12-01T10:00:05Z",
+      "updated_at": "2026-12-01T10:06:21Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -2800,39 +2835,6 @@
       "disagrees": false,
       "testing_hint": "Confirm CONTRIBUTING.md renders with the new bullet in the Licence and provenance list, and that the PR template shows the new unchecked checkbox above 'What is in it' with placeholders intact.",
       "red_flags": [],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3282,
-      "title": "D3D12.X: XCL_PAIR_PAGES=1 puts a GPU-owned texture on pages at an address its layout allows",
-      "url": "https://github.com/xcl-dev/xcl/pull/3282",
-      "author": "Pipodi",
-      "base": "main",
-      "head_sha": "12a5bb2df9dab3c4ba45201fcfa0dd1ecf22d63e",
-      "updated_at": "2026-12-01T09:48:06Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:hle",
-        "area:memory"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "With XCL_PAIR_PAGES=1, confirm GPU-owned UAV textures at non-64 KiB-aligned addresses land on shared pages and that views are capped. With it unset, behavior should match main.",
-      "red_flags": [
-        "Diff is truncated mid-hunk in title_textures.rs (ends at link_src call), so the full change cannot be reviewed",
-        "Stacked on unmerged #3281; the base dependency and the related-issue reference are incomplete",
-        "Opt-in switch changes placement for every qualifying UAV texture, not only the reported case; wide blast radius"
-      ],
       "triaged_by": "claude-haiku-5-5"
     },
     {
