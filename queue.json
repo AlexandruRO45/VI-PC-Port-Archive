@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T04:46:28Z",
+  "generated_at": "2026-12-01T04:47:57Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 535,
-    "needing_tests": 203,
+    "gate_passing_candidates": 534,
+    "needing_tests": 202,
     "ready_to_merge": 35,
-    "llm_cached": 203,
-    "llm_calls_this_run": 2
+    "llm_cached": 202,
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -660,7 +660,7 @@
       "author": "iggyvilla",
       "base": "main",
       "head_sha": "6de9cf7945400f125efe10bf14a5e8f80cde81f2",
-      "updated_at": "2026-11-30T23:26:51Z",
+      "updated_at": "2026-12-01T04:45:17Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -2430,37 +2430,6 @@
         "Test returns early without failing when XCL_WATCH_HOT=0, so it can pass without checking anything",
         "Test calls a vtable slot by hardcoded index (+8) via transmute; a layout change would fail silently or crash",
         "Global HOT state is shared and mutated by the test; parallel tests touching the same blocks could interfere"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3390,
-      "title": "D3D12.X: extend CheckFeatureSupport sizes and sanitize NodeIndex and MSAA flags",
-      "url": "https://github.com/xcl-dev/xcl/pull/3390",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "e5e72570345d7250916405b0192c91acb85bdf6b",
-      "updated_at": "2026-11-29T14:20:54Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify CheckFeatureSupport succeeds for OPTIONS14+ and placed-resource queries with oversized buffers (trailing bytes zeroed), and that NodeIndex and MSAA Flags are restored after queries on a WARP or PC device.",
-      "red_flags": [
-        "Console-side NodeIndex and Flags are written back after the PC call even when hr is an error, so error paths restore unconfirmed values",
-        "MSAA flag stripping applies to every MULTISAMPLE_QUALITY_LEVELS query, and the WARP test assumes 4x support with NumQualityLevels >= 1",
-        "Test references crate::gpu::recomp::runner::skip_test and the new windows-crate feature structs, which may not exist in this crate version"
       ],
       "triaged_by": "claude-haiku-5-5"
     },

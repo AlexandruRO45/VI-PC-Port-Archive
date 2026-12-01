@@ -1864,20 +1864,6 @@
       "test_tier": 2,
       "testing_hint": "Run fence_flags_tests on a Windows host with WARP. Confirm CreateFence with console-only flag bits (0x8, 0x10000, upper 32-bit bits) succeeds, returns the initial completed value, and is tracked; then run a 60s D3D12.X s"
     },
-    "3390:e5e72570345d7250916405b0192c91acb85bdf6b": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Console-side NodeIndex and Flags are written back after the PC call even when hr is an error, so error paths restore unconfirmed values",
-        "MSAA flag stripping applies to every MULTISAMPLE_QUALITY_LEVELS query, and the WARP test assumes 4x support with NumQualityLevels >= 1",
-        "Test references crate::gpu::recomp::runner::skip_test and the new windows-crate feature structs, which may not exist in this crate version"
-      ],
-      "test_tier": 2,
-      "testing_hint": "Verify CheckFeatureSupport succeeds for OPTIONS14+ and placed-resource queries with oversized buffers (trailing bytes zeroed), and that NodeIndex and MSAA Flags are restored after queries on a WARP or PC device."
-    },
     "3393:d65aa8963719370f639f3774373306d167a73547": {
       "gpu_targets": [
         "nvidia",
