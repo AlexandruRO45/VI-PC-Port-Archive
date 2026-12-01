@@ -11869,18 +11869,12 @@ impl Host {
     /// PC's memory shared with the card (where the system moves what does
     /// not fit on the card).
     pub(crate) fn video_memory(&self) -> Option<[u64; 4]> {
-        let adapter = self.adapter.as_ref()?;
-        let mut own = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
-        let mut shared = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
-        // SAFETY: plain queries that fill our structures.
-        unsafe {
-            adapter
-                .QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mut own)
-                .ok()?;
-            adapter
-                .QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &mut shared)
-                .ok()?;
-        }
+        self.sample_video_memory(None)
+    }
+
+    /// Optionally logs the full DXGI sample alongside its budget and usage.
+    pub(crate) fn sample_video_memory(&self, log_when: Option<&str>) -> Option<[u64; 4]> {
+        let [own, shared] = self.video_memory_groups()?;
         // The card's budget moved by 256 MB or more since the last look:
         // said at once, with what was in use at the last look, so the log
         // has the moment. (It fell from 11,242 MB to some 10,300 MB with
@@ -11899,7 +11893,10 @@ impl Host {
                 last[1] >> 20,
                 last[2] >> 20
             );
-            self.log_video_memory("right after that change");
+            Self::log_video_memory_groups("right after that change", &own, &shared);
+        }
+        if let Some(when) = log_when {
+            Self::log_video_memory_groups(when, &own, &shared);
         }
         // (`VICTORY_VRAM_BUDGET_MB`: no more than that is taken as the budget)
         let budget = vram_budget_cap().map_or(own.Budget, |cap| own.Budget.min(cap));
@@ -11910,7 +11907,7 @@ impl Host {
     /// the card's own memory and then for the PC's memory shared with the
     /// card, the budget, the use, what could still be reserved and what
     /// is reserved (the layer reserves none).
-    pub(crate) fn video_memory_groups(&self) -> Option<[[u64; 4]; 2]> {
+    fn video_memory_groups(&self) -> Option<[DXGI_QUERY_VIDEO_MEMORY_INFO; 2]> {
         let adapter = self.adapter.as_ref()?;
         let mut own = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
         let mut shared = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
@@ -11923,28 +11920,28 @@ impl Host {
                 .QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &mut shared)
                 .ok()?;
         }
-        let all = |m: &DXGI_QUERY_VIDEO_MEMORY_INFO| {
-            [m.Budget, m.CurrentUsage, m.AvailableForReservation, m.CurrentReservation]
-        };
-        Some([all(&own), all(&shared)])
+        Some([own, shared])
     }
 
     /// Logs [`Self::video_memory_groups`], with `when` it is said.
     pub(crate) fn log_video_memory(&self, when: &str) {
-        let Some([own, shared]) = self.video_memory_groups() else {
-            return;
-        };
+        if let Some([own, shared]) = self.video_memory_groups() {
+            Self::log_video_memory_groups(when, &own, &shared);
+        }
+    }
+
+    fn log_video_memory_groups(when: &str, own: &DXGI_QUERY_VIDEO_MEMORY_INFO, shared: &DXGI_QUERY_VIDEO_MEMORY_INFO) {
         tracing::info!(
             "video memory as the system counts it, {}: the card's own: budget {} MB, in use {} MB, {} MB could still be reserved, {} MB reserved; the PC's shared with the card: budget {} MB, in use {} MB, {} MB could still be reserved, {} MB reserved (the layer reserves none)",
             when,
-            own[0] >> 20,
-            own[1] >> 20,
-            own[2] >> 20,
-            own[3] >> 20,
-            shared[0] >> 20,
-            shared[1] >> 20,
-            shared[2] >> 20,
-            shared[3] >> 20
+            own.Budget >> 20,
+            own.CurrentUsage >> 20,
+            own.AvailableForReservation >> 20,
+            own.CurrentReservation >> 20,
+            shared.Budget >> 20,
+            shared.CurrentUsage >> 20,
+            shared.AvailableForReservation >> 20,
+            shared.CurrentReservation >> 20
         );
     }
 
