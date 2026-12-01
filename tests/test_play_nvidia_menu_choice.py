@@ -148,5 +148,39 @@ class MenuChoiceTests(unittest.TestCase):
         self.assertIn("was not updated", ran["said"])
 
 
+    def test_a_typed_frame_generation_replaces_the_menus_other_one(self):
+        # DLSS's and FSR 3's are one choice: the launcher keeps FSR 3's when both are set, so a saved FSR 3 would
+        # undo a typed -FrameGen.
+        self.menu.write_text("LEONIDA_FSR_FRAMEGEN=1\r\nLEONIDA_PANEL=1\r\n", encoding="utf-8")
+        ran = self.start({"LEONIDA_FRAME_GEN": "2"}, typed=["FrameGen"])
+        self.assertEqual(ran["settings"]["LEONIDA_FRAME_GEN"], "2")
+        self.assertNotIn("LEONIDA_FSR_FRAMEGEN", ran["settings"])
+        self.assertEqual(self.saved(), {"LEONIDA_PANEL": "1"})
+        self.menu.write_text("LEONIDA_FRAME_GEN=3\r\n", encoding="utf-8")
+        ran = self.start({"LEONIDA_FSR_FRAMEGEN": "1"}, typed=["FsrFrameGen"])
+        self.assertEqual(ran["settings"]["LEONIDA_FSR_FRAMEGEN"], "1")
+        self.assertNotIn("LEONIDA_FRAME_GEN", ran["settings"])
+        self.assertEqual(self.saved(), {})
+
+
+@unittest.skipUnless(os.name == "nt", "Windows PowerShell launcher")
+class MenuRestartArgsTests(unittest.TestCase):
+    def test_the_restart_replays_every_frame_generation_switch(self):
+        """The menu's SAVE AND RESTART starts the launcher again with LEONIDA_MENU_ARGS: a switch left out of it is
+        lost on that start (-NoFrameGen was, and the restart turned frame generation on)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / "title.exe"
+            exe.write_bytes(b"")
+            res = subprocess.run(
+                ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(SCRIPT),
+                 "-Exe", str(exe), "-SeriesX", "-Lowest", "1080", "-NoFrameGen", "-FsrFrameGen", "-DryRun"],
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            args = next(l for l in res.stdout.splitlines() if l.startswith("LEONIDA_MENU_ARGS="))
+            for switch in ("-NoFrameGen", "-FsrFrameGen", "-SeriesX", "-Lowest '1080'", "-MenuRestart"):
+                self.assertIn(switch, args)
+
+
 if __name__ == "__main__":
     unittest.main()
