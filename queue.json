@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T00:13:19Z",
+  "generated_at": "2026-12-01T00:15:00Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 538,
@@ -534,7 +534,7 @@
       "author": "b3IKK",
       "base": "main",
       "head_sha": "0003178b8c8bd642a8916b4687e8698a5afe99cc",
-      "updated_at": "2026-11-30T23:55:12Z",
+      "updated_at": "2026-12-01T00:12:32Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -569,7 +569,7 @@
       "author": "tiagonogueiraa-bit",
       "base": "main",
       "head_sha": "5b4069cdf0c1bb53886dca234ff9ef6888638fa2",
-      "updated_at": "2026-11-30T17:28:09Z",
+      "updated_at": "2026-12-01T00:13:18Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -583,7 +583,7 @@
         "area:tests"
       ],
       "safe_checks": 1,
-      "not_yet_checks": 1,
+      "not_yet_checks": 2,
       "checked_by": [
         "saintwolf"
       ],
@@ -615,7 +615,7 @@
         "area:tests"
       ],
       "safe_checks": 1,
-      "not_yet_checks": 1,
+      "not_yet_checks": 2,
       "checked_by": [
         "saintwolf"
       ],
@@ -764,7 +764,7 @@
         "area:tests"
       ],
       "safe_checks": 1,
-      "not_yet_checks": 1,
+      "not_yet_checks": 2,
       "checked_by": [
         "saintwolf"
       ],
@@ -797,7 +797,7 @@
         "area:tests"
       ],
       "safe_checks": 1,
-      "not_yet_checks": 1,
+      "not_yet_checks": 2,
       "checked_by": [
         "saintwolf"
       ],
