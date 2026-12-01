@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T08:38:41Z",
+  "generated_at": "2026-12-01T08:43:30Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 528,
-    "needing_tests": 163,
-    "ready_to_merge": 36,
-    "llm_cached": 163,
-    "llm_calls_this_run": 0
+    "gate_passing_candidates": 531,
+    "needing_tests": 167,
+    "ready_to_merge": 35,
+    "llm_cached": 167,
+    "llm_calls_this_run": 5
   },
   "items": [
     {
@@ -1799,7 +1799,7 @@
       "author": "luckyteagirl",
       "base": "main",
       "head_sha": "f2644f0a7ca3c2341e76a3ef34cfd17143d930e6",
-      "updated_at": "2026-12-01T08:30:49Z",
+      "updated_at": "2026-12-01T08:39:43Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -2459,6 +2459,32 @@
         "MAX_TABLE_WORDS raised 12288 to 32768 on all GPUs; build memory for a 16121-word plan is unmeasured on AMD",
         "Split threshold changed from >=4 to >=2 occurrences, a codegen behavior change despite being described as a comment fix",
         "Plan selection now depends on the new words() count and a changed literal condition, which can flip the chosen form for existing programs"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3456,
+      "title": "Docs: keep the original author when carrying someone's commits",
+      "url": "https://github.com/xcl-dev/xcl/pull/3456",
+      "author": "rafaelfalcao11",
+      "base": "main",
+      "head_sha": "bc5f7dac73dcd4366e575bbe21995d89578b9c0b",
+      "updated_at": "2026-12-01T08:36:50Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:docs-ci"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Confirm the new bullets render under the Commits sections of both files and that the AGENTS.md and CONTRIBUTING.md wording matches the rule in #3174. No build or runtime tests apply.",
+      "red_flags": [
+        "AGENTS.md says to link the originating PR, while CONTRIBUTING.md says to name it; the two files should use the same wording."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -3314,41 +3340,13 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 2681,
-      "title": "Ignore commented GDK table rows",
-      "url": "https://github.com/xcl-dev/xcl/pull/2681",
-      "author": "luckyteagirl",
-      "base": "main",
-      "head_sha": "499738640791d2c65e6822fe04d100271f8547b0",
-      "updated_at": "2026-12-01T02:33:19Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 0,
-      "areas": [
-        "area:docs-ci",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run scripts/test_gdk_table_comments.py and confirm commented line and block rows are absent from the generated table while active rows, including the one after the quoted slash sequence, remain.",
-      "red_flags": [
-        "Comment stripping is regex-based; a quote character inside a comment can start a quoted-field match and change what gets stripped.",
-        "Test writes output under a hardcoded crates/xcl path and only checks substrings, so it does not verify the full generated table."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 2680,
       "title": "Document optional UMA window layouts",
       "url": "https://github.com/xcl-dev/xcl/pull/2680",
       "author": "luckyteagirl",
       "base": "main",
       "head_sha": "4ed94c966a21a3ac0c5bb932a4f9e49362006338",
-      "updated_at": "2026-11-30T08:42:59Z",
+      "updated_at": "2026-12-01T08:41:52Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -3374,7 +3372,7 @@
       "author": "luckyteagirl",
       "base": "main",
       "head_sha": "5d994c1aad53e6997bd1f77256471f0b871b6db5",
-      "updated_at": "2026-11-30T08:42:57Z",
+      "updated_at": "2026-12-01T08:41:36Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -3400,7 +3398,7 @@
       "author": "luckyteagirl",
       "base": "main",
       "head_sha": "4255b2f0f17813f5233a33c31f63bea4511a5651",
-      "updated_at": "2026-11-30T08:42:55Z",
+      "updated_at": "2026-12-01T08:41:04Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -3424,7 +3422,7 @@
       "author": "luckyteagirl",
       "base": "main",
       "head_sha": "23c12a4200bfef126cda93c97fd190d9c21df74a",
-      "updated_at": "2026-11-30T08:43:25Z",
+      "updated_at": "2026-12-01T08:40:48Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -3453,7 +3451,7 @@
       "author": "luckyteagirl",
       "base": "main",
       "head_sha": "72e160e05d343783f97836f627b154aa3e03b12f",
-      "updated_at": "2026-12-01T02:33:42Z",
+      "updated_at": "2026-12-01T08:39:27Z",
       "goal": false,
       "gpu_targets": [
         "amd"
@@ -3483,7 +3481,7 @@
       "author": "luckyteagirl",
       "base": "main",
       "head_sha": "da683503aab15e09aef38dc6183b8709e843b3ca",
-      "updated_at": "2026-12-01T02:33:13Z",
+      "updated_at": "2026-12-01T08:38:54Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -3511,7 +3509,7 @@
       "author": "luckyteagirl",
       "base": "main",
       "head_sha": "06e6c86d168bcf97f8832151fa12bbad06e10a45",
-      "updated_at": "2026-11-30T08:43:03Z",
+      "updated_at": "2026-12-01T08:38:38Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -3533,13 +3531,42 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 2668,
+      "title": "Find complete shader layout pointer pair",
+      "url": "https://github.com/xcl-dev/xcl/pull/2668",
+      "author": "luckyteagirl",
+      "base": "main",
+      "head_sha": "e9f200797c1484e03586c1dc01181a18585c2cb5",
+      "updated_at": "2026-12-01T08:38:22Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:docs-ci",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run scripts/test_check_layout_pair.py and confirm the checker still finds the valid s[N-1:N] pair after an unrelated s_and_b32 mask, reporting one on-boundary and one off-boundary load.",
+      "red_flags": [
+        "Test patches subprocess.run globally and asserts an exact output string that is not verified against the script's print format",
+        "Synthetic RTS0 fixture byte layout is hand-packed and not validated against a real DXBC blob",
+        "Regex only matches s1/0xff masks, so other pointer-pair forms are still not covered"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 2667,
       "title": "Report empty XCL smoke logs clearly",
       "url": "https://github.com/xcl-dev/xcl/pull/2667",
       "author": "luckyteagirl",
       "base": "main",
       "head_sha": "6bacea44095c7fb9f362178bb5e391f2128c0ea0",
-      "updated_at": "2026-12-01T02:32:59Z",
+      "updated_at": "2026-12-01T08:38:06Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -3556,6 +3583,91 @@
       "testing_hint": "Run scripts/test-smoke-empty-log.tests.ps1 on Windows and confirm it prints 'smoke-empty-log: ok'. Also confirm an empty or whitespace-only XCL log stops smoke.ps1 with the 'XCL log is empty' message before any parsing.",
       "red_flags": [
         "Test relies on a cmd.exe fixture and a Windows temp path, so it cannot run on non-Windows hosts"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2665,
+      "title": "Validate repeated BC7 dictionary widths",
+      "url": "https://github.com/xcl-dev/xcl/pull/2665",
+      "author": "luckyteagirl",
+      "base": "main",
+      "head_sha": "d3d959a18c97d88fa9446fb49102daf79544059e",
+      "updated_at": "2026-12-01T08:37:50Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:docs-ci",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run scripts/test_gen_bcpack_victory_tables.py. Confirm a consistent synthetic table generates output, and a mismatched repeated-width copy exits nonzero without changing the previously written output.",
+      "red_flags": [
+        "Test hardcodes layout constants (entry size 116, widths offset 50, blob size 77982) that must match the real format",
+        "Diff compares repeated u8 pairs against 'bits' without showing how bits is encoded, so width semantics are unverified",
+        "Summary cites an external layout reference in an unrelated-looking repository that cannot be verified from the change"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2662,
+      "title": "Scripts: map PE export RVAs only into file-backed bytes",
+      "url": "https://github.com/xcl-dev/xcl/pull/2662",
+      "author": "luckyteagirl",
+      "base": "main",
+      "head_sha": "649d3856e7985f8afb5db9af64d40d1dec5e6d6d",
+      "updated_at": "2026-12-01T08:37:18Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:docs-ci",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run scripts/test_pe_exports.py and confirm the new cases fail with the expected RVA errors. Confirm the original two-section export output is unchanged.",
+      "red_flags": [
+        "Export directory check only validates 40 header bytes via raw_span(exp_rva, 40), not the full directory size the summary describes.",
+        "The diff is truncated, so the table-boundary test body and its assertions could not be fully reviewed."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2661,
+      "title": "Scripts: parse C integer spellings in tiling masks",
+      "url": "https://github.com/xcl-dev/xcl/pull/2661",
+      "author": "luckyteagirl",
+      "base": "main",
+      "head_sha": "d002e93325456cd74aff9d07efc30757bf4325da",
+      "updated_at": "2026-12-01T08:37:02Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:docs-ci",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run scripts/test_gen_tiling.py and confirm octal 010, uppercase 0X10, and X0 ^ 010 generate the expected Rust mask values (8, 16, 9) without regeneration errors.",
+      "red_flags": [
+        "Leading-zero tokens like '08' or '09' are not valid octal; int(part, 8) will raise a raw ValueError instead of a clear parse error",
+        "Test asserts only one generated row via substring match, so other rows and table layout are not verified"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5290,16 +5402,6 @@
         "BBareth",
         "Foniass",
         "brainhay5"
-      ]
-    },
-    {
-      "number": 3309,
-      "title": "D3D12.X: page_owners counts the pages a lazy texture holds by level",
-      "url": "https://github.com/xcl-dev/xcl/pull/3309",
-      "head_sha": "494aa53dd1c45fb8f0487baa468ac1eec2eea909",
-      "checked_by": [
-        "Foniass",
-        "tiagonleal"
       ]
     },
     {
