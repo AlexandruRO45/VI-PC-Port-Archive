@@ -88,7 +88,11 @@ step_sdk() {
   fetch "${XWIN[@]}" "$deps/xwin.tar.gz"
   tar -xzf "$deps/xwin.tar.gz" -C "$deps" --strip-components 1 --wildcards '*/xwin'
   echo "fetching the windows sdk"
-  "$deps/xwin" --cache-dir "$deps/xwin-cache" splat --use-winsysroot-style --preserve-ms-arch-notation --output "$deps/msvc"
+  # xwin asks to accept Microsoft's license on a terminal; XWIN_ACCEPT_LICENSE=1
+  # accepts it up front for non-interactive runs.
+  local accept=()
+  if [ "${XWIN_ACCEPT_LICENSE:-0}" = 1 ]; then accept=(--accept-license); fi
+  "$deps/xwin" ${accept[@]+"${accept[@]}"} --cache-dir "$deps/xwin-cache" splat --use-winsysroot-style --preserve-ms-arch-notation --output "$deps/msvc"
   rm -rf "$deps/xwin-cache" "$deps/xwin.tar.gz" "$deps/xwin"
 }
 

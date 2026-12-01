@@ -190,7 +190,7 @@ It runs these steps in order. Each can be rerun on its own, e.g.
 
 | Step | What it does | Log |
 |------|--------------|-----|
-| `sdk` | Downloads the MSVC/Windows SDK with `xwin` into `deps/msvc` | – |
+| `sdk` | Downloads the MSVC/Windows SDK with `xwin` into `deps/msvc`; it asks you to accept Microsoft's license (set `XWIN_ACCEPT_LICENSE=1` to accept it up front, e.g. without a terminal) | – |
 | `dlls` | DXC, DXVK's `dxgi.dll`, `d3dcompiler_47.dll` (hash-checked) | – |
 | `mesa` | Patched RADV → `deps/mesa-inst` | `deps/mesa.log` |
 | `vkd3d` | Patched vkd3d-proton (mingw cross build) | `deps/vkd3d.log` |
