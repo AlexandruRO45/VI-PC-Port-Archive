@@ -1,12 +1,12 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T09:00:10Z",
+  "generated_at": "2026-12-01T09:01:45Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 536,
-    "needing_tests": 172,
-    "ready_to_merge": 35,
+    "gate_passing_candidates": 535,
+    "needing_tests": 171,
+    "ready_to_merge": 33,
     "llm_cached": 171,
     "llm_calls_this_run": 0
   },
@@ -3328,7 +3328,7 @@
       "author": "Alox0099",
       "base": "main",
       "head_sha": "a59afc8dc572c6a7da8a1265f81267a44cf7b8c4",
-      "updated_at": "2026-11-30T23:47:12Z",
+      "updated_at": "2026-12-01T09:01:06Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -3562,36 +3562,6 @@
         "Fixture depends on a Windows cmd.exe cargo shim on PATH; not portable to non-Windows runners",
         "New .tests.ps1 file is not shown wired into any CI or runner entry point, so it may never execute",
         "Relies on libtest giving CLI --test-threads precedence over RUST_TEST_THREADS; the test checks forwarding, not the actual thread count"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2674,
-      "title": "Ignore whitespace in RDNA2 instruction flags",
-      "url": "https://github.com/xcl-dev/xcl/pull/2674",
-      "author": "luckyteagirl",
-      "base": "main",
-      "head_sha": "72e160e05d343783f97836f627b154aa3e03b12f",
-      "updated_at": "2026-12-01T08:39:27Z",
-      "goal": false,
-      "gpu_targets": [
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 0,
-      "areas": [
-        "area:docs-ci",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run scripts/test_rdna2_instruction_flags.py and confirm the padded and compact flag inputs produce identical generated Rust output with flags: 11 for S_TEST_BRANCH.",
-      "red_flags": [
-        "Test hardcodes an exact Rust output substring, so it will break on unrelated formatting changes to the generator",
-        "Only the instruction flag parsing is trimmed; other XML text fields read by the generator are not covered by the test"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5525,16 +5495,6 @@
       ]
     },
     {
-      "number": 2814,
-      "title": "Direct DXIL: reject directed f32 rounding on ENC_VINTRP interpolation",
-      "url": "https://github.com/xcl-dev/xcl/pull/2814",
-      "head_sha": "15e88d74df3ae653a6cda85fa0538acbe2554731",
-      "checked_by": [
-        "saintwolf",
-        "tiagonleal"
-      ]
-    },
-    {
       "number": 2957,
       "title": "XGameRuntime: separate XUser COM lookup ID namespaces",
       "url": "https://github.com/xcl-dev/xcl/pull/2957",
@@ -5583,16 +5543,6 @@
       "checked_by": [
         "Foniass",
         "brainhay5"
-      ]
-    },
-    {
-      "number": 3505,
-      "title": "D3D12.X: pipelines not built yet share the copies of equal shaders",
-      "url": "https://github.com/xcl-dev/xcl/pull/3505",
-      "head_sha": "12713ec6a4f0f87320f7ee7206d64796ec69421f",
-      "checked_by": [
-        "saintwolf",
-        "tiagonleal"
       ]
     },
     {
