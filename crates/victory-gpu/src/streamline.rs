@@ -350,6 +350,15 @@ static FG_FRAMES_ASKED: AtomicU32 = AtomicU32::new(0);
 /// and restarted).
 static FG_RAISE: AtomicBool = AtomicBool::new(false);
 
+/// MFG Unlocker is in this process (`load_mod` loaded it). Its wrapping of NVIDIA's frame
+/// generation allows 3x/4x on RTX 40 cards (natively limited to 2x).
+static MFG_LOADED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether MFG Unlocker actually loaded here (`load_mod`).
+fn mfg_loaded() -> bool {
+    MFG_LOADED.load(std::sync::atomic::Ordering::Acquire)
+}
+
 /// Frames shown for each rendered one with frame generation
 /// (`VICTORY_FRAMEGEN_FRAMES`, 2 to 4; 2 when unset): 3 and 4 are DLSS
 /// Multi Frame Generation, which RTX 50 cards offer. Asked for as frames to
@@ -357,14 +366,23 @@ static FG_RAISE: AtomicBool = AtomicBool::new(false);
 fn frames_to_generate(most: u32) -> u32 {
     static SHOWN: OnceLock<u32> = OnceLock::new();
     let shown = *SHOWN.get_or_init(|| {
-        let shown = std::env::var("VICTORY_FRAMEGEN_FRAMES").ok().and_then(|v| v.trim().parse::<u32>().ok()).unwrap_or(2);
-        if !(2..=4).contains(&shown) {
-            tracing::warn!(shown, "VICTORY_FRAMEGEN_FRAMES: 2, 3 or 4 frames shown for each rendered one; 2 is taken");
-            return 2;
+        let env_val = std::env::var("VICTORY_FRAMEGEN_FRAMES").ok().and_then(|v| v.trim().parse::<u32>().ok());
+        // VICTORY_FORCE_MFG_RTX40=1: force 3x frame generation via MFG Unlocker on RTX 40 cards
+        let force_3x = std::env::var_os("VICTORY_FORCE_MFG_RTX40").is_some();
+
+        if force_3x {
+            3
+        } else {
+            env_val.unwrap_or(2)
         }
-        shown
     });
-    (shown - 1).min(most.max(1))
+    // MFG Unlocker: allow >2 even when the card reports only 1 (RTX 40 native limit).
+    let max = if mfg_loaded() { shown.max(most) } else { most };
+    if !mfg_loaded() && !(2..=4).contains(&shown) {
+        tracing::warn!(shown, "VICTORY_FRAMEGEN_FRAMES: 2, 3 or 4 frames shown for each rendered one; 2 is taken");
+        return (2 - 1).min(max.max(1));
+    }
+    (shown - 1).min(max.max(1))
 }
 
 /// Sets `marker` for `frame` on the title's thread unless it is set for that
@@ -442,6 +460,32 @@ static CHECKING: AtomicBool = AtomicBool::new(false);
 /// title's imports are bound. Fails soft: what is not there is logged and
 /// left off.
 pub fn init(asked: &Asked) -> Available {
+    // Load MFG Unlocker before Streamline initializes (it wraps NVIDIA frame gen).
+    // VICTORY_FORCE_MFG_RTX40=1 forces 3x on RTX 40 cards; also loads when an explicit DLL path is given.
+    if !mfg_loaded() {
+        let dll_path: Option<std::path::PathBuf> = std::env::var_os("VICTORY_MFG_UNLOCKER_DLL")
+            .map(std::path::PathBuf::from)
+            .or_else(|| {
+                // Auto-load from standard location when forced or frame gen requested on RTX 40.
+                if std::env::var_os("VICTORY_FORCE_MFG_RTX40").is_some() && asked.framegen {
+                    let local = std::env::var_os("LOCALAPPDATA");
+                    local.and_then(|l| {
+                        use std::path::PathBuf;
+                        let mut p = PathBuf::from(l);
+                        p.push("victory");
+                        p.push("mfg-unlocker");
+                        p.push("MFGUnlocker.dll");
+                        if p.exists() { Some(p) } else { None }
+                    })
+                } else {
+                    None
+                }
+            });
+        if let Some(path) = dll_path {
+            let _ = load_mod("MFG Unlocker", &path);
+        }
+    }
+
     let available = if !asked.any() {
         Available::default()
     } else {
@@ -539,9 +583,22 @@ fn load_and_init(asked: &Asked, require_line: bool) -> Result<Available, String>
         if code == 0 { Ok(()) } else { Err(format!("{} ({code})", abi::result_name(code))) }
     };
     let dlss = asked.dlss && report("DLSS Super Resolution", abi::FEATURE_DLSS, supported(abi::FEATURE_DLSS), sl);
-    let framegen = framegen_asked
-        && report("DLSS Frame Generation", abi::FEATURE_DLSS_G, supported(abi::FEATURE_DLSS_G), sl)
-        && report("Reflex", abi::FEATURE_REFLEX, supported(abi::FEATURE_REFLEX), sl);
+    let mfg = mfg_loaded();
+    let framegen = if !framegen_asked {
+        false
+    } else if mfg {
+        // MFG Unlocker is loaded: it answers for DLSS Frame Generation itself, so the card's own answer
+        // is not the one to go by (an RTX 40 says no past 2x, and the mod makes it run anyway).
+        let card = report("DLSS Frame Generation (card)", abi::FEATURE_DLSS_G, supported(abi::FEATURE_DLSS_G), sl);
+        tracing::info!(
+            card_says = if card { "supported" } else { "not natively supported — MFG Unlocker bypasses this" },
+            "MFG Unlocker is loaded: DLSS Frame Generation will run regardless of card support"
+        );
+        report("Reflex", abi::FEATURE_REFLEX, supported(abi::FEATURE_REFLEX), sl)
+    } else {
+        report("DLSS Frame Generation", abi::FEATURE_DLSS_G, supported(abi::FEATURE_DLSS_G), sl)
+        && report("Reflex", abi::FEATURE_REFLEX, supported(abi::FEATURE_REFLEX), sl)
+    };
     tracing::info!(
         library = %path.display(),
         sdk = "2.14.16",
@@ -667,6 +724,28 @@ fn verify_signature(path: &Path) -> Result<(), String> {
         Ok(())
     } else {
         Err(format!("{} is not validly signed ({:#x})", path.display(), code as u32))
+    }
+}
+
+/// Loads a mod's DLL into this process for good, logged as `what` (MFG Unlocker: it wraps
+/// NVIDIA's frame generation, so it is loaded before a device is made or Streamline loaded).
+/// `Err`: Windows' error code.
+pub fn load_mod(what: &str, path: &Path) -> Result<(), u32> {
+    use windows_sys::Win32::Foundation::GetLastError;
+    use windows_sys::Win32::System::LibraryLoader::LoadLibraryW;
+    let name = wide(path);
+    // SAFETY: a NUL-terminated path; the module stays loaded for the life of the process.
+    let (module, code) = unsafe {
+        let module = LoadLibraryW(name.as_ptr());
+        (module, if module.is_null() { GetLastError() } else { 0 })
+    };
+    if module.is_null() {
+        tracing::warn!(dll = %path.display(), code, "{what}: did not load");
+        Err(code)
+    } else {
+        MFG_LOADED.store(true, std::sync::atomic::Ordering::Release);
+        tracing::info!(dll = %path.display(), "{what}: loaded");
+        Ok(())
     }
 }
 

@@ -468,8 +468,8 @@ namespace Foxhound
                     new string[] { "Fullscreen (borderless, fills the monitor)", "Borderless window", "Window with a title bar (shows fps)" },
                     "How the game's window is shown (the game sets it when it starts). Exclusive fullscreen is not available."),
                 new Opt("vram", "VRAM limit", false, "auto",
-                    new string[] { "auto", "6", "8", "10", "12", "16", "20", "24" },
-                    new string[] { "Auto (what Windows gives; card: " + cardText + ")", "6 GB", "8 GB", "10 GB", "12 GB", "16 GB", "20 GB", "24 GB" },
+                    new string[] { "auto", "6", "8", "10", "12", "16", "20", "22", "24" },
+                    new string[] { "Auto (what Windows gives; card: " + cardText + ")", "6 GB", "8 GB", "10 GB", "12 GB", "16 GB", "20 GB", "22 GB", "24 GB" },
                     "The most of the card's memory the layer plans with. Auto: the budget Windows reports. A lower limit leaves memory to other programs and keeps a small card from overflowing into the PC's memory (which is slow). The tested setup uses 11.6 GB at 1440p; under 12 GB choose the Series S profile."),
                 new Opt("textures", "Texture loading", false, "auto",
                     new string[] { "auto", "sharp", "ondemand" },
@@ -503,6 +503,14 @@ namespace Foxhound
                     new string[] { "full", "warn" },
                     new string[] { "Full (for bug reports)", "Warnings only" },
                     "What a run writes to its log file (about 50 MB an hour when full; the last 8 logs are kept)."),
+                new Opt("ramcache", "Shader RAM cache", false, "on",
+                    new string[] { "on", "off" },
+                    new string[] { "On (loads all cached shaders into memory at startup)", "Off" },
+                    "Loads every shader from the disk cache into memory at startup and keeps them there: lookups skip deserialization entirely. Uses about 2-4 GB of system RAM (your 64 GB is more than enough). Reduces stutter on repeated visits to areas you've played before."),
+                new Opt("mfg", "Force 3x Frame Gen (RTX 40)", false, "on",
+                    new string[] { "on", "off" },
+                    new string[] { "On (uses MFG Unlocker mod for 3x on RTX 40)", "Off (2x only)" },
+                    "Forces 3x DLSS Frame Generation on your RTX 40 card using MFG Unlocker (a third-party mod). NVIDIA natively supports frame generation up to 2x on RTX 40; this mod unlocks 3x. The DLL must be present at %LOCALAPPDATA%\\victory\\mfg-unlocker\\MFGUnlocker.dll."),
             };
         }
 
@@ -638,6 +646,10 @@ namespace Foxhound
                 env["VICTORY_GAMERTAG"] = "Player " + profile;
             }
             env["VICTORY_LOG"] = s.Get("log", "full") == "warn" ? "warn" : "info";
+            if (s.Get("ramcache", "on") == "off") env["VICTORY_SHADER_RAM_CACHE"] = "0";
+            else env["VICTORY_SHADER_RAM_CACHE"] = "1";
+            if (s.Get("mfg", "on") == "off") env.Remove("VICTORY_FORCE_MFG_RTX40");
+            else env["VICTORY_FORCE_MFG_RTX40"] = "1";
             if (Diag(s)) env["VICTORY_RECORD"] = CaptureDir;
             foreach (string raw in s.Get("extra", "").Split('\n'))
             {

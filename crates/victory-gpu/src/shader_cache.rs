@@ -9,8 +9,9 @@
 //! must be added to `encode` and `decode` too (entries of older builds
 //! are ignored anyway).
 
-use std::path::PathBuf;
-use std::sync::OnceLock;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock, RwLock};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use victory_pipeline::{Cache, Converter};
@@ -21,14 +22,92 @@ use victory_shader::{HwStage, RootType};
 static CACHE: OnceLock<Cache> = OnceLock::new();
 static HITS: AtomicU64 = AtomicU64::new(0);
 static MISSES: AtomicU64 = AtomicU64::new(0);
+static RAM_HITS: AtomicU64 = AtomicU64::new(0);
+
+/// In-memory cache of decoded shaders, keyed by the Blake3 hex filename (no heap alloc on hit).
+/// Populated from disk at startup when `VICTORY_SHADER_RAM_CACHE=1`, and
+/// filled incrementally as shaders are read during gameplay.
+type RamMap = HashMap<String, Arc<HostShader>>;
+static RAM_CACHE: OnceLock<RwLock<RamMap>> = OnceLock::new();
+
+/// Encode a Blake3 hash to lowercase hex in a stack buffer (no heap alloc).
+#[inline]
+fn hex_encode(hash: blake3::Hash) -> [u8; 64] {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = [0u8; 64];
+    for (i, b) in hash.as_bytes().iter().enumerate() {
+        out[i * 2] = HEX[*b as usize >> 4];
+        out[i * 2 + 1] = HEX[*b as usize & 0xF];
+    }
+    out
+}
+
+/// Compute the cache filename for `container` (Blake3 of build + container, hex-encoded).
+#[inline]
+fn cache_filename(build: &[u8; 32], container: &[u8]) -> [u8; 64] {
+    let mut h = blake3::Hasher::new();
+    h.update(b"shader.dxil");
+    h.update(&[0]);
+    h.update(&1u32.to_le_bytes());
+    h.update(build);
+    h.update(container);
+    hex_encode(h.finalize())
+}
+
+/// Whether the RAM cache is active (`VICTORY_SHADER_RAM_CACHE=1`).
+fn ram_cache_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_SHADER_RAM_CACHE").is_some_and(|v| v == "1"))
+}
+
+/// Walks the shader cache directory and loads every file into the RAM cache.
+fn preload_all_shaders_into_ram(cache_root: &Path) -> (usize, u64) {
+    let mut count = 0;
+    let mut total = 0u64;
+    let Ok(entries) = std::fs::read_dir(cache_root) else {
+        return (0, 0);
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            let (sub_count, sub_total) = preload_all_shaders_into_ram(&path);
+            count += sub_count;
+            total += sub_total;
+        } else if path.is_file() {
+            if let Ok(bytes) = std::fs::read(&path) {
+                if let Some(shader) = decode(&bytes) {
+                    let key = path.file_name().map(|f| f.to_string_lossy().into_owned());
+                    if let Some(key) = key {
+                        let mut map = RAM_CACHE.get_or_init(|| RwLock::new(HashMap::default())).write().unwrap_or_else(|e| e.into_inner());
+                        map.insert(key, Arc::new(shader));
+                        count += 1;
+                        total += path.metadata().map_or(0, |m| m.len());
+                    }
+                }
+            }
+        }
+    }
+    (count, total)
+}
+
+/// Shaders served from the RAM cache since the start.
+pub(crate) fn ram_hits() -> u64 {
+    RAM_HITS.load(Ordering::Relaxed)
+}
 
 /// Keeps translated shaders in `dir` from now on.
 pub fn use_shader_cache(dir: PathBuf) {
     #[cfg(windows)]
     crate::pipeline::samplers::use_folder(dir.with_file_name("pipelines"));
+    let cache_dir = dir.clone();
     match Cache::open(dir) {
         Ok(cache) => {
             let _ = CACHE.set(cache);
+            if ram_cache_on() {
+                let (count, bytes) = preload_all_shaders_into_ram(&cache_dir);
+                let mb = bytes as f64 / 1_000_000.0;
+                tracing::info!(count, bytes, "shaders preloaded into RAM cache ({mb:.1} MB)");
+            }
         }
         Err(e) => tracing::warn!(error = %e, "no shader cache"),
     }
@@ -136,10 +215,33 @@ pub fn precompile(container: &[u8]) -> Result<bool, String> {
 /// there is one.
 pub(crate) fn host_shader(container: &[u8]) -> Result<HostShader, String> {
     let translate = |c: &[u8]| victory_shader::emit::translate(c).map_err(|e| e.to_string());
+    let build = build();
+
+    // Check RAM cache first — stack key, cached decoded shader (skip disk + decode on hit).
+    let ram_key_bytes = cache_filename(&build, container);
+    if let Some(ram) = RAM_CACHE.get() {
+        let ram_key = unsafe { std::str::from_utf8_unchecked(&ram_key_bytes) };
+        if let Some(arc) = ram.read().unwrap_or_else(|e| e.into_inner()).get(ram_key) {
+            HITS.fetch_add(1, Ordering::Relaxed);
+            RAM_HITS.fetch_add(1, Ordering::Relaxed);
+            return Ok((*Arc::clone(&arc)).clone());
+        }
+    }
+
     let shader = match CACHE.get() {
-        Some(cache) => cached(cache, &build(), container, translate),
+        Some(cache) => cached(cache, &build, container, translate),
         None => translate(container),
     }?;
+
+    // Insert into RAM cache on miss (write lock only when a new shader arrives).
+    if let Some(ram) = RAM_CACHE.get() {
+        let k = unsafe { std::str::from_utf8_unchecked(&ram_key_bytes) };
+        if ram.read().unwrap_or_else(|e| e.into_inner()).get(k).is_none() {
+            let mut map = ram.write().unwrap_or_else(|e| e.into_inner());
+            if map.get(k).is_none() { map.insert(k.to_owned(), Arc::new(shader.clone())); }
+        }
+    }
+
     // Its static samplers into the list every process makes them from.
     #[cfg(windows)]
     crate::pipeline::samplers::know(&shader.static_samplers);
