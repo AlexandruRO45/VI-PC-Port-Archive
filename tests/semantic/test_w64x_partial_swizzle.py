@@ -11,7 +11,9 @@ Fixture: fixtures/w64x_partial_swizzle.asm (hand-written; expected words from it
 source lane that isn't running, and the gfx1036 hardware oracle).
 """
 import re
+import shutil
 import struct
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -82,11 +84,46 @@ class PartialWaveSwizzle(unittest.TestCase):
         def mnemonics(lines):
             return [re.sub(r"_e32$", "", ln.split()[0]) for ln in lines]
 
+        def encodings(lines):
+            out = []
+            for ln in lines:
+                m = re.search(r";\s*encoding:\s*\[([^\]]+)\]\s*$", ln)
+                self.assertIsNotNone(m, f"missing ; encoding: comment in {ln!r}")
+                raw_bytes = bytes(int(tok.strip(), 16) for tok in m.group(1).split(","))
+                self.assertIn(len(raw_bytes), (4, 8), f"unexpected instruction byte length in {ln!r}")
+                out.append(raw_bytes)
+            return out
+
         asm = [ln.strip() for ln in GPU_ASM.read_text(encoding="utf-8").splitlines()
                if ln.strip() and not ln.lstrip().startswith(";")]
         raw = DISASM_FIXTURE.read_bytes()
         listing = [ln.strip() for ln in raw.decode("utf-8").splitlines()[1:] if ln.strip()]
         self.assertEqual(mnemonics(listing), mnemonics(asm))
+
+        encs = encodings(listing)
+        branch_idx = next(i for i, ln in enumerate(listing) if ln.startswith("s_cbranch_execz "))
+        printed_disp = int(listing[branch_idx].split()[1].split(";")[0])
+        enc_disp = int.from_bytes(encs[branch_idx][:2], "little", signed=True)
+        self.assertEqual(enc_disp, printed_disp, "encoded branch displacement must match printed operand")
+        byte_offset = sum(len(b) for b in encs[branch_idx + 1 : branch_idx + 7])
+        self.assertEqual(enc_disp * 4, byte_offset, "branch displacement must land on s_mov_b64 exec, s[6:7]")
+
+        if llvm_mc := shutil.which("llvm-mc"):
+            proc = subprocess.run(
+                [
+                    llvm_mc,
+                    "-triple=amdgcn--amdpal",
+                    "-mcpu=gfx1013",
+                    "-mattr=+wavefrontsize64,-wavefrontsize32",
+                    "-show-encoding",
+                    str(GPU_ASM),
+                ],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            mc_lines = [ln.strip() for ln in proc.stdout.splitlines() if ln.startswith("\t") and not ln.startswith("\t.")]
+            self.assertEqual(encodings(mc_lines), encs, "listing bytes diverged from llvm-mc")
 
         fssm = bytearray(0x148)
         struct.pack_into("<4I", fssm, 0x138, 0x8, 40, 1, 1)
