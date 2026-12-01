@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T01:37:21Z",
+  "generated_at": "2026-12-01T01:46:41Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 538,
-    "needing_tests": 210,
+    "gate_passing_candidates": 539,
+    "needing_tests": 211,
     "ready_to_merge": 33,
-    "llm_cached": 210,
-    "llm_calls_this_run": 0
+    "llm_cached": 211,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -1464,6 +1464,37 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3553,
+      "title": "D3D12.X: hand the title reserved textures with live page tables",
+      "url": "https://github.com/xcl-dev/xcl/pull/3553",
+      "author": "lucsoft",
+      "base": "main",
+      "head_sha": "85c1c599f2fb9782a33756b3cd4c6be4504875dd",
+      "updated_at": "2026-12-01T01:35:21Z",
+      "goal": false,
+      "gpu_targets": [
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:memory"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Under Wine on an AMD adapter, check that reserved-texture placement runs without device removal or gfxhub page faults, with XCL_LIVE_RESERVED=1 and 0 both tried. Confirm the default stays off elsewhere.",
+      "red_flags": [
+        "Diff is truncated mid-function in make_spares; the full implementation of the spare-making path cannot be reviewed.",
+        "Placements that create a new reserved texture block the calling thread for up to 1000 ms by default, which may stall the title.",
+        "A doc comment names a specific title, which conflicts with neutral technical wording."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3551,
       "title": "Tests: XMA voice tests no longer race on the shared decode counters",
       "url": "https://github.com/xcl-dev/xcl/pull/3551",
@@ -1585,7 +1616,7 @@
       "author": "throny",
       "base": "main",
       "head_sha": "6597afd4e076419018f4b29d5756c1d64eae00f6",
-      "updated_at": "2026-11-30T19:44:40Z",
+      "updated_at": "2026-12-01T01:41:25Z",
       "goal": false,
       "gpu_targets": [
         "nvidia"
