@@ -1319,6 +1319,9 @@ fn create() -> windows::core::Result<Host> {
             // (RDNA has waves of 32 and 64, the vendor's older cards of 64 alone.)
             let amd = crate::indirect::amd(&device);
             leonida_shader::emit::set_host_rdna(amd && o1.WaveLaneCountMin == 32 && o1.WaveLaneCountMax == 64);
+            // Leonida: on NVIDIA's cards the float forms checked there (`leonida_shader::emit::host_float`,
+            // after KyleS98/VIctory-Neo e23accf from readmet3xt-lab/foxhound 9b11fac5).
+            leonida_shader::emit::set_host_nvidia(crate::pipeline::places::nvidia(&device));
         }
         let messages = debug
             .then(|| device.cast::<ID3D12InfoQueue>().ok())
