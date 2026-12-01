@@ -2491,6 +2491,7 @@ pub(crate) fn let_go_idle() {
         }
     }
     back_to_card(&all, memory);
+    let_go_pc_idle(&all);
     SWEPT_US[0].fetch_add(1, Relaxed);
     SWEPT_US[1].fetch_add(began.elapsed().as_micros() as u64, Relaxed);
     SWEPT_US[2].fetch_max(began.elapsed().as_micros() as u64, Relaxed);
@@ -2598,6 +2599,90 @@ fn back_to_card(all: &std::collections::BTreeSet<usize>, memory: Option<[u64; 4]
                 "textures in the PC's memory let go to be made again in the card's memory, the card having room (VICTORY_TEXTURES_BACK=0: they stay)"
             );
         }
+    }
+}
+
+/// Idle timeout and per-tick byte cap for sweeping overflow textures in the
+/// PC's memory ([`let_go_pc_idle`]): uncapped and aggressive (`<= 2 s`) when
+/// host RAM is pressured, otherwise bounded to 64 MiB per tick so steady-state
+/// sweeps never hitch while still reclaiming idle PC-RAM textures even when
+/// VRAM stays full.
+fn pc_sweep_budget(ram_idle_ms: u64, pressured: bool) -> (u64, u64) {
+    const CAP: u64 = 64 << 20;
+    if pressured {
+        (ram_idle_ms.min(2_000), u64::MAX)
+    } else {
+        (ram_idle_ms, CAP)
+    }
+}
+
+/// Evicts idle host copies placed in the PC's memory (`IN_PC_LIST`) based on
+/// system-RAM idle policy (`ram_idle_ms` / `residency::pressured`), independent
+/// of whether local VRAM has spare room for [`back_to_card`].
+#[cfg(windows)]
+fn let_go_pc_idle(all: &std::collections::BTreeSet<usize>) {
+    use std::sync::atomic::Ordering::Relaxed;
+    const IDLE_FRAMES: u64 = 4;
+    let mut list = std::mem::take(&mut *IN_PC_LIST.lock().unwrap_or_else(|e| e.into_inner()));
+    if list.is_empty() {
+        return;
+    }
+    let (idle_ms, max_bytes) = pc_sweep_budget(
+        crate::host::ram_idle_ms(crate::residency::headroom()),
+        crate::residency::pressured(),
+    );
+    let (mut went, mut bytes) = (0u64, 0u64);
+    list.retain(|&at| {
+        if !all.contains(&at) {
+            return false;
+        }
+        if bytes >= max_bytes {
+            return true;
+        }
+        // SAFETY: in `all` (held by caller), so not freed meanwhile.
+        let r = unsafe { &*(at as *const Resource) };
+        let used = r.host.used.load(Relaxed);
+        if used == 0
+            || !fills(&r.desc)
+            || !crate::host::long_ago(used, idle_ms, IDLE_FRAMES)
+            || crate::texture::host_wrote(at)
+        {
+            return true;
+        }
+        let mut made = r.host.made.lock().unwrap_or_else(|e| e.into_inner());
+        let Some((host, _)) = made.as_ref() else {
+            return false;
+        };
+        if !in_pc_heap(&host.texture) {
+            return false;
+        }
+        let idle = crate::host::long_ago(r.host.used.load(Relaxed), idle_ms, IDLE_FRAMES)
+            && std::sync::Arc::strong_count(host) == 1
+            && crate::host::references(&host.texture) == 1;
+        if !idle {
+            return true;
+        }
+        crate::texture::unstage(at as This);
+        r.host.wanted.store(u32::MAX, Relaxed);
+        r.host.used.store(0, Relaxed);
+        if let Some((host, _)) = made.take() {
+            r.host.gone.store(true, Relaxed);
+            KINDS[2].fetch_add(1, Relaxed);
+            KINDS[3].fetch_add(host.bytes, Relaxed);
+            went += 1;
+            bytes += host.bytes;
+            crate::host::retire(host);
+        }
+        false
+    });
+    IN_PC_LIST.lock().unwrap_or_else(|e| e.into_inner()).extend(list);
+    if went > 0 {
+        crate::host::trail(|| {
+            format!(
+                "sweep: {went} idle PC-memory textures let go ({} KiB, ram_idle_ms={idle_ms})",
+                bytes >> 10
+            )
+        });
     }
 }
 
@@ -5438,5 +5523,14 @@ float4 lit() : SV_Target { return 1.0; }
         let d = unsafe { more.texture.GetDesc() };
         assert_eq!((more.base, d.Width, d.MipLevels), (0, 256, 9));
         assert!(more.serial != copy.serial && more.grown.load(std::sync::atomic::Ordering::Relaxed));
+    }
+
+    #[test]
+    fn pc_sweep_budget_caps_steady_state_and_uncaps_under_pressure() {
+        assert_eq!(pc_sweep_budget(10_000, false), (10_000, 64 << 20));
+        assert_eq!(pc_sweep_budget(5_000, false), (5_000, 64 << 20));
+        assert_eq!(pc_sweep_budget(300_000, false), (300_000, 64 << 20));
+        assert_eq!(pc_sweep_budget(10_000, true), (2_000, u64::MAX));
+        assert_eq!(pc_sweep_budget(1_000, true), (1_000, u64::MAX));
     }
 }
