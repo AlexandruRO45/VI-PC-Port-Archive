@@ -127,6 +127,9 @@ Projects we ran, tested or studied along the way, whose lessons shaped the
 settings and fixes here (none of their code is in this repository unless listed
 above):
 
+- [edsuuu/VI-BR-PORT](https://github.com/edsuuu/VI-BR-PORT): its RTX 4060 Laptop (8 GB) session and switch A/B
+  documentation is ported with source and authorship noted at
+  [`docs/benchmarks-4060-laptop-8gb.md`](docs/benchmarks-4060-laptop-8gb.md).
 - ProjectLeonida/Leonida (no longer public): the first attempt, where the
   retail executable's boot was worked through.
 - Our own builds of Marvisak/VIctory and fxceless/victory-fork, where the
