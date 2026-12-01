@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T14:05:10Z",
+  "generated_at": "2026-12-01T14:09:35Z",
   "counts": {
     "total_open_scanned": 952,
-    "gate_passing_candidates": 504,
-    "needing_tests": 165,
+    "gate_passing_candidates": 505,
+    "needing_tests": 166,
     "ready_to_merge": 43,
-    "llm_cached": 165,
-    "llm_calls_this_run": 0
+    "llm_cached": 166,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -2980,6 +2980,38 @@
       "disagrees": false,
       "testing_hint": "Confirm CONTRIBUTING.md renders with the new bullet in the Licence and provenance list, and that the PR template shows the new unchecked checkbox above 'What is in it' with placeholders intact.",
       "red_flags": [],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3350,
+      "title": "Recompiler: two-pass mesh groups run in whole console waves",
+      "url": "https://github.com/xcl-dev/xcl/pull/3350",
+      "author": "KDenKC",
+      "base": "main",
+      "head_sha": "d22887eca6664f2e94817cb42a50a0d6a88446ec",
+      "updated_at": "2026-12-01T14:07:39Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run gpu_mesh_two_pass_widens_exec_past_declared_threads and the robustness barrier test on both DXIL and HLSL backends. Confirm the triangle built from lanes 32..34 renders and the wave64 and wave32 barrier choices are c",
+      "red_flags": [
+        "Diff and commit message are truncated mid-expression (emit.rs else-branch, tests.rs description), so the full change cannot be verified.",
+        "entry_exec non-split path changes from constant true to a tid < total compare, which alters EXEC at entry for compute too.",
+        "Overlaps #3327 in the HLSL mesh entry emit.rs; merge order depends on the integration-branch resolution."
+      ],
       "triaged_by": "claude-haiku-5-5"
     },
     {

@@ -1455,6 +1455,20 @@
       "test_tier": 2,
       "testing_hint": "Run the new WARP test shared_heap_preserves_null_window_raw_uavs and confirm it passes with zero debug/GBV errors. Then check that XCL_HEAP_WINDOWS=1 out-of-layout loads and stores through MEM_NULL_LOAD/MEM_NULL_STORE wo"
     },
+    "3350:d22887eca6664f2e94817cb42a50a0d6a88446ec": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff and commit message are truncated mid-expression (emit.rs else-branch, tests.rs description), so the full change cannot be verified.",
+        "entry_exec non-split path changes from constant true to a tid < total compare, which alters EXEC at entry for compute too.",
+        "Overlaps #3327 in the HLSL mesh entry emit.rs; merge order depends on the integration-branch resolution."
+      ],
+      "test_tier": 3,
+      "testing_hint": "Run gpu_mesh_two_pass_widens_exec_past_declared_threads and the robustness barrier test on both DXIL and HLSL backends. Confirm the triangle built from lanes 32..34 renders and the wave64 and wave32 barrier choices are c"
+    },
     "3371:8a21a4be2f31f37bc37401f8e3cb17ec7fa438d6": {
       "gpu_targets": [
         "nvidia",
