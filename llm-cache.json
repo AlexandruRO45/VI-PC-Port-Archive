@@ -1270,6 +1270,19 @@
       "test_tier": 2,
       "testing_hint": "Run queue_tests, including newer_layout_maps_dispatch_mesh_to_slot_129_not_128. Then confirm on a newer-layout command list that RSSetShadingRate and RSSetShadingRateImage reach the PC handlers and DispatchMesh still rou"
     },
+    "3236:0dffe8a003611c70f96726e287d7ca18d0d3e075": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Split UAV begin/end pairs become full barriers, which may change synchronization timing or reduce overlap.",
+        "Unit tests check captured barrier words only; no runtime validation on NVIDIA or AMD hardware is included."
+      ],
+      "test_tier": 2,
+      "testing_hint": "Confirm UAV and aliasing barriers reach the PC driver with Flags==0 while Transition barriers keep BEGIN_ONLY/END_ONLY, and that a D3D12 debug-layer run reports no barrier flag errors."
+    },
     "3242:5f3fdbe49bf008823ad2c648c480705e1d63f69a": {
       "gpu_targets": [
         "nvidia",
@@ -1308,6 +1321,19 @@
       ],
       "test_tier": 3,
       "testing_hint": "Confirm that CreateSampler writes non-zero S# words 0..2 and w[3][31:30] matching the D3D12 desc, and that explicit-LOD gather4 sampling honors address mode, MinLOD/MaxLOD, and border colour. Run the new round-trip and W"
+    },
+    "3249:6e0a36afda5cdca079b97c01d7a625f31ff497d2": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "The early return sits before the stall span, api_cost timing, and XCL_TRACE_FRAME logging, so sentinel calls will no longer appear in traces",
+        "The test uses transmute_copy on COM interface pointers, which risks refcount or ownership errors. Test skips on a missing WARP adapter could"
+      ],
+      "test_tier": 2,
+      "testing_hint": "Confirm the new WARP child-process test passes and the RT keeps color [64,128,191,255] after the sentinel call. Then run a D3D12.X smoke test to check that titles issuing the sentinel no longer crash."
     },
     "3252:638368431945303a576a8eea067f21767aa630f3": {
       "gpu_targets": [

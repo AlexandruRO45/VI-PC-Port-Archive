@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T12:41:56Z",
+  "generated_at": "2026-12-01T12:43:36Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 537,
-    "needing_tests": 158,
+    "gate_passing_candidates": 541,
+    "needing_tests": 160,
     "ready_to_merge": 44,
-    "llm_cached": 158,
+    "llm_cached": 160,
     "llm_calls_this_run": 2
   },
   "items": [
@@ -2945,6 +2945,36 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3249,
+      "title": "D3D12.X: ignore console DCC-only ClearRenderTargetView sentinel",
+      "url": "https://github.com/xcl-dev/xcl/pull/3249",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "6e0a36afda5cdca079b97c01d7a625f31ff497d2",
+      "updated_at": "2026-11-29T14:57:05Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Confirm the new WARP child-process test passes and the RT keeps color [64,128,191,255] after the sentinel call. Then run a D3D12.X smoke test to check that titles issuing the sentinel no longer crash.",
+      "red_flags": [
+        "The early return sits before the stall span, api_cost timing, and XCL_TRACE_FRAME logging, so sentinel calls will no longer appear in traces",
+        "The test uses transmute_copy on COM interface pointers, which risks refcount or ownership errors. Test skips on a missing WARP adapter could"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3245,
       "title": "HLE/Bink: neutralize skipped movie frame buffers to YUV black",
       "url": "https://github.com/xcl-dev/xcl/pull/3245",
@@ -2969,6 +2999,36 @@
         "Reads a guest pointer from a hardcoded handle offset (0xB0) when no registration is tracked; the offset's validity depends on the Bink build",
         "Non-Windows range_writable only checks non-null and non-overflow, so the writable check is weaker off Windows.",
         "Diff is truncated; the hook bodies and BinkClose cleanup could not be fully reviewed."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3236,
+      "title": "D3D12.X: clear illegal PC split-barrier flags on UAV and aliasing barriers",
+      "url": "https://github.com/xcl-dev/xcl/pull/3236",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "0dffe8a003611c70f96726e287d7ca18d0d3e075",
+      "updated_at": "2026-11-29T14:57:30Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Confirm UAV and aliasing barriers reach the PC driver with Flags==0 while Transition barriers keep BEGIN_ONLY/END_ONLY, and that a D3D12 debug-layer run reports no barrier flag errors.",
+      "red_flags": [
+        "Split UAV begin/end pairs become full barriers, which may change synchronization timing or reduce overlap.",
+        "Unit tests check captured barrier words only; no runtime validation on NVIDIA or AMD hardware is included."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
