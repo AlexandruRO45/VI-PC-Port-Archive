@@ -119,6 +119,60 @@ struct Last {
     plane_same: bool,
     plane_changes: u32,
     plane_trust_until: u64,
+    /// A guarded texture is hashed on its turn every `1 << turn_shift` frames ([`turn_frames`]); 0: not
+    /// set yet (the first interval, [`TURN_FIRST`]).
+    turn_shift: u8,
+}
+
+/// The first interval of a guarded texture's turns (frames, as a shift): every eighth frame, as before.
+const TURN_FIRST: u8 = 3;
+
+/// The longest interval of a guarded texture's turns, as a shift (`VICTORY_TEXTURE_TURN_MAX=<frames>`, a power
+/// of two from 8 to 1024; 64 by default; 8: every eighth frame for all, as before).
+///
+/// A turn hashes the whole texture to find a write the guard cannot see (through another view of its
+/// pages). In the world those turns read about 30 MB a frame and found nothing changed in a whole run
+/// (32 textures a frame, 0 MB changed; RTX 4070, Ryzen 5 5600X, Series S). Backed off up to 64 frames,
+/// 5 textures (4 MB) a frame are left, and texture refreshes take 3 ms a frame over all threads instead of
+/// 12. So each turn that finds nothing doubles the texture's interval, up to
+/// this; a turn that finds a change takes it back to the first one, and the texture is hashed at every
+/// check for a while as before ([`hot_textures`]).
+fn turn_max() -> u8 {
+    static MAX: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+    *MAX.get_or_init(|| {
+        let frames = std::env::var("VICTORY_TEXTURE_TURN_MAX").ok().and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(64);
+        (frames.clamp(8, 1024).ilog2() as u8).max(TURN_FIRST)
+    })
+}
+
+/// The interval in frames of a texture whose turns are `shift` (0: the first).
+fn turn_frames(shift: u8) -> u64 {
+    1 << if shift == 0 { TURN_FIRST } else { shift }
+}
+
+/// Whether frame `frame` is the turn of the texture at `start` with turns every `turn_frames(shift)`:
+/// by the address, so that textures take turns.
+fn turn_due(frame: u64, start: usize, shift: u8) -> bool {
+    frame.wrapping_add((start >> 16) as u64).is_multiple_of(turn_frames(shift))
+}
+
+/// The shift after a turn that found nothing (its texture's interval doubled, up to `max`).
+fn turn_backed_off(shift: u8, max: u8) -> u8 {
+    (if shift == 0 { TURN_FIRST } else { shift } + 1).min(max.max(TURN_FIRST))
+}
+
+#[cfg(test)]
+#[test]
+fn turns_back_off_while_nothing_changes() {
+    assert_eq!(turn_frames(0), 8);
+    assert_eq!([0, 3, 4, 5, 6, 6].map(|s| turn_backed_off(s, 6)), [4, 4, 5, 6, 6, 6]);
+    // With the longest interval at eight frames, as before.
+    assert_eq!(turn_backed_off(0, 3), 3);
+    // Every 8th frame by the address, and every 64th once backed off.
+    let at = 5 << 16;
+    assert_eq!((0..64).filter(|&f| turn_due(f, at, 0)).count(), 8);
+    assert_eq!((0..64).filter(|&f| turn_due(f, at, 6)).count(), 1);
+    assert!(turn_due(3, at, 0) && turn_due(59, at, 6));
 }
 
 /// Whether a linear plane the CPU writes is uploaded again only when its
@@ -1577,13 +1631,10 @@ impl Staging {
             && *GUARD.get_or_init(|| std::env::var_os("VICTORY_TEXTURE_GUARD").is_none_or(|v| v != "0"))
             && let Some((now, written)) = waited(1, || crate::watch::writes(start, start + size, true))
         {
-            const HASH_EVERY: u64 = 8;
             let unwritten = last.asked != 0 && written.iter().all(|&(_, w)| w <= last.asked);
             last.asked = now;
             let frame = crate::frame::current();
-            let turn = frame
-                .wrapping_add((start >> 16) as u64)
-                .is_multiple_of(HASH_EVERY);
+            let turn = turn_due(frame, start, last.turn_shift);
             // A texture starts hot: one written that way from its first
             // frames on changes before the hash has ever caught it.
             if last.hot_until == 0 {
@@ -1593,10 +1644,18 @@ impl Staging {
             if !exact && unwritten && !turn && !hot {
                 return 0;
             }
+            // Read on its turn alone: the next turn comes later, unless this one finds a change
+            // (`found_blind` takes it back to the first interval).
+            if !exact && unwritten && turn && !hot {
+                last.turn_shift = turn_backed_off(last.turn_shift, turn_max());
+            }
             blind = unwritten;
         }
         // A change the guard did not see: hashed at every check for a while.
         let found_blind = |last: &mut Last| {
+            if blind {
+                last.turn_shift = TURN_FIRST;
+            }
             if blind && hot_textures() {
                 last.hot_until = crate::frame::current() + HOT_FRAMES;
                 #[cfg(feature = "diagnostics")]
