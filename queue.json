@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T14:54:10Z",
+  "generated_at": "2026-12-01T15:05:48Z",
   "counts": {
     "total_open_scanned": 948,
-    "gate_passing_candidates": 503,
-    "needing_tests": 167,
+    "gate_passing_candidates": 504,
+    "needing_tests": 168,
     "ready_to_merge": 43,
-    "llm_cached": 167,
+    "llm_cached": 168,
     "llm_calls_this_run": 1
   },
   "items": [
@@ -1091,7 +1091,7 @@
       "author": "BBareth",
       "base": "main",
       "head_sha": "c3a91393d380d1f6b1741b6f740a02e1b2a53f36",
-      "updated_at": "2026-12-01T11:52:47Z",
+      "updated_at": "2026-12-01T15:03:14Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -3228,6 +3228,39 @@
         "Diff and summary are truncated mid-sentence (batch-end description and indirect_guard.rs header), so the full behavior cannot be verified fr",
         "CPU-written job blocks are read by a GPU pass; ordering and lifetime across list resubmission rely on retire_batches/allocator_reset, which ",
         "Performance figures are cited from another runtime and are not measured here; no local benchmark is included."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3120,
+      "title": "Shaders: a Series S cache starts from the manifests both profiles shared",
+      "url": "https://github.com/xcl-dev/xcl/pull/3120",
+      "author": "Raul-Paiva",
+      "base": "main",
+      "head_sha": "3432ff93b4b1b2b767c7ef80e0687dd4e8fcb42d",
+      "updated_at": "2026-12-01T15:02:48Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci",
+        "area:shaders"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "With a Series S profile, confirm a missing or empty -lockhart manifest is copied once from a pre-split shared file, not from a newer one. Confirm Series X behavior is unchanged.",
+      "red_flags": [
+        "README says the copy happens once, but an empty Series S file is re-copied on every launch, and the test asserts this.",
+        "Copy failures are silently ignored, and the copy runs from read paths such as earlier_used_shaders.",
+        "The split decision depends on file mtime, which copies, restores, or archive extraction can change; the hardcoded epoch is also a fragile co"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
