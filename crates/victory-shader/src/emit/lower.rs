@@ -89,13 +89,15 @@ enum Stop {
     Fail(ShaderError),
 }
 
-/// Semantic key `(UPPERCASE_NAME, index)` -> 4-bit absolute channel mask of
-/// arbitrary (`kind == 0`) inputs read by the paired pixel shader.
+/// Semantic key `(UPPERCASE_NAME, index)` -> 4-bit channel mask relative to
+/// the semantic's first declared component (bit 0 = first component of that
+/// semantic) of arbitrary (`kind == 0`) inputs read by the paired pixel shader.
 pub(crate) type KeptOutputs = HashMap<(String, u32), u8>;
 
 /// Keeps only arbitrary (`kind == 0`) signature elements whose semantic has at
 /// least one channel read in `keep`, trimming unread leading and trailing
-/// channels. System values (`kind != 0`) stay untouched.
+/// channels relative to each stage's own column packing. System values
+/// (`kind != 0`) stay untouched.
 fn prune_signature(elements: &mut Vec<SigElement>, keep: &KeptOutputs) {
     elements.retain_mut(|e| {
         if e.kind != 0 {
@@ -105,8 +107,7 @@ fn prune_signature(elements: &mut Vec<SigElement>, keep: &KeptOutputs) {
             return false;
         }
         let key = (e.name.to_ascii_uppercase(), e.index);
-        let used = keep.get(&key).copied().unwrap_or(0);
-        let rel = (used >> e.col) & ((1u8 << e.cols) - 1);
+        let rel = keep.get(&key).copied().unwrap_or(0) & ((1u8 << e.cols) - 1);
         if rel == 0 {
             return false;
         }

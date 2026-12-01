@@ -450,22 +450,31 @@ impl HostPipeline {
             return refuse("the host GPU has no mesh shaders (or no shader model 6.6)", shaders);
         }
         for (s, _) in &stages {
-            s.translated()?;
+            if s.stage != "mesh" {
+                s.translated()?;
+            }
         }
         // Mesh shaders whose standalone output footprint exceeds D3D12's 32 KiB
-        // limit are re-translated together with their paired pixel shader,
-        // pruning outputs the pixel shader never reads.
-        let linked = if let Some(ms) = mesh
-            && victory_shader::emit::mesh_output_bytes(&ms.translated()?.host.dxil)
-                .is_some_and(|n| n > victory_shader::emit::MESH_OUTPUT_LIMIT)
-        {
-            let Some(pair) = super::translate_linked(ms, find("pixel").map(Arc::as_ref)) else {
-                return refuse(
-                    "the mesh shader exceeds the 32 KiB output budget and could not be linked",
-                    shaders,
-                );
+        // limit (or whose standalone translation was refused under
+        // VICTORY_MESH_OUTPUT_STRICT=1) are re-translated together with their
+        // paired pixel shader, pruning outputs the pixel shader never reads.
+        let linked = if let Some(ms) = mesh {
+            let needs_link = match ms.translated() {
+                Some(t) => victory_shader::emit::mesh_output_bytes(&t.host.dxil)
+                    .is_some_and(|n| n > victory_shader::emit::MESH_OUTPUT_LIMIT),
+                None => true,
             };
-            Some(pair)
+            if needs_link {
+                let Some(pair) = super::translate_linked(ms, find("pixel").map(Arc::as_ref)) else {
+                    return refuse(
+                        "the mesh shader exceeds the 32 KiB output budget and could not be linked",
+                        shaders,
+                    );
+                };
+                Some(pair)
+            } else {
+                None
+            }
         } else {
             None
         };

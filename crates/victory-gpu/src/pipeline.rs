@@ -197,19 +197,26 @@ impl Shader {
 }
 
 #[cfg(windows)]
-fn translate(container: &[u8]) -> Result<Translated, String> {
+struct ShaderMeta {
+    threads: Option<[u32; 3]>,
+    used: Vec<victory_shader::UsedResource>,
+    stores: bool,
+    stores_by_address: bool,
+}
+
+#[cfg(windows)]
+fn shader_meta(container: &[u8]) -> Result<ShaderMeta, String> {
     use victory_shader::{Container, FourCC, HwStage};
-    // The translation depends on it (a view index past a capped heap).
-    crate::descriptor::host::probe_view_limit();
     let c = Container::parse(container).map_err(|e| e.to_string())?;
     let programs = match c.part(FourCC::DXIL).or(c.part(FourCC::ACCC)) {
         Some(part) => victory_shader::native_programs(part.data).map_err(|e| e.to_string())?,
         None => Vec::new(),
     };
-    let host = crate::shader_cache::host_shader(container)?;
     let stores = programs.is_empty() || programs.iter().any(stores);
     let threads = programs.iter().find_map(|p| match &p.io {
-        victory_shader::native::StageIo::Cs(cs) if cs.threads.iter().all(|&n| n > 0) => Some(cs.threads),
+        victory_shader::native::StageIo::Cs(cs) if cs.threads.iter().all(|&n| n > 0) => {
+            Some(cs.threads)
+        }
         _ => None,
     });
     let stores_by_address = programs.is_empty() || programs.iter().any(stores_by_address);
@@ -223,14 +230,28 @@ fn translate(container: &[u8]) -> Result<Translated, String> {
         })
         .map(|p| p.used)
         .unwrap_or_default();
-    let tables = crate::draw::TablePlan::new(&used, &host.root_indexed_views);
-    Ok(Translated {
-        host,
+    Ok(ShaderMeta {
         threads,
         used,
-        tables,
         stores,
         stores_by_address,
+    })
+}
+
+#[cfg(windows)]
+fn translate(container: &[u8]) -> Result<Translated, String> {
+    // The translation depends on it (a view index past a capped heap).
+    crate::descriptor::host::probe_view_limit();
+    let meta = shader_meta(container)?;
+    let host = crate::shader_cache::host_shader(container)?;
+    let tables = crate::draw::TablePlan::new(&meta.used, &host.root_indexed_views);
+    Ok(Translated {
+        host,
+        threads: meta.threads,
+        used: meta.used,
+        tables,
+        stores: meta.stores,
+        stores_by_address: meta.stores_by_address,
         picks: Default::default(),
     })
 }
@@ -460,37 +481,36 @@ pub(crate) fn translate_linked(
     ) {
         Ok((ms_host, ps_host)) => {
             let ms_bytes = victory_shader::emit::mesh_output_bytes(&ms_host.dxil);
-            let ms_orig = ms.translated()?;
-            let ms_used = ms_orig.used.clone();
-            let ms_tables = crate::draw::TablePlan::new(&ms_used, &ms_host.root_indexed_views);
+            let ms_meta = shader_meta(&ms.container).ok()?;
+            let ms_tables = crate::draw::TablePlan::new(&ms_meta.used, &ms_host.root_indexed_views);
             let mesh = Shader::from_translated(
                 ms.stage,
                 ms.hash.clone(),
                 Translated {
                     host: ms_host,
-                    threads: ms_orig.threads,
-                    used: ms_used,
+                    threads: ms_meta.threads,
+                    used: ms_meta.used,
                     tables: ms_tables,
-                    stores: ms_orig.stores,
-                    stores_by_address: ms_orig.stores_by_address,
+                    stores: ms_meta.stores,
+                    stores_by_address: ms_meta.stores_by_address,
                     picks: Default::default(),
                 },
             );
             let pixel = match (ps, ps_host) {
                 (Some(p), Some(host)) => {
-                    let ps_orig = p.translated()?;
-                    let ps_used = ps_orig.used.clone();
-                    let ps_tables = crate::draw::TablePlan::new(&ps_used, &host.root_indexed_views);
+                    let ps_meta = shader_meta(&p.container).ok()?;
+                    let ps_tables =
+                        crate::draw::TablePlan::new(&ps_meta.used, &host.root_indexed_views);
                     Some(Shader::from_translated(
                         p.stage,
                         p.hash.clone(),
                         Translated {
                             host,
-                            threads: ps_orig.threads,
-                            used: ps_used,
+                            threads: ps_meta.threads,
+                            used: ps_meta.used,
                             tables: ps_tables,
-                            stores: ps_orig.stores,
-                            stores_by_address: ps_orig.stores_by_address,
+                            stores: ps_meta.stores,
+                            stores_by_address: ps_meta.stores_by_address,
                             picks: Default::default(),
                         },
                     ))
