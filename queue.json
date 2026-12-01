@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T17:47:01Z",
+  "generated_at": "2026-12-01T17:55:42Z",
   "counts": {
     "total_open_scanned": 938,
     "gate_passing_candidates": 500,
@@ -1363,6 +1363,39 @@
       "red_flags": [
         "`new_blocks` assumes sorted, non-overlapping ranges, but no debug assertion enforces this; it relies on `watch_ranges` upstream.",
         "Comment figures (~1,800 blocks, 3.5 GB) and the test's timing printout have no assertion or verified source in the diff."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3476,
+      "title": "D3D12.X: mapped ranges asked again at the same generation need no lock",
+      "url": "https://github.com/xcl-dev/xcl/pull/3476",
+      "author": "Foniass",
+      "base": "main",
+      "head_sha": "b47d0eb8178579d635d54187438ce853d79b7f1a",
+      "updated_at": "2026-12-01T17:54:10Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:memory"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "fromthemoonx"
+      ],
+      "disagrees": false,
+      "testing_hint": "Verify that mapped_ranges returns the same ranges as a fresh computation after tile map/unmap and init. Run the new unit test and check the XCL_LOOK_STATS=2 'mapped ranges asked' counts.",
+      "red_flags": [
+        "Lock-free answers skip forget_released, so buffers awaiting release may be deferred longer; the summary sentence describing this is truncate",
+        "New test relies on 500ms/50ms timing windows and mutates global MAPPED_GEN and LAST_MAPPED_RANGES, so it may be flaky when run in parallel w"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -2954,37 +2987,6 @@
         "Diff and description are truncated mid-sentence, so the GPU test body and remaining file changes can't be fully reviewed.",
         "Default-on change to compute LDS layout affects all LDS-using compute programs; out-of-bounds or clamp edge cases need coverage.",
         "Performance figures come from one GPU and one title over a limited window and are not independently verified."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3476,
-      "title": "D3D12.X: mapped ranges asked again at the same generation need no lock",
-      "url": "https://github.com/xcl-dev/xcl/pull/3476",
-      "author": "Foniass",
-      "base": "main",
-      "head_sha": "b47d0eb8178579d635d54187438ce853d79b7f1a",
-      "updated_at": "2026-12-01T17:42:47Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:memory"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify that mapped_ranges returns the same ranges as a fresh computation after tile map/unmap and init. Run the new unit test and check the XCL_LOOK_STATS=2 'mapped ranges asked' counts.",
-      "red_flags": [
-        "Lock-free answers skip forget_released, so buffers awaiting release may be deferred longer; the summary sentence describing this is truncate",
-        "New test relies on 500ms/50ms timing windows and mutates global MAPPED_GEN and LAST_MAPPED_RANGES, so it may be flaky when run in parallel w"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
