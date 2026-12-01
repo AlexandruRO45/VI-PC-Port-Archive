@@ -795,20 +795,6 @@
       "test_tier": 0,
       "testing_hint": "Run smoke.ps1 with -OutDir pointing at the source log directory, using '.' and a case-variant path. Confirm xcl.log and report.json are unchanged and manifest.json and the smoke block are produced."
     },
-    "2652:88d7b0a19a276f81491e8430acb5d7dd501ebb1e": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Mutex is held while calling avail() (a GlobalMemoryStatusEx syscall) and wanted(), which may serialize admission and add latency.",
-        "Test wait_for_memory_drains_concurrent_waiters_within_cap calls MemoryGate::wait_with, not wait_for_memory, so the public entry point is unt",
-        "Admission-count tests depend on WANTED_AT_ONCE and timing sleeps, which may be flaky on loaded CI."
-      ],
-      "test_tier": 1,
-      "testing_hint": "Run the memory_gate_tests unit tests repeatedly to confirm admission caps hold under contention. Check that wait_for_memory still admits on commit recovery, on WANTED_AT_ONCE, and after the 60s timeout."
-    },
     "2653:fe5fe6c75a279dad918e3005c04e72a862eb92f7": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
