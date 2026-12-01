@@ -14739,6 +14739,13 @@ mod refresh_tests {
         if std::env::var_os("LEONIDA_SEND_CHANGED").is_some_and(|v| v != "0") {
             assert_eq!(again, []);
             assert_eq!(written, [(2 * PAGE + 128, 2 * PAGE + 132), (2 * PAGE + 136, 2 * PAGE + 144)]);
+        } else if crate::toggled!("LEONIDA_TAKE_BLOCKS") {
+            // (On by default since d920d850d, which left this arm out: fiestorra's b9bfae60d in
+            // ubiquitarianism/leonida.) The landed page went up by the 4 KiB blocks that differ,
+            // none of them here, so nothing of it is left to send; the title's writes after it
+            // are one block of the next page.
+            assert_eq!(again, []);
+            assert_eq!(written, [(2 * PAGE, 2 * PAGE + 4096)]);
         } else {
             assert_eq!(again, [(PAGE, 2 * PAGE)]);
             assert_eq!(written, [(2 * PAGE, 3 * PAGE)]);
