@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T17:27:30Z",
+  "generated_at": "2026-12-01T17:29:03Z",
   "counts": {
     "total_open_scanned": 937,
-    "gate_passing_candidates": 498,
-    "needing_tests": 169,
+    "gate_passing_candidates": 499,
+    "needing_tests": 170,
     "ready_to_merge": 43,
-    "llm_cached": 169,
-    "llm_calls_this_run": 0
+    "llm_cached": 170,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -2669,6 +2669,34 @@
       "red_flags": [
         "Per-component to_lowercase uses full Unicode lowercasing (e.g. \u0130 expands to two code points), which may not match NTFS simple case-folding; ",
         "Case-insensitive matching splits root_lc on '\\' without handling empty components, so roots with repeated separators may behave unexpectedly"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3588,
+      "title": "PE loader: patch a CLWB with one atomic jump under the rewrite lock",
+      "url": "https://github.com/xcl-dev/xcl/pull/3588",
+      "author": "BBareth",
+      "base": "main",
+      "head_sha": "9ac69984280edd2d47b7606bef5cc1d1f1fc7ffe",
+      "updated_at": "2026-12-01T17:18:22Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify a CLWB is rewritten to EB, len-2 with its trailing bytes intact, that a stale fault is retried at the jump, that TF visits leave code alone, and that the page is RX again after concurrent patching.",
+      "red_flags": [
+        "In the Clwb arm, `&code[..2]` references a `code` binding that is no longer defined in that scope; this may not compile.",
+        "The concurrent test accepts either Rip outcome for every thread, so it does not check that the patching thread and the stale-fault thread go",
+        "Patch range is limited to 2..=129 bytes; sites outside it silently keep the fault-and-emulate path, and only the 2-byte boundary case is tes"
       ],
       "triaged_by": "claude-haiku-5-5"
     },

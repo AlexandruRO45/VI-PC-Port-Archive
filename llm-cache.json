@@ -1965,6 +1965,17 @@
       "test_tier": 3,
       "testing_hint": "Run the float16 packed-attribute tests with DXC present, confirming each half interpolates per component across all VS/PS stage pairings. Check that flag-1 and flag-3 params land in the right dwords and that no 'nointerp"
     },
+    "3588:9ac69984280edd2d47b7606bef5cc1d1f1fc7ffe": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "In the Clwb arm, `&code[..2]` references a `code` binding that is no longer defined in that scope; this may not compile.",
+        "The concurrent test accepts either Rip outcome for every thread, so it does not check that the patching thread and the stale-fault thread go",
+        "Patch range is limited to 2..=129 bytes; sites outside it silently keep the fault-and-emulate path, and only the 2-byte boundary case is tes"
+      ],
+      "test_tier": 1,
+      "testing_hint": "Verify a CLWB is rewritten to EB, len-2 with its trailing bytes intact, that a stale fault is retried at the jump, that TF visits leave code alone, and that the page is RX again after concurrent patching."
+    },
     "431:940f7cb7341c80a4bf493163962d1c0c2a0ee506": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
