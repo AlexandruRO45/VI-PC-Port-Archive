@@ -383,20 +383,6 @@
       "test_tier": 3,
       "testing_hint": "Set XCL_DEBUG_SKIP_SHADERS to a VS or PS hash from XCL_TRACE_FRAME output. Confirm matching direct, indexed and ExecuteIndirect draws are skipped, compute is unchanged, xcl.log counts the skips, and an unset variable cha"
     },
-    "2018:5c14a4aa1c4d6ffc4581f29d5f73bd0bc78d669e": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "NEST_MIN_CASES=512 sits below the smallest measured program (698 cases), and the notes report ~700-case programs building up to 28% slower n",
-        "The diff is truncated mid-function in compact.rs (resolve_nest), so the remainder of the nesting logic and its tests cannot be reviewed.",
-        "New XCL_COMPACT_NEST env var changes the warm-settings cache key, so cached PSOs will invalidate on upgrade."
-      ],
-      "test_tier": 3,
-      "testing_hint": "Build a program with at least 512 distinct cases and compare XCL_COMPACT_NEST=auto against flat and unset on both NVIDIA and RADV, checking output equivalence and build time. Confirm default behaviour is unchanged."
-    },
     "2038:ba5a1207830b11a9ae2a79c58a1d84f958ab3c11": {
       "gpu_targets": [
         "nvidia",

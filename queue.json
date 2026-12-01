@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T07:11:40Z",
+  "generated_at": "2026-12-01T07:13:12Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 525,
-    "needing_tests": 173,
-    "ready_to_merge": 38,
-    "llm_cached": 173,
-    "llm_calls_this_run": 1
+    "gate_passing_candidates": 531,
+    "needing_tests": 172,
+    "ready_to_merge": 39,
+    "llm_cached": 172,
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -205,39 +205,6 @@
       "red_flags": [
         "Diff ends mid-function ('A resource re'), so the forget_pages and remap_if_unmapped changes cannot be fully reviewed.",
         "Budget thresholds depend on QueryVideoMemoryInfo polled at most every 100 ms, so mip clamping may vary between runs."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2018,
-      "title": "Recompiler: XCL_COMPACT_NEST=auto nests programs of 512 cases or more",
-      "url": "https://github.com/xcl-dev/xcl/pull/2018",
-      "author": "Pipodi",
-      "base": "main",
-      "head_sha": "5c14a4aa1c4d6ffc4581f29d5f73bd0bc78d669e",
-      "updated_at": "2026-11-30T08:10:26Z",
-      "goal": true,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12",
-        "area:recompiler",
-        "area:shaders"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Build a program with at least 512 distinct cases and compare XCL_COMPACT_NEST=auto against flat and unset on both NVIDIA and RADV, checking output equivalence and build time. Confirm default behaviour is unchanged.",
-      "red_flags": [
-        "NEST_MIN_CASES=512 sits below the smallest measured program (698 cases), and the notes report ~700-case programs building up to 28% slower n",
-        "The diff is truncated mid-function in compact.rs (resolve_nest), so the remainder of the nesting logic and its tests cannot be reviewed.",
-        "New XCL_COMPACT_NEST env var changes the warm-settings cache key, so cached PSOs will invalidate on upgrade."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5558,6 +5525,16 @@
       "checked_by": [
         "BBareth",
         "brainhay5"
+      ]
+    },
+    {
+      "number": 3281,
+      "title": "D3D12.X: XCL_PAIR_PAGES=1 caps a texture in a live one's memory to its pages",
+      "url": "https://github.com/xcl-dev/xcl/pull/3281",
+      "head_sha": "ddd5c6ca38d13495dfbe80d49f9f410edd35ad69",
+      "checked_by": [
+        "BBareth",
+        "saintwolf"
       ]
     },
     {
