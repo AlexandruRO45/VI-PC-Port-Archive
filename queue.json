@@ -1,12 +1,12 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T06:24:15Z",
+  "generated_at": "2026-12-01T06:26:10Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 531,
+    "gate_passing_candidates": 527,
     "needing_tests": 190,
-    "ready_to_merge": 39,
+    "ready_to_merge": 40,
     "llm_cached": 190,
     "llm_calls_this_run": 0
   },
@@ -1279,7 +1279,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "8a21a4be2f31f37bc37401f8e3cb17ec7fa438d6",
-      "updated_at": "2026-12-01T05:10:23Z",
+      "updated_at": "2026-12-01T06:23:10Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -5999,6 +5999,16 @@
       "checked_by": [
         "BBareth",
         "Elytes"
+      ]
+    },
+    {
+      "number": 1647,
+      "title": "Recompiler: simplify typed buffer component decoding",
+      "url": "https://github.com/xcl-dev/xcl/pull/1647",
+      "head_sha": "f860750d5221a591ed87af431e60ae4c4206a611",
+      "checked_by": [
+        "Pipodi",
+        "saintwolf"
       ]
     },
     {
