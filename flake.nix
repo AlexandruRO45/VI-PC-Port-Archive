@@ -74,6 +74,7 @@
         libxext
         libxfixes
         libxrandr
+        libxrender # Xrandr.h includes X11/extensions/Xrender.h
         libxshmfence
         libxxf86vm
         xorgproto
