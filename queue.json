@@ -1,11 +1,11 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T08:56:11Z",
+  "generated_at": "2026-12-01T09:00:10Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 538,
-    "needing_tests": 171,
+    "gate_passing_candidates": 536,
+    "needing_tests": 172,
     "ready_to_merge": 35,
     "llm_cached": 171,
     "llm_calls_this_run": 0
@@ -3562,6 +3562,36 @@
         "Fixture depends on a Windows cmd.exe cargo shim on PATH; not portable to non-Windows runners",
         "New .tests.ps1 file is not shown wired into any CI or runner entry point, so it may never execute",
         "Relies on libtest giving CLI --test-threads precedence over RUST_TEST_THREADS; the test checks forwarding, not the actual thread count"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2674,
+      "title": "Ignore whitespace in RDNA2 instruction flags",
+      "url": "https://github.com/xcl-dev/xcl/pull/2674",
+      "author": "luckyteagirl",
+      "base": "main",
+      "head_sha": "72e160e05d343783f97836f627b154aa3e03b12f",
+      "updated_at": "2026-12-01T08:39:27Z",
+      "goal": false,
+      "gpu_targets": [
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 0,
+      "areas": [
+        "area:docs-ci",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run scripts/test_rdna2_instruction_flags.py and confirm the padded and compact flag inputs produce identical generated Rust output with flags: 11 for S_TEST_BRANCH.",
+      "red_flags": [
+        "Test hardcodes an exact Rust output substring, so it will break on unrelated formatting changes to the generator",
+        "Only the instruction flag parsing is trimmed; other XML text fields read by the generator are not covered by the test"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
