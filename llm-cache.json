@@ -1337,20 +1337,6 @@
       "test_tier": 2,
       "testing_hint": "With XCL_THREAD_SAMPLE set, confirm the sample file is written with the header and 'E' footer, xcl.log has start and end lines, and the title keeps running. With it unset, confirm no sampler thread starts."
     },
-    "3234:dfc05ff3f06c63f5fff72a73163e1e8b0d909350": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Runtime mapping of newer #126/#127 onto PC #124/#125 is not verified against a real newer-layout vtable; a wrong mapping could misroute exis",
-        "Unit test hardcodes remap targets (PC #77/#78) and a fake 80-entry pc table, so it does not validate the real remap contents.",
-        "newer_list_target returns None silently when neither handler nor remap exists, so a missing entry skips the slot without any warning."
-      ],
-      "test_tier": 2,
-      "testing_hint": "Verify newer-layout command lists route slot #126 and #127 to RSSetShadingRate and RSSetShadingRateImage, and that #129 still reaches DispatchMesh. Run queue_tests and a D3D12 smoke test."
-    },
     "3242:5f3fdbe49bf008823ad2c648c480705e1d63f69a": {
       "gpu_targets": [
         "nvidia",
@@ -1558,20 +1544,6 @@
       "red_flags": [],
       "test_tier": 0,
       "testing_hint": "Confirm CONTRIBUTING.md renders with the new bullet in the Licence and provenance list, and that the PR template shows the new unchecked checkbox above 'What is in it' with placeholders intact."
-    },
-    "3443:7afecf845184279013bac99796d4d5b0417d6e4e": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Bounded ranges outside any view heap read count*32 bytes from an unvalidated address via read_committed; confirm it cannot touch unmapped me",
-        "view_heap_remaining_slots takes the global HEAPS lock on each table bind, which may add contention on a hot path.",
-        "Diff is truncated; RTS0 1.0/1.1 range parsing in console_list.rs could not be fully reviewed."
-      ],
-      "test_tier": 2,
-      "testing_hint": "Verify superseded targets are remapped when they sit in SRV/UAV ranges past slot 256, unbounded ranges stop at the view heap end, and CBV/sampler ranges are ignored. Run descriptor_tables_keep_their_srv_and_uav_ranges an"
     },
     "3455:4dd1796fb2d15d7cf1163326327e696e6662ce08": {
       "gpu_targets": [

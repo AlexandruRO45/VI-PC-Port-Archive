@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T09:21:16Z",
+  "generated_at": "2026-12-01T09:24:24Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 532,
-    "needing_tests": 166,
+    "gate_passing_candidates": 531,
+    "needing_tests": 164,
     "ready_to_merge": 35,
-    "llm_cached": 166,
+    "llm_cached": 164,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -542,7 +542,7 @@
       "author": "ArtuArtaza",
       "base": "main",
       "head_sha": "4dd1796fb2d15d7cf1163326327e696e6662ce08",
-      "updated_at": "2026-12-01T09:19:37Z",
+      "updated_at": "2026-12-01T09:19:50Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -1281,7 +1281,7 @@
       "author": "KDenKC",
       "base": "main",
       "head_sha": "2d3e3fe111598096165b7ec2a41e1fcc788cc91d",
-      "updated_at": "2026-12-01T09:11:38Z",
+      "updated_at": "2026-12-01T09:20:53Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -2497,38 +2497,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 3443,
-      "title": "D3D12.X: look for superseded targets in every declared table range",
-      "url": "https://github.com/xcl-dev/xcl/pull/3443",
-      "author": "Lakanya",
-      "base": "main",
-      "head_sha": "7afecf845184279013bac99796d4d5b0417d6e4e",
-      "updated_at": "2026-11-29T18:21:17Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:memory"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify superseded targets are remapped when they sit in SRV/UAV ranges past slot 256, unbounded ranges stop at the view heap end, and CBV/sampler ranges are ignored. Run descriptor_tables_keep_their_srv_and_uav_ranges an",
-      "red_flags": [
-        "Bounded ranges outside any view heap read count*32 bytes from an unvalidated address via read_committed; confirm it cannot touch unmapped me",
-        "view_heap_remaining_slots takes the global HEAPS lock on each table bind, which may add contention on a hot path.",
-        "Diff is truncated; RTS0 1.0/1.1 range parsing in console_list.rs could not be fully reviewed."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 3438,
       "title": "Docs: no code or docs from leaked or NDA-only SDKs",
       "url": "https://github.com/xcl-dev/xcl/pull/3438",
@@ -2701,37 +2669,6 @@
         "Fallback reads a frame-buffer pointer at a hardcoded handle offset (0xB0) that is not verified in the visible diff",
         "Writes to registered plane memory on Windows depend on VirtualQuery checks; a wrong pointer could corrupt game memory",
         "Diff is truncated, so BinkClose cleanup of OPENED_HANDLES and REGISTERED_BUFFERS cannot be confirmed"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3234,
-      "title": "D3D12.X: map newer-layout RSSetShadingRate/Image (#126/#127) and stop #127 misrouting to DispatchMesh",
-      "url": "https://github.com/xcl-dev/xcl/pull/3234",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "dfc05ff3f06c63f5fff72a73163e1e8b0d909350",
-      "updated_at": "2026-11-29T14:57:40Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify newer-layout command lists route slot #126 and #127 to RSSetShadingRate and RSSetShadingRateImage, and that #129 still reaches DispatchMesh. Run queue_tests and a D3D12 smoke test.",
-      "red_flags": [
-        "Runtime mapping of newer #126/#127 onto PC #124/#125 is not verified against a real newer-layout vtable; a wrong mapping could misroute exis",
-        "Unit test hardcodes remap targets (PC #77/#78) and a fake 80-entry pc table, so it does not validate the real remap contents.",
-        "newer_list_target returns None silently when neither handler nor remap exists, so a missing entry skips the slot without any warning."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -3056,7 +2993,7 @@
       "author": "VolenNakov",
       "base": "main",
       "head_sha": "d59642d7b463ecfe3a7353e8883f7e7335f282c7",
-      "updated_at": "2026-12-01T08:44:42Z",
+      "updated_at": "2026-12-01T09:22:02Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
