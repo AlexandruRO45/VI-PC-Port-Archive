@@ -1166,20 +1166,6 @@
       "test_tier": 1,
       "testing_hint": "With XCL_FAULT_DUMP=1, force an unhandled access fault and confirm 'fault dump:' lines follow the page lines, with the '<==' marker on the pointer's line. Confirm nothing is logged when the variable is unset and that onl"
     },
-    "3032:1bebee092551be87a0df87d9d79e000e5934d82a": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "forget_resource scans the whole RES map under a global lock on every release when diagnostics are enabled",
-        "The test mutates the shared global RES map and may interfere with other tests running in parallel",
-        "The call sits between park_recyclable and late_release::hold inside a conflict-resolved rebase; ordering needs review"
-      ],
-      "test_tier": 2,
-      "testing_hint": "Run the new unit test a_released_resource_is_forgotten_by_the_resource_map and the D3D12.X smoke test with XCL_TRACE_FRAME set, confirming no GetDesc call on a released resource. Check the res_release ordering after the "
-    },
     "3038:5b45711dde12f3877d669bea5200a24c0c2b800e": {
       "gpu_targets": [
         "nvidia",
@@ -1822,6 +1808,20 @@
       ],
       "test_tier": 3,
       "testing_hint": "Verify compute dispatches with native wave32 and emulated wave64 group sizes, including guest-LDS and spin-exchange timeout cases, and that two-pass mesh producers render identically to the unsplit path."
+    },
+    "3505:12713ec6a4f0f87320f7ee7206d64796ec69421f": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "New test checks Windows page state via VirtualQuery and retries up to 8 times, so it may be timing- or heap-dependent and flaky.",
+        "Compute build key now derives from shader_set_key over slices, which may change persisted cache keys and invalidate existing entries.",
+        "Diff is truncated; the full own_graphics and compute paths and their test coverage could not be fully reviewed."
+      ],
+      "test_tier": 2,
+      "testing_hint": "Verify that equal shader bytes across graphics, stream, and compute descriptions share one pool copy, that copies outlive their descriptions, and that compute build keys remain stable after the Vec change."
     },
     "350:3d8246e1e756bf1d9bfedeedffc415bd7c246664": {
       "gpu_targets": [

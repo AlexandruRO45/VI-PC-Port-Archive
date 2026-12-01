@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T09:01:45Z",
+  "generated_at": "2026-12-01T09:05:06Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 535,
+    "gate_passing_candidates": 538,
     "needing_tests": 171,
-    "ready_to_merge": 33,
+    "ready_to_merge": 34,
     "llm_cached": 171,
-    "llm_calls_this_run": 0
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -462,6 +462,41 @@
         "Diff is truncated; the is_complete helper and the rest of prepare_texture_download are not visible, so the full change cannot be verified.",
         "Idle pool entries hold device references up to 1 GiB of readback buffers and 1024 command sets, which may delay device release.",
         "A stale comment about rejected entries sits above a doc comment on drain_buffers, and the wording does not match the code."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3505,
+      "title": "D3D12.X: pipelines not built yet share the copies of equal shaders",
+      "url": "https://github.com/xcl-dev/xcl/pull/3505",
+      "author": "ArtuArtaza",
+      "base": "main",
+      "head_sha": "12713ec6a4f0f87320f7ee7206d64796ec69421f",
+      "updated_at": "2026-12-01T09:00:57Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:shaders"
+      ],
+      "safe_checks": 2,
+      "not_yet_checks": 1,
+      "checked_by": [
+        "saintwolf",
+        "tiagonleal"
+      ],
+      "disagrees": true,
+      "testing_hint": "Verify that equal shader bytes across graphics, stream, and compute descriptions share one pool copy, that copies outlive their descriptions, and that compute build keys remain stable after the Vec change.",
+      "red_flags": [
+        "New test checks Windows page state via VirtualQuery and retries up to 8 times, so it may be timing- or heap-dependent and flaky.",
+        "Compute build key now derives from shader_set_key over slices, which may change persisted cache keys and invalidate existing entries.",
+        "Diff is truncated; the full own_graphics and compute paths and their test coverage could not be fully reviewed."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -3136,38 +3171,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 3032,
-      "title": "D3D12.X: forget a released resource in the console heap's resource map",
-      "url": "https://github.com/xcl-dev/xcl/pull/3032",
-      "author": "Pipodi",
-      "base": "main",
-      "head_sha": "1bebee092551be87a0df87d9d79e000e5934d82a",
-      "updated_at": "2026-11-29T03:18:21Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:memory"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the new unit test a_released_resource_is_forgotten_by_the_resource_map and the D3D12.X smoke test with XCL_TRACE_FRAME set, confirming no GetDesc call on a released resource. Check the res_release ordering after the ",
-      "red_flags": [
-        "forget_resource scans the whole RES map under a global lock on every release when diagnostics are enabled",
-        "The test mutates the shared global RES map and may interfere with other tests running in parallel",
-        "The call sits between park_recyclable and late_release::hold inside a conflict-resolved rebase; ordering needs review"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 3027,
       "title": "xcl run: dump the memory around an unhandled exception's pointers (XCL_FAULT_DUMP)",
       "url": "https://github.com/xcl-dev/xcl/pull/3027",
@@ -5492,6 +5495,16 @@
       "checked_by": [
         "brainhay5",
         "saintwolf"
+      ]
+    },
+    {
+      "number": 2814,
+      "title": "Direct DXIL: reject directed f32 rounding on ENC_VINTRP interpolation",
+      "url": "https://github.com/xcl-dev/xcl/pull/2814",
+      "head_sha": "15e88d74df3ae653a6cda85fa0538acbe2554731",
+      "checked_by": [
+        "saintwolf",
+        "tiagonleal"
       ]
     },
     {
