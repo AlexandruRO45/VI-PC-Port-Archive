@@ -1489,6 +1489,14 @@ either a rendered one (mean grey difference 0.05 to 0.3 of 255 against its own r
   +0.77 +-0.33, means +0.87 +-0.32, p90 +0.99 +-0.72: the submitting thread holds the frame as much as the card does,
   and the compare and the ranges cost it more than the card saves. A recorded tour with it on (run d265, 468 frames)
   had no fault (rooms lit, no torn geometry; the flagged cells were reflections and edges in a fast turn). Off.
+- **Pages written since they were taken go up by the 4 KiB that changed: the frame 1.7 ms shorter**
+  (`LEONIDA_TAKE_BLOCKS`, on). A page of a copy in the card's memory that the copy held before and the title wrote
+  since is compared with the CPU's side 4 KiB at a time, as the pages a landing wrote were (`Shadow::take_landed`),
+  and only the blocks that differ go up: 10 MB a frame against 27 to 28, the sends with their hash passes 1.3 to
+  1.8 ms of the card against 2.8 to 3.7. By turns of 4 s standing (run d271, 106 phases): the frame's median -1.69
+  +-0.38 ms, means -1.87 +-0.39, p90 -2.48 +-0.68, the card -1.84 +-0.32, and the submitting thread -1.87 +-0.31 as
+  well (it writes the blocks that changed, not the page). The dwords alone (`LEONIDA_SEND_CHANGED`) saved the card as
+  much but made 280,000 ranges a frame; blocks are few.
 - **The submitting thread, sampled again** (run d267, `LEONIDA_PROFILE` on `leonida-submit` 300 to 360 s standing,
   9,347 samples): 45 % waits (26 % in the kernel's waits, 20 % on condition variables for the wide threads and the
   line), and the rest spread out: refreshes on the wide threads 15 % (`Batch::refresh_spans`), the merge under

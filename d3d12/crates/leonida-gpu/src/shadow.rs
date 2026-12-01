@@ -2785,8 +2785,8 @@ fn land_echo() -> bool {
 
 /// Whether every page a copy in the card's memory held before and that is
 /// written since is looked at 4 KiB at a time as [`land_echo`] looks at the
-/// pages a landing wrote, and only the 4 KiB that changed go up
-/// (`LEONIDA_TAKE_BLOCKS=1`; off: the page goes up whole; `LEONIDA_AB` can
+/// pages a landing wrote, and only the 4 KiB that changed go up (on by
+/// default; `LEONIDA_TAKE_BLOCKS=0`: the page goes up whole; `LEONIDA_AB` can
 /// name it).
 ///
 /// Why: standing, the pages of such copies that the title wrote were 26 MB
@@ -2794,14 +2794,13 @@ fn land_echo() -> bool {
 /// were 27 MB a frame over the bus, 3.1 to 3.9 ms of the card with their hash
 /// passes (run d263). Sending only the dwords took the card's part to 1.2 to
 /// 1.7 ms but made 280,000 ranges a frame, which cost the submitting thread
-/// 5 ms (run d266). Blocks of 4 KiB are few ranges.
+/// 5 ms (run d266). Blocks of 4 KiB are few ranges: 10 MB sent a frame, the
+/// sends 1.3 to 1.8 ms of the card, and by turns of 4 s standing (run d271,
+/// 106 phases) the frame's median -1.69 +-0.38 ms, means -1.87 +-0.39, p90
+/// -2.48 +-0.68, the card -1.84 +-0.32, the submitting thread -1.87 +-0.31
+/// (it writes the 4 KiB that changed, not the page).
 fn take_blocks() -> bool {
-    #[cfg(feature = "diagnostics")]
-    if let Some(on) = crate::ab::pick("LEONIDA_TAKE_BLOCKS") {
-        return on;
-    }
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("LEONIDA_TAKE_BLOCKS").is_some_and(|v| v == "1"))
+    crate::toggled!("LEONIDA_TAKE_BLOCKS")
 }
 
 /// Since the last frame-rate line: bytes found to be a landing's alone, and
