@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T06:39:41Z",
+  "generated_at": "2026-12-01T06:41:27Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 528,
-    "needing_tests": 187,
-    "ready_to_merge": 40,
+    "gate_passing_candidates": 530,
+    "needing_tests": 188,
+    "ready_to_merge": 41,
     "llm_cached": 187,
-    "llm_calls_this_run": 0
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -242,6 +242,36 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 1752,
+      "title": "D3D12.X: a new kind of translation error is logged after the first 40",
+      "url": "https://github.com/xcl-dev/xcl/pull/1752",
+      "author": "tippythetaidum",
+      "base": "main",
+      "head_sha": "cf84f9b37db1a0cd4aa0c4e9a7a4b46fd27d5373",
+      "updated_at": "2026-12-01T06:39:48Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the translation_error_tests unit tests. In a D3D12.X run, confirm that a new error kind after 40 same-kind refusals appears in the log and in report.json, and that the list stops at 120.",
+      "red_flags": [
+        "Numbers and 16-hex-digit words are both stripped from the kind, so distinct failures that differ only by a size or count may be merged.",
+        "Test strings include a non-ASCII en dash, and some test lines are long, which may trip rustfmt."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 1692,
       "title": "Recompiler: compact dispatch can switch in two levels (XCL_COMPACT_NEST)",
       "url": "https://github.com/xcl-dev/xcl/pull/1692",
@@ -335,6 +365,39 @@
         "uma_bytes signature changed from borrowed slice to Vec<u8>; callers outside this diff may not compile or may gain a per-call copy",
         "Every texture read now allocates and copies via ReadProcessMemory, which may add significant overhead on hot paths",
         "Test relies on a fixed sparse offset (base + 1<<32) assumed to be unmapped, which may depend on reservation layout"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3371,
+      "title": "D3D12.X: sanitize PATCH without HS and console topology types in graphics PSO fallbacks",
+      "url": "https://github.com/xcl-dev/xcl/pull/3371",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "8a21a4be2f31f37bc37401f8e3cb17ec7fa438d6",
+      "updated_at": "2026-12-01T06:40:02Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 1,
+      "checked_by": [
+        "Foniass"
+      ],
+      "disagrees": true,
+      "testing_hint": "Verify PATCH topology is kept only when a hull shader is present and rewritten to TRIANGLE otherwise, and that RECT_LIST (19) and UNDEFINED (0) map to TRIANGLE across standin_graphics, graphics_pso fallback, and rewrite ",
+      "red_flags": [
+        "has_hs in fallback path relies on HS pointer/length; verify stripped HS/DS state is consistent with the stream used for topology decision",
+        "WARP test depends on adapter availability and may skip silently in CI",
+        "Diff is truncated; full WARP test body and skip_test behavior not visible for review"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -817,38 +880,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 3535,
-      "title": "Recompiler: use wave32 register width in direct PS mask analysis",
-      "url": "https://github.com/xcl-dev/xcl/pull/3535",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "44eeb0c75acb0b1d55961fbee4c7f6f14e4cf028",
-      "updated_at": "2026-12-01T03:40:00Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 3,
-      "areas": [
-        "area:recompiler"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "Foniass"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the new wave32 liveness/taint unit test and the existing ps_masks tests, then confirm wave32 pixel shaders on wave32 NVIDIA hardware render correctly and wave64 output is unchanged. Re-test the reported world FPS dro",
-      "red_flags": [
-        "The diff is truncated, so the SAVEEXEC/WREXEC and run() changes cannot be fully reviewed.",
-        "The FPS regression fix is only a candidate; the PR says it may not account for the full drop, and Form::Local on EXEC branches/loops is stil",
-        "Width-dependent masks now apply to every pixel shader compile path on wave32, so regressions in non-split PS codegen are possible."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 3530,
       "title": "Recompiler: folded wave64 lane primitives (thread hand-out, two-ballot masks, lane reads, v_mbcnt)",
       "url": "https://github.com/xcl-dev/xcl/pull/3530",
@@ -1269,39 +1300,6 @@
       "red_flags": [
         "Test diff is truncated, so the WARP child-process assertions could not be fully reviewed",
         "WARP tests return early via skip_test when no adapter exists, which can hide coverage gaps on CI machines"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3371,
-      "title": "D3D12.X: sanitize PATCH without HS and console topology types in graphics PSO fallbacks",
-      "url": "https://github.com/xcl-dev/xcl/pull/3371",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "8a21a4be2f31f37bc37401f8e3cb17ec7fa438d6",
-      "updated_at": "2026-12-01T06:23:10Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "Foniass"
-      ],
-      "disagrees": false,
-      "testing_hint": "Verify PATCH topology is kept only when a hull shader is present and rewritten to TRIANGLE otherwise, and that RECT_LIST (19) and UNDEFINED (0) map to TRIANGLE across standin_graphics, graphics_pso fallback, and rewrite ",
-      "red_flags": [
-        "has_hs in fallback path relies on HS pointer/length; verify stripped HS/DS state is consistent with the stream used for topology decision",
-        "WARP test depends on adapter availability and may skip silently in CI",
-        "Diff is truncated; full WARP test body and skip_test behavior not visible for review"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -4424,6 +4422,33 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 2644,
+      "title": "Scripts: match smoke report headers on their own lines",
+      "url": "https://github.com/xcl-dev/xcl/pull/2644",
+      "author": "luckyteagirl",
+      "base": "main",
+      "head_sha": "61920f94b93ff6cdcf4a1620999a4b6c79757eb2",
+      "updated_at": "2026-12-01T02:32:04Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:docs-ci",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run scripts/test_pr_check.py and confirm a title containing 'xcl-smoke v1' no longer ends the block, while two reports in one fence still parse as separate blocks.",
+      "red_flags": [
+        "New test asserts only that no problems are reported; it does not check that the block's fields were parsed."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 2634,
       "title": "xcl run: report log write failures once",
       "url": "https://github.com/xcl-dev/xcl/pull/2634",
@@ -5772,6 +5797,16 @@
       "title": "PE loader: a broken delay-import table fails the load",
       "url": "https://github.com/xcl-dev/xcl/pull/1208",
       "head_sha": "959e7a829f2108ebf93c10e5f924f476df4c5549",
+      "checked_by": [
+        "coolpersonnn",
+        "saintwolf"
+      ]
+    },
+    {
+      "number": 1303,
+      "title": "PE loader: decode the AVX masked stores a Rosetta 2 fault cannot resume",
+      "url": "https://github.com/xcl-dev/xcl/pull/1303",
+      "head_sha": "b558ec333047102add1ba3c5ec38c594cd25c087",
       "checked_by": [
         "coolpersonnn",
         "saintwolf"
