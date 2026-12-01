@@ -1947,20 +1947,6 @@
       "test_tier": 3,
       "testing_hint": "Confirm the cubemap sample_cl, sample_b_cl, and sample_c_cl pixel shader outputs read mip 1 (0.25, 0.25, 1.0) while the unclamped sample stays at mip 0 (1.0), and that DXC validation passes."
     },
-    "3414:62de21cf4ce8aeed345de3875e172ea4464e885b": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Commit description is truncated mid-sentence at the console_types_and_descs_become_pc_ones reference",
-        "Test diff is cut off without closing braces, and the WARP block silently returns when no adapter or device is available, so it may pass with",
-        "Stripping ALLOW_CROSS_ADAPTER on all textures and changing an existing test expectation from 0x34 to 0x14 is a behavioral change to validate"
-      ],
-      "test_tier": 2,
-      "testing_hint": "Run the pc_resource_desc unit tests and confirm the updated console_types_and_descs_become_pc_ones expectation (flags 0x14). Check that WARP CreateCommittedResource rejects raw invalid descs and accepts all sanitized one"
-    },
     "3419:fb594f1539b4bd4796d9801782af247bbfab0582": {
       "gpu_targets": [
         "nvidia",

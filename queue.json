@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T04:02:39Z",
+  "generated_at": "2026-12-01T04:07:40Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 537,
-    "needing_tests": 205,
+    "needing_tests": 204,
     "ready_to_merge": 35,
-    "llm_cached": 205,
+    "llm_cached": 204,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -2294,37 +2294,6 @@
         "Test returns early without failing when XCL_WATCH_HOT=0, so it can pass without checking anything",
         "Test calls a vtable slot by hardcoded index (+8) via transmute; a layout change would fail silently or crash",
         "Global HOT state is shared and mutated by the test; parallel tests touching the same blocks could interfere"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3414,
-      "title": "D3D12.X: sanitize PC resource flag invariants in pc_resource_desc",
-      "url": "https://github.com/xcl-dev/xcl/pull/3414",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "62de21cf4ce8aeed345de3875e172ea4464e885b",
-      "updated_at": "2026-11-29T15:31:16Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the pc_resource_desc unit tests and confirm the updated console_types_and_descs_become_pc_ones expectation (flags 0x14). Check that WARP CreateCommittedResource rejects raw invalid descs and accepts all sanitized one",
-      "red_flags": [
-        "Commit description is truncated mid-sentence at the console_types_and_descs_become_pc_ones reference",
-        "Test diff is cut off without closing braces, and the WARP block silently returns when no adapter or device is available, so it may pass with",
-        "Stripping ALLOW_CROSS_ADAPTER on all textures and changing an existing test expectation from 0x34 to 0x14 is a behavioral change to validate"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -6093,7 +6062,7 @@
       "author": "Lucasyudi",
       "base": "main",
       "head_sha": "6569928c24d157bc0c03a8a6de655e2a94378c81",
-      "updated_at": "2026-11-29T15:50:31Z",
+      "updated_at": "2026-12-01T04:03:54Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
