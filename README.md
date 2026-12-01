@@ -493,6 +493,8 @@ Every `VICTORY_...` switch is described in a comment where the code reads it. Th
 | `VICTORY_FRAMEGEN` | off (`-FrameGen`) | DLSS Frame Generation, with the picture before the HUD tagged |
 | `VICTORY_NATIVE_1440P` | on | Series X renders and outputs 2560x1440 (image patched) |
 | `VICTORY_NATIVE_ULTRAWIDE` | off (launcher: Resolution 3440) | Select a Series X SDR output of 3440x1440 (also `1`), 3840x1080 or 5120x1440. Both 32:9 presets reserve a larger scene pool. 5120x1440 also increases the render-target heap. |
+| `VICTORY_ULTRAWIDE_HUD` | off | Set `1` to enable wide HUD, map, and marker placement on an ultrawide Series X preset. |
+| `VICTORY_HUD_POSITION` | `centered` | Set `edges` to move the HUD to the screen edges when the ultrawide layout is enabled. |
 | `VICTORY_SOFT_VIEWS` | `copies` | the title's tiled-heap page mappings kept without Windows views: no freezes at scene cuts |
 | `VICTORY_WC_NO_BACK`, `_MIN_KB` | `1`, `1024` | shader writes into big write-combined copies are not copied back |
 | `VICTORY_AMBIENT`, `VICTORY_AMBIENT_SPECULAR` | `0.8`, `1` | estimates of indirect light and of reflections (no ray tracing) |

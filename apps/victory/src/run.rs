@@ -214,6 +214,10 @@ pub fn run(
     let render_1080p = std::env::var("VICTORY_RENDER_1080P").as_deref() == Ok("1");
     let requested = std::env::var("VICTORY_NATIVE_ULTRAWIDE").ok();
     let ultrawide = native_1440p::ultrawide_output(requested.as_deref());
+    let hud_layout = ultrawide.and_then(|(output, _)| {
+        let enabled = std::env::var_os("VICTORY_ULTRAWIDE_HUD").is_some_and(|v| v == "1");
+        native_1440p::hud_layout(output, enabled).map(|layout| (output, layout))
+    });
     let native = render_1080p
         || ultrawide.is_some()
         || std::env::var("VICTORY_NATIVE_1440P").as_deref() == Ok("1");
@@ -224,7 +228,12 @@ pub fn run(
         if upscaler.is_some() && render_1080p && ultrawide.is_none() {
             println!("display        VICTORY_RENDER_1080P is left out: VICTORY_DLSS_MODE sets the scene's size");
         }
-        let (w, h) = native_1440p::prepare(&mut prepared, render_1080p && upscaler.is_none() && ultrawide.is_none(), output)
+        let patched = if hud_layout.is_some() {
+            native_1440p::prepare_wide(&mut prepared, output)
+        } else {
+            native_1440p::prepare(&mut prepared, render_1080p && upscaler.is_none() && ultrawide.is_none(), output)
+        };
+        let (w, h) = patched
             .map_err(|e| if victory_game::identify(&hash).is_some() { e } else { e.context(changed_copy(exe)) })?;
         let image_profile = if matches!(output, (3840, 1080) | (5120, 1440)) {
             superwide_memory::prepare(&mut prepared, width, execute)?;
@@ -238,6 +247,7 @@ pub fn run(
             std::env::set_var("VICTORY_OUTPUT_SIZE", format!("{width}x{height}"));
             std::env::set_var("VICTORY_NATIVE_1440P", "1");
         }
+        let hud = if hud_layout.is_some() { "-wide-hud" } else { "" };
         match upscaler.map(|mode| (mode, native_1440p::prepare_upscaler(&mut prepared, mode))) {
             Some((mode, Ok(()))) => {
                 let [rw, rh] = mode.render_size([width, height]);
@@ -248,7 +258,7 @@ pub fn run(
                     "display        {width}x{height} SDR, scene {rw}x{rh} through the title's FidelityFX path ({})",
                     mode.name()
                 );
-                cfg.cache_subdir(&format!("{image_profile}-upscaler-{}-sdr", mode.name()))?
+                cfg.cache_subdir(&format!("{image_profile}{hud}-upscaler-{}-sdr", mode.name()))?
             }
             other => {
                 if let Some((_, Err(e))) = other {
@@ -261,7 +271,7 @@ pub fn run(
                 if render_1080p && ultrawide.is_none() {
                     cfg.cache_subdir("images/1080p-to-1440p-sdr")?
                 } else {
-                    cfg.cache_subdir(&format!("{image_profile}-sdr"))?
+                    cfg.cache_subdir(&format!("{image_profile}{hud}-sdr"))?
                 }
             }
         }
@@ -281,6 +291,11 @@ pub fn run(
     };
     victory_hle::modules::d3d12x::use_shader_cache(cfg.cache_subdir("shaders")?);
     let image = victory_loader::load(&prepared, &images)?;
+    if execute && let Some((output, layout)) = hud_layout {
+        // SAFETY: the profile verified the retail image and the title has not run.
+        unsafe { victory_hle::ultrawide::install(image.base(), output, layout) }
+            .map_err(anyhow::Error::msg)?;
+    }
     // The program is mapped from the copy `load` wrote: the file's bytes
     // and their patched copy are not read again, and were held for the
     // whole run (two blocks of 114.7 MB each for the title, in
