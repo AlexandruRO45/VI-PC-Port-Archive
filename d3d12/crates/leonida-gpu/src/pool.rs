@@ -672,6 +672,7 @@ struct Reclaim {
     methods: &'static [*const (); 3],
     references: AtomicU32,
     piece: Piece,
+    raw: usize,
 }
 
 struct Methods([*const (); 3]);
@@ -710,6 +711,7 @@ unsafe extern "system" fn release(this: *mut c_void) -> u32 {
             let gone = Box::from_raw(this.cast::<Reclaim>());
             HELD.fetch_sub(gone.piece.len, Ordering::Relaxed);
             lock(&TEXTURES).give(gone.piece, now());
+            forget_released(gone.raw);
         }
         left
     }
@@ -717,6 +719,13 @@ unsafe extern "system" fn release(this: *mut c_void) -> u32 {
 
 /// Textures made in the last second ([`fresh`]), and when.
 static RECENT: Mutex<VecDeque<(usize, u64)>> = Mutex::new(VecDeque::new());
+
+/// Removes a released pooled texture pointer from `RECENT` and `UNSEEN`
+/// so a new resource allocated at the same address is not mistaken for it.
+fn forget_released(raw: usize) {
+    RECENT.lock().unwrap_or_else(|e| e.into_inner()).retain(|r| r.0 != raw);
+    UNSEEN.lock().unwrap_or_else(|e| e.into_inner()).remove(&raw);
+}
 
 /// Whether `texture` was made in a block in the last second.
 pub(crate) fn fresh(texture: &ID3D12Resource) -> bool {
@@ -788,7 +797,12 @@ pub(crate) fn begun_before(texture: &ID3D12Resource) -> Option<u64> {
 /// Makes `texture` give `piece` back when the last reference to it goes.
 fn give_back_with(texture: &ID3D12Resource, piece: Piece) {
     const KEY: GUID = GUID::from_u128(0x6f0e2f0c_5a59_4b1e_9a3f_7f4d2c9be713);
-    let made = Box::into_raw(Box::new(Reclaim { methods: &RECLAIM.0, references: AtomicU32::new(1), piece }));
+    let made = Box::into_raw(Box::new(Reclaim {
+        methods: &RECLAIM.0,
+        references: AtomicU32::new(1),
+        piece,
+        raw: texture.as_raw() as usize,
+    }));
     // SAFETY: a COM object of ours with one reference, which this takes and
     // drops at the end; the texture takes its own.
     unsafe {
@@ -1268,5 +1282,20 @@ mod tests {
         assert_eq!(lock(&POOL).growing, 0);
         let (piece, memory, _) = take_unlocked(&POOL, &GROWN, &BLOCKS, (65536, 65536, Ripe::ALL), || Some(3)).unwrap();
         assert_eq!((piece.block, memory), (0, 3));
+    }
+
+    /// Releasing a pooled texture clears its raw pointer from `RECENT` and
+    /// `UNSEEN` so a new resource at the same address is not treated as fresh.
+    #[test]
+    fn released_texture_pointer_is_not_kept_in_recent_or_unseen() {
+        let raw = 0xDEAD_BEEF_0000usize;
+        RECENT.lock().unwrap_or_else(|e| e.into_inner()).push_back((raw, now()));
+        {
+            let mut unseen = UNSEEN.lock().unwrap_or_else(|e| e.into_inner());
+            note_unseen(&mut unseen, raw, 10, 5);
+        }
+        forget_released(raw);
+        assert!(!RECENT.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|r| r.0 == raw));
+        assert!(unseen_begun(&UNSEEN.lock().unwrap_or_else(|e| e.into_inner()), raw, 5).is_none());
     }
 }

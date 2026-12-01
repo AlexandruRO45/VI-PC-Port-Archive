@@ -376,12 +376,19 @@ static SAMPLERS_AGAIN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU
 /// few hundred views made by calls; without it those host slots stayed
 /// null, or went on showing what they showed before.
 /// `LEONIDA_HEAP_SYNC=0`: not done, as before. [`SYNCED`] counts.
+/// Serializes [`sync_heaps`] against tests that inspect a slot before
+/// the next sync without racing the background sync thread.
+#[cfg(test)]
+static TEST_SYNC_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[cfg(windows)]
 pub(crate) fn sync_heaps() {
     use std::sync::atomic::Ordering::Relaxed;
     if !sync_on() {
         return;
     }
+    #[cfg(test)]
+    let _test_sync = TEST_SYNC_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let started = std::time::Instant::now();
     let (mut pages, mut looked, mut mirrored, mut tabled, mut later) = (0u64, 0u64, 0u64, 0u64, 0u64);
     let (mut views, mut bytes) = (0u64, 0u64);
@@ -2247,6 +2254,7 @@ mod tests {
             let source = elsewhere.as_mut_ptr() as u64;
             let sampler = [21, 3, 3, 3, 0, 1, 0, 0, 0, 0, 0, 0x7f7f_ffff, 0];
             create_sampler(std::ptr::null(), &sampler, source);
+            let hold = TEST_SYNC_LOCK.lock().unwrap_or_else(|e| e.into_inner());
             // SAFETY: the heap slot and source both hold 16 descriptor bytes.
             unsafe {
                 std::ptr::copy_nonoverlapping(
@@ -2256,6 +2264,7 @@ mod tests {
                 )
             };
             assert!(!host.made(5));
+            drop(hold);
             sync_heaps();
             assert!(host.made(5));
         }
