@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T04:39:33Z",
+  "generated_at": "2026-12-01T04:42:32Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 535,
-    "needing_tests": 202,
-    "ready_to_merge": 35,
+    "needing_tests": 201,
+    "ready_to_merge": 36,
     "llm_cached": 201,
-    "llm_calls_this_run": 0
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -1143,40 +1143,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 3408,
-      "title": "DXIL: forward min_lod_clamp on cubemap sample, sample_bias, and sample_cmp",
-      "url": "https://github.com/xcl-dev/xcl/pull/3408",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "8868613ffb76bfeb10c6b65f08983b35f3508751",
-      "updated_at": "2026-12-01T04:17:07Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "Foniass"
-      ],
-      "disagrees": false,
-      "testing_hint": "Confirm cubemap sample_cl, sample_b_cl, and sample_c_cl keep the min_lod_clamp operand in DXIL and pass validation, and that the GPU test returns mip 1 (0.25) for clamped samples while unclamped sample returns 1.0.",
-      "red_flags": [
-        "Diff is truncated, so the GPU test's readback and assertions are not fully visible for review",
-        "GPU test silently returns when draw_ready() is false or the adapter is missing, so it may not run in CI",
-        "Expected sampleCmp results depend on GREATER comparison semantics and a 2-mip R32_FLOAT cube layout; verify against the D3D12 spec"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 3401,
       "title": "D3D12.X: clean up indirect_guard state on ExecuteIndirect skip paths",
       "url": "https://github.com/xcl-dev/xcl/pull/3401",
@@ -1248,7 +1214,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "3f3c02abc382394f24f69b6b164887c6daeabcca",
-      "updated_at": "2026-12-01T04:38:01Z",
+      "updated_at": "2026-12-01T04:38:13Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -2398,37 +2364,6 @@
         "Test returns early without failing when XCL_WATCH_HOT=0, so it can pass without checking anything",
         "Test calls a vtable slot by hardcoded index (+8) via transmute; a layout change would fail silently or crash",
         "Global HOT state is shared and mutated by the test; parallel tests touching the same blocks could interfere"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3393,
-      "title": "D3D12.X: track exact per-query byte sizes in ResolveQueryData",
-      "url": "https://github.com/xcl-dev/xcl/pull/3393",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "d65aa8963719370f639f3774373306d167a73547",
-      "updated_at": "2026-11-29T14:20:53Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the isolated resolve_query_data_x size test and confirm recorded write spans match per-type byte sizes (e.g. PIPELINE_STATISTICS1 = 112 B/query, SO_STATISTICS = 16 B/query). Then run a D3D12.X smoke pass that uses oc",
-      "red_flags": [
-        "SO_STATISTICS and VIDEO_DECODE sizes change from 8 to 16/32 bytes, which alters copy-tracking ranges for existing workloads; the wider span ",
-        "The test re-execs the test binary as a child process with env vars and a fake COM vtable of 70 entries; PC_RESOLVE_QUERY_DATA must stay belo",
-        "VIDEO_DECODE size is hardcoded as 32 instead of size_of of the struct, so it can silently drift from the real layout."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5862,6 +5797,36 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 1014,
+      "title": "Shaders: xcl disasm prints waitcnt counters, hwreg() and sendmsg()",
+      "url": "https://github.com/xcl-dev/xcl/pull/1014",
+      "author": "upipibi",
+      "base": "main",
+      "head_sha": "7cd41d98a519b8b25f0005efdb2094f64ea12ad3",
+      "updated_at": "2026-12-01T04:38:07Z",
+      "goal": false,
+      "gpu_targets": [
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the xcl unit tests for waitcnt, hwreg, sendmsg and depctr disassembly, and check that the llvm-amdgpu comparison test passes. Spot-check a few s_sendmsg and s_waitcnt words against llvm-mc.",
+      "red_flags": [
+        "Diff is truncated mid-expression in llvm_gfx10_waitcnt_hwreg_sendmsg_text, so the shown test body may not compile as submitted.",
+        "sendmsg_text's sys closure wraps Option in a redundant then_some/and_then chain that is hard to verify by reading.",
+        "Unknown hwreg ids fall back to a bare number, and sendmsg falls back to a numeric triple; coverage of these fallbacks is not evident."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 1013,
       "title": "Shaders: xcl disasm prints DS, buffer and flat operands as LLVM",
       "url": "https://github.com/xcl-dev/xcl/pull/1013",
@@ -6417,6 +6382,16 @@
       "checked_by": [
         "moombathepilot",
         "tiagonleal"
+      ]
+    },
+    {
+      "number": 2623,
+      "title": "XGameRuntime: forward every IID of a forwarding class through its own clone (#2399)",
+      "url": "https://github.com/xcl-dev/xcl/pull/2623",
+      "head_sha": "41e715e5d39fc51ecd0c2227efbf232b67686294",
+      "checked_by": [
+        "coolpersonnn",
+        "saintwolf"
       ]
     },
     {
