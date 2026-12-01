@@ -6753,6 +6753,10 @@ pub(crate) fn copy_mapped(dst: *mut u8, src: *const u8, len: usize, title_dst: b
         // The kernel writes the destination: it must not be guarded.
         crate::watch::writing(dst as usize, len);
     }
+    // `VICTORY_PAGES_CPU_QUIET`: what the processor reads here stays off the card for a while.
+    if crate::um::residency::cpu_quiet_on() {
+        crate::um::residency::read_through(src as usize, len);
+    }
     #[cfg(feature = "diagnostics")]
     let moved = crate::clock::Instant::now();
     let whole = read(src, dst, len);
