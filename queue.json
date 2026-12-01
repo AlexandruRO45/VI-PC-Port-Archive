@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T20:32:13Z",
+  "generated_at": "2026-12-01T20:38:20Z",
   "counts": {
     "total_open_scanned": 938,
     "gate_passing_candidates": 507,
@@ -1200,6 +1200,40 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3611,
+      "title": "D3D12.X: an idle allocator's pool state goes before its last Release",
+      "url": "https://github.com/xcl-dev/xcl/pull/3611",
+      "author": "ArtuArtaza",
+      "base": "main",
+      "head_sha": "73a197aa1813b8b813e9bcd8a1fc786b8715ef14",
+      "updated_at": "2026-12-01T20:36:56Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:memory"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "fromthemoonx"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the new an_idle_allocators_books_go_before_its_last_release unit test and the existing release_probe tests. Then smoke-test command allocator create/release cycles, including address reuse across threads, to confirm ",
+      "red_flags": [
+        "before_last runs when the caller held the last reference, but release() can still return non-zero if another thread AddRefs in between. Book",
+        "The ended flag is a Cell captured by a closure in alloc_release, so the cleanup ordering depends on control flow that is hard to verify by i",
+        "Only a mock-based ordering test covers release_with_probe; no test exercises the real alloc_release path or the concurrent AddRef race."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3608,
       "title": "kernelx: keep physical page release local to the page ID",
       "url": "https://github.com/xcl-dev/xcl/pull/3608",
@@ -1336,7 +1370,7 @@
       "author": "CharlyRien",
       "base": "main",
       "head_sha": "44b3dcd0e170f9a3921cc1e6eaa3a3218ba84aaf",
-      "updated_at": "2026-12-01T18:16:47Z",
+      "updated_at": "2026-12-01T20:33:29Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -2800,38 +2834,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 3611,
-      "title": "D3D12.X: an idle allocator's pool state goes before its last Release",
-      "url": "https://github.com/xcl-dev/xcl/pull/3611",
-      "author": "ArtuArtaza",
-      "base": "main",
-      "head_sha": "73a197aa1813b8b813e9bcd8a1fc786b8715ef14",
-      "updated_at": "2026-12-01T20:29:19Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:memory"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the new an_idle_allocators_books_go_before_its_last_release unit test and the existing release_probe tests. Then smoke-test command allocator create/release cycles, including address reuse across threads, to confirm ",
-      "red_flags": [
-        "before_last runs when the caller held the last reference, but release() can still return non-zero if another thread AddRefs in between. Book",
-        "The ended flag is a Cell captured by a closure in alloc_release, so the cleanup ordering depends on control flow that is hard to verify by i",
-        "Only a mock-based ordering test covers release_with_probe; no test exercises the real alloc_release path or the concurrent AddRef race."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 3610,
       "title": "Tests: the Discord mirror tests pass on Windows",
       "url": "https://github.com/xcl-dev/xcl/pull/3610",
@@ -2928,7 +2930,7 @@
       "author": "LANgmas",
       "base": "main",
       "head_sha": "66acb9c27d9065811fa2a7942083e8ffa5d5010f",
-      "updated_at": "2026-12-01T20:01:49Z",
+      "updated_at": "2026-12-01T20:33:46Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
