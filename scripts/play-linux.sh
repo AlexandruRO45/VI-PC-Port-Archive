@@ -13,8 +13,9 @@ set -eu
 usage() {
     echo "usage: $0 /path/to/game_scarlett_master.exe [--series-x]"
     echo
+    echo "LEONIDA_GAME_DIR, LEONIDA_CACHE_DIR and LEONIDA_DATA_DIR place the title's files, the caches and the saves;"
     echo "LEONIDA_RUNTIME, LEONIDA_VKD3D and LEONIDA_WINEPREFIX choose the runtime, the bundled VKD3D-Proton and"
-    echo "the Wine prefix; LEONIDA_CACHE_DIR and LEONIDA_DATA_DIR the caches and saves."
+    echo "the Wine prefix."
 }
 
 if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
