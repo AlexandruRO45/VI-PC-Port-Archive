@@ -997,6 +997,37 @@
       "test_tier": 0,
       "testing_hint": "Confirm the README Memory row renders correctly and that the XCL_HEAP_WINDOWS and XCL_UMA_WINDOWS names and defaults match the current source."
     },
+    "2681:499738640791d2c65e6822fe04d100271f8547b0": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Comment stripping uses a single regex; an unterminated quote in active code could change how later comment markers are matched, and the test",
+        "The Source URL is read from the raw input before stripping, so a commented-out Source line would still be picked up; worth confirming this i"
+      ],
+      "test_tier": 0,
+      "testing_hint": "Run scripts/test_gdk_table_comments.py and confirm commented and block-commented API rows are excluded while active rows and the quoted-slash row remain in the generated table."
+    },
+    "2684:a9d11d6c6f85367c10c77e3b5275987405b50904": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Absolute-path regex does not cover drive-relative (C:foo) or extended (\\\\?\\) paths, which may be resolved incorrectly.",
+        "Test finally block calls Resolve-Path on $fixture, which throws if setup failed before the directory was created.",
+        "Stand-in launcher checks %~2 for the game path; this must match the argument order smoke.ps1 actually passes."
+      ],
+      "test_tier": 0,
+      "testing_hint": "Run scripts/test-smoke-relative-game.tests.ps1 and confirm relative -Game values ('.\\Game With Spaces' and '.') produce the same title hash as the absolute path."
+    },
+    "2685:9915c8b37119f85c370fc25dd02f331b5a743c09": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Comment stripping runs as a global regex pre-pass over the whole source, so it could alter non-table content the tests do not cover.",
+        "Table matching relies on a regex with one level of nested braces; deeper nesting or unusual initializers may not match or may match the wron"
+      ],
+      "test_tier": 0,
+      "testing_hint": "Run scripts/test_tiling_table_spacing.py and confirm generated tiling_tables.rs stays byte-identical across the indented, inline, all-inline, and comment-containing table endings."
+    },
     "2686:568d085d0aa08f83e961addf9e57e84ebe859a9b": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
@@ -1847,6 +1878,20 @@
       ],
       "test_tier": 2,
       "testing_hint": "With XCL_SPARSE_LAZY=1, confirm the builder's build and compaction-copy destinations get video memory and their contents are non-zero when read back. Without the switch, confirm no hooks are installed."
+    },
+    "3536:373e22e122523403027f05ccba7ad27506d3dec5": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated; the D3DCompile cs_5_0 fallback path and the GPU tests are not visible for review",
+        "Narrowing the INDIRECT_ARGUMENT barrier relies on a driver-specific hoisting claim that needs verification and may affect other restore_indi",
+        "Commit message in the description is cut off mid-sentence at the pso.rs entry"
+      ],
+      "test_tier": 3,
+      "testing_hint": "Confirm the guard compiles via DXC (no 'does not compile' log line), split-chain ExecuteIndirect runs with checked counts, and the world load completes on both RADV and NVIDIA without barrier or hang regressions."
     },
     "3540:3ef4593deff1d8484c763040b75416143d70cb59": {
       "gpu_targets": [
