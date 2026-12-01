@@ -1207,6 +1207,20 @@
       "test_tier": 1,
       "testing_hint": "Launch the launcher from a directory other than the data root with a relative XCL_DATA_ROOT, then confirm boot.json stores an absolute data_dir and the host reaches guest start."
     },
+    "3089:a9aa32db588abd94983482346bc2d06b44d46acf": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Draws and clears into the R24G8 depth plane do not reach the twin, so the twin can go stale relative to the plane.",
+        "The twin is drawn by a separate SV_Depth pass before DSV binds, which adds state-dependent ordering that needs to be verified.",
+        "The 16-bit (R16) versus 32-bit (R32) twin format choice is a lossy conversion path and needs precision checks."
+      ],
+      "test_tier": 3,
+      "testing_hint": "With XCL_DEPTH_UAV_TWIN_R24=1, confirm a compute-written R24G8 depth plane is drawn into the DSV before EQUAL-tested draws. With the switch off, confirm the UAV stays a null view."
+    },
     "3101:01c2a85a834169218466f27acf3477c365f1b0f2": {
       "gpu_targets": [
         "nvidia",
