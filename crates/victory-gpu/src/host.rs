@@ -2625,15 +2625,17 @@ void main(uint3 id : SV_GroupID, uint thread : SV_GroupIndex) {
         h = (h ^ parts[i]) * uint4(0x01000193u, 0x9E3779B1u, 0x85EBCA77u, 0xC2B2AE3Du);
         h = h.yzwx ^ (h >> 15);
     }
+    uint base = piece * 16u;
     if (compare != 0u) {
         // The flag, and above it 31 bits of the hash (`torn`).
         uint folded = h.x ^ (h.y * 3u) ^ (h.z * 5u) ^ (h.w * 7u);
-        differs.Store(out_at + id.x * 4u, (folded << 1u) | (any(h != hashes.Load4(piece * 16u)) ? 1u : 0u));
+        uint4 prev = uint4(hashes.Load(base), hashes.Load(base + 4u), hashes.Load(base + 8u), hashes.Load(base + 12u));
+        differs.Store(out_at + id.x * 4u, (folded << 1u) | (any(h != prev) ? 1u : 0u));
         // With the copy-back on its own thread: the next compare of the
         // piece finds what is written from here on.
-        if (compare == 2u) hashes.Store4(piece * 16u, h);
+        if (compare == 2u) hashes.Store4(base, h);
     } else {
-        hashes.Store4(piece * 16u, h);
+        hashes.Store4(base, h);
     }
 }
 "#;
@@ -2735,12 +2737,14 @@ void main(uint3 id : SV_GroupID, uint thread : SV_GroupIndex) {
         h = (h ^ parts[i]) * uint4(0x01000193u, 0x9E3779B1u, 0x85EBCA77u, 0xC2B2AE3Du);
         h = h.yzwx ^ (h >> 15);
     }
+    uint base = piece * 16u;
     if (compare != 0u) {
         uint folded = h.x ^ (h.y * 3u) ^ (h.z * 5u) ^ (h.w * 7u);
-        differs.Store(out_at, (folded << 1u) | (any(h != hashes.Load4(piece * 16u)) ? 1u : 0u));
-        if (compare == 2u) hashes.Store4(piece * 16u, h);
+        uint4 prev = uint4(hashes.Load(base), hashes.Load(base + 4u), hashes.Load(base + 8u), hashes.Load(base + 12u));
+        differs.Store(out_at, (folded << 1u) | (any(h != prev) ? 1u : 0u));
+        if (compare == 2u) hashes.Store4(base, h);
     } else {
-        hashes.Store4(piece * 16u, h);
+        hashes.Store4(base, h);
     }
 }
 "#;
