@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T09:52:02Z",
+  "generated_at": "2026-12-01T09:56:59Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 525,
     "needing_tests": 164,
     "ready_to_merge": 35,
     "llm_cached": 164,
-    "llm_calls_this_run": 2
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -1316,7 +1316,7 @@
       "author": "tiagonleal",
       "base": "main",
       "head_sha": "f4f2bff7e828e486f45ec2eb4823a342d3b2ac08",
-      "updated_at": "2026-12-01T09:33:39Z",
+      "updated_at": "2026-12-01T09:55:03Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -1504,6 +1504,39 @@
         "Diff is truncated; the readback and error-count assertions in the new test cannot be fully verified from the visible text.",
         "Test runs only on WARP and silently returns via skip_test when the debug layer, SM 6.6, or GPU-based validation is unavailable, which can hi",
         "Reordering null_window_views after fill_nulls changes descriptor initialization order; hardware paths using the window views are not exercis"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3317,
+      "title": "D3D12.X: keep the first indirect scaling pipeline per device",
+      "url": "https://github.com/xcl-dev/xcl/pull/3317",
+      "author": "KDenKC",
+      "base": "main",
+      "head_sha": "d848cc4c66905558fa33d017b93d393a1b920d94",
+      "updated_at": "2026-12-01T09:51:45Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Foniass"
+      ],
+      "disagrees": false,
+      "testing_hint": "Confirm concurrent first use of two-pass ExecuteIndirect scaling returns one shared pipeline pair to all callers. Run gpu_scale_indirect_pipeline_keeps_first_pair, noting whether it skipped for missing device or DXC.",
+      "red_flags": [
+        "Test is sequential and nested, not a real multi-thread race, despite the summary's framing",
+        "Cache miss races now compile and create duplicate compute PSOs, with the losing pair dropped",
+        "Test builds real GPU pipelines and skips silently without a device or DXC, so it may not run in CI"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -2225,7 +2258,7 @@
       "author": "lucsoft",
       "base": "main",
       "head_sha": "69700342ee0b67429a4dbdb771cffa5d708bfde6",
-      "updated_at": "2026-12-01T09:48:09Z",
+      "updated_at": "2026-12-01T09:54:11Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -2536,7 +2569,7 @@
       "author": "rafaelfalcao11",
       "base": "main",
       "head_sha": "c55e582919bfeda195dcf3137771da39b01c9051",
-      "updated_at": "2026-12-01T08:49:16Z",
+      "updated_at": "2026-12-01T09:55:19Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -2551,37 +2584,6 @@
       "disagrees": false,
       "testing_hint": "Confirm CONTRIBUTING.md renders with the new bullet in the Licence and provenance list, and that the PR template shows the new unchecked checkbox above 'What is in it' with placeholders intact.",
       "red_flags": [],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3317,
-      "title": "D3D12.X: keep the first indirect scaling pipeline per device",
-      "url": "https://github.com/xcl-dev/xcl/pull/3317",
-      "author": "KDenKC",
-      "base": "main",
-      "head_sha": "d848cc4c66905558fa33d017b93d393a1b920d94",
-      "updated_at": "2026-12-01T09:48:54Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Confirm concurrent first use of two-pass ExecuteIndirect scaling returns one shared pipeline pair to all callers. Run gpu_scale_indirect_pipeline_keeps_first_pair, noting whether it skipped for missing device or DXC.",
-      "red_flags": [
-        "Test is sequential and nested, not a real multi-thread race, despite the summary's framing",
-        "Cache miss races now compile and create duplicate compute PSOs, with the losing pair dropped",
-        "Test builds real GPU pipelines and skips silently without a device or DXC, so it may not run in CI"
-      ],
       "triaged_by": "claude-haiku-5-5"
     },
     {
@@ -4672,7 +4674,7 @@
       "author": "Longno242",
       "base": "main",
       "head_sha": "8b57a0daf1f78cd20c7478db53c65336191de540",
-      "updated_at": "2026-12-01T09:39:00Z",
+      "updated_at": "2026-12-01T09:51:49Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
