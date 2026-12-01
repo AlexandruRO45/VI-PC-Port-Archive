@@ -1803,3 +1803,20 @@ container 19).
   818, 820 and 821 s.
 - Left: the `ite` itself (`masks_in_order`, `paths`, `finish`: 232 s), lowering of the compute programs (167 s) and
   `spill::build` (98 s).
+
+## Table constant buffers filled once per list (2026-12-01)
+
+RTX 3080 10 GB, driver 32.0.16.2140, Series S settings, standing in the world (from #2850).
+
+- **A table that holds a constant buffer view is made afresh on every draw, and each such view got a scratch piece and a
+  fill of its own at submission.** A diagnostics count (`constants_line`, the frame meter's lines): 11,578 fills a frame
+  (5.8 MB), of which 3,327 (28.8 %, 1.6 MB) were the first of their bytes in their list; the others copied bytes the same
+  list had already filled, with no write of title memory between.
+- **`LEONIDA_CONSTANTS_ONCE`** (`HostList::constants`, on by default): the same (source, bytes) asked again before the list
+  next writes title memory gets the first fill's memory, and its slot joins that fill (`FillTo::Slots`: with
+  `LEONIDA_CARD_STEPS=2` the card re-points every slot of a fill it takes). Switched every 20 s in one run, 13 pairs of
+  phases: the lists' steps on the submitting thread -0.99 ms a frame (+-0.07), its copies and fills -0.85 (+-0.02), the
+  card idle behind it -0.77, the frame's median -0.39 ms (+-0.14); the card's busy time the same (30.5 ms).
+- Independent check on RTX 5070 12 GB, driver 621.40, Windows 10 22H2, Series S settings, `-NoFrameGen`, switched every
+  20 s in one run (4 valid pairs, 0 errors / 0 device lost): `copies_fills_ms` -0.659 +- 0.053 ms, `steps_ms` -0.475
+  +- 0.159 ms, `card_steps_ms` -0.165 +- 0.012 ms, whole-frame median -0.175 +- 0.411 ms (no clear difference).
