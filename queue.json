@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T10:00:59Z",
+  "generated_at": "2026-12-01T10:02:39Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 526,
@@ -1574,6 +1574,39 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3281,
+      "title": "D3D12.X: XCL_PAIR_PAGES=1 caps a texture in a live one's memory to its pages",
+      "url": "https://github.com/xcl-dev/xcl/pull/3281",
+      "author": "Pipodi",
+      "base": "main",
+      "head_sha": "b0192a8546b3e5e26d7372ffa296c18cca9c8fd7",
+      "updated_at": "2026-12-01T09:47:49Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:memory"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Foniass"
+      ],
+      "disagrees": false,
+      "testing_hint": "With XCL_PAIR_PAGES=1, confirm a sampled R9G9B9E5 view placed over a GPU-written R32_UINT target still reads its data after the neighbouring texture is placed. With the switch off, confirm behaviour matches main.",
+      "red_flags": [
+        "The changed-files list includes vram.rs, but the shown diff omits it, so pair_capped_bytes and the place_on_pages cap cannot be reviewed.",
+        "current() takes the REGISTRY lock and must not run while vram's PAGES lock is held; this ordering is stated in comments, not enforced."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3252,
       "title": "Recompiler: export SV_Coverage from exp mrtz in direct DXIL pixel shaders",
       "url": "https://github.com/xcl-dev/xcl/pull/3252",
@@ -1936,7 +1969,7 @@
       "author": "joeypercia",
       "base": "main",
       "head_sha": "6acae83ad18727740cfbf2602ce0a10fbc3d8d73",
-      "updated_at": "2026-12-01T09:38:55Z",
+      "updated_at": "2026-12-01T10:00:01Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -1970,7 +2003,7 @@
       "author": "NWProgramming00",
       "base": "main",
       "head_sha": "f3f292295195d96f3e245733562145cf4a7b2475",
-      "updated_at": "2026-12-01T09:38:55Z",
+      "updated_at": "2026-12-01T10:00:03Z",
       "goal": false,
       "gpu_targets": [
         "amd"
@@ -2002,7 +2035,7 @@
       "author": "Decodere",
       "base": "main",
       "head_sha": "5ea738c9377b677733621fa33e85f11f386b962c",
-      "updated_at": "2026-12-01T09:39:04Z",
+      "updated_at": "2026-12-01T10:00:17Z",
       "goal": false,
       "gpu_targets": [
         "amd"
@@ -2057,7 +2090,7 @@
       "author": "b3IKK",
       "base": "main",
       "head_sha": "47e5ef07a33420099a17ff4bec0c240228ac2412",
-      "updated_at": "2026-12-01T09:39:02Z",
+      "updated_at": "2026-12-01T10:00:12Z",
       "goal": false,
       "gpu_targets": [
         "amd"
@@ -2239,7 +2272,7 @@
       "author": "Longno242",
       "base": "main",
       "head_sha": "c3aa9bdf81c584411922271b58a6db7e8786de37",
-      "updated_at": "2026-12-01T09:38:59Z",
+      "updated_at": "2026-12-01T10:00:05Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -2298,7 +2331,7 @@
       "author": "Longno242",
       "base": "main",
       "head_sha": "8b57a0daf1f78cd20c7478db53c65336191de540",
-      "updated_at": "2026-12-01T09:51:49Z",
+      "updated_at": "2026-12-01T09:59:56Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -2356,7 +2389,7 @@
       "author": "n-romanovich",
       "base": "main",
       "head_sha": "c371d6ec529be7423c8c0c5769655bc99e3fb674",
-      "updated_at": "2026-12-01T09:39:00Z",
+      "updated_at": "2026-12-01T10:00:08Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -2832,37 +2865,6 @@
         "Diff is truncated mid-hunk in title_textures.rs (ends at link_src call), so the full change cannot be reviewed",
         "Stacked on unmerged #3281; the base dependency and the related-issue reference are incomplete",
         "Opt-in switch changes placement for every qualifying UAV texture, not only the reported case; wide blast radius"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3281,
-      "title": "D3D12.X: XCL_PAIR_PAGES=1 caps a texture in a live one's memory to its pages",
-      "url": "https://github.com/xcl-dev/xcl/pull/3281",
-      "author": "Pipodi",
-      "base": "main",
-      "head_sha": "b0192a8546b3e5e26d7372ffa296c18cca9c8fd7",
-      "updated_at": "2026-12-01T09:47:49Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:memory"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "With XCL_PAIR_PAGES=1, confirm a sampled R9G9B9E5 view placed over a GPU-written R32_UINT target still reads its data after the neighbouring texture is placed. With the switch off, confirm behaviour matches main.",
-      "red_flags": [
-        "The changed-files list includes vram.rs, but the shown diff omits it, so pair_capped_bytes and the place_on_pages cap cannot be reviewed.",
-        "current() takes the REGISTRY lock and must not run while vram's PAGES lock is held; this ordering is stated in comments, not enforced."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
