@@ -1454,6 +1454,20 @@
       "test_tier": 3,
       "testing_hint": "Confirm that CreateSampler writes non-zero S# words 0..2 and w[3][31:30] matching the D3D12 desc, and that explicit-LOD gather4 sampling honors address mode, MinLOD/MaxLOD, and border colour. Run the new round-trip and W"
     },
+    "3249:6e0a36afda5cdca079b97c01d7a625f31ff497d2": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Early return skips the existing detail_span and api_cost timing for sentinel calls, so profiling counts will differ for this path.",
+        "Test wraps COM pointers with transmute_copy without AddRef; ownership and lifetime of these copies should be checked.",
+        "The 'crashes before the fix' claim is not verifiable from the diff alone; confirm the test actually fails on the prior code."
+      ],
+      "test_tier": 2,
+      "testing_hint": "Run the new WARP child-process test and confirm the render target keeps its color after the u32::MAX/null sentinel clear. Also confirm a normal ClearRenderTargetView with a valid rect array still clears."
+    },
     "3252:638368431945303a576a8eea067f21767aa630f3": {
       "gpu_targets": [
         "nvidia",

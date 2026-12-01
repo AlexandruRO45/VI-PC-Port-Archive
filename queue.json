@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T18:31:21Z",
+  "generated_at": "2026-12-01T18:32:58Z",
   "counts": {
     "total_open_scanned": 940,
     "gate_passing_candidates": 504,
-    "needing_tests": 174,
-    "ready_to_merge": 46,
-    "llm_cached": 174,
-    "llm_calls_this_run": 0
+    "needing_tests": 175,
+    "ready_to_merge": 45,
+    "llm_cached": 175,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -3264,6 +3264,37 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3249,
+      "title": "D3D12.X: ignore console DCC-only ClearRenderTargetView sentinel",
+      "url": "https://github.com/xcl-dev/xcl/pull/3249",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "6e0a36afda5cdca079b97c01d7a625f31ff497d2",
+      "updated_at": "2026-12-01T18:30:08Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the new WARP child-process test and confirm the render target keeps its color after the u32::MAX/null sentinel clear. Also confirm a normal ClearRenderTargetView with a valid rect array still clears.",
+      "red_flags": [
+        "Early return skips the existing detail_span and api_cost timing for sentinel calls, so profiling counts will differ for this path.",
+        "Test wraps COM pointers with transmute_copy without AddRef; ownership and lifetime of these copies should be checked.",
+        "The 'crashes before the fix' claim is not verifiable from the diff alone; confirm the test actually fails on the prior code."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3245,
       "title": "HLE/Bink: neutralize skipped movie frame buffers to YUV black",
       "url": "https://github.com/xcl-dev/xcl/pull/3245",
@@ -5643,16 +5674,6 @@
       "head_sha": "dbdc480262a0c12df0e9e0598bb8759fc1f79a08",
       "checked_by": [
         "Pipodi",
-        "saintwolf"
-      ]
-    },
-    {
-      "number": 2127,
-      "title": "Shaders: under Wine, at most 4 DXC compile threads by default",
-      "url": "https://github.com/xcl-dev/xcl/pull/2127",
-      "head_sha": "0e84e7406356f8b7d6d60021a81d014a7c77d06b",
-      "checked_by": [
-        "BBareth",
         "saintwolf"
       ]
     },
