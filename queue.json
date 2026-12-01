@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T07:13:12Z",
+  "generated_at": "2026-12-01T07:17:52Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 531,
-    "needing_tests": 172,
-    "ready_to_merge": 39,
-    "llm_cached": 172,
-    "llm_calls_this_run": 0
+    "gate_passing_candidates": 530,
+    "needing_tests": 175,
+    "ready_to_merge": 38,
+    "llm_cached": 175,
+    "llm_calls_this_run": 3
   },
   "items": [
     {
@@ -18,7 +18,7 @@
       "author": "philip-roy-jones",
       "base": "main",
       "head_sha": "ba5a1207830b11a9ae2a79c58a1d84f958ab3c11",
-      "updated_at": "2026-11-30T15:31:01Z",
+      "updated_at": "2026-12-01T07:14:04Z",
       "goal": true,
       "gpu_targets": [
         "nvidia",
@@ -209,6 +209,68 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 2018,
+      "title": "Recompiler: XCL_COMPACT_NEST=auto nests programs of 512 cases or more",
+      "url": "https://github.com/xcl-dev/xcl/pull/2018",
+      "author": "Pipodi",
+      "base": "main",
+      "head_sha": "5c14a4aa1c4d6ffc4581f29d5f73bd0bc78d669e",
+      "updated_at": "2026-12-01T07:12:11Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:recompiler",
+        "area:shaders"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify that shaders with 512 or more dispatch cases build and match flat output under XCL_COMPACT_NEST=auto, and that the warm-settings key changes with XCL_COMPACT_NEST and XCL_COMPACT_CS. Check build times on both NVID",
+      "red_flags": [
+        "Diff is truncated mid-function (resolve_nest), so the full nesting logic and its tests cannot be reviewed",
+        "Description says RADV builds of ~700-case programs were up to 28% slower nested, yet auto threshold is 512 on all GPUs",
+        "Stacked rebase history with multiple conflict resolutions across build.rs, pso.rs and shaders.rs warm-settings key"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2010,
+      "title": "Scripts: smoke block v2 adds draws, video memory and pipeline counters",
+      "url": "https://github.com/xcl-dev/xcl/pull/2010",
+      "author": "brandostrong",
+      "base": "main",
+      "head_sha": "d30e9a969c20e39a57ba03dbeab176a3ad5718c4",
+      "updated_at": "2026-12-01T07:11:54Z",
+      "goal": true,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:docs-ci",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run smoke.ps1 on a real build and confirm the v2 block has the draws, video memory, and pipeline lines, with n/a where the log or report.json lacks them. Confirm pr_check.py still parses pasted v1 blocks.",
+      "red_flags": [
+        "When report.json is absent, 'refused pipelines' prints 0 instead of n/a, contrary to the stated behavior.",
+        "Video memory line prints 'n/a MB local, n/a MB non-local' when the log has no match, because the unit suffix is appended unconditionally.",
+        "The draws regex matches an 'activity (2 s)' log format that the diff does not show being emitted; verify it matches the actual log line."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 1752,
       "title": "D3D12.X: a new kind of translation error is logged after the first 40",
       "url": "https://github.com/xcl-dev/xcl/pull/1752",
@@ -332,6 +394,41 @@
         "uma_bytes signature changed from borrowed slice to Vec<u8>; callers outside this diff may not compile or may gain a per-call copy",
         "Every texture read now allocates and copies via ReadProcessMemory, which may add significant overhead on hot paths",
         "Test relies on a fixed sparse offset (base + 1<<32) assumed to be unmapped, which may depend on reservation layout"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3504,
+      "title": "Recompiler/D3D12.X: rebase #2353 (multi-wave/LDS dispatch chains) and split two-pass mesh producers",
+      "url": "https://github.com/xcl-dev/xcl/pull/3504",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "dac937862be3b5083765e05cef5719607e02bdcf",
+      "updated_at": "2026-12-01T07:16:18Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci",
+        "area:recompiler"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 1,
+      "checked_by": [
+        "brainhay5"
+      ],
+      "disagrees": true,
+      "testing_hint": "Verify compute dispatches with native wave32 and emulated wave64 group sizes, including guest-LDS and spin-exchange timeout cases, and that two-pass mesh producers render identically to the unsplit path.",
+      "red_flags": [
+        "Removes the guard that kept split wave64 programs with Spin partners whole; they now become dispatch chains, a behavior change",
+        "Barrier under lds_top_word && lds is now conditional; a missing sync on other paths could cause races in cross-piece exchanges",
+        "Diff is truncated before the split.rs and d3d12x changes, so the early-exit-safe barrier logic cannot be fully reviewed"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -474,7 +571,7 @@
       "author": "Decodere",
       "base": "main",
       "head_sha": "b591ccc73547b072cdf854ebf8e56dfdb0d58b1d",
-      "updated_at": "2026-11-30T22:29:11Z",
+      "updated_at": "2026-12-01T07:14:36Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -5525,16 +5622,6 @@
       "checked_by": [
         "BBareth",
         "brainhay5"
-      ]
-    },
-    {
-      "number": 3281,
-      "title": "D3D12.X: XCL_PAIR_PAGES=1 caps a texture in a live one's memory to its pages",
-      "url": "https://github.com/xcl-dev/xcl/pull/3281",
-      "head_sha": "ddd5c6ca38d13495dfbe80d49f9f410edd35ad69",
-      "checked_by": [
-        "BBareth",
-        "saintwolf"
       ]
     },
     {
