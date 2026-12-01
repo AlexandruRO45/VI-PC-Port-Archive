@@ -629,6 +629,20 @@
       "test_tier": 1,
       "testing_hint": "Run the xcl xaudio2 unit tests, especially get_state_context_survives_buffer_end and ended_token_is_not_reused_by_a_later_buffer. Confirm GetState returns the title's context for a buffer that has just ended."
     },
+    "2417:6908ee6d6208b86e573187209c2ba719bd6ed751": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated; late_release.rs and pso_async.rs changes cannot be fully reviewed.",
+        "record_generation was removed from PreparedNativePipeline; confirm no remaining call sites.",
+        "Fallback COM references via retain_com must be released on every reset and retirement path to avoid leaks."
+      ],
+      "test_tier": 3,
+      "testing_hint": "Exercise async PSO fallback binds, command-list reset, and pso_release under XCL_LATE_RELEASE both 0 and 1, checking for use-after-release and stale bind resolution. Confirm rendering output matches main across these pat"
+    },
     "2426:f607b7803f5b1c28a89a8192ff5347a1f03ba956": {
       "gpu_targets": [
         "nvidia",

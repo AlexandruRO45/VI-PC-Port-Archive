@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T18:10:18Z",
+  "generated_at": "2026-12-01T18:18:32Z",
   "counts": {
     "total_open_scanned": 940,
-    "gate_passing_candidates": 502,
-    "needing_tests": 173,
+    "gate_passing_candidates": 503,
+    "needing_tests": 174,
     "ready_to_merge": 45,
-    "llm_cached": 173,
-    "llm_calls_this_run": 0
+    "llm_cached": 174,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -451,7 +451,7 @@
       "author": "fixgep",
       "base": "main",
       "head_sha": "c760cbb52c49096ab8f0e868e64d03961946dd4d",
-      "updated_at": "2026-12-01T16:17:19Z",
+      "updated_at": "2026-12-01T18:16:57Z",
       "goal": true,
       "gpu_targets": [
         "nvidia",
@@ -1159,6 +1159,41 @@
         "In the Clwb arm, `&code[..2]` references a `code` binding that is no longer defined in that scope; this may not compile.",
         "The concurrent test accepts either Rip outcome for every thread, so it does not check that the patching thread and the stale-fault thread go",
         "Patch range is limited to 2..=129 bytes; sites outside it silently keep the fault-and-emulate path, and only the 2-byte boundary case is tes"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3584,
+      "title": "Recompiler: float16 params reach the PS as the floats of their halves",
+      "url": "https://github.com/xcl-dev/xcl/pull/3584",
+      "author": "CharlyRien",
+      "base": "main",
+      "head_sha": "44b3dcd0e170f9a3921cc1e6eaa3a3218ba84aaf",
+      "updated_at": "2026-12-01T18:16:47Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "fromthemoonx"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the float16 packed-attribute tests with DXC present, confirming each half interpolates per component across all VS/PS stage pairings. Check that flag-1 and flag-3 params land in the right dwords and that no 'nointerp",
+      "red_flags": [
+        "Commit 27332a4e is a port of code from an external GPL-3.0 fork; confirm license compatibility and provenance before merge.",
+        "Diff is truncated and the last commit message is cut off, so the full change and the 44b3dcd0 behavior could not be fully reviewed.",
+        "The f16 test depends on DXC and a working draw path, and returns early (passing silently) when either is unavailable, so coverage may be ski"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -2736,39 +2771,6 @@
       "red_flags": [
         "Per-component to_lowercase uses full Unicode lowercasing (e.g. \u0130 expands to two code points), which may not match NTFS simple case-folding; ",
         "Case-insensitive matching splits root_lc on '\\' without handling empty components, so roots with repeated separators may behave unexpectedly"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3584,
-      "title": "Recompiler: float16 params reach the PS as the floats of their halves",
-      "url": "https://github.com/xcl-dev/xcl/pull/3584",
-      "author": "CharlyRien",
-      "base": "main",
-      "head_sha": "44b3dcd0e170f9a3921cc1e6eaa3a3218ba84aaf",
-      "updated_at": "2026-12-01T18:08:33Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12",
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the float16 packed-attribute tests with DXC present, confirming each half interpolates per component across all VS/PS stage pairings. Check that flag-1 and flag-3 params land in the right dwords and that no 'nointerp",
-      "red_flags": [
-        "Commit 27332a4e is a port of code from an external GPL-3.0 fork; confirm license compatibility and provenance before merge.",
-        "Diff is truncated and the last commit message is cut off, so the full change and the 44b3dcd0 behavior could not be fully reviewed.",
-        "The f16 test depends on DXC and a working draw path, and returns early (passing silently) when either is unavailable, so coverage may be ski"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -4615,6 +4617,38 @@
         "Test duration depends on the OnceLock timeout from XCL_GPU_WAIT_TIMEOUT_MS; a large override makes it wait up to timeout+15 s.",
         "Relies on process-wide state (SYNC_GRAPH, present::QUEUES, fence_x test hooks) that other tests can touch, so parallel runs may interfere.",
         "The 300 ms hold check and the 'at least one' submission comment are timing-sensitive and may be flaky on loaded machines."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2417,
+      "title": "D3D12.X: retain resolved async pipelines until reset and retirement",
+      "url": "https://github.com/xcl-dev/xcl/pull/2417",
+      "author": "fixgep",
+      "base": "main",
+      "head_sha": "6908ee6d6208b86e573187209c2ba719bd6ed751",
+      "updated_at": "2026-12-01T18:05:59Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:shaders"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Exercise async PSO fallback binds, command-list reset, and pso_release under XCL_LATE_RELEASE both 0 and 1, checking for use-after-release and stale bind resolution. Confirm rendering output matches main across these pat",
+      "red_flags": [
+        "Diff is truncated; late_release.rs and pso_async.rs changes cannot be fully reviewed.",
+        "record_generation was removed from PreparedNativePipeline; confirm no remaining call sites.",
+        "Fallback COM references via retain_com must be released on every reset and retirement path to avoid leaks."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
