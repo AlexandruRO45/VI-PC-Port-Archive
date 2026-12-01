@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T09:30:42Z",
+  "generated_at": "2026-12-01T09:32:13Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 528,
-    "needing_tests": 163,
+    "gate_passing_candidates": 527,
+    "needing_tests": 162,
     "ready_to_merge": 35,
-    "llm_cached": 163,
-    "llm_calls_this_run": 1
+    "llm_cached": 162,
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -2218,38 +2218,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 3536,
-      "title": "D3D12.X: compile the indirect guard with DXC, and guard split chains",
-      "url": "https://github.com/xcl-dev/xcl/pull/3536",
-      "author": "lucsoft",
-      "base": "main",
-      "head_sha": "373e22e122523403027f05ccba7ad27506d3dec5",
-      "updated_at": "2026-12-01T08:33:01Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12",
-        "area:recompiler"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Confirm the guard compiles via DXC (no 'does not compile' log line), split-chain ExecuteIndirect runs with checked counts, and the world load completes on both RADV and NVIDIA without barrier or hang regressions.",
-      "red_flags": [
-        "Diff is truncated; the D3DCompile cs_5_0 fallback path and the GPU tests are not visible for review",
-        "Narrowing the INDIRECT_ARGUMENT barrier relies on a driver-specific hoisting claim that needs verification and may affect other restore_indi",
-        "Commit message in the description is cut off mid-sentence at the pso.rs entry"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 3483,
       "title": "D3D12.X: log what title texture uploads were for every 1024 submits",
       "url": "https://github.com/xcl-dev/xcl/pull/3483",
@@ -2743,7 +2711,7 @@
       "author": "thehollowedone",
       "base": "main",
       "head_sha": "01c2a85a834169218466f27acf3477c365f1b0f2",
-      "updated_at": "2026-11-30T22:35:05Z",
+      "updated_at": "2026-12-01T09:30:21Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",

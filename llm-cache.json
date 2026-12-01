@@ -1776,20 +1776,6 @@
       "test_tier": 2,
       "testing_hint": "With XCL_SPARSE_LAZY=1, confirm the builder's build and compaction-copy destinations get video memory and their contents are non-zero when read back. Without the switch, confirm no hooks are installed."
     },
-    "3536:373e22e122523403027f05ccba7ad27506d3dec5": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Diff is truncated; the D3DCompile cs_5_0 fallback path and the GPU tests are not visible for review",
-        "Narrowing the INDIRECT_ARGUMENT barrier relies on a driver-specific hoisting claim that needs verification and may affect other restore_indi",
-        "Commit message in the description is cut off mid-sentence at the pso.rs entry"
-      ],
-      "test_tier": 3,
-      "testing_hint": "Confirm the guard compiles via DXC (no 'does not compile' log line), split-chain ExecuteIndirect runs with checked counts, and the world load completes on both RADV and NVIDIA without barrier or hang regressions."
-    },
     "3540:3ef4593deff1d8484c763040b75416143d70cb59": {
       "gpu_targets": [
         "nvidia"
