@@ -268,20 +268,6 @@
       "test_tier": 2,
       "testing_hint": "Verify that a busy copy scratch is retired into the released list and replaced when budget allows, that cache bytes are reclaimed after fence completion, and that over-budget requests fall back in place."
     },
-    "1428:7b842ccec22282ad89eb7e5c3364c28d6fb36717": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "runner.rs passes None for the fold argument, so the new folded path in record_indirect_slicer is not reached from the chain dispatch shown",
-        "Slicer root signature changed from 2 to 4 constants plus a new UAV(u1); every other caller of INDIRECT_SLICER must match the layout",
-        "FOLD_GROUPS_HLSL doc comment on the 'left' output is garbled and does not clearly state the bound semantics"
-      ],
-      "test_tier": 3,
-      "testing_hint": "With XCL_CLAMP_INDIRECT=1, check that a split program's Dispatch-only ExecuteIndirect of 72512x1x1 runs all groups, and that output is unchanged with the switch off. Also check a wave-local remap in Y."
-    },
     "1448:51f9a05ab846e2a0888295aa58c0b35c2a719ae0": {
       "gpu_targets": [
         "nvidia",
@@ -1271,6 +1257,20 @@
       ],
       "test_tier": 1,
       "testing_hint": "Run the launcher with a relative XCL_DATA_ROOT from a directory other than the game folder. Confirm boot.json stores an absolute data_dir and the host starts past configuration loading."
+    },
+    "3089:8de5808d8e4f251e84893341a25c6bc47233f116": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Pass drawn via SV_Depth before DSV bind depends on state tracking (STATE_UNKNOWN fallbacks); stale or missed passes could silently corrupt d",
+        "New Dsv and Object fields added with lock-protected passes/drawn_at; lifetime and release ordering of pass heaps needs review",
+        "Diff truncated; remaining changes to list_x.rs and real.rs not fully reviewable"
+      ],
+      "test_tier": 3,
+      "testing_hint": "With XCL_DEPTH_UAV_TWIN_R24=1, verify a title's compute-written R24G8 depth plane is read correctly by EQUAL depth tests after a DSV bind, and that the default (switch off) still yields null UAV views."
     },
     "3101:01c2a85a834169218466f27acf3477c365f1b0f2": {
       "gpu_targets": [

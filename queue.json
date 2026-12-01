@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T00:01:42Z",
+  "generated_at": "2026-12-01T00:03:46Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 537,
+    "gate_passing_candidates": 538,
     "needing_tests": 209,
     "ready_to_merge": 32,
     "llm_cached": 209,
-    "llm_calls_this_run": 0
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -365,39 +365,6 @@
         "Stacked on unmerged #1316 with rebased commits; the diff against main is over 800 lines and hard to review in isolation",
         "Compact table size limit (8192 words) is justified by one driver's observed E_OUTOFMEMORY, so it may not generalize across GPUs",
         "Description is truncated mid-sentence and the diff is cut off, so the full translate_as and backend changes could not be reviewed"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1428,
-      "title": "D3D12.X: a folded indirect dispatch of a split program runs all its groups",
-      "url": "https://github.com/xcl-dev/xcl/pull/1428",
-      "author": "lukastaro",
-      "base": "main",
-      "head_sha": "7b842ccec22282ad89eb7e5c3364c28d6fb36717",
-      "updated_at": "2026-11-30T23:52:17Z",
-      "goal": true,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12",
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "With XCL_CLAMP_INDIRECT=1, check that a split program's Dispatch-only ExecuteIndirect of 72512x1x1 runs all groups, and that output is unchanged with the switch off. Also check a wave-local remap in Y.",
-      "red_flags": [
-        "runner.rs passes None for the fold argument, so the new folded path in record_indirect_slicer is not reached from the chain dispatch shown",
-        "Slicer root signature changed from 2 to 4 constants plus a new UAV(u1); every other caller of INDIRECT_SLICER must match the layout",
-        "FOLD_GROUPS_HLSL doc comment on the 'left' output is garbled and does not clearly state the bound semantics"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -3899,6 +3866,37 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3089,
+      "title": "D3D12.X: the depth plane of an R24G8 buffer has a twin, drawn into the plane before its DSV is bound",
+      "url": "https://github.com/xcl-dev/xcl/pull/3089",
+      "author": "imnicho",
+      "base": "main",
+      "head_sha": "8de5808d8e4f251e84893341a25c6bc47233f116",
+      "updated_at": "2026-11-30T23:55:04Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "With XCL_DEPTH_UAV_TWIN_R24=1, verify a title's compute-written R24G8 depth plane is read correctly by EQUAL depth tests after a DSV bind, and that the default (switch off) still yields null UAV views.",
+      "red_flags": [
+        "Pass drawn via SV_Depth before DSV bind depends on state tracking (STATE_UNKNOWN fallbacks); stale or missed passes could silently corrupt d",
+        "New Dsv and Object fields added with lock-protected passes/drawn_at; lifetime and release ordering of pass heaps needs review",
+        "Diff truncated; remaining changes to list_x.rs and real.rs not fully reviewable"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3083,
       "title": "Launcher: resolve relative XCL_DATA_ROOT before starting the host",
       "url": "https://github.com/xcl-dev/xcl/pull/3083",
@@ -3966,7 +3964,7 @@
       "author": "Raul-Paiva",
       "base": "main",
       "head_sha": "0364b388c60719f24e9043321f2c162e87a4ef5d",
-      "updated_at": "2026-11-30T21:50:33Z",
+      "updated_at": "2026-12-01T00:00:41Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
