@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T13:40:56Z",
+  "generated_at": "2026-12-01T13:42:34Z",
   "counts": {
     "total_open_scanned": 951,
     "gate_passing_candidates": 502,
@@ -216,7 +216,7 @@
       "author": "hajduzsolt",
       "base": "main",
       "head_sha": "7124a95392e1a6b99db7b3fc5763d1269606c5f3",
-      "updated_at": "2026-12-01T13:39:18Z",
+      "updated_at": "2026-12-01T13:39:32Z",
       "goal": true,
       "gpu_targets": [
         "nvidia",
@@ -1139,6 +1139,41 @@
         "Uses undocumented NtQuerySystemInformation class 144 via raw-dylib linking and reads its struct by pointer cast.",
         "Job-limit detection can't see limits on outer jobs of nested jobs, so growth may be counted wrongly there.",
         "Summary text is truncated mid-measurement, so the claimed 1.7 GB reading and its context can't be verified from the PR."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3522,
+      "title": "D3D12.X: a ray-tracing build's scratch gets window tiles of its own",
+      "url": "https://github.com/xcl-dev/xcl/pull/3522",
+      "author": "Lakanya",
+      "base": "main",
+      "head_sha": "5abd576bc772444ad8d3a2365143fb6db6142831",
+      "updated_at": "2026-12-01T13:41:06Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:hle",
+        "area:memory"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "AAsobu"
+      ],
+      "disagrees": false,
+      "testing_hint": "With XCL_SPARSE_LAZY=1, confirm BVH builds and compactions produce non-zero, correct acceleration-structure data and that ray queries hit geometry. Confirm output is unchanged with the switch off.",
+      "red_flags": [
+        "Diff is truncated, so the full sparse.rs tile ownership, yield and remap logic cannot be fully reviewed",
+        "Global Mutex-protected size map and raw function-pointer calls into the builder with a null stream need thread-safety and lifetime review",
+        "Scratch and update-scratch sizing heuristics (max of two sizes when unknown) could over-allocate VRAM or mis-size writes"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -2574,39 +2609,6 @@
         "Diff is truncated mid-function (vulkan_vendor raw vtable call), so the full GetVulkanHandles path and its lifetime handling cannot be fully ",
         "before_execute now returns bool and new error/stop paths (MappingUnmarked) were added across submit, probe, and wait code; these need direct",
         "Summary says it is stacked on #3566 (commit 69700342), so the diff may not apply or be reviewable standalone"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3522,
-      "title": "D3D12.X: a ray-tracing build's scratch gets window tiles of its own",
-      "url": "https://github.com/xcl-dev/xcl/pull/3522",
-      "author": "Lakanya",
-      "base": "main",
-      "head_sha": "5abd576bc772444ad8d3a2365143fb6db6142831",
-      "updated_at": "2026-12-01T11:19:01Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12",
-        "area:hle",
-        "area:memory"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "With XCL_SPARSE_LAZY=1, confirm BVH builds and compactions produce non-zero, correct acceleration-structure data and that ray queries hit geometry. Confirm output is unchanged with the switch off.",
-      "red_flags": [
-        "Diff is truncated, so the full sparse.rs tile ownership, yield and remap logic cannot be fully reviewed",
-        "Global Mutex-protected size map and raw function-pointer calls into the builder with a null stream need thread-safety and lifetime review",
-        "Scratch and update-scratch sizing heuristics (max of two sizes when unknown) could over-allocate VRAM or mis-size writes"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
