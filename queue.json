@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T09:17:40Z",
+  "generated_at": "2026-12-01T09:19:19Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 534,
-    "needing_tests": 168,
+    "needing_tests": 166,
     "ready_to_merge": 35,
-    "llm_cached": 167,
+    "llm_cached": 166,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -1741,7 +1741,7 @@
       "author": "treybertram06",
       "base": "main",
       "head_sha": "15b74314fd7545504f2cf22ea057ff29f4f804cc",
-      "updated_at": "2026-12-01T08:11:08Z",
+      "updated_at": "2026-12-01T09:17:29Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -2701,36 +2701,6 @@
         "Fallback reads a frame-buffer pointer at a hardcoded handle offset (0xB0) that is not verified in the visible diff",
         "Writes to registered plane memory on Windows depend on VirtualQuery checks; a wrong pointer could corrupt game memory",
         "Diff is truncated, so BinkClose cleanup of OPENED_HANDLES and REGISTERED_BUFFERS cannot be confirmed"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3236,
-      "title": "D3D12.X: clear illegal PC split-barrier flags on UAV and aliasing barriers",
-      "url": "https://github.com/xcl-dev/xcl/pull/3236",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "0dffe8a003611c70f96726e287d7ca18d0d3e075",
-      "updated_at": "2026-11-29T14:57:30Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify that ResourceBarrier calls with BEGIN_ONLY/END_ONLY on UAV and aliasing barriers reach the PC driver with Flags==0, while transition barriers keep their split flags. Run the d3d12x unit tests and a smoke run.",
-      "red_flags": [
-        "Dropping split flags on UAV barriers removes the console's split-sync hint, so the change relies on a full barrier being safe there.",
-        "The new asserts only cover the captured output of the barrier filter, not runtime sync or rendering results."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -4956,33 +4926,6 @@
       "red_flags": [
         "Gpu now uses ..Default::default(), but the diff does not show a Default derive on the struct; confirm it exists",
         "Fix text suggests setting d3d12_adapter to \"auto\"; confirm that value is valid in the config parser"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 864,
-      "title": "kernelx: implement XMemIsToolsMemAvailable answering false on retail",
-      "url": "https://github.com/xcl-dev/xcl/pull/864",
-      "author": "n-romanovich",
-      "base": "main",
-      "head_sha": "c371d6ec529be7423c8c0c5769655bc99e3fb674",
-      "updated_at": "2026-12-01T04:21:16Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the xcl unit tests and confirm xmem_tools_mem_unavailable_on_retail passes. Check that XMemIsToolsMemAvailable is registered in KERNELX_EXPORTS and resolves when xmem.dll imports it.",
-      "red_flags": [
-        "Diff shows only the unit test; the claimed function implementation and KERNELX_EXPORTS registration are not visible in the hunks",
-        "Test only asserts the return value of 0; it does not verify import resolution through the export table"
       ],
       "triaged_by": "claude-haiku-5-5"
     },

@@ -1351,19 +1351,6 @@
       "test_tier": 2,
       "testing_hint": "Verify newer-layout command lists route slot #126 and #127 to RSSetShadingRate and RSSetShadingRateImage, and that #129 still reaches DispatchMesh. Run queue_tests and a D3D12 smoke test."
     },
-    "3236:0dffe8a003611c70f96726e287d7ca18d0d3e075": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Dropping split flags on UAV barriers removes the console's split-sync hint, so the change relies on a full barrier being safe there.",
-        "The new asserts only cover the captured output of the barrier filter, not runtime sync or rendering results."
-      ],
-      "test_tier": 2,
-      "testing_hint": "Verify that ResourceBarrier calls with BEGIN_ONLY/END_ONLY on UAV and aliasing barriers reach the PC driver with Flags==0, while transition barriers keep their split flags. Run the d3d12x unit tests and a smoke run."
-    },
     "3242:5f3fdbe49bf008823ad2c648c480705e1d63f69a": {
       "gpu_targets": [
         "nvidia",
