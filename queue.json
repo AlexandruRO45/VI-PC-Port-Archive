@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T15:58:32Z",
+  "generated_at": "2026-12-01T16:00:09Z",
   "counts": {
-    "total_open_scanned": 946,
-    "gate_passing_candidates": 501,
+    "total_open_scanned": 938,
+    "gate_passing_candidates": 497,
     "needing_tests": 167,
     "ready_to_merge": 42,
-    "llm_cached": 166,
-    "llm_calls_this_run": 0
+    "llm_cached": 167,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -177,38 +177,6 @@
         "Diff is truncated mid-function (resolve_nest), so the full nesting logic and its tests cannot be reviewed",
         "Description says RADV builds of ~700-case programs were up to 28% slower nested, yet auto threshold is 512 on all GPUs",
         "Stacked rebase history with multiple conflict resolutions across build.rs, pso.rs and shaders.rs warm-settings key"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1752,
-      "title": "D3D12.X: a new kind of translation error is logged after the first 40",
-      "url": "https://github.com/xcl-dev/xcl/pull/1752",
-      "author": "tippythetaidum",
-      "base": "main",
-      "head_sha": "cf84f9b37db1a0cd4aa0c4e9a7a4b46fd27d5373",
-      "updated_at": "2026-12-01T13:27:00Z",
-      "goal": true,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "fromthemoonx"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the translation_error_tests unit tests. In a D3D12.X run, confirm that a new error kind after 40 same-kind refusals appears in the log and in report.json, and that the list stops at 120.",
-      "red_flags": [
-        "Numbers and 16-hex-digit words are both stripped from the kind, so distinct failures that differ only by a size or count may be merged.",
-        "Test strings include a non-ASCII en dash, and some test lines are long, which may trip rustfmt."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -2932,6 +2900,37 @@
       "testing_hint": "Confirm the new bullets render under the Commits sections of both files and that the AGENTS.md and CONTRIBUTING.md wording matches the rule in #3174. No build or runtime tests apply.",
       "red_flags": [
         "AGENTS.md says to link the originating PR, while CONTRIBUTING.md says to name it; the two files should use the same wording."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3455,
+      "title": "Recompiler: a pixel shader's carry ballot reads its quad lane by lane, not through quadOp",
+      "url": "https://github.com/xcl-dev/xcl/pull/3455",
+      "author": "ArtuArtaza",
+      "base": "main",
+      "head_sha": "4dd6842738511d3de90b272d1f87aa745d165799",
+      "updated_at": "2026-12-01T15:57:02Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Build the affected pixel shader pipeline on an RDNA2 GPU and confirm no amdxc64 null-read crash. Check that helper-lane pixel output matches the old quadOp form on both an NVIDIA and an AMD GPU.",
+      "red_flags": [
+        "The quadOp form is kept only behind a test-only thread_local flag; the non-test build always uses QuadReadLaneAt, so the old path is unteste",
+        "The first revision broke helper-lane parity and was only caught by an external GPU test (16 pixels), so GPU output comparison is needed.",
+        "The diff is truncated, so the new test assertions and the claimed 10-of-27 ballot count cannot be fully verified."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
