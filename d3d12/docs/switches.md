@@ -6,7 +6,7 @@ It says which names exist and what the code's own comments say of them. It is **
 settings and says nothing of what a switch gains: for that read [findings.md](findings.md) first,
 and [how to measure frame rates](../../docs/measuring_fps.md) before trying one.
 
-659 names; 619 have a sentence of a comment below, the others no comment or only a bare list.
+661 names; 621 have a sentence of a comment below, the others no comment or only a bare list.
 
 - **Kind**: how the code reads it, where that can be told. "see the code" is a number, a path, a list or a
   switch read some other way; its default is not given here.
@@ -91,6 +91,7 @@ and [how to measure frame rates](../../docs/measuring_fps.md) before trying one.
 | `LEONIDA_VICE_CITY` | see the code |  |  |  | `leonida/player.rs` | ... a position slightly under it does not trap the player). - `LEONIDA_VICE_CITY=&lt;x&gt;,&lt;y&gt;,&lt;z&gt;` (or the file `vice.txt` beside the paths) is the place the menu's "To Vice City" item goes to.... |
 | `LEONIDA_VIEW_LIMIT` | see the code |  |  |  | `leonida/main.rs` | Set `LEONIDA_HOST_WAVE` and `LEONIDA_VIEW_LIMIT` to what the run's log says of the host. |
 | `LEONIDA_WARM_DONE_ALL` | see the code |  |  |  | `leonida/warm.rs` | `LEONIDA_WARM_DONE_ALL=1`, as before; unset or `0` (the default): only those that have one are done. |
+| `LEONIDA_WARM_LIBRARY` | see the code |  |  | yes | `leonida/warm.rs` | Leonida: whether the precompile puts what it made into the pipeline library (`LEONIDA_WARM_LIBRARY`, on unless `0`). |
 | `LEONIDA_WARM_SECONDS` | see the code |  |  |  | `leonida/translate.rs` | `LEONIDA_WARM_SECONDS=&lt;n&gt;`: stop taking new shaders after n seconds (what is done stays in the cache; the next warm-up goes on from there). |
 | `LEONIDA_WATCH` | see the code |  |  |  | `leonida/run.rs` | `LEONIDA_WATCH=&lt;rva&gt;,...` (hex) logs the u32 at each title+rva whenever it changes, polled every 5 ms (an engine's state, say). |
 | `LEONIDA_WINDOWS_BUILD` | see the code |  |  |  | `leonida/agility.rs` | `LEONIDA_WINDOWS_BUILD` stands in for it (to try Windows 10's path). |
@@ -178,6 +179,7 @@ and [how to measure frame rates](../../docs/measuring_fps.md) before trying one.
 | `LEONIDA_CARD_RESERVE_BUDGETS` | see the code |  |  | yes | `leonida-gpu/shadow.rs` | Whether the texture queue keeps the card room of the budgets as they are set, and windows go to the card up to the line title buffers do (`LEONIDA_CARD_RESERVE_BUDGETS=1`; off by default: unset or anything else is as bef... |
 | `LEONIDA_CARD_ROOM_FOR_BUFFERS` | see the code |  |  |  | `leonida-gpu/shadow.rs` | Whether the texture queue leaves room on the card for the card copies of title buffers that are not made yet (`LEONIDA_CARD_ROOM_FOR_BUFFERS=1`; off by default). |
 | `LEONIDA_CARD_ROOM_FOR_TARGETS_MB` | see the code |  |  |  | `leonida-gpu/resource.rs` | `LEONIDA_CARD_ROOM_FOR_TARGETS_MB` (3,072; 0: none, as before) less what such copies hold now. |
+| `LEONIDA_CARD_ROOM_FOR_TARGETS_SETTLE_MS` | see the code |  |  |  | `leonida-gpu/resource.rs` | With `LEONIDA_CARD_ROOM_FOR_TARGETS_SETTLE_MS` set (0, the default: kept for the run, as before; 20,000 is the value measured), nothing is kept once the world's targets are made (half of the reserve or more) and have not... |
 | `LEONIDA_CARD_SPANS` | see the code |  |  |  | `leonida-gpu/host/spans.rs` | Diagnostics: how long the card itself works on our submissions, by its own timestamps (`LEONIDA_CARD_SPANS=1`). |
 | `LEONIDA_CARD_STEPS` | see the code |  | yes | yes | `leonida-gpu/host/card_steps.rs` +3 | Steps of a submission that read title memory flights in the air may still write, done on the card in the flights' order instead of on the CPU after a wait for them (`LEONIDA_CARD_STEPS`, see [`stage`]). |
 | `LEONIDA_CARD_STEPS_ON` | on, `0` turns it off | yes |  |  | `leonida-gpu/host/card_steps.rs` | `LEONIDA_AB=&lt;s&gt;,LEONIDA_CARD_STEPS_ON` measures what the planning costs against what it saves (off: no plan, the old wait for the flights where a step reads what they write). |
@@ -659,7 +661,7 @@ and [how to measure frame rates](../../docs/measuring_fps.md) before trying one.
 | Name | Kind | A/B | L | F | Named in | In the code's words |
 |---|---|---|---|---|---|---|
 | `LEONIDA_CLZERO_ASK` | see the code |  |  |  | `leonida-loader/console_insn.rs` | `LEONIDA_CLZERO_ASK=1` asks every time, as before. |
-| `LEONIDA_NO_WATCHDOG` | see the code |  |  |  | `leonida-loader/hooks.rs` +1 | LOCAL (leonida-perf, via our wt5): LEONIDA_RENDER_SCALE / LEONIDA_OWN_UPSCALER / LEONIDA_NO_WATCHDOG title patches. |
+| `LEONIDA_NO_WATCHDOG` | see the code |  |  |  | `leonida-loader/hooks.rs` +2 | LOCAL (leonida-perf, via our wt5): LEONIDA_RENDER_SCALE / LEONIDA_OWN_UPSCALER / LEONIDA_NO_WATCHDOG title patches. |
 | `LEONIDA_OUTPUT_1440` | see the code |  |  |  | `leonida-loader/hooks.rs` |  |
 | `LEONIDA_PATCH_CLZERO` | see the code |  |  |  | `leonida-loader/console_insn.rs` | `LEONIDA_PATCH_CLZERO=0` emulates each time, as before. |
 | `LEONIDA_PATCH_WAITS` | see the code |  |  |  | `leonida-loader/console_insn.rs` | `LEONIDA_PATCH_WAITS=0` emulates each time, as before. |

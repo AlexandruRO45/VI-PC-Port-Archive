@@ -562,6 +562,38 @@ stops at 1,000. If something makes static samplers on the device before the list
 runs and not in others, those runs fall back to the driver; the log then names the file
 to delete to begin anew.
 
+### The precompile and the game's pipelines (2026-12-01)
+
+Right after a precompile (`leonida warm`) that had just made the 4,875 pipelines earlier runs drew
+with, the game compiled 1,100 to 2,300 of them again in the world (runs d257, d285, d286, d287): a
+few to thirty a second, frames of 2 to 10 s for minutes (the launcher waits up to 10 s a frame for a
+pipeline), up to 3,800 draws a frame dropped in the first world frames. Two causes, both fixed:
+
+- **The precompile's processes had no places.** `places::start` took the list's folder from the
+  library's, which only the title's run sets, so in those processes a static sampler took the place
+  its first pipeline gave it, and the driver kept their pipelines under other places than the
+  game's. They now make the listed samplers first, as the game does, and write nothing to the list
+  (`places::use_list`). On the card (`what_a_precompile_makes_the_game_finds_in_the_drivers_cache`):
+  precompiled with the list, a compute and a graphics pipeline took 11.0 and 4.4 ms and a game-like
+  process then 1.1 and 0.8 ms; without it, 12.8 and 4.5, then 9.0 and 5.3 (compiled again).
+- **The driver's cache on disk does not keep what the precompile compiles.** Of 400 pipelines the
+  precompile of run d287 had made, 116 were compiled again by the next process to ask for them (138 s
+  in all; the other 284 about 2 ms each), with the launcher's own settings and with none alike; and in
+  the four minutes run d287's game compiled 1,700 pipelines, none of the driver's files for it was
+  written. The pipeline library is ours, and the game looks there first (a run of 2026-11-27: 2,338
+  loaded, none made), but only a run that ends normally writes it, so test runs never did, and on
+  this PC it was last written on 2026-11-29. The precompile now puts its pipelines into the library
+  itself (`warm --store`: one process with the library and the list in use as the game has them, on
+  8 threads; `library-done.txt`; `LEONIDA_WARM_LIBRARY=0` leaves it alone). The first store after a
+  change of the translator took 388 s for 4,875 (the driver's cache still had about 70 % of them),
+  and the library grew from 1.64 to 2.02 GB. In the run after it (d289) the game loaded 3,540
+  pipelines from the library and made 74; some 700 were still being loaded when the world came up,
+  at 112 to 122 ms a frame instead of seconds, against 2,000 being compiled in d287.
+
+The checks of a precompile against a fresh driver cache use test runs that end by a forced stop,
+which writes neither the library nor (it seems) the driver's cache: a storm in the run after one is
+what the next start of the game would meet too.
+
 ## What is next
 
 1. The preparing thread: split what one submission does over two threads in a row; ask
