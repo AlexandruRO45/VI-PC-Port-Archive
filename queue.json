@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T16:06:57Z",
+  "generated_at": "2026-12-01T16:10:16Z",
   "counts": {
     "total_open_scanned": 937,
-    "gate_passing_candidates": 499,
-    "needing_tests": 167,
+    "gate_passing_candidates": 500,
+    "needing_tests": 168,
     "ready_to_merge": 42,
-    "llm_cached": 167,
-    "llm_calls_this_run": 0
+    "llm_cached": 168,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -2910,7 +2910,7 @@
       "author": "ArtuArtaza",
       "base": "main",
       "head_sha": "4dd6842738511d3de90b272d1f87aa745d165799",
-      "updated_at": "2026-12-01T16:05:13Z",
+      "updated_at": "2026-12-01T16:05:31Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -4674,6 +4674,37 @@
         "graphics_bound returns None on skip before trace_ui_draw; check that callers and pending state stay consistent when a draw is dropped",
         "Per-draw pso_async::resolve and pso_shaders lookups run whenever the variable is set; no test covers the skip path, only the hash parser",
         "Malformed or 0x-prefixed hash entries are silently dropped with no warning, so a typo can look like a no-op bisect step"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1764,
+      "title": "D3D12.X: respect compute lists and retain root signature in execute_i\u2026",
+      "url": "https://github.com/xcl-dev/xcl/pull/1764",
+      "author": "fixgep",
+      "base": "main",
+      "head_sha": "d767c52379225c99e8dbbd6188410c8a39c93c4a",
+      "updated_at": "2026-12-01T15:57:26Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify that ExecuteIndirect on COMPUTE and DIRECT lists binds the compute root signature, and that releasing the caller's root signature before execute_indirect does not crash. Run the D3D12.X memory and smoke suites.",
+      "red_flags": [
+        "Non-test builds call from_raw_borrowed on non-null pointers with no validation, so an invalid or stale pointer may fault instead of being sk",
+        "list_type() transmutes the vtable slot 8 entry from orig_fn without checking that it is the expected GetType signature.",
+        "The diff is truncated inside set_graphics_root_signature, so the same-pointer fast path and its refcount behaviour cannot be fully reviewed."
       ],
       "triaged_by": "claude-haiku-5-5"
     },

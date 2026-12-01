@@ -384,6 +384,20 @@
       "test_tier": 2,
       "testing_hint": "Run the translation_error_tests unit tests. In a D3D12.X run, confirm that a new error kind after 40 same-kind refusals appears in the log and in report.json, and that the list stops at 120."
     },
+    "1764:d767c52379225c99e8dbbd6188410c8a39c93c4a": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Non-test builds call from_raw_borrowed on non-null pointers with no validation, so an invalid or stale pointer may fault instead of being sk",
+        "list_type() transmutes the vtable slot 8 entry from orig_fn without checking that it is the expected GetType signature.",
+        "The diff is truncated inside set_graphics_root_signature, so the same-pointer fast path and its refcount behaviour cannot be fully reviewed."
+      ],
+      "test_tier": 2,
+      "testing_hint": "Verify that ExecuteIndirect on COMPUTE and DIRECT lists binds the compute root signature, and that releasing the caller's root signature before execute_indirect does not crash. Run the D3D12.X memory and smoke suites."
+    },
     "1827:cea3f4fa1ae79e7a956cea6394c0495d1e9f2cfe": {
       "gpu_targets": [
         "nvidia",
