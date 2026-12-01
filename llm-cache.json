@@ -1323,20 +1323,6 @@
       "test_tier": 0,
       "testing_hint": "Run the alloc_pool test module under parallel load and confirm the three named tests pass. Confirm the helper still returns false when the calling thread holds STATE."
     },
-    "3206:53c5db79986b4f56f96fc4340da1666f79cc36c2": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Draft PR with workspace failures and incomplete e2e tests still under review",
-        "Test asserts overflow.capacity()==0, which is an implementation detail and may be fragile",
-        "Push's overflow branch moves inline entries with mem::take, so the ownership path needs careful review"
-      ],
-      "test_tier": 2,
-      "testing_hint": "Verify SetDescriptorHeaps ordering and COM reference counts for view/sampler heap combinations, including missing-heap supplementation. Confirm a 60s smoke run completes without leaks or heap-binding regressions."
-    },
     "3231:a04dcd5ca6535844e49a74c9f39a104e3708efeb": {
       "gpu_targets": [
         "nvidia",
@@ -1525,6 +1511,20 @@
       ],
       "test_tier": 3,
       "testing_hint": "Verify typed buffer views for B8G8R8A8, B8G8R8X8, and A8 load correct channels with the BGRA/BGR1/000X swizzles, and that >77 image-only formats now fall back to R32_FLOAT. Confirm the GPU test runs or skips cleanly."
+    },
+    "3437:f4f2bff7e828e486f45ec2eb4823a342d3b2ac08": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Test silently returns early when XCL_WATCH_HOT=0, so it can pass without exercising the change",
+        "Test and mark_hot share global HOT state, so parallel tests may interfere with the hot_block assertions",
+        "mark_hot now takes a lock and does a map insert on every CopyIntoSubresource block, adding cost on the CPU write path"
+      ],
+      "test_tier": 2,
+      "testing_hint": "Run `a_subresource_copy_makes_its_blocks_hot` with the env var unset, then repeat the XG-layout title check (CopyIntoSubresource followed by an immediate submit) in whole-suite runs to confirm it passes reliably."
     },
     "3438:c55e582919bfeda195dcf3137771da39b01c9051": {
       "gpu_targets": [],
