@@ -1778,6 +1778,20 @@
       "test_tier": 2,
       "testing_hint": "Verify that the new unit tests pass and that a console wait straddling an 8-byte boundary is rewritten without #UD faults. Run a short smoke test on a non-monitorx CPU to confirm the spin loop no longer traps."
     },
+    "3549:c3a91393d380d1f6b1741b6f740a02e1b2a53f36": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated; write_changed_mapped_pages body and remaining changes could not be fully reviewed",
+        "Calls kernelx::lazy::ensure inside a loop while holding TEXTURES lock; commit side effects under lock need checking",
+        "Mapped-page path relies on home snapshot taken at prepare time; race with remapping between prepare and publish needs verification"
+      ],
+      "test_tier": 3,
+      "testing_hint": "Verify texture download publish into reserved, free, and lazily-committed pages completes without hanging the fence, and that mapped-page downloads write only changed bytes to current homes. Confirm read-only or guarded "
+    },
     "3550:443ad6381509f78a63bffadf049c151e39c8cedd": {
       "gpu_targets": [
         "nvidia",
