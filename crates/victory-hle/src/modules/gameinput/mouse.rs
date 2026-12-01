@@ -564,7 +564,8 @@ pub(in crate::modules) fn window_message(
         }
         wm::WM_MOUSEWHEEL if native_input() => {
             let mut state = lock(&CAPTURE);
-            if state.window == hwnd as usize {
+            let fg = unsafe { wm::GetForegroundWindow() } as usize;
+            if state.window != 0 && (state.window == hwnd as usize || state.window == fg) {
                 let now = Instant::now();
                 let raw_recent = state
                     .last_raw_wheel
