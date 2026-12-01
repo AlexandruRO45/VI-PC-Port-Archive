@@ -483,7 +483,7 @@ mod tests {
         let data = synthetic_pe_image();
         let info = ImageInfo::parse(&data).unwrap();
         let off = info.rva_to_file_offset(info.entry_rva).unwrap() as usize;
-        assert!(off < data.len());
+        assert_eq!(off, 0x200);
     }
 
     #[test]
