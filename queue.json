@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T05:11:44Z",
+  "generated_at": "2026-12-01T05:16:40Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 535,
+    "gate_passing_candidates": 538,
     "needing_tests": 201,
     "ready_to_merge": 35,
     "llm_cached": 201,
@@ -1337,13 +1337,45 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3376,
+      "title": "D3D12.X: sanitize display target desc/clear/state and committed console heap flags",
+      "url": "https://github.com/xcl-dev/xcl/pull/3376",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "3ba24ec54168192856c057471265779af59a66b3",
+      "updated_at": "2026-12-01T05:15:09Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Foniass"
+      ],
+      "disagrees": false,
+      "testing_hint": "Verify display-target and committed-resource creation on the PC path: console formats 116 and B8G8R8X8_UNORM+UAV, optimized clear values, console heap types and flags. Run the committed_display_target_sanitize_tests and ",
+      "red_flags": [
+        "Test diff is truncated, so the WARP child-process assertions could not be fully reviewed",
+        "WARP tests return early via skip_test when no adapter exists, which can hide coverage gaps on CI machines"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3371,
       "title": "D3D12.X: sanitize PATCH without HS and console topology types in graphics PSO fallbacks",
       "url": "https://github.com/xcl-dev/xcl/pull/3371",
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "8a21a4be2f31f37bc37401f8e3cb17ec7fa438d6",
-      "updated_at": "2026-12-01T05:10:11Z",
+      "updated_at": "2026-12-01T05:10:23Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -1655,7 +1687,7 @@
       "author": "b3IKK",
       "base": "main",
       "head_sha": "456c32dec710ae1bc53f511e4ef50cc5ed8f8778",
-      "updated_at": "2026-11-30T23:28:36Z",
+      "updated_at": "2026-12-01T05:14:19Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -1684,7 +1716,7 @@
       "author": "b3IKK",
       "base": "main",
       "head_sha": "7124d1efab59ad2cadbecee8c95a356dfa6188b4",
-      "updated_at": "2026-11-30T23:28:41Z",
+      "updated_at": "2026-12-01T05:13:15Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -1714,7 +1746,7 @@
       "author": "emirduran707",
       "base": "main",
       "head_sha": "e2a4b1d3190260b7a8799b916b5de5f7a5b69ab1",
-      "updated_at": "2026-11-30T23:38:16Z",
+      "updated_at": "2026-12-01T05:12:11Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -1976,7 +2008,7 @@
       "author": "Chrysana",
       "base": "main",
       "head_sha": "ae8050f16375a210d3a3f12f56293d039cfe54bc",
-      "updated_at": "2026-12-01T04:58:01Z",
+      "updated_at": "2026-12-01T05:14:28Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -2526,36 +2558,6 @@
         "Test returns early without failing when XCL_WATCH_HOT=0, so it can pass without checking anything",
         "Test calls a vtable slot by hardcoded index (+8) via transmute; a layout change would fail silently or crash",
         "Global HOT state is shared and mutated by the test; parallel tests touching the same blocks could interfere"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3376,
-      "title": "D3D12.X: sanitize display target desc/clear/state and committed console heap flags",
-      "url": "https://github.com/xcl-dev/xcl/pull/3376",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "3ba24ec54168192856c057471265779af59a66b3",
-      "updated_at": "2026-11-29T11:14:14Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify display-target and committed-resource creation on the PC path: console formats 116 and B8G8R8X8_UNORM+UAV, optimized clear values, console heap types and flags. Run the committed_display_target_sanitize_tests and ",
-      "red_flags": [
-        "Test diff is truncated, so the WARP child-process assertions could not be fully reviewed",
-        "WARP tests return early via skip_test when no adapter exists, which can hide coverage gaps on CI machines"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5582,7 +5584,7 @@
       "author": "real-alponzo",
       "base": "main",
       "head_sha": "ae27c9e101166065a2e72279123a4c240608d00b",
-      "updated_at": "2026-12-01T02:31:33Z",
+      "updated_at": "2026-12-01T05:12:43Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
