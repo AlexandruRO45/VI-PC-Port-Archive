@@ -1504,20 +1504,6 @@
       "test_tier": 3,
       "testing_hint": "Verify SRV T# MIN_LOD (t[1][19:8]) encoding for all seven SRV dimensions, wildcard ArraySize/NumCubes resolution, and that 3D UAV depth now follows resolved WSize. Check sampling with ResourceMinLODClamp in a rendering s"
     },
-    "3260:0d348b62e408cbf5b45a84b18fc73e16ca5cb88c": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Diff is truncated mid-statement in tests/testtitle/src/gpu.rs, so that change cannot be reviewed as shown.",
-        "Unqualified `Ordering::Relaxed` in pc_queue_desc_xbox may fail to compile unless the import is present in scope.",
-        "The WARP test depends on adapter and driver availability and re-execs the test binary as a child process."
-      ],
-      "test_tier": 2,
-      "testing_hint": "Confirm RegisterPagePoolX writes all 64 bits of the HANDLE and that slot #48 maps Xbox queue flags, priority, and pipe/queue indices to the PC desc, then run the WARP device test and console_device_methods."
-    },
     "3280:035b2b290ed1853cae4ae74f14b46babd027bc32": {
       "gpu_targets": [
         "nvidia",
