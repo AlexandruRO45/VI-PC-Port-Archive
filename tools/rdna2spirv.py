@@ -7169,12 +7169,10 @@ class Gen:
     def quad_any(self, v):
         """This lane's value after whole-quad mode: all ones if any of the 4 lanes of its quad (4n .. 4n+3 of the
         wave) has `v` non-zero, else 0. A quad never crosses the 32/32 half of a wave64, so a 32-wide subgroup is
-        exact. Without emulation the subgroup's quad ops do it (the invocations of a quad are 4 consecutive subgroup
-        invocations; in a fragment shader the 2x2 quad, which on hardware is also 4 consecutive lanes; vertex,
-        geometry and mesh shaders shuffle, as quad operations are only guaranteed in fragment and compute stages);
-        emulated, the four lanes' values are read through the exchange buffer. In a non-fragment stage a partial quad
-        (a group whose size is not a multiple of 4) is exact too: the lanes' activity is read with
-        OpGroupNonUniformBallot, so absent invocations do not matter."""
+        exact. Without emulation the subgroup's ops do it: in a fragment shader the 2x2 quad, which on hardware is
+        also 4 consecutive lanes; every other stage ballots, so a partial quad (fewer than 4 of the quad's lanes
+        running, e.g. 2 active lanes of a 32-lane subgroup) is exact too, as a lane's bit is set only when it is
+        running with `v` non-zero. Emulated, the four lanes' values are read through the exchange buffer."""
         b = self.tmp()
         self.emit(f"{b} = OpSelect %uint {self.tmp_bool_nz(v)} {self.cu(1)} {self.cu(0)}")
         if self.emulate:
@@ -7203,10 +7201,11 @@ class Gen:
                 self.emit(f"{o} = OpBitwiseOr %uint {acc} {sw}")
                 acc = o
         else:
-            # Non-fragment stages (CS/VS/GS/MS) can have partial quads (subgroup size or thread count not a multiple
-            # of 4), where QuadSwap or unguarded shuffles from absent lanes are undefined in SPIR-V. Ballot sets bit l
-            # iff lane l is running with `v != 0`, so extracting this lane's 4-bit quad nibble is exact on any partial
-            # subgroup up to 128 lanes without needing GroupNonUniformQuad or any shuffle.
+            # Non-fragment stages (CS/VS/GS/MS) can have partial quads (fewer than 4 of the quad's lanes running: a
+            # subgroup or workgroup size not a multiple of 4, or a partial wave, e.g. 2 active lanes of a 32-lane
+            # subgroup), where QuadSwap or unguarded shuffles from absent lanes are undefined in SPIR-V. Ballot sets
+            # bit l iff lane l is running with `v != 0`, so extracting this lane's 4-bit quad nibble is exact on any
+            # partial subgroup up to 128 lanes without needing GroupNonUniformQuad or any shuffle.
             self.uses_subgroup = self.uses_ballot = True
             nz = self.tmp_bool_nz(v)
             bal, widx, word, qoff, shifted, acc = (self.tmp() for _ in range(6))
