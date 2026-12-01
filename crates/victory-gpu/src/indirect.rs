@@ -127,19 +127,14 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
         cost = g.x * g.y * g.z * 64u;
         groups = g;
     } else if (active) {
-        // Mesh dispatches: the console's are one-dimensional.
-        uint3 g = src_args.Load3(src_at);
-        // A record over the most a dispatch runs is a slot the title has
-        // not filled (the title leaves all ones there): empty,
-        // and not counted below either. (65,535 groups of meshlets read
-        // through the garbage beside it read past every buffer.)
-        if (g.x > 65535u) {
-            g = uint3(0, 0, 0);
+        // Mesh dispatches: the console supplies only X.
+        uint x = src_args.Load(src_at);
+        // An unfilled slot has X above 65,535: leave it empty and uncharged.
+        if (x <= 65535u) {
+            asked = x;
+            cost = x * 128u;
+            groups = uint3(x, 1u, 1u);
         }
-        asked = g.x;
-        g = uint3(min(g.x, 65535u), min(g.y, 1u), min(g.z, 1u));
-        cost = g.x * g.y * g.z * 128u;
-        groups = g;
     }
     costs[gi] = cost;
     GroupMemoryBarrierWithGroupSync();
@@ -2436,22 +2431,22 @@ void main(uint3 g : SV_GroupID, uint i : SV_GroupIndex) {
     /// to the most and spend the budget.
     #[test]
     fn warp_window_leaves_unfilled_slots_empty_and_uncharged() {
-        let Some(mut warp) = WarpHarness::new() else {
-            return;
-        };
+        let mut warp = WarpHarness::new()
+            .expect("WARP D3D12 feature level 12_0 harness is required");
         const KIND_MESH: u32 = 10;
         const STRIDE: u32 = 32;
         const RECORDS: u32 = 16;
-        let filled = [5u32, 0, 519];
+        let filled = [[5u32, 1, 1], [0, 1, 1], [519, 1, 1], [1593, 0, 0]];
         let total = (STRIDE * RECORDS) as usize;
         let mut src = vec![0xffu8; total];
-        for (i, groups) in filled.into_iter().enumerate() {
-            let words = [groups, 1, 1, 0xAB00 + i as u32];
+        for (i, [x, y, z]) in filled.into_iter().enumerate() {
+            let words = [x, y, z, 0xAB00 + i as u32];
             for (w, word) in words.into_iter().enumerate() {
                 let at = i * STRIDE as usize + w * 4;
                 src[at..at + 4].copy_from_slice(&word.to_le_bytes());
             }
         }
+        let mut observed = Vec::new();
         for ahead in [true, false] {
             let (src_buf, src_ptr, _) = warp.shared_buffer(total as u64);
             let (_budget_buf, budget_ptr, budget_gpu) = warp.shared_buffer(256);
@@ -2492,18 +2487,34 @@ void main(uint3 g : SV_GroupID, uint i : SV_GroupIndex) {
                     std::slice::from_raw_parts(readback_ptr.cast::<u32>().cast_const(), total / 4).to_vec(),
                 )
             };
-            for (i, groups) in filled.into_iter().enumerate() {
+            for (i, [groups, ..]) in filled[..3].iter().copied().enumerate() {
                 let rec = &out[i * 8..i * 8 + 4];
                 assert_eq!(rec, [groups, u32::from(groups > 0).max(1).min(1), 1, 0xAB00 + i as u32], "filled record {i}, ahead {ahead}");
             }
-            let charged_filled = (5 + 519) * 128;
             // As one window ahead of its draws and one by one alike.
             for i in filled.len()..RECORDS as usize {
                 assert_eq!(out[i * 8..i * 8 + 3], [0, 0, 0], "unfilled slot {i} must come out empty");
                 assert_eq!(out[i * 8 + 3], u32::MAX, "the words after the record are copied as they are");
             }
-            assert_eq!(spent, charged_filled, "unfilled slots charge nothing");
-            assert_eq!(largest, 519, "and are not counted as asked for");
+            let x_only = [out[3 * 8], out[3 * 8 + 1], out[3 * 8 + 2], out[3 * 8 + 3]];
+            eprintln!("FH-01 WARP ahead={ahead} x_only={x_only:?} spent={spent} largest={largest}");
+            observed.push((ahead, x_only, spent, largest));
+        }
+        // Both modes finish before this expected regression assertion.
+        // Original charge 67_072 + X-only charge 203_904 = 270_976.
+        let charged_original = (5 + 519) * 128;
+        let charged_x_only = 1593 * 128;
+        for (ahead, x_only, spent, largest) in observed {
+            assert_eq!(
+                (x_only, spent, largest),
+                ([1593, 1, 1, 0xAB03], charged_original + charged_x_only, 1593),
+                "X-only mesh record and total charge, ahead {ahead}"
+            );
+            assert_eq!(
+                spent.checked_sub(charged_original),
+                Some(203_904),
+                "X-only mesh incremental charge, ahead {ahead}"
+            );
         }
     }
 
@@ -3202,9 +3213,7 @@ void main(uint3 group : SV_GroupID, uint3 thread : SV_DispatchThreadID) {
     /// was recorded; it charges each as often as it is read.
     #[test]
     fn warp_batch_clamps_as_the_clamp_of_one_does() {
-        let Some(mut warp) = WarpHarness::new() else {
-            return;
-        };
+        let mut warp = WarpHarness::new().expect("WARP D3D12 feature level 12_0 harness is required");
         let pass = make_from(&warp.device, batch::SOURCE).expect("the batched clamp must compile on WARP");
         let kinds = [0u32, 1, 2, 10];
         let values = [0u32, 1, 3, 100, 65_535, 65_536, 1 << 20, (1 << 23) - 1, 1 << 23, 1 << 24, (1 << 26) + 1, u32::MAX];
@@ -3234,6 +3243,7 @@ void main(uint3 group : SV_GroupID, uint3 thread : SV_DispatchThreadID) {
         let (back, back_ptr, _) = warp.shared_buffer(64 << 10);
         let dst = warp.default_uav(64 << 10);
         let (_table, table_ptr, table_gpu) = warp.shared_buffer(batch::TABLE);
+        let mut x_only_checked = false;
         for (i, (kind, _)) in records.iter().enumerate().step_by(3) {
             let offset = i as u64 * 32;
             let words = batch::words(*kind).unwrap();
@@ -3276,7 +3286,13 @@ void main(uint3 group : SV_GroupID, uint3 thread : SV_DispatchThreadID) {
             }
             // (A mesh record that asks for nothing notes nothing.)
             assert_eq!(seen[0], seen[1], "record {i} of kind {kind}: {:?}", records[i].1);
+            if *kind == 10 && records[i].1[..3] == [100, 0, 1] {
+                x_only_checked = true;
+                assert_eq!(seen[0].0.as_slice(), &[100, 1, 1], "X-only mesh dispatch");
+                assert_eq!(seen[0].1[0], 100 * 128, "X-only mesh budget");
+            }
         }
+        assert!(x_only_checked, "X-only mesh case must be exercised");
     }
 
     /// Records past the list's budget come out empty, and one read by many
