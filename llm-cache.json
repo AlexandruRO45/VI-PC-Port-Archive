@@ -1141,20 +1141,6 @@
       "test_tier": 2,
       "testing_hint": "With XCL_SPARSE_SYSMEM unset, confirm sparse behavior is unchanged. With it set to 1, run a 60s smoke test and check that GPU-heap tiles stay in video memory while other sparse tiles use system-memory pools."
     },
-    "3026:d59642d7b463ecfe3a7353e8883f7e7335f282c7": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Diff is truncated inside check_structures; the warning body and frame-hook wiring are not visible",
-        "Unsafe raw reads of title memory by virtual address; safety relies on the readable() check alone",
-        "After a root node appears, the watch only logs a warning and left-out programs keep skipping dispatches"
-      ],
-      "test_tier": 3,
-      "testing_hint": "With XCL_RT_LEAVE_OUT set to a 6+ byte fragment, confirm matching compute programs get the dummy and dispatches are skipped. Short fragments should be ignored, and the root-node warning should fire once."
-    },
     "3027:dd6ea9199a0568ea9e5be9afeb7495e272183fda": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
@@ -1270,6 +1256,20 @@
       "test_tier": 1,
       "testing_hint": "Run the vfs unit tests, especially classify_handles_unicode_case_folding_and_verbatim_roots. Confirm roots and inputs differing only in Unicode case (\u00df/\u1e9e, \u0130, K) classify as Game with correct rel, and that sibling prefixe"
     },
+    "3234:dfc05ff3f06c63f5fff72a73163e1e8b0d909350": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Fallback through console_remap changes resolution for existing NEWER_LIST_SLOTS entries, not only the new #126/#127 entries; regression risk",
+        "Unit test uses a hardcoded fake PC table (size 80) rather than the real vtable, so it does not prove the live slot-to-handler mapping.",
+        "Hardcoded array length (23 to 25) must stay in sync with the entries; a mismatch would only surface at compile time."
+      ],
+      "test_tier": 2,
+      "testing_hint": "Run queue_tests, including newer_layout_maps_dispatch_mesh_to_slot_129_not_128. Then confirm on a newer-layout command list that RSSetShadingRate and RSSetShadingRateImage reach the PC handlers and DispatchMesh still rou"
+    },
     "3242:5f3fdbe49bf008823ad2c648c480705e1d63f69a": {
       "gpu_targets": [
         "nvidia",
@@ -1336,6 +1336,16 @@
       ],
       "test_tier": 2,
       "testing_hint": "With XCL_PAIR_PAGES=1, confirm GPU-owned UAV textures at non-64 KiB-aligned addresses land on shared pages and that views are capped. With it unset, behavior should match main."
+    },
+    "3310:cf735734a83ceef280d408d981d64afad0c1499d": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Group layouts are derived from mode names only and were not checked against a real title, console output, or reference data.",
+        "execute() slices unpacked[..n] without a length check; a short zlib or BCPack output could panic instead of returning an error."
+      ],
+      "test_tier": 1,
+      "testing_hint": "Verify swizzle modes 1-4 interleave into 16/32 KiB groups in the documented stream order, that non-multiple destinations return E_DESTINATION_SIZE, and that modes above 4 return E_DECOMPRESSION. Confirm the layouts again"
     },
     "3315:d9b869edd6ae7e8fe12839bc74dfbb740098f6be": {
       "gpu_targets": [
@@ -1873,16 +1883,6 @@
       ],
       "test_tier": 3,
       "testing_hint": "Verify that default-mode f16 results (add, sqrt, rcp, ldexp, fract) narrow to nearest even on both the recompiler and direct DXIL paths, and that v_fract_f16 caps at 0x3BFF. Run the census test with --nocapture."
-    },
-    "864:c371d6ec529be7423c8c0c5769655bc99e3fb674": {
-      "gpu_targets": [],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Diff shows only the unit test; the claimed function implementation and KERNELX_EXPORTS registration are not visible in the hunks",
-        "Test only asserts the return value of 0; it does not verify import resolution through the export table"
-      ],
-      "test_tier": 1,
-      "testing_hint": "Run the xcl unit tests and confirm xmem_tools_mem_unavailable_on_retail passes. Check that XMemIsToolsMemAvailable is registered in KERNELX_EXPORTS and resolves when xmem.dll imports it."
     },
     "915:15a9aa3395efeafe5614ef65324715c5042de3f9": {
       "gpu_targets": [],

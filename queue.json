@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T12:40:18Z",
+  "generated_at": "2026-12-01T12:41:56Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 535,
+    "gate_passing_candidates": 537,
     "needing_tests": 158,
     "ready_to_merge": 44,
     "llm_cached": 158,
@@ -2394,35 +2394,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 864,
-      "title": "kernelx: implement XMemIsToolsMemAvailable answering false on retail",
-      "url": "https://github.com/xcl-dev/xcl/pull/864",
-      "author": "n-romanovich",
-      "base": "main",
-      "head_sha": "c371d6ec529be7423c8c0c5769655bc99e3fb674",
-      "updated_at": "2026-12-01T10:00:08Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "BBareth"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the xcl unit tests and confirm xmem_tools_mem_unavailable_on_retail passes. Check that XMemIsToolsMemAvailable is registered in KERNELX_EXPORTS and resolves when xmem.dll imports it.",
-      "red_flags": [
-        "Diff shows only the unit test; the claimed function implementation and KERNELX_EXPORTS registration are not visible in the hunks",
-        "Test only asserts the return value of 0; it does not verify import resolution through the export table"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 570,
       "title": "XCL_NETWORK=0: a bind to a network address binds to loopback",
       "url": "https://github.com/xcl-dev/xcl/pull/570",
@@ -2947,6 +2918,33 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3310,
+      "title": "DirectStorage: requests with swizzle modes 1\u00964 are interleaved on the CPU",
+      "url": "https://github.com/xcl-dev/xcl/pull/3310",
+      "author": "Foniass",
+      "base": "main",
+      "head_sha": "cf735734a83ceef280d408d981d64afad0c1499d",
+      "updated_at": "2026-11-29T16:26:40Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:directstorage"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify swizzle modes 1-4 interleave into 16/32 KiB groups in the documented stream order, that non-multiple destinations return E_DESTINATION_SIZE, and that modes above 4 return E_DECOMPRESSION. Confirm the layouts again",
+      "red_flags": [
+        "Group layouts are derived from mode names only and were not checked against a real title, console output, or reference data.",
+        "execute() slices unpacked[..n] without a length check; a short zlib or BCPack output could panic instead of returning an error."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3245,
       "title": "HLE/Bink: neutralize skipped movie frame buffers to YUV black",
       "url": "https://github.com/xcl-dev/xcl/pull/3245",
@@ -2971,6 +2969,37 @@
         "Reads a guest pointer from a hardcoded handle offset (0xB0) when no registration is tracked; the offset's validity depends on the Bink build",
         "Non-Windows range_writable only checks non-null and non-overflow, so the writable check is weaker off Windows.",
         "Diff is truncated; the hook bodies and BinkClose cleanup could not be fully reviewed."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3234,
+      "title": "D3D12.X: map newer-layout RSSetShadingRate/Image (#126/#127) and stop #127 misrouting to DispatchMesh",
+      "url": "https://github.com/xcl-dev/xcl/pull/3234",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "dfc05ff3f06c63f5fff72a73163e1e8b0d909350",
+      "updated_at": "2026-11-29T14:57:40Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run queue_tests, including newer_layout_maps_dispatch_mesh_to_slot_129_not_128. Then confirm on a newer-layout command list that RSSetShadingRate and RSSetShadingRateImage reach the PC handlers and DispatchMesh still rou",
+      "red_flags": [
+        "Fallback through console_remap changes resolution for existing NEWER_LIST_SLOTS entries, not only the new #126/#127 entries; regression risk",
+        "Unit test uses a hardcoded fake PC table (size 80) rather than the real vtable, so it does not prove the live slot-to-handler mapping.",
+        "Hardcoded array length (23 to 25) must stay in sync with the entries; a mismatch would only surface at compile time."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -3004,40 +3033,6 @@
         "seeded_used_path re-copies whenever the Series S file is empty and the shared one has entries, so 'starts once' may not hold; the test asser",
         "std::fs::copy overwrites the Series S file with no lock, and seeding runs from several call sites, so a concurrent writer could race with it",
         "The gfx test uses read, shader_entry, Added and Writer, and the diff is truncated before that test ends, so its body could not be checked."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3026,
-      "title": "D3D12.X: XCL_RT_LEAVE_OUT leaves out named compute programs while rays cannot hit",
-      "url": "https://github.com/xcl-dev/xcl/pull/3026",
-      "author": "VolenNakov",
-      "base": "main",
-      "head_sha": "d59642d7b463ecfe3a7353e8883f7e7335f282c7",
-      "updated_at": "2026-12-01T09:22:02Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12",
-        "area:docs-ci",
-        "area:shaders",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "With XCL_RT_LEAVE_OUT set to a 6+ byte fragment, confirm matching compute programs get the dummy and dispatches are skipped. Short fragments should be ignored, and the root-node warning should fire once.",
-      "red_flags": [
-        "Diff is truncated inside check_structures; the warning body and frame-hook wiring are not visible",
-        "Unsafe raw reads of title memory by virtual address; safety relies on the readable() check alone",
-        "After a root node appears, the watch only logs a warning and left-out programs keep skipping dispatches"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
