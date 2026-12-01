@@ -1,14 +1,14 @@
 # hyphenn GitHub export
 
-Issues, pull requests and comments from `fxceless/victory-fork` (called `victory-gta6` until 24 Nov 2026; archived here as hyphenn), exported from the GitHub REST API on 2026-11-30.
+Issues, pull requests and comments from `fxceless/victory-fork` (called `victory-gta6` until 24 Nov 2026; archived here as hyphenn), exported from the GitHub REST API on 2026-12-01.
 
 Each file in `data/` is gzipped JSON Lines: one API object per line, unchanged.
 
 | File | Contents | Items |
 |---|---|---|
 | `issues_and_prs.jsonl.gz` | every issue and PR (title, body, labels, state, author) | 355 |
-| `pulls.jsonl.gz` | PR details (head and base branch, merge state) | 1,196 |
-| `issue_comments.jsonl.gz` | conversation comments on issues and PRs | 3,494 |
+| `pulls.jsonl.gz` | PR details (head and base branch, merge state) | 1,199 |
+| `issue_comments.jsonl.gz` | conversation comments on issues and PRs | 3,496 |
 | `review_comments.jsonl.gz` | inline code-review comments | 70 |
 | `labels.jsonl.gz` | labels | 10 |
 
