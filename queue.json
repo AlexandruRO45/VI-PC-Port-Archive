@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T08:34:10Z",
+  "generated_at": "2026-12-01T08:38:41Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 529,
-    "needing_tests": 165,
-    "ready_to_merge": 35,
-    "llm_cached": 165,
-    "llm_calls_this_run": 1
+    "gate_passing_candidates": 528,
+    "needing_tests": 163,
+    "ready_to_merge": 36,
+    "llm_cached": 163,
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -507,7 +507,7 @@
       "author": "fixgep",
       "base": "main",
       "head_sha": "88d7b0a19a276f81491e8430acb5d7dd501ebb1e",
-      "updated_at": "2026-12-01T05:58:30Z",
+      "updated_at": "2026-12-01T08:34:38Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -2463,30 +2463,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 3456,
-      "title": "Docs: keep the original author when carrying someone's commits",
-      "url": "https://github.com/xcl-dev/xcl/pull/3456",
-      "author": "rafaelfalcao11",
-      "base": "main",
-      "head_sha": "bc5f7dac73dcd4366e575bbe21995d89578b9c0b",
-      "updated_at": "2026-11-29T19:48:05Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 0,
-      "areas": [
-        "area:docs-ci"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Confirm the new bullet in CONTRIBUTING.md and the line in AGENTS.md match the wording from #3174 and render correctly in Markdown. No code or runtime behavior changes.",
-      "red_flags": [],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 3443,
       "title": "D3D12.X: look for superseded targets in every declared table range",
       "url": "https://github.com/xcl-dev/xcl/pull/3443",
@@ -3584,42 +3560,13 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 2661,
-      "title": "Scripts: parse C integer spellings in tiling masks",
-      "url": "https://github.com/xcl-dev/xcl/pull/2661",
-      "author": "luckyteagirl",
-      "base": "main",
-      "head_sha": "d002e93325456cd74aff9d07efc30757bf4325da",
-      "updated_at": "2026-12-01T02:32:41Z",
-      "goal": false,
-      "gpu_targets": [
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 0,
-      "areas": [
-        "area:docs-ci",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run scripts/test_gen_tiling.py and confirm octal 010 and 0X10 in a swizzle table generate 0x8 and 0x10, and that X0 ^ 010 yields 0x9. Regeneration should succeed without ValueError.",
-      "red_flags": [
-        "Test asserts only one generated row substring, so other rows and the rest of the generated file are unchecked."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 2660,
       "title": "Scripts: follow reachable record-writer fallback calls",
       "url": "https://github.com/xcl-dev/xcl/pull/2660",
       "author": "luckyteagirl",
       "base": "main",
       "head_sha": "1070cc57ff5d194e75c0b22f4819526735e6d8cd",
-      "updated_at": "2026-12-01T02:32:39Z",
+      "updated_at": "2026-12-01T08:36:46Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -3647,7 +3594,7 @@
       "author": "luckyteagirl",
       "base": "main",
       "head_sha": "c3bf8a7fd23a66424037018c535f73ea79f40bc5",
-      "updated_at": "2026-12-01T02:32:26Z",
+      "updated_at": "2026-12-01T08:36:30Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -3675,7 +3622,7 @@
       "author": "luckyteagirl",
       "base": "main",
       "head_sha": "d489d6fbf200a46ac4f4d629e7bf9a70d1ceea1a",
-      "updated_at": "2026-12-01T02:32:24Z",
+      "updated_at": "2026-12-01T08:36:14Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -3702,7 +3649,7 @@
       "author": "luckyteagirl",
       "base": "main",
       "head_sha": "9d4d960e409e127dc8f2ccda8ebfd69172b73311",
-      "updated_at": "2026-12-01T02:32:22Z",
+      "updated_at": "2026-12-01T08:35:26Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -3730,7 +3677,7 @@
       "author": "luckyteagirl",
       "base": "main",
       "head_sha": "cb360dcd7444d23c379116d128bbf9d47300be01",
-      "updated_at": "2026-12-01T02:32:10Z",
+      "updated_at": "2026-12-01T08:35:10Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -3758,7 +3705,7 @@
       "author": "luckyteagirl",
       "base": "main",
       "head_sha": "fe5fe6c75a279dad918e3005c04e72a862eb92f7",
-      "updated_at": "2026-12-01T02:32:20Z",
+      "updated_at": "2026-12-01T08:34:54Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -3785,7 +3732,7 @@
       "author": "luckyteagirl",
       "base": "main",
       "head_sha": "382a161b3eb112d2676825913bd451e9744232a7",
-      "updated_at": "2026-12-01T02:35:15Z",
+      "updated_at": "2026-12-01T08:34:22Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -3814,7 +3761,7 @@
       "author": "luckyteagirl",
       "base": "main",
       "head_sha": "cfc5192219307be520587eedb65888e261b6a480",
-      "updated_at": "2026-12-01T02:32:08Z",
+      "updated_at": "2026-12-01T08:34:06Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -3841,7 +3788,7 @@
       "author": "luckyteagirl",
       "base": "main",
       "head_sha": "0076516606324eb898d50f29cc7b5f1a06bd4450",
-      "updated_at": "2026-11-30T08:43:01Z",
+      "updated_at": "2026-12-01T08:33:34Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -5343,6 +5290,16 @@
         "BBareth",
         "Foniass",
         "brainhay5"
+      ]
+    },
+    {
+      "number": 3309,
+      "title": "D3D12.X: page_owners counts the pages a lazy texture holds by level",
+      "url": "https://github.com/xcl-dev/xcl/pull/3309",
+      "head_sha": "494aa53dd1c45fb8f0487baa468ac1eec2eea909",
+      "checked_by": [
+        "Foniass",
+        "tiagonleal"
       ]
     },
     {
