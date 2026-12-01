@@ -875,10 +875,15 @@ if (-not $NoPrecompile) {
         $dxNoted = if ($pipelineDir) { Join-Path $pipelineDir 'driver-cache-files.txt' } else { $null }
         # Leonida: -PrecompileAll makes every pipeline the title has created in any earlier run
         # (known-pipelines.bin), as foxhound's launcher does, not only those drawn with: places and effects not yet
-        # drawn in then have theirs ready too. Some 88,000 against 4,000: long the first time, and gigabytes.
+        # drawn in then find theirs in the driver's cache instead of compiling while the game waits. Those never drawn
+        # with go into the driver's cache only, not the pipeline library (warm.rs). Some 88,000 against 4,000: an hour
+        # or more the first time, and more than the driver's default 4 GB cache (the warning below).
         $warmArgs = @('warm')
         if (-not $PrecompileAll) { $warmArgs += '--used' }
-        else { Write-Host '  -PrecompileAll: every pipeline the title has created (long the first time).' }
+        else {
+            Write-Host '  -PrecompileAll: every pipeline the title has created, into the driver''s cache. An hour or more the'
+            Write-Host '  first time; set NVIDIA''s Shader Cache Size to Unlimited, or what does not fit is compiled in the game.'
+        }
         $gone = @()
         if ($dxNoted -and (Test-Path $dxNoted)) {
             # Lines are "<file>" (older launchers) or "<file> <bytes>".
