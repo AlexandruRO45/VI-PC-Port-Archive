@@ -1,12 +1,12 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T12:06:25Z",
+  "generated_at": "2026-12-01T12:12:04Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 533,
+    "gate_passing_candidates": 534,
     "needing_tests": 157,
-    "ready_to_merge": 44,
+    "ready_to_merge": 45,
     "llm_cached": 157,
     "llm_calls_this_run": 0
   },
@@ -5134,6 +5134,16 @@
       "checked_by": [
         "BBareth",
         "coolpersonnn"
+      ]
+    },
+    {
+      "number": 3156,
+      "title": "D3D12.X: XCL's render-target arenas and window pools get a residency priority",
+      "url": "https://github.com/xcl-dev/xcl/pull/3156",
+      "head_sha": "813778957e7acdb610e7d79fdddf682a4a899716",
+      "checked_by": [
+        "Foniass",
+        "throny"
       ]
     },
     {
