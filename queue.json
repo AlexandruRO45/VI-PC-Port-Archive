@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T08:25:34Z",
+  "generated_at": "2026-12-01T08:27:15Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 526,
-    "needing_tests": 164,
-    "ready_to_merge": 35,
-    "llm_cached": 164,
-    "llm_calls_this_run": 0
+    "gate_passing_candidates": 530,
+    "needing_tests": 165,
+    "ready_to_merge": 36,
+    "llm_cached": 165,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -1076,7 +1076,7 @@
       "author": "KOLESNiii",
       "base": "main",
       "head_sha": "3ef4593deff1d8484c763040b75416143d70cb59",
-      "updated_at": "2026-12-01T08:23:59Z",
+      "updated_at": "2026-12-01T08:24:10Z",
       "goal": false,
       "gpu_targets": [
         "nvidia"
@@ -2635,6 +2635,39 @@
         "Group layouts for swizzle modes 1-4 are derived from mode names and unverified against a real title or console output.",
         "execute() slices unpacked[..n] without a bounds check; a zlib-only stage shorter than n would panic.",
         "The swizzle path adds a destination-size check at request time, but the swizzled end-to-end test is truncated in the diff and its coverage i"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3282,
+      "title": "D3D12.X: XCL_PAIR_PAGES=1 puts a GPU-owned texture on pages at an address its layout allows",
+      "url": "https://github.com/xcl-dev/xcl/pull/3282",
+      "author": "Pipodi",
+      "base": "main",
+      "head_sha": "12a5bb2df9dab3c4ba45201fcfa0dd1ecf22d63e",
+      "updated_at": "2026-12-01T08:15:03Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:hle",
+        "area:memory"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "With XCL_PAIR_PAGES=1, confirm GPU-owned UAV textures at non-64 KiB-aligned addresses land on shared pages and that views are capped. With it unset, behavior should match main.",
+      "red_flags": [
+        "Diff is truncated mid-hunk in title_textures.rs (ends at link_src call), so the full change cannot be reviewed",
+        "Stacked on unmerged #3281; the base dependency and the related-issue reference are incomplete",
+        "Opt-in switch changes placement for every qualifying UAV texture, not only the reported case; wide blast radius"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5096,6 +5129,16 @@
       "checked_by": [
         "coolpersonnn",
         "saintwolf"
+      ]
+    },
+    {
+      "number": 1339,
+      "title": "D3D12.X: force MipLevels=1 and skip mip arithmetic for MSAA descriptors in image_d3d12",
+      "url": "https://github.com/xcl-dev/xcl/pull/1339",
+      "head_sha": "ad9c154d7734be7d78d8ea00a2cbe455f9246077",
+      "checked_by": [
+        "BBareth",
+        "tiagonleal"
       ]
     },
     {
