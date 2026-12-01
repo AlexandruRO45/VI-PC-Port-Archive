@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T06:48:22Z",
+  "generated_at": "2026-12-01T06:50:58Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 529,
-    "needing_tests": 187,
+    "gate_passing_candidates": 528,
+    "needing_tests": 186,
     "ready_to_merge": 38,
-    "llm_cached": 187,
+    "llm_cached": 186,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -886,7 +886,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "44eeb0c75acb0b1d55961fbee4c7f6f14e4cf028",
-      "updated_at": "2026-12-01T06:40:17Z",
+      "updated_at": "2026-12-01T06:49:37Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -2325,39 +2325,6 @@
         "pso.rs diff is truncated after the index line, so the cache-identity change and its test are not visible",
         "Commit description is cut off mid-sentence ('the conflicts were only the cac')",
         "Env var is read once into a OnceLock while caches key its value; confirm the key always matches the translation actually used"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3478,
-      "title": "Recompiler: direct compute LDS is the block the program declares",
-      "url": "https://github.com/xcl-dev/xcl/pull/3478",
-      "author": "Foniass",
-      "base": "main",
-      "head_sha": "39f4df5416a4bb108ac1fb1fe708b292f590ac4d",
-      "updated_at": "2026-12-01T01:45:58Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12",
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run compute dispatches with XCL_DECLARED_LDS on and off and confirm identical results, including group barriers and split waves. Confirm =0 restores the 8192-dword layout and that disk caches keep the two layouts apart.",
-      "red_flags": [
-        "Default-on change alters LDS layout for every compute program that uses LDS, across wave32 and wave64 paths",
-        "Diff excerpt is truncated mid-sentence in the GPU test description; the full test body was not visible",
-        "Depends on main's clamp (ada50ec5) and on a ComputePolicyKey/disk-cache change; a stale cache or missed key could mix layouts"
       ],
       "triaged_by": "claude-haiku-5-5"
     },

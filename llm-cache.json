@@ -1909,20 +1909,6 @@
       "test_tier": 2,
       "testing_hint": "Run the new `new_blocks_are_those_no_old_range_meets` test and confirm `hot_runs` still marks only newly added blocks hot when watched ranges change. Then run the 60s D3D12.X smoke test."
     },
-    "3478:39f4df5416a4bb108ac1fb1fe708b292f590ac4d": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Default-on change alters LDS layout for every compute program that uses LDS, across wave32 and wave64 paths",
-        "Diff excerpt is truncated mid-sentence in the GPU test description; the full test body was not visible",
-        "Depends on main's clamp (ada50ec5) and on a ComputePolicyKey/disk-cache change; a stale cache or missed key could mix layouts"
-      ],
-      "test_tier": 3,
-      "testing_hint": "Run compute dispatches with XCL_DECLARED_LDS on and off and confirm identical results, including group barriers and split waves. Confirm =0 restores the 8192-dword layout and that disk caches keep the two layouts apart."
-    },
     "3479:f9935af1647917d02a585dcdf160af0a5755d988": {
       "gpu_targets": [
         "nvidia",
