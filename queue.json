@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T11:20:31Z",
+  "generated_at": "2026-12-01T11:29:14Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 533,
-    "needing_tests": 159,
+    "needing_tests": 158,
     "ready_to_merge": 43,
-    "llm_cached": 159,
-    "llm_calls_this_run": 1
+    "llm_cached": 158,
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -2867,37 +2867,6 @@
         "Reads a guest pointer from a hardcoded handle offset (0xB0) when no registration is tracked; the offset's validity depends on the Bink build",
         "Non-Windows range_writable only checks non-null and non-overflow, so the writable check is weaker off Windows.",
         "Diff is truncated; the hook bodies and BinkClose cleanup could not be fully reviewed."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3089,
-      "title": "D3D12.X: the depth plane of an R24G8 buffer has a twin, drawn into the plane before its DSV is bound",
-      "url": "https://github.com/xcl-dev/xcl/pull/3089",
-      "author": "imnicho",
-      "base": "main",
-      "head_sha": "a9aa32db588abd94983482346bc2d06b44d46acf",
-      "updated_at": "2026-12-01T10:15:09Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "With XCL_DEPTH_UAV_TWIN_R24=1, confirm a compute-written R24G8 depth plane is drawn into the DSV before EQUAL-tested draws. With the switch off, confirm the UAV stays a null view.",
-      "red_flags": [
-        "Draws and clears into the R24G8 depth plane do not reach the twin, so the twin can go stale relative to the plane.",
-        "The twin is drawn by a separate SV_Depth pass before DSV binds, which adds state-dependent ordering that needs to be verified.",
-        "The 16-bit (R16) versus 32-bit (R32) twin format choice is a lossy conversion path and needs precision checks."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
