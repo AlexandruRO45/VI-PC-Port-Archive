@@ -320,9 +320,9 @@ public:
                 }
             }
             if (vram_mem && staging_buf && staging_mem &&
-                vk.vkBindBufferMemory(d.info.device, b.buffer, vram_mem, 0) == VK_SUCCESS &&
                 vk.vkBindBufferMemory(d.info.device, staging_buf, staging_mem, 0) == VK_SUCCESS &&
-                vk.vkMapMemory(d.info.device, staging_mem, 0, VK_WHOLE_SIZE, 0, &host) == VK_SUCCESS) {
+                vk.vkMapMemory(d.info.device, staging_mem, 0, VK_WHOLE_SIZE, 0, &host) == VK_SUCCESS &&
+                vk.vkBindBufferMemory(d.info.device, b.buffer, vram_mem, 0) == VK_SUCCESS) {
                 b.memory = vram_mem;
                 b.staging_buffer = staging_buf;
                 b.staging_memory = staging_mem;
@@ -332,6 +332,10 @@ public:
                 block_host_cached = true;
                 staging_reserved = sreq.size;
             } else {
+                if (host && staging_mem) {
+                    vk.vkUnmapMemory(d.info.device, staging_mem);
+                    host = nullptr;
+                }
                 if (staging_buf) vk.vkDestroyBuffer(d.info.device, staging_buf, nullptr);
                 if (staging_mem) vk.vkFreeMemory(d.info.device, staging_mem, nullptr);
                 if (vram_mem) vk.vkFreeMemory(d.info.device, vram_mem, nullptr);

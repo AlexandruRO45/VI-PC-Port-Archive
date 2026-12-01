@@ -24021,16 +24021,18 @@ public:
                                     : VK_NULL_HANDLE;
                         }
                         if (arena.memory && arena.staging_memory &&
-                            vk.vkBindBufferMemory(state_.info.device, arena.buffer, arena.memory, 0) == VK_SUCCESS &&
                             vk.vkBindBufferMemory(state_.info.device, candidate_staging, arena.staging_memory, 0) ==
                                 VK_SUCCESS &&
                             vk.vkMapMemory(state_.info.device, arena.staging_memory, 0, VK_WHOLE_SIZE, 0, &mapped) ==
-                                VK_SUCCESS) {
+                                VK_SUCCESS &&
+                            vk.vkBindBufferMemory(state_.info.device, arena.buffer, arena.memory, 0) == VK_SUCCESS) {
                             arena.staging_buffer = candidate_staging;
                             candidate_staging = VK_NULL_HANDLE;
                             arena.staged = true;
                             arena.staging.init(info.size);
                         } else {
+                            if (mapped && arena.staging_memory)
+                                vk.vkUnmapMemory(state_.info.device, arena.staging_memory);
                             if (arena.staging_memory)
                                 vk.vkFreeMemory(state_.info.device, arena.staging_memory, nullptr);
                             if (arena.memory) vk.vkFreeMemory(state_.info.device, arena.memory, nullptr);

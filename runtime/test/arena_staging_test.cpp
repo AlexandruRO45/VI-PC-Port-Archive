@@ -279,12 +279,15 @@ int test_staged_slab_budget_and_reclamation() {
     struct MockVk {
         std::vector<std::uint64_t> buf_sizes;
         std::vector<std::vector<std::uint8_t>> mem_storage;
+        std::vector<std::size_t> buf_binds;
         std::size_t live_buffers = 0;
         std::size_t live_memories = 0;
+        bool fail_next_map = false;
 
         VkResult vkCreateBuffer(VkDevice, const VkBufferCreateInfo* info, const VkAllocationCallbacks*,
                                 VkBuffer* out) {
             buf_sizes.push_back(info->size);
+            buf_binds.push_back(0);
             *out = reinterpret_cast<VkBuffer>(static_cast<std::uintptr_t>(buf_sizes.size()));
             ++live_buffers;
             return VK_SUCCESS;
@@ -298,8 +301,16 @@ int test_staged_slab_budget_and_reclamation() {
             req->alignment = 64;
             req->memoryTypeBits = 0x3u;  // bit 0 = VRAM, bit 1 = host cached
         }
-        VkResult vkBindBufferMemory(VkDevice, VkBuffer, VkDeviceMemory, VkDeviceSize) { return VK_SUCCESS; }
+        VkResult vkBindBufferMemory(VkDevice, VkBuffer b, VkDeviceMemory, VkDeviceSize) {
+            const auto idx = reinterpret_cast<std::uintptr_t>(b) - 1;
+            ++buf_binds[idx];
+            return buf_binds[idx] == 1 ? VK_SUCCESS : VK_ERROR_UNKNOWN;
+        }
         VkResult vkMapMemory(VkDevice, VkDeviceMemory m, VkDeviceSize, VkDeviceSize, VkMemoryMapFlags, void** out) {
+            if (fail_next_map) {
+                fail_next_map = false;
+                return VK_ERROR_MEMORY_MAP_FAILED;
+            }
             const auto idx = reinterpret_cast<std::uintptr_t>(m) - 1;
             *out = mem_storage[idx].data();
             return VK_SUCCESS;
@@ -397,6 +408,19 @@ int test_staged_slab_budget_and_reclamation() {
 
     pool.release(dev);
     CHECK(pool.reserved() == 0);
+    CHECK(dev.ctx.vk.live_buffers == 0 && dev.ctx.vk.live_memories == 0);
+
+    // Staging map failure injection: b.buffer must stay unbound until staging bind+map succeed, so host fallback
+    // binds b.buffer exactly once (never a duplicate vkBindBufferMemory).
+    rt::d3d12::TitleBufferWindows fallback_pool;
+    fallback_pool.set_staged(true);
+    dev.ctx.vk.fail_next_map = true;
+    VkDeviceSize off_fb = 0;
+    std::uint8_t* m_fb = nullptr;
+    CHECK(fallback_pool.allocate(dev, 4ull << 20, off_fb, m_fb, false, kCap, &at_cap));
+    CHECK(m_fb != nullptr);
+    for (const std::size_t binds : dev.ctx.vk.buf_binds) CHECK(binds <= 1);
+    fallback_pool.release(dev);
     CHECK(dev.ctx.vk.live_buffers == 0 && dev.ctx.vk.live_memories == 0);
     return 0;
 }
