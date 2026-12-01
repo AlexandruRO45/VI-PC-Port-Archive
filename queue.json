@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T07:39:31Z",
+  "generated_at": "2026-12-01T07:41:24Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 527,
@@ -1748,6 +1748,37 @@
         "The GPU test diff is truncated mid-body, so its assertions and the byte-for-byte comparison cannot be fully reviewed.",
         "The base alignment loop in prepare_texture_download relies on GetCopyableFootprints offset behavior that may vary by driver; the change need",
         "README claims BC3 download is bit exact, which depends on the unverified GPU test passing."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3549,
+      "title": "D3D12.X: leave uncommitted pages out when publishing a texture download",
+      "url": "https://github.com/xcl-dev/xcl/pull/3549",
+      "author": "BBareth",
+      "base": "main",
+      "head_sha": "069739d3b730cbc493329432c2dea3b76038cf2c",
+      "updated_at": "2026-12-01T07:28:55Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify a download into reserved or free pages now publishes its fence instead of retrying. Verify mapped-texture downloads write to each page's home, and that read-only or guarded committed pages still fail and retry.",
+      "red_flags": [
+        "Reserved and free pages are now silently skipped, so GPU output for those pages is dropped rather than retried; confirm this is intended.",
+        "The mapped-page path recomputes homes with unwrap_or_default(); an empty result silently skips every page instead of failing.",
+        "The diff is truncated before the new unit test body, so its assertions and coverage cannot be checked."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5073,34 +5104,6 @@
       "red_flags": [
         "Named exports whose index falls past the skipped range are not covered by the new test; verify the names loop handles them",
         "The break stops all later entries; confirm no valid ordinal can follow an overflowing one"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 431,
-      "title": "TLS: installing an image leaves other threads' blocks to the loader",
-      "url": "https://github.com/xcl-dev/xcl/pull/431",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "940f7cb7341c80a4bf493163962d1c0c2a0ee506",
-      "updated_at": "2026-11-29T20:42:02Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 2,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run `cargo test -p xcl --lib` repeatedly with multiple test threads and confirm no 0xC0000005 in tls::install. Check that a thread started before install sees the image template in its TLS block.",
-      "red_flags": [
-        "install() builds a slice with std::slice::from_raw_parts from the image template pointer; the diff shows no validity or lifetime check for t",
-        "The diff ends mid-test (carrier_holds_the_template). The two concurrency tests named in the description are not visible, so the thread-exit ",
-        "Removing fill_existing_threads relies on ntdll copying the carrier template into already-running threads' blocks. That behavior is asserted "
       ],
       "triaged_by": "claude-haiku-5-5"
     },
