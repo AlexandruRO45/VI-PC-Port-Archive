@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T20:00:32Z",
+  "generated_at": "2026-12-01T20:04:03Z",
   "counts": {
     "total_open_scanned": 939,
     "gate_passing_candidates": 508,
     "needing_tests": 180,
     "ready_to_merge": 48,
     "llm_cached": 180,
-    "llm_calls_this_run": 1
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -3028,7 +3028,7 @@
       "author": "LANgmas",
       "base": "main",
       "head_sha": "66acb9c27d9065811fa2a7942083e8ffa5d5010f",
-      "updated_at": "2026-12-01T13:00:16Z",
+      "updated_at": "2026-12-01T20:01:49Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
