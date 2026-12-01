@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T21:49:22Z",
+  "generated_at": "2026-12-01T21:50:55Z",
   "counts": {
     "total_open_scanned": 941,
-    "gate_passing_candidates": 509,
-    "needing_tests": 174,
+    "gate_passing_candidates": 507,
+    "needing_tests": 172,
     "ready_to_merge": 54,
-    "llm_cached": 174,
-    "llm_calls_this_run": 1
+    "llm_cached": 172,
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -1230,36 +1230,6 @@
         "before_last runs when the caller held the last reference, but release() can still return non-zero if another thread AddRefs in between. Book",
         "The ended flag is a Cell captured by a closure in alloc_release, so the cleanup ordering depends on control flow that is hard to verify by i",
         "Only a mock-based ordering test covers release_with_probe; no test exercises the real alloc_release path or the concurrent AddRef race."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3588,
-      "title": "PE loader: patch a CLWB with one atomic jump under the rewrite lock",
-      "url": "https://github.com/xcl-dev/xcl/pull/3588",
-      "author": "BBareth",
-      "base": "main",
-      "head_sha": "9ac69984280edd2d47b7606bef5cc1d1f1fc7ffe",
-      "updated_at": "2026-12-01T20:27:57Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "fromthemoonx"
-      ],
-      "disagrees": false,
-      "testing_hint": "Verify a CLWB is rewritten to EB, len-2 with its trailing bytes intact, that a stale fault is retried at the jump, that TF visits leave code alone, and that the page is RX again after concurrent patching.",
-      "red_flags": [
-        "In the Clwb arm, `&code[..2]` references a `code` binding that is no longer defined in that scope; this may not compile.",
-        "The concurrent test accepts either Rip outcome for every thread, so it does not check that the patching thread and the stale-fault thread go",
-        "Patch range is limited to 2..=129 bytes; sites outside it silently keep the fault-and-emulate path, and only the 2-byte boundary case is tes"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -2729,38 +2699,6 @@
       "red_flags": [
         "Per-component to_lowercase uses full Unicode lowercasing (e.g. \u0130 expands to two code points), which may not match NTFS simple case-folding; ",
         "Case-insensitive matching splits root_lc on '\\' without handling empty components, so roots with repeated separators may behave unexpectedly"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3615,
-      "title": "D3D12.X: cap eager translate-ahead backlog and gate build-ahead on physical RAM",
-      "url": "https://github.com/xcl-dev/xcl/pull/3615",
-      "author": "saintwolf",
-      "base": "main",
-      "head_sha": "0b561a29dc5c5560a08dc8151d792c46bd11b0a8",
-      "updated_at": "2026-12-01T21:41:07Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12",
-        "area:shaders"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the backlog unit tests, then a pipeline-heavy title with XCL_PSO_AHEAD_MIN_PHYS_MB at default and 0, and XCL_PSO_WARM_AHEAD set low, to confirm eager translation pauses and cold builds still proceed.",
-      "red_flags": [
-        "phys_ram_room() returns true when ram_budget::available() reports 0, so an unknown-RAM reading fails open and disables the gate.",
-        "WARMED counter used by the warm cap is not shown being reset or decremented; the cap could permanently pause warm-ahead if it only grows.",
-        "Default 2048 MiB floor and the 'conservative for 16 GB machines' rationale are asserted in comments without measurement evidence."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
