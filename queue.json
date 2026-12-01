@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T12:45:03Z",
+  "generated_at": "2026-12-01T12:46:50Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 537,
-    "needing_tests": 159,
+    "gate_passing_candidates": 542,
+    "needing_tests": 161,
     "ready_to_merge": 44,
-    "llm_cached": 159,
-    "llm_calls_this_run": 0
+    "llm_cached": 161,
+    "llm_calls_this_run": 3
   },
   "items": [
     {
@@ -911,38 +911,6 @@
         "Diff is truncated mid-expression in div_f64 (`&& `), so the test helper may not compile as shown.",
         "div_d depends on approximate driver f64 division and a comment cites RADV wave64 lowering, so results may vary across drivers.",
         "v_div_scale_f64 leaves operands unscaled, so correctness relies on the div_d fallback for many ranges; these paths need dedicated coverage."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 803,
-      "title": "Recompiler: v_swaprel_b32 indexes the destination with M0[25:16]",
-      "url": "https://github.com/xcl-dev/xcl/pull/803",
-      "author": "upipibi",
-      "base": "main",
-      "head_sha": "4db1a2a4a3d03b3f5eb559670c1f584fbbdd055c",
-      "updated_at": "2026-12-01T04:09:47Z",
-      "goal": false,
-      "gpu_targets": [
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 2,
-      "checked_by": [
-        "saintwolf"
-      ],
-      "disagrees": true,
-      "testing_hint": "Run the recompiler unit tests, including v_swaprel_b32_uses_the_m0_relative_switch and gpu_v_swaprel_b32. Confirm m0=(2<<16)|3 swaps v7 and v13 with v5 untouched, and that bits outside M0[25:16] and M0[9:0] are ignored.",
-      "red_flags": [
-        "Low index field uses M0[9:0] while the ISA doc table prints M0[7:0]; the PR picks the opcode-table reading, so the spec disagreement is unre",
-        "DXC validation of the emitted HLSL runs only if the dxc location is found, so it can be silently skipped."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -1939,6 +1907,39 @@
       "red_flags": [
         "Err(_) from wave32_supported maps every error to 'no GPU', which could hide driver or query failures as missing hardware",
         "Confirm runner::skip_test behaves as intended under the strict GPU-required mode; the diff does not show whether it panics or returns"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2791,
+      "title": "Tests: add AMD vs NVIDIA D3D12 tiling, budget, and pipeline memory parity suite",
+      "url": "https://github.com/xcl-dev/xcl/pull/2791",
+      "author": "GustavoEllwanger",
+      "base": "main",
+      "head_sha": "442775d9b55a25341799a622b3bfb36ca9fe8b6c",
+      "updated_at": "2026-12-01T08:57:22Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "KOLESNiii"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run with XCL_ADAPTER set to an AMD and an NVIDIA adapter, and to WARP. Confirm the suite skips cleanly on WARP, reports tiers and DXGI budgets, and that the tiling and memory snapshots print without panicking.",
+      "red_flags": [
+        "Diff adds only the test file, but it imports windows_sys (ProcessStatus, Threading); confirm the Cargo.toml dev-dependency and features exis",
+        "Process commit falls back from PrivateUsage to PagefileUsage based on a Wine-specific behavior; this can mix metrics across platforms.",
+        "ws3 and ws7 are measurement reports with few hard assertions, so a passing run does not show vendor parity."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -3216,6 +3217,37 @@
         "The DXIL-unchanged claim relies on DXC dropping unreached functions; no byte-level comparison is included in the PR.",
         "Whole-word matching includes comments, so a stray match keeps extra helpers. This is conservative but can silently reduce the cache-key bene",
         "The last unit test is cut off mid-expression in the diff, so its assertions cannot be verified from the provided text."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2748,
+      "title": "D3D12.X: a device hang names Windows' GPU timeout when it was one",
+      "url": "https://github.com/xcl-dev/xcl/pull/2748",
+      "author": "Raul-Paiva",
+      "base": "main",
+      "head_sha": "86ca095ac3ee7e5c1f48e80ef68a9277114cf63c",
+      "updated_at": "2026-12-01T12:44:23Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Start the title and confirm the log states the TdrDelay/TdrLevel values in effect. After a DEVICE_HUNG or DEVICE_RESET removal, confirm the log reports whether a Display 4101 event was found.",
+      "red_flags": [
+        "Test file is truncated mid-function (a_query_windows_refuses_is_told_apart), so the crate may not compile as submitted.",
+        "Tests call crate::gpu::recomp::runner::skip_test, which is not in the changed files and may not exist.",
+        "removal_note can block the removal path for up to the caller-supplied wait while polling the System log."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -4588,6 +4620,37 @@
         "The test module diff is truncated mid-function (import_address_table_straddling_image_end_is_error ends at an open line), so it may not comp",
         "A TLS AddressOfIndex that fails va_to_rva now returns BadRva(0), discarding the original address in the error.",
         "Delay-load IAT and INT slots are not passed through ensure_data_write_rva, only the HMODULE slot is checked."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1185,
+      "title": "kernelx: use checked size rounding in VirtualAlloc and Uma::sparse_reserve",
+      "url": "https://github.com/xcl-dev/xcl/pull/1185",
+      "author": "b3IKK",
+      "base": "main",
+      "head_sha": "1ba5518d154d00b03c024a52d2bdba9e57346e56",
+      "updated_at": "2026-12-01T05:02:04Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:hle",
+        "area:memory"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify that VirtualAlloc with MEM_GRAPHICS and near-usize::MAX sizes returns null without aborting, and that normal-sized graphics reservations and commits still succeed in both sparse VRAM and UMA paths.",
+      "red_flags": [
+        "New test skips its UMA assertions when uma::get() returns None, so the sparse_reserve and sparse_alloc_in overflow paths may go unexercised ",
+        "Changes the failure mode of VRAM allocation paths shared by all graphics allocations; regressions would affect general D3D12 memory behavior"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
