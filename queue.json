@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T18:42:58Z",
+  "generated_at": "2026-12-01T18:45:56Z",
   "counts": {
     "total_open_scanned": 940,
     "gate_passing_candidates": 504,
@@ -1432,6 +1432,39 @@
         "Translated cache identity may depend on whether the main vendor is noted before translation; the vendor is read lazily and falls back to 32,",
         "Diff is truncated, so the kernel.rs and shaders.rs changes that feed the cache tag and vendor noting were not reviewed.",
         "The new test returns early when XCL_COMPACT_TABLE_WORDS or compact mode is set, so it can silently skip in some environments."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3493,
+      "title": "Tests: pso_async first-use test submits a job that builds nothing",
+      "url": "https://github.com/xcl-dev/xcl/pull/3493",
+      "author": "Pipodi",
+      "base": "main",
+      "head_sha": "20de2414af449d71436628c07f4d4cc6c7f58a3f",
+      "updated_at": "2026-12-01T18:44:31Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:d3d12",
+        "area:shaders"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Foniass"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the graphics_first_use_carries_the_exact_serialized_recipe_identity test repeatedly under the hle::d3d12x subset to confirm no abort on xcl-pso-ahead workers, and that the recipe identity assertion passes.",
+      "red_flags": [
+        "Masks the orphan-release path: the test no longer exercises a non-null pipeline being released by a build-ahead worker, so the underlying ra",
+        "Fix is test-only; production code that Releases a stand-in pointer on orphaned builds is unchanged."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -3026,37 +3059,6 @@
       "red_flags": [
         "Root signature blob is hand-encoded as a fixed 30-word array; a layout or count error would fail silently or mislead.",
         "Fixed fake list and root-signature pointers (0x7100_0F31-0x7100_0F37) could collide with other tests if the address scheme changes."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3493,
-      "title": "Tests: pso_async first-use test submits a job that builds nothing",
-      "url": "https://github.com/xcl-dev/xcl/pull/3493",
-      "author": "Pipodi",
-      "base": "main",
-      "head_sha": "20de2414af449d71436628c07f4d4cc6c7f58a3f",
-      "updated_at": "2026-12-01T18:04:46Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:d3d12",
-        "area:shaders"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the graphics_first_use_carries_the_exact_serialized_recipe_identity test repeatedly under the hle::d3d12x subset to confirm no abort on xcl-pso-ahead workers, and that the recipe identity assertion passes.",
-      "red_flags": [
-        "Masks the orphan-release path: the test no longer exercises a non-null pipeline being released by a build-ahead worker, so the underlying ra",
-        "Fix is test-only; production code that Releases a stand-in pointer on orphaned builds is unchanged."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
