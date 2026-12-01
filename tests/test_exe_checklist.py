@@ -348,6 +348,9 @@ class ExeChecklistEdgeCases(unittest.TestCase):
             ("**VERIFY**: check the size", "check the size"),
             ("**ASSUMPTION (GFX10)**: wave32", "wave32"),
             ("**Note** not a marker", "**Note** not a marker"),
+            # No colon: the bold words may be the note, so none of them is lost.
+            ("**VERIFY the stride on a real exe**", "the stride on a real exe"),
+            ("**Unverified fixed quota** on hardware", "fixed quota on hardware"),
         ):
             with self.subTest(text=text):
                 self.assertEqual(ec.without_marker(text), want)
@@ -405,6 +408,7 @@ class ExeChecklistEdgeCases(unittest.TestCase):
             '{"classes": null}',
             '{"classes": ["bad"]}',
             '{"classes": [{"class_id": true}]}',
+            '{"classes": [{"class_id": 0}]}',
         ]
         for idx, payload in enumerate(bad_payloads):
             with self.subTest(payload=payload):

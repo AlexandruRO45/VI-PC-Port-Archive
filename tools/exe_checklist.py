@@ -65,6 +65,10 @@ def without_marker(text: str) -> str:
         colon = inside.find(":")
         if colon >= 0 and inside[colon + 1:].strip():
             return inside[colon + 1:].strip() + tail
+        label = inside.strip()
+        if label and not label.endswith(":"):
+            # No colon marks where a label ends, so the words in the bold run may be the note: keep them.
+            return label + tail
         return tail.lstrip().lstrip(":").lstrip()
     return re.sub(r"^(?:ASSUMPTION|UNVERIFIED|VERIFY)S?\b(?:\s*\([^)]*\))?(?:\s*:\s*|\s+)", "", text,
                   count=1, flags=re.IGNORECASE)
