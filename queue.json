@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T07:45:14Z",
+  "generated_at": "2026-12-01T07:47:39Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 530,
+    "gate_passing_candidates": 532,
     "needing_tests": 170,
     "ready_to_merge": 36,
     "llm_cached": 170,
-    "llm_calls_this_run": 1
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -151,7 +151,7 @@
       "author": "adiologydev",
       "base": "main",
       "head_sha": "03ceddb0be3d06287ca21ae800dbb0d7f98049e7",
-      "updated_at": "2026-11-30T12:50:50Z",
+      "updated_at": "2026-12-01T07:45:54Z",
       "goal": true,
       "gpu_targets": [
         "nvidia",
