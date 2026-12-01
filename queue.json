@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T17:09:14Z",
+  "generated_at": "2026-12-01T17:10:45Z",
   "counts": {
     "total_open_scanned": 936,
     "gate_passing_candidates": 498,
@@ -578,6 +578,39 @@
         "Removes the guard that kept split wave64 programs with Spin partners whole; they now become dispatch chains, a behavior change",
         "Barrier under lds_top_word && lds is now conditional; a missing sync on other paths could cause races in cross-piece exchanges",
         "Diff is truncated before the split.rs and d3d12x changes, so the early-exit-safe barrier logic cannot be fully reviewed"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3455,
+      "title": "Recompiler: a pixel shader's carry ballot reads its quad lane by lane, not through quadOp",
+      "url": "https://github.com/xcl-dev/xcl/pull/3455",
+      "author": "ArtuArtaza",
+      "base": "main",
+      "head_sha": "4dd6842738511d3de90b272d1f87aa745d165799",
+      "updated_at": "2026-12-01T17:09:22Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 1,
+      "checked_by": [
+        "CharlyRien"
+      ],
+      "disagrees": true,
+      "testing_hint": "Build the affected pixel shader pipeline on an RDNA2 GPU and confirm no amdxc64 null-read crash. Check that helper-lane pixel output matches the old quadOp form on both an NVIDIA and an AMD GPU.",
+      "red_flags": [
+        "The quadOp form is kept only behind a test-only thread_local flag; the non-test build always uses QuadReadLaneAt, so the old path is unteste",
+        "The first revision broke helper-lane parity and was only caught by an external GPU test (16 pixels), so GPU output comparison is needed.",
+        "The diff is truncated, so the new test assertions and the claimed 10-of-27 ballot count cannot be fully verified."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -1328,39 +1361,6 @@
         "The AMD driver miscompile diagnosis is unverified; the fix is a workaround that changes shared DXIL emission for all GPUs.",
         "The new test asserts an exact count of disassembly lines matching a text pattern, which is brittle to disassembler output changes.",
         "The PR description is truncated mid-sentence in the test file summary."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3455,
-      "title": "Recompiler: a pixel shader's carry ballot reads its quad lane by lane, not through quadOp",
-      "url": "https://github.com/xcl-dev/xcl/pull/3455",
-      "author": "ArtuArtaza",
-      "base": "main",
-      "head_sha": "4dd6842738511d3de90b272d1f87aa745d165799",
-      "updated_at": "2026-12-01T16:20:17Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:recompiler"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "CharlyRien"
-      ],
-      "disagrees": false,
-      "testing_hint": "Build the affected pixel shader pipeline on an RDNA2 GPU and confirm no amdxc64 null-read crash. Check that helper-lane pixel output matches the old quadOp form on both an NVIDIA and an AMD GPU.",
-      "red_flags": [
-        "The quadOp form is kept only behind a test-only thread_local flag; the non-test build always uses QuadReadLaneAt, so the old path is unteste",
-        "The first revision broke helper-lane parity and was only caught by an external GPU test (16 pixels), so GPU output comparison is needed.",
-        "The diff is truncated, so the new test assertions and the claimed 10-of-27 ballot count cannot be fully verified."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
