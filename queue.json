@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T00:21:09Z",
+  "generated_at": "2026-12-01T00:27:44Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 537,
@@ -178,6 +178,40 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 1552,
+      "title": "D3D12.X: XCL_BACKGROUND_COMPILES=0 stops the driver's second compiles",
+      "url": "https://github.com/xcl-dev/xcl/pull/1552",
+      "author": "Digit4w",
+      "base": "main",
+      "head_sha": "9367bf02fdc9b5342a1ab22235e67bc72a4890b6",
+      "updated_at": "2026-12-01T00:14:23Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:shaders",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "brainhay5"
+      ],
+      "disagrees": false,
+      "testing_hint": "With XCL_BACKGROUND_COMPILES=0 on an NVIDIA device, confirm the log line appears and the second background compile is gone. Unset, confirm behavior is unchanged, and check that a refusal logs its reason.",
+      "red_flags": [
+        "The switch applies to any vendor's adapter, but the rationale is NVIDIA-specific and no vendor gate is present.",
+        "The doc comment cites timings (98 s, 198 s) with no source or measurement attached.",
+        "Developer Mode is inferred from DXGI_ERROR_SDK_COMPONENT_MISSING alone; other refusal codes are not checked."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 2385,
       "title": "D3D12.X: sampled textures go without their top mips while video memory fills up",
       "url": "https://github.com/xcl-dev/xcl/pull/2385",
@@ -300,38 +334,6 @@
         "Stacked PR that carries rebased and edited commits from another PR; the scope of the diff against main is hard to isolate",
         "The provided diff is truncated mid-function in compact.rs, so the full translation and dispatch logic cannot be reviewed",
         "Driver limit claim (12,288 words OK, 15,360 fails with E_OUTOFMEMORY on one GPU) is asserted in a comment without a reproducible test"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1552,
-      "title": "D3D12.X: XCL_BACKGROUND_COMPILES=0 stops the driver's second compiles",
-      "url": "https://github.com/xcl-dev/xcl/pull/1552",
-      "author": "Digit4w",
-      "base": "main",
-      "head_sha": "9367bf02fdc9b5342a1ab22235e67bc72a4890b6",
-      "updated_at": "2026-12-01T00:14:23Z",
-      "goal": true,
-      "gpu_targets": [
-        "nvidia"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": false,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:shaders",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "With XCL_BACKGROUND_COMPILES=0 on an NVIDIA device, confirm the log line appears and the second background compile is gone. Unset, confirm behavior is unchanged, and check that a refusal logs its reason.",
-      "red_flags": [
-        "The switch applies to any vendor's adapter, but the rationale is NVIDIA-specific and no vendor gate is present.",
-        "The doc comment cites timings (98 s, 198 s) with no source or measurement attached.",
-        "Developer Mode is inferred from DXGI_ERROR_SDK_COMPONENT_MISSING alone; other refusal codes are not checked."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
