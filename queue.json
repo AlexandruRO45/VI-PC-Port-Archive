@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T14:38:44Z",
+  "generated_at": "2026-12-01T14:43:17Z",
   "counts": {
     "total_open_scanned": 948,
-    "gate_passing_candidates": 503,
-    "needing_tests": 167,
+    "gate_passing_candidates": 502,
+    "needing_tests": 166,
     "ready_to_merge": 43,
-    "llm_cached": 167,
+    "llm_cached": 166,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -109,38 +109,6 @@
         "The new mesh-pass test ends with a comment and no assertions or cleanup checks, so it does not verify the stated behaviour.",
         "Failures with other codes such as E_FAIL now keep a blob that may be stale and are retried every run, so a persistent failure could repeat i",
         "The diff text is truncated mid-sentence in the summary, so the full change list is not fully visible."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2349,
-      "title": "Recompiler: split native wave32 compute groups beyond [32, 1, 1]",
-      "url": "https://github.com/xcl-dev/xcl/pull/2349",
-      "author": "saintwolf",
-      "base": "main",
-      "head_sha": "5737eb7eea91dec5f8b0050f26c0d2c247a08f13",
-      "updated_at": "2026-12-01T07:53:08Z",
-      "goal": true,
-      "gpu_targets": [
-        "nvidia"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 3,
-      "areas": [
-        "area:recompiler"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "AAsobu"
-      ],
-      "disagrees": false,
-      "testing_hint": "Verify compute dispatches with native wave32 shapes [8,4,1], [4,4,2], [8,8,1], and [128,1,1] (including slabbed dispatch_split_by) match unsplit output bit-exactly, and that dxil.dll validation passes for each split piec",
-      "red_flags": [
-        "Removes the trailing barrier on multi-wave 2D/3D groups unless sharing xcl_lds[8191]; cross-wave memory ordering needs careful review.",
-        "Diff is truncated, so the remaining split.rs and feature-recomputation changes cannot be fully verified.",
-        "kernel.rs computes threads[1] * threads[2] unchecked in u32 while total uses checked math; inconsistent overflow handling."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
