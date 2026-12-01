@@ -1248,19 +1248,6 @@
       "test_tier": 3,
       "testing_hint": "Verify that warm-replay defers a two-pass recipe only when both mesh and compute passes are accepted and their cache files still match. Confirm v2 indexes revalidate and receipts from failed heap-window attempts are disc"
     },
-    "3119:1c89197dc4514b511500a545c67646d62276e10f": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "When breadcrumbs are off, the `_` arm also catches Err, so the HRESULT from GetAutoBreadcrumbsOutput is dropped and the 'not switched on' me",
-        "dred_breadcrumbs_on() re-reads XCL_DRED at log time, duplicating the logic in enable_dred_once and risking drift between the two."
-      ],
-      "test_tier": 2,
-      "testing_hint": "Force a device removal with XCL_DRED unset, =1, and =pagefault. Check the VA 0 ambiguity line, the breadcrumb 'not switched on' and 'empty output' messages, and that a non-zero VA still logs the original fault line."
-    },
     "3146:559bf786ffd0982a76a0975e9f163e94cf2430ba": {
       "gpu_targets": [
         "nvidia",

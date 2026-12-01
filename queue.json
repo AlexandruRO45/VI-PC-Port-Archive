@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T11:08:54Z",
+  "generated_at": "2026-12-01T11:11:50Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 532,
-    "needing_tests": 159,
+    "needing_tests": 158,
     "ready_to_merge": 43,
-    "llm_cached": 159,
+    "llm_cached": 158,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -2799,36 +2799,6 @@
         "Reads a guest pointer from a hardcoded handle offset (0xB0) when no registration is tracked; the offset's validity depends on the Bink build",
         "Non-Windows range_writable only checks non-null and non-overflow, so the writable check is weaker off Windows.",
         "Diff is truncated; the hook bodies and BinkClose cleanup could not be fully reviewed."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3119,
-      "title": "D3D12.X: a removal with no fault recorded is not logged as a fault at VA 0",
-      "url": "https://github.com/xcl-dev/xcl/pull/3119",
-      "author": "Raul-Paiva",
-      "base": "main",
-      "head_sha": "1c89197dc4514b511500a545c67646d62276e10f",
-      "updated_at": "2026-12-01T09:32:50Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Force a device removal with XCL_DRED unset, =1, and =pagefault. Check the VA 0 ambiguity line, the breadcrumb 'not switched on' and 'empty output' messages, and that a non-zero VA still logs the original fault line.",
-      "red_flags": [
-        "When breadcrumbs are off, the `_` arm also catches Err, so the HRESULT from GetAutoBreadcrumbsOutput is dropped and the 'not switched on' me",
-        "dred_breadcrumbs_on() re-reads XCL_DRED at log time, duplicating the logic in enable_dred_once and risking drift between the two."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
