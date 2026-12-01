@@ -48,7 +48,7 @@
 
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 
-use std::sync::{Mutex, OnceLock};
+use std::sync::{LazyLock, Mutex, OnceLock};
 
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::core::s;
@@ -92,11 +92,9 @@ pub(crate) const fn fnv1a(bytes: &[u8]) -> u64 {
 
 /// The places in `container` where `name` starts.
 pub(crate) fn starts(container: &[u8], name: Name) -> impl Iterator<Item = usize> + '_ {
-    container
-        .windows(3)
-        .enumerate()
-        .filter(|(_, w)| *w == b"CS_")
-        .map(|(at, _)| at)
+    static PREFIX: LazyLock<memchr::memmem::Finder<'static>> = LazyLock::new(|| memchr::memmem::Finder::new(b"CS_"));
+    PREFIX
+        .find_iter(container)
         .filter(move |&at| container.get(at..at + name.len).is_some_and(|w| fnv1a(w) == name.fnv))
 }
 
