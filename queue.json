@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T10:18:20Z",
+  "generated_at": "2026-12-01T10:20:09Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 528,
-    "needing_tests": 164,
-    "ready_to_merge": 37,
-    "llm_cached": 164,
-    "llm_calls_this_run": 1
+    "needing_tests": 163,
+    "ready_to_merge": 38,
+    "llm_cached": 163,
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -2087,37 +2087,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 1480,
-      "title": "D3D12.X: fix XG optimal_mode overflow, BCn UAV bits_per_pixel, and get_texel_offset bounds",
-      "url": "https://github.com/xcl-dev/xcl/pull/1480",
-      "author": "b3IKK",
-      "base": "main",
-      "head_sha": "47e5ef07a33420099a17ff4bec0c240228ac2412",
-      "updated_at": "2026-12-01T10:12:49Z",
-      "goal": false,
-      "gpu_targets": [
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "BBareth"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the xcl unit tests, including the two new ones, and confirm the 128x128 BC7 UAV case returns 0x115 and out-of-range get_texel_offset calls return 0 without aborting.",
-      "red_flags": [
-        "Test comment says 'tail mip with non-zero origin' but the call passes origin 0, so the described overflow path may not be exercised.",
-        "The BCn bits-per-pixel change divides by side*side; the result is only checked against one hardcoded value (0x115), with no comparison to re"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 1410,
       "title": "D3D12.X: log once which form wave64 programs get, and why (#1407)",
       "url": "https://github.com/xcl-dev/xcl/pull/1410",
@@ -2510,7 +2479,7 @@
       "author": "lucsoft",
       "base": "main",
       "head_sha": "69700342ee0b67429a4dbdb771cffa5d708bfde6",
-      "updated_at": "2026-12-01T09:54:11Z",
+      "updated_at": "2026-12-01T10:17:50Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -5216,6 +5185,16 @@
       "checked_by": [
         "BBareth",
         "tiagonleal"
+      ]
+    },
+    {
+      "number": 1480,
+      "title": "D3D12.X: fix XG optimal_mode overflow, BCn UAV bits_per_pixel, and get_texel_offset bounds",
+      "url": "https://github.com/xcl-dev/xcl/pull/1480",
+      "head_sha": "47e5ef07a33420099a17ff4bec0c240228ac2412",
+      "checked_by": [
+        "BBareth",
+        "brainhay5"
       ]
     },
     {
