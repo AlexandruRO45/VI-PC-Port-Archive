@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T07:31:48Z",
+  "generated_at": "2026-12-01T07:35:26Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 525,
-    "needing_tests": 163,
+    "gate_passing_candidates": 528,
+    "needing_tests": 169,
     "ready_to_merge": 36,
-    "llm_cached": 163,
-    "llm_calls_this_run": 0
+    "llm_cached": 168,
+    "llm_calls_this_run": 6
   },
   "items": [
     {
@@ -2209,7 +2209,7 @@
       "author": "Foniass",
       "base": "main",
       "head_sha": "4afd8a55bd63e82cee8ac1d33a1941d78d50e456",
-      "updated_at": "2026-12-01T07:30:25Z",
+      "updated_at": "2026-12-01T07:30:37Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -2620,6 +2620,36 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3231,
+      "title": "Tests: XCL_REQUIRE_GPU lets a part of a test skip for its own hardware reason",
+      "url": "https://github.com/xcl-dev/xcl/pull/3231",
+      "author": "CharlyRien",
+      "base": "main",
+      "head_sha": "a04dcd5ca6535844e49a74c9f39a104e3708efeb",
+      "updated_at": "2026-12-01T07:30:41Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the new skip_tests unit test, then run the suite with XCL_REQUIRE_GPU=mesh on a GPU without wave64 and confirm the six lower_dxil wave64 parts log SKIPPED instead of failing.",
+      "red_flags": [
+        "Suffix match accepts any prefix ending in \": \", so a free-form part name can waive a skip for a reason it did not really establish.",
+        "PR description's 'Why' section is cut off mid-sentence, so the measured failure list is incomplete."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3206,
       "title": "D3D12.X: keep descriptor heap binding lists inline",
       "url": "https://github.com/xcl-dev/xcl/pull/3206",
@@ -3025,6 +3055,36 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 2890,
+      "title": "Tests: when the test title does not finish, print why",
+      "url": "https://github.com/xcl-dev/xcl/pull/2890",
+      "author": "Luislariosss",
+      "base": "main",
+      "head_sha": "c6c14a157cc683bd2b8c64d15f83c2eb2f3273b9",
+      "updated_at": "2026-12-01T07:30:40Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the e2e debug-layer title test on a passing run and confirm it still passes. Then force a failure (e.g. a missing or truncated xcl.log) and check that the message shows the exit code, stdout, stderr, and the log tail",
+      "red_flags": [
+        "The new `tail` helper and `TAIL` const are inserted between existing `use` declarations, splitting the import block.",
+        "`unwrap_or_default()` makes a missing xcl.log look the same as an empty one, so the failure message does not say the file is absent."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 2881,
       "title": "Tests: select the requested adapter for heap probes",
       "url": "https://github.com/xcl-dev/xcl/pull/2881",
@@ -3052,6 +3112,36 @@
         "view_heap_capacity previously panicked when device creation failed; it now skips in permissive mode, which can hide a real failure",
         "Import line is over-long and the adapter/factory handling in probe_device is dense and unformatted",
         "Probes are opt-in and ignored by default, so CI coverage of the new selection path is unlikely without a manual run"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2875,
+      "title": "Tests: report skipped GPU comparisons in DXIL fuzzing",
+      "url": "https://github.com/xcl-dev/xcl/pull/2875",
+      "author": "andrewDoing",
+      "base": "main",
+      "head_sha": "7876a7f6994fb3a9d613dc8e8004decfd3229af8",
+      "updated_at": "2026-12-01T07:30:41Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "On an adapter without wave32 or with no GPU, confirm each fuzz batch still passes CPU validation and reports a skip with the correct reason. On a wave32-capable GPU, confirm no skip is reported.",
+      "red_flags": [
+        "Err(_) from wave32_supported maps every error to 'no GPU', which could hide driver or query failures as missing hardware",
+        "Confirm runner::skip_test behaves as intended under the strict GPU-required mode; the diff does not show whether it panics or returns"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -3144,6 +3234,38 @@
         "The DXIL-unchanged claim relies on DXC dropping unreached functions; no byte-level comparison is included in the PR.",
         "Whole-word matching includes comments, so a stray match keeps extra helpers. This is conservative but can silently reduce the cache-key bene",
         "The last unit test is cut off mid-expression in the diff, so its assertions cannot be verified from the provided text."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2766,
+      "title": "Recompiler: skip scalar-load analysis for direct compact emission",
+      "url": "https://github.com/xcl-dev/xcl/pull/2766",
+      "author": "KOLESNiii",
+      "base": "main",
+      "head_sha": "2e146f94038bb19b1acaab3a4313feceea39d513",
+      "updated_at": "2026-12-01T07:30:44Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the recompiler unit tests, including scalar_load_compact_reload_comparison. Confirm that compute and kernel DXIL for compact-plan programs is byte-identical to the pre-change output.",
+      "red_flags": [
+        "Test pulls in code from external PR #2805 with a co-author credit; check provenance and license before merging.",
+        "Test is env-gated and writes DXIL files to disk; a 32k-instruction benchmark fixture with timing asserts may be flaky or slow in CI.",
+        "Hardcoded reload counts (128, 120) and CFG sizes couple the test tightly to current analysis internals."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -4466,6 +4588,37 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 1410,
+      "title": "D3D12.X: log once which form wave64 programs get, and why (#1407)",
+      "url": "https://github.com/xcl-dev/xcl/pull/1410",
+      "author": "tiagonogueiraa-bit",
+      "base": "main",
+      "head_sha": "b63a67b175d83cc9f9b28cf0ed59555635ec7b14",
+      "updated_at": "2026-12-01T07:30:46Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the unit test wave_mode_line_names_the_form_and_why. On a device, confirm the '[SHADER] wave mode' line appears exactly once per process and that its wording matches the device wave range or XCL_SPLIT_WAVE64 setting.",
+      "red_flags": [
+        "wave_mode_line re-derives the split decision separately from the real wave32_only/graphics_wave32 call sites, so the log can drift from the ",
+        "Forced and unknown-range cases are hardcoded as (true, true) in the log, not taken from the decision logic that actually runs",
+        "Only the logging path is changed; no runtime check confirms the logged form matches what the shader compiler actually emits"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 1240,
       "title": "XAudio2: vectorize acphal i16-to-f32 PCM conversion with runtime AVX2",
       "url": "https://github.com/xcl-dev/xcl/pull/1240",
@@ -4837,6 +4990,34 @@
         "Census test compares approximate sqrt/rcp/rsq/exp/log results against an f64 reference; tolerance and approximation assumptions need review."
       ],
       "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 814,
+      "title": "Recompiler: translate s_quadmask_b32/b64 and s_bitreplicate_b64_b32",
+      "url": "https://github.com/xcl-dev/xcl/pull/814",
+      "author": "mastrr9",
+      "base": "main",
+      "head_sha": "343bd2f37c7c30f138372fbc58c637062f55a269",
+      "updated_at": "2026-12-01T07:30:47Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 1: clean merge + full cargo test suite + diff review [recompiler, tests; NVIDIA/AMD]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
     },
     {
       "number": 750,

@@ -247,6 +247,20 @@
       "test_tier": 2,
       "testing_hint": "Verify that texture reads return owned copies that stay valid after UMA changes, and that uncommitted, sparse, and cross-window spans are rejected. Run the D3D12 texture upload/readback path plus a 60s smoke test."
     },
+    "1410:b63a67b175d83cc9f9b28cf0ed59555635ec7b14": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "wave_mode_line re-derives the split decision separately from the real wave32_only/graphics_wave32 call sites, so the log can drift from the ",
+        "Forced and unknown-range cases are hardcoded as (true, true) in the log, not taken from the decision logic that actually runs",
+        "Only the logging path is changed; no runtime check confirms the logged form matches what the shader compiler actually emits"
+      ],
+      "test_tier": 1,
+      "testing_hint": "Run the unit test wave_mode_line_names_the_form_and_why. On a device, confirm the '[SHADER] wave mode' line appears exactly once per process and that its wording matches the device wave range or XCL_SPLIT_WAVE64 setting."
+    },
     "1415:cd47fe2c8e61395ab5ee13cee5bbacc207b93006": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
@@ -975,6 +989,20 @@
       "test_tier": 0,
       "testing_hint": "Confirm that logs/report.prev.json is ignored by git status after a rotation, and that tracked files and the existing report.json ignore rule are unaffected."
     },
+    "2766:2e146f94038bb19b1acaab3a4313feceea39d513": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Test pulls in code from external PR #2805 with a co-author credit; check provenance and license before merging.",
+        "Test is env-gated and writes DXIL files to disk; a 32k-instruction benchmark fixture with timing asserts may be flaky or slow in CI.",
+        "Hardcoded reload counts (128, 120) and CFG sizes couple the test tightly to current analysis internals."
+      ],
+      "test_tier": 1,
+      "testing_hint": "Run the recompiler unit tests, including scalar_load_compact_reload_comparison. Confirm that compute and kernel DXIL for compact-plan programs is byte-identical to the pre-change output."
+    },
     "2791:442775d9b55a25341799a622b3bfb36ca9fe8b6c": {
       "gpu_targets": [
         "nvidia",
@@ -1028,6 +1056,18 @@
       "test_tier": 1,
       "testing_hint": "Run a DirectStorage zlib/BCPack request twice with XCL_DSTORAGE_CACHE set and confirm identical output, a hit on the second run, and E_FILE_HANDLE on a closed file. Corrupt one stored entry and confirm it is decoded agai"
     },
+    "2875:7876a7f6994fb3a9d613dc8e8004decfd3229af8": {
+      "gpu_targets": [
+        "nvidia"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Err(_) from wave32_supported maps every error to 'no GPU', which could hide driver or query failures as missing hardware",
+        "Confirm runner::skip_test behaves as intended under the strict GPU-required mode; the diff does not show whether it panics or returns"
+      ],
+      "test_tier": 1,
+      "testing_hint": "On an adapter without wave32 or with no GPU, confirm each fuzz batch still passes CPU validation and reports a skip with the correct reason. On a wave32-capable GPU, confirm no skip is reported."
+    },
     "2881:2c50cc71bcaacd0e08b154b3f5ed965b329407d9": {
       "gpu_targets": [
         "nvidia",
@@ -1041,6 +1081,19 @@
       ],
       "test_tier": 2,
       "testing_hint": "Run the ignored heap probes with XCL_ADAPTER set to a specific adapter and to auto. Confirm the printed adapter name and LUID match the requested device, and that an unavailable adapter skips in permissive mode and fails"
+    },
+    "2890:c6c14a157cc683bd2b8c64d15f83c2eb2f3273b9": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "The new `tail` helper and `TAIL` const are inserted between existing `use` declarations, splitting the import block.",
+        "`unwrap_or_default()` makes a missing xcl.log look the same as an empty one, so the failure message does not say the file is absent."
+      ],
+      "test_tier": 2,
+      "testing_hint": "Run the e2e debug-layer title test on a passing run and confirm it still passes. Then force a failure (e.g. a missing or truncated xcl.log) and check that the message shows the exit code, stdout, stderr, and the log tail"
     },
     "2987:15b74314fd7545504f2cf22ea057ff29f4f804cc": {
       "gpu_targets": [
@@ -1262,6 +1315,19 @@
       ],
       "test_tier": 2,
       "testing_hint": "Verify SetDescriptorHeaps ordering and COM reference counts for view/sampler heap combinations, including missing-heap supplementation. Confirm a 60s smoke run completes without leaks or heap-binding regressions."
+    },
+    "3231:a04dcd5ca6535844e49a74c9f39a104e3708efeb": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Suffix match accepts any prefix ending in \": \", so a free-form part name can waive a skip for a reason it did not really establish.",
+        "PR description's 'Why' section is cut off mid-sentence, so the measured failure list is incomplete."
+      ],
+      "test_tier": 1,
+      "testing_hint": "Run the new skip_tests unit test, then run the suite with XCL_REQUIRE_GPU=mesh on a GPU without wave64 and confirm the six lower_dxil wave64 parts log SKIPPED instead of failing."
     },
     "3232:8eb9a992f82cbbf39a8ad92bb231ff777fecc984": {
       "gpu_targets": [],
