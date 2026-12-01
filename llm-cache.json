@@ -1699,6 +1699,20 @@
       "test_tier": 2,
       "testing_hint": "With XCL_SPARSE_LAZY=1, verify that XboxBvhBuilder build and compaction-copy destinations get video memory and that the built structures are non-zero and trace correctly. Confirm no crash or hang in a 60s smoke run."
     },
+    "3522:5abd576bc772444ad8d3a2365143fb6db6142831": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated, so the full sparse.rs tile ownership, yield and remap logic cannot be fully reviewed",
+        "Global Mutex-protected size map and raw function-pointer calls into the builder with a null stream need thread-safety and lifetime review",
+        "Scratch and update-scratch sizing heuristics (max of two sizes when unknown) could over-allocate VRAM or mis-size writes"
+      ],
+      "test_tier": 3,
+      "testing_hint": "With XCL_SPARSE_LAZY=1, confirm BVH builds and compactions produce non-zero, correct acceleration-structure data and that ray queries hit geometry. Confirm output is unchanged with the switch off."
+    },
     "3527:0d61b2c268e7f8f650a4f0781604bcf7f249f635": {
       "gpu_targets": [
         "nvidia",

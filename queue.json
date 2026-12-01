@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T11:17:20Z",
+  "generated_at": "2026-12-01T11:20:31Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 532,
-    "needing_tests": 158,
+    "gate_passing_candidates": 533,
+    "needing_tests": 159,
     "ready_to_merge": 43,
-    "llm_cached": 158,
-    "llm_calls_this_run": 0
+    "llm_cached": 159,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -2467,6 +2467,39 @@
         "Diff is truncated; call sites of note_created in device_x.rs and real.rs cannot be verified from the visible hunks.",
         "note_legacy_state and forget no longer check COUNTS, so LAST lookups and removals now run on every legacy barrier and release. Check the ove",
         "note_created calls GetDesc on every texture creation even when barrier groups are unused; the cost is unmeasured."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3522,
+      "title": "D3D12.X: a ray-tracing build's scratch gets window tiles of its own",
+      "url": "https://github.com/xcl-dev/xcl/pull/3522",
+      "author": "Lakanya",
+      "base": "main",
+      "head_sha": "5abd576bc772444ad8d3a2365143fb6db6142831",
+      "updated_at": "2026-12-01T11:19:01Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:hle",
+        "area:memory"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "With XCL_SPARSE_LAZY=1, confirm BVH builds and compactions produce non-zero, correct acceleration-structure data and that ray queries hit geometry. Confirm output is unchanged with the switch off.",
+      "red_flags": [
+        "Diff is truncated, so the full sparse.rs tile ownership, yield and remap logic cannot be fully reviewed",
+        "Global Mutex-protected size map and raw function-pointer calls into the builder with a null stream need thread-safety and lifetime review",
+        "Scratch and update-scratch sizing heuristics (max of two sizes when unknown) could over-allocate VRAM or mis-size writes"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
