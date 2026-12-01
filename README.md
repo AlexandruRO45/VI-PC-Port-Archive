@@ -40,6 +40,7 @@ Settings go after the mode, or in `run.conf`:
 | `VICTORY_BVH_HARDWARE=0` | Ray tracing without the card's own node test |
 | `VICTORY_PAGES=0` | Title memory stays where it starts, RAM or card |
 | `VICTORY_FSR_4K=performance` | FSR 4 to 4K, after `./setup.sh fsr4` |
+| `VICTORY_FIDELITYFX_FRAMEGEN=1` | AMD frame generation (FSR 3.1) on top of `VICTORY_FSR_4K`. An interface the title presents on a plane of its own stays sharp; otherwise it is interpolated with the scene |
 | `VICTORY_SKIP_BINK=1` | Skip the title's movies that play once (logos, intro); `all` skips the looping menu backgrounds too (they stay dark). Off by default |
 | `MUTE=1` | No sound |
 
