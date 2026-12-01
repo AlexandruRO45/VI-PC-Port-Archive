@@ -1201,6 +1201,20 @@
       "test_tier": 1,
       "testing_hint": "With XCL_FAULT_DUMP=1, force an unhandled access violation and confirm the per-register 32-byte word dumps appear after the page lines, capped at 2 faults. Confirm nothing is logged when the variable is unset."
     },
+    "3032:273cce7a519056021acd8a031c0ec88217722239": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "forget_resource locks RES and scans the whole map on every final release, even when diagnostics are off",
+        "RES visibility changed to pub(super) so a test in real.rs can reach it; the map is shared global state",
+        "Call ordering in res_release relative to #2436's park_recyclable and late_release::hold was resolved by hand in a rebase"
+      ],
+      "test_tier": 2,
+      "testing_hint": "Run the new console_heap forget test and the extended release test in real.rs. With XCL_TRACE_FRAME set, confirm a released resource no longer resolves through the view-slot map and no GetDesc runs on it."
+    },
     "3038:5b45711dde12f3877d669bea5200a24c0c2b800e": {
       "gpu_targets": [
         "nvidia",
@@ -1968,6 +1982,20 @@
       ],
       "test_tier": 1,
       "testing_hint": "Run the recompiler unit tests and confirm the new clamped-VOP3-pkrtz test passes in both HLSL and direct DXIL backends. Check that an unclamped pkrtz is still patched while a clamped one keeps its conversion."
+    },
+    "3608:95b00f6f54b635f86453e58e3fac7b67056c26a2": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Rebase onto main combines mirrors::page_freed, lazy unmark and source_going in FreeTitlePhysicalPages; the ordering and repeat-free interact",
+        "Lock order (AWAY then PHYS_BLOCKS) changed in FreeTitlePhysicalPages; check for deadlock against map and read paths.",
+        "Test code depends on UMA availability and helpers (write_physical_pages, read_physical_pages); the diff is truncated mid-test, so coverage c"
+      ],
+      "test_tier": 2,
+      "testing_hint": "Verify that repeated frees of one physical page return 1 without affecting live siblings, that freed pages stop resolving to their home, and that the block home is released only after its last page is freed. Run the UMA "
     },
     "431:940f7cb7341c80a4bf493163962d1c0c2a0ee506": {
       "gpu_targets": [],

@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T19:21:23Z",
+  "generated_at": "2026-12-01T19:22:51Z",
   "counts": {
-    "total_open_scanned": 937,
-    "gate_passing_candidates": 497,
-    "needing_tests": 169,
+    "total_open_scanned": 938,
+    "gate_passing_candidates": 499,
+    "needing_tests": 171,
     "ready_to_merge": 47,
-    "llm_cached": 169,
-    "llm_calls_this_run": 1
+    "llm_cached": 171,
+    "llm_calls_this_run": 2
   },
   "items": [
     {
@@ -2743,6 +2743,37 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3608,
+      "title": "kernelx: keep physical page release local to the page ID",
+      "url": "https://github.com/xcl-dev/xcl/pull/3608",
+      "author": "Foniass",
+      "base": "main",
+      "head_sha": "95b00f6f54b635f86453e58e3fac7b67056c26a2",
+      "updated_at": "2026-12-01T19:13:00Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify that repeated frees of one physical page return 1 without affecting live siblings, that freed pages stop resolving to their home, and that the block home is released only after its last page is freed. Run the UMA ",
+      "red_flags": [
+        "Rebase onto main combines mirrors::page_freed, lazy unmark and source_going in FreeTitlePhysicalPages; the ordering and repeat-free interact",
+        "Lock order (AWAY then PHYS_BLOCKS) changed in FreeTitlePhysicalPages; check for deadlock against map and read paths.",
+        "Test code depends on UMA availability and helpers (write_physical_pages, read_physical_pages); the diff is truncated mid-test, so coverage c"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3572,
       "title": "D3D12.X: a target dump says what its float targets hold (NaN, infinity, range, mean)",
       "url": "https://github.com/xcl-dev/xcl/pull/3572",
@@ -3287,6 +3318,38 @@
         "README says the copy happens once, but an empty Series S file is re-copied on every launch, and the test asserts this.",
         "Copy failures are silently ignored, and the copy runs from read paths such as earlier_used_shaders.",
         "The split decision depends on file mtime, which copies, restores, or archive extraction can change; the hardcoded epoch is also a fragile co"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3032,
+      "title": "D3D12.X: forget a released resource in the console heap's resource map",
+      "url": "https://github.com/xcl-dev/xcl/pull/3032",
+      "author": "Pipodi",
+      "base": "main",
+      "head_sha": "273cce7a519056021acd8a031c0ec88217722239",
+      "updated_at": "2026-12-01T19:18:09Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:memory"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the new console_heap forget test and the extended release test in real.rs. With XCL_TRACE_FRAME set, confirm a released resource no longer resolves through the view-slot map and no GetDesc runs on it.",
+      "red_flags": [
+        "forget_resource locks RES and scans the whole map on every final release, even when diagnostics are off",
+        "RES visibility changed to pub(super) so a test in real.rs can reach it; the map is shared global state",
+        "Call ordering in res_release relative to #2436's park_recyclable and late_release::hold was resolved by hand in a rebase"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
