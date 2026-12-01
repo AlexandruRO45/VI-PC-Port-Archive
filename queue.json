@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T00:55:42Z",
+  "generated_at": "2026-12-01T00:59:48Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 537,
-    "needing_tests": 210,
+    "gate_passing_candidates": 539,
+    "needing_tests": 212,
     "ready_to_merge": 32,
-    "llm_cached": 210,
-    "llm_calls_this_run": 1
+    "llm_cached": 212,
+    "llm_calls_this_run": 2
   },
   "items": [
     {
@@ -1489,6 +1489,37 @@
       "red_flags": [
         "Per-component to_lowercase uses full Unicode lowercasing (e.g. \u0130 expands to two code points), which may not match NTFS simple case-folding; ",
         "Case-insensitive matching splits root_lc on '\\' without handling empty components, so roots with repeated separators may behave unexpectedly"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3553,
+      "title": "D3D12.X: hand the title reserved textures with live page tables",
+      "url": "https://github.com/xcl-dev/xcl/pull/3553",
+      "author": "lucsoft",
+      "base": "main",
+      "head_sha": "797541b71c2323b03386935994f9e0a975fe21da",
+      "updated_at": "2026-12-01T00:49:08Z",
+      "goal": false,
+      "gpu_targets": [
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:memory"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Under Wine on an AMD GPU, confirm reserved-texture placement logs and no device removal with XCL_LIVE_RESERVED=1 and 0. Check that default behaviour is unchanged on non-AMD or non-Wine adapters.",
+      "red_flags": [
+        "Diff and description are truncated mid-statement (make_spares push call unterminated; 'ReservedPool also takes render-target' cut off), so t",
+        "Placements that create a new reserved texture block the title's thread for up to 1000 ms by default (XCL_PLACE_MAP_WAIT_MS), a possible fram",
+        "note_live_stats mixes two atomic counters in one expression, so the logged placement counts may not match the intended totals."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -3246,6 +3277,39 @@
         "clear pointer is read via read_unaligned in the fallback without a readable check, unlike the desc read",
         "The new tests rely on a child-process re-exec via an env var and skip when no WARP device is available, so coverage may silently skip",
         "Diff is truncated, so the full test suite contents and their assertions could not be reviewed"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3282,
+      "title": "D3D12.X: XCL_PAIR_PAGES=1 puts a GPU-owned texture on pages at an address its layout allows",
+      "url": "https://github.com/xcl-dev/xcl/pull/3282",
+      "author": "Pipodi",
+      "base": "main",
+      "head_sha": "475a5325cb58454390f8c98aa5b4283b6d970cf8",
+      "updated_at": "2026-12-01T00:54:14Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:hle",
+        "area:memory"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "With XCL_PAIR_PAGES=1, confirm a UAV texture at a non-64 KiB-aligned address lands on shared pages and its R9G9B9E5 view is capped, not superseded. With the switch off, confirm behaviour matches main.",
+      "red_flags": [
+        "Entry::extent, owned_extent and retire_overlapping changes run regardless of the flag, so the default-off claim needs verifying",
+        "PR description is truncated mid-sentence (the #3094 reference)",
+        "xg.rs test hardcodes layout sizes and alignments measured from a proprietary GDK DLL; provenance should be reviewed"
       ],
       "triaged_by": "claude-haiku-5-5"
     },

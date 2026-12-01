@@ -1600,6 +1600,20 @@
       "test_tier": 2,
       "testing_hint": "Verify CreateDepthStencilView with NULL desc and with DXGI_FORMAT_UNKNOWN on MSAA, 1D, and array typeless depth buffers succeeds without device removal, and that D16_UNORM over R24G8_TYPELESS maps to D24."
     },
+    "3282:475a5325cb58454390f8c98aa5b4283b6d970cf8": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Entry::extent, owned_extent and retire_overlapping changes run regardless of the flag, so the default-off claim needs verifying",
+        "PR description is truncated mid-sentence (the #3094 reference)",
+        "xg.rs test hardcodes layout sizes and alignments measured from a proprietary GDK DLL; provenance should be reviewed"
+      ],
+      "test_tier": 2,
+      "testing_hint": "With XCL_PAIR_PAGES=1, confirm a UAV texture at a non-64 KiB-aligned address lands on shared pages and its R9G9B9E5 view is capped, not superseded. With the switch off, confirm behaviour matches main."
+    },
     "3291:37fc811b087ae6067493e8865613017c24add47e": {
       "gpu_targets": [
         "nvidia",
@@ -2449,6 +2463,19 @@
       ],
       "test_tier": 0,
       "testing_hint": "Run the whole xcl test suite repeatedly and confirm `xma2_source_voice_decodes_and_manages_lifetime` and `xma_voice_keeps_the_decoders_ten_channels` pass consistently, with no deadlocks or hangs."
+    },
+    "3553:797541b71c2323b03386935994f9e0a975fe21da": {
+      "gpu_targets": [
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff and description are truncated mid-statement (make_spares push call unterminated; 'ReservedPool also takes render-target' cut off), so t",
+        "Placements that create a new reserved texture block the title's thread for up to 1000 ms by default (XCL_PLACE_MAP_WAIT_MS), a possible fram",
+        "note_live_stats mixes two atomic counters in one expression, so the logged placement counts may not match the intended totals."
+      ],
+      "test_tier": 2,
+      "testing_hint": "Under Wine on an AMD GPU, confirm reserved-texture placement logs and no device removal with XCL_LIVE_RESERVED=1 and 0. Check that default behaviour is unchanged on non-AMD or non-Wine adapters."
     },
     "431:940f7cb7341c80a4bf493163962d1c0c2a0ee506": {
       "gpu_targets": [],
