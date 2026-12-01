@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T04:34:20Z",
+  "generated_at": "2026-12-01T04:36:53Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 535,
-    "needing_tests": 203,
+    "gate_passing_candidates": 534,
+    "needing_tests": 202,
     "ready_to_merge": 35,
-    "llm_cached": 203,
+    "llm_cached": 202,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -1181,7 +1181,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "c586fbbadfcef075e3ecff67450525ebbd5fb87c",
-      "updated_at": "2026-12-01T04:32:50Z",
+      "updated_at": "2026-12-01T04:33:01Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -1611,7 +1611,7 @@
       "author": "b4rightnow",
       "base": "main",
       "head_sha": "5b2d568992cce45124d58d0396dcecea595072d1",
-      "updated_at": "2026-11-30T10:22:47Z",
+      "updated_at": "2026-12-01T04:34:22Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -1804,39 +1804,6 @@
       "red_flags": [
         "The 16-byte path relies on lock cmpxchg16b and a manual rbx swap in inline asm; verify it on the target toolchain and CPU.",
         "The test uses hardcoded block offsets and shared global rewrite-registry state, so it may be order-sensitive when run in parallel."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3546,
-      "title": "Memory: plan the coherent GPU heaps on the commit the page files can grow to",
-      "url": "https://github.com/xcl-dev/xcl/pull/3546",
-      "author": "Chrysana",
-      "base": "main",
-      "head_sha": "cf7d80d2fa9f7a460d55527dfb83bfadf08059ca",
-      "updated_at": "2026-12-01T04:10:15Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:memory",
-        "area:recompiler"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "On a machine with growable page files, confirm uma.rs places the GPU heaps in the coherent window using commit_capacity, while compile admission still gates on free-now commit. Check the 'commit: the page files can grow ",
-      "red_flags": [
-        "Diff and test code are truncated mid-statement in the last test, so the change as shown will not compile.",
-        "page_files() calls NtQuerySystemInformation with an undocumented class (144) through raw-dylib, using a fixed 512-entry buffer with no retry",
-        "Growth is sampled once and the heap plan is fixed for the whole run, so it can overstate what Windows actually grows to under concurrent dem"
       ],
       "triaged_by": "claude-haiku-5-5"
     },

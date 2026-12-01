@@ -2298,20 +2298,6 @@
       "test_tier": 2,
       "testing_hint": "Confirm direct-list GPU profiling still emits timings by default, and that compute lists are untimed unless XCL_GPU_PROFILE_COMPUTE=1 is set. Run the timed_list unit test and a 60s smoke run on NVIDIA."
     },
-    "3546:cf7d80d2fa9f7a460d55527dfb83bfadf08059ca": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Diff and test code are truncated mid-statement in the last test, so the change as shown will not compile.",
-        "page_files() calls NtQuerySystemInformation with an undocumented class (144) through raw-dylib, using a fixed 512-entry buffer with no retry",
-        "Growth is sampled once and the heap plan is fixed for the whole run, so it can overstate what Windows actually grows to under concurrent dem"
-      ],
-      "test_tier": 2,
-      "testing_hint": "On a machine with growable page files, confirm uma.rs places the GPU heaps in the coherent window using commit_capacity, while compile admission still gates on free-now commit. Check the 'commit: the page files can grow "
-    },
     "3548:29be3d1d88561e7dc8ab651a7248ec03ba4d4efd": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
