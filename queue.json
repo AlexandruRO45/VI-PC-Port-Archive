@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T19:16:21Z",
+  "generated_at": "2026-12-01T19:17:43Z",
   "counts": {
     "total_open_scanned": 937,
     "gate_passing_candidates": 496,
-    "needing_tests": 169,
-    "ready_to_merge": 46,
-    "llm_cached": 169,
+    "needing_tests": 168,
+    "ready_to_merge": 47,
+    "llm_cached": 168,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -2592,36 +2592,6 @@
         "Record ownership is unclear if submit_callback fails after taking the record; the code frees it on any error.",
         "Under an immediate queue the callback runs inline inside the register call, so a callback that re-enters networking could deadlock or recurs",
         "Callback pointers are transmuted from raw usize without validation beyond the null check."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1205,
-      "title": "XGameRuntime: XAsyncGetResult writes 0 into *used while pending",
-      "url": "https://github.com/xcl-dev/xcl/pull/1205",
-      "author": "Longno242",
-      "base": "main",
-      "head_sha": "c3aa9bdf81c584411922271b58a6db7e8786de37",
-      "updated_at": "2026-12-01T19:08:33Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "BBareth"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the xasync unit tests, including get_result_writes_zero_used_while_pending. Confirm *used is set to 0 on the E_PENDING and negative-status paths, and that the success path is unchanged.",
-      "red_flags": [
-        "Failure returns not covered: Lookup::Invalid and the identity-mismatch E_INVALIDARG path still leave *used unwritten",
-        "New test exercises only the pending path, though the summary also claims failure HRESULT coverage",
-        "Code comment asserts libHttpClient behavior that is not verified in this repo"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5323,6 +5293,16 @@
       "title": "XGameRuntime: XAsyncGetResultSize writes 0 while the operation is pending",
       "url": "https://github.com/xcl-dev/xcl/pull/1201",
       "head_sha": "8b57a0daf1f78cd20c7478db53c65336191de540",
+      "checked_by": [
+        "BBareth",
+        "cj-tomlin"
+      ]
+    },
+    {
+      "number": 1205,
+      "title": "XGameRuntime: XAsyncGetResult writes 0 into *used while pending",
+      "url": "https://github.com/xcl-dev/xcl/pull/1205",
+      "head_sha": "c3aa9bdf81c584411922271b58a6db7e8786de37",
       "checked_by": [
         "BBareth",
         "cj-tomlin"
