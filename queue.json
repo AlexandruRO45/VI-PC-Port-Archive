@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T11:45:46Z",
+  "generated_at": "2026-12-01T11:47:20Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 533,
-    "needing_tests": 159,
+    "needing_tests": 158,
     "ready_to_merge": 43,
-    "llm_cached": 159,
-    "llm_calls_this_run": 1
+    "llm_cached": 158,
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -404,7 +404,7 @@
       "author": "lucsoft",
       "base": "main",
       "head_sha": "373e22e122523403027f05ccba7ad27506d3dec5",
-      "updated_at": "2026-12-01T11:44:07Z",
+      "updated_at": "2026-12-01T11:44:19Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -1879,7 +1879,7 @@
       "author": "joeypercia",
       "base": "main",
       "head_sha": "6acae83ad18727740cfbf2602ce0a10fbc3d8d73",
-      "updated_at": "2026-12-01T10:00:01Z",
+      "updated_at": "2026-12-01T11:44:48Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -2929,39 +2929,6 @@
       "red_flags": [
         "Only is_relative() is checked; on Windows, root-relative or drive-relative data roots (e.g. \\data or D:data) are not made absolute by this p",
         "std::path::absolute does not normalize '..' components, so the stored boot.json path may contain unresolved segments."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3076,
-      "title": "D3D12.X: command list #142 applies the quad sample mask (XCL_SAMPLE_MASK=1)",
-      "url": "https://github.com/xcl-dev/xcl/pull/3076",
-      "author": "CharlyRien",
-      "base": "main",
-      "head_sha": "13a94c558c1f1a51e6715771af177d4c69817e56",
-      "updated_at": "2026-12-01T09:27:24Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12",
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "With XCL_SAMPLE_MASK=1, a draw whose quad mask is partial should discard exactly the masked pixels in both HLSL and direct DXIL pixel shaders. With the flag off, output should be unchanged.",
-      "red_flags": [
-        "Diff and commit text are truncated mid-sentence (the lower_gfx description and the GPU test body), so the full change cannot be reviewed.",
-        "The prologue adds two io loads, a branch and possibly a discard to every pixel shader, even with the flag off. Check the cost on pixel-heavy",
-        "Discarding before EXEC is taken changes helper-lane behavior for derivatives. Verify that quad neighbours still shade correctly when some pi"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
