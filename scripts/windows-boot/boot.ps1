@@ -181,7 +181,7 @@ function Test-InsideFolder {
 
 function Test-Python {
     # Get-Command also finds the Microsoft Store's python.exe alias in WindowsApps, which only says how to install
-    # Python and exits 9009, and an older Python cannot run boot_trace.py: take a candidate that starts and is 3.12+,
+    # Python and exits 9009, and the repository needs 3.12+ (README.md): take a candidate that starts and is 3.12+,
     # within 15 s, so that one that hangs cannot hold the script after the game has stopped.
     param([string[]]$Command)
     $ErrorActionPreference = "Continue"
