@@ -1801,6 +1801,19 @@
       "test_tier": 0,
       "testing_hint": "Run the whole xcl test suite repeatedly and confirm `xma2_source_voice_decodes_and_manages_lifetime` and `xma_voice_keeps_the_decoders_ten_channels` pass consistently, with no deadlocks or hangs."
     },
+    "3553:ee13d5ada0b55f7348f4da27cd514936c9839e2f": {
+      "gpu_targets": [
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated mid-function (vulkan_vendor raw vtable call), so the full GetVulkanHandles path and its lifetime handling cannot be fully ",
+        "before_execute now returns bool and new error/stop paths (MappingUnmarked) were added across submit, probe, and wait code; these need direct",
+        "Summary says it is stacked on #3566 (commit 69700342), so the diff may not apply or be reviewable standalone"
+      ],
+      "test_tier": 2,
+      "testing_hint": "Under Wine on an AMD GPU (RADV), place reserved textures mid-frame and confirm no GPU page fault or device removal. Check that XCL_LIVE_RESERVED=0 and =1 override the default, and that NVIDIA behavior is unchanged."
+    },
     "3566:69700342ee0b67429a4dbdb771cffa5d708bfde6": {
       "gpu_targets": [
         "nvidia",
