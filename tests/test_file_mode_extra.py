@@ -42,8 +42,19 @@ class TestFileModeExtra(unittest.TestCase):
     def test_published_mode_falls_back_when_target_missing(self) -> None:
         with TemporaryDirectory() as tmp:
             missing = Path(tmp) / "new_output.json"
-            mode = file_mode.published_mode(str(missing))
-            self.assertEqual(stat.S_IMODE(mode), mode)
+            with mock.patch.object(file_mode, "new_file_mode", return_value=0o640) as new_mode:
+                mode = file_mode.published_mode(str(missing))
+            # A missing target gets a new file's mode, probed in the target's own directory.
+            self.assertEqual(mode, 0o640)
+            new_mode.assert_called_once_with(file_mode.os.path.dirname(file_mode.os.path.abspath(str(missing))))
+
+    def test_published_mode_keeps_the_mode_of_the_file_it_replaces(self) -> None:
+        with TemporaryDirectory() as tmp:
+            existing = Path(tmp) / "output.json"
+            existing.write_text("{}", encoding="utf-8", newline="\n")
+            with mock.patch.object(file_mode, "new_file_mode", side_effect=AssertionError("must not probe")):
+                mode = file_mode.published_mode(str(existing))
+            self.assertEqual(mode, stat.S_IMODE(existing.stat().st_mode))
 
 
 if __name__ == "__main__":
