@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T10:31:54Z",
+  "generated_at": "2026-12-01T10:35:13Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 526,
-    "needing_tests": 157,
-    "ready_to_merge": 41,
-    "llm_cached": 157,
+    "needing_tests": 156,
+    "ready_to_merge": 42,
+    "llm_cached": 156,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -1135,39 +1135,6 @@
         "Uses undocumented NtQuerySystemInformation class 144 via raw-dylib linking and reads its struct by pointer cast.",
         "Job-limit detection can't see limits on outer jobs of nested jobs, so growth may be counted wrongly there.",
         "Summary text is truncated mid-measurement, so the claimed 1.7 GB reading and its context can't be verified from the PR."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3540,
-      "title": "D3D12.X: GPU profilers time only direct lists unless asked for compute",
-      "url": "https://github.com/xcl-dev/xcl/pull/3540",
-      "author": "KOLESNiii",
-      "base": "main",
-      "head_sha": "3ef4593deff1d8484c763040b75416143d70cb59",
-      "updated_at": "2026-12-01T10:19:54Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:docs-ci"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "Foniass"
-      ],
-      "disagrees": false,
-      "testing_hint": "With XCL_GPU_PROFILE=1 or XCL_GPU_TIMES set, confirm compute lists are not timed by default and a compute-heavy world load on NVIDIA no longer hangs. Confirm XCL_GPU_PROFILE_COMPUTE=1 restores compute timing and direct-l",
-      "red_flags": [
-        "Unit test covers only the timed_list predicate; the driver stall, stack overflow, and TDR on compute submissions are not exercised by any te",
-        "By default, compute dispatch times are silently dropped from XCL_GPU_TIMES rankings, so profiler output is incomplete without the opt-in var",
-        "Doc comment hardcodes one driver version, GPU model, and timestamp-count thresholds; applicability to other NVIDIA drivers is unverified."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -2349,7 +2316,7 @@
       "author": "BBareth",
       "base": "main",
       "head_sha": "443ad6381509f78a63bffadf049c151e39c8cedd",
-      "updated_at": "2026-12-01T10:26:47Z",
+      "updated_at": "2026-12-01T10:33:30Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -5220,6 +5187,16 @@
       "title": "D3D12.X: a single presented plane in a packed float format goes through the compositor",
       "url": "https://github.com/xcl-dev/xcl/pull/3534",
       "head_sha": "1d54e15edab452f794e814208f6806372b79e561",
+      "checked_by": [
+        "Foniass",
+        "brainhay5"
+      ]
+    },
+    {
+      "number": 3540,
+      "title": "D3D12.X: GPU profilers time only direct lists unless asked for compute",
+      "url": "https://github.com/xcl-dev/xcl/pull/3540",
+      "head_sha": "3ef4593deff1d8484c763040b75416143d70cb59",
       "checked_by": [
         "Foniass",
         "brainhay5"
