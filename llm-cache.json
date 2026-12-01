@@ -1951,6 +1951,20 @@
       "test_tier": 2,
       "testing_hint": "Confirm the default dump wait stays 2000 ms and that XCL_DUMP_WAIT_MS=<ms> lengthens it, so a dumped frame that takes over 2 s still writes its frame or target dump. Check that invalid values fall back to 2000."
     },
+    "3572:7a19282e6c9dd13efe6f786ba1a082617a73c293": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "The test function ends mid-comment (\"a float one with no t\") and is truncated, so it may not compile as submitted.",
+        "The float_census doc comment has an overlong line and mixed wrapping, and the 4096-texel sampling threshold is not exercised by any test.",
+        "The census runs on the mapped readback buffer in log_census, adding per-dump CPU work on large targets, though only when the dump is enabled"
+      ],
+      "test_tier": 2,
+      "testing_hint": "Run the half/small_float/census unit tests, then a dump with XCL_DUMP_TARGETS set. Check that float targets log the NaN/infinity/range/mean line and non-float targets log nothing extra."
+    },
     "3584:44b3dcd0e170f9a3921cc1e6eaa3a3218ba84aaf": {
       "gpu_targets": [
         "nvidia",
