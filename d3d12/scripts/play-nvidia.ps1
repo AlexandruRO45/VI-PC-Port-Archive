@@ -759,6 +759,7 @@ if (-not $NoPrecompile) {
         $pipelineDir = if ($cacheRoot) { Join-Path $cacheRoot 'pipelines' } else { $null }
         $dxNoted = if ($pipelineDir) { Join-Path $pipelineDir 'driver-cache-files.txt' } else { $null }
         $warmArgs = @('warm', '--used')
+        $gone = @()
         if ($dxNoted -and (Test-Path $dxNoted)) {
             # Lines are "<file>" (older launchers) or "<file> <bytes>".
             $gone = @(Get-Content $dxNoted | Where-Object { $_ } | Where-Object {
@@ -774,8 +775,17 @@ if (-not $NoPrecompile) {
         & $leonida @warmArgs | Where-Object { $_ -match 'pipelines known|^\d+ of |made in' } |
             ForEach-Object { Write-Host "  $_" }
         if ($dxNoted -and (Test-Path $pipelineDir)) {
-            $written = @(Get-ChildItem $dxCache -Filter '*.nvph' -ErrorAction SilentlyContinue | Where-Object { $dxBefore[$_.Name] -ne $_.LastWriteTimeUtc } | ForEach-Object { "$($_.Name) $($_.Length)" })
-            if ($written.Count) { $written | Set-Content -Path $dxNoted -Encoding ascii }
+            # Leonida: the files this precompile wrote, at their sizes now, and those noted before that it left
+            # alone. A precompile with nothing to make writes few of them: with the note replaced by those, a
+            # set of the cache's files moved aside since was no longer looked for, and the next start compiled
+            # every pipeline in the game (run d278, 2026-12-01). After pipelines made again, the old note goes.
+            $noted = [ordered]@{}
+            if (-not $gone.Count -and (Test-Path $dxNoted)) {
+                Get-Content $dxNoted | Where-Object { $_ } | ForEach-Object { $name, $bytes = $_ -split ' ', 2; $noted[$name] = $bytes }
+            }
+            Get-ChildItem $dxCache -Filter '*.nvph' -ErrorAction SilentlyContinue | Where-Object { $dxBefore[$_.Name] -ne $_.LastWriteTimeUtc } |
+                ForEach-Object { $noted[$_.Name] = $_.Length }
+            if ($noted.Count) { $noted.GetEnumerator() | ForEach-Object { "$($_.Key) $($_.Value)".TrimEnd() } | Set-Content -Path $dxNoted -Encoding ascii }
         }
         $dxFull = @(Get-ChildItem $dxCache -Filter '*.nvph' -ErrorAction SilentlyContinue | Where-Object {
                 $_.Length -ge 4GB -and $dxBefore[$_.Name] -ne $_.LastWriteTimeUtc })
