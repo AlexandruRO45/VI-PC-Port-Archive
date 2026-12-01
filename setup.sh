@@ -12,6 +12,7 @@ DXC=(https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.9.2
 DXVK=(https://github.com/doitsujin/dxvk/releases/download/v3.1.1/dxvk-3.1.1.tar.gz 40565b4a724aadc4433fa4e010b4b23916d9b1f1baeee64e17186db94f54e608)
 D3DCOMPILER=(https://raw.githubusercontent.com/mozilla/fxc2/9aba9b11079303d5577e0e3eb455f4d00f3b5946/dll/d3dcompiler_47.dll 4432bbd1a390874f3f0a503d45cc48d346abc3a8c0213c289f4b615bf0ee84f3)
 FSR4=(https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/v2.4.0/Kits/FidelityFX/signedbin/amd_fidelityfx_upscaler_dx12.dll aad4fccccb29084a655f9a4f9f613bd22c8c03fb4a0f8840148cc6543b4ccace)
+FSR4_FG=(https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/v2.4.0/Kits/FidelityFX/signedbin/amd_fidelityfx_framegeneration_dx12.dll e6843252f58b0341a0d80f6a20bc0d840643ee95bc48c22cac08745344577bb6)
 FSR4_DRIVER=(https://loathingKernel.github.io/proton-upscalers/amdxcffx64_v4.1.1_398EA93C15D554EFB7ECE1F4CD057554.xz 4e7dc37aebea3a90e3d3cc43e24cb2b54176b2535315f20dbe63b3b7cfc56b1e)
 
 logged() {
@@ -69,18 +70,38 @@ source_of() {
 }
 
 step_tools() {
-  local missing=()
-  for t in git curl unzip tar xz python3 ninja glslangValidator clang-cl lld-link llvm-lib x86_64-w64-mingw32-gcc x86_64-w64-mingw32-strip widl cargo rustup make flex bison systemd-run unshare; do
+  local missing=() pc=() need_mesa_deps=0 step
+  for t in git curl unzip tar xz python3 pkg-config ninja glslangValidator clang-cl lld-link llvm-lib x86_64-w64-mingw32-gcc x86_64-w64-mingw32-g++ x86_64-w64-mingw32-strip widl cargo rustup make flex bison systemd-run unshare; do
     command -v "$t" >/dev/null || missing+=("$t")
   done
   if [ -z "${PROTON_DIR:-}" ]; then
     command -v wine >/dev/null || missing+=(wine)
   fi
   if (( ${#missing[@]} )); then echo "install first: ${missing[*]}"; exit 1; fi
+  for step in "$@"; do
+    if [ "$step" = mesa ]; then need_mesa_deps=1; fi
+  done
+  # Under the flake, Mesa comes from the store (VICTORY_RADV_ICD) unless it is
+  # in dev mode, which puts these .pc files on PKG_CONFIG_PATH.
+  if (( need_mesa_deps )) && [ -z "${VICTORY_RADV_ICD:-}" ]; then
+    for p in "libdrm >= 2.4.133" "libdrm_amdgpu >= 2.4.133" xcb xcb-randr x11-xcb \
+             "xcb-dri3 >= 1.13" "xcb-present >= 1.13" xcb-shm xcb-sync "xshmfence >= 1.1" xcb-xfixes \
+             "xrandr >= 1.3" "wayland-client >= 1.18" "wayland-server >= 1.18" \
+             "wayland-protocols >= 1.49"; do
+      pkg-config --exists "$p" 2>/dev/null || pc+=("$p")
+    done
+    if (( ${#pc[@]} )); then
+      echo "install first: ${pc[*]}"
+      echo "  Fedora/Nobara:   libdrm-devel libxcb-devel libX11-devel libXrandr-devel libxshmfence-devel wayland-devel wayland-protocols-devel"
+      echo "  Debian/Ubuntu:   libdrm-dev libxcb1-dev libx11-dev libx11-xcb-dev libxrandr-dev libxshmfence-dev libwayland-dev wayland-protocols"
+      echo "  Arch/CachyOS:    libdrm libxcb libx11 libxrandr libxshmfence wayland wayland-protocols"
+      exit 1
+    fi
+  fi
   # The flake has meson, mako, pyyaml and packaging on PATH already.
   if [ "${VICTORY_NIX:-0}" = 1 ]; then return; fi
-  if ! "$deps/venv/bin/python3" -c "import mesonbuild, mako, yaml, packaging" 2>/dev/null; then
-    python3 -m venv "$deps/venv"
+  if ! "$deps/venv/bin/meson" --version >/dev/null 2>&1; then
+    python3 -m venv --clear "$deps/venv"
     "$deps/venv/bin/pip" install -q --disable-pip-version-check meson mako pyyaml packaging
   fi
 }
@@ -98,11 +119,7 @@ step_sdk() {
   fetch "${XWIN[@]}" "$deps/xwin.tar.gz"
   tar -xzf "$deps/xwin.tar.gz" -C "$deps" --strip-components 1 --wildcards '*/xwin'
   echo "fetching the windows sdk"
-  # xwin asks to accept Microsoft's license on a terminal; XWIN_ACCEPT_LICENSE=1
-  # accepts it up front for non-interactive runs.
-  local accept=()
-  if [ "${XWIN_ACCEPT_LICENSE:-0}" = 1 ]; then accept=(--accept-license); fi
-  "$deps/xwin" ${accept[@]+"${accept[@]}"} --cache-dir "$deps/xwin-cache" splat --use-winsysroot-style --preserve-ms-arch-notation --output "$deps/msvc"
+  "$deps/xwin" --accept-license --cache-dir "$deps/xwin-cache" splat --use-winsysroot-style --preserve-ms-arch-notation --output "$deps/msvc"
   rm -rf "$deps/xwin-cache" "$deps/xwin.tar.gz" "$deps/xwin"
 }
 
@@ -222,10 +239,11 @@ step_fsr4() {
     # From the flake's store instead of the network; deps/fsr4 stays the
     # opt-in run.sh looks for.
     mkdir -p "$deps/fsr4/system32"
-    install -m 644 "$VICTORY_FSR4/amd_fidelityfx_upscaler_dx12.dll" "$deps/fsr4/"
+    install -m 644 "$VICTORY_FSR4/amd_fidelityfx_upscaler_dx12.dll" "$VICTORY_FSR4/amd_fidelityfx_framegeneration_dx12.dll" "$deps/fsr4/"
     install -m 644 "$VICTORY_FSR4/system32/amdxcffx64.dll" "$deps/fsr4/system32/"
   else
     fetch "${FSR4[@]}" "$deps/fsr4/amd_fidelityfx_upscaler_dx12.dll"
+    fetch "${FSR4_FG[@]}" "$deps/fsr4/amd_fidelityfx_framegeneration_dx12.dll"
   fi
   if ! echo "${FSR4_DRIVER[1]}  $deps/fsr4/system32/amdxcffx64.dll" | sha256sum -c --status 2>/dev/null; then
     mkdir -p "$deps/fsr4/system32"
@@ -240,8 +258,8 @@ step_fsr4() {
 
 mkdir -p "$deps"
 export PATH=$deps/venv/bin:$PATH
-step_tools
 if (( $# == 0 )); then set -- sdk dlls mesa vkd3d wine prefix victory; fi
+step_tools "$@"
 for step in "$@"; do
   case "$step" in
     sdk|dlls|mesa|vkd3d|wine|prefix|victory|fsr4) "step_$step";;

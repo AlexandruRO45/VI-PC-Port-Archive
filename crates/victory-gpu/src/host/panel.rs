@@ -554,9 +554,11 @@ impl Upscaler {
     }
 }
 
-/// From the switches the loader applies: `VICTORY_FSR_4K` (FSR 4 to 4K at its
-/// preset's scale), else the title's own upscaler at `VICTORY_RENDER_SCALE`
-/// (0.5 to 1.0; 2/3 without it, the title's Series X default).
+/// From the switches the loader applies: `VICTORY_FSR_4K` (FSR 4 to the
+/// output size, 4K unless `VICTORY_OUTPUT` is set, at its preset's scale),
+/// else the title's own upscaler at `VICTORY_RENDER_SCALE` (0.5 to 1.0; 2/3
+/// without it, the title's Series X default), served by FSR 4 with
+/// `VICTORY_FSR_HOST=1`.
 fn upscaler() -> &'static Upscaler {
     static IT: OnceLock<Upscaler> = OnceLock::new();
     IT.get_or_init(|| {
@@ -566,14 +568,17 @@ fn upscaler() -> &'static Upscaler {
             Some("quality") => fsr(2.0 / 3.0, "FSR 4 Quality", "FSR4 Q"),
             Some("balanced") => fsr(1.0 / 1.7, "FSR 4 Balanced", "FSR4 B"),
             Some("performance") => fsr(0.5, "FSR 4 Performance", "FSR4 P"),
-            _ => Upscaler {
-                scale: var("VICTORY_RENDER_SCALE")
-                    .and_then(|v| v.parse::<f32>().ok())
-                    .filter(|s| (0.5..=1.0).contains(s))
-                    .unwrap_or(2.0 / 3.0),
-                name: "Built in",
-                short: "Built in",
-            },
+            _ => {
+                let host = var("VICTORY_FSR_HOST").as_deref() == Some("1");
+                Upscaler {
+                    scale: var("VICTORY_RENDER_SCALE")
+                        .and_then(|v| v.parse::<f32>().ok())
+                        .filter(|s| (0.5..=1.0).contains(s))
+                        .unwrap_or(2.0 / 3.0),
+                    name: if host { "FSR 4" } else { "Built in" },
+                    short: if host { "FSR4" } else { "Built in" },
+                }
+            }
         }
     })
 }
@@ -968,13 +973,18 @@ impl GdiSurface {
             }
         };
         let badge = if compact {
-            format!("{} | FG:OFF", sizes(s.upscaler.short))
+            format!(
+                "{} | {}",
+                sizes(s.upscaler.short),
+                crate::framegen::hud_tag()
+            )
         } else {
             format!(
-                "VIctory {} | {} | {} | FG:OFF",
+                "VIctory {} | {} | {} | {}",
                 env!("VICTORY_BUILD"),
                 s.mode_tag,
-                sizes(s.upscaler.name)
+                sizes(s.upscaler.name),
+                crate::framegen::hud_tag()
             )
         };
         self.text(

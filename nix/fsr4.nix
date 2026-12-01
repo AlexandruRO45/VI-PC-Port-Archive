@@ -10,6 +10,10 @@ let
     url = "https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/v2.4.0/Kits/FidelityFX/signedbin/amd_fidelityfx_upscaler_dx12.dll";
     sha256 = "aad4fccccb29084a655f9a4f9f613bd22c8c03fb4a0f8840148cc6543b4ccace";
   };
+  framegen = fetchurl {
+    url = "https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/v2.4.0/Kits/FidelityFX/signedbin/amd_fidelityfx_framegeneration_dx12.dll";
+    sha256 = "e6843252f58b0341a0d80f6a20bc0d840643ee95bc48c22cac08745344577bb6";
+  };
   # The hash is of the decompressed DLL (as setup.sh checks it), so fetch the
   # .xz as a fixed-output derivation that decompresses on the way in.
   driver = fetchurl {
@@ -30,6 +34,7 @@ stdenvNoCC.mkDerivation {
     runHook preInstall
     mkdir -p $out/system32
     install -m 644 ${upscaler} $out/amd_fidelityfx_upscaler_dx12.dll
+    install -m 644 ${framegen} $out/amd_fidelityfx_framegeneration_dx12.dll
     install -m 644 ${driver} $out/system32/amdxcffx64.dll
     runHook postInstall
   '';

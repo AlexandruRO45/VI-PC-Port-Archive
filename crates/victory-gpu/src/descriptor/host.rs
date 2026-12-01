@@ -278,6 +278,15 @@ pub(crate) fn levels_changed_after(start: u64) {
 
 static RESHOWN_AFTER: Mutex<Vec<(u64, u64)>> = Mutex::new(Vec::new());
 
+/// Starts of placed textures whose host copy was let go to move it out of a
+/// texture block being emptied (`crate::resource` `move_out`): their slots are
+/// made due at the next texture pass ([`HostHeap::texture_slots_remapped`]).
+static MOVED: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+
+pub(crate) fn moved(starts: Vec<u64>) {
+    MOVED.lock().unwrap_or_else(|e| e.into_inner()).extend(starts);
+}
+
 /// Slots that show a placed texture from another level than the title's view
 /// in them says now, and are made from that view when the upload it needs
 /// has run ([`HostHeap::texture_slot_flip`]).
@@ -1572,6 +1581,13 @@ pub(crate) fn near_heaps(va: u64) -> String {
 /// the last slot is the null slot every view index at or past it reads.
 const VIEWS: u32 = 1 << 21;
 
+/// The smaller heap a host that cannot hold [`VIEWS`] takes instead: the
+/// title's own heap (its highest seen slot is about 720,000) plus the
+/// dynamic slots, and the null slot at the end. Ported from the
+/// delacor/VIctory fork's `PORTABLE_VIEWS` fallback, which runs the same
+/// title on a Navi 14 with a 256 MiB BAR that refuses a 2^21-view heap.
+const PORTABLE_VIEWS: u32 = 1_000_000;
+
 /// Picks, once, the null slot at the end of every host view heap and tells
 /// the translator now (`set_view_heap_limit`) instead of when the title's
 /// heap is made: a shader keeps the limit it was translated with, and the
@@ -1602,12 +1618,20 @@ pub(crate) fn probe_view_limit() {
             };
             made.is_ok()
         };
-        let views = VIEWS;
-        if !fits(views) {
+        // A host that cannot hold VIEWS (its descriptor allocation fails) may
+        // still hold PORTABLE_VIEWS: on such a host the title's heap fills
+        // most of the slots, and a view index past the null slot reads the
+        // null slot (never an address past the heap). Checked from the first
+        // shader on, before the title makes its heap.
+        let views = if fits(VIEWS) {
+            VIEWS
+        } else if fits(PORTABLE_VIEWS) {
+            PORTABLE_VIEWS
+        } else {
             crate::host::fail(format_args!(
-                "the host makes no view heap of {views} views: the title's view records are read through one"
-            ));
-        }
+                "the host makes no view heap of {PORTABLE_VIEWS} views: the title's view records are read through one"
+            ))
+        };
         tracing::info!(
             views,
             "host view heaps hold {views} views; view indices are clamped to the null slot at the end from the first shader on"
@@ -2234,11 +2258,27 @@ impl HostHeap {
     pub(crate) fn texture_slots_remapped(&self, frame: u64) -> usize {
         use std::sync::atomic::Ordering::Relaxed;
         let written = std::mem::take(&mut *self.content.lock().unwrap_or_else(|e| e.into_inner()));
-        let ready = if written.is_empty() {
+        let mut ready = if written.is_empty() {
             0
         } else {
             self.written_slots(written.into_iter(), frame)
         };
+        // Slots of textures moved out of a block being emptied ([`moved`]).
+        let moved = std::mem::take(&mut *MOVED.lock().unwrap_or_else(|e| e.into_inner()));
+        if !moved.is_empty() {
+            let mut slots: Vec<u32> = {
+                let placed = self.placed.lock().unwrap_or_else(|e| e.into_inner());
+                moved.iter().flat_map(|&start| placed.slots_at(start)).collect()
+            };
+            slots.sort_unstable();
+            slots.dedup();
+            slots.retain(|&slot| !self.tabled_lately(slot, frame));
+            let mut textures = self.textures.lock().unwrap_or_else(|e| e.into_inner());
+            for &slot in &slots {
+                textures.changed(slot, frame, frame + 1);
+            }
+            ready += slots.len();
+        }
         let mut ranges = std::mem::take(&mut *REMAPPED.lock().unwrap_or_else(|e| e.into_inner()));
         if ranges.is_empty() {
             return ready;
@@ -5122,7 +5162,12 @@ pub(crate) fn placed_texture(view: &View) -> Option<PlacedView> {
     }
     let address = u64::from(desc[10]) | u64::from(desc[11]) << 32;
     let texture = crate::resource::texture_at(address, resource)?;
-    crate::resource::want_level(texture.this(), crate::resource::first_mip(desc));
+    let first = if crate::texture::has_copy_origin(address, resource) {
+        0
+    } else {
+        crate::resource::first_mip(desc)
+    };
+    crate::resource::want_level(texture.this(), first);
     Some(PlacedView {
         view: View::Shader(texture.this() as usize, desc[..10].try_into().ok()),
         _lease: texture,

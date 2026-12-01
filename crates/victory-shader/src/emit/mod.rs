@@ -132,8 +132,8 @@ pub use lower::{
     set_host_rdna, set_thread_max_wave,
 };
 pub use node_probe::{
-    NODE_PROBE_ADDRESS, NODE_PROBE_BYTES, NODE_PROBE_FOUND, NODE_PROBE_RESULT, node_probe,
-    node_probe_node,
+    NODE_PROBE_ADDRESS, NODE_PROBE_BYTES, NODE_PROBE_CASES, NODE_PROBE_RESULT, node_probe,
+    node_probe_matches, node_probe_writer,
 };
 pub use rect::rect_list_gs;
 pub use sampler::StaticSampler;
@@ -1275,7 +1275,11 @@ mod tests {
         assert_eq!(parse_shader_opt(Some("0")), 0);
         assert_eq!(parse_shader_opt(Some(" 1 ")), 1);
         assert_eq!(parse_shader_opt(Some("0x1")), 1);
-        assert_eq!(parse_shader_opt(Some("127")), all);
+        assert_eq!(parse_shader_opt(Some("127")), 127);
+        assert_eq!(
+            parse_shader_opt(Some("191")),
+            usual | super::bitcode::opt::DOM_LOADS
+        );
         assert_eq!(parse_shader_opt(Some("0xffffffff")), all);
         assert_eq!(parse_shader_opt(Some("on")), usual);
     }

@@ -24,7 +24,7 @@
         # The MSVC/Windows SDK (nixpkgs' windows.sdk, fetched with xwin) is
         # under Microsoft's license terms: using this flake accepts them
         # (https://www.visualstudio.com/license-terms/mt644918/), as
-        # XWIN_ACCEPT_LICENSE=1 does for setup.sh. Don't push it to a public
+        # setup.sh's xwin --accept-license does. Don't push it to a public
         # binary cache: it is not redistributable.
         config = {
           microsoftVisualStudioLicenseAccepted = true;
