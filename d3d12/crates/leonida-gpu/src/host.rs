@@ -2618,6 +2618,26 @@ impl<T> Spare<T> {
         self.kept.push((thing, size));
         None
     }
+
+    /// Leonida: keeps `thing` (`size` bytes) and lets go of those kept longest until the kept
+    /// bytes are within `most` again; what comes back, with its size, is to be freed (`thing`
+    /// itself only when it alone is over `most`). [`Spare::give`] keeps what came first and lets
+    /// what comes after go once it is full: the pool then held sizes nobody asked for, while
+    /// every chunk given back past it was freed and made again.
+    fn give_evicting(&mut self, thing: T, size: u64, most: u64) -> Vec<(T, u64)> {
+        if size > most {
+            return vec![(thing, size)];
+        }
+        let mut gone = Vec::new();
+        while self.bytes + size > most && !self.kept.is_empty() {
+            let (old, old_size) = self.kept.remove(0);
+            self.bytes -= old_size;
+            gone.push((old, old_size));
+        }
+        self.bytes += size;
+        self.kept.push((thing, size));
+        gone
+    }
 }
 
 /// Scratch chunks no list holds.
@@ -2628,24 +2648,88 @@ static SPARE: Mutex<Spare<Chunk>> = Mutex::new(Spare::new());
 static SPARE_CARD: Mutex<Spare<Chunk>> = Mutex::new(Spare::new());
 
 /// The most bytes of chunks in the card's memory kept while no list holds them (as many as the
-/// submissions' own memory keeps there, `send::kept`).
+/// submissions' own memory keeps there, `send::kept`): what [`spare_card_most`] keeps at least,
+/// and all it keeps without `LEONIDA_SPARE_CARD_GROW`.
 const SPARE_CARD_MOST: u64 = 256 << 20;
+
+/// Leonida: the most bytes of spare scratch chunks kept in the card's memory: a sixteenth of the
+/// card's budget, between [`SPARE_CARD_MOST`] and 1 GiB (`LEONIDA_SPARE_CARD_MB=<MB>` says it),
+/// and those kept longest let go first when it is full ([`Spare::give_evicting`]).
+/// `LEONIDA_SPARE_CARD_GROW=0`: [`SPARE_CARD_MOST`] in all, kept in the order they came, the
+/// chunk given back past it let go, as before; `LEONIDA_AB` can name it.
+///
+/// Why. Standing at the waterside some 500 MB of lists' scratch was in use or spare (the five-second
+/// memory line) against the 256 MiB kept: what the lists gave back past that at their resets was
+/// let go, and made again on the recording threads, 48 chunks a second made resident with 3.7 ms
+/// a frame waited for that (run d281, RTX 4060 Ti 16 GB); TheGeogeo measured 1,158 a second and
+/// 35 ms a frame on an RTX 3090 (ubiquitarianism/leonida f8ad7e245).
+fn spare_card_most() -> u64 {
+    static MOST: OnceLock<u64> = OnceLock::new();
+    *MOST.get_or_init(|| {
+        if let Some(mb) = std::env::var("LEONIDA_SPARE_CARD_MB").ok().and_then(|v| v.trim().parse::<u64>().ok()) {
+            return mb << 20;
+        }
+        let budget = host().and_then(|h| h.video_memory()).map_or(0, |[budget, ..]| budget);
+        (budget / 16).clamp(SPARE_CARD_MOST, 1 << 30)
+    })
+}
+
+/// Whether [`spare_card_most`] and [`Spare::give_evicting`] keep the card's spare chunks now
+/// (`LEONIDA_SPARE_CARD_GROW`, on unless `0`; by turns where `LEONIDA_AB` names it).
+fn spare_card_grows() -> bool {
+    crate::toggled!("LEONIDA_SPARE_CARD_GROW")
+}
+
+/// Leonida: card scratch chunks made since [`CARD_CHUNK_WINDOW`] began, and whether they came so
+/// fast that new chunks go to the PC's memory for the rest of the run ([`card_chunks_churn`]).
+static CARD_CHUNKS_MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static CARD_CHUNK_WINDOW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static CARD_CHURNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Leonida: a guard for cards where lists' scratch in the card's memory churns anyway: more than
+/// 1,000 chunks made there within 10 s (100 a second; 48 a second was this PC's worst with the
+/// pool at 256 MiB, 1,158 TheGeogeo's RTX 3090) and new chunks go to the PC's memory for the rest
+/// of the run, said once. The chunks already in the card's memory stay where they are.
+fn card_chunks_churn() -> bool {
+    if CARD_CHURNED.load(Ordering::Relaxed) {
+        return true;
+    }
+    let now = now_us();
+    let began = CARD_CHUNK_WINDOW.load(Ordering::Relaxed);
+    if now.saturating_sub(began) > 10_000_000 {
+        CARD_CHUNK_WINDOW.store(now, Ordering::Relaxed);
+        CARD_CHUNKS_MADE.store(0, Ordering::Relaxed);
+        return false;
+    }
+    if CARD_CHUNKS_MADE.load(Ordering::Relaxed) > 1000 && !CARD_CHURNED.swap(true, Ordering::Relaxed) {
+        tracing::warn!(
+            "lists' scratch: more than 1,000 chunks made in the card's memory within 10 s; new ones go to the PC's \
+             memory for the rest of the run (LEONIDA_SCRATCH_CARD=0 puts all of it there from the start)"
+        );
+        return true;
+    }
+    false
+}
 
 /// Leonida: whether lists' scratch memory lies in the card's own memory, which the CPU maps and
 /// writes through the bus (`D3D12_HEAP_TYPE_GPU_UPLOAD`, a resizable BAR), instead of upload
-/// memory in the PC's: `LEONIDA_SCRATCH_CARD=1` (it holds some hundreds of MB more of the card's
-/// memory, at most [`SPARE_CARD_MOST`] of them idle), `0` or unset not, `LEONIDA_AB` by turns.
+/// memory in the PC's: on where the card's budget is 9 GiB or more at the first ask and the card
+/// has a GPU upload heap (it holds some hundreds of MB more of the card's memory, at most
+/// [`spare_card_most`] of them idle), `LEONIDA_SCRATCH_CARD=1` or `0` either way, `LEONIDA_AB` by
+/// turns ([`scratch_card_chosen`]).
 ///
-/// Off by default for now ([`scratch_card_chosen`]). It was on where the card's budget is 9 GiB or
-/// more at the first ask and the card has a GPU upload heap, until the card's spare chunks are kept
-/// by size: [`SPARE_CARD`] keeps [`SPARE_CARD_MOST`] in all and gives back an exact size only, so
-/// chunks of other sizes are let go and made again without end. Those releases run in the list
-/// resets on the reaper, which falls behind, and the lists and memory it holds pile up. Measured
-/// (RTX 3090 24 GB with a resizable BAR, standing 600 s, `LEONIDA_AB` on this switch, 23 pairs,
-/// 2026-12-01): the frame's median 64.6 ms with card scratch against 33.3 ms without; 1,158 chunks
-/// made a second against 0; `MakeResident` 35.4 ms a frame against 0.01; the card busy 34.3
-/// against 32.9 ms a frame. What it gave (below) is lost meanwhile; the pool kept by size turns it
-/// back on.
+/// It was off by default for a while (TheGeogeo's f8ad7e245): [`SPARE_CARD`] kept 256 MiB in all,
+/// and every chunk given back past that was let go and made again on the recording threads.
+/// Measured (RTX 3090 24 GB with a resizable BAR, standing 600 s, `LEONIDA_AB` on this switch, 23
+/// pairs, 2026-12-01): the frame's median 64.6 ms with card scratch against 33.3 ms without; 1,158
+/// chunks made a second against 0; `MakeResident` 35.4 ms a frame against 0.01; the card busy 34.3
+/// against 32.9 ms a frame. The spare chunks are now kept up to [`spare_card_most`], those kept
+/// longest let go first, and [`card_chunks_churn`] sends new chunks to the PC's memory where they
+/// are made faster than 100 a second all the same. On an RTX 4060 Ti 16 GB (by turns of 4 s
+/// standing, 2026-12-01): with the old pool on against off the frame's median -1.15 +-0.36 ms (run
+/// d281, 48 chunks a second made, 3.7 ms a frame waited for their residency), with this one -1.87
+/// +-0.30 ms and the card -1.94 +-0.24 (run d282, 19.5 a second, 1.0 ms a frame; the guard never
+/// tripped).
 ///
 /// What lists put there is read by the card at the head of a draw's work: the constant buffers
 /// of tables made afresh (some 23,000 a frame, 9 MB, `port_cbv.rs`), root constant buffers not on
@@ -2667,35 +2751,49 @@ fn scratch_card(host: &Host) -> bool {
     }
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = scratch_card_chosen(std::env::var(SWITCH).ok().as_deref());
-        // Said once where it used to be on by default, so that a tester knows what changed.
-        let was_on = host.video_memory().is_some_and(|[budget, ..]| budget >= 9 << 30);
-        if !on && was_on && host.mapped_card_memory() {
-            tracing::info!(
-                "lists' scratch stays in the PC's memory: off by default for now ({SWITCH}=1 \
-                 puts it in the card's, which a card like this one used to get)"
-            );
-        }
-        on
+        let big = host.video_memory().is_some_and(|[budget, ..]| budget >= 9 << 30);
+        scratch_card_chosen(std::env::var(SWITCH).ok().as_deref(), big)
     })
 }
 
-/// [`scratch_card`] as `LEONIDA_SCRATCH_CARD` says: on with `1` only, off by default for now.
-fn scratch_card_chosen(switch: Option<&str>) -> bool {
-    switch == Some("1")
+/// [`scratch_card`] as `LEONIDA_SCRATCH_CARD` says: `1` on, `0` off, else on where the card's
+/// budget is 9 GiB or more (`big`): with the spare chunks kept up to [`spare_card_most`] and
+/// [`card_chunks_churn`] guarding the rest (it was off by default for the churn alone).
+fn scratch_card_chosen(switch: Option<&str>, big: bool) -> bool {
+    match switch {
+        Some("1") => true,
+        Some("0") => false,
+        _ => big,
+    }
 }
 
 #[cfg(test)]
 mod scratch_card_tests {
-    use super::scratch_card_chosen;
+    use super::{Spare, scratch_card_chosen};
 
     #[test]
-    fn card_scratch_is_off_unless_asked_for() {
-        // Off by default whatever the card (it churned chunks, the reaper piled up); `1` keeps it.
-        assert!(!scratch_card_chosen(None));
-        assert!(!scratch_card_chosen(Some("0")));
-        assert!(!scratch_card_chosen(Some("yes")));
-        assert!(scratch_card_chosen(Some("1")));
+    fn card_scratch_is_on_for_big_cards_unless_told() {
+        assert!(scratch_card_chosen(None, true));
+        assert!(!scratch_card_chosen(None, false));
+        assert!(!scratch_card_chosen(Some("0"), true));
+        assert!(scratch_card_chosen(Some("1"), false));
+        assert!(scratch_card_chosen(Some("yes"), true));
+    }
+
+    /// The pool keeps what was given last and lets go of what it kept longest: a size the lists
+    /// stopped asking for no longer holds the room the sizes in use need.
+    #[test]
+    fn the_spare_pool_lets_the_oldest_go() {
+        let mut spare: Spare<u32> = Spare::new();
+        assert!(spare.give_evicting(1, 4, 10).is_empty());
+        assert!(spare.give_evicting(2, 4, 10).is_empty());
+        // 4 + 4 + 4 > 10: the first goes.
+        assert_eq!(spare.give_evicting(3, 4, 10), [(1, 4)]);
+        assert_eq!(spare.take(4), Some(3));
+        // Over the bound alone: it comes back, nothing else goes.
+        assert_eq!(spare.give_evicting(9, 11, 10), [(9, 11)]);
+        assert_eq!(spare.take(4), Some(2));
+        assert_eq!(spare.take(4), None);
     }
 }
 
@@ -3071,7 +3169,7 @@ fn batch_scratch_line(frames: f64) {
 /// A scratch chunk of `size` bytes: one kept ([`SPARE`], or [`SPARE_CARD`] with
 /// [`scratch_card`]) or a new one.
 fn take_chunk(host: &Host, size: u64) -> Option<Chunk> {
-    let card = scratch_card(host) && host.mapped_card_memory();
+    let card = scratch_card(host) && host.mapped_card_memory() && !card_chunks_churn();
     let spare = if card { &SPARE_CARD } else { &SPARE };
     if scratch_pool()
         && let Some(chunk) = spare.lock().unwrap_or_else(|e| e.into_inner()).take(size)
@@ -3084,6 +3182,9 @@ fn take_chunk(host: &Host, size: u64) -> Option<Chunk> {
     // (In the PC's memory after all if the card's could not be had.)
     let made = if card { host.mapped_card_buffer(size, false) } else { None };
     let card = made.is_some();
+    if card {
+        CARD_CHUNKS_MADE.fetch_add(1, Ordering::Relaxed);
+    }
     let (buffer, data) = match made {
         Some(made) => made,
         None => host.upload_buffer(size)?,
@@ -3113,6 +3214,26 @@ fn give_chunks(chunks: Vec<(Chunk, u64)>) {
         let mut spare = SPARE.lock().unwrap_or_else(|e| e.into_inner());
         let mut spare_card = SPARE_CARD.lock().unwrap_or_else(|e| e.into_inner());
         for (chunk, size) in chunks {
+            // Leonida: card chunks kept up to [`spare_card_most`], those kept longest let go first.
+            if scratch_pool() && chunk.card && spare_card_grows() {
+                let most = spare_card_most();
+                if size > most {
+                    ALIVE[1].fetch_sub(1, Ordering::Relaxed);
+                    ALIVE[2].fetch_sub(size, Ordering::Relaxed);
+                    freed.push(chunk);
+                    continue;
+                }
+                ALIVE[3].fetch_add(1, Ordering::Relaxed);
+                ALIVE[4].fetch_add(size, Ordering::Relaxed);
+                for (old, old_size) in spare_card.give_evicting(chunk, size, most) {
+                    ALIVE[3].fetch_sub(1, Ordering::Relaxed);
+                    ALIVE[4].fetch_sub(old_size, Ordering::Relaxed);
+                    ALIVE[1].fetch_sub(1, Ordering::Relaxed);
+                    ALIVE[2].fetch_sub(old_size, Ordering::Relaxed);
+                    freed.push(old);
+                }
+                continue;
+            }
             let back = if !scratch_pool() {
                 Some(chunk)
             } else if chunk.card {

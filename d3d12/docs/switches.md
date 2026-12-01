@@ -6,7 +6,7 @@ It says which names exist and what the code's own comments say of them. It is **
 settings and says nothing of what a switch gains: for that read [findings.md](findings.md) first,
 and [how to measure frame rates](../../docs/measuring_fps.md) before trying one.
 
-657 names; 617 have a sentence of a comment below, the others no comment or only a bare list.
+659 names; 619 have a sentence of a comment below, the others no comment or only a bare list.
 
 - **Kind**: how the code reads it, where that can be told. "see the code" is a number, a path, a list or a
   switch read some other way; its default is not given here.
@@ -21,7 +21,7 @@ and [how to measure frame rates](../../docs/measuring_fps.md) before trying one.
 
 | Name | Kind | A/B | L | F | Named in | In the code's words |
 |---|---|---|---|---|---|---|
-| `LEONIDA_AB` | see the code |  |  | yes | `leonida/leonida.rs` +38 | `LEONIDA_AB=&lt;seconds&gt;,&lt;switch&gt;[,&lt;switch&gt;..]`: every so many seconds, at a present, the next phase begins; switch number n is on in the phases whose number has bit n, so that all combinations come one after another, again... |
+| `LEONIDA_AB` | see the code |  |  | yes | `leonida/leonida.rs` +39 | `LEONIDA_AB=&lt;seconds&gt;,&lt;switch&gt;[,&lt;switch&gt;..]`: every so many seconds, at a present, the next phase begins; switch number n is on in the phases whose number has bit n, so that all combinations come one after another, again... |
 | `LEONIDA_AUDIO_CAPTURE` | see the code |  |  |  | `leonida/main.rs` +1 | `LEONIDA_AUDIO_CAPTURE=&lt;file.wav&gt;` records what the title plays, 48 kHz stereo 16-bit, through process loopback: our own process tree only, never the rest of the host's mix. |
 | `LEONIDA_CAPTURE` | see the code |  | yes |  | `leonida/leonida.rs` +4 | Presented frames written to PNG files, to see what reaches the screen: with `LEONIDA_CAPTURE=&lt;folder&gt;`, every frame whose number is a power of two (the frames the log reports) is saved as `frame-&lt;n&gt;.png`, at half size. |
 | `LEONIDA_CARD_AWAKE` | see the code | yes | yes | yes | `leonida/replay.rs` +4 | Keeps the card's clocks up between submissions (`LEONIDA_CARD_AWAKE=1`; off by default). |
@@ -441,8 +441,8 @@ and [how to measure frame rates](../../docs/measuring_fps.md) before trying one.
 | `LEONIDA_READ_BACK` | see the code |  |  |  | `leonida-gpu/list.rs` | `LEONIDA_READ_BACK=0` leaves them unmade, as before. |
 | `LEONIDA_READ_BACK_POOL` | on, `0` turns it off | yes |  |  | `leonida-gpu/host.rs` | Whether a list's read-back buffers are kept, when the list is reset, for the next read backs of their sizes (`LEONIDA_READ_BACK_POOL=0`: each is made for its read back and let go with its list, as before; `LEONIDA_AB` ca... |
 | `LEONIDA_READ_ZERO_GAPS` | see the code |  |  |  | `leonida-gpu/host.rs` | ...ite over all of a texture's bytes less at each read of it (`LEONIDA_READ_ZERO_GAPS=0`: the whole buffer first, as before).... |
-| `LEONIDA_REAPER` | see the code | yes |  |  | `leonida-gpu/host.rs` | Whether what the host is done with is let go of on a thread of its own ([`reaper`]; on by default, `LEONIDA_REAPER=0` turns it off; `LEONIDA_AB` can turn it on and off while the title runs). |
-| `LEONIDA_REAPER_LIMIT` | see the code | yes |  |  | `leonida-gpu/host.rs` | The bound on the reaper thread's line, as [`REAPING`] counts it (`LEONIDA_REAPER_LIMIT=&lt;things&gt;`, 4,096 by default; `0`: no bound, as before; `LEONIDA_AB` can turn the bound on and off while the title runs). |
+| `LEONIDA_REAPER` | see the code | yes |  |  | `leonida-gpu/host.rs` +1 | Whether what the host is done with is let go of on a thread of its own ([`reaper`]; on by default, `LEONIDA_REAPER=0` turns it off; `LEONIDA_AB` can turn it on and off while the title runs). |
+| `LEONIDA_REAPER_LIMIT` | see the code | yes |  |  | `leonida-gpu/host.rs` +1 | The bound on the reaper thread's line, as [`REAPING`] counts it (`LEONIDA_REAPER_LIMIT=&lt;things&gt;`, 4,096 by default; `0`: no bound, as before; `LEONIDA_AB` can turn the bound on and off while the title runs). |
 | `LEONIDA_RECHECK_SOON` | see the code |  |  |  | `leonida-gpu/draw.rs` | Whether a texture found changed with nothing to tell of it is looked at again in the next frame (`LEONIDA_RECHECK_SOON=0`: after four, as before). |
 | `LEONIDA_RECORD_ALWAYS` | see the code |  |  |  | `leonida-gpu/replay/record.rs` | From `LEONIDA_RECORD`, `LEONIDA_RECORD_AT` (seconds, or `f&lt;frame&gt;`), `LEONIDA_RECORD_FRAMES` and `LEONIDA_RECORD_ALWAYS=1`. |
 | `LEONIDA_RECORD_AT` | see the code |  |  |  | `leonida-gpu/replay/record.rs` | From `LEONIDA_RECORD`, `LEONIDA_RECORD_AT` (seconds, or `f&lt;frame&gt;`), `LEONIDA_RECORD_FRAMES` and `LEONIDA_RECORD_ALWAYS=1`. |
@@ -475,7 +475,7 @@ and [how to measure frame rates](../../docs/measuring_fps.md) before trying one.
 | `LEONIDA_SAMPLERS_AGAIN` | on, `0` turns it off | yes |  |  | `leonida-gpu/descriptor.rs` | Leonida: a sampler heap is looked through whole every so often, for a record the calls and the written pages both missed (`HostHeap::samplers_again`; `LEONIDA_SAMPLERS_AGAIN=0`: not). |
 | `LEONIDA_SAMPLE_MASK` | see the code |  |  |  | `leonida-gpu/list.rs` +1 | `LEONIDA_SAMPLE_MASK=0`: ignored, as before. |
 | `LEONIDA_SCISSOR_TEST` | see the code |  |  |  | `leonida-gpu/draw.rs` | An experiment on the title's scissor rectangles (`LEONIDA_SCISSOR_TEST=full`): they are all widened to the whole target. |
-| `LEONIDA_SCRATCH_CARD` | see the code | yes |  | yes | `leonida-gpu/host.rs` | `LEONIDA_SCRATCH_CARD=1` (it holds some hundreds of MB more of the card's memory, at most [`SPARE_CARD_MOST`] of them idle), `0` or unset not, `LEONIDA_AB` by turns. |
+| `LEONIDA_SCRATCH_CARD` | see the code | yes |  | yes | `leonida-gpu/host.rs` | ... card's memory, at most [`spare_card_most`] of them idle), `LEONIDA_SCRATCH_CARD=1` or `0` either way, `LEONIDA_AB` by turns ([`scratch_card_chosen`]).... |
 | `LEONIDA_SCRATCH_POOL` | see the code |  |  |  | `leonida-gpu/host.rs` +1 | `LEONIDA_SCRATCH_POOL=0`: chunks of 4 MiB kept by their list, as before. |
 | `LEONIDA_SCREEN_WAIT_MS` | see the code |  |  |  | `leonida-gpu/pipeline/make.rs` | As [`wait_budget`], for passes over the screen (`LEONIDA_SCREEN_WAIT_MS`, 10 s; 0: like the others). |
 | `LEONIDA_SECTION_MB` | see the code |  | yes | yes | `leonida-gpu/inplace.rs` +2 | `LEONIDA_SECTION_MB=&lt;MiB&gt;` makes an allocation of sections of that many MiB at most (unset, 0 or not a number: all its pages in one section, as before). |
@@ -499,6 +499,8 @@ and [how to measure frame rates](../../docs/measuring_fps.md) before trying one.
 | `LEONIDA_SMALL_BUFFER_POOL` | on, `0` turns it off | yes |  | yes | `leonida-gpu/host.rs` +1 | Small upload and shared buffers placed in blocks made once (`LEONIDA_SMALL_BUFFER_POOL`), after trustno1-coder/VIctory-NVIDIA 95509b9 (GPL-3.0), which cut upload and shared buffers of up to 4 MiB from pooled 64 MiB heaps... |
 | `LEONIDA_SNAPSHOT_POOL` | see the code |  |  |  | `leonida-gpu/shadow.rs` | How many snapshot buffers are kept (`LEONIDA_SNAPSHOT_POOL`; `8`: as before). |
 | `LEONIDA_SPANS_QUICK` | off unless set and not `0` | yes |  | yes | `leonida-gpu/descriptor/host.rs` | Off by default (`LEONIDA_SPANS_QUICK=1`; `LEONIDA_AB` can name it): here the lock was not waited for, and in four runs by turns the submitting thread worked 0.12 to 0.30 ms a frame more with it (runs d41, d43; `docs/find... |
+| `LEONIDA_SPARE_CARD_GROW` | on, `0` turns it off | yes |  | yes | `leonida-gpu/host.rs` | ...spare_card_most`] keeps at least, and all it keeps without `LEONIDA_SPARE_CARD_GROW`.... |
+| `LEONIDA_SPARE_CARD_MB` | see the code |  |  |  | `leonida-gpu/host.rs` | ... the card's budget, between [`SPARE_CARD_MOST`] and 1 GiB (`LEONIDA_SPARE_CARD_MB=&lt;MB&gt;` says it), and those kept longest let go first when it is full ([`Spare::give_evicting`]).... |
 | `LEONIDA_SPLIT_WAITS` | see the code |  |  |  | `leonida-gpu/queue.rs` | `LEONIDA_SPLIT_WAITS=0` holds whole submissions, as before. |
 | `LEONIDA_STALE_TEXTURES` | see the code |  |  |  | `leonida-gpu/descriptor/host.rs` | ...s neighbours out of the queue and off the card, for good). `LEONIDA_STALE_TEXTURES=overlap`.... |
 | `LEONIDA_STATE_CACHE` | on, `0` turns it off | yes |  |  | `leonida-gpu/copystat.rs` +1 | What a host list was last given for its root parameters and its vertex and index buffers, so that a draw that sets the same value again records nothing (`LEONIDA_STATE_CACHE=0`: every call is recorded, as before). |
