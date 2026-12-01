@@ -41,7 +41,8 @@ fn decode(code: &[u8]) -> Option<Field> {
     let reg = (modrm >> 3) & 7 | (rex & 4) << 1;
     let rm = modrm & 7 | (rex & 1) << 3;
     let insert = prefix == 0xf2;
-    if !insert && reg != 0 {
+    // The hardware ignores REX.R here, as the emulation does.
+    if !insert && reg & 7 != 0 {
         return None;
     }
     let len = match u32::from(len & 63) {
@@ -117,10 +118,10 @@ fn stub(f: Field, at: usize, place: usize) -> Option<Vec<u8>> {
 const STUBS_LEN: usize = 64 << 10;
 const PAGE: usize = 4096;
 
-/// The memory new stubs go in, near the title's code, and the bytes used. Each stub has a page
-/// of its own, written while nothing runs on it and then made read-execute. Its lock is held
-/// while code is changed: one thread at a time.
-static STUBS: Mutex<Option<(usize, usize)>> = Mutex::new(None);
+/// The blocks new stubs go in, each near some of the title's code, and the bytes used in each.
+/// Each stub has a page of its own, written while nothing runs on it and then made
+/// read-execute. Its lock is held while code is changed: one thread at a time.
+static STUBS: Mutex<Vec<(usize, usize)>> = Mutex::new(Vec::new());
 
 /// Address space for code within reach of a `jmp rel32` at `at`, reserved only.
 fn near(at: usize) -> Option<usize> {
@@ -129,7 +130,9 @@ fn near(at: usize) -> Option<usize> {
     let mut places = (0x10_0000..0x7000_0000)
         .step_by(0x10_0000)
         .flat_map(|d| [at.checked_sub(d), at.checked_add(d)])
-        .flatten();
+        .flatten()
+        // Address 0 would let Windows pick the place, likely out of reach.
+        .filter(|&place| place >= 0x1_0000);
     places.find_map(|place| {
         // SAFETY: reserves free address space at that address or fails.
         let got =
@@ -171,17 +174,21 @@ pub(crate) unsafe fn replace(at: usize) {
         let jump = jump(at, place + used + 16)?;
         (used + PAGE <= STUBS_LEN && body.len() <= PAGE).then_some((body, jump))
     };
-    // A full block, or one out of reach of this code, is kept for the stubs in it and a new
-    // one made.
-    if stubs.as_ref().and_then(fits).is_none() {
-        *stubs = near(at).map(|place| (place, 0));
+    // The first block in reach of this code with a page free; a new one when none is.
+    let mut found = stubs.iter().position(|s| fits(s).is_some());
+    if found.is_none()
+        && let Some(place) = near(at)
+    {
+        stubs.push((place, 0));
+        found = fits(&(place, 0)).map(|_| stubs.len() - 1);
     }
-    let Some(((body, jump), (place, used))) = stubs.as_mut().and_then(|s| Some((fits(&*s)?, s)))
-    else {
+    let Some(i) = found else {
         return;
     };
-    let at_stub = *place + *used;
-    *used += PAGE;
+    let Some((body, jump)) = fits(&stubs[i]) else {
+        return;
+    };
+    let at_stub = stubs[i].0 + stubs[i].1;
     // SAFETY: a page of the reserved block past those in use, which nothing runs yet, written
     // and then made read-execute before the jump to it is placed.
     unsafe {
@@ -196,6 +203,7 @@ pub(crate) unsafe fn replace(at: usize) {
         }
         FlushInstructionCache(GetCurrentProcess(), page, PAGE);
     }
+    stubs[i].1 += PAGE;
     let mut was = [0; 5];
     was.copy_from_slice(&code[..5]);
     // SAFETY: as for this function; the stub does what the instruction does.
@@ -344,7 +352,11 @@ mod tests {
                 for pass in 0..2 {
                     let mut out = [0u64; 10];
                     run(d_in, s_in, &mut out);
-                    assert_eq!(out[..2], [expected, d_in], "{f:?}, pass {pass}");
+                    assert_eq!(out[0], expected, "{f:?}, pass {pass}");
+                    // The high quadword is undefined on CPUs that have the instruction.
+                    if replaced {
+                        assert_eq!(out[1], d_in, "high quadword kept: {f:?}, pass {pass}");
+                    }
                     if src != dst {
                         assert_eq!(out[2..4], [s_in, s_in], "source kept: {f:?}, pass {pass}");
                     }
