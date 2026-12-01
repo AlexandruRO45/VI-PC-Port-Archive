@@ -854,16 +854,6 @@
       "test_tier": 0,
       "testing_hint": "Run scripts/test_gen_tiling.py and confirm octal 010 and 0X10 in a swizzle table generate 0x8 and 0x10, and that X0 ^ 010 yields 0x9. Regeneration should succeed without ValueError."
     },
-    "2662:649d3856e7985f8afb5db9af64d40d1dec5e6d6d": {
-      "gpu_targets": [],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Diff is truncated, so the table-entry-crosses-raw-end test body cannot be fully verified",
-        "Exports in a section's zero-filled virtual tail now fail hard instead of resolving, which changes behavior for some valid images"
-      ],
-      "test_tier": 0,
-      "testing_hint": "Run scripts/test_pe_exports.py and confirm the inspector exits non-zero with the RVA in stderr for export data outside SizeOfRawData, while the two-section synthetic image still prints all names and ordinals."
-    },
     "2667:6bacea44095c7fb9f362178bb5e391f2128c0ea0": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
@@ -959,18 +949,6 @@
       ],
       "test_tier": 0,
       "testing_hint": "Run scripts/test_gdk_table_comments.py and confirm commented line and block rows are absent from the generated table while active rows, including the one after the quoted slash sequence, remain."
-    },
-    "2685:9915c8b37119f85c370fc25dd02f331b5a743c09": {
-      "gpu_targets": [
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Table matching allows only one level of brace nesting, so deeper or differently shaped initializers could fail to match or match the wrong s",
-        "Comment stripping runs over the whole source with a regex; quoted-literal handling is only checked by the new tests for the cases they cover"
-      ],
-      "test_tier": 0,
-      "testing_hint": "Run scripts/test_tiling_table_spacing.py and confirm the regenerated tiling_tables.rs is byte-identical across indented, inline, and comment-containing table endings. Check that the first mode's table doesn't absorb the "
     },
     "2686:568d085d0aa08f83e961addf9e57e84ebe859a9b": {
       "gpu_targets": [],
@@ -1175,6 +1153,20 @@
       ],
       "test_tier": 1,
       "testing_hint": "Run the launcher with a relative XCL_DATA_ROOT from a directory other than the game folder. Confirm boot.json stores an absolute data_dir and the host starts past configuration loading."
+    },
+    "3089:e228ed5da75ca7ef661149cee358985a5b263cc6": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated, so the pass implementation and the before_dsv_bind path cannot be fully reviewed from this excerpt",
+        "Draws and clears do not reach the R24 twin, so output can diverge from the native depth plane for mixed write patterns",
+        "New SV_Depth pass runs before DSV binds, adding ordering and state-tracking risk (STATE_UNKNOWN fallback path)"
+      ],
+      "test_tier": 3,
+      "testing_hint": "With XCL_DEPTH_UAV_TWIN_R24=1, confirm a UAV of an R24G8 depth plane is no longer null and a depth EQUAL test sees compute-written values. With the switch off, confirm the null-view fallback."
     },
     "3101:01c2a85a834169218466f27acf3477c365f1b0f2": {
       "gpu_targets": [
@@ -1829,20 +1821,6 @@
       ],
       "test_tier": 2,
       "testing_hint": "Confirm direct-list GPU profiling still emits timings by default, and that compute lists are untimed unless XCL_GPU_PROFILE_COMPUTE=1 is set. Run the timed_list unit test and a 60s smoke run on NVIDIA."
-    },
-    "3546:ae8050f16375a210d3a3f12f56293d039cfe54bc": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Undocumented NtQuerySystemInformation class 144 via raw-dylib link and a fixed 512-u64 buffer with no retry on a short read",
-        "Heap planning counts page-file growth that is not reserved, while compile admission uses only current free commit",
-        "Job-limit check queries only the immediate job; a limit on an outer nested job is not detected"
-      ],
-      "test_tier": 2,
-      "testing_hint": "On a PC with growable page files, confirm the startup log reports page-file growth and that the coherent window takes the GPU heaps. Confirm compile admission still gates on free commit, and that a job-limited process do"
     },
     "3548:3c29d4bcb7baea22aae59b5893e8aa03b00d276f": {
       "gpu_targets": [],
