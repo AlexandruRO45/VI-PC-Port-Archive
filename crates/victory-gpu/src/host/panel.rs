@@ -396,6 +396,8 @@ pub(super) struct Panel {
     generation: Option<ui::Generation>,
     /// The frame recording's mark drawn (`crate::flashrec`).
     mark: Option<String>,
+    /// The last `PERF` line written (`VICTORY_PANEL_LOG`).
+    last_log: Instant,
 }
 
 /// What the frame recording's mark says now (diagnostics builds).
@@ -455,6 +457,7 @@ impl Panel {
             startup: overlay::startup_card().then(|| StartupState::new(now)),
             generation: None,
             mark: None,
+            last_log: now,
         }
     }
 
@@ -589,6 +592,117 @@ impl Panel {
         }
         self.fresh = true;
         (self.since, self.frames, self.worst) = (now, 0, 0.0);
+        // The same numbers in the log, for comparing runs: one line every two
+        // seconds. Textures are the queue (slots, due, waiting for memory,
+        // partly uploaded, oldest due) and the uploads since the start.
+        if crate::switch::on("VICTORY_PANEL_LOG")
+            && now.duration_since(self.last_log) >= Duration::from_secs(2)
+        {
+            self.last_log = now;
+            let s = &self.stats;
+            let (vram_used, vram_budget) = s.vram_local.unwrap_or((0, 0));
+            let q = s.texture_queue;
+            let (uploads, upload_bytes) = s.texture_uploads;
+            let [made, loaded, early] = s.pipelines;
+            let [lib, relib, driver, fresh] = s.pipeline_paths;
+            let t = s.translators.unwrap_or_default();
+            let avg = |p: [u64; 3]| {
+                if p[0] == 0 {
+                    0.0
+                } else {
+                    p[1] as f64 / p[0] as f64 / 1e3
+                }
+            };
+            let max = |p: [u64; 3]| p[2] as f64 / 1e3;
+            let record = s.record_ms.map_or_else(|| "n/a".to_owned(), |v| format!("{v:.2}"));
+            let interval = s.interval_ms.map_or_else(|| "off".to_owned(), |v| format!("{v:.2}"));
+            let title_interval = s
+                .title_interval_ms
+                .map_or_else(|| "off".to_owned(), |v| format!("{v:.2}"));
+            tracing::info!(
+                target: "victory_gpu::perf",
+                "PERF fps={:.1} frame_ms={:.1} p90_ms={:.1} low1_fps={:.1} max_ms={:.1} submit_ms={:.1} \
+                 gpu_ms={:.1} gpu_pct={:.0} cpu_pct={:.0} copies_ms={:.1} textures_ms={:.1} record_ms={} \
+                 draws={} dropped={} res={}x{} commit_gib={:.2} vram_gib={:.2}/{:.2} ram_gib={:.2}/{:.2} \
+                 cmt_gib={:.2}/{:.2} interval_ms={} title_interval_ms={} \
+                 texture_queue={}/{}/{}/{}/{} texture_uploads={}/{:.2}GiB",
+                s.fps,
+                s.frame_ms,
+                s.p90_ms,
+                s.low1_fps,
+                s.max_ms,
+                s.submit_ms,
+                s.card_ms,
+                s.card_busy,
+                s.cpu_pct,
+                s.copies_ms,
+                s.textures_ms,
+                record,
+                s.draws,
+                s.dropped,
+                s.size.0,
+                s.size.1,
+                ui::gib(s.commit),
+                ui::gib(vram_used),
+                ui::gib(vram_budget),
+                ui::gib(s.ram_used),
+                ui::gib(s.ram_total),
+                ui::gib(s.commit_used),
+                ui::gib(s.commit_total),
+                interval,
+                title_interval,
+                q[0],
+                q[1],
+                q[2],
+                q[3],
+                q[4],
+                uploads,
+                ui::gib(upload_bytes),
+            );
+            // Loads, skips, texture waits and shader/pipeline work: the data
+            // to compare a bad run against a good one later.
+            tracing::info!(
+                target: "victory_gpu::perf",
+                "LOAD pipelines_making={} made={} loaded={} early={} \
+                 paths=lib:{}/{:.1}/{:.0} relib:{}/{:.1}/{:.0} driver:{}/{:.1}/{:.0} fresh:{}/{:.1}/{:.0} \
+                 shader_hits={} shader_misses={} dropped={} translator_calls={:.0} translator_ms={:.1} lists={:.1} \
+                 abandoned={:.1} late_lists={:.1} late_ms={:.1} latest_ms={:.1} texture_queue={}/{}/{}/{}/{} \
+                 uploads={} upscaler={}",
+                s.pipelines_making,
+                made,
+                loaded,
+                early,
+                lib[0],
+                avg(lib),
+                max(lib),
+                relib[0],
+                avg(relib),
+                max(relib),
+                driver[0],
+                avg(driver),
+                max(driver),
+                fresh[0],
+                avg(fresh),
+                max(fresh),
+                s.shader_cache.0,
+                s.shader_cache.1,
+                s.dropped,
+                t.calls,
+                t.ms,
+                t.lists,
+                t.abandoned,
+                t.late_lists,
+                t.late_ms,
+                t.latest_ms,
+                q[0],
+                q[1],
+                q[2],
+                q[3],
+                q[4],
+                uploads,
+                crate::overlay::upscaler().unwrap_or_else(|| "native".to_owned()),
+            );
+        }
     }
 
     /// The window's messages since the last frame as egui's events, for a

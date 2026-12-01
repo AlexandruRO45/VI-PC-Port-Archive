@@ -831,6 +831,28 @@ fn bar(ui: &mut egui::Ui, share: f64, color: Color32) {
     }
 }
 
+/// One thin bar per logical CPU, oldest style from the old panel.
+fn core_bars(ui: &mut egui::Ui, cores: &[f32]) {
+    if cores.is_empty() {
+        return;
+    }
+    let n = cores.len().min(32);
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 18.0), Sense::hover());
+    let gap = 2.0;
+    let width = ((rect.width() - gap * (n as f32 - 1.0)) / n as f32).max(2.0);
+    let p = ui.painter();
+    for (i, &pct) in cores.iter().take(n).enumerate() {
+        let x = rect.left() + i as f32 * (width + gap);
+        let bg = Rect::from_min_size(pos2(x, rect.top()), vec2(width, rect.height()));
+        p.rect_filled(bg, 1.0, white_alpha(22));
+        let filled = rect.height() * (pct / 100.0).clamp(0.0, 1.0);
+        if filled >= 1.0 {
+            let fg = Rect::from_min_max(pos2(x, rect.bottom() - filled), pos2(x + width, rect.bottom()));
+            p.rect_filled(fg, 1.0, if pct >= 85.0 { ORANGE } else { TEAL });
+        }
+    }
+}
+
 /// Stacked bar showing VRAM breakdown (targets, textures, buffers, BVH, other).
 fn stacked_vram_bar(ui: &mut egui::Ui, parts: [u64; 4], other: u64, budget: u64) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 7.0), Sense::hover());
@@ -916,7 +938,7 @@ pub(crate) fn hud(ctx: &egui::Context, stats: &Stats) {
                 .corner_radius(6.0)
                 .inner_margin(Margin::symmetric(12, 10))
                 .show(ui, |ui| {
-                    ui.set_width(214.0);
+                    ui.set_width(300.0);
                     ui.spacing_mut().item_spacing.y = 3.0;
                     ui.horizontal(|ui| {
                         let (fps, real) = shown_rate(stats);
@@ -952,13 +974,58 @@ pub(crate) fn hud(ctx: &egui::Context, stats: &Stats) {
                             });
                         });
                     };
+                    row(ui, "GPU", stats.gpu_name.clone(), TEXT);
                     row(ui, "GPU busy", format!("{:.0}% · {:.1} ms", stats.card_busy, stats.card_ms), share_color(stats.card_busy, 90.0, 99.0));
                     row(ui, "Submit", format!("{:.1} ms", stats.submit_ms), if stats.submit_ms > 30.0 { AMBER } else { TEXT });
+                    row(ui, "Res / draws", format!("{}×{} · {}", stats.size.0, stats.size.1, stats.draws), TEXT);
+                    row(ui, "1% low", format!("{:.0} fps", stats.low1_fps), DIM);
                     if let Some((used, budget)) = stats.vram_local {
                         let pct = used as f64 * 100.0 / budget.max(1) as f64;
                         let warn = crate::vram::warn_percent() as f64;
-                        row(ui, "VRAM", format!("{:.1} / {:.1} GB · {pct:.0}%", gib(used), gib(budget)), share_color(pct, warn, 100.0));
+                        row(ui, "VRAM", format!("{:.1} / {:.1} GiB · {pct:.0}%", gib(used), gib(budget)), share_color(pct, warn, 100.0));
                     }
+                    row(
+                        ui,
+                        "VRAM cap",
+                        format!(
+                            "{} GiB ded · {} GiB shared",
+                            gib_or(stats.vram_dedicated),
+                            gib_or(stats.vram_shared)
+                        ),
+                        DIM,
+                    );
+                    let [rt, tex, buf, bvh] = stats.vram_parts;
+                    row(ui, "VRAM RT/TX", format!("RT {:.1} · TX {:.1}", gib(rt), gib(tex)), DIM);
+                    row(
+                        ui,
+                        "VRAM BF/BV/O",
+                        format!("BF {:.1} · BV {:.1} · O {}", gib(buf), gib(bvh), gib_or(stats.vram_other)),
+                        DIM,
+                    );
+                    row(ui, "CPU", format!("{} · {:.0}%", stats.cpu_name, stats.cpu_pct), TEXT);
+                    core_bars(ui, &stats.cores_pct);
+                    row(ui, "VICTORY", format!("commit {:.1} GiB · drop {}", gib(stats.commit), stats.dropped), TEXT);
+                    row(
+                        ui,
+                        "RAM",
+                        format!(
+                            "{:.1}/{:.1} GiB · CMT {:.1}",
+                            gib(stats.ram_used),
+                            gib(stats.ram_total),
+                            gib(stats.commit_used)
+                        ),
+                        TEXT,
+                    );
+                    let q = stats.texture_queue;
+                    let (uploads, upload_bytes) = stats.texture_uploads;
+                    row(
+                        ui,
+                        "Textures",
+                        format!("{:.1} ms · copies {:.1} · oldest {}f", stats.textures_ms, stats.copies_ms, q[4]),
+                        TEXT,
+                    );
+                    row(ui, "Texture queue", format!("{} · {} due · {} wait", q[0], q[1], q[2]), DIM);
+                    row(ui, "Uploaded", format!("{} · {:.2} GiB · {} part", uploads, gib(upload_bytes), q[3]), DIM);
                     if let Some(t) = stats.translators {
                         row(ui, "Late lists", format!("{:.1} · {:.0} ms", t.late_lists, t.latest_ms), if t.late_lists >= 1.0 { AMBER } else { TEXT });
                     }
