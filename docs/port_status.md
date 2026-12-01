@@ -319,6 +319,15 @@ up to 420 MiB imported again as single 64 KiB pages are mapped), single pages th
 replaces the per-range imports with one sparse buffer over the title's windows, bound to one import of the physical
 page pool, so a page mapping is a sparse bind and an unmapped page reads zero, as on the console.
 
+Past the world load the opening sequence's night scene has two ends on an RTX 3060 12 GB under Wine 11.22. With the
+list values on, one console value wait stayed unmet for 101 minutes, with no presents and no queue calls and no gate
+released unmet. With `LEONIDA_LIST_VALUES=0` the scene draws further, then `vkWaitSemaphores` and `vkQueueSubmit`
+return `VK_ERROR_DEVICE_LOST` and the title's device-removed handler raises `0x80000003`; `VK_EXT_device_fault` named
+five compute queues in flight and gave no address on this driver, as above. Host memory was 19-20 GB in the stalled
+run and peaked at 18.9 and 23.6 GB in the two device-loss runs, of a 24 GB cgroup. The runs are
+[#2464, comment 7299367912](https://github.com/ProjectLeonida/mandy/issues/2464#issuecomment-7299367912) and
+[comment 7300173397](https://github.com/ProjectLeonida/mandy/issues/2464#issuecomment-7300173397).
+
 Also this session: depth-bounds PSOs are built (`166c49386`); the title's 2,680 slot-67 FSPX compute programs, which
 no build translated, are captured at run time and translated by the shaders stage (`349be3469`, docs/fspx.md);
 `port/pipelines`, `port/wave64-tiers` and `port/rect-lists` are merged.
