@@ -83,3 +83,21 @@ Saves      %LOCALAPPDATA%\victory\data
 Controls   %LOCALAPPDATA%\foxhound\controls.txt
 
 Known problems are listed in the release notes and the repository's README.
+
+MFG Unlocker (RTX 20 and RTX 30, experimental)
+----------------------------------------------
+NVIDIA offers DLSS Frame Generation only on RTX 40 and later. MFG Unlocker
+(github.com/dashdogy/MFG-Unlocker, MIT) is someone else's mod that runs it on
+RTX 20 and 30 cards. It is not made or supported by NVIDIA or by Foxhound, it
+is experimental, and it may crash the game or reset the graphics driver. It is
+not included here: the launcher downloads it after asking.
+1. Row "MFG Unlocker" > Manage... > Install... (once), then tick
+   "Use MFG Unlocker". A capability check runs (about 10 s, a small window,
+   never the game).
+2. Frame Generation: "DLSS 2x with MFG Unlocker" (recommended). 3x and more
+   are the mod's experimental capability and have not been tested in a game.
+   Each choice says "available", "confirmed in game" or "not as requested".
+3. Recommended with 8 GB cards: 1080p class (Series S), DLSS Performance,
+   Fullscreen. The mod's own menu is on F8: changing its multiplier there
+   overrides the launcher's choice.
+Off again: Manage... > untick "Use MFG Unlocker".

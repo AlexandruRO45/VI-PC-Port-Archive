@@ -357,14 +357,104 @@ static FG_RAISE: AtomicBool = AtomicBool::new(false);
 fn frames_to_generate(most: u32) -> u32 {
     static SHOWN: OnceLock<u32> = OnceLock::new();
     let shown = *SHOWN.get_or_init(|| {
-        let shown = std::env::var("VICTORY_FRAMEGEN_FRAMES").ok().and_then(|v| v.trim().parse::<u32>().ok()).unwrap_or(2);
-        if !(2..=4).contains(&shown) {
-            tracing::warn!(shown, "VICTORY_FRAMEGEN_FRAMES: 2, 3 or 4 frames shown for each rendered one; 2 is taken");
-            return 2;
+        let value = std::env::var("VICTORY_FRAMEGEN_FRAMES").ok();
+        let (shown, taken) = shown_asked(value.as_deref(), mfg_loaded());
+        if !taken {
+            tracing::warn!(
+                value,
+                most = if mfg_loaded() { 6 } else { 4 },
+                "VICTORY_FRAMEGEN_FRAMES: not a number of frames shown for each rendered one that this start takes; 2 is taken"
+            );
         }
         shown
     });
     (shown - 1).min(most.max(1))
+}
+
+/// Frames shown for each rendered one from `VICTORY_FRAMEGEN_FRAMES`: 2 when unset; 2 to 4
+/// (2 to 6 with MFG Unlocker loaded); `false` when the value was not taken and 2 is used.
+fn shown_asked(value: Option<&str>, mod_loaded: bool) -> (u32, bool) {
+    let most = if mod_loaded { 6 } else { 4 };
+    match value.map(|v| v.trim().parse::<u32>()) {
+        None => (2, true),
+        Some(Ok(n)) if (2..=most).contains(&n) => (n, true),
+        Some(_) => (2, false),
+    }
+}
+
+/// Where the frame-generation report goes with MFG Unlocker loaded, and the multiplier the mod
+/// was set to ([`set_mfg_report`]).
+static MFG_REPORT: OnceLock<(PathBuf, u32, String)> = OnceLock::new();
+/// The most frames the driver said it generates for each rendered one (`numFramesToGenerateMax`).
+static FG_MAX_SEEN: AtomicU32 = AtomicU32::new(0);
+/// The check of what was shown, over windows of 10 s with frame generation on throughout:
+/// presents and frames shown in this window, its seconds, and the seconds so far.
+static CHECK_ON: AtomicU64 = AtomicU64::new(0);
+static CHECK_SHOWN: AtomicU64 = AtomicU64::new(0);
+static CHECK_SECONDS: AtomicU32 = AtomicU32::new(0);
+static CHECKED_SECONDS: AtomicU32 = AtomicU32::new(0);
+/// The last window's verdict: 0 none yet, 1 as asked, 2 not as asked.
+static CHECK_VERDICT: AtomicU32 = AtomicU32::new(0);
+
+/// With MFG Unlocker loaded: frames shown per rendered frame are checked against `multiplier`
+/// while frame generation runs, and written to `path` (`victory`'s mfg.rs).
+/// `fingerprint` (card, driver, Streamline, mod) goes into the report, so that what it shows
+/// is taken only for the same setup.
+pub fn set_mfg_report(path: PathBuf, multiplier: u32, fingerprint: String) {
+    let _ = MFG_REPORT.set((path, multiplier, fingerprint));
+}
+
+/// The most frames the driver said it generates for each rendered one, as last seen in this
+/// process (0: not seen yet): what `victory mfg probe` reports.
+pub fn fg_max_seen() -> u32 {
+    FG_MAX_SEEN.load(Relaxed)
+}
+
+/// Frames shown for each rendered one over a window, and whether that is `asked` (within a
+/// quarter of a frame: a window can start or end between a rendered frame and its generated ones).
+fn shown_per_rendered(on: u64, shown: u64, asked: u32) -> Option<(f64, bool)> {
+    (on > 0).then(|| {
+        let ratio = shown as f64 / on as f64;
+        (ratio, (ratio - f64::from(asked)).abs() <= 0.25)
+    })
+}
+
+/// One second of the frame-rate line, with MFG Unlocker loaded: a second with frame generation
+/// on throughout is added to the window; after 10 such seconds what was shown is compared with
+/// the multiplier asked, said when it differs, and written to the report.
+fn check_shown(on: u64, off: u64, shown: u64) {
+    let Some((path, asked, fingerprint)) = MFG_REPORT.get() else { return };
+    if on == 0 || off > 0 {
+        return;
+    }
+    let window_on = CHECK_ON.fetch_add(on, Relaxed) + on;
+    let window_shown = CHECK_SHOWN.fetch_add(shown, Relaxed) + shown;
+    if CHECK_SECONDS.fetch_add(1, Relaxed) + 1 < 10 {
+        return;
+    }
+    CHECK_ON.store(0, Relaxed);
+    CHECK_SHOWN.store(0, Relaxed);
+    CHECK_SECONDS.store(0, Relaxed);
+    let seconds = CHECKED_SECONDS.fetch_add(10, Relaxed) + 10;
+    let Some((ratio, as_asked)) = shown_per_rendered(window_on, window_shown, *asked) else { return };
+    let before = CHECK_VERDICT.swap(if as_asked { 1 } else { 2 }, Relaxed);
+    if !as_asked && before != 2 {
+        tracing::warn!(
+            asked = *asked,
+            shown_per_rendered = format_args!("{ratio:.2}"),
+            "MFG Unlocker: frames shown are not the multiplier asked for (its own menu used, or the card gives fewer); frame generation goes on as it is, nothing else takes its place"
+        );
+    } else if as_asked && before != 1 {
+        tracing::info!(asked = *asked, shown_per_rendered = format_args!("{ratio:.2}"), "MFG Unlocker: frames shown are the multiplier asked for");
+    }
+    let max = FG_MAX_SEEN.load(Relaxed);
+    let text = format!(
+        "{{\"version\":1,\"fingerprint\":\"{fingerprint}\",\"requested_multiplier\":{asked},\"observed_multiplier\":{ratio:.2},\"as_requested\":{as_asked},\"frame_generation_seconds\":{seconds},\"driver_max_generated\":{}}}\n",
+        if max > 0 { max.to_string() } else { "null".into() }
+    );
+    if let Err(e) = std::fs::write(path, text) {
+        tracing::warn!(error = %e, path = %path.display(), "MFG Unlocker: the frame-generation report was not written");
+    }
 }
 
 /// Sets `marker` for `frame` on the title's thread unless it is set for that
@@ -452,6 +542,11 @@ pub fn init(asked: &Asked) -> Available {
                     folder = %asked.dir.display(),
                     "Streamline: {why}; DLSS and frame generation stay off, the title's own upscaling and our present run"
                 );
+                if mfg_loaded() {
+                    tracing::warn!(
+                        "MFG Unlocker is loaded but Streamline did not start: no DLSS frame generation this run, and none other in its place; the mod stays in this process (start without VICTORY_MFG_UNLOCKER=1 to leave it out)"
+                    );
+                }
                 Available::default()
             }
         }
@@ -539,13 +634,24 @@ fn load_and_init(asked: &Asked, require_line: bool) -> Result<Available, String>
         if code == 0 { Ok(()) } else { Err(format!("{} ({code})", abi::result_name(code))) }
     };
     let dlss = asked.dlss && report("DLSS Super Resolution", abi::FEATURE_DLSS, supported(abi::FEATURE_DLSS), sl);
+    // With MFG Unlocker loaded the answer for frame generation is the mod's, and DXGI's name for
+    // the card is the one the mod reports: both said as such, with the card's real identity.
+    let mod_in = mfg_loaded();
+    let fg_name = if mod_in { "DLSS Frame Generation (as answered with MFG Unlocker loaded)" } else { "DLSS Frame Generation" };
     let framegen = framegen_asked
-        && report("DLSS Frame Generation", abi::FEATURE_DLSS_G, supported(abi::FEATURE_DLSS_G), sl)
+        && report(fg_name, abi::FEATURE_DLSS_G, supported(abi::FEATURE_DLSS_G), sl)
         && report("Reflex", abi::FEATURE_REFLEX, supported(abi::FEATURE_REFLEX), sl);
+    let reported = adapter.as_ref().map_or("?", |a| a.0.as_str());
+    let named = if mod_in { mfg_adapter_line(reported, luid) } else { reported.to_owned() };
+    if mod_in && framegen_asked && !framegen {
+        tracing::warn!(
+            "MFG Unlocker is loaded but DLSS Frame Generation did not start: frame generation stays off and no other frame generation is used instead; the mod stays in this process (start without VICTORY_MFG_UNLOCKER=1 to leave it out)"
+        );
+    }
     tracing::info!(
         library = %path.display(),
         sdk = "2.14.16",
-        adapter = adapter.as_ref().map_or("?", |a| a.0.as_str()),
+        adapter = named.as_str(),
         dlss,
         framegen,
         mode = asked.mode.name(),
@@ -617,6 +723,47 @@ unsafe extern "C" fn log_message(kind: u32, message: *const c_char) {
 fn wide(path: &Path) -> Vec<u16> {
     use std::os::windows::ffi::OsStrExt;
     path.as_os_str().encode_wide().chain([0]).collect()
+}
+
+/// MFG Unlocker (a third-party mod) was loaded into this process: set by the
+/// program that loaded it, before [`init`].
+static MFG_LOADED: AtomicBool = AtomicBool::new(false);
+
+/// Notes that MFG Unlocker is in this process (`victory`'s mfg.rs, after its
+/// `LoadLibraryW` succeeded).
+pub fn set_mfg_loaded() {
+    MFG_LOADED.store(true, Release);
+}
+
+/// Whether MFG Unlocker is in this process.
+pub fn mfg_loaded() -> bool {
+    MFG_LOADED.load(Acquire)
+}
+
+/// The card for the logs with MFG Unlocker loaded: its real name and PCI ID
+/// from the identity recorded before the mod was loaded, and the name DXGI
+/// now gives (the mod's).
+fn mfg_adapter_line(reported: &str, luid: Option<windows::Win32::Foundation::LUID>) -> String {
+    use crate::adapter_id;
+    let real = luid
+        .filter(|_| adapter_id::snapshot_taken())
+        .and_then(|l| adapter_id::by_luid(adapter_id::luid_value(l.LowPart, l.HighPart)));
+    match real {
+        Some(real) => format!("{real} (DXGI reports \"{reported}\" with MFG Unlocker loaded)"),
+        None => format!("{reported} (as reported with MFG Unlocker loaded; real identity not recorded)"),
+    }
+}
+
+/// `sl.interposer.dll` in `dir`, with its NVIDIA signature checked: what
+/// [`init`] needs before anything else (for checks made before it, such as
+/// whether MFG Unlocker would be of use).
+pub fn interposer_check(dir: &Path) -> Result<PathBuf, String> {
+    let path = std::path::absolute(dir.join(INTERPOSER)).map_err(|e| e.to_string())?;
+    if !path.is_file() {
+        return Err(format!("no {INTERPOSER} in {}", dir.display()));
+    }
+    verify_signature(&path)?;
+    Ok(path)
 }
 
 /// The card the host device is made on (`hardware_adapter`; else the first
@@ -1675,6 +1822,7 @@ pub(crate) fn present_begins(frame: u64, planes: Planes<'_>) -> Option<Presentin
                 // SAFETY: a structure to fill, no options.
                 if unsafe { get_state(&viewport, &mut state, std::ptr::null()) } == 0 {
                     most = state.num_frames_to_generate_max.max(1);
+                    FG_MAX_SEEN.store(state.num_frames_to_generate_max, Relaxed);
                 }
             }
             options.num_frames_to_generate = frames_to_generate(most);
@@ -1684,6 +1832,17 @@ pub(crate) fn present_begins(frame: u64, planes: Planes<'_>) -> Option<Presentin
                     most,
                     "DLSS Frame Generation: frames generated for each rendered one (VICTORY_FRAMEGEN_FRAMES)"
                 );
+                // With the mod: fewer than asked is said, with both numbers (it may be raised later,
+                // once frame generation has run and the driver says it can make more).
+                let wanted = frames_to_generate(u32::MAX);
+                if mfg_loaded() && options.num_frames_to_generate < wanted {
+                    tracing::warn!(
+                        asked = wanted + 1,
+                        given = options.num_frames_to_generate + 1,
+                        driver_most = most,
+                        "DLSS Frame Generation with MFG Unlocker: fewer frames than asked for, the driver's most for now"
+                    );
+                }
             }
         }
         options.flags = abi::DLSSG_RETAIN_RESOURCES_WHEN_OFF;
@@ -1793,6 +1952,7 @@ pub(crate) fn present_ends(presenting: Option<Presenting>) {
         if code == 0 {
             FG_SHOWN.fetch_add(u64::from(state.num_frames_actually_presented), Relaxed);
             FG_SHOWN_ALL.fetch_add(u64::from(state.num_frames_actually_presented), Relaxed);
+            FG_MAX_SEEN.store(state.num_frames_to_generate_max, Relaxed);
             // More generated frames possible than were asked for when it was
             // switched on, and more wanted: asked for at the next present.
             let generating = FG_FRAMES_ASKED.load(Relaxed);
@@ -2101,6 +2261,7 @@ pub(crate) fn line(frames: f64) {
         );
     }
     if plan.framegen {
+        check_shown(on, off, shown);
         let (missed, all) = (TITLE_MARKERS_MISSED.swap(0, Relaxed), TITLE_MARKERS_ALL.swap(0, Relaxed));
         tracing::info!(
             "DLSS Frame Generation: {on} presents with it on, {off} off, {shown} frames shown by it (status {:#x}, {} generated \
@@ -2137,5 +2298,48 @@ pub(crate) fn line(frames: f64) {
                 "DLSS Frame Generation, colour without the interface, last ten lines: {copies} copies in front of the title's interface composite, {tagged} presents tagged with one, {missing} presents with frame generation on had none; {composites} interface composite draws into a presented texture ({again} after a copy in their list), {others} draws of other pipelines into one"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod mfg_tests {
+    use super::{shown_asked, shown_per_rendered};
+
+    #[test]
+    fn without_the_mod_the_range_is_unchanged() {
+        // Exactly what was taken before MFG Unlocker: unset 2, then 2 to 4, anything else 2 (with a warning).
+        assert_eq!(shown_asked(None, false), (2, true));
+        for n in 2..=4 {
+            assert_eq!(shown_asked(Some(&n.to_string()), false), (n, true));
+        }
+        for v in ["5", "6", "1", "0", "abc", ""] {
+            assert_eq!(shown_asked(Some(v), false), (2, false), "{v:?}");
+        }
+        assert_eq!(shown_asked(Some(" 3 "), false), (3, true));
+    }
+
+    #[test]
+    fn with_the_mod_up_to_six() {
+        for n in 2..=6 {
+            assert_eq!(shown_asked(Some(&n.to_string()), true), (n, true));
+        }
+        for v in ["7", "1", "x"] {
+            assert_eq!(shown_asked(Some(v), true), (2, false), "{v:?}");
+        }
+    }
+
+    #[test]
+    fn what_was_shown_against_what_was_asked() {
+        // Run B on the RTX 3060 Ti: 1717 rendered, 3432 shown at 2x.
+        assert_eq!(shown_per_rendered(1717, 3432, 2).map(|(_, ok)| ok), Some(true));
+        // The same frames with 4x asked (the mod's own menu set to 2x, say): not as asked.
+        assert_eq!(shown_per_rendered(1717, 3432, 4).map(|(_, ok)| ok), Some(false));
+        // 6x shown when 2x was asked (run 1's menu change): not as asked.
+        assert_eq!(shown_per_rendered(100, 600, 2).map(|(_, ok)| ok), Some(false));
+        // A window that starts between a rendered frame and its generated ones.
+        assert_eq!(shown_per_rendered(40, 81, 2).map(|(_, ok)| ok), Some(true));
+        assert!(shown_per_rendered(0, 0, 2).is_none());
+        let (ratio, _) = shown_per_rendered(4, 8, 2).unwrap();
+        assert!((ratio - 2.0).abs() < f64::EPSILON);
     }
 }

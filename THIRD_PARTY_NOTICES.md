@@ -31,3 +31,20 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE
 ```
+
+## MFG Unlocker (not included)
+
+The optional MFG Unlocker integration (`apps/victory/src/mfg.rs`) loads **MFG Unlocker** by Michael Robles,
+<https://github.com/dashdogy/MFG-Unlocker>, release v1.7.2. **It is not part of this repository or of its packages.**
+`victory mfg install` (or the launcher's Install..., after the player agrees) downloads it from its author's GitHub
+release into `%LOCALAPPDATA%\victory\mfg-unlocker` and keeps it only if its SHA-256 is the one its author published.
+
+Its own code is under the MIT License (Copyright (c) 2026 Michael Robles). Its DLL embeds XeSS Frame Generation data
+derived from Intel's XeSS SDK, which is Intel's work and not covered by the MIT License; it remains under Intel's
+licence terms. MFG Unlocker is not made or supported by NVIDIA; NVIDIA does not offer DLSS Frame Generation on
+GeForce RTX 20 and 30 cards.
+
+## VIctory-NVIDIA's MFG Unlocker fetcher
+
+`scripts/get-mfg-unlocker.ps1` is adapted from `scripts/get-mfg-unlocker.ps1` of
+<https://github.com/trustno1-coder/VIctory-NVIDIA> (GPL-3.0-or-later, as this repository).

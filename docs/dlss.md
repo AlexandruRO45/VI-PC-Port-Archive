@@ -301,3 +301,10 @@ Before it, once: `victory upscaler-check --present` (below, line 1).
 
 Credits: the FidelityFX description layouts and the image patch of the
 FidelityFX path are DexNom's (DexNom/VIctory, GPL-3.0-or-later).
+
+## RTX 20 and 30: MFG Unlocker (experimental, this fork)
+
+DLSS Frame Generation is NVIDIA's for RTX 40 and later. On RTX 20 and 30 cards this fork can load MFG Unlocker,
+a third-party mod, before Streamline (`VICTORY_MFG_UNLOCKER=1`, with `VICTORY_FRAMEGEN=1` and
+`VICTORY_FRAMEGEN_FRAMES=2..6`); without it, nothing here changes. What it is, how it is gated, and what was measured:
+the README's *MFG Unlocker* section and [MFG-INTEGRATION-PLAN.md](MFG-INTEGRATION-PLAN.md).

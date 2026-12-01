@@ -7,6 +7,8 @@
 mod agility;
 mod census;
 mod inspect;
+#[cfg(windows)]
+mod mfg;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod replay;
 mod run;
@@ -160,6 +162,15 @@ enum Command {
     /// this program: Windows 10 needs it (see agility.rs).
     #[cfg(windows)]
     GetD3d12,
+    /// MFG Unlocker, a third-party mod (experimental): its status, installing
+    /// the pinned release after asking, removing it, and what it accepts on this
+    /// PC. A start loads it only with VICTORY_MFG_UNLOCKER=1 and DLSS Frame
+    /// Generation on (docs/MFG-INTEGRATION-PLAN.md).
+    #[cfg(windows)]
+    Mfg {
+        #[command(subcommand)]
+        action: MfgAction,
+    },
     /// Check NVIDIA Streamline, DLSS and DLSS Frame Generation on this PC
     /// without the title (`VICTORY_STREAMLINE_DIR`, `VICTORY_DLSS_MODE`,
     /// `VICTORY_DLSS_PRESET`): what loads and what this GPU supports; with
@@ -177,6 +188,55 @@ enum Command {
         /// Present for three seconds with frame generation (with --device).
         #[arg(long)]
         present: bool,
+        /// Load MFG Unlocker first, under the conditions a start has (a third-party
+        /// mod, experimental; `victory mfg status`).
+        #[arg(long)]
+        mfg: bool,
+    },
+}
+
+#[cfg(windows)]
+#[derive(Subcommand)]
+enum MfgAction {
+    /// Whether it is installed and whether the file is the pinned, checked one.
+    Status,
+    /// One line of JSON for the launcher: the real card (by PCI ID), whether it may use the
+    /// mod and why not, installed or not, HAGS, the multipliers to offer.
+    Check {
+        /// Only the JSON line.
+        #[arg(long)]
+        json: bool,
+    },
+    /// What the driver accepts with the mod (generated frames per rendered one), checked in this
+    /// short process with a small window of ours, never the game. Kept for this setup (card,
+    /// driver, Streamline, mod); run again only when one changed, or with --force. Experimental:
+    /// what the mod accepts, not what a game has shown.
+    Probe {
+        /// Only the JSON line.
+        #[arg(long)]
+        json: bool,
+        /// Probe again even if this setup was probed before.
+        #[arg(long)]
+        force: bool,
+    },
+    /// Download the pinned release (v1.7.2) after asking, check its SHA-256 and
+    /// keep it in %LOCALAPPDATA%\victory\mfg-unlocker. Does not turn it on.
+    Install {
+        /// Agree without being asked (the launcher asks first).
+        #[arg(long)]
+        yes: bool,
+        /// Install from this zip instead of downloading it (it must be the v1.7.2 zip).
+        #[arg(long)]
+        from: Option<PathBuf>,
+    },
+    /// Remove it: the DLL and the files kept with it.
+    Remove {
+        /// Also delete the mod's own RTXMFG-* settings and logs beside victory.exe (asked first).
+        #[arg(long)]
+        mod_files: bool,
+        /// Agree without being asked.
+        #[arg(long)]
+        yes: bool,
     },
 }
 
@@ -253,6 +313,13 @@ fn main() -> Result<()> {
             title_args,
         } => {
             victory_hle::runtime::set_title_args(title_args);
+            // MFG Unlocker (VICTORY_MFG_UNLOCKER=1, off by default): before the mods, Streamline
+            // and the D3D12 device (all made in `run::run`), and only for a start that runs the
+            // title. Without the switch this does nothing at all.
+            #[cfg(windows)]
+            if execute {
+                mfg::load_if_enabled(&mfg::Request::from_env());
+            }
             load_mods();
             run::run(&exe, unimplemented, strict, execute, console)
         }
@@ -262,11 +329,34 @@ fn main() -> Result<()> {
         #[cfg(windows)]
         Command::GetD3d12 => agility::get_d3d12(),
         #[cfg(windows)]
-        Command::UpscalerCheck { output, device, present } => {
+        Command::Mfg { action } => match action {
+            MfgAction::Status => mfg::cmd_status(),
+            MfgAction::Check { json } => mfg::cmd_check(json),
+            MfgAction::Probe { json, force } => mfg::cmd_probe(json, force),
+            MfgAction::Install { yes, from } => mfg::cmd_install(yes, from),
+            MfgAction::Remove { mod_files, yes } => mfg::cmd_remove(mod_files, yes),
+        },
+        #[cfg(windows)]
+        Command::UpscalerCheck { output, device, present, mfg } => {
             let size = output
                 .split_once(['x', 'X'])
                 .and_then(|(w, h)| Some([w.trim().parse().ok()?, h.trim().parse().ok()?]))
                 .ok_or_else(|| anyhow::anyhow!("--output {output}: not <width>x<height>"))?;
+            // The check asks for DLSS and frame generation itself (no line of submissions, no
+            // title): `--mfg` asks for the mod with the same, the other conditions as a start's.
+            if mfg {
+                let present_hook = std::env::var_os("VICTORY_STREAMLINE_PRESENT").is_some_and(|v| v == "1");
+                let request = mfg::Request {
+                    enabled: true,
+                    dlss: true,
+                    framegen: !present_hook,
+                    line: true,
+                    ..mfg::Request::from_env()
+                };
+                if !matches!(mfg::load_if_enabled(&request), mfg::Outcome::Loaded { .. }) {
+                    println!("(the check goes on without MFG Unlocker)");
+                }
+            }
             for line in victory_hle::streamline::check(size, device || present, present) {
                 println!("{line}");
             }
@@ -348,6 +438,14 @@ fn load_mods() {
         .collect();
     dlls.sort();
     for dll in dlls {
+        // MFG Unlocker loads only through its own checks (mfg.rs), never from here.
+        if mfg::is_the_mod(&dll) {
+            println!(
+                "{} is MFG Unlocker: not loaded from the mods folder (VICTORY_MFG_UNLOCKER=1 loads it under its conditions).",
+                dll.display()
+            );
+            continue;
+        }
         let wide: Vec<u16> = dll.as_os_str().encode_wide().chain([0]).collect();
         // SAFETY: `wide` is a NUL-terminated path that outlives the call.
         if unsafe { LoadLibraryW(wide.as_ptr()) }.is_null() {

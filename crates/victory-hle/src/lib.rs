@@ -27,6 +27,8 @@ pub use victory_gpu::console;
 /// DLSS and frame generation (`VICTORY_DLSS`, `VICTORY_FRAMEGEN`).
 #[cfg(windows)]
 pub use victory_gpu::streamline;
+/// A card's identity by PCI IDs, recorded before any mod could change it.
+pub use victory_gpu::adapter_id;
 #[cfg(all(windows, feature = "diagnostics"))]
 pub use victory_gpu::replay;
 

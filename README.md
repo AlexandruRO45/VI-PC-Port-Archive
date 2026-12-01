@@ -1,5 +1,10 @@
 # foxhound
 
+> **This is a community fork (SOGA05/foxhound-MFG, branch `mfg-unlocker`)**, not the official foxhound. It adds
+> optional support for **MFG Unlocker**, a third-party mod that runs DLSS Frame Generation on GeForce RTX 20 and 30
+> cards: see [MFG Unlocker](#mfg-unlocker-rtx-20-and-30-experimental). Everything else is foxhound as published by
+> its authors.
+
 A fork of an open-source compatibility layer (see *Credits*) that runs an Xbox Series title
 natively on Windows from files **you** supply. foxhound is tuned for **NVIDIA RTX** GPUs: DLSS Super Resolution and
 DLSS Frame Generation in place of the title's own upscaling, the Series X profile at a native 2560x1440, and fewer
@@ -29,7 +34,7 @@ No tools, no build, no AI assistant. You need your own copy of the title and abo
    |---|---|
    | Resolution | 1080p class (Series S profile: lightest), 1440p (Series X profile, the tested one), 3440x1440 ultrawide (Series X profile, one display), 4K (Series X profile) |
    | DLSS | Off, DLAA, Quality, Balanced, Performance (NVIDIA; needs the Streamline folder, see *Set up*) |
-   | Frame Generation | Off / On (RTX 40 or later, with DLSS) |
+   | Frame Generation | Off / On (RTX 40 or later, with DLSS); RTX 20 and 30 with MFG Unlocker on: DLSS 2x to 6x (a third-party mod, experimental; see [MFG Unlocker](#mfg-unlocker-rtx-20-and-30-experimental)) |
    | Display | Fullscreen (borderless), borderless window, window with a title bar |
    | VRAM limit | Auto (what Windows reports for your card), 6 to 24 GB |
    | Texture loading | Auto, all detail loaded (12 GB or more), detail on demand (less VRAM, can blur) |
@@ -587,7 +592,56 @@ before it is in the projects named here, whose authors wrote most of this code.
 - **[Microsoft silicon-rans](https://github.com/microsoft/silicon-rans)** (MIT): the rANS probability models of the
   BCPack decoder (see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)).
 - NVIDIA Streamline, DLSS and Reflex are NVIDIA's; they are loaded at run time from a folder you supply.
+- **[MFG Unlocker](https://github.com/dashdogy/MFG-Unlocker)** by Michael Robles (MIT; its Intel XeSS data under
+  Intel's licence): the mod this fork's MFG option loads. It is not in this repository or its packages; the launcher
+  downloads it after asking. `scripts/get-mfg-unlocker.ps1` is adapted from trustno1-coder/VIctory-NVIDIA's
+  (GPL-3.0-or-later). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 - Much of this fork's code was written with [Claude Code](https://claude.com/claude-code).
+
+## MFG Unlocker (RTX 20 and 30, experimental)
+
+NVIDIA offers DLSS Frame Generation only on RTX 40 and later. **[MFG Unlocker](https://github.com/dashdogy/MFG-Unlocker)**
+is someone else's mod (MIT licence) that runs it on GeForce RTX 20 and 30 cards. It is **not made or supported by
+NVIDIA or by foxhound**, it is **experimental**, and it may crash the game or reset the graphics driver. 3x and more
+are the mod's experimental capability, not an NVIDIA feature of these cards. It is off by default.
+
+**Use it (launcher):**
+
+1. You need DLSS set up (the Streamline folder, see *Set up*) and Windows' hardware-accelerated GPU scheduling on.
+2. The launcher shows a row **MFG Unlocker** on RTX 20 and 30 cards only (found by the card's PCI IDs, never its
+   name). **Manage...**: **Install...** downloads release v1.7.2 from its author's GitHub after you agree, checks it
+   against the SHA-256 its author published, and keeps it in `%LOCALAPPDATA%\victory\mfg-unlocker`. Installing does
+   not turn it on.
+3. Tick **Use MFG Unlocker**. A capability check runs once (about 10 s; a small window of victory.exe's, never the
+   game): it asks the driver, with the mod loaded, how many frames it generates per rendered one. It runs again only
+   when the card, the driver, Streamline or the mod changes, or with **Check again**. If it fails, only 2x is offered.
+4. Frame Generation then lists **DLSS 2x to Nx with MFG Unlocker**, up to what the check found, each marked:
+   - **available**: accepted by the mod's check on this setup;
+   - **confirmed in game**: a game showed that many frames per rendered frame (10 s or more of frame generation);
+   - **not as requested**: a game showed fewer (the measured value is shown).
+5. Recommended: **1080p class (Series S profile)**, **DLSS Performance**, **DLSS 2x with MFG Unlocker**, Fullscreen.
+   Frame generation runs in gameplay only. The mod's own menu is on **F8** (foxhound moves it off Backspace, which
+   the keyboard controls use for the pad's B button); changing the multiplier there overrides the launcher's choice,
+   and the launcher then reports it as not as requested.
+
+**How foxhound keeps it in check:** the mod is loaded (before Streamline and the device) only with DLSS Frame
+Generation on, a card of the RTX 20 or 30 series by PCI ID, GPU scheduling on, a signed Streamline, and the pinned
+file whose SHA-256 is checked while it is held open for loading. The card's real identity is recorded before the
+mod loads and logged as such (the mod can make Windows report another name). Before each start the mod's own
+settings beside `victory.exe` are set to the chosen multiplier (your versions kept once as `*.foxhound-backup`). A
+start whose choice cannot be honoured (mod off or removed, multiplier not available here, DLSS off) is refused with
+the reason; no other frame generation is used in its place. Without the option nothing of this runs. Command line:
+`victory mfg status | install | remove | check | probe`; switches `VICTORY_MFG_UNLOCKER=1` and
+`VICTORY_FRAMEGEN_FRAMES=2..6`. Design, tests and measurements: [docs/MFG-INTEGRATION-PLAN.md](docs/MFG-INTEGRATION-PLAN.md).
+
+**Tested (2026-12-01, one PC: RTX 3060 Ti 8 GB, driver 621.40, Streamline 2.14.16, 1080p Series S, DLSS
+Performance):** 2x in gameplay for 150 s, exactly 2.00 frames shown per rendered frame, about 11 rendered and 22
+shown a second, no crash or driver reset. The capability check found up to 6x accepted. **3x to 6x have not been
+tested in a game.** Frame generation makes motion smoother, not the game more responsive; at a low frame rate input
+latency and artefacts grow, more so above 2x.
+
+**Turn it off:** Manage... > untick **Use MFG Unlocker** (or Frame Generation: Off). **Remove** deletes the DLL and
+the files kept with it.
 
 ## Mods
 

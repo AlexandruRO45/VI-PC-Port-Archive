@@ -15,6 +15,7 @@
 //! share, [`console`] which console model the title sees. Planned:
 //! `present` (swap chain).
 
+pub mod adapter_id;
 #[cfg(windows)]
 mod ahead;
 mod ambient;

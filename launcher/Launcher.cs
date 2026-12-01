@@ -108,7 +108,10 @@ namespace Foxhound
     // launcher.ini: key=value lines; in a value a line break is written as \n, a backslash as two.
     class Store
     {
-        public static readonly string Dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "foxhound");
+        // FOXHOUND_HOME: another folder for the launcher's settings and logs (a test or a portable copy).
+        public static readonly string Dir = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("FOXHOUND_HOME"))
+            ? Environment.GetEnvironmentVariable("FOXHOUND_HOME")
+            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "foxhound");
         public static readonly string LogDir = Path.Combine(Dir, "logs");
         readonly Dictionary<string, string> values = new Dictionary<string, string>();
         static string File_ { get { return Path.Combine(Dir, "launcher.ini"); } }
@@ -429,6 +432,166 @@ namespace Foxhound
         }
     }
 
+    // MFG Unlocker: someone else's mod (github.com/dashdogy/MFG-Unlocker, MIT) that lets GeForce RTX 20 and 30
+    // cards run DLSS Frame Generation, which NVIDIA does not offer on them. Experimental, off by default. What is
+    // known of it comes from victory.exe (`victory mfg check --json`): the real card by its PCI IDs, the mod's
+    // install, Windows' GPU scheduling, and the multipliers to offer: 2x up to what the capability check (`victory
+    // mfg probe`, a few seconds in a small window, never the game) found the mod accepts on this setup, each
+    // "available" (accepted by the mod), "confirmed" (a game showed it) or "not as requested" (a game showed less).
+    static class Mfg
+    {
+        public class Mult { public int X; public string State = "available"; public double Observed; }
+
+        public static bool Known;              // victory.exe answered
+        public static int Series;              // the card's RTX series by PCI ID; 0: not an RTX card
+        public static bool Eligible;           // RTX 20 or 30 with GPU scheduling on
+        public static string Reason = "";      // why not, when not
+        public static string Installed = "not_installed";
+        public static string Probe = "needed"; // needed, ok, failed
+        public static string ProbeReason = "";
+        public static int Most = 2;
+        public static string CardText = "";
+        public static bool On;                 // the player turned it on (launcher.ini "mfg")
+        public static List<Mult> Multipliers = new List<Mult>();
+
+        public const string About = "MFG Unlocker is someone else's mod (github.com/dashdogy/MFG-Unlocker, MIT licence). It lets GeForce RTX 20 and 30 cards run DLSS Frame Generation, which NVIDIA does not offer on them. It is not made or supported by NVIDIA or by Foxhound, and it is experimental: it may crash the game or reset the graphics driver. 3x and more are the mod's experimental capability, not an NVIDIA feature of this card.";
+
+        // The row in the launcher window: only for RTX 20 and 30 cards (by PCI ID).
+        public static bool Shown { get { return Known && (Series == 20 || Series == 30); } }
+
+        public static bool Usable { get { return On && Eligible && Installed == "verified" && Multipliers.Count > 0; } }
+
+        public static Mult Find(int x)
+        {
+            foreach (Mult m in Multipliers) if (m.X == x) return m;
+            return null;
+        }
+
+        static string Observed(Mult m) { return m.Observed.ToString("0.00", CultureInfo.InvariantCulture) + "x"; }
+
+        // A Frame Generation choice's name: never "supported", always the mod's and experimental.
+        public static string Name(Mult m)
+        {
+            string state = m.State == "confirmed" ? "confirmed in game"
+                : m.State == "not_as_requested" ? "not as requested: " + Observed(m) + " seen"
+                : "available";
+            return string.Format("DLSS {0}x with MFG Unlocker (mod, experimental{1}) - {2}", m.X, m.X == 2 ? ", recommended" : "", state);
+        }
+
+        public static string Multiplier(Mult m)
+        {
+            return m.State == "confirmed" ? m.X + "x confirmed in game (" + Observed(m) + " shown)"
+                : m.State == "not_as_requested" ? m.X + "x not as requested (" + Observed(m) + " shown)"
+                : m.X + "x available";
+        }
+
+        public static string Capability()
+        {
+            if (!Eligible) return "Not for this PC: " + Reason;
+            if (Probe == "ok") return "Capability check: up to " + Most + "x accepted by MFG Unlocker on this card (experimental; not an NVIDIA feature of this card)";
+            if (Probe == "failed") return "Capability check failed: " + ProbeReason + ". 2x only until a check succeeds.";
+            return "Capability check: not run for this setup yet (card, driver, Streamline, mod). 2x until it has.";
+        }
+
+        // One line for the launcher window.
+        public static string Summary()
+        {
+            if (!Known) return "(victory.exe did not answer)";
+            string mod = Installed == "verified" ? "installed" : Installed == "unverified" ? "file not the pinned one" : "not installed";
+            if (!Eligible) return "Not for this PC: " + Reason;
+            return (On ? "On" : "Off") + " - " + mod + (Installed == "verified" ? (Probe == "ok" ? " - up to " + Most + "x (experimental)" : Probe == "failed" ? " - check failed: 2x" : " - not checked yet: 2x") : "");
+        }
+
+        // Runs victory.exe with `args` (and the Streamline folder); its output, or null.
+        public static string Run(string victory, string here, string args, Store s, int timeoutMs, out int code)
+        {
+            code = -1;
+            try
+            {
+                Dictionary<string, string> env = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                string sl = Settings.StreamlineDir(s);
+                if (sl.Length > 0) env["VICTORY_STREAMLINE_DIR"] = sl;
+                using (Process p = new Process())
+                {
+                    p.StartInfo = MainForm.Info(victory, args, here, env);
+                    StringBuilder output = new StringBuilder();
+                    p.OutputDataReceived += delegate(object sender, DataReceivedEventArgs e) { if (e.Data != null) lock (output) output.AppendLine(e.Data); };
+                    p.ErrorDataReceived += delegate(object sender, DataReceivedEventArgs e) { };
+                    p.Start();
+                    p.BeginOutputReadLine();
+                    p.BeginErrorReadLine();
+                    if (!p.WaitForExit(timeoutMs)) { try { p.Kill(); } catch (Exception) { } return null; }
+                    p.WaitForExit();
+                    code = p.ExitCode;
+                    lock (output) return output.ToString();
+                }
+            }
+            catch (Exception) { return null; }
+        }
+
+        // `victory mfg check --json` again.
+        public static void Refresh(string victory, string here, Store s)
+        {
+            On = s.Get("mfg", "0") == "1";
+            int code;
+            string output = File.Exists(victory) ? Run(victory, here, "mfg check --json", s, 20000, out code) : null;
+            Parse(output);
+        }
+
+        public static void Parse(string output)
+        {
+            Known = false; Series = 0; Eligible = false; Reason = ""; Installed = "not_installed"; Probe = "needed"; ProbeReason = ""; Most = 2; CardText = "";
+            Multipliers = new List<Mult>();
+            if (output == null) return;
+            string line = null;
+            foreach (string l in output.Split('\n')) if (l.TrimStart().StartsWith("{\"version\":2")) line = l.Trim();
+            if (line == null) return;
+            Known = true;
+            Match m = Regex.Match(line, "\"rtx_series\":(\\d+)");
+            if (m.Success) Series = int.Parse(m.Groups[1].Value);
+            Eligible = line.Contains("\"eligible\":true");
+            Reason = Text(line, "reason");
+            m = Regex.Match(line, "\"installed\":\"(\\w+)\"");
+            if (m.Success) Installed = m.Groups[1].Value;
+            m = Regex.Match(line, "\"probe\":\"(\\w+)\"");
+            if (m.Success) Probe = m.Groups[1].Value;
+            ProbeReason = Text(line, "probe_reason");
+            m = Regex.Match(line, "\"most\":(\\d+)");
+            if (m.Success) Most = int.Parse(m.Groups[1].Value);
+            Match card = Regex.Match(line, "\"card\":\\{\"name\":\"((?:[^\"\\\\]|\\\\.)*)\",\"pci\":\"([0-9A-F:]+)\"");
+            if (card.Success) CardText = card.Groups[1].Value + " [" + card.Groups[2].Value + "]" + (Series > 0 ? ", RTX " + Series + " series" : "");
+            foreach (Match x in Regex.Matches(line, "\\{\"x\":(\\d+),\"state\":\"(\\w+)\"(?:,\"observed\":([\\d.]+))?\\}"))
+            {
+                Mult one = new Mult();
+                one.X = int.Parse(x.Groups[1].Value);
+                one.State = x.Groups[2].Value;
+                if (x.Groups[3].Success) one.Observed = double.Parse(x.Groups[3].Value, CultureInfo.InvariantCulture);
+                Multipliers.Add(one);
+            }
+        }
+
+        static string Text(string line, string key)
+        {
+            Match m = Regex.Match(line, "\"" + key + "\":\"((?:[^\"\\\\]|\\\\.)*)\"");
+            return m.Success ? m.Groups[1].Value.Replace("\\\"", "\"").Replace("\\\\", "\\") : "";
+        }
+
+        // Why a Frame Generation choice of MFG Unlocker cannot be used now ("" when it can): the start is then
+        // refused, never made with another frame generation.
+        public static string WhyNot(string choice, Store s, Card card)
+        {
+            int x;
+            if (!choice.StartsWith("mfg") || !int.TryParse(choice.Substring(3), out x)) return "";
+            if (!On) return "MFG Unlocker is turned off";
+            if (!Known) return "victory.exe did not say whether MFG Unlocker can be used";
+            if (!Eligible) return Reason;
+            if (Installed != "verified") return "MFG Unlocker is not installed (or not the checked file)";
+            if (Find(x) == null) return x + "x is not available on this setup (up to " + Most + "x" + (Probe == "ok" ? "" : ", until a capability check succeeds") + ")";
+            if (s.Get("dlss", "balanced") == "off" || !Settings.DlssUsable(s, card)) return "DLSS is off or not set up (MFG Unlocker serves DLSS Frame Generation)";
+            return "";
+        }
+    }
+
     class Opt
     {
         public string Key, Label, Otherwise, Hint;
@@ -442,6 +605,25 @@ namespace Foxhound
 
     static class Settings
     {
+        // The Frame Generation list: as before for every card, and with MFG Unlocker on (RTX 20 and 30) its
+        // multipliers after the DLSS choices, each with what is known of it.
+        public static string[] FramegenChoices(Card card, bool values)
+        {
+            List<string> v = new List<string>(), n = new List<string>();
+            v.Add("0"); n.Add("Off");
+            if (card.Rtx50)
+            {
+                v.AddRange(new string[] { "1", "3", "4" });
+                n.AddRange(new string[] { "2x (needs DLSS)", "3x (Multi Frame Generation, untested)", "4x (Multi Frame Generation, untested)" });
+            }
+            else { v.Add("1"); n.Add("On (RTX 40 or later, needs DLSS)"); }
+            if (Mfg.Usable)
+                foreach (Mfg.Mult m in Mfg.Multipliers) { v.Add("mfg" + m.X); n.Add(Mfg.Name(m)); }
+            v.AddRange(new string[] { "fsr", "lossless" });
+            n.AddRange(new string[] { "AMD FSR 3, 2x", "Lossless Scaling (start it yourself)" });
+            return (values ? v : n).ToArray();
+        }
+
         public static Opt[] Options(Card card)
         {
             string cardText = card.Gb > 0 ? string.Format("{0}, {1:0.#} GB", card.Name, card.Gb) : "not found";
@@ -455,10 +637,9 @@ namespace Foxhound
                     new string[] { "Off (the title's own upscaling)", "DLAA (scene at full size)", "Quality (scene at 67%)", "Balanced (scene at 58%)", "Performance (scene at 50%)" },
                     "NVIDIA RTX cards, both profiles (on Series S it takes the place of the title's own upscaling to 1080p). Needs the folder of NVIDIA's Streamline SDK (set above; NVIDIA's licence does not let it be shipped here). A smaller scene is less work for the card; where the processor is the limit it changes nothing."),
                 new Opt("framegen", "Frame Generation", false, "0",
-                    card.Rtx50 ? new string[] { "0", "1", "3", "4", "fsr", "lossless" } : new string[] { "0", "1", "fsr", "lossless" },
-                    card.Rtx50
-                        ? new string[] { "Off", "2x (needs DLSS)", "3x (Multi Frame Generation, untested)", "4x (Multi Frame Generation, untested)", "AMD FSR 3, 2x", "Lossless Scaling (start it yourself)" }
-                        : new string[] { "Off", "On (RTX 40 or later, needs DLSS)", "AMD FSR 3, 2x", "Lossless Scaling (start it yourself)" },
+                    FramegenChoices(card, true),
+                    FramegenChoices(card, false),
+                    (Mfg.Usable ? "MFG Unlocker (RTX 20 and 30): " + Mfg.About + " Available: accepted by the mod's capability check on this setup. Confirmed in game: a game showed that many frames per rendered frame. Not as requested: a game showed fewer. 2x is recommended; above it input latency and artefacts grow, more so at a low frame rate (best from about 30 rendered fps up), and the card needs more memory. " : "") +
                     "DLSS Frame Generation: frames between the title's are made by the card (smoother, not more responsive; best from 30 fps up). Needs DLSS on, hardware-accelerated GPU scheduling in Windows, and full screen (in a window it shows no extra frames). 3x and 4x (RTX 50 only) are DLSS Multi Frame Generation, not tested here. " +
                     "AMD FSR 3: frames between the title's made in the game from its depth and motion vectors, with the picture without the interface (any card; on the Series X profile it needs DLSS upscaling, and choosing it sets DLSS to Balanced). Needs AMD's FidelityFX files (amd_fidelityfx_loader_dx12.dll and amd_fidelityfx_framegeneration_dx12.dll from AMD's FidelityFX SDK, MIT licence) in a fidelityfx folder beside victory.exe. On the development PC: about 27 rendered and 54 shown a second, smoother, but with artefacts where frames differ most at this base rate (rain, hard edges such as binocular and letterbox borders, thin details); with DLSS Quality the whole PC froze after a few minutes of busy play, with Balanced not in 14 minutes. " +
                     "Lossless Scaling: the game is set up for the Lossless Scaling app's frame generation, which you start yourself (LSFG, X2 or Adaptive, then Scale and click the game): borderless full screen, DLSS Frame Generation off, frames shown at the next refresh. It sees the finished picture, so the interface and small bright details can smear, and it shares the card with the game: on the development PC busy scenes fell to 15 rendered and 30 shown a second. This choice sets the game up as in the one session that did not freeze there (a window, DLSS Balanced, 2.5 GB of the card left to the app, our helper threads at normal priority); with DLSS Quality and full screen two sessions froze the whole PC. " +
@@ -540,6 +721,7 @@ namespace Foxhound
             "VICTORY_FRAME_INTERVAL_MS", "VICTORY_RECORD", "VICTORY_LOG", "VICTORY_GAME_DIR", "VICTORY_LEVELS_ON_DEMAND", "VICTORY_RIPE_BLOCKS",
             "VICTORY_AMBIENT", "VICTORY_AMBIENT_AIR", "VICTORY_AMBIENT_SPECULAR", "VICTORY_BVH_BUILDER", "VICTORY_DISPLAY", "VICTORY_LAUNCHER_KEYS", "VICTORY_CONTROLS_FILE",
             "VICTORY_PLACED_ORDER", "VICTORY_FRAMEGEN_FRAMES", "VICTORY_DATA_DIR", "VICTORY_GAMERTAG", "VICTORY_TEARING", "VICTORY_FSR_FRAMEGEN", "VICTORY_LEAVE_OUT", "VICTORY_HELPER_PRIORITY", "VICTORY_FG_RECT", "VICTORY_FG_BARS_CLEAR", "VICTORY_BCPACK_SAMPLES",
+            "VICTORY_MFG_UNLOCKER",
         };
 
         public static bool SeriesS(Store s) { return s.Get("resolution", "1440") == "1080"; }
@@ -590,6 +772,13 @@ namespace Foxhound
                     env["VICTORY_FRAMEGEN"] = "1";
                     // 3x and 4x: Multi Frame Generation, RTX 50 only (the layer asks no more than the card can).
                     if (fg != "1" && card.Rtx50) env["VICTORY_FRAMEGEN_FRAMES"] = fg;
+                }
+                // MFG Unlocker at a multiplier it accepts here (Play refuses the start otherwise, with the reason).
+                if (Mfg.WhyNot(fg, s, card).Length == 0 && fg.StartsWith("mfg"))
+                {
+                    env["VICTORY_FRAMEGEN"] = "1";
+                    env["VICTORY_MFG_UNLOCKER"] = "1";
+                    env["VICTORY_FRAMEGEN_FRAMES"] = fg.Substring(3);
                 }
             }
             double limit;
@@ -1025,6 +1214,24 @@ namespace Foxhound
             filling = false;
         }
 
+        // The lists again (after MFG Unlocker was turned on or off, or checked): their names and choices.
+        public void RefreshOptions()
+        {
+            Opt[] fresh = Settings.Options(card);
+            filling = true;
+            for (int i = 0; i < options.Length && i < fresh.Length; i++)
+            {
+                if (options[i].Key != fresh[i].Key) continue;
+                options[i] = fresh[i];
+                ComboBox c = boxes[fresh[i].Key];
+                c.Tag = fresh[i];
+                c.Items.Clear();
+                c.Items.AddRange(fresh[i].Names);
+            }
+            filling = false;
+            Fill();
+        }
+
         // The options changed since this panel was made that need a restart.
         public int WaitingForRestart()
         {
@@ -1431,12 +1638,164 @@ namespace Foxhound
         public void Refill() { panel.Fill(); Count(); }
     }
 
+    // MFG Unlocker: what it is, its state here, and installing, removing, turning on and checking it.
+    class MfgForm : ScaledForm
+    {
+        readonly Store store;
+        readonly string victory, here;
+        readonly Label info, busy;
+        readonly CheckBox use;
+        readonly Button install, remove, check, close;
+        bool working;
+
+        public MfgForm(Store store, string victory, string here)
+        {
+            this.store = store; this.victory = victory; this.here = here;
+            Text = "MFG Unlocker";
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            MaximizeBox = false; MinimizeBox = false;
+            StartPosition = FormStartPosition.CenterParent;
+            BackColor = Theme.Back;
+            AutoScaleMode = AutoScaleMode.None;
+            const int x = 24, w = 600;
+            Label head = Theme.Label("MFG Unlocker", Theme.Head, Theme.Text);
+            head.Location = new Point(x, 16);
+            Label sub = Theme.Label("Third-party mod - experimental - not made or supported by NVIDIA or Foxhound", Theme.Small, Theme.Accent);
+            sub.Location = new Point(x + 2, 54);
+            Label about = new Label();
+            about.Font = Theme.Small; about.ForeColor = Theme.Dim; about.BackColor = Theme.Back;
+            about.Location = new Point(x, 80); about.Size = new Size(w, 64);
+            about.Text = Mfg.About;
+            info = new Label();
+            info.Font = Theme.Body; info.ForeColor = Theme.Text; info.BackColor = Theme.Back;
+            info.Location = new Point(x, 150); info.Size = new Size(w, 150);
+            use = new CheckBox();
+            use.Text = "Use MFG Unlocker (then pick its multiplier under Frame Generation)";
+            use.Font = Theme.Body; use.ForeColor = Theme.Text; use.BackColor = Theme.Back;
+            use.Location = new Point(x, 306); use.Size = new Size(w, 26);
+            use.CheckedChanged += delegate { if (!working) Use(use.Checked); };
+            busy = Theme.Label("", Theme.Small, Theme.Accent);
+            busy.Location = new Point(x, 336);
+            int by = 362;
+            install = Theme.Button("Install...", false);
+            install.Location = new Point(x, by); install.Width = 110;
+            install.Click += delegate { Install(); };
+            remove = Theme.Button("Remove", false);
+            remove.Location = new Point(x + 118, by); remove.Width = 96;
+            remove.Click += delegate { Remove(); };
+            check = Theme.Button("Check again", false);
+            check.Location = new Point(x + 222, by); check.Width = 120;
+            check.Click += delegate { Probe(true); };
+            close = Theme.Button("Close", true);
+            close.Location = new Point(x + w - 110, by); close.Width = 110;
+            close.Click += delegate { Close(); };
+            Controls.AddRange(new Control[] { head, sub, about, info, use, busy, install, remove, check, close });
+            ClientSize = new Size(w + 2 * x, by + 34 + 20);
+            FormClosing += delegate(object sender, FormClosingEventArgs e) { if (working) e.Cancel = true; };
+            Show_();
+        }
+
+        void Show_()
+        {
+            List<string> lines = new List<string>();
+            lines.Add("Card: " + (Mfg.CardText.Length > 0 ? Mfg.CardText : "not found"));
+            lines.Add("Mod: " + (Mfg.Installed == "verified" ? "MFG Unlocker v1.7.2, installed and checked (SHA-256)" : Mfg.Installed == "unverified" ? "a file that is not the pinned v1.7.2: it is never loaded (Remove, then Install)" : "not installed"));
+            lines.Add(Mfg.Capability());
+            if (Mfg.Eligible && Mfg.Multipliers.Count > 0)
+            {
+                List<string> m = new List<string>();
+                foreach (Mfg.Mult one in Mfg.Multipliers) m.Add(Mfg.Multiplier(one));
+                lines.Add("Multipliers: " + string.Join(" - ", m.ToArray()));
+            }
+            lines.Add("Available: accepted by the mod's check on this setup. Confirmed in game: a game showed it. Not as requested: a game showed fewer frames.");
+            info.Text = string.Join("\n", lines.ToArray());
+            working = true;
+            use.Checked = Mfg.On;
+            working = false;
+            bool installed = Mfg.Installed == "verified";
+            use.Enabled = Mfg.Eligible && installed && !working;
+            install.Enabled = Mfg.Eligible && !installed;
+            remove.Enabled = Mfg.Installed != "not_installed";
+            check.Enabled = Mfg.Eligible && installed;
+        }
+
+        void Busy(string text)
+        {
+            working = text != null;
+            busy.Text = text ?? "";
+            foreach (Control c in new Control[] { use, install, remove, check, close }) c.Enabled = !working;
+            if (!working) Show_();
+        }
+
+        // Runs `args` in victory.exe away from the window, then checks again and calls `then` (if any).
+        void Work(string text, string args, int timeoutMs, Action<int> then)
+        {
+            Busy(text);
+            Thread t = new Thread(delegate()
+            {
+                int code;
+                Mfg.Run(victory, here, args, store, timeoutMs, out code);
+                Mfg.Refresh(victory, here, store);
+                try
+                {
+                    BeginInvoke((Action)delegate
+                    {
+                        Busy(null);
+                        if (then != null) then(code);
+                    });
+                }
+                catch (InvalidOperationException) { }
+            });
+            t.IsBackground = true;
+            t.Start();
+        }
+
+        void Install()
+        {
+            string ask = Mfg.About + "\n\nThis downloads MFG Unlocker v1.7.2 (about 5 MB) from its author's GitHub release, checks it against the SHA-256 its author published, and keeps it in %LOCALAPPDATA%\\victory\\mfg-unlocker. Installing does not turn it on.\n\nDownload and install it?";
+            if (MessageBox.Show(this, ask, "MFG Unlocker", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+            Work("Downloading and checking MFG Unlocker v1.7.2 (about 5 MB)...", "mfg install --yes", 300000, delegate(int code)
+            {
+                busy.Text = Mfg.Installed == "verified" ? "Installed and checked. Not turned on yet." : "Not installed (exit code " + code + "): see the Logs.";
+            });
+        }
+
+        void Remove()
+        {
+            if (MessageBox.Show(this, "Remove MFG Unlocker (its DLL and the files kept with it)? Frame Generation choices with it are taken off the list.", "MFG Unlocker", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+            store.Set("mfg", "0");
+            store.Save();
+            Work("Removing MFG Unlocker...", "mfg remove", 30000, delegate(int code) { busy.Text = Mfg.Installed == "not_installed" ? "Removed." : "Not all of it could be removed (exit code " + code + ")."; });
+        }
+
+        void Use(bool on)
+        {
+            store.Set("mfg", on ? "1" : "0");
+            store.Save();
+            Mfg.On = on;
+            // Turned on for a setup not checked yet: the capability check, once.
+            if (on && Mfg.Probe == "needed") Probe(false);
+            else Show_();
+        }
+
+        // The capability check: what the mod accepts on this setup (a few seconds, a small window, never the game).
+        void Probe(bool again)
+        {
+            Work("Checking what MFG Unlocker accepts on this card (about 10 s; a small window appears and closes)...",
+                "mfg probe --json" + (again ? " --force" : ""), 120000, delegate(int code)
+            {
+                busy.Text = Mfg.Probe == "ok" ? "Checked: up to " + Mfg.Most + "x accepted by the mod (experimental)." : "The check did not succeed: 2x only. " + Mfg.ProbeReason;
+            });
+        }
+    }
+
     class MainForm : ScaledForm
     {
         readonly Store store = Store.Load();
         readonly Card card = Card.Detect();
         readonly string here = Path.GetDirectoryName(Application.ExecutablePath);
         readonly TextBox gameBox, streamlineBox, cacheBox, extraBox;
+        readonly TextBox mfgBox;   // MFG Unlocker's row: RTX 20 and 30 cards only (null otherwise)
         readonly Label status;
         readonly OptionsPanel panel;
         readonly System.Windows.Forms.Timer watch = new System.Windows.Forms.Timer();
@@ -1493,6 +1852,13 @@ namespace Foxhound
             y += 42;
             if (!store.Has("resolution") && card.Gb > 0 && card.Gb < 11) store.Set("resolution", "1080");
             if (!store.Has("dlss") && Settings.StreamlineDir(store).Length == 0) FindStreamline();
+            // MFG Unlocker (a third-party mod, RTX 20 and 30): what victory.exe says of it, before the lists are made.
+            Mfg.Refresh(Victory, here, store);
+            if (Mfg.Shown)
+            {
+                mfgBox = PathRow("MFG Unlocker", x, y - 8, w, OpenMfg, "Manage...");
+                y += 34;
+            }
             panel = new OptionsPanel(store, card, false, w);
             panel.Location = new Point(x, y);
             y += panel.Height + 4;
@@ -1539,7 +1905,7 @@ namespace Foxhound
             AcceptButton = play;
             watch.Interval = 40;
             watch.Tick += delegate { Watch(); };
-            Shown += delegate { FirstStart(); };
+            Shown += delegate { FirstStart(); if (!playAtOnce) AutoProbe(); };
             FormClosing += delegate(object sender, FormClosingEventArgs e)
             {
                 store.Set("extra", extraBox.Text.Replace("\r", ""));
@@ -1552,13 +1918,18 @@ namespace Foxhound
 
         TextBox PathRow(string label, int x, int y, int w, Action pick)
         {
+            return PathRow(label, x, y, w, pick, "Change...");
+        }
+
+        TextBox PathRow(string label, int x, int y, int w, Action pick, string button)
+        {
             Label l = Theme.Label(label, Theme.Body, Theme.Text);
             l.Location = new Point(x, y + 5);
             TextBox t = new TextBox();
             t.ReadOnly = true; t.BackColor = Theme.Panel; t.ForeColor = Theme.Text; t.BorderStyle = BorderStyle.FixedSingle;
             t.Font = Theme.Body;
             t.Location = new Point(x + 130, y + 1); t.Width = w - 130 - 96;
-            Button b = Theme.Button("Change...", false);
+            Button b = Theme.Button(button, false);
             b.Location = new Point(x + w - 88, y - 1); b.Size = new Size(88, 28);
             b.Click += delegate { pick(); };
             Controls.AddRange(new Control[] { l, t, b });
@@ -1573,6 +1944,44 @@ namespace Foxhound
             streamlineBox.Text = sl.Length > 0 ? sl : "(not set: no DLSS)";
             string cache = Settings.CacheDir(store);
             cacheBox.Text = cache.Length > 0 ? cache : "(default: " + Settings.DefaultCacheDir + ")";
+            if (mfgBox != null) mfgBox.Text = Mfg.Summary();
+        }
+
+        void OpenMfg()
+        {
+            using (MfgForm f = new MfgForm(store, Victory, here)) f.ShowDialog(this);
+            panel.RefreshOptions();
+            ShowPaths();
+            string fg = store.Get("framegen", "0");
+            string why = Mfg.WhyNot(fg, store, card);
+            status.Text = why.Length > 0
+                ? "Frame Generation is set to DLSS " + fg.Substring(3) + "x with MFG Unlocker, which cannot be used now (" + why + "): choose another Frame Generation setting."
+                : Mfg.Usable ? "MFG Unlocker is on: its multipliers are under Frame Generation (experimental; 2x recommended)." : "";
+        }
+
+        // The capability check for a setup that changed (card, driver, Streamline or mod), with MFG Unlocker on:
+        // a few seconds in a small window of victory.exe's, never the game.
+        void AutoProbe()
+        {
+            if (!(Mfg.On && Mfg.Eligible && Mfg.Installed == "verified" && Mfg.Probe == "needed")) return;
+            status.Text = "Checking what MFG Unlocker accepts on this setup (new card, driver, Streamline or mod): about 10 s, a small window appears and closes.";
+            string victory = Victory;
+            Thread t = new Thread(delegate()
+            {
+                int code;
+                Mfg.Run(victory, here, "mfg probe --json", store, 120000, out code);
+                Mfg.Refresh(victory, here, store);
+                Ui(delegate
+                {
+                    status.Text = Mfg.Probe == "ok"
+                        ? "MFG Unlocker checked: up to " + Mfg.Most + "x accepted by the mod on this card (experimental)."
+                        : "The MFG Unlocker check did not succeed: 2x only. " + Mfg.ProbeReason;
+                    panel.RefreshOptions();
+                    ShowPaths();
+                });
+            });
+            t.IsBackground = true;
+            t.Start();
         }
 
         void FirstStart()
@@ -1721,6 +2130,22 @@ namespace Foxhound
             store.Set("extra", extraBox.Text.Replace("\r", ""));
             store.Save();
             if (!File.Exists(Victory)) { status.Text = "victory.exe is not beside this launcher."; return; }
+            // A Frame Generation choice of MFG Unlocker that cannot be honoured now: no start (and never another
+            // frame generation in its place).
+            string fgChoice = store.Get("framegen", "0");
+            if (fgChoice.StartsWith("mfg"))
+            {
+                Mfg.Refresh(Victory, here, store);
+                string why = Mfg.WhyNot(fgChoice, store, card);
+                if (why.Length > 0)
+                {
+                    status.Text = "Not started: DLSS " + fgChoice.Substring(3) + "x with MFG Unlocker cannot be used now (" + why + ").";
+                    MessageBox.Show(this, "Frame Generation is set to DLSS " + fgChoice.Substring(3) + "x with MFG Unlocker, but " + why + ".\n\nThe game was not started; no other frame generation is used in its place. Choose another Frame Generation setting, or use MFG Unlocker's row (Manage...).", "Foxhound", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    panel.RefreshOptions();
+                    ShowPaths();
+                    return;
+                }
+            }
             string exe = store.Get("game_exe", "");
             if (exe.Length == 0 || !File.Exists(exe)) { PickGame(); exe = store.Get("game_exe", ""); if (exe.Length == 0 || !File.Exists(exe)) return; }
             string memory = MemoryCheck.Warning();
@@ -1840,7 +2265,7 @@ namespace Foxhound
             }
         }
 
-        static ProcessStartInfo Info(string exe, string arguments, string folder, Dictionary<string, string> env)
+        internal static ProcessStartInfo Info(string exe, string arguments, string folder, Dictionary<string, string> env)
         {
             ProcessStartInfo i = new ProcessStartInfo(exe, arguments);
             i.UseShellExecute = false; i.CreateNoWindow = true;
@@ -1952,6 +2377,20 @@ namespace Foxhound
             if (log != null) { lock (log) { log.Dispose(); } log = null; }
             window = IntPtr.Zero;
             status.Text = text;
+            // After a game with MFG Unlocker: what it showed at the multiplier chosen.
+            string fg = store.Get("framegen", "0");
+            int x;
+            if (fg.StartsWith("mfg") && int.TryParse(fg.Substring(3), out x))
+            {
+                Mfg.Refresh(Victory, here, store);
+                Mfg.Mult m = Mfg.Find(x);
+                if (m != null)
+                    status.Text = text + "\nMFG Unlocker " + x + "x: " + (m.State == "available"
+                        ? "not confirmed yet (frame generation did not run 10 s at a time)"
+                        : Mfg.Multiplier(m)) + ".";
+                panel.RefreshOptions();
+                ShowPaths();
+            }
             panel.Fill();
             Show();
             Activate();
