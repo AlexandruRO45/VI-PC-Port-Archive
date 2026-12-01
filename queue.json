@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T22:34:37Z",
+  "generated_at": "2026-12-01T22:36:02Z",
   "counts": {
     "total_open_scanned": 934,
     "gate_passing_candidates": 506,
     "needing_tests": 177,
     "ready_to_merge": 50,
     "llm_cached": 177,
-    "llm_calls_this_run": 1
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -1333,6 +1333,40 @@
         "The diff is truncated mid-file (ends at 'diff --git a/cr'), so the vram.rs changes (signal_now, mark, before_execute, recycle_ready) cannot ",
         "Failure-path behavior (forced Signal failure, UNMARKED recycling) is hard to exercise in normal runs and is not described as covered by test",
         "upload_all now returns a PreparationOutcome and calls before_execute after lazy-level preparation, which changes queue wait ordering on the "
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3553,
+      "title": "D3D12.X: hand the title reserved textures with live page tables",
+      "url": "https://github.com/xcl-dev/xcl/pull/3553",
+      "author": "lucsoft",
+      "base": "main",
+      "head_sha": "5800b721b3c7ae0e1fe80afa5bb4b86777c8a959",
+      "updated_at": "2026-12-01T22:34:37Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:memory"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Foniass"
+      ],
+      "disagrees": false,
+      "testing_hint": "On AMD under Wine, compare XCL_LIVE_RESERVED=1 and =0 for reserved-texture creation during long frames, checking for no page faults or device removal. On NVIDIA, confirm the texture upload path shows no regression.",
+      "red_flags": [
+        "Fix is gated to AMD under Wine, but the new MappingUnmarked stop path and upload_all outcome change run on all GPUs",
+        "Stacked on unmerged #3566; the diff is truncated mid-upload_all, so the full error handling cannot be verified",
+        "Test-only FORCE_ON static and tracked() hooks add cfg(test) branches to production code paths"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -2979,38 +3013,6 @@
         "Fabricated output on a foreign-owned display contradicts the DXGI adapter-output contract; the PR itself calls it non-contractual.",
         "Hard-coded [usize;19] vtable and raw transmute of vtable slots (e.g. slot 6, 7) are fragile against binding or layout changes.",
         "Diff is truncated mid-line in raw_call_enum_outputs and dxgi_device.rs description is cut off, so the full change cannot be reviewed."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3553,
-      "title": "D3D12.X: hand the title reserved textures with live page tables",
-      "url": "https://github.com/xcl-dev/xcl/pull/3553",
-      "author": "lucsoft",
-      "base": "main",
-      "head_sha": "5800b721b3c7ae0e1fe80afa5bb4b86777c8a959",
-      "updated_at": "2026-12-01T22:07:47Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12",
-        "area:memory"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "On AMD under Wine, compare XCL_LIVE_RESERVED=1 and =0 for reserved-texture creation during long frames, checking for no page faults or device removal. On NVIDIA, confirm the texture upload path shows no regression.",
-      "red_flags": [
-        "Fix is gated to AMD under Wine, but the new MappingUnmarked stop path and upload_all outcome change run on all GPUs",
-        "Stacked on unmerged #3566; the diff is truncated mid-upload_all, so the full error handling cannot be verified",
-        "Test-only FORCE_ON static and tracked() hooks add cfg(test) branches to production code paths"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
