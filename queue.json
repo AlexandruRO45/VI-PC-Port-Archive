@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T17:22:05Z",
+  "generated_at": "2026-12-01T17:25:41Z",
   "counts": {
     "total_open_scanned": 937,
     "gate_passing_candidates": 498,
@@ -213,6 +213,40 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 1852,
+      "title": "Direct DXIL: make compute_deps and is_const_global_ptr iterative (#1805)",
+      "url": "https://github.com/xcl-dev/xcl/pull/1852",
+      "author": "fixgep",
+      "base": "main",
+      "head_sha": "1fbdea91a556b73e503baab65aa24235193115d2",
+      "updated_at": "2026-12-01T17:23:54Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "fromthemoonx"
+      ],
+      "disagrees": false,
+      "testing_hint": "Verify compute_deps output (input dependency sets for outputs, prims, and phi/loop cases) matches the pre-change recursive results on existing graphics tests, and that the new deep-chain tests pass on a bounded stack.",
+      "red_flags": [
+        "Diff is truncated, so the full iterative eval_dep logic and Sets open/close fixpoint behavior cannot be fully verified from the visible port",
+        "Adds compute_deps_with_peak wrapper and peak_children tracking that appear to exist mainly for tests, extending the change's surface.",
+        "Iterative rewrite of a recursive fixpoint with lazy DepChildren::Writes cursors risks subtle ordering or cycle-handling differences from the"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 1752,
       "title": "D3D12.X: a new kind of translation error is logged after the first 40",
       "url": "https://github.com/xcl-dev/xcl/pull/1752",
@@ -386,7 +420,7 @@
       "author": "brandostrong",
       "base": "main",
       "head_sha": "d30e9a969c20e39a57ba03dbeab176a3ad5718c4",
-      "updated_at": "2026-12-01T07:11:54Z",
+      "updated_at": "2026-12-01T17:24:06Z",
       "goal": true,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -436,38 +470,6 @@
         "Axis clamp uses min(2) with additional rates, but D3D12_AXIS_SHADING_RATE encodes 4X as 3, so 4X can become invalid value 2.",
         "Test expects 4x4 to encode as 0xA, which conflicts with the D3D12 axis encoding (1X=0, 2X=1, 4X=3).",
         "VRS probe failure is not cached, so vrs() re-queries CheckFeatureSupport on every call on unsupported hosts."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1852,
-      "title": "Direct DXIL: make compute_deps and is_const_global_ptr iterative (#1805)",
-      "url": "https://github.com/xcl-dev/xcl/pull/1852",
-      "author": "fixgep",
-      "base": "main",
-      "head_sha": "1fbdea91a556b73e503baab65aa24235193115d2",
-      "updated_at": "2026-12-01T16:59:44Z",
-      "goal": true,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify compute_deps output (input dependency sets for outputs, prims, and phi/loop cases) matches the pre-change recursive results on existing graphics tests, and that the new deep-chain tests pass on a bounded stack.",
-      "red_flags": [
-        "Diff is truncated, so the full iterative eval_dep logic and Sets open/close fixpoint behavior cannot be fully verified from the visible port",
-        "Adds compute_deps_with_peak wrapper and peak_children tracking that appear to exist mainly for tests, extending the change's surface.",
-        "Iterative rewrite of a recursive fixpoint with lazy DepChildren::Writes cursors risks subtle ordering or cycle-handling differences from the"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
