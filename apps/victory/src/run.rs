@@ -269,10 +269,16 @@ pub fn run(
     // The output size and render scale (VICTORY_OUTPUT, VICTORY_RENDER_SCALE,
     // VICTORY_UPSCALER; each off without it).
     #[cfg(windows)]
-    if execute && fsr.is_none() {
+    if execute {
         let size = image.info().size_of_image as usize;
         // SAFETY: the image stays mapped and nothing of it has run yet.
-        unsafe { victory_loader::resolution::apply_asked(image.base(), size) };
+        unsafe {
+            if fsr.is_none() {
+                victory_loader::resolution::apply_asked(image.base(), size)
+            } else {
+                victory_loader::resolution::apply_ui_plane(image.base(), size, (3840, 2160))
+            }
+        };
     }
     if !execute {
         println!("not executing (pass --execute to start the title)");
