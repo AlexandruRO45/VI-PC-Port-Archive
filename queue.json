@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T12:46:50Z",
+  "generated_at": "2026-12-01T12:48:32Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 542,
-    "needing_tests": 161,
-    "ready_to_merge": 44,
-    "llm_cached": 161,
-    "llm_calls_this_run": 3
+    "gate_passing_candidates": 541,
+    "needing_tests": 162,
+    "ready_to_merge": 43,
+    "llm_cached": 162,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -911,6 +911,38 @@
         "Diff is truncated mid-expression in div_f64 (`&& `), so the test helper may not compile as shown.",
         "div_d depends on approximate driver f64 division and a comment cites RADV wave64 lowering, so results may vary across drivers.",
         "v_div_scale_f64 leaves operands unscaled, so correctness relies on the div_d fallback for many ranges; these paths need dedicated coverage."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 803,
+      "title": "Recompiler: v_swaprel_b32 indexes the destination with M0[25:16]",
+      "url": "https://github.com/xcl-dev/xcl/pull/803",
+      "author": "upipibi",
+      "base": "main",
+      "head_sha": "4db1a2a4a3d03b3f5eb559670c1f584fbbdd055c",
+      "updated_at": "2026-12-01T04:09:47Z",
+      "goal": false,
+      "gpu_targets": [
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 2,
+      "checked_by": [
+        "saintwolf"
+      ],
+      "disagrees": true,
+      "testing_hint": "Verify v_swaprel_b32 takes the destination index from M0[25:16] and the source index from M0[9:0], with overlapping pairs as no-ops. Run the recompiler unit tests, including gpu_v_swaprel_b32 and v_swaprel_b32_uses_the_m",
+      "red_flags": [
+        "Index field follows the opcode table M0[9:0] rather than the spec's printed M0[7:0] in table 25; the discrepancy is noted but not resolved.",
+        "Behavior change for an RDNA2-specific instruction that no known compiler emits, so real-workload impact is likely minimal and the test cover"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5096,16 +5128,6 @@
       "title": "XAudio2: reject invalid XMA stream channel counts",
       "url": "https://github.com/xcl-dev/xcl/pull/1446",
       "head_sha": "a7f5d8be9b4d131f801ca3716d9843363f4df875",
-      "checked_by": [
-        "BBareth",
-        "tiagonleal"
-      ]
-    },
-    {
-      "number": 1451,
-      "title": "XAudio2: bound Opus stream count before allocation",
-      "url": "https://github.com/xcl-dev/xcl/pull/1451",
-      "head_sha": "58b4e7568ad94ff3217826846b62e72d7b705e50",
       "checked_by": [
         "BBareth",
         "tiagonleal"
