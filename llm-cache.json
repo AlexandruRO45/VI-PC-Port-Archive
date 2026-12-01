@@ -1846,20 +1846,6 @@
       "test_tier": 2,
       "testing_hint": "Under Wine on an AMD GPU (RADV), place reserved textures mid-frame and confirm no GPU page fault or device removal. Check that XCL_LIVE_RESERVED=0 and =1 override the default, and that NVIDIA behavior is unchanged."
     },
-    "3566:69700342ee0b67429a4dbdb771cffa5d708bfde6": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "The vram.rs diff is truncated mid-statement at the unmap_range Signal call (`let _ = `), so the final logic cannot be reviewed.",
-        "FAIL_SIGNALS, used by signal_now under cfg(test), is not defined in the shown diff, and no test cases are included.",
-        "Failed-Signal paths now return errors or stop the title (MappingUnmarked, stop_for_unresolved_wait), which changes runtime behavior and need"
-      ],
-      "test_tier": 2,
-      "testing_hint": "Force a tile-mapping Signal failure, then confirm later queue submits proceed once a Signal succeeds and that retired textures stay out of the reserved pool until a mark is queued. Check both NVIDIA and AMD."
-    },
     "3569:66acb9c27d9065811fa2a7942083e8ffa5d5010f": {
       "gpu_targets": [
         "nvidia",
@@ -1873,6 +1859,20 @@
       ],
       "test_tier": 2,
       "testing_hint": "On a hybrid laptop, confirm EnumOutputs(0) on the render-only adapter returns a virtual output and startup completes. Confirm adapters with real outputs behave unchanged and that unsupported IIDs return E_NOINTERFACE."
+    },
+    "3572:196c24cb131637d4fd69682fac86d03c17c69c2b": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff ends mid-test (the final assert_eq! is incomplete), so the test module may not compile as submitted",
+        "PR description example log line is cut off mid-mean-list and does not match the Display format exactly",
+        "float_census returns None for the whole target if any texel fails float_texel, so a mixed or unexpected format yields no line at all"
+      ],
+      "test_tier": 2,
+      "testing_hint": "With XCL_DUMP_TARGETS set, confirm float targets log the extra census line (NaN/inf counts, finite range, means, first texels) and non-float targets log nothing extra. Run the new half/small_float and float_census unit t"
     },
     "431:940f7cb7341c80a4bf493163962d1c0c2a0ee506": {
       "gpu_targets": [],
