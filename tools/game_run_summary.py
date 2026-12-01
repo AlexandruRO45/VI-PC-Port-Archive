@@ -13,6 +13,10 @@ outcome, the presents, the most frequent failing calls by method name, whether t
 endpoint (`LEONIDA_AUDIO=silent`), and the `[rt]` lines counted by category: the text before the line's first colon,
 with every number masked as `#` (`slot 31` counts as `slot #`; a name such as `d3d12` stays) and anything that is not a short list of plain words counted as `(other)`.
 
+The end uses the `RUN` block's `END` words (`docs/agent_collaboration.md`): `device lost` when the runtime logged
+`vulkan: the device was lost ...`, `title breakpoint` for exit 3 whose last exception is `0x80000003`, and `time
+limit` when `timeout` stopped it.
+
 It never prints a log line. The logs and traces in the run folder can quote what the title prints (debug strings,
 file paths, the title's own messages), so they stay on the machine that made them: share this summary in issues and
 pull requests, not the files it reads (AGENTS.md, "No game data"). Method names and outcomes come from fixed strings
@@ -39,6 +43,7 @@ RT_LINE = re.compile(r"^(?:.+ : )?\[rt\] (.*)$")
 # A category is a short run of plain words before the first colon: "audio", "present", "xmem pool", "slot 31".
 CATEGORY = re.compile(r"^[A-Za-z][A-Za-z0-9_ ./-]{0,39}$")
 SILENT_AUDIO = "audio: serving the silent output endpoint"
+DEVICE_LOST = "vulkan: the device was lost"
 PACING = re.compile(r"^present: pacing summary frames=(\d+) ")
 # The exception codes and module+RVA locations the startup trace writes; anything else is not printed.
 EXCEPTION_CODE = re.compile(r"^(?:0x)?[0-9A-Fa-f]{1,8}$")
@@ -84,6 +89,7 @@ def summarize(run: str, limit_seconds: int | None = None, top: int = 12) -> dict
     presents = collections.Counter()
     categories = collections.Counter()
     rt_total = silent_audio = 0
+    device_lost = False
     paced_frames = None
     for line in _lines(os.path.join(run, "stderr.log")):
         m = D3D12_LINE.match(line.rstrip("\r\n"))
@@ -102,6 +108,8 @@ def summarize(run: str, limit_seconds: int | None = None, top: int = 12) -> dict
             categories[rt_category(text)] += 1
             if text.startswith(SILENT_AUDIO):
                 silent_audio += 1
+            if text.startswith(DEVICE_LOST):
+                device_lost = True
             p = PACING.match(text)
             if p:
                 paced_frames = max(paced_frames or 0, int(p.group(1)))
@@ -137,10 +145,14 @@ def summarize(run: str, limit_seconds: int | None = None, top: int = 12) -> dict
     seconds = _read_int(os.path.join(run, "seconds"))
     # GNU timeout also forwards a child's exit status and can report a SIGKILL before its deadline.
     finished_before_limit = limit_seconds is not None and seconds is not None and 0 <= seconds < limit_seconds
-    if code is None:
+    if device_lost:
+        end = "device lost" + (f" (process exit {code})" if code is not None else " (no exit code recorded)")
+    elif code is None:
         end = "no exit code recorded: the run did not start or the session ended first"
     elif code in TIMEOUT_CODES and not finished_before_limit:
         end = f"time limit{f' ({limit_seconds} s)' if limit_seconds else ''} reached, stopped (exit {code})"
+    elif code == 3 and last_exception and last_exception["code"] == "0x80000003":
+        end = f"title breakpoint (process exit {code})"
     elif exit_event and exit_event[0] == "exit":
         end = f"guest returned {exit_event[1]} (process exit {code})"
     elif exit_event:
