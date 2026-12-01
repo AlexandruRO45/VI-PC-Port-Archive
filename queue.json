@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T19:36:53Z",
+  "generated_at": "2026-12-01T19:38:26Z",
   "counts": {
     "total_open_scanned": 937,
-    "gate_passing_candidates": 505,
-    "needing_tests": 177,
+    "gate_passing_candidates": 506,
+    "needing_tests": 178,
     "ready_to_merge": 48,
-    "llm_cached": 177,
+    "llm_cached": 178,
     "llm_calls_this_run": 1
   },
   "items": [
@@ -474,6 +474,39 @@
         "Axis clamp uses min(2) with additional rates, but D3D12_AXIS_SHADING_RATE encodes 4X as 3, so 4X can become invalid value 2.",
         "Test expects 4x4 to encode as 0xA, which conflicts with the D3D12 axis encoding (1X=0, 2X=1, 4X=3).",
         "VRS probe failure is not cached, so vrs() re-queries CheckFeatureSupport on every call on unsupported hosts."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1692,
+      "title": "Recompiler: compact dispatch can switch in two levels (XCL_COMPACT_NEST)",
+      "url": "https://github.com/xcl-dev/xcl/pull/1692",
+      "author": "Pipodi",
+      "base": "main",
+      "head_sha": "5d9d3209825e80f8b9f1000e0b9db71d47f4b7c0",
+      "updated_at": "2026-12-01T19:26:05Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:recompiler",
+        "area:shaders"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify that compact and normal translations of large RDNA2 programs (20k+ instructions) produce matching shader behavior, and that PSO creation succeeds with XCL_COMPACT_NEST unset and at power-of-two values. Confirm war",
+      "red_flags": [
+        "Stacked PR on unmerged commits (#1448, #1316) with multiple rebases and conflict resolutions in build.rs, pso.rs, and shaders.rs; merge stat",
+        "Hardcoded MAX_TABLE_WORDS (8192) is justified by one device's observed driver failure; the limit may not hold across drivers or GPUs.",
+        "XCL_COMPACT_NEST is an env var read once via OnceLock and warns on invalid input; behavior across process lifetimes and warm-settings cachin"
       ],
       "triaged_by": "claude-haiku-5-5"
     },

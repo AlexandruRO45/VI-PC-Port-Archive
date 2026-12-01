@@ -336,6 +336,20 @@
       "test_tier": 3,
       "testing_hint": "Verify that graphics PSOs created via CreatePipelineState stream descs get DYNAMIC_DEPTH_BIAS on supported adapters, and that CreateDerivedPipelineState and RSSetDepthBias succeed on them. Confirm the GraphicsStream path"
     },
+    "1692:5d9d3209825e80f8b9f1000e0b9db71d47f4b7c0": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Stacked PR on unmerged commits (#1448, #1316) with multiple rebases and conflict resolutions in build.rs, pso.rs, and shaders.rs; merge stat",
+        "Hardcoded MAX_TABLE_WORDS (8192) is justified by one device's observed driver failure; the limit may not hold across drivers or GPUs.",
+        "XCL_COMPACT_NEST is an env var read once via OnceLock and warns on invalid input; behavior across process lifetimes and warm-settings cachin"
+      ],
+      "test_tier": 3,
+      "testing_hint": "Verify that compact and normal translations of large RDNA2 programs (20k+ instructions) produce matching shader behavior, and that PSO creation succeeds with XCL_COMPACT_NEST unset and at power-of-two values. Confirm war"
+    },
     "1752:cf84f9b37db1a0cd4aa0c4e9a7a4b46fd27d5373": {
       "gpu_targets": [
         "nvidia",
