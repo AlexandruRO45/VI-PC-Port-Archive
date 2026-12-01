@@ -1336,17 +1336,6 @@
       "test_tier": 1,
       "testing_hint": "Run the new skip_tests unit test, then run the suite with XCL_REQUIRE_GPU=mesh on a GPU without wave64 and confirm the six lower_dxil wave64 parts log SKIPPED instead of failing."
     },
-    "3232:8eb9a992f82cbbf39a8ad92bb231ff777fecc984": {
-      "gpu_targets": [],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Suspends and resumes every thread of a live title; check for hangs, deadlocks, or crashes during sampling.",
-        "Diff is truncated mid-file in thread_sample.rs, so the unwind and sampling loop cannot be fully reviewed.",
-        "eh.rs changes thread_name visibility to pub(crate) and lib.rs exports the module as pub; scope is broader than the diagnostic needs."
-      ],
-      "test_tier": 2,
-      "testing_hint": "With XCL_THREAD_SAMPLE set, confirm the sample file is written with the header and 'E' footer, xcl.log has start and end lines, and the title keeps running. With it unset, confirm no sampler thread starts."
-    },
     "3242:5f3fdbe49bf008823ad2c648c480705e1d63f69a": {
       "gpu_targets": [
         "nvidia",
@@ -1787,6 +1776,19 @@
       ],
       "test_tier": 2,
       "testing_hint": "With XCL_SPARSE_LAZY=1, confirm the builder's build and compaction-copy destinations get video memory and their contents are non-zero when read back. Without the switch, confirm no hooks are installed."
+    },
+    "3540:3ef4593deff1d8484c763040b75416143d70cb59": {
+      "gpu_targets": [
+        "nvidia"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Unit test covers only the timed_list predicate; the driver stall, stack overflow, and TDR on compute submissions are not exercised by any te",
+        "By default, compute dispatch times are silently dropped from XCL_GPU_TIMES rankings, so profiler output is incomplete without the opt-in var",
+        "Doc comment hardcodes one driver version, GPU model, and timestamp-count thresholds; applicability to other NVIDIA drivers is unverified."
+      ],
+      "test_tier": 2,
+      "testing_hint": "With XCL_GPU_PROFILE=1 or XCL_GPU_TIMES set, confirm compute lists are not timed by default and a compute-heavy world load on NVIDIA no longer hangs. Confirm XCL_GPU_PROFILE_COMPUTE=1 restores compute timing and direct-l"
     },
     "3546:ae8050f16375a210d3a3f12f56293d039cfe54bc": {
       "gpu_targets": [

@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T10:12:46Z",
+  "generated_at": "2026-12-01T10:14:20Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 526,
-    "needing_tests": 163,
+    "needing_tests": 162,
     "ready_to_merge": 37,
     "llm_cached": 162,
-    "llm_calls_this_run": 0
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -1121,7 +1121,7 @@
       "author": "BBareth",
       "base": "main",
       "head_sha": "950b183aae7ddbbf18f7c1fe3cbd18faa0a340e3",
-      "updated_at": "2026-12-01T07:58:22Z",
+      "updated_at": "2026-12-01T10:12:59Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -1149,7 +1149,7 @@
       "author": "BBareth",
       "base": "main",
       "head_sha": "3c29d4bcb7baea22aae59b5893e8aa03b00d276f",
-      "updated_at": "2026-12-01T08:19:31Z",
+      "updated_at": "2026-12-01T10:12:10Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -1178,7 +1178,7 @@
       "author": "Chrysana",
       "base": "main",
       "head_sha": "ae8050f16375a210d3a3f12f56293d039cfe54bc",
-      "updated_at": "2026-12-01T08:03:46Z",
+      "updated_at": "2026-12-01T10:11:38Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -1203,6 +1203,39 @@
         "Uses undocumented NtQuerySystemInformation class 144 via raw-dylib linking and reads its struct by pointer cast.",
         "Job-limit detection can't see limits on outer jobs of nested jobs, so growth may be counted wrongly there.",
         "Summary text is truncated mid-measurement, so the claimed 1.7 GB reading and its context can't be verified from the PR."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3540,
+      "title": "D3D12.X: GPU profilers time only direct lists unless asked for compute",
+      "url": "https://github.com/xcl-dev/xcl/pull/3540",
+      "author": "KOLESNiii",
+      "base": "main",
+      "head_sha": "3ef4593deff1d8484c763040b75416143d70cb59",
+      "updated_at": "2026-12-01T10:11:06Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Foniass"
+      ],
+      "disagrees": false,
+      "testing_hint": "With XCL_GPU_PROFILE=1 or XCL_GPU_TIMES set, confirm compute lists are not timed by default and a compute-heavy world load on NVIDIA no longer hangs. Confirm XCL_GPU_PROFILE_COMPUTE=1 restores compute timing and direct-l",
+      "red_flags": [
+        "Unit test covers only the timed_list predicate; the driver stall, stack overflow, and TDR on compute submissions are not exercised by any te",
+        "By default, compute dispatch times are silently dropped from XCL_GPU_TIMES rankings, so profiler output is incomplete without the opt-in var",
+        "Doc comment hardcodes one driver version, GPU model, and timestamp-count thresholds; applicability to other NVIDIA drivers is unverified."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -2060,7 +2093,7 @@
       "author": "b3IKK",
       "base": "main",
       "head_sha": "47e5ef07a33420099a17ff4bec0c240228ac2412",
-      "updated_at": "2026-12-01T10:00:12Z",
+      "updated_at": "2026-12-01T10:12:49Z",
       "goal": false,
       "gpu_targets": [
         "amd"
@@ -2509,7 +2542,7 @@
       "author": "BBareth",
       "base": "main",
       "head_sha": "443ad6381509f78a63bffadf049c151e39c8cedd",
-      "updated_at": "2026-12-01T09:39:37Z",
+      "updated_at": "2026-12-01T10:12:42Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -2830,35 +2863,6 @@
         "Reads a guest pointer from a hardcoded handle offset (0xB0) when no registration is tracked; the offset's validity depends on the Bink build",
         "Non-Windows range_writable only checks non-null and non-overflow, so the writable check is weaker off Windows.",
         "Diff is truncated; the hook bodies and BinkClose cleanup could not be fully reviewed."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3232,
-      "title": "xcl run: XCL_THREAD_SAMPLE samples every thread's CPU time and stacks",
-      "url": "https://github.com/xcl-dev/xcl/pull/3232",
-      "author": "CharlyRien",
-      "base": "main",
-      "head_sha": "8eb9a992f82cbbf39a8ad92bb231ff777fecc984",
-      "updated_at": "2026-12-01T09:46:13Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 2,
-      "areas": [
-        "area:docs-ci",
-        "area:hle"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "With XCL_THREAD_SAMPLE set, confirm the sample file is written with the header and 'E' footer, xcl.log has start and end lines, and the title keeps running. With it unset, confirm no sampler thread starts.",
-      "red_flags": [
-        "Suspends and resumes every thread of a live title; check for hangs, deadlocks, or crashes during sampling.",
-        "Diff is truncated mid-file in thread_sample.rs, so the unwind and sampling loop cannot be fully reviewed.",
-        "eh.rs changes thread_name visibility to pub(crate) and lib.rs exports the module as pub; scope is broader than the diagnostic needs."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -3409,34 +3413,6 @@
         "Absolute-path regex does not cover drive-relative (C:foo) or extended (\\\\?\\) paths, which may be resolved incorrectly.",
         "Test finally block calls Resolve-Path on $fixture, which throws if setup failed before the directory was created.",
         "Stand-in launcher checks %~2 for the game path; this must match the argument order smoke.ps1 actually passes."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2681,
-      "title": "Ignore commented GDK table rows",
-      "url": "https://github.com/xcl-dev/xcl/pull/2681",
-      "author": "luckyteagirl",
-      "base": "main",
-      "head_sha": "499738640791d2c65e6822fe04d100271f8547b0",
-      "updated_at": "2026-12-01T08:42:08Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 0,
-      "areas": [
-        "area:docs-ci",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run scripts/test_gdk_table_comments.py and confirm commented and block-commented API rows are excluded while active rows and the quoted-slash row remain in the generated table.",
-      "red_flags": [
-        "Comment stripping uses a single regex; an unterminated quote in active code could change how later comment markers are matched, and the test",
-        "The Source URL is read from the raw input before stripping, so a commented-out Source line would still be picked up; worth confirming this i"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
