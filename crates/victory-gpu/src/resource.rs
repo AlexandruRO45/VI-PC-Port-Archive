@@ -1398,6 +1398,80 @@ fn base_level(desc: &ResourceDesc, first: u32) -> u32 {
     base
 }
 
+/// Optional explicit texture side cap from `VICTORY_TEXTURE_MAX`:
+/// `Some(0)` disables capping; `Some(n)` fixes the cap to `n`; `None` uses
+/// the dynamic VRAM-budget thresholds.
+#[cfg(windows)]
+fn texture_max_env() -> Option<u64> {
+    static CAP: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    *CAP.get_or_init(|| {
+        std::env::var("VICTORY_TEXTURE_MAX")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+    })
+}
+
+/// Local VRAM usage as a percentage of the budget, cached per 100 ms tick
+/// (`crate::host::moment`) so texture creation bursts do not hammer DXGI.
+#[cfg(windows)]
+fn video_memory_percent() -> u32 {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    static CACHED: AtomicU64 = AtomicU64::new(0);
+    let tick = (crate::host::moment() & 0xffff_ffff) + 1;
+    let prev = CACHED.load(Relaxed);
+    if (prev >> 8) == tick {
+        return (prev & 0xff) as u32;
+    }
+    let pct = crate::host::host()
+        .and_then(|h| h.video_memory())
+        .map_or(0, |[budget, used, ..]| {
+            if budget > 0 {
+                ((u128::from(used) * 100) / u128::from(budget)).min(255) as u64
+            } else {
+                0
+            }
+        });
+    CACHED.store((tick << 8) | pct, Relaxed);
+    pct as u32
+}
+
+/// Maximum allowed texture side in pixels for the given explicit setting and
+/// VRAM usage percentage (`0` means uncapped).
+fn texture_max_side(explicit: Option<u64>, vram_pct: u32) -> u64 {
+    match explicit {
+        Some(cap) => cap,
+        None if vram_pct >= 98 => 256,
+        None if vram_pct >= 95 => 512,
+        None => 1024,
+    }
+}
+
+/// Number of top mip levels to skip so neither side of `desc` exceeds `cap`.
+fn over_cap_for(desc: &ResourceDesc, cap: u64) -> u32 {
+    if cap == 0 || desc.mip_levels <= 1 {
+        return 0;
+    }
+    let max_side = desc.width.max(u64::from(desc.height));
+    if max_side <= cap {
+        return 0;
+    }
+    let max_skip = u32::from(desc.mip_levels) - 1;
+    let mut skip = 0u32;
+    while skip < max_skip && (max_side >> skip) > cap {
+        skip += 1;
+    }
+    skip
+}
+
+/// Number of top mip levels to skip for `desc` under the active texture cap
+/// (`VICTORY_TEXTURE_MAX` or the current VRAM budget percentage).
+#[cfg(windows)]
+fn over_cap(desc: &ResourceDesc) -> u32 {
+    let explicit = texture_max_env();
+    let vram_pct = if explicit.is_some() { 0 } else { video_memory_percent() };
+    over_cap_for(desc, texture_max_side(explicit, vram_pct))
+}
+
 /// The bytes of title memory a placed texture with the resource description
 /// `desc` is read from for a view that starts at level `first`; `None` as
 /// [`placed_bytes`]. Remembered: asked for every slot that is looked at.
@@ -1455,7 +1529,8 @@ pub(crate) fn want_level(this: This, first: u32) {
         r.host.wanted.fetch_min(first, Relaxed);
         return;
     };
-    if host.base == 0 || host.base <= base_level(&r.desc, first) {
+    let effective_first = first.max(over_cap(&r.desc));
+    if host.base == 0 || host.base <= base_level(&r.desc, effective_first) {
         return;
     }
     r.host.wanted.store(first, Relaxed);
@@ -1782,13 +1857,22 @@ fn hosted(this: This, make: bool) -> Option<Made> {
             }
         }
         // The levels views show ([`held_only`]), those of the slots shaders
-        // pick by index among them.
+        // pick by index among them, and any VRAM-budget cap ([`over_cap`]).
         let mut base = 0;
-        if shape_fits && r.host.placed.load(Relaxed) && held_only() && alias_of(this).is_none() {
+        if texture.is_none()
+            && shape_fits
+            && r.host.placed.load(Relaxed)
+            && held_only()
+            && alias_of(this).is_none()
+        {
             let wanted = r.host.wanted.load(Relaxed);
             let viewed = crate::descriptor::host::first_viewed(r.data() as u64).unwrap_or(u32::MAX);
-            let first = wanted.min(viewed);
-            if first != u32::MAX {
+            let cap = over_cap(&r.desc);
+            let first = match wanted.min(viewed) {
+                u32::MAX => cap,
+                v => v.max(cap),
+            };
+            if first > 0 {
                 base = base_level(&r.desc, first);
             }
         }
@@ -5438,5 +5522,42 @@ float4 lit() : SV_Target { return 1.0; }
         let d = unsafe { more.texture.GetDesc() };
         assert_eq!((more.base, d.Width, d.MipLevels), (0, 256, 9));
         assert!(more.serial != copy.serial && more.grown.load(std::sync::atomic::Ordering::Relaxed));
+    }
+
+    #[test]
+    fn texture_max_side_follows_vram_budget_and_override() {
+        assert_eq!(texture_max_side(None, 0), 1024);
+        assert_eq!(texture_max_side(None, 94), 1024);
+        assert_eq!(texture_max_side(None, 95), 512);
+        assert_eq!(texture_max_side(None, 97), 512);
+        assert_eq!(texture_max_side(None, 98), 256);
+        assert_eq!(texture_max_side(None, 100), 256);
+        assert_eq!(texture_max_side(Some(0), 99), 0);
+        assert_eq!(texture_max_side(Some(2048), 99), 2048);
+    }
+
+    #[test]
+    fn over_cap_skips_mips_down_to_cap() {
+        let mut desc = ResourceDesc {
+            dimension: 3,
+            alignment: 0,
+            width: 4096,
+            height: 2048,
+            depth_or_array_size: 1,
+            mip_levels: 13,
+            format: 98,
+            sample_count: 1,
+            sample_quality: 0,
+            layout: 0,
+            flags: 0,
+        };
+        assert_eq!(over_cap_for(&desc, 0), 0);
+        assert_eq!(over_cap_for(&desc, 4096), 0);
+        assert_eq!(over_cap_for(&desc, 2048), 1);
+        assert_eq!(over_cap_for(&desc, 1024), 2);
+        assert_eq!(over_cap_for(&desc, 512), 3);
+        assert_eq!(over_cap_for(&desc, 256), 4);
+        desc.mip_levels = 1;
+        assert_eq!(over_cap_for(&desc, 256), 0);
     }
 }
