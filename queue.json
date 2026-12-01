@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T22:44:11Z",
+  "generated_at": "2026-12-01T22:45:36Z",
   "counts": {
     "total_open_scanned": 934,
-    "gate_passing_candidates": 505,
-    "needing_tests": 176,
+    "gate_passing_candidates": 506,
+    "needing_tests": 177,
     "ready_to_merge": 50,
-    "llm_cached": 176,
-    "llm_calls_this_run": 0
+    "llm_cached": 177,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -1206,7 +1206,7 @@
       "author": "saintwolf",
       "base": "main",
       "head_sha": "adeec387742f5786852472d5b6625d3ae3d3a8fe",
-      "updated_at": "2026-12-01T22:41:11Z",
+      "updated_at": "2026-12-01T22:43:38Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -2805,13 +2805,45 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3620,
+      "title": "D3D12.X: opt-in XCL_L0_VRAM_MARGIN_MB spills sparse and sampled texture pools to L0",
+      "url": "https://github.com/xcl-dev/xcl/pull/3620",
+      "author": "saintwolf",
+      "base": "main",
+      "head_sha": "3008ae08c0e3c146c26654a1c63f035f7e70eb83",
+      "updated_at": "2026-12-01T22:44:08Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:memory"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "With XCL_L0_VRAM_MARGIN_MB unset, behavior should match main. With it set, confirm pools spill to L0 only when DXGI local usage nears budget, and that the spill log lines and heap names appear.",
+      "red_flags": [
+        "Diff is truncated mid-function in vram.rs (texture_pool_heap_desc), so the texture-pool spill path cannot be fully reviewed.",
+        "sparse.rs falls back to an L0 heap whenever the default heap create fails, even when the margin is not reached; this changes behavior outsid",
+        "L0 spill skips set_heap_priority and uses a different heap name; priority behavior for spilled pools is unverified."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3614,
       "title": "D3D12.X: spill overflow two-pass UAV buffers to L0 system memory",
       "url": "https://github.com/xcl-dev/xcl/pull/3614",
       "author": "saintwolf",
       "base": "main",
       "head_sha": "4179a5a59e50520bab7f0be8b608a0e8625a2db1",
-      "updated_at": "2026-12-01T22:41:13Z",
+      "updated_at": "2026-12-01T22:43:49Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
