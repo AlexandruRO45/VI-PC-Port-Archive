@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 source "$(dirname "$(readlink -f "$0")")/env.sh"
-sdk=$root/deps/msvc
+sdk=${VICTORY_MSVC:-$root/deps/msvc}
 if [ ! -d "$sdk/VC" ]; then echo "no sdk: run $root/setup.sh sdk"; exit 1; fi
 export CARGO_BUILD_TARGET=x86_64-pc-windows-msvc
 export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$root/target}

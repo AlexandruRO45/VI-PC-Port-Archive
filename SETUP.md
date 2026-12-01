@@ -17,28 +17,59 @@ never stated in the README; it happens implicitly inside `env.sh`.
 ## Nix (any distro, including NixOS)
 
 `flake.nix` provides every build and run dependency: Rust 1.98.1 with the MSVC
-target, MinGW-w64 with winpthreads, clang-cl/lld-link/llvm-lib, Meson/Mako,
-the Mesa libraries, a vanilla 64-bit Wine 11.x with Vulkan, and vulkaninfo. It
-wraps the repo's own scripts, which still do the fetching and building, in
-`deps/` and `local/` as usual. Run it from inside the checkout:
+target, MinGW-w64, clang-cl/lld-link/llvm-lib, Meson, a vanilla 64-bit Wine
+11.x with Vulkan, and vulkaninfo. It also builds what `setup.sh` would put in
+`deps/` into the Nix store, pinned and cached:
+
+| Package (`nix build .#…`) | Replaces setup step | What it is |
+|---|---|---|
+| `msvc` | `sdk` | MSVC CRT + Windows SDK (nixpkgs' `windows.sdk`, xwin with a pinned manifest) |
+| `win-dlls` | `dlls` | DXC, DXVK's `dxgi.dll`, `d3dcompiler_47.dll` |
+| `radv` | `mesa` | Mesa 26.3.1 RADV only, with `patches/mesa.patch` |
+| `vkd3d-proton` | `vkd3d` | vkd3d-proton cross-built with MinGW, with `patches/vkd3d*.patch` |
+| `wineserver` | `wine` | the flake Wine's wineserver with `patches/wine.patch` |
+| `fsr4` | `fsr4` (downloads) | the FSR4 DLLs; `amdxc64.dll` still comes from a Proton install |
+
+The scripts find these through `VICTORY_*` variables the flake sets. Without
+them they use `deps/` as before. Editing a file in `patches/` rebuilds only
+that package. Run it from inside the checkout:
 
 ```sh
-git add flake.nix                  # flakes only see tracked files
+git add flake.nix nix              # flakes only see tracked files
 echo 'GAME=/path/to/your/dump' > run.conf
-nix run .#victory -- setup         # = ./setup.sh with everything on PATH
+nix run .#victory -- setup         # creates the prefix and builds victory.exe
 nix run .#victory -- check         # is the patched RADV what gets loaded?
 nix run .#victory -- shaders
 nix run .#victory -- play VICTORY_OUTPUT=2560x1440
 nix develop                        # a shell with the same environment
 ```
 
+Using the flake accepts Microsoft's license terms for the MSVC/Windows SDK
+(<https://www.visualstudio.com/license-terms/mt644918/>). Don't push the `msvc`
+store path to a public binary cache: it may not be redistributed.
+
+After switching from a plain `./setup.sh` install, only `deps/.nix-gcroot`
+(keeps the store builds from being garbage-collected) and `deps/fsr4` (if you
+use FSR4) are still used. Delete everything else in `deps/`, for example:
+
+```sh
+find deps -mindepth 1 -maxdepth 1 ! -name .nix-gcroot ! -name fsr4 -exec rm -rf {} +
+```
+
+To work on a patch, switch that package to dev mode. It checks out the patched
+source into `deps/<name>` and builds it there incrementally, and the scripts
+use that build instead of the store's:
+
+```sh
+nix run .#victory -- dev mesa      # also vkd3d, wine; run again after each edit
+nix run .#victory -- patch mesa    # save your edits to patches/mesa.patch
+nix run .#victory -- dev off mesa  # back to the store build; deletes deps/mesa
+```
+
 Under the flake, the Wine is the flake's own (`USE_SYSTEM_WINE=1`) unless you
 set `PROTON=`. Steam's Proton builds don't run outside `steam-run` on NixOS.
-After a `nix flake update`, the patched RADV and wineserver are discarded,
-because they link against the old store paths. Rebuild them with
-`nix run .#victory -- setup mesa wine`. Host-only parts are still needed from
-your system: a systemd user session (`systemd-run --user`) and unprivileged
-user namespaces (`unshare -rnm`).
+Host-only parts are still needed from your system: a systemd user session
+(`systemd-run --user`) and unprivileged user namespaces (`unshare -rnm`).
 
 ## 1. How the custom Mesa is loaded (the short version)
 
@@ -282,7 +313,8 @@ Deleting `deps/mesa/build` is required. Meson caches the old `--prefix`, and a
 plain rerun would write the old absolute path into the manifest again.
 
 Editing the driver: change files under `deps/mesa`, run `./setup.sh mesa`
-(incremental), and save the result with `tools/patch.sh mesa`.
+(incremental), and save the result with `tools/patch.sh mesa`. Under the
+flake, use `nix run .#victory -- dev mesa` instead (see the Nix section).
 
 ## 8. Troubleshooting
 
