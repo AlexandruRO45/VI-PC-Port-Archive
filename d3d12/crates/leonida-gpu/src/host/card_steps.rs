@@ -188,6 +188,8 @@ const MOST: usize = 12288;
 /// them.
 #[derive(Clone)]
 pub(super) enum FillTo {
+    /// The first descriptor stays in the step until a second descriptor needs the same bytes.
+    One((usize, u32)),
     /// The descriptor slots that show the fill's memory, and nothing else
     /// does (title heap, slot): they are made to show our buffer instead.
     /// More than one when the list asked for the same bytes again
@@ -195,6 +197,17 @@ pub(super) enum FillTo {
     Slots(Vec<(usize, u32)>),
     /// A buffer the card can write, filled from its beginning.
     Buffer(ID3D12Resource),
+}
+
+impl FillTo {
+    pub(super) fn add_slot(&mut self, slot: (usize, u32)) -> bool {
+        match self {
+            Self::One(first) => *self = Self::Slots(vec![*first, slot]),
+            Self::Slots(slots) => slots.push(slot),
+            Self::Buffer(_) => return false,
+        }
+        true
+    }
 }
 
 /// Title memory something in the air writes: the host copy it goes through
@@ -628,6 +641,7 @@ enum To {
 /// buffer between, so the bytes are read once.
 fn fill_tos(to: Option<FillTo>) -> Option<Vec<To>> {
     Some(match to? {
+        FillTo::One((heap, index)) => vec![To::Slot(heap, index)],
         FillTo::Slots(slots) => {
             slots.into_iter().map(|(heap, index)| To::Slot(heap, index)).collect()
         }
@@ -1074,9 +1088,15 @@ impl Host {
                     held.clear();
                     vec![To::Copy(to, dst)]
                 }
-                _ => match fill_tos(fill_to(runs, steps[i])) {
-                    Some(tos) => tos,
-                    None => continue,
+                _ => match fill_to(runs, steps[i]) {
+                    Some(FillTo::One((heap, index))) => {
+                        ops.push(Op { from: (from, src), len, at, level, to: To::Slot(heap, index) });
+                        continue;
+                    }
+                    to => match fill_tos(to) {
+                        Some(tos) => tos,
+                        None => continue,
+                    },
                 },
             };
             for to in tos {
@@ -1276,6 +1296,17 @@ mod tests {
     /// (`LEONIDA_CONSTANTS_ONCE`) A fill several slots show re-points each
     /// of them, not only the first: the others would read scratch memory
     /// nothing filled.
+    #[test]
+    fn a_single_slot_expands_in_order_only_when_its_fill_is_shared() {
+        let mut fill = FillTo::One((3, 14));
+        let Some(first) = fill_tos(Some(fill.clone())) else { panic!("missing first slot") };
+        assert!(matches!(first.as_slice(), [To::Slot(3, 14)]));
+        assert!(fill.add_slot((3, 20)));
+        assert!(fill.add_slot((7, 2)));
+        let Some(tos) = fill_tos(Some(fill)) else { panic!("missing expanded slots") };
+        assert!(matches!(tos.as_slice(), [To::Slot(3, 14), To::Slot(3, 20), To::Slot(7, 2)]));
+    }
+
     #[test]
     fn a_fill_shown_by_several_slots_points_every_one_at_its_bytes() {
         let tos = fill_tos(Some(FillTo::Slots(vec![(7, 1), (7, 2), (9, 1)]))).expect("taken");

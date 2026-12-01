@@ -9638,17 +9638,20 @@ impl HostList {
             let mut deferred = self.deferred();
             let deferred = &mut *deferred;
             if let Some((buffer, gpu, step)) = deferred.constants.get(&key)
-                && let Some(Step::Fill(_, _, _, Some(card_steps::FillTo::Slots(slots)))) =
-                    deferred.copies.get_mut(*step)
+                && let Some(Step::Fill(_, _, _, Some(to))) = deferred.copies.get_mut(*step)
+                && to.add_slot(slot)
             {
-                slots.push(slot);
                 #[cfg(feature = "diagnostics")]
                 count_constants(len, deferred.constants_seen.insert(key));
                 return Some((buffer.clone(), *gpu));
             }
         }
         let (buffer, gpu, dst) = self.scratch_held(len as u64)?;
-        let to = Some(card_steps::FillTo::Slots(vec![slot]));
+        let to = Some(if crate::asked!("LEONIDA_CONSTANT_SLOT_INLINE") {
+            card_steps::FillTo::One(slot)
+        } else {
+            card_steps::FillTo::Slots(vec![slot])
+        });
         let mut deferred = self.deferred();
         deferred.copies.push(Step::Fill(dst as usize, src as usize, len, to));
         #[cfg(feature = "diagnostics")]
@@ -10624,6 +10627,7 @@ mod batch_scratch_tests {
             .copies
             .iter()
             .filter_map(|step| match step {
+                Step::Fill(_, src, len, Some(card_steps::FillTo::One(slot))) => Some((*src, *len, vec![*slot])),
                 Step::Fill(_, src, len, Some(card_steps::FillTo::Slots(slots))) => {
                     Some((*src, *len, slots.clone()))
                 }
