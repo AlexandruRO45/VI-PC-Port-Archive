@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T03:16:24Z",
+  "generated_at": "2026-12-01T03:18:00Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 537,
-    "needing_tests": 208,
-    "ready_to_merge": 34,
-    "llm_cached": 208,
+    "needing_tests": 207,
+    "ready_to_merge": 35,
+    "llm_cached": 207,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -852,7 +852,7 @@
       "author": "throny",
       "base": "main",
       "head_sha": "6597afd4e076419018f4b29d5756c1d64eae00f6",
-      "updated_at": "2026-12-01T03:09:58Z",
+      "updated_at": "2026-12-01T03:16:11Z",
       "goal": false,
       "gpu_targets": [
         "nvidia"
@@ -1701,37 +1701,6 @@
       "red_flags": [
         "Default behavior change: compute-list timings disappear from XCL_GPU_PROFILE and XCL_GPU_TIMES output unless the new env var is set.",
         "The fix is justified by a single NVIDIA driver version and GPU; no reproduction or regression check is included for other vendors or driver "
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3530,
-      "title": "Recompiler: folded wave64 lane primitives (thread hand-out, two-ballot masks, lane reads, v_mbcnt)",
-      "url": "https://github.com/xcl-dev/xcl/pull/3530",
-      "author": "throny",
-      "base": "main",
-      "head_sha": "91bc77189fad61c85d09436efd0706c88b645162",
-      "updated_at": "2026-11-30T17:03:49Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:docs-ci",
-        "area:recompiler"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Confirm no output change for existing programs: exec-cache and own-bit keys now include `bank` (0 by default), and `fold` stays unset. Unit-test the folded thread mapping and EXEC partial-wave masks.",
-      "red_flags": [
-        "Diff is truncated: mbcnt_folded and write_lane_folded bodies and the rest of the 8-file change are not visible for review",
-        "Folded lane recipes derive from GPL-3.0-or-later code (VIctory-NVIDIA) while the header says 'written anew'; provenance needs confirmation",
-        "Thread mapping assumes a 1-D folded host group, relying on an unverified NVIDIA 16x2 tiling claim (#1243)"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -6641,6 +6610,16 @@
       "checked_by": [
         "BBareth",
         "brainhay5"
+      ]
+    },
+    {
+      "number": 3281,
+      "title": "D3D12.X: XCL_PAIR_PAGES=1 caps a texture in a live one's memory to its pages",
+      "url": "https://github.com/xcl-dev/xcl/pull/3281",
+      "head_sha": "ddd5c6ca38d13495dfbe80d49f9f410edd35ad69",
+      "checked_by": [
+        "BBareth",
+        "saintwolf"
       ]
     },
     {
