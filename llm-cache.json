@@ -1244,6 +1244,20 @@
       "test_tier": 1,
       "testing_hint": "Run the two new unit tests, then start a Series S profile against a shared-only cache and confirm the -lockhart manifests are seeded once and Series X is unaffected. Check that an empty Series S manifest is not re-copied"
     },
+    "3128:ee2abf2e43745434a3996cfe70e1ab188bf8e696": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff and summary are truncated mid-sentence (batch-end description and indirect_guard.rs header), so the full behavior cannot be verified fr",
+        "CPU-written job blocks are read by a GPU pass; ordering and lifetime across list resubmission rely on retire_batches/allocator_reset, which ",
+        "Performance figures are cited from another runtime and are not measured here; no local benchmark is included."
+      ],
+      "test_tier": 3,
+      "testing_hint": "With XCL_INDIRECT_GUARD_BATCH=1, confirm ExecuteIndirect draws produce the same output as with the switch off, including re-submitted lists and batch ends at dispatches, DispatchMesh, and Close/Reset."
+    },
     "3146:559bf786ffd0982a76a0975e9f163e94cf2430ba": {
       "gpu_targets": [
         "nvidia",
