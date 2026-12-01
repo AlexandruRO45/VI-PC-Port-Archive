@@ -297,6 +297,19 @@
       "test_tier": 1,
       "testing_hint": "Run the xcl unit tests, including merged_find_serializes_iteration_and_close, and confirm merged FindNext/FindClose return all entries once and that a second close falls through to the original API."
     },
+    "1421:7124a95392e1a6b99db7b3fc5763d1269606c5f3": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "note_copy_scratch_budget logs only once per process via a static flag, so later budget exhaustion events are silent",
+        "New test needs a real D3D12 device and skips without one; the smoke run was on a single AMD GPU, so NVIDIA behavior is unverified"
+      ],
+      "test_tier": 2,
+      "testing_hint": "Verify busy copy scratch is moved to the released list and replaced without exceeding MAX_COPY_SCRATCH, that the budget drops after fence completion, and that the in-place fallback engages when the budget is exhausted."
+    },
     "1448:51f9a05ab846e2a0888295aa58c0b35c2a719ae0": {
       "gpu_targets": [
         "nvidia",
@@ -1376,6 +1389,20 @@
       ],
       "test_tier": 3,
       "testing_hint": "Confirm SV_Coverage appears in OSG1 only when a direct PS writes mrtz channel 2 (uncompressed and compressed), and that a GPU draw with mask 0 and 0xFFFFFFFF matches the HLSL path."
+    },
+    "3282:12a5bb2df9dab3c4ba45201fcfa0dd1ecf22d63e": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated mid-hunk at the end of title_textures.rs (link_src call), so the change cannot be fully reviewed.",
+        "The switch-off path is asserted but not visible in this diff; gpu_owned_page_align is passed to vram::place unconditionally, so the gate mus",
+        "Test expectations in xg.rs are derived from measured proprietary DLL layout values; provenance and redistribution of those constants should "
+      ],
+      "test_tier": 2,
+      "testing_hint": "With XCL_PAIR_PAGES=1, confirm the 1280x720 R9G9B9E5 view at a non-64 KiB-aligned address is not superseded by the next texture and reads non-zero. With the variable unset, placement should match main."
     },
     "3310:cf735734a83ceef280d408d981d64afad0c1499d": {
       "gpu_targets": [],

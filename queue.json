@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T12:50:08Z",
+  "generated_at": "2026-12-01T12:52:10Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 537,
-    "needing_tests": 161,
+    "gate_passing_candidates": 538,
+    "needing_tests": 163,
     "ready_to_merge": 43,
-    "llm_cached": 161,
-    "llm_calls_this_run": 0
+    "llm_cached": 163,
+    "llm_calls_this_run": 2
   },
   "items": [
     {
@@ -332,6 +332,36 @@
         "Stacked on unmerged #1316 with rebased commits; the diff against main is over 800 lines and hard to review in isolation",
         "Compact table size limit (8192 words) is justified by one driver's observed E_OUTOFMEMORY, so it may not generalize across GPUs",
         "Description is truncated mid-sentence and the diff is cut off, so the full translate_as and backend changes could not be reviewed"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1421,
+      "title": "D3D12.X: replace busy copy scratch within budget",
+      "url": "https://github.com/xcl-dev/xcl/pull/1421",
+      "author": "hajduzsolt",
+      "base": "main",
+      "head_sha": "7124a95392e1a6b99db7b3fc5763d1269606c5f3",
+      "updated_at": "2026-12-01T05:41:51Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify busy copy scratch is moved to the released list and replaced without exceeding MAX_COPY_SCRATCH, that the budget drops after fence completion, and that the in-place fallback engages when the budget is exhausted.",
+      "red_flags": [
+        "note_copy_scratch_budget logs only once per process via a static flag, so later budget exhaustion events are silent",
+        "New test needs a real D3D12 device and skips without one; the smoke run was on a single AMD GPU, so NVIDIA behavior is unverified"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -1506,6 +1536,41 @@
         "Diff ends mid-test (gpu_console_list_copies_apply_buffer_delta is cut off), so the test may not compile",
         "Doc comment for close() now sits above clear_uav_slot_usable, leaving close() undocumented",
         "pc_copy_location uses ptr::read to reinterpret raw u64 words as D3D12_TEXTURE_COPY_LOCATION, relying on an unverified layout"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3282,
+      "title": "D3D12.X: XCL_PAIR_PAGES=1 puts a GPU-owned texture on pages at an address its layout allows",
+      "url": "https://github.com/xcl-dev/xcl/pull/3282",
+      "author": "Pipodi",
+      "base": "main",
+      "head_sha": "12a5bb2df9dab3c4ba45201fcfa0dd1ecf22d63e",
+      "updated_at": "2026-12-01T12:48:38Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:hle",
+        "area:memory"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Foniass"
+      ],
+      "disagrees": false,
+      "testing_hint": "With XCL_PAIR_PAGES=1, confirm the 1280x720 R9G9B9E5 view at a non-64 KiB-aligned address is not superseded by the next texture and reads non-zero. With the variable unset, placement should match main.",
+      "red_flags": [
+        "Diff is truncated mid-hunk at the end of title_textures.rs (link_src call), so the change cannot be fully reviewed.",
+        "The switch-off path is asserted but not visible in this diff; gpu_owned_page_align is passed to vram::place unconditionally, so the gate mus",
+        "Test expectations in xg.rs are derived from measured proprietary DLL layout values; provenance and redistribution of those constants should "
       ],
       "triaged_by": "claude-haiku-5-5"
     },
