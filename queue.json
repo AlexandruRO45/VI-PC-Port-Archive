@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T18:21:41Z",
+  "generated_at": "2026-12-01T18:31:21Z",
   "counts": {
     "total_open_scanned": 940,
     "gate_passing_candidates": 504,
-    "needing_tests": 175,
-    "ready_to_merge": 45,
-    "llm_cached": 175,
-    "llm_calls_this_run": 1
+    "needing_tests": 174,
+    "ready_to_merge": 46,
+    "llm_cached": 174,
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -247,6 +247,42 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 1831,
+      "title": "xcl run: add opt-in XCL_TITLE_COMMIT_CAP_MB job memory limit (#1566)",
+      "url": "https://github.com/xcl-dev/xcl/pull/1831",
+      "author": "fixgep",
+      "base": "main",
+      "head_sha": "c760cbb52c49096ab8f0e868e64d03961946dd4d",
+      "updated_at": "2026-12-01T18:29:54Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci",
+        "area:hle",
+        "area:memory"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "fromthemoonx"
+      ],
+      "disagrees": false,
+      "testing_hint": "On native Windows, set XCL_TITLE_COMMIT_CAP_MB to a small value and confirm allocations fail with the cap named in xcl.log and report.json. Under Wine, confirm a warning and an inactive cap. With the variable unset, beha",
+      "red_flags": [
+        "Installs an inline hook on std::alloc::handle_alloc_error; the hook path and the emergency writers may still allocate, which contradicts the",
+        "Diff is truncated mid-test, so the Wine probe, child-process test, and report writer cannot be fully reviewed.",
+        "Changes to vram.rs, real.rs, and sparse.rs touch D3D12 heap OOM paths, which needs regression checks beyond the new cap-off path."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 1752,
       "title": "D3D12.X: a new kind of translation error is logged after the first 40",
       "url": "https://github.com/xcl-dev/xcl/pull/1752",
@@ -441,40 +477,6 @@
         "Axis clamp uses min(2) with additional rates, but D3D12_AXIS_SHADING_RATE encodes 4X as 3, so 4X can become invalid value 2.",
         "Test expects 4x4 to encode as 0xA, which conflicts with the D3D12 axis encoding (1X=0, 2X=1, 4X=3).",
         "VRS probe failure is not cached, so vrs() re-queries CheckFeatureSupport on every call on unsupported hosts."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1831,
-      "title": "xcl run: add opt-in XCL_TITLE_COMMIT_CAP_MB job memory limit (#1566)",
-      "url": "https://github.com/xcl-dev/xcl/pull/1831",
-      "author": "fixgep",
-      "base": "main",
-      "head_sha": "c760cbb52c49096ab8f0e868e64d03961946dd4d",
-      "updated_at": "2026-12-01T18:16:57Z",
-      "goal": true,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:docs-ci",
-        "area:hle",
-        "area:memory"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "On native Windows, set XCL_TITLE_COMMIT_CAP_MB to a small value and confirm allocations fail with the cap named in xcl.log and report.json. Under Wine, confirm a warning and an inactive cap. With the variable unset, beha",
-      "red_flags": [
-        "Installs an inline hook on std::alloc::handle_alloc_error; the hook path and the emergency writers may still allocate, which contradicts the",
-        "Diff is truncated mid-test, so the Wine probe, child-process test, and report writer cannot be fully reviewed.",
-        "Changes to vram.rs, real.rs, and sparse.rs touch D3D12 heap OOM paths, which needs regression checks beyond the new cap-off path."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -3262,36 +3264,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 3249,
-      "title": "D3D12.X: ignore console DCC-only ClearRenderTargetView sentinel",
-      "url": "https://github.com/xcl-dev/xcl/pull/3249",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "6e0a36afda5cdca079b97c01d7a625f31ff497d2",
-      "updated_at": "2026-11-29T14:57:05Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Confirm the new WARP child-process test passes and the RT keeps color [64,128,191,255] after the sentinel call. Then run a D3D12.X smoke test to check that titles issuing the sentinel no longer crash.",
-      "red_flags": [
-        "The early return sits before the stall span, api_cost timing, and XCL_TRACE_FRAME logging, so sentinel calls will no longer appear in traces",
-        "The test uses transmute_copy on COM interface pointers, which risks refcount or ownership errors. Test skips on a missing WARP adapter could"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 3245,
       "title": "HLE/Bink: neutralize skipped movie frame buffers to YUV black",
       "url": "https://github.com/xcl-dev/xcl/pull/3245",
@@ -5671,6 +5643,16 @@
       "head_sha": "dbdc480262a0c12df0e9e0598bb8759fc1f79a08",
       "checked_by": [
         "Pipodi",
+        "saintwolf"
+      ]
+    },
+    {
+      "number": 2127,
+      "title": "Shaders: under Wine, at most 4 DXC compile threads by default",
+      "url": "https://github.com/xcl-dev/xcl/pull/2127",
+      "head_sha": "0e84e7406356f8b7d6d60021a81d014a7c77d06b",
+      "checked_by": [
+        "BBareth",
         "saintwolf"
       ]
     },
