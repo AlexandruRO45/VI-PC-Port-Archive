@@ -7511,6 +7511,18 @@ impl<'a> Lower<'a> {
                 }
             }
         }
+        // AMD's DXIL compiler can fault (an access violation inside the driver while it
+        // makes the pipeline) when a raw buffer's size query and the indexed load after it
+        // share a block: the load starts a block of its own. (From DoubleGhosty/cool_fox
+        // PR 174, by saifzetoney-ui; foxhound#129.)
+        if props.0 & 0xff == 11
+            && use_at.is_some()
+            && inst.write(Reg::S(code + first + 2)).is_some_and(|v| self.read_as_number(v))
+        {
+            let next = self.s.m.new_block();
+            self.s.m.terminate(self.cur, Term::Br(next));
+            self.cur = next;
+        }
         Ok(())
     }
 
