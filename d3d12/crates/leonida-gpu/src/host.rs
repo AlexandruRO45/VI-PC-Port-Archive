@@ -2512,19 +2512,23 @@ fn card_chunks_churn() -> bool {
 
 /// Leonida: whether lists' scratch memory lies in the card's own memory, which the CPU maps and
 /// writes through the bus (`D3D12_HEAP_TYPE_GPU_UPLOAD`, a resizable BAR), instead of upload
-/// memory in the PC's: `LEONIDA_SCRATCH_CARD=1` (it holds some hundreds of MB more of the card's
-/// memory, at most [`SPARE_CARD_MOST`] of them idle), `0` or unset not, `LEONIDA_AB` by turns.
+/// memory in the PC's: on where the card's budget is 9 GiB or more at the first ask and the card
+/// has a GPU upload heap (it holds some hundreds of MB more of the card's memory, at most
+/// [`spare_card_most`] of them idle), `LEONIDA_SCRATCH_CARD=1` or `0` either way, `LEONIDA_AB` by
+/// turns ([`scratch_card_chosen`]).
 ///
-/// Off by default for now ([`scratch_card_chosen`]). It was on where the card's budget is 9 GiB or
-/// more at the first ask and the card has a GPU upload heap, until the card's spare chunks are kept
-/// by size: [`SPARE_CARD`] keeps [`SPARE_CARD_MOST`] in all and gives back an exact size only, so
-/// chunks of other sizes are let go and made again without end. Those releases run in the list
-/// resets on the reaper, which falls behind, and the lists and memory it holds pile up. Measured
-/// (RTX 3090 24 GB with a resizable BAR, standing 600 s, `LEONIDA_AB` on this switch, 23 pairs,
-/// 2026-12-01): the frame's median 64.6 ms with card scratch against 33.3 ms without; 1,158 chunks
-/// made a second against 0; `MakeResident` 35.4 ms a frame against 0.01; the card busy 34.3
-/// against 32.9 ms a frame. What it gave (below) is lost meanwhile; the pool kept by size turns it
-/// back on.
+/// It was off by default for a while (TheGeogeo's f8ad7e245): [`SPARE_CARD`] kept 256 MiB in all,
+/// and every chunk given back past that was let go and made again on the recording threads.
+/// Measured (RTX 3090 24 GB with a resizable BAR, standing 600 s, `LEONIDA_AB` on this switch, 23
+/// pairs, 2026-12-01): the frame's median 64.6 ms with card scratch against 33.3 ms without; 1,158
+/// chunks made a second against 0; `MakeResident` 35.4 ms a frame against 0.01; the card busy 34.3
+/// against 32.9 ms a frame. The spare chunks are now kept up to [`spare_card_most`], those kept
+/// longest let go first, and [`card_chunks_churn`] sends new chunks to the PC's memory where they
+/// are made faster than 100 a second all the same. On an RTX 4060 Ti 16 GB (by turns of 4 s
+/// standing, 2026-12-01): with the old pool on against off the frame's median -1.15 +-0.36 ms (run
+/// d281, 48 chunks a second made, 3.7 ms a frame waited for their residency), with this one -1.87
+/// +-0.30 ms and the card -1.94 +-0.24 (run d282, 19.5 a second, 1.0 ms a frame; the guard never
+/// tripped).
 ///
 /// What lists put there is read by the card at the head of a draw's work: the constant buffers
 /// of tables made afresh (some 23,000 a frame, 9 MB, `port_cbv.rs`), root constant buffers not on

@@ -1536,6 +1536,21 @@ either a rendered one (mean grey difference 0.05 to 0.3 of 255 against its own r
   +-0.49, the card +0.32 +-0.28; three frames ahead against one (`LEONIDA_SUBMIT_FRAMES=3`) +0.60 +-0.46, means
   -0.31 +-0.50, the card -0.06 +-0.28. Here the card is the wall (about 95 % busy): the title learning sooner, or
   running further ahead, has nothing to win. Both off.
+- **Lists' scratch in the card's memory pays here, and its spare chunks are now kept to the card's budget**
+  (`LEONIDA_SCRATCH_CARD`, `LEONIDA_SPARE_CARD_GROW`). Main turned card scratch off by default (TheGeogeo's
+  f8ad7e245, #2819: on an RTX 3090 the card's pool of 256 MiB let go of every chunk given back past it, 1,158 were
+  made a second, 35 ms a frame of `MakeResident`, the frame 64.6 ms against 33.3 without). Here, by turns of 4 s
+  standing on that main (run d281, 103 phases, the old pool): on against off, the frame's median -1.15 +-0.36 ms,
+  means -0.84 +-0.38, the card -1.72 +-0.30, the submitting thread +0.45 +-0.34; 48 chunks a second made in the
+  card's memory (28,800 in 597 s) and 3.7 ms a frame waited for their residency (median of the five-second lines;
+  2.84 at p90 with it on all the time in d275). Some 500 MB of scratch stood in use or spare against the 256 MiB
+  kept. With the spare chunks kept up to a sixteenth of the card's budget (1 GiB at most), those kept longest let
+  go first, and a guard that sends new chunks to the PC's memory past 1,000 made in 10 s (run d282, the same A/B,
+  96 phases): on against off the frame's median -1.87 +-0.30 ms, means -1.61 +-0.40, the card -1.94 +-0.24, the
+  submitting thread +0.10 +-0.32; 19.5 chunks a second made in the card's memory (10,600 in 544 s), 1.0 ms a frame
+  waited for residency (2.96 at p90); the guard never tripped. So card scratch is on again by default where the
+  card's budget is 9 GiB or more. What the guard does on a card like TheGeogeo's is not measured here: past 100
+  chunks a second it puts new chunks in the PC's memory for the rest of the run, which was the default there.
 - **A full driver cache file made every start compile in the game, and the launcher stopped seeing it.** The
   launcher's precompile makes the pipelines in eight processes, which NVIDIA's driver gives one cache file each; the
   first of each series (`...cffeec2.nvph`, the runtime's) had reached the 4 GB "Shader Cache Size" cap, so the
