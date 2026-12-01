@@ -1411,39 +1411,11 @@ fn texture_max_env() -> Option<u64> {
     })
 }
 
-/// Local VRAM usage as a percentage of the budget, cached per 100 ms tick
-/// (`crate::host::moment`) so texture creation bursts do not hammer DXGI.
-#[cfg(windows)]
-fn video_memory_percent() -> u32 {
-    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-    static CACHED: AtomicU64 = AtomicU64::new(0);
-    let tick = (crate::host::moment() & 0xffff_ffff) + 1;
-    let prev = CACHED.load(Relaxed);
-    if (prev >> 8) == tick {
-        return (prev & 0xff) as u32;
-    }
-    let pct = crate::host::host()
-        .and_then(|h| h.video_memory())
-        .map_or(0, |[budget, used, ..]| {
-            if budget > 0 {
-                ((u128::from(used) * 100) / u128::from(budget)).min(255) as u64
-            } else {
-                0
-            }
-        });
-    CACHED.store((tick << 8) | pct, Relaxed);
-    pct as u32
-}
-
-/// Maximum allowed texture side in pixels for the given explicit setting and
-/// VRAM usage percentage (`0` means uncapped).
-fn texture_max_side(explicit: Option<u64>, vram_pct: u32) -> u64 {
-    match explicit {
-        Some(cap) => cap,
-        None if vram_pct >= 98 => 256,
-        None if vram_pct >= 95 => 512,
-        None => 1024,
-    }
+/// Maximum allowed texture side in pixels for the given explicit setting
+/// (`0` means uncapped). Unset means uncapped too: the cap is off unless
+/// asked for, so no card loses detail it has room for.
+fn texture_max_side(explicit: Option<u64>) -> u64 {
+    explicit.unwrap_or(0)
 }
 
 /// Number of top mip levels to skip so neither side of `desc` exceeds `cap`.
@@ -1463,13 +1435,11 @@ fn over_cap_for(desc: &ResourceDesc, cap: u64) -> u32 {
     skip
 }
 
-/// Number of top mip levels to skip for `desc` under the active texture cap
-/// (`VICTORY_TEXTURE_MAX` or the current VRAM budget percentage).
+/// Number of top mip levels to skip for `desc` under the explicit texture
+/// cap (`VICTORY_TEXTURE_MAX`; none when it is unset or `0`).
 #[cfg(windows)]
 fn over_cap(desc: &ResourceDesc) -> u32 {
-    let explicit = texture_max_env();
-    let vram_pct = if explicit.is_some() { 0 } else { video_memory_percent() };
-    over_cap_for(desc, texture_max_side(explicit, vram_pct))
+    over_cap_for(desc, texture_max_side(texture_max_env()))
 }
 
 /// The bytes of title memory a placed texture with the resource description
@@ -5525,15 +5495,12 @@ float4 lit() : SV_Target { return 1.0; }
     }
 
     #[test]
-    fn texture_max_side_follows_vram_budget_and_override() {
-        assert_eq!(texture_max_side(None, 0), 1024);
-        assert_eq!(texture_max_side(None, 94), 1024);
-        assert_eq!(texture_max_side(None, 95), 512);
-        assert_eq!(texture_max_side(None, 97), 512);
-        assert_eq!(texture_max_side(None, 98), 256);
-        assert_eq!(texture_max_side(None, 100), 256);
-        assert_eq!(texture_max_side(Some(0), 99), 0);
-        assert_eq!(texture_max_side(Some(2048), 99), 2048);
+    fn texture_max_side_follows_the_override() {
+        // Unset: uncapped (the cap is only what the switch asks for).
+        assert_eq!(texture_max_side(None), 0);
+        assert_eq!(texture_max_side(Some(0)), 0);
+        assert_eq!(texture_max_side(Some(2048)), 2048);
+        assert_eq!(texture_max_side(Some(512)), 512);
     }
 
     #[test]
