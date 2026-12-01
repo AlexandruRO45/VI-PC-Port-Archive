@@ -16,6 +16,7 @@ then for higher frame rates and a correct picture.
 - [Script options](#script-options)
 - [The portable scripts](#the-portable-scripts)
 - [The in-game overlay](#the-in-game-overlay)
+- [Picture size](#picture-size)
 - [AMD FSR upscaling and frame generation](#amd-fsr-upscaling-and-frame-generation)
 - [Streaming](#streaming)
 - [Graphics memory](#graphics-memory)
@@ -31,7 +32,8 @@ then for higher frame rates and a correct picture.
 
 *As of 2026-11-29.* Measured on one PC: Ryzen 9 9950X3D, 64 GB RAM, Radeon RX 9070 XT
 (16 GB), game on an internal NVMe drive, Series X profile (2560×1440 rendered, 3840×2160
-output), diag build, default settings.
+output through `VICTORY_OUTPUT=3840x2160`; the layer now starts at 640×480, see
+[Picture size](#picture-size)), diag build, default settings.
 
 | | |
 |---|---|
@@ -105,7 +107,8 @@ traced indirect light), no popping objects, the intro movie playing as it should
 4. **Press Translate** (minutes; can be stopped and resumed), **then Warm used.** "Warm
    all" makes every pipeline ever recorded, about an hour the first time.
 
-5. **Press Play.** Defaults: capped at 30 fps, the intro plays, the game's own upscaler.
+5. **Press Play.** Defaults: capped at 30 fps, the intro plays, the game's own upscaler,
+   the picture 640×480 ([Picture size](#picture-size)).
 
 **From the script instead**, with a `diag` build, which logs in detail and is what all
 measurements are made with:
@@ -182,6 +185,7 @@ Useful settings for `-More`:
 | Setting | What it does |
 |---|---|
 | `VICTORY_FRAME_INTERVAL_MS = '0'` | Uncapped (`'16.667'` caps at 60); also live in the menu, which keeps it for later runs |
+| `VICTORY_OUTPUT = '3840x2160'` | The console's 4K picture instead of the default 640×480; `'native'` leaves the title's own setting alone ([Picture size](#picture-size)) |
 | `VICTORY_FRAMEGEN_VERSION = '3'` | Frame generation by FSR 3.1 instead of FSR 4 |
 | `VICTORY_TEXTURES_AT_ONCE = '0'`, `VICTORY_MOVED_LEVELS = '0'`, `VICTORY_SWEEP_FIRST = '0'` | Turn off the fixes of 2026-11-29 (gray textures, late scene data), to compare |
 | `VICTORY_SUBMIT_PREP = '1'` | Experimental: work prepared when the title submits it. No gain measured yet |
@@ -240,6 +244,30 @@ offered. *No cheat has been confirmed to work in a logged run yet (2026-11-28).*
 
 Menu choices are saved in `%LOCALAPPDATA%\revictory\overlay.txt`.
 
+## Picture size
+
+The layer starts the title at **640×480**: the window, the presented picture and the
+display mode the console reports (a 640×480 television at 60 Hz), whatever the title's
+`settings.xml` holds. That is the size the console should have shipped with. It is not
+one of the title's own modes (1280×720 is the smallest), so the layer writes it into the
+title's settings instead of picking it from the title's list.
+
+`VICTORY_OUTPUT` says otherwise:
+
+| Value | Picture |
+|---|---|
+| unset | 640×480; the title's own upscaler renders 2/3 of it (426×320) |
+| `1280x720`, `1664x936`, `1920x1080`, `2560x1440`, `3840x2160` | one of the console's own modes, at the same 2/3 render scale |
+| `native` (`off`, `0`) | whatever the title's `settings.xml` says, unpatched |
+
+The window follows the picture. `VICTORY_BORDERLESS` takes over the screen only for
+pictures of 1280×720 or more, so the 640×480 default stays a window. FSR is unaffected:
+it always runs the console's 4K frontend
+([AMD FSR upscaling](#amd-fsr-upscaling-and-frame-generation)).
+
+Set it in `-More` (`VICTORY_OUTPUT = '3840x2160'`) or in the environment. It is read
+once, at start.
+
 ## AMD FSR upscaling and frame generation
 
 The game's own upscaler is used by default. AMD's PC FidelityFX can replace it, and
@@ -258,6 +286,9 @@ launcher writes to `%LOCALAPPDATA%\revictory\fidelityfx-2.4.0`. To use others, n
 their folder with `VICTORY_FIDELITYFX_DIR` or `fidelityfx_dir` in `victory.toml` (either
 one wins), or put them into a `fidelityfx` folder next to `victory.exe`. The portable
 scripts set the folder in `victory-settings.cmd`.
+
+FSR always runs the console's 4K frontend: `VICTORY_OUTPUT` does not apply to an FSR
+start, which is 3840×2160 out whatever the layer's default picture is.
 
 **Choose a profile** in the launcher, or with the script:
 

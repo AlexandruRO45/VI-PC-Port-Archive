@@ -2,6 +2,8 @@
 rem Starts the game through VIctory with the settings of scripts\play.ps1 -Fast -Stream.
 rem Put victory.exe and the victory-*.cmd files in the game's folder (next to
 rem game_scarlett_master.exe) and run this. A log is written to victory-logs\.
+rem The picture is 640x480 by default; set VICTORY_OUTPUT to one of the title's
+rem modes (3840x2160 and so on) or native for the title's own setting.
 rem   victory-play.cmd raytracing    also turns the title's ray tracing on (slower)
 rem   victory-play.cmd fsr3          AMD's PC upscaler, FSR 3.1, in place of the title's own
 rem                                  (3840x2160 out; add balanced or performance for less in

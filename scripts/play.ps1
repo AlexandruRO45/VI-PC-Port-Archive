@@ -1,6 +1,8 @@
 # Starts the title with the settings this fork is played with (README.md, "How to run it").
 #   scripts\play.ps1 -Exe <path of your own copy's executable>
 # The frame rate is capped at 30 (VICTORY_FRAME_INTERVAL_MS=33.333; 0 uncaps); intro movies play (-SkipIntro / VICTORY_SKIP_BINK=intro skips the starting intro only).
+# The picture is 640x480 by default; VICTORY_OUTPUT takes one of the title's modes (1280x720, 1664x936, 1920x1080,
+# 2560x1440, 3840x2160) or 'native' (README.md, "Picture size"). An FSR run is 3840x2160 out regardless.
 # -Fast, -Stream and -SoftPages (below) are on by default; -NoFast, -NoStream and -NoSoftPages leave one
 # out (-NoSoftPages: the streaming path of 2026-11-27 11:55), and -Safe leaves out all three unless named.
 # -Safe         without the newer, faster ways (the first thing to try when something is wrong)
@@ -125,7 +127,7 @@
 #               translator change, so the processes do not each translate the shaders they need.
 # -More         other settings: -More @{VICTORY_PANEL='1'}
 # -Console      series-x (the default) or series-s: the console model the title sees. It picks its
-#               resolution and memory budgets by it.
+#               memory budgets, and its resolution unless VICTORY_OUTPUT says otherwise, by it.
 # -Victory      another victory.exe to run with these same settings (an older build, to compare)
 # Run it from a normal window, not as administrator: the driver then keeps its shader cache elsewhere.
 param(

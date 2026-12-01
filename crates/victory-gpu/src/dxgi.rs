@@ -229,27 +229,35 @@ const _: () = assert!(size_of::<Mode>() == 32);
 
 /// The size of the display the console reports: `VICTORY_DISPLAY_MODE=WxH`
 /// if set (as a console reports the television it is plugged into: a
-/// Series X on a 1080p set lists a 1080p mode), else 3840x2160.
+/// Series X on a 1080p set lists a 1080p mode), else 640x480 — the layer's
+/// default output size, a 640x480 television at 60 Hz, as intended.
 /// shortcut: not yet the host display's own size by default; make it so
 /// once a title is seen to render for the mode it is given.
 fn display_size() -> (u32, u32) {
     static SIZE: std::sync::OnceLock<(u32, u32)> = std::sync::OnceLock::new();
     *SIZE.get_or_init(|| {
-        let asked = std::env::var("VICTORY_DISPLAY_MODE").ok().and_then(|v| {
-            let (w, h) = v.trim().split_once(['x', 'X'])?;
-            Some((w.trim().parse::<u32>().ok()?, h.trim().parse::<u32>().ok()?))
-        });
-        let size = match asked {
-            Some((w, h)) if (640..=7680).contains(&w) && (360..=4320).contains(&h) => (w, h),
-            _ => (3840, 2160),
-        };
+        let size = display_mode(std::env::var("VICTORY_DISPLAY_MODE").ok().as_deref());
         tracing::info!(width = size.0, height = size.1, "display mode reported to the title");
         size
     })
 }
 
-/// The console's mode list: one 4K mode at 60 Hz (the title looks
-/// for a 120 Hz one to allow 120 Hz frame intervals).
+/// [`display_size`] for a `VICTORY_DISPLAY_MODE` setting (`None`: unset):
+/// the default 640x480, or the setting when it is a plausible size.
+fn display_mode(spec: Option<&str>) -> (u32, u32) {
+    let asked = spec.and_then(|v| {
+        let (w, h) = v.trim().split_once(['x', 'X'])?;
+        Some((w.trim().parse::<u32>().ok()?, h.trim().parse::<u32>().ok()?))
+    });
+    match asked {
+        Some((w, h)) if (640..=7680).contains(&w) && (360..=4320).contains(&h) => (w, h),
+        _ => (640, 480),
+    }
+}
+
+/// The console's mode list: one mode at 60 Hz, the reported display's size
+/// (640x480 by default); the title looks for a 120 Hz mode to allow 120 Hz
+/// frame intervals.
 /// shortcut: fixed mode, not the host display's; report the host's rates if
 /// a title paces by them.
 extern "system" fn modes(
@@ -304,6 +312,15 @@ mod tests {
     type Get = extern "system" fn(This, *mut This) -> HRESULT;
     type Indexed = extern "system" fn(This, u32, *mut This) -> HRESULT;
     type Describe = extern "system" fn(This, *mut AdapterDescription) -> HRESULT;
+
+    #[test]
+    fn the_display_is_640x480_unless_asked_otherwise() {
+        assert_eq!(display_mode(None), (640, 480));
+        assert_eq!(display_mode(Some(" 3840X2160 ")), (3840, 2160));
+        assert_eq!(display_mode(Some("1280x720")), (1280, 720));
+        assert_eq!(display_mode(Some("bad")), (640, 480));
+        assert_eq!(display_mode(Some("100x100")), (640, 480));
+    }
 
     /// Minecraft's startup: device → DXGI device (newest first) → adapter →
     /// description, factory, first output.

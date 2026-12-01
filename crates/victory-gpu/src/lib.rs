@@ -159,7 +159,8 @@ pub fn frame_phase() -> u32 {
 /// without a frame (`victory_hle::modules::lifecycle`), and the picture is
 /// shown at its own size in the middle of it, black around it, where it fits
 /// (3840x2160 on a 5120x2160 screen: 640 black columns each side); where it
-/// does not, it is scaled to the window as without the switch.
+/// does not, it is scaled to the window as without the switch. A picture
+/// smaller than 1280x720 (the layer's 640x480 default) stays a window.
 pub fn borderless() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| switch::on("VICTORY_BORDERLESS"))

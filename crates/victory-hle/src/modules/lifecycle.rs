@@ -149,8 +149,8 @@ pub extern "system" fn CreateWindowExA(
     hwnd
 }
 
-/// A console title sizes its window to its render target (
-/// the title: 3840x2160 on a Series X), which can exceed the host's screen.
+/// A console title sizes its window to its render target (640x480 by
+/// default, 3840x2160 on a Series X), which can exceed the host's screen.
 /// A top-level window larger than the work area is shrunk to fit, keeping
 /// its proportions, and centred; what it shows is scaled to it (the swap
 /// chain stretches). `VICTORY_WINDOW_MAX=WIDTHxHEIGHT` applies a smaller
@@ -186,7 +186,8 @@ fn fit(parent: HWND, x: i32, y: i32, width: i32, height: i32) -> (i32, i32, i32,
 
 /// Whether a window the title makes becomes borderless over the primary
 /// screen (`VICTORY_BORDERLESS=1`, [`victory_gpu::borderless`]): a top-level
-/// one of at least 1280x720, the size of its pictures (3840x2160).
+/// one of at least 1280x720, the size of its pictures on the console
+/// (3840x2160). The layer's 640x480 default stays a window.
 fn borderless_window(parent: HWND, width: i32, height: i32) -> bool {
     victory_gpu::borderless() && is_picture_window(parent, width, height)
 }

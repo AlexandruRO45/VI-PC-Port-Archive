@@ -79,6 +79,8 @@ fn use_fsr(
     }
     // SAFETY: Windows supports setting the environment across threads.
     // No title code has run or queried DXGI yet.
+    // The PC upscaler's frontend is the console's 4K one whatever the
+    // default output is (VICTORY_OUTPUT does not reach an FSR run).
     unsafe { std::env::set_var("VICTORY_DISPLAY_MODE", "3840x2160") };
     cfg.cache_subdir(&format!("images/fsr-{}-4k-sdr", preset.name()))
 }
@@ -375,8 +377,9 @@ pub fn run(
         // hook is a function of ours of that signature that does not unwind.
         unsafe { victory_loader::queue_hook::apply_asked(image.base(), size, hook as usize) };
     }
-    // The output size and render scale (VICTORY_OUTPUT, VICTORY_RENDER_SCALE,
-    // VICTORY_UPSCALER; each off without it).
+    // The output size (640x480 unless VICTORY_OUTPUT says otherwise), the
+    // render scale and the upscaler (the last two off without them). An FSR
+    // run above is the exception: its 4K frontend sets its own.
     #[cfg(windows)]
     if execute && fsr.is_none() {
         let size = image.info().size_of_image as usize;

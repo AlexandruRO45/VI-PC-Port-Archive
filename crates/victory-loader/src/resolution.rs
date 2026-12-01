@@ -1,8 +1,9 @@
 //! The title's output size and render scale (`VICTORY_OUTPUT`,
-//! `VICTORY_RENDER_SCALE`, `VICTORY_FFX_SCALE`, `VICTORY_UPSCALER`; each off
-//! without it): places
+//! `VICTORY_RENDER_SCALE`, `VICTORY_FFX_SCALE`, `VICTORY_UPSCALER`): places
 //! in the title's code changed at load, each compared byte for byte first
 //! and left alone, said so, if it differs (another build of the title).
+//! The output size is 640x480 unless `VICTORY_OUTPUT` says otherwise; the
+//! other three are off without their switch.
 //!
 //! What the title does (game_scarlett_master.exe 1.0.2.1, image offsets):
 //!
@@ -17,6 +18,9 @@
 //!   list it matches against is its own (+0x5a38910: 1280x720, 1664x936,
 //!   1920x1080, 2560x1440, 3840x2160 at 60 Hz, table +0x615c0c0), not the
 //!   DXGI output's, which is why `VICTORY_DISPLAY_MODE` changes nothing.
+//!   The layer asks for 640x480 there unless `VICTORY_OUTPUT` names one of
+//!   the title's modes or `native`: 640x480 is no mode of the title's, so
+//!   the block is patched to take it directly, whatever the settings hold.
 //!   Here that block becomes: write the size asked for into the settings
 //!   (+0x204/+0x208), then the title's own else-path (screen size set,
 //!   +0xd8c3a0 if the height changed). Everything that reads the settings
@@ -40,18 +44,46 @@
 
 use crate::frame_rate::Patched;
 
-/// Sizes the title has a display mode for (its own list, +0x615c0c0).
-pub const MODES: [(u32, u32); 5] = [(1280, 720), (1664, 936), (1920, 1080), (2560, 1440), (3840, 2160)];
+/// Sizes the title has a display mode for (its own list, +0x615c0c0), and
+/// the layer's own default.
+pub const MODES: [(u32, u32); 6] = [(640, 480), (1280, 720), (1664, 936), (1920, 1080), (2560, 1440), (3840, 2160)];
 
-/// `VICTORY_OUTPUT=<w>x<h>`: one of [`MODES`]. `None` if unset or not one
-/// (said why).
+/// The output size when `VICTORY_OUTPUT` is unset: 640x480, the size the
+/// console should have shipped with.
+pub const DEFAULT_OUTPUT: (u32, u32) = (640, 480);
+
+/// `VICTORY_OUTPUT=<w>x<h>`: one of [`MODES`]; unset, [`DEFAULT_OUTPUT`];
+/// `native` (or `off`, `0`): none, the title's own setting left as it is.
+/// `None` for an unknown value too (said why).
 pub fn asked_output() -> Option<(u32, u32)> {
-    let spec = std::env::var("VICTORY_OUTPUT").ok()?;
-    let size = parse_output(&spec);
-    if size.is_none() {
-        eprintln!("VIctory: VICTORY_OUTPUT={spec}: expected one of the title's modes: 1920x1080, 2560x1440, 1280x720, 1664x936, 3840x2160");
+    let spec = std::env::var("VICTORY_OUTPUT").ok();
+    let size = output_size(spec.as_deref());
+    if let Some(spec) = spec.as_deref()
+        && size.is_none()
+        && !is_native(spec)
+    {
+        eprintln!(
+            "VIctory: VICTORY_OUTPUT={spec}: expected 640x480, 1280x720, 1664x936, 1920x1080, 2560x1440, 3840x2160, or native"
+        );
     }
     size
+}
+
+/// [`asked_output`]'s decision for a setting (`None`: unset): the default,
+/// one of [`MODES`], or none for `native`/`off`/`0`. An unknown value gives
+/// none.
+fn output_size(spec: Option<&str>) -> Option<(u32, u32)> {
+    match spec {
+        None => Some(DEFAULT_OUTPUT),
+        Some(spec) if is_native(spec) => None,
+        Some(spec) => parse_output(spec),
+    }
+}
+
+/// Whether `VICTORY_OUTPUT` asks to leave the output size alone.
+fn is_native(spec: &str) -> bool {
+    let spec = spec.trim();
+    spec.eq_ignore_ascii_case("native") || spec.eq_ignore_ascii_case("off") || spec == "0"
 }
 
 pub fn parse_output(spec: &str) -> Option<(u32, u32)> {
@@ -289,8 +321,9 @@ pub unsafe fn write(base: usize, size: usize, site: &Site, code: &[u8]) -> Patch
     Patched::Done
 }
 
-/// Applies what the switches ask for; a line each in the log and on
-/// standard output.
+/// Applies the output size (640x480 unless `VICTORY_OUTPUT` asks for
+/// another) and what the other switches ask for; a line each in the log and
+/// on standard output.
 ///
 /// # Safety
 /// The image of `size` bytes at `base` stays mapped and no thread runs its
@@ -332,6 +365,14 @@ mod tests {
 
     #[test]
     fn switches_parse() {
+        // Unset: the layer's 640x480, not the title's 4K.
+        assert_eq!(output_size(None), Some((640, 480)));
+        assert_eq!(output_size(Some("640x480")), Some((640, 480)));
+        assert_eq!(output_size(Some(" 3840X2160 ")), Some((3840, 2160)));
+        assert_eq!(output_size(Some("native")), None);
+        assert_eq!(output_size(Some("OFF")), None);
+        assert_eq!(output_size(Some("0")), None);
+        assert_eq!(output_size(Some("1600x900")), None);
         assert_eq!(parse_output("1920x1080"), Some((1920, 1080)));
         assert_eq!(parse_output(" 2560X1440 "), Some((2560, 1440)));
         assert_eq!(parse_output("1600x900"), None);
@@ -382,6 +423,11 @@ mod tests {
         assert_eq!(c[48], 0xeb);
         assert_eq!(50 + c[49] as usize, 61, "jmp lands at the end");
         assert!(c[50..].iter().all(|&x| x == 0xcc));
+        // The layer's default too, same block.
+        let d = output_code(640, 480);
+        assert_eq!(d.len(), OUTPUT.bytes.len());
+        assert_eq!(d[1..5], 640u32.to_le_bytes());
+        assert_eq!(d[12..16], 480u32.to_le_bytes());
     }
 
     #[test]
