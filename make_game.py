@@ -1072,7 +1072,7 @@ def preflight(stages: list, work: str, wav: bool = False, runtime_build: str | N
     if "shaders" in stages:
         mc = mc_command()[0]
         if not (os.path.isfile(mc) or shutil.which(mc)):
-            missing.append("llvm-mc (LLVM 21+ with the AMDGPU target). " + mc_install_hint().replace("\n", " ")
+            missing.append("llvm-mc (LLVM 23+ with the AMDGPU target). " + mc_install_hint().replace("\n", " ")
                            + " (docs/design.md)." + appdata_hint(mc))
         for t in ("spirv-as", "spirv-val"):
             if not shutil.which(t):
@@ -2013,10 +2013,12 @@ def exe_shaders(game: str, work: str, mc_signature: str, jobs: int = 1, emulate:
 WAVE64_MODES = ("auto", "on", "off")
 
 # The translator's fallback flags make_game.py can forward, and the argparse attribute each one reads.
-FALLBACK_FLAGS = (("--no-float-controls", "no_float_controls"), ("--bary-fallback", "bary_fallback"),
+FALLBACK_FLAGS = (("--no-float-controls", "no_float_controls"), ("--no-ftz32", "no_ftz32"),
+                  ("--bary-fallback", "bary_fallback"),
                   ("--texel-offset-fallback", "texel_offset_fallback"), ("--mesh-compute", "mesh_compute"),
                   ("--f16-interp-fallback", "f16_interp_fallback"), ("--pc-tail-ubo", "pc_tail_ubo"),
-                  ("--compact-spirv", "compact_spirv"), ("--mesh-serial-waves", "mesh_serial_waves"))
+                  ("--compact-spirv", "compact_spirv"), ("--integer-dot-fallback", "integer_dot_fallback"),
+                  ("--mesh-serial-waves", "mesh_serial_waves"), ("--explicit-lod-bias", "explicit_lod_bias"))
 
 
 def fallback_flags(a) -> tuple[str, ...]:
@@ -2167,6 +2169,19 @@ def runtime_gpu_info() -> dict:
         return {}
 
 
+def runtime_gpu_explicit_lod_bias():
+    """explicit_lod_bias as tools/vk_subgroup_info.py --lod-bias measures it on the GPU the runtime would use (one
+    compute dispatch): True where the sampler drops mipLodBias (MoltenVK on an Apple M3, not on an M5 Pro), False
+    where it applies it, None when it can't tell."""
+    try:
+        r = subprocess.run([sys.executable, "-I", os.path.join(TOOLS, "vk_subgroup_info.py"), "--lod-bias"],
+                           capture_output=True, text=True, timeout=60)
+        v = json.loads(r.stdout.strip().splitlines()[-1]).get("explicit_lod_bias")
+        return None if v is None else bool(v)
+    except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+        return None
+
+
 def runtime_gpu_per_vertex():
     """per_vertex_inputs as tools/vk_subgroup_info.py answers for the GPU the runtime would use: False where the
     driver can't compile PerVertexKHR (MoltenVK) or lacks fragmentShaderBarycentric, None when it can't tell."""
@@ -2177,6 +2192,20 @@ def runtime_gpu_per_vertex():
         return None if v is None else bool(v)
     except (OSError, ValueError, IndexError, subprocess.SubprocessError):
         return None
+
+
+def runtime_gpu_integer_dot_product():
+    """shaderIntegerDotProduct as tools/vk_subgroup_info.py answers for the GPU the runtime would use (required by
+    Vulkan 1.3, so False only on a Vulkan 1.2 device such as MoltenVK's), or None when it can't be told."""
+    v = runtime_gpu_info().get("integer_dot_product")
+    return v if isinstance(v, bool) else None
+
+
+def runtime_gpu_denorm_ftz_f32():
+    """shaderDenormFlushToZeroFloat32 as tools/vk_subgroup_info.py answers for the GPU the runtime would use (False on
+    drivers such as NVIDIA Vulkan that do not advertise DenormFlushToZero 32), or None when it can't be told."""
+    v = runtime_gpu_info().get("denorm_flush_to_zero_f32")
+    return v if isinstance(v, bool) else None
 
 
 def runtime_gpu_barycentric_fallback():
@@ -2223,7 +2252,7 @@ def runtime_gpu_max_push_constants():
 
 
 # Source and data files that produce the translated modules, metadata, partner stubs and native PSO catalog.
-TRANSLATION_SOURCES = ("rdna2spirv.py", "shader_ir.py", "cfg_structure.py", "file_mode.py", "fssm_header.py", "lane_masks.py", "wave64_halves.py",
+TRANSLATION_SOURCES = ("rdna2spirv.py", "descriptor_sources.py", "heap_index_census.py", "shader_ir.py", "cfg_structure.py", "file_mode.py", "fssm_header.py", "lane_masks.py", "wave64_halves.py",
                        "wave64_emulate_opt.py", "spirv_loop_guard.py", "shader_meta.py", "spirv_stubs.py", "spirv_asm.py", "spirv_asm_tables.py",
                        "spirv_opt.py", "report_paths.py", "replace_retry.py", "fssm_unpack.py", "shader_stage_manifest.py",
                        "rdna2_decode.py", "rdna2_isa_tables.py", "gfx10_formats.json",
@@ -2764,7 +2793,9 @@ def assets(game: str, work: str, wav: bool, jobs: int, dump_jobs: int | None = N
     if need_ogg:
         # Lossless: the banks' Opus packets repackaged as standard Ogg Opus files (PCM streams as .wav)
         log("assets: audio streams -> Ogg Opus")
-        py("awc_opus.py", os.path.join(out, "audio", "awc"), ogg, "--jobs", str(jobs))
+        # A stopped run leaves most of the Ogg files written but no marker, so a restarted stage would repack every
+        # bank from the beginning; --skip-existing makes that restart pick up where it stopped.
+        py("awc_opus.py", os.path.join(out, "audio", "awc"), ogg, "--jobs", str(jobs), "--skip-existing")
         mark(ogg_done, "awc_opus.py")
         progress.tick(force=True)
     if need_wav:
@@ -2946,12 +2977,9 @@ def install_runtime(game: str, out: str, artifacts: list, work: str | None = Non
     it published (publish(): all files or none). A failure while copying (disk full, an interrupt) or while
     publishing (a destination file held open) leaves the previous install untouched and no staging folder behind,
     instead of a new gta6rt.exe next to an old gta6rt_tls_host.dll. The one exception is a rollback that is itself
-    blocked (IncompleteRollback): the staging folder, which then holds the old files, is kept for recovery."""
+    blocked (IncompleteRollback): the staging folder, which then holds the old files, is kept for recovery until a
+    later install succeeds."""
     os.makedirs(out, exist_ok=True)
-    # A run that kept its staging folder (IncompleteRollback), or that could not delete the old gta6rt.exe it moved
-    # there because the game was still running, leaves one behind.
-    for stale in glob.glob(os.path.join(glob.escape(out), ".runtime-staging-*")):
-        shutil.rmtree(stale, ignore_errors=True)
     stage = tempfile.mkdtemp(prefix=".runtime-staging-", dir=out)
     try:
         staged = []
@@ -2987,6 +3015,11 @@ def install_runtime(game: str, out: str, artifacts: list, work: str | None = Non
         shutil.rmtree(stage, ignore_errors=True)
         raise
     shutil.rmtree(stage, ignore_errors=True)
+    # Only now: a folder kept by an earlier IncompleteRollback holds the only copies of the previous runtime files,
+    # so a retry that fails must leave it in place (the previous attempt deleted it before starting). A run that
+    # could not delete the old gta6rt.exe it moved there, because the game was still running, leaves one too.
+    for stale in glob.glob(os.path.join(glob.escape(out), ".runtime-staging-*")):
+        shutil.rmtree(stale, ignore_errors=True)
 
 
 class IncompleteRollback(OSError):
@@ -3101,6 +3134,19 @@ def runtime(game: str, out: str, v: dict, runtime_build: str | None = None, jobs
             f"  & {ps_literal(start)} --dry-run {ps_literal(image)}")
     else:
         log(f"runtime: built. Inspect the game's imports with Wine:\n  {shlex.join([start, '--dry-run'])}")
+
+
+def prompt_glyphs(game: str, pc_glyphs: str | None = None) -> None:
+    """Builds the keyboard-and-mouse and PlayStation button prompt movies the D3D12 runtime serves
+    (docs/prompt_glyphs.md) into d3d12/target, where leonida.exe looks for them: the built-in key caps or the
+    player's own pictures (--pc-glyphs), over the title's movie in <game>/data.rpf. A movie the player made is left
+    alone, one this step made is rebuilt only when its inputs change, and nothing is printed when there is nothing
+    to do. Never fails the build: the title then shows its Xbox glyphs."""
+    try:
+        import prompt_glyph_movies
+        prompt_glyph_movies.build_movies(game, pc_pictures=pc_glyphs, log=log)
+    except Exception as e:  # noqa: BLE001 (button prompts are not worth stopping a build for)
+        log(f"prompt glyphs: not built ({e}); the title shows its Xbox glyphs")
 
 
 def nonempty_path(text: str) -> str:
@@ -3458,7 +3504,8 @@ def _invoke_stage(name: str, fn) -> None:
 
 def run_build_stages(stages: list, *, game: str, work: str, out: str, v: dict, wav: bool, jobs: int,
                      runtime_build: str | None, emulate: bool, keep_emulated: bool,
-                     fallbacks: tuple[str, ...], overlap: bool = True, sdl3: bool = True) -> None:
+                     fallbacks: tuple[str, ...], overlap: bool = True, sdl3: bool = True,
+                     pc_glyphs: str | None = None) -> None:
     """Run build stages after check. With overlap=True (default), shaders/assets/runtime share the machine and
     pipelines starts once shaders (and a selected runtime rebuild) are ready. With overlap=False, stages run in order."""
     split = shader_asset_jobs(stages, jobs, overlap)
@@ -3472,6 +3519,7 @@ def run_build_stages(stages: list, *, game: str, work: str, out: str, v: dict, w
         assets(game, work, wav, jobs, dump_jobs=dump_jobs)
 
     def fn_runtime():
+        prompt_glyphs(game, pc_glyphs)
         runtime(game, out, v, runtime_build, jobs, work=work, sdl3=sdl3)
 
     def fn_pipelines():
@@ -3595,6 +3643,10 @@ def main() -> int:
     ap.add_argument("--no-sdl3", action="store_true",
                     help="on Windows, build the runtime without downloading SDL3: no GameInput shim, so no controller, "
                          "keyboard or mouse input unless SDL3 is installed (docs/gameinput.md)")
+    ap.add_argument("--pc-glyphs", metavar="DIR", type=nonempty_path,
+                    help="the runtime stage builds the keyboard-and-mouse prompt movie for the D3D12 runtime from "
+                         "these pictures of yours (one *Main_Button_<N>.png per N, docs/prompt_glyphs.md) instead "
+                         "of the built-in key caps")
     ap.add_argument("--runtime-build", metavar="DIR", type=nonempty_path,
                     help="a Windows build of runtime/ (gta6rt.exe and gta6rt_tls_host.dll) for the runtime stage "
                          "instead of building it (off Windows: instead of the clang-cl + xwin cross-build); "
@@ -3609,9 +3661,10 @@ def main() -> int:
     ap.add_argument("--compact-spirv", action="store_true",
                     help="run the translator's compact binary pass on all shader libraries (requires spirv-opt)")
     ap.add_argument("--no-float-controls", action="store_true",
-                    help="translate without SignedZeroInfNanPreserve and DenormPreserve (Depends on: #664), for "
-                         "devices whose vk_pipeline_check skips a shader without "
-                         "shaderSignedZeroInfNanPreserveFloat32 or shaderDenormPreserveFloat16")
+                    help="translate without SignedZeroInfNanPreserve, DenormPreserve and DenormFlushToZero (Depends on: "
+                         "#664), for devices whose vk_pipeline_check skips a shader without float-control properties")
+    ap.add_argument("--no-ftz32", action="store_true",
+                    help="translate without DenormFlushToZero 32 (keep software f32 denormal flushes, e.g. llvmpipe)")
     ap.add_argument("--bary-fallback", action="store_true",
                     help="translate raw barycentric reads from an interpolated vec3 input (with a pass-through "
                          "geometry shader the runtime draws), for devices without "
@@ -3619,6 +3672,9 @@ def main() -> int:
     ap.add_argument("--texel-offset-fallback", action="store_true",
                     help="fold the run-time texel offset of image_sample*_o into the coordinate, for devices "
                          "without VK_KHR_maintenance8")
+    ap.add_argument("--explicit-lod-bias", action="store_true",
+                    help="apply the S# LOD bias in the shaders, for a driver whose sampler drops it; on by itself "
+                         "where tools/vk_subgroup_info.py --lod-bias measures that (MoltenVK on an Apple M3, not an M5 Pro)")
     ap.add_argument("--f16-interp-fallback", action="store_true",
                     help="16-bit interpolation from decoded halves the vertex/mesh shader exports instead of "
                          "PerVertexKHR inputs; on by itself when the runtime's GPU can't use them (MoltenVK)")
@@ -3635,6 +3691,10 @@ def main() -> int:
     ap.add_argument("--native-mesh", action="store_true",
                     help="keep native mesh shaders on Intel's Windows Vulkan driver instead of turning on "
                          "--mesh-compute (for a driver that fixes BUILD-2202's crash)")
+    ap.add_argument("--integer-dot-fallback", action="store_true",
+                    help="translate the 4x8-bit dot products (v_dot4_*) as extracts, multiplies and adds instead of "
+                         "SPV_KHR_integer_dot_product; on by itself when the runtime's GPU has no "
+                         "shaderIntegerDotProduct (a Vulkan 1.2 device)")
     ap.add_argument("--pc-tail-ubo", action="store_true",
                     help="keep s0..s31 in 128 push-constant bytes and move heap/code base to a set-1 uniform "
                          "block; on by itself when the runtime's GPU reports maxPushConstantsSize below what "
@@ -3699,6 +3759,9 @@ def main() -> int:
         if inside:
             fail("--out and --work must be outside the game folder.")
     runtime_build = os.path.abspath(a.runtime_build) if a.runtime_build else None
+    pc_glyphs = os.path.abspath(a.pc_glyphs) if a.pc_glyphs else None
+    if pc_glyphs and not os.path.isdir(pc_glyphs):
+        fail(f"--pc-glyphs: {pc_glyphs} is not a folder")
     if a.stages is None and os.name != "nt" and not runtime_build:
         lacking = cross_build_missing()
         if lacking:
@@ -3723,6 +3786,14 @@ def main() -> int:
             a.f16_interp_fallback = True
         elif per_vertex is None:
             a.f16_interp_fallback = keep_recorded_fallback("--f16-interp-fallback", work)
+    if "shaders" in stages and not a.explicit_lod_bias:
+        drops_bias = runtime_gpu_explicit_lod_bias()
+        if drops_bias is True:
+            log("shaders: tools/vk_subgroup_info.py --lod-bias measures that the GPU the runtime would use drops the "
+                "sampler's LOD bias: translating with --explicit-lod-bias")
+            a.explicit_lod_bias = True
+        elif drops_bias is None:
+            a.explicit_lod_bias = keep_recorded_fallback("--explicit-lod-bias", work)
     if "shaders" in stages:
         if a.bary_fallback:
             # Command-line precedence: --bary-fallback wins over LEONIDA_BARY_FALLBACK=0.
@@ -3752,6 +3823,22 @@ def main() -> int:
             log(f"shaders: the GPU the runtime would use reports maxPushConstantsSize = {max_pc} (< {need_pc}): "
                 "translating with --pc-tail-ubo")
             a.pc_tail_ubo = True
+    if "shaders" in stages and not a.integer_dot_fallback:
+        integer_dot = runtime_gpu_integer_dot_product()
+        if integer_dot is False:
+            log("shaders: the GPU the runtime would use has no shaderIntegerDotProduct (a Vulkan 1.2 device): "
+                "translating with --integer-dot-fallback")
+            a.integer_dot_fallback = True
+        elif integer_dot is None:
+            a.integer_dot_fallback = keep_recorded_fallback("--integer-dot-fallback", work)
+    if "shaders" in stages and not a.no_ftz32 and not a.no_float_controls:
+        ftz32 = runtime_gpu_denorm_ftz_f32()
+        if ftz32 is False:
+            log("shaders: the GPU the runtime would use reports shaderDenormFlushToZeroFloat32 = false: "
+                "translating with --no-ftz32")
+            a.no_ftz32 = True
+        elif ftz32 is None:
+            a.no_ftz32 = keep_recorded_fallback("--no-ftz32", work)
     fallbacks = fallback_flags(a) if "shaders" in stages else ()
     overlap = True
     use_tui = leonida_tui.tui_eligible(a.no_tui)
@@ -3773,13 +3860,15 @@ def main() -> int:
             tui_board.set_summary(f"build 0% · {', '.join(build_stages)}")
             run_build_stages(stages, game=game, work=work, out=out, v=v, wav=a.wav, jobs=a.jobs,
                              runtime_build=runtime_build, emulate=emulate, keep_emulated=keep_emulated,
-                             fallbacks=fallbacks, overlap=overlap, sdl3=not a.no_sdl3)
+                             fallbacks=fallbacks, overlap=overlap, sdl3=not a.no_sdl3,
+                             pc_glyphs=pc_glyphs)
             tui_board.set_summary(f"finished in {(time.time() - t0) / 60:.0f} min")
     else:
         with PlainStageLogs(build_stages, os.path.join(work, "logs")):
             run_build_stages(stages, game=game, work=work, out=out, v=v, wav=a.wav, jobs=a.jobs,
                              runtime_build=runtime_build, emulate=emulate, keep_emulated=keep_emulated,
-                             fallbacks=fallbacks, overlap=overlap, sdl3=not a.no_sdl3)
+                             fallbacks=fallbacks, overlap=overlap, sdl3=not a.no_sdl3,
+                             pc_glyphs=pc_glyphs)
     log(f"finished in {(time.time() - t0) / 60:.0f} min")
     return 0
 
