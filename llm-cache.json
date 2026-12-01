@@ -1360,6 +1360,20 @@
       "test_tier": 1,
       "testing_hint": "Run the vfs unit tests, especially classify_handles_unicode_case_folding_and_verbatim_roots. Confirm roots and inputs differing only in Unicode case (\u00df/\u1e9e, \u0130, K) classify as Game with correct rel, and that sibling prefixe"
     },
+    "3176:20fd55ccf43a7b0a95d9f3a48d75cc06367eb678": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Only real.rs changes, but the returned window index now covers multiple windows; confirm sparse::place_buffer and its callers map tiles acro",
+        "bytes - 1 in the new branch underflows if bytes is 0; the earlier size check likely prevents this, but it is not guarded explicitly.",
+        "The PR description is truncated mid-sentence, so the rationale for changing the existing assertion from None to Some is incomplete."
+      ],
+      "test_tier": 2,
+      "testing_hint": "Verify a buffer spanning from one sparse window into the next is placed as sparse (Some((k, true))), and that a run into a non-sparse view or empty window is still refused. Run the new and updated gpu_view_tests, then a "
+    },
     "3234:dfc05ff3f06c63f5fff72a73163e1e8b0d909350": {
       "gpu_targets": [
         "nvidia",
