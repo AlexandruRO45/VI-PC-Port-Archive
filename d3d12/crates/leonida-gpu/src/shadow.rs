@@ -3418,7 +3418,7 @@ fn wc_no_back() -> bool {
     // stretched and flickering textures, 30-45 ms a frame copying back; RTX 4070, 2026-12-01).
     asked
         && crate::toggled!("LEONIDA_WC_NO_BACK")
-        && !(crate::hwrt::requested() && std::env::var_os("LEONIDA_HW_RT_COPY_BACK").is_some_and(|v| v == "1"))
+        && !(crate::hwrt::active() && std::env::var_os("LEONIDA_HW_RT_COPY_BACK").is_some_and(|v| v == "1"))
 }
 
 /// The smallest copy whose shader writes [`wc_no_back`] leaves on the card,

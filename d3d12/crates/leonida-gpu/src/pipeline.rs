@@ -435,11 +435,14 @@ pub(crate) fn builder_rests(why: &'static str) {
     }
 }
 
-/// `LEONIDA_BVH_BUILDER=1`.
+/// `LEONIDA_BVH_BUILDER=1`, and hardware ray tracing not running in its place
+/// (`crate::hwrt::active`, whose `XboxBvhBuilder.dll` the title then calls).
 #[cfg(windows)]
 pub(crate) fn builder_allowed() -> bool {
     static ALLOWED: OnceLock<bool> = OnceLock::new();
-    *ALLOWED.get_or_init(|| std::env::var_os("LEONIDA_BVH_BUILDER").is_some_and(|v| v == "1"))
+    *ALLOWED.get_or_init(|| {
+        std::env::var_os("LEONIDA_BVH_BUILDER").is_some_and(|v| v == "1") && !crate::hwrt::active()
+    })
 }
 
 /// Whether the title's rays find what is there this frame: its structure

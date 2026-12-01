@@ -4137,7 +4137,7 @@ impl HostHeap {
                 // (A constant buffer's bytes are copied for each draw; the host
                 // structure of a ray-tracing structure's view may change with a
                 // build in the same list.)
-                if at >= ListViews::SLOTS || matches!(view, View::Constant(..)) || tlas_view_va(&view).is_some() {
+                if at >= ListViews::SLOTS || matches!(view, View::Constant(..)) || (crate::hwrt::active() && tlas_view_va(&view).is_some()) {
                     return None;
                 }
                 let twin = twinned(&view);

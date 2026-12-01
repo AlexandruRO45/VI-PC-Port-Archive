@@ -46,10 +46,6 @@ mod draw;
 mod drops;
 #[cfg(windows)]
 mod rootcache;
-/// The title's acceleration-structure builder, watched for sizes answered
-/// at its call (`LEONIDA_BVH_SIZE_ANSWER`); `hwrt` uses its records.
-#[cfg(windows)]
-pub mod dxr;
 pub mod dxgi;
 pub mod fence;
 pub mod frame;

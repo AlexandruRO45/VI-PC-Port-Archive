@@ -8,7 +8,8 @@ for next to nothing (below).
 
 ## On the card's ray-tracing hardware (`LEONIDA_HW_RT=1`, off: a trial)
 
-In place of `LEONIDA_BVH_BUILDER=1`, on a card with DXR 1.1 (`-HardwareRT` of the play scripts, the launcher's
+In place of `LEONIDA_BVH_BUILDER=1`, on a card with DXR 1.1 (on any other the switch does nothing: the title keeps its
+own `XboxBvhBuilder.dll`, the translator its software walk, and the log says so; `-HardwareRT` of the play scripts, the launcher's
 "Hardware ray tracing" box, or the F1 menu's HARDWARE RAY TRACING (TRIAL)). Taken from
 trustno1-coder/VIctory-NVIDIA (its #3706; from Leslie-d-a/VIctory-NVIDIA-HWRT 61e389e0 and 5f55bca8, original by
 dakisback2 ecc49d5b and 72f8316a), GPL-3.0, and fitted to this tree:
@@ -34,6 +35,16 @@ a loop is not lifted; `LEONIDA_HW_RT_LIFT=0` keeps the structure work and lifts 
 `LEONIDA_HW_RT_COPY_BACK=1` copies every shader write back to title memory, as VIctory-NVIDIA does with it (there,
 with writes left on the card, the lighting swapped between two states). Off here: with it on, textures stretched
 and flickered and the frame spent 30 to 45 ms copying back (below).
+
+Gaps, as written:
+
+- Only triangle candidates are committed: a candidate of an AABB (procedural) geometry is skipped, so such geometry
+  is never hit (`emit/rayquery.rs`, the `CandidateType` guard).
+- Structure copies ignore their mode: serialize and deserialize are done as clones (`hwrt.rs` `execute_copy`).
+- The memory budget covers bottom levels only (a tenth of the card's budget, 256 MB to 1.5 GB); top levels,
+  scratch and the remap tables come on top.
+- The ray-query opcodes are pinned against `dxc` (`rayquery_tests.rs` `the_ray_query_opcodes_are_dxils`), but no
+  test dispatches a ray: what a lifted loop returns is checked only by eye in the game.
 
 Measured once, by the person who asked for the port (RTX 4070 laptop, 12 GB, Series X profile, no frame
 generation, 2026-12-01, the frame log's lines): 22 to 25 frames a second with 3 MB a frame copied back, 14 of 14

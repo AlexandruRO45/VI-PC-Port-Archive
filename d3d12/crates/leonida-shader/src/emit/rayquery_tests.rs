@@ -347,3 +347,53 @@ fn the_local_shader_cache_lifts_its_ray_queries() {
     }
     assert_eq!(invalid, 0, "every lifted program validates");
 }
+
+/// The ray-query opcodes the lifted form emits are DXIL's own: each pair as
+/// `dxc` 10.0.26100 (Windows SDK) wrote them for an HLSL shader calling every
+/// `RayQuery` method (`dxc -T cs_6_5`, the `; RayQuery_<name>` comments). The
+/// validator does not catch a swap of two ops of the same shape (the four
+/// transform matrices were swapped before).
+#[test]
+fn the_ray_query_opcodes_are_dxils() {
+    use super::shader::rq_op::*;
+    let ops = [
+        (ALLOCATE, 178),
+        (TRACE_INLINE, 179),
+        (PROCEED, 180),
+        (ABORT, 181),
+        (COMMIT_NON_OPAQUE_TRIANGLE, 182),
+        (COMMITTED_STATUS, 184),
+        (CANDIDATE_TYPE, 185),
+        (CANDIDATE_OBJ_TO_WORLD_3X4, 186),
+        (CANDIDATE_WORLD_TO_OBJ_3X4, 187),
+        (COMMITTED_OBJ_TO_WORLD_3X4, 188),
+        (COMMITTED_WORLD_TO_OBJ_3X4, 189),
+        (CANDIDATE_TRIANGLE_FRONT_FACE, 191),
+        (COMMITTED_TRIANGLE_FRONT_FACE, 192),
+        (CANDIDATE_TRIANGLE_BARYCENTRICS, 193),
+        (COMMITTED_TRIANGLE_BARYCENTRICS, 194),
+        (RAY_FLAGS, 195),
+        (WORLD_RAY_ORIGIN, 196),
+        (WORLD_RAY_DIR, 197),
+        (RAY_T_MIN, 198),
+        (CANDIDATE_TRIANGLE_RAY_T, 199),
+        (COMMITTED_RAY_T, 200),
+        (CANDIDATE_INSTANCE_INDEX, 201),
+        (CANDIDATE_INSTANCE_ID, 202),
+        (CANDIDATE_GEOMETRY_INDEX, 203),
+        (CANDIDATE_PRIMITIVE_INDEX, 204),
+        (CANDIDATE_OBJECT_RAY_ORIGIN, 205),
+        (CANDIDATE_OBJECT_RAY_DIR, 206),
+        (COMMITTED_INSTANCE_INDEX, 207),
+        (COMMITTED_INSTANCE_ID, 208),
+        (COMMITTED_GEOMETRY_INDEX, 209),
+        (COMMITTED_PRIMITIVE_INDEX, 210),
+        (COMMITTED_OBJECT_RAY_ORIGIN, 211),
+        (COMMITTED_OBJECT_RAY_DIR, 212),
+        (CANDIDATE_INSTANCE_CONTRIBUTION, 214),
+        (COMMITTED_INSTANCE_CONTRIBUTION, 215),
+    ];
+    for (i, (ours, dxil)) in ops.into_iter().enumerate() {
+        assert_eq!(ours, dxil, "entry {i}");
+    }
+}

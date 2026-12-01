@@ -4936,7 +4936,7 @@ impl State {
                 DISPATCH_SIZES[6].fetch_add(1, Ordering::Relaxed);
             }
         }
-        if crate::hwrt::requested()
+        if crate::hwrt::active()
             && let Some(s) = p.stages.first()
         {
             crate::hwrt::note_dispatch(&s.translated().host.ray_queries);

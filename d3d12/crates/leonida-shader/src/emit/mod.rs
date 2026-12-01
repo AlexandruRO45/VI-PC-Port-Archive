@@ -132,7 +132,7 @@ use crate::{ShaderError, io, ir, resource, structure};
 
 pub use bitcode::census;
 pub use sampler::StaticSampler;
-pub use lower::{PixelMask, host_settings, set_host_max_wave, set_host_nvidia, set_host_rdna, take_pack_why, with_pixel_mask};
+pub use lower::{PixelMask, host_settings, set_host_inline_rt, set_host_max_wave, set_host_nvidia, set_host_rdna, take_pack_why, with_pixel_mask};
 
 /// The row of its output signature a translated vertex or mesh program (`dxil`, as [`translate`]
 /// makes it) writes `SV_Position` in: where a pixel program translated for the console's sample
@@ -339,8 +339,9 @@ pub fn hw_rt() -> bool {
     if let Some(on) = TEST_HW_RT.get() {
         return on;
     }
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("LEONIDA_HW_RT").is_some_and(|v| v == "1"))
+    static ASKED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    // (and only on a host with inline ray tracing, `set_host_inline_rt`)
+    *ASKED.get_or_init(|| std::env::var_os("LEONIDA_HW_RT").is_some_and(|v| v == "1")) && lower::host_inline_rt()
 }
 
 #[cfg(test)]

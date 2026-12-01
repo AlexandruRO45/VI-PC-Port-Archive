@@ -44,38 +44,35 @@ use windows::core::{Interface, s};
 use crate::host::{HostList, host, retire, retire_resource};
 use crate::object::{E_INVALIDARG, HRESULT, S_OK, This};
 
-/// `LEONIDA_HW_RT=1` (off by default; being measured): hardware ray tracing.
-/// The title's `XboxBvhBuilder` calls (`leonida-hle`'s `xboxbvh` module, in
-/// place of the title's DLL) become DXR 1.1 structures built by the host, and
-/// the translator lifts the console's traversal loops to `RayQuery`
-/// (`leonida_shader::emit::hw_rt`, the same variable). Not with
-/// `LEONIDA_BVH_BUILDER=1`: the DLL is replaced, so its builder never runs;
-/// with both set hardware ray tracing is kept and `LEONIDA_BVH_BUILDER` is
-/// made `0` here, at load, before anything reads it.
+/// `LEONIDA_HW_RT=1` (off by default; a trial): hardware ray tracing asked
+/// for. Whether it runs is [`active`]: only on a card with DXR 1.1; on any
+/// other the title keeps its own `XboxBvhBuilder.dll` and the translator its
+/// software walk (`leonida_shader::emit::hw_rt` is told the card's support
+/// when the host is made). With `LEONIDA_BVH_BUILDER=1` too, hardware ray
+/// tracing is kept and the title's builder does not run
+/// (`crate::pipeline::builder_allowed`).
 pub fn requested() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        let on = std::env::var_os("LEONIDA_HW_RT").is_some_and(|v| v == "1");
-        if on && std::env::var_os("LEONIDA_BVH_BUILDER").is_some_and(|v| v == "1") {
-            tracing::warn!(
-                "LEONIDA_HW_RT=1 with LEONIDA_BVH_BUILDER=1: hardware ray tracing kept, the title's structure builder off"
-            );
-            // SAFETY: read once at load (the HLE module list), before the
-            // threads that read the builder's switch run.
-            unsafe { std::env::set_var("LEONIDA_BVH_BUILDER", "0") };
-        }
-        if on && std::env::var_os("LEONIDA_BVH_MISS").is_some_and(|v| v != "1") {
-            tracing::warn!(
-                "LEONIDA_BVH_MISS=0 overridden: with LEONIDA_HW_RT=1 the console structures are never written, so loops left on the software walk miss every node"
-            );
-        }
-        if on && !leonida_shader::emit::hw_rt_lift() {
-            tracing::warn!(
-                "LEONIDA_HW_RT_LIFT=0 (diagnostic): structures built as usual, no traversal loop lifted, every ray misses"
-            );
-        }
-        on
-    })
+    *ON.get_or_init(|| std::env::var_os("LEONIDA_HW_RT").is_some_and(|v| v == "1"))
+}
+
+/// Says once what the switches beside `LEONIDA_HW_RT=1` come to, when it runs.
+fn note_switches() {
+    if std::env::var_os("LEONIDA_BVH_BUILDER").is_some_and(|v| v == "1") {
+        tracing::warn!(
+            "LEONIDA_HW_RT=1 with LEONIDA_BVH_BUILDER=1: hardware ray tracing kept, the title's structure builder off"
+        );
+    }
+    if std::env::var_os("LEONIDA_BVH_MISS").is_some_and(|v| v != "1") {
+        tracing::warn!(
+            "LEONIDA_BVH_MISS=0 overridden: with LEONIDA_HW_RT=1 the console structures are never written, so loops left on the software walk miss every node"
+        );
+    }
+    if !leonida_shader::emit::hw_rt_lift() {
+        tracing::warn!(
+            "LEONIDA_HW_RT_LIFT=0 (diagnostic): structures built as usual, no traversal loop lifted, every ray misses"
+        );
+    }
 }
 
 /// Whether per-frame dynamic BLAS `PERFORM_UPDATE` refits are enabled
@@ -112,8 +109,9 @@ pub(crate) fn supported(device: &ID3D12Device) -> bool {
         && device.cast::<ID3D12Device5>().is_ok()
 }
 
-/// Whether hardware RT is both requested and active on the host GPU.
-pub(crate) fn active() -> bool {
+/// Whether hardware ray tracing runs: asked for ([`requested`]), and the host
+/// GPU has DXR 1.1 (the host is made here if it was not yet).
+pub fn active() -> bool {
     requested() && manager().is_some()
 }
 
@@ -2464,7 +2462,7 @@ impl HwRtManager {
         num_descs: u32,
         force_new: bool,
     ) -> Option<Arc<HostAs>> {
-        let need = size.max(256).next_multiple_of(256);
+        let (need, alloc_size) = as_sizes(kind, size);
         if !force_new {
             let map = self.as_map.read().unwrap_or_else(|e| e.into_inner());
             if let Some(existing) = map.get(&console_va)
@@ -2481,13 +2479,6 @@ impl HwRtManager {
                 return Some(existing.clone());
             }
         }
-        // Round TLAS capacity up to a power of two so per-frame instance count
-        // fluctuations reuse the same VRAM buffer and host GPU VA in place.
-        let alloc_size = if kind == AsKind::Tlas {
-            need.next_power_of_two().max(4096)
-        } else {
-            need
-        };
         let buffer = create_default_buffer(
             &self.device,
             alloc_size,
@@ -3959,8 +3950,6 @@ impl HwRtManager {
                     // SAFETY: open list; the shadow buffer is written by
                     // copies here as below (common state, promoted).
                     unsafe { list4.WriteBufferImmediate(2, words.as_ptr(), None) };
-                    #[cfg(feature = "diagnostics")]
-                    crate::dxr::note_answer("hardware", if info_type == 0 { "compacted" } else { "current" }, None, [size, 0, 0]);
                     continue;
                 }
                 PostbuildAnswer::Host(t, bytes) => (t, bytes),
@@ -4042,13 +4031,17 @@ fn manager() -> Option<&'static HwRtManager> {
         if !supported(&host.device) {
             tracing::warn!(
                 tier = raytracing_tier(&host.device).0,
-                "LEONIDA_HW_RT=1 requested, but host GPU lacks DXR 1.1"
+                "LEONIDA_HW_RT=1 asked for, but the host GPU lacks DXR 1.1: the title's own builder and the software walk stay"
             );
             return None;
         }
-        HwRtManager::new(&host.device)
+        let made = HwRtManager::new(&host.device)
             .inspect_err(|e| tracing::warn!(error = %e, "hwrt: failed to initialize DXR 1.1 manager"))
-            .ok()
+            .ok();
+        if made.is_some() {
+            note_switches();
+        }
+        made
     })
     .as_ref()
 }
@@ -4188,13 +4181,18 @@ pub fn prebuild_info(
     out.result_data_max_size = told_size(info.ResultDataMaxSizeInBytes);
     out.scratch_data_size = 256;
     out.update_scratch_data_size = 256;
-    #[cfg(feature = "diagnostics")]
-    crate::dxr::note_answer(
-        "hardware",
-        "prebuild",
-        crate::dxr::shape_key(inputs as u64),
-        [out.result_data_max_size, out.scratch_data_size, out.update_scratch_data_size],
-    );
+}
+
+/// The bytes a structure of `size` (the host's prebuild answer) needs, and
+/// the bytes its buffer is made with: both at least 256 and a multiple of 256
+/// (D3D12's alignment of structures); a TLAS's buffer a power of two of 4 KiB
+/// or more, so that the instance count changing from frame to frame keeps the
+/// same buffer and address. A buffer of an earlier build is used again when it
+/// holds `need`.
+fn as_sizes(kind: AsKind, size: u64) -> (u64, u64) {
+    let need = size.max(256).next_multiple_of(256);
+    let alloc = if kind == AsKind::Tlas { need.next_power_of_two().max(4096) } else { need };
+    (need, alloc)
 }
 
 /// The size the title is told a structure takes: the host's, at least
@@ -4450,6 +4448,25 @@ pub(crate) fn title_memory_freed(at: usize, len: usize) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_structures_buffer_holds_its_prebuild_size_on_256_byte_steps() {
+        use super::{AsKind, as_sizes};
+        assert_eq!(as_sizes(AsKind::Blas, 0), (256, 256));
+        assert_eq!(as_sizes(AsKind::Blas, 1), (256, 256));
+        assert_eq!(as_sizes(AsKind::Blas, 257), (512, 512));
+        assert_eq!(as_sizes(AsKind::Blas, 4096), (4096, 4096));
+        assert_eq!(as_sizes(AsKind::Tlas, 300), (512, 4096));
+        assert_eq!(as_sizes(AsKind::Tlas, 5000), (5120, 8192));
+        for kind in [AsKind::Blas, AsKind::Tlas] {
+            for size in (0..70_000u64).step_by(37).chain([1 << 20, (1 << 20) + 1, 3 << 30]) {
+                let (need, alloc) = as_sizes(kind, size);
+                assert!(need >= size && alloc >= need, "{size}: {need} {alloc}");
+                assert_eq!((need % 256, alloc % 256), (0, 0), "{size}");
+                assert!(need - size.max(256) < 256, "{size}: {need}");
+            }
+        }
+    }
+
     use super::{FAR_BITS, LEASE_MIN, LEASE_SPARE, LeasePool, NAN_BITS, SANITIZE_HLSL, lift_class, sane_position, sane_triangle};
     use super::{Backlog, BlasJob, Budget, Caps, Remap, chunks, remap_lookup, table_entries};
     use std::collections::HashSet;
