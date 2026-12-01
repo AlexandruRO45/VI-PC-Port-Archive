@@ -40,7 +40,7 @@ fn asked() -> bool {
 }
 
 /// Whether it is shown now.
-fn shown() -> &'static AtomicBool {
+pub(super) fn shown() -> &'static AtomicBool {
     static SHOWN: OnceLock<AtomicBool> = OnceLock::new();
     SHOWN.get_or_init(|| AtomicBool::new(asked()))
 }
@@ -116,6 +116,11 @@ const fn size(scale: u32) -> (u32, u32) {
 /// shows one and a third.
 fn scale(height: u32) -> u32 {
     (height / 540).max(1)
+}
+
+/// Space taken by the stats panel, for the trainer below it.
+pub(super) fn lines_taken(height: u32) -> u32 {
+    if shown().load(Ordering::Relaxed) { size(scale(height)).1 } else { 0 }
 }
 
 /// Whether a dot of the picture of `lines` is white.

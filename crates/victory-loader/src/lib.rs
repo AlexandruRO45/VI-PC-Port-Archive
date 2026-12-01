@@ -24,6 +24,10 @@
 #[cfg(windows)]
 mod console_insn;
 mod crash;
+pub mod game_actions;
+mod menu_pattern;
+#[cfg(windows)]
+mod menu_patch;
 pub mod frame_rate;
 pub mod prepare;
 pub(crate) mod publish;

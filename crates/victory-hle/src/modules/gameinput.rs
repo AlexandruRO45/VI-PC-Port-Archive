@@ -1026,7 +1026,7 @@ fn forget(this: This, token: u64) {
 extern "system" fn stop_callback(this: This, token: u64) {
     forget(this, token);
 }
-/// Stops the callback, then waits up to `timeout` µs for a call of it that
+/// Stops the callback, then waits up to `timeout` Âµs for a call of it that
 /// is running; false on time-out, or from inside that callback (it cannot
 /// wait for itself), as documented. Either way it is never called again.
 extern "system" fn unregister_callback(this: This, token: u64, timeout: u64) -> bool {
@@ -1375,6 +1375,22 @@ mod host {
         hid_slot: [bool; PADS],
     }
 
+    fn menu_buttons() -> u32 {
+        kept_buttons(victory_menu::withheld_pad())
+    }
+
+    #[test]
+    fn trainer_pad_mask_uses_the_titles_button_mapping() {
+        assert_eq!(kept_buttons(0), 0);
+        assert_eq!(kept_buttons(0x1001), A | UP);
+        assert_eq!(kept_buttons(victory_menu::input::PAD_MENU) & (X | Y | MENU | VIEW), 0);
+    }
+
+    fn kept_buttons(held: u16) -> u32 {
+        BUTTONS.iter().filter(|(bit, _)| held & bit != 0)
+            .fold(0, |mask, (_, button)| mask | button)
+    }
+
     impl Host {
         /// A Sony pad in `slot`, when XInput has none there and
         /// `VICTORY_HID_PADS` allows them.
@@ -1384,6 +1400,7 @@ mod host {
                 return None;
             }
             let mut pad = self.hid.pad(slot)?;
+            pad.buttons &= !menu_buttons();
             self.hid_slot[slot] = true;
             if slot == 0 {
                 for vk in scripted() {
@@ -1411,6 +1428,7 @@ mod host {
             self.hid_slot[slot] = false;
             #[allow(unused_mut)]
             let mut pad = convert(&state.Gamepad);
+            pad.buttons &= !menu_buttons();
             // The scripted keys (`VICTORY_KEYS`) also press the first
             // pad's buttons, by the stand-in pad's table: with a real pad
             // connected the stand-in is not there, and a title that listens
@@ -1433,7 +1451,7 @@ mod host {
                 let held: Vec<u8> = (0x08..=0xFE_u8)
                     .filter(|vk| !(0x10..=0x12).contains(vk) && !down.contains(vk))
                     // SAFETY: plain queries.
-                    .filter(|&vk| unsafe { GetAsyncKeyState(i32::from(vk)) } < 0)
+                    .filter(|&vk| !victory_menu::withheld_key(vk) && unsafe { GetAsyncKeyState(i32::from(vk)) } < 0)
                     .collect();
                 down.extend(held);
             }
@@ -1455,7 +1473,7 @@ mod host {
             let now = Instant::now();
             let dt = self.mouse.2.map_or(0.008, |t| now.duration_since(t).as_secs_f32()).clamp(0.001, 0.1);
             self.mouse.2 = Some(now);
-            if !focused() {
+            if !focused() || victory_menu::is_open() {
                 self.mouse.0 = 0.0;
                 self.mouse.1 = 0.0;
                 return Mouse::default();

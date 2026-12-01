@@ -4661,6 +4661,7 @@ pub(crate) mod indirects;
 #[cfg(feature = "diagnostics")]
 mod panel;
 mod place;
+mod trainer;
 mod send;
 pub(crate) use send::{goes_as_words, words_under};
 #[cfg(feature = "diagnostics")]
@@ -10827,6 +10828,7 @@ struct Presenter {
     presents_tearing: bool,
     #[cfg(feature = "diagnostics")]
     panel: panel::Panel,
+    trainer: trainer::Overlay,
 }
 
 /// Whether the swap chain may show a frame at once rather than at the next
@@ -11492,6 +11494,7 @@ impl Host {
         let state = D3D12_RESOURCE_STATES(state_u32 as i32);
         // SAFETY: our swap chain, list and live source texture(s).
         unsafe {
+            let trainer_work = victory_menu::work();
             let index = p.swap_chain.GetCurrentBackBufferIndex();
             let Ok(back) = p.swap_chain.GetBuffer::<ID3D12Resource>(index) else {
                 return None;
@@ -11500,7 +11503,7 @@ impl Host {
             // read back at once (a saved or listed frame): then a list of
             // its own, one whose last flight has finished or a new one.
             #[cfg(feature = "diagnostics")]
-            let read_now = crate::capture::wanted(frame) || crate::capture::listed(frame);
+            let read_now = crate::capture::wanted(frame) || crate::capture::listed(frame) || trainer_work & victory_menu::SHOT != 0;
             #[cfg(not(feature = "diagnostics"))]
             let read_now = false;
             let slot = if late_free_present() && !read_now {
@@ -11593,7 +11596,9 @@ impl Host {
                 list.CopyResource(&back, texture);
             }
             #[cfg(feature = "diagnostics")]
-            let capture = crate::capture::wanted(frame)
+            let shot = trainer::shot(trainer_work);
+            #[cfg(feature = "diagnostics")]
+            let capture = (crate::capture::wanted(frame) || shot.is_some())
                 .then(|| {
                     if composed {
                         list.ResourceBarrier(&[transition(
@@ -11625,6 +11630,9 @@ impl Host {
             } else {
                 crate::popwatch::take(&self.device, list, texture)
             };
+            if trainer_work & victory_menu::DRAW != 0 {
+                p.trainer.draw(self, copy, &back, (width, height), format);
+            }
             #[cfg(feature = "diagnostics")]
             p.panel.draw(self, copy, &back, (width, height), format);
             #[cfg(not(feature = "diagnostics"))]
@@ -11678,6 +11686,7 @@ impl Host {
             let _ = flown;
             #[cfg(feature = "diagnostics")]
             if let Some((buffer, footprint)) = capture {
+                if let Some(path) = shot { trainer::save_shot(path, &buffer, &footprint); }
                 crate::capture::save_read_back(frame, &buffer, &footprint);
             }
             #[cfg(feature = "diagnostics")]
@@ -11811,6 +11820,7 @@ impl Host {
                 presents_tearing: tearing,
                 #[cfg(feature = "diagnostics")]
                 panel: panel::Panel::new(),
+                trainer: trainer::Overlay::new(height),
             })
         }
     }

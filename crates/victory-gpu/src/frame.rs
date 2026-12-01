@@ -62,6 +62,39 @@ struct Clock {
 
 static CLOCK: Mutex<Option<Clock>> = Mutex::new(None);
 static FRAME: AtomicU64 = AtomicU64::new(0);
+static TITLE_INTERVAL_NS: AtomicU64 = AtomicU64::new(16_667_000);
+static MENU_CAP: AtomicU64 = AtomicU64::new(u64::MAX);
+
+pub(crate) fn menu_cap() -> victory_menu::knobs::Cap {
+    use victory_menu::knobs::Cap;
+    match MENU_CAP.load(Ordering::Relaxed) {
+        u64::MAX => asked().or_else(interval_override).map_or(Cap::Title, |d| {
+            if d.is_zero() { Cap::Unlimited } else { Cap::Fps((1.0 / d.as_secs_f64()).round() as u32) }
+        }),
+        0 => Cap::Unlimited,
+        n => Cap::Fps(n as u32),
+    }
+}
+
+pub(crate) fn set_menu_cap(cap: victory_menu::knobs::Cap) {
+    use victory_menu::knobs::Cap;
+    let rate = match cap { Cap::Title => u64::MAX, Cap::Unlimited => 0, Cap::Fps(n) => u64::from(n.max(1)) };
+    MENU_CAP.store(rate, Ordering::Relaxed);
+    if let Some(c) = clock().as_mut() {
+        let first = LAST.iter().map(|t| t.load(Ordering::Relaxed)).max().unwrap_or(0);
+        c.start = Instant::now();
+        c.first = first;
+        c.interval = menu_interval().unwrap_or_else(|| Duration::from_nanos(TITLE_INTERVAL_NS.load(Ordering::Relaxed)));
+    }
+}
+
+fn menu_interval() -> Option<Duration> {
+    match MENU_CAP.load(Ordering::Relaxed) {
+        u64::MAX => asked().or_else(interval_override),
+        0 => Some(Duration::ZERO),
+        rate => Some(Duration::from_secs_f64(1.0 / rate as f64)),
+    }
+}
 
 fn clock() -> std::sync::MutexGuard<'static, Option<Clock>> {
     CLOCK.lock().unwrap_or_else(|e| e.into_inner())
@@ -102,7 +135,8 @@ pub(crate) extern "system" fn set_interval(
     };
     // VICTORY_FRAME_INTERVAL_MS (with the title's own rate patched to match)
     // first, then VICTORY_FRAME_INTERVAL_US (our clock alone).
-    let interval = asked().or_else(interval_override).unwrap_or(asked_by_title);
+    TITLE_INTERVAL_NS.store(asked_by_title.as_nanos() as u64, Ordering::Relaxed);
+    let interval = menu_interval().unwrap_or(asked_by_title);
     tracing::info!(?interval, title = ?asked_by_title, period, flags, "frame interval");
     // A new interval starts from now, after the last tick handed out.
     let first = LAST
@@ -155,7 +189,7 @@ fn next_tick(kind: u32) -> (u64, Duration) {
     let mut clock = clock();
     let c = clock.get_or_insert_with(|| Clock {
         start: Instant::now(),
-        interval: asked().or_else(interval_override).unwrap_or(SIXTIETH),
+        interval: menu_interval().unwrap_or(SIXTIETH),
         first: 0,
     });
     if c.interval.is_zero() {
@@ -341,6 +375,28 @@ pub(crate) extern "system" fn statistics(
 mod tests {
     use super::*;
 
+    static FRAME_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn trainer_cap_changes_keep_ticks_monotonic_and_restore_title_interval() {
+        let _one = FRAME_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        use victory_menu::knobs::Cap;
+        let null = std::ptr::null();
+        set_interval(null, null, 33_333, 1, 0);
+        LAST[0].store(500, Ordering::Relaxed);
+        set_menu_cap(Cap::Fps(40));
+        assert_eq!(menu_cap(), Cap::Fps(40));
+        assert_eq!(clock().as_ref().unwrap().interval, Duration::from_millis(25));
+        assert!(next_tick(0).0 > 500);
+        set_menu_cap(Cap::Unlimited);
+        assert_eq!(next_tick(0), (501, Duration::ZERO));
+        set_menu_cap(Cap::Title);
+        assert_eq!(clock().as_ref().unwrap().interval,
+                   asked().or_else(interval_override).unwrap_or(Duration::from_micros(33_333)));
+        LAST[0].store(0, Ordering::Relaxed);
+        *clock() = None;
+    }
+
     #[test]
     fn the_switch_reads_milliseconds() {
         assert_eq!(parse_ms("16.667"), Some(Duration::from_micros(16_667)));
@@ -354,6 +410,7 @@ mod tests {
 
     #[test]
     fn waits_end_on_ticks_and_count_frames() {
+        let _one = FRAME_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let null = std::ptr::null();
         assert_eq!(set_interval(null, null, 2_000, 1, 0), S_OK);
         let mut first = 0;

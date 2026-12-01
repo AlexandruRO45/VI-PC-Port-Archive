@@ -9,6 +9,10 @@ mod census;
 mod inspect;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod replay;
+#[cfg(windows)]
+mod game_actions;
+#[cfg(windows)]
+mod player;
 mod run;
 mod shader;
 mod translate;

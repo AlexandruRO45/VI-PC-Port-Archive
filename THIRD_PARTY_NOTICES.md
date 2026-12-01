@@ -31,3 +31,12 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE
 ```
+
+## ProjectLeonida/mandy trainer menu
+
+The F4 trainer menu and gameplay backend are adapted from ProjectLeonida/mandy
+(NotRexed and contributors), under GPL-3.0-or-later, the same licence as this
+project. This includes `crates/victory-menu`, `host/trainer.rs`, the clock shim,
+player support, and the gameplay scanner/hook with its pattern matcher and
+guarded writer. Source provenance and the Foxhound adaptations are documented
+in [docs/mod-menu.md](docs/mod-menu.md). The licence text is in [LICENSE](LICENSE).

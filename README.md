@@ -618,3 +618,9 @@ put DLLs there that you trust, and say so when you report a crash.
 
 GPL-3.0-or-later, as VIctory. See [LICENSE](LICENSE); the one file that is not covered is named in
 [docs/asset-policy.md](docs/asset-policy.md).
+
+## In-game trainer menu
+
+F4 opens the single-player trainer menu (RB + d-pad Left on an XInput pad).
+Use arrows, Enter and Backspace to navigate. Gameplay actions are experimental
+and off by default; see [the controls, opt-in and limitations](docs/mod-menu.md).

@@ -659,6 +659,7 @@ dependencies = [
  "victory-game",
  "victory-hle",
  "victory-loader",
+ "victory-menu",
  "victory-pe",
  "victory-shader",
  "walkdir",
@@ -698,6 +699,7 @@ dependencies = [
  "tempfile",
  "tracing",
  "victory-formats",
+ "victory-menu",
  "victory-pipeline",
  "victory-shader",
  "windows",
@@ -716,6 +718,7 @@ dependencies = [
  "victory-formats",
  "victory-gpu",
  "victory-loader",
+ "victory-menu",
  "victory-pe",
  "windows",
  "windows-core",
@@ -735,6 +738,14 @@ dependencies = [
  "victory-core",
  "victory-pe",
  "windows-sys",
+]
+
+[[package]]
+name = "victory-menu"
+version = "0.1.0"
+dependencies = [
+ "windows-sys",
+ "zlib-rs",
 ]
 
 [[package]]
