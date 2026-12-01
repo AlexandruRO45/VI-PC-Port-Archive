@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T11:02:35Z",
+  "generated_at": "2026-12-01T11:08:54Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 532,
-    "needing_tests": 160,
+    "needing_tests": 159,
     "ready_to_merge": 43,
-    "llm_cached": 160,
-    "llm_calls_this_run": 1
+    "llm_cached": 159,
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -2799,37 +2799,6 @@
         "Reads a guest pointer from a hardcoded handle offset (0xB0) when no registration is tracked; the offset's validity depends on the Bink build",
         "Non-Windows range_writable only checks non-null and non-overflow, so the writable check is weaker off Windows.",
         "Diff is truncated; the hook bodies and BinkClose cleanup could not be fully reviewed."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3128,
-      "title": "D3D12.X: ExecuteIndirect checks of a run of draws share one pass",
-      "url": "https://github.com/xcl-dev/xcl/pull/3128",
-      "author": "Raul-Paiva",
-      "base": "main",
-      "head_sha": "299104ac1c91d56aeb256e028bbf7a98101ff511",
-      "updated_at": "2026-12-01T09:33:21Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "With XCL_INDIRECT_GUARD_BATCH=1, verify that ExecuteIndirect draws with in-range and out-of-range counts produce the same output and clamping as the default per-check path, and that batches end at barriers and list close",
-      "red_flags": [
-        "Performance figures come from another runtime and are explicitly unmeasured here; the claimed gains are unverified.",
-        "Block ring reuse (16K blocks) relies on a subtle argument that a resubmitted recording's pass reads other counts that were already checked i",
-        "Slot-number lists in before_list_call and the batch-end predicate are hardcoded magic values tied to console list layouts, so they are fragi"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
