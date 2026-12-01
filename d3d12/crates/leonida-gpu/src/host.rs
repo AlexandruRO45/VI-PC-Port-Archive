@@ -5319,6 +5319,7 @@ fn late_line(frames: f64) {
     gate_line(frames);
     #[cfg(feature = "diagnostics")]
     crate::draw::batch_why_line(frames);
+    crate::indirect::amplify::line(frames);
     crate::watch::port_guard_line(frames);
     #[cfg(feature = "diagnostics")]
     crate::watch::fault_asks_line(frames);

@@ -1489,6 +1489,21 @@ either a rendered one (mean grey difference 0.05 to 0.3 of 255 against its own r
   +0.77 +-0.33, means +0.87 +-0.32, p90 +0.99 +-0.72: the submitting thread holds the frame as much as the card does,
   and the compare and the ranges cost it more than the card saves. A recorded tour with it on (run d265, 468 frames)
   had no fault (rooms lit, no torn geometry; the flagged cells were reflections and edges in a fast turn). Off.
+- **What the card compares after submissions is nearly all one range** (run d272: the five-second lines count the
+  compares of copies in the card's memory now): 0x3d330000+0x9300000, the 147 MB of the title's heap that views of
+  the whole heap declare written (the skinning passes', `host/card_steps.rs`), 4 times a frame, 624 of some 660 MB a
+  frame; every other range 1 MB a frame or less. Comparing only the pieces found written lately would leave what
+  shaders wrote elsewhere out of title memory until a later compare, and other copies refreshed from title memory
+  after the flight has landed (when no crossing is seen any more) would take the older bytes: the torn geometry
+  again. Not done.
+- **Parts of submissions joined, measured again with thin lists on** (as the launcher has them since; the table
+  above has 8 against 1 with them off at nothing). 8 against 1 by turns of 4 s standing (run d273, 111 phases at
+  7,500 to 15,000 draws): the frame's median -8.93 +-0.39 ms, means -10.42 +-0.40, p90 -15.67 +-0.86, the card
+  busy -9.69 +-0.35, the submitting thread -12.61 +-0.38; 63 parts a frame, 43 of them joined to the one before.
+  A recorded tour with it (run d274, 507 frames) had no fault (the flagged cells were fast turns). 16 against 8 (run
+  d275, 108 phases): the frame's median +0.02 +-0.40 ms, means -0.18 +-0.40, the card -0.16 +-0.31, the submitting
+  thread -0.65 +-0.32: nothing more to join. The launcher's 8 stays; the code's default stays 1 for starts without
+  it.
 - **Pages written since they were taken go up by the 4 KiB that changed: the frame 1.7 ms shorter**
   (`LEONIDA_TAKE_BLOCKS`, on). A page of a copy in the card's memory that the copy held before and the title wrote
   since is compared with the CPU's side 4 KiB at a time, as the pages a landing wrote were (`Shadow::take_landed`),
