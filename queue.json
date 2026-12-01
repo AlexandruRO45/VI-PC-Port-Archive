@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T10:47:54Z",
+  "generated_at": "2026-12-01T10:50:27Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 529,
@@ -1644,6 +1644,39 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3146,
+      "title": "Frame clock: XCL_FRAME_PERIOD=1 holds an origin while the period's frames are unflipped",
+      "url": "https://github.com/xcl-dev/xcl/pull/3146",
+      "author": "KOLESNiii",
+      "base": "main",
+      "head_sha": "559bf786ffd0982a76a0975e9f163e94cf2430ba",
+      "updated_at": "2026-12-01T10:48:58Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Foniass"
+      ],
+      "disagrees": false,
+      "testing_hint": "With XCL_FRAME_PERIOD=1, confirm SetFrameIntervalX periodicity 0 or above 4 returns E_INVALIDARG and that a GPU-bound title's frames in flight stay within the periodicity. Also confirm default behaviour is unchanged with",
+      "red_flags": [
+        "PR states the periodicity semantics are an unverified guess with no title or documentation confirmation",
+        "Clock thread now takes ISSUED and FLIPPED mutex locks per origin; check for contention and lock ordering against the flip and wait paths",
+        "Held origins are force-released after MAX_HELD_ORIGINS, so the bound is not strict; latency and memory effects are unmeasured"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 2987,
       "title": "D3D12.X: sparse tiles outside the GPU heaps can live in system memory",
       "url": "https://github.com/xcl-dev/xcl/pull/2987",
@@ -2738,37 +2771,6 @@
         "Reads a guest pointer from a hardcoded handle offset (0xB0) when no registration is tracked; the offset's validity depends on the Bink build",
         "Non-Windows range_writable only checks non-null and non-overflow, so the writable check is weaker off Windows.",
         "Diff is truncated; the hook bodies and BinkClose cleanup could not be fully reviewed."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3146,
-      "title": "Frame clock: XCL_FRAME_PERIOD=1 holds an origin while the period's frames are unflipped",
-      "url": "https://github.com/xcl-dev/xcl/pull/3146",
-      "author": "KOLESNiii",
-      "base": "main",
-      "head_sha": "559bf786ffd0982a76a0975e9f163e94cf2430ba",
-      "updated_at": "2026-12-01T09:36:50Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "With XCL_FRAME_PERIOD=1, confirm SetFrameIntervalX periodicity 0 or above 4 returns E_INVALIDARG and that a GPU-bound title's frames in flight stay within the periodicity. Also confirm default behaviour is unchanged with",
-      "red_flags": [
-        "PR states the periodicity semantics are an unverified guess with no title or documentation confirmation",
-        "Clock thread now takes ISSUED and FLIPPED mutex locks per origin; check for contention and lock ordering against the flip and wait paths",
-        "Held origins are force-released after MAX_HELD_ORIGINS, so the bound is not strict; latency and memory effects are unmeasured"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
