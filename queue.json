@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T10:16:28Z",
+  "generated_at": "2026-12-01T10:18:20Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 527,
-    "needing_tests": 163,
+    "gate_passing_candidates": 528,
+    "needing_tests": 164,
     "ready_to_merge": 37,
-    "llm_cached": 163,
+    "llm_cached": 164,
     "llm_calls_this_run": 1
   },
   "items": [
@@ -4828,6 +4828,34 @@
         "The PR description is truncated mid-sentence, so the boot() ordering it relies on is not fully specified.",
         "The new test depends on XCL_PSO_AHEAD and XCL_DXIL_CACHE being read once per process, so it must stay the only test in its binary.",
         "used-shaders.txt shares the same gate, but the new test does not cover it and its effect is unmeasured on current main."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1077,
+      "title": "VFS: protect game folders on network shares from direct writes (#961)",
+      "url": "https://github.com/xcl-dev/xcl/pull/1077",
+      "author": "mahfuzinam0045-spec",
+      "base": "main",
+      "head_sha": "b028903ed838bcc1ac669dc2045fc177939aab06",
+      "updated_at": "2026-12-01T04:46:20Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the new unit test and confirm UNC paths under the game, data, or own roots classify as Game while other UNC paths still pass. Also check that a sibling share like Game2 does not match.",
+      "red_flags": [
+        "Lexical prefix match does not normalize '..' segments, so a path like \\\\server\\share\\Game\\..\\Other could classify as Game.",
+        "Test covers only the game root; data_root and own_roots UNC branches and the verbatim \\\\?\\UNC form are untested.",
+        "Relies on strip_verbatim and the lowercased roots producing identical UNC prefixes; mismatched forms would silently fall through to Pass."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
