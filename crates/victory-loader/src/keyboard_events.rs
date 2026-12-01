@@ -858,30 +858,41 @@ unsafe fn translate(me: &Relay, e: &Event) {
             if held.iter().any(|h| h.key == key) {
                 return;
             }
-            let wheel_override = if IN_WHEEL.load(Ordering::Relaxed) {
+            let in_wheel = IN_WHEEL.load(Ordering::Relaxed);
+            let wheel_override = if in_wheel {
                 match key {
-                    0x52 => Some(vec![
-                        joaat("INPUT_FRONTEND_X"),
-                        joaat("INPUT_FRONTEND_RLEFT"),
-                        joaat("INPUT_SCRIPT_RLEFT"),
-                        joaat("INPUT_CONTEXT_X"),
-                        joaat("INPUT_GAME_MENU_OPTION"),
-                        joaat("INPUT_MAP_MENU_OPTION"),
-                    ]),
-                    0x46 => Some(vec![
-                        joaat("INPUT_FRONTEND_Y"),
-                        joaat("INPUT_FRONTEND_RUP"),
-                        joaat("INPUT_SCRIPT_RUP"),
-                        joaat("INPUT_CONTEXT_Y"),
-                    ]),
+                    // F -> console X (RLEFT = 0x3007), R -> console Y (RUP = 0x3004).
+                    0x46 => Some((
+                        vec![
+                            joaat("INPUT_FRONTEND_X"),
+                            joaat("INPUT_FRONTEND_RLEFT"),
+                            joaat("INPUT_SCRIPT_RLEFT"),
+                            joaat("INPUT_CONTEXT_X"),
+                            joaat("INPUT_GAME_MENU_OPTION"),
+                            joaat("INPUT_MAP_MENU_OPTION"),
+                        ],
+                        0x3007u32,
+                    )),
+                    0x52 => Some((
+                        vec![
+                            joaat("INPUT_FRONTEND_Y"),
+                            joaat("INPUT_FRONTEND_RUP"),
+                            joaat("INPUT_SCRIPT_RUP"),
+                            joaat("INPUT_CONTEXT_Y"),
+                        ],
+                        0x3004u32,
+                    )),
                     _ => None,
                 }
             } else {
                 None
             };
             let resolved = wheel_override
-                .as_deref()
-                .and_then(|ids| resolve_active_sources(base, ids))
+                .as_ref()
+                .and_then(|(ids, fallback)| {
+                    resolve_active_sources(base, ids)
+                        .or_else(|| Some((0, vec![(*fallback, false, 1.0)])))
+                })
                 .or_else(|| resolve_active_sources(base, &actions));
             if let Some((id, sources)) = resolved {
                 if matches!(id, OPEN_WHEEL_ACTION | OPEN_EMOTE_WHEEL | SELECT_ITEM_WHEEL) {
