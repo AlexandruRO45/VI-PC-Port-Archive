@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T14:43:17Z",
+  "generated_at": "2026-12-01T14:45:00Z",
   "counts": {
     "total_open_scanned": 948,
     "gate_passing_candidates": 502,
@@ -142,6 +142,41 @@
         "Diff is truncated mid-test (\"asse\"), so the test bodies are incomplete in this copy.",
         "reserve(Some(at)) can leak a placeholder when the address is taken and the returned pointer differs from the requested one.",
         "Module is unused (dead_code allowed), so runtime risk is low but the unsafe Send/Sync impls and placeholder APIs are untested in-game."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2018,
+      "title": "Recompiler: XCL_COMPACT_NEST=auto nests programs of 512 cases or more",
+      "url": "https://github.com/xcl-dev/xcl/pull/2018",
+      "author": "Pipodi",
+      "base": "main",
+      "head_sha": "5c14a4aa1c4d6ffc4581f29d5f73bd0bc78d669e",
+      "updated_at": "2026-12-01T14:37:07Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:recompiler",
+        "area:shaders"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "fromthemoonx"
+      ],
+      "disagrees": false,
+      "testing_hint": "Verify that shaders with 512 or more dispatch cases build and match flat output under XCL_COMPACT_NEST=auto, and that the warm-settings key changes with XCL_COMPACT_NEST and XCL_COMPACT_CS. Check build times on both NVID",
+      "red_flags": [
+        "Diff is truncated mid-function (resolve_nest), so the full nesting logic and its tests cannot be reviewed",
+        "Description says RADV builds of ~700-case programs were up to 28% slower nested, yet auto threshold is 512 on all GPUs",
+        "Stacked rebase history with multiple conflict resolutions across build.rs, pso.rs and shaders.rs warm-settings key"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -309,39 +344,6 @@
         "uma_bytes signature changed from borrowed slice to Vec<u8>; callers outside this diff may not compile or may gain a per-call copy",
         "Every texture read now allocates and copies via ReadProcessMemory, which may add significant overhead on hot paths",
         "Test relies on a fixed sparse offset (base + 1<<32) assumed to be unmapped, which may depend on reservation layout"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2018,
-      "title": "Recompiler: XCL_COMPACT_NEST=auto nests programs of 512 cases or more",
-      "url": "https://github.com/xcl-dev/xcl/pull/2018",
-      "author": "Pipodi",
-      "base": "main",
-      "head_sha": "5c14a4aa1c4d6ffc4581f29d5f73bd0bc78d669e",
-      "updated_at": "2026-12-01T14:37:07Z",
-      "goal": true,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12",
-        "area:recompiler",
-        "area:shaders"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify that shaders with 512 or more dispatch cases build and match flat output under XCL_COMPACT_NEST=auto, and that the warm-settings key changes with XCL_COMPACT_NEST and XCL_COMPACT_CS. Check build times on both NVID",
-      "red_flags": [
-        "Diff is truncated mid-function (resolve_nest), so the full nesting logic and its tests cannot be reviewed",
-        "Description says RADV builds of ~700-case programs were up to 28% slower nested, yet auto threshold is 512 on all GPUs",
-        "Stacked rebase history with multiple conflict resolutions across build.rs, pso.rs and shaders.rs warm-settings key"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
