@@ -1726,6 +1726,20 @@
       "test_tier": 2,
       "testing_hint": "With XCL_UMA_WINDOWS=16, confirm windows 0..3 are sparse and the coherent window is 4. Check XCL_SPARSE_WINDOWS=3 and =8 apply, and that 4- and 8-window layouts still use 3."
     },
+    "3521:2e2d9320ae0d72e2e635eebfacb6a8913c0107a9": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated; the batched and single build hooks and the postbuild path are not fully reviewable",
+        "Calls the builder's prebuild function via transmute of a module-resolved address per build; a wrong RVA would be undefined behavior",
+        "Postbuild write sizes use the local struct sizes, not the builder's real output sizes, so the covered range may be too small"
+      ],
+      "test_tier": 2,
+      "testing_hint": "With XCL_SPARSE_LAZY=1, verify that XboxBvhBuilder build and compaction-copy destinations get video memory and that the built structures are non-zero and trace correctly. Confirm no crash or hang in a 60s smoke run."
+    },
     "3546:ae8050f16375a210d3a3f12f56293d039cfe54bc": {
       "gpu_targets": [
         "nvidia",
