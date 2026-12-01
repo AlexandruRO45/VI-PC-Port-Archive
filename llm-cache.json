@@ -1727,20 +1727,6 @@
       "test_tier": 2,
       "testing_hint": "Run the two new list_x unit tests, then a 60s D3D12.X smoke run that forces CPU waits and confirm the 'memory waits on the CPU' line appears at most every 10 s with counts matching the waits. Check that submit timing is "
     },
-    "3341:bb5fddc7a6f08a15e387c5f58441c48a54f34b40": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Test size mismatch: summary says an 8x8 texture but the GPU test doc comment says 4x4",
-        "DXIL test only asserts n_dims >= 2, a weak check that does not verify the clamp math or the level operand",
-        "NaN handling in clamped LOD (fmax/fmin on implicit LOD) is not exercised by the visible tests"
-      ],
-      "test_tier": 3,
-      "testing_hint": "Confirm the DXIL validates and the IMAGE_SAMPLE_L_O / IMAGE_SAMPLE_O offset results at out-of-range LOD match expected last-mip texel offsets on both wave32 and wave64 GPUs. Check that the summary's 8x8 texture size agre"
-    },
     "3346:505c29016d170c9226e7af8d843ff2aea69c857b": {
       "gpu_targets": [
         "nvidia",
@@ -1768,6 +1754,20 @@
       ],
       "test_tier": 2,
       "testing_hint": "Run the new WARP test shared_heap_preserves_null_window_raw_uavs and confirm it passes with zero debug/GBV errors. Then check that XCL_HEAP_WINDOWS=1 out-of-layout loads and stores through MEM_NULL_LOAD/MEM_NULL_STORE wo"
+    },
+    "3366:d56525a003417dd09d9462dbe6f36b63e7b85712": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Test hard-codes vtable slot 43 for IASetIndexBuffer and relies on raw pointer offset tricks, which is fragile",
+        "Test reserves VirtualAlloc memory and never frees it",
+        "apply_scissors now clears bindings on empty input, a behavior change on the deferred path that the smoke test should cover"
+      ],
+      "test_tier": 2,
+      "testing_hint": "Verify that unbinding viewports, scissors, or the index buffer does not replay stale state after KickoffX or mid-list command list splits. Run the new unit test and a D3D12 runtime smoke test."
     },
     "3371:8a21a4be2f31f37bc37401f8e3cb17ec7fa438d6": {
       "gpu_targets": [
@@ -2216,20 +2216,6 @@
       ],
       "test_tier": 1,
       "testing_hint": "Confirm the existing recompiler outputs are unchanged with fold unset and bank 0. Unit-test folded_numthreads and the thread mapping for full and partial 64-thread waves, including 2-D groups."
-    },
-    "3534:1d54e15edab452f794e814208f6806372b79e561": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Diff is truncated mid-test, so the new unit test is incomplete as shown.",
-        "Copy branch in present_now is an empty no-op guarded by an invariant from can_draw, not by a local check.",
-        "Swap chain switches to R16G16B16A16_FLOAT for these planes, a format and resize change on the present path."
-      ],
-      "test_tier": 3,
-      "testing_hint": "Present a single full-rect R11G11B10_FLOAT or R9G9B9E5_SHAREDEXP plane and confirm it is drawn via the compositor into a float swap chain. Also confirm a plane with DENY_SHADER_RESOURCE warns once and leaves the window u"
     },
     "3535:44eeb0c75acb0b1d55961fbee4c7f6f14e4cf028": {
       "gpu_targets": [

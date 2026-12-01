@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T05:21:49Z",
+  "generated_at": "2026-12-01T05:26:20Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 538,
-    "needing_tests": 200,
-    "ready_to_merge": 35,
-    "llm_cached": 200,
+    "gate_passing_candidates": 537,
+    "needing_tests": 199,
+    "ready_to_merge": 36,
+    "llm_cached": 199,
     "llm_calls_this_run": 1
   },
   "items": [
@@ -506,7 +506,7 @@
       "author": "tiagonogueiraa-bit",
       "base": "main",
       "head_sha": "5b4069cdf0c1bb53886dca234ff9ef6888638fa2",
-      "updated_at": "2026-12-01T00:13:18Z",
+      "updated_at": "2026-12-01T05:23:38Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -539,7 +539,7 @@
       "author": "tiagonogueiraa-bit",
       "base": "main",
       "head_sha": "8b247b0f1068fcca07b0752a46ffea160f83b46d",
-      "updated_at": "2026-12-01T00:13:39Z",
+      "updated_at": "2026-12-01T05:21:46Z",
       "goal": false,
       "gpu_targets": [
         "amd"
@@ -847,39 +847,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 3534,
-      "title": "D3D12.X: a single presented plane in a packed float format goes through the compositor",
-      "url": "https://github.com/xcl-dev/xcl/pull/3534",
-      "author": "throny",
-      "base": "main",
-      "head_sha": "1d54e15edab452f794e814208f6806372b79e561",
-      "updated_at": "2026-12-01T05:18:03Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "Foniass"
-      ],
-      "disagrees": false,
-      "testing_hint": "Present a single full-rect R11G11B10_FLOAT or R9G9B9E5_SHAREDEXP plane and confirm it is drawn via the compositor into a float swap chain. Also confirm a plane with DENY_SHADER_RESOURCE warns once and leaves the window u",
-      "red_flags": [
-        "Diff is truncated mid-test, so the new unit test is incomplete as shown.",
-        "Copy branch in present_now is an empty no-op guarded by an invariant from can_draw, not by a local check.",
-        "Swap chain switches to R16G16B16A16_FLOAT for these planes, a format and resize change on the present path."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 3530,
       "title": "Recompiler: folded wave64 lane primitives (thread hand-out, two-ballot masks, lane reads, v_mbcnt)",
       "url": "https://github.com/xcl-dev/xcl/pull/3530",
@@ -919,7 +886,7 @@
       "author": "throny",
       "base": "main",
       "head_sha": "cc606cc1254765ec08fc2a89a09ac7e7bea42cd2",
-      "updated_at": "2026-12-01T03:12:41Z",
+      "updated_at": "2026-12-01T05:24:49Z",
       "goal": false,
       "gpu_targets": [
         "amd"
@@ -1398,6 +1365,39 @@
         "has_hs in fallback path relies on HS pointer/length; verify stripped HS/DS state is consistent with the stream used for topology decision",
         "WARP test depends on adapter availability and may skip silently in CI",
         "Diff is truncated; full WARP test body and skip_test behavior not visible for review"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3366,
+      "title": "d3d12x: clear tracked viewports, scissors, and title index buffer on unbind",
+      "url": "https://github.com/xcl-dev/xcl/pull/3366",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "d56525a003417dd09d9462dbe6f36b63e7b85712",
+      "updated_at": "2026-12-01T05:20:31Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Foniass"
+      ],
+      "disagrees": false,
+      "testing_hint": "Verify that unbinding viewports, scissors, or the index buffer does not replay stale state after KickoffX or mid-list command list splits. Run the new unit test and a D3D12 runtime smoke test.",
+      "red_flags": [
+        "Test hard-codes vtable slot 43 for IASetIndexBuffer and relies on raw pointer offset tricks, which is fragile",
+        "Test reserves VirtualAlloc memory and never frees it",
+        "apply_scissors now clears bindings on empty input, a behavior change on the deferred path that the smoke test should cover"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -2621,37 +2621,6 @@
         "Diff and test body are truncated, so the full test assertions and cleanup cannot be reviewed.",
         "Clears on null or GONE views are now silently dropped, which may hide guest-side bugs; no logging or counter is added.",
         "CPU-slot guard in clear_uav duplicates the GPU-slot check with different filtering, so the two paths may diverge."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3341,
-      "title": "Direct DXIL: clamp mip level and guard zero dims in image_sample_*_o offsets",
-      "url": "https://github.com/xcl-dev/xcl/pull/3341",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "bb5fddc7a6f08a15e387c5f58441c48a54f34b40",
-      "updated_at": "2026-11-29T10:02:45Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:recompiler"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Confirm the DXIL validates and the IMAGE_SAMPLE_L_O / IMAGE_SAMPLE_O offset results at out-of-range LOD match expected last-mip texel offsets on both wave32 and wave64 GPUs. Check that the summary's 8x8 texture size agre",
-      "red_flags": [
-        "Test size mismatch: summary says an 8x8 texture but the GPU test doc comment says 4x4",
-        "DXIL test only asserts n_dims >= 2, a weak check that does not verify the clamp math or the level operand",
-        "NaN handling in clamped LOD (fmax/fmin on implicit LOD) is not exercised by the visible tests"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -6431,6 +6400,16 @@
       "checked_by": [
         "saintwolf",
         "tiagonleal"
+      ]
+    },
+    {
+      "number": 3534,
+      "title": "D3D12.X: a single presented plane in a packed float format goes through the compositor",
+      "url": "https://github.com/xcl-dev/xcl/pull/3534",
+      "head_sha": "1d54e15edab452f794e814208f6806372b79e561",
+      "checked_by": [
+        "Foniass",
+        "brainhay5"
       ]
     },
     {
