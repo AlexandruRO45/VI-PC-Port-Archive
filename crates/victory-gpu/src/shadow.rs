@@ -474,7 +474,11 @@ fn card_room_for(size: u64) -> Option<ID3D12Resource> {
     }
     // (one made ahead, if it is of that size and one is in store: `crate::ahead`)
     let ahead = if size == crate::ahead::SIZE { crate::ahead::card() } else { None };
-    let buffer = ahead.or_else(|| host.uav_buffer(size));
+    // Small ones placed together (`crate::card_pool`): committed, each took
+    // 256 KiB of the card however small.
+    let buffer = ahead
+        .or_else(|| crate::card_pool::buffer(&host.device, size))
+        .or_else(|| host.uav_buffer(size));
     if buffer.is_none() {
         CARD_BYTES[0].fetch_sub(size, Ordering::Relaxed);
     }
@@ -619,7 +623,7 @@ fn window_room_for(size: u64) -> Option<ID3D12Resource> {
         WINDOW_CARD_BYTES.fetch_sub(size, Ordering::Relaxed);
         return None;
     }
-    let buffer = host.uav_buffer(size);
+    let buffer = crate::card_pool::buffer(&host.device, size).or_else(|| host.uav_buffer(size));
     if buffer.is_none() {
         WINDOW_CARD_BYTES.fetch_sub(size, Ordering::Relaxed);
     }

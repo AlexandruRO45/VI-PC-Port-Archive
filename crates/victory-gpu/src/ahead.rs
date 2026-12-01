@@ -156,8 +156,11 @@ fn fill() {
         {
             SHARED.lock().unwrap_or_else(|e| e.into_inner()).push(Shared(buffer, data as usize));
         }
+        // Placed together (`crate::card_pool`): committed, each of these
+        // 64 KiB buffers took 256 KiB of the card (7,440 of them, 1.85 GB,
+        // 2.3 minutes into a run).
         if more_card
-            && let Some(buffer) = host.uav_buffer(SIZE)
+            && let Some(buffer) = crate::card_pool::buffer(&host.device, SIZE).or_else(|| host.uav_buffer(SIZE))
         {
             CARD.lock().unwrap_or_else(|e| e.into_inner()).push(Card(buffer));
         }
