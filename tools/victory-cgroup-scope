@@ -1,0 +1,72 @@
+#!/bin/bash
+set -euo pipefail
+
+if [ "$(id -u)" -ne 0 ]; then
+  echo "victory-cgroup-scope: must run as root" >&2
+  exit 1
+fi
+
+uid=${SUDO_UID:-}
+if ! [[ "$uid" =~ ^[0-9]+$ ]] || (( uid == 0 )); then
+  echo "victory-cgroup-scope: invalid SUDO_UID" >&2
+  exit 1
+fi
+
+cg_root=/sys/fs/cgroup
+if [ ! -r "$cg_root/cgroup.controllers" ] || ! grep -qw memory "$cg_root/cgroup.controllers"; then
+  exit 1
+fi
+
+base="$cg_root/victory-user-$uid"
+
+valid_unit() {
+  [[ "$1" =~ ^[A-Za-z0-9._-]+$ ]] && [[ "$1" != .* ]]
+}
+
+valid_limit() {
+  [ -z "$1" ] || [ "$1" = "max" ] || [[ "$1" =~ ^[0-9]+$ ]]
+}
+
+case "${1:-}" in
+  check)
+    exit 0
+    ;;
+  attach)
+    if (( $# != 6 )); then exit 2; fi
+    unit=$2 pid=$3 mem_high=$4 mem_max=$5 swap_max=$6
+    valid_unit "$unit" || exit 2
+    [[ "$pid" =~ ^[0-9]+$ ]] && (( pid > 1 )) || exit 2
+    valid_limit "$mem_high" && valid_limit "$mem_max" && valid_limit "$swap_max" || exit 2
+
+    proc_uid=$(awk '/^Uid:/ { print $2; exit }' "/proc/$pid/status" 2>/dev/null || true)
+    [ "$proc_uid" = "$uid" ] || exit 1
+
+    mkdir -p "$base"
+    if ! grep -qw memory "$base/cgroup.subtree_control" 2>/dev/null; then
+      echo "+memory" > "$base/cgroup.subtree_control"
+    fi
+
+    cg_dir="$base/$unit"
+    mkdir -p "$cg_dir"
+    if [ -n "$mem_high" ] && [ -w "$cg_dir/memory.high" ]; then
+      printf '%s\n' "$mem_high" > "$cg_dir/memory.high"
+    fi
+    if [ -n "$mem_max" ] && [ -w "$cg_dir/memory.max" ]; then
+      printf '%s\n' "$mem_max" > "$cg_dir/memory.max"
+    fi
+    if [ -n "$swap_max" ] && [ -w "$cg_dir/memory.swap.max" ]; then
+      printf '%s\n' "$swap_max" > "$cg_dir/memory.swap.max"
+    fi
+    printf '%s\n' "$pid" > "$cg_dir/cgroup.procs"
+    ;;
+  cleanup)
+    if (( $# != 2 )); then exit 2; fi
+    unit=$2
+    valid_unit "$unit" || exit 2
+    rmdir "$base/$unit" 2>/dev/null || true
+    rmdir "$base"/* 2>/dev/null || true
+    ;;
+  *)
+    exit 2
+    ;;
+esac

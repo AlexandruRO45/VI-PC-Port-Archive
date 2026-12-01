@@ -97,38 +97,91 @@ run_scoped() {
 
   local cg_parent=${VICTORY_CGROUP_DIR:-}
   if [ -z "$cg_parent" ] && [ -r /proc/self/cgroup ]; then
-    local rel
+    local rel cur cand next
     rel=$(awk -F: '$1 == "0" { print $3; exit }' /proc/self/cgroup)
-    if [ -n "$rel" ] && [ "$rel" != "/" ]; then
-      local cand="/sys/fs/cgroup${rel%/*}"
-      if [ -d "$cand" ] && [ -w "$cand" ] && [ -w "$cand/cgroup.procs" ] &&
-         grep -qw memory "$cand/cgroup.subtree_control" 2>/dev/null; then
-        cg_parent=$cand
+    cur=$rel
+    while [ -n "$cur" ] && [ "$cur" != "/" ]; do
+      cand="/sys/fs/cgroup$cur"
+      if [ -d "$cand" ] && [ -w "$cand" ] && [ -w "$cand/cgroup.procs" ]; then
+        if grep -qw memory "$cand/cgroup.subtree_control" 2>/dev/null ||
+           ( [ -w "$cand/cgroup.subtree_control" ] && echo "+memory" > "$cand/cgroup.subtree_control" 2>/dev/null ); then
+          cg_parent=$cand
+          break
+        fi
+      fi
+      next=${cur%/*}
+      [ "$next" = "$cur" ] && break
+      cur=$next
+    done
+  fi
+
+  if [ -n "$cg_parent" ] && [ -d "$cg_parent" ] && [ -w "$cg_parent" ]; then
+    if ! grep -qw memory "$cg_parent/cgroup.subtree_control" 2>/dev/null; then
+      [ -w "$cg_parent/cgroup.subtree_control" ] && echo "+memory" > "$cg_parent/cgroup.subtree_control" 2>/dev/null || true
+    fi
+    if grep -qw memory "$cg_parent/cgroup.subtree_control" 2>/dev/null; then
+      local cg_dir="$cg_parent/${unit:-victory-$$}"
+      if mkdir "$cg_dir" 2>/dev/null; then
+        if [ -w "$cg_dir/cgroup.procs" ] &&
+           ( echo "$BASHPID" > "$cg_dir/cgroup.procs" ) 2>/dev/null; then
+          if [ -n "$mem_high" ] && [ -w "$cg_dir/memory.high" ]; then
+            _mem_bytes "$mem_high" > "$cg_dir/memory.high" 2>/dev/null || true
+          fi
+          if [ -n "$mem_max" ] && [ -w "$cg_dir/memory.max" ]; then
+            _mem_bytes "$mem_max" > "$cg_dir/memory.max" 2>/dev/null || true
+          fi
+          if [ -n "$swap_max" ] && [ -w "$cg_dir/memory.swap.max" ]; then
+            _mem_bytes "$swap_max" > "$cg_dir/memory.swap.max" 2>/dev/null || true
+          fi
+          local rc=0 child
+          (
+            echo "$BASHPID" > "$cg_dir/cgroup.procs"
+            exec "$@"
+          ) <&0 &
+          child=$!
+          trap 'kill -TERM "$child" 2>/dev/null || true' TERM
+          trap 'kill -INT "$child" 2>/dev/null || true' INT
+          while :; do
+            if wait "$child"; then
+              rc=0
+              break
+            else
+              rc=$?
+            fi
+            kill -0 "$child" 2>/dev/null || break
+          done
+          rmdir "$cg_dir" 2>/dev/null || true
+          exit "$rc"
+        fi
+        rmdir "$cg_dir" 2>/dev/null || true
       fi
     fi
   fi
 
-  if [ -n "$cg_parent" ] && [ -d "$cg_parent" ] && [ -w "$cg_parent" ] &&
-     grep -qw memory "$cg_parent/cgroup.subtree_control" 2>/dev/null; then
-    local cg_dir="$cg_parent/${unit:-victory-$$}"
-    if mkdir "$cg_dir" 2>/dev/null; then
-      if [ -w "$cg_dir/cgroup.procs" ] &&
-         ( echo "$BASHPID" > "$cg_dir/cgroup.procs" ) 2>/dev/null; then
-        if [ -n "$mem_high" ] && [ -w "$cg_dir/memory.high" ]; then
-          _mem_bytes "$mem_high" > "$cg_dir/memory.high" 2>/dev/null || true
-        fi
-        if [ -n "$mem_max" ] && [ -w "$cg_dir/memory.max" ]; then
-          _mem_bytes "$mem_max" > "$cg_dir/memory.max" 2>/dev/null || true
-        fi
-        if [ -n "$swap_max" ] && [ -w "$cg_dir/memory.swap.max" ]; then
-          _mem_bytes "$swap_max" > "$cg_dir/memory.swap.max" 2>/dev/null || true
-        fi
-        local rc=0 child
-        (
-          echo "$BASHPID" > "$cg_dir/cgroup.procs"
-          exec "$@"
-        ) <&0 &
-        child=$!
+  local helper=/usr/local/libexec/victory-cgroup-scope
+  if [ -x "$helper" ] && command -v sudo >/dev/null 2>&1 &&
+     sudo -n "$helper" check >/dev/null 2>&1; then
+    local cg_unit="${unit:-victory-$$}"
+    local b_high="" b_max="" b_swap=""
+    [ -n "$mem_high" ] && b_high=$(_mem_bytes "$mem_high")
+    [ -n "$mem_max" ] && b_max=$(_mem_bytes "$mem_max")
+    [ -n "$swap_max" ] && b_swap=$(_mem_bytes "$swap_max")
+    local fifo cg_fd
+    fifo=$(mktemp -u "${TMPDIR:-/tmp}/victory-cg.XXXXXX")
+    if mkfifo -m 600 "$fifo" 2>/dev/null; then
+      exec {cg_fd}<>"$fifo"
+      rm -f "$fifo"
+      local rc=0 child
+      (
+        read -r go <&"$cg_fd" || exit 1
+        exec {cg_fd}<&-
+        [ "$go" = go ] || exit 1
+        exec "$@"
+      ) <&0 &
+      child=$!
+      if sudo -n "$helper" attach "$cg_unit" "$child" "$b_high" "$b_max" "$b_swap" 2>/dev/null; then
+        printf 'go\n' >&"$cg_fd"
+        exec {cg_fd}>&-
         trap 'kill -TERM "$child" 2>/dev/null || true' TERM
         trap 'kill -INT "$child" 2>/dev/null || true' INT
         while :; do
@@ -140,13 +193,16 @@ run_scoped() {
           fi
           kill -0 "$child" 2>/dev/null || break
         done
-        rmdir "$cg_dir" 2>/dev/null || true
+        sudo -n "$helper" cleanup "$cg_unit" >/dev/null 2>&1 || true
         exit "$rc"
+      else
+        printf 'stop\n' >&"$cg_fd"
+        exec {cg_fd}>&-
+        wait "$child" 2>/dev/null || true
       fi
-      rmdir "$cg_dir" 2>/dev/null || true
     fi
   fi
 
-  echo "note: systemd-run unavailable; running without cgroup memory cap" >&2
+  echo "note: cgroup v2 memory cap unavailable (no systemd-run, delegated cgroup, or $helper); run 'sudo $root/tools/install-cgroup-scope.sh' to enable" >&2
   exec "$@"
 }
