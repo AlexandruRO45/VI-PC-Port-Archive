@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T12:43:36Z",
+  "generated_at": "2026-12-01T12:45:03Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 541,
-    "needing_tests": 160,
+    "gate_passing_candidates": 537,
+    "needing_tests": 159,
     "ready_to_merge": 44,
-    "llm_cached": 160,
-    "llm_calls_this_run": 2
+    "llm_cached": 159,
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -4588,37 +4588,6 @@
         "The test module diff is truncated mid-function (import_address_table_straddling_image_end_is_error ends at an open line), so it may not comp",
         "A TLS AddressOfIndex that fails va_to_rva now returns BadRva(0), discarding the original address in the error.",
         "Delay-load IAT and INT slots are not passed through ensure_data_write_rva, only the HMODULE slot is checked."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1185,
-      "title": "kernelx: use checked size rounding in VirtualAlloc and Uma::sparse_reserve",
-      "url": "https://github.com/xcl-dev/xcl/pull/1185",
-      "author": "b3IKK",
-      "base": "main",
-      "head_sha": "1ba5518d154d00b03c024a52d2bdba9e57346e56",
-      "updated_at": "2026-12-01T05:02:04Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:hle",
-        "area:memory"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Confirm VirtualAlloc with usize::MAX returns null without aborting on the MEM_GRAPHICS commit, 4 MiB reserve, and 64K paths. Confirm normal-size graphics allocations still round and return correctly.",
-      "red_flags": [
-        "The new test's sparse_reserve and sparse_alloc_in assertions run only when uma::get() returns Some, so they may be silently skipped on some ",
-        "No boundary test covers sizes just below the overflow threshold, so correct rounding near usize::MAX is unverified."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
