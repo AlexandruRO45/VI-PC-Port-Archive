@@ -529,6 +529,12 @@ pub fn translate(container: &[u8]) -> Result<HostShader, ShaderError> {
 
 mod water_light_writers;
 mod water_tile_append;
+mod wide_shadow_tiles;
+
+/// Whether the translator uses the wide directional-shadow tile layout.
+pub fn wide_shadow_tiles_enabled() -> bool {
+    wide_shadow_tiles::on()
+}
 
 fn translate_plain(container: &[u8]) -> Result<HostShader, ShaderError> {
     let c = Container::parse(container)?;
@@ -559,6 +565,9 @@ fn translate_plain(container: &[u8]) -> Result<HostShader, ShaderError> {
     }
     if lower::host_max_wave() == 32 && water_light_writers::on() {
         water_light_writers::rewrite(&c.digest, &mut native);
+    }
+    if wide_shadow_tiles_enabled() {
+        wide_shadow_tiles::rewrite(c.digest, &mut native);
     }
     let p = crate::spill::build(&native)?;
     // Structurisation first: tracing per-lane descriptors needs it (its

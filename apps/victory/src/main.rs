@@ -241,9 +241,16 @@ fn main() -> Result<()> {
             }
             translate::run(paths, validate, pipelines, list, jobs)
         }
-        Command::Shaders { paths, jobs } => translate::precompile(paths, jobs),
+        Command::Shaders { paths, jobs } => {
+            #[cfg(windows)]
+            run::prepare_shader_profile()?;
+            translate::precompile(paths, jobs)
+        }
         #[cfg(windows)]
-        Command::Warm { jobs, limit, again, used, these } => warm::run(jobs, limit, again, used, these),
+        Command::Warm { jobs, limit, again, used, these } => {
+            run::prepare_shader_profile()?;
+            warm::run(jobs, limit, again, used, these)
+        }
         Command::Run {
             exe,
             unimplemented,

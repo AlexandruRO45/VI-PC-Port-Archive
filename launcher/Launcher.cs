@@ -449,7 +449,7 @@ namespace Foxhound
                 new Opt("resolution", "Resolution", false, "1440",
                     new string[] { "1080", "1440", "3440", "3840x1080", "5120x1440", "4k" },
                     new string[] { "1080p class: Series S profile (lightest)", "1440p: Series X profile (tested)", "3440x1440 (21:9): Series X profile", "3840x1080 (32:9): Series X profile", "5120x1440 (32:9): Series X profile", "4K: Series X profile" },
-                    "The console profile the title is told it runs on, and its output size. Series S: the title's own low-resolution scene (1080p output), the lightest on the card's memory; for cards under 12 GB, with DLSS and Frame Generation as on Series X. 1440p on the Series X profile is the tested choice. Use DLSS Quality or a lower render scale at 5120x1440. 4K is the profile's stock output (scene 1440p unless DLSS sets it)."),
+                    "The console profile the title is told it runs on, and its output size. Series S: the title's own low-resolution scene (1080p output), the lightest on the card's memory; for cards under 12 GB, with DLSS and Frame Generation as on Series X. 1440p on the Series X profile is the tested choice. 4K is the profile's stock output (scene 1440p unless DLSS sets it)."),
                 new Opt("dlss", "DLSS", false, "balanced",
                     new string[] { "off", "dlaa", "quality", "balanced", "performance" },
                     new string[] { "Off (the title's own upscaling)", "DLAA (scene at full size)", "Quality (scene at 67%)", "Balanced (scene at 58%)", "Performance (scene at 50%)" },

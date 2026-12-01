@@ -105,6 +105,60 @@ fn title_executable(given: &Path) -> Result<std::path::PathBuf> {
     }
 }
 
+#[cfg(any(windows, test))]
+fn wide_shadow_scene((width, height): (u32, u32)) -> Result<bool> {
+    if width <= 4096 {
+        return Ok(false);
+    }
+    anyhow::ensure!(
+        width <= 8192 && (1..=2048).contains(&height),
+        "the {width}x{height} scene exceeds the wide directional-shadow tiles (8192x2048)"
+    );
+    Ok(true)
+}
+
+#[test]
+fn selects_shadow_tiles_for_the_rendered_scene() {
+    assert!(!wide_shadow_scene((3413, 960)).unwrap());
+    assert!(!wide_shadow_scene((4096, 1440)).unwrap());
+    assert!(wide_shadow_scene((5120, 1440)).unwrap());
+    assert!(wide_shadow_scene((8192, 2048)).unwrap());
+    assert!(wide_shadow_scene((8193, 1440)).is_err());
+    assert!(wide_shadow_scene((5120, 2049)).is_err());
+}
+
+#[cfg(windows)]
+fn set_shadow_profile(scene: (u32, u32)) -> Result<()> {
+    let wide = wide_shadow_scene(scene)?;
+    // SAFETY: this runs before any shader workers start.
+    unsafe {
+        if wide {
+            std::env::set_var("VICTORY_WIDE_SHADOW_TILES", "1");
+        } else {
+            std::env::remove_var("VICTORY_WIDE_SHADOW_TILES");
+        }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+pub(crate) fn prepare_shader_profile() -> Result<()> {
+    let requested = std::env::var("VICTORY_NATIVE_ULTRAWIDE").ok();
+    let Some(((width, height), _)) = native_1440p::ultrawide_output(requested.as_deref()) else {
+        return Ok(());
+    };
+    if width <= 4096 {
+        return Ok(());
+    }
+    let asked = victory_hle::streamline::Asked::from_env().map_err(anyhow::Error::msg)?;
+    let [width, height] = if asked.any() || std::env::var_os("VICTORY_FSR_PATH").is_some_and(|v| v == "1") {
+        asked.mode.render_size([width, height])
+    } else {
+        [width, height]
+    };
+    set_shadow_profile((width, height))
+}
+
 #[cfg(windows)]
 pub fn run(
     exe: &Path,
@@ -187,7 +241,9 @@ pub fn run(
         match upscaler.map(|mode| (mode, native_1440p::prepare_upscaler(&mut prepared, mode))) {
             Some((mode, Ok(()))) => {
                 let [rw, rh] = mode.render_size([width, height]);
-                anyhow::ensure!(rw <= 4096, "the {rw}x{rh} scene needs wider shadow tiles; choose DLSS Quality or a smaller output");
+                if width > 4096 {
+                    set_shadow_profile((rw, rh))?;
+                }
                 println!(
                     "display        {width}x{height} SDR, scene {rw}x{rh} through the title's FidelityFX path ({})",
                     mode.name()
@@ -198,7 +254,9 @@ pub fn run(
                 if let Some((_, Err(e))) = other {
                     println!("upscaling      the title's FidelityFX path was not patched in: {e:#}");
                 }
-                anyhow::ensure!(w <= 4096, "the {w}x{h} scene needs wider shadow tiles; choose DLSS Quality or a smaller output");
+                if width > 4096 {
+                    set_shadow_profile((w, h))?;
+                }
                 println!("display        {width}x{height} SDR, scene {w}x{h}");
                 if render_1080p && ultrawide.is_none() {
                     cfg.cache_subdir("images/1080p-to-1440p-sdr")?
