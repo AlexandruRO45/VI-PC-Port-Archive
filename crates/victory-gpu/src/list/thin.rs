@@ -455,8 +455,29 @@ fn back_list(kind: u32) -> This {
     list
 }
 
+/// How many threads translate list calls on a PC of `logical` processors,
+/// unless `VICTORY_THIN_THREADS` says: 8 from 16 logical processors on (the
+/// tested PC, and the number until now for every PC), 6 from 12, 4 below.
+/// With 8 on a processor of 6 cores or fewer the title's own threads and
+/// ours want more processors than there are: reports of 80-90 % processor
+/// use on such PCs, and elsewhere a 6-core PC at 14 fps with this many
+/// against 21-28 without. The steps are VIctory AMD's launcher's (eikkapine,
+/// GPL-3.0); starting values, measured on the 16-processor PC only.
+fn default_threads(logical: usize) -> usize {
+    match logical {
+        0..=11 => 4,
+        12..=15 => 6,
+        _ => 8,
+    }
+}
+
 fn start() {
-    let threads = std::env::var("VICTORY_THIN_THREADS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(8usize).clamp(1, 32);
+    let threads = std::env::var("VICTORY_THIN_THREADS")
+        .ok()
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap_or_else(|| default_threads(std::thread::available_parallelism().map_or(16, |n| n.get())))
+        .clamp(1, 32);
+    tracing::info!(threads, "threads that translate list calls (VICTORY_THIN_THREADS)");
     for i in 0..threads {
         let worker = move || {
             crate::cores::keep_many_on_fast_cores("victory-list");
@@ -1051,6 +1072,18 @@ const MINE: [(usize, *const ()); 50] = [
 mod tests {
     use super::*;
     use std::cell::Cell;
+
+    /// The list threads follow the processor: 8 where there are 16 logical
+    /// processors or more, fewer below.
+    #[test]
+    fn list_threads_follow_the_processor() {
+        assert_eq!(super::default_threads(8), 4);
+        assert_eq!(super::default_threads(11), 4);
+        assert_eq!(super::default_threads(12), 6);
+        assert_eq!(super::default_threads(15), 6);
+        assert_eq!(super::default_threads(16), 8);
+        assert_eq!(super::default_threads(32), 8);
+    }
 
     /// The pipeline the tests take for one of the bake's.
     pub(super) const BAKE: This = 0x1000 as This;
