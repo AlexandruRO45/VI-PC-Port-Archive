@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T23:28:04Z",
+  "generated_at": "2026-12-01T23:29:34Z",
   "counts": {
     "total_open_scanned": 936,
-    "gate_passing_candidates": 502,
-    "needing_tests": 171,
+    "gate_passing_candidates": 503,
+    "needing_tests": 172,
     "ready_to_merge": 51,
-    "llm_cached": 171,
+    "llm_cached": 172,
     "llm_calls_this_run": 1
   },
   "items": [
@@ -2792,6 +2792,37 @@
       "red_flags": [
         "Per-component to_lowercase uses full Unicode lowercasing (e.g. \u0130 expands to two code points), which may not match NTFS simple case-folding; ",
         "Case-insensitive matching splits root_lc on '\\' without handling empty components, so roots with repeated separators may behave unexpectedly"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3625,
+      "title": "Recompiler: XCL_WAVE64_SPIN=0 gives direct DXIL one-wave groups the group barrier",
+      "url": "https://github.com/xcl-dev/xcl/pull/3625",
+      "author": "BBareth",
+      "base": "main",
+      "head_sha": "334564ab841dce9f88c915a0c49401670a3a1931",
+      "updated_at": "2026-12-01T23:21:16Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:docs-ci",
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Confirm the default (unset) still uses arrival counters for one-wave compute and mesh groups. With XCL_WAVE64_SPIN=0, check that exchanges are correct and that concurrent one-wave programs do not hang.",
+      "red_flags": [
+        "XCL_WAVE64_SPIN=0 reintroduces the group barrier that #1727 linked to NVIDIA device hangs under concurrent programs",
+        "Test thread-local override ONE_WAVE_SPIN_FOR_TEST is set and cleared manually; a panic between set and reset could leak state"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
