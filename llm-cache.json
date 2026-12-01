@@ -2050,20 +2050,6 @@
       "test_tier": 2,
       "testing_hint": "Saturate the local two-pass cap on a non-UMA card and confirm draws spill to L0 without skipping. Confirm XCL_TWO_PASS_L0_MB=0 restores the original FENCE_WAIT_LIMIT and shrink path."
     },
-    "3615:adeec387742f5786852472d5b6625d3ae3d3a8fe": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "WARMED is compared to warm_ahead_cap() but its increment/decrement path is not in the diff; if it never decreases, eager warming may stay di",
-        "phys_ram_room() treats available()==0 as sufficient, so an unknown or failed RAM query silently disables the gate",
-        "Default 2048 MiB physical floor changes build-ahead behavior on all hosts, including 16 GB machines, without a tuning or measurement note"
-      ],
-      "test_tier": 3,
-      "testing_hint": "Under a large pipeline registration burst, confirm eager translate-ahead pauses at XCL_PSO_WARM_AHEAD while cold builds continue, and that setting XCL_PSO_AHEAD_MIN_PHYS_MB=0 restores the prior ahead behavior."
-    },
     "3620:3008ae08c0e3c146c26654a1c63f035f7e70eb83": {
       "gpu_targets": [
         "nvidia",

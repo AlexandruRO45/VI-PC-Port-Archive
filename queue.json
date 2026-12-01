@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T22:48:49Z",
+  "generated_at": "2026-12-01T22:52:28Z",
   "counts": {
     "total_open_scanned": 935,
     "gate_passing_candidates": 506,
-    "needing_tests": 177,
-    "ready_to_merge": 50,
-    "llm_cached": 177,
+    "needing_tests": 176,
+    "ready_to_merge": 51,
+    "llm_cached": 176,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -1196,40 +1196,6 @@
         "Lod_min references {tw1}, which is not defined in the shown block; it appears to be an unbound variable that will fail to compile or read th",
         "The S# word indices (w[1], w[2]) and the T# MIN_LOD bit ranges are hardcoded and rely on the layout described in comments; a mismatch would ",
         "The test diff is cut off mid-function (the helper ends at a doc comment), so the new test coverage cannot be fully verified from the provide"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3615,
-      "title": "D3D12.X: cap eager translate-ahead backlog and gate build-ahead on physical RAM",
-      "url": "https://github.com/xcl-dev/xcl/pull/3615",
-      "author": "saintwolf",
-      "base": "main",
-      "head_sha": "adeec387742f5786852472d5b6625d3ae3d3a8fe",
-      "updated_at": "2026-12-01T22:43:38Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12",
-        "area:shaders"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "fromthemoonx"
-      ],
-      "disagrees": false,
-      "testing_hint": "Under a large pipeline registration burst, confirm eager translate-ahead pauses at XCL_PSO_WARM_AHEAD while cold builds continue, and that setting XCL_PSO_AHEAD_MIN_PHYS_MB=0 restores the prior ahead behavior.",
-      "red_flags": [
-        "WARMED is compared to warm_ahead_cap() but its increment/decrement path is not in the diff; if it never decreases, eager warming may stay di",
-        "phys_ram_room() treats available()==0 as sufficient, so an unknown or failed RAM query silently disables the gate",
-        "Default 2048 MiB physical floor changes build-ahead behavior on all hosts, including 16 GB machines, without a tuning or measurement note"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5986,6 +5952,16 @@
       "checked_by": [
         "Foniass",
         "fromthemoonx"
+      ]
+    },
+    {
+      "number": 3615,
+      "title": "D3D12.X: cap eager translate-ahead backlog and gate build-ahead on physical RAM",
+      "url": "https://github.com/xcl-dev/xcl/pull/3615",
+      "head_sha": "adeec387742f5786852472d5b6625d3ae3d3a8fe",
+      "checked_by": [
+        "fromthemoonx",
+        "jsalzy"
       ]
     }
   ]
