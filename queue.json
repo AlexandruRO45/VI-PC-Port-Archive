@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T06:50:58Z",
+  "generated_at": "2026-12-01T06:57:13Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 528,
-    "needing_tests": 186,
-    "ready_to_merge": 38,
-    "llm_cached": 186,
-    "llm_calls_this_run": 0
+    "gate_passing_candidates": 530,
+    "needing_tests": 183,
+    "ready_to_merge": 43,
+    "llm_cached": 183,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -880,39 +880,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 3535,
-      "title": "Recompiler: use wave32 register width in direct PS mask analysis",
-      "url": "https://github.com/xcl-dev/xcl/pull/3535",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "44eeb0c75acb0b1d55961fbee4c7f6f14e4cf028",
-      "updated_at": "2026-12-01T06:49:37Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:recompiler"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "Foniass"
-      ],
-      "disagrees": false,
-      "testing_hint": "Verify the new wave32 unit test passes and that wave32 and wave64 pixel shaders still compile with the expected Form classification. Re-test wave32 pixel-shader rendering and frame rate on an RTX 4090 to check whether th",
-      "red_flags": [
-        "Diff is truncated, so the full ps_masks.rs and x64_masks.rs changes cannot be fully reviewed.",
-        "The PR states the FPS regression may also involve Form::Local on EXEC branches/loops, which this change does not address.",
-        "Wave64 behavior is changed by threading wave64 through all helpers and needs regression coverage, not only the wave32 test."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 3514,
       "title": "D3D12.X: reuse the command objects and readback buffers of texture downloads",
       "url": "https://github.com/xcl-dev/xcl/pull/3514",
@@ -1071,105 +1038,6 @@
       "red_flags": [
         "GPU regression test is capability-guarded and may not run in standard CI, so the real-GPU path may go unverified",
         "Reordering whole-program resolution ahead of indirect_guard::check changes skip ordering on the compute path and needs a check for regressio"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3400,
-      "title": "D3D12.X: clamp single-adapter NodeMask and guard null riid in CreateCommandSignature",
-      "url": "https://github.com/xcl-dev/xcl/pull/3400",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "c586fbbadfcef075e3ecff67450525ebbd5fb87c",
-      "updated_at": "2026-12-01T04:33:01Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "Foniass"
-      ],
-      "disagrees": false,
-      "testing_hint": "Confirm CreateCommandSignature succeeds for NodeMask 0x3 and 0xFFFFFFFF, that null desc/riid/ppv return E_INVALIDARG, and that an undersized ByteStride still fails. Also check that DispatchX and DispatchMesh companion si",
-      "red_flags": [
-        "PR summary is truncated mid-sentence in the WARP test description, so the intended coverage is unclear",
-        "WARP test returns early without failing if the DXGI factory, WARP adapter, or device is unavailable, so it can pass vacuously",
-        "Companion DISPATCH_MESH signature now receives the clamped mask, a behavior change that is only lightly covered"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3393,
-      "title": "D3D12.X: track exact per-query byte sizes in ResolveQueryData",
-      "url": "https://github.com/xcl-dev/xcl/pull/3393",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "d65aa8963719370f639f3774373306d167a73547",
-      "updated_at": "2026-12-01T04:41:09Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "Foniass"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the new resolve_query_data_x_notes_exact_result_bytes_for_all_query_types test and confirm all 10 query types record the expected byte spans. Then smoke-test a query-heavy D3D12 workload to check the larger write ran",
-      "red_flags": [
-        "VIDEO_DECODE_STATISTICS size is hardcoded to 32 instead of size_of, so it could drift from the real struct.",
-        "Test uses a fake COM vtable and a child process with env vars, and the helper stores a bool flag in UMA_BUFFERS whose meaning is not documen",
-        "Larger recorded write spans for SO_STATISTICS and PIPELINE_STATISTICS1 may change copy or sync tracking behavior for existing titles."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3386,
-      "title": "D3D12.X: strip console-only fence flags on CreateFence",
-      "url": "https://github.com/xcl-dev/xcl/pull/3386",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "2e09e72ff5b8f91736fdfaa46a5b1242e6edecbe",
-      "updated_at": "2026-12-01T05:08:55Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "Foniass"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run fence_flags_tests on a Windows host with WARP. Confirm CreateFence with console-only flag bits (0x8, 0x10000, upper 32-bit bits) succeeds, returns the initial completed value, and is tracked; then run a 60s D3D12.X s",
-      "red_flags": [
-        "Dev test only checks that CreateFence succeeds; it does not verify that the flags passed to the PC runtime were masked.",
-        "Test uses `0xdead_beefusize << 32`, which will not compile or overflows on 32-bit targets.",
-        "Silently dropping fence flag bits changes runtime semantics; no check that dropped bits are non-essential for shared or cross-adapter fences"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -1922,7 +1790,7 @@
       "author": "BBareth",
       "base": "main",
       "head_sha": "3b4a7a42dfb5fc310ac1fa37d2531821f31e7da4",
-      "updated_at": "2026-11-30T22:48:21Z",
+      "updated_at": "2026-12-01T06:55:20Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -2325,6 +2193,39 @@
         "pso.rs diff is truncated after the index line, so the cache-identity change and its test are not visible",
         "Commit description is cut off mid-sentence ('the conflicts were only the cac')",
         "Env var is read once into a OnceLock while caches key its value; confirm the key always matches the translation actually used"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3478,
+      "title": "Recompiler: direct compute LDS is the block the program declares",
+      "url": "https://github.com/xcl-dev/xcl/pull/3478",
+      "author": "Foniass",
+      "base": "main",
+      "head_sha": "39f4df5416a4bb108ac1fb1fe708b292f590ac4d",
+      "updated_at": "2026-12-01T06:49:53Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run compute dispatches that use LDS, including barrier and split-wave groups, with XCL_DECLARED_LDS on and off. Confirm results match and that disk-cache entries for the two modes stay separate.",
+      "red_flags": [
+        "Diff and description are truncated mid-sentence, so the GPU test body and remaining file changes can't be fully reviewed.",
+        "Default-on change to compute LDS layout affects all LDS-using compute programs; out-of-bounds or clamp edge cases need coverage.",
+        "Performance figures come from one GPU and one title over a limited window and are not independently verified."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -4974,7 +4875,7 @@
       "author": "mokkamokacaffe",
       "base": "main",
       "head_sha": "cea3f4fa1ae79e7a956cea6394c0495d1e9f2cfe",
-      "updated_at": "2026-11-30T00:05:56Z",
+      "updated_at": "2026-12-01T06:54:48Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -5965,6 +5866,16 @@
       ]
     },
     {
+      "number": 2814,
+      "title": "Direct DXIL: reject directed f32 rounding on ENC_VINTRP interpolation",
+      "url": "https://github.com/xcl-dev/xcl/pull/2814",
+      "head_sha": "15e88d74df3ae653a6cda85fa0538acbe2554731",
+      "checked_by": [
+        "saintwolf",
+        "tiagonleal"
+      ]
+    },
+    {
       "number": 2957,
       "title": "XGameRuntime: separate XUser COM lookup ID namespaces",
       "url": "https://github.com/xcl-dev/xcl/pull/2957",
@@ -6015,6 +5926,36 @@
       ]
     },
     {
+      "number": 3386,
+      "title": "D3D12.X: strip console-only fence flags on CreateFence",
+      "url": "https://github.com/xcl-dev/xcl/pull/3386",
+      "head_sha": "2e09e72ff5b8f91736fdfaa46a5b1242e6edecbe",
+      "checked_by": [
+        "Foniass",
+        "throny"
+      ]
+    },
+    {
+      "number": 3393,
+      "title": "D3D12.X: track exact per-query byte sizes in ResolveQueryData",
+      "url": "https://github.com/xcl-dev/xcl/pull/3393",
+      "head_sha": "d65aa8963719370f639f3774373306d167a73547",
+      "checked_by": [
+        "Foniass",
+        "throny"
+      ]
+    },
+    {
+      "number": 3400,
+      "title": "D3D12.X: clamp single-adapter NodeMask and guard null riid in CreateCommandSignature",
+      "url": "https://github.com/xcl-dev/xcl/pull/3400",
+      "head_sha": "c586fbbadfcef075e3ecff67450525ebbd5fb87c",
+      "checked_by": [
+        "Foniass",
+        "throny"
+      ]
+    },
+    {
       "number": 3408,
       "title": "DXIL: forward min_lod_clamp on cubemap sample, sample_bias, and sample_cmp",
       "url": "https://github.com/xcl-dev/xcl/pull/3408",
@@ -6042,6 +5983,16 @@
       "checked_by": [
         "Foniass",
         "brainhay5"
+      ]
+    },
+    {
+      "number": 3535,
+      "title": "Recompiler: use wave32 register width in direct PS mask analysis",
+      "url": "https://github.com/xcl-dev/xcl/pull/3535",
+      "head_sha": "44eeb0c75acb0b1d55961fbee4c7f6f14e4cf028",
+      "checked_by": [
+        "Foniass",
+        "throny"
       ]
     }
   ]

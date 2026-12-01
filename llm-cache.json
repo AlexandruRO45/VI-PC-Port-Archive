@@ -1707,48 +1707,6 @@
       "test_tier": 2,
       "testing_hint": "Verify CreateDescriptorHeap succeeds for CBV_SRV_UAV, sampler, RTV and DSV descs with console-only flag bits or NodeMask > 1, that GetDesc still returns the title's desc for CBV/SRV/UAV and sampler heaps, and that unknow"
     },
-    "3386:2e09e72ff5b8f91736fdfaa46a5b1242e6edecbe": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Dev test only checks that CreateFence succeeds; it does not verify that the flags passed to the PC runtime were masked.",
-        "Test uses `0xdead_beefusize << 32`, which will not compile or overflows on 32-bit targets.",
-        "Silently dropping fence flag bits changes runtime semantics; no check that dropped bits are non-essential for shared or cross-adapter fences"
-      ],
-      "test_tier": 2,
-      "testing_hint": "Run fence_flags_tests on a Windows host with WARP. Confirm CreateFence with console-only flag bits (0x8, 0x10000, upper 32-bit bits) succeeds, returns the initial completed value, and is tracked; then run a 60s D3D12.X s"
-    },
-    "3393:d65aa8963719370f639f3774373306d167a73547": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "VIDEO_DECODE_STATISTICS size is hardcoded to 32 instead of size_of, so it could drift from the real struct.",
-        "Test uses a fake COM vtable and a child process with env vars, and the helper stores a bool flag in UMA_BUFFERS whose meaning is not documen",
-        "Larger recorded write spans for SO_STATISTICS and PIPELINE_STATISTICS1 may change copy or sync tracking behavior for existing titles."
-      ],
-      "test_tier": 2,
-      "testing_hint": "Run the new resolve_query_data_x_notes_exact_result_bytes_for_all_query_types test and confirm all 10 query types record the expected byte spans. Then smoke-test a query-heavy D3D12 workload to check the larger write ran"
-    },
-    "3400:c586fbbadfcef075e3ecff67450525ebbd5fb87c": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "PR summary is truncated mid-sentence in the WARP test description, so the intended coverage is unclear",
-        "WARP test returns early without failing if the DXGI factory, WARP adapter, or device is unavailable, so it can pass vacuously",
-        "Companion DISPATCH_MESH signature now receives the clamped mask, a behavior change that is only lightly covered"
-      ],
-      "test_tier": 2,
-      "testing_hint": "Confirm CreateCommandSignature succeeds for NodeMask 0x3 and 0xFFFFFFFF, that null desc/riid/ppv return E_INVALIDARG, and that an undersized ByteStride still fails. Also check that DispatchX and DispatchMesh companion si"
-    },
     "3401:f59aa43937d0669c23fa33b34312d4986d8cfeb4": {
       "gpu_targets": [
         "nvidia",
@@ -1909,6 +1867,20 @@
       "test_tier": 2,
       "testing_hint": "Run the new `new_blocks_are_those_no_old_range_meets` test and confirm `hot_runs` still marks only newly added blocks hot when watched ranges change. Then run the 60s D3D12.X smoke test."
     },
+    "3478:39f4df5416a4bb108ac1fb1fe708b292f590ac4d": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff and description are truncated mid-sentence, so the GPU test body and remaining file changes can't be fully reviewed.",
+        "Default-on change to compute LDS layout affects all LDS-using compute programs; out-of-bounds or clamp edge cases need coverage.",
+        "Performance figures come from one GPU and one title over a limited window and are not independently verified."
+      ],
+      "test_tier": 3,
+      "testing_hint": "Run compute dispatches that use LDS, including barrier and split-wave groups, with XCL_DECLARED_LDS on and off. Confirm results match and that disk-cache entries for the two modes stay separate."
+    },
     "3479:f9935af1647917d02a585dcdf160af0a5755d988": {
       "gpu_targets": [
         "nvidia",
@@ -2048,20 +2020,6 @@
       ],
       "test_tier": 3,
       "testing_hint": "With XCL_SPARSE_LAZY=1, confirm a ray-tracing build's destination and scratch ranges get video memory and that BVH results read back non-zero. Confirm behavior is unchanged with the switch off."
-    },
-    "3535:44eeb0c75acb0b1d55961fbee4c7f6f14e4cf028": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Diff is truncated, so the full ps_masks.rs and x64_masks.rs changes cannot be fully reviewed.",
-        "The PR states the FPS regression may also involve Form::Local on EXEC branches/loops, which this change does not address.",
-        "Wave64 behavior is changed by threading wave64 through all helpers and needs regression coverage, not only the wave32 test."
-      ],
-      "test_tier": 3,
-      "testing_hint": "Verify the new wave32 unit test passes and that wave32 and wave64 pixel shaders still compile with the expected Form classification. Re-test wave32 pixel-shader rendering and frame rate on an RTX 4090 to check whether th"
     },
     "3540:3ef4593deff1d8484c763040b75416143d70cb59": {
       "gpu_targets": [
