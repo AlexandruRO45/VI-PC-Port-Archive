@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T03:34:46Z",
+  "generated_at": "2026-12-01T03:40:49Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 536,
+    "gate_passing_candidates": 538,
     "needing_tests": 206,
     "ready_to_merge": 35,
     "llm_cached": 206,
-    "llm_calls_this_run": 0
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -1674,6 +1674,39 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3546,
+      "title": "Memory: plan the coherent GPU heaps on the commit the page files can grow to",
+      "url": "https://github.com/xcl-dev/xcl/pull/3546",
+      "author": "Chrysana",
+      "base": "main",
+      "head_sha": "cf7d80d2fa9f7a460d55527dfb83bfadf08059ca",
+      "updated_at": "2026-12-01T03:26:45Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:memory",
+        "area:recompiler"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "On a machine with growable page files, confirm uma.rs places the GPU heaps in the coherent window using commit_capacity, while compile admission still gates on free-now commit. Check the 'commit: the page files can grow ",
+      "red_flags": [
+        "Diff and test code are truncated mid-statement in the last test, so the change as shown will not compile.",
+        "page_files() calls NtQuerySystemInformation with an undocumented class (144) through raw-dylib, using a fixed 512-entry buffer with no retry",
+        "Growth is sampled once and the heap plan is fixed for the whole run, so it can overstate what Windows actually grows to under concurrent dem"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3540,
       "title": "D3D12.X: GPU profilers time only direct lists unless asked for compute",
       "url": "https://github.com/xcl-dev/xcl/pull/3540",
@@ -1800,39 +1833,6 @@
         "Description and new file doc comment are truncated mid-sentence (CROP section cut off), so documented behavior is incomplete.",
         "Hooks are added to every direct, indirect and dispatch path; the claimed unset cost of one atomic load needs verification on the draw hot pa",
         "Readback buffers of up to 64 MiB plus 256 MiB of crops are kept until process end, and copies insert RT to COPY_SOURCE transitions that coul"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3504,
-      "title": "Recompiler/D3D12.X: rebase #2353 (multi-wave/LDS dispatch chains) and split two-pass mesh producers",
-      "url": "https://github.com/xcl-dev/xcl/pull/3504",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "dac937862be3b5083765e05cef5719607e02bdcf",
-      "updated_at": "2026-11-30T14:38:25Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12",
-        "area:docs-ci",
-        "area:recompiler"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify compute dispatches with varied thread-group shapes (wave32 native, wave64 emulated on wave32, guest LDS) and two-pass mesh producers produce correct output when split into chains. Check output matches the unsplit ",
-      "red_flags": [
-        "Removes the guard that kept split wave64 programs with spin exchanges whole; these now become multi-piece chains, a correctness risk across ",
-        "Combines a large rebase of multiple upstream commits with new mesh-producer splitting in one PR, making review and bisecting harder.",
-        "Diff is truncated, so the full module/split.rs barrier and dispatch_chain.rs runtime changes could not be fully reviewed."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
