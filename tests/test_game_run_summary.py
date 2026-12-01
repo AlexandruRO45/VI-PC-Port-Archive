@@ -146,7 +146,7 @@ class GameRunSummaryTest(unittest.TestCase):
                 self.assertIn(want, summary.summarize(run, limit_seconds=10)["end"])
 
     def test_title_breakpoint_survives_a_later_exception_and_accepts_a_bare_code(self):
-        for code in ("0x80000003", "80000003"):
+        for code in ("0x80000003", "0X80000003", "80000003"):
             with self.subTest(code=code):
                 run = self.run_folder(exit_code=3, startup=[
                     {"kind": "trace_open"},

@@ -48,7 +48,7 @@ SILENT_AUDIO = "audio: serving the silent output endpoint"
 DEVICE_LOST = "vulkan: the device was lost"
 PACING = re.compile(r"^present: pacing summary frames=(\d+) ")
 # The exception codes and module+RVA locations the startup trace writes; anything else is not printed.
-EXCEPTION_CODE = re.compile(r"^(?:0x)?[0-9A-Fa-f]{1,8}$")
+EXCEPTION_CODE = re.compile(r"^(?:0[xX])?[0-9A-Fa-f]{1,8}$")
 LOCATION = re.compile(r"^(?:host:)?[A-Za-z0-9_.-]{1,64}\+0x[0-9A-Fa-f]{1,16}$")
 TIMEOUT_CODES = (124, 137)  # timeout(1): SIGTERM at the limit, SIGKILL after its grace period
 
