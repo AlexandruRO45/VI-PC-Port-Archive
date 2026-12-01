@@ -1298,4 +1298,51 @@ mod tests {
         assert!(!RECENT.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|r| r.0 == raw));
         assert!(unseen_begun(&UNSEEN.lock().unwrap_or_else(|e| e.into_inner()), raw, 5).is_none());
     }
+
+    /// Dropping the last COM reference to a pooled texture runs `Reclaim::release`
+    /// and removes its raw pointer from `RECENT` and `UNSEEN`.
+    #[test]
+    fn dropping_last_pooled_texture_reference_forgets_recent_and_unseen() {
+        struct ForcePool(bool);
+        impl Drop for ForcePool {
+            fn drop(&mut self) {
+                TEST_POOL_FORCE.set(self.0);
+            }
+        }
+
+        let Some(host) = crate::host::host() else { return };
+        let _force = ForcePool(TEST_POOL_FORCE.replace(true));
+        let desc = D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+            Width: 32,
+            Height: 32,
+            DepthOrArraySize: 1,
+            MipLevels: 1,
+            Format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT(28),
+            SampleDesc: windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            ..Default::default()
+        };
+        // SAFETY: a valid 32x32 RGBA8_UNORM texture description.
+        let tex = unsafe { texture(&host.device, &desc, D3D12_RESOURCE_STATE_COMMON) }
+            .expect("pooled texture allocation");
+        let raw = tex.as_raw() as usize;
+        // Keep our UNSEEN entry pinned above any finished submission count so
+        // concurrent `made_now` calls cannot evict it before `Reclaim::release`.
+        UNSEEN.lock().unwrap_or_else(|e| e.into_inner()).insert(raw, u64::MAX);
+        let second_ref = tex.clone();
+
+        assert!(fresh(&tex));
+        assert!(UNSEEN.lock().unwrap_or_else(|e| e.into_inner()).contains_key(&raw));
+
+        // Dropping the first of two COM references must not trigger `Reclaim::release`.
+        drop(tex);
+        assert!(fresh(&second_ref));
+        assert!(UNSEEN.lock().unwrap_or_else(|e| e.into_inner()).contains_key(&raw));
+
+        // Dropping the final COM reference destroys the resource and calls
+        // `Reclaim::release` -> `forget_released(gone.raw)`.
+        drop(second_ref);
+        assert!(!RECENT.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|r| r.0 == raw));
+        assert!(!UNSEEN.lock().unwrap_or_else(|e| e.into_inner()).contains_key(&raw));
+    }
 }
