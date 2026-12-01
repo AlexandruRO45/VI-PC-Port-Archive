@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T19:19:15Z",
+  "generated_at": "2026-12-01T19:21:23Z",
   "counts": {
     "total_open_scanned": 937,
-    "gate_passing_candidates": 496,
-    "needing_tests": 168,
+    "gate_passing_candidates": 497,
+    "needing_tests": 169,
     "ready_to_merge": 47,
-    "llm_cached": 168,
-    "llm_calls_this_run": 0
+    "llm_cached": 169,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -658,7 +658,7 @@
       "author": "treybertram06",
       "base": "main",
       "head_sha": "15b74314fd7545504f2cf22ea057ff29f4f804cc",
-      "updated_at": "2026-12-01T18:49:20Z",
+      "updated_at": "2026-12-01T19:18:33Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -4672,6 +4672,34 @@
       "red_flags": [
         "lane_src wide case now rejects SGPR 127 (previously accepted), a behavior change not described in the summary",
         "Diff is truncated mid-test, so the full added test coverage cannot be verified from the review"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2101,
+      "title": "VFS: exempt xcl.exe and host tool dirs from console drive mounts",
+      "url": "https://github.com/xcl-dev/xcl/pull/2101",
+      "author": "O5-7",
+      "base": "main",
+      "head_sha": "e9bd937d300ed33fbef46d32594877a30e9eb81c",
+      "updated_at": "2026-12-01T19:08:18Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Set a console drive mount, then confirm paths under xcl.exe's folder and the XCL_DXC_DIR, XCL_D3D12_DIR, and XCL_OPUS_DIR folders pass through untranslated. Confirm blank or bare drive-root values leave the mount active.",
+      "red_flags": [
+        "Exempting the whole xcl.exe folder is broad: if it sits on the mounted drive, every file beside the executable bypasses the console mount.",
+        "Test helpers slice strings by fixed offsets (`[..2]`, `[3..]`), which assumes a drive-letter path prefix and may be fragile.",
+        "The non-UTF-8 OsString branch in trim_dir has no test coverage."
       ],
       "triaged_by": "claude-haiku-5-5"
     },

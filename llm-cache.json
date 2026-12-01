@@ -443,6 +443,17 @@
       "test_tier": 1,
       "testing_hint": "Run the xcl unit tests, including the new cumulative-totals and wrap-at-u32::MAX tests. Confirm XApuEnqueueCommand's count is cumulative and XApuGetResultCount's total reports dequeued results, with pending as the return"
     },
+    "2101:e9bd937d300ed33fbef46d32594877a30e9eb81c": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Exempting the whole xcl.exe folder is broad: if it sits on the mounted drive, every file beside the executable bypasses the console mount.",
+        "Test helpers slice strings by fixed offsets (`[..2]`, `[3..]`), which assumes a drive-letter path prefix and may be fragile.",
+        "The non-UTF-8 OsString branch in trim_dir has no test coverage."
+      ],
+      "test_tier": 1,
+      "testing_hint": "Set a console drive mount, then confirm paths under xcl.exe's folder and the XCL_DXC_DIR, XCL_D3D12_DIR, and XCL_OPUS_DIR folders pass through untranslated. Confirm blank or bare drive-root values leave the mount active."
+    },
     "2122:ddcda0184c4fb347a1546f9c61be127c70795713": {
       "gpu_targets": [
         "amd"
