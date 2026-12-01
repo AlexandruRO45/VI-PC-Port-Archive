@@ -137,7 +137,33 @@ pub fn run(
             Err(e) => return Err(e),
         }
     }
-    if fsr.is_none() {
+    // PC FSR at the title's own output size (VICTORY_FSR_PC=1), the path
+    // eikkapine's fork uses on Series S: the host upscaler serves the title's
+    // console FidelityFX in place, so 720p -> 1080p works and frame generation
+    // gets the depth and motion vectors of that upscaling.
+    let mut fsr_pc = false;
+    if fsr.is_none() && std::env::var_os("VICTORY_FSR_PC").is_some_and(|v| v == "1") {
+        match cfg.fidelityfx_dir.as_deref() {
+            Some(dir) => match victory_hle::modules::fidelityfx::use_host_dir(dir) {
+                Ok(()) => {
+                    fsr_pc = true;
+                    println!(
+                        "PC FSR       in place of the title's console FidelityFX ({})",
+                        dir.display()
+                    );
+                }
+                Err(e) => tracing::warn!(
+                    error = %e,
+                    folder = %dir.display(),
+                    "VICTORY_FSR_PC=1 but the PC FSR upscaler could not be loaded: the title's own upscaling"
+                ),
+            },
+            None => tracing::warn!(
+                "VICTORY_FSR_PC=1 requires amd_fidelityfx_upscaler_dx12.dll: set VICTORY_FIDELITYFX_DIR or [paths].fidelityfx_dir to its folder"
+            ),
+        }
+    }
+    if fsr.is_none() && !fsr_pc {
         victory_hle::modules::fidelityfx::without_upscaler();
     }
     let image = victory_loader::load(&prepared, fsr_cache.as_deref().unwrap_or(&images))?;
