@@ -449,7 +449,8 @@ The diagnostics build (frame timelines, captures, GPU timing) is optional:
 ## Run
 
 `Foxhound.exe` (see *Quick start*) is the way meant for playing. `Foxhound.exe --play` starts at once with the
-saved settings; `--game <folder>` sets the game folder. The script below does the same from PowerShell, for
+saved settings; `--game <folder>` sets the game folder and `--streamline <folder>` the Streamline SDK's folder
+(both can also be typed or pasted in the launcher's folder dialogs). The script below does the same from PowerShell, for
 development:
 
 ```powershell
@@ -502,7 +503,9 @@ Every `VICTORY_...` switch is described in a comment where the code reads it. Th
 | `VICTORY_DSTORAGE_PRIORITY`, `VICTORY_DSTORAGE_WORKERS` | `-1`, all processors (in the code) | the threads that unpack streamed assets run below normal priority, so the frame's threads get the processors first (`0`: normal, as before) |
 | `VICTORY_PLACED_READS` | off | experimental: a fill of constants that reads what a buffer copy earlier in the same submission wrote is done on the card out of that copy's source, instead of waiting about 30 ms for the card. It takes 9 to 14 ms off every frame of an early cutscene (slow seconds 61 to 28 of 256), but in two of four runs one character's skin was drawn as coloured noise and dark blocks showed on water around objects. A guard for the cause found is in; it is not tested enough to be on |
 | `VICTORY_BUFFERS_AHEAD` | 4096 (in the code) | buffers of 64 KiB made by a background thread before the title asks for thousands of them in one frame (`0`: each made when asked for) |
-| `VICTORY_VRAM_BUDGET_MB` | launcher: "VRAM limit" | the most video memory the layer plans with (not given: what Windows reports) |
+| `VICTORY_VRAM_BUDGET_MB` | launcher: "VRAM limit" | the most video memory the layer plans with (not given: what Windows reports, less frame generation's share while it is on) |
+| `VICTORY_FRAMEGEN_RESERVE_MB` | an eighth of the budget, 1024 to 2560 (in the code) | video memory left free while frame generation is on and no VRAM limit is given, against DLSS answering "out of VRAM" after some 20 to 30 minutes (#106, #169, #202); `0`: none |
+| `VICTORY_PANEL` | launcher: "Statistics on screen" | `1`: a box of numbers in the upper left corner (frame rate, longest frame, draws, memory); F3 hides and shows it (#170) |
 | `VICTORY_LDS_BOUNDS` | on (in the code) | compute programs' reads outside their shared memory give 0 and writes are dropped, as on the console (`0`: as before) |
 | `VICTORY_RAW_VIEW_CLAMP` | on (in the code) | raw buffer views stay inside their buffer (from fxceless/victory-fork) |
 | `VICTORY_LDS_LOOP_ATOMICS` | on (in the code) | shared-memory atomics in loops do not wait for the whole thread group (`0`: they do, as before): the cloud tiles' sort keeps all its tiles |
@@ -529,7 +532,7 @@ Every `VICTORY_...` switch is described in a comment where the code reads it. Th
 | `VICTORY_SPLIT_SUBMIT` | off | `N`: a submission goes to the card as one call per N runs instead of one call; against device losses near a full card on AMD RDNA2 (PR #30, by Ingenioeren, after Belobug) |
 | `VICTORY_RESIDENCY_LIMITED` | RAM test | `1`: the memory budgets of a PC with 32 GB or less, whatever the RAM (`0`: never); against device losses as the world streams in on AMD RDNA2 (PR #31, by Ingenioeren, after Belobug) |
 | `VICTORY_FSR_RESET` | off | `1`: the title's own FidelityFX upscaling runs with its history reset every frame, against trails behind moving people on that path (PR #32, by Ingenioeren) |
-| `VICTORY_HID_PADS` | on | `0`: gamepads from XInput only; on, DualShock 4, DualSense and DualSense Edge are also read over raw HID (USB and Bluetooth) in the slots XInput leaves free (PR #59, by hatefulpineapple) |
+| `VICTORY_HID_PADS` | launcher: "PlayStation pads" | `0`: gamepads from XInput only; on, DualShock 4, DualSense and DualSense Edge are also read over raw HID (USB and Bluetooth) in the slots XInput leaves free (PR #59, by hatefulpineapple) |
 | `VICTORY_KEEP_AWAKE` | on | `0`: Windows may sleep while the game runs (a gamepad does not reset its idle timer) |
 | `VICTORY_HDR_INFO`, `VICTORY_HDR_ENABLED` | off | tests only: fill the title's HDR display information, or answer that HDR is on (the picture is still SDR) |
 | `VICTORY_ASK_HOLD_ALL` | off | `1`: a write-watch asking holds all memory, as before |

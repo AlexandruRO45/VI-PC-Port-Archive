@@ -1009,6 +1009,41 @@ fn vram_budget_cap() -> Option<u64> {
     })
 }
 
+/// What of a `budget` (bytes) of the card's memory is left free while frame generation runs and
+/// no limit is given (`VICTORY_VRAM_BUDGET_MB`): an eighth, 1,024 MB at least and 2,560 MB at
+/// most (`VICTORY_FRAMEGEN_RESERVE_MB=<n>` says another, 0: none). Frame generation makes its own
+/// textures at its first present and the system lowers the budget then (15,209 MB to 13,691 MB
+/// on a 16 GB card, foxhound#153's log); planned up to the whole budget, the card was full some
+/// 20 to 30 minutes in, DLSS answered "out of VRAM" for every upscaling and no generated frame
+/// was shown (foxhound#106, #169, #202).
+fn framegen_reserve(budget: u64) -> u64 {
+    static ASKED: OnceLock<Option<u64>> = OnceLock::new();
+    let asked = *ASKED.get_or_init(|| {
+        let mb = std::env::var("VICTORY_FRAMEGEN_RESERVE_MB").ok()?.trim().parse::<u64>().ok()?;
+        tracing::info!(mb, "the card's memory left free for frame generation (VICTORY_FRAMEGEN_RESERVE_MB)");
+        Some(mb << 20)
+    });
+    if !crate::streamline::framegen_planned() {
+        return 0;
+    }
+    let reserve = asked.unwrap_or_else(|| framegen_reserve_of(budget));
+    static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if reserve != 0 && !SAID.swap(true, Ordering::Relaxed) {
+        tracing::info!(
+            "frame generation is on: {} MB of the card's {} MB budget are left free for it (VICTORY_FRAMEGEN_RESERVE_MB=0: none; VICTORY_VRAM_BUDGET_MB sets the budget itself)",
+            reserve >> 20,
+            budget >> 20
+        );
+    }
+    // (Never more than half: a small budget still plans with something.)
+    reserve.min(budget / 2)
+}
+
+/// [`framegen_reserve`]'s own rule for a `budget` in bytes.
+fn framegen_reserve_of(budget: u64) -> u64 {
+    (budget / 8).clamp(1024 << 20, 2560 << 20)
+}
+
 /// The host if it has been made (never makes it).
 pub(crate) fn host_made() -> Option<&'static Host> {
     HOST.get().and_then(|h| h.as_ref())
@@ -1250,6 +1285,16 @@ pub(crate) fn warp_adapter() -> windows::core::Result<IDXGIAdapter> {
 
 #[cfg(test)]
 mod tests {
+    /// Frame generation's share of the budget: an eighth, between 1,024 MB and 2,560 MB.
+    #[test]
+    fn frame_generation_is_left_an_eighth_of_the_budget_within_its_bounds() {
+        let mb = |n: u64| n << 20;
+        assert_eq!(super::framegen_reserve_of(mb(5600)), mb(1024)); // an 8 GB card's budget
+        assert_eq!(super::framegen_reserve_of(mb(11_013)), mb(11_013) / 8); // 12 GB: 1,376 MB
+        assert_eq!(super::framegen_reserve_of(mb(15_209)), mb(15_209) / 8); // 16 GB: 1,901 MB
+        assert_eq!(super::framegen_reserve_of(mb(28_400)), mb(2560)); // 32 GB
+    }
+
     /// A list of ours is found by its name, with the debug layer's note or not.
     #[cfg(feature = "diagnostics")]
     #[test]
@@ -4853,7 +4898,6 @@ pub(crate) mod awake;
 mod card_steps;
 #[cfg(feature = "diagnostics")]
 pub(crate) mod indirects;
-#[cfg(feature = "diagnostics")]
 mod panel;
 mod place;
 mod send;
@@ -11027,7 +11071,6 @@ struct Presenter {
     /// resizes; and whether presents still ask for it (a refused one turns it off).
     tearing: bool,
     presents_tearing: bool,
-    #[cfg(feature = "diagnostics")]
     panel: panel::Panel,
 }
 
@@ -11115,7 +11158,6 @@ impl Meter {
     }
 
     /// Whether the next frame counted makes the frame-rate line.
-    #[cfg(feature = "diagnostics")]
     fn line_due(&self) -> bool {
         self.since.elapsed() >= std::time::Duration::from_secs(1)
     }
@@ -11859,7 +11901,6 @@ impl Host {
             } else {
                 crate::popwatch::take(&self.device, list, texture)
             };
-            #[cfg(feature = "diagnostics")]
             p.panel.draw(self, copy, &back, (width, height), format);
             #[cfg(not(feature = "diagnostics"))]
             let _ = frame;
@@ -11941,7 +11982,6 @@ impl Host {
                 crate::streamline::present_ends(presenting);
             }
             showing.next("the frame meter");
-            #[cfg(feature = "diagnostics")]
             p.panel.frame(p.meter.line_due());
             p.meter.frame(p.hwnd);
             showing.end();
@@ -12043,7 +12083,6 @@ impl Host {
                 composer: None,
                 tearing,
                 presents_tearing: tearing,
-                #[cfg(feature = "diagnostics")]
                 panel: panel::Panel::new(),
             })
         }
@@ -12135,8 +12174,12 @@ impl Host {
             );
             self.log_video_memory("right after that change");
         }
-        // (`VICTORY_VRAM_BUDGET_MB`: no more than that is taken as the budget)
-        let budget = vram_budget_cap().map_or(own.Budget, |cap| own.Budget.min(cap));
+        // (`VICTORY_VRAM_BUDGET_MB`: no more than that is taken as the budget; without it,
+        // frame generation's share is left free)
+        let budget = match vram_budget_cap() {
+            Some(cap) => own.Budget.min(cap),
+            None => own.Budget - framegen_reserve(own.Budget),
+        };
         Some([budget, own.CurrentUsage, shared.Budget, shared.CurrentUsage])
     }
 

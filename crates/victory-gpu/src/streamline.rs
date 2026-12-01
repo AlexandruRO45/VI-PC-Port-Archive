@@ -722,6 +722,13 @@ fn load(path: &Path) -> Result<Sl, String> {
     })
 }
 
+/// Whether frame generation runs on the presents (DLSS's, or FSR 3's): it
+/// takes card memory of its own, which the budget leaves free
+/// (`crate::host`'s `framegen_reserve`).
+pub(crate) fn framegen_planned() -> bool {
+    PLAN.get().is_some_and(|p| p.framegen) || fsr::noting()
+}
+
 /// Whether the title's FidelityFX calls are to be served (DLSS or frame
 /// generation is on): `victory_hle` then puts its own in front of them.
 pub fn serving() -> bool {

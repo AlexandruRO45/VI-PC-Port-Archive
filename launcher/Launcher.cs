@@ -495,6 +495,14 @@ namespace Foxhound
                     new string[] { "normal", "above", "high" },
                     new string[] { "Normal", "Above normal", "High" },
                     "The priority Windows gives the game's process. Changes at once. Higher can steady frame times when other programs are busy."),
+                new Opt("pads", "PlayStation pads", false, "direct",
+                    new string[] { "direct", "windows" },
+                    new string[] { "Read directly (USB and Bluetooth)", "Only through Windows (Steam Input, DS4Windows)" },
+                    "A DualSense or DualShock 4 is read directly, by cable or Bluetooth, with no other program needed. Choose \"Only through Windows\" when Steam Input, DS4Windows or a similar program already turns the pad into an Xbox one (the pad would otherwise be read twice), or when its buttons come out wrong."),
+                new Opt("stats", "Statistics on screen", false, "off",
+                    new string[] { "off", "on" },
+                    new string[] { "Off", "On (frame rate, memory; F3 hides and shows)" },
+                    "A small box in the upper left corner of the picture: frames per second, the longest frame, draws, the card's and the PC's memory in use. For comparing settings and for screenshots in reports. F3 hides and shows it while playing."),
                 new Opt("build", "Layer build", false, "release",
                     new string[] { "release", "diag" },
                     new string[] { "Release", "Diagnostics (slower; F2 saves the frame)" },
@@ -542,6 +550,7 @@ namespace Foxhound
             "VICTORY_PLACED_ORDER", "VICTORY_FRAMEGEN_FRAMES", "VICTORY_DATA_DIR", "VICTORY_GAMERTAG", "VICTORY_TEARING", "VICTORY_FSR_FRAMEGEN", "VICTORY_LEAVE_OUT", "VICTORY_HELPER_PRIORITY", "VICTORY_FG_RECT", "VICTORY_FG_BARS_CLEAR", "VICTORY_BCPACK_SAMPLES",
             "VICTORY_COMMIT_GROWTH",
             "VICTORY_MESH_ONE_DIM",
+            "VICTORY_HID_PADS", "VICTORY_FRAMEGEN_RESERVE_MB", "VICTORY_PANEL",
         };
 
         public static bool SeriesS(Store s) { return s.Get("resolution", "1440") == "1080"; }
@@ -602,6 +611,8 @@ namespace Foxhound
             if (textures == "ondemand") env["VICTORY_LEVELS_ON_DEMAND"] = "1";
             env["VICTORY_AMBIENT"] = s.Get("ambient", "0.8");
             env["VICTORY_DISPLAY"] = s.Get("display", "fullscreen");
+            if (s.Get("pads", "direct") == "windows") env["VICTORY_HID_PADS"] = "0";
+            if (s.Get("stats", "off") == "on") env["VICTORY_PANEL"] = "1";
             // Water without its tiled light (the two programs that leave black tiles on NVIDIA).
             if (s.Get("water", "light") == "nopatches") env["VICTORY_LEAVE_OUT"] = env["VICTORY_LEAVE_OUT"] + ",5dc3b25986622949,6f225b641c5b0708";
             // Lossless Scaling (an app the player starts): DLSS Frame Generation off (the DLSS block above sets it only
@@ -952,6 +963,57 @@ namespace Foxhound
             Label l = new Label();
             l.Text = text; l.Font = font; l.ForeColor = color; l.BackColor = Color.Transparent; l.AutoSize = true;
             return l;
+        }
+    }
+
+    // A folder asked for by its path (typed or pasted) or through the folder picker (Browse): foxhound#94, #162.
+    class FolderForm : ScaledForm
+    {
+        readonly TextBox box = new TextBox();
+
+        string Chosen { get { return box.Text.Trim().Trim('"').Trim(); } }
+
+        FolderForm(string description, string start, bool newFolder)
+        {
+            Text = "Foxhound";
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            MaximizeBox = false; MinimizeBox = false; ShowInTaskbar = false;
+            StartPosition = FormStartPosition.CenterParent;
+            BackColor = Theme.Back;
+            AutoScaleMode = AutoScaleMode.None;
+            ClientSize = new Size(640, 210);
+            Label what = Theme.Label(description, Theme.Body, Theme.Text);
+            what.AutoSize = false; what.Location = new Point(20, 14); what.Size = new Size(600, 84);
+            Label how = Theme.Label("Type or paste the folder's path, or choose it with Browse.", Theme.Small, Theme.Dim);
+            how.Location = new Point(20, 102);
+            box.Font = Theme.Body; box.Location = new Point(20, 124); box.Width = 490;
+            box.BackColor = Theme.Panel; box.ForeColor = Theme.Text; box.BorderStyle = BorderStyle.FixedSingle;
+            box.Text = start ?? "";
+            Button browse = Theme.Button("Browse...", false);
+            browse.Location = new Point(520, 120); browse.Width = 100;
+            browse.Click += delegate
+            {
+                using (FolderBrowserDialog d = new FolderBrowserDialog())
+                {
+                    d.Description = description;
+                    d.ShowNewFolderButton = newFolder;
+                    if (Directory.Exists(Chosen)) d.SelectedPath = Chosen;
+                    if (d.ShowDialog(this) == DialogResult.OK) box.Text = d.SelectedPath;
+                }
+            };
+            Button ok = Theme.Button("OK", true);
+            ok.Location = new Point(410, 162); ok.Width = 100; ok.DialogResult = DialogResult.OK;
+            Button cancel = Theme.Button("Cancel", false);
+            cancel.Location = new Point(520, 162); cancel.Width = 100; cancel.DialogResult = DialogResult.Cancel;
+            AcceptButton = ok; CancelButton = cancel;
+            Controls.AddRange(new Control[] { what, how, box, browse, ok, cancel });
+        }
+
+        // The folder given, null when the dialog was left or nothing was entered.
+        public static string Ask(IWin32Window owner, string description, string start, bool newFolder)
+        {
+            using (FolderForm f = new FolderForm(description, start, newFolder))
+                return f.ShowDialog(owner) == DialogResult.OK && f.Chosen.Length > 0 ? f.Chosen : null;
         }
     }
 
@@ -1474,6 +1536,18 @@ namespace Foxhound
                     string exe = File.Exists(given) ? given : Directory.Exists(given) ? Settings.FindExecutable(given) : null;
                     if (exe != null) { store.Set("game_exe", Path.GetFullPath(exe)); store.Save(); }
                 }
+                else if (args[n] == "--streamline" && n + 1 < args.Length)
+                {
+                    // The Streamline SDK's folder (or its bin\x64) without the folder picker (foxhound#162).
+                    string given = args[++n];
+                    string found = Directory.Exists(given) ? InterposerFolder(given, 3) : null;
+                    if (found != null)
+                    {
+                        store.Set("streamline_dir", found);
+                        if (store.Get("dlss", "off") == "off") store.Set("dlss", "balanced");
+                        store.Save();
+                    }
+                }
             }
             Text = "Foxhound";
             FormBorderStyle = FormBorderStyle.FixedSingle;
@@ -1611,24 +1685,20 @@ namespace Foxhound
         {
             while (true)
             {
-                using (FolderBrowserDialog d = new FolderBrowserDialog())
+                string now = store.Get("game_exe", "");
+                string chosen = FolderForm.Ask(this, "The folder that holds your own copy of the title (the folder with its .exe).", now.Length > 0 ? Path.GetDirectoryName(now) : "", false);
+                if (chosen == null) return;
+                // (The path of the .exe itself is taken too.)
+                string exe = File.Exists(chosen) ? Path.GetFullPath(chosen) : Directory.Exists(chosen) ? Settings.FindExecutable(chosen) : null;
+                if (exe != null)
                 {
-                    d.Description = "The folder that holds your own copy of the title (the folder with its .exe).";
-                    d.ShowNewFolderButton = false;
-                    string now = store.Get("game_exe", "");
-                    if (now.Length > 0) d.SelectedPath = Path.GetDirectoryName(now);
-                    if (d.ShowDialog(this) != DialogResult.OK) return;
-                    string exe = Settings.FindExecutable(d.SelectedPath);
-                    if (exe != null)
-                    {
-                        store.Set("game_exe", exe);
-                        store.Save();
-                        ShowPaths();
-                        status.Text = "";
-                        return;
-                    }
-                    if (MessageBox.Show(this, "The title's executable was not found in\n" + d.SelectedPath + "\n(nor one folder below). Choose another folder?", "Foxhound", MessageBoxButtons.RetryCancel, MessageBoxIcon.Warning) != DialogResult.Retry) return;
+                    store.Set("game_exe", exe);
+                    store.Save();
+                    ShowPaths();
+                    status.Text = "";
+                    return;
                 }
+                if (MessageBox.Show(this, "The title's executable was not found in\n" + chosen + "\n(nor one folder below). Choose another folder?", "Foxhound", MessageBoxButtons.RetryCancel, MessageBoxIcon.Warning) != DialogResult.Retry) return;
             }
         }
 
@@ -1666,12 +1736,12 @@ namespace Foxhound
         // The folder of the translated shaders and pipelines (several GB): another drive when C: is full.
         void PickCache()
         {
-            using (FolderBrowserDialog d = new FolderBrowserDialog())
             {
-                d.Description = "A folder for Foxhound's caches (translated shaders, pipelines: several GB). They are made again there on the next start (once). The old folder (" + Settings.DefaultCacheDir + " unless changed before) can then be deleted by hand. Choose the default folder to go back.";
-                d.ShowNewFolderButton = true;
-                if (d.ShowDialog(this) != DialogResult.OK) return;
-                string chosen = Path.GetFullPath(d.SelectedPath);
+                string asked = FolderForm.Ask(this, "A folder for Foxhound's caches (translated shaders, pipelines: several GB). They are made again there on the next start (once). The old folder (" + Settings.DefaultCacheDir + " unless changed before) can then be deleted by hand. Choose the default folder to go back.", store.Get("cache_dir", ""), true);
+                if (asked == null) return;
+                string chosen;
+                try { chosen = Path.GetFullPath(asked); Directory.CreateDirectory(chosen); }
+                catch (Exception) { MessageBox.Show(this, "That folder cannot be used:\n" + asked, "Foxhound", MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
                 bool isDefault = string.Equals(chosen.TrimEnd(Path.DirectorySeparatorChar), Settings.DefaultCacheDir.TrimEnd(Path.DirectorySeparatorChar), StringComparison.OrdinalIgnoreCase);
                 store.Set("cache_dir", isDefault ? "" : chosen);
                 store.Save();
@@ -1681,12 +1751,10 @@ namespace Foxhound
 
         void PickStreamline()
         {
-            using (FolderBrowserDialog d = new FolderBrowserDialog())
             {
-                d.Description = "The folder of NVIDIA's Streamline SDK (the one you downloaded from NVIDIA and unpacked; its bin\\x64 holds sl.interposer.dll).";
-                d.ShowNewFolderButton = false;
-                if (d.ShowDialog(this) != DialogResult.OK) return;
-                string found = InterposerFolder(d.SelectedPath, 3);
+                string asked = FolderForm.Ask(this, "The folder of NVIDIA's Streamline SDK (the one you downloaded from NVIDIA and unpacked; its bin\\x64 holds sl.interposer.dll).", store.Get("streamline_dir", ""), false);
+                if (asked == null) return;
+                string found = Directory.Exists(asked) ? InterposerFolder(asked, 3) : null;
                 if (found == null)
                 {
                     MessageBox.Show(this, "No sl.interposer.dll in that folder or below it.", "Foxhound", MessageBoxButtons.OK, MessageBoxIcon.Warning);
