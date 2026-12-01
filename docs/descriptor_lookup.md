@@ -8,8 +8,11 @@ Max, NVIDIA RTX 4070 SUPER (Ada), NVIDIA RTX 3070 (Ampere) and Intel UHD Graphic
 
 - **Workload:** 4,096 workgroups of 64 lanes, 64 iterations per lane (16,777,216 logical lane lookups per single-key
   dispatch; 33,554,432 per paired T#+S# dispatch, counting texture and sampler separately). Tables hold 90% T# texture
-  keys and 10% S# sampler keys at 1,000 / 10,000 / 100,000 live entries (capacities 4,096 / 65,536 / 524,288 slots:
-  0.156 / 2.50 / 20.0 MiB on desktop NVIDIA; 80 MiB at 100,000 on M3 Max).
+  keys and 10% S# sampler keys at 1,000 / 10,000 / 100,000 live entries. For post-`bc8e604cf` runs (Ada, Ampere,
+  Intel), capacities were `4,096 / 65,536 / 524,288` slots (`163,844 / 2,621,444 / 20,971,524` bytes =
+  `0.156 / 2.50 / 20.0 MiB`; `24.4% / 15.3% / 19.1%` load). The M3 Max run (`f165a13`, before bounded slot relocation
+  `bc8e604cf`) allocated ~`0.156 / 2.50 / 80.0 MiB` (`2,097,152` slots / `83,886,084` bytes / `4.77%` load at
+  100,000).
 - **Query schedule:** At 100,000 entries, ordinary uniform hits covered all 90,000 textures or all 10,000 samplers
   (one shared key per workgroup per iteration), while the hot-key control (`uniform_hot_tsharp`) reused one texture.
   Divergent misses exhausted the eight-probe search across 1,024 / 16,384 / 131,072 distinct absent keys. Cache
@@ -22,8 +25,9 @@ Max, NVIDIA RTX 4070 SUPER (Ada), NVIDIA RTX 3070 (Ampere) and Intel UHD Graphic
 - **Windows TDR guard (Ada, Ampere):** Kept the default `--max-dispatch-ms 120` guard. Before each scenario, a
   64-group, 4-iteration probe estimates full dispatch time; if it exceeds 120 ms, iterations are scaled to aim at
   60 ms with 9 timed dispatches after 2 warmups. Shortened cells are marked `*`.
-- **Replaying older runs:** The Apple and Ada runs predate `--warmup-ms` (TEST-277, default 300 ms). With a current
-  build, add `--warmup-ms 0` to match those runs as measured.
+- **Replaying older runs:** The Apple, Ada and Intel runs predate `--warmup-ms` (TEST-277, default 300 ms); only the
+  Ampere run (`5d74c27`) used `--warmup-ms 300`. With a current build, add `--warmup-ms 0` to match those runs as
+  measured.
 
 ---
 
@@ -155,7 +159,8 @@ range 1.60–6.37 ms); 100k `divergent_miss` ran 19 iterations (median 281.51 ms
   miss). The hot-key control measured 12.8–13.1 µs/M gross (5.7–6.8 µs/M net) across all types and sizes.
 - Memory types: GPU-only = type 1 (`DEVICE_LOCAL`, heap 0, 8,018 MiB); Host-visible = type 3
   (`HOST_VISIBLE | HOST_COHERENT`, non-cached, heap 1, 16,345 MiB); BAR1 (`--memory rebar`) = type 5
-  (`DEVICE_LOCAL | HOST_VISIBLE | HOST_COHERENT`, heap 2, 214 MiB; 256 MiB BAR1 aperture, 20.0 MiB table fit).
+  (`DEVICE_LOCAL | HOST_VISIBLE | HOST_COHERENT`, heap 2, 214 MiB; 256 MiB BAR1 aperture, 227 MiB used / 29 MiB free
+  at idle, 20.0 MiB table fit).
 - At 100,000 entries on GPU-only/BAR1, round medians split deterministically by starting table size: starting at 1k
   (rounds 1, 5, 8, 12) gave 167.4–167.9 µs/M (divergent T# hit) and 1,791.5–1,791.9 (divergent miss); starting at 10k
   (3, 6, 7, 10) gave 231.8–232.1 and 2,498.4–2,505.4; starting at 100k (2, 4, 9, 11) gave 232.2–232.9 and
@@ -163,8 +168,10 @@ range 1.60–6.37 ms); 100k `divergent_miss` ran 19 iterations (median 281.51 ms
 - 36 processes, 29,124 timed dispatches, all 1,188 rows `timing_status` `ok`; overlays disabled via
   `DISABLE_RTSS_LAYER=1` and `DISABLE_VULKAN_OBS_CAPTURE=1` (idle desktop: 2% GPU, 993 MiB VRAM, P5).
 - **System:** GeForce RTX 3070 8,192 MiB (`0x10de:0x2488`, subsys `0x404e1458`), PCIe 3.0 x16 (B450 AORUS M), ReBAR
-  Off (256 MiB BAR1 / 214 MiB Vulkan heap 2), subgroup size 32, NVIDIA 621.24 (Vulkan 1.4.357), Windows 11 Pro 26H2
-  (26300.9974), Vulkan headers 1.4.363.0 (`-DLEONIDA_VULKAN_HEADERS_FETCH=ON`), MSVC 19.51.36260.0 `RelWithDebInfo`.
+  Off (256 MiB BAR1, 227 MiB used / 29 MiB free at idle; 214 MiB Vulkan heap 2), subgroup size 32, NVIDIA 621.24
+  (Vulkan 1.4.357), Windows 11 Pro 26H2 (26300.9974), Windows SDK 10.0.26100+, Vulkan headers 1.4.363.0
+  (`-DLEONIDA_VULKAN_HEADERS_FETCH=ON`), Visual Studio 18 Professional (MSVC 19.51.36260.0), `RelWithDebInfo` via
+  CMake + Ninja.
 
 Replay on Windows:
 
