@@ -59,11 +59,28 @@ if (-not (Test-Path $exe)) { throw "no ${exe}: build it first (d3d12\scripts\bui
 # The play script also makes a build noted as made without DLSS again once NVIDIA's SDK is there, whatever the start's
 # switches ask for (d3d12\scripts\play-nvidia.ps1; not with -NoDlss, and not without cargo): that build too would be
 # made inside the run, after the exe's hash and what it was built with were written down below.
+# Whether -PlayArgs say -NoDlss is asked of PowerShell itself: the play script's own param block binds the arguments
+# the launch line below gives it, and nothing of the script runs. (A pattern over the text took `-NoDlss: $true` for
+# not said, and `-Adapter 'a -NoDlss b'` for said.) It gives $true, $false, or the error's text when PowerShell cannot
+# bind the arguments (the start fails on those too). A variable in -PlayArgs is read here as the gate has it, not as
+# launch.ps1 will: only literal arguments are sure to bind the same way in both.
+function Test-NoDlssBound([string]$PlayScript, [string]$Arguments) {
+    try {
+        $params = [System.Management.Automation.Language.Parser]::ParseFile($PlayScript, [ref]$null, [ref]$null).ParamBlock.Extent.Text
+        $probe = [scriptblock]::Create("$params`n[bool]`$NoDlss")
+        # The first thing written is the probe's answer, whatever the pasted text writes behind a `;`.
+        [bool]@(& ([scriptblock]::Create("& `$args[0] -Game x -Data x -More @{} $Arguments")) $probe)[0]
+    } catch { "$_" }
+}
 $builtWith = Join-Path $repo 'd3d12\target\diag\built-with.txt'
 $dlssSdk = Join-Path $repo 'd3d12\nvidia-sdk\DLSS\lib\Windows_x86_64\x64\nvsdk_ngx_d.lib'
 if ((Test-Path $builtWith) -and (Get-Content $builtWith -Raw) -notmatch 'dlss' -and (Test-Path $dlssSdk) -and
-    $PlayArgs -notmatch '(^|\s)-NoD(l(s(s)?)?)?(:\$true)?(\s|$)' -and (Get-Command cargo -ErrorAction SilentlyContinue)) {
-    throw "$exe was built without DLSS and NVIDIA's SDK is here: build it again first (d3d12\scripts\build-nvidia.ps1), the play script would do it inside the run"
+    (Get-Command cargo -ErrorAction SilentlyContinue)) {
+    $noDlss = Test-NoDlssBound $play $PlayArgs
+    if ($noDlss -ne $true) {
+        $why = if ($noDlss -is [string]) { " (-PlayArgs do not bind to the play script, so -NoDlss is not read from them: $noDlss)" } else { '' }
+        throw "$exe was built without DLSS and NVIDIA's SDK is here: build it again first (d3d12\scripts\build-nvidia.ps1), the play script would do it inside the run$why"
+    }
 }
 if (-not $RunDir) { $RunDir = Join-Path $RunRoot ('{0}-{1}' -f (Get-Date -Format 'yyyyMMdd-HHmmss'), ($Name -replace '[^\w.-]', '_')) }
 
