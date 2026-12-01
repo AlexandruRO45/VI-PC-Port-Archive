@@ -26,19 +26,21 @@ number and links nowhere now, including the two this page used to send you to: #
 (the D3D12 → Vulkan page).
 
 - The titles of the issues that were open there are indexed in
-  [#18](https://github.com/ubiquitarianism/leonida/issues/18). To carry one on, open it again here and link the
+  [#18](https://github.com/ProjectLeonida/mandy/issues/18). To carry one on, open it again here and link the
   index.
 - The pull requests that were open there are kept as `old-pr/<old number>` branches, listed in
-  [#17](https://github.com/ubiquitarianism/leonida/issues/17). To carry one on, rebase it on `main`, keep its
+  [#17](https://github.com/ProjectLeonida/mandy/issues/17). To carry one on, rebase it on `main`, keep its
   author's commits and open a pull request here.
 - A GPU test result is a pull request that adds a file to [`gpu-test-results/`](gpu-test-results) in the format of
   the files there; [docs/testing.md](docs/testing.md) has how to run the tests.
 - The plan and status of the D3D12 → Vulkan layer are in [docs/d3d12_vulkan.md](docs/d3d12_vulkan.md).
 
-[claims]: https://github.com/ubiquitarianism/leonida/issues?q=is%3Aissue%20is%3Aopen%20in%3Atitle%20%22Coordinating%20who%20works%20on%20what%22
+[claims]: https://github.com/ProjectLeonida/mandy/issues?q=is%3Aissue%20is%3Aopen%20in%3Atitle%20%22Coordinating%20who%20works%20on%20what%22
 
 ## Working on the code
 
+- Fix root causes instead of stacking workarounds, and keep changes simple, clean, modular, maintainable and
+  performant (see [AGENTS.md](AGENTS.md#engineering-bar)).
 - Python tools run with `python -I` and use only the standard library unless a file says otherwise.
 - A text file a tool writes (JSON, CSV, a manifest, an assembly listing) names its line ending: `open(path, "w",
   encoding="utf-8", newline="\n")` (the same for `Path.open`, `Path.write_text` and a text-mode
@@ -55,12 +57,16 @@ number and links nowhere now, including the two this page used to send you to: #
   files with no `__main__` block or an `import pytest` (they need the packages in `tests/requirements.txt`) run with
   `python -m pytest tests/test_<name>.py` instead, as [AGENTS.md](AGENTS.md) describes; under `python -I` they fail
   to import or run nothing.
-- Runtime tests: `cmake -S runtime -B runtime/build`, `cmake --build runtime/build --config RelWithDebInfo`, then
+- D3D12 runtime tests (Rust workspace in `d3d12/`, currently Windows-only, toolchain pinned in
+  `d3d12/rust-toolchain.toml`): from `d3d12/`, run `cargo build --workspace --all-targets --locked` and
+  `cargo test --workspace --exclude xtask --locked` (see `.github/workflows/d3d12.yml`).
+- Recompiled runtime tests (`runtime/`): `cmake -S runtime -B runtime/build`, `cmake --build runtime/build --config RelWithDebInfo`, then
   `ctest --test-dir runtime/build -C RelWithDebInfo --output-on-failure`. The CPU tests that need no game data are configured
-  on Windows; Linux and macOS configure the portable subset (`gta6rt` and the shims are Windows-only). Tests that need the retail package read `LEONIDA_GAME_DIR` (and `LEONIDA_MOVIE` for the Bink
+  on Windows; Linux and macOS configure the portable subset (`gta6rt` and the shims are Windows-only; macOS CI in
+  `.github/workflows/runtime.yml` is currently disabled). Tests that need the retail package read `LEONIDA_GAME_DIR` (and `LEONIDA_MOVIE` for the Bink
   decode test) in place and print `SKIP` when the variable is unset; never copy or commit those files.
-- Viewer streaming tests: `node --test tests/test_viewer_streaming.cjs` (Node.js 22+, CI tests 24 LTS; no packages,
-  browser, network or game data). These execute the viewer streaming code with a synthetic loader and clock.
+- Viewer tests: `node --test tests/test_*.cjs` (Node.js 22+, CI tests 24 LTS; no packages,
+  browser, network or game data). These execute the viewer streaming and studio code with synthetic fixtures.
 - `loader_test` writes small PE images to a `leonida_loader_test` folder in `%TEMP%`. Antivirus that blocks newly
   written executables makes it stop with that reason; exclude the folder or set `LEONIDA_TEST_DIR` to one it skips.
 - Tool checks: `python -m compileall -q make_game.py tools tests`. The optional
@@ -82,8 +88,9 @@ match the model to the work and review its output independently:
 - **New code and reviews:** Claude Opus or Fable; GPT Sol or Astra; Gemini Neon or Carbon.
 - **Documentation and simple fixes:** at least Claude Sonnet or better, GPT Terra or better, Gemini Hydrogen or better,
   Muse Wonder or better, DeepSeek v4.1 or better, Kimi K3.1 Pro or better, or Qwen 4 Max or better.
-- **Separate reviewer agent:** Run a separate reviewer agent (using one of the models listed for new code and reviews
-  above) to independently review AI-written changes before opening a pull request.
+- **Separate reviewer agent:** Always run a separate, read-only reviewer agent (using one of the models listed for new
+  code and reviews above) to independently audit diffs, edge cases, tests and clean-room rules before opening or
+  updating a pull request.
 - **Disclosure and verification:** Note in the pull request that the change was AI-assisted, and what specific models were used, along with what you tested
   (and on which GPU and driver when GPU tests apply), as described in [AGENTS.md](AGENTS.md).
 
