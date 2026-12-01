@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T09:46:24Z",
+  "generated_at": "2026-12-01T09:48:23Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 526,
+    "gate_passing_candidates": 525,
     "needing_tests": 162,
     "ready_to_merge": 35,
     "llm_cached": 162,
@@ -1614,7 +1614,7 @@
       "author": "KOLESNiii",
       "base": "main",
       "head_sha": "5f3fdbe49bf008823ad2c648c480705e1d63f69a",
-      "updated_at": "2026-12-01T07:59:32Z",
+      "updated_at": "2026-12-01T09:46:29Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -1648,7 +1648,7 @@
       "author": "CharlyRien",
       "base": "main",
       "head_sha": "a04dcd5ca6535844e49a74c9f39a104e3708efeb",
-      "updated_at": "2026-12-01T07:47:22Z",
+      "updated_at": "2026-12-01T09:45:57Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -2554,13 +2554,41 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3245,
+      "title": "HLE/Bink: neutralize skipped movie frame buffers to YUV black",
+      "url": "https://github.com/xcl-dev/xcl/pull/3245",
+      "author": "Saksukella",
+      "base": "main",
+      "head_sha": "ae474ad1d7b2736fcea85bce04db3369e29c8c10",
+      "updated_at": "2026-12-01T09:46:45Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the new unit tests (bink_frame_buffers_abi_offsets, neutralize_frame_buffers_fills_yuv_black_and_skips_null_planes). With XCL_SKIP_BINK set, confirm a skipped Bink movie shows black rather than green, and that normal",
+      "red_flags": [
+        "Reads a guest pointer from a hardcoded handle offset (0xB0) when no registration is tracked; the offset's validity depends on the Bink build",
+        "Non-Windows range_writable only checks non-null and non-overflow, so the writable check is weaker off Windows.",
+        "Diff is truncated; the hook bodies and BinkClose cleanup could not be fully reviewed."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3232,
       "title": "xcl run: XCL_THREAD_SAMPLE samples every thread's CPU time and stacks",
       "url": "https://github.com/xcl-dev/xcl/pull/3232",
       "author": "CharlyRien",
       "base": "main",
       "head_sha": "8eb9a992f82cbbf39a8ad92bb231ff777fecc984",
-      "updated_at": "2026-11-30T09:29:25Z",
+      "updated_at": "2026-12-01T09:46:13Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -3018,37 +3046,6 @@
         "Diff is truncated mid-test; the index file lock and the remaining unit tests cannot be reviewed from the excerpt",
         "No eviction and a 32 GiB default cap could fill disk without warning",
         "Cache validity depends only on path, size and mtime; same-mtime content changes or CACHE_VERIFY=0 could serve stale bytes"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2858,
-      "title": "D3D12.X: the depth bias of a 16-bit depth buffer is in 24-bit units",
-      "url": "https://github.com/xcl-dev/xcl/pull/2858",
-      "author": "tiagonleal",
-      "base": "main",
-      "head_sha": "c3467c18e0cccebd224e0ee3c260d3fa3bead52f",
-      "updated_at": "2026-12-01T09:04:20Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify that constant depth bias on a depth buffer from console format 118 shows about 256x the previous offset, while other formats are unchanged. Check that pipeline switches and RSSetDepthBias resync the bias correctly",
-      "red_flags": [
-        "Diff is truncated, so the full change to on_set_pipeline_state and the rest of the list-state sync cannot be fully reviewed.",
-        "The on_create_with_backing edit leaves an empty `if` body after removing the state assignment, which is dead code and should be cleaned up.",
-        "Changing the DSVFormat of all graphics PSOs to the PC format alters rendering output across every title using format 118, so it needs visual"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -4905,7 +4902,7 @@
       "author": "towiice",
       "base": "main",
       "head_sha": "95aab05e915c17e3076b7fa329a3f1e4c9cf1721",
-      "updated_at": "2026-12-01T09:44:46Z",
+      "updated_at": "2026-12-01T09:46:50Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
