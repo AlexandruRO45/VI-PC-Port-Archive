@@ -96,6 +96,9 @@ pub(crate) struct Shadow {
     card: Option<Card>,
     /// A window of title memory outside buffers, not a title buffer's copy.
     window: bool,
+    /// The bytes this copy (made by [`by_address`]) counts in
+    /// [`BY_ADDRESS_CARD`], given back when it goes; 0 for any other copy.
+    by_address_card: u64,
     /// Of a copy with two sides: only the dwords the title changed go up,
     /// as with [`send_changed`] ([`by_address`]).
     changes_only: std::sync::atomic::AtomicBool,
@@ -3292,6 +3295,9 @@ impl Drop for Shadow {
         }
         LIVE[0].fetch_sub(1, Ordering::Relaxed);
         LIVE[1].fetch_sub(self.len, Ordering::Relaxed);
+        if self.by_address_card > 0 {
+            BY_ADDRESS_CARD.fetch_sub(self.by_address_card, Ordering::Relaxed);
+        }
         if self.kept.get_mut().unwrap_or_else(|e| e.into_inner()).1 {
             KEPT_BYTES.fetch_sub(self.len, Ordering::Relaxed);
         }
@@ -3523,6 +3529,33 @@ mod parts_tests {
                 (at(14, 9), at(14, 9) + 7, true),
             ]
         );
+    }
+}
+
+#[cfg(test)]
+mod by_address_card_tests {
+    use super::*;
+
+    /// The card's bytes of copies by address count what is there: a copy
+    /// refused at the limit or not made adds nothing, and one that goes
+    /// gives its bytes back, so the limit is on what is alive, not on all
+    /// that was ever placed.
+    #[test]
+    fn the_count_is_of_copies_alive() {
+        let used = AtomicU64::new(0);
+        let most = 100;
+        assert_eq!(reserve_card(&used, 60, most, || Some(())), Some(()));
+        assert_eq!(used.load(Ordering::Relaxed), 60);
+        // Over the limit: refused, and not counted.
+        assert_eq!(reserve_card(&used, 60, most, || Some(())), None);
+        assert_eq!(used.load(Ordering::Relaxed), 60);
+        // Within it, but no buffer made: not counted.
+        assert_eq!(reserve_card(&used, 30, most, || None::<()>), None);
+        assert_eq!(used.load(Ordering::Relaxed), 60);
+        // The first copy goes (as `Shadow::drop` does): room again.
+        used.fetch_sub(60, Ordering::Relaxed);
+        assert_eq!(reserve_card(&used, 100, most, || Some(())), Some(()));
+        assert_eq!(used.load(Ordering::Relaxed), 100);
     }
 }
 
@@ -3810,6 +3843,7 @@ impl Shadow {
             },
             card: None,
             window: false,
+            by_address_card: 0,
             changes_only: Default::default(),
             wc: AtomicU8::new(0),
             mapped: false,
@@ -6237,6 +6271,34 @@ pub(crate) fn small_buffer_in(address: u64, len: u64, most: u64) -> bool {
 /// What shaders write there by address is not brought back, so the copy is
 /// the only place that has it. The CPU's side holds the bytes as they were
 /// last taken, and only dwords that changed since go up.
+/// Bytes alive of [`by_address`] copies whose shader side is in the card's own
+/// memory. It was a running total that only grew: copies that went were never
+/// taken off, and a copy refused (over the limit) or not made (no memory) was
+/// counted all the same, so once [`by_address`] had placed `VICTORY_MEMORY_CARD_MB`
+/// over a run, every later copy went to the PC's memory whatever room the card
+/// had.
+static BY_ADDRESS_CARD: AtomicU64 = AtomicU64::new(0);
+
+/// Reserves `len` bytes of [`BY_ADDRESS_CARD`] within `most` and makes the
+/// card's buffer with `make`; the reservation is undone when the limit is
+/// passed or `make` gives nothing.
+fn by_address_card<T>(len: u64, most: u64, make: impl FnOnce() -> Option<T>) -> Option<T> {
+    reserve_card(&BY_ADDRESS_CARD, len, most, make)
+}
+
+/// [y_address_card] against the count `used`.
+fn reserve_card<T>(used: &AtomicU64, len: u64, most: u64, make: impl FnOnce() -> Option<T>) -> Option<T> {
+    if used.fetch_add(len, Ordering::Relaxed) + len > most {
+        used.fetch_sub(len, Ordering::Relaxed);
+        return None;
+    }
+    let made = make();
+    if made.is_none() {
+        used.fetch_sub(len, Ordering::Relaxed);
+    }
+    made
+}
+
 pub(crate) fn by_address(start: u64, len: u64) -> Option<Arc<Shadow>> {
     let host = host()?;
     if !cards() || !host.card_ready() {
@@ -6246,18 +6308,14 @@ pub(crate) fn by_address(start: u64, len: u64) -> Option<Arc<Shadow>> {
     // `VICTORY_MEMORY_CARD_MB` says otherwise), and while it has room; past
     // that the side shaders see is in the PC's memory.
     static MOST: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-    static USED: AtomicU64 = AtomicU64::new(0);
     let most = *MOST.get_or_init(|| {
         let mb = std::env::var("VICTORY_MEMORY_CARD_MB").ok().and_then(|v| v.trim().parse::<u64>().ok());
         mb.unwrap_or(4096) << 20
     });
     let room = host.video_memory().is_none_or(|[budget, used, ..]| used + len < budget / 100 * 97);
     let (staging, data) = host.shared_buffer(len)?;
-    let on_card = if room && USED.fetch_add(len, Ordering::Relaxed) + len <= most {
-        host.uav_buffer(len)
-    } else {
-        None
-    };
+    let on_card = if room { by_address_card(len, most, || host.uav_buffer(len)) } else { None };
+    let counted = if on_card.is_some() { len } else { 0 };
     let buffer = match on_card {
         Some(buffer) => buffer,
         None => host.shared_buffer(len)?.0,
@@ -6270,6 +6328,7 @@ pub(crate) fn by_address(start: u64, len: u64) -> Option<Arc<Shadow>> {
     let gpu = unsafe { buffer.GetGPUVirtualAddress() };
     let mut shadow = Shadow::new(buffer, data, gpu, start, len);
     shadow.window = true;
+    shadow.by_address_card = counted;
     shadow.changes_only.store(true, Ordering::Relaxed);
     shadow.card = Some(Card {
         staging,
