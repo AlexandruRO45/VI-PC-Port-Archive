@@ -1504,6 +1504,40 @@ either a rendered one (mean grey difference 0.05 to 0.3 of 255 against its own r
   d275, 108 phases): the frame's median +0.02 +-0.40 ms, means -0.18 +-0.40, the card -0.16 +-0.31, the submitting
   thread -0.65 +-0.32: nothing more to join. The launcher's 8 stays; the code's default stays 1 for starts without
   it.
+- **Mesh executions launched by an amplification stage, with no clamp pass** (`LEONIDA_MESH_AMPLIFY`,
+  `indirect/amplify.rs`). The title's mesh draws are indirect executions of one record each, written by its culling
+  passes: 8,600 a frame standing at the waterside, clamped by 955 batch passes (run d275, `LEONIDA_BATCH_WHY`: 802 of
+  them ended by programs whose stores are not all declared). A benchmark on the card (9,000 mesh draws of about a
+  microsecond each; not committed): records clamped every 9 draws 23.9 ms, read as they are 10.8 ms, through an
+  amplification stage that reads the record itself 10.7 to 11.5 ms. A wait for every earlier shader write every 9
+  draws costs nothing there (11.1 ms) unless the stage declares a writable view: with the list budget's view, 4.4 ms
+  against 1.1 for the lightest draws and 241 against 200 for heavy ones, the view merely declared and never written
+  as much. So the stage writes nothing: with the switch, mesh pipelines are made twice, the second time with a stage
+  that reads the record through a root view appended to the root signature and launches X groups, Y and Z as 1, none
+  past 65,535 (the batched clamp's rule for a mesh record), and the execution waits for earlier writes alone where a
+  batch would have opened; mesh shaders declare the stage's payload with the switch (D3D12 refuses the stage in front
+  of one that declares none: E_INVALIDARG; one that declares it runs without the stage too). The list's budget is not
+  charged for these records (the largest of the title's in 55 runs with batches asked for 2,828 groups). In the
+  world (run d276) 7,540 mesh executions a frame went through the stage with 18 waits a frame: the batches still
+  opened for the other indirect executions carry the waits the mesh ones need. A recorded tour with it (d276, 419
+  frames) drew the terrain, foliage, the house and the people as without it (the flagged cells were fast turns).
+  **By turns of 4 s standing it is slower** (run d279, 108 phases): the frame's median +4.42 +-0.40 ms, means +6.52
+  +-1.27, the card +7.64 +-0.68, the submitting thread -0.00 +-0.35. The passes did not go: 860 batches opened a
+  frame in that run against 871 without the stage (d275). They open for the indirect dispatches and vertex draws,
+  and the mesh executions only read from batches those had opened; what the stage adds, some 0.6 us of the card a
+  mesh draw (about 12,000 a frame through it in its phases), is all that changed. The benchmark's draws (one mesh
+  program of a few instructions) did not show that cost. Off; the switch stays, mesh pipelines are made only with
+  it, and translations are as before without it. (Its first runs also compiled some 570 of the stage's pipelines in
+  the game after a warm that had made them, not found why; with the switch off nothing of it is made.)
+- **A full driver cache file made every start compile in the game, and the launcher stopped seeing it.** The
+  launcher's precompile makes the pipelines in eight processes, which NVIDIA's driver gives one cache file each; the
+  first of each series (`...cffeec2.nvph`, the runtime's) had reached the 4 GB "Shader Cache Size" cap, so the
+  pipelines its process made were never kept and some 600 compiled in the game at every start (run d276: 920 being
+  made as the world opened, 2,222 draws dropped in a frame, frames of up to 1.1 s). The 19 files were moved aside
+  (`G:\gta6port\DXCache-leonida-old-1201`, 29.3 GB). The start after that compiled all 4,875 in the game (d278):
+  the launcher's note of its cache files had been replaced by the one file a precompile with nothing to make had
+  touched (d277). The note now keeps what was noted before beside what a precompile wrote. The lasting fix stays the
+  driver setting: "Shader Cache Size" unlimited.
 - **Pages written since they were taken go up by the 4 KiB that changed: the frame 1.7 ms shorter**
   (`LEONIDA_TAKE_BLOCKS`, on). A page of a copy in the card's memory that the copy held before and the title wrote
   since is compared with the CPU's side 4 KiB at a time, as the pages a landing wrote were (`Shadow::take_landed`),

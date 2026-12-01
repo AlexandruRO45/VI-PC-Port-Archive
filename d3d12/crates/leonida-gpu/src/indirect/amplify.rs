@@ -2,6 +2,12 @@
 //! execution of one record itself (`LEONIDA_MESH_AMPLIFY`; off by default, `LEONIDA_AB` can name
 //! it): no clamp pass ahead of the draw.
 //!
+//! Measured slower in the game, and off: by turns of 4 s standing (run d279, RTX 4060 Ti) the
+//! frame +4.42 +-0.40 ms, the card +7.64 +-0.68. The batches' passes open for the title's indirect
+//! dispatches and vertex draws, which the mesh executions only read from (860 opened a frame with the
+//! stage, 871 without), so the stage took no pass away and added its own cost to every mesh draw
+//! (docs/findings.md).
+//!
 //! Why. The title's mesh draws are indirect executions of one record each, which its culling
 //! passes write: 8,600 a frame standing at the waterside, clamped by 955 batch passes (run d275,
 //! `LEONIDA_BATCH_WHY`). Each pass is a compute dispatch of ours between the draws, with a wait
