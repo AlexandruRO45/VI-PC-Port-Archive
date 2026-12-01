@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T04:58:31Z",
+  "generated_at": "2026-12-01T05:05:36Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 535,
@@ -1304,6 +1304,39 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3380,
+      "title": "Recompiler: preserve wave32 graphics v_writelane spill slots in partial waves",
+      "url": "https://github.com/xcl-dev/xcl/pull/3380",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "3ba7da0f6d5991b6193e4c4203a10e6ba9b2e8e9",
+      "updated_at": "2026-11-29T12:35:54Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Foniass"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run wave32 pixel and vertex shaders with partial waves (6-pixel triangle, 3-vertex triangle) on real hardware and confirm spill-slot reads match native output. Also confirm wave64 output is unchanged.",
+      "red_flags": [
+        "Wave32 VS/PS now get spill shadows even without split mode, changing emitted shaders for a previously untouched path",
+        "xcl_hw32 emission gating changed for wave64 shaders; confirm no remaining references when only shadow reads exist",
+        "Real-GPU partial-wave test is described but the diff cannot confirm its results or hardware coverage"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3323,
       "title": "D3D12.X: count Wait32/64BitValueX waits made on the CPU, by reason",
       "url": "https://github.com/xcl-dev/xcl/pull/3323",
@@ -1910,7 +1943,7 @@
       "author": "Chrysana",
       "base": "main",
       "head_sha": "ae8050f16375a210d3a3f12f56293d039cfe54bc",
-      "updated_at": "2026-12-01T04:35:39Z",
+      "updated_at": "2026-12-01T04:58:01Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -2460,37 +2493,6 @@
         "Test returns early without failing when XCL_WATCH_HOT=0, so it can pass without checking anything",
         "Test calls a vtable slot by hardcoded index (+8) via transmute; a layout change would fail silently or crash",
         "Global HOT state is shared and mutated by the test; parallel tests touching the same blocks could interfere"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3380,
-      "title": "Recompiler: preserve wave32 graphics v_writelane spill slots in partial waves",
-      "url": "https://github.com/xcl-dev/xcl/pull/3380",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "3ba7da0f6d5991b6193e4c4203a10e6ba9b2e8e9",
-      "updated_at": "2026-11-29T12:35:54Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": false,
-      "test_tier": 3,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run wave32 pixel and vertex shaders with partial waves (6-pixel triangle, 3-vertex triangle) on real hardware and confirm spill-slot reads match native output. Also confirm wave64 output is unchanged.",
-      "red_flags": [
-        "Wave32 VS/PS now get spill shadows even without split mode, changing emitted shaders for a previously untouched path",
-        "xcl_hw32 emission gating changed for wave64 shaders; confirm no remaining references when only shadow reads exist",
-        "Real-GPU partial-wave test is described but the diff cannot confirm its results or hardware coverage"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5716,7 +5718,7 @@
       "author": "b3IKK",
       "base": "main",
       "head_sha": "1ba5518d154d00b03c024a52d2bdba9e57346e56",
-      "updated_at": "2026-11-27T21:26:39Z",
+      "updated_at": "2026-12-01T05:02:04Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -5747,7 +5749,7 @@
       "author": "emirduran707",
       "base": "main",
       "head_sha": "a74e3513c2d17c8a27efc1aefe5af9969d990a04",
-      "updated_at": "2026-11-29T20:45:05Z",
+      "updated_at": "2026-12-01T04:58:52Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
