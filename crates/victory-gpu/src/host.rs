@@ -1044,6 +1044,47 @@ fn framegen_reserve_of(budget: u64) -> u64 {
     (budget / 8).clamp(1024 << 20, 2560 << 20)
 }
 
+/// Bytes taken off the budget of the card's memory since DLSS ran out of it ([`dlss_out_of_memory`]).
+static DLSS_SHED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// One step of [`DLSS_SHED`], and the most it comes to.
+const DLSS_SHED_STEP: u64 = 512 << 20;
+const DLSS_SHED_MOST: u64 = 2048 << 20;
+
+/// DLSS answered "out of VRAM" for a run of upscalings (`crate::streamline` counts them): the
+/// budget is taken a step lower from now on, to 2,048 MB lower at most, so the texture queue's
+/// line comes down and textures leave the card until DLSS has its memory again
+/// (`VICTORY_DLSS_SHED=0`: the failures are only logged, as before). Sessions on cards of 8 to
+/// 16 GB ran into this some 20 to 30 minutes in and stayed in it, every upscaling failing
+/// (foxhound#169, #202, #100).
+pub(crate) fn dlss_out_of_memory() {
+    static ON: OnceLock<bool> = OnceLock::new();
+    if !*ON.get_or_init(|| std::env::var_os("VICTORY_DLSS_SHED").is_none_or(|v| v != "0")) {
+        return;
+    }
+    let stepped = DLSS_SHED.fetch_update(Ordering::Relaxed, Ordering::Relaxed, dlss_shed_next);
+    match stepped {
+        Ok(was) => tracing::warn!(
+            "DLSS is out of the card's memory: the budget is taken {} MB lower from now on (VICTORY_DLSS_SHED=0: not)",
+            (was + DLSS_SHED_STEP) >> 20
+        ),
+        Err(_) => {
+            static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if !SAID.swap(true, Ordering::Relaxed) {
+                tracing::warn!(
+                    "DLSS is still out of the card's memory with the budget {} MB lower: no further step; a lower VRAM limit, DLSS mode or resolution is needed",
+                    DLSS_SHED_MOST >> 20
+                );
+            }
+        }
+    }
+}
+
+/// [`DLSS_SHED`] after one more step, `None` at the most.
+fn dlss_shed_next(shed: u64) -> Option<u64> {
+    (shed < DLSS_SHED_MOST).then_some(shed + DLSS_SHED_STEP)
+}
+
 /// The host if it has been made (never makes it).
 pub(crate) fn host_made() -> Option<&'static Host> {
     HOST.get().and_then(|h| h.as_ref())
@@ -1293,6 +1334,19 @@ mod tests {
         assert_eq!(super::framegen_reserve_of(mb(11_013)), mb(11_013) / 8); // 12 GB: 1,376 MB
         assert_eq!(super::framegen_reserve_of(mb(15_209)), mb(15_209) / 8); // 16 GB: 1,901 MB
         assert_eq!(super::framegen_reserve_of(mb(28_400)), mb(2560)); // 32 GB
+    }
+
+    /// What DLSS's failures take off the budget grows in steps and stops.
+    #[test]
+    fn the_budget_comes_down_in_steps_for_dlss_and_no_further_than_the_most() {
+        let mut shed = 0;
+        let mut steps = 0;
+        while let Some(next) = super::dlss_shed_next(shed) {
+            assert_eq!(next - shed, super::DLSS_SHED_STEP);
+            shed = next;
+            steps += 1;
+        }
+        assert_eq!((shed, steps), (super::DLSS_SHED_MOST, 4));
     }
 
     /// A list of ours is found by its name, with the debug layer's note or not.
@@ -12180,6 +12234,8 @@ impl Host {
             Some(cap) => own.Budget.min(cap),
             None => own.Budget - framegen_reserve(own.Budget),
         };
+        // (Lower by what DLSS's failures took off it, never under half.)
+        let budget = budget.saturating_sub(DLSS_SHED.load(Ordering::Relaxed)).max(budget / 2);
         Some([budget, own.CurrentUsage, shared.Budget, shared.CurrentUsage])
     }
 

@@ -430,6 +430,11 @@ pub(crate) fn title_presents(frame: u64) {
 // left to the title; presents with frame generation on and off, frames it
 // reported shown; and in all.
 static EVALUATED: AtomicU64 = AtomicU64::new(0);
+/// Upscalings in a row that DLSS answered "out of VRAM" (back to 0 with one that worked), and
+/// how many of them take the budget a step down (`crate::host::dlss_out_of_memory`): a
+/// second's worth at 30 fps.
+static OUT_OF_VRAM_RUN: AtomicU64 = AtomicU64::new(0);
+const OUT_OF_VRAM_RUN_STEP: u64 = 30;
 static FAILED: AtomicU64 = AtomicU64::new(0);
 static FORWARDED: AtomicU64 = AtomicU64::new(0);
 static FG_ON: AtomicU64 = AtomicU64::new(0);
@@ -1303,8 +1308,14 @@ fn record(list: *mut c_void, textures: &Textures, camera: &plan::Camera, pre_exp
     // SAFETY: an open command list; inputs that live through the call.
     let code = unsafe { (sl.evaluate_feature)(abi::FEATURE_DLSS, token, inputs.as_ptr(), inputs.len() as u32, list) };
     if code != 0 {
+        // Out of the card's memory, a second's worth of upscalings in a row: the budget comes
+        // down a step (and again after as many more, up to the host's most).
+        if code == abi::RESULT_OUT_OF_VRAM && (OUT_OF_VRAM_RUN.fetch_add(1, Relaxed) + 1).is_multiple_of(OUT_OF_VRAM_RUN_STEP) {
+            crate::host::dlss_out_of_memory();
+        }
         return Err(format!("slEvaluateFeature: {} ({code})", abi::result_name(code)));
     }
+    OUT_OF_VRAM_RUN.store(0, Relaxed);
     if let Some(began) = began {
         spent(T_UPSCALE, began);
     }

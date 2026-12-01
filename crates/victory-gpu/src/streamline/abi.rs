@@ -572,6 +572,9 @@ pub type SlDlssgGetState = unsafe extern "C" fn(*const ViewportHandle, *mut Dlss
 pub type SlReflexSetOptions = unsafe extern "C" fn(*const ReflexOptions) -> i32;
 pub type SlPclSetMarker = unsafe extern "C" fn(u32, *const FrameToken) -> i32;
 
+/// The `sl::Result` of a feature that had no card memory for its work ("warning: out of VRAM").
+pub const RESULT_OUT_OF_VRAM: i32 = 39;
+
 /// The name of an `sl::Result`, for the log.
 pub fn result_name(code: i32) -> &'static str {
     const NAMES: [&str; 40] = [
