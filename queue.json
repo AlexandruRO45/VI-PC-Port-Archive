@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T17:14:51Z",
+  "generated_at": "2026-12-01T17:18:11Z",
   "counts": {
     "total_open_scanned": 936,
-    "gate_passing_candidates": 498,
-    "needing_tests": 170,
+    "gate_passing_candidates": 499,
+    "needing_tests": 171,
     "ready_to_merge": 43,
-    "llm_cached": 170,
-    "llm_calls_this_run": 0
+    "llm_cached": 171,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -405,6 +405,37 @@
         "When report.json is absent, 'refused pipelines' prints 0 instead of n/a, contrary to the stated behavior.",
         "Video memory line prints 'n/a MB local, n/a MB non-local' when the log has no match, because the unit suffix is appended unconditionally.",
         "The draws regex matches an 'activity (2 s)' log format that the diff does not show being emitted; verify it matches the actual log line."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1944,
+      "title": "D3D12.X: forward RSSetShadingRate to ID3D12GraphicsCommandList5",
+      "url": "https://github.com/xcl-dev/xcl/pull/1944",
+      "author": "fixgep",
+      "base": "main",
+      "head_sha": "c27fd113cd29aff672cc6f7febe43587bd15809b",
+      "updated_at": "2026-12-01T17:06:22Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify that console RSSetShadingRate (#124/#126) is a no-op without host VRS and forwards sanitized rates and combiners with VRS present, and that state is restored after KickoffX and mid-list splits.",
+      "red_flags": [
+        "Axis clamp uses min(2) with additional rates, but D3D12_AXIS_SHADING_RATE encodes 4X as 3, so 4X can become invalid value 2.",
+        "Test expects 4x4 to encode as 0xA, which conflicts with the D3D12 axis encoding (1X=0, 2X=1, 4X=3).",
+        "VRS probe failure is not cached, so vrs() re-queries CheckFeatureSupport on every call on unsupported hosts."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
