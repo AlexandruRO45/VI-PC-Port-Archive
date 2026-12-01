@@ -1145,18 +1145,6 @@
       "test_tier": 1,
       "testing_hint": "Run a DirectStorage zlib/BCPack request twice with XCL_DSTORAGE_CACHE set and confirm identical output, a hit on the second run, and E_FILE_HANDLE on a closed file. Corrupt one stored entry and confirm it is decoded agai"
     },
-    "2875:7876a7f6994fb3a9d613dc8e8004decfd3229af8": {
-      "gpu_targets": [
-        "nvidia"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Err(_) from wave32_supported maps every error to 'no GPU', which could hide driver or query failures as missing hardware",
-        "Confirm runner::skip_test behaves as intended under the strict GPU-required mode; the diff does not show whether it panics or returns"
-      ],
-      "test_tier": 1,
-      "testing_hint": "On an adapter without wave32 or with no GPU, confirm each fuzz batch still passes CPU validation and reports a skip with the correct reason. On a wave32-capable GPU, confirm no skip is reported."
-    },
     "2881:2c50cc71bcaacd0e08b154b3f5ed965b329407d9": {
       "gpu_targets": [
         "nvidia",

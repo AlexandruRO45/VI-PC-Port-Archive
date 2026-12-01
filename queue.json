@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T17:35:39Z",
+  "generated_at": "2026-12-01T17:37:21Z",
   "counts": {
     "total_open_scanned": 936,
     "gate_passing_candidates": 499,
-    "needing_tests": 170,
-    "ready_to_merge": 44,
-    "llm_cached": 170,
+    "needing_tests": 169,
+    "ready_to_merge": 45,
+    "llm_cached": 169,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -2034,38 +2034,6 @@
         "view_heap_capacity previously panicked when device creation failed; it now skips in permissive mode, which can hide a real failure",
         "Import line is over-long and the adapter/factory handling in probe_device is dense and unformatted",
         "Probes are opt-in and ignored by default, so CI coverage of the new selection path is unlikely without a manual run"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2875,
-      "title": "Tests: report skipped GPU comparisons in DXIL fuzzing",
-      "url": "https://github.com/xcl-dev/xcl/pull/2875",
-      "author": "andrewDoing",
-      "base": "main",
-      "head_sha": "7876a7f6994fb3a9d613dc8e8004decfd3229af8",
-      "updated_at": "2026-12-01T17:31:13Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "BBareth"
-      ],
-      "disagrees": false,
-      "testing_hint": "On an adapter without wave32 or with no GPU, confirm each fuzz batch still passes CPU validation and reports a skip with the correct reason. On a wave32-capable GPU, confirm no skip is reported.",
-      "red_flags": [
-        "Err(_) from wave32_supported maps every error to 'no GPU', which could hide driver or query failures as missing hardware",
-        "Confirm runner::skip_test behaves as intended under the strict GPU-required mode; the diff does not show whether it panics or returns"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5547,6 +5515,16 @@
       "checked_by": [
         "saintwolf",
         "tiagonleal"
+      ]
+    },
+    {
+      "number": 2875,
+      "title": "Tests: report skipped GPU comparisons in DXIL fuzzing",
+      "url": "https://github.com/xcl-dev/xcl/pull/2875",
+      "head_sha": "7876a7f6994fb3a9d613dc8e8004decfd3229af8",
+      "checked_by": [
+        "BBareth",
+        "fromthemoonx"
       ]
     },
     {
