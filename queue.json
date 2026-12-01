@@ -1,11 +1,11 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T06:31:30Z",
+  "generated_at": "2026-12-01T06:33:52Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 529,
-    "needing_tests": 189,
+    "gate_passing_candidates": 533,
+    "needing_tests": 193,
     "ready_to_merge": 40,
     "llm_cached": 189,
     "llm_calls_this_run": 0
@@ -855,7 +855,7 @@
       "author": "throny",
       "base": "main",
       "head_sha": "91bc77189fad61c85d09436efd0706c88b645162",
-      "updated_at": "2026-12-01T03:16:48Z",
+      "updated_at": "2026-12-01T06:32:23Z",
       "goal": false,
       "gpu_targets": [
         "nvidia"
@@ -1465,6 +1465,68 @@
       "red_flags": [
         "Helper busy-waits up to 10s per call; a caller-held STATE makes each check cost the full timeout before failing",
         "Fixed 10s spin-wait in the transferred-owner test adds latency and relies on yield-based polling for correctness"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3190,
+      "title": "Tests: alloc_pool checks for STATE held by the caller, not by a parallel test",
+      "url": "https://github.com/xcl-dev/xcl/pull/3190",
+      "author": "tiagonleal",
+      "base": "main",
+      "head_sha": "353546c6bb26a05d777600fa1ce21b516379db0f",
+      "updated_at": "2026-11-30T23:19:54Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:d3d12",
+        "area:memory"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "BBareth"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the alloc_pool test module under parallel load and confirm the three named tests pass. Confirm the helper still returns false when the calling thread holds STATE.",
+      "red_flags": [
+        "Helper busy-waits up to 10s per call; a caller-held STATE makes each check cost the full timeout before failing",
+        "Fixed 10s spin-wait in the transferred-owner test adds latency and relies on yield-based polling for correctness"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3183,
+      "title": "Tests: serialise the stale-blob pipeline test with library builds",
+      "url": "https://github.com/xcl-dev/xcl/pull/3183",
+      "author": "tiagonleal",
+      "base": "main",
+      "head_sha": "c3d1bd7d554ade974f47981d17d1160d3c3a250d",
+      "updated_at": "2026-11-30T23:20:00Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 0,
+      "areas": [
+        "area:shaders"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "BBareth"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the xcl lib test binary repeatedly with the library-build tests in parallel. Confirm the stale-blob test's pipeline count stays at the expected value and that the test does not deadlock on BUILD_TEST.",
+      "red_flags": [
+        "Lock-coverage claim rests on a manual audit of callers, not an automated check",
+        "Possible deadlock if the test path re-acquires BUILD_TEST through a nested make or store call"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -2230,6 +2292,37 @@
         "Title and summary describe logging only, but the diff also changes upload behavior: remap comparison (default on), a recheck path, GPU-write",
         "Default-on env toggle XCL_TEXTURE_REMAP_COMPARE changes which pages are uploaded on remap, so a regression would show as stale or missing te",
         "Test-only thread-local override (tests::REMAP_COMPARE) is referenced from production code, and the hot_runs refactor has no visible test cov"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3482,
+      "title": "D3D12.X: compare the pages a mapping changed under a texture before upload",
+      "url": "https://github.com/xcl-dev/xcl/pull/3482",
+      "author": "Foniass",
+      "base": "main",
+      "head_sha": "2b0ef63e5286e1b3f519940456cc096d36ff636c",
+      "updated_at": "2026-11-30T23:08:08Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify that textures read through remapped pages show current bytes, including after a GPU copy-back and a page remapped with old bytes. Compare upload counts with XCL_TEXTURE_REMAP_COMPARE=0 and the default.",
+      "red_flags": [
+        "Cost of re-uploading whole textures after a GPU copy-back is explicitly unmeasured",
+        "HotBlocks/new_blocks refactor is outside the stated texture-remap scope and is not covered by the description",
+        "Diff is truncated in refresh_parts, so the call-site logic for recheck cannot be fully verified"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -4008,6 +4101,36 @@
       "testing_hint": "Confirm the README's XCL_REQUIRE_GPU rules match runner::skip_test: wave64 allows only 'no mesh shaders' skips, mesh allows only 'no wave64', and wave64,mesh fails all. Check the wording is accurate.",
       "red_flags": [
         "Documents skip-exemption behavior that is defined in code not changed by this PR; the stated rules are unverified against the implementation"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2674,
+      "title": "Ignore whitespace in RDNA2 instruction flags",
+      "url": "https://github.com/xcl-dev/xcl/pull/2674",
+      "author": "luckyteagirl",
+      "base": "main",
+      "head_sha": "72e160e05d343783f97836f627b154aa3e03b12f",
+      "updated_at": "2026-12-01T02:33:42Z",
+      "goal": false,
+      "gpu_targets": [
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 0,
+      "areas": [
+        "area:docs-ci",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run scripts/test_rdna2_instruction_flags.py and confirm the padded and compact flag inputs produce identical generated Rust output with flags: 11 for S_TEST_BRANCH.",
+      "red_flags": [
+        "Test hardcodes an exact Rust output substring, so it will break on unrelated formatting changes to the generator",
+        "Only the instruction flag parsing is trimmed; other XML text fields read by the generator are not covered by the test"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
