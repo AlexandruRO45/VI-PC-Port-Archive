@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T08:30:33Z",
+  "generated_at": "2026-12-01T08:32:23Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 527,
-    "needing_tests": 165,
+    "needing_tests": 166,
     "ready_to_merge": 35,
     "llm_cached": 165,
-    "llm_calls_this_run": 0
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -1793,6 +1793,34 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 2675,
+      "title": "Clarify required GPU skip modes in README",
+      "url": "https://github.com/xcl-dev/xcl/pull/2675",
+      "author": "luckyteagirl",
+      "base": "main",
+      "head_sha": "f2644f0a7ca3c2341e76a3ef34cfd17143d930e6",
+      "updated_at": "2026-12-01T08:30:36Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:docs-ci"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "JJAutoCompare"
+      ],
+      "disagrees": false,
+      "testing_hint": "Confirm the README's XCL_REQUIRE_GPU rules match runner::skip_test: wave64 allows only 'no mesh shaders' skips, mesh allows only 'no wave64', and wave64,mesh fails all. Check the wording is accurate.",
+      "red_flags": [
+        "Documents skip-exemption behavior that is defined in code not changed by this PR; the stated rules are unverified against the implementation"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 1555,
       "title": "Console CPU instructions: enforce mandatory prefix precedence for CLWB and RDPID",
       "url": "https://github.com/xcl-dev/xcl/pull/1555",
@@ -2854,6 +2882,35 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3232,
+      "title": "xcl run: XCL_THREAD_SAMPLE samples every thread's CPU time and stacks",
+      "url": "https://github.com/xcl-dev/xcl/pull/3232",
+      "author": "CharlyRien",
+      "base": "main",
+      "head_sha": "8eb9a992f82cbbf39a8ad92bb231ff777fecc984",
+      "updated_at": "2026-11-30T09:29:25Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 2,
+      "areas": [
+        "area:docs-ci",
+        "area:hle"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "With XCL_THREAD_SAMPLE set, confirm the sample file is written with the header and 'E' footer, xcl.log has start and end lines, and the title keeps running. With it unset, confirm no sampler thread starts.",
+      "red_flags": [
+        "Suspends and resumes every thread of a live title; check for hangs, deadlocks, or crashes during sampling.",
+        "Diff is truncated mid-file in thread_sample.rs, so the unwind and sampling loop cannot be fully reviewed.",
+        "eh.rs changes thread_name visibility to pub(crate) and lib.rs exports the module as pub; scope is broader than the diagnostic needs."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3206,
       "title": "D3D12.X: keep descriptor heap binding lists inline",
       "url": "https://github.com/xcl-dev/xcl/pull/3206",
@@ -3478,32 +3535,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 2675,
-      "title": "Clarify required GPU skip modes in README",
-      "url": "https://github.com/xcl-dev/xcl/pull/2675",
-      "author": "luckyteagirl",
-      "base": "main",
-      "head_sha": "f2644f0a7ca3c2341e76a3ef34cfd17143d930e6",
-      "updated_at": "2026-12-01T08:28:57Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 0,
-      "areas": [
-        "area:docs-ci"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Confirm the README's XCL_REQUIRE_GPU rules match runner::skip_test: wave64 allows only 'no mesh shaders' skips, mesh allows only 'no wave64', and wave64,mesh fails all. Check the wording is accurate.",
-      "red_flags": [
-        "Documents skip-exemption behavior that is defined in code not changed by this PR; the stated rules are unverified against the implementation"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 2674,
       "title": "Ignore whitespace in RDNA2 instruction flags",
       "url": "https://github.com/xcl-dev/xcl/pull/2674",
@@ -3950,30 +3981,34 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 2634,
-      "title": "xcl run: report log write failures once",
-      "url": "https://github.com/xcl-dev/xcl/pull/2634",
-      "author": "luckyteagirl",
+      "number": 2620,
+      "title": "Tests: f32 VOP1 math and bit scans against the CPU on random inputs",
+      "url": "https://github.com/xcl-dev/xcl/pull/2620",
+      "author": "joeypercia",
       "base": "main",
-      "head_sha": "e897ce3032fa482c0f7bd903db0f17cf71e957dd",
-      "updated_at": "2026-11-30T02:40:17Z",
+      "head_sha": "6acae83ad18727740cfbf2602ce0a10fbc3d8d73",
+      "updated_at": "2026-12-01T08:29:33Z",
       "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
       "test_tier": 1,
       "areas": [
-        "area:docs-ci"
+        "area:recompiler",
+        "area:tests"
       ],
       "safe_checks": 0,
       "not_yet_checks": 0,
       "checked_by": [],
       "disagrees": false,
-      "testing_hint": "Run the xcl log.rs unit tests and confirm a failing write or flush is reported once on stderr while later log calls still attempt the flush. Check that normal logging output is unchanged.",
+      "testing_hint": "Run gpu_f32_math_and_bit_scans_random at default iterations for wave64 and wave32, then with XCL_DIRECT_DXIL=1. Confirm zero distinct failures and that the lane and worst-error summary prints.",
       "red_flags": [
-        "WRITE_FAILED is one process-wide flag shared by write and flush, so a later distinct failure is suppressed silently.",
-        "The once-only guard is a static, so the real stderr path cannot be isolated per test; tests cover only the injected-writer helpers.",
-        "write_log_entry_with wraps report in a redundant closure, which is harmless but adds noise."
+        "sin/cos use a loose 4e-3 absolute tolerance, which may not catch precision regressions",
+        "Denormal input and result lanes are skipped silently, so coverage of those cases is not reported as failures",
+        "The rpi expected value is computed only when an inexact-sum condition holds, so some lanes go unchecked without notice"
       ],
       "triaged_by": "claude-haiku-5-5"
     },

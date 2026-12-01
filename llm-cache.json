@@ -725,16 +725,19 @@
       "test_tier": 3,
       "testing_hint": "Verify that integer min/max folding in translated shaders preserves output: compare clamp-heavy (med3, pack-saturate) shader renders before and after, and confirm the new unit tests pass."
     },
-    "2634:e897ce3032fa482c0f7bd903db0f17cf71e957dd": {
-      "gpu_targets": [],
+    "2620:6acae83ad18727740cfbf2602ce0a10fbc3d8d73": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
       "model": "claude-haiku-5-5",
       "red_flags": [
-        "WRITE_FAILED is one process-wide flag shared by write and flush, so a later distinct failure is suppressed silently.",
-        "The once-only guard is a static, so the real stderr path cannot be isolated per test; tests cover only the injected-writer helpers.",
-        "write_log_entry_with wraps report in a redundant closure, which is harmless but adds noise."
+        "sin/cos use a loose 4e-3 absolute tolerance, which may not catch precision regressions",
+        "Denormal input and result lanes are skipped silently, so coverage of those cases is not reported as failures",
+        "The rpi expected value is computed only when an inexact-sum condition holds, so some lanes go unchecked without notice"
       ],
       "test_tier": 1,
-      "testing_hint": "Run the xcl log.rs unit tests and confirm a failing write or flush is reported once on stderr while later log calls still attempt the flush. Check that normal logging output is unchanged."
+      "testing_hint": "Run gpu_f32_math_and_bit_scans_random at default iterations for wave64 and wave32, then with XCL_DIRECT_DXIL=1. Confirm zero distinct failures and that the lane and worst-error summary prints."
     },
     "2644:61920f94b93ff6cdcf4a1620999a4b6c79757eb2": {
       "gpu_targets": [],
