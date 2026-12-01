@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T04:29:03Z",
+  "generated_at": "2026-12-01T04:34:20Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 536,
-    "needing_tests": 205,
+    "gate_passing_candidates": 535,
+    "needing_tests": 203,
     "ready_to_merge": 35,
-    "llm_cached": 204,
+    "llm_cached": 203,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -53,7 +53,7 @@
       "author": "zondy1i",
       "base": "main",
       "head_sha": "e22a0a6e781b3080f124fd6832b656fc66ff0820",
-      "updated_at": "2026-11-28T14:31:47Z",
+      "updated_at": "2026-12-01T04:32:46Z",
       "goal": true,
       "gpu_targets": [
         "nvidia"
@@ -333,37 +333,6 @@
         "Stacked on unmerged #1316 with rebased commits; the diff against main is over 800 lines and hard to review in isolation",
         "Compact table size limit (8192 words) is justified by one driver's observed E_OUTOFMEMORY, so it may not generalize across GPUs",
         "Description is truncated mid-sentence and the diff is cut off, so the full translate_as and backend changes could not be reviewed"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1421,
-      "title": "D3D12.X: replace busy copy scratch within budget",
-      "url": "https://github.com/xcl-dev/xcl/pull/1421",
-      "author": "hajduzsolt",
-      "base": "main",
-      "head_sha": "7124a95392e1a6b99db7b3fc5763d1269606c5f3",
-      "updated_at": "2026-11-26T05:13:07Z",
-      "goal": true,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify that a busy copy scratch is retired into the released list and replaced when budget allows, that cache bytes are reclaimed after fence completion, and that over-budget requests fall back in place.",
-      "red_flags": [
-        "Busy-scratch path changed from returning None to retiring and reallocating, which may increase allocation churn under contention.",
-        "Unit test reads private fields (active, marks, released, bytes) and needs a real D3D12 device, so it is coupled to internals and skips witho",
-        "Smoke-run validation on RX 9070 XT is claimed in the summary but no run evidence is included in the PR."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -1206,6 +1175,39 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3400,
+      "title": "D3D12.X: clamp single-adapter NodeMask and guard null riid in CreateCommandSignature",
+      "url": "https://github.com/xcl-dev/xcl/pull/3400",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "c586fbbadfcef075e3ecff67450525ebbd5fb87c",
+      "updated_at": "2026-12-01T04:32:50Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Foniass"
+      ],
+      "disagrees": false,
+      "testing_hint": "Confirm CreateCommandSignature succeeds for NodeMask 0x3 and 0xFFFFFFFF, that null desc/riid/ppv return E_INVALIDARG, and that an undersized ByteStride still fails. Also check that DispatchX and DispatchMesh companion si",
+      "red_flags": [
+        "PR summary is truncated mid-sentence in the WARP test description, so the intended coverage is unclear",
+        "WARP test returns early without failing if the DXGI factory, WARP adapter, or device is unavailable, so it can pass vacuously",
+        "Companion DISPATCH_MESH signature now receives the clamped mask, a behavior change that is only lightly covered"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3323,
       "title": "D3D12.X: count Wait32/64BitValueX waits made on the CPU, by reason",
       "url": "https://github.com/xcl-dev/xcl/pull/3323",
@@ -1755,7 +1757,7 @@
       "author": "BBareth",
       "base": "main",
       "head_sha": "3cf3ebb4cc27f82e5499835427c8229dda988cdb",
-      "updated_at": "2026-12-01T04:24:34Z",
+      "updated_at": "2026-12-01T04:31:42Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -2362,37 +2364,6 @@
         "Test returns early without failing when XCL_WATCH_HOT=0, so it can pass without checking anything",
         "Test calls a vtable slot by hardcoded index (+8) via transmute; a layout change would fail silently or crash",
         "Global HOT state is shared and mutated by the test; parallel tests touching the same blocks could interfere"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3400,
-      "title": "D3D12.X: clamp single-adapter NodeMask and guard null riid in CreateCommandSignature",
-      "url": "https://github.com/xcl-dev/xcl/pull/3400",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "c586fbbadfcef075e3ecff67450525ebbd5fb87c",
-      "updated_at": "2026-11-30T16:03:08Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Confirm CreateCommandSignature succeeds for NodeMask 0x3 and 0xFFFFFFFF, that null desc/riid/ppv return E_INVALIDARG, and that an undersized ByteStride still fails. Also check that DispatchX and DispatchMesh companion si",
-      "red_flags": [
-        "PR summary is truncated mid-sentence in the WARP test description, so the intended coverage is unclear",
-        "WARP test returns early without failing if the DXGI factory, WARP adapter, or device is unavailable, so it can pass vacuously",
-        "Companion DISPATCH_MESH signature now receives the clamped mask, a behavior change that is only lightly covered"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -4291,32 +4262,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 2679,
-      "title": "Use an effective trace import exclusion example",
-      "url": "https://github.com/xcl-dev/xcl/pull/2679",
-      "author": "luckyteagirl",
-      "base": "main",
-      "head_sha": "5d994c1aad53e6997bd1f77256471f0b871b6db5",
-      "updated_at": "2026-11-30T08:42:57Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 0,
-      "areas": [
-        "area:docs-ci"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Confirm the README example string parses as documented: a '-' prefixed kernelx.dll!VirtualAlloc exclusion alongside the gameinput inclusion, and that the described prefix-match behavior matches the implementation.",
-      "red_flags": [
-        "Docs-only change; verify the described prefix-match semantics against the actual XCL_TRACE_IMPORTS parser before merging"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 2677,
       "title": "Clarify Bink skip environment values",
       "url": "https://github.com/xcl-dev/xcl/pull/2677",
@@ -5980,7 +5925,7 @@
       "author": "MajorUnfazed",
       "base": "main",
       "head_sha": "15a9aa3395efeafe5614ef65324715c5042de3f9",
-      "updated_at": "2026-12-01T02:35:52Z",
+      "updated_at": "2026-12-01T04:29:33Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
