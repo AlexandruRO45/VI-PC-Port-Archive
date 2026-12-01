@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T07:55:55Z",
+  "generated_at": "2026-12-01T07:59:36Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 529,
@@ -184,7 +184,7 @@
       "author": "NWProgramming00",
       "base": "main",
       "head_sha": "acad90b01b24a0ece58dc641f776bf820bd4adbe",
-      "updated_at": "2026-12-01T00:44:03Z",
+      "updated_at": "2026-12-01T07:57:57Z",
       "goal": true,
       "gpu_targets": [
         "nvidia",
@@ -917,7 +917,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "227a60a977b9ab43b1bb77875ec547a5403d3972",
-      "updated_at": "2026-11-28T21:56:04Z",
+      "updated_at": "2026-12-01T07:55:44Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -941,6 +941,34 @@
         "Lod_min references {tw1}, which is not defined in the shown block; it appears to be an unbound variable that will fail to compile or read th",
         "The S# word indices (w[1], w[2]) and the T# MIN_LOD bit ranges are hardcoded and rely on the layout described in comments; a mismatch would ",
         "The test diff is cut off mid-function (the helper ends at a doc comment), so the new test coverage cannot be fully verified from the provide"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3551,
+      "title": "Tests: XMA voice tests no longer race on the shared decode counters",
+      "url": "https://github.com/xcl-dev/xcl/pull/3551",
+      "author": "BBareth",
+      "base": "main",
+      "head_sha": "950b183aae7ddbbf18f7c1fe3cbd18faa0a340e3",
+      "updated_at": "2026-12-01T07:58:12Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Foniass"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the whole xcl test suite repeatedly and confirm `xma2_source_voice_decodes_and_manages_lifetime` and `xma_voice_keeps_the_decoders_ten_channels` pass consistently, with no deadlocks or hangs.",
+      "red_flags": [
+        "The lock covers only the two named tests. Any other test that submits XMA buffers or moves the shared counters could still race with the cou"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -1918,32 +1946,6 @@
       "red_flags": [
         "Per-component to_lowercase uses full Unicode lowercasing (e.g. \u0130 expands to two code points), which may not match NTFS simple case-folding; ",
         "Case-insensitive matching splits root_lc on '\\' without handling empty components, so roots with repeated separators may behave unexpectedly"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3551,
-      "title": "Tests: XMA voice tests no longer race on the shared decode counters",
-      "url": "https://github.com/xcl-dev/xcl/pull/3551",
-      "author": "BBareth",
-      "base": "main",
-      "head_sha": "950b183aae7ddbbf18f7c1fe3cbd18faa0a340e3",
-      "updated_at": "2026-11-30T23:06:21Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 0,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the whole xcl test suite repeatedly and confirm `xma2_source_voice_decodes_and_manages_lifetime` and `xma_voice_keeps_the_decoders_ten_channels` pass consistently, with no deadlocks or hangs.",
-      "red_flags": [
-        "The lock covers only the two named tests. Any other test that submits XMA buffers or moves the shared counters could still race with the cou"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
