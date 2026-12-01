@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T07:49:33Z",
+  "generated_at": "2026-12-01T07:51:21Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 531,
-    "needing_tests": 168,
+    "gate_passing_candidates": 532,
+    "needing_tests": 169,
     "ready_to_merge": 36,
-    "llm_cached": 168,
-    "llm_calls_this_run": 0
+    "llm_cached": 169,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -882,7 +882,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "3d8246e1e756bf1d9bfedeedffc415bd7c246664",
-      "updated_at": "2026-11-28T13:55:03Z",
+      "updated_at": "2026-12-01T07:49:52Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -895,9 +895,10 @@
         "area:recompiler",
         "area:tests"
       ],
-      "safe_checks": 1,
+      "safe_checks": 2,
       "not_yet_checks": 1,
       "checked_by": [
+        "Foniass",
         "throny"
       ],
       "disagrees": true,
@@ -1474,7 +1475,7 @@
       "author": "Luislariosss",
       "base": "main",
       "head_sha": "c6c14a157cc683bd2b8c64d15f83c2eb2f3273b9",
-      "updated_at": "2026-12-01T07:48:15Z",
+      "updated_at": "2026-12-01T07:48:28Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -2714,6 +2715,38 @@
         "Fallback reads a frame-buffer pointer at a hardcoded handle offset (0xB0) that is not verified in the visible diff",
         "Writes to registered plane memory on Windows depend on VirtualQuery checks; a wrong pointer could corrupt game memory",
         "Diff is truncated, so BinkClose cleanup of OPENED_HANDLES and REGISTERED_BUFFERS cannot be confirmed"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3242,
+      "title": "D3D12.X: port @Saksukella's write-watch changes #2754 and #2891 to main",
+      "url": "https://github.com/xcl-dev/xcl/pull/3242",
+      "author": "KOLESNiii",
+      "base": "main",
+      "head_sha": "5f3fdbe49bf008823ad2c648c480705e1d63f69a",
+      "updated_at": "2026-12-01T07:48:43Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:memory"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify that tiles with no CPU pages stay unwatched until their first commit, that the first commit updates the watched runs, and that GPU-written texture sources leave and rejoin write-watch. Run the sparse and title_tex",
+      "red_flags": [
+        "Tiles with no CPU page are no longer write-watched. Any CPU write that bypasses commit_range would go unnoticed; this needs a check.",
+        "The diff is truncated before the title_textures rewatch logic, so that part could not be reviewed in full.",
+        "The new lazy_state tests skip when no tiled-resources tier 2 GPU is available, so coverage on the test machine is uncertain."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
