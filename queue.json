@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T10:21:49Z",
+  "generated_at": "2026-12-01T10:23:24Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 528,
-    "needing_tests": 163,
-    "ready_to_merge": 38,
-    "llm_cached": 163,
+    "needing_tests": 161,
+    "ready_to_merge": 39,
+    "llm_cached": 161,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -1711,38 +1711,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 3231,
-      "title": "Tests: XCL_REQUIRE_GPU lets a part of a test skip for its own hardware reason",
-      "url": "https://github.com/xcl-dev/xcl/pull/3231",
-      "author": "CharlyRien",
-      "base": "main",
-      "head_sha": "a04dcd5ca6535844e49a74c9f39a104e3708efeb",
-      "updated_at": "2026-12-01T09:45:57Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:recompiler"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "BBareth"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the new skip_tests unit test, then run the suite with XCL_REQUIRE_GPU=mesh on a GPU without wave64 and confirm the six lower_dxil wave64 parts log SKIPPED instead of failing.",
-      "red_flags": [
-        "Suffix match accepts any prefix ending in \": \", so a free-form part name can waive a skip for a reason it did not really establish.",
-        "PR description's 'Why' section is cut off mid-sentence, so the measured failure list is incomplete."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 3190,
       "title": "Tests: alloc_pool checks for STATE held by the caller, not by a parallel test",
       "url": "https://github.com/xcl-dev/xcl/pull/3190",
@@ -2832,37 +2800,6 @@
         "Reads a guest pointer from a hardcoded handle offset (0xB0) when no registration is tracked; the offset's validity depends on the Bink build",
         "Non-Windows range_writable only checks non-null and non-overflow, so the writable check is weaker off Windows.",
         "Diff is truncated; the hook bodies and BinkClose cleanup could not be fully reviewed."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3206,
-      "title": "D3D12.X: keep descriptor heap binding lists inline",
-      "url": "https://github.com/xcl-dev/xcl/pull/3206",
-      "author": "mokkamokacaffe",
-      "base": "main",
-      "head_sha": "53c5db79986b4f56f96fc4340da1666f79cc36c2",
-      "updated_at": "2026-12-01T09:43:32Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify descriptor heap binding order, default view/sampler heap supplementation, and COM refcounts on both vendors via the new storage/order/ownership tests and a 60s smoke run. Confirm the paired NVIDIA smoke result rep",
-      "red_flags": [
-        "Draft PR; workspace failures and incomplete e2e tests are acknowledged as unresolved",
-        "Overflow path (len>2) is only lightly covered; no e2e test exercises SetDescriptorHeaps with more than two heaps",
-        "Provenance text cites specific external commits while claiming independent implementation; attribution should be verified"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5326,6 +5263,16 @@
         "BBareth",
         "Foniass",
         "brainhay5"
+      ]
+    },
+    {
+      "number": 3231,
+      "title": "Tests: XCL_REQUIRE_GPU lets a part of a test skip for its own hardware reason",
+      "url": "https://github.com/xcl-dev/xcl/pull/3231",
+      "head_sha": "a04dcd5ca6535844e49a74c9f39a104e3708efeb",
+      "checked_by": [
+        "BBareth",
+        "Foniass"
       ]
     },
     {

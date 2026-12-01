@@ -1322,33 +1322,6 @@
       "test_tier": 0,
       "testing_hint": "Run the alloc_pool test module under parallel load and confirm the three named tests pass. Confirm the helper still returns false when the calling thread holds STATE."
     },
-    "3206:53c5db79986b4f56f96fc4340da1666f79cc36c2": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Draft PR; workspace failures and incomplete e2e tests are acknowledged as unresolved",
-        "Overflow path (len>2) is only lightly covered; no e2e test exercises SetDescriptorHeaps with more than two heaps",
-        "Provenance text cites specific external commits while claiming independent implementation; attribution should be verified"
-      ],
-      "test_tier": 2,
-      "testing_hint": "Verify descriptor heap binding order, default view/sampler heap supplementation, and COM refcounts on both vendors via the new storage/order/ownership tests and a 60s smoke run. Confirm the paired NVIDIA smoke result rep"
-    },
-    "3231:a04dcd5ca6535844e49a74c9f39a104e3708efeb": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Suffix match accepts any prefix ending in \": \", so a free-form part name can waive a skip for a reason it did not really establish.",
-        "PR description's 'Why' section is cut off mid-sentence, so the measured failure list is incomplete."
-      ],
-      "test_tier": 1,
-      "testing_hint": "Run the new skip_tests unit test, then run the suite with XCL_REQUIRE_GPU=mesh on a GPU without wave64 and confirm the six lower_dxil wave64 parts log SKIPPED instead of failing."
-    },
     "3242:5f3fdbe49bf008823ad2c648c480705e1d63f69a": {
       "gpu_targets": [
         "nvidia",
