@@ -105,7 +105,8 @@ pub(crate) enum C {
     /// waiting for the heaps' lock (held by heap syncs and other writers).
     MirrorWaitUs,
 }
-const COUNTERS: usize = 61;
+// One slot per counter of C. MirrorWaitUs must stay the last variant.
+const COUNTERS: usize = C::MirrorWaitUs as usize + 1;
 static COUNT: [AtomicU64; COUNTERS] = [const { AtomicU64::new(0) }; COUNTERS];
 
 pub(crate) fn add(c: C, n: u64) {
