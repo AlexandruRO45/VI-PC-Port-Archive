@@ -801,11 +801,12 @@ namespace Foxhound
                     : card.Gb >= 19.5 ? (res == "4k" ? "balanced" : "quality")
                     : res == "4k" ? "performance" : "balanced";
                 picks.Add(new KeyValuePair<string, string>("dlss", mode));
-                // Frame Generation: left off. On the tested PC (2026-11-29) it held the title at 14 fps (the present
-                // call blocked about 67 ms a frame), cost 1.4 GB of card memory and smeared the interface when
-                // the picture without it was missing.
+                // Frame Generation: left off. Until v0.8.2 it held the title at 14 fps on the tested PC (the present
+                // call blocked about 67 ms a frame; foxhound#153); since v0.8.3 it shows 60 frames for 30 rendered
+                // there (2026-12-01, 12 GB card), and the layer leaves a sixteenth of the card's budget (256 to
+                // 512 MB) free for it. Still off here: it costs card memory, and it was tested on one card only.
                 if (series >= 40)
-                    notes.Add("Frame Generation is left off: on the tested PC it dropped the game to 14 fps and smeared the interface. It can still be turned on by hand.");
+                    notes.Add("Frame Generation is left off. It no longer holds the game at 14 fps (tested on a 12 GB card: 30 frames rendered, 60 shown) and can be turned on by hand; it needs some card memory of its own.");
                 picks.Add(new KeyValuePair<string, string>("framegen", generate ? "1" : "0"));
             }
             else if (card.Nvidia && series >= 20 && Settings.StreamlineDir(store).Length == 0)
