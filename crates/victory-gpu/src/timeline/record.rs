@@ -1,9 +1,8 @@
-//! What is recorded, and when. Every event goes into one buffer made ahead:
-//! a write takes a place in it (one atomic addition) and nothing else, so it
-//! can be done anywhere, the handler of write faults included.
+//! What is recorded, and when. Writers claim distinct slots in preallocated
+//! buffers, including from the handler of write faults.
 
 use std::cell::Cell;
-use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 /// What an event is.
@@ -25,6 +24,8 @@ pub(super) enum Kind {
     Sent,
     /// A present came back: a frame ends.
     Frame,
+    /// Host Present status (`a`: accepted, `b`: frame ID).
+    PresentStatus,
     /// The title is told something: `b` is stored at `a` (a fence, or what
     /// a list writes when it has run).
     Told,
@@ -61,17 +62,22 @@ struct Slot {
 /// Events kept, and stacks.
 const EVENTS: usize = 1 << 20;
 const STACKS: usize = 1 << 16;
+const PROFILE_EVENTS: usize = EVENTS / 4;
+const PROFILE_BOUNDARIES: usize = 2 * (super::profile::MAX_FRAMES as usize + 1);
 /// Return addresses of a stack.
 pub(super) const DEPTH: usize = 14;
 
-static ON: AtomicBool = AtomicBool::new(false);
+static START: AtomicU64 = AtomicU64::new(0);
+static DEADLINE: AtomicU64 = AtomicU64::new(u64::MAX);
+static WRITERS: AtomicUsize = AtomicUsize::new(0);
 static SLOTS: AtomicPtr<Slot> = AtomicPtr::new(std::ptr::null_mut());
 static NEXT: AtomicUsize = AtomicUsize::new(0);
+static NEXT_BOUNDARY: AtomicUsize = AtomicUsize::new(0);
 static STACK: AtomicPtr<[usize; DEPTH]> = AtomicPtr::new(std::ptr::null_mut());
 static NEXT_STACK: AtomicUsize = AtomicUsize::new(0);
 
 /// [`ticks`] per second.
-pub(super) fn frequency() -> u64 {
+pub(crate) fn frequency() -> u64 {
     static TICKS: OnceLock<u64> = OnceLock::new();
     *TICKS.get_or_init(|| {
         let mut ticks = 0;
@@ -96,7 +102,41 @@ pub(super) fn micros(ticks: u64) -> u64 {
 /// Whether events are recorded now.
 #[inline(always)]
 pub(crate) fn on() -> bool {
-    ON.load(Ordering::Relaxed)
+    START.load(Ordering::Relaxed) != 0
+}
+
+fn capacities() -> (usize, usize, usize) {
+    if super::profile::enabled() { (PROFILE_EVENTS, PROFILE_BOUNDARIES, STACKS / 4) } else { (EVENTS, 0, STACKS) }
+}
+
+fn event_slot(kind: Kind, ordinary: &AtomicUsize, boundaries: &AtomicUsize, general: usize, reserved: usize) -> Option<usize> {
+    if reserved != 0 && matches!(kind, Kind::Frame | Kind::PresentStatus) {
+        let at = boundaries.fetch_add(1, Ordering::Relaxed);
+        (at < reserved).then(|| general + at)
+    } else {
+        let at = ordinary.fetch_add(1, Ordering::Relaxed);
+        (at < general).then_some(at)
+    }
+}
+
+struct Writing;
+
+impl Writing {
+    fn enter(t0: u64, t1: u64) -> Option<Self> {
+        let start = START.load(Ordering::Relaxed);
+        if start == 0 || t0 < start || t1 > DEADLINE.load(Ordering::Relaxed) {
+            return None;
+        }
+        WRITERS.fetch_add(1, Ordering::SeqCst);
+        let guard = Self;
+        (START.load(Ordering::SeqCst) == start).then_some(guard)
+    }
+}
+
+impl Drop for Writing {
+    fn drop(&mut self) {
+        WRITERS.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 pub(super) fn thread() -> u32 {
@@ -111,20 +151,22 @@ pub(super) fn thread() -> u32 {
 }
 
 /// Records an event of this thread.
-pub(super) fn put(kind: Kind, name: &'static str, t: (u64, u64), a: u64, b: u64, stack: u32) {
-    put_of(thread(), kind, name, t, a, b, stack);
+fn put(kind: Kind, name: &'static str, t: (u64, u64), a: u64, b: u64) {
+    put_of(thread(), kind, name, t, a, b, || 0);
 }
 
 /// Records an event of `thread`.
-fn put_of(thread: u32, kind: Kind, name: &'static str, (t0, t1): (u64, u64), a: u64, b: u64, stack: u32) {
+fn put_of(
+    thread: u32, kind: Kind, name: &'static str, (t0, t1): (u64, u64), a: u64, b: u64, stack: impl FnOnce() -> u32,
+) {
+    let Some(_writing) = Writing::enter(t0, t1) else { return };
     let slots = SLOTS.load(Ordering::Acquire);
     if slots.is_null() {
         return;
     }
-    let at = NEXT.fetch_add(1, Ordering::Relaxed);
-    if at >= EVENTS {
-        return;
-    }
+    let (general, reserved, _) = capacities();
+    let Some(at) = event_slot(kind, &NEXT, &NEXT_BOUNDARY, general, reserved) else { return };
+    let stack = stack();
     // SAFETY: a plain query.
     let cpu = unsafe { windows_sys::Win32::System::Threading::GetCurrentProcessorNumber() } as u16;
     let event = Event { t0, t1, a, b, name, thread, stack, cpu, kind };
@@ -139,11 +181,8 @@ fn put_of(thread: u32, kind: Kind, name: &'static str, (t0, t1): (u64, u64), a: 
 /// The caller's stack: its place, plus one.
 fn stack() -> u32 {
     let stacks = STACK.load(Ordering::Acquire);
-    if stacks.is_null() {
-        return 0;
-    }
     let at = NEXT_STACK.fetch_add(1, Ordering::Relaxed);
-    if at >= STACKS {
+    if at >= capacities().2 {
         return 0;
     }
     let mut frames = [0usize; DEPTH];
@@ -199,7 +238,7 @@ impl Span {
         if began != 0 {
             let now = ticks();
             if micros(now - began) >= SHORTEST {
-                put(Kind::Span, self.name, (began, now), 0, 0, 0);
+                put(Kind::Span, self.name, (began, now), 0, 0);
             }
         }
     }
@@ -224,24 +263,25 @@ pub(crate) fn called(took: std::time::Duration) {
     }
     let inside = (took.as_nanos() as u64).saturating_mul(frequency()) / 1_000_000_000;
     let t1 = ticks();
-    let t0 = t1 - inside;
+    let t0 = t1.saturating_sub(inside);
     thread_local! {
         /// The run under way: from, to, calls, ticks inside them.
         static RUN: Cell<(u64, u64, u64, u64)> = const { Cell::new((0, 0, 0, 0)) };
     }
     RUN.with(|run| {
         let (from, to, calls, sum) = run.get();
-        if calls > 0 && micros(t0.saturating_sub(to)) < RUN_GAP {
+        let previous_capture = from < START.load(Ordering::Relaxed);
+        if !previous_capture && calls > 0 && micros(t0.saturating_sub(to)) < RUN_GAP {
             run.set((from, t1, calls + 1, sum + inside));
             return;
         }
         if calls > 0 {
-            put(Kind::Calls, "list calls", (from, to), calls, sum, 0);
+            put(Kind::Calls, "list calls", (from, to), calls, sum);
         }
         run.set((t0, t1, 1, inside));
     });
     if micros(inside) >= DEEP {
-        put(Kind::Span, "a long list call", (t0, t1), 0, 0, stack());
+        put_of(thread(), Kind::Span, "a long list call", (t0, t1), 0, 0, stack);
     }
 }
 
@@ -271,22 +311,21 @@ pub(super) fn waited(name: &'static str, object: u64, t0: u64) {
     let t1 = ticks();
     let us = micros(t1 - t0);
     if us >= 2 {
-        let stack = if us >= DEEP { stack() } else { 0 };
-        put(Kind::Wait, name, (t0, t1), object, CARD.with(Cell::get), stack);
+        put_of(thread(), Kind::Wait, name, (t0, t1), object, CARD.with(Cell::get), || if us >= DEEP { stack() } else { 0 });
     }
 }
 
 /// `object` is about to be signalled.
 pub(super) fn woken(name: &'static str, object: u64) {
     let t = ticks();
-    put(Kind::Wake, name, (t, t), object, 0, 0);
+    put(Kind::Wake, name, (t, t), object, 0);
 }
 
 /// A call of the kernel's on `bytes` began at `t0`.
 pub(super) fn kernel(name: &'static str, bytes: u64, t0: u64) {
     let t1 = ticks();
     if micros(t1 - t0) >= 20 {
-        put(Kind::Kernel, name, (t0, t1), bytes, 0, 0);
+        put(Kind::Kernel, name, (t0, t1), bytes, 0);
     }
 }
 
@@ -294,9 +333,9 @@ pub(super) fn kernel(name: &'static str, bytes: u64, t0: u64) {
 /// `fence` signalled behind them, with the timestamps at `stamp`;
 /// `compute`: a submission of a compute queue of the title's ([`COMPUTE`]).
 pub(crate) fn sent(t0: u64, fence: u64, stamp: Option<usize>, compute: bool) {
-    if on() {
+    if t0 != 0 && on() {
         let b = stamp.map_or(0, |s| s as u64 + 1) | if compute { COMPUTE } else { 0 };
-        put(Kind::Sent, "ExecuteCommandLists", (t0, ticks()), fence, b, 0);
+        put(Kind::Sent, "ExecuteCommandLists", (t0, ticks()), fence, b);
     }
 }
 
@@ -309,7 +348,7 @@ pub(super) const COMPUTE: u64 = 1 << 63;
 pub(crate) fn told(name: &'static str, at: usize, value: u64) {
     if on() {
         let t = ticks();
-        put(Kind::Told, name, (t, t), at as u64, value, 0);
+        put(Kind::Told, name, (t, t), at as u64, value);
     }
 }
 
@@ -326,12 +365,12 @@ pub(crate) fn polled(at: usize, value: u64) {
     let t = ticks();
     SAME.with(|same| {
         let (fence, was, from, to) = same.get();
-        if (fence, was) == (at, value) && micros(t.saturating_sub(to)) < 1000 {
+        if (fence, was) == (at, value) && from >= START.load(Ordering::Relaxed) && micros(t.saturating_sub(to)) < 1000 {
             same.set((at, value, from, t));
             return;
         }
         if fence != 0 && micros(to.saturating_sub(from)) >= 100 {
-            put(Kind::Poll, "asks a fence", (from, to), fence as u64, was, 0);
+            put(Kind::Poll, "asks a fence", (from, to), fence as u64, was);
         }
         same.set((at, value, t, t));
     });
@@ -359,7 +398,7 @@ pub(crate) fn title_thread() {
 /// Looks every quarter of a millisecond where the title's submitting threads
 /// are, while the recording goes on: what they do outside our calls (a loop
 /// on a value in memory has no event of its own).
-fn sample() {
+fn sample(start: u64) {
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::Diagnostics::Debug::{CONTEXT, CONTEXT_CONTROL_AMD64, GetThreadContext};
     use windows_sys::Win32::System::Threading::{
@@ -369,7 +408,7 @@ fn sample() {
     #[repr(C, align(16))]
     struct Aligned(CONTEXT);
     let mut open: Vec<(u32, *mut std::ffi::c_void)> = Vec::new();
-    while on() {
+    while START.load(Ordering::Relaxed) == start {
         for place in &TITLES {
             let id = place.load(Ordering::Relaxed);
             if id == 0 {
@@ -417,7 +456,9 @@ fn sample() {
             for (frame, word) in frames.iter_mut().zip(near) {
                 *frame = word;
             }
-            put_of(id, Kind::Sample, "a sample", (t, t), at as u64, 0, keep(frames));
+            if START.load(Ordering::Relaxed) == start {
+                put_of(id, Kind::Sample, "a sample", (t, t), at as u64, 0, || keep(frames));
+            }
         }
         let until = ticks() + frequency() / 4000;
         while ticks() < until {
@@ -434,7 +475,7 @@ fn sample() {
 fn keep(frames: [usize; DEPTH]) -> u32 {
     let stacks = STACK.load(Ordering::Acquire);
     let at = NEXT_STACK.fetch_add(1, Ordering::Relaxed);
-    if stacks.is_null() || at >= STACKS {
+    if at >= capacities().2 {
         return 0;
     }
     // SAFETY: the place was given to this call alone.
@@ -492,7 +533,7 @@ fn asked() -> Option<&'static Asked> {
 
 /// Whether a timeline was asked for.
 pub(super) fn wanted() -> bool {
-    asked().is_some()
+    super::profile::enabled() || asked().is_some()
 }
 
 /// Where the recording is.
@@ -508,6 +549,9 @@ struct Stage {
 
 /// The title's present came back.
 pub(crate) fn presented() {
+    if super::profile::enabled() {
+        return;
+    }
     let Some(asked) = asked() else {
         return;
     };
@@ -538,8 +582,8 @@ pub(crate) fn presented() {
         stage.began = true;
         stage.before = Some(super::report::Threads::now());
         tracing::info!(file = %asked.file.display(), frames = asked.frames, "the timeline begins (VICTORY_TIMELINE)");
-        begin();
-        if std::thread::Builder::new().name("victory-sample".into()).spawn(sample).is_err() {
+        let start = begin();
+        if std::thread::Builder::new().name("victory-sample".into()).spawn(move || sample(start)).is_err() {
             tracing::warn!("the timeline is without samples of the title's threads");
         }
         frame();
@@ -566,11 +610,17 @@ pub(crate) fn presented() {
         // The spans under way at the last present end first.
         std::thread::sleep(std::time::Duration::from_millis(250));
         let data = end();
-        super::report::write(&file, data, &before, &after, crate::host::timeline_stamps());
-        crate::host::timeline_restart();
+        let busy = data.writers_busy;
+        let stamps = crate::host::timeline_stamps(crate::host::timeline_clock());
+        if let Err(error) = super::report::write(&file, data, &before, &after, stamps) {
+            tracing::warn!(%error, "the timeline could not be written");
+        }
+        if !busy {
+            crate::host::timeline_restart();
+        }
         let mut stage = STAGE.lock().unwrap_or_else(|e| e.into_inner());
         (stage.began, stage.frames, stage.writing) = (false, 0, false);
-        stage.made += 1;
+        stage.made = if busy { asked.after.len() } else { stage.made + 1 };
     };
     if std::thread::Builder::new().name("victory-timeline".into()).spawn(write).is_err() {
         tracing::warn!("no thread to write the timeline");
@@ -580,7 +630,13 @@ pub(crate) fn presented() {
 /// A frame ends now.
 pub(super) fn frame() {
     let t = ticks();
-    put(Kind::Frame, "present", (t, t), 0, 0, 0);
+    put(Kind::Frame, "present", (t, t), 0, 0);
+}
+
+pub(super) fn base_frame(id: u64, draws: u64, shown: bool) {
+    let t = ticks();
+    put(Kind::Frame, "present", (t, t), id, draws);
+    put(Kind::PresentStatus, "base present status", (t, t), u64::from(shown), id);
 }
 
 /// Makes the buffers (kept for good: a thread may be about to write).
@@ -591,15 +647,37 @@ pub(super) fn make_room() {
     fn zeroed<T>(n: usize) -> *mut T {
         let layout = std::alloc::Layout::array::<T>(n).expect("a small number");
         // SAFETY: not of no size.
-        unsafe { std::alloc::alloc_zeroed(layout) }.cast()
+        let ptr = unsafe { std::alloc::alloc_zeroed(layout) };
+        if ptr.is_null() {
+            std::alloc::handle_alloc_error(layout);
+        }
+        ptr.cast()
     }
-    STACK.store(zeroed(STACKS), Ordering::Release);
-    SLOTS.store(zeroed(EVENTS), Ordering::Release);
+    let (general, reserved, stacks) = capacities();
+    STACK.store(zeroed(stacks), Ordering::Release);
+    SLOTS.store(zeroed(general + reserved), Ordering::Release);
 }
 
 /// Recording starts.
-pub(super) fn begin() {
-    ON.store(true, Ordering::SeqCst);
+pub(super) fn begin() -> u64 {
+    let start = ticks();
+    if super::profile::enabled() {
+        DEADLINE.store(start + super::profile::WALL_LIMIT.as_secs() * frequency(), Ordering::Relaxed);
+    }
+    START.store(start, Ordering::SeqCst);
+    start
+}
+
+pub(super) fn stop() {
+    START.store(0, Ordering::SeqCst);
+}
+
+#[cfg(test)]
+pub(super) fn fill_fixture_events() {
+    let t = ticks();
+    for _ in 0..=PROFILE_EVENTS {
+        put(Kind::Span, "overflow fixture", (t, t), 0, 0);
+    }
 }
 
 /// What was recorded, in no order.
@@ -608,36 +686,52 @@ pub(super) struct Data {
     pub(super) stacks: Vec<[usize; DEPTH]>,
     /// Events there was no room for.
     pub(super) lost: usize,
+    pub(super) writers_busy: bool,
 }
 
 /// Recording ends.
 pub(super) fn end() -> Data {
-    ON.store(false, Ordering::SeqCst);
-    // Those about to write do.
-    std::thread::sleep(std::time::Duration::from_millis(20));
-    let taken = NEXT.load(Ordering::SeqCst);
+    stop();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(100);
+    while WRITERS.load(Ordering::SeqCst) != 0 && std::time::Instant::now() < deadline {
+        std::thread::yield_now();
+    }
+    let writers_busy = WRITERS.load(Ordering::SeqCst) != 0;
+    let (general, reserved, stack_capacity) = capacities();
+    let taken = NEXT.load(Ordering::Relaxed);
+    let boundaries = NEXT_BOUNDARY.load(Ordering::Relaxed);
     TITLES.iter().for_each(|t| t.store(0, Ordering::SeqCst));
     let slots = SLOTS.load(Ordering::Acquire);
-    let mut events = Vec::with_capacity(taken.min(EVENTS));
-    for at in 0..taken.min(EVENTS) {
-        // SAFETY: within the buffer; a written place is never written again.
+    // On timeout only the published boundary slots are safe to export.
+    // Leave the backing storage untouched; there will be no further capture.
+    let ordinary = if writers_busy { 0 } else { taken.min(general) };
+    let mut events = Vec::with_capacity(ordinary + boundaries.min(reserved));
+    for at in (0..ordinary).chain(general..general + boundaries.min(reserved)) {
+        // SAFETY: in bounds; a published slot is immutable until reuse.
         unsafe {
             let slot = &*slots.add(at);
             if slot.written.load(Ordering::Acquire) {
                 events.push((*slot.event.get()).assume_init());
-                slot.written.store(false, Ordering::Release);
+                if !writers_busy {
+                    slot.written.store(false, Ordering::Release);
+                }
             }
         }
     }
-    NEXT.store(0, Ordering::SeqCst);
-    let count = NEXT_STACK.swap(0, Ordering::SeqCst).min(STACKS);
-    // SAFETY: that many were given out; each was written before the event
-    // that names it.
-    let stacks = unsafe { std::slice::from_raw_parts(STACK.load(Ordering::Acquire), count) }.to_vec();
+    let stacks = if writers_busy {
+        Vec::new()
+    } else {
+        NEXT.store(0, Ordering::Relaxed);
+        NEXT_BOUNDARY.store(0, Ordering::Relaxed);
+        let count = NEXT_STACK.swap(0, Ordering::Relaxed).min(stack_capacity);
+        // SAFETY: all writers have retired and exactly these stacks were initialized.
+        unsafe { std::slice::from_raw_parts(STACK.load(Ordering::Acquire), count) }.to_vec()
+    };
     Data {
         events,
         stacks,
-        lost: taken.saturating_sub(EVENTS),
+        lost: taken.saturating_sub(general) + boundaries.saturating_sub(reserved),
+        writers_busy,
     }
 }
 
@@ -672,7 +766,22 @@ pub(super) fn stood_at(object: u64) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::parse;
+    use super::*;
+
+    #[test]
+    fn profile_boundaries_survive_a_saturated_event_buffer() {
+        let ordinary = AtomicUsize::new(PROFILE_EVENTS - 1);
+        let boundaries = AtomicUsize::new(0);
+        let slot = |kind| event_slot(kind, &ordinary, &boundaries, PROFILE_EVENTS, PROFILE_BOUNDARIES);
+        assert_eq!(slot(Kind::Span), Some(PROFILE_EVENTS - 1));
+        assert_eq!(slot(Kind::Wait), None);
+        for i in 0..=super::super::profile::MAX_FRAMES as usize {
+            assert_eq!(slot(Kind::Frame), Some(PROFILE_EVENTS + 2 * i));
+            assert_eq!(slot(Kind::PresentStatus), Some(PROFILE_EVENTS + 2 * i + 1));
+            assert_eq!(slot(Kind::Wait), None);
+        }
+        assert_eq!(slot(Kind::Frame), None);
+    }
 
     #[test]
     fn a_timeline_is_asked_for_by_seconds_frames_and_a_file() {

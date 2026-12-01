@@ -1511,6 +1511,8 @@ pub(crate) struct HostList {
     /// and at the end, and where they are read back.
     #[cfg(feature = "diagnostics")]
     stamps: OnceLock<Option<(ID3D12QueryHeap, ID3D12Resource)>>,
+    #[cfg(feature = "diagnostics")]
+    gpu_sample_ids: Mutex<Vec<u32>>,
 }
 
 /// A list's prelude: an allocator and a closed list.
@@ -2799,6 +2801,8 @@ struct CardPlan {
     looks: Option<upcheck::Looks>,
     /// With [`send`]: the memory its sends come from.
     sends: Option<send::Memory>,
+    #[cfg(feature = "diagnostics")]
+    compare_sample: Option<u32>,
 }
 
 /// One piece of submission-time work, in recorded order.
@@ -3452,6 +3456,10 @@ struct Handoff {
     heaps: crate::descriptor::SyncedHeaps,
     /// The slots its steps on the card fill ([`off_line`]).
     slots: Option<card_steps::Slots>,
+    #[cfg(feature = "diagnostics")]
+    title_compute: bool,
+    #[cfg(feature = "diagnostics")]
+    gpu_sample_ids: Vec<u32>,
 }
 
 // SAFETY: D3D12 objects are free-threaded; a handoff is touched by the
@@ -4674,7 +4682,9 @@ pub(crate) mod upcheck;
 #[cfg(feature = "diagnostics")]
 mod stamps;
 #[cfg(feature = "diagnostics")]
-pub(crate) use stamps::{timeline_ready, timeline_restart, timeline_stamps};
+pub(crate) use stamps::{timeline_clock, timeline_ready, timeline_restart, timeline_stamps, timeline_stamps_attempted};
+#[cfg(feature = "diagnostics")]
+pub(crate) mod gpu_samples;
 
 #[cfg(test)]
 mod late_tests {
@@ -5106,6 +5116,8 @@ impl Host {
                 notes,
                 #[cfg(feature = "diagnostics")]
                 stamps: OnceLock::new(),
+                #[cfg(feature = "diagnostics")]
+                gpu_sample_ids: Mutex::default(),
             })
         }
     }
@@ -5518,6 +5530,8 @@ impl Host {
             sent_as,
             looks,
             sends: own.map(send::Own::memory),
+            #[cfg(feature = "diagnostics")]
+            compare_sample: None,
         };
         // Each byte once, as the copy-back joins the declared ranges. The
         // results go behind those of plans still in the air.
@@ -5582,6 +5596,8 @@ impl Host {
                     allocator.Reset()?;
                     list.Reset(allocator, None)?;
                     // What the submission's shaders wrote, first.
+                    #[cfg(feature = "diagnostics")]
+                    let sample = gpu_samples::begin(list, "compare/hash with UAV barrier", false);
                     list.ResourceBarrier(&[D3D12_RESOURCE_BARRIER {
                         Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
                         Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
@@ -5702,6 +5718,11 @@ impl Host {
                             card_pass(list, &r.span, size as u32, r.at, if flown && !r.picked { 2 } else { 1 });
                             CARD_PASSES[2].fetch_add(1, Ordering::Relaxed);
                         }
+                    }
+                    #[cfg(feature = "diagnostics")]
+                    {
+                        plan.compare_sample = sample.as_ref().map(|sample| sample.id);
+                        drop(sample);
                     }
                     list.Close()?;
                     list.cast()
@@ -6547,6 +6568,8 @@ impl Host {
         let card = h.take.take().and_then(|take| self.card_record(take, None, h.flown));
         if let Some(check) = card.as_ref().and_then(|c| c.check.clone()) {
             h.lists.push(Some(check));
+            #[cfg(feature = "diagnostics")]
+            h.gpu_sample_ids.extend(card.as_ref().and_then(|p| p.compare_sample));
         }
         // The plan goes with its flight before the card can reach it.
         if let Some(card) = card {
@@ -6578,7 +6601,9 @@ impl Host {
         stage.next("sending: the lists");
         // When it runs on the card, for the timeline.
         #[cfg(feature = "diagnostics")]
-        let stamp = stamps::take();
+        let sending = if crate::timeline::on() { crate::timeline::ticks() } else { 0 };
+        #[cfg(feature = "diagnostics")]
+        let stamp = (sending != 0).then(stamps::take).flatten();
         #[cfg(feature = "diagnostics")]
         if let Some((ahead, behind)) = stamp.and_then(stamps::lists) {
             h.lists.insert(0, Some(ahead));
@@ -6586,14 +6611,14 @@ impl Host {
             h.firsts.iter_mut().for_each(|first| *first += 1);
         }
         #[cfg(feature = "diagnostics")]
-        let sending = crate::timeline::ticks();
-        #[cfg(feature = "diagnostics")]
         if let Some([front, behind]) = self.span_lists() {
             h.lists.insert(0, Some(front));
             h.lists.push(Some(behind));
             h.firsts.iter_mut().for_each(|first| *first += 1);
         }
         let cuts: Vec<usize> = h.parts.iter().filter_map(|&n| h.firsts.get(n).copied()).collect();
+        #[cfg(feature = "diagnostics")]
+        gpu_samples::mark(&h.gpu_sample_ids, None);
         // SAFETY: closed lists; the fence is ours, and its value was given
         // under the submission lock, in the order of this thread's sends.
         let signalled = unsafe {
@@ -6606,7 +6631,11 @@ impl Host {
         };
         awake::sent(&self.device);
         #[cfg(feature = "diagnostics")]
-        crate::timeline::sent(sending, h.fence, stamp, two_queues::title_kind() == Some(two_queues::COMPUTE));
+        if signalled.is_ok() {
+            gpu_samples::mark(&h.gpu_sample_ids, Some(h.fence));
+            stamps::mark(stamp, h.fence);
+            crate::timeline::sent(sending, h.fence, stamp, h.title_compute);
+        }
         self.card_sent();
         if let Err(e) = signalled {
             fail(format_args!("a submission sent ahead could not be followed by a signal ({e})"));
@@ -6981,6 +7010,8 @@ impl Host {
         let mut lists: Vec<Option<ID3D12CommandList>> = Vec::with_capacity(2 * runs.len());
         // Where each run's lists start in `lists`.
         let mut firsts = Vec::with_capacity(runs.len());
+        #[cfg(feature = "diagnostics")]
+        let mut gpu_sample_ids = Vec::new();
         let split = Split::begin();
         // The time a settle of flights takes inside this preparing: the
         // wait for the card and the copy-back have their own places on the
@@ -7054,10 +7085,19 @@ impl Host {
             firsts.push(lists.len());
             // (None unless `VICTORY_PRELUDE_UPLOADS=1`.)
             let uploads = list.prelude_uploads(&mut batch);
-            if let Some(prelude) = list.prelude(&uploads) {
+            if let Some(prelude) = list.prelude(
+                &uploads,
+                #[cfg(feature = "diagnostics")]
+                &mut gpu_sample_ids,
+            ) {
                 lists.push(Some(prelude));
             }
-            lists.push(list.list.cast().ok());
+            let command = list.list.cast().ok();
+            #[cfg(feature = "diagnostics")]
+            if command.is_some() && gpu_samples::enabled() {
+                gpu_sample_ids.extend(list.gpu_sample_ids.lock().unwrap_or_else(|e| e.into_inner()).iter().copied());
+            }
+            lists.push(command);
         }
         batch.fill();
         stage.next("submit: the last refreshes");
@@ -7114,6 +7154,8 @@ impl Host {
         }
         if let Some(check) = card.as_ref().and_then(|c| c.check.clone()) {
             lists.push(Some(check));
+            #[cfg(feature = "diagnostics")]
+            gpu_sample_ids.extend(card.as_ref().and_then(|p| p.compare_sample));
         }
         split.part(4);
         if publish {
@@ -7140,6 +7182,10 @@ impl Host {
                 flown,
                 heaps: heaps_synced,
                 slots: own.as_mut().and_then(card_steps::Taken::slots),
+                #[cfg(feature = "diagnostics")]
+                title_compute: two_queues::title_kind() == Some(two_queues::COMPUTE),
+                #[cfg(feature = "diagnostics")]
+                gpu_sample_ids,
             };
             let sent = Sent {
                 number: this_submission,
@@ -7168,15 +7214,15 @@ impl Host {
         stage.next("submit: sending");
         // When it runs on the card, for the timeline.
         #[cfg(feature = "diagnostics")]
-        let stamp = stamps::take();
+        let sending = if crate::timeline::on() { crate::timeline::ticks() } else { 0 };
+        #[cfg(feature = "diagnostics")]
+        let stamp = (sending != 0 && (late || !timing())).then(stamps::take).flatten();
         #[cfg(feature = "diagnostics")]
         if let Some((ahead, behind)) = stamp.and_then(stamps::lists) {
             lists.insert(0, Some(ahead));
             lists.push(Some(behind));
             firsts.iter_mut().for_each(|first| *first += 1);
         }
-        #[cfg(feature = "diagnostics")]
-        let sending = crate::timeline::ticks();
         if late {
             *submitted += 1;
             #[cfg(feature = "diagnostics")]
@@ -7195,6 +7241,8 @@ impl Host {
                 cuts.sort_unstable();
                 cuts.dedup();
             }
+            #[cfg(feature = "diagnostics")]
+            gpu_samples::mark(&gpu_sample_ids, None);
             // SAFETY: closed lists; the fence is ours.
             let signalled = unsafe {
                 let mut from = 0;
@@ -7206,7 +7254,11 @@ impl Host {
             };
             awake::sent(&self.device);
             #[cfg(feature = "diagnostics")]
-            crate::timeline::sent(sending, *submitted, stamp, two_queues::title_kind() == Some(two_queues::COMPUTE));
+            if signalled.is_ok() {
+                gpu_samples::mark(&gpu_sample_ids, Some(*submitted));
+                stamps::mark(stamp, *submitted);
+                crate::timeline::sent(sending, *submitted, stamp, two_queues::title_kind() == Some(two_queues::COMPUTE));
+            }
             self.card_sent();
             stage.next("submit: noting what is in the air");
             if let Err(e) = signalled {
@@ -7260,6 +7312,8 @@ impl Host {
         for (i, group) in groups.iter().enumerate() {
             *submitted += 1;
             let started = std::time::Instant::now();
+            #[cfg(feature = "diagnostics")]
+            gpu_samples::mark(&gpu_sample_ids, None);
             // SAFETY: closed lists; the fence and event are ours.
             unsafe {
                 if cuts.is_empty() || group.len() != lists.len() {
@@ -7272,12 +7326,14 @@ impl Host {
                     }
                 }
                 self.card_sent();
-                let waited = self
-                    .queue
-                    .Signal(&self.fence, *submitted)
-                    .and_then(|()| self.fence.SetEventOnCompletion(*submitted, self.event));
+                let signalled = self.queue.Signal(&self.fence, *submitted);
                 #[cfg(feature = "diagnostics")]
-                crate::timeline::sent(sending, *submitted, stamp, two_queues::title_kind() == Some(two_queues::COMPUTE));
+                if signalled.is_ok() {
+                    gpu_samples::mark(&gpu_sample_ids, Some(*submitted));
+                    stamps::mark(stamp, *submitted);
+                    crate::timeline::sent(sending, *submitted, stamp, two_queues::title_kind() == Some(two_queues::COMPUTE));
+                }
+                let waited = signalled.and_then(|()| self.fence.SetEventOnCompletion(*submitted, self.event));
                 match waited {
                     Ok(()) => {
                         working(false);
@@ -7692,6 +7748,13 @@ impl Host {
 }
 
 impl HostList {
+    #[cfg(feature = "diagnostics")]
+    pub(crate) fn gpu_sample(&self, kind: &'static str) -> Option<gpu_samples::Sample<'_>> {
+        let sample = gpu_samples::begin(&self.list, kind, true)?;
+        self.gpu_sample_ids.lock().unwrap_or_else(|e| e.into_inner()).push(sample.id);
+        Some(sample)
+    }
+
     /// The timestamp heap and its read-back buffer (diagnostics, timing on).
     #[cfg(feature = "diagnostics")]
     fn stamps(&self) -> Option<&(ID3D12QueryHeap, ID3D12Resource)> {
@@ -7913,6 +7976,10 @@ impl HostList {
         self.indirects.lock().unwrap_or_else(|e| e.into_inner()).clear();
         #[cfg(feature = "diagnostics")]
         self.notes.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        #[cfg(feature = "diagnostics")]
+        if gpu_samples::enabled() {
+            self.gpu_sample_ids.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        }
         {
             let mut scratch = self.scratch.lock().unwrap_or_else(|e| e.into_inner());
             (scratch.current, scratch.used) = (0, 0);
@@ -7986,6 +8053,8 @@ impl HostList {
             && let Some(held) = held.take()
         {
             self.holding.store(false, Ordering::Relaxed);
+            #[cfg(feature = "diagnostics")]
+            let _sample = self.gpu_sample("joined indirect");
             held.record(&self.list, run);
         }
     }
@@ -8258,6 +8327,8 @@ impl HostList {
         let wanted = std::mem::take(&mut self.deferred().back_wanted);
         for target in wanted {
             self.settle(&target.copy, COPY_SOURCE);
+            #[cfg(feature = "diagnostics")]
+            let _sample = self.gpu_sample("explicit texture readback");
             if let Some(back) = crate::texback::record(&self.list, target) {
                 self.deferred().texture_backs.push(back);
             }
@@ -8284,7 +8355,10 @@ impl HostList {
     /// `crate::texture::prelude_uploads`) are copied into their host copies
     /// here, right before the list runs (Belobug/VIctory-Belobug-AMD
     /// 5d6bd84).
-    fn prelude(&self, uploads: &[(crate::texture::PreludeUpload, bool)]) -> Option<ID3D12CommandList> {
+    fn prelude(
+        &self, uploads: &[(crate::texture::PreludeUpload, bool)],
+        #[cfg(feature = "diagnostics")] samples: &mut Vec<u32>,
+    ) -> Option<ID3D12CommandList> {
         const COPY_DEST: u32 = 0x400;
         const COPY_SOURCE: u32 = 0x800;
         let host_state = |state: u32| D3D12_RESOURCE_STATES(state as i32);
@@ -8408,11 +8482,21 @@ impl HostList {
                 for (depth, twin, colour) in &syncs {
                     record_twin_copy(list, &depth.texture, twin, *colour);
                 }
-                for (upload, _) in uploads {
-                    upload.record(list);
+                if !uploads.is_empty() {
+                    #[cfg(feature = "diagnostics")]
+                    let sample = gpu_samples::begin(list, "prelude texture uploads", false);
+                    for (upload, _) in uploads {
+                        upload.record(list);
+                    }
+                    #[cfg(feature = "diagnostics")]
+                    samples.extend(sample.as_ref().map(|sample| sample.id));
                 }
                 if !barriers.is_empty() {
+                    #[cfg(feature = "diagnostics")]
+                    let sample = gpu_samples::begin(list, "prelude transition barriers", true);
                     list.ResourceBarrier(&barriers);
+                    #[cfg(feature = "diagnostics")]
+                    samples.extend(sample.as_ref().map(|sample| sample.id));
                 }
                 list.Close()
             })
@@ -11684,6 +11768,8 @@ impl Host {
             #[cfg(feature = "diagnostics")]
             crate::replay::record::present(texture, state);
             let mut showing = crate::timeline::span("the host's Present");
+            #[cfg(feature = "diagnostics")]
+            let mut shown = false;
             // A first start's frames that lack the pipelines being made: the
             // last whole picture stays (`crate::pipeline::hold_present`).
             if !crate::pipeline::hold_present() {
@@ -11697,13 +11783,17 @@ impl Host {
                     },
                 );
                 let called = crate::streamline::present_called(&presenting);
-                let shown = p.swap_chain.Present(0, if p.presents_tearing { DXGI_PRESENT_ALLOW_TEARING } else { DXGI_PRESENT(0) });
-                if shown.is_err() && p.presents_tearing {
+                let result = p.swap_chain.Present(0, if p.presents_tearing { DXGI_PRESENT_ALLOW_TEARING } else { DXGI_PRESENT(0) });
+                let _result = if result.is_err() && p.presents_tearing {
                     // Refused (full screen, say): at the next refresh from here on.
-                    tracing::warn!(error = ?shown, "a present shown at once was refused: frames wait for the refresh from here on");
+                    tracing::warn!(error = ?result, "a present shown at once was refused: frames wait for the refresh from here on");
                     p.presents_tearing = false;
-                    let _ = p.swap_chain.Present(0, DXGI_PRESENT(0));
-                }
+                    p.swap_chain.Present(0, DXGI_PRESENT(0))
+                } else {
+                    result
+                };
+                #[cfg(feature = "diagnostics")]
+                { shown = _result == windows::Win32::Foundation::S_OK; }
                 crate::streamline::present_returned(called);
                 crate::streamline::present_ends(presenting);
             }
@@ -11712,6 +11802,8 @@ impl Host {
             p.panel.frame(p.meter.line_due());
             p.meter.frame(p.hwnd);
             showing.end();
+            #[cfg(feature = "diagnostics")]
+            crate::timeline::base_frame(frame, shown);
             #[cfg(feature = "diagnostics")]
             return Some(probe.is_some_and(|b| crate::capture::black(&b)));
             #[cfg(not(feature = "diagnostics"))]
@@ -13412,4 +13504,3 @@ mod batch {   // Batch::texture_due lives here; `mod tests` is already taken at 
         assert_eq!(ram_idle_ms(None), 10_000);
     }
 }
-

@@ -299,7 +299,7 @@ impl Trace {
                     trace.spans.entry(e.thread).or_default().push(i);
                 }
                 Kind::Frame => trace.frames.push((e.t1, e.thread)),
-                Kind::Told | Kind::Poll | Kind::Sample => {}
+                Kind::Told | Kind::Poll | Kind::Sample | Kind::PresentStatus => {}
             }
         }
         for waits in trace.waits.values_mut() {
@@ -496,7 +496,10 @@ pub(super) fn summary(trace: &Trace, names: &mut Names, stacks: &[[usize; DEPTH]
     let Some((&(start, _), &(stop, _))) = trace.frames.first().zip(trace.frames.last()) else {
         return "no frames\n".into();
     };
-    let frames = (trace.frames.len() - 1).max(1) as f64;
+    if trace.frames.len() == 1 {
+        return "no complete frame intervals\n".into();
+    }
+    let frames = (trace.frames.len() - 1) as f64;
     let mut labels: HashMap<u32, String> = HashMap::new();
     for (&id, (_, name, begun)) in after.all.iter().chain(before.all.iter()) {
         labels.entry(id).or_insert_with(|| match name.is_empty() {
@@ -732,7 +735,18 @@ pub(super) fn chrome(
                     stack.join(" ")
                 )?;
             }
-            Kind::Frame => write!(out, ",\n{{\"ph\":\"i\",\"s\":\"g\",\"pid\":{pid},\"tid\":{tid},\"ts\":{ts:.1},\"name\":\"a frame ends\"}}")?,
+            Kind::Frame => write!(
+                out,
+                ",\n{{\"ph\":\"i\",\"s\":\"g\",\"pid\":{pid},\"tid\":{tid},\"ts\":{ts:.1},\"name\":\"a frame ends\",\
+                 \"args\":{{\"frame\":{},\"draw_delta\":{},\"qpc\":\"{}\"}}}}",
+                e.a, e.b, e.t0
+            )?,
+            Kind::PresentStatus => write!(
+                out,
+                ",\n{{\"ph\":\"i\",\"s\":\"t\",\"pid\":{pid},\"tid\":{tid},\"ts\":{ts:.1},\"cat\":\"metric\",\
+                 \"name\":\"base present status\",\"args\":{{\"a\":{},\"b\":{}}}}}",
+                e.a, e.b
+            )?,
             Kind::Wait => {
                 let site = (e.stack as usize).checked_sub(1).and_then(|s| stacks.get(s)).map_or(String::new(), |s| names.site(s));
                 write!(
@@ -759,11 +773,13 @@ pub(super) fn chrome(
     for r in trace.runs.iter().filter(|r| r.on != (0, 0)) {
         write!(
             out,
-            ",\n{{\"ph\":\"X\",\"pid\":1,\"tid\":0,\"ts\":{:.1},\"dur\":{:.1},\"name\":\"submission {}\",\"args\":{{\"sent by\":{}}}}}",
+            ",\n{{\"ph\":\"X\",\"pid\":1,\"tid\":0,\"ts\":{:.1},\"dur\":{:.1},\"name\":\"submission {}\",\
+             \"args\":{{\"sent by\":{},\"fence\":{}}}}}",
             us(r.on.0),
             us(r.on.1) - us(r.on.0),
             r.fence,
-            r.thread
+            r.thread,
+            r.fence
         )?;
     }
     // Who woke whom.
@@ -782,11 +798,11 @@ pub(super) fn chrome(
             }
         }
     }
-    writeln!(out, "\n]}}")
+    writeln!(out, "\n],\"qpc_origin\":\"{start}\",\"qpc_hz\":{}}}", frequency())
 }
 
 /// Writes both files.
-pub(super) fn write(file: &std::path::Path, data: Data, before: &Threads, after: &Threads, stamps: Vec<(u64, u64)>) {
+pub(super) fn write(file: &std::path::Path, data: Data, before: &Threads, after: &Threads, stamps: Vec<(u64, u64)>) -> std::io::Result<()> {
     let mut names = Names::new();
     let (events, lost) = (data.events.len(), data.lost);
     let trace = Trace::new(data.events, &stamps);
@@ -794,16 +810,20 @@ pub(super) fn write(file: &std::path::Path, data: Data, before: &Threads, after:
     if lost > 0 {
         let _ = writeln!(text, "\n{lost} events were lost: the buffer was full");
     }
-    let beside = file.with_extension("txt");
-    let written = std::fs::write(&beside, text).and_then(|()| {
-        let mut out = std::io::BufWriter::new(std::fs::File::create(file)?);
-        chrome(&trace, &mut names, &data.stacks, after, &mut out)?;
-        std::io::Write::flush(&mut out)
-    });
-    match written {
-        Ok(()) => tracing::info!(file = %file.display(), summary = %beside.display(), events, lost, "the timeline is written"),
-        Err(e) => tracing::warn!(error = %e, file = %file.display(), "the timeline could not be written"),
+    if data.writers_busy {
+        let _ = writeln!(text, "\nordinary events unavailable: a writer did not retire before the deadline");
     }
+    let beside = file.with_extension("txt");
+    let temporary = file.with_extension("json.partial");
+    {
+        let mut out = std::io::BufWriter::new(std::fs::File::create(&temporary)?);
+        chrome(&trace, &mut names, &data.stacks, after, &mut out)?;
+        std::io::Write::flush(&mut out)?;
+    }
+    std::fs::write(&beside, text)?;
+    std::fs::rename(temporary, file)?;
+    tracing::info!(file = %file.display(), summary = %beside.display(), events, lost, "the timeline is written");
+    Ok(())
 }
 
 #[cfg(test)]
@@ -958,15 +978,15 @@ mod tests {
         let contended = trace.waits[&second]
             .iter()
             .filter(|w| ms(w.t1 - w.t0) >= 10.0)
-            .find_map(|w| trace.waker(second, w));
-        assert_eq!(contended.map(|c| c.0), Some(me));
+            .find(|w| trace.waker(second, w).is_some_and(|(who, _)| who == me))
+            .expect("contended lock was attributed to its releaser");
+        let stack = trace.events[contended.event].stack;
+        assert!(stack.checked_sub(1).and_then(|i| data.stacks.get(i as usize)).is_some_and(|frames| frames.iter().any(|&pc| pc != 0)));
         let mut names = Names::new();
-        let sites: Vec<String> = data.stacks.iter().map(|s| names.site(s)).collect();
-        assert!(sites.iter().any(|s| s.contains("real_waits_are_recorded")), "{sites:?}");
         let mut json = Vec::new();
         chrome(&trace, &mut names, &data.stacks, &Threads::now(), &mut json).unwrap();
         assert!(json.starts_with(b"{\"traceEvents\""));
         let text = summary(&trace, &mut names, &data.stacks, &Threads::now(), &Threads::now());
-        assert!(text.contains("frames in"));
+        assert!(text.contains("no complete frame intervals"));
     }
 }

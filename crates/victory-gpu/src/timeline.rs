@@ -5,6 +5,8 @@
 //! the times (each in a file of its own, the second in its name): a Chrome trace (JSON, for
 //! `chrome://tracing` or Perfetto) and beside it a text summary (`.txt`)
 //! with the chain of work and waits each frame's present came out of.
+//! `VICTORY_FRAME_TRACE=<absolute directory>` takes one bounded timeline at
+//! host base Present boundaries; see `docs/frame-profiling.md`.
 //!
 //! What is recorded while it runs, by every thread:
 //! - spans of ours ([`span`]): the title's calls, the submitting thread's
@@ -23,6 +25,8 @@
 #[cfg(all(windows, feature = "diagnostics"))]
 mod hooks;
 #[cfg(all(windows, feature = "diagnostics"))]
+mod profile;
+#[cfg(all(windows, feature = "diagnostics"))]
 mod record;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod report;
@@ -30,9 +34,11 @@ mod report;
 #[cfg(all(windows, feature = "diagnostics"))]
 pub use hooks::import;
 #[cfg(all(windows, feature = "diagnostics"))]
+pub(crate) use profile::{base_frame, enabled as profiling};
+#[cfg(all(windows, feature = "diagnostics"))]
 pub use record::{Span, span};
 #[cfg(all(windows, feature = "diagnostics"))]
-pub(crate) use record::{called, card_wait, on, polled, presented, sent, ticks, title_thread, told};
+pub(crate) use record::{called, card_wait, frequency as tick_frequency, on, polled, presented, sent, ticks, title_thread, told};
 
 /// A span of ours: from where it is made until it is dropped.
 #[cfg(not(all(windows, feature = "diagnostics")))]

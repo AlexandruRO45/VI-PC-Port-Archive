@@ -3926,8 +3926,12 @@ impl State {
                 unsafe { list.list.SetComputeRoot32BitConstant(param, threads[0], word) };
             }
         }
-        // SAFETY: an open list with everything set.
-        unsafe { list.list.Dispatch(x, y, z) };
+        {
+            #[cfg(feature = "diagnostics")]
+            let _sample = list.gpu_sample("compute dispatch");
+            // SAFETY: an open list with everything set.
+            unsafe { list.list.Dispatch(x, y, z) };
+        }
         self.buffers_written();
         DISPATCHED.fetch_add(1, Ordering::Relaxed);
         if let Some(role) = p.stages.first().and_then(|s| s.shader.ambient)
@@ -4520,8 +4524,12 @@ impl State {
             if x > 65_535 {
                 once!(x, "a mesh dispatch of more groups than the host takes: cut");
             }
-            // SAFETY: an open list with everything set.
-            unsafe { l6.DispatchMesh(x.min(65_535), 1, 1) };
+            {
+                #[cfg(feature = "diagnostics")]
+                let _sample = list.gpu_sample("mesh graphics");
+                // SAFETY: an open list with everything set.
+                unsafe { l6.DispatchMesh(x.min(65_535), 1, 1) };
+            }
             self.drew(Some(p));
             self.mesh_scissor(list, false);
             DRAWN.fetch_add(1, Ordering::Relaxed);
@@ -5023,11 +5031,12 @@ impl State {
             if let Some(viewport) = frontend {
                 viewports(list, &[viewport]);
             }
-            // SAFETY: an open list with everything set.
-            unsafe {
-                list.list
-                    .DrawInstanced(count, instances, from, first_instance)
-            };
+            {
+                #[cfg(feature = "diagnostics")]
+                let _sample = list.gpu_sample("graphics draw");
+                // SAFETY: an open list with everything set.
+                unsafe { list.list.DrawInstanced(count, instances, from, first_instance) };
+            }
             if frontend.is_some() {
                 viewports(list, &self.viewports);
             }
@@ -5210,11 +5219,12 @@ impl State {
         if ran {
             #[cfg(feature = "diagnostics")]
             list.note_op(|| self.op_text(format!("indexed {indices}x{instances}"), false));
-            // SAFETY: an open list with everything set.
-            unsafe {
-                list.list
-                    .DrawIndexedInstanced(indices, instances, first, base, first_instance)
-            };
+            {
+                #[cfg(feature = "diagnostics")]
+                let _sample = list.gpu_sample("indexed graphics");
+                // SAFETY: an open list with everything set.
+                unsafe { list.list.DrawIndexedInstanced(indices, instances, first, base, first_instance) };
+            }
             self.drew(pipeline);
             DRAWN.fetch_add(1, Ordering::Relaxed);
         }
@@ -5564,18 +5574,26 @@ impl State {
                 if kind == MESH {
                     self.mesh_scissor(list, true);
                 }
-                // SAFETY: an open list with everything set; the scratch buffer and
-                // host copies are kept alive by the list, and the signature is cached.
-                unsafe {
-                    list.list.ExecuteIndirect(
-                        signature,
-                        max,
-                        &bounded,
-                        at,
-                        counter.as_ref().map(|(s, _)| &s.buffer),
-                        counter.as_ref().map_or(0, |(s, at)| s.offset(*at)),
-                    )
-                };
+                {
+                    #[cfg(feature = "diagnostics")]
+                    let _sample = list.gpu_sample(match kind {
+                        MESH => "indirect mesh graphics",
+                        DISPATCH => "indirect compute",
+                        _ => "indirect graphics",
+                    });
+                    // SAFETY: an open list with everything set; the scratch buffer and
+                    // host copies are kept alive by the list, and the signature is cached.
+                    unsafe {
+                        list.list.ExecuteIndirect(
+                            signature,
+                            max,
+                            &bounded,
+                            at,
+                            counter.as_ref().map(|(s, _)| &s.buffer),
+                            counter.as_ref().map_or(0, |(s, at)| s.offset(*at)),
+                        )
+                    };
+                }
                 if kind == MESH {
                     self.mesh_scissor(list, false);
                 }
