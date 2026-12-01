@@ -229,24 +229,53 @@ pub fn save_library() {
     super::library::save(true);
 }
 
-/// Leonida: as [`make`], with the pipeline library in use ([`use_library`]), as the game makes
-/// pipelines: each is loaded from the library by the name the game looks it up by, or made (from
-/// the driver's cache, which [`make`]'s processes filled) and stored there. `each` is told the number
-/// before, and after it the milliseconds and whether the pipeline is in the library now.
+/// Leonida: as [`make`], on `threads` threads (as the game's pipeline workers), with the pipeline
+/// library in use ([`use_library`]), as the game makes pipelines: each is loaded from the library by
+/// the name the game looks it up by, or made (from the driver's cache, which [`make`]'s processes
+/// filled, where it still has it) and stored there. `each` is told the number before, and after it
+/// the milliseconds and whether the pipeline is in the library now.
 ///
-/// The precompile's pipelines were left to the driver's own cache on disk, which the game's runs
-/// did not take them from (no file of it written in the four minutes a run compiled 1,700
-/// pipelines, run d287, 2026-12-01); the game loads from the library, saved at the end of a run.
-pub fn store(dir: &Path, which: &[usize], mut each: impl FnMut(usize, Option<(f64, bool)>)) {
-    let mut before = (0, 0);
-    make(dir, which, |n, came| match came {
-        None => {
-            before = super::library::in_library_counts();
-            each(n, None);
+/// The driver's own cache on disk does not keep all that the precompile's processes compile: of 400
+/// pipelines a precompile had just made, 116 were compiled again by the next process to ask for them
+/// (138 s; the other 284 in about 2 ms each), and a run of the game compiled some 1,700 in the world
+/// right after a precompile (run d287, 2026-12-01). The library is ours: what is stored stays.
+pub fn store(dir: &Path, which: &[usize], threads: usize, each: impl FnMut(usize, Option<(f64, bool)>) + Send) {
+    let mut places = HashMap::new();
+    walk_shaders(dir, |stage, hash, at, len| drop(places.insert(hash, (stage, at, len))));
+    let wanted: HashSet<usize> = which.iter().copied().collect();
+    let mut entries = HashMap::new();
+    walk_pipelines(dir, |n, bytes| {
+        if wanted.contains(&n) {
+            entries.insert(n, bytes.to_vec());
         }
-        Some((ms, made)) => {
-            let after = super::library::in_library_counts();
-            each(n, Some((ms, made && (after.0 > before.0 || after.1 > before.1))));
+    });
+    let each = Mutex::new(each);
+    let tell = |n: usize, came: Option<(f64, bool)>| (each.lock().unwrap_or_else(|e| e.into_inner()))(n, came);
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|s| {
+        for _ in 0..threads.max(1) {
+            s.spawn(|| {
+                let Ok(mut file) = std::fs::File::open(dir.join(SHADERS)) else { return };
+                let mut read = |hash: &[u8; 32]| {
+                    let &(_, at, len) = places.get(hash)?;
+                    let mut bytes = vec![0; len as usize];
+                    file.seek(SeekFrom::Start(at)).ok()?;
+                    file.read_exact(&mut bytes).ok()?;
+                    Some(bytes)
+                };
+                loop {
+                    let Some(&n) = which.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) else { break };
+                    let Some(entry) = entries.get(&n) else { continue };
+                    tell(n, None);
+                    let began = std::time::Instant::now();
+                    let _ = super::library::take_last_kept();
+                    let made = parse(entry, &mut read)
+                        .and_then(|(shaders, g)| HostPipeline::new(&shaders, g.as_deref()))
+                        .is_some();
+                    let kept = made && super::library::take_last_kept();
+                    tell(n, Some((began.elapsed().as_secs_f64() * 1e3, kept)));
+                }
+            });
         }
     });
 }

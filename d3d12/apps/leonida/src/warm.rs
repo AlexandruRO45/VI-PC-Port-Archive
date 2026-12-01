@@ -187,6 +187,14 @@ fn store_in_library(dir: &Path, fingerprint: &str, keys: &[String], wanted: &[us
     if todo.is_empty() {
         return;
     }
+    // A store that ended badly twice for this translation (a driver that fails on one of them) is not tried
+    // again for it: every start would lose that time.
+    let failed_file = dir.join("library-failed.txt");
+    let failed = std::fs::read_to_string(&failed_file).unwrap_or_default();
+    if failed.lines().filter(|l| *l == fingerprint).count() >= 2 {
+        println!("the pipeline library is not written for this translation (its store failed twice)");
+        return;
+    }
     println!("{} pipelines to put into the pipeline library", todo.len());
     let began = Instant::now();
     let mut there = Vec::new();
@@ -225,7 +233,14 @@ fn store_in_library(dir: &Path, fingerprint: &str, keys: &[String], wanted: &[us
                 began.elapsed().as_secs_f64()
             );
         }
-        Some(why) => println!("the pipeline library was not written ({why}): the game makes those pipelines itself"),
+        Some(why) => {
+            let _ = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&failed_file)
+                .and_then(|mut f| writeln!(f, "{fingerprint}"));
+            println!("the pipeline library was not written ({why}): the game makes those pipelines itself");
+        }
     }
 }
 
@@ -242,7 +257,9 @@ fn store_these(dir: &Path, these: &str) -> Result<()> {
     known::use_library(dir.to_path_buf());
     leonida_hle::known_pipelines::use_translations(cfg.cache_subdir("shaders")?);
     let mut out = std::io::stdout();
-    known::store(dir, &these, |n, came| {
+    // As many threads as the precompile has processes: what the driver's cache lost is compiled again here.
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()) * 2 / 3;
+    known::store(dir, &these, threads, |n, came| {
         let told = match came {
             None => writeln!(out, "at {n}"),
             Some((ms, there)) => writeln!(out, "made {n} {ms:.2} {}", u8::from(there)),
