@@ -5971,6 +5971,21 @@ impl Copied<'_> {
         // SAFETY: within the records held; the caller's slots alone.
         unsafe { std::slice::from_raw_parts(self.at.add(at), len) }
     }
+
+    /// Updates one 32-byte record in the last-seen buffer after GPU MapReduce.
+    ///
+    /// # Safety
+    /// Caller holds exclusive access to `slot` during this sync round.
+    pub(crate) unsafe fn write_seen(&self, slot: u32, words: &[u32; 8]) {
+        let at = slot as usize * self.step;
+        if self.step != 32 || at + 32 > self.len {
+            return;
+        }
+        // SAFETY: `at + 32 <= self.len` and caller has exclusive sync access.
+        unsafe {
+            std::ptr::copy_nonoverlapping(words.as_ptr().cast::<u8>(), self.at.add(at), 32);
+        }
+    }
 }
 
 /// The records (`step` bytes each, the first is slot `first`) that differ

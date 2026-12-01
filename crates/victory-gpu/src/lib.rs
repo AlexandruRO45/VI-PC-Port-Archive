@@ -45,6 +45,8 @@ mod heap;
 #[cfg(windows)]
 mod heap_marks;
 #[cfg(windows)]
+mod heapmap;
+#[cfg(windows)]
 mod host;
 #[cfg(windows)]
 mod indirect;

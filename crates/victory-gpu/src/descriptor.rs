@@ -555,6 +555,119 @@ impl Drop for SyncedHeaps {
 /// null, or went on showing what they showed before.
 /// `VICTORY_HEAP_SYNC=0`: not done, as before. [`SYNCED`] counts.
 #[cfg(windows)]
+#[allow(clippy::too_many_arguments)]
+fn classify_changed_slot(
+    host: &host::HostHeap,
+    samplers: bool,
+    frame: u64,
+    index: u32,
+    w0: u32,
+    w2: u32,
+    out: &mut SyncPart,
+) {
+    if !samplers && w0 == VIEW_TAG {
+        if host.copied_tabled(index, frame) {
+            out.tabled += 1;
+            return;
+        }
+        if matches!(w2 >> KIND_SHIFT, CONSTANT | PLACED) && host.copied_waits() {
+            out.wait.push(index);
+            return;
+        }
+    }
+    if w0 != VIEW_TAG && host.shows_none(index) {
+        out.nothing += 1;
+        return;
+    }
+    out.make.push(index);
+    out.kinds[if samplers {
+        3
+    } else if w0 != VIEW_TAG {
+        0
+    } else if w2 >> KIND_SHIFT == 0 {
+        1
+    } else {
+        2
+    }] += 1;
+}
+
+#[cfg(windows)]
+#[allow(clippy::too_many_arguments)]
+fn sync_heap_gpu(
+    host: &host::HostHeap,
+    copied: &host::Copied<'_>,
+    start: u64,
+    step: u64,
+    mirrored_count: u32,
+    samplers: bool,
+    frame: u64,
+    parts: &[(usize, usize)],
+) -> Option<SyncPart> {
+    struct Mapped {
+        rec: usize,
+        idx: usize,
+    }
+    // SAFETY: worker threads write strictly disjoint `[dst_off .. dst_off + count]` slices.
+    unsafe impl Send for Mapped {}
+    // SAFETY: worker threads write strictly disjoint `[dst_off .. dst_off + count]` slices.
+    unsafe impl Sync for Mapped {}
+
+    let mut out = SyncPart::default();
+    let mut jobs: Vec<(usize, u32, u32, usize)> = Vec::with_capacity(parts.len());
+    let mut total_slots = 0usize;
+    for &(from, to) in parts {
+        let slots = changed_slots(from, to, start as usize, step, mirrored_count);
+        let first = ((from - start as usize) as u64).div_ceil(step).max(slots.start);
+        let lead = (start + first * step) as usize;
+        let max_count = (to.saturating_sub(lead) as u64 / step).min(slots.end.saturating_sub(first));
+        if max_count == 0 {
+            continue;
+        }
+        out.pages += 1;
+        out.views += u64::from(crate::watch::guarded(from, to));
+        out.bytes += (to - from) as u64;
+        out.looked += max_count;
+        jobs.push((lead, first as u32, max_count as u32, total_slots));
+        total_slots += max_count as usize;
+    }
+    if total_slots < crate::heapmap::MIN_GPU_HEAP_SLOTS {
+        return None;
+    }
+    let dirty = crate::heapmap::find_changed_into(start, mirrored_count, total_slots, |dst_records, dst_indices| {
+        let mapped = Mapped {
+            rec: dst_records.as_mut_ptr() as usize,
+            idx: dst_indices.as_mut_ptr() as usize,
+        };
+        let jobs_per_worker = (jobs.len() / 8).max(4);
+        crate::land::each_view(true, jobs.len().div_ceil(jobs_per_worker), &|n| {
+            for &(lead, first, count, dst_off) in jobs.chunks(jobs_per_worker).nth(n).unwrap_or_default() {
+                let count_usize = count as usize;
+                // SAFETY: each job owns its disjoint `[dst_off .. dst_off + count_usize]` range.
+                let (rec_slice, idx_slice) = unsafe {
+                    (
+                        std::slice::from_raw_parts_mut((mapped.rec as *mut u8).add(dst_off * 32), count_usize * 32),
+                        std::slice::from_raw_parts_mut((mapped.idx as *mut u32).add(dst_off), count_usize),
+                    )
+                };
+                if crate::host::read_into(lead as *const u8, rec_slice) {
+                    for (i, slot) in idx_slice.iter_mut().enumerate() {
+                        *slot = first + i as u32;
+                    }
+                } else {
+                    idx_slice.fill(u32::MAX);
+                }
+            }
+        });
+    })?;
+    for slot in dirty {
+        // SAFETY: `copied` is held exclusively for this round and `slot.index < mirrored_count`.
+        unsafe { copied.write_seen(slot.index, &slot.words) };
+        classify_changed_slot(host, samplers, frame, slot.index, slot.words[0], slot.words[2], &mut out);
+    }
+    Some(out)
+}
+
+#[cfg(windows)]
 pub(crate) fn sync_heaps() {
     use std::sync::atomic::Ordering::Relaxed;
     if !sync_on() {
@@ -620,8 +733,16 @@ pub(crate) fn sync_heaps() {
         let copied = host.copied_begin(step as usize);
         let samplers = heap.samplers();
         let in_place = sync_in_place() && step == 32 && crate::safecopy::on();
-        let found: Vec<std::sync::Mutex<SyncPart>> = parts.chunks(pages_a_job).map(|_| Default::default()).collect();
-        crate::land::each_view(true, found.len(), &|n| {
+        let gpu_part = if crate::heapmap::on() && step == 32 && !parts.is_empty() {
+            sync_heap_gpu(host, &copied, start, step, mirrored_count, samplers, frame, &parts)
+        } else {
+            None
+        };
+        let found: Vec<std::sync::Mutex<SyncPart>> = if let Some(part) = gpu_part {
+            vec![std::sync::Mutex::new(part)]
+        } else {
+            let found: Vec<std::sync::Mutex<SyncPart>> = parts.chunks(pages_a_job).map(|_| Default::default()).collect();
+            crate::land::each_view(true, found.len(), &|n| {
             let mut out = SyncPart::default();
             let mut page_bytes: Vec<u8> = Vec::new();
             let mut changed: Vec<u32> = Vec::new();
@@ -683,43 +804,13 @@ pub(crate) fn sync_heaps() {
                             .and_then(|b| b.try_into().ok())
                             .map_or(0, u32::from_le_bytes)
                     };
-                    if !samplers && word(0) == VIEW_TAG {
-                        // A draw's own table: the draw makes what it
-                        // reads of it (`draw.rs` `tables`).
-                        if host.copied_tabled(index, frame) {
-                            out.tabled += 1;
-                            continue;
-                        }
-                        // Buffer views and placed textures get no host
-                        // slot from this anyway, they wait for a draw
-                        // or a pass: noted some frames on, unless a
-                        // draw's table turns out to hold them.
-                        if matches!(word(2) >> KIND_SHIFT, CONSTANT | PLACED) && host.copied_waits() {
-                            out.wait.push(index);
-                            continue;
-                        }
-                    }
-                    // No view, in a slot that shows none: nothing to make or
-                    // unmake (32,000 of 41,000 a frame on the water, run
-                    // b2-water).
-                    if word(0) != VIEW_TAG && host.shows_none(index) {
-                        out.nothing += 1;
-                        continue;
-                    }
-                    out.make.push(index);
-                    out.kinds[if samplers {
-                        3
-                    } else if word(0) != VIEW_TAG {
-                        0
-                    } else if word(2) >> KIND_SHIFT == 0 {
-                        1
-                    } else {
-                        2
-                    }] += 1;
+                    classify_changed_slot(host, samplers, frame, index, word(0), word(2), &mut out);
                 }
             }
             *found[n].lock().unwrap_or_else(|e| e.into_inner()) = out;
         });
+            found
+        };
         drop(copied);
         for part in found {
             let mut part = part.into_inner().unwrap_or_else(|e| e.into_inner());
