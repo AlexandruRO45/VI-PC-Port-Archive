@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T10:23:24Z",
+  "generated_at": "2026-12-01T10:26:00Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 528,
-    "needing_tests": 161,
+    "gate_passing_candidates": 526,
+    "needing_tests": 160,
     "ready_to_merge": 39,
-    "llm_cached": 161,
+    "llm_cached": 160,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -398,48 +398,13 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 3521,
-      "title": "D3D12.X: XboxBvhBuilder builds give their destinations video memory",
-      "url": "https://github.com/xcl-dev/xcl/pull/3521",
-      "author": "Lakanya",
-      "base": "main",
-      "head_sha": "0744aa01bf720c214e9a52ee94a0315fad6aa647",
-      "updated_at": "2026-12-01T10:08:25Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:hle",
-        "area:memory"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 1,
-      "checked_by": [
-        "Foniass"
-      ],
-      "disagrees": true,
-      "testing_hint": "With XCL_SPARSE_LAZY=1, confirm the builder's build and compaction-copy destinations get video memory and their contents are non-zero when read back. Without the switch, confirm no hooks are installed.",
-      "red_flags": [
-        "Hooks call builder prebuild with a null stream; behavior for inputs that need a stream is unverified",
-        "Unsafe transmute of raw addresses to function pointers, and a global Mutex taken on every hooked build and copy",
-        "Size from prebuild may underestimate some top levels (per the PR), so some destination tiles could still lack memory"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 3514,
       "title": "D3D12.X: reuse the command objects and readback buffers of texture downloads",
       "url": "https://github.com/xcl-dev/xcl/pull/3514",
       "author": "BBareth",
       "base": "main",
       "head_sha": "58815f7c3f3c0e17df5cb70f80b33c9ac9a6a319",
-      "updated_at": "2026-12-01T10:07:05Z",
+      "updated_at": "2026-12-01T10:24:34Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
