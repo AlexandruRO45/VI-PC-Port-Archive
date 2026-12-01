@@ -1165,7 +1165,14 @@ namespace Foxhound
             detail.Location = new Point(26, 114); detail.Size = new Size(508, 66);
             Button cancel = Theme.Button("Cancel", false);
             cancel.Location = new Point(444, 186); cancel.Width = 90;
-            cancel.Click += delegate { if (Cancelled != null) Cancelled(); };
+            // Asked first, with No as the default: a stray click or key on this window ended a preparation
+            // twice in one evening (2026-12-01), and what was compiled so far would have been kept either way.
+            cancel.Click += delegate
+            {
+                if (MessageBox.Show(this, "Stop getting ready and go back to the launcher?\n\nWhat is done so far is kept; the rest is done at the next start.",
+                        "Foxhound", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+                if (Cancelled != null) Cancelled();
+            };
             skip = Theme.Button("Skip: compile while playing", false);
             skip.Location = new Point(236, 186); skip.Width = 198;
             skip.Visible = false;
