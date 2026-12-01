@@ -1918,6 +1918,34 @@
       "test_tier": 2,
       "testing_hint": "Verify the new BC3 (12 mips) and RGBA8 (8 mips) GPU download tests pass, and that a GPU-written texture's small mips copy back byte-exact after the title fence. Check the uncompressed path too, since base alignment appli"
     },
+    "3553:5800b721b3c7ae0e1fe80afa5bb4b86777c8a959": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Fix is gated to AMD under Wine, but the new MappingUnmarked stop path and upload_all outcome change run on all GPUs",
+        "Stacked on unmerged #3566; the diff is truncated mid-upload_all, so the full error handling cannot be verified",
+        "Test-only FORCE_ON static and tracked() hooks add cfg(test) branches to production code paths"
+      ],
+      "test_tier": 3,
+      "testing_hint": "On AMD under Wine, compare XCL_LIVE_RESERVED=1 and =0 for reserved-texture creation during long frames, checking for no page faults or device removal. On NVIDIA, confirm the texture upload path shows no regression."
+    },
+    "3566:94b0d76108c326118783374a8a1fc7e5568a4129": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "The diff is truncated mid-file (ends at 'diff --git a/cr'), so the vram.rs changes (signal_now, mark, before_execute, recycle_ready) cannot ",
+        "Failure-path behavior (forced Signal failure, UNMARKED recycling) is hard to exercise in normal runs and is not described as covered by test",
+        "upload_all now returns a PreparationOutcome and calls before_execute after lazy-level preparation, which changes queue wait ordering on the "
+      ],
+      "test_tier": 2,
+      "testing_hint": "Verify that sparse texture tile-mapping workloads still submit and retire normally, and that a forced Signal failure stops the title with the new MappingUnmarked message instead of hanging on an unreachable fence value. "
+    },
     "3569:66acb9c27d9065811fa2a7942083e8ffa5d5010f": {
       "gpu_targets": [
         "nvidia",
