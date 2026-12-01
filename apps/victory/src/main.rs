@@ -7,8 +7,6 @@
 mod agility;
 mod census;
 mod inspect;
-#[cfg(windows)]
-mod prepare;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod replay;
 mod run;
@@ -109,16 +107,6 @@ enum Command {
         #[arg(long)]
         jobs: Option<usize>,
     },
-    /// Prepare and verify the shader and pipeline caches without starting the title.
-    #[cfg(windows)]
-    Prepare {
-        exe: PathBuf,
-        #[arg(long, value_enum, default_value_t = Console::SeriesX)]
-        console: Console,
-        /// Prepare what is known so far, allowing a first run to collect pipeline recipes.
-        #[arg(long)]
-        best_effort: bool,
-    },
     /// Make the host pipelines of every pipeline the title ever created
     /// (runs with `VICTORY_PIPELINE_BOOK=1` write them down), so that the
     /// driver's cache on disk has them before a run needs one: once per change
@@ -140,9 +128,6 @@ enum Command {
         /// (What the processes it starts are given.)
         #[arg(long, hide = true)]
         these: Option<String>,
-        /// Require prepared pipelines for every draw recorded in the catalog.
-        #[arg(long, hide = true, conflicts_with_all = ["these", "limit", "used"])]
-        strict: bool,
     },
     /// Prepare, map and bind a title executable; with --execute, run it.
     Run {
@@ -207,16 +192,6 @@ enum Console {
     SeriesS,
 }
 
-impl Console {
-    #[cfg(windows)]
-    fn name(self) -> &'static str {
-        match self {
-            Self::SeriesX => "series-x",
-            Self::SeriesS => "series-s",
-        }
-    }
-}
-
 fn main() -> Result<()> {
     // Before anything uses Direct3D 12: the Agility SDK version it reads (agility.rs).
     #[cfg(windows)]
@@ -266,11 +241,9 @@ fn main() -> Result<()> {
             }
             translate::run(paths, validate, pipelines, list, jobs)
         }
-        Command::Shaders { paths, jobs } => translate::precompile(paths, jobs).map(|_| ()),
+        Command::Shaders { paths, jobs } => translate::precompile(paths, jobs),
         #[cfg(windows)]
-        Command::Prepare { exe, console, best_effort } => prepare::run(&exe, console, best_effort),
-        #[cfg(windows)]
-        Command::Warm { jobs, limit, again, used, these, strict } => warm::run(jobs, limit, again, used, these, strict),
+        Command::Warm { jobs, limit, again, used, these } => warm::run(jobs, limit, again, used, these),
         Command::Run {
             exe,
             unimplemented,
@@ -279,10 +252,6 @@ fn main() -> Result<()> {
             console,
             title_args,
         } => {
-            #[cfg(windows)]
-            if execute && prepare::required() {
-                prepare::before_launch(&exe, console)?;
-            }
             victory_hle::runtime::set_title_args(title_args);
             load_mods();
             run::run(&exe, unimplemented, strict, execute, console)

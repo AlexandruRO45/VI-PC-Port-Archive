@@ -27,7 +27,7 @@ No tools, no build, no AI assistant. You need your own copy of the title and abo
 
    | Setting | Choices |
    |---|---|
-   | Resolution | 1080p class (Series S profile: lightest), 1440p (Series X profile, the tested one), 4K (Series X profile) |
+   | Resolution | 1080p class (Series S profile: lightest), 1440p (Series X profile, the tested one), 3440x1440 ultrawide (Series X profile, one display), 4K (Series X profile) |
    | DLSS | Off, DLAA, Quality, Balanced, Performance (NVIDIA; needs the Streamline folder, see *Set up*) |
    | Frame Generation | Off / On (RTX 40 or later, with DLSS) |
    | Display | Fullscreen (borderless), borderless window, window with a title bar |
@@ -45,14 +45,16 @@ No tools, no build, no AI assistant. You need your own copy of the title and abo
    `sl.interposer.dll`). A folder named `streamline` beside `Foxhound.exe` is found without asking. No other
    DLL is needed.
 
-5. On the loading screen the launcher checks the local pipeline catalog, translates shaders as needed,
-   and prepares every pipeline recorded as used for rendering. The title opens after those checks pass.
+5. Behind a loading screen the launcher translates the title's shaders (2 to 5 minutes, once per version of
+   foxhound) and compiles the pipelines earlier runs asked for (seconds; minutes after an update of foxhound or
+   of the graphics driver). Then the game starts.
 6. While playing, **F1** opens the settings. Each one says whether it takes effect "at once" or "after restart";
    "Restart the game" and "Quit the game" are in the same menu.
 
-The strict low-VRAM profile requires an existing local pipeline catalog. A custom cache can seed it from the
-default local cache. Ordinary launches can collect an initial catalog. Coverage includes pipelines recorded by
-earlier runs, and scenes outside that catalog may request additional pipelines. [8 GiB measurements and roadmap](TODO.md)
+**The very first run is slow, once.** A scene shown for the first time on your PC compiles its pipelines while
+you play: for about a minute each the picture runs at a few frames a second and objects (faces too) are missing.
+Every pipeline is written down; from the second start on the launcher compiles them all on the loading screen.
+The list cannot be shipped: it is made from your copy of the title.
 
 ### Build it yourself instead
 
@@ -133,7 +135,7 @@ What is known to be wrong:
 - **First run:** every scene compiles its pipelines the first time it is shown on your PC: for about a minute the
   picture runs at a few frames a second and objects, faces among them, are missing. Once per scene. After an
   update of foxhound or of the graphics driver, or from a new folder, the driver compiles them all again on the
-  loading screen (16 minutes for 88,604 pipelines here).
+  loading screen (16 minutes for 88,604 pipelines here; "Skip" starts the game without waiting).
 - **Start of a new game:** the picture stands still for 1 to 2 s at the first 3D picture (4 s before this
   release), a few frames of another scene show after it, and the first shot is too dark for about 4 s.
 - **Reported, not reproduced here:** an all-white picture with only the HUD at 10 fps, and a bright white glare
@@ -441,8 +443,8 @@ The diagnostics build (frame timelines, captures, GPU timing) is optional:
    Check it without the title: `target\release\victory.exe upscaler-check --device` (and `--present` for Frame
    Generation). Details: [docs/dlss.md](docs/dlss.md). Without Streamline the launcher runs without DLSS.
 
-3. Use a cache containing a local pipeline catalog. `VICTORY_SEED_CACHE` can point at an earlier cache to seed a
-   new one. `-PrepareOnly` runs the preparation steps without starting the title.
+3. **Nothing else.** The launcher translates the shaders and compiles the pipelines before each start
+   (`-PrepareOnly` does only that; `-NoPrepare` skips it).
 
 ## Run
 
@@ -460,12 +462,10 @@ development:
 | `-Dlss off` / `dlaa` / `balanced` / `performance` | the title's own upscaling, or another DLSS mode |
 | `-FrameGen` | DLSS Frame Generation (about +1.4 GB of VRAM) |
 | `-SeriesS` | the Series S profile: 1280x720 inside, faster, softer |
-| `-Res 1080to1440` / `4k` | Series X scene at 1080p upscaled by the title / the stock 3840x2160 output |
-| `-SeriesS -Res 1440` | Series S scene scaled to a 2560x1440 swap chain |
-| `-LowVram` | enable the RTX 3070 Ti 8 GB residency policy |
+| `-Res 1080to1440` / `4k` | scene at 1080p upscaled by the title / the stock 3840x2160 output |
 | `-Build diag` | the diagnostics build |
 | `-More @{VICTORY_X='1'}` | add or override any switch |
-| `-PrepareOnly` | translate shaders and compile the required pipelines without starting the title |
+| `-PrepareOnly` / `-NoPrepare` | only translate shaders and compile pipelines / start without doing so |
 
 Full screen: start the game, then run `.\scripts\fullscreen.ps1` in another window (borderless, the size of the
 monitor the game is on).
@@ -474,22 +474,19 @@ Logs go to `%LOCALAPPDATA%\victory\logs`, saves to `%LOCALAPPDATA%\victory\data`
 
 ### Shaders and pipelines
 
-`victory.exe prepare <exe> --console series-x` prepares shaders and compiles or verifies pipelines used by
-recorded draws and dispatches. `run --execute` enforces the same check when `VICTORY_REQUIRE_PREPARED=1`
-or the low-VRAM profile is enabled. `prepare --best-effort` allows the first ordinary launch to collect recipes.
-Preparation reports how many required pipelines were compiled, restored, or still missing. `victory.exe warm`
-can also prepare the whole local catalog.
+Before the game window opens the launcher runs `victory.exe shaders` (the title's shaders translated, once per
+build of foxhound and per set of switches: 2-4 minutes) and `victory.exe warm` (every pipeline that earlier sessions
+asked for, compiled by the GPU driver: seconds, or minutes after a new build or driver). It runs both with the
+switches of the run itself; translations made with other switches are not found by the run. Runs write down every
+pipeline the title makes (`VICTORY_PIPELINE_BOOK=1`), so a scene stutters at most the first time it is ever seen.
 
 The NVIDIA driver keeps its compiled pipelines **per program path**: a build run from another folder starts cold.
 
-For a measurement run, set `VICTORY_BENCHMARK=1` and include `victory_gpu::benchmark=info` in `VICTORY_LOG`.
-Use `scripts\report-benchmark.ps1 -Log <logs>` with the same frame range to compare frame times and memory.
-Add `victory_hle::memory=info` to trace large title allocation requests and committed pages in title memory sections.
+### Benchmark logs
 
-`VICTORY_FILE_BACKED_PAGES=1` is an experimental Windows option. The runner can back title page pools
-of at least 16 MiB with sparse files under the local cache's `page-backing` directory, up to 8 GiB
-combined. Each file is deleted when its section closes. This option moves the pools' backing out of
-Windows' pagefile commit budget.
+Set `VICTORY_BENCHMARK=1` and include `victory_gpu::benchmark=info` in `VICTORY_LOG` when reproducing a performance issue. The trace records presentation intervals, draw counts, CPU submission timings, DXGI local and shared memory, Windows commit headroom, and the first missing host-pipeline requests.
+
+Run `scripts\report-benchmark.ps1 -Log <log> -FirstFrame <first> -LastFrame <last>` to summarize samples from the same scene. The bounds select samples by their ending frame. Use the same visual landmarks in each run and keep loading screens out of the selected range. [8 GiB measurements and roadmap](TODO.md)
 
 ## Switches worth knowing
 
@@ -501,6 +498,7 @@ Every `VICTORY_...` switch is described in a comment where the code reads it. Th
 | `VICTORY_DLSS`, `VICTORY_DLSS_MODE` | `quality` | DLSS Super Resolution through the title's FidelityFX dispatch |
 | `VICTORY_FRAMEGEN` | off (`-FrameGen`) | DLSS Frame Generation, with the picture before the HUD tagged |
 | `VICTORY_NATIVE_1440P` | on | Series X renders and outputs 2560x1440 (image patched) |
+| `VICTORY_NATIVE_ULTRAWIDE` | off (launcher: Resolution 3440) | Series X renders and outputs 3440x1440 (image patched; same 1440p-tall profile, wider) |
 | `VICTORY_SOFT_VIEWS` | `copies` | the title's tiled-heap page mappings kept without Windows views: no freezes at scene cuts |
 | `VICTORY_WC_NO_BACK`, `_MIN_KB` | `1`, `1024` | shader writes into big write-combined copies are not copied back |
 | `VICTORY_AMBIENT`, `VICTORY_AMBIENT_SPECULAR` | `0.8`, `1` | estimates of indirect light and of reflections (no ray tracing) |

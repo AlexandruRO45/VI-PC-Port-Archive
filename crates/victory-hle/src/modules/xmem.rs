@@ -10,13 +10,8 @@
 use std::alloc::{Layout, alloc, dealloc};
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::c_void;
-use std::fs::{File, OpenOptions};
-use std::io;
-use std::os::windows::fs::OpenOptionsExt;
-use std::os::windows::io::AsRawHandle;
-use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_COMMITMENT_LIMIT, HANDLE, INVALID_HANDLE_VALUE,
@@ -188,10 +183,6 @@ pub extern "system" fn XMemVirtualAlloc(
     }
     if !at.is_null() && !placeholder {
         victory_gpu::title_memory_allocated(at as usize, size);
-        if size >= 16 * MIB && kind & MEM_COMMIT != 0 && *BENCHMARK_MEMORY {
-            tracing::info!(target: "victory_hle::memory", request_mib = size / MIB,
-                reservation = kind & MEM_RESERVE != 0, "title virtual commit request");
-        }
     }
     // Write-combined: memory the title's CPU writes and does not read.
     if !at.is_null() && asked & 0x400 != 0 {
@@ -408,71 +399,10 @@ pub extern "system" fn XMemIsToolsMemAvailable() -> BOOL {
 // mapping is a view of consecutive slices in place of a host placeholder.
 
 const PAGE: usize = 64 << 10;
-static BENCHMARK_MEMORY: LazyLock<bool> =
-    LazyLock::new(|| std::env::var_os("VICTORY_BENCHMARK").is_some_and(|v| v == "1"));
-static SECTION_PAGES_COMMITTED: AtomicUsize = AtomicUsize::new(0);
-static PAGE_BACKING_DIR: OnceLock<PathBuf> = OnceLock::new();
-const MAX_FILE_BACKED_BYTES: usize = 8 << 30;
-static PAGE_BACKING_BYTES: AtomicUsize = AtomicUsize::new(0);
-static PAGE_BACKING_NUMBER: AtomicUsize = AtomicUsize::new(0);
-
-/// Use an already validated cache directory outside the source tree to
-/// back title page pools with disposable sparse files.
-pub fn use_file_backed_pages(directory: PathBuf) {
-    let _ = PAGE_BACKING_DIR.set(directory);
-}
-
-struct PageBacking {
-    file: File,
-    _reserved: PageBackingReservation,
-}
-
-struct PageBackingReservation(usize);
-
-impl Drop for PageBackingReservation {
-    fn drop(&mut self) {
-        PAGE_BACKING_BYTES.fetch_sub(self.0, Ordering::Relaxed);
-    }
-}
-
-fn temporary_backing(directory: &Path, size: usize) -> io::Result<PageBacking> {
-    use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_TEMPORARY, FILE_FLAG_DELETE_ON_CLOSE};
-    use windows_sys::Win32::System::{IO::DeviceIoControl, Ioctl::FSCTL_SET_SPARSE};
-    PAGE_BACKING_BYTES
-        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
-            used.checked_add(size).filter(|&total| total <= MAX_FILE_BACKED_BYTES)
-        })
-        .map_err(|_| io::Error::other("temporary page-backing capacity reached"))?;
-    let reserved = PageBackingReservation(size);
-    let number = PAGE_BACKING_NUMBER.fetch_add(1, Ordering::Relaxed);
-    let path = directory.join(format!("pages-{}-{number}.tmp", std::process::id()));
-    let file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create_new(true)
-        .share_mode(0)
-        .attributes(FILE_ATTRIBUTE_TEMPORARY)
-        .custom_flags(FILE_FLAG_DELETE_ON_CLOSE)
-        .open(path)?;
-    let mut returned = 0;
-    // SAFETY: this is a newly created synchronous file; the control code
-    // accepts empty input and output buffers to mark it sparse.
-    let sparse = unsafe {
-        DeviceIoControl(file.as_raw_handle(), FSCTL_SET_SPARSE, std::ptr::null(), 0,
-            std::ptr::null_mut(), 0, &mut returned, std::ptr::null_mut())
-    };
-    if sparse == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    file.set_len(size as u64)?;
-    Ok(PageBacking { file, _reserved: reserved })
-}
 
 struct Section {
     handle: HANDLE,
     pages: usize,
-    /// Delete-on-close backing for a data section that uses no pagefile commit.
-    backing: Option<PageBacking>,
     /// A view of the whole section, kept ([`Section::window`]); 0 if the
     /// host gave none.
     window: std::sync::OnceLock<usize>,
@@ -481,30 +411,6 @@ struct Section {
 }
 
 impl Section {
-    fn new(pages: usize, backing: Option<PageBacking>) -> io::Result<Arc<Self>> {
-        let size = (pages * PAGE) as u64;
-        let file = backing.as_ref().map_or(INVALID_HANDLE_VALUE, |backing| backing.file.as_raw_handle());
-        // A data section already has backing. A paging-file section reserves
-        // pages on Windows and is committed whole under Wine.
-        let protection = PAGE_READWRITE | if backing.is_some() { 0 } else if on_wine() { SEC_COMMIT } else { SEC_RESERVE };
-        // SAFETY: the file, if present, is open for read and write.
-        let handle = unsafe {
-            CreateFileMappingW(file, std::ptr::null(), protection,
-                (size >> 32) as u32, size as u32, std::ptr::null())
-        };
-        if handle.is_null() {
-            return Err(io::Error::last_os_error());
-        }
-        victory_gpu::title_memory_section(handle as usize, size, on_wine());
-        Ok(Arc::new(Self {
-            handle,
-            pages,
-            backing,
-            window: OnceLock::new(),
-            committed: (0..pages.div_ceil(64)).map(|_| AtomicU64::new(0)).collect(),
-        }))
-    }
-
     /// Where bytes of `n` pages from page `index` on can be written,
     /// whether or not the pages are mapped anywhere, committed.
     ///
@@ -530,9 +436,6 @@ impl Section {
         if base == 0 {
             return None;
         }
-        if self.backing.is_some() {
-            return Some(base + index * PAGE);
-        }
         let missing = |page: usize| self.committed[page / 64].load(Ordering::Acquire) >> (page % 64) & 1 == 0;
         let mut page = index;
         while page < index + n {
@@ -547,7 +450,9 @@ impl Section {
             if !commit(base + page * PAGE, run * PAGE) {
                 return None;
             }
-            self.mark_committed(page..page + run);
+            for p in page..page + run {
+                self.committed[p / 64].fetch_or(1 << (p % 64), Ordering::AcqRel);
+            }
             page += run;
         }
         Some(base + index * PAGE)
@@ -558,9 +463,6 @@ impl Section {
     /// Commits the pages from `index` on that a view at `base` shows, unless
     /// all of them are ([`lean`]): committed for one view is for all.
     fn commit_shown(&self, index: usize, base: usize, len: usize) -> bool {
-        if self.backing.is_some() {
-            return true;
-        }
         use std::sync::atomic::Ordering;
         let pages = index..(index + len / PAGE).min(self.pages);
         let bit = |p: usize| (&self.committed[p / 64], 1 << (p % 64));
@@ -576,29 +478,11 @@ impl Section {
         if !counted(Call::Commit, || commit(base, len)) {
             return false;
         }
-        self.mark_committed(pages);
+        for p in pages {
+            let (word, bit) = bit(p);
+            word.fetch_or(bit, Ordering::AcqRel);
+        }
         true
-    }
-
-    fn mark_committed(&self, pages: std::ops::Range<usize>) {
-        let mut page = pages.start;
-        let mut fresh = 0;
-        while page < pages.end {
-            let offset = page % 64;
-            let count = (64 - offset).min(pages.end - page);
-            let mask = (u64::MAX >> (64 - count)) << offset;
-            let before = self.committed[page / 64].fetch_or(mask, Ordering::AcqRel);
-            fresh += (mask & !before).count_ones() as usize;
-            page += count;
-        }
-        if fresh != 0 && *BENCHMARK_MEMORY && !on_wine() {
-            let before = SECTION_PAGES_COMMITTED.fetch_add(fresh, Ordering::Relaxed);
-            let total = (before + fresh) * PAGE / MIB;
-            if before * PAGE / MIB / 64 != total / 64 {
-                tracing::info!(target: "victory_hle::memory", section_commit_mib = total,
-                    "title physical pages committed");
-            }
-        }
     }
 }
 
@@ -609,10 +493,6 @@ unsafe impl Sync for Section {}
 
 impl Drop for Section {
     fn drop(&mut self) {
-        if self.backing.is_none() && *BENCHMARK_MEMORY && !on_wine() {
-            let pages = self.committed.iter_mut().map(|word| word.get_mut().count_ones() as usize).sum();
-            SECTION_PAGES_COMMITTED.fetch_sub(pages, Ordering::Relaxed);
-        }
         use windows_sys::Win32::System::Memory::UnmapViewOfFile;
         if let Some(&base) = self.window.get()
             && base != 0
@@ -811,45 +691,45 @@ pub extern "system" fn XMemAllocatePhysicalPages(
     let Some(size) = n.checked_mul(PAGE).filter(|&s| s > 0) else {
         return 0;
     };
-    // The title can map multi-GiB pools at once. Allow large pools to use
-    // temporary data files, up to 8 GiB combined per process.
-    let backed = PAGE_BACKING_DIR.get()
-        .filter(|_| size >= 16 * MIB
-            && size <= MAX_FILE_BACKED_BYTES.saturating_sub(PAGE_BACKING_BYTES.load(Ordering::Relaxed))
-            && !on_wine())
-        .and_then(|dir| {
-            let result = if super::storage::disk_free(dir) >= size as u64 {
-                temporary_backing(dir, size).and_then(|file| Section::new(n, Some(file)))
-            } else {
-                Err(io::Error::other("insufficient free disk space for the title page pool"))
-            };
-            match result {
-                Ok(section) => {
-                    tracing::info!(target: "victory_hle::memory", backing_mib = size / MIB,
-                        total_backing_mib = PAGE_BACKING_BYTES.load(Ordering::Relaxed) / MIB,
-                        "title page pool backed by a temporary file");
-                    Some(section)
-                }
-                Err(error) => {
-                    tracing::warn!(%error, "temporary page backing unavailable, using the Windows pagefile");
-                    None
-                }
-            }
-        });
-    let section = match backed.map_or_else(|| Section::new(n, None), Ok) {
-        Ok(section) => section,
-        Err(error) => {
-            tracing::warn!(n, %error, "XMemAllocatePhysicalPages failed");
-            // SAFETY: checked non-null.
-            unsafe { count.write(0) };
-            return 0;
-        }
+    // A pagefile-backed section of `size` bytes, its pages committed when
+    // first mapped or written (`commit`): the title asks for 6.1
+    // GiB at once, which a busy host often cannot commit (error 1450).
+    // SAFETY: plain section creation.
+    let handle = unsafe {
+        CreateFileMappingW(
+            INVALID_HANDLE_VALUE,
+            std::ptr::null(),
+            // Under Wine a committed section is a sparse file, free until
+            // touched, and committing a reserved one page by page costs a
+            // wineserver request each that scans every range committed so
+            // far: commit it whole there.
+            PAGE_READWRITE | if on_wine() { SEC_COMMIT } else { SEC_RESERVE },
+            (size as u64 >> 32) as u32,
+            size as u32,
+            std::ptr::null(),
+        )
     };
+    if handle.is_null() {
+        let error = std::io::Error::last_os_error();
+        tracing::warn!(n, %error, "XMemAllocatePhysicalPages failed");
+        // SAFETY: checked non-null.
+        unsafe { count.write(0) };
+        return 0;
+    }
     tracing::debug!(
         n,
         flags = format_args!("{flags:#x}"),
         "XMemAllocatePhysicalPages"
     );
+    // For the GPU side's in-place census: only a committed section can be
+    // opened as a host heap.
+    victory_gpu::title_memory_section(handle as usize, size as u64, on_wine());
+    let section = Arc::new(Section {
+        handle,
+        pages: n,
+        window: std::sync::OnceLock::new(),
+        committed: (0..n.div_ceil(64)).map(|_| std::sync::atomic::AtomicU64::new(0)).collect(),
+    });
     let mut table = page_table_mut();
     let first = table.next_page;
     table.next_page += n * FRAMES;
@@ -917,7 +797,7 @@ impl View {
             return None;
         }
         let view = View { at, len };
-        if !slice.section.commit_shown(slice.index, at.Value as usize, len) {
+        if !commit(at.Value as usize, len) {
             tracing::warn!(error = %std::io::Error::last_os_error(), n, "physical pages not committed for a write");
             return None;
         }
@@ -1737,7 +1617,7 @@ const GROUP: usize = 64;
 /// as its pages are mapped, [`Busy`]).
 ///
 /// shortcut: `auto` is not the default. The intro's diner was there in time
-/// with it (one run, textures-d3), but in the dorm, where each call takes 0.3
+/// with it (one run, textures-d3), but in an interior scene, where each call takes 0.3
 /// ms of something that only one at a time gets (until a step of the mission,
 /// after which it takes 0.01), 16 threads map no more pages than one, and the
 /// groups hold the mapping lock: 260 ms a frame against 125 (textures-d4, -d2).
@@ -2932,40 +2812,6 @@ pub(crate) fn module() -> HleModule {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn file_backed_pages_alias_and_delete_their_file() {
-        let directory = tempfile::tempdir().unwrap();
-        assert!(temporary_backing(directory.path(), MAX_FILE_BACKED_BYTES + PAGE).is_err());
-        assert!(std::fs::read_dir(directory.path()).unwrap().next().is_none());
-        let file = temporary_backing(directory.path(), 2 * PAGE).unwrap();
-        let spare = temporary_backing(directory.path(), PAGE).unwrap();
-        let slice = Slice { section: Section::new(2, Some(file)).unwrap(), index: 1 };
-        let mut own = View::map(&slice, 1).unwrap();
-        assert_eq!(own.bytes()[0], 0);
-
-        let title = XMemVirtualAlloc(std::ptr::null_mut(), PAGE, MEM_RESERVE | PAGES_64K,
-            0, PAGE_READWRITE);
-        assert!(!title.is_null());
-        assert!(show(title as usize, PAGE, &slice, true));
-        own.bytes()[0] = 17;
-        // SAFETY: the title view and the section's own window hold the same
-        // read-write page, and this test uses them sequentially.
-        unsafe {
-            assert_eq!(title.cast::<u8>().read(), 17);
-            title.cast::<u8>().write(23);
-            let window = slice.section.window(1, 1).unwrap();
-            assert_eq!((window as *const u8).read(), 23);
-            assert_ne!(UnmapViewOfFile2(GetCurrentProcess(), MEMORY_MAPPED_VIEW_ADDRESS { Value: title },
-                MEM_PRESERVE_PLACEHOLDER), 0);
-            assert_ne!(VirtualFree(title, 0, MEM_RELEASE), 0);
-        }
-        drop(own);
-        drop(slice);
-        assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
-        drop(spare);
-        assert!(std::fs::read_dir(directory.path()).unwrap().next().is_none());
-    }
 
     fn query(address: *const c_void) -> BasicInformation {
         // SAFETY: plain data; zero is a valid value.

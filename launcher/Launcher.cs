@@ -121,8 +121,7 @@ namespace Foxhound
                 foreach (string line in File.ReadAllLines(File_, Encoding.UTF8))
                 {
                     int eq = line.IndexOf('=');
-                    if (eq <= 0) continue;
-                    s.values[line.Substring(0, eq)] = Unescape(line.Substring(eq + 1));
+                    if (eq > 0) s.values[line.Substring(0, eq)] = Unescape(line.Substring(eq + 1));
                 }
             }
             catch (IOException) { }
@@ -447,14 +446,10 @@ namespace Foxhound
         {
             string cardText = card.Gb > 0 ? string.Format("{0}, {1:0.#} GB", card.Name, card.Gb) : "not found";
             return new Opt[] {
-                new Opt("console", "Console profile", false, "auto",
-                    new string[] { "auto", "series-s", "series-x" },
-                    new string[] { "Auto", "Series S (lighter)", "Series X" },
-                    "Pick the title's rendering profile. Auto keeps the original pairing of Series S with 1080p and Series X with 1440p or 4K."),
                 new Opt("resolution", "Resolution", false, "1440",
-                    new string[] { "1080", "1440", "4k" },
-                    new string[] { "1080p", "1440p", "4K" },
-                    "The size of the picture presented to Windows. Series S at 1440p retains its lighter scene and scales the finished picture. DLSS controls the scene resolution separately."),
+                    new string[] { "1080", "1440", "3440", "4k" },
+                    new string[] { "1080p class: Series S profile (lightest)", "1440p: Series X profile (tested)", "3440x1440 ultrawide: Series X profile (one display)", "4K: Series X profile" },
+                    "The console profile the title is told it runs on, and its output size. Series S: the title's own low-resolution scene (1080p output), the lightest on the card's memory; for cards under 12 GB, with DLSS and Frame Generation as on Series X. 1440p on the Series X profile is the tested choice. 3440x1440 ultrawide is the same Series X profile at a wider output, run on one 3440x1440 display with DLSS on. 4K is the profile's stock output (scene 1440p unless DLSS sets it)."),
                 new Opt("dlss", "DLSS", false, "balanced",
                     new string[] { "off", "dlaa", "quality", "balanced", "performance" },
                     new string[] { "Off (the title's own upscaling)", "DLAA (scene at full size)", "Quality (scene at 67%)", "Balanced (scene at 58%)", "Performance (scene at 50%)" },
@@ -478,8 +473,8 @@ namespace Foxhound
                     "The most of the card's memory the layer plans with. Auto: the budget Windows reports. A lower limit leaves memory to other programs and keeps a small card from overflowing into the PC's memory (which is slow). The tested setup uses 11.6 GB at 1440p; under 12 GB choose the Series S profile."),
                 new Opt("textures", "Texture loading", false, "auto",
                     new string[] { "auto", "sharp", "ondemand" },
-                    new string[] { "Auto", "All detail loaded (sharp)", "Detail on demand (less VRAM)" },
-                    "On demand uses tiled resources for eligible textures. Auto uses the standard texture loader, which can retain just the levels requested by the title."),
+                    new string[] { "Auto (all detail)", "All detail loaded (sharp)", "Detail on demand (less VRAM, blurry or missing textures)" },
+                    "All detail loaded: every texture level is put on the card. On demand: levels are loaded as they are needed; less memory, but on a full card textures stay blurry or missing (Series S test at 6 GB, 2026-11-28). Auto: all detail on every card."),
                 new Opt("water", "Water", false, "light",
                     new string[] { "light", "nopatches" },
                     new string[] { "With its light (dark patches can show)", "No dark patches (darker water, faster)" },
@@ -538,16 +533,16 @@ namespace Foxhound
             "VICTORY_PIPELINE_BOOK=1",
         };
 
-        public static bool SeriesS(Store s)
-        {
-            string profile = s.Get("console", "auto");
-            return profile == "series-s" || (profile == "auto" && s.Get("resolution", "1440") == "1080");
-        }
+        // Switches that do not change a shader's translation: left out of the stamp that decides
+        // whether the shaders are gone through again.
+        public static readonly string[] NotOfShaders = {
+            "VICTORY_DLSS", "VICTORY_DLSS_MODE", "VICTORY_DLSS_PRESET", "VICTORY_FRAMEGEN", "VICTORY_STREAMLINE_DIR", "VICTORY_VRAM_BUDGET_MB",
+            "VICTORY_FRAME_INTERVAL_MS", "VICTORY_RECORD", "VICTORY_LOG", "VICTORY_GAME_DIR", "VICTORY_LEVELS_ON_DEMAND", "VICTORY_RIPE_BLOCKS",
+            "VICTORY_AMBIENT", "VICTORY_AMBIENT_AIR", "VICTORY_AMBIENT_SPECULAR", "VICTORY_BVH_BUILDER", "VICTORY_DISPLAY", "VICTORY_LAUNCHER_KEYS", "VICTORY_CONTROLS_FILE",
+            "VICTORY_PLACED_ORDER", "VICTORY_FRAMEGEN_FRAMES", "VICTORY_DATA_DIR", "VICTORY_GAMERTAG", "VICTORY_TEARING", "VICTORY_FSR_FRAMEGEN", "VICTORY_LEAVE_OUT", "VICTORY_HELPER_PRIORITY", "VICTORY_FG_RECT", "VICTORY_FG_BARS_CLEAR", "VICTORY_BCPACK_SAMPLES",
+        };
 
-        public static bool LowVram(Card card)
-        {
-            return card.Gb > 0 && card.Gb < 9 && card.Name.IndexOf("RTX 3070 Ti", StringComparison.OrdinalIgnoreCase) >= 0;
-        }
+        public static bool SeriesS(Store s) { return s.Get("resolution", "1440") == "1080"; }
 
         public static readonly string CaptureDir = Path.Combine(Store.Dir, "captures");
 
@@ -581,14 +576,8 @@ namespace Foxhound
             Dictionary<string, string> env = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             foreach (string kv in Base) { int eq = kv.IndexOf('='); env[kv.Substring(0, eq)] = kv.Substring(eq + 1); }
             string res = s.Get("resolution", "1440");
-            bool seriesS = SeriesS(s);
-            if (res == "1440" && !seriesS) env["VICTORY_NATIVE_1440P"] = "1";
-            else if (seriesS && res != "1080") env["VICTORY_PRESENT_HEIGHT"] = res == "4k" ? "2160" : res;
-            else if (!seriesS && res == "1080")
-            {
-                env["VICTORY_RENDER_1080P"] = "1";
-                env["VICTORY_PRESENT_HEIGHT"] = "1080";
-            }
+            if (res == "3440") env["VICTORY_NATIVE_ULTRAWIDE"] = "1";
+            else if (res == "1440") env["VICTORY_NATIVE_1440P"] = "1";
             string dlss = s.Get("dlss", "balanced");
             if (dlss != "off" && DlssUsable(s, card))
             {
@@ -606,15 +595,8 @@ namespace Foxhound
             double limit;
             if (double.TryParse(s.Get("vram", "auto"), out limit)) env["VICTORY_VRAM_BUDGET_MB"] = ((int)(limit * 1024)).ToString();
             string textures = s.Get("textures", "auto");
-            bool lowVram = LowVram(card);
-            if (lowVram)
-            {
-                env["VICTORY_LOW_VRAM"] = "1";
-                // This decal meshlet kernel consumes all 32 KiB of LDS and
-                // has no working translation on the RTX 3070 Ti's wave32.
-                env["VICTORY_LEAVE_OUT"] += ",6b82bc7d22016cb5";
-            }
-            // On-demand loading can leave first-scene assets missing on small cards. Enable it by request.
+            // (auto was "on demand under 11 GB" until 2026-11-28: on a 6 GB card it left a first scene's textures and
+            // models missing, ~19,600 waiting; off, as the layer's default, they load)
             if (textures == "ondemand") env["VICTORY_LEVELS_ON_DEMAND"] = "1";
             env["VICTORY_AMBIENT"] = s.Get("ambient", "0.8");
             env["VICTORY_DISPLAY"] = s.Get("display", "fullscreen");
@@ -644,9 +626,7 @@ namespace Foxhound
             env["VICTORY_LAUNCHER_KEYS"] = "1";
             if (!File.Exists(ControlSet.FilePath)) new ControlSet().Save();
             env["VICTORY_CONTROLS_FILE"] = ControlSet.FilePath;
-            string cache = CacheDir(s);
-            env["VICTORY_CACHE_DIR"] = cache.Length > 0 ? cache : DefaultCacheDir;
-            if (cache.Length > 0) env["VICTORY_SEED_CACHE"] = DefaultCacheDir;
+            if (CacheDir(s).Length > 0) env["VICTORY_CACHE_DIR"] = CacheDir(s);
             string fps = s.Get("fps", "title");
             if (fps == "40") env["VICTORY_FRAME_INTERVAL_MS"] = "25";
             else if (fps == "60") env["VICTORY_FRAME_INTERVAL_MS"] = "16.667";
@@ -795,7 +775,6 @@ namespace Foxhound
                 if (height > 0 && height < 1440) notes.Add(string.Format("The monitor is {0} x {1}: the 1440p picture is scaled to it.", width, height));
                 else if (height >= 2160) notes.Add("4K monitor, but under 16 GB of card memory: 1440p, scaled to the monitor.");
             }
-            picks.Add(new KeyValuePair<string, string>("console", "auto"));
             picks.Add(new KeyValuePair<string, string>("resolution", res));
             // DLSS: the scene's size. The processor is the limit on the tested PC, so the sharper modes cost little.
             bool usable = Settings.DlssUsable(store, card);
@@ -1085,7 +1064,8 @@ namespace Foxhound
     {
         readonly Label stage, detail;
         readonly ProgressBar bar;
-        public event Action Cancelled;
+        readonly Button skip;
+        public event Action Cancelled, Skipped;
 
         public LoadingForm()
         {
@@ -1109,10 +1089,17 @@ namespace Foxhound
             Button cancel = Theme.Button("Cancel", false);
             cancel.Location = new Point(444, 186); cancel.Width = 90;
             cancel.Click += delegate { if (Cancelled != null) Cancelled(); };
-            Controls.AddRange(new Control[] { head, stage, bar, detail, cancel });
+            skip = Theme.Button("Skip: compile while playing", false);
+            skip.Location = new Point(236, 186); skip.Width = 198;
+            skip.Visible = false;
+            skip.Click += delegate { skip.Enabled = false; if (Skipped != null) Skipped(); };
+            Controls.AddRange(new Control[] { head, stage, bar, detail, skip, cancel });
         }
 
         // done < 0 or total <= 0: no known end (the bar runs to and fro).
+        // The pipelines can be left to the run (it compiles what is missing while playing).
+        public void CanSkip(bool can) { skip.Visible = can; skip.Enabled = can; }
+
         public void Show_(string stageText, string detailText, int done, int total)
         {
             stage.Text = stageText;
@@ -1457,7 +1444,7 @@ namespace Foxhound
         LoadingForm loading;
         MenuForm menu;
         Process game;          // the running title
-        volatile Process tool; // a preparing tool
+        Process tool;          // a preparing tool
         volatile bool cancelled;
         StreamWriter log;
         string logPath = "";
@@ -1749,7 +1736,8 @@ namespace Foxhound
             string console = Settings.SeriesS(store) ? "series-s" : "series-x";
             cancelled = false;
             loading = new LoadingForm();
-            loading.Cancelled += delegate { cancelled = true; EndPreparation(tool); EndProcess(game); };
+            loading.Skipped += delegate { EndProcess(tool); };
+            loading.Cancelled += delegate { cancelled = true; EndProcess(tool); EndProcess(game); };
             loading.Show();
             Hide();
             Thread t = new Thread(delegate() { Prepare(exe, console, env, fetchD3d12); });
@@ -1781,36 +1769,68 @@ namespace Foxhound
                     if (cancelled) { Ui(delegate { BackToLauncher("Cancelled."); }); return; }
                     if (got != 0 || D3d12Check.Missing(here)) { Ui(delegate { BackToLauncher("Microsoft's Direct3D 12 runtime could not be fetched (see get-d3d12.log under Logs)."); }); return; }
                 }
+                Dictionary<string, string> toolEnv = new Dictionary<string, string>(env, StringComparer.OrdinalIgnoreCase);
+                // The tools cannot ask the card as a run does: NVIDIA and Intel cards run waves of
+                // 32 lanes, AMD cards the console's 64.
+                if (!card.Amd) toolEnv["VICTORY_HOST_WAVE"] = "32";
+                FileInfo layer = new FileInfo(Victory);
+                List<string> parts = new List<string>();
+                foreach (KeyValuePair<string, string> p in toolEnv)
+                    if (Array.IndexOf(Settings.NotOfShaders, p.Key.ToUpperInvariant()) < 0) parts.Add(p.Key + "=" + p.Value);
+                parts.Sort(StringComparer.Ordinal);
+                string stamp = layer.Length + " " + layer.LastWriteTimeUtc.Ticks + " " + Path.GetDirectoryName(exe) + " " + string.Join(" ", parts.ToArray());
+                string stampFile = Path.Combine(Store.Dir, "prepared.txt");
+                string before = File.Exists(stampFile) ? File.ReadAllText(stampFile) : "";
                 string prepLog = Path.Combine(Store.LogDir, "prepare.log");
                 File.WriteAllText(prepLog, "");
-                Stage("Checking the cache", "Checking shader and pipeline coverage before launch.", -1, 0);
-                string required;
-                if (!env.TryGetValue("VICTORY_REQUIRE_PREPARED", out required)) env.TryGetValue("VICTORY_LOW_VRAM", out required);
-                string arguments = "prepare \"" + exe + "\" --console " + console + (required == "1" ? "" : " --best-effort");
-                int code = RunTool(arguments, env, prepLog, delegate(string line)
+                DateTime began = DateTime.Now;
+                if (before != stamp)
                 {
-                    if (line == "prepare shaders") Stage("Translating shaders", "This can take a few minutes.", -1, 0);
-                    else if (line == "prepare pipelines") Stage("Compiling pipelines", "The title will start when the required pipelines are ready.", -1, 0);
-                    else if (Regex.IsMatch(line, @"^\d+ shaders in the cache")) Stage("Translating shaders", line, -1, 0);
-                    else
+                    int total = 0;
+                    int.TryParse(store.Get("shader_total", "0"), out total);
+                    // The supported build has 25,758 (before a first pass has counted them here).
+                    if (total == 0) total = 25758;
+                    int last = 0;
+                    Stage("Translating the title's shaders", "Once per version of Foxhound and set of switches: a few minutes.", -1, 0);
+                    int code = RunTool("shaders \"" + Path.GetDirectoryName(exe) + "\"", toolEnv, prepLog, delegate(string line)
                     {
-                        Match m = Regex.Match(line, @"^(\d+) of (\d+), ");
-                        if (m.Success) Stage("Compiling pipelines", line, int.Parse(m.Groups[1].Value), int.Parse(m.Groups[2].Value));
-                    }
-                });
-                if (cancelled) { Ui(delegate { BackToLauncher("Cancelled."); }); return; }
-                if (code != 0)
-                {
-                    string error = Array.Find(File.ReadAllLines(prepLog), delegate(string line) { return line.StartsWith("Error: "); });
-                    Ui(delegate { BackToLauncher((error ?? "Preparation failed.") + " See prepare.log under Logs, then try Play again."); });
-                    return;
+                        Match m = Regex.Match(line, @"^(\d+) shaders in the cache");
+                        if (!m.Success) return;
+                        last = int.Parse(m.Groups[1].Value);
+                        Stage("Translating the title's shaders", string.Format("{0:N0} shaders done, {1:0} s. Once per version of Foxhound and set of switches.", last, (DateTime.Now - began).TotalSeconds), last, total);
+                    });
+                    if (cancelled) { Ui(delegate { BackToLauncher("Cancelled."); }); return; }
+                    if (code != 0) { Ui(delegate { BackToLauncher("The shaders could not be translated (see prepare.log under Logs). Is the game folder right?"); }); return; }
+                    File.WriteAllText(stampFile, stamp);
+                    if (last > 0) { int t = last; Ui(delegate { store.Set("shader_total", t.ToString()); store.Save(); }); }
                 }
+                began = DateTime.Now;
+                Stage("Compiling pipelines", "Those earlier runs asked for. Seconds; much longer after an update of Foxhound or of the graphics driver.", -1, 0);
+                int known = -1;
+                Ui(delegate { if (loading != null) loading.CanSkip(true); });
+                RunTool("warm", toolEnv, prepLog, delegate(string line)
+                {
+                    Match k = Regex.Match(line, @"^(\d+) pipelines known");
+                    if (k.Success) known = int.Parse(k.Groups[1].Value);
+                    Match m = Regex.Match(line, @"^(\d+) of (\d+), ");
+                    if (!m.Success) return;
+                    int done = int.Parse(m.Groups[1].Value), all = int.Parse(m.Groups[2].Value);
+                    double spent = (DateTime.Now - began).TotalSeconds;
+                    double left = done > 0 ? spent * (all - done) / done : 0;
+                    string rest = left >= 90 ? string.Format("about {0:0} minutes left", left / 60) : string.Format("about {0:0} s left", left);
+                    string slow = left >= 600 ? " The graphics driver is compiling them anew (after an update, or the first time from this folder). Skip starts the game now; they are then compiled as scenes need them, with a slow picture at first." : "";
+                    Stage("Compiling pipelines", string.Format("{0:N0} of {1:N0}, {2}.", done, all, rest) + slow, done, all);
+                });
+                Ui(delegate { if (loading != null) loading.CanSkip(false); });
+                if (cancelled) { Ui(delegate { BackToLauncher("Cancelled."); }); return; }
                 if (prepareOnly)
                 {
                     Ui(delegate { if (loading != null) { loading.Close(); loading = null; } Application.Exit(); });
                     return;
                 }
-                Stage("Starting the title", "Preparation complete. F1 opens settings once the game starts.", -1, 0);
+                Stage("Starting the title", known == 0
+                    ? "First run on this PC: every scene compiles its pipelines the first time it is shown. The first scene keeps the loading picture while they are made (up to two minutes); later ones can be slow and miss objects for about a minute. This is remembered; the next start compiles them here, ahead. F1 while playing: settings."
+                    : "The window appears in about half a minute. F1 while playing: settings, restart, quit.", -1, 0);
                 Ui(delegate { Start(exe, console, env); });
             }
             catch (Exception e)
@@ -1855,7 +1875,6 @@ namespace Foxhound
                 lock (gate) { w.WriteLine("> victory.exe " + arguments); }
                 p.Start();
                 tool = p;
-                if (cancelled) EndPreparation(p);
                 p.BeginOutputReadLine(); p.BeginErrorReadLine();
                 p.WaitForExit();
                 tool = null;
@@ -1863,23 +1882,8 @@ namespace Foxhound
             }
         }
 
-        // The preflight owns compiler workers. Stop their whole tree so a
-        // cancelled preparation cannot continue writing to the cache.
-        static void EndPreparation(Process p)
-        {
-            if (p == null) return;
-            try
-            {
-                if (p.HasExited) return;
-                ProcessStartInfo i = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "taskkill.exe"), "/PID " + p.Id + " /T /F");
-                i.UseShellExecute = false;
-                i.CreateNoWindow = true;
-                using (Process kill = Process.Start(i)) { if (kill != null) kill.WaitForExit(5000); }
-            }
-            catch (Exception) { }
-            EndProcess(p);
-        }
-
+        // Ends a tool or the game. The processes `victory warm` starts end by themselves at their
+        // next line once the one that started them is gone.
         static void EndProcess(Process p)
         {
             if (p == null) return;
@@ -2092,7 +2096,7 @@ namespace Foxhound
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             bool first;
-            using (Mutex one = new Mutex(true, "Foxhound3070TiLauncher-7c1e", out first))
+            using (Mutex one = new Mutex(true, "FoxhoundLauncher-7c1e", out first))
             {
                 if (!first)
                 {

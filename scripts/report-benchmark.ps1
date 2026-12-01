@@ -1,4 +1,4 @@
-# Aggregate the VICTORY_BENCHMARK=1 trace for the same frame range in each run.
+# Aggregate VICTORY_BENCHMARK=1 samples by their ending frame number.
 param(
     [Parameter(Mandatory)][string[]]$Log,
     [ValidateRange(0, [long]::MaxValue)][long]$FirstFrame = 0,

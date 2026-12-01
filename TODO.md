@@ -2,17 +2,13 @@
 
 The first target is Series X at 2560 × 1440 output, DLSS Balanced, ray tracing off and frame generation off. On an RTX 3070 Ti 8 GiB with a Ryzen 7 3700X and 32 GiB of RAM, aim for 15–20 real FPS with complete, stable rendering. Keep Series S at 1440p output as a fallback and 1080p as a diagnostic control. Raise quality or target 30 FPS only after the reference sequence passes at the original target.
 
-## What this branch contributes
+## Benchmark instrumentation
 
-- One shader and pipeline preparation path for the launcher, CLI and restart. It can verify locally recorded pipeline recipes, require successful preparation and print counts for translated, restored, compiled, excluded and missing work. The exhaustive local catalog remains available to the warm command.
-- Separate console profile and output size. The Series S compositor has a GPU pixel-readback check with and without the UI overlay.
-- A low-VRAM policy that keeps a budget margin for live allocations, limits speculative staging and buffer lookahead, and prefers free ranges in existing local texture heaps when system commit prevents shared allocations. Temporarily deferred textures stay retryable. The smaller target-settling threshold addresses a reserve that could otherwise stay active after the actual render targets had stabilized.
-- Experimental file-backed title page pools on Windows, with sparse temporary backing and an 8 GiB aggregate cap. This moves some title-page commitment away from the pagefile. It trades against disk I/O, cache space and hard faults. Keep it opt-in until those costs are measured.
-- Per-frame interval, draw, submission, memory and pipeline-miss instrumentation. `scripts/report-benchmark.ps1` summarizes a selected sequence of frames using actual presentation intervals.
+Enable `VICTORY_BENCHMARK=1` for presentation intervals, draw and dispatch counts, submission timing, memory samples, and the first requests that lack a host pipeline. `scripts/report-benchmark.ps1` groups these measurements by the frame number at the end of each sample. Use matched visual markers when choosing ranges.
 
 ## Measurements from the original local prototype
 
-These are single-machine measurements from the prototype on base `7281175`. The branch carrying this document is ported to a newer upstream base and needs the same on-device replay. Values are sanitized. Keep title files, assets, raw captures and derived catalogs outside the repository. [Asset policy](docs/asset-policy.md)
+These are single-machine measurements from the prototype on base `7281175`. The prototype included strict preparation, independent output resolution and several memory-policy experiments. Each experiment needs an isolated before/after replay on current upstream. Keep title files, assets, raw captures and derived catalogs outside the repository. [Asset policy](docs/asset-policy.md)
 
 | Experiment | Observation | Implication |
 | --- | --- | --- |
@@ -33,6 +29,8 @@ These are single-machine measurements from the prototype on base `7281175`. The 
 - [ ] Count unexpected on/off and wrong-material transitions within a shot. Exclude intended cuts, occlusion and fades. Record lag to the first correct coarse mip and to promotion. For motion and exposure defects, record a sequence of frames so a single well-rendered image cannot hide a history error.
 
 ## P1 — Redesign resource admission for the real working set
+
+The separate proposals for heap eviction and promotion, and for pagefile growth estimates, cover parts of this work. Compare them on the same route when evaluating changes to those policies. [Heap eviction and promotion](https://github.com/readmet3xt-lab/foxhound/pull/276) · [Pagefile growth estimates](https://github.com/readmet3xt-lab/foxhound/pull/277)
 
 - [ ] Replace separate estimates that compete for the same headroom with a shared allocation ledger. Track each heap once per segment, with committed size, resident size, in-flight reservations, occupied ranges, largest allocatable range, alignment, idle bytes and retirement fence. Count upload rings, render targets, temporal histories, descriptors, mirrored buffers and textures. Sample Windows commit separately and attribute it to guest sections, runtime mappings, shared GPU heaps, staging, mirrors and readbacks where possible. [DXGI budget fields](https://learn.microsoft.com/en-us/windows/win32/api/dxgi1_4/ns-dxgi1_4-dxgi_query_video_memory_info)
 - [ ] Base demand admission and trim on the current DXGI budget plus Windows commit headroom. Reserve for essential render targets, histories and the next few submissions. Use a high watermark to stop speculative growth and a lower watermark to resume it. Keep emergency capacity for a new scene. Test budget changes while resources are in flight. Failed or cancelled allocations must release their reservations. [D3D12 residency](https://learn.microsoft.com/en-us/windows/win32/direct3d12/residency)

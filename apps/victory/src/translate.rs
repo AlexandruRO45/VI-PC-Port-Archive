@@ -393,8 +393,31 @@ pub fn run(
     Ok(())
 }
 
+/// Skip known texture, media, and metadata packs that cannot contain shader containers.
+fn may_hold_shaders(path: &std::path::Path) -> bool {
+    match path.extension().and_then(|e| e.to_str()) {
+        None => true,
+        Some(ext) => !matches!(
+            ext.to_ascii_lowercase().as_str(),
+            "ttpf"
+                | "png"
+                | "jpg"
+                | "jpeg"
+                | "dds"
+                | "bik"
+                | "bk2"
+                | "wem"
+                | "bnk"
+                | "xml"
+                | "pri"
+                | "config"
+                | "alignmentchunk"
+        ),
+    }
+}
+
 /// Every shader found into the cache runs translate from.
-pub fn precompile(paths: Vec<PathBuf>, jobs: Option<usize>) -> Result<(usize, usize)> {
+pub fn precompile(paths: Vec<PathBuf>, jobs: Option<usize>) -> Result<()> {
     let cfg = victory_core::Config::load()?;
     victory_hle::modules::d3d12x::use_shader_cache(cfg.cache_subdir("shaders")?);
     let paths = crate::default_paths(paths)?;
@@ -406,7 +429,10 @@ pub fn precompile(paths: Vec<PathBuf>, jobs: Option<usize>) -> Result<(usize, us
     let failed = Mutex::new(BTreeMap::<String, (usize, String)>::new());
     for root in &paths {
         for entry in walkdir::WalkDir::new(root).into_iter().filter_map(Result::ok) {
-            if !entry.file_type().is_file() || entry.metadata().map_or(0, |m| m.len()) > MAX_FILE {
+            if !entry.file_type().is_file()
+                || !may_hold_shaders(entry.path())
+                || entry.metadata().map_or(0, |m| m.len()) > MAX_FILE
+            {
                 continue;
             }
             let Ok(data) = std::fs::read(entry.path()) else {
@@ -442,13 +468,16 @@ pub fn precompile(paths: Vec<PathBuf>, jobs: Option<usize>) -> Result<(usize, us
         }
     }
     let failed = failed.into_inner().unwrap_or_else(|e| e.into_inner());
-    let done = done.load(Ordering::Relaxed);
-    let refused = failed.values().map(|f| f.0).sum::<usize>();
-    println!("{done} shaders in the cache, {refused} do not translate, {:.0} s", started.elapsed().as_secs_f64());
+    println!(
+        "{} shaders in the cache, {} do not translate, {:.0} s",
+        done.load(Ordering::Relaxed),
+        failed.values().map(|f| f.0).sum::<usize>(),
+        started.elapsed().as_secs_f64()
+    );
     for (why, (n, hash)) in failed {
         println!("  {n:>5}  {why}  (e.g. {hash})");
     }
-    Ok((done, refused))
+    Ok(())
 }
 
 fn translate(

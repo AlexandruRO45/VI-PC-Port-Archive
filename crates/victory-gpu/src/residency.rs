@@ -6,8 +6,6 @@ use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORY
 const MIB: u64 = 1 << 20;
 const GIB: u64 = 1 << 30;
 static PRESSURED: AtomicBool = AtomicBool::new(false);
-static VIDEO_PRESSURED: AtomicBool = AtomicBool::new(false);
-static PC_TEXTURES_DEFERRED: AtomicBool = AtomicBool::new(false);
 static HEADROOM: AtomicU64 = AtomicU64::new(u64::MAX);
 
 fn memory_status() -> Option<MEMORYSTATUSEX> {
@@ -89,55 +87,7 @@ pub(crate) fn allow_staging_growth(bake: bool) -> bool {
     if now < RETRY_UPLOAD_AT.load(Ordering::Relaxed) {
         return false;
     }
-    has_growth_reserve(sample_commit(now), bake) && (bake || !video_pressured())
-}
-
-pub(crate) fn low_vram() -> bool {
-    static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| crate::switch::on("VICTORY_LOW_VRAM"))
-}
-
-/// Leave space for new render targets and in-flight copies even if there is
-/// reusable space inside texture blocks. DXGI can lower the budget mid-scene.
-pub(crate) fn speculative_video_limit(budget: u64) -> u64 {
-    budget.saturating_sub((budget / 16).clamp(256 * MIB, 512 * MIB))
-}
-
-pub(crate) fn refresh_video(memory: Option<[u64; 4]>) {
-    if low_vram() && let Some([budget, used, ..]) = memory {
-        let previous = video_pressured();
-        let line = speculative_video_limit(budget).saturating_sub(if previous { 128 * MIB } else { 0 });
-        let pressure = used >= line;
-        VIDEO_PRESSURED.store(pressure, Ordering::Relaxed);
-        if pressure != previous {
-            tracing::info!(pressure, local_use_mib = used >> 20, budget_mib = budget >> 20, line_mib = line >> 20,
-                "local memory pressure changed");
-        }
-    }
-}
-
-pub(crate) fn video_pressured() -> bool {
-    VIDEO_PRESSURED.load(Ordering::Relaxed)
-}
-
-fn pc_texture_commit_room(commit: u64) -> bool {
-    // The title can commit several GiB while the first world frame loads.
-    // Shared GPU memory consumes that same system commit budget.
-    commit >= 6 * GIB
-}
-
-pub(crate) fn admit_new_pc_texture() -> bool {
-    if !low_vram() {
-        return true;
-    }
-    let commit = sample_commit(crate::host::coarse_ms());
-    let allowed = pc_texture_commit_room(commit);
-    let was_deferred = PC_TEXTURES_DEFERRED.swap(!allowed, Ordering::Relaxed);
-    if allowed == was_deferred {
-        tracing::info!(deferred = !allowed, available_commit_mib = commit >> 20, reserve_mib = 6 * 1024,
-            "shared texture admission changed");
-    }
-    allowed
+    has_growth_reserve(sample_commit(now), bake)
 }
 
 /// The budgets of a smaller PC: with 32 GiB of RAM or less, or forced with
@@ -172,11 +122,10 @@ fn next_pressure(was: bool, physical: u64, commit: u64) -> bool {
 pub(crate) fn refresh() {
     let Some(status) = memory_status() else { return };
     let (physical, commit) = (status.ullAvailPhys, status.ullAvailPageFile);
-    if crate::switch::on("VICTORY_BENCHMARK") {
+    if crate::asked_for!("VICTORY_BENCHMARK") {
         tracing::info!(target: "victory_gpu::benchmark", frame = crate::frame::current(),
             physical_free_mib = physical >> 20, available_commit_mib = commit >> 20,
-            process_private_commit_mib = crate::host::private_bytes() >> 20,
-            spare_snapshot_mib = crate::shadow::spare_snapshot_bytes() >> 20, "host memory sample");
+            process_private_commit_mib = crate::host::private_bytes() >> 20, "host memory sample");
     }
     HEADROOM.store(physical.min(commit), Ordering::Relaxed);
     let was = pressured();
@@ -268,20 +217,5 @@ mod tests {
         assert_eq!(prefetch_limit(512 << 20, true, false, false, 0), 64 << 20);
         assert_eq!(prefetch_limit(512 << 20, true, true, false, 0), 16 << 20);
         assert_eq!(prefetch_limit(192 << 20, false, false, false, 0), 192 << 20);
-    }
-
-    #[test]
-    fn speculative_vram_reserve_tracks_budget_and_saturates() {
-        assert_eq!(speculative_video_limit(128 * MIB), 0);
-        assert_eq!(speculative_video_limit(4 * GIB), 3840 * MIB);
-        assert_eq!(speculative_video_limit(7042 * MIB) >> 20, 6601);
-        assert_eq!(speculative_video_limit(12 * GIB), 11776 * MIB);
-    }
-
-    #[test]
-    fn shared_textures_leave_commit_for_the_first_world_frame() {
-        assert!(!pc_texture_commit_room(279 * MIB));
-        assert!(!pc_texture_commit_room(6 * GIB - MIB));
-        assert!(pc_texture_commit_room(6 * GIB));
     }
 }

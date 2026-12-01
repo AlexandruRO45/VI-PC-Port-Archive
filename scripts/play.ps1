@@ -13,7 +13,6 @@ param(
     [hashtable]$More = @{}
 )
 $settings = @{
-    VICTORY_PIPELINE_BOOK = '1'
     VICTORY_TEXTURE_NO_WAIT = '1'; VICTORY_RELAY = '2'; VICTORY_WIDE_BACK = '1'; VICTORY_CARD_REHASH_RUNS = '1'
     VICTORY_JOIN_COPIES = '1'; VICTORY_INDIRECT_WINDOW = '1'; VICTORY_RELAY_COPY = '1'; VICTORY_CARD_STEPS = '2'
     VICTORY_INDIRECT_BATCH = '2'; VICTORY_MAP_THREADS = '1'; VICTORY_TITLE_PRIORITIES = '0'; VICTORY_CARD_AWAKE = '1'
@@ -36,12 +35,4 @@ Get-ChildItem Env:VICTORY_* | Where-Object { $_.Name -notin $paths } | ForEach-O
 foreach ($k in $settings.Keys) { Set-Item "Env:$k" $settings[$k] }
 $Exe = (Resolve-Path $Exe).Path
 Push-Location (Join-Path $PSScriptRoot '..')   # victory.toml is looked for here
-try {
-    $required = $env:VICTORY_REQUIRE_PREPARED
-    if ($null -eq $required) { $required = $env:VICTORY_LOW_VRAM }
-    $preparation = @()
-    if ($required -ne '1') { $preparation += '--best-effort' }
-    & $victory prepare $Exe --console series-x @preparation
-    if ($LASTEXITCODE -ne 0) { throw "Preparation failed (exit $LASTEXITCODE)." }
-    & $victory run $Exe --execute
-} finally { Pop-Location }
+try { & $victory run $Exe --execute } finally { Pop-Location }

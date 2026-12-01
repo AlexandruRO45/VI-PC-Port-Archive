@@ -199,54 +199,16 @@ pub fn keys(dir: &Path) -> Vec<String> {
     all
 }
 
-/// Recipes for draws explicitly disabled by the same shader list the runtime uses.
-pub fn explicitly_left_out(dir: &Path, keys: &[String], used: &HashSet<&str>) -> HashSet<String> {
-    let disabled = super::make::leave_out();
-    let mut skipped = HashSet::new();
-    if disabled.is_empty() {
-        return skipped;
-    }
-    walk_pipelines(dir, |n, entry| {
-        let Some(key) = keys.get(n).filter(|key| used.contains(key.as_str())) else { return };
-        let Some((&count, stages)) = entry.get(16..).and_then(|tail| tail.split_first()) else { return };
-        for stage in stages.chunks_exact(33).take(usize::from(count)) {
-            // The runtime's shader ID is the first eight bytes of the stored digest.
-            let hash: String = stage[1..9].iter().map(|b| format!("{b:02x}")).collect();
-            if disabled.contains(&hash) {
-                skipped.insert(key.clone());
-                return;
-            }
-        }
-    });
-    skipped
-}
-
 /// What a driver's cached pipelines depend on besides the title's: the
 /// translator with its settings, and the driver.
-pub fn fingerprint() -> Option<String> {
-    let host = crate::host::host()?;
+pub fn fingerprint() -> String {
     let mut h = blake3::Hasher::new();
-    // The old receipts could include PSOs the driver refused to create.
-    h.update(b"verified-pipeline-v2");
-    h.update(&translation_fingerprint()?);
-    h.update(&host.driver().to_le_bytes());
-    // SAFETY: this is an identity query on the initialized device.
-    let adapter = unsafe { host.device.GetAdapterLuid() };
-    h.update(&adapter.HighPart.to_le_bytes());
-    h.update(&adapter.LowPart.to_le_bytes());
-    let runner = std::env::current_exe().ok()?;
-    h.update(runner.as_os_str().as_encoded_bytes());
-    h.update(include_bytes!("host.rs"));
-    h.update(include_bytes!("library.rs"));
-    h.update(include_bytes!("../root.rs"));
+    h.update(&crate::shader_cache::translation());
+    if let Some(host) = crate::host::host() {
+        h.update(&host.driver().to_le_bytes());
+    }
     h.update(&super::samplers::order());
-    Some(h.finalize().to_hex()[..16].to_owned())
-}
-
-/// A preflight uses the same translator settings as the device it will run on.
-pub fn translation_fingerprint() -> Option<[u8; 32]> {
-    crate::host::host()?;
-    Some(crate::shader_cache::translation())
+    h.finalize().to_hex()[..16].to_owned()
 }
 
 /// The translations of earlier runs are in `dir` (the pipeline library is

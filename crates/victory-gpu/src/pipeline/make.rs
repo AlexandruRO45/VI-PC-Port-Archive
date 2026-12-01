@@ -42,7 +42,7 @@ pub(crate) struct Pending {
     /// whether a draw or dispatch has requested it yet.
     key: String,
     used: AtomicBool,
-    /// First missed use while queued and first missed use after failure.
+    /// Which missing-pipeline states have already been reported for this pipeline.
     reported_misses: AtomicU8,
     /// A pass over the screen ([`GraphicsState::screen_pass`]) or a confirmed
     /// opening-scene / bake producer that must never sit behind cold RT shaders.
@@ -68,7 +68,7 @@ const ACTIVATE_RAYS: crate::ambient::Name = crate::ambient::Name { len: 28, fnv:
 /// the decal heap's defragmentation (02384a60fda6f2d0), translatable for
 /// 32-lane hosts through host waves that meet by spinning, took 11.85 ms of
 /// the card a frame in the first gameplay area (timing run, 2026-11-26).
-pub(super) fn leave_out() -> &'static [String] {
+fn leave_out() -> &'static [String] {
     static HASHES: OnceLock<Vec<String>> = OnceLock::new();
     HASHES.get_or_init(|| {
         std::env::var("VICTORY_LEAVE_OUT")
@@ -182,11 +182,12 @@ impl Pending {
     }
 }
 
-/// Why a pipeline has no host pipeline: left out on purpose
+/// Why a pipeline has no host pipeline (diagnostics): left out on purpose
 /// ([`left_out`]), its shaders that do not translate, else "refused" or
 /// "being made"; `None` if it has one. (A pipeline left out is never made:
 /// it was counted as "being made" in every frame, some 630 indirect
 /// ray-tracing resolves a frame in gameplay, while no pipeline was queued.)
+#[cfg(feature = "diagnostics")]
 pub(crate) fn missing(p: &Pending) -> Option<String> {
     if let Some(why) = p.left_out {
         return Some(format!("left out on purpose: {why}"));
@@ -194,19 +195,21 @@ pub(crate) fn missing(p: &Pending) -> Option<String> {
     match p.made.get() {
         Some(Some(_)) => None,
         None => Some("being made".into()),
-        Some(None) => {
-            let failed: Vec<String> = p
-                .shaders
-                .iter()
-                .filter(|s| matches!(s.translated.get(), Some(None)))
-                .map(|s| format!("{} {}", s.stage, s.hash))
-                .collect();
-            Some(if failed.is_empty() {
-                format!("refused {:?}", p.shaders)
-            } else {
-                failed.join(" + ")
-            })
-        }
+        Some(None) => Some(failure_reason(p)),
+    }
+}
+
+fn failure_reason(p: &Pending) -> String {
+    let failed: Vec<String> = p
+        .shaders
+        .iter()
+        .filter(|s| matches!(s.translated.get(), Some(None)))
+        .map(|s| format!("{} {}", s.stage, s.hash))
+        .collect();
+    if failed.is_empty() {
+        format!("refused {:?}", p.shaders)
+    } else {
+        failed.join(" + ")
     }
 }
 
@@ -311,11 +314,14 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
     }
     let made = p.made.get();
     let host = made.and_then(Option::as_ref);
-    if host.is_none() && crate::switch::on("VICTORY_BENCHMARK") {
-        let miss = if made.is_some() { 2 } else { 1 };
-        if p.reported_misses.fetch_or(miss, Ordering::Relaxed) & miss == 0
-            && let Some(reason) = missing(p)
-        {
+    if host.is_none()
+        && crate::asked_for!("VICTORY_BENCHMARK")
+        && tracing::enabled!(target: "victory_gpu::benchmark", tracing::Level::INFO)
+    {
+        let failed = made.is_some();
+        let flag = if failed { 2 } else { 1 };
+        if p.reported_misses.fetch_or(flag, Ordering::Relaxed) & flag == 0 {
+            let reason = if failed { failure_reason(p) } else { "being made".into() };
             tracing::info!(target: "victory_gpu::benchmark", frame = crate::frame::current(),
                 pipeline = p.key(), %reason, "requested draw or dispatch lacked a host pipeline");
         }
