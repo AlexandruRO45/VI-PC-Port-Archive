@@ -2,9 +2,10 @@
 //! (host slots 0-3) and from Sony pads on raw HID (DualShock 4, DualSense,
 //! DualSense Edge: [`hid`], in the slots XInput leaves free;
 //! `VICTORY_HID_PADS=0`: XInput only); while none is connected, the keyboard
-//! drives one stand-in gamepad (`FALLBACK_BUTTONS`). The keyboard is a device
-//! of its own too. A poll thread turns host state into readings (a new one
-//! per change) and runs device callbacks on connect and disconnect.
+//! drives one stand-in gamepad (`FALLBACK_BUTTONS`). The title sees the
+//! keyboard as a device of its own only when asked ([`keyboard_device`]). A
+//! poll thread turns host state into readings (a new one per change) and
+//! runs device callbacks on connect and disconnect.
 #![allow(non_snake_case)]
 // Title code calls these through the objects, passing pointers the real API
 // would trust.
@@ -350,6 +351,20 @@ fn one_pad() -> bool {
     std::env::var_os("VICTORY_ONE_PAD").is_none_or(|v| v != "0")
 }
 
+/// Whether the title also sees the keyboard as a device of its own (off by
+/// default; `VICTORY_KEYBOARD_DEVICE=1` shows it, as before). The keys
+/// drive the stand-in pad either way, so the keyboard and mouse controls
+/// ([`Controls`]) work without it. With the keyboard shown, the title can
+/// take its own keyboard controls when it reads a key, with a controller in
+/// hand too: any key while the window is in front counts, Alt, Tab and the
+/// Windows key included. In a run with a controller, the right trigger
+/// stopped accelerating the car; with only pads shown it has not happened
+/// since. VIctory-NVIDIA shows the title pads only too, unless its mouse
+/// and keyboard mode is on (`pads_only`, cb696070).
+fn keyboard_device() -> bool {
+    std::env::var_os("VICTORY_KEYBOARD_DEVICE").is_some_and(|v| v == "1")
+}
+
 #[repr(C)]
 struct Table<const N: usize>([*const (); N]);
 // SAFETY: function addresses only.
@@ -548,6 +563,8 @@ pub struct Hub {
     source: Mutex<Box<dyn Source>>,
     /// The title sees one pad ([`one_pad`]).
     one_pad: bool,
+    /// The title sees the keyboard as a device ([`keyboard_device`]).
+    keyboard: bool,
     state: Mutex<State>,
     /// A device callback returned.
     returned: Condvar,
@@ -571,7 +588,7 @@ fn now() -> u64 {
 }
 
 impl Hub {
-    fn new(source: Box<dyn Source>, one_pad: bool) -> &'static Hub {
+    fn new(source: Box<dyn Source>, one_pad: bool, keyboard: bool) -> &'static Hub {
         let hub = Box::into_raw(Box::new(Hub {
             object: Object {
                 vtable: &INPUT,
@@ -580,6 +597,7 @@ impl Hub {
             devices: std::array::from_fn(Device::new),
             source: Mutex::new(source),
             one_pad,
+            keyboard,
             state: Mutex::new(State {
                 slots: Default::default(),
                 callbacks: Vec::new(),
@@ -600,7 +618,7 @@ impl Hub {
 
     /// A hub over the host's input, polled from now on.
     fn start(source: Box<dyn Source>) -> &'static Hub {
-        let hub = Hub::new(source, one_pad());
+        let hub = Hub::new(source, one_pad(), keyboard_device());
         hub.poll();
         std::thread::spawn(move || {
             loop {
@@ -623,7 +641,8 @@ impl Hub {
             let pads: [_; PADS] = std::array::from_fn(|slot| source.pad(slot));
             (pads, source.keys(), source.mouse(&c))
         };
-        let events = self.state().poll(&self.devices, self.one_pad, pads, keys, &mouse, &c);
+        let events =
+            self.state().poll(&self.devices, self.one_pad, self.keyboard, pads, keys, &mouse, &c);
         self.deliver(events);
     }
 
@@ -663,10 +682,12 @@ impl Hub {
 }
 
 impl State {
+    #[allow(clippy::too_many_arguments)]
     fn poll(
         &mut self,
         devices: &[Device; DEVICES],
         one_pad: bool,
+        keyboard: bool,
         pads: [Option<PadState>; PADS],
         keys: Vec<KeyState>,
         mouse: &Mouse,
@@ -677,7 +698,7 @@ impl State {
         if one_pad {
             let pad = pads.into_iter().flatten().fold(fallback_with(&keys, mouse, c), merged);
             self.update(devices, FALLBACK, Some(Value::Pad(pad)), now, &mut events);
-            self.update(devices, KEYBOARD, Some(Value::Keys(keys)), now, &mut events);
+            self.update(devices, KEYBOARD, keyboard.then_some(Value::Keys(keys)), now, &mut events);
             return events;
         }
         let any_pad = pads.iter().any(Option::is_some);
@@ -686,7 +707,7 @@ impl State {
         }
         let fallback = (!any_pad).then(|| Value::Pad(fallback_with(&keys, mouse, c)));
         self.update(devices, FALLBACK, fallback, now, &mut events);
-        self.update(devices, KEYBOARD, Some(Value::Keys(keys)), now, &mut events);
+        self.update(devices, KEYBOARD, keyboard.then_some(Value::Keys(keys)), now, &mut events);
         events
     }
 
@@ -1701,8 +1722,12 @@ mod tests {
     }
 
     fn fake_with(one_pad: bool) -> (&'static Hub, Arc<Mutex<FakeHost>>) {
+        fake_hub(one_pad, false)
+    }
+
+    fn fake_hub(one_pad: bool, keyboard: bool) -> (&'static Hub, Arc<Mutex<FakeHost>>) {
         let host = Arc::new(Mutex::new(FakeHost::default()));
-        let hub = Hub::new(Box::new(Fake(Arc::clone(&host))), one_pad);
+        let hub = Hub::new(Box::new(Fake(Arc::clone(&host))), one_pad, keyboard);
         hub.poll();
         (hub, host)
     }
@@ -1931,7 +1956,7 @@ mod tests {
 
     #[test]
     fn keys_feed_the_keyboard_and_the_stand_in_pad() {
-        let (hub, host) = fake();
+        let (hub, host) = fake_hub(false, true);
         let log = Log::default();
         register(hub, KEYBOARD_KIND, 2, &log);
         assert_eq!(*log.lock().unwrap(), [(KEYBOARD, STATUS_CONNECTED, 0)]);
@@ -1963,6 +1988,24 @@ mod tests {
         release(r);
         // A keyboard reading is no gamepad reading.
         assert_eq!(current(hub, GAMEPAD_KIND, KEYBOARD), Err(READING_NOT_FOUND));
+    }
+
+    #[test]
+    fn without_the_keyboard_device_keys_still_feed_the_stand_in_pad() {
+        for one_pad in [false, true] {
+            let (hub, host) = fake_with(one_pad);
+            let log = Log::default();
+            register(hub, KEYBOARD_KIND, 2, &log);
+            assert!(log.lock().unwrap().is_empty(), "no keyboard is connected");
+            host.lock().unwrap().keys = vec![key(b'W'), key(b'C')];
+            hub.poll();
+            assert!(current(hub, KEYBOARD_KIND, KEYBOARD).is_err());
+            assert!(log.lock().unwrap().is_empty(), "keys connect no keyboard");
+            let r = current(hub, GAMEPAD_KIND, FALLBACK).unwrap();
+            let p = pad(r);
+            assert_eq!((p.left_y, p.right_trigger), (1.0, 1.0));
+            release(r);
+        }
     }
 
     #[test]
