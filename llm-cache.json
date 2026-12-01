@@ -1245,20 +1245,6 @@
       "test_tier": 2,
       "testing_hint": "Run the new dred_tests unit tests, then force a device removal with XCL_DRED set to 1 and to pagefault. Check that the VA 0 log line and the breadcrumb and page-fault status lines match the DRED device state."
     },
-    "3120:e5fac00fa06b24e4b789a1e41865a87b558e481a": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "seeded_used_path re-copies whenever the Series S file is empty and the shared one has entries, so 'starts once' may not hold; the test asser",
-        "std::fs::copy overwrites the Series S file with no lock, and seeding runs from several call sites, so a concurrent writer could race with it",
-        "The gfx test uses read, shader_entry, Added and Writer, and the diff is truncated before that test ends, so its body could not be checked."
-      ],
-      "test_tier": 1,
-      "testing_hint": "Run the two new unit tests, then start a Series S profile against a shared-only cache and confirm the -lockhart manifests are seeded once and Series X is unaffected. Check that an empty Series S manifest is not re-copied"
-    },
     "3128:ee2abf2e43745434a3996cfe70e1ab188bf8e696": {
       "gpu_targets": [
         "nvidia",

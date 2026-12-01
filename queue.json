@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T14:46:58Z",
+  "generated_at": "2026-12-01T14:48:31Z",
   "counts": {
     "total_open_scanned": 948,
-    "gate_passing_candidates": 503,
-    "needing_tests": 167,
+    "gate_passing_candidates": 502,
+    "needing_tests": 166,
     "ready_to_merge": 43,
-    "llm_cached": 167,
-    "llm_calls_this_run": 1
+    "llm_cached": 166,
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -453,7 +453,7 @@
       "author": "ArtuArtaza",
       "base": "main",
       "head_sha": "4dd1796fb2d15d7cf1163326327e696e6662ce08",
-      "updated_at": "2026-12-01T13:37:14Z",
+      "updated_at": "2026-12-01T14:46:28Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -466,7 +466,7 @@
         "area:recompiler"
       ],
       "safe_checks": 1,
-      "not_yet_checks": 1,
+      "not_yet_checks": 2,
       "checked_by": [
         "Chrysana"
       ],
@@ -3198,39 +3198,6 @@
         "Diff and summary are truncated mid-sentence (batch-end description and indirect_guard.rs header), so the full behavior cannot be verified fr",
         "CPU-written job blocks are read by a GPU pass; ordering and lifetime across list resubmission rely on retire_batches/allocator_reset, which ",
         "Performance figures are cited from another runtime and are not measured here; no local benchmark is included."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3120,
-      "title": "Shaders: a Series S cache starts from the manifests both profiles shared",
-      "url": "https://github.com/xcl-dev/xcl/pull/3120",
-      "author": "Raul-Paiva",
-      "base": "main",
-      "head_sha": "e5fac00fa06b24e4b789a1e41865a87b558e481a",
-      "updated_at": "2026-12-01T12:36:56Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:d3d12",
-        "area:docs-ci",
-        "area:shaders"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the two new unit tests, then start a Series S profile against a shared-only cache and confirm the -lockhart manifests are seeded once and Series X is unaffected. Check that an empty Series S manifest is not re-copied",
-      "red_flags": [
-        "seeded_used_path re-copies whenever the Series S file is empty and the shared one has entries, so 'starts once' may not hold; the test asser",
-        "std::fs::copy overwrites the Series S file with no lock, and seeding runs from several call sites, so a concurrent writer could race with it",
-        "The gfx test uses read, shader_entry, Added and Writer, and the diff is truncated before that test ends, so its body could not be checked."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
