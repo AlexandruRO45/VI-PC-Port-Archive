@@ -83,8 +83,13 @@ def root_srv_blob(*, two_srvs=False, param2_type=3):
     return b"DXBC" + bytes(16) + struct.pack("<III", 1, 36 + len(part), 1) + struct.pack("<I", 36) + part
 
 
-def make_program(*, two_srvs=False):
-    """Build gfx1013 compute ISA loading from 1 or 2 64-bit root SRV pointers via global_load_dword."""
+def make_program(*, two_srvs=False, uav_imm=0x10):
+    """Build gfx1013 compute ISA loading from 1 or 2 64-bit root SRV pointers via global_load_dword.
+
+    `uav_imm` is the descriptor-table byte the output UAV descriptor is loaded from: 0x10 for
+    the plain layout (the second 16-byte record), 0x20 for the 32-byte records layout the C++
+    compiler requires (`unaligned descriptor table entry` below 32).
+    """
     # With 3 root constants (s4-s6), 1 table (s7), and 1 or 2 root SRVs (s[8:9], optional s[10:11]):
     # user SGPR count is 10 (1 root SRV) or 12 (2 root SRVs), followed by TGID_X, TGID_Y, TGID_Z.
     gx = 12 if two_srvs else 10
@@ -94,7 +99,7 @@ def make_program(*, two_srvs=False):
     code = b"".join([
         encode_sop1(0x03, 16, 7),                                # s_mov_b32 s16, s7
         encode_sop1(0x03, 17, 0x80),                             # s_mov_b32 s17, 0
-        encode_smem(0x02, 20, 16, imm=0x10),                     # s_load_dwordx4 s[20:23], s[16:17], 0x10
+        encode_smem(0x02, 20, 16, imm=uav_imm),                  # s_load_dwordx4 s[20:23], s[16:17], uav_imm
         encode_sopp(0x0c, 0xc07f),                               # s_waitcnt lgkmcnt(0)
         encode_vop3a(0x143, 3, 256 + 1, 0x80 + 2, 256 + 0),      # v_mad_u32_u24 v3, v1, 2, v0
         encode_vop3a(0x143, 3, 256 + 2, 0x80 + 6, 256 + 3),      # v_mad_u32_u24 v3, v2, 6, v3
@@ -135,14 +140,14 @@ def reference(*, two_srvs=False, offset0=0, offset1=0, shift1=32, swap_srvs=Fals
     return out
 
 
-def setup_case(directory, *, two_srvs=False, param2_type=3, adapter="warp"):
+def setup_case(directory, *, two_srvs=False, param2_type=3, adapter="warp", uav_imm=0x10):
     cache, env = prepare(directory)
     env.update(X2W_D3D12_LIST_NOOP="1", X2W_D3D12_DEBUG="1")
     if adapter == "hardware":
         env["X2W_TEST_DISPATCH_HARDWARE"] = "1"
     (directory / "compute_root").write_bytes(root_srv_blob(two_srvs=two_srvs, param2_type=param2_type))
     env["X2W_TEST_COMPUTE_ROOT"] = str(directory / "compute_root")
-    code, rsrc2 = make_program(two_srvs=two_srvs)
+    code, rsrc2 = make_program(two_srvs=two_srvs, uav_imm=uav_imm)
     (directory / "program").write_bytes(code)
     (directory / "data").write_bytes(DATA)
     (directory / "state").write_bytes(state_a(GROUP, rsrc2))

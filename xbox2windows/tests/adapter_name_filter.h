@@ -8,11 +8,22 @@
 // Hardware fixtures match XBOX2WINDOWS_ADAPTER against the DXGI description.
 class AdapterNameFilter {
 public:
-    bool read()
+    static constexpr char overlong_message[] = "XBOX2WINDOWS_ADAPTER is longer than 127 characters\n";
+    static constexpr char no_match_prefix[] = "No D3D12 hardware adapter matches XBOX2WINDOWS_ADAPTER=";
+
+    // The CRT-free wave fixture uses these accessors with its own output and comparison routines.
+    bool read_name()
     {
         length = GetEnvironmentVariableW(L"XBOX2WINDOWS_ADAPTER", name, static_cast<DWORD>(std::size(name)));
-        if (length < std::size(name)) return true;
-        std::fputs("XBOX2WINDOWS_ADAPTER is longer than 127 characters\n", stderr);
+        return length < std::size(name);
+    }
+
+    const wchar_t* value() const { return length ? name : L""; }
+
+    bool read()
+    {
+        if (read_name()) return true;
+        std::fputs(overlong_message, stderr);
         return false;
     }
 
@@ -27,7 +38,7 @@ public:
     int no_match() const
     {
         if (!length) return 77;
-        std::fprintf(stderr, "No D3D12 hardware adapter matches XBOX2WINDOWS_ADAPTER=%ls\n", name);
+        std::fprintf(stderr, "%s%ls\n", no_match_prefix, name);
         return 4;
     }
 

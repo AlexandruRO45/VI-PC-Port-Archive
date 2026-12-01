@@ -69,7 +69,7 @@ def run(*instructions, exec_known=True, kind=None, group=None):
 # and the fixed buffer word that was already handled before uniformity propagation.
 ACCEPTED = [
     ('unsigned conversion', ('v_cvt_u32_f32_e32 v7, s2',),
-     ['v7 = uint(max(F(s2), 0.0));']),
+     ['v7 = uint(max(F(s2), 0.0f));']),
     ('signed conversion', ('v_cvt_i32_f32_e32 v7, s2',),
      ['v7 = uint(int(F(s2)));']),
     ('fixed buffer word', ('v_cvt_i32_f32_e32 v7, s3',),
@@ -79,26 +79,26 @@ ACCEPTED = [
     # The unsigned-division reciprocal estimate, the shape that reaches the read in compiled shaders.
     ('division reciprocal chain', ('v_cvt_f32_u32_e32 v7, s2', 'v_rcp_f32_e32 v7, v7',
                                    'v_mul_f32_e32 v7, 0x4f7ffffe, v7', 'v_cvt_u32_f32_e32 v7, v7'),
-     ['v7 = U(float(s2));', 'v7 = U(1.0 / F(v7));', 'v7 = U(F(0x4f7ffffeu) * F(v7));',
-      'v7 = uint(max(F(v7), 0.0));']),
+     ['v7 = U(float(s2));', 'v7 = U(1.0f / F(v7));', 'v7 = U(F(0x4f7ffffeu) * F(v7));',
+      'v7 = uint(max(F(v7), 0.0f));']),
     ('byte conversion', ('v_cvt_f32_ubyte0_e32 v7, s2',),
      ['v7 = U(float(s2 & 255));']),
     ('multiply', ('v_mul_f32_e64 v7, s2, 2.0',),
-     ['v7 = U(F(s2) * 2.0);']),
+     ['v7 = U(F(s2) * 2.0f);']),
     ('clamped multiply', ('v_mul_f32_e64 v7, s2, 2.0 clamp',),
-     ['v7 = U(saturate(F(s2) * 2.0));']),
+     ['v7 = U(saturate(F(s2) * 2.0f));']),
     ('scaled multiply', ('v_mul_f32_e64 v7, s2, 2.0 mul:2',),
-     ['v7 = U((F(s2) * 2.0) * 2.0);']),
+     ['v7 = U((F(s2) * 2.0f) * 2.0f);']),
     ('negated scalar source', ('v_mul_f32_e64 v7, -s2, 2.0',),
-     ['v7 = U((-F(s2)) * 2.0);']),
+     ['v7 = U((-F(s2)) * 2.0f);']),
     ('absolute scalar source', ('v_mul_f32_e64 v7, |s2|, 2.0',),
-     ['v7 = U(abs(F(s2)) * 2.0);']),
+     ['v7 = U(abs(F(s2)) * 2.0f);']),
     ('fused multiply-add', ('v_fma_f32 v7, s2, 2.0, 1.0',),
-     ['v7 = U(F(s2) * 2.0 + 1.0);']),
+     ['v7 = U(F(s2) * 2.0f + 1.0f);']),
     ('literal multiply-add', ('v_fmaak_f32 v7, s2, 2.0, 0x3f800000',),
-     ['v7 = U(F(s2) * 2.0 + F(0x3f800000u));']),
+     ['v7 = U(F(s2) * 2.0f + F(0x3f800000u));']),
     ('reciprocal', ('v_rcp_f32_e32 v7, s2',),
-     ['v7 = U(1.0 / F(s2));']),
+     ['v7 = U(1.0f / F(s2));']),
     ('base-2 logarithm', ('v_log_f32_e32 v7, s2',),
      ['v7 = U(log2(F(s2)));']),
     ('clamped log2 of abs scalar', ('v_log_f32_e64 v7, |s2| clamp',),
@@ -106,20 +106,20 @@ ACCEPTED = [
     ('ceiling', ('v_ceil_f32_e32 v7, s2',),
      ['v7 = U(ceil(F(s2)));']),
     ('scaled ceiling of negated scalar', ('v_ceil_f32_e64 v7, -s2 mul:2',),
-     ['v7 = U((ceil((-F(s2)))) * 2.0);']),
+     ['v7 = U((ceil((-F(s2)))) * 2.0f);']),
     ('log2 then ceil chain', ('v_log_f32_e32 v7, s2', 'v_ceil_f32_e32 v7, v7'),
      ['v7 = U(log2(F(s2)));', 'v7 = U(ceil(F(v7)));']),
     # The clamp to [0, 0.5] of a scalar, as compiled shaders write it.
     ('median of three', ('v_med3_f32 v7, s2, 0, 0.5',),
-     ['v7 = U(med3_32(F(s2), F(0x00000000u), 0.5));']),
+     ['v7 = U(med3_32(F(s2), F(0x00000000u), 0.5f));']),
     ('median of three scalar sources', ('v_med3_f32 v7, s2, -s3, |s2| clamp',),
      ['v7 = U(saturate(med3_32(F(s2), (-F(s3)), abs(F(s2)))));']),
     ('move', ('v_mov_b32_e32 v7, s2',), ['v7 = s2;']),
     ('literal move', ('v_mov_b32_e32 v7, 0x1234',), ['v7 = 0x00001234u;']),
     ('chain with an in-place write', ('v_mul_f32_e64 v7, s2, 2.0', 'v_cvt_u32_f32_e32 v7, v7'),
-     ['v7 = U(F(s2) * 2.0);', 'v7 = uint(max(F(v7), 0.0));']),
+     ['v7 = U(F(s2) * 2.0f);', 'v7 = uint(max(F(v7), 0.0f));']),
     ('cross-register chain', (MOVE, 'v_mul_f32_e64 v8, v7, 2.0'),
-     ['v7 = s2;', 'v8 = U(F(v7) * 2.0);'], 8),
+     ['v7 = s2;', 'v8 = U(F(v7) * 2.0f);'], 8),
 ]
 for label, instructions, lines, *source in ACCEPTED:
     reg = source[0] if source else 7
@@ -203,7 +203,7 @@ for label, instructions in (('branch after read', (MOVE, READ, 's_branch label_0
     got = run(*instructions)
     check(f'{label} accepted', got[:2] == ['v7 = s2;', 's9 = v7;'], repr(got))
 got = run('v_cvt_f32_u32_e32 v7, s3', 'v_rcp_f32_e32 v7, v7', READ, 's_cbranch_scc0 label_0010', 's_endpgm')
-check('chain in the entry block accepted', got[:3] == ['v7 = U(float(s3));', 'v7 = U(1.0 / F(v7));', 's9 = v7;'],
+check('chain in the entry block accepted', got[:3] == ['v7 = U(float(s3));', 'v7 = U(1.0f / F(v7));', 's9 = v7;'],
       repr(got))
 # Past the entry block the read recomputes the definition instead of copying the VGPR
 # (tests/startup_gfx2hlsl_readfirstlane_recompute_check.py covers that rule).

@@ -156,6 +156,70 @@ try:
 finally:
     G.UNIFORM_LOADS = original
 
+# Under a narrowed EXEC the load is still recomputed when every path into it proves the wave's EXEC nonempty: the
+# fallthrough of s_cbranch_execz, the taken edge of s_cbranch_execnz, or the entry mask through a scalar branch taken
+# before the narrowing, with no EXEC write after. The first active lane then loaded the same words as the reload.
+CMPX = 'v_cmpx_gt_u32_e32 s2, v0'
+NONEMPTY_ACCEPTED = [
+    ('scalar offset load on the s_cbranch_execz fallthrough',
+     (CMPX, 's_cbranch_execz label_0014', SCALAR, 'buffer_load_dword v7, off, s[4:7], s3', READ, 's_endpgm'), 'ulc_7'),
+    ('address expression on the s_cbranch_execz fallthrough',
+     (CMPX, 's_cbranch_execz label_0018', SCALAR, 'v_mov_b32_e32 v6, s3', 'buffer_load_dword v7, v6, s[4:7], 0 offen',
+      READ, 's_endpgm'), 'ul10_7'),
+    ('load on the s_cbranch_execnz taken edge',
+     (CMPX, 's_cbranch_execnz label_000c', 's_endpgm', SCALAR, 'buffer_load_dword v7, off, s[4:7], s3', READ,
+      's_endpgm'), 'ul10_7'),
+    ('entry EXEC through a scalar branch taken before the narrowing',
+     ('s_cbranch_scc0 label_000c', NARROW, 's_endpgm', SCALAR, 'buffer_load_dword v7, off, s[4:7], s3', READ,
+      's_endpgm'), 'ul10_7'),
+]
+for label, instructions, temp in NONEMPTY_ACCEPTED:
+    got = run(*instructions)
+    check(f'{label} accepted', isinstance(got, list) and 's9 = %s;' % temp in got, repr(got))
+got = run(CMPX, 's_cbranch_execz label_0018', SCALAR, 'v_mov_b32_e32 v6, s3', 'buffer_load_format_x v7, v6, s[4:7], 0 idxen',
+          READ, 's_endpgm', descriptor_proven=True)
+check('formatted index load on the s_cbranch_execz fallthrough accepted', isinstance(got, list) and 's9 = ul10_7;' in got,
+      repr(got))
+
+NONEMPTY_REFUSED = [
+    # Negative control: a per-lane address loads a different word in each lane.
+    ('lane-varying address on the s_cbranch_execz fallthrough',
+     (CMPX, 's_cbranch_execz label_0010', 'buffer_load_dword v7, v0, s[4:7], 0 offen', READ, 's_endpgm')),
+    ('EXEC narrowed after the s_cbranch_execz fallthrough',
+     (CMPX, 's_cbranch_execz label_0018', NARROW, SCALAR, LOAD, READ, 's_endpgm')),
+    # The taken edge (EXEC empty) joins the fallthrough before the load.
+    ('load where the s_cbranch_execz taken edge joins',
+     (CMPX, 's_cbranch_execz label_000c', 's_nop 0', SCALAR, 'buffer_load_dword v7, off, s[4:7], s3', READ, 's_endpgm')),
+    ('EXEC narrowed between load and read on the fallthrough',
+     (CMPX, 's_cbranch_execz label_0018', SCALAR, 'buffer_load_dword v7, off, s[4:7], s3', NARROW, READ, 's_endpgm')),
+    # The fallthrough path into the join narrows EXEC with no s_cbranch_execz after it.
+    ('join with a narrowed path not proven nonempty',
+     ('s_cbranch_scc0 label_0008', NARROW, SCALAR, 'buffer_load_dword v7, off, s[4:7], s3', READ, 's_endpgm')),
+    ('back edge from a block that narrows EXEC',
+     (CMPX, 's_cbranch_execz label_0020', SCALAR, 'buffer_load_dword v7, off, s[4:7], s3', READ,
+      'v_cmpx_gt_u32_e32 s9, v0', 's_cmp_lt_u32 s9, 64', 's_cbranch_scc1 label_0008', 's_endpgm')),
+    # A lane the address copy skipped holds an older word, and the expression ended with the scalar's rewrite.
+    ('stale address copy on the s_cbranch_execz fallthrough',
+     (CMPX, 's_cbranch_execz label_001c', SCALAR, 'v_mov_b32_e32 v6, s3', 's_mov_b32 s3, 0',
+      'buffer_load_dword v7, v6, s[4:7], 0 offen', READ, 's_endpgm')),
+    ('loop head between load and read on the fallthrough',
+     (CMPX, 's_cbranch_execz label_001c', SCALAR, 'buffer_load_dword v7, off, s[4:7], s3', 's_nop 0', READ,
+      's_cbranch_scc0 label_0010', 's_endpgm')),
+]
+for label, instructions in NONEMPTY_REFUSED:
+    got = run(*instructions)
+    check(f'{label} refused', got == REFUSAL, repr(got))
+
+# Without the nonempty-EXEC proof the accepted programs refuse again.
+original_nonempty = G.Stage.nonempty_exec_loads
+G.Stage.nonempty_exec_loads = lambda self: set()
+try:
+    for label, instructions, _ in NONEMPTY_ACCEPTED:
+        got = run(*instructions)
+        check(f'control: {label} refused without the nonempty proof', got == REFUSAL, repr(got))
+finally:
+    G.Stage.nonempty_exec_loads = original_nonempty
+
 IMG_LOAD = 'image_load v7, [v2, v3], s[16:23] dmask:0x1 dim:SQ_RSRC_IMG_2D'
 IMG_COORDS = ('v_mov_b32_e32 v2, s3', 'v_mov_b32_e32 v3, 1')
 IMG_ACCEPTED = [

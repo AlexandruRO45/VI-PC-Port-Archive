@@ -31,6 +31,7 @@
 using Microsoft::WRL::ComPtr;
 extern "C" __declspec(dllimport) HRESULT WINAPI D3D12XboxCreateDevice(IUnknown*, const void*, REFIID, void**);
 extern "C" __declspec(dllimport) void x2w_d3d12_render_target_stats(unsigned* binds, unsigned* unresolved);
+extern "C" __declspec(dllimport) std::size_t x2w_d3d12_census_report(char*, std::size_t);
 
 namespace {
 using Word = std::uint64_t;
@@ -178,7 +179,8 @@ bool check_count(const char* name, unsigned& before, unsigned expected_added)
 
 int main(int argc, char** argv)
 {
-    if (argc != 2) return 2;
+    const bool census = argc == 3 && std::strcmp(argv[2], "census") == 0;
+    if (argc != 2 && !census) return 2;
     ComPtr<IDXGIFactory6> factory;
     if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) return 3;
     ComPtr<IDXGIAdapter> adapter;
@@ -345,6 +347,28 @@ int main(int argc, char** argv)
     const D3D12_CPU_DESCRIPTOR_HANDLE handle_d{static_cast<SIZE_T>(dsv_cpu + 4 * dsv_stride)};
     clear_dsv(list, handle_d, D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL, 0.5f, 0x5a, 0, nullptr);
     if (!check_count("7 mapped depth/stencil clear", seen, 0)) return 22;
+
+    if (census) {
+        invoke(list, 12, 3, 1);
+        for (unsigned i = 0; i < 5; ++i) invoke(list, 52, rtv_cpu, arg(rtv_clear.Color));
+        if (!ok(invoke(probe.queue, 32))) return 24;
+        invoke(list, 13, 3, 1);
+        for (unsigned i = 1; i <= 125; ++i) {
+            const float colour[] = {i / 128.0f, 0, 0, 0};
+            invoke(list, 52, rtv_cpu, arg(colour));
+        }
+        invoke(list, 52, rtv_cpu, arg(rtv_clear.Color));
+        std::array<char, 32768> report{};
+        if (x2w_d3d12_census_report(report.data(), report.size()) >= report.size() ||
+            !std::strstr(report.data(), "key=0000000000000000 reason=no_pipeline_bound calls=2 first_seen_frame=0") ||
+            !std::strstr(report.data(), "clear census: total 134; shapes 128 (overflow calls 1)") ||
+            !std::strstr(report.data(), "clear dsv fmt=40 dim=3 size_log2=1x1x0 value_bits=3f400000,00000000,00000001,00000000") ||
+            !std::strstr(report.data(), "clear rtv fmt=28 dim=3 size_log2=0x0x0 value_bits=00000000,00000000,00000000,00000000 calls=6 first_seen_frame=0") ||
+            !std::strstr(report.data(), "value_bits=3c000000,00000000,00000000,00000000 calls=1 first_seen_frame=1")) {
+            std::fputs(report.data(), stderr);
+            return 25;
+        }
+    }
 
     // Close and submit
     invoke(list, 9);

@@ -243,17 +243,61 @@ impl<'a> Emitter<'a> {
                 // Snapshot all words before replacing any overlapping destination SGPR.
                 let raw = matches!(res, Res::Raw(..));
                 let nm = if is_uav { "ubuf" } else { "sbuf" };
-                let dynamic = if soff != 0x7d { format!(" + {}", ssrc_name(soff)?) } else { String::new() };
                 let t = self.tmp;
                 self.tmp += 1;
-                self.line(&format!("uint t{t} = {:#x}u{dynamic};", crate::rdna2::low_word(ins.aux.imm)));
-                for k in 0..n {
-                    let load = if raw {
-                        format!("raw_{nm}{slot}.Load(t{t} + {}u)", 4 * k)
+                if raw {
+                    let dynamic = if soff != 0x7d { format!(" + {}", ssrc_name(soff)?) } else { String::new() };
+                    self.line(&format!("uint t{t} = {:#x}u{dynamic};", crate::rdna2::low_word(ins.aux.imm)));
+                    for k in 0..n {
+                        self.line(&format!("uint t{t}_{k} = raw_{nm}{slot}.Load(t{t} + {}u);", 4 * k));
+                    }
+                } else {
+                    let words = self.sbuf_words((is_uav, slot)).max(1);
+                    let stride = words * 4;
+                    if soff == 0x7d {
+                        let base_off = crate::rdna2::low_word(ins.aux.imm);
+                        for k in 0..n {
+                            let off = base_off.wrapping_add(4 * k);
+                            let e = off / stride;
+                            let w = (off % stride) >> 2;
+                            self.line(&format!("uint t{t}_{k} = {nm}{slot}[{e}u].w[{w}u];"));
+                        }
+                    } else if words.is_power_of_two() {
+                        let so = ssrc_name(soff)?;
+                        self.line(&format!("uint t{t} = ({:#x}u + {so}) >> 2;", crate::rdna2::low_word(ins.aux.imm)));
+                        for k in 0..n {
+                            let wi = if k == 0 { format!("t{t}") } else { format!("(t{t} + {k}u)") };
+                            let load = if words == 1 {
+                                format!("{nm}{slot}[{wi}].w[0]")
+                            } else {
+                                let sh = words.trailing_zeros();
+                                let mask = words - 1;
+                                format!("{nm}{slot}[{wi} >> {sh}u].w[{wi} & {mask:#x}u]")
+                            };
+                            self.line(&format!("uint t{t}_{k} = {load};"));
+                        }
+                    } else if n > 1 {
+                        let so = ssrc_name(soff)?;
+                        self.line(&format!("uint t{t} = {:#x}u + {so};", crate::rdna2::low_word(ins.aux.imm)));
+                        self.line(&format!("uint t{t}e = t{t} / {stride}u, t{t}w = (t{t} - t{t}e * {stride}u) >> 2;"));
+                        for k in 0..n {
+                            if k == 0 {
+                                self.line(&format!("uint t{t}_0 = {nm}{slot}[t{t}e].w[t{t}w];"));
+                            } else if k < words {
+                                self.line(&format!(
+                                    "uint t{t}w{k} = t{t}w + {k}u; bool t{t}c{k} = t{t}w{k} >= {words}u; uint t{t}_{k} = {nm}{slot}[t{t}e + uint(t{t}c{k})].w[select(t{t}c{k}, t{t}w{k} - {words}u, t{t}w{k})];"
+                                ));
+                            } else {
+                                self.line(&format!("uint t{t}_{k} = tb_sbw_{nm}{slot}(t{t} + {}u);", 4 * k));
+                            }
+                        }
                     } else {
-                        format!("tb_sbw_{nm}{slot}(t{t} + {}u)", 4 * k)
-                    };
-                    self.line(&format!("uint t{t}_{k} = {load};"));
+                        let so = ssrc_name(soff)?;
+                        self.line(&format!(
+                            "uint t{t}_0 = tb_sbw_{nm}{slot}({:#x}u + {so});",
+                            crate::rdna2::low_word(ins.aux.imm)
+                        ));
+                    }
                 }
                 for k in 0..n {
                     let dst = sreg_opnd(base + u8::try_from(k).expect("a register offset under 256"));
@@ -303,7 +347,14 @@ impl<'a> Emitter<'a> {
     ) -> Result<(), String> {
         let t = self.tmp;
         self.tmp += 1;
-        self.line(&format!("uint t{t} = ({address}) & ~3u;"));
+        // Inactive vector lanes can retain stale non-address values in their address
+        // VGPR; mask their offset and guard the load before `wv` filters writeback so
+        // unbounds-checked root SRVs (such as `tb_bvh_heap`) cannot fault.
+        if scalar {
+            self.line(&format!("uint t{t} = ({address}) & ~3u;"));
+        } else {
+            self.line(&format!("uint t{t} = (exec_lo & 1u) ? (({address}) & ~3u) : 0u;"));
+        }
         let words: Vec<String> = match self.res.get(&idx).and_then(|v| v.first()).copied() {
             // Read-only raw views are title scenes: the address is an offset in
             // the console-format buffer.
@@ -322,8 +373,19 @@ impl<'a> Emitter<'a> {
             other => return Err(format!("load through a buffer address resolved to {other:?}")),
         };
         // Read every word before writing: the address may be a destination.
-        for (k, word) in words.iter().enumerate() {
-            self.line(&format!("uint t{t}_{k} = {word};"));
+        if scalar {
+            for (k, word) in words.iter().enumerate() {
+                self.line(&format!("uint t{t}_{k} = {word};"));
+            }
+        } else {
+            for k in 0..words.len() {
+                self.line(&format!("uint t{t}_{k} = 0u;"));
+            }
+            self.line("[branch] if (exec_lo & 1u) {");
+            for (k, word) in words.iter().enumerate() {
+                self.line(&format!("    t{t}_{k} = {word};"));
+            }
+            self.line("}");
         }
         for k in 0..n {
             let target = dst(k);

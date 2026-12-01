@@ -31,6 +31,7 @@
 using Microsoft::WRL::ComPtr;
 extern "C" __declspec(dllimport) HRESULT WINAPI D3D12XboxCreateDevice(IUnknown*, const void*, REFIID, void**);
 extern "C" __declspec(dllimport) void x2w_d3d12_render_target_stats(unsigned* binds, unsigned* unresolved);
+extern "C" __declspec(dllimport) std::size_t x2w_d3d12_census_report(char*, std::size_t);
 
 namespace {
 using Word = std::uint64_t;
@@ -245,6 +246,14 @@ int main(int argc, char** argv)
     if (!check_count("5 clear through a CPU handle holding no view", seen, 1)) return 14;
     invoke(list, 53, gpu_start, plain_cpu, arg(a.Get()), 0, 0, 0);
     if (!check_count("6 clear with no values", seen, 1)) return 15;
+    std::array<char, 4096> report{};
+    x2w_d3d12_census_report(report.data(), report.size());
+    if (!std::strstr(report.data(), "clear census: total 3; shapes 3 (overflow calls 0)") ||
+        !std::strstr(report.data(), "clear uav_uint fmt=42 dim=3 size_log2=0x0x0 value_bits=12345678,12345678,12345678,12345678") ||
+        !std::strstr(report.data(), "clear uav_float fmt=41 dim=3 size_log2=0x0x0 value_bits=3fc00000,3fc00000,3fc00000,3fc00000")) {
+        std::fputs(report.data(), stderr);
+        return 21;
+    }
 
     const D3D12_DISCARD_REGION region{1, &whole, 0, 1};
     invoke(list, 55, arg(e.Get()), 0);

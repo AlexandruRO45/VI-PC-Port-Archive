@@ -52,6 +52,25 @@ inline bool native_buffer_store_view(const ComputeViewBinding &binding, D3D12_UN
         view.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
         return true;
     }
+    if (binding.kind == ComputeViewKind::raw_buffer_uav && view.Format == DXGI_FORMAT_UNKNOWN &&
+        view.Buffer.Flags == D3D12_BUFFER_UAV_FLAG_NONE && view.Buffer.StructureByteStride) {
+        const UINT64 stride = view.Buffer.StructureByteStride;
+        if (stride < 4 || stride % 4 || stride > D3D12_REQ_MULTI_ELEMENT_STRUCTURE_SIZE_IN_BYTES ||
+            view.Buffer.FirstElement > UINT64_MAX / stride ||
+            UINT64(view.Buffer.NumElements) > UINT64_MAX / stride) return false;
+        const UINT64 offset = view.Buffer.FirstElement * stride;
+        const UINT64 bytes = UINT64(view.Buffer.NumElements) * stride;
+        if (!bytes || offset > resource_bytes || bytes > resource_bytes - offset ||
+            offset % D3D12_RAW_UAV_SRV_BYTE_ALIGNMENT || bytes % 4 ||
+            bytes / 4 > (UINT64(1) << D3D12_REQ_BUFFER_RESOURCE_TEXEL_COUNT_2_TO_EXP)) return false;
+        view.Format = DXGI_FORMAT_R32_TYPELESS;
+        view.Buffer.FirstElement = offset / 4;
+        view.Buffer.NumElements = UINT(bytes / 4);
+        view.Buffer.StructureByteStride = 0;
+        view.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
+        view.Buffer.CounterOffsetInBytes = 0;
+        return true;
+    }
     if (view.Buffer.StructureByteStride) return false;
     UINT stride = binding.required_bytes;
     if (binding.kind == ComputeViewKind::raw_buffer_uav || binding.kind == ComputeViewKind::root_buffer_uav) {

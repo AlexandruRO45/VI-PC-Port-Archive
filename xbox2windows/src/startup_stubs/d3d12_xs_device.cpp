@@ -12,11 +12,14 @@
 // object in rdx (desktop: object first); those slots accept either order.
 #define X2W_TRAP_MODULE "d3d12_xs.dll"
 #define X2W_TRAP_MODULE_ID 7
+#include "startup_stubs/indexed_resource_list.h"
+#include "startup_stubs/indirect_cross_list_copy.h"
 #include "startup_stubs/trap.h"
 #include "x2w_build_rev.h"
 #include "xmem_page_batch.h"
 #include "startup_stubs/commit_state.h"
 #include "startup_stubs/local_log.h"
+#include "startup_stubs/agility_sdk.h"
 #include "startup_stubs/logical_view_table.h"
 #include "startup_stubs/manifest_retry.h"
 #include "startup_stubs/list_compute_root.h"
@@ -43,6 +46,7 @@
 #include "startup_stubs/bc7_4k_s.h"
 #include "startup_stubs/bc64_chain.h"
 #include "startup_stubs/address_texture.h"
+#include "startup_stubs/diagnostic_span.h"
 #include "startup_stubs/list_upload_pages.h"
 #include "startup_stubs/resource_budget.h"
 #include "startup_stubs/upload_reservation.h"
@@ -57,11 +61,13 @@
 #include "startup_stubs/memory_srv_census.h"
 #include "startup_stubs/memory_srv_as.h"
 #include "startup_stubs/per_reason_refusal_census.h"
+#include "startup_stubs/clear_census.h"
 #include "startup_stubs/buffer_format_word3.h"
 #include "startup_stubs/memory_srv_buffer.h"
 #include "startup_stubs/single_element_srv.h"
 #include "startup_stubs/view_dimension.h"
 #include "startup_stubs/list_copy.h"
+#include "startup_stubs/d3d12_dred_report.h"
 #include "startup_stubs/d3d12_teardown.h"
 #include "startup_stubs/rect_indirect_args.h"
 #include "startup_stubs/split_indirect_dispatch.h"
@@ -69,6 +75,7 @@
 
 #include "startup_stubs/slice_footprints.h"
 #include "startup_stubs/present_signature_sampler.h"
+#include "startup_stubs/presenter_fence_win.h"
 #include "startup_stubs/present_planes.h"
 #include "startup_stubs/plane_compositor.h"
 #include "startup_stubs/window_plane_capacity.h"
@@ -77,6 +84,7 @@
 #include "command_list_slot_names.h"
 #include "command_signature_filter.h"
 #include "console_plane_size.h"
+#include "descriptor_heap_match.h"
 #include "descriptor_heap_type.h"
 #include "small_texture_4k.h"
 #include "null_binding_cause.h"
@@ -114,9 +122,11 @@
 #include <cstring>
 #include <memory>
 #include <new>
+#include <map>
 #include <mutex>
 #include <string>
 #include <string_view>
+#include "startup_stubs/unique_recording_holds.h"
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -132,8 +142,7 @@ namespace {
 
 using u64 = std::uint64_t;
 constexpr int slot_count = 512;
-// Refused slot 70 calls, "token" texture nulls (memory_srv_census.h), and indirect refusal censuses
-// per (pipeline key, reason) (per_reason_refusal_census.h), printed with the five-second report.
+// Render diagnostics printed with the five-second report.
 x2w_startup::MemorySrvCensus memory_srv_census;
 x2w_startup::TokenNullCensus token_null_census;
 x2w_startup::MemorySrvWrites memory_srv_writes;
@@ -142,6 +151,16 @@ x2w_startup::PerReasonRefusalCensus indirect_other_refusal_census{"indirect-othe
 // Graphics-pipeline, compute-pipeline and placeholder-signature refusals, by pipeline key.
 // Acceptance is unchanged; this census only names the cause.
 x2w_startup::PerReasonRefusalCensus indirect_pipeline_refusal_census{"indirect-pipeline"};
+x2w_startup::PerReasonRefusalCensus direct_draw_refusal_census{"direct-draw"};
+x2w_startup::ClearCensus clear_census;
+
+template <class Emit>
+void report_draw_and_clear_censuses(Emit emit, bool only_if_changed)
+{
+    if (only_if_changed || direct_draw_refusal_census.total())
+        direct_draw_refusal_census.report(emit, only_if_changed);
+    clear_census.report(emit, only_if_changed);
+}
 
 enum Kind : int {
     device_kind, queue_kind, fence_kind, allocator_kind, list_kind, descriptor_heap_kind, root_signature_kind,
@@ -162,6 +181,7 @@ const char* const kind_names[kind_count] = {
 // vtable pointer is sized per kind (64 KiB for command lists).
 struct Wrapper;
 struct RootParameter;
+struct NativeMesh86Bindings;
 enum class IndirectCommand { none, dispatch, draw, draw_indexed, dispatch_mesh };
 struct IndirectGraphicsPipeline {
     ID3D12RootSignature* root{};
@@ -175,6 +195,28 @@ struct IndirectGraphicsPipeline {
     const std::vector<RootParameter>* guest_root_params{};
     UINT cached_srv_root = UINT_MAX;
     UINT constant_guest = UINT_MAX; // Single MS b0 mapped from this guest root under a deferred signature.
+    // Slot 86 heap-buffer profile: the resource-heap slots [first, first + count) the desktop stages may index
+    // (mesh86_cache.inl), and the type they read every slot as ('f', 'u' or 'i'). A count of 0 means the root
+    // indexes no heap.
+    UINT cached_heap_first = 0, cached_heap_count = 0;
+    char cached_heap_class = 0;
+    x2w_startup::ComPtr<ID3D12RootSignature> texture_map_root;
+    ID3D12RootSignature* texture_map_guest_root = nullptr;
+    UINT texture_map_parameter = UINT_MAX;
+    std::shared_ptr<const NativeMesh86Bindings> native_mesh86;
+};
+// One slot of a slot 86 heap-buffer window as written to its private heap: a null resource is a typed null view.
+struct Mesh86HeapEntry {
+    ID3D12Resource* resource = nullptr;
+    D3D12_SHADER_RESOURCE_VIEW_DESC view{};
+    bool operator==(const Mesh86HeapEntry& other) const
+    {
+        return resource == other.resource && view.Format == other.view.Format &&
+               view.ViewDimension == other.view.ViewDimension &&
+               view.Shader4ComponentMapping == other.view.Shader4ComponentMapping &&
+               view.Buffer.FirstElement == other.view.Buffer.FirstElement &&
+               view.Buffer.NumElements == other.view.Buffer.NumElements;
+    }
 };
 
 // Why a resource is outside the retire class (X2W_D3D12_RELEASE_RETIRED), decided at creation, and why it left it later.
@@ -200,8 +242,11 @@ struct alignas(16) WrapperOwn {
     ID3D12Resource* list_scratch;    // Current recording's rectangle-list argument scratch, owned by its desktop allocator.
     UploadChunkMask upload_chunks;    // Ring and snapshot chunks referenced by this recording, including while closed.
     bool list_close_failed; // Desktop Reset repeats a failed Close result indefinitely.
+    HRESULT list_close_hr; // The failure reported when a submission skips this recording.
+    bool list_close_skip_logged;
     bool unplaced_srv_backing;  // Resource: synthetic backing for an address-only buffer SRV.
     bool exact_copy;            // Resource: synthetic backing that starts at the view address.
+    bool desktop_buffer_record; // Generic buffer record is removed on final Release.
     bool tiled_address_srv; // Resource backed by 4 KiB tiled guest memory for translated draws.
     bool retire_when_idle;  // Resource: in the retire class (X2W_D3D12_RELEASE_RETIRED); cleared by any other use. Plain
                             // accesses: a race needs the guest to use a resource across its own final Release.
@@ -217,6 +262,8 @@ struct alignas(16) WrapperOwn {
     bool retire_has_written_gen;     // Whether written_textures()[title_memory].generation was snapshotted at Release.
     u64 retire_written_gen;          // Snapshotted written_textures() generation for stale-entry cleanup.
     volatile LONG64 output_trace_recording;
+    u64 direct_mesh_trace_recording;
+    bool direct_mesh_trace_submitted;
     bool list_ready;  // CommandList (render mode): closed with recorded work, not yet submitted
     bool compute_pipeline;   // PipelineState: a desktop compute pipeline
     bool builder_pipeline;   // PipelineState: slot 62 created it for XboxBvhBuilder.dll (X2W_COMPUTE_BUILDER_GATE)
@@ -272,6 +319,10 @@ struct DescriptorRange {
     // the console heap was larger than the driver accepts and the stand-in emulated the remainder.
     std::uint64_t desktop_descriptors;
     std::uint64_t tail_cpu; // CPU-only heap for view records outside the shader-visible prefix.
+    // CPU-only copy of the shader-visible prefix (0 for a CPU-only heap). Desktop D3D12 reads copy sources and
+    // ClearUnorderedAccessView CPU handles only from CPU-only heaps; a console title may copy out of a visible heap.
+    // Every write the shim makes into the prefix goes to the mirror first and is copied from there (#3558).
+    std::uint64_t mirror;
 };
 SRWLOCK descriptor_lock = SRWLOCK_INIT;
 std::vector<DescriptorRange> descriptor_ranges;
@@ -288,9 +339,10 @@ struct RootParameter;
 void request_slot57_mesh(Wrapper* pipeline, const std::vector<RootParameter>* bound_root);
 std::uint64_t accepted_view_heap_descriptors(ID3D12Device* device, UINT node_mask);
 
-std::uint64_t desktop_cpu_handle(std::uint64_t handle, UINT* contiguous = nullptr, UINT* available = nullptr)
+std::uint64_t desktop_cpu_handle(std::uint64_t handle, UINT* contiguous = nullptr, UINT* available = nullptr,
+                                 std::uint64_t* mirror = nullptr)
 {
-    std::uint64_t result = handle;
+    std::uint64_t result = handle, mirrored = 0;
     UINT room = UINT_MAX, remaining = UINT_MAX;
     bool past_end = false;
     AcquireSRWLockShared(&descriptor_lock);
@@ -310,6 +362,7 @@ std::uint64_t desktop_cpu_handle(std::uint64_t handle, UINT* contiguous = nullpt
             room = static_cast<UINT>(limit - index);
         } else {
             result = r.desktop + index * r.desktop_stride + offset % r.title_stride;
+            if (r.mirror) mirrored = r.mirror + index * r.desktop_stride + offset % r.title_stride;
             room = static_cast<UINT>(r.desktop_descriptors - index);
         }
         past_end = false;
@@ -317,6 +370,8 @@ std::uint64_t desktop_cpu_handle(std::uint64_t handle, UINT* contiguous = nullpt
     }
     ReleaseSRWLockShared(&descriptor_lock);
     if (past_end) { result = 0; room = 0; }
+    if (!result) mirrored = 0;
+    if (mirror) *mirror = mirrored;
     if (contiguous) *contiguous = room;
     if (available) *available = result ? remaining : 0;
     return result;
@@ -375,6 +430,27 @@ std::uint64_t accepted_view_heap_descriptors(ID3D12Device* device, UINT node_mas
     return cached;
 }
 
+// X2W_D3D12_NO_VISIBLE_HEAP_MIRROR=1 (negative control): title view and sampler heaps get no CPU-only mirror, so
+// copies out of a shader-visible range read the visible heap as before #3558.
+bool visible_heap_mirror_enabled()
+{
+    static const bool on = !x2w_local::env_on("X2W_D3D12_NO_VISIBLE_HEAP_MIRROR");
+    return on;
+}
+
+// Writes one descriptor with write(handle). A visible descriptor with a mirror is written to the mirror and then
+// copied to the visible heap, which reads only the CPU-only mirror.
+template <class Write>
+void write_descriptor(ID3D12Device* device, u64 desktop, u64 mirror, D3D12_DESCRIPTOR_HEAP_TYPE type, Write write)
+{
+    if (!mirror) {
+        write(desktop);
+        return;
+    }
+    write(mirror);
+    device->CopyDescriptorsSimple(1, {static_cast<SIZE_T>(desktop)}, {static_cast<SIZE_T>(mirror)}, type);
+}
+
 UINT title_descriptor_stride(u64 handle, UINT desktop_stride)
 {
     AcquireSRWLockShared(&descriptor_lock);
@@ -420,6 +496,7 @@ void log(const char* format, ...)
     if (n > static_cast<int>(sizeof(line)) - 3) n = sizeof(line) - 3;
     line[n++] = '\r';
     line[n++] = '\n';
+    x2w_local::time_anchor();  // X2W_LOG_TIME=1
     x2w_trap::write_all(GetStdHandle(STD_ERROR_HANDLE), line, static_cast<DWORD>(n));
     x2w_trap::append_log(line, static_cast<DWORD>(n), false);
 }
@@ -552,13 +629,240 @@ ID3D12Device* removal_device;
 LONG removal_reported, debug_lines;
 SRWLOCK debug_lock = SRWLOCK_INIT;
 
+// X2W_D3D12_DRED=1: device removed extended data is forced on before the desktop device is created, and the
+// breadcrumbs and page fault allocations are logged once with the DEVICE REMOVED line
+// (src/startup_stubs/d3d12_dred_report.h). DRED needs no SDK layers DLL.
+bool dred_on;
+
+void enable_dred()
+{
+    ID3D12DeviceRemovedExtendedDataSettings1* settings1 = nullptr;
+    ID3D12DeviceRemovedExtendedDataSettings* settings = nullptr;
+    HRESULT hr = D3D12GetDebugInterface(IID_PPV_ARGS(&settings1));
+    if (SUCCEEDED(hr)) settings = settings1;
+    else hr = D3D12GetDebugInterface(IID_PPV_ARGS(&settings));
+    if (FAILED(hr) || !settings) {
+        log("x2w-d3d12 DRED unavailable 0x%08lx", static_cast<unsigned long>(hr));
+        return;
+    }
+    settings->SetAutoBreadcrumbsEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
+    settings->SetPageFaultEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
+    if (settings1) settings1->SetBreadcrumbContextEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
+    settings->Release();
+    dred_on = true;
+    log("x2w-d3d12 DRED enabled%s", settings1 ? " with breadcrumb contexts" : "");
+}
+
+// X2W_D3D12_DRED=1: a short stable debug name on each desktop queue and command list the stand-in creates, so the
+// breadcrumb nodes name them, and one "x2w-d3d12-dred name" line with the desktop pointer (the first 256 names).
+void dred_set_name(ID3D12Object* object, const void* pointer, const char* name)
+{
+    wchar_t wide[64];
+    std::size_t n = 0;
+    for (; name[n] && n + 1 < sizeof(wide) / sizeof(wide[0]); ++n) wide[n] = static_cast<wchar_t>(name[n]);
+    wide[n] = 0;
+    object->SetName(wide);
+    static LONG lines;
+    const LONG line = InterlockedIncrement(&lines);
+    if (line <= 256) log("x2w-d3d12-dred name \"%s\" %p", name, pointer);
+    else if (line == 257) log("x2w-d3d12-dred name: later names are not logged");
+}
+
+// "x2w direct queue 0", "x2w compute queue 2": the type and a count over all queues.
+void dred_name_queue(ID3D12CommandQueue* queue, D3D12_COMMAND_LIST_TYPE type)
+{
+    if (!dred_on || !queue) return;
+    static LONG queues;
+    char name[48];
+    std::snprintf(name, sizeof(name), "x2w %s queue %ld", x2w_startup::dred_list_type_word(type),
+                  InterlockedIncrement(&queues) - 1);
+    dred_set_name(queue, queue, name);
+}
+
+// X2W_D3D12_DRED=1: a CPU copy of the dred_marker texts per desktop list (the first 512 of a recording, for at most
+// 4096 lists): the recording since the last Reset or creation, and a copy of it at each submission (the last 8 per
+// list), so the report names the marker recorded before the first op that did not complete when breadcrumb contexts
+// are missing, even after the list was reset and recorded again while the GPU still ran an older submission (the
+// stand-in swaps in an idle desktop allocator instead of waiting). dred_journal_lock is a leaf: nothing is taken or
+// called under it but the map and its strings. dred_marker runs with draw_lock held on the translated paths and
+// without it elsewhere, queue_execute copies under draw_lock and allocator_lock, list_reset resets after
+// allocator_lock is released, and log_dred copies a journal out before its lines are logged.
+SRWLOCK dred_journal_lock = SRWLOCK_INIT;
+
+struct DredJournal {
+    std::vector<std::string> recording;               // since the last Reset
+    std::vector<std::vector<std::string>> submitted;  // the last 8 submitted recordings, oldest first
+};
+
+std::unordered_map<const ID3D12GraphicsCommandList*, DredJournal>& dred_journals()
+{
+    // Never destroyed: a removal reported while the process exits still reads it.
+    static auto* const journals = new std::unordered_map<const ID3D12GraphicsCommandList*, DredJournal>;
+    return *journals;
+}
+
+void dred_journal_add(const ID3D12GraphicsCommandList* list, const wchar_t* text)
+{
+    char narrow[x2w_startup::dred_marker_chars];
+    std::size_t n = 0;
+    for (; text[n] && n + 1 < sizeof(narrow); ++n) narrow[n] = static_cast<char>(text[n]);
+    narrow[n] = 0;
+    bool full = false;
+    AcquireSRWLockExclusive(&dred_journal_lock);
+    try {
+        auto& journals = dred_journals();
+        auto found = journals.find(list);
+        if (found == journals.end() && journals.size() < 4096) found = journals.emplace(list, DredJournal{}).first;
+        if (found == journals.end()) full = true;
+        else if (found->second.recording.size() < 512) found->second.recording.emplace_back(narrow, n);
+    } catch (...) {
+        // Out of memory: this marker has no CPU copy; the journal keeps its ranks only up to here.
+    }
+    ReleaseSRWLockExclusive(&dred_journal_lock);
+    static LONG full_logged;
+    if (full && !InterlockedExchange(&full_logged, 1)) log("x2w-d3d12-dred marker journal: 4096 lists, later lists keep none");
+}
+
+// A new list object (creation, replacement): its journal and submitted copies are dropped.
+void dred_journal_clear(const ID3D12GraphicsCommandList* list)
+{
+    if (!dred_on || !list) return;
+    AcquireSRWLockExclusive(&dred_journal_lock);
+    dred_journals().erase(list);
+    ReleaseSRWLockExclusive(&dred_journal_lock);
+}
+
+// A new recording (Reset) or a replaced list: the recording starts empty, the submitted copies stay, since older
+// submissions can still be in the breadcrumbs.
+void dred_journal_reset(const ID3D12GraphicsCommandList* list)
+{
+    if (!dred_on || !list) return;
+    AcquireSRWLockExclusive(&dred_journal_lock);
+    const auto found = dred_journals().find(list);
+    if (found != dred_journals().end()) found->second.recording.clear();
+    ReleaseSRWLockExclusive(&dred_journal_lock);
+}
+
+// queue_execute, just before the desktop ExecuteCommandLists: a copy of each list's recording.
+void dred_journal_submit(ID3D12CommandList* const* lists, std::size_t count)
+{
+    if (!dred_on) return;
+    AcquireSRWLockExclusive(&dred_journal_lock);
+    try {
+        auto& journals = dred_journals();
+        for (std::size_t i = 0; i < count; ++i) {
+            const auto found = journals.find(static_cast<const ID3D12GraphicsCommandList*>(lists[i]));
+            if (found == journals.end()) continue;
+            auto& submitted = found->second.submitted;
+            if (submitted.size() == 8) submitted.erase(submitted.begin());
+            submitted.push_back(found->second.recording);
+        }
+    } catch (...) {
+        // Out of memory: that submission has no copy; the report then reads an older one or none.
+    }
+    ReleaseSRWLockExclusive(&dred_journal_lock);
+}
+
+// `back` newer nodes of the same list follow the node in the chain: its copy is the submission `back` before the last.
+bool dred_journal_find(const void*, const ID3D12GraphicsCommandList* list, unsigned back, std::vector<std::string>& out)
+{
+    bool found = false;
+    AcquireSRWLockShared(&dred_journal_lock);
+    try {
+        const auto& journals = dred_journals();
+        const auto it = journals.find(list);
+        if (it != journals.end() && back < it->second.submitted.size()) {
+            out = it->second.submitted[it->second.submitted.size() - 1 - back];
+            found = true;
+        }
+    } catch (...) {
+        out.clear();
+        found = false;
+    }
+    ReleaseSRWLockShared(&dred_journal_lock);
+    return found;
+}
+
+// "x2w list 17": a count over all lists, a replacement list included. A new list starts with no journal.
+void dred_name_list(ID3D12GraphicsCommandList* list)
+{
+    if (!dred_on || !list) return;
+    dred_journal_clear(list);
+    static LONG lists;
+    char name[32];
+    std::snprintf(name, sizeof(name), "x2w list %ld", InterlockedIncrement(&lists) - 1);
+    dred_set_name(list, list, name);
+}
+
+// X2W_D3D12_DRED=1: SetMarker on the desktop list just before a dispatch, ExecuteIndirect or mesh dispatch the
+// stand-in records, "<word> <key>" with the shader cache key or pipeline hash (0 when none is known), as the wide
+// string of metadata 0. With breadcrumb contexts the DRED report prints it after the node's SetMarker op. The
+// text is also added to the list's journal (above), under the leaf dred_journal_lock only.
+void dred_marker(ID3D12GraphicsCommandList* list, const char* word, u64 key)
+{
+    if (!dred_on || !list) return;
+    wchar_t text[x2w_startup::dred_marker_chars];
+    const UINT size = x2w_startup::dred_marker_text(word, key, text);
+    list->SetMarker(0, text, size);
+    dred_journal_add(list, text);
+}
+
+// A pipeline wrapper's key known without a lock: its mesh, compute request or compute trace key, else 0.
+u64 dred_pipeline_key(const Wrapper* pipeline)
+{
+    if (!pipeline) return 0;
+    const WrapperOwn& own = pipeline->own();
+    if (own.mesh86_key) return own.mesh86_key;
+    return own.compute_request_key ? own.compute_request_key : own.compute_trace_key;
+}
+
+void log_dred(ID3D12Device* device)
+{
+    ID3D12DeviceRemovedExtendedData1* dred = nullptr;
+    const HRESULT hr = device->QueryInterface(IID_PPV_ARGS(&dred));
+    if (FAILED(hr) || !dred) {
+        log("x2w-d3d12-dred unavailable 0x%08lx", static_cast<unsigned long>(hr));
+        return;
+    }
+    D3D12_DRED_AUTO_BREADCRUMBS_OUTPUT1 breadcrumbs{};
+    D3D12_DRED_PAGE_FAULT_OUTPUT1 fault{};
+    const HRESULT breadcrumbs_hr = dred->GetAutoBreadcrumbsOutput1(&breadcrumbs);
+    const HRESULT fault_hr = dred->GetPageFaultAllocationOutput1(&fault);
+    log("x2w-d3d12-dred breadcrumbs 0x%08lx, page fault 0x%08lx", static_cast<unsigned long>(breadcrumbs_hr),
+        static_cast<unsigned long>(fault_hr));
+    x2w_startup::DredMarkerJournal journal;
+    journal.find = dred_journal_find;
+    x2w_startup::dred_report(SUCCEEDED(breadcrumbs_hr) ? &breadcrumbs : nullptr, SUCCEEDED(fault_hr) ? &fault : nullptr,
+                             [](const char* line) { log("%s", line); }, x2w_startup::DredLimits{}, journal);
+    dred->Release();
+}
+
+// Once, after the DEVICE REMOVED line: the DRED report, then X2W_STOP_AFTER_DEVICE_REMOVED=<seconds> waits so the
+// other threads' lines reach the log and ends the process with DXGI_ERROR_DEVICE_HUNG. Unset, the process goes on.
+void report_device_removed()
+{
+    const DWORD saved = GetLastError();
+    if (dred_on) log_dred(removal_device);
+    char value[16]{};
+    const DWORD n = GetEnvironmentVariableA("X2W_STOP_AFTER_DEVICE_REMOVED", value, sizeof(value));
+    const long seconds = n && n < sizeof(value) ? x2w_startup::parse_stop_seconds(value) : -1;
+    if (seconds >= 0) {
+        log("x2w-d3d12 stopping %ld s after DEVICE REMOVED", seconds);
+        Sleep(static_cast<DWORD>(seconds) * 1000);
+        TerminateProcess(GetCurrentProcess(), 0x887a0006u);
+    }
+    SetLastError(saved);
+}
+
 void check_device(const char* context, int slot)
 {
     if (removal_device && !removal_reported) {
         const HRESULT reason = removal_device->GetDeviceRemovedReason();
-        if (reason != S_OK && InterlockedExchange(&removal_reported, 1) == 0)
+        if (reason != S_OK && InterlockedExchange(&removal_reported, 1) == 0) {
             log("x2w-d3d12 DEVICE REMOVED, reason 0x%08lx, first noticed after %s %d", static_cast<unsigned long>(reason),
                 context, slot);
+            report_device_removed();
+        }
     }
     if (!info_queue) return;
     AcquireSRWLockExclusive(&debug_lock);
@@ -1010,6 +1314,9 @@ void retire_set_class(Wrapper* w, const D3D12_HEAP_PROPERTIES& props, D3D12_HEAP
     w->own().retire_when_idle = why == RetireNever::none;
 }
 
+bool note_desktop_buffer(Wrapper* w, D3D12_RESOURCE_STATES initial_state);
+void forget_desktop_buffer(Wrapper* w);
+
 template <int K, int N, int R, int Desc = -1>
 __declspec(noinline) u64 create_slot(Wrapper* self, u64 a, u64 b, u64 c, u64 d, u64 e, u64 f, u64 g, u64 h)
 {
@@ -1045,6 +1352,21 @@ __declspec(noinline) u64 create_slot(Wrapper* self, u64 a, u64 b, u64 c, u64 d, 
             static_cast<IUnknown*>(*out)->Release();
             *out = nullptr;
             return out_of_memory;
+        }
+        if constexpr (K == device_kind && N == 12) {  // CreateCommandList
+            if (kind == list_kind) dred_name_list(static_cast<ID3D12GraphicsCommandList*>(child->own().real));
+        }
+        if constexpr (K == device_kind && (N == 27 || N == 29 || N == 30)) {
+            constexpr int state_index = N == 30 ? 1 : 3;
+            if (kind == resource_kind && !note_desktop_buffer(child, static_cast<D3D12_RESOURCE_STATES>(args[state_index]))) {
+                AcquireSRWLockExclusive(&registry_lock);
+                registry().erase(child);
+                ReleaseSRWLockExclusive(&registry_lock);
+                static_cast<IUnknown*>(*out)->Release();
+                _aligned_free(&child->own());
+                *out = nullptr;
+                return out_of_memory;
+            }
         }
         if constexpr (K == device_kind && N == 27) {
             if (kind == resource_kind && args[0])
@@ -1169,9 +1491,16 @@ void retire_diag_note_release(Wrapper* w);
 void drop_mesh_lease_owner(Wrapper* w);
 void discard_mesh_lease_recording(ID3D12CommandList* list);
 void clear_unplaced_buffers(Wrapper* device);
+using IndirectCopyTracker = x2w_startup::IndirectCrossListCopy<Wrapper*, ID3D12Resource*>;
+IndirectCopyTracker& indirect_copy_tracker() { static IndirectCopyTracker tracker; return tracker; }
+bool indirect_cross_list_copy();
+
 ULONG __stdcall release(Wrapper* self)
 {
     const auto refs = InterlockedDecrement(&self->own().refs);
+    if (!refs && self->own().kind == resource_kind && indirect_cross_list_copy())
+        indirect_copy_tracker().forget_resource(static_cast<ID3D12Resource*>(self->own().real));
+    if (!refs && self->own().kind == resource_kind && self->own().desktop_buffer_record) forget_desktop_buffer(self);
     if (!refs) {
         if (self->own().budget) self->own().budget->end_use();
         if (self->own().backing_budget) self->own().backing_budget->end_use();
@@ -1184,6 +1513,7 @@ ULONG __stdcall release(Wrapper* self)
                 linear_buffers().retire(static_cast<ID3D12Resource*>(self->own().real));
         }
         if (self->own().kind == list_kind && self->own().real) {
+            if (indirect_cross_list_copy()) indirect_copy_tracker().reset(self);
             release_list_recording(self);
             clear_draw_sampler_snapshot(self);
             discard_mesh_lease_recording(static_cast<ID3D12CommandList*>(self->own().real));
@@ -1220,6 +1550,7 @@ HRESULT __stdcall device_create_command_queue(Wrapper* self, const D3D12_COMMAND
     log("x2w-d3d12 Device::CreateCommandQueue type=%d priority=%d flags=0x%x node=0x%x riid=%s -> 0x%08lx", desc->Type,
         desc->Priority, desc->Flags, desc->NodeMask, text, static_cast<unsigned long>(hr));
     if (FAILED(hr)) return hr;
+    dred_name_queue(queue, desc->Type);
     *out = wrap(queue, queue_kind);
     if (!*out) {
         queue->Release();
@@ -1248,6 +1579,7 @@ HRESULT __stdcall device_create_command_queue_x(Wrapper* self, const D3D12_COMMA
     log("x2w-d3d12 Device::slot48(CreateCommandQueue?) type=%d priority=%d flags=0x%x(dropped) node=0x%x riid=%s -> 0x%08lx",
         desc->Type, desc->Priority, desc->Flags, desc->NodeMask, text, static_cast<unsigned long>(hr));
     if (FAILED(hr)) return hr;
+    dred_name_queue(queue, copy.Type);
     *out = wrap(queue, queue_kind);
     if (!*out) {
         queue->Release();
@@ -1538,8 +1870,18 @@ ID3D12Resource* view_target(u64 handle, int slot = 0)
     return resource;
 }
 
+// GetHeapProperties covers both committed and placed resources, including resources
+// created outside the shim's placement table. Custom heaps retain their normal state tracking.
+bool fixed_heap_resource(ID3D12Resource* resource)
+{
+    D3D12_HEAP_PROPERTIES heap{};
+    return resource && SUCCEEDED(resource->GetHeapProperties(&heap, nullptr)) &&
+        (heap.Type == D3D12_HEAP_TYPE_UPLOAD || heap.Type == D3D12_HEAP_TYPE_READBACK);
+}
+
 void transition(ID3D12GraphicsCommandList* list, ID3D12Resource* resource, D3D12_RESOURCE_STATES from, D3D12_RESOURCE_STATES to)
 {
+    if (from == to || fixed_heap_resource(resource)) return;  // Fixed heaps cannot transition.
     D3D12_RESOURCE_BARRIER barrier{};
     barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
     barrier.Transition.pResource = resource;
@@ -1584,12 +1926,19 @@ struct DesktopAllocator {
     // Rectangle-list argument scratch of the recordings on this allocator. Retained with the recording, so until every
     // queue that ran it has passed its fence (the allocator is reused only when idle).
     std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> scratches;
+    x2w_startup::UniqueRecordingHolds<ID3D12Resource, Microsoft::WRL::ComPtr<ID3D12Resource>> retained_resources;
     // Immutable raw SRV table slices live until the allocator's last queue fence retires.
     std::vector<x2w_startup::ComPtr<ID3D12DescriptorHeap>> mesh_view_pages;
+    std::vector<std::pair<x2w_startup::ComPtr<ID3D12DescriptorHeap>,
+                          x2w_startup::ComPtr<ID3D12RootSignature>>> mesh86_texture_pages;
     UINT mesh_view_cursor = 0;
     UINT mesh_heap_index = UINT_MAX;
     ID3D12Resource* mesh_heap_buffer = nullptr; // Held in scratches until allocator retirement.
     UINT64 mesh_heap_begin = 0, mesh_heap_size = 0;
+    // The last slot 86 heap-buffer window page (also held in mesh_view_pages) and what it holds; cleared on Reset.
+    x2w_startup::ComPtr<ID3D12DescriptorHeap> mesh86_page;
+    UINT mesh86_first = 0;
+    std::vector<Mesh86HeapEntry> mesh86_entries;
     // Translated draws keep their immutable sampler tables for every submission of the recording.
     std::vector<x2w_startup::ComPtr<ID3D12DescriptorHeap>> sampler_snapshots;
 };
@@ -1604,6 +1953,17 @@ std::unordered_map<Wrapper*, DesktopAllocator*> list_recordings;  // list -> all
 std::unordered_map<ID3D12CommandQueue*, UploadQueue<ID3D12Fence>> queue_submits;
 std::vector<UploadRingChunk> upload_chunks;  // allocator_lock also protects recording holds and queue fence values
 std::vector<UploadRingChunk> snapshot_chunks;  // the title input snapshot pool: same rules, its own chunks and budget
+
+// Fixtures sample the pool cursor before and after recording a dispatch.
+extern "C" __declspec(dllexport) u64 x2w_d3d12_snapshot_pool_used()
+{
+    u64 used = 0;
+    AcquireSRWLockShared(&allocator_lock);
+    for (const auto& chunk : snapshot_chunks) used += chunk.used;
+    ReleaseSRWLockShared(&allocator_lock);
+    return used;
+}
+
 // X2W_D3D12_RING_RELEASE_AT_SUBMIT=1 (allocator_lock): chunks each closed list released at a fenced submit, until its Reset.
 std::unordered_map<Wrapper*, ReleasedUploadChunks> released_upload_chunks;
 LONG upload_resubmits_refused;  // closed lists submitted again after a released chunk was reused; not executed
@@ -1721,7 +2081,7 @@ bool retain_with_recording(Wrapper* self, x2w_startup::ComPtr<ID3D12Resource> re
     const auto found = list_recordings.find(self);
     if (state.list_open && found != list_recordings.end() && found->second) {
         try {
-            found->second->scratches.push_back(std::move(resource));
+            found->second->retained_resources.retain(std::move(resource));
             retained = true;
         } catch (const std::bad_alloc&) {
         }
@@ -1754,7 +2114,7 @@ extern "C" __declspec(dllexport) UINT x2w_d3d12_recording_scratches(void* guest_
     if (!self || self->own().kind != list_kind) return 0;
     AcquireSRWLockShared(&allocator_lock);
     const auto found = list_recordings.find(self);
-    const UINT held = found != list_recordings.end() && found->second ? static_cast<UINT>(found->second->scratches.size()) : 0;
+    const UINT held = found != list_recordings.end() && found->second ? static_cast<UINT>(found->second->scratches.size() + found->second->retained_resources.size()) : 0;
     ReleaseSRWLockShared(&allocator_lock);
     return held;
 }
@@ -1815,6 +2175,12 @@ extern "C" __declspec(dllexport) UINT64 x2w_d3d12_upload_gpu_address(void* list,
 HRESULT __stdcall allocator_reset(Wrapper* self)
 {
     if (!render_mode()) return static_cast<ID3D12CommandAllocator*>(self->own().real)->Reset();
+    std::vector<x2w_startup::ComPtr<ID3D12Resource>> retired_validation;
+    std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> retired_scratches;
+    decltype(DesktopAllocator::retained_resources) retired_resources;
+    std::vector<x2w_startup::ComPtr<ID3D12DescriptorHeap>> retired_mesh_pages;
+    decltype(DesktopAllocator::mesh86_texture_pages) retired_texture_pages;
+    std::vector<x2w_startup::ComPtr<ID3D12DescriptorHeap>> retired_sampler_snapshots;
     AcquireSRWLockExclusive(&allocator_lock);
     TitleAllocator& title = title_allocator(self);
     DesktopAllocator* next = nullptr;
@@ -1838,11 +2204,15 @@ HRESULT __stdcall allocator_reset(Wrapper* self)
         hr = next->real->Reset();
         if (SUCCEEDED(hr)) {
             next->uploads.clear();
-            next->indexed_validation.clear();
-            next->scratches.clear();
-            next->mesh_view_pages.clear();
+            retired_validation.swap(next->indexed_validation);
+            std::swap(retired_scratches, next->scratches);
+            std::swap(retired_resources, next->retained_resources);
+            std::swap(retired_mesh_pages, next->mesh_view_pages);
+            std::swap(retired_texture_pages, next->mesh86_texture_pages);
             next->mesh_view_cursor = 0;
-            next->sampler_snapshots.clear();
+            next->mesh86_page.Reset();
+            next->mesh86_entries.clear();
+            std::swap(retired_sampler_snapshots, next->sampler_snapshots);
             next->submits.clear();
             next->close_failed = false;
             if (next != title.current) InterlockedIncrement(&allocator_swaps);
@@ -2008,6 +2378,13 @@ HRESULT __stdcall list_reset(Wrapper* self, void* allocator)
     Wrapper* a = as_wrapper(allocator);
     HRESULT hr = E_INVALIDARG;
     x2w_startup::ComPtr<ID3D12GraphicsCommandList> replaced;
+    ID3D12GraphicsCommandList* renamed = nullptr;  // X2W_D3D12_DRED=1 names a replacement list after the lock
+    std::vector<x2w_startup::ComPtr<ID3D12Resource>> retired_validation;
+    std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> retired_scratches;
+    decltype(DesktopAllocator::retained_resources) retired_resources;
+    std::vector<x2w_startup::ComPtr<ID3D12DescriptorHeap>> retired_mesh_pages;
+    decltype(DesktopAllocator::mesh86_texture_pages) retired_texture_pages;
+    std::vector<x2w_startup::ComPtr<ID3D12DescriptorHeap>> retired_sampler_snapshots;
     AcquireSRWLockExclusive(&allocator_lock);
     auto& state = self->own();
     auto* previous = static_cast<ID3D12GraphicsCommandList*>(state.real);
@@ -2020,11 +2397,15 @@ HRESULT __stdcall list_reset(Wrapper* self, void* allocator)
             for (DesktopAllocator* spare : title.pool) {
                 if (spare != title.current && allocator_idle(spare) && SUCCEEDED(spare->real->Reset())) {
                     spare->uploads.clear();
-                    spare->indexed_validation.clear();
-                    spare->scratches.clear();
-                    spare->mesh_view_pages.clear();
+                    retired_validation.swap(spare->indexed_validation);
+                    std::swap(retired_scratches, spare->scratches);
+                    std::swap(retired_resources, spare->retained_resources);
+                    std::swap(retired_mesh_pages, spare->mesh_view_pages);
+                    std::swap(retired_texture_pages, spare->mesh86_texture_pages);
                     spare->mesh_view_cursor = 0;
-                    spare->sampler_snapshots.clear();
+                    spare->mesh86_page.Reset();
+                    spare->mesh86_entries.clear();
+                    std::swap(retired_sampler_snapshots, spare->sampler_snapshots);
                     spare->submits.clear();
                     spare->close_failed = false;
                     target = spare;
@@ -2051,7 +2432,10 @@ HRESULT __stdcall list_reset(Wrapper* self, void* allocator)
                     // its allocator and submitted descriptors through the existing fence tracking.
                     replaced.Attach(previous);
                     state.real = replacement;
+                    renamed = replacement;
                     state.list_close_failed = false;
+                    state.list_close_skip_logged = false;
+                    state.list_close_hr = S_OK;
                 }
             } else {
                 hr = previous->Reset(target->real, nullptr);
@@ -2072,12 +2456,22 @@ HRESULT __stdcall list_reset(Wrapper* self, void* allocator)
             state.list_uploads = nullptr;
             state.list_scratch = nullptr;
             InterlockedExchange64(&state.output_trace_recording, 0);
+            if (state.direct_mesh_trace_recording && !state.direct_mesh_trace_submitted)
+                log("x2w-mesh-direct reset list=%p recording=%llu submitted=0",
+                    self, state.direct_mesh_trace_recording);
+            state.direct_mesh_trace_recording = 0;
+            state.direct_mesh_trace_submitted = false;
             state.list_ready = false;
             state.list_open = true;
         }
     }
     ReleaseSRWLockExclusive(&allocator_lock);
+    dred_name_list(renamed);
     if (SUCCEEDED(hr)) {
+        // X2W_D3D12_DRED=1: the reset list starts a new recording, or the replaced list records no more (the
+        // replacement's journal was dropped when it was named). Submitted copies stay for older breadcrumb nodes.
+        dred_journal_reset(previous);
+        if (indirect_cross_list_copy()) indirect_copy_tracker().reset(self);
         reset_list_dynamic_state(self);
         discard_list_gpu_writes(self);
         discard_address_uploads(previous);
@@ -2107,17 +2501,29 @@ HRESULT __stdcall list_close(Wrapper* self)
     end_open_queries(self, list);
     release_targets(self);
     const HRESULT hr = list->Close();
+    HRESULT device_removed = S_OK;
+    if (FAILED(hr)) {
+        x2w_startup::ComPtr<ID3D12Device> device;
+        const HRESULT device_hr = list->GetDevice(IID_PPV_ARGS(device.GetAddressOf()));
+        device_removed = SUCCEEDED(device_hr) ? device->GetDeviceRemovedReason() : device_hr;
+    }
     state.list_open = false;
     state.list_ready = SUCCEEDED(hr);
     state.list_close_failed = FAILED(hr);
+    state.list_close_hr = hr;
+    state.list_close_skip_logged = false;
     if (FAILED(hr)) {
         discard_upload_chunks(state.upload_chunks, upload_chunks.data(), snapshot_chunks.data());
         if (const auto found = list_recordings.find(self); found != list_recordings.end() && found->second)
             found->second->close_failed = true;
     }
+    if (state.direct_mesh_trace_recording)
+        log("x2w-mesh-direct close list=%p recording=%llu hr=0x%08lx",
+            self, state.direct_mesh_trace_recording, static_cast<unsigned long>(hr));
     ReleaseSRWLockExclusive(&allocator_lock);
     InterlockedIncrement(&render_closes);
     if (FAILED(hr)) {
+        if (indirect_cross_list_copy()) indirect_copy_tracker().reset(self);
         discard_list_gpu_writes(self);
         discard_address_uploads(list);
         discard_mesh_lease_recording(list);
@@ -2126,7 +2532,7 @@ HRESULT __stdcall list_close(Wrapper* self)
             log("scene argument readbacks discarded on failed Close: list=%p mask=%08x hr=%08lx", list, lost, hr);
         discard_red_producer(list);
         static LONG failures;
-        if (first_calls(failures, 6)) log("x2w-render list Close failed 0x%08lx list=%p", static_cast<unsigned long>(hr), static_cast<void*>(self));
+        if (first_calls(failures, 6)) log("x2w-render list Close failed 0x%08lx device_removed=0x%08x list=%p", static_cast<unsigned long>(hr), static_cast<unsigned>(device_removed), static_cast<void*>(self));
     }
     return hr;
 }
@@ -2251,12 +2657,23 @@ LONG shown_frames;
 SRWLOCK shown_lock = SRWLOCK_INIT;
 char shown_note[160] = "no frame read back yet";
 
+void log_presented_colour(LONG64 present, UINT width, UINT height, DXGI_FORMAT format, const x2w_present_signature::Rgba& rgba)
+{
+    static std::mutex mutex;
+    static std::optional<x2w_present_signature::Rgba> previous;
+    const std::lock_guard lock(mutex);
+    if (previous && *previous == rgba) return;
+    previous = rgba;
+    log("x2w-present sampled colour: present=%lld rgba=%u,%u,%u,%u target=%ux%u format=%d", present,
+        unsigned{rgba[0]}, unsigned{rgba[1]}, unsigned{rgba[2]}, unsigned{rgba[3]}, width, height, format);
+}
+
 void write_file(const wchar_t* path, const void* data, std::size_t bytes);
 // raw_plane < 0: the baseline capture of the presented surface (plane 0), reduced for the window and
 // logged as `x2w-render presented`. raw_plane >= 0 (X2W_PRESENT_COMPOSITE=1 only): a sample of that
 // plane's own surface, before compositing, logged as `x2w-render raw plane <n>`; it leaves the window
 // copy, the note and the dump alone. Neither is the composited window picture.
-void read_back_presented(ID3D12CommandQueue* queue, ID3D12Resource* surface, int raw_plane = -1)
+void read_back_presented(ID3D12CommandQueue* queue, ID3D12Resource* surface, LONG colour_present, int raw_plane = -1)
 {
     const bool raw = raw_plane >= 0;
     char failure[160] = "";
@@ -2317,6 +2734,7 @@ void read_back_presented(ID3D12CommandQueue* queue, ID3D12Resource* surface, int
     if (!allocator) {
         hr = device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator));
         if (SUCCEEDED(hr)) hr = device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator, nullptr, IID_PPV_ARGS(&list));
+        if (SUCCEEDED(hr)) dred_name_list(list);
         if (SUCCEEDED(hr)) hr = list->Close();
         if (SUCCEEDED(hr)) hr = device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence));
     }
@@ -2419,6 +2837,14 @@ void read_back_presented(ID3D12CommandQueue* queue, ID3D12Resource* surface, int
         report_failure();
         return;
     }
+    if (colour_present) {
+        using namespace x2w_present_signature;
+        const UINT y = sampled_row(cells_y / 2, desc.Height);
+        const auto* texel = static_cast<const unsigned char*>(mapped) + footprint.Offset +
+                            UINT64{y} * footprint.Footprint.RowPitch + (desc.Width / 2) * 4;
+        log_presented_colour(colour_present, static_cast<UINT>(desc.Width), desc.Height, desc.Format,
+                             sampled_rgba(texel, rgba ? Layout::rgba8 : Layout::bgra8, desc.Format));
+    }
     if (!raw) {
         AcquireSRWLockExclusive(&shown_lock);
         shown_pixels.resize(shown_width * shown_height);
@@ -2485,6 +2911,29 @@ void read_back_presented(ID3D12CommandQueue* queue, ID3D12Resource* surface, int
 // Stream and descriptor graphics pipelines share the VS/PS translation cache (d3d12_draw.inl).
 std::size_t readable_window(u64 address, std::size_t wanted);
 #include "startup_stubs/d3d12_capture.inl"
+
+// Generic desktop buffers have no title-memory placement or address index entry.
+bool note_desktop_buffer(Wrapper* w, D3D12_RESOURCE_STATES initial_state)
+{
+    auto* resource = static_cast<ID3D12Resource*>(w->own().real);
+    const auto desc = resource->GetDesc();
+    if (desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER || !desc.Width || !resource->GetGPUVirtualAddress()) return true;
+    try {
+        note_resource(w, &desc, desc.Width, true, initial_state);
+    } catch (const std::bad_alloc&) {
+        return false;
+    }
+    w->own().desktop_buffer_record = true;
+    return true;
+}
+
+void forget_desktop_buffer(Wrapper* w)
+{
+    x2w_startup::ExclusiveNoteLock guard(note_lock);
+    TableWriteLock tables;
+    const auto it = resource_infos().find(w);
+    if (it != resource_infos().end() && it->second.desktop_buffer) resource_infos().erase(it);
+}
 
 struct RootParameter {
     D3D12_ROOT_PARAMETER_TYPE type;
@@ -2869,6 +3318,7 @@ ID3D12PipelineState* build_stream_pipeline(const D3D12_PIPELINE_STATE_STREAM_DES
 
 volatile LONG64 upload_ring_reserved_bytes, upload_ring_capacity_bytes;
 volatile LONG upload_ring_reservations, upload_ring_refusals;
+SnapshotPoolTotals snapshot_pool_totals;  // allocator_lock
 
 // snapshot = true takes the reservation from the title input snapshot pool (128 MiB, chunks numbered after the ring's).
 UploadReservation reserve_upload_ring(Wrapper* list, std::size_t bytes, bool snapshot = false)
@@ -2877,13 +3327,17 @@ UploadReservation reserve_upload_ring(Wrapper* list, std::size_t bytes, bool sna
     const unsigned base = snapshot ? snapshot_chunk_base : 0;
     const u64 max_alloc_bytes = max_pool_bytes / 4;
     UploadReservation reservation;
-    if (bytes == 0 || bytes > max_alloc_bytes) return reservation;
+    ID3D12Resource* failed_resource = nullptr;
+    auto* snapshot_totals = snapshot ? &snapshot_pool_totals : nullptr;
+    if (bytes == 0 || bytes > max_alloc_bytes) {
+        if (snapshot_totals) {
+            AcquireSRWLockExclusive(&allocator_lock);
+            snapshot_totals->note_refusal(SnapshotRefusal::invalid_size);
+            ReleaseSRWLockExclusive(&allocator_lock);
+        }
+        return reservation;
+    }
     const u64 rounded = (static_cast<u64>(bytes) + 511) & ~u64{511};
-    const auto note_reserved = [snapshot](u64 reserved) {
-        if (snapshot) return;
-        InterlockedAdd64(&upload_ring_reserved_bytes, static_cast<LONG64>(reserved));
-        InterlockedIncrement(&upload_ring_reservations);
-    };
 
     auto& chunks = snapshot ? snapshot_chunks : upload_chunks;
     static unsigned actives[2] = {0, 0};
@@ -2895,26 +3349,34 @@ UploadReservation reserve_upload_ring(Wrapper* list, std::size_t bytes, bool sna
     const auto finish = [&](unsigned index) {
         active = index;
         chunks[index].hold(list->own().upload_chunks, base + index);
+        if (!snapshot) {
+            InterlockedAdd64(&upload_ring_reserved_bytes, static_cast<LONG64>(rounded));
+            InterlockedIncrement(&upload_ring_reservations);
+        }
         ReleaseSRWLockExclusive(&allocator_lock);
         return reservation;
     };
     if (!chunks.empty()) {
-        reservation = reserve_upload_chunk(chunks[active], rounded);
-        if (reservation.mapped) {
-            note_reserved(rounded);
-            return finish(active);
-        }
+        reservation = reserve_upload_chunk(chunks[active], rounded, snapshot_totals);
+        if (reservation.mapped) return finish(active);
     }
+
+    unsigned existing_index = 0;
+    reservation = reserve_existing_upload_chunk(chunks, base, rounded, queue_submits, existing_index, snapshot_totals);
+    if (reservation.mapped) return finish(existing_index);
 
     const bool grow_released_ring = !snapshot && ring_release_at_submit();
     const u64 budget_bytes = grow_released_ring ? max_released_upload_ring_bytes : max_pool_bytes;
     const u64 remaining = total_bytes < budget_bytes ? budget_bytes - total_bytes : 0;
-    if (rounded <= remaining) {
+    auto refusal = SnapshotRefusal::no_unused_capacity;
+    if (rounded <= remaining && chunks.size() < (snapshot ? max_snapshot_chunks : max_upload_chunks)) {
+        refusal = SnapshotRefusal::no_device;
         u64 chunk_bytes = chunks.empty() || grow_released_ring ? initial_upload_chunk_bytes : chunks.back().capacity * 2;
         if (chunk_bytes < rounded) chunk_bytes = rounded;
         if (chunk_bytes > remaining) chunk_bytes = remaining;
         auto* device = the_device ? device_of(the_device) : nullptr;
         if (device) {
+            refusal = SnapshotRefusal::create_failed;
             const D3D12_HEAP_PROPERTIES heap{D3D12_HEAP_TYPE_UPLOAD};
             D3D12_RESOURCE_DESC buffer{};
             buffer.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
@@ -2928,50 +3390,39 @@ UploadReservation reserve_upload_ring(Wrapper* list, std::size_t bytes, bool sna
             void* base = nullptr;
             if (SUCCEEDED(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &buffer,
                     D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&created)))) {
+                refusal = SnapshotRefusal::map_failed;
                 auto* budget = x2w_budget::committed(device, created, D3D12_HEAP_TYPE_UPLOAD);
                 if (SUCCEEDED(created->Map(0, nullptr, &base))) {
                     try {
                         chunks.push_back(UploadRingChunk{created, static_cast<unsigned char*>(base), chunk_bytes, 0});
                         total_bytes += chunk_bytes;
                         if (!snapshot) InterlockedAdd64(&upload_ring_capacity_bytes, static_cast<LONG64>(chunk_bytes));
-                        reservation = reserve_upload_chunk(chunks.back(), rounded);
-                        note_reserved(rounded);
+                        reservation = reserve_upload_chunk(chunks.back(), rounded, snapshot_totals);
                         return finish(static_cast<unsigned>(chunks.size() - 1));
                     } catch (const std::bad_alloc&) {
+                        refusal = SnapshotRefusal::bookkeeping_failed;
                         created->Unmap(0, nullptr);
                         if (budget) budget->end_use();
-                        created->Release();
+                        failed_resource = created;
                     }
                 } else {
                     if (budget) budget->end_use();
-                    created->Release();
+                    failed_resource = created;
                 }
             }
         }
     }
-    // Allocation failed or the cap was reached. Older unused tails are still safe.
-    for (unsigned index = 0; index < chunks.size(); ++index) {
-        reservation = reserve_upload_chunk(chunks[index], rounded);
-        if (reservation.mapped) {
-            note_reserved(rounded);
-            return finish(index);
-        }
-    }
-
-    for (unsigned index = 0; index < chunks.size(); ++index) {
-        reservation = reuse_upload_chunk(chunks[index], base + index, rounded, queue_submits);
-        if (reservation.mapped) {
-            note_reserved(rounded);
-            return finish(index);
-        }
-    }
-
+    const bool log_snapshot_refusal = snapshot_totals && snapshot_totals->note_refusal(refusal);
     ReleaseSRWLockExclusive(&allocator_lock);
-    if (!snapshot) InterlockedIncrement(&upload_ring_refusals);
-    static LONG refused[2];
-    if (first_calls(refused[snapshot ? 1 : 0], 8))
-        log(snapshot ? "x2w-draw snapshot pool reservation refused: no unused capacity"
-                     : "x2w-draw upload ring reservation refused: no unused capacity");
+    if (failed_resource) failed_resource->Release();
+    if (log_snapshot_refusal)
+        log("x2w-draw snapshot pool reservation refused: no unused capacity");
+    if (!snapshot) {
+        InterlockedIncrement(&upload_ring_refusals);
+        static LONG refused;
+        if (first_calls(refused, 8))
+            log("x2w-draw upload ring reservation refused: no unused capacity");
+    }
     return reservation;
 }
 
@@ -2988,9 +3439,18 @@ unsigned char* reserve_upload_ring(Wrapper* list, std::size_t bytes, u64* offset
 
 bool ring_copy(Wrapper* list, u64 title_address, std::size_t bytes, u64* offset, ID3D12Resource** resource = nullptr, bool snapshot = false)
 {
-    auto* dest = reserve_upload_ring(list, bytes, offset, resource, snapshot);
-    if (!dest) return false;
-    std::memcpy(dest, reinterpret_cast<const void*>(title_address), bytes);
+    if (offset) *offset = 0;
+    if (resource) *resource = nullptr;
+    const UploadReservation reservation = reserve_upload_ring(list, bytes, snapshot);
+    if (!reservation.mapped) return false;
+    // Keep the bump allocation until normal chunk reuse. A fault must not publish partially copied bytes.
+    if (!x2w_local::guarded_memcpy(reservation.mapped, reinterpret_cast<const void*>(title_address), bytes, false)) {
+        static LONG refused;
+        if (first_calls(refused, 8)) log("x2w-draw upload ring copy refused: title memory fault");
+        return false;
+    }
+    if (offset) *offset = reservation.offset;
+    if (resource) *resource = reservation.resource;
     return true;
 }
 
@@ -3044,7 +3504,8 @@ struct Pass {
     // deferred: it is not set on the desktop list, root SRVs are not forwarded, and real draws go through decide_real_root.
     UINT root_heap_flags = 0;
     ID3D12RootSignature* deferred_root = nullptr;
-    std::vector<std::pair<ID3D12Resource*, D3D12_RESOURCE_STATES>> states;  // resources this list moved out of COMMON
+    struct StateKey { ID3D12Resource* operator()(const std::pair<ID3D12Resource*, D3D12_RESOURCE_STATES>& value) const { return value.first; } };
+    IndexedResourceList<ID3D12Resource*, std::pair<ID3D12Resource*, D3D12_RESOURCE_STATES>, StateKey> states;  // resources this list moved out of COMMON
     // What the title bound, kept for draws through translated pipelines:
     Wrapper* pipeline = nullptr;
     Wrapper* requested_pipeline = nullptr;  // last pipeline slot 61 asked a translation for; repeats skip draw_lock
@@ -3322,6 +3783,13 @@ bool indirect_copy_ranges()
     return enabled;
 }
 
+bool indirect_cross_list_copy()
+{
+    static const bool enabled = x2w_startup::indirect_cross_list_enabled(
+        indirect_copy_ranges(), x2w_local::env_on("X2W_TRANSLATED_INDIRECT_CROSS_LIST_COPY"));
+    return enabled;
+}
+
 bool list_copied_gpu_range(Wrapper* self, ID3D12Resource* resource, u64 offset, u64 bytes)
 {
     if (!indirect_copy_ranges()) return false;
@@ -3330,6 +3798,12 @@ bool list_copied_gpu_range(Wrapper* self, ID3D12Resource* resource, u64 offset, 
         return range.resource == resource && offset >= range.offset && bytes <= range.bytes &&
             offset - range.offset <= range.bytes - bytes;
     });
+}
+
+bool indirect_table_copied_gpu_range(Wrapper* self, ID3D12Resource* resource, u64 offset, u64 bytes)
+{
+    return list_copied_gpu_range(self, resource, offset, bytes) ||
+        (indirect_cross_list_copy() && indirect_copy_tracker().recording_covers(self, resource, offset, bytes));
 }
 
 void note_copy_gpu_range(Wrapper* self, ID3D12Resource* resource, u64 offset, u64 bytes, bool authoritative)
@@ -3347,28 +3821,63 @@ void note_copy_gpu_range(Wrapper* self, ID3D12Resource* resource, u64 offset, u6
         if (first_calls(reports, 16)) log("x2w-render recorded GPU buffer copy range: offset 0x%llx, %llu bytes", offset, bytes);
     }
 }
+// Diagnostic observations are bounded and describe recorded commands, not GPU completion.
+bool diag_placed_input_on()
+{
+    static const bool enabled = x2w_local::env_on("X2W_DIAG_PLACED_INPUT");
+    return enabled;
+}
+struct PlacedInputTouches { unsigned uav = 0, clear = 0; };
+std::mutex placed_input_diag_lock;
+std::unordered_map<ID3D12Resource*, PlacedInputTouches> placed_input_touches;
+void diag_placed_touch(ID3D12Resource* resource, bool clear)
+{
+    if (!diag_placed_input_on() || !resource) return;
+    std::lock_guard<std::mutex> guard(placed_input_diag_lock);
+    auto it = placed_input_touches.find(resource);
+    if (it == placed_input_touches.end()) {
+        if (placed_input_touches.size() >= 4096) return;
+        it = placed_input_touches.emplace(resource, PlacedInputTouches{}).first;
+    }
+    unsigned& count = clear ? it->second.clear : it->second.uav;
+    if (count != UINT_MAX) ++count;
+}
+std::unordered_map<ID3D12Resource*, unsigned> placed_input_copies;
+void diag_placed_copy(ID3D12Resource* resource)
+{
+    if (!diag_placed_input_on() || !resource) return;
+    std::lock_guard<std::mutex> guard(placed_input_diag_lock);
+    auto it = placed_input_copies.find(resource);
+    if (it == placed_input_copies.end()) {
+        if (placed_input_copies.size() >= 4096) return;
+        it = placed_input_copies.emplace(resource, 0).first;
+    }
+    if (it->second < 64) ++it->second;
+}
 // Desktop resources rest in COMMON between lists; a list moves them as it needs and back at Close.
 void require_state(Wrapper* self, ID3D12Resource* resource, D3D12_RESOURCE_STATES state)
 {
+    if (!resource || fixed_heap_resource(resource)) return;
     Pass& pass = pass_of(self);
     auto* list = static_cast<ID3D12GraphicsCommandList*>(self->own().real);
-    for (auto& known : pass.states) {
-        if (known.first != resource) continue;
-        if (known.second != state) {
-            transition(list, resource, known.second, state);
-            known.second = state;
+    const auto known = pass.states.find(resource);
+    if (known != pass.states.end()) {
+        if (known->second != state) {
+            transition(list, resource, known->second, state);
+            known->second = state;
         }
         return;
     }
-    transition(list, resource, D3D12_RESOURCE_STATE_COMMON, state);
     pass.states.emplace_back(resource, state);
+    transition(list, resource, D3D12_RESOURCE_STATE_COMMON, state);
 }
 // State for a draw that samples `resource`: a depth texture also bound as a read-only DSV keeps DEPTH_READ.
 D3D12_RESOURCE_STATES sampled_state(Wrapper* self, ID3D12Resource* resource)
 {
-    for (const auto& known : pass_of(self).states)
-        if (known.first == resource && (known.second & D3D12_RESOURCE_STATE_DEPTH_READ))
-            return D3D12_RESOURCE_STATE_DEPTH_READ | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+    auto& states = pass_of(self).states;
+    const auto known = states.find(resource);
+    if (known != states.end() && (known->second & D3D12_RESOURCE_STATE_DEPTH_READ))
+        return D3D12_RESOURCE_STATE_DEPTH_READ | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
     return D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
 }
 void use_as_target(Wrapper* self, ID3D12Resource* resource) { require_state(self, resource, D3D12_RESOURCE_STATE_RENDER_TARGET); }
@@ -3438,6 +3947,11 @@ void __stdcall list_pipeline(Wrapper* self, void* pipeline)
     pass.compute_pipeline = pass.pipeline_real && w->own().compute_pipeline;
     pass.compute_pipeline_root = pass.compute_pipeline ? w->own().pipeline_root : nullptr;
     pass.pipeline = w && w->own().kind == pipeline_kind ? w : nullptr;
+    if (pass.indirect_graphics.native_mesh86) {
+        static LONG selected;
+        if (first_calls(selected, 24))
+            log("x2w-mesh86 native %016llx: selected on command list", w->own().mesh86_key);
+    }
     InterlockedIncrement(pass.pipeline_real ? &render_pipelines_real : &render_pipelines_missing);
     if (auto* list = recording(self); list && pass.pipeline_real) list->SetPipelineState(static_cast<ID3D12PipelineState*>(w->own().real));
 }
@@ -3689,6 +4203,29 @@ HRESULT __stdcall device_create_query_heap(Wrapper* self, const D3D12_QUERY_HEAP
 // Slot-61 calls by outcome and signature kind (IndirectCommand; none counts placeholder and unknown
 // signatures), reported with the render totals. 64-bit and never reset, so they neither wrap nor stall.
 const char* bind_mesh57_buffers(Wrapper*, Pass&, ID3D12GraphicsCommandList*, ID3D12Resource*);
+const char* bind_mesh86_heap(Wrapper*, Pass&, ID3D12GraphicsCommandList*);
+const char* bind_mesh86_texture_map(Wrapper*, Pass&, ID3D12GraphicsCommandList*);
+#ifdef X2W_NATIVE_SHADERS
+const char* bind_native_mesh86(Wrapper*, Pass&, ID3D12GraphicsCommandList*, ID3D12Resource*);
+#endif
+
+bool cached_mesh_attachments_match(const Pass& pass)
+{
+    const auto& pso = pass.indirect_graphics;
+    return pass.targets_bound && pass.viewport_set && pass.scissor_set && pass.targets_single_sample &&
+           pass.target_count == pso.cached_target_count && pass.dsv_format == pso.cached_depth &&
+           (!pso.cached_depth_writes || pass.depth_view_writable) &&
+           std::equal(pso.cached_targets, pso.cached_targets + pso.cached_target_count, pass.target_formats);
+}
+
+bool cached_mesh_root_matches(const Pass& pass)
+{
+    const auto& pso = pass.indirect_graphics;
+    return pass.root && pass.root == pso.guest_root_params &&
+           (pass.root_heap_flags != 0) ==
+               (pso.constant_guest != UINT_MAX || pso.cached_heap_count != 0 || bool(pso.texture_map_root));
+}
+
 enum { indirect_forwarded, indirect_graphics_pipeline, indirect_compute_pipeline, indirect_placeholder, indirect_other,
        indirect_outcomes };
 volatile LONG64 indirect_calls[indirect_outcomes][5];
@@ -4004,6 +4541,14 @@ void __stdcall list_execute_indirect(Wrapper* self, void* signature, UINT count,
         InterlockedIncrement64(&indirect_calls[outcome][static_cast<int>(kind)]);
         if (trace_call)
             log("x2w-mesh86-trace call=%llu stage=record outcome=refused reason=%s", trace_call, reason);
+        static LONG native_refusals;
+        static const bool diagnose_mesh86 = x2w_local::env_on("X2W_NATIVE_MESH86");
+        if (diagnose_mesh86 && InterlockedCompareExchange(&native_refusals, 0, 0) < 24) {
+            const auto& pass = pass_of(self);
+            if (pass.indirect_graphics.native_mesh86 && first_calls(native_refusals, 24))
+                log("x2w-mesh86 native %016llx: indirect command refused (%s): %s",
+                    pass.pipeline->own().mesh86_key, code ? code : "unknown", reason);
+        }
         static LONG refusals;
         if (outcome == indirect_other) {
             const u64 key = known_pipeline_key(refusal_pipeline);
@@ -4095,7 +4640,11 @@ void __stdcall list_execute_indirect(Wrapper* self, void* signature, UINT count,
         else if (mesh) bytes = sizeof(D3D12_DISPATCH_MESH_ARGUMENTS);
         else bytes = sizeof(D3D12_DRAW_ARGUMENTS);
         if (type != D3D12_COMMAND_LIST_TYPE_DIRECT || (!translated && (!pass.indirect_graphics.root ||
-            (pass.indirect_graphics.constant_guest == UINT_MAX && pass.indirect_graphics.root != pass.graphics_root) ||
+            (pass.indirect_graphics.constant_guest == UINT_MAX &&
+                (pass.indirect_graphics.texture_map_root ? pass.indirect_graphics.texture_map_guest_root :
+                 pass.indirect_graphics.root) !=
+                (pass.indirect_graphics.cached_heap_count || pass.indirect_graphics.texture_map_root ?
+                 pass.deferred_root : pass.graphics_root)) ||
             pass.indirect_graphics.mesh != mesh))) {
             // A console pipeline (no desktop pipeline) used only here still gets the request a direct draw writes;
             // nothing is drawn.
@@ -4119,17 +4668,16 @@ void __stdcall list_execute_indirect(Wrapper* self, void* signature, UINT count,
         }
         if (pass.indirect_graphics.cached_mesh) {
             const auto& pso = pass.indirect_graphics;
-            if (!pass.targets_bound || !pass.viewport_set || !pass.scissor_set || !pass.targets_single_sample ||
-                pass.target_count != pso.cached_target_count || pass.dsv_format != pso.cached_depth ||
-                (pso.cached_depth_writes && !pass.depth_view_writable) ||
-                !std::equal(pso.cached_targets, pso.cached_targets + pso.cached_target_count, pass.target_formats))
+            if (!cached_mesh_attachments_match(pass))
                 return refuse("cached mesh requires matching color and depth attachments, viewport and scissor",
                               indirect_other, indirect_other_refusal_code::cached_mesh_attachments);
-            if (!pass.root || pass.root != pso.guest_root_params || (pass.root_heap_flags != 0) != (pso.constant_guest != UINT_MAX))
+            if (!cached_mesh_root_matches(pass))
                 return refuse("cached mesh creation root or indexing mode differs", indirect_graphics_pipeline,
                               indirect_pipeline_refusal_code::cached_mesh_root);
             for (std::size_t i = 0; i < pass.root->size(); ++i) {
-                if (i == pso.cached_srv_root || (pso.constant_guest != UINT_MAX && i != pso.constant_guest)) continue;
+                if (pso.native_mesh86) break; // Its binder checks the exact words each stage reads.
+                if (i == pso.cached_srv_root || (pso.constant_guest != UINT_MAX && i != pso.constant_guest) ||
+                    (*pass.root)[i].type != D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS) continue;
                 const auto mask = (1u << (*pass.root)[i].constants_count) - 1;
                 if ((pass.constant_words_bound[i] & mask) != mask)
                     return refuse("cached mesh root constants are incomplete", indirect_graphics_pipeline,
@@ -4298,6 +4846,7 @@ void __stdcall list_execute_indirect(Wrapper* self, void* signature, UINT count,
         // needs COPY_SOURCE next to its argument state.
         require_state(self, resource, argument_state | D3D12_RESOURCE_STATE_COPY_SOURCE);
         scratch = recording_rect_scratch(self);
+        if (scratch) dred_marker(list, "rect", dred_pipeline_key(pass.pipeline));  // the conversion's Dispatch
         if (!scratch || !x2w_startup::rect_indirect_arguments().convert(list, resource, offset, scratch))
             return refuse("rectangle-list argument conversion is unavailable",
                           indirect_other, indirect_other_refusal_code::rect_conversion_unavailable);
@@ -4309,7 +4858,8 @@ void __stdcall list_execute_indirect(Wrapper* self, void* signature, UINT count,
     if (graphics) {
         list->SetPipelineState(static_cast<ID3D12PipelineState*>(pass.pipeline->own().real));
         const auto& pso = pass.indirect_graphics;
-        if (pso.constant_guest == UINT_MAX) list->SetGraphicsRootSignature(pass.graphics_root);
+        if (pso.constant_guest == UINT_MAX && !pso.cached_heap_count && !pso.texture_map_root)
+            list->SetGraphicsRootSignature(pass.graphics_root);
         if (pso.constant_guest != UINT_MAX) {
             const UINT guest = pso.constant_guest;
             UINT words[8]{};
@@ -4319,12 +4869,28 @@ void __stdcall list_execute_indirect(Wrapper* self, void* signature, UINT count,
                 return refuse(why, indirect_graphics_pipeline, indirect_pipeline_refusal_code::mesh_bind);
             list->SetGraphicsRoot32BitConstants(0, (count + 3) & ~3u, words, 0);
         } else if (pass.indirect_graphics.cached_mesh) {
+#ifdef X2W_NATIVE_SHADERS
+            if (pso.native_mesh86) {
+                if (const char* why = bind_native_mesh86(self, pass, list, resource))
+                    return refuse(why, indirect_graphics_pipeline, indirect_pipeline_refusal_code::mesh_bind);
+            } else
+#endif
+            {
+            if (pso.texture_map_root) {
+                if (const char* why = bind_mesh86_texture_map(self, pass, list))
+                    return refuse(why, indirect_graphics_pipeline, indirect_pipeline_refusal_code::mesh_bind);
+            } else if (pso.cached_heap_count) {
+                if (const char* why = bind_mesh86_heap(self, pass, list))
+                    return refuse(why, indirect_graphics_pipeline, indirect_pipeline_refusal_code::mesh_bind);
+            }
             const UINT srv = pass.indirect_graphics.cached_srv_root;
             if (srv != UINT_MAX)
                 list->SetGraphicsRootShaderResourceView(srv, inputs[0].resource->GetGPUVirtualAddress() + inputs[0].offset);
             for (UINT i = 0; i < pass.root->size(); ++i) {
-                if (i == srv) continue;
+                // The cache profile accounts for all bindings other than root constants.
+                if (i == srv || (*pass.root)[i].type != D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS) continue;
                 list->SetGraphicsRoot32BitConstants(i, (*pass.root)[i].constants_count, pass.constants[i], 0);
+            }
             }
         }
     }
@@ -4365,6 +4931,7 @@ void __stdcall list_execute_indirect(Wrapper* self, void* signature, UINT count,
             return refuse("split indirect Dispatch has no scratch buffer", indirect_other,
                           indirect_other_refusal_code::split_dispatch_unavailable);
         require_state(self, resource, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        dred_marker(list, "split", dred_pipeline_key(pass.pipeline));  // the rewrite's Dispatch
         if (!x2w_startup::split_indirect_dispatch().rewrite(list, resource, offset, count, stride, counts, count_offset,
                                                              rewritten.Get()))
             return refuse("split indirect Dispatch rewrite is unavailable", indirect_other,
@@ -4373,8 +4940,10 @@ void __stdcall list_execute_indirect(Wrapper* self, void* signature, UINT count,
         restore_compute_root(pass, list);
         const auto first = x2w_startup::SplitIndirectDispatch::rewritten_offset(count, stride);
         auto* command = static_cast<ID3D12CommandSignature*>(sig->own().real);
-        for (UINT i = 0; i < count; ++i)
+        for (UINT i = 0; i < count; ++i) {
+            dred_marker(list, "ei-split", dred_pipeline_key(pass.pipeline));
             list->ExecuteIndirect(command, 1, rewritten.Get(), first + u64{i} * sizeof(D3D12_DISPATCH_ARGUMENTS), nullptr, 0);
+        }
         x2w_startup::SplitIndirectDispatch::finish(list, rewritten.Get());
         InterlockedIncrement64(&indirect_calls[indirect_forwarded][static_cast<int>(kind)]);
         return;
@@ -4383,6 +4952,7 @@ void __stdcall list_execute_indirect(Wrapper* self, void* signature, UINT count,
         require_state(self, resource, argument_state);
     }
     const auto red_samples = graphics ? red_producer_draw_before(self, list, "indirect-draw", 0) : RedDrawSamples{};
+    dred_marker(list, mesh ? "mesh" : indexed ? "ei-drawidx" : graphics ? "ei-draw" : "ei-cs", dred_pipeline_key(pass.pipeline));
     list->ExecuteIndirect(static_cast<ID3D12CommandSignature*>(sig->own().real), count, draw_arguments, draw_offset, counts,
                           counts ? count_offset : 0);
     if (trace_compute_outputs())
@@ -4390,6 +4960,12 @@ void __stdcall list_execute_indirect(Wrapper* self, void* signature, UINT count,
                                  known_pipeline_key(refusal_pipeline));
     red_producer_draw_after(self, red_samples);
     if (trace_call) log("x2w-mesh86-trace call=%llu stage=record outcome=recorded", trace_call);
+    if (mesh && pass.indirect_graphics.native_mesh86) {
+        static LONG recorded;
+        if (first_calls(recorded, 24))
+            log("x2w-mesh86 native %016llx: DispatchMesh recorded through ExecuteIndirect",
+                pass.pipeline->own().mesh86_key);
+    }
     if (scratch) x2w_startup::RectIndirectArguments::finish(list, scratch);
     InterlockedIncrement64(&indirect_calls[indirect_forwarded][static_cast<int>(kind)]);
 }
@@ -4426,9 +5002,8 @@ void __stdcall list_graphics_root(Wrapper* self, void* root)
         log("x2w-render root signature %p with heap flags 0x%x not set on the desktop list (title heaps are not forwarded)",
             static_cast<void*>(w), pass.root_heap_flags);
 }
-DXGI_FORMAT view_format_of(u64 desktop_handle, ID3D12Resource* target)
+DXGI_FORMAT view_format_of(u64 desktop_handle, DXGI_FORMAT format)
 {
-    DXGI_FORMAT format = target->GetDesc().Format;
     if (const std::uint32_t id = shadow_id(desktop_handle)) {
         AcquireSRWLockShared(&note_lock);
         DXGI_FORMAT view_format = DXGI_FORMAT_UNKNOWN;
@@ -4438,6 +5013,20 @@ DXGI_FORMAT view_format_of(u64 desktop_handle, ID3D12Resource* target)
         if (view_format != DXGI_FORMAT_UNKNOWN) format = desktop_format(view_format);
     }
     return format;
+}
+DXGI_FORMAT view_format_of(u64 desktop_handle, ID3D12Resource* target)
+{
+    return view_format_of(desktop_handle, target->GetDesc().Format);
+}
+
+void note_clear(x2w_startup::ClearKind kind, u64 handle, ID3D12Resource* target, const void* values)
+{
+    using namespace x2w_startup;
+    const auto desc = target->GetDesc();
+    ClearKey key{kind, static_cast<unsigned>(view_format_of(handle, desc.Format)), static_cast<unsigned>(desc.Dimension),
+                 clear_size_class(desc.Width), clear_size_class(desc.Height), clear_size_class(desc.DepthOrArraySize)};
+    std::memcpy(key.bits.data(), values, 4 * sizeof(std::uint32_t));
+    clear_census.note(key, InterlockedCompareExchange(&frame_number, 0, 0));
 }
 // The view a descriptor holds now, read from its shadow record so copies are followed. A record of the
 // other kind is wrong_kind; a handle with no record falls back to the creation-time map (render targets only).
@@ -4552,6 +5141,12 @@ void __stdcall list_clear_depth_stencil(Wrapper* self, u64 handle, D3D12_CLEAR_F
     list->ClearDepthStencilView(D3D12_CPU_DESCRIPTOR_HANDLE{static_cast<SIZE_T>(desktop)}, flags, depth, stencil,
                                 rect_count, rect_count ? rects : nullptr);
     red_producers().after(self, red_sample);
+    // The four census words are depth bits, stencil, effective clear flags and zero.
+    const float cleared_depth = flags & D3D12_CLEAR_FLAG_DEPTH ? depth : 0.0f;
+    std::uint32_t values[] = {0, flags & D3D12_CLEAR_FLAG_STENCIL ? static_cast<unsigned>(stencil) : 0u,
+                              static_cast<unsigned>(flags), 0};
+    std::memcpy(values, &cleared_depth, sizeof(cleared_depth));
+    note_clear(x2w_startup::ClearKind::dsv, desktop, target, values);
     InterlockedIncrement(&render_clears);
 }
 // List slot 52 (desktop 48 + 4), ClearRenderTargetView(view, colour, rect count, rects). Desktop
@@ -4583,6 +5178,7 @@ void __stdcall list_clear_target(Wrapper* self, u64 handle, const float* colour,
     list->ClearRenderTargetView(D3D12_CPU_DESCRIPTOR_HANDLE{static_cast<SIZE_T>(desktop)}, colour, rect_count,
                                 rect_count ? rects : nullptr);
     red_producers().after(self, red_sample);
+    note_clear(x2w_startup::ClearKind::rtv, desktop, target, colour);
     InterlockedIncrement(&render_clears);
 }
 // The desktop shader-visible CBV/SRV/UAV heap that owns the GPU handle's descriptor, or null.
@@ -4621,7 +5217,8 @@ void __stdcall list_clear_uav(Wrapper* self, u64 gpu_handle, u64 cpu_handle, u64
     if (!self->own().list_open) return;
     static LONG logged, refused;
     const char* name = Float ? "ClearUnorderedAccessViewFloat" : "ClearUnorderedAccessViewUint";
-    const u64 desktop = desktop_cpu_handle(cpu_handle);
+    u64 mirror = 0;
+    const u64 desktop = desktop_cpu_handle(cpu_handle, nullptr, nullptr, &mirror);
     const ResolvedView view = desktop ? resolve_view(desktop, 19) : ResolvedView{};
     ID3D12Resource* target = view.resource;
     ID3D12DescriptorHeap* view_heap = nullptr;
@@ -4646,9 +5243,12 @@ void __stdcall list_clear_uav(Wrapper* self, u64 gpu_handle, u64 cpu_handle, u64
     list->SetDescriptorHeaps(1, bound);
     pass_of(self).heap_set = false;
     const D3D12_GPU_DESCRIPTOR_HANDLE gpu{gpu_handle};
-    const D3D12_CPU_DESCRIPTOR_HANDLE cpu{static_cast<SIZE_T>(desktop)};
+    // The CPU handle must be in a CPU-only heap: the mirror when the view is in a shader-visible range.
+    const D3D12_CPU_DESCRIPTOR_HANDLE cpu{static_cast<SIZE_T>(mirror ? mirror : desktop)};
+    diag_placed_touch(target, true);
     if (Float) list->ClearUnorderedAccessViewFloat(gpu, cpu, target, static_cast<const float*>(values), rect_count, rect_count ? rects : nullptr);
     else list->ClearUnorderedAccessViewUint(gpu, cpu, target, static_cast<const UINT*>(values), rect_count, rect_count ? rects : nullptr);
+    note_clear(Float ? x2w_startup::ClearKind::uav_float : x2w_startup::ClearKind::uav_uint, desktop, target, values);
     InterlockedIncrement(&render_clears);
 }
 // List slot 55 (desktop 51 + 4), DiscardResource(resource, region). Discard is only a hint, so a resource
@@ -4953,6 +5553,7 @@ void __stdcall list_dispatch(Wrapper* self, UINT x, UINT y, UINT z)
             log("x2w-render Dispatch(%u, %u, %u) refused: %s", x, y, z, x2w_startup::dispatch_reason(decision));
         return;
     }
+    dred_marker(list, "cs", dred_pipeline_key(pass.pipeline));
     list->Dispatch(x, y, z);
 }
 extern LONG translated_draws, untranslated_draws, frame_number;
@@ -5011,10 +5612,80 @@ struct TextureWrite {
 std::unordered_map<u64, TextureWrite>& written_textures();
 ID3D12Resource* sampled_address_texture(Wrapper* resource);
 bool console_layout_srv(const D3D12_RESOURCE_DESC& desc);
+// d3d12_memory_srv.inl is included below, after the draw and mesh code that resolves title buffers.
+Wrapper* existing_memory_buffer(Wrapper* device, u64 address, u64 bytes);
 #include "startup_stubs/d3d12_draw.inl"
 #include "startup_stubs/d3d12_compute_dispatch.inl"
 #include "startup_stubs/mesh86_cache.inl"
 #include "startup_stubs/d3d12_compute_binding_trace.inl"
+
+// Fixture export (startup_indirect_draw_indexed mesh86-committed-root-probe): resolve a slot 86 root SRV
+// backed by a committed buffer to its desktop resource and byte offset. Returns 1 when the span is inside
+// one live committed buffer at a 256-byte-aligned offset, 0 otherwise.
+extern "C" __declspec(dllexport) int x2w_mesh86_committed_root_probe(void* list, unsigned long long address,
+    unsigned minimum, void** resource, unsigned long long* offset)
+{
+    if (resource) *resource = nullptr;
+    if (offset) *offset = 0;
+    auto* self = as_wrapper(list);
+    if (!self || !self->own().list_device) return 0;
+    ID3D12Resource* settled = nullptr;
+    u64 settled_offset = 0;
+    if (!committed_root_srv(self, address, minimum, &settled, &settled_offset)) return 0;
+    if (resource) *resource = settled;
+    if (offset) *offset = settled_offset;
+    return 1;
+}
+
+#ifdef X2W_NATIVE_SHADERS
+// Xbox list slot 129 (vtable offset 0x408): DispatchMesh(x, y, z).
+void __stdcall list_dispatch_mesh(Wrapper* self, UINT x, UINT y, UINT z)
+{
+    static const bool trace = x2w_local::env_on("X2W_D3D12_TRACE_DIRECT_MESH");
+    auto& pass = pass_of(self);
+    const auto& pso = pass.indirect_graphics;
+    const auto key = pass.pipeline ? pass.pipeline->own().mesh86_key : 0;
+    auto* desktop_pso = pass.pipeline ? static_cast<ID3D12PipelineState*>(pass.pipeline->own().real) : nullptr;
+    const auto refuse = [&](const char* reason) {
+        static LONG mesh86_samples, other_samples;
+        if (trace && first_calls(key ? mesh86_samples : other_samples, 48))
+            log("x2w-mesh-direct refused list=%p guest_pso=%p pso=%p mesh86=%016llx groups=%u,%u,%u reason=%s",
+                self, pass.pipeline, desktop_pso, key, x, y, z, reason);
+    };
+    auto* list = recording(self);
+    if (!list || list->GetType() != D3D12_COMMAND_LIST_TYPE_DIRECT)
+        return refuse("no open direct list");
+    if (!desktop_pso || !pso.native_mesh86)
+        return refuse("no native Mesh86 pipeline");
+    if (!x || !y || !z)
+        return refuse("empty dispatch");
+    if (x > 65535 || y > 65535 || z > 65535 || u64{x} * y * z >= (u64{1} << 22))
+        return refuse("thread group count exceeds desktop limits");
+    if (!cached_mesh_root_matches(pass) || pso.texture_map_guest_root != pass.deferred_root)
+        return refuse("Mesh86 creation root does not match the bound root");
+    if (!cached_mesh_attachments_match(pass))
+        return refuse("Mesh86 render targets, depth, viewport or scissor do not match");
+    x2w_startup::ComPtr<ID3D12GraphicsCommandList6> mesh_list;
+    if (FAILED(list->QueryInterface(IID_PPV_ARGS(&mesh_list))))
+        return refuse("desktop command list has no DispatchMesh");
+    if (const char* why = bind_native_mesh86(self, pass, list, nullptr))
+        return refuse(why);
+    list->SetPipelineState(desktop_pso);
+    dred_marker(list, "mesh-direct", key);  // X2W_D3D12_DRED=1
+    mesh_list->DispatchMesh(x, y, z);
+
+    static LONG samples;
+    if (trace && first_calls(samples, 48)) {
+        static LONG64 recordings;
+        x2w_startup::ExclusiveNoteLock lock(allocator_lock);
+        auto& state = self->own();
+        if (!state.direct_mesh_trace_recording)
+            state.direct_mesh_trace_recording = InterlockedIncrement64(&recordings);
+        log("x2w-mesh-direct recorded list=%p recording=%llu guest_pso=%p pso=%p mesh86=%016llx groups=%u,%u,%u",
+            self, state.direct_mesh_trace_recording, pass.pipeline, desktop_pso, key, x, y, z);
+    }
+}
+#endif
 
 // X2W_D3D12_LINEAR_BUFFERS: the copied linear buffers are refreshed from title memory on the internal
 // refresh queue, and queue waits for those refreshes, just before the title's lists. A refresh that
@@ -5065,6 +5736,14 @@ void __stdcall queue_execute(Wrapper* self, UINT count, void* const* lists)
         AcquireSRWLockExclusive(&allocator_lock);
         for (UINT i = 0; i < count; ++i) {
             Wrapper* w = as_wrapper(lists[i]);
+            if (w && w->own().kind == list_kind && w->own().list_close_failed) {
+                if (!w->own().list_close_skip_logged) {
+                    log("x2w-render skipping failed Close list=%p hr=0x%08lx",
+                        static_cast<void*>(w), static_cast<unsigned long>(w->own().list_close_hr));
+                    w->own().list_close_skip_logged = true;
+                }
+                continue;
+            }
             if (w && w->own().kind == list_kind && w->own().list_ready) {
                 if (released_chunks_recycled(w)) continue;  // its upload bytes were replaced: it is not executed
                 ready.push_back(static_cast<ID3D12CommandList*>(w->own().real));
@@ -5074,6 +5753,7 @@ void __stdcall queue_execute(Wrapper* self, UINT count, void* const* lists)
         bool split = false;
         const auto submit = [&](const auto& native_lists, const auto& wrappers) {
             const UINT ready_count = static_cast<UINT>(native_lists.size());
+            dred_journal_submit(native_lists.data(), native_lists.size());  // X2W_D3D12_DRED=1, leaf lock
             red_producers().execute(queue, native_lists, [&] {
                 if (draw_dump_frame()) {
                     const HRESULT hr = draw_dumps().execute(queue, ready_count, native_lists.data());
@@ -5082,6 +5762,14 @@ void __stdcall queue_execute(Wrapper* self, UINT count, void* const* lists)
                     queue->ExecuteCommandLists(ready_count, native_lists.data());
                 }
             });
+            for (auto* w : wrappers) {
+                auto& state = w->own();
+                if (state.direct_mesh_trace_recording && !state.direct_mesh_trace_submitted) {
+                    log("x2w-mesh-direct submitted list=%p recording=%llu queue=%p",
+                        w, state.direct_mesh_trace_recording, self);
+                    state.direct_mesh_trace_submitted = true;
+                }
+            }
             if (trace_compute_outputs()) {
                 for (auto* recorded : wrappers) {
                     const auto id = InterlockedExchange64(&recorded->own().output_trace_recording, 0);
@@ -5091,7 +5779,10 @@ void __stdcall queue_execute(Wrapper* self, UINT count, void* const* lists)
             retire_address_uploads(queue, native_lists);
             note_submits(queue, wrappers);
             retire_note_submission(queue, wrappers);
-            for (Wrapper* w : wrappers) commit_list_gpu_writes(w);
+            for (Wrapper* w : wrappers) {
+                commit_list_gpu_writes(w);
+                if (indirect_cross_list_copy()) indirect_copy_tracker().submit(w);
+            }
             InterlockedIncrement(&render_executes);
             return trace_mesh_xmem_submission(queue, native_lists, split);
         };
@@ -5461,6 +6152,20 @@ HRESULT __stdcall device_create_descriptor_heap(Wrapper* self, const D3D12_DESCR
         heap->Release();
         return E_OUTOFMEMORY;
     }
+    // The mirror covers the shader-visible prefix and lives as long as the desktop heap, like the CPU tail.
+    x2w_startup::ComPtr<ID3D12DescriptorHeap> mirror;
+    if (title_memory && (desc->Flags & D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE) && visible_heap_mirror_enabled()) {
+        D3D12_DESCRIPTOR_HEAP_DESC mirror_desc = *request;
+        mirror_desc.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_NONE;
+        static constexpr GUID mirror_lifetime{0x5c1f0a2e,0x8b47,0x4d0e,{0x9a,0x63,0x2e,0x71,0xc4,0x0b,0xd8,0x15}};
+        hr = device_of(self)->CreateDescriptorHeap(&mirror_desc, IID_PPV_ARGS(&mirror));
+        if (SUCCEEDED(hr)) hr = heap->SetPrivateDataInterface(mirror_lifetime, mirror.Get());
+        if (FAILED(hr)) {
+            if (title_memory != supplied_memory) VirtualFree(reinterpret_cast<void*>(title_memory), 0, MEM_RELEASE);
+            heap->Release();
+            return hr;
+        }
+    }
     Wrapper* w = wrap(heap, descriptor_heap_kind);
     if (!w) {
         if (title_memory != supplied_memory) VirtualFree(reinterpret_cast<void*>(title_memory), 0, MEM_RELEASE);
@@ -5472,7 +6177,8 @@ HRESULT __stdcall device_create_descriptor_heap(Wrapper* self, const D3D12_DESCR
         AcquireSRWLockExclusive(&descriptor_lock);
         descriptor_ranges.push_back({title_memory, bytes, desktop, title_stride, desktop_stride,
                                      static_cast<std::uint64_t>(request->NumDescriptors),
-                                     tail ? tail->GetCPUDescriptorHandleForHeapStart().ptr : 0});
+                                     tail ? tail->GetCPUDescriptorHandleForHeapStart().ptr : 0,
+                                     mirror ? mirror->GetCPUDescriptorHandleForHeapStart().ptr : 0});
         ReleaseSRWLockExclusive(&descriptor_lock);
     }
     const u64 sampler_cpu = raw_samplers ? title_memory : 0;
@@ -5529,7 +6235,10 @@ __declspec(noinline) u64 view_slot(Wrapper* self, u64 a, u64 b, u64 c, u64 d)
     Timed timed(time_view);
     u64 args[4] = {unwrap(a), unwrap(b), unwrap(c), unwrap(d)};
     const u64 title_dest = args[D];
-    args[D] = desktop_cpu_handle(args[D]);
+    u64 mirror = 0;
+    args[D] = desktop_cpu_handle(args[D], nullptr, nullptr, &mirror);
+    constexpr D3D12_DESCRIPTOR_HEAP_TYPE view_heap_type =
+        N == 22 ? D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER : D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
     // Slots 18-21 name a resource in a descriptor slot. While shadow_slot() tracks the destination, note_view() owns the
     // slot's reference: the view (slot 19 for its resource and its counter resource) holds the resource in the retire
     // class until the slot is overwritten, copied over, or its heap is destroyed. Without a tracked slot the shim cannot
@@ -5555,7 +6264,8 @@ __declspec(noinline) u64 view_slot(Wrapper* self, u64 a, u64 b, u64 c, u64 d)
         const u64 raw[4] = {a, b, c, d};
         const int described = N == 19 ? 2 : (N == 17 || N == 22) ? 0 : 1;
         const std::size_t described_bytes = N == 17 ? 16 : N == 22 ? 52 : N == 18 ? ViewRecord::srv_desc_bytes :
-            N == 19 ? ViewRecord::uav_desc_bytes : N == 20 ? 20 : 16;
+            N == 19 ? ViewRecord::uav_desc_bytes : N == 20 ? sizeof(D3D12_RENDER_TARGET_VIEW_DESC) :
+            sizeof(D3D12_DEPTH_STENCIL_VIEW_DESC);
         note_view(N, (N >= 18 && N <= 21) ? raw[0] : 0, N == 19 ? raw[1] : 0, reinterpret_cast<const void*>(raw[described]),
                   described_bytes, title_dest, args[D], materialized);
     };
@@ -5605,15 +6315,15 @@ __declspec(noinline) u64 view_slot(Wrapper* self, u64 a, u64 b, u64 c, u64 d)
                         x2w_view_dimension::needed(N, view_dimension), dimension);
             } else if constexpr (N == 19) {
                 if (view_dimension == D3D12_UAV_DIMENSION_TEXTURE3D &&
-                    x2w_local::readable(reinterpret_cast<const void*>(described), sizeof(D3D12_UNORDERED_ACCESS_VIEW_DESC))) {
+                    x2w_local::readable(reinterpret_cast<const void*>(described), ViewRecord::uav_desc_bytes)) {
                     D3D12_UNORDERED_ACCESS_VIEW_DESC view{};
-                    std::memcpy(&view, reinterpret_cast<const void*>(described), sizeof(view));
+                    std::memcpy(&view, reinterpret_cast<const void*>(described), ViewRecord::uav_desc_bytes);
                     skip = volume_uav_range_error(resource_desc, view.Texture3D);
                     record_refused_uav = skip != nullptr;
                 } else if (view_dimension == D3D12_UAV_DIMENSION_TEXTURE1D &&
-                           x2w_local::readable(reinterpret_cast<const void*>(described), sizeof(D3D12_UNORDERED_ACCESS_VIEW_DESC))) {
+                           x2w_local::readable(reinterpret_cast<const void*>(described), ViewRecord::uav_desc_bytes)) {
                     D3D12_UNORDERED_ACCESS_VIEW_DESC view{};
-                    std::memcpy(&view, reinterpret_cast<const void*>(described), sizeof(view));
+                    std::memcpy(&view, reinterpret_cast<const void*>(described), ViewRecord::uav_desc_bytes);
                     if (view.Texture1D.MipSlice >= resource_desc.MipLevels) skip = "an output 1D texture mip is outside the resource";
                     record_refused_uav = skip != nullptr;
                 }
@@ -5628,7 +6338,9 @@ __declspec(noinline) u64 view_slot(Wrapper* self, u64 a, u64 b, u64 c, u64 d)
             if (args[1] && x2w_local::readable(reinterpret_cast<const void*>(args[1]), 8))
                 std::memcpy(&requested, reinterpret_cast<const unsigned char*>(args[1]) + 4, sizeof(requested));
             const D3D12_SHADER_RESOURCE_VIEW_DESC null_view = null_srv_desc(requested);
-            device_of(self)->CreateShaderResourceView(nullptr, &null_view, D3D12_CPU_DESCRIPTOR_HANDLE{static_cast<SIZE_T>(args[D])});
+            write_descriptor(device_of(self), args[D], mirror, view_heap_type, [&](u64 handle) {
+                device_of(self)->CreateShaderResourceView(nullptr, &null_view, D3D12_CPU_DESCRIPTOR_HANDLE{static_cast<SIZE_T>(handle)});
+            });
             record_view(false);
         } else if constexpr (N == 17) {
             record_view(false);  // Translated constant-buffer views use only the descriptor record.
@@ -5644,14 +6356,24 @@ __declspec(noinline) u64 view_slot(Wrapper* self, u64 a, u64 b, u64 c, u64 d)
         if (first_calls(skipped, 6)) log("x2w-d3d12 Device::slot%d view skipped: %s", N, skip);
         return 0;
     }
-    // The view descriptions of slots 18-21 start with a DXGI_FORMAT.
-    alignas(D3D12_SHADER_RESOURCE_VIEW_DESC) unsigned char desc_copy[64];
+    // The view descriptions of slots 18-21 start with a DXGI_FORMAT. The title supplies its own record width
+    // (ViewRecord::*), 40 bytes for slots 18 and 19, where the desktop struct is 48 under the Agility SDK:
+    // copy the record into a zero-filled desktop-sized buffer and forward that, so the desktop never reads
+    // past the title's record and the shim's checks are sized by the record rather than the desktop header.
+    alignas(D3D12_SHADER_RESOURCE_VIEW_DESC) unsigned char desc_copy[64]{};
     const int desc_index = N == 19 ? 2 : 1;
-    constexpr std::size_t view_bytes = N == 18 ? sizeof(D3D12_SHADER_RESOURCE_VIEW_DESC) :
-        N == 19 ? sizeof(D3D12_UNORDERED_ACCESS_VIEW_DESC) :
+    constexpr std::size_t view_bytes = N == 18 ? ViewRecord::srv_desc_bytes :
+        N == 19 ? ViewRecord::uav_desc_bytes :
         N == 20 ? sizeof(D3D12_RENDER_TARGET_VIEW_DESC) : sizeof(D3D12_DEPTH_STENCIL_VIEW_DESC);
-    if (N >= 18 && N <= 21 && args[desc_index] && x2w_local::readable(reinterpret_cast<const void*>(args[desc_index]), view_bytes)) {
+    static_assert(sizeof(D3D12_SHADER_RESOURCE_VIEW_DESC) >= ViewRecord::srv_desc_bytes);
+    static_assert(sizeof(D3D12_UNORDERED_ACCESS_VIEW_DESC) >= ViewRecord::uav_desc_bytes);
+    static_assert(sizeof(D3D12_RENDER_TARGET_VIEW_DESC) == 24);
+    static_assert(sizeof(D3D12_DEPTH_STENCIL_VIEW_DESC) == 24);
+    const bool desc_copied = N >= 18 && N <= 21 && args[desc_index] &&
+        x2w_local::readable(reinterpret_cast<const void*>(args[desc_index]), view_bytes);
+    if (desc_copied) {
         std::memcpy(desc_copy, reinterpret_cast<const void*>(args[desc_index]), view_bytes);
+        args[desc_index] = reinterpret_cast<u64>(desc_copy);
         DXGI_FORMAT format;
         std::memcpy(&format, desc_copy, sizeof(format));
         DXGI_FORMAT mapped = desktop_format(format);
@@ -5678,20 +6400,26 @@ __declspec(noinline) u64 view_slot(Wrapper* self, u64 a, u64 b, u64 c, u64 d)
     D3D12_UNORDERED_ACCESS_VIEW_DESC null_uav{};
     D3D12_RENDER_TARGET_VIEW_DESC null_rtv{};
     if constexpr (N == 19) {
-        if (c && x2w_local::readable(reinterpret_cast<const void*>(c), sizeof(null_uav)) &&
+        if (desc_copied &&
             x2w_local::adapt_null_view(device_of(self), a != 0, b != 0,
-                *reinterpret_cast<const D3D12_UNORDERED_ACCESS_VIEW_DESC*>(c), null_uav))
+                *reinterpret_cast<const D3D12_UNORDERED_ACCESS_VIEW_DESC*>(desc_copy), null_uav))
             args[2] = reinterpret_cast<u64>(&null_uav);
     }
     if constexpr (N == 20) {
-        if (b && x2w_local::readable(reinterpret_cast<const void*>(b), sizeof(null_rtv)) &&
+        if (desc_copied &&
             x2w_local::adapt_null_view(device_of(self), a != 0,
-                *reinterpret_cast<const D3D12_RENDER_TARGET_VIEW_DESC*>(b), null_rtv))
+                *reinterpret_cast<const D3D12_RENDER_TARGET_VIEW_DESC*>(desc_copy), null_rtv))
             args[1] = reinterpret_cast<u64>(&null_rtv);
     }
     if (default_view) args[desc_index] = 0;
     const LONG removed_before = removal_reported;
-    const u64 result = method_of(self->own().real, N)(self->own().real, args[0], args[1], args[2], args[3], 0, 0, 0, 0);
+    u64 result = 0;
+    write_descriptor(device_of(self), args[D], (N == 20 || N == 21) ? 0 : mirror, view_heap_type, [&](u64 handle) {
+        const u64 visible = args[D];
+        args[D] = handle;
+        result = method_of(self->own().real, N)(self->own().real, args[0], args[1], args[2], args[3], 0, 0, 0, 0);
+        args[D] = visible;
+    });
     // A desktop view creation returns void, so the only failure it reports is a removed device. Only a created view
     // may keep the resource: on failure the slot is recorded unmaterialized, which releases the slot's previous view
     // reference and adds none.
@@ -5736,11 +6464,20 @@ void copy_descriptor_run(Wrapper* self, UINT count, u64 dest, u64 src, D3D12_DES
     const UINT src_stride = title_descriptor_stride(src, increment);
     while (count) {
         UINT dest_room, src_room, dest_total, src_total;
-        const auto d = desktop_cpu_handle(dest, &dest_room, &dest_total);
-        const auto s = desktop_cpu_handle(src, &src_room, &src_total);
+        u64 dest_mirror = 0, src_mirror = 0;
+        const auto d = desktop_cpu_handle(dest, &dest_room, &dest_total, &dest_mirror);
+        const auto s = desktop_cpu_handle(src, &src_room, &src_total, &src_mirror);
         if (count > dest_total || count > src_total || !d || !s) return;
         const UINT chunk = (std::min)(count, (std::min)(dest_room, src_room));
-        device_of(self)->CopyDescriptorsSimple(chunk, {static_cast<SIZE_T>(d)}, {static_cast<SIZE_T>(s)}, type);
+        // A visible source is read from its mirror. A visible destination is written to its mirror and copied
+        // from there, so a later copy out of it reads what this one wrote.
+        const u64 source = src_mirror ? src_mirror : s;
+        if (dest_mirror) {
+            device_of(self)->CopyDescriptorsSimple(chunk, {static_cast<SIZE_T>(dest_mirror)}, {static_cast<SIZE_T>(source)}, type);
+            device_of(self)->CopyDescriptorsSimple(chunk, {static_cast<SIZE_T>(d)}, {static_cast<SIZE_T>(dest_mirror)}, type);
+        } else {
+            device_of(self)->CopyDescriptorsSimple(chunk, {static_cast<SIZE_T>(d)}, {static_cast<SIZE_T>(source)}, type);
+        }
         note_copy(dest, src, d, s, chunk, increment);
         dest += u64{chunk} * dest_stride;
         src += u64{chunk} * src_stride;
@@ -5762,8 +6499,14 @@ void __stdcall device_copy_descriptors_simple(Wrapper* self, UINT count, u64 des
 void __stdcall device_console_sampler(Wrapper* self, const UINT* words, u64 destination)
 {
     if (!words || !x2w_local::readable(words, 27 * sizeof(UINT))) return;
-    const auto handle = desktop_cpu_handle(destination);
+    u64 mirror = 0;
+    const auto handle = desktop_cpu_handle(destination, nullptr, nullptr, &mirror);
     if (!handle) return;
+    const auto create = [&](const D3D12_SAMPLER_DESC& sampler) {
+        write_descriptor(device_of(self), handle, mirror, D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, [&](u64 at) {
+            device_of(self)->CreateSampler(&sampler, {static_cast<SIZE_T>(at)});
+        });
+    };
     D3D12_SAMPLER_DESC sampler{};
     const auto address_valid = [](UINT value) {
         return value >= D3D12_TEXTURE_ADDRESS_MODE_WRAP && value <= D3D12_TEXTURE_ADDRESS_MODE_MIRROR_ONCE;
@@ -5771,7 +6514,7 @@ void __stdcall device_console_sampler(Wrapper* self, const UINT* words, u64 dest
     if (words[1] > 3 || words[2] > 3 || words[3] > 2 || words[5] > 2 ||
         words[16] > D3D12_COMPARISON_FUNC_ALWAYS || !std::all_of(words + 6, words + 9, address_valid)) {
         sampler = x2w_startup::border_sampler();
-        device_of(self)->CreateSampler(&sampler, {static_cast<SIZE_T>(handle)});
+        create(sampler);
         note_view(22, 0, 0, &sampler, sizeof(sampler), destination, handle);
         static LONG refused;
         if (first_calls(refused, 4)) log("x2w-d3d12 unsupported console sampler fields; using border sampler");
@@ -5793,7 +6536,7 @@ void __stdcall device_console_sampler(Wrapper* self, const UINT* words, u64 dest
     if (!words[3]) sampler.MaxLOD = sampler.MinLOD;
     std::memcpy(&sampler.MipLODBias, words + 11, sizeof(float));
     std::memcpy(sampler.BorderColor, words + 17, sizeof(sampler.BorderColor));
-    device_of(self)->CreateSampler(&sampler, {static_cast<SIZE_T>(handle)});
+    create(sampler);
     note_view(22, 0, 0, &sampler, sizeof(sampler), destination, handle);
 }
 
@@ -5880,6 +6623,7 @@ HRESULT __stdcall device_create_command_list_x(Wrapper* self, const void* desc, 
         log("x2w-d3d12 Device::slot73(CreateCommandList?) desc=[%s] allocator=%p pso=%p riid=%s -> 0x%08lx", bytes,
             allocator, pso, text, static_cast<unsigned long>(hr));
     if (FAILED(hr)) return hr;
+    dred_name_list(list);
     Wrapper* child = wrap(list, list_kind);
     if (!child) {
         list->Release();
@@ -6033,6 +6777,33 @@ IndirectAddressAlias indirect_address_alias(Wrapper* device, u64 address, u64 by
     return {it->resource.Get(), offset};
 }
 volatile LONG64 placed_buffer_calls, placed_buffer_region_info, placed_buffer_queries;  // five-second totals
+// Placements slot 133 returned since the start, by x2w_startup::PlacedBacking: buffers, bytes, UAV-capable buffers and bytes.
+volatile LONG64 placed_backing[static_cast<int>(x2w_startup::PlacedBacking::count)][4];
+
+HRESULT note_placed_backing(HRESULT published, x2w_startup::PlacedBacking backing, const D3D12_RESOURCE_DESC* desc, bool uav)
+{
+    if (FAILED(published)) return published;
+    auto* row = placed_backing[static_cast<int>(backing)];
+    InterlockedIncrement64(&row[0]);
+    InterlockedAdd64(&row[1], static_cast<LONG64>(desc->Width));
+    if (uav) {
+        InterlockedIncrement64(&row[2]);
+        InterlockedAdd64(&row[3], static_cast<LONG64>(desc->Width));
+    }
+    return published;
+}
+
+x2w_startup::PlacedBackingCounts placed_backing_counts()
+{
+    x2w_startup::PlacedBackingCounts counts{};
+    for (int i = 0; i < static_cast<int>(x2w_startup::PlacedBacking::count); ++i) {
+        counts.buffers[i] = placed_backing[i][0];
+        counts.bytes[i] = placed_backing[i][1];
+        counts.uav_buffers[i] = placed_backing[i][2];
+        counts.uav_bytes[i] = placed_backing[i][3];
+    }
+    return counts;
+}
 
 // Wraps a placed buffer's desktop resource and publishes it in the placement index. aliased: the
 // resource reads and writes the title memory itself, placed on a heap whose budget is backing_budget
@@ -6176,7 +6947,9 @@ HRESULT __stdcall device_place_resource_x(Wrapper* self, void* address, const D3
                 static_cast<unsigned long>(placed), shared ? "shared" : "copied at submit", resource->GetGPUVirtualAddress());
             // Budgets as for the default backing: a shared buffer is a placed resource on its heap, a copied
             // one a committed default buffer (its staging is counted as upload memory when it is created).
-            return publish_placed_buffer(self, address, desc, initial_state, resource, shared, linear_heap_budget, out);
+            return note_placed_backing(
+                publish_placed_buffer(self, address, desc, initial_state, resource, shared, linear_heap_budget, out),
+                shared ? x2w_startup::PlacedBacking::shared : x2w_startup::PlacedBacking::copied_at_submit, desc, uav);
         }
         if (x2w_startup::LinearBuffers::report_refusals())
             std::snprintf(linear_note, sizeof(linear_note),
@@ -6212,10 +6985,12 @@ HRESULT __stdcall device_place_resource_x(Wrapper* self, void* address, const D3
             range.covered = false;
         }
     }
-    if ((offset & 0xFFFF) || !range.covered || range.type != MEM_PRIVATE ||
-        initial_state == D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE ||
-        (cap_existing_heap && !x2w_startup::unplaced_existing_heap_allowed(x2w_startup::allocation_bytes(base))))
-        hr = E_INVALIDARG;
+    auto backing = x2w_startup::placed_refusal(range.type, range.covered, offset,
+                                               initial_state == D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
+    if (backing == x2w_startup::PlacedBacking::shared && cap_existing_heap &&
+        !x2w_startup::unplaced_existing_heap_allowed(x2w_startup::allocation_bytes(base)))
+        backing = x2w_startup::PlacedBacking::capped;
+    if (backing != x2w_startup::PlacedBacking::shared) hr = E_INVALIDARG;
     if (SUCCEEDED(hr)) {
         std::lock_guard lock(placed_mutex);
         for (const auto& [known, h] : existing_heaps) {
@@ -6249,6 +7024,7 @@ HRESULT __stdcall device_place_resource_x(Wrapper* self, void* address, const D3
     // existing heap. Fallback: a committed default-heap buffer, not aliased with the title memory.
     const bool aliased = SUCCEEDED(hr);
     const char* placement = "aliased";
+    if (!aliased && backing == x2w_startup::PlacedBacking::shared) backing = x2w_startup::PlacedBacking::create_failed;
     if (FAILED(hr)) {
         const D3D12_HEAP_PROPERTIES props{D3D12_HEAP_TYPE_DEFAULT};
         copy.Flags = static_cast<D3D12_RESOURCE_FLAGS>(desc->Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
@@ -6257,11 +7033,14 @@ HRESULT __stdcall device_place_resource_x(Wrapper* self, void* address, const D3
         placement = "not aliased";
     }
     log("x2w-d3d12 Device::slot133(CreatePlacedResourceX?) address=%p base=%p offset=0x%llx width=0x%llx flags=0x%x "
-        "state=0x%x clear=%p riid=%s -> 0x%08lx %s gpuva=0x%llx%s", address, base, offset, desc->Width, desc->Flags, state,
-        clear, text, static_cast<unsigned long>(hr), placement, resource ? resource->GetGPUVirtualAddress() : 0ull, linear_note);
+        "state=0x%x clear=%p riid=%s -> 0x%08lx %s gpuva=0x%llx type=0x%lx backing=%s%s", address, base, offset, desc->Width,
+        desc->Flags, state, clear, text, static_cast<unsigned long>(hr), placement,
+        resource ? resource->GetGPUVirtualAddress() : 0ull, static_cast<unsigned long>(range.type),
+        x2w_startup::placed_backing_names[static_cast<int>(backing)], linear_note);
     if (FAILED(hr)) return hr;
     if (linear.path == x2w_startup::LinearBuffers::kept_default_path) linear_buffers().kept_default(resource, linear);
-    return publish_placed_buffer(self, address, desc, initial_state, resource, aliased, backing_budget, out);
+    return note_placed_backing(publish_placed_buffer(self, address, desc, initial_state, resource, aliased, backing_budget, out),
+                               backing, desc, (sanitized(*desc).Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) != 0);
 }
 
 #include "d3d12_memory_srv.inl"
@@ -7233,6 +8012,7 @@ struct TableLockProbe {
     BOOL destination_valid;  // memory_srv_destination accepted the CPU handle
     BOOL table_resolved;     // resolve_title_table found a table at the GPU handle
     BOOL placed_owner;       // placed_buffer_range found a placed buffer at the CPU handle's address
+    UINT initial_state;      // creation state of the resource record
 };
 extern "C" __declspec(dllexport) void x2w_d3d12_table_lock_probe(void* device, void* resource, unsigned long long cpu_handle,
                                                                  unsigned long long gpu_handle, unsigned hold_ms,
@@ -7248,7 +8028,9 @@ extern "C" __declspec(dllexport) void x2w_d3d12_table_lock_probe(void* device, v
     const auto lookups = [](void* context) -> DWORD {
         const Job& j = *static_cast<const Job*>(context);
         Pass pass{};
-        j.out->resource_known = j.resource && resource_info(j.resource) ? TRUE : FALSE;
+        const ResourceInfo* info = j.resource ? resource_info(j.resource) : nullptr;
+        j.out->resource_known = info ? TRUE : FALSE;
+        if (info) j.out->initial_state = static_cast<UINT>(info->initial_state);
         j.out->destination_valid = memory_srv_destination(j.cpu_handle) ? TRUE : FALSE;
         j.out->table_resolved = resolve_title_table(pass, j.gpu_handle).address ? TRUE : FALSE;
         const PlacedVertexView placed = placed_buffer_range(j.device, j.cpu_handle, 1);
@@ -7595,9 +8377,14 @@ HRESULT __stdcall device_create_pipeline_placeholder(Wrapper*, const void* desc,
         }
     }
     note_pipeline(static_cast<Wrapper*>(*out), N, nullptr, desc, 0x300);
+    if constexpr (N == 57) {
 #ifdef X2W_NATIVE_SHADERS
-    if constexpr (N == 57) if (render_mode()) prepare_native_mesh57(static_cast<Wrapper*>(*out));
+        if (render_mode())
+            prepare_native_mesh57(static_cast<Wrapper*>(*out));
+        else
 #endif
+            note_mesh57_outcome(Mesh57Outcome::disabled);
+    }
     return S_OK;
 }
 
@@ -7819,13 +8606,14 @@ void draw_overlay(LONG frame, double seconds)
 // only while a script with a picture wait has asked for them (request_sampling). X2W_PRESENT_SIGNATURE_EVERY=<n>
 // samples every n presents from the start without a request, and 0 turns the signature off.
 // 18 one-texel rows are copied on the presenting queue and read back on a later present; nothing waits.
-void present_signature(Wrapper* queue, Wrapper* surface, LONG frame)
+// Returns true when the periodic plane-0 readback can supply colour because no signature is requested.
+bool present_signature(Wrapper* queue, Wrapper* surface, LONG frame)
 {
     static const int explicit_every = [] {
         char value[16]{};
         return GetEnvironmentVariableA("X2W_PRESENT_SIGNATURE_EVERY", value, sizeof(value)) ? std::atoi(value) : -1;
     }();
-    if (explicit_every == 0) return;
+    if (explicit_every == 0) return false;
     static const int every = explicit_every > 0 ? explicit_every : 4;
     static x2w_present_signature::Block* const block = [] {
         auto* created = x2w_present_signature::create_block(GetCurrentProcessId(), static_cast<std::uint32_t>(every));
@@ -7835,14 +8623,18 @@ void present_signature(Wrapper* queue, Wrapper* surface, LONG frame)
         return created;
     }();
     // Kept until the process ends, so a copy in flight never loses the objects it uses.
-    static auto* const sampler = new x2w_present_signature::Sampler(every, explicit_every > 0, red_producers().enabled());
+    static auto* const sampler = new x2w_present_signature::Sampler(every, explicit_every > 0, true);
+    static std::mutex mutex;
+    const std::lock_guard lock(mutex);
     ID3D12Resource* real = surface && surface->own().kind == resource_kind ? static_cast<ID3D12Resource*>(surface->own().real) : nullptr;
     const bool published = sampler->present(device_of(the_device), static_cast<ID3D12CommandQueue*>(queue->own().real), real, frame, block);
     static LONG first, refused, failed;
+    if (published)
+        log_presented_colour(sampler->last_present(), sampler->last_width(), sampler->last_height(), sampler->last_format(), sampler->last_rgba());
     if (published && red_producers().enabled() && sampler->last_format() == DXGI_FORMAT_R8G8B8A8_UNORM) {
-        const auto* rgba = sampler->last_rgba();
+        const auto& rgba = sampler->last_rgba();
         const bool red = rgba[0] == 255 && rgba[1] == 0 && rgba[2] == 0;
-        const bool matched = red_producers().matches(rgba);
+        const bool matched = red_producers().matches(rgba.data());
         red_producers().observe(sampler->last_present(), frame, sampler->last_surface(), matched);
         static bool was_matched;
         if (matched != was_matched || red_producers().interested()) {
@@ -7859,15 +8651,17 @@ void present_signature(Wrapper* queue, Wrapper* surface, LONG frame)
     if (sampler->failed() && first_calls(failed, 1))
         log(sampler->stranded() ? "x2w-present picture signature: Signal failed after a copy was submitted; sampling stopped, its surface stays referenced"
                                 : "x2w-present picture signature: setup failed, no samples");
+    return explicit_every < 0 && !(block && block->sampling_wanted);
 }
 
-void report_budget(ID3D12CommandQueue* queue)
+// The DXGI adapter of a desktop device, found by its LUID. WARP is not always enumerated by LUID, so it is
+// matched through EnumWarpAdapter. Null when neither finds it.
+Microsoft::WRL::ComPtr<IDXGIAdapter3> adapter_for(ID3D12Device* device)
 {
     using Microsoft::WRL::ComPtr;
-    ComPtr<ID3D12Device> device;
     ComPtr<IDXGIFactory4> factory;
     ComPtr<IDXGIAdapter3> adapter;
-    if (SUCCEEDED(queue->GetDevice(IID_PPV_ARGS(&device))) && SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) {
+    if (device && SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) {
         const LUID luid = device->GetAdapterLuid();
         if (FAILED(factory->EnumAdapterByLuid(luid, IID_PPV_ARGS(&adapter)))) {
             ComPtr<IDXGIAdapter1> warp;
@@ -7877,6 +8671,50 @@ void report_budget(ID3D12CommandQueue* queue)
                 warp.As(&adapter);
         }
     }
+    return adapter;
+}
+
+// One line per adapter and process with the facts that decide whether application memory can be shared with
+// the GPU (#3676 d, #1914): unified memory, cache-coherent unified memory, existing heaps (opening application
+// memory as a heap) and the local and non-local video memory budgets. A failed query prints -1.
+void report_adapter_facts(ID3D12Device* device)
+{
+    static std::mutex reported_lock;
+    static std::vector<LUID> reported;
+    if (!device) return;
+    const LUID luid = device->GetAdapterLuid();
+    {
+        std::lock_guard<std::mutex> guard(reported_lock);
+        for (const LUID& seen : reported)
+            if (seen.LowPart == luid.LowPart && seen.HighPart == luid.HighPart) return;
+        reported.push_back(luid);
+    }
+    D3D12_FEATURE_DATA_ARCHITECTURE1 arch{};
+    D3D12_FEATURE_DATA_EXISTING_HEAPS heaps{};
+    const bool arch_ok = SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_ARCHITECTURE1, &arch, sizeof(arch)));
+    const bool heaps_ok = SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_EXISTING_HEAPS, &heaps, sizeof(heaps)));
+    long long local = -1, nonlocal = -1;
+    if (const auto adapter = adapter_for(device)) {
+        DXGI_QUERY_VIDEO_MEMORY_INFO info{};
+        if (SUCCEEDED(adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info)))
+            local = static_cast<long long>(info.Budget);
+        if (SUCCEEDED(adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &info)))
+            nonlocal = static_cast<long long>(info.Budget);
+    }
+    log("x2w-d3d12 adapter facts: uma=%d cache_coherent_uma=%d existing_heaps=%d local=%lld nonlocal=%lld "
+        "luid=%08lx:%08lx",
+        arch_ok ? (arch.UMA ? 1 : 0) : -1, arch_ok ? (arch.CacheCoherentUMA ? 1 : 0) : -1,
+        heaps_ok ? (heaps.Supported ? 1 : 0) : -1, local, nonlocal,
+        static_cast<unsigned long>(luid.HighPart), static_cast<unsigned long>(luid.LowPart));
+}
+
+void report_budget(ID3D12CommandQueue* queue)
+{
+    using Microsoft::WRL::ComPtr;
+    ComPtr<ID3D12Device> device;
+    ComPtr<IDXGIAdapter3> adapter;
+    if (SUCCEEDED(queue->GetDevice(IID_PPV_ARGS(&device))))
+        adapter = adapter_for(device.Get());
     char local[48] = "n/a", nonlocal[48] = "n/a";
     const auto sample = [&](DXGI_MEMORY_SEGMENT_GROUP segment, char (&text)[48]) {
         DXGI_QUERY_VIDEO_MEMORY_INFO info{};
@@ -8003,7 +8841,7 @@ HRESULT __stdcall queue_present(Wrapper* self, UINT planes, const void* plane_pa
     static LONG frames;
     static ULONGLONG started, last_report;
     const LONG frame = InterlockedIncrement(&frames);
-    frame_number = frame;
+    InterlockedExchange(&frame_number, frame);
     draw_dump_flush();
     red_producers().flush();
     {
@@ -8021,6 +8859,7 @@ HRESULT __stdcall queue_present(Wrapper* self, UINT planes, const void* plane_pa
         }
     }
     bool shown_in_window = false;
+    LONG readback_colour_present = 0;
     log_present_planes(frame, planes, plane_parameters);
     // X2W_PRESENT_COMPOSITE=1: the highest plane above plane 0, sampled raw below.
     ID3D12Resource* raw_surface = nullptr;
@@ -8056,7 +8895,10 @@ HRESULT __stdcall queue_present(Wrapper* self, UINT planes, const void* plane_pa
             }
         }
         InterlockedExchange(&last_frame_shown, shown_in_window ? 1 : 0);
-        if (render_mode()) present_signature(self, surface, frame);
+        // Reuse an already scheduled readback at most every 60 presents, even if the overlay
+        // needs one every six. The colour diagnostic records no GPU work of its own.
+        if (render_mode() && present_signature(self, surface, frame) && frame % 60 == 0)
+            readback_colour_present = frame;
     }
     const ULONGLONG now = GetTickCount64();
     if (frame == 1) started = last_report = now;
@@ -8072,13 +8914,14 @@ HRESULT __stdcall queue_present(Wrapper* self, UINT planes, const void* plane_pa
         if (x2w_local::readable(words, 0x18) && words[1] >= 1 && x2w_local::readable(reinterpret_cast<const void*>(words[2]), 8)) {
             Wrapper* surface = as_wrapper(*reinterpret_cast<void* const*>(words[2]));
             if (surface && surface->own().kind == resource_kind && surface->own().real)
-                read_back_presented(static_cast<ID3D12CommandQueue*>(self->own().real), static_cast<ID3D12Resource*>(surface->own().real));
+                read_back_presented(static_cast<ID3D12CommandQueue*>(self->own().real), static_cast<ID3D12Resource*>(surface->own().real),
+                                    readback_colour_present);
             else
                 std::snprintf(shown_note, sizeof(shown_note), "presented object %p is not a known resource",
                               *reinterpret_cast<void* const*>(words[2]));
         }
         // The raw plane sample is that plane's own surface, not the composited window picture.
-        if (raw_surface) read_back_presented(static_cast<ID3D12CommandQueue*>(self->own().real), raw_surface, static_cast<int>(raw_plane));
+        if (raw_surface) read_back_presented(static_cast<ID3D12CommandQueue*>(self->own().real), raw_surface, 0, static_cast<int>(raw_plane));
     }
     if (shown_in_window) {
         if (frame % 30 == 0) {
@@ -8132,13 +8975,22 @@ HRESULT __stdcall queue_present(Wrapper* self, UINT planes, const void* plane_pa
         log("x2w-draw pso recipes totals: loaded %ld, precreated %ld, mismatches %ld, fallbacks %ld", pso_recipes_loaded,
             pso_recipes_precreated, pso_recipe_mismatches, pso_recipe_fallbacks);
     if (render_mode() && frame % 300 == 0) {
-        log("x2w-render upload ring: reserved %llu MiB in %ld reservations, refusals %ld, capacity %llu MiB",
+        AcquireSRWLockShared(&allocator_lock);
+        const auto snapshots = snapshot_pool_totals;
+        const auto snapshot_count = snapshot_chunks.size();
+        ReleaseSRWLockShared(&allocator_lock);
+        char snapshot_summary[512];
+        snapshots.report(snapshot_summary, sizeof(snapshot_summary), snapshot_count);
+        log("x2w-render upload ring: reserved %llu MiB in %ld reservations, refusals %ld, capacity %llu MiB; %s",
             static_cast<unsigned long long>(upload_ring_reserved_bytes) >> 20, upload_ring_reservations, upload_ring_refusals,
-            static_cast<unsigned long long>(upload_ring_capacity_bytes) >> 20);
+            static_cast<unsigned long long>(upload_ring_capacity_bytes) >> 20, snapshot_summary);
         log("x2w-render compute dispatches: translated %ld, refused %ld, no translation %ld, not modelled %ld, builder gate refused %ld; placed inputs from a GPU copy %ld, from a title snapshot %ld (%ld KiB)",
             compute_dispatches_translated, compute_dispatches_refused, compute_dispatches_untranslated, compute_dispatches_unmodelled,
             compute_builder_gate_refusals, compute_inputs_gpu_copied, compute_inputs_snapshot, compute_inputs_snapshot_kib);
         log_compute_census();
+        char mesh57_line[1536];
+        mesh57_outcome_line(mesh57_line);
+        log("%s", mesh57_line);
     }
     if (render_mode() && frame % 300 == 0) {
         // Slot-61 calls since the start, by outcome, then by signature kind (zero kinds left out).
@@ -8178,6 +9030,14 @@ HRESULT __stdcall queue_present(Wrapper* self, UINT planes, const void* plane_pa
             "(region-information proofs %lld, region queries %lld)", views_noted, views_distinct, descriptors_copied,
             static_cast<u64>(heap_infos().size()), static_cast<long long>(placed_buffer_calls),
             static_cast<long long>(placed_buffer_region_info), static_cast<long long>(placed_buffer_queries));
+        if (placed_buffer_calls) {
+            char line[768];
+            x2w_startup::placed_backing_line(placed_backing_counts(), line, sizeof(line));
+            log("%s", line);
+        }
+        if (descriptor_heap_shared_boundary || descriptor_heap_off_boundary)
+            log("x2w-d3d12 descriptor heap lookups the handle did not settle: %lld on a boundary of several heaps, "
+                "%lld on no boundary", descriptor_heap_shared_boundary, descriptor_heap_off_boundary);
         if (view_content_tokens()) {
             AcquireSRWLockShared(&note_lock);
             const u64 records = view_records().size(), ids = view_ids().size();
@@ -8219,6 +9079,7 @@ HRESULT __stdcall queue_present(Wrapper* self, UINT planes, const void* plane_pa
         indirect_other_refusal_census.report([](const char* line) { log("%s", line); }, true);
         indirect_pipeline_refusal_census.report([](const char* line) { log("%s", line); }, true);
         emit_pipeline_refusal_counts([](const char* line) { log("%s", line); });
+        report_draw_and_clear_censuses([](const char* line) { log("%s", line); }, true);
         log("x2w-d3d12 heartbeat: %ld frames presented in %.1f s (%.1f fps overall); frame waits by type %ld/%ld/%ld/%ld, "
             "%lld ms slept", frame, (now - started) / 1000.0, frame * 1000.0 / (now - started ? now - started : 1),
             frame_waits[0], frame_waits[1], frame_waits[2], frame_waits[3], static_cast<long long>(frame_wait_ms));
@@ -8248,6 +9109,7 @@ extern "C" __declspec(dllexport) std::size_t x2w_d3d12_census_report(char* out, 
     if (indirect_other_refusal_census.total()) indirect_other_refusal_census.report(emit, false);
     if (indirect_pipeline_refusal_census.total()) indirect_pipeline_refusal_census.report(emit, false);
     emit_pipeline_refusal_counts(emit);
+    report_draw_and_clear_censuses(emit, false);
     if (out && capacity) out[length < capacity ? length : capacity - 1] = 0;
     return length;
 }
@@ -8381,6 +9243,9 @@ void build_tables()
         list_typed[47] = reinterpret_cast<ListTyped>(&list_index_buffer);
         list_typed[48] = reinterpret_cast<ListTyped>(&list_vertex_buffers);
         list_typed[x2w_list_slots::execute_indirect_slot] = reinterpret_cast<ListTyped>(&list_execute_indirect);
+#ifdef X2W_NATIVE_SHADERS
+        list_typed[129] = reinterpret_cast<ListTyped>(&list_dispatch_mesh);
+#endif
         // X2W_D3D12_QUERY_SLOTS=1 (diagnostic): the 261000 table confirms BeginQuery, EndQuery and
         // ResolveQueryData at 28 to 30, but the bindings stay opt-in. Unset, the slots stay no-ops.
         if (wchar_t on[4]{}; GetEnvironmentVariableW(L"X2W_D3D12_QUERY_SLOTS", on, 4) && on[0] == L'1') {
@@ -8436,6 +9301,42 @@ void note_texture_write(void* base, UINT bc7_width, UINT bc7_height)
 }
 }  // namespace
 
+#ifdef X2W_RING_COPY_TEST
+bool x2w_test_ring_copy(const unsigned char* reserved_page, std::size_t readable_prefix_bytes)
+{
+    // This runs in a dedicated fixture process before any device or list has used the snapshot pool.
+    struct TestList {
+        WrapperOwn own{};
+        Wrapper wrapper{};
+    } list;
+    static_assert(offsetof(TestList, wrapper) == sizeof(WrapperOwn));
+    unsigned char mapped[2048]{};
+    // The fixture only passes the resource pointer through the reservation.
+    auto* const chunk_resource = reinterpret_cast<ID3D12Resource*>(mapped);
+    auto* const sentinel_resource = reinterpret_cast<ID3D12Resource*>(&list);
+    snapshot_chunks.push_back(UploadRingChunk{chunk_resource, mapped, sizeof(mapped)});
+    const unsigned char source = 42;
+    const auto source_address = reinterpret_cast<u64>(&source);
+    u64 offset = 0;
+    ID3D12Resource* resource = sentinel_resource;
+    const bool first = ring_copy(&list.wrapper, source_address, sizeof(source), &offset, &resource, true)
+        && offset == 0 && resource == chunk_resource;
+    const auto refuses_copy = [&](const unsigned char* start, std::size_t bytes) {
+        offset = UINT64_MAX;
+        resource = sentinel_resource;
+        return !ring_copy(&list.wrapper, reinterpret_cast<u64>(start), bytes, &offset, &resource, true)
+            && offset == 0 && resource == nullptr;
+    };
+    const bool refused = refuses_copy(reserved_page, sizeof(source));
+    const bool refused_prefix = refuses_copy(reserved_page - readable_prefix_bytes, readable_prefix_bytes + 1);
+    resource = sentinel_resource;
+    const bool next = ring_copy(&list.wrapper, source_address, sizeof(source), &offset, &resource, true)
+        && resource == chunk_resource;
+    snapshot_chunks.clear();
+    return first && mapped[0] == source && refused && refused_prefix && next && offset == 1536 && mapped[offset] == source;
+}
+#endif
+
 // Test seam (#3366): the fixture checks the presenter's refusal line, and a refusal needs no
 // device. queue_present only reaches present_to_window once a drawable plane has resolved, so the
 // refusal cannot be driven through the COM queue. Not exported; only tests/startup_present_log_check
@@ -8487,6 +9388,14 @@ HRESULT x2w_startup::resolve_placed_build(void* guest_device, UINT64 dest, UINT6
     return S_OK;
 }
 
+// Placements slot 133 returned since the start, by backing (startup_placed_backing_census_*).
+extern "C" __declspec(dllexport) BOOL x2w_d3d12_placed_backing_snapshot(x2w_startup::PlacedBackingCounts* out, SIZE_T bytes)
+{
+    if (!out || bytes != sizeof(*out)) return FALSE;
+    *out = placed_backing_counts();
+    return TRUE;
+}
+
 extern "C" __declspec(dllexport) BOOL x2w_d3d12_budget_snapshot(x2w_budget::Snapshot* out, SIZE_T bytes)
 {
     if (!out || bytes != sizeof(*out) || !x2w_budget::enabled()) return FALSE;
@@ -8520,6 +9429,7 @@ HRESULT x2w_d3d12_permissive_create_device(IUnknown* adapter, const void* parame
     hex_text(parameters, 0x40, block, sizeof(block));
     if (!out) return E_POINTER;
     *out = nullptr;
+    x2w_startup::select_agility_sdk();  // X2W_D3D12_AGILITY, before the debug layer and the first device
     const bool debug = [] {
         char value[4]{};
         return GetEnvironmentVariableA("X2W_D3D12_DEBUG", value, sizeof(value)) && value[0] == '1';
@@ -8531,6 +9441,7 @@ HRESULT x2w_d3d12_permissive_create_device(IUnknown* adapter, const void* parame
         log("x2w-d3d12 debug layer: 0x%08lx%s", static_cast<unsigned long>(debug_hr),
             SUCCEEDED(debug_hr) ? " enabled" : " (not installed?)");
     }
+    if (x2w_startup::dred_requested()) enable_dred();
     ID3D12Device* device = nullptr;
     const HRESULT hr = kind_for(iid) == device_kind || iid == __uuidof(IUnknown)
         ? D3D12CreateDevice(adapter ? reinterpret_cast<IUnknown*>(unwrap(reinterpret_cast<u64>(adapter))) : nullptr,
@@ -8539,6 +9450,7 @@ HRESULT x2w_d3d12_permissive_create_device(IUnknown* adapter, const void* parame
     log("x2w-d3d12 D3D12XboxCreateDevice adapter=%p params=[%s] riid=%s -> 0x%08lx build=%s", static_cast<void*>(adapter),
         block, text, static_cast<unsigned long>(hr), x2w_build_rev);
     if (FAILED(hr)) return hr;
+    report_adapter_facts(device);
     x2w_startup::attach_device(device, out);
     if (!*out) return E_OUTOFMEMORY;
     if (debug) device->QueryInterface(IID_PPV_ARGS(&info_queue));

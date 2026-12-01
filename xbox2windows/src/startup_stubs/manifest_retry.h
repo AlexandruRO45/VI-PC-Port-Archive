@@ -1,9 +1,9 @@
 // When to look again for a shader cache manifest (<key>.txt) that was absent.
 //
 // The graphics and compute translation paths look for a missing manifest again on a later draw or Dispatch, because
-// the translator (run.ps1 -Translate) can publish it while the title runs. Each look opens a file in the shader cache
-// while the caller holds draw_lock, which every draw and Dispatch takes. With a fixed 1 s retry, many keys that
-// never get a translation each cost one file open per second, and every other list call waits on that lock.
+// the translator (run.ps1 -Translate) can publish it while the title runs. Each look can open a file in the shader
+// cache. Graphics still looks under draw_lock, which every draw and Dispatch takes. With a fixed 1 s retry, many
+// keys that never get a translation each cost one file open per second.
 //
 // The wait starts at 1 s after the first miss and doubles with each further miss up to 32 s. A translation published
 // during the run is still found, within 32 s at the latest; a key that is never translated costs one look every 32 s.

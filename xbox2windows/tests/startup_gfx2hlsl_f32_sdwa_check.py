@@ -102,7 +102,7 @@ def want(cond, mods0, mods1, how='reference'):
 
 
 # ---- a vectorised evaluator for the emitted HLSL, under the compiler models of the nan check -------------------
-TOKEN = re.compile(r'\s*(0x[0-9a-fA-F]+u?|\d+\.\d+|\d+u?|[A-Za-z_]\w*|<=|>=|==|!=|\|\||&&|[-&!<>?:(),])')
+TOKEN = re.compile(r'\s*(0x[0-9a-fA-F]+u?|\d+\.\d+f?|\d+u?|[A-Za-z_]\w*|<=|>=|==|!=|\|\||&&|[-&!<>?:(),])')
 LEVELS = [['||'], ['&&'], ['&'], ['==', '!='], ['<', '>', '<=', '>=']]
 OPPOSITE = N.OPPOSITE
 
@@ -146,7 +146,7 @@ def parse(text):
             assert take() == ')'
             return node
         if '.' in token:
-            return ('const', 'f', float(token))
+            return ('const', 'f', float(token.rstrip('f')))
         if token[0].isdigit():
             return ('const', 'u', int(token.rstrip('u'), 0) & 0xffffffff)
         if token in ('true', 'false'):

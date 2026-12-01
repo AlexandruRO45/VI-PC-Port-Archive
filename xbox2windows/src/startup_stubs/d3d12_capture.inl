@@ -79,6 +79,7 @@ struct ResourceInfo {
     Placement placement{};
     const Wrapper* placement_device{};
     D3D12_RESOURCE_STATES initial_state{};
+    bool desktop_buffer{};  // generic resource, without title-memory placement
 };
 
 SRWLOCK note_lock = SRWLOCK_INIT;
@@ -90,6 +91,8 @@ std::vector<ViewRecord>& view_records() { static std::vector<ViewRecord> v; retu
 std::vector<std::uint8_t>& view_materialized() { static std::vector<std::uint8_t> v; return v; }  // 1 if desktop view was created
 std::unordered_map<u64, std::uint32_t>& view_ids() { static std::unordered_map<u64, std::uint32_t> m; return m; }  // content hash -> view id
 LONG64 views_noted, views_distinct, descriptors_copied;
+// shadow_slot lookups the handle could not settle (descriptor_heap_match.h): several heaps on a boundary, or none.
+LONG64 descriptor_heap_shared_boundary, descriptor_heap_off_boundary;
 
 // X2W_D3D12_VIEW_CONTENT_TOKENS=1 (opt-in, #1199, view_content_token.h): a view that fits a content token is named in
 // title memory by its content, so its record is only named by shadow slots. Such a record (freeable) is parked when
@@ -251,13 +254,21 @@ void view_allocation_gate(ViewAllocation site)
 // The shadow entry for a desktop CPU descriptor handle (note_lock held), or null.
 std::uint32_t* shadow_slot(u64 desktop_handle, std::uint32_t* room = nullptr)
 {
-    for (const HeapInfo& h : heap_infos()) {
-        if (desktop_handle < h.desktop_cpu || desktop_handle >= h.desktop_cpu + u64{h.count} * h.increment || !h.shadow) continue;
-        const u64 index = (desktop_handle - h.desktop_cpu) / h.increment;
-        if (room) *room = static_cast<std::uint32_t>(h.count - index);
-        return h.shadow + index;
-    }
-    return nullptr;
+    // Desktop CPU handles need not be addresses: interleaved tagged handles, released heaps and the two cases the
+    // handle cannot settle are described in descriptor_heap_match.h. The counters show whether either case occurs.
+    const std::vector<HeapInfo>& heaps = heap_infos();
+    const x2w_startup::DescriptorHeapMatch match = x2w_startup::match_descriptor_heap(heaps.size(), desktop_handle,
+        [&](std::size_t i, x2w_startup::DescriptorHeapSpan& span) {
+            if (!heaps[i].shadow) return false;
+            span = {heaps[i].desktop_cpu, heaps[i].increment, heaps[i].count};
+            return true;
+        });
+    if (!match.found()) return nullptr;
+    if (match.boundary_matches > 1) InterlockedIncrement64(&descriptor_heap_shared_boundary);
+    if (match.off_boundary) InterlockedIncrement64(&descriptor_heap_off_boundary);
+    const HeapInfo& heap = heaps[match.heap];
+    if (room) *room = static_cast<std::uint32_t>(heap.count - match.index);
+    return heap.shadow + match.index;
 }
 std::uint32_t shadow_id(u64 desktop_handle)
 {
@@ -540,12 +551,13 @@ void index_resource(const Wrapper* w, const ResourceInfo& info)
     if (!base || resource_index_check_mode() == 2) return;
     resource_address_index().insert(base, resource_index_extent(info), w);
 }
-void note_resource(Wrapper* w, const D3D12_RESOURCE_DESC* console, u64 bytes)
+void note_resource(Wrapper* w, const D3D12_RESOURCE_DESC* console, u64 bytes, bool desktop_buffer = false,
+                   D3D12_RESOURCE_STATES initial_state = D3D12_RESOURCE_STATE_COMMON)
 {
     if (!w || !console) return;
     x2w_startup::ExclusiveNoteLock guard(note_lock);
     TableWriteLock tables;
-    const ResourceInfo info{*console, bytes};
+    const ResourceInfo info{*console, bytes, Placement::none, nullptr, initial_state, desktop_buffer};
     // Record and index change together or not at all (store_indexed); mode 2 leaves the index out.
     x2w_startup::store_indexed(resource_address_index(), resource_infos(), static_cast<const Wrapper*>(w),
         resource_index_check_mode() == 2 ? 0 : reinterpret_cast<u64>(w->own().title_memory), resource_index_extent(info), info);

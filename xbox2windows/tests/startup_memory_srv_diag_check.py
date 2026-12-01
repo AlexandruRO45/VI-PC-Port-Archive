@@ -33,6 +33,8 @@ SHAPE = (r"x2w-d3d12 memory SRV refused shape 1: reason=unsupported_description 
          r"mips=10 layout=0x0 flags=0x0 calls=1")
 TOKENS = r"x2w-draw token texture nulls: total 1 in 1 pipelines; ([0-9a-f]{16})=1 other=0"
 WRITES = r"x2w-d3d12 memory SRV writes \(slot 70\): calls 1, distinct entries 1 \(untracked 0\)"
+# The direct-draw and clear censuses that share the report (#3482); only their prefix is fixed here.
+CLEAR_CENSUS = r"x2w-render clear (census|rtv)[: ].*"
 WRITTEN = (r"x2w-d3d12 memory SRV written 1: dest=0x[0-9a-f]+ address=0x[0-9a-f]+ "
            r"res\{dim=3 fmt=61 size=2x2x1 mips=1 layout=0x0 flags=0x0 align=0 samples=1/0\} "
            r"view\{dim=4 fmt=61 map=0x1688 mostmip=0 mips=1 plane=0 clamp=0\}")
@@ -72,8 +74,8 @@ def check(directory, consumer, backend, control=False):
             raise AssertionError(f"column 1 row {y}: {right.hex()}, expected the R8 texel")
 
     lines = census_block(result.stdout)
-    if len(lines) != 4:
-        raise AssertionError("census report is not four lines:\n" + "\n".join(lines))
+    if len(lines) < 4:
+        raise AssertionError("census report has fewer than four lines:\n" + "\n".join(lines))
     if not re.fullmatch(REFUSALS, lines[0]):
         raise AssertionError(f"refusal counts\n  line     {lines[0]}\n  expected {REFUSALS}")
     if not re.fullmatch(SHAPE, lines[1]):
@@ -83,14 +85,19 @@ def check(directory, consumer, backend, control=False):
         raise AssertionError(f"token nulls\n  line     {lines[2]}\n  expected {TOKENS}")
     if not re.fullmatch(WRITES, lines[3]):
         raise AssertionError(f"slot 70 writes\n  line     {lines[3]}\n  expected {WRITES}")
+    # The report also carries the direct-draw and clear censuses (#3482); they are not this check's
+    # subject, but nothing else may appear in the block.
+    for line in lines[4:]:
+        if not re.fullmatch(CLEAR_CENSUS, line):
+            raise AssertionError(f"unexpected census line\n  line     {line}\n  expected {CLEAR_CENSUS}")
 
     log = trap_log.read_text(errors="replace").splitlines()
     slot70 = [line for line in log if "Device::slot70" in line]
     reasons = [re.search(r"reason=(\S+)", line).group(1) for line in slot70]
-    if reasons != ["null_address"] * 8 + ["unsupported_description"]:
-        raise AssertionError("slot 70 lines (the ninth is past the line limit):\n" + "\n".join(slot70))
-    if "fmt=71 size=2048x2048x1 mips=10" not in slot70[-1]:
-        raise AssertionError(f"the ninth slot 70 line does not name the BC1 shape:\n{slot70[-1]}")
+    if reasons != ["null_address"] * 8 + ["unsupported_description", "texture_unreadable"]:
+        raise AssertionError("slot 70 lines (new shapes log past the line limit):\n" + "\n".join(slot70))
+    if "fmt=71 size=2048x2048x1 mips=10" not in slot70[8]:
+        raise AssertionError(f"the ninth slot 70 line does not name the BC1 shape:\n{slot70[8]}")
     written = [line.rstrip() for line in log if "memory SRV written" in line]
     if len(written) != 1 or not re.fullmatch(WRITTEN, written[0]):
         raise AssertionError("slot 70 write lines (only the R8 publish writes):\n" + "\n".join(written))

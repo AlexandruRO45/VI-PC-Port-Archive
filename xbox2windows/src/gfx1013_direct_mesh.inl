@@ -16,6 +16,12 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
     for (auto &s : program.before.front()) s.type=Symbol::Type::unbound;
     Emit emitter{{},program,root};
     DirectCompute alu{emitter};
+    // A container stage reflects its table records; an IDXEN raw load takes its record stride from them.
+    alu.graphics_interface=reflected;
+    // The mesh tracks which half of a VGPR a 16-bit write defined: a mixed
+    // f16 fma writes one half, and a later read may consume the whole word
+    // only when both halves have been written.
+    alu.graphics_half_writes=true;
     GuestShaderStage fixed_outputs{};
     fixed_outputs.output_signature.push_back({"SV_Position",0,1,3,0,15,15});
     GraphicsStage graphics{reflected ? *reflected : fixed_outputs,alu,false};
@@ -91,12 +97,59 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
     struct RootBits { unsigned param, dword, mask, shift; };
     std::map<string,RootBits> root_values;
     std::map<unsigned,RootBits> heap_fetches;
+    std::set<string> heap_entry_offsets;
+    std::map<unsigned,string> texture_heap_fetches;
+    // heap_tokens: the heap descriptor loads at a byte offset in heap_entry_offsets (a multiple of the 32-byte
+    // descriptor size), by pc, with that offset.
+    if (layout.heap_tokens && !layout.validate_uint_heap_reads)
+        refuse(0,"mesh heap tokens require validated heap reads");
+    std::map<unsigned,string> token_fetches;
+    // The heap slot of a token fetch at byte address `at` (MeshHeapTokens): base + id when the token holds the magic, an
+    // id below count and that id's kind has the one-channel 32-bit typed buffer bit, else the null slot, counting the
+    // miss once per wave. Every value is uniform (scalar address), so the slot is too.
+    auto heap_token_slot=[&](const string &at) {
+        auto &tokens=emitter.result.mesh_heap_tokens;
+        if (!tokens) tokens=MeshHeapTokens{emitter.srv++,emitter.srv++,emitter.uav++,0};
+        ++tokens->reads;
+        // 16: the module reads raw buffers (the token memory and the kind table); 0x10000: a UAV (the miss counter)
+        // outside the compute and pixel stages; 0x40000000: ResourceDescriptorHeap. The validator checks all three.
+        ir.features|=16|0x10000|0x40000000;
+        const auto words=ir.handle({2,1,13,0,0,16});
+        const auto row=ir.invoke("%dx.types.CBufRet.i32","cbufferLoadLegacy.i32",59,
+                                 {{"%dx.types.Handle",words},{"i32","0"}},"nounwind readonly");
+        const auto word=[&](unsigned j) { return ir.value("extractvalue %dx.types.CBufRet.i32 "+row+", "+to_string(j)); };
+        const auto base=word(0), count=word(1), null=word(2);
+        const auto load_word=[&](const string &h,const string &address) {
+            return ir.value("extractvalue %dx.types.ResRet.i32 "+alu.load_buffer(h,address,true,1)+", 0");
+        };
+        const auto memory=ir.handle({0,tokens->token_srv,11}), kinds=ir.handle({0,tokens->kinds_srv,11});
+        const auto magic=load_word(memory,at), id=load_word(memory,ir.binary("add",at,"4"));
+        const auto in_range=alu.cmp("ult",id,count);
+        const auto clamped=alu.select(in_range,id,ir.binary("sub",count,"1"));
+        const auto kind=load_word(kinds,ir.binary("shl",clamped,"2"));
+        auto valid=ir.value("and i1 "+alu.cmp("eq",magic,to_string(heap_token_magic))+", "+in_range);
+        // A bit test, not equality: one view id may carry other kind bits as well (raw views, #3631).
+        const auto typed=ir.binary("and",kind,to_string(heap_token_r32_uint_buffer));
+        valid=ir.value("and i1 "+valid+", "+alu.cmp("ne",typed,"0"));
+        ir.uses_wave=true;
+        const auto first_lane=ir.invoke("i1","waveIsFirstLane",110,{},"nounwind");
+        const auto missed=ir.value("and i1 "+ir.value("xor i1 "+valid+", true")+", "+first_lane);
+        const auto tag=to_string(alu.label_number++);
+        ir.body<<"  br i1 "<<missed<<", label %meshTokenMiss"<<tag<<", label %meshTokenMissEnd"<<tag<<"\nmeshTokenMiss"
+               <<tag<<":\n";
+        ir.invoke("i32","atomicBinOp.i32",78,
+                  {{"%dx.types.Handle",ir.handle({1,tokens->miss_uav,11})},{"i32","0"},{"i32","0"},{"i32","undef"},
+                   {"i32","undef"},{"i32","1"}},"nounwind");
+        ir.body<<"  br label %meshTokenMissEnd"<<tag<<"\nmeshTokenMissEnd"<<tag<<":\n";
+        return alu.select(valid,ir.binary("add",base,id),null);
+    };
     for (const auto &block : emitter.result.constants)
         for (unsigned j=0;j<block.count;++j)
             root_values.emplace(alu.read(block.first_sgpr+j),RootBits{block.root_parameter,j,~0u,0});
     std::set<string> uniform_values;
     string exec_value[2], wave_active, lane_active;
     std::map<string,std::pair<string,string>> active_uniform, mask_uniform;
+    std::map<string,string> one_on_mask;
     auto uniform=[&](const string &v) -> string {
         if (v.empty()) return {};
         if (v.find_first_not_of("0123456789-")==string::npos || uniform_values.count(v)) return v;
@@ -108,13 +161,51 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
     };
     for (const auto &block : emitter.result.constants)
         for (unsigned j=0;j<block.count;++j) remember_scalar(block.first_sgpr+j);
+    // Values equal in every thread of the group: root constants, the group identifier and scalar
+    // work on them. A merge phi joins them only while every scalar branch so far was taken on a
+    // group-uniform condition. Scalar loads count until the shader stores to memory.
+    std::set<string> group_uniform;
+    bool group_flow=true, memory_stored=false, uniform_join=false;
+    // Scalar loads whose descriptor table, offset and base were group-uniform.
+    std::set<unsigned> uniform_descriptor_defs;
+    auto group_uniform_value=[&](const string &v) {
+        return !v.empty() && (v.find_first_not_of("0123456789-")==string::npos || group_uniform.count(v));
+    };
+    for (const auto &block : emitter.result.constants)
+        for (unsigned j=0;j<block.count;++j) {
+            const auto it=alu.graphics_registers.find(block.first_sgpr+j);
+            if (it!=alu.graphics_registers.end() && !it->second.empty()) group_uniform.insert(it->second);
+        }
+    // Unsigned upper bounds between values: v <= each value in at_most[v].
+    std::map<string,std::set<string>> at_most;
+    auto bounded_by=[&](const string &low,const string &high) {
+        std::set<string> seen{low};
+        std::vector<string> work{low};
+        while (!work.empty()) {
+            const auto v=work.back(); work.pop_back();
+            if (v==high) return true;
+            auto it=at_most.find(v);
+            if (it==at_most.end()) continue;
+            for (const auto &u : it->second) if (seen.insert(u).second) work.push_back(u);
+        }
+        return false;
+    };
     std::set<string> wave_bases, low_group, low_lane, whole_lane, linear_threads;
     std::set<unsigned> partial_writes;
+    auto remember_partial=[&] {
+        for (auto reg : partial_writes) {
+            const auto it=alu.graphics_registers.find(reg);
+            if (it!=alu.graphics_registers.end() && !it->second.empty()) alu.partial_values[reg]=it->second;
+        }
+    };
     bool full_exec = true, allocated = false, position = false, indices = false;
     std::set<unsigned> parameter_exports;
     std::optional<Word> allocation_word;
     unsigned vertices = 0, primitives = 0;
     string vertex_count, primitive_count, export_limit;
+    struct MeshExportScratch { string indices, position_written; } export_scratch;
+    string position_scope;
+    std::optional<std::pair<unsigned,Word>> clip_export;
     std::map<string,unsigned> upper_bound;
     auto bound=[&](const Inst &op,unsigned source) {
         if (auto c=constant32(op,source)) return *c;
@@ -126,6 +217,7 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
     if (layout.group_stride) {
         const auto group = ir.invoke("i32","groupId.i32",94,{{"i32","0"}},"nounwind readnone");
         exchanged_group = ir.binary("mul",group,to_string(layout.group_stride));
+        group_uniform.insert(exchanged_group);
     }
     unsigned scope = 0;
     auto guarded = [&](const string &limit, auto body) {
@@ -136,6 +228,25 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
         body();
         ir.body << "  br label %mesh_next" << tag << "\nmesh_next" << tag << ":\n";
     };
+    auto emit_triangle=[&](const string &packed) {
+        auto culled=alu.cmp("slt",packed,"0");
+        std::array<string,3> triangle;
+        const bool staged=!export_scratch.indices.empty();
+        for (unsigned c=0;c<3;++c) {
+            triangle[c]=ir.binary("and",ir.binary("lshr",packed,to_string(10*c)),staged ? "1023" : "511");
+            const auto out_of_range=alu.cmp("uge",triangle[c],vertex_count);
+            if (!staged) {
+                culled=ir.value("or i1 "+culled+", "+out_of_range);
+                continue;
+            }
+            const auto safe=alu.select(out_of_range,"0",triangle[c]);
+            const auto at=alu.shared_address("meshPositionWritten",layout.threads,safe);
+            const auto present=ir.value("load i32, i32 addrspace(3)* "+at+", align 4");
+            culled=ir.value("or i1 "+culled+", "+ir.value("or i1 "+out_of_range+", "+alu.cmp("eq",present,"0")));
+        }
+        ir.invoke("void","emitIndices",169,{{"i32",thread},{"i32",alu.select(culled,"0",triangle[0])},
+                  {"i32",alu.select(culled,"0",triangle[1])},{"i32",alu.select(culled,"0",triangle[2])}},"nounwind");
+    };
     // Scalar forward if/else only. Keep both predecessor register files so
     // a value live after the join is selected from the edge that wrote it.
     struct Edge {
@@ -144,14 +255,24 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
         string group;
         std::set<unsigned> partial;
     };
+    struct ExecMask { string lane,wave; std::array<string,2> words; };
+    struct SaveExecMasks { ExecMask parent, alternate; };
     struct Diamond {
         unsigned start, alternate, join;
         Edge entry, first;
         bool restores_exec=false;
+        // Joins where the enclosing lane skip ends (an in-skip saveexec else arm).
+        bool joins_skip_end=false;
+        unsigned lane_else=0;
+        std::set<unsigned> scalar_clobbers{};
+        std::optional<SaveExecMasks> masks{};
     };
     std::optional<Diamond> branch;
-    unsigned lane_else=0;
+    std::vector<Diamond> branch_parents;
     std::map<string,string> mask_parent;
+    // Bounds use the reaching scalar SSA value, so another definition of
+    // the same count register cannot reopen a conditionally written VGPR.
+    std::map<string,string> lane_limits, value_limits;
     auto covered_by=[&](string current,const string &ancestor) {
         if (ancestor.empty()) return true;
         while (current!=ancestor) {
@@ -174,6 +295,97 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
         if (lo.type!=Symbol::Type::lane_mask || hi.type!=lo.type || lo.offset || hi.offset!=1 || lo.value!=hi.value)
             return nullptr;
         const auto it=saved_exec.find(lo.value); return it==saved_exec.end() ? nullptr : &it->second;
+    };
+    // The compiler may send GS_ALLOC_REQ only from flat thread zero. The
+    // other path in that arm is a null position plus a culled primitive.
+    // Match both exits before moving the allocation to group-uniform code.
+    auto guarded_allocation=[&](unsigned pc) -> unsigned {
+        constexpr unsigned bytes=72;
+        if (!full_exec || allocated || code.size()-pc<bytes || (reflected && reflected->lds_bytes))
+            return 0;
+        const auto inst=[&](unsigned offset) { return decode(code,pc+offset,true,true); };
+        const auto lane=inst(0);
+        if (lane.next!=pc+4 || lane.name!="v_cmpx_eq_u32" || lane.subword || lane.dpp_control ||
+            constant32(lane,lane.src[0])!=0u || lane.src[1]<256)
+            return 0;
+        const auto lane_id=alu.graphics_registers.find(lane.src[1]);
+        if (lane_id==alu.graphics_registers.end() || !linear_threads.count(lane_id->second))
+            return 0;
+        for (auto [offset,name] : {std::pair<unsigned,Name>{4,"s_cbranch_execz"}, {8,"s_lshl_b32"},
+            {12,"s_andn2_b64"}, {16,"s_or_b32"}, {20,"s_mov_b32"}, {28,"s_waitcnt"},
+            {32,"s_cbranch_vccnz"}, {40,"v_bfrev_b32"}, {60,"s_waitcnt"}, {64,"s_mov_b64"}}) {
+            const auto op=gfx1013::instruction(code,pc+offset);
+            if (op.size!=4 || op.name!=name) return 0;
+        }
+        const auto empty=inst(4);
+        if (empty.target()!=pc+60 || word(code,pc+24)!=0xbf900009 || word(code,pc+36)!=0xbf8a0000)
+            return 0;
+        unsigned rendezvous=pc+68;
+        while (rendezvous+4<=code.size() && (word(code,rendezvous)&0xffff0000)==0xbf8c0000)
+            rendezvous+=4;
+        if (rendezvous+4>code.size() || word(code,rendezvous)!=0xbf8a0000) return 0;
+        const auto shift=inst(8), normal=inst(12), pack=inst(16), m0=inst(20);
+        const auto skip_dummy=inst(32), cull=inst(40), restore=inst(64);
+        const unsigned p=shift.dst, v=pack.dst, mask=normal.src[1];
+        const auto pos=word(code,pc+44), prim=word(code,pc+52);
+        if (p>=106 || shift.src[0]!=p || constant32(shift,shift.src[1])!=12u ||
+            normal.dst!=106 || normal.src[0]!=126 || mask>104 || (mask&1) ||
+            v>=106 || p==v || pack.src[0]!=p || pack.src[1]!=v || m0.dst!=124 || m0.src[0]!=v ||
+            skip_dummy.target()!=empty.target() || cull.dst<256 || constant32(cull,cull.src[0])!=1u ||
+            pos!=0xf80008c0 || prim!=0xf8000941 || (word(code,pc+56)&255)!=cull.dst-256 ||
+            restore.dst!=126)
+            return 0;
+        const auto parent=saved_mask(restore.src[0]);
+        if (!parent || !parent->full || (restore.src[0]<=v && v<=restore.src[0]+1) ||
+            (restore.src[0]<=p && p<=restore.src[0]+1))
+            return 0;
+        const auto bit=alu.graphics_lane_mask(normal,state,mask,"unproven mesh allocation fallback mask");
+        const auto fallback=mask_uniform.find(bit);
+        if (fallback==mask_uniform.end() || !fallback->second.first.empty()) return 0;
+        const auto input_v=alu.read(v), input_p=alu.read(p);
+        const auto invalid=fallback->second.second;
+        const auto fallback_count=[&](const string &value) {
+            const auto proof=one_on_mask.find(value);
+            return proof!=one_on_mask.end() && proof->second==invalid;
+        };
+        if (!fallback_count(input_v) || !fallback_count(input_p)) return 0;
+        const unsigned max_v=(std::min)(layout.max_vertices,layout.threads);
+        const unsigned max_p=(std::min)(layout.max_primitives,layout.threads);
+        const auto valid_v=alu.cmp("ule",input_v,to_string(max_v));
+        const auto valid_p=alu.cmp("ule",input_p,to_string(max_p));
+        const auto nonzero=alu.cmp("ne",input_v,"0");
+        const auto valid=ir.value("and i1 "+valid_v+", "+ir.value("and i1 "+valid_p+", "+nonzero));
+        const auto draw=ir.value("and i1 "+valid+", "+ir.value("xor i1 "+invalid+", true"));
+        ir.globals<<"@meshCounts = internal addrspace(3) global [2 x i32] undef, align 4\n";
+        const auto vertex_slot=alu.shared_address("meshCounts",2,"0");
+        const auto primitive_slot=alu.shared_address("meshCounts",2,"1");
+        guarded("1",[&] {
+            const auto safe_v=alu.select(draw,input_v,"0");
+            const auto safe_p=alu.select(draw,input_p,"0");
+            ir.body<<"  store i32 "<<safe_v<<", i32 addrspace(3)* "<<vertex_slot<<", align 4\n"
+                   <<"  store i32 "<<safe_p<<", i32 addrspace(3)* "<<primitive_slot<<", align 4\n";
+        });
+        alu.barrier();
+        vertex_count=ir.value("load i32, i32 addrspace(3)* "+vertex_slot+", align 4");
+        primitive_count=ir.value("load i32, i32 addrspace(3)* "+primitive_slot+", align 4");
+        ir.invoke("void","setMeshOutputCounts",168,{{"i32",vertex_count},{"i32",primitive_count}},"nounwind");
+        // Each thread owns one primitive and one position marker. Finish
+        // indices after the position arm, which may execute under a different
+        // mask. A skipped export must never leave a live triangle.
+        ir.globals<<"@meshPackedIndices = internal addrspace(3) global ["<<layout.threads<<" x i32] undef, align 4\n"
+                  <<"@meshPositionWritten = internal addrspace(3) global ["<<layout.threads<<" x i32] undef, align 4\n";
+        export_scratch.indices=alu.shared_address("meshPackedIndices",layout.threads,thread);
+        export_scratch.position_written=alu.shared_address("meshPositionWritten",layout.threads,thread);
+        ir.body<<"  store i32 -2147483648, i32 addrspace(3)* "<<export_scratch.indices<<", align 4\n"
+               <<"  store i32 0, i32 addrspace(3)* "<<export_scratch.position_written<<", align 4\n";
+        // The skipped arm conditionally changes these registers. Any later
+        // consumer must first define them again.
+        for (auto reg : {v,p,106u,107u,128u,cull.dst}) alu.write(reg,{});
+        partial_writes.erase(cull.dst);
+        if (cull.dst==261) exchanged_group.clear();
+        allocation_word.reset();
+        allocated=true;
+        return rendezvous+4;
     };
     auto pure_lane_arm=[&](unsigned begin,unsigned end) {
         for (auto at=begin;at<end;) {
@@ -214,16 +426,211 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
         }
         return arm;
     };
-    std::set<unsigned> lane_scalar_clobbers;
+    struct SaveExecShape {
+        unsigned saved, then_begin, alternate, else_begin=0, join=0, reset=0, end=0;
+        bool contains_child=false;
+        std::set<unsigned> then_writes{}, gap_writes{};
+    };
+    std::map<unsigned,SaveExecShape> saveexec_shapes;
+    auto match_saveexec=[&](const Inst &i,unsigned boundary,bool can_join_skip) {
+        if (i.dst>104 || (i.dst&1) || i.src[0]>106 || (i.src[0]&1))
+            refuse(i.pc,"unsupported mesh SAVEEXEC operands");
+        const auto a=decode(code,i.next,true,true);
+        if (a.name!="s_cbranch_execz" || a.target()<=a.next || a.target()>=boundary)
+            refuse(i.pc,"mesh SAVEEXEC then arm lacks an EXECZ skip");
+        SaveExecShape shape{i.dst,a.next,a.target()};
+        const auto pair=[&](const Inst &op) {
+            return (op.src[0]==126 && op.src[1]==i.dst) || (op.src[0]==i.dst && op.src[1]==126);
+        };
+        const auto restores=[&](const Inst &op) {
+            return op.dst==126 && ((op.name=="s_mov_b64" && op.src[0]==i.dst) ||
+                                  (op.name=="s_or_b64" && pair(op)));
+        };
+        const auto inv=decode(code,shape.alternate,true,true);
+        if (inv.dst==126 && ((inv.name=="s_andn2_b64" && inv.src[0]==i.dst && inv.src[1]==126) ||
+                             (inv.name=="s_xor_b64" && pair(inv)))) {
+            const auto b=decode(code,inv.next,true,true);
+            shape.else_begin=inv.next;
+            if (b.name=="s_cbranch_execz") {
+                if (b.target()<=b.next || b.target()>=boundary)
+                    refuse(i.pc,"mesh SAVEEXEC else arm leaves the lane skip");
+                const auto reset=decode(code,b.target(),true,true);
+                if (!restores(reset) || reset.next>boundary)
+                    refuse(i.pc,"mesh SAVEEXEC else arm does not restore the saved EXEC");
+                shape.else_begin=b.next;
+                shape.join=shape.reset=b.target();
+                shape.end=reset.next;
+            } else {
+                // With a vector-only else arm the compiler can omit its EXECZ.
+                // Require a local restore before returning to an enclosing arm.
+                for (unsigned at=inv.next;at<boundary;) {
+                    const auto op=decode(code,at,true,true);
+                    if (restores(op) && op.next<=boundary) {
+                        shape.join=shape.reset=at;
+                        shape.end=op.next;
+                        return shape;
+                    }
+                    if (op.next<=at || op.next>boundary) break;
+                    at=op.next;
+                }
+                if (!can_join_skip || boundary+4>code.size() || word(code,boundary)!=0xbefe04c1)
+                    refuse(i.pc,"mesh SAVEEXEC else arm does not end at a full EXEC restore");
+                shape.join=shape.end=boundary;
+            }
+        } else {
+            // An if-only join may precede the restore by scalar loads, waits and clauses.
+            shape.join=shape.alternate;
+            for (unsigned at=shape.join;;) {
+                const auto op=decode(code,at,true,true);
+                if (restores(op) && op.next<=boundary) {
+                    shape.reset=at;
+                    shape.end=op.next;
+                    break;
+                }
+                const bool load=op.enc==Encoding::Smem && (op.op<=4 || (op.op>=8 && op.op<=12));
+                if ((!load && op.name!="s_waitcnt" && op.name!="s_clause" && op.name!="s_nop") ||
+                    op.next<=at || op.next>=boundary)
+                    refuse(i.pc,"mesh SAVEEXEC else arm lacks the saved-mask inverse");
+                if (load)
+                    for (unsigned j=0;j<memory_count(op);++j) shape.gap_writes.insert(op.dst+j);
+                at=op.next;
+            }
+        }
+        return shape;
+    };
+    auto validate_saveexec=[&](const Inst &head,unsigned end) {
+        // Parse only complete regions, innermost first for scalar clobbers.
+        // Their inverse, EXECZ and restore words are never visited as arm instructions.
+        struct ArmScan { unsigned start, at; };
+        const auto &outer=saveexec_shapes.emplace(head.pc,match_saveexec(head,end,true)).first->second;
+        std::vector<ArmScan> arms{{head.pc,outer.then_begin}};
+        std::optional<unsigned> scalar_branch, mask_copy_at;
+        while (!arms.empty()) {
+            auto &scan=arms.back();
+            auto &shape=saveexec_shapes.at(scan.start);
+            auto &writes=shape.then_writes;
+            if (scan.at==shape.alternate) {
+                for (unsigned r : {shape.saved,shape.saved+1}) {
+                    if (writes.count(r))
+                        refuse(scan.start,"mesh SAVEEXEC then arm overwrites the saved EXEC");
+                    if (shape.gap_writes.count(r))
+                        refuse(shape.reset,"mesh SAVEEXEC restore lacks its reaching parent EXEC");
+                }
+                for (unsigned at=shape.else_begin;at && at<shape.join;) {
+                    const auto op=decode(code,at,true,true);
+                    const string name(op.name);
+                    // Implicit mask readers and cross-lane moves would see the wave, not this lane.
+                    if (op.dst<256 || (op.enc!=Encoding::Vop1 && op.enc!=Encoding::Vop2 && op.enc!=Encoding::Vop3) ||
+                        op.dpp_control || op.next<=at || op.next>shape.join || name.find("cndmask")!=string::npos ||
+                        name.find("_co_")!=string::npos || name.find("div_")!=string::npos || name.find("lane")!=string::npos ||
+                        std::any_of(op.src.begin(),op.src.end(),[](unsigned s) { return s==126 || s==127 || s==252; }))
+                        refuse(at,"mesh SAVEEXEC else arm is not vector-only");
+                    // VOP2's second source is always a VGPR.
+                    for (unsigned j=0;j<(op.enc==Encoding::Vop3 ? 3u : 1u);++j)
+                        if (writes.count(op.src[j]))
+                            refuse(at,"mesh SAVEEXEC else arm reads a scalar the then arm writes");
+                    if ((name=="v_lshlrev_b64" || name=="v_lshrrev_b64") && op.src[1]<=104 && writes.count(op.src[1]+1))
+                        refuse(at,"mesh SAVEEXEC else arm reads a scalar the then arm writes");
+                    at=op.next;
+                }
+                arms.pop_back();
+                if (!arms.empty()) {
+                    auto &parent_writes=saveexec_shapes.at(arms.back().start).then_writes;
+                    parent_writes.insert(shape.saved); parent_writes.insert(shape.saved+1);
+                    parent_writes.insert(writes.begin(),writes.end());
+                    parent_writes.insert(shape.gap_writes.begin(),shape.gap_writes.end());
+                }
+                continue;
+            }
+            const auto at=scan.at;
+            const auto op=decode(code,at,true,true);
+            if (op.next<=at || op.next>shape.alternate)
+                refuse(at,"mesh SAVEEXEC then arm splits an instruction");
+            if (op.name=="s_and_saveexec_b64") {
+                const auto &child=saveexec_shapes.emplace(at,match_saveexec(op,shape.alternate,false)).first->second;
+                shape.contains_child=true;
+                scan.at=child.end;
+                arms.push_back({at,child.then_begin});
+                continue;
+            }
+            scan.at=op.next;
+            const string name(op.name);
+            const bool scalar=op.enc==Encoding::Sop1 || op.enc==Encoding::Sop2 || op.enc==Encoding::Sopk ||
+                op.enc==Encoding::Vop1 || op.enc==Encoding::Vop3 || op.enc==Encoding::Vopc;
+            const auto mask_reg=op.src[0]==126 ? op.src[1] : op.src[0];
+            const bool mask_copy=name=="s_and_b64" && op.dst<=104 && !(op.dst&1) && mask_reg<=106 &&
+                !(mask_reg&1) && (op.src[0]==126 || op.src[1]==126);
+            if (mask_copy && !mask_copy_at) mask_copy_at=at;
+            const auto carry=carry_destination(op);
+            if ((scalar && (op.dst==126 || op.dst==127)) || (carry && (*carry==125 || *carry==126 || *carry==127)) ||
+                name.rfind("v_cmpx",0)==0 ||
+                name.find("exec")!=string::npos || op.dpp_control ||
+                (!mask_copy && std::any_of(op.src.begin(),op.src.end(),[](unsigned s) { return s==126 || s==127 || s==252; })))
+                refuse(at,"mesh SAVEEXEC then arm depends on EXEC");
+            // A VCC write in the then arm changes the wave's reaching VCC at the join.
+            // The arm may use its own bit, but the merged VCC is clobbered.
+            if (carry) { writes.insert(*carry); writes.insert(*carry+1); }
+            if (name.rfind("v_div_scale",0)==0)
+                refuse(at,"mesh SAVEEXEC then arm writes VCC");
+            if (name.find("lane")!=string::npos && name!="v_readfirstlane_b32")
+                refuse(at,"mesh SAVEEXEC then arm reads another lane");
+            if (op.enc==Encoding::Export || op.enc==Encoding::Lds || name.rfind("s_sendmsg",0)==0 ||
+                name=="s_barrier" || name.rfind("s_endpgm",0)==0 || name.find("pc_")!=string::npos ||
+                ((op.enc==Encoding::Mubuf || op.enc==Encoding::Image) &&
+                 (name.find("store")!=string::npos || name.find("atomic")!=string::npos)))
+                refuse(at,"mesh SAVEEXEC then arm has a wave or memory side effect");
+            if (op.branch()) {
+                if (op.target()<=at || op.target()>shape.alternate)
+                    refuse(at,"mesh SAVEEXEC then arm branches out of the arm");
+                if (!scalar_branch) scalar_branch=at;
+            }
+            if (op.enc==Encoding::Smem) {
+                for (unsigned j=0;j<memory_count(op);++j) writes.insert(op.dst+j);
+            } else if (scalar && op.dst<=107) {
+                writes.insert(op.dst); writes.insert(op.dst+1);
+            }
+        }
+        if (mask_copy_at && !outer.contains_child)
+            refuse(*mask_copy_at,"mesh SAVEEXEC then arm depends on EXEC");
+        if (scalar_branch && outer.contains_child)
+            refuse(*scalar_branch,"mesh scalar branch crosses a nested SAVEEXEC region");
+    };
     struct Skip { unsigned start,end; Edge entry; bool per_lane; string guard, wave_guard; };
     std::vector<Skip> skip_parents;
     std::optional<Skip> exec_skip;
+    alu.check_graphics_read=[&](unsigned reg,const string &value) {
+        const auto required=value_limits.find(value);
+        if (required==value_limits.end()) return;
+        // In a per-lane or whole-wave skip on lane_active, lanes outside it execute no effect.
+        if (exec_skip && (exec_skip->guard==lane_active ||
+            (branch && branch->masks && covered_by(lane_active,exec_skip->guard)))) {
+            for (auto active=lane_active; !active.empty();) {
+                const auto limit=lane_limits.find(active);
+                // A read under a smaller lane count stays inside the lanes that defined the value.
+                if (limit!=lane_limits.end() && (limit->second==required->second ||
+                    bounded_by(limit->second,required->second))) return;
+                const auto parent=mask_parent.find(active);
+                active=parent==mask_parent.end() ? string{} : parent->second;
+            }
+        }
+        refuse(alu.graphics_pc,"mesh register read outside its proven lane range: "+to_string(reg));
+    };
     auto exec_nonempty_known=[&] {
         return full_exec || !wave_active.empty() || (exec_skip && exec_skip->guard==lane_active);
     };
+    auto whole_wave_execution=[&] {
+        return full_exec || (exec_skip && !exec_skip->per_lane && exec_skip->guard==lane_active &&
+            !wave_active.empty());
+    };
     unsigned mask_generation=0x1000000;
-    auto merge_edges=[&](const Edge &first, const string &l, const string &r) {
-        auto phi=[&](const string &a,const string &b) {return ir.value("phi i32 [ "+a+", %"+l+" ], [ "+b+", %"+r+" ]");};
+    auto merge_edges=[&](const Edge &first, const string &l, const string &r, const string &limit=string{}) {
+        auto phi=[&](const string &a,const string &b) {
+            const auto v=ir.value("phi i32 [ "+a+", %"+l+" ], [ "+b+", %"+r+" ]");
+            if (uniform_join && group_uniform_value(a) && group_uniform_value(b)) group_uniform.insert(v);
+            return v;
+        };
+        const bool partial_zero=!layout.texture_heap_slot_map && mesh_partial_zero();
+        if (!branch || !branch->masks) remember_partial();
         std::map<unsigned,std::pair<Symbol,string>> masks;
         for (unsigned reg=0;reg<=104;reg+=2) {
             const auto bit=[&](const Symbol &s,const auto &regs) -> string {
@@ -241,11 +648,51 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
         for (const auto &[reg,v] : first.regs) alu.graphics_registers.try_emplace(reg);
         for (auto &[reg,v] : alu.graphics_registers) {
             const auto a=first.regs.find(reg);
-            if (a==first.regs.end() || a->second.empty() || v.empty()) v.clear();
+            const string entry = partial_zero && reg>=256 ? "0" : string{};
+            const auto right_limit=value_limits.find(v);
+            if (!partial_zero && !limit.empty() && reg>=256 && reg<512 && partial_writes.count(reg) &&
+                !first.partial.count(reg) &&
+                (a==first.regs.end() || a->second.empty() || value_limits.count(a->second)) && !v.empty() &&
+                (right_limit==value_limits.end() || right_limit->second==limit)) {
+                // The skipped edge never reaches a lane satisfying this
+                // bound. Record the bound on the phi before any later read.
+                const auto bits=alu.graphics_bits(v);
+                v=phi("0",v);
+                alu.record_graphics_bits(v,bits);
+                value_limits.emplace(v,limit);
+                continue;
+            }
+            if (a==first.regs.end()) {
+                if (partial_zero && reg>=256 && !v.empty() && !entry.empty()) {
+                    v=phi(entry,v);
+                    continue;
+                }
+                v.clear();
+            } else if (a->second.empty() || v.empty()) {
+                if (partial_zero && reg>=256) {
+                    const auto value=!a->second.empty() ? a->second : v;
+                    if (!value.empty() && !entry.empty()) {
+                        v=a->second.empty() ? phi(entry,value) : phi(value,entry);
+                        continue;
+                    }
+                }
+                v.clear();
+            }
             else if (a->second!=v) {
+                const auto left_limit=value_limits.find(a->second);
+                if (left_limit!=value_limits.end() && right_limit!=value_limits.end() &&
+                    left_limit->second!=right_limit->second) {
+                    v.clear();
+                    continue;
+                }
                 const auto av=uniform(a->second), bv=uniform(v);
+                const auto bits=alu.graphics_bits(a->second)&alu.graphics_bits(v);
                 v=phi(a->second,v);
-                if (!lane_else && !av.empty() && !bv.empty()) active_uniform[v]={lane_active,av==bv ? av : phi(av,bv)};
+                alu.record_graphics_bits(v,bits);
+                if (left_limit!=value_limits.end()) value_limits.emplace(v,left_limit->second);
+                else if (right_limit!=value_limits.end()) value_limits.emplace(v,right_limit->second);
+                if ((!branch || (!branch->lane_else && !branch->masks)) && !av.empty() && !bv.empty())
+                    active_uniform[v]={lane_active,av==bv ? av : phi(av,bv)};
             }
         }
         for (unsigned j=0;j<state.size();++j) {
@@ -262,6 +709,17 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
         partial_writes.insert(first.partial.begin(),first.partial.end());
     };
     auto save_edge=[&]() { return Edge{state,alu.graphics_registers,exchanged_group,partial_writes}; };
+    // Full EXEC returns: a partial VGPR keeps only a value tagged with the lane count that defined
+    // it, which check_graphics_read enforces on every later read.
+    auto keep_bounded_partials=[&] {
+        std::set<unsigned> kept;
+        for (auto r : partial_writes) {
+            const auto it=alu.graphics_registers.find(r);
+            if (it!=alu.graphics_registers.end() && value_limits.count(it->second)) kept.insert(r);
+            else alu.write(r,{});
+        }
+        partial_writes=std::move(kept);
+    };
     struct Incoming {
         Edge edge;
         string label, lane, wave;
@@ -269,6 +727,8 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
     };
     std::map<unsigned,std::vector<Incoming>> forward;
     bool live=true;
+    // A diamond joined and only EXEC-independent scalar work has run since (see the EXEC restore).
+    bool diamond_joined=false;
     unsigned next_edge=0;
     auto arrive=[&](unsigned target) {
         string label="mesh_edge"+to_string(next_edge++);
@@ -278,6 +738,11 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
     auto restore=[&](const Edge &e) {
         state=e.symbols; alu.graphics_registers=e.regs; exchanged_group=e.group; partial_writes=e.partial;
     };
+    auto apply_exec=[&](const ExecMask &mask) {
+        lane_active=mask.lane; wave_active=mask.wave;
+        exec_value[0]=mask.words[0]; exec_value[1]=mask.words[1];
+    };
+    std::optional<unsigned> pending_saveexec_restore;
     unsigned pc = 0;
     while (pc < code.size()) {
         // All handled scalar branches are forward, so every predecessor is
@@ -289,6 +754,7 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
             pc=next->first;
         }
         if (forward.count(pc)) {
+            diamond_joined=false;  // another path arrives between the join and the restore
             if (live) ir.body<<"  br label %"<<arrive(pc)<<"\n";
             auto inputs=std::move(forward.at(pc)); forward.erase(pc);
             for (const auto &in : inputs)
@@ -302,13 +768,15 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
                 ir.body<<"  br label %"<<join<<"\n"<<inputs[j].label<<":\n  br label %"<<join<<"\n"<<join<<":\n";
                 const auto first=save_edge();
                 restore(inputs[j].edge);
+                uniform_join=group_flow;
                 merge_edges(first,current,inputs[j].label);
+                uniform_join=false;
                 current=join;
             }
             live=true;
         }
         bool closed_nested_skip=false;
-        if (exec_skip && pc==exec_skip->end) {
+        auto close_skip=[&]() {
             const auto tag=to_string(exec_skip->start);
             ir.body<<"  br label %mesh_done"<<tag<<"\nmesh_done"<<tag<<":\n  br label %mesh_resume"<<tag
                    <<"\nmesh_resume"<<tag<<":\n";
@@ -325,33 +793,42 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
                     }
                 }
             }
-            merge_edges(exec_skip->entry,"mesh_empty"+tag,"mesh_done"+tag);
+            const auto limit=lane_limits.find(exec_skip->guard);
+            const bool retain=skip_parents.empty() && exec_skip->guard==lane_active &&
+                !branch && forward.empty() && limit!=lane_limits.end();
+            merge_edges(exec_skip->entry,"mesh_empty"+tag,"mesh_done"+tag,retain ? limit->second : string{});
             exec_skip.reset();
             if (!skip_parents.empty()) {
                 exec_skip=std::move(skip_parents.back());skip_parents.pop_back();
-                if (pc==exec_skip->end) continue;
+                if (pc==exec_skip->end) return true;
                 closed_nested_skip=true;
             }
-        }
+            return false;
+        };
+        // A saveexec diamond may join where its enclosing lane skip ends. Merge
+        // the diamond first so the skip closes over the joined register file.
+        const bool join_at_skip_end=branch && branch->joins_skip_end && exec_skip && pc==exec_skip->end && pc==branch->join;
+        if (exec_skip && pc==exec_skip->end && !join_at_skip_end && close_skip()) continue;
         if (branch && pc==branch->alternate) {
-            if (pc==branch->join || lane_else) {
+            if (pc==branch->join || branch->lane_else) {
                 branch->first=save_edge();
                 terminate_arm(branch->start,true);
             }
-            const auto &entry=branch->entry;
-            state=entry.symbols;
-            alu.graphics_registers=entry.regs;
-            exchanged_group=entry.group;
-            partial_writes=entry.partial;
+            restore(branch->entry);
             ir.body<<"\nmesh_else"<<branch->start<<":\n";
-            if (lane_else) { pc=lane_else; continue; }
+            if (branch->lane_else) {
+                if (branch->masks) apply_exec(branch->masks->alternate);
+                pc=branch->lane_else;
+                continue;
+            }
         }
         const bool diamond_exec_restore=branch && pc==branch->join && branch->restores_exec;
         if (branch && pc==branch->join) {
             const auto &first=branch->first;
             terminate_arm(branch->start,false);
             ir.body<<"mesh_join"<<branch->start<<":\n";
-            if (lane_else) {
+            if (branch->masks) apply_exec(branch->masks->parent);
+            if (branch->lane_else) {
                 // A scalar literal in a nonempty wave may be written even
                 // for its inactive lanes. Refuse later numeric use unless a
                 // subsequent definition overwrites it. VCC is wave-wide too.
@@ -367,15 +844,73 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
                         if (r<106) state[r].type=Symbol::Type::unbound;
                     }
                 }
-                lane_else=0;
+                branch->lane_else=0;
             }
             merge_edges(first,"mesh_then_end"+to_string(branch->start),"mesh_else_end"+to_string(branch->start));
-            for (auto r:lane_scalar_clobbers) {
+            for (auto r:branch->scalar_clobbers) {
                 alu.write(r,{});
                 if (r<state.size()) state[r].type=Symbol::Type::unbound;
             }
-            lane_scalar_clobbers.clear();
+            if (auto shape=saveexec_shapes.find(branch->start); shape!=saveexec_shapes.end() && shape->second.reset)
+                pending_saveexec_restore=branch->start;
             branch.reset();
+            if (!branch_parents.empty()) {
+                branch=std::move(branch_parents.back());
+                branch_parents.pop_back();
+            }
+            // A join at the skip end is followed by the skip close, not by a saved-mask restore.
+            diamond_joined=!join_at_skip_end;
+        }
+        if (join_at_skip_end && close_skip()) continue;
+        if (pending_saveexec_restore) {
+            const auto start=*pending_saveexec_restore;
+            const auto &shape=saveexec_shapes.at(start);
+            if (pc==shape.reset) {
+                const auto mask=saved_mask(shape.saved);
+                if (mask!=&saved_exec.at(start) || mask->full || mask->lane!=lane_active || mask->wave!=wave_active)
+                    refuse(pc,"mesh SAVEEXEC restore lacks its reaching parent EXEC");
+                if (decode(code,pc,true,true).name=="s_or_b64")
+                    alu.write(128,wave_active.empty() ? string{} : ir.value("zext i1 "+wave_active+" to i32"));
+                pending_saveexec_restore.reset();
+                diamond_joined=false;
+                pc=shape.end;
+                continue;
+            }
+        }
+        // A scheduler may place scalar work between a diamond's join and the restore of the EXEC it saved:
+        // scalar loads, scalar ALU and their waits run once per wave whatever EXEC holds, so the restore still
+        // follows the join. Each must leave EXEC, VCC and control flow alone; the restore must still name the
+        // open skip's guard, and an instruction that overwrites the saved mask leaves it without a valid
+        // reaching mask. This also covers a restore at the join itself of a diamond whose own restore names
+        // another mask (restores_exec false): it is accepted only when that mask is the open skip's guard.
+        const bool after_diamond_join=diamond_joined;
+        if (diamond_joined) {
+            const auto next=decode(code,pc,true,true);
+            const string name(next.name);
+            // SGPRs, M0, null, inline and literal constants, and SCC; not VCC, EXEC, VCCZ or EXECZ.
+            auto lane_free=[](unsigned s) { return s<106 || s==124 || s==125 || (s>=128 && s<=250) || s==253 || s==255; };
+            bool independent=false;
+            if (next.enc==Encoding::Smem)  // opcodes 0-4: s_load_dword{,x2..x16}; 8-12: s_buffer_load_dword{,...}
+                independent=(next.op<=4 || (next.op>=8 && next.op<=12)) && next.dst+memory_count(next)<=106;
+            else if (next.enc==Encoding::Sopp)
+                independent=name=="s_waitcnt" || name=="s_clause" || name=="s_nop";
+            else if (next.enc==Encoding::Sopc)
+                independent=(name.rfind("s_cmp",0)==0 || name.rfind("s_bitcmp",0)==0) &&
+                    lane_free(next.src[0]) && lane_free(next.src[1]);
+            else if (next.enc==Encoding::Sop1 || next.enc==Encoding::Sop2 || next.enc==Encoding::Sopk) {
+                // 32-bit scalar ALU only: no 64-bit mask forms, calls, register writes or relative moves.
+                static const std::set<string> salu{
+                    "s_mov_b32","s_not_b32","s_brev_b32","s_movk_i32","s_addk_i32","s_mulk_i32",
+                    "s_add_u32","s_sub_u32","s_add_i32","s_sub_i32","s_addc_u32","s_subb_u32","s_mul_i32",
+                    "s_mul_hi_u32","s_mul_hi_i32","s_min_i32","s_min_u32","s_max_i32","s_max_u32","s_absdiff_i32",
+                    "s_cselect_b32","s_and_b32","s_or_b32","s_xor_b32","s_andn2_b32","s_orn2_b32","s_nand_b32",
+                    "s_nor_b32","s_xnor_b32","s_lshl_b32","s_lshr_b32","s_ashr_i32","s_bfm_b32","s_bfe_u32",
+                    "s_bfe_i32","s_lshl1_add_u32","s_lshl2_add_u32","s_lshl3_add_u32","s_lshl4_add_u32",
+                    "s_pack_ll_b32_b16","s_pack_lh_b32_b16","s_pack_hh_b32_b16"};
+                independent=salu.count(name) && next.dst<106 && lane_free(next.src[0]) &&
+                    (next.enc==Encoding::Sopk || lane_free(next.src[1]));
+            }
+            if (!independent) diamond_joined=false;
         }
         program.at[pc]=0;
         alu.graphics_pc = pc;
@@ -388,15 +923,23 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
             const Word save = word(code,pc+4);
             const bool has_save = (save & 0xff80ffff) == 0xbe80047e;
             const unsigned mask_offset = has_save ? 8 : 4;
-            constexpr Word tail[]{0x0f000000,0xbf850007,0x2c0a0a87,0x7e000280,0xd8340008,0x500,
-                                  0xbfa3ffe3,0xbf8a0000,0xbf820004,0xbf8a0000,0x7e000280,0xd8d80008,0x05000000};
+            // The zero address is not fixed to v0: the fixture and the title use
+            // any free VGPR. Read it from the first v_mov_b32_e32 and rebuild
+            // every word that names it (the second v_mov, both DS address
+            // fields and the DS read destination remains v5).
+            const Word zero_mov = word(code,pc+mask_offset+4+4*3);
+            const unsigned zero_vgpr = (zero_mov>>17)&127;
+            const Word tail[]{0x0f000000,0xbf850007,0x2c0a0a87,
+                              0x7e000280u|(zero_vgpr<<17),0xd8340008,0x500u|zero_vgpr,
+                              0xbfa3ffe3,0xbf8a0000,0xbf820004,0xbf8a0000,
+                              0x7e000280u|(zero_vgpr<<17),0xd8d80008,0x05000000u|zero_vgpr};
             const unsigned exchange_size = mask_offset + 4 + 4*std::size(tail);
             const Word mask = word(code,pc+mask_offset);
             bool exchange = code.size()-pc >= exchange_size && (mask & 0xff80ffff) == 0x8700ff03;
             for (unsigned k=0;exchange && k<std::size(tail);++k)
                 exchange = word(code,pc+mask_offset+4+4*k)==tail[k];
             const unsigned saved = (save>>16)&127, temp = (mask>>16)&127;
-            if (exchange && !branch && !exec_skip && full_exec && !layout.wave32 && layout.group_stride && !alu.graphics_registers.count(3) &&
+            if (exchange && zero_vgpr<106 && zero_vgpr!=5 && !branch && !exec_skip && full_exec && !layout.wave32 && layout.group_stride && !alu.graphics_registers.count(3) &&
                 !alu.graphics_registers.count(261) && temp<106 &&
                 (!has_save || (saved<=104 && !(saved&1) && temp!=saved && temp!=saved+1))) {
                 if (has_save) {
@@ -411,7 +954,8 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
                 alu.write(128,ir.value("zext i1 "+alu.cmp("ne",merged,"0")+" to i32"));
                 if (exchanged_group.empty()) refuse(pc,"mesh exchange lost the entry group VGPR");
                 exchanged_group = ir.binary("lshr",exchanged_group,"7");
-                alu.write(256,{});
+                group_uniform.insert(exchanged_group);
+                alu.write(256+zero_vgpr,{});
                 alu.write(261,{});
                 full_exec=false;
                 pc+=exchange_size;
@@ -445,10 +989,11 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
                     alu.read(wave)!=wave_number || alu.read(mask)!="1" || alu.read(mask+1)!="0")
                     refuse(pc,"unproven mesh count exchange wave or lane-zero mask");
                 auto input_v=alu.read(v), input_p=alu.read(p);
-                if (!upper_bound.count(input_v) || !upper_bound.count(input_p) ||
-                    upper_bound.at(input_v)>(std::min)(layout.max_vertices,layout.threads) ||
-                    upper_bound.at(input_p)>(std::min)(layout.max_primitives,layout.threads))
-                    refuse(pc,"mesh count exchange exceeds declared range or lacks an unsigned bound");
+                const unsigned max_vertices=(std::min)(layout.max_vertices,layout.threads);
+                const unsigned max_primitives=(std::min)(layout.max_primitives,layout.threads);
+                const auto clamp=[&](const string& value,unsigned limit) {
+                    return alu.select(alu.cmp("ugt",value,to_string(limit)),to_string(limit),value);
+                };
                 ir.globals<<"@meshCounts = internal addrspace(3) global [2 x i32] undef, align 4\n";
                 auto ptr0=alu.shared_address("meshCounts",2,"0"),ptr1=alu.shared_address("meshCounts",2,"1");
                 alu.barrier();
@@ -457,24 +1002,59 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
                            <<"  store i32 "<<input_p<<", i32 addrspace(3)* "<<ptr1<<", align 4\n";
                 });
                 alu.barrier();
-                vertex_count=ir.value("load i32, i32 addrspace(3)* "+ptr0+", align 4");
-                primitive_count=ir.value("load i32, i32 addrspace(3)* "+ptr1+", align 4");
+                vertex_count=clamp(ir.value("load i32, i32 addrspace(3)* "+ptr0+", align 4"),max_vertices);
+                primitive_count=clamp(ir.value("load i32, i32 addrspace(3)* "+ptr1+", align 4"),max_primitives);
                 ir.invoke("void","setMeshOutputCounts",168,{{"i32",vertex_count},{"i32",primitive_count}},"nounwind");
                 alu.write(v,vertex_count); alu.write(p,primitive_count);
                 for (auto r:{data,addr,vdata,rp,rv,raddr}) alu.write(256+r,{});
                 alu.write(temp,{}); alu.write(128,{});
                 full_exec=true; lane_active.clear(); wave_active.clear(); exec_value[0].clear(); exec_value[1].clear();
-                for (auto r : partial_writes) alu.write(r,{});
-                partial_writes.clear();
+                remember_partial();
+                keep_bounded_partials();
+                // Wave zero stored input_v; a group-uniform input_v is this thread's value too.
+                if (group_uniform_value(input_v)) at_most[vertex_count].insert(input_v);
+                if (group_uniform_value(input_p)) at_most[primitive_count].insert(input_p);
                 allocated=true; pc+=128; continue;
             }
         }
         const auto op = gfx1013::instruction(code,pc);
-        if ((branch || exec_skip || !forward.empty()) && ((op.form==gfx1013::Form::exp && export_limit.empty()) || op.name=="s_endpgm" || raw==0xbf900009 ||
+        if (op.name=="v_cmpx_eq_u32" && !branch && !exec_skip && forward.empty()) {
+            if (const auto next=guarded_allocation(pc)) {
+                pc=next;
+                continue;
+            }
+        }
+        const bool masked_export=!export_scratch.indices.empty() && !branch && forward.empty() &&
+            exec_skip && exec_skip->per_lane && exec_skip->guard==lane_active && lane_limits.count(lane_active);
+        if ((branch || exec_skip || !forward.empty()) && ((op.form==gfx1013::Form::exp && export_limit.empty() && !masked_export) || op.name=="s_endpgm" || raw==0xbf900009 ||
                        raw==0xbefe0481 || raw==0xbefe04c1 || (op.name=="s_mov_b32" && ((raw>>16)&127)==124)))
             refuse(pc,"mesh scalar branch crosses allocation, EXEC or export");
         if (op.name=="s_endpgm") {
             if (!allocated || !position || !indices) refuse(pc,"mesh ended without complete position and triangle exports");
+            if (!export_scratch.indices.empty()) {
+                guarded("1",[&] {
+                    const auto present=ir.value("load i32, i32 addrspace(3)* "+export_scratch.position_written+", align 4");
+                    const auto needs_dummy=ir.value("and i1 "+alu.cmp("ne",vertex_count,"0")+", "+alu.cmp("eq",present,"0"));
+                    ir.body<<"  br i1 "<<needs_dummy<<", label %mesh_dummy, label %mesh_dummy_done\nmesh_dummy:\n";
+                    for (unsigned id=0; id<ir.outputs.size(); ++id) {
+                        const auto &sig=ir.outputs[id];
+                        const bool fp=sig.component==9;
+                        for (unsigned c=0;c<sig.width;++c) {
+                            if (!(sig.used & (1u<<c))) continue;
+                            const bool w=sig.name=="SV_Position" && sig.first+c==3;
+                            ir.invoke("void",fp ? "storeVertexOutput.f32" : "storeVertexOutput.i32",171,
+                                {{"i32",to_string(id)},{"i32","0"},{"i8",to_string(c)},
+                                 {fp ? "float" : "i32",fp ? (w ? "1.000000e+00" : "0.000000e+00") : "0"},
+                                 {"i32","0"}},"nounwind");
+                        }
+                    }
+                    ir.body<<"  br label %mesh_dummy_done\nmesh_dummy_done:\n";
+                });
+                alu.barrier();
+                guarded(primitive_count,[&] {
+                    emit_triangle(ir.value("load i32, i32 addrspace(3)* "+export_scratch.indices+", align 4"));
+                });
+            }
             ir.body << "  ret void\n";
             emitter.result.dxil_ir=ir.finish_compute(layout.threads,1,1,"ms");
             emitter.result.group={layout.threads,1,1};
@@ -506,13 +1086,85 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
         }
         if (op.form==gfx1013::Form::exp) {
             const unsigned target=(raw>>4)&63, channels=raw&15;
-            if ((!full_exec && (export_limit.empty() || !exec_skip || exec_skip->guard!=lane_active ||
+            if ((!full_exec && !masked_export && (export_limit.empty() || !exec_skip || exec_skip->guard!=lane_active ||
                  export_limit!=(target==20 ? primitive_count : vertex_count))) || !allocated || (raw&0x400))
                 refuse(pc,"unsupported mesh export mask or allocation");
             const auto sources=word(code,pc+4);
-            if ((target==12 && channels==15 && !position) ||
-                (target>=32 && channels && parameter_exports.insert(target).second)) {
-                position |= target==12;
+            const bool pos0=target==12 && channels==15 && !position;
+            constexpr Word full_clip_vector=(1u<<22)|15;
+            const bool clip=target==13 && channels==15 && reflected && reflected->mesh_clip_control==full_clip_vector;
+            if (target>=32 && channels==15 && reflected && clip_export==std::make_pair(pc,sources)) {
+                const auto alias=std::find_if(reflected->outputs.begin(),reflected->outputs.end(),[&](const auto &a) {
+                    return a.location==target-32 && a.usage==7 && !a.flags;
+                });
+                // A PARAM copy of the preceding clip vector carries the same
+                // semantic, in the same lanes, with no intervening register write.
+                if (alias!=reflected->outputs.end() && std::any_of(reflected->output_signature.begin(),
+                    reflected->output_signature.end(),[&](const auto &sig) {
+                        return sig.row==alias->row && sig.system==D3D_NAME_CLIP_DISTANCE && sig.mask==15;
+                    }) && parameter_exports.insert(target).second) {
+                    pc+=op.size;
+                    continue;
+                }
+            }
+            if (target>=32 && reflected) {
+                const auto &attributes=reflected->outputs;
+                const auto packed=std::find_if(attributes.begin(),attributes.end(),[&](const auto &a) {
+                    return a.location==target-32 && a.usage==6 && a.flags==3;
+                });
+                if (packed!=attributes.end()) {
+                    // A single packed PARAM carries the leading half element
+                    // of each row, rounded up to whole source dwords.
+                    const ShaderSemantic *first=nullptr, *second=nullptr;
+                    if (std::count_if(attributes.begin(),attributes.end(),[](const auto &a) { return a.flags&3; })==1) {
+                        for (const auto &s:reflected->output_signature) {
+                            if (s.system || s.component!=6) continue;
+                            const bool unclaimed=std::none_of(attributes.begin(),attributes.end(),
+                                [&](const auto &a) { return a.row==s.row; });
+                            const ShaderSemantic **part=s.row==packed->row ? &first :
+                                s.row>packed->row && unclaimed ? &second : nullptr;
+                            if (!part) continue;
+                            if (*part) refuse(pc,"ambiguous packed mesh signature row");
+                            *part=&s;
+                        }
+                    }
+                    if (!first || !second || std::count_if(reflected->output_signature.begin(),
+                        reflected->output_signature.end(),[&](const auto &s) {
+                            return s.row==first->row || s.row==second->row;
+                        })!=2 || !position || position_scope!=lane_active ||
+                        !parameter_exports.insert(target).second)
+                        refuse(pc,"unproven pair of packed mesh signature rows");
+                    graphics.pc=pc;
+                    unsigned dword=0;
+                    guarded(vertex_count,[&] {
+                        for (const auto *s:{first,second}) {
+                            unsigned width=0;
+                            for (; width<4 && (s->mask & (1u<<width)); ++width) {}
+                            if (!width || s->mask!=(1u<<width)-1 || dword+(width+1)/2>4)
+                                refuse(pc,"unsupported packed mesh signature channels");
+                            const auto id=graphics.row(false,s->name,s->index,0,9,s->row,s->mask,2);
+                            for (unsigned c=0;c<width;++c) {
+                                const unsigned at=dword+c/2;
+                                if (!(channels & (1u<<at))) refuse(pc,"packed mesh export omits a signature channel");
+                                const bool upper=c&1;
+                                const auto word=alu.read_storage(256+((sources>>(8*at))&255),upper ? 0xffff0000u : 0xffffu);
+                                const auto bits=upper ? ir.binary("lshr",word,"16") : ir.binary("and",word,"65535");
+                                const auto value=ir.invoke("float","legacyF16ToF32",131,{{"i32",bits}},"nounwind readnone");
+                                ir.invoke("void","storeVertexOutput.f32",171,{{"i32",to_string(id)},{"i32","0"},
+                                    {"i8",to_string(c)},{"float",value},{"i32",thread}},"nounwind");
+                                ir.outputs[id].used|=1u<<c;
+                            }
+                            dword+=(width+1)/2;
+                        }
+                    });
+                    pc+=op.size;
+                    continue;
+                }
+            }
+            if (pos0 || ((target>=32 || clip) && channels && parameter_exports.insert(target).second)) {
+                if (pos0) { position=true; position_scope=lane_active; }
+                else if (!export_scratch.indices.empty() && (!position || position_scope!=lane_active))
+                    refuse(pc,"mesh vertex outputs do not share the position mask");
                 graphics.pc=pc;
                 guarded(vertex_count,[&] {
                     for (unsigned c=0;c<4;++c) {
@@ -531,7 +1183,7 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
                         const auto id=graphics.output(target,channel);
                         auto &sig=ir.outputs.at(id);
                         const unsigned col=channel-sig.first;
-                        auto bits=alu.read(256+((sources>>(8*c))&255));
+                        auto bits=alu.read_export(256+((sources>>(8*c))&255));
                         const bool fp=sig.component==9;
                         ir.invoke("void",fp ? "storeVertexOutput.f32" : "storeVertexOutput.i32",171,
                                   {{"i32",to_string(id)},{"i32","0"},{"i8",to_string(col)},
@@ -539,19 +1191,16 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
                                    {"i32",thread}},"nounwind");
                         sig.used|=1u<<col;
                     }
+                    if (pos0 && !export_scratch.position_written.empty())
+                        ir.body<<"  store i32 1, i32 addrspace(3)* "<<export_scratch.position_written<<", align 4\n";
                 });
+                if (clip) clip_export=std::make_pair(pc+static_cast<unsigned>(op.size),sources);
             } else if (target==20 && channels==1 && !indices) {
                 indices=true;
                 guarded(primitive_count,[&] {
-                    auto packed=alu.read(256+(sources&255));
-                    auto culled=alu.cmp("slt",packed,"0");
-                    std::array<string,3> triangle;
-                    for (unsigned c=0;c<3;++c) {
-                        triangle[c]=ir.binary("and",ir.binary("lshr",packed,to_string(10*c)),"511");
-                        culled=ir.value("or i1 "+culled+", "+alu.cmp("uge",triangle[c],to_string(vertices)));
-                    }
-                    ir.invoke("void","emitIndices",169,{{"i32",thread},{"i32",alu.select(culled,"0",triangle[0])},
-                              {"i32",alu.select(culled,"0",triangle[1])},{"i32",alu.select(culled,"0",triangle[2])}},"nounwind");
+                    const auto packed=alu.read_export(256+(sources&255));
+                    if (export_scratch.indices.empty()) emit_triangle(packed);
+                    else ir.body<<"  store i32 "<<packed<<", i32 addrspace(3)* "<<export_scratch.indices<<", align 4\n";
                 });
             } else refuse(pc,"unmapped mesh export target "+to_string(target));
             pc+=op.size; continue;
@@ -568,6 +1217,67 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
             if (sum<=UINT32_MAX) result_bound=static_cast<unsigned>(sum);
         }
         if (i.name=="s_cselect_b32") result_bound=(std::max)(bound(i,i.src[0]),bound(i,i.src[1]));
+        // Group uniformity of this scalar instruction's inputs, read before it writes.
+        const string iname(i.name);
+        auto uniform_source=[&](unsigned r) {
+            if (constant32(i,r) || r==125) return true;
+            if (r==253) {
+                const auto scc=alu.graphics_registers.find(128);
+                return scc!=alu.graphics_registers.end() && group_uniform_value(scc->second);
+            }
+            if (r>=106 && (r<256 || r>=512)) return false;
+            const auto it=alu.graphics_registers.find(r);
+            return it!=alu.graphics_registers.end() && group_uniform_value(it->second);
+        };
+        auto uniform_descriptor=[&](unsigned r) {
+            const auto &sym=state[r];
+            return uniform_source(r) || sym.type==Symbol::Type::table || sym.type==Symbol::Type::descriptor ||
+                sym.type==Symbol::Type::root_address || sym.type==Symbol::Type::constant ||
+                (sym.type==Symbol::Type::indexed_descriptor && uniform_descriptor_defs.count(sym.definition));
+        };
+        const bool wide_scalar=iname.size()>4 && iname.substr(iname.size()-4)=="_b64";
+        bool uniform_inputs=false;
+        if ((i.enc==Encoding::Sop1 || i.enc==Encoding::Sop2 || i.enc==Encoding::Sopk || i.enc==Encoding::Sopc) &&
+            (i.enc==Encoding::Sopc || i.dst<106) && iname.find("exec")==string::npos &&
+            iname.find("getreg")==string::npos && iname.find("setreg")==string::npos &&
+            iname.find("pc_")==string::npos && iname.find("movrel")==string::npos) {
+            const unsigned sources=i.enc==Encoding::Sop1 ? 1 : i.enc==Encoding::Sopk ? 0 : 2;
+            uniform_inputs=true;
+            for (unsigned j=0;j<sources;++j)
+                uniform_inputs=uniform_inputs && uniform_source(i.src[j]) &&
+                    (!wide_scalar || i.src[j]>=106 || uniform_source(i.src[j]+1));
+            if (i.enc==Encoding::Sopk && iname!="s_movk_i32") uniform_inputs=uniform_inputs && uniform_source(i.dst);
+            if (iname.rfind("s_cselect",0)==0 || iname.rfind("s_cmov",0)==0 || iname.rfind("s_addc",0)==0 ||
+                iname.rfind("s_subb",0)==0)
+                uniform_inputs=uniform_inputs && uniform_source(253);
+        } else if (i.enc==Encoding::Smem && (i.op<=4 || (i.op>=8 && i.op<=12)) && !memory_stored && i.src[0]<105) {
+            const unsigned offset_reg=i.b>>25;
+            uniform_inputs=offset_reg==125 || uniform_source(offset_reg);
+            for (unsigned j=0;j<(i.op<8 ? 2u : 4u) && uniform_inputs;++j)
+                uniform_inputs=uniform_descriptor(i.src[0]+j);
+        } else if ((iname=="v_mov_b32" || iname=="v_readfirstlane_b32") && !i.dpp_control && !i.subword) {
+            // A copy of a group-uniform value; readfirstlane picks one lane of it.
+            uniform_inputs=uniform_source(i.src[0]);
+        } else if (i.enc==Encoding::Mubuf && iname.rfind("buffer_load_format",0)==0 && full_exec && !memory_stored &&
+                   !((i.a>>12)&1)) {
+            // A typed load at a group-uniform index from a group-uniform descriptor.
+            const unsigned resource=((i.b>>16)&31)*4, soffset=i.b>>24;
+            uniform_inputs=(!((i.a>>13)&1) || uniform_source(256+(i.b&255))) && uniform_source(soffset);
+            for (unsigned j=0;j<4 && uniform_inputs;++j) uniform_inputs=uniform_descriptor(resource+j);
+        }
+        const unsigned scalar_count=i.enc==Encoding::Smem ? memory_count(i) :
+            i.enc==Encoding::Sopc ? 0 : i.enc==Encoding::Mubuf ? 4 : (wide_scalar ? 2 : 1);
+        const unsigned uniform_dst=i.enc==Encoding::Mubuf ? 256+i.dst : i.dst;
+        std::array<string,17> before_scalar;
+        for (unsigned j=0;uniform_inputs && j<scalar_count && j<16;++j)
+            if (auto it=alu.graphics_registers.find(uniform_dst+j); it!=alu.graphics_registers.end()) before_scalar[j]=it->second;
+        if (uniform_inputs)
+            if (auto it=alu.graphics_registers.find(128); it!=alu.graphics_registers.end()) before_scalar[16]=it->second;
+        std::array<string,2> bound_operands;
+        if (iname=="s_cselect_b32" || iname=="s_min_u32")
+            for (unsigned j=0;j<2;++j)
+                if (auto it=alu.graphics_registers.find(i.src[j]); i.src[j]<106 && it!=alu.graphics_registers.end())
+                    bound_operands[j]=it->second;
         const unsigned vec_dst=i.enc==Encoding::Mubuf ? 256+i.dst : i.dst;
         std::array<string,4> before_vec;
         std::array<bool,4> before_partial{};
@@ -592,6 +1302,7 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
             const auto base=ir.binary("sub",thread,wave_lane);
             wave_active=alu.cmp("ugt",capped,base);
             lane_active=alu.cmp("ult",thread,capped);
+            lane_limits.emplace(lane_active,limit);
             for (unsigned j=0;j<2;++j) {
                 if (j && layout.wave32) { exec_value[j]="0"; continue; }
                 const auto begin=j ? ir.binary("add",base,"32") : base;
@@ -617,13 +1328,31 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
             const auto reset=decode(code,b.target(),true,true);
             const bool restores_exec=reset.name=="s_mov_b64" && reset.dst==126 && reset.src[0]==inverse.src[0];
             branch=Diamond{pc,a.target(),b.target(),save_edge(),{},restores_exec};
-            lane_else=b.next;
+            branch->lane_else=b.next;
             auto take=alu.comparison(i);
             ir.body<<"  br i1 "<<take<<", label %mesh_then"<<pc<<", label %mesh_else"<<pc
                    <<"\nmesh_then"<<pc<<":\n";
             pc=a.next; continue;
         } else if (i.name=="v_cmpx_eq_u32" && !branch && !i.dpp_control && !i.subword && !i.abs && !i.neg &&
                    !i.scale && !i.clamp && (full_exec || !lane_active.empty())) {
+            const auto before=lane_active;
+            auto pred=alu.comparison(i);
+            lane_active=full_exec ? pred : ir.value("and i1 "+before+", "+pred);
+            mask_parent[lane_active]=before;
+            full_exec=false; wave_active.clear(); exec_value[0].clear();exec_value[1].clear();
+        } else if (i.name=="v_cmpx_ne_u32" && !branch && !i.dpp_control && !i.subword && !i.abs && !i.neg &&
+                   !i.scale && !i.clamp && (full_exec || !lane_active.empty())) {
+            // V_CMPX replaces EXEC with the per-lane predicate. On this target the
+            // e32 form and the e64 SDST are not a VCC or SGPR write.
+            const auto before=lane_active;
+            auto pred=alu.comparison(i);
+            lane_active=full_exec ? pred : ir.value("and i1 "+before+", "+pred);
+            mask_parent[lane_active]=before;
+            full_exec=false; wave_active.clear(); exec_value[0].clear();exec_value[1].clear();
+        } else if (i.name=="v_cmpx_lt_u32" && !branch && !i.dpp_control && !i.subword && !i.abs && !i.neg &&
+                   !i.scale && !i.clamp && (full_exec || !lane_active.empty())) {
+            // Unsigned less-than. EXEC is replaced with the per-lane predicate;
+            // VCC and an e64 SGPR destination stay unused.
             const auto before=lane_active;
             auto pred=alu.comparison(i);
             lane_active=full_exec ? pred : ir.value("and i1 "+before+", "+pred);
@@ -641,7 +1370,7 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
         } else if (i.name=="s_cbranch_scc0" || i.name=="s_cbranch_scc1" ||
                    i.name=="s_cbranch_vccz" || i.name=="s_cbranch_vccnz") {
             const auto other=i.target();
-            if (lane_else || (!full_exec && !exec_skip) || allocated || other<=i.next || other>=code.size() ||
+            if ((branch && branch->lane_else) || (!full_exec && !exec_skip) || allocated || other<=i.next || other>=code.size() ||
                 (exec_skip && other>exec_skip->end))
                 refuse(pc,"unsupported mesh scalar branch destination");
             for (unsigned at=i.next;at<other;) {
@@ -663,10 +1392,11 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
                     value=ir.binary("or",lo->second,hi->second);
                 }
             }
+            if (vcc || !group_uniform_value(value)) group_flow=false;
             auto take=alu.cmp(i.name=="s_cbranch_scc0" || i.name=="s_cbranch_vccz" ? "eq" : "ne",value,"0");
             const auto edge=arrive(other), fall="mesh_fall"+to_string(pc);
             ir.body<<"  br i1 "<<take<<", label %"<<edge<<", label %"<<fall<<"\n"<<fall<<":\n";
-        } else if (i.name=="s_branch" && !lane_else && i.target()>=i.next && i.target()<code.size() &&
+        } else if (i.name=="s_branch" && (!branch || !branch->lane_else) && i.target()>=i.next && i.target()<code.size() &&
                    (!exec_skip || i.target()<=exec_skip->end)) {
             const auto target=i.target();
             for (unsigned at=i.next;at<target;) {
@@ -679,7 +1409,7 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
         } else if (auto field=byte_descriptor_field(i,state)) {
             alu.write(i.dst,{});
             state[i.dst]=*field;
-            if (i.name!="s_mul_i32")
+            if (i.name!="s_mul_i32" && i.name!="s_bitset1_b32")  // s_bitset1 leaves SCC alone
                 alu.write(128,field->type==Symbol::Type::byte_oob || field->type==Symbol::Type::root_stride_one_high ?
                               "1" : string{});
         } else if (i.enc==Encoding::Smem) {
@@ -692,44 +1422,132 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
                 refuse(pc,"indexed mesh descriptor table lacks a binding contract");
             auto next=transfer(i, state, !layout.wave32, true, false, true);
             const bool global=state[i.src[0]].value==compute_resource_heap && state[i.src[0]].type==Symbol::Type::table;
-            if (global && layout.validate_uint_heap_reads) {
+            std::array<string,3> texture_metadata;
+            if (global && layout.texture_heap_slot_map && i.op==3) {
+                if (offset_reg>=106 || (i.b&0xfffff) ||
+                    !(state[i.src[0]+1]==Symbol{Symbol::Type::constant,0}))
+                    refuse(pc,"unsupported mesh texture heap descriptor address");
+                const auto bytes=alu.operand32(i,offset_reg);
+                if (!heap_entry_offsets.count(bytes))
+                    refuse(pc,"mesh texture heap offset lacks 32-byte alignment proof");
+                // Each remap record holds the typed heap index and guest
+                // descriptor words 1..3 (width, base mip and related bits).
+                const auto map=ir.handle({0,0,11,0,0,0,1,false,1});
+                const auto size=alu.texture_dimensions(map,"undef");
+                const auto length=ir.value("extractvalue %dx.types.Dimensions "+size+", 0");
+                const auto slot=ir.binary("lshr",bytes,"5");
+                const auto offset=ir.binary("shl",ir.binary("add",slot,"1"),"4");
+                const auto address=alu.select(alu.cmp("ult",offset,length),offset,"0");
+                const auto record=alu.load_buffer(map,address,true,4);
+                const auto word=[&](unsigned i) {
+                    return ir.value("extractvalue %dx.types.ResRet.i32 "+record+", "+to_string(i));
+                };
+                texture_heap_fetches.emplace(pc,word(0));
+                for (unsigned j=0;j<texture_metadata.size();++j) {
+                    texture_metadata[j]=word(j+1);
+                    next[i.dst+j+1].projected_numeric=true;
+                }
+                ir.features|=16;
+                emitter.result.mesh_texture_heap_slot_map=true;
+            } else if (global && layout.validate_uint_heap_reads) {
                 if (i.op!=2 || offset_reg>=106 || (i.b&0xfffff) ||
                     !(state[i.src[0]+1]==Symbol{Symbol::Type::constant,0}))
                     refuse(pc,"unsupported mesh heap descriptor address");
                 const auto bytes=alu.operand32(i,offset_reg);
                 const auto bits=root_values.find(bytes);
-                if (bits==root_values.end() || bits->second.shift!=5)
+                if (bits!=root_values.end() && bits->second.shift==5)
+                    heap_fetches[pc]=bits->second;
+                else if (layout.heap_tokens && heap_entry_offsets.count(bytes))
+                    token_fetches[pc]=bytes;
+                else if (layout.heap_tokens)
+                    refuse(pc,"mesh heap token byte offset is not a proven multiple of 32");
+                else
                     refuse(pc,"mesh heap slot lacks masked root constant provenance");
-                heap_fetches[pc]=bits->second;
-            } else alu.memory(i,state);
+            } else {
+                const auto offset=alu.graphics_registers.find(offset_reg);
+                const bool uniform_load=i.op>=8 && whole_wave_execution() && !branch && forward.empty() &&
+                    (offset_reg==125 ||
+                     (offset!=alu.graphics_registers.end() && !uniform(offset->second).empty()));
+                alu.memory(i,state);
+                if (uniform_load) {
+                    for (unsigned j=0;j<memory_count(i);++j) {
+                        if (full_exec) remember_scalar(i.dst+j);
+                        else {
+                            const auto value=alu.read(i.dst+j);
+                            active_uniform[value]={lane_active,value};
+                        }
+                    }
+                }
+            }
             if (i.op<8) {
-                for (unsigned j=0;j<memory_count(i);++j) alu.write(i.dst+j,{});
+                for (unsigned j=0;j<memory_count(i);++j)
+                    alu.write(i.dst+j,j>=1 && j<=3 ? texture_metadata[j-1] : string{});
             }
             state=next;
-        } else if (i.name=="buffer_load_format" && i.op==0 && full_exec && (i.a&0x3ffff)==0x2000) {
+        } else if (i.name=="buffer_load_format" && i.op==0 && (full_exec || exec_skip) &&
+                   ((i.a&0x3ffff)==0x2000 || (i.a&0x3ffff)==0)) {
             const auto base=((i.b>>16)&31)*4;
             const auto sym=state[base];
-            if (sym.type!=Symbol::Type::indexed_descriptor || sym.value!=compute_resource_heap ||
-                !heap_fetches.count(sym.definition) || sym.offset)
+            const auto token=token_fetches.find(sym.definition);
+            if (base+4>106 || sym.type!=Symbol::Type::indexed_descriptor || sym.value!=compute_resource_heap ||
+                (!heap_fetches.count(sym.definition) && token==token_fetches.end()) || sym.offset)
                 refuse(pc,"formatted mesh load lacks an R32_UINT resource heap contract");
             for (unsigned j=1;j<4;++j) {
                 auto expected=sym;
                 expected.offset=j*4;
                 if (!(expected==state[base+j])) refuse(pc,"overwritten mesh heap descriptor");
             }
-            const auto guard=heap_fetches.at(sym.definition);
-            const auto entry=std::find_if(root_values.begin(),root_values.end(),[&](const auto &x) {
-                return x.second.param==guard.param && x.second.dword==guard.dword && !x.second.shift && x.second.mask==~0u;
-            });
-            if (entry==root_values.end()) refuse(pc,"missing mesh heap selector");
-            emitter.result.mesh_heap_reads.push_back({guard.param,guard.dword,guard.mask});
-            const auto descriptor=ir.binary("and",entry->first,to_string(guard.mask));
+            string descriptor;
+            bool uniform_slot=false;
+            if (token!=token_fetches.end()) {
+                descriptor=heap_token_slot(token->second);
+                uniform_slot=true;
+            } else {
+                const auto guard=heap_fetches.at(sym.definition);
+                const auto entry=std::find_if(root_values.begin(),root_values.end(),[&](const auto &x) {
+                    return x.second.param==guard.param && x.second.dword==guard.dword && !x.second.shift && x.second.mask==~0u;
+                });
+                if (entry==root_values.end()) refuse(pc,"missing mesh heap selector");
+                emitter.result.mesh_heap_reads.push_back({guard.param,guard.dword,guard.mask});
+                descriptor=ir.binary("and",entry->first,to_string(guard.mask));
+            }
             ir.features|=0x40000000;
-            const auto handle=ir.heap_handle(descriptor,10,261); // TypedBuffer, one U32 component.
-            const auto index=alu.read(256+(i.b&255));
+            const auto handle=ir.heap_handle(descriptor,10,261,false,!uniform_slot); // TypedBuffer, one U32 component.
+            const auto index=(i.a&0x2000) ? alu.read(256+(i.b&255)) : string("0");
             const auto word=ir.value("extractvalue %dx.types.ResRet.i32 "+alu.load_buffer(handle,index,false,1)+", 0");
             alu.write(256+i.dst,word);
-            if (uniform_values.count(index)) uniform_values.insert(word);
+            if (!full_exec) partial_writes.insert(256+i.dst);
+            if (uniform(index)==index) {
+                if (full_exec) uniform_values.insert(word);
+                else if (whole_wave_execution() && !branch) active_uniform[word]={lane_active,word};
+            }
+        } else if (i.enc==Encoding::Image && i.op==0 && layout.texture_heap_slot_map &&
+                   (full_exec || exec_skip)) {
+            const auto base=((i.b>>16)&31)*4;
+            const auto sym=state[base];
+            const auto fetch=texture_heap_fetches.find(sym.definition);
+            if ((i.a&0x3ffff)!=0x1f00 || (i.b&0xffe00000u) || base+8>106 || i.dst>252 ||
+                sym.type!=Symbol::Type::indexed_descriptor || sym.value!=compute_resource_heap ||
+                sym.offset || fetch==texture_heap_fetches.end())
+                refuse(pc,"mesh image load lacks a remapped Texture1D heap contract");
+            for (unsigned j=1;j<8;++j) {
+                auto expected=sym;
+                expected.offset=4*j;
+                expected.projected_numeric=j<=3;
+                if (!(expected==state[base+j])) refuse(pc,"overwritten mesh texture heap descriptor");
+            }
+            ir.features|=0x40000000;
+            const auto handle=ir.heap_handle(fetch->second,1,1033);
+            const auto x=alu.read(256+(i.b&255));
+            const auto load=ir.invoke("%dx.types.ResRet.f32","textureLoad.f32",66,
+                {{"%dx.types.Handle",handle},{"i32","0"},{"i32",x},{"i32","undef"},{"i32","undef"},
+                 {"i32","undef"},{"i32","undef"},{"i32","undef"}},"nounwind readonly");
+            for (unsigned j=0;j<4;++j) {
+                const auto value=ir.value("extractvalue %dx.types.ResRet.f32 "+load+", "+to_string(j));
+                const auto dst=256+i.dst+j;
+                alu.write(dst,ir.value("bitcast float "+value+" to i32"));
+                if (!full_exec) partial_writes.insert(dst);
+            }
         } else if (op.form==gfx1013::Form::mtbuf && (full_exec || exec_skip)) {
             const auto base=((i.b>>16)&31)*4;
             const auto low=state[base];
@@ -758,6 +1576,9 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
             auto pred=alu.comparison(i);
             if (!full_exec) pred=ir.value("and i1 "+pred+", "+lane_active);
             const auto bit=ir.value("zext i1 "+pred+" to i32");
+            if (i.name=="v_cmp_gt_u32" && !i.subword &&
+                i.src[0]<106 && linear_threads.count(alu.operand32(i,i.src[1])))
+                lane_limits.emplace(bit,alu.operand32(i,i.src[0]));
             string uniform_pred;
             if (!i.subword) {
                 const auto lhs=uniform(alu.operand32(i,i.src[0])), rhs=uniform(alu.operand32(i,i.src[1]));
@@ -799,8 +1620,12 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
             auto bit=alu.graphics_lane_mask(i,state,i.src[2],"unproven mesh CNDMASK");
             const auto value=alu.place_subword(i,alu.select(alu.cmp("ne",bit,"0"),b,a));
             alu.write(i.dst,value);
-            if (mask_uniform.count(bit) && mask_uniform.at(bit).first==lane_active && !uniform(a).empty() && !uniform(b).empty() && !i.subword)
-                active_uniform[value]={lane_active,alu.select(mask_uniform.at(bit).second,uniform(b),uniform(a))};
+            if (mask_uniform.count(bit) && mask_uniform.at(bit).first==lane_active && !uniform(a).empty() && !uniform(b).empty() && !i.subword) {
+                const auto &predicate=mask_uniform.at(bit).second;
+                const auto selected=alu.select(predicate,uniform(b),uniform(a));
+                active_uniform[value]={lane_active,selected};
+                if (full_exec && uniform(b)=="1") one_on_mask.emplace(selected,predicate);
+            }
             if (!full_exec) partial_writes.insert(i.dst);
         } else if (i.name=="s_cselect_b64" && !(i.dst&1) && i.dst<=106 &&
                    (i.src[0]==128 || i.src[0]==193) && (i.src[1]==128 || i.src[1]==193)) {
@@ -828,16 +1653,27 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
             state[i.dst+1]={Symbol::Type::lane_mask,pc,1};
             const auto lane=ir.value("zext i1 "+pred+" to i32");
             alu.write(1024+pc,lane); mask_uniform[lane]={lane_active,cond};
-        } else if (i.name=="s_not_b64" && i.dst<=104 && !(i.dst&1) && i.src[0]<=104 && !(i.src[0]&1)) {
-            const auto a=alu.graphics_lane_mask(i,state,i.src[0],"unproven mesh NOT mask");
+        } else if ((i.name=="s_not_b64" || (i.name=="s_xor_b64" && i.src[1]==193)) &&
+                   i.dst<=104 && !(i.dst&1) && (i.src[0]<=104 || i.src[0]==106) && !(i.src[0]&1)) {
+            // VCC is accepted as the source: the compiler inverts a compare into an SGPR pair
+            // ("if not VCC") before SAVEEXEC. Its lane bit and wave words are tracked like a pair's.
+            // Inactive lanes come out set, as on the GPU; the SAVEEXEC AND with EXEC drops them.
+            const auto a=alu.graphics_lane_mask(i,state,i.src[0],"unproven mesh mask complement");
             std::array<string,2> data{};
             for (unsigned j=0;j<2;++j) {
-                auto it=alu.graphics_registers.find(i.src[0]+j);
+                auto it=alu.graphics_registers.find((i.src[0]==106 ? vcc_words : i.src[0])+j);
                 if (it!=alu.graphics_registers.end() && !it->second.empty()) data[j]=ir.binary("xor",it->second,"4294967295");
             }
             alu.write(i.dst,data[0]); alu.write(i.dst+1,data[1]);
             state[i.dst]={Symbol::Type::lane_mask,pc,0}; state[i.dst+1]={Symbol::Type::lane_mask,pc,1};
-            alu.write(1024+pc,ir.binary("xor",a,"1")); alu.write(128,{});
+            const auto bit=ir.binary("xor",a,"1");
+            alu.write(1024+pc,bit);
+            const bool xor_ones=i.name=="s_xor_b64";
+            const auto proof=mask_uniform.find(a);
+            if (xor_ones && proof!=mask_uniform.end() && proof->second.first==lane_active)
+                mask_uniform[bit]={lane_active,ir.value("xor i1 "+proof->second.second+", true")};
+            alu.write(128,xor_ones && !data[0].empty() && !data[1].empty() ?
+                ir.value("zext i1 "+alu.cmp("ne",ir.binary("or",data[0],data[1]),"0")+" to i32") : string{});
         } else if (i.name=="s_and_b64" && i.dst==126 && i.src[1]==126 && i.src[0]<=104 &&
                    !full_exec && exec_skip && !branch && !lane_active.empty() &&
                    [&] {
@@ -856,10 +1692,10 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
                        for (auto r : right->inputs) if (left->writes.count(r)) return false;
                        for (auto r : {inv.src[0],inv.src[0]+1}) if (left->writes.count(r) || right->writes.count(r)) return false;
                        branch=Diamond{pc,a.target(),b.target(),save_edge(),{},true};
-                       lane_scalar_clobbers=left->writes;
-                       lane_scalar_clobbers.insert(right->writes.begin(),right->writes.end());
-                       lane_scalar_clobbers.insert(128);
-                       lane_else=b.next;
+                       branch->scalar_clobbers=left->writes;
+                       branch->scalar_clobbers.insert(right->writes.begin(),right->writes.end());
+                       branch->scalar_clobbers.insert(128);
+                       branch->lane_else=b.next;
                        auto take=alu.cmp("ne",alu.graphics_lane_mask(i,state,i.src[0],"unproven mesh gather mask"),"0");
                        ir.body<<"  br i1 "<<take<<", label %mesh_then"<<pc<<", label %mesh_else"<<pc
                               <<"\nmesh_then"<<pc<<":\n";
@@ -875,6 +1711,104 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
                                   (i.name=="s_mov_b64" && i.src[0]<=104 && !(i.src[0]&1))))) {
             // An open skip cannot execute a write for lanes outside its guard.
             refuse(pc,"mesh EXEC write inside a lane-skip block");
+        } else if (i.name=="s_and_saveexec_b64" && exec_skip) {
+            if (full_exec || lane_active.empty() || (branch && !branch->masks))
+                refuse(pc,"mesh SAVEEXEC diamond needs one open lane skip");
+            if (!branch) validate_saveexec(i,exec_skip->end);
+            const auto shape_at=saveexec_shapes.find(pc);
+            if (shape_at==saveexec_shapes.end())
+                refuse(pc,"mesh SAVEEXEC is outside its enclosing then arm");
+            const auto &shape=shape_at->second;
+            if (const auto edge=forward.upper_bound(pc); edge!=forward.end() && edge->first<shape.end)
+                refuse(pc,"mesh scalar branch enters a SAVEEXEC region");
+
+            const auto bit=alu.graphics_lane_mask(i,state,i.src[0],"unproven mesh SAVEEXEC mask");
+            const auto take=alu.cmp("ne",bit,"0");
+            const ExecMask parent{lane_active,wave_active,{exec_value[0],exec_value[1]}};
+            std::optional<SaveExecMasks> masks;
+            ExecMask then_mask;
+            if (branch || shape.contains_child) {
+                // A nested save can observe the exact EXEC of its enclosing arm.
+                // The DXIL branch chooses a lane path. The guest lanes and wave
+                // words in that path still have to be intersected with parent EXEC.
+                const auto proof=mask_uniform.find(bit);
+                const auto narrow=[&](bool inverse) {
+                    ExecMask mask;
+                    const auto pred=inverse ? ir.value("xor i1 "+take+", true") : take;
+                    mask.lane=ir.value("and i1 "+parent.lane+", "+pred);
+                    mask_parent[mask.lane]=parent.lane;
+                    const auto src=i.src[0]==106 ? vcc_words : i.src[0];
+                    for (unsigned j=0;j<2;++j) {
+                        const auto word=alu.graphics_registers.find(src+j);
+                        if (word!=alu.graphics_registers.end() && !word->second.empty() && !parent.words[j].empty()) {
+                            const auto selected=inverse ? ir.binary("xor",word->second,"4294967295") : word->second;
+                            mask.words[j]=ir.binary("and",parent.words[j],selected);
+                        }
+                    }
+                    if (!mask.words[0].empty() && !mask.words[1].empty())
+                        mask.wave=alu.cmp("ne",ir.binary("or",mask.words[0],mask.words[1]),"0");
+                    else if (proof!=mask_uniform.end() && covered_by(parent.lane,proof->second.first) && exec_nonempty_known()) {
+                        mask.wave=inverse ? ir.value("xor i1 "+proof->second.second+", true") : proof->second.second;
+                        if (!parent.wave.empty()) mask.wave=ir.value("and i1 "+parent.wave+", "+mask.wave);
+                    }
+                    return mask;
+                };
+                then_mask=narrow(false);
+                if (const auto limit=lane_limits.find(bit); limit!=lane_limits.end())
+                    lane_limits.emplace(then_mask.lane,limit->second);
+                masks=SaveExecMasks{parent,shape.else_begin ? narrow(true) : ExecMask{}};
+            }
+            // Read the mask before saving EXEC. The destination may alias it.
+            saved_exec[pc]={false,parent.lane,parent.wave,parent.words[0],parent.words[1],alu.graphics_registers,partial_writes};
+            alu.write(i.dst,parent.words[0]); alu.write(i.dst+1,parent.words[1]);
+            state[i.dst]={Symbol::Type::lane_mask,pc,0};
+            state[i.dst+1]={Symbol::Type::lane_mask,pc,1};
+            alu.write(1024+pc,ir.value("zext i1 "+parent.lane+" to i32"));
+            alu.write(128,{});
+            if (branch) branch_parents.push_back(std::move(*branch));
+            branch=Diamond{pc,shape.alternate,shape.join,save_edge(),{},false,!shape.reset,shape.else_begin};
+            branch->masks=std::move(masks);
+            for (auto r : shape.then_writes) if (r<=107) branch->scalar_clobbers.insert(r);
+            branch->scalar_clobbers.insert(128);
+            ir.body<<"  br i1 "<<take<<", label %mesh_then"<<pc<<", label %mesh_else"<<pc
+                   <<"\nmesh_then"<<pc<<":\n";
+            if (branch->masks) {
+                apply_exec(then_mask);
+                if (!wave_active.empty()) alu.write(128,ir.value("zext i1 "+wave_active+" to i32"));
+            }
+            pc=shape.then_begin;
+            continue;
+        } else if (i.name=="s_and_saveexec_b64" && i.dst<=104 && !(i.dst&1) &&
+                   !branch && !exec_skip && (full_exec || !lane_active.empty())) {
+            const auto src=i.src[0];
+            const auto bit=alu.graphics_lane_mask(i,state,src,"unproven mesh SAVEEXEC mask");
+            const auto before=lane_active;
+            const auto old_bit=full_exec ? "1" : ir.value("zext i1 "+before+" to i32");
+            const std::array<string,2> old_words{
+                full_exec ? "4294967295" : exec_value[0],
+                full_exec ? (layout.wave32 ? "0" : "4294967295") : exec_value[1]};
+            std::array<string,2> narrowed;
+            for (unsigned j=0;j<2;++j) {
+                const auto word=alu.graphics_registers.find((src==106 ? vcc_words : src)+j);
+                if (word!=alu.graphics_registers.end() && !word->second.empty() && !old_words[j].empty())
+                    narrowed[j]=ir.binary("and",old_words[j],word->second);
+            }
+            // Read the mask before saving EXEC. The destination may alias it.
+            before_narrowing[before]=save_edge();
+            saved_exec[pc]={full_exec,before,wave_active,old_words[0],old_words[1],alu.graphics_registers,partial_writes};
+            alu.write(i.dst,old_words[0]); alu.write(i.dst+1,old_words[1]);
+            state[i.dst]={Symbol::Type::lane_mask,pc,0};
+            state[i.dst+1]={Symbol::Type::lane_mask,pc,1};
+            alu.write(1024+pc,old_bit);
+            full_exec=false;
+            lane_active=alu.cmp("ne",ir.binary("and",old_bit,bit),"0");
+            mask_parent[lane_active]=before;
+            if (auto limit=lane_limits.find(bit); limit!=lane_limits.end())
+                lane_limits.emplace(lane_active,limit->second);
+            exec_value[0]=narrowed[0]; exec_value[1]=narrowed[1];
+            wave_active=narrowed[0].empty() || narrowed[1].empty() ? string{} :
+                alu.cmp("ne",ir.binary("or",narrowed[0],narrowed[1]),"0");
+            alu.write(128,wave_active.empty() ? string{} : ir.value("zext i1 "+wave_active+" to i32"));
         } else if ((i.name=="s_or_b64" || i.name=="s_and_b64" || i.name=="s_andn2_b64") &&
                    (i.dst<=106 || i.dst==126) && !(i.dst&1)) {
             auto lane_bit=[&](unsigned src) {
@@ -897,6 +1831,11 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
             const auto lo=combine(mask_word(i.src[0],0),mask_word(i.src[1],0),false);
             const auto hi=combine(mask_word(i.src[0],1),mask_word(i.src[1],1),false);
             const auto bit=combine(a,b,true);
+            if (i.name=="s_and_b64" || i.name=="s_andn2_b64") {
+                auto limit=lane_limits.find(a);
+                if (limit==lane_limits.end() && i.name=="s_and_b64") limit=lane_limits.find(b);
+                if (limit!=lane_limits.end()) lane_limits.emplace(bit,limit->second);
+            }
             string any;
             if (!lo.empty() && !hi.empty()) any=ir.binary("or",lo,hi);
             else if (((i.src[0]==126) || (i.src[1]==126 && i.name=="s_and_b64")) && (i.name=="s_andn2_b64" || i.name=="s_and_b64") && mask_uniform.count(i.src[0]==126 ? b : a) &&
@@ -915,11 +1854,14 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
                 if (!((i.name=="s_and_b64" && (i.src[0]==126 || i.src[1]==126)) ||
                       (i.name=="s_andn2_b64" && i.src[0]==126) ||
                       (i.name=="s_or_b64" && i.src[0]==126 && i.src[1]==126))) {
+                    remember_partial();
                     for (auto r : partial_writes) alu.write(r,{});
                     partial_writes.clear();
                 }
                 full_exec=false;
                 lane_active=alu.cmp("ne",bit,"0");
+                if (auto limit=lane_limits.find(bit); limit!=lane_limits.end())
+                    lane_limits.emplace(lane_active,limit->second);
                 if (i.name!="s_or_b64" && (i.src[0]==126 || (i.name=="s_and_b64" && i.src[1]==126))) mask_parent[lane_active]=before;
                 wave_active=lo.empty() || hi.empty() ? string{} : alu.cmp("ne",ir.binary("or",lo,hi),"0");
                 exec_value[0]=lo; exec_value[1]=hi;
@@ -933,6 +1875,12 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
                 state[i.dst]={Symbol::Type::lane_mask,pc,0};
                 state[i.dst+1]={Symbol::Type::lane_mask,pc,1};
                 alu.write(1024+pc,bit);
+                if (i.name=="s_or_b64") {
+                    const auto left=mask_uniform.find(a), right=mask_uniform.find(b);
+                    if (left!=mask_uniform.end() && right!=mask_uniform.end() &&
+                        left->second.first==lane_active && right->second.first==lane_active)
+                        mask_uniform[bit]={lane_active,ir.value("or i1 "+left->second.second+", "+right->second.second)};
+                }
             }
             alu.write(128,any.empty() ? string{} : ir.value("zext i1 "+alu.cmp("ne",any,"0")+" to i32"));
         } else if ((i.name=="s_bitset0_b32" || i.name=="s_bitset1_b32") && i.dst<106) {
@@ -942,16 +1890,16 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
                       ir.binary("or",old,bit));
         } else if (i.name=="s_bitcmp0_b32" || i.name=="s_bitcmp1_b32" || i.name=="s_cmp_lt_u32" ||
                    i.name=="s_mulk_i32" || i.name=="s_addk_i32" || i.name=="s_mul_i32" || i.name=="s_add_u32" || i.name=="s_add_i32" || i.name=="s_max_u32" ||
-                   i.name=="s_sub_i32" || i.name=="s_mul_hi_u32" ||
-                   i.name=="s_cmp_gt_i32" || i.name=="s_cmp_lt_i32" || i.name=="s_cmp_ge_i32" || i.name=="s_cmp_eq_u32" || i.name=="s_cmp_eq_i32" || i.name=="s_cmp_lg_u32" || i.name=="s_cmp_ge_u32" || i.name=="s_cmp_lg_i32" || i.name=="s_cmp_gt_u32" || i.name=="s_cselect_b32") {
+                   i.name=="s_sub_i32" || i.name=="s_mul_hi_u32" || i.name=="s_lshl2_add_u32" || i.name=="s_cmpk_lg_i32" ||
+                   i.name=="s_cmp_gt_i32" || i.name=="s_cmp_lt_i32" || i.name=="s_cmp_ge_i32" || i.name=="s_cmp_eq_u32" || i.name=="s_cmp_eq_i32" || i.name=="s_cmp_lg_u32" || i.name=="s_cmp_ge_u32" || i.name=="s_cmp_lg_i32" || i.name=="s_cmp_gt_u32" || i.name=="s_cmp_le_u32" || i.name=="s_cselect_b32") {
             if (i.dst==126 || i.dst==127) refuse(pc,"mesh scalar write to EXEC");
             if (i.dst==106 || i.dst==107) refuse(pc,"mesh scalar write to VCC");
             alu.arithmetic(i,state);
         } else if (raw==0xbefe04c1) {
             full_exec=true;
             export_limit.clear();
-            for (auto r : partial_writes) alu.write(r,{});
-            partial_writes.clear();
+            remember_partial();
+            keep_bounded_partials();
             wave_active.clear(); lane_active.clear();
             exec_value[0].clear(); exec_value[1].clear();
         } else if (i.name=="s_mov_b64" && i.dst==106 && (i.src[0]==128 || i.src[0]==193)) {
@@ -1005,7 +1953,7 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
         } else if (i.name=="s_mov_b64" && i.dst==126 && i.src[0]<=104 && !(i.src[0]&1)) {
             const auto mask=saved_mask(i.src[0]);
             if (exec_skip && !diamond_exec_restore &&
-                !(closed_nested_skip && mask && !mask->full && mask->lane==exec_skip->guard &&
+                !((closed_nested_skip || after_diamond_join) && mask && !mask->full && mask->lane==exec_skip->guard &&
                   mask->wave==exec_skip->wave_guard))
                 refuse(pc,"mesh EXEC write inside a lane-skip block");
             if (!mask) refuse(pc,"mesh EXEC restore lacks a still-valid reaching mask");
@@ -1015,6 +1963,7 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
                 const auto &valid=at_narrow==before_narrowing.end() ? mask->partial : at_narrow->second.partial;
                 std::set<unsigned> remaining;
                 for (auto r:partial_writes) {
+                    if (value_limits.count(alu.graphics_registers.at(r))) continue;
                     auto at=regs.find(r);
                     if (at==regs.end() || at->second.empty() || at->second!=alu.graphics_registers.at(r))
                         alu.write(r,{});
@@ -1040,6 +1989,9 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
             // NULL discards the scalar move; MOV does not write SCC.
         } else if (i.name=="s_mov_b32" && i.dst==124) {
             allocation_word=constant32(i,i.src[0]);
+        } else if (i.name=="s_movk_i32" && i.dst<106) {
+            alu.arithmetic(i,state);
+            state=transfer(i, state, !layout.wave32, true, false, true);
         } else if (i.name=="s_mov_b32" && i.dst<106) {
             const auto provenance=source(i,i.src[0],state);
             if (auto value=constant32(i,i.src[0])) alu.write(i.dst,to_string(*value));
@@ -1078,7 +2030,7 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
             alu.write(i.dst,ir.binary("or",high ? ir.binary("lshr",a,"16") : ir.binary("and",a,"65535"),
                          high ? ir.binary("and",b,"4294901760") : ir.binary("shl",b,"16")));
         } else if (i.enc==Encoding::Sop2 && i.dst<106 && (i.name=="s_lshr_b32" || i.name=="s_lshl_b32" ||
-                   i.name=="s_or_b32" || i.name=="s_and_b32")) {
+                   i.name=="s_or_b32" || i.name=="s_and_b32" || i.name=="s_xor_b32")) {
             const auto known=[&](unsigned r) {
                 return constant32(i,r).has_value() ||
                     (alu.graphics_registers.count(r) && !alu.graphics_registers.at(r).empty());
@@ -1087,11 +2039,14 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
                 const auto a=alu.operand32(i,i.src[0]), b=alu.operand32(i,i.src[1]);
                 const bool shift=i.name=="s_lshl_b32" || i.name=="s_lshr_b32";
                 const auto value=ir.binary(i.name=="s_lshl_b32" ? "shl" : i.name=="s_lshr_b32" ? "lshr" :
-                                           i.name=="s_or_b32" ? "or" : "and",a,shift ? ir.binary("and",b,"31") : b);
+                                           i.name=="s_or_b32" ? "or" : i.name=="s_xor_b32" ? "xor" : "and",
+                                           a,shift ? ir.binary("and",b,"31") : b);
                 if (i.name=="s_lshl_b32" && a==wave_number && constant32(i,i.src[1])==(layout.wave32 ? 5u : 6u))
                     wave_bases.insert(value);
                 const auto bits=root_values.find(a);
                 const auto imm=constant32(i,i.src[1]);
+                if (i.name=="s_lshl_b32" && imm && *imm>=5 && *imm<32)
+                    heap_entry_offsets.insert(value);
                 if (bits!=root_values.end() && imm && !bits->second.shift) {
                     auto out=bits->second;
                     if (i.name=="s_and_b32") { out.mask&=*imm; root_values.emplace(value,out); }
@@ -1143,16 +2098,20 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
             if (!full_exec) partial_writes.insert(i.dst);
         } else if ((full_exec || exec_skip) && (i.name=="v_trunc_f32" || i.name=="v_floor_f32" ||
                     i.name=="v_ceil_f32" || i.name=="v_rndne_f32" || i.name=="v_fract_f32" ||
-                    i.name=="v_cvt_u32_f32" || i.name=="v_mul_u32_u24" || i.name=="v_lshl_or_b32" ||
+                    i.name=="v_cvt_u32_f32" || i.name=="v_cvt_i32_f32" || i.name=="v_mul_u32_u24" || i.name=="v_lshl_or_b32" ||
                     i.name=="v_add_lshl_u32" || i.name=="v_lshrrev_b64" || i.name=="v_lshlrev_b64" || i.name=="v_mad_legacy_f32" ||
+                    i.name=="v_mad_f32" ||
                     i.name=="v_mul_lo_u32" || i.name=="v_mul_hi_u32" || i.name=="v_mac_f32" || i.name=="v_mul_legacy_f32" || i.name=="v_sub_f32" ||
                     i.name=="v_subrev_f32" || i.name=="v_fmac_f32" || i.name=="v_fmaak_f32" ||
-                    i.name=="v_rsq_f32" || i.name=="v_rcp_f32" || i.name=="v_sin_f32" || i.name=="v_cos_f32" ||
+                    i.name=="v_rsq_f32" || i.name=="v_rcp_f32" || i.name=="v_sqrt_f32" ||
+                    i.name=="v_fma_mixlo_f16" || i.name=="v_fma_mixhi_f16" || i.name=="v_fma_mix_f32" || i.name=="v_pack_b32_f16" ||
+                    i.name=="v_sin_f32" || i.name=="v_cos_f32" ||
                     i.name.substr(0,15)=="v_cvt_f32_ubyte" || i.name=="v_min_u32" || i.name=="v_max_f32" ||
-                    i.name=="v_mad_u32_u24" || i.name=="v_add3_u32" || i.name=="v_bfe_u32" || i.name=="v_mov_b32" || i.name=="v_add_nc_u32" || i.name=="v_lshlrev_b32" ||
-                    i.name=="v_lshrrev_b32" || i.name=="v_or_b32" || i.name=="v_and_b32" ||
+                    i.name=="v_mad_u32_u24" || i.name=="v_add3_u32" || i.name=="v_bfe_u32" || i.name=="v_mov_b32" || i.name=="v_add_nc_u32" || i.name=="v_sub_nc_u32" || i.name=="v_subrev_nc_u32" || i.name=="v_add_co_ci_u32" || i.name=="v_lshlrev_b32" ||
+                    i.name=="v_lshrrev_b32" || i.name=="v_or_b32" || i.name=="v_or3_b32" || i.name=="v_and_b32" ||
                     i.name=="v_xor_b32" || i.name=="v_lshl_add_u32" || i.name=="v_cvt_f32_u32" || i.name=="v_cvt_f32_i32" ||
-                    i.name=="v_mul_f32" || i.name=="v_add_f32" || i.name=="v_fma_f32")) {
+                    i.name=="v_mul_f32" || i.name=="v_add_f32" || i.name=="v_fma_f32" || i.name=="v_bfm_b32" ||
+                    i.name=="v_bcnt_u32_b32")) {
             const bool flat=i.name=="v_lshl_add_u32" && alu.operand32(i,i.src[0])==wave_number &&
                             constant32(i,i.src[1])==(layout.wave32 ? 5u : 6u) &&
                             whole_lane.count(alu.operand32(i,i.src[2]));
@@ -1161,8 +2120,8 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
             const auto rule=alu_rules.find(i.name);
             const unsigned sources=accumulator || i.name=="v_fmaak_f32" ? 2 :
                 rule!=alu_rules.end() ? rule->second.arity :
-                i.name=="v_mad_legacy_f32" || i.name=="v_mad_u32_u24" || i.name=="v_add3_u32" ? 3 :
-                pair || i.name=="v_mul_legacy_f32" ? 2 :
+                i.name=="v_mad_legacy_f32" || i.name=="v_mad_f32" || i.name=="v_mad_u32_u24" || i.name=="v_add3_u32" ? 3 :
+                pair || i.name=="v_mul_legacy_f32" || i.name=="v_bfm_b32" || i.name=="v_bcnt_u32_b32" ? 2 :
                 i.name=="v_trunc_f32" || i.name=="v_fract_f32" || i.name=="v_cos_f32" ||
                 i.name.substr(0,15)=="v_cvt_f32_ubyte" ? 1 : 0;
             const auto uniform_source=[&](unsigned r) {
@@ -1178,9 +2137,10 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
             };
             const unsigned pair_src=i.src[1];
             const bool register_pair=pair_src<=104 || (pair_src>=256 && pair_src<511);
-            // Under a partial EXEC the destination becomes a select with the
-            // old value, so only full-EXEC writes can prove a uniform result.
-            const bool uniform_result=full_exec && sources && i.dst>=256 && i.dst<512 && !i.dpp_control && !i.subword &&
+            // A narrowed write only proves uniformity for its active lanes.
+            // The subsequent select keeps the previous value elsewhere.
+            const bool uniform_result=whole_wave_execution() && !branch && sources &&
+                i.dst>=256 && i.dst<512 && !i.dpp_control && !i.subword &&
                 std::all_of(i.src.begin(),i.src.begin()+sources,uniform_source) &&
                 (!accumulator || uniform_source(i.dst)) && (!pair || !register_pair || uniform_source(pair_src+1));
             alu.arithmetic(i,state);
@@ -1188,8 +2148,11 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
             // Proofs belong to reaching SSA values. A later VGPR write
             // replaces the value read by readfirstlane.
             if (uniform_result) {
-                uniform_values.insert(alu.read(i.dst));
-                if (pair) uniform_values.insert(alu.read(i.dst+1));
+                for (unsigned j=0;j<(pair ? 2u : 1u);++j) {
+                    const auto value=alu.read(i.dst+j);
+                    if (full_exec) uniform_values.insert(value);
+                    else active_uniform[value]={lane_active,value};
+                }
             }
             if (!full_exec) {
                 partial_writes.insert(i.dst);
@@ -1197,7 +2160,7 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
             }
         } else {
             if (raw==0xbefe0481)
-                refuse(pc,"mesh group-index exchange shape or entry state is not covered");
+                refuse(pc,"mesh group-index exchange shape or entry state is not covered", "mesh57_group_index");
             // A barrier alone does not identify the count exchange. Its
             // next word compares the candidate wave SGPR against zero.
             if (raw==0xbf8a0000 && code.size()-pc>=8 && (word(code,pc+4)&0xffffff80u)==0xbf008000)
@@ -1208,10 +2171,13 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
             refuse(pc,"unsupported mesh instruction or EXEC state: "+string(op.name));
         }
         for (unsigned j=0;j<4;++j) {
-            if (!before_vec[j].empty() && !before_partial[j] && partial_writes.count(vec_dst+j)) {
+            if (!before_vec[j].empty() && !before_partial[j] && !value_limits.count(before_vec[j]) &&
+                partial_writes.count(vec_dst+j)) {
                 auto &value=alu.graphics_registers.at(vec_dst+j);
                 auto u=uniform(value);
+                const auto bits=alu.graphics_bits(value)&alu.graphics_bits(before_vec[j]);
                 value=alu.select(lane_active,value,before_vec[j]);
+                alu.record_graphics_bits(value,bits);
                 if (!u.empty()) active_uniform[value]={lane_active,u};
                 partial_writes.erase(vec_dst+j);
             }
@@ -1222,6 +2188,24 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
         }
         if (i.dst<106 && i.enc!=Encoding::Smem) remember_scalar(i.dst);
         if (i.name=="v_mov_b32" && i.src[0]<106) remember_scalar(i.src[0]);
+        if (uniform_inputs) {
+            // Only values this instruction produced: an unchanged register keeps its own provenance.
+            for (unsigned j=0;j<scalar_count && j<16;++j)
+                if (auto it=alu.graphics_registers.find(uniform_dst+j); it!=alu.graphics_registers.end() &&
+                    !it->second.empty() && it->second!=before_scalar[j]) group_uniform.insert(it->second);
+            if (i.enc==Encoding::Smem) uniform_descriptor_defs.insert(pc);
+            if (auto it=alu.graphics_registers.find(128); it!=alu.graphics_registers.end() &&
+                !it->second.empty() && it->second!=before_scalar[16]) group_uniform.insert(it->second);
+        }
+        // s_cselect_b32 d, 0, x (or d, x, 0) is 0 or x; s_min_u32 is at most either source.
+        if ((iname=="s_cselect_b32" || iname=="s_min_u32") && i.dst<106) {
+            const bool zero_select=iname=="s_min_u32" || constant32(i,i.src[0])==0u || constant32(i,i.src[1])==0u;
+            auto it=alu.graphics_registers.find(i.dst);
+            if (zero_select && it!=alu.graphics_registers.end() && !it->second.empty())
+                for (const auto &x : bound_operands) if (!x.empty() && x!=it->second) at_most[it->second].insert(x);
+        }
+        if ((i.enc==Encoding::Mubuf || i.enc==Encoding::Image) &&
+            (iname.find("store")!=string::npos || iname.find("atomic")!=string::npos)) memory_stored=true;
         if (i.dst==261 || (i.enc==Encoding::Mubuf && i.dst==5)) exchanged_group.clear();
         pc=i.next;
     }

@@ -1,6 +1,7 @@
 """Run every check a change needs before it can be merged.
 
-The first group is what CI runs. The second builds every provider and guest and
+The first group is what CI runs, except Miri and the documentation build
+(CONTRIBUTING, "Code checks"). The second builds every provider and guest and
 runs Lanes and the other guest fixtures on the GPU, which CI cannot do, so each
 contributor runs it and reports the result.
 """
@@ -119,6 +120,7 @@ def code_steps(python, target):
         ("DXBC tests", [*cargo, "-p", "tuxbox-dxbc", "--features", "native-bindings"]),
         ("XG layout tests", [*cargo, "-p", "tuxbox-xg-layout"]),
         ("XG entry point tests", [*cargo, "-p", "tuxbox-xg"]),
+        ("BVH layout tests", [*cargo, "-p", "tuxbox-bvh-layout"]),
         ("Storage codec tests", [*cargo, "-p", "tuxbox-xcrdapi-codec"]),
         ("ACP HAL tests", [*cargo, "-p", "tuxbox-acphal"]),
         # Most providers only build for Windows; typecheck every crate and its tests.
@@ -188,7 +190,7 @@ def regression_step(python, results, options, windows_dxc):
     # The runner refuses to write over an earlier run.
     shutil.rmtree(work, ignore_errors=True)
     output.unlink(missing_ok=True)
-    from tools.check_d3d12_regressions import CASES
+    from tools.check_d3d12_regressions import CASES, MEASURED
 
     command = [python, "tools/check_d3d12_regressions.py",
                "--build-dir", "build/d3d12-smoke", "--xmem", "build/xmem-smoke/xmem.dll",
@@ -196,7 +198,8 @@ def regression_step(python, results, options, windows_dxc):
     for name, value in inputs.items():
         command += [f"--{name}", value]
     for case in CASES:
-        command += ["--case", case]
+        if case not in MEASURED:
+            command += ["--case", case]
     return command, None
 
 

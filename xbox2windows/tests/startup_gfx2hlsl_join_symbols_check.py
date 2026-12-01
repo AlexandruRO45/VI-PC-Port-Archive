@@ -48,7 +48,21 @@ from startup_flat_param_check import G, VS_WORDS, assemble, root_blob
 
 EXPORT = 'exp mrt0 v0, v0, v0, v0 done vm\ns_endpgm\n'
 EXPORT_WORDS = '0f1800f800000000' '000081bf'
+FORMATTED = ('s_mov_b32 s9, 0\ns_load_dwordx8 s[16:23], s[8:9], 0x20\ns_waitcnt lgkmcnt(0)\nv_mov_b32 v0, 0\n'
+             's_cmp_eq_u32 s10, 0\ns_cbranch_scc0 1\ns_nop 0\n'
+             'buffer_load_format_xyzw v[4:7], v0, s[20:23], 0 idxen\ns_waitcnt vmcnt(0)\n'
+             'exp mrt0 v4, v5, v6, v7 done vm\ns_endpgm\n')
+FORMATTED_WORDS = ('800389be' '04040cf4200000fa' '7fc08cbf' '8002007e' '0a8006bf' '010084bf' '000080bf'
+                   '00200ce000040580' '703f8cbf' '0f1800f804050607' '000081bf')
 SOURCES = {
+    'FORMATTED': (FORMATTED, FORMATTED_WORDS),
+    'FORMATTED_REWRITE': (FORMATTED.replace('s_nop 0', 's_mov_b32 s23, s23'),
+                          FORMATTED_WORDS.replace('000080bf', '170397be')),
+    'FORMATTED_BACKEDGE': (FORMATTED.replace('s_cmp_eq_u32 s10', 's_mov_b32 s24, 0\ns_cmp_eq_u32 s10')
+                          .replace('s_waitcnt vmcnt(0)\n', 's_waitcnt vmcnt(0)\ns_mov_b32 s23, s23\n'
+                                   's_add_u32 s24, s24, 1\ns_cmp_lt_u32 s24, 2\ns_cbranch_scc1 65529\n'),
+                          FORMATTED_WORDS.replace('0a8006bf', '800398be0a8006bf')
+                          .replace('703f8cbf', '703f8cbf170397be1881188018820abff9ff85bf')),
     # A proven s_setpc_b64 jumps over s23 = 2 to the read: the target is a branch target, and the decoy never runs.
     'CALC': ('s_mov_b32 s23, 1\ns_getpc_b64 s[20:21]\ns_add_u32 s20, s20, 16\ns_addc_u32 s21, s21, 0\n'
              's_setpc_b64 s[20:21]\ns_mov_b32 s23, 2\nv_mov_b32 v0, s23\n' + EXPORT,
@@ -221,7 +235,8 @@ ROOTS = {'DESC_CALC': ('t', 1), 'PAIR_READ': ('t', 1), 'PAIR_ROOT': ('t', 1), 'P
          'DESC_WORD': ('t', 1), 'DESC_SAME': ('t', 1), 'DESC_ONE_PATH': ('t', 1), 'EXEC_DESC_MASKED': ('t', 1),
          'EXEC_DESC_AFTER': ('t', 1), 'EXEC_DESC_SCALAR_JOIN': ('t', 1), 'EXEC_DESC_RELOAD': ('t', 1),
          'EXEC_DESC_JOIN_BRANCH': ('t', 1), 'EXEC_DESC_JOIN_SCC': ('t', 1), 'EXEC_DESC_BRANCH_IN': ('t', 1),
-         'PTR_OFFSETS': ('t', 1)}
+         'PTR_OFFSETS': ('t', 1), 'FORMATTED': ('t', 2), 'FORMATTED_REWRITE': ('t', 2),
+         'FORMATTED_BACKEDGE': ('t', 2)}
 
 
 def translate(name):
@@ -285,6 +300,15 @@ def check_controls():
     assert '        v0 = s23;' in lines('JOIN_SAME')  # #2279 drops the constant at any join another path writes
     same = translate('DESC_SAME')
     assert '        t = r0.Load(int3(v0, v1, 0));' in same.hlsl_ps().splitlines(), same.hlsl_ps()
+    # The second descriptor in the wide load supplies the address stride and the format after the join.
+    formatted = translate('FORMATTED')
+    stride = formatted.uds.index(('stride', 0))
+    word3 = formatted.uds.index(('descword3', 0))
+    assert 'srv 0 buf table 0 48' in formatted.manifest().splitlines()
+    assert f'a = v0 * ud{stride} + 0;' in formatted.hlsl_ps()
+    assert f'switch ((ud{word3} >> 12) & 127u)' in formatted.hlsl_ps()
+    refused('FORMATTED_REWRITE', 'local table load')
+    refused('FORMATTED_BACKEDGE', 'local table load')
     # Rule R1: a descriptor loaded in an s_cbranch_execz arm is kept for a read before the exec restore ...
     masked = translate('EXEC_DESC_MASKED').hlsl_ps().splitlines()
     assert '        t = r0.Load(int3(v0, v1, 0));' in masked, masked

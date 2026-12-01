@@ -265,11 +265,38 @@ bool cache_path(wchar_t* out, const wchar_t* prefix, u64 key, const wchar_t* ext
     return true;
 }
 
-// X2W_SHADER_CACHE's top-level names, listed at the first cache_lookup (src/startup_stubs/cache_index.h).
+// X2W_SHADER_CACHE's top-level names (src/startup_stubs/cache_index.h). The first use starts the change feed, whose
+// thread then lists the directory. The index is never destroyed: the feed thread reads until the process exits.
 x2w_startup::CacheDirectoryIndex& cache_index()
 {
-    static x2w_startup::CacheDirectoryIndex index;
+    static x2w_startup::CacheDirectoryIndex& index = []() -> x2w_startup::CacheDirectoryIndex& {
+        auto* made = new x2w_startup::CacheDirectoryIndex;
+        wchar_t dir[MAX_PATH];
+        const DWORD n = GetEnvironmentVariableW(L"X2W_SHADER_CACHE", dir, MAX_PATH);
+        if (n && n < MAX_PATH) made->watch(dir);
+        return *made;
+    }();
     return index;
+}
+
+const char* cache_feed_state_name(LONG state)
+{
+    static const char* const names[] = {"off", "starting", "reading", "failed", "dropped a batch", "stopped"};
+    return state >= 0 && state < static_cast<LONG>(std::size(names)) ? names[state] : "?";
+}
+
+// The listing's one log line, once it is finished, from whichever lookup sees that first.
+void log_cache_listing(const x2w_startup::CacheDirectoryIndex& index)
+{
+    static LONG logged;
+    if (!index.listing_finished() || InterlockedCompareExchange(&logged, 1, 0)) return;
+    if (index.ready())
+        log("x2w-draw cache index: %zu names in %llu ms; change feed %s%s", index.names(), index.listing_ms(),
+            cache_feed_state_name(index.feed_state()),
+            index.listed_while_reading() ? "" : " (not reading when the listing began: translator files use the disk)");
+    else
+        log("x2w-draw cache index: listing failed with error %lu after %llu ms; lookups use the disk",
+            static_cast<unsigned long>(index.listing_error()), index.listing_ms());
 }
 
 // Whether the file cache_path would name exists, by the listing: absent needs no file-system call, and unknown
@@ -281,14 +308,95 @@ x2w_startup::CacheLookup cache_lookup(const wchar_t* prefix, u64 key, const wcha
     if (!n || n >= MAX_PATH) return x2w_startup::CacheLookup::unknown;
     swprintf(name, MAX_PATH, L"%s%016llx%s", prefix, key, extension);
     auto& index = cache_index();
-    bool listed_now = false;
-    const auto result = index.lookup(dir, name, &listed_now);
-    if (listed_now && index.ready())
-        log("x2w-draw cache index: %zu names in %llu ms", index.names(), index.listing_ms());
-    else if (listed_now)
-        log("x2w-draw cache index: listing failed with error %lu after %llu ms; lookups use the disk",
-            static_cast<unsigned long>(index.listing_error()), index.listing_ms());
+    const auto result = index.lookup(dir, name);
+    log_cache_listing(index);
     return result;
+}
+
+// The existence probes of the draw and Dispatch paths that the index answers (cache_absent). The request parts and
+// the compute request marker are req_ names, which only runtimes write; the rest are the translator's files. The
+// compute retry count is of manifest retries repeated without I/O (cache_key_changed) or looked for on disk.
+enum CacheProbe { probe_request_part, probe_base_manifest, probe_graphics_manifest, probe_compute_manifest,
+                  probe_compute_hlsl, probe_compute_marker, probe_compute_retry, cache_probe_count };
+volatile LONG cache_probes_skipped[cache_probe_count], cache_probes_on_disk[cache_probe_count];
+
+// Every 10 s while the probes run (so also after presents stop): each probe's skipped and on-disk counts, and how
+// the change feed keeps the index current for files that appear after the listing.
+void report_cache_probes(const x2w_startup::CacheDirectoryIndex& index)
+{
+    static volatile LONG64 next_report;
+    static volatile LONG64 reported_total;
+    const auto now = static_cast<LONG64>(GetTickCount64());
+    const LONG64 due = InterlockedCompareExchange64(&next_report, 0, 0);
+    if (now < due || InterlockedCompareExchange64(&next_report, now + 10000, due) != due) return;
+    LONG64 total = 0;
+    LONG skipped[cache_probe_count], on_disk[cache_probe_count];
+    for (int i = 0; i < cache_probe_count; ++i) {
+        skipped[i] = InterlockedCompareExchange(&cache_probes_skipped[i], 0, 0);
+        on_disk[i] = InterlockedCompareExchange(&cache_probes_on_disk[i], 0, 0);
+        total += skipped[i] + on_disk[i];
+    }
+    if (InterlockedExchange64(&reported_total, total) == total) return;
+    log("x2w-draw cache probes (skipped as absent/on disk): request part %ld/%ld, slot 57 base manifest %ld/%ld, "
+        "graphics manifest %ld/%ld, compute manifest %ld/%ld, compute .cs.hlsl %ld/%ld, compute marker %ld/%ld, "
+        "compute retry unchanged %ld/%ld; "
+        "change feed %s (error %lu), %lld records, %lld names added, %lld lookups found a name added after the listing; "
+        "%ld contradictions",
+        skipped[0], on_disk[0], skipped[1], on_disk[1], skipped[2], on_disk[2], skipped[3], on_disk[3], skipped[4],
+        on_disk[4], skipped[5], on_disk[5], skipped[6], on_disk[6], cache_feed_state_name(index.feed_state()),
+        static_cast<unsigned long>(index.feed_error()), static_cast<long long>(index.feed_records()),
+        static_cast<long long>(index.feed_added()), static_cast<long long>(index.later_present()),
+        index.contradictions());
+}
+
+// Whether the index says <prefix><key><extension> is absent from X2W_SHADER_CACHE, so that the caller skips its
+// file-system call and takes its missing-file path. fresh is for a name the translator writes: absent then also
+// needs the change feed (CacheDirectoryIndex::peek). present and unknown leave the probe to the disk. Never lists
+// or waits for the listing, so a caller holding draw_lock does not wait for it.
+bool cache_absent(CacheProbe probe, const wchar_t* prefix, u64 key, const wchar_t* extension, bool fresh)
+{
+    wchar_t dir[MAX_PATH], name[MAX_PATH];
+    const DWORD n = GetEnvironmentVariableW(L"X2W_SHADER_CACHE", dir, MAX_PATH);
+    auto& index = cache_index();
+    bool absent = false;
+    if (n && n < MAX_PATH) {
+        swprintf(name, MAX_PATH, L"%s%016llx%s", prefix, key, extension);
+        absent = index.peek(dir, name, fresh) == x2w_startup::CacheLookup::absent;
+    }
+    InterlockedIncrement(absent ? &cache_probes_skipped[probe] : &cache_probes_on_disk[probe]);
+    log_cache_listing(index);
+    report_cache_probes(index);
+    return absent;
+}
+
+// The change mark a retry takes before it looks on disk (CacheDirectoryIndex::change_mark); 0 when the feed cannot
+// say. retry counts it as a compute retry that went to disk.
+u64 cache_change_mark(bool retry)
+{
+    auto& index = cache_index();
+    if (retry) {
+        InterlockedIncrement(&cache_probes_on_disk[probe_compute_retry]);
+        report_cache_probes(index);
+    }
+    return index.change_mark();
+}
+
+// Whether any <key>.* name may have changed since mark; false lets a retry repeat its miss without I/O.
+bool cache_key_changed(u64 key, u64 mark)
+{
+    auto& index = cache_index();
+    const bool changed = index.key_changed(key, mark);
+    if (!changed) InterlockedIncrement(&cache_probes_skipped[probe_compute_retry]);
+    report_cache_probes(index);
+    return changed;
+}
+
+// A request part this process published (publish_shader_request), for the index.
+void note_cache_write(const wchar_t* prefix, u64 key, const wchar_t* extension)
+{
+    wchar_t name[MAX_PATH];
+    swprintf(name, MAX_PATH, L"%s%016llx%s", prefix, key, extension);
+    cache_index().add(name);
 }
 
 bool read_text(const wchar_t* path, std::string& out)
@@ -425,7 +533,7 @@ bool append_pso_recipe(const wchar_t* path, const x2w_startup::PsoRecipe& recipe
 namespace shader_cache {
 constexpr char revision[] = "x2w-startup-shader-29";
 constexpr char compute_revision[] = "x2w-startup-shader-29cs";  // tools/startup/gfx2hlsl.py compute_key
-constexpr char mesh57_revision[] = "x2w-startup-mesh-57-3";
+constexpr char mesh57_revision[] = "x2w-startup-mesh-57-4";
 }  // namespace shader_cache
 
 // Once per process, before its first request: <X2W_SHADER_CACHE>\revision.txt names this runtime's revisions, so
@@ -458,7 +566,9 @@ bool publish_shader_request(u64 key, const wchar_t* ext, const void* data, std::
     wchar_t path[MAX_PATH], temporary[MAX_PATH], suffix[32];
     write_cache_revision();
     if (!cache_path(path, L"req_", key, ext)) return false;
-    if (GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES) return true;
+    // Only runtimes write req_ names, so the listing and this process's own writes answer absent (cache_absent).
+    const bool absent = cache_absent(probe_request_part, L"req_", key, ext, false);
+    if (!absent && GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES) return true;
     swprintf(suffix, std::size(suffix), L"%s.%lu.tmp", ext, GetCurrentProcessId());
     if (!cache_path(temporary, L"req_", key, suffix)) return false;
     HANDLE file = CreateFileW(temporary, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -466,9 +576,18 @@ bool publish_shader_request(u64 key, const wchar_t* ext, const void* data, std::
     DWORD written = 0;
     const bool complete = WriteFile(file, data, static_cast<DWORD>(bytes), &written, nullptr) && written == bytes;
     CloseHandle(file);
-    if (complete && MoveFileExW(temporary, path, 0)) return true;
+    if (complete && MoveFileExW(temporary, path, 0)) {
+        note_cache_write(L"req_", key, ext);
+        return true;
+    }
     DeleteFileW(temporary);
-    return GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES;
+    const bool exists = GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES;
+    if (exists) {
+        // Another writer published the part after the listing; the index reported it absent.
+        if (absent) cache_index().count_contradiction();
+        note_cache_write(L"req_", key, ext);
+    }
+    return exists;
 }
 
 bool native_shaders_only()
@@ -490,7 +609,7 @@ void load_translation(Translation& tr, const std::string& rtv_request = {}, std:
     wchar_t path[MAX_PATH];
     const bool provided = !manifest.empty();
     if (!cache_path(path, L"", tr.key, L".txt")) return;
-    if (!provided && !read_text(path, manifest)) {
+    if (!provided && (cache_absent(probe_graphics_manifest, L"", tr.key, L".txt", true) || !read_text(path, manifest))) {
         if (!tr.manifest_retry.pending()) {
             InterlockedIncrement(&translation_missing);
             static LONG missing;
@@ -697,11 +816,18 @@ Translation* cached_translation(const void* a, std::size_t a_bytes, const void* 
         // request. Only a cold pipeline keeps the entry in its key. In native-shaders-only mode .txt
         // manifests are ignored, so a leftover Python manifest must not strip the entry from the request
         // the native path receives: the reuse is skipped there and the entry stays in the key.
+        // A plain-key manifest the cache index lists as absent cannot be reused (cache_absent), so that pipeline
+        // is cold and keeps the entry without the disk probe below.
         wchar_t base_path[MAX_PATH];
-        const bool base_cached = !native_shaders_only() && cache_path(base_path, L"", key, L".txt") &&
-            GetFileAttributesW(base_path) != INVALID_FILE_ATTRIBUTES;
-        if (base_cached) pixel_entry.clear();
-        else key = fnv_bytes(pixel_entry.data(), pixel_entry.size(), key);
+        if (!native_shaders_only() && cache_path(base_path, L"", key, L".txt") &&
+            cache_absent(probe_base_manifest, L"", key, L".txt", true)) {
+            key = fnv_bytes(pixel_entry.data(), pixel_entry.size(), key);
+        } else {
+            const bool base_cached = !native_shaders_only() && cache_path(base_path, L"", key, L".txt") &&
+                GetFileAttributesW(base_path) != INVALID_FILE_ATTRIBUTES;
+            if (base_cached) pixel_entry.clear();
+            else key = fnv_bytes(pixel_entry.data(), pixel_entry.size(), key);
+        }
     }
     auto& entry = translation_by_key()[key];
     if (!entry) {
@@ -863,7 +989,8 @@ u64 publish_compute_request(const void* desc)
     bool present = already_seen;
     bool written = present;
     if (!present) {
-        present = cache_path(marker, L"req_", key, L".c67") && GetFileAttributesW(marker) != INVALID_FILE_ATTRIBUTES;
+        present = cache_path(marker, L"req_", key, L".c67") && !cache_absent(probe_compute_marker, L"req_", key, L".c67", false) &&
+                  GetFileAttributesW(marker) != INVALID_FILE_ATTRIBUTES;
         // Parts left by an interrupted earlier write are kept; the marker comes last, so the request completes here.
         written = present || (write(L".desc", fields) && write(L".sa", state_a) && write(L".sb", state_b) &&
                               write(L".data", data) && write(L".root", root_blob) && write(L".c67", code));
@@ -1515,7 +1642,15 @@ ID3D12PipelineState* pipeline_for(BoundPipeline& bound, Translation& tr, const P
     const DXGI_FORMAT dsv_format = pass_dsv_format(bound, pass);
     // A state decoded from registers needs a depth view to act on; with none bound the pass keeps the desktop default.
     const bool use_depth_stencil = bound.has_depth_stencil && (!bound.depth_from_registers || dsv_format != DXGI_FORMAT_UNKNOWN);
-    const u64 key = x2w_startup::pso_state_key(pass.target_count, pass.target_formats, dsv_format, use_depth_stencil,
+    // DSVFormat is declared only when the pass carries a depth-stencil state: the stream PSO's DEPTH_STENCIL
+    // subobject, or registers with a bound view. A pass with neither declares UNKNOWN, which is the depth-only
+    // indirect case: declaring the bound view's format there is message 1477, "The DSV format is (D16_UNORM)
+    // but the graphics pipeline state does not use ...". Narrowing further on DepthEnable/StencilEnable is not
+    // valid, because the runtime compares the bound DSV with the pipeline's DSVFormat when the draw is issued
+    // (message 615), so a state that disables depth must still declare the format. The pipeline cache keys
+    // follow the state actually built, so two passes that differ only in an unused DSV format share a pipeline.
+    const DXGI_FORMAT pso_dsv_format = use_depth_stencil ? dsv_format : DXGI_FORMAT_UNKNOWN;
+    const u64 key = x2w_startup::pso_state_key(pass.target_count, pass.target_formats, pso_dsv_format, use_depth_stencil,
                                                bound.depth_stencil, bound.has_rasterizer, bound.rasterizer, indexed_rect);
     const auto found = bound.pipelines.find(key);
     if (found != bound.pipelines.end()) return found->second;
@@ -1525,9 +1660,9 @@ ID3D12PipelineState* pipeline_for(BoundPipeline& bound, Translation& tr, const P
         bound.pipelines[key] = nullptr;
         return nullptr;
     }
-    const u64 targets_key = x2w_startup::pso_targets_key(pass.target_count, pass.target_formats, dsv_format);
+    const u64 targets_key = x2w_startup::pso_targets_key(pass.target_count, pass.target_formats, pso_dsv_format);
     if (!tr.pso_recipes.empty() && bound.pso_recipe_targets_tried.insert(targets_key).second) {
-        const bool attempted = replay_pso_recipes(bound, tr, pass, dsv_format, use_depth_stencil, blend);
+        const bool attempted = replay_pso_recipes(bound, tr, pass, pso_dsv_format, use_depth_stencil, blend);
         const auto replayed = bound.pipelines.find(key);
         if (replayed != bound.pipelines.end()) return replayed->second;
         if (attempted) InterlockedIncrement(&pso_recipe_fallbacks);
@@ -1544,14 +1679,14 @@ ID3D12PipelineState* pipeline_for(BoundPipeline& bound, Translation& tr, const P
     desc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
     desc.NumRenderTargets = pass.target_count;
     for (UINT i = 0; i < pass.target_count; ++i) desc.RTVFormats[i] = pass.target_formats[i];
-    desc.DSVFormat = dsv_format;
+    desc.DSVFormat = pso_dsv_format;
     desc.SampleDesc.Count = 1;
     ID3D12PipelineState* pipeline = nullptr;
     X2W_ZONE("desktop pipeline creation");
     const HRESULT hr = device_of(the_device)->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&pipeline));
     log("x2w-draw desktop pipeline for %016llx, %u targets (format %d) -> 0x%08lx (dsv %d, depth %d)", tr.key,
         pass.target_count, pass.target_count ? pass.target_formats[0] : 0, static_cast<unsigned long>(hr),
-        static_cast<int>(dsv_format), desc.DepthStencilState.DepthEnable ? 1 : 0);
+        static_cast<int>(pso_dsv_format), desc.DepthStencilState.DepthEnable ? 1 : 0);
     check_device("translated CreateGraphicsPipelineState", 0);
     bound.pipelines[key] = pipeline;
     if (pipeline) {
@@ -2363,7 +2498,7 @@ bool indirect_shader_entry(ID3DBlob* blob, const Translation& translation, bool 
             if (ud.kind == Translation::stride && ud.a >= 0 && static_cast<std::size_t>(ud.a) < translation.srvs.size() &&
                 (translation.srvs[ud.a].source == 0 || (indexed && translation.srvs[ud.a].source == 1)) &&
                 translation.srvs[ud.a].kind == 0) continue;
-            if (ud.kind != Translation::root_constant && ud.kind != Translation::rect && ud.kind != Translation::d16_unorm16)
+            if (ud.kind != Translation::root_constant && ud.kind != Translation::rect && ud.kind != Translation::d16_unorm16 && ud.kind != Translation::desc_word3)
                 return false;
         }
     }
@@ -2529,6 +2664,7 @@ ID3D12Resource* validate_indexed_arguments(Wrapper* self, ID3D12GraphicsCommandL
     list->SetComputeRootShaderResourceView(1, draw.argument->GetGPUVirtualAddress());
     list->SetComputeRootShaderResourceView(2, indices->GetGPUVirtualAddress());
     list->SetComputeRootUnorderedAccessView(3, scratch->GetGPUVirtualAddress());
+    dred_marker(list, "validate", translation.key);
     list->Dispatch(1, 1, 1);
     require_state(self, scratch.Get(), D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
     if (draw.argument != indices && argument_previous != D3D12_RESOURCE_STATE_COMMON)
@@ -2549,7 +2685,54 @@ struct IndirectBufferView {
     UINT stride = 0;
     bool upload = false;
     int source = 0;  // 0 aliased or any other backing, 1 a GPU copy this list made (X2W_TRANSLATED_INDIRECT_COPY_RANGES), 2 a snapshot of title memory, 3 zeros for a null descriptor
+    u64 snapshot_address = 0;  // title address for a pending snapshot (source 2 with no resource)
 };
+
+struct PlacedInputContext { u64 key; unsigned index; int source, slot; };
+void diag_placed_refusal(Wrapper* self, ID3D12Resource* resource,
+                         u64 offset, u64 bytes, const PlacedInputContext* context)
+{
+    if (!diag_placed_input_on() || !context || !resource) return;
+    static std::map<std::pair<u64, unsigned>, unsigned> counts;
+    unsigned uav = 0, clear = 0;
+    {
+        std::lock_guard<std::mutex> guard(placed_input_diag_lock);
+        auto key = std::make_pair(context->key, context->index);
+        auto it = counts.find(key);
+        if (it == counts.end()) {
+            if (counts.size() >= 4096) return;
+            it = counts.emplace(key, 0).first;
+        }
+        if (it->second >= 4) return;
+        ++it->second;
+        auto touch = placed_input_touches.find(resource);
+        if (touch != placed_input_touches.end()) { uav = touch->second.uav; clear = touch->second.clear; }
+    }
+    unsigned same = 0, copies = 0;
+    std::string bounds;
+    for (const auto& range : pass_of(self).copied_gpu_ranges) {
+        if (range.resource == resource) {
+            if (same < 8) {
+                char part[80];
+                std::snprintf(part, sizeof(part), "[0x%llx,0x%llx)", range.offset, range.offset + range.bytes);
+                if (!bounds.empty()) bounds += ",";
+                bounds += part;
+            } else if (same == 8) {
+                bounds += ", ...";
+            }
+            ++same;
+        }
+    }
+    {
+        std::lock_guard<std::mutex> guard(placed_input_diag_lock);
+        auto found = placed_input_copies.find(resource);
+        if (found != placed_input_copies.end()) copies = found->second;
+    }
+    log("x2w-diag placed-input %016llx srv %u source %d slot %d resource %p width %llu offset %llu bytes %llu same-list-tracking %d same-list %u recorded-copies %u uav-bindings %u clears %u ranges %s",
+        context->key, context->index, context->source, context->slot, static_cast<void*>(resource),
+        resource->GetDesc().Width, offset, bytes, indirect_copy_ranges(),
+        same, copies, uav, clear, bounds.empty() ? "none" : bounds.c_str());
+}
 
 // X2W_TRANSLATED_TITLE_INPUT_SNAPSHOT=1: a translated compute input in a placed buffer that does not alias title memory
 // (a committed default buffer that holds zeros) is read from title memory, snapshotted into its own recycled pool.
@@ -2562,17 +2745,45 @@ bool title_input_snapshot_enabled()
 // For indirect draws, bind the complete descriptor range on a known GPU backing. There is no
 // fallback to copying an unrelated or stale title allocation into the draw upload ring.
 // why, when given, receives the condition an empty result failed on.
+// Resolve a slot 86 root SRV backed by a committed buffer: the address is a title address, the
+// committed resource is indexed by the live resource index, and the returned span stays inside it.
+bool committed_root_srv(Wrapper* self, u64 address, UINT minimum, ID3D12Resource** resource, u64* offset)
+{
+    if (!resource || !offset) return false;
+    *resource = nullptr;
+    *offset = 0;
+    if (!address || address >> 48) return false;
+    Wrapper* buffer = existing_memory_buffer(self->own().list_device, address, minimum);
+    auto* backing = buffer ? static_cast<ID3D12Resource*>(buffer->own().real) : nullptr;
+    const auto base = buffer ? reinterpret_cast<u64>(buffer->own().title_memory) : 0;
+    const auto width = backing ? backing->GetDesc().Width : 0;
+    if (!backing || !base || address < base || address - base >= width) return false;
+    const u64 delta = address - base;
+    if (delta % D3D12_RAW_UAV_SRV_BYTE_ALIGNMENT || minimum > width - delta || width - delta > UINT_MAX) return false;
+    *resource = backing;
+    *offset = delta;
+    return true;
+}
+
+enum class InputBufferUse { ordinary, mesh86_material };
+
 IndirectBufferView indirect_table_buffer(Wrapper* self, const std::uint32_t* words, bool allow_address_alias = false,
                                          const char** why = nullptr,
                                          u64 limit = u64{4} << D3D12_REQ_BUFFER_RESOURCE_TEXEL_COUNT_2_TO_EXP,
                                          UINT alignment = D3D12_RAW_UAV_SRV_BYTE_ALIGNMENT,
-                                         bool allow_title_snapshot = false, bool requires_identity_dst_sel = false)
+                                         bool allow_title_snapshot = false, bool requires_identity_dst_sel = false,
+                                         const PlacedInputContext* placed_context = nullptr,
+                                         u64* decoded_address = nullptr, u64* decoded_bytes = nullptr,
+                                         InputBufferUse use = InputBufferUse::ordinary)
 {
     const auto refuse = [why](const char* reason) {
         if (why) *why = reason;
         return IndirectBufferView{};
     };
-    u64 address = 0, offset = 0, bytes = 0;
+    u64 local_address = 0, local_bytes = 0, offset = 0;
+    u64& address = decoded_address ? *decoded_address : local_address;
+    u64& bytes = decoded_bytes ? *decoded_bytes : local_bytes;
+    address = bytes = 0;
     UINT stride = 0;
     const Wrapper* owner = nullptr;
     bool own_memory = false;
@@ -2646,24 +2857,27 @@ IndirectBufferView indirect_table_buffer(Wrapper* self, const std::uint32_t* wor
     }
     // A compute input whose four descriptor words are all zero is an unbound (null) buffer: the hardware reads zeros from
     // it, so the dispatch gets 16 bytes of zeros instead of being refused. Any other empty range is still refused.
-    if (!bytes && allow_title_snapshot && !words[0] && !words[1] && !words[2] && !words[3]) {
-        u64 zero_offset = 0;
-        ID3D12Resource* zero_ring = nullptr;
-        unsigned char* zero_bytes = reserve_upload_ring(self, 16, &zero_offset, &zero_ring, true);
-        if (!zero_bytes || !zero_ring) return refuse("a null input could not get its zero bytes");
-        std::memset(zero_bytes, 0, 16);
-        return {zero_ring, zero_offset, 16, 0, true, 3};
-    }
+    if (!bytes && allow_title_snapshot && !words[0] && !words[1] && !words[2] && !words[3])
+        return {nullptr, 0, 16, 0, true, 3};
     if (!bytes) return refuse("an input buffer descriptor has zero records");
-    if (bytes > limit || bytes % 4) return refuse(limit == (16u << 20)
-        ? "an input buffer range is over 16 MiB or not whole dwords"
-        : "an input buffer range exceeds the D3D12 raw SRV limit or is not whole dwords");
+    if (use == InputBufferUse::mesh86_material) {
+        if (bytes > limit) return refuse("material buffer size exceeds the D3D12 raw SRV limit");
+        if (bytes % 4) return refuse("material buffer size is not a whole number of dwords");
+    } else if (bytes > limit || bytes % 4) {
+        return refuse(limit == (16u << 20)
+            ? "an input buffer range is over 16 MiB or not whole dwords"
+            : "an input buffer range exceeds the D3D12 raw SRV limit or is not whole dwords");
+    }
     ID3D12Resource* native = nullptr;
     bool upload = false;
     bool reject_heap = false;
     int input_source = 0;
     Wrapper* device = self->own().list_device;
-    if (address) {
+    // A material SRV token has an explicit resource identity. A committed
+    // buffer can have a guest address without participating in the placement index.
+    const auto* owner_info = use == InputBufferUse::mesh86_material && owner ? resource_info(owner) : nullptr;
+    const bool committed_view = owner_info && owner_info->placement == Placement::none && !owner_info->placement_device;
+    if (address && !committed_view) {
         if (const auto allocation = list_upload_range(self, address, bytes); allocation.resource) {
             if (!owner) return {allocation.resource, allocation.offset, bytes, stride, true};
             return refuse("an input buffer view token names the list's upload memory");
@@ -2695,26 +2909,22 @@ IndirectBufferView indirect_table_buffer(Wrapper* self, const std::uint32_t* wor
         native = static_cast<ID3D12Resource*>(owner->own().real);
         offset = address - reinterpret_cast<u64>(owner->own().title_memory);
         if (!placed.alias) {
-            if (native && list_copied_gpu_range(self, native, offset, bytes)) {
+            if (native && indirect_table_copied_gpu_range(self, native, offset, bytes)) {
                 input_source = 1;  // a GPU copy of this list filled the range: the GPU buffer is the truth
             } else if (allow_title_snapshot && title_input_snapshot_enabled() && bytes <= (u64{16} << 20)) {
-                // The buffer is a committed default buffer that holds zeros (it does not alias title memory), so the
-                // bytes the title wrote are only in title memory: snapshot the range into the snapshot pool now. A later
-                // guest write is not seen (as title_backed_source for copies); data a GPU pass wrote into this buffer is not either.
-                u64 ring_offset = 0;
-                ID3D12Resource* ring = nullptr;
+                // The desktop buffer does not alias title memory. Resolve the title range here and let the
+                // dispatch copy it after its outputs have been validated.
                 if (readable_window(address, static_cast<std::size_t>(bytes)) < bytes)
                     return refuse("an input range in title memory is not readable");
-                if (!ring_copy(self, address, static_cast<std::size_t>(bytes), &ring_offset, &ring, true) || !ring)
-                    return refuse("an input range could not be copied from title memory");
-                return {ring, ring_offset, bytes, stride, true, 2};
+                return {nullptr, 0, bytes, stride, true, 2, address};
             } else {
+                diag_placed_refusal(self, native, offset, bytes, placed_context);
                 return refuse("an input is in a placed buffer that does not alias title memory");
             }
         }
     } else if (own_memory) {
         native = static_cast<ID3D12Resource*>(owner->own().real);
-    } else if (owner && !owner->own().title_memory) {
+    } else if (owner && (committed_view || !owner->own().title_memory)) {
         native = static_cast<ID3D12Resource*>(owner->own().real);
         D3D12_HEAP_PROPERTIES props{};
         D3D12_HEAP_FLAGS flags{};
@@ -2752,17 +2962,58 @@ struct FormattedBufferDescriptor {
     std::uint32_t words[8] = {};
 };
 
+struct FormattedViewDetails {
+    bool present = false;
+    UINT format = 0;
+    UINT mapping = 0;
+    UINT dimension = 0;
+    UINT flags = 0;
+    UINT stride = 0;
+};
+
 // Word 3 of a buffer descriptor as a formatted load decodes it (words[3]): the title's hardware word, or for a typed
 // buffer view the title created (words[0] its token) the word the driver builds from its format and component
 // mapping. Returns the refusal, with an unsupported FORMAT in format. Draws and compute Dispatch share it.
-const char* formatted_buffer_word3(std::uint32_t* words, std::uint32_t& format)
+const char* formatted_buffer_word3(std::uint32_t* words, std::uint32_t& format, FormattedViewDetails* details = nullptr)
 {
     if (words[0] == view_token_magic) {
         ViewRecord record{};
         const bool known = token_view(words, record);
-        if (!known || record.slot != 18 || record.desc_bytes < 40) return "missing hardware descriptor";
+        if (!known || record.slot != 18 || record.desc_bytes < sizeof(D3D12_SHADER_RESOURCE_VIEW_DESC))
+            return "missing hardware descriptor";
         D3D12_SHADER_RESOURCE_VIEW_DESC view;
-        std::memcpy(&view, record.desc, 40);
+        std::memcpy(&view, record.desc, sizeof(view));
+        if (details) {
+            *details = {true, static_cast<UINT>(view.Format), view.Shader4ComponentMapping,
+                        static_cast<UINT>(view.ViewDimension), 0, 0};
+            if (view.ViewDimension == D3D12_SRV_DIMENSION_BUFFER) {
+                details->flags = static_cast<UINT>(view.Buffer.Flags);
+                details->stride = view.Buffer.StructureByteStride;
+            }
+        }
+        if (view.ViewDimension == D3D12_SRV_DIMENSION_BUFFER && view.Format == DXGI_FORMAT_UNKNOWN &&
+            view.Buffer.Flags == D3D12_BUFFER_SRV_FLAG_NONE && view.Buffer.StructureByteStride) {
+            D3D12_SHADER_RESOURCE_VIEW_DESC synth{};
+            switch (view.Buffer.StructureByteStride) {
+            case 4: synth.Format = DXGI_FORMAT_R32_FLOAT; break;
+            case 8: synth.Format = DXGI_FORMAT_R32G32_FLOAT; break;
+            case 12: synth.Format = DXGI_FORMAT_R32G32B32_FLOAT; break;
+            case 16: synth.Format = DXGI_FORMAT_R32G32B32A32_FLOAT; break;
+            default: return "unsupported structured buffer stride";
+            }
+            synth.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+            synth.Shader4ComponentMapping = view.Shader4ComponentMapping;
+            return x2w_startup::view_word3(synth, words[3]);
+        }
+        if (view.ViewDimension == D3D12_SRV_DIMENSION_BUFFER && view.Format == DXGI_FORMAT_R32_TYPELESS &&
+            (view.Buffer.Flags & D3D12_BUFFER_SRV_FLAG_RAW)) {
+            D3D12_SHADER_RESOURCE_VIEW_DESC synth{};
+            synth.Format = DXGI_FORMAT_R32_FLOAT;
+            synth.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+            synth.Shader4ComponentMapping = (view.Shader4ComponentMapping >> 12) == 1
+                ? view.Shader4ComponentMapping : D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+            return x2w_startup::view_word3(synth, words[3]);
+        }
         return x2w_startup::view_word3(view, words[3]);
     }
     if (const auto code = x2w_startup::formatted_buffer_code(words[3]); !x2w_startup::formatted_buffer_supported(code)) {
@@ -2774,11 +3025,17 @@ const char* formatted_buffer_word3(std::uint32_t* words, std::uint32_t& format)
 
 bool formatted_buffers_ready(const Translation& tr, const Pass& pass, FormattedBufferDescriptor (&descriptors)[32])
 {
-    const auto refuse = [&](int slot, const char* reason, std::uint32_t detail = 0) {
+    const auto refuse = [&](int slot, const char* reason, std::uint32_t detail = 0,
+                            const FormattedViewDetails& view = {}) {
         InterlockedIncrement(&formatted_draws_refused);
         static LONG refused;
-        if (first_calls(refused, 6))
-            log("x2w-draw %016llx srv %d: formatted buffer refused (%s %u)", tr.key, slot, reason, detail);
+        if (first_calls(refused, 6)) {
+            if (view.present)
+                log("x2w-draw %016llx srv %d: formatted buffer refused (%s DXGI format %u mapping 0x%x dimension %u flags 0x%x stride %u)",
+                    tr.key, slot, reason, view.format, view.mapping, view.dimension, view.flags, view.stride);
+            else
+                log("x2w-draw %016llx srv %d: formatted buffer refused (%s %u)", tr.key, slot, reason, detail);
+        }
         return false;
     };
     for (const auto& ud : tr.uds) {
@@ -2795,7 +3052,9 @@ bool formatted_buffers_ready(const Translation& tr, const Pass& pass, FormattedB
             return refuse(ud.a, "missing hardware descriptor");
         std::memcpy(descriptor.words, reinterpret_cast<const void*>(entry), sizeof(descriptor.words));
         std::uint32_t format = 0;
-        if (const char* reason = formatted_buffer_word3(descriptor.words, format)) return refuse(ud.a, reason, format);
+        FormattedViewDetails view{};
+        if (const char* reason = formatted_buffer_word3(descriptor.words, format, &view))
+            return refuse(ud.a, reason, format, view);
         descriptor.entry = entry;
     }
     return true;
@@ -2965,7 +3224,7 @@ bool fixed_vertex_view(Wrapper* self, const Pass& pass, const Translation& tr, b
 
 // X2W_PIPELINE_COLOUR=1 (pipeline_colour.h), a debug switch read once. last_draw_refusal: why the last
 // draw_translated on this thread drew nothing, and its pipeline key (0 when the draw stopped before a translation
-// was found). Only written while the switch is on.
+// was found). The prose is only written while the switch is on.
 bool pipeline_colour_enabled()
 {
     static const bool enabled = x2w_local::env_on("X2W_PIPELINE_COLOUR");
@@ -2974,14 +3233,16 @@ bool pipeline_colour_enabled()
 
 struct DrawRefusal {
     u64 key = 0;
+    const char* code = nullptr;
     char why[192] = "";
 };
 thread_local DrawRefusal last_draw_refusal;
 
-void note_draw_refusal(u64 key, const char* why, const char* detail = nullptr)
+void note_draw_refusal(u64 key, const char* code, const char* why, const char* detail = nullptr)
 {
-    if (!pipeline_colour_enabled()) return;
     last_draw_refusal.key = key;
+    last_draw_refusal.code = code;
+    if (!pipeline_colour_enabled()) return;
     if (detail) std::snprintf(last_draw_refusal.why, sizeof(last_draw_refusal.why), "%s: %s", why, detail);
     else std::snprintf(last_draw_refusal.why, sizeof(last_draw_refusal.why), "%s", why);
 }
@@ -3112,9 +3373,124 @@ void draw_pipeline_colour(Wrapper* self, u64 key, const char* why)
     ReleaseSRWLockExclusive(&draw_lock);
 }
 
+// Called with draw_lock held; heap metadata uses the table read lock.
+static void log_sampled_table(u64 key, UINT srv, const x2w_startup::ViewTable& table, int root, u64 offset)
+{
+    UINT increment = 0, logical_count = 0;
+    {
+        TableReadLock tables;
+        for (const auto& heap : heap_infos()) {
+            const u64 extent = u64{heap.logical_count} * heap.increment;
+            if (heap.type == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV && heap.title_cpu &&
+                table.address >= heap.title_cpu && table.address - heap.title_cpu < extent &&
+                table.bytes == extent - (table.address - heap.title_cpu)) {
+                increment = heap.increment;
+                logical_count = heap.logical_count;
+                break;
+            }
+        }
+    }
+    const auto readable = [](const void* address, std::size_t size) { return x2w_local::readable(address, size); };
+    const auto prev = x2w_startup::sampled_table_neighbor(table, offset, increment, false, readable);
+    const auto next = x2w_startup::sampled_table_neighbor(table, offset, increment, true, readable);
+    log("x2w-draw %016llx srv %u table: root_param=%d byte_offset=%llu table_base=0x%llx "
+        "heap_increment=%u logical_count=%u prev=%d:%08x,%08x,%08x next=%d:%08x,%08x,%08x",
+        key, srv, root, offset, table.address, increment, logical_count,
+        prev.present, prev.words[0], prev.words[1], prev.words[2],
+        next.present, next.words[0], next.words[1], next.words[2]);
+}
+
+// Called with draw_lock held. The manifest records no sample type.
+static void log_sampled_mismatch(u64 key, UINT srv, int kind, int expected_dimension,
+                                 const D3D12_SHADER_RESOURCE_VIEW_DESC* view,
+                                 const D3D12_RESOURCE_DESC* resource, UINT slot, const char* why,
+                                 const std::uint32_t* words = nullptr, const x2w_startup::ViewTable* table = nullptr,
+                                 int root = -1, u64 offset = 0)
+{
+    static std::unordered_map<u64, unsigned> counts;
+    auto it = counts.find(key);
+    if (it == counts.end()) {
+        if (counts.size() >= 4096) return;
+        it = counts.emplace(key, 0).first;
+    }
+    if (it->second >= 6) return;
+    const bool first = it->second++ == 0;
+    if (first && table) log_sampled_table(key, srv, *table, root, offset);
+    log("x2w-draw %016llx srv %u sampled mismatch: %s; shader kind=%d dimension=%d sample_type=unknown "
+        "slot=%u view_present=%d view_dimension=%d view_format=%d resource_present=%d "
+        "resource_dimension=%d width=%llu height=%u depth_or_array=%u mips=%u samples=%u resource_format=%d "
+        "words_present=%d words=0x%08x 0x%08x 0x%08x 0x%08x 0x%08x 0x%08x 0x%08x 0x%08x",
+        key, srv, why, kind, expected_dimension, slot, view != nullptr,
+        view ? static_cast<int>(view->ViewDimension) : -1, view ? static_cast<int>(view->Format) : -1,
+        resource != nullptr, resource ? static_cast<int>(resource->Dimension) : -1,
+        resource ? static_cast<unsigned long long>(resource->Width) : 0ULL,
+        resource ? resource->Height : 0, resource ? resource->DepthOrArraySize : 0,
+        resource ? resource->MipLevels : 0, resource ? resource->SampleDesc.Count : 0,
+        resource ? static_cast<int>(resource->Format) : -1, words != nullptr,
+        words ? words[0] : 0, words ? words[1] : 0, words ? words[2] : 0, words ? words[3] : 0,
+        words ? words[4] : 0, words ? words[5] : 0, words ? words[6] : 0, words ? words[7] : 0);
+}
+
+// Called with draw_lock held. Keep the per-key census bounded.
+static bool log_incomplete_buffer(u64 key, UINT srv, int source, int slot, u64 address,
+                                  std::size_t bytes, const char* why)
+{
+    static std::unordered_map<u64, unsigned> counts;
+    auto it = counts.find(key);
+    if (it == counts.end()) {
+        if (counts.size() >= 4096) return false;
+        it = counts.emplace(key, 0).first;
+    }
+    if (it->second >= 6) return false;
+    ++it->second;
+    log("x2w-draw %016llx srv %u source %d slot %d address 0x%llx bytes %zu: %.256s",
+        key, srv, source, slot, address, bytes, why ? why : "unknown buffer refusal");
+    return true;
+}
+
+static void diagnose_root_srv(Wrapper* self, u64 address)
+{
+    static LONG root_diag;
+    if (!x2w_local::env_on("X2W_DIAG_ROOT_SRV") || !first_calls(root_diag, 8)) return;
+    MEMORY_BASIC_INFORMATION info{};
+    const auto queried = VirtualQuery(reinterpret_cast<const void*>(address), &info, sizeof(info));
+    log("x2w-draw root SRV VirtualQuery 0x%llx: result %zu state 0x%lx type 0x%lx protect 0x%lx allocation %p region %zu",
+        address, queried, info.State, info.Type, info.Protect, info.AllocationBase, info.RegionSize);
+    DiagnosticSpan native, placed, committed, upload;
+    {
+        TableReadLock tables;
+        for (const auto& [owner, record] : resource_infos()) {
+            if (!owner || owner->own().kind != resource_kind || !owner->own().real ||
+                record.console.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER ||
+                InterlockedCompareExchange(&const_cast<Wrapper*>(owner)->own().refs, 0, 0) <= 0) continue;
+            auto* resource = static_cast<ID3D12Resource*>(owner->own().real);
+            const auto desc = resource->GetDesc();
+            if (desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER) continue;
+            native.consider(address, resource->GetGPUVirtualAddress(), desc.Width);
+            auto& span = record.placement == Placement::none ? committed : placed;
+            span.consider(address, reinterpret_cast<u64>(owner->own().title_memory), record.bytes);
+        }
+    }
+    AcquireSRWLockShared(&allocator_lock);
+    const auto& state = self->own();
+    if (state.list_open && state.list_uploads)
+        for (const auto& allocation : state.list_uploads->allocations) {
+            upload.consider(address, allocation.cpu, allocation.bytes);
+            upload.consider(address, allocation.gpu, allocation.bytes);
+        }
+    ReleaseSRWLockShared(&allocator_lock);
+    const auto report = [](const char* name, const DiagnosticSpan& span) {
+        if (span.size) log("x2w-draw root SRV nearby %s base 0x%llx size %llu distance %llu", name, span.base, span.size, span.distance);
+        else log("x2w-draw root SRV nearby %s: none within 64 MiB", name);
+    };
+    report("native GPU", native); report("placed title", placed);
+    report("committed title", committed); report("list upload", upload);
+}
+
 bool draw_translated(Wrapper* self, bool indexed, UINT count, UINT instances, UINT start, INT base_vertex, UINT start_instance,
                      TranslatedIndirectDraw* indirect, bool* used_fallback = nullptr)
 {
+    last_draw_refusal.code = nullptr;
     if (pipeline_colour_enabled()) last_draw_refusal = {};
     auto* list = recording(self);
     Pass& pass = pass_of(self);
@@ -3122,14 +3498,17 @@ bool draw_translated(Wrapper* self, bool indexed, UINT count, UINT instances, UI
     const bool indexed_rect = rect && indexed && indirect;
     if (!list || !pass.pipeline || !pass.targets_bound || !(rect || pass.topology == 4 || pass.topology == 5) ||
         (rect && indexed && !indexed_rect)) {
-        note_draw_refusal(0, !list ? "no recording list" : !pass.pipeline ? "no pipeline bound"
+        note_draw_refusal(0, !list ? "no_recording_list" : !pass.pipeline ? "no_pipeline_bound"
+                             : !pass.targets_bound ? "render_targets_not_bound" : "topology_not_translated",
+                             !list ? "no recording list" : !pass.pipeline ? "no pipeline bound"
                              : !pass.targets_bound ? "render targets not bound" : "topology not translated");
         return false;
     }
     AcquireSRWLockExclusive(&draw_lock);
     BoundPipeline* bound = translation_for(pass.pipeline);
     Translation* tr = bound ? translation_for_targets(bound->translation, pass) : nullptr;
-    if (!tr) note_draw_refusal(0, bound ? "no translation for the bound targets" : "pipeline description not decoded");
+    if (!tr) note_draw_refusal(0, bound ? "no_target_translation" : "pipeline_not_decoded",
+                               bound ? "no translation for the bound targets" : "pipeline description not decoded");
     if (used_fallback && tr && tr->manifest_retry.pending() &&
         draw_missing_translation(device_of(self->own().list_device), list, pass, count, instances, start, start_instance)) {
         *used_fallback = true;
@@ -3152,7 +3531,10 @@ bool draw_translated(Wrapper* self, bool indexed, UINT count, UINT instances, UI
 #ifdef X2W_NATIVE_SHADERS
             if (!tr->native_refusal.empty()) native = tr->native_refusal.c_str();
 #endif
-            note_draw_refusal(tr->key, translation_ok ? (!d16_ok ? "d16 texture view not ready" : "formatted buffer not ready")
+            const char* code = translation_ok ? (!d16_ok ? "d16_view_not_ready" : "formatted_buffer_not_ready")
+                             : native ? "native_graphics_refused"
+                             : tr->manifest_retry.pending() ? "manifest_absent" : "manifest_refused";
+            note_draw_refusal(tr->key, code, translation_ok ? (!d16_ok ? "d16 texture view not ready" : "formatted buffer not ready")
                                        : native ? "native graphics refused"
                                        : tr->manifest_retry.pending() ? "no translation (manifest absent)"
                                                                       : "translation unusable (manifest refused)",
@@ -3167,7 +3549,7 @@ bool draw_translated(Wrapper* self, bool indexed, UINT count, UINT instances, UI
     if (fixed_stream && (indirect || !fixed_vertex_view(self, pass, *tr, indexed, start, count, fixed_view, fixed_resource))) {
         if (indirect) indirect->set_refusal("fixed vertex stream indirect arguments are unsupported",
                                             indirect_refusal_code::unsupported_resource_or_entry);
-        note_draw_refusal(tr->key, "fixed vertex stream refused");
+        note_draw_refusal(tr->key, "fixed_vertex_stream_refused", "fixed vertex stream refused");
         static LONG refused;
         if (first_calls(refused, 16))
             log("x2w-draw %016llx fixed vertex stream refused: rect=%u indirect=%u vb=%llx bytes=%u",
@@ -3235,7 +3617,8 @@ bool draw_translated(Wrapper* self, bool indexed, UINT count, UINT instances, UI
         if (indirect && !(indexed_rect && !pipeline))
             indirect->refusal_code = !pipeline ? indirect_refusal_code::pipeline_unavailable
                                                : indirect_refusal_code::sampler_heap_unavailable;
-        note_draw_refusal(tr->key, !pipeline ? "pipeline state unavailable" : "sampler heap unavailable");
+        note_draw_refusal(tr->key, !pipeline ? "pipeline_state_unavailable" : "sampler_heap_unavailable",
+                          !pipeline ? "pipeline state unavailable" : "sampler heap unavailable");
         ReleaseSRWLockExclusive(&draw_lock);
         return false;
     }
@@ -3244,12 +3627,12 @@ bool draw_translated(Wrapper* self, bool indexed, UINT count, UINT instances, UI
     // draws can alias it through guest addresses, so do not guess their independence.
     if (raw_uav && (indexed || indirect || tr->uavs.size() != 1 || !tr->srvs.empty())) {
         log("x2w-draw %016llx raw UAV requires one writable view and a direct non-indexed draw without SRVs", tr->key);
-        note_draw_refusal(tr->key, "raw UAV draw shape unsupported");
+        note_draw_refusal(tr->key, "raw_uav_shape_unsupported", "raw UAV draw shape unsupported");
         ReleaseSRWLockExclusive(&draw_lock);
         return false;
     }
     // Every later refusal (views, buffer copies, index data, default scissor) shares one reason.
-    note_draw_refusal(tr->key, "resource binding refused after the pipeline was created");
+    note_draw_refusal(tr->key, "resource_binding_refused", "resource binding refused after the pipeline was created");
     PixelUavBinding uav_bindings[pixel_uav_limit];
     if (!resolve_pixel_uavs(*tr, pass, uav_bindings) ||
         (raw_uav && !retain_with_recording(self, x2w_startup::ComPtr<ID3D12Resource>(uav_bindings[0].resource)))) {
@@ -3370,8 +3753,15 @@ bool draw_translated(Wrapper* self, bool indexed, UINT count, UINT instances, UI
             desc.Texture2D.MipLevels = 1;  // shared MostDetailedMip and MipLevels in all supported texture views
             if (srv.kind == 2) desc.Texture2DArray.ArraySize = 1;
             ID3D12Resource* texture = sampled_address_texture(resource);
+            const char* mismatch_reason = "sampled_address_texture returned null";
             // Hold before the first use: the drain can free a retired texture that descriptors still name.
-            if (texture && !resource->own().tiled_address_srv && !retire_hold(self, resource)) texture = nullptr;
+            if (texture && !resource->own().tiled_address_srv && !retire_hold(self, resource)) {
+                mismatch_reason = "retire_hold failed";
+                texture = nullptr;
+            }
+            D3D12_RESOURCE_DESC mismatch_resource{};
+            const bool mismatch_resource_present = texture != nullptr;
+            if (texture) mismatch_resource = texture->GetDesc();
             if (texture && record.desc_bytes >= 40) {
                 std::memcpy(&desc, record.desc, 40);
                 desc.Format = desktop_format(desc.Format);
@@ -3383,6 +3773,7 @@ bool draw_translated(Wrapper* self, bool indexed, UINT count, UINT instances, UI
                 const auto verdict = x2w_startup::packed_view(desc.Format, actual, x2w_startup::packed_stand_in_of(texture));
                 if (verdict == x2w_startup::PackedView::stand_in) desc.Format = actual;
                 if (verdict == x2w_startup::PackedView::refused) {
+                    mismatch_reason = "packed_view refused";
                     static LONG refused;
                     if (first_calls(refused, 6))
                         log("x2w-draw   %016llx srv %u: packed format %d on a texture of format %d that does not stand in for it; binding null",
@@ -3403,6 +3794,19 @@ bool draw_translated(Wrapper* self, bool indexed, UINT count, UINT instances, UI
                 return pass.bound_depth == tex && pass.depth_view_writable;
             };
             if (indirect && (!texture || record.slot != 18 || aliases_writable_target(texture))) {
+                D3D12_SHADER_RESOURCE_VIEW_DESC title_view{};
+                const bool described = record.desc_bytes >= 40;
+                if (described) {
+                    std::memcpy(&title_view, record.desc, 40);
+                    title_view.Format = desktop_format(title_view.Format);
+                }
+                log_sampled_mismatch(tr->key, i, srv.kind, static_cast<int>(dimension),
+                                     described ? (texture ? &desc : &title_view) : nullptr,
+                                     mismatch_resource_present ? &mismatch_resource : nullptr, record.slot,
+                                     !texture ? mismatch_reason : record.slot != 18 ? "record.slot != 18 (not an SRV)"
+                                                                                   : "input overlaps a written target", entry_ok ? words : nullptr,
+                                     srv.source == 0 && srv.a >= 0 && srv.a < 16 && srv.b >= 0 ? &pass.view_tables[srv.a] : nullptr,
+                                     srv.a, srv.b >= 0 ? static_cast<u64>(srv.b) : 0);
                 indirect->set_refusal("translated draw requires a matching sampled texture distinct from the target",
                                       indirect_refusal_code::sampled_texture_mismatch);
                 ReleaseSRWLockExclusive(&draw_lock);
@@ -3454,22 +3858,34 @@ bool draw_translated(Wrapper* self, bool indexed, UINT count, UINT instances, UI
         }
         if (indirect || srv.expected_stride) {
             IndirectBufferView view{};
+            const PlacedInputContext placed_context{tr->key, i, srv.source, srv.a};
             if (srv.source == 1 && indexed) {
                 const auto& vb = pass.vb[0];
                 if (vb.StrideInBytes && vb.StrideInBytes <= 0x3fff && vb.SizeInBytes % vb.StrideInBytes == 0 &&
                     vb.BufferLocation <= 0xffffffffffffull) {
                     const std::uint32_t stream[]{static_cast<UINT>(vb.BufferLocation),
                         static_cast<UINT>(vb.BufferLocation >> 32) | vb.StrideInBytes << 16, vb.SizeInBytes / vb.StrideInBytes, 0};
-                    view = indirect_table_buffer(self, stream, true);
+                    view = indirect_table_buffer(self, stream, true, nullptr,
+                        u64{4} << D3D12_REQ_BUFFER_RESOURCE_TEXEL_COUNT_2_TO_EXP,
+                        D3D12_RAW_UAV_SRV_BYTE_ALIGNMENT, false, false, &placed_context);
                     indexed_vertices = vb.SizeInBytes / vb.StrideInBytes;
                 }
             } else if (entry_ok) {
-                view = indirect_table_buffer(self, words);
+                u64 decoded_address = 0, decoded_bytes = 0;
+                view = indirect_table_buffer(self, words, false, nullptr,
+                    u64{4} << D3D12_REQ_BUFFER_RESOURCE_TEXEL_COUNT_2_TO_EXP,
+                    D3D12_RAW_UAV_SRV_BYTE_ALIGNMENT, false, false, &placed_context,
+                    &decoded_address, &decoded_bytes);
+                if (srv.source == 0) {
+                    address = decoded_address;
+                    bytes = static_cast<std::size_t>(decoded_bytes);
+                }
             }
             if (srv.expected_stride && (view.stride != srv.expected_stride || view.bytes > UINT_MAX ||
                                        view.bytes % srv.expected_stride)) {
                 if (indirect) indirect->set_refusal("indexed raw SRV record stride mismatch",
                                                     indirect_refusal_code::incomplete_table_buffer);
+                log_incomplete_buffer(tr->key, i, srv.source, srv.a, address, bytes, "indexed raw SRV stride mismatch");
                 log("x2w-draw indexed raw SRV %u needs stride %u, got %u", i, srv.expected_stride, view.stride);
                 ReleaseSRWLockExclusive(&draw_lock);
                 return false;
@@ -3480,6 +3896,8 @@ bool draw_translated(Wrapper* self, bool indexed, UINT count, UINT instances, UI
                                     : "translated draw requires a complete GPU-backed table buffer range",
                     srv.source == 1 ? indirect_refusal_code::incomplete_vertex_stream
                                     : indirect_refusal_code::incomplete_table_buffer);
+                log_incomplete_buffer(tr->key, i, srv.source, srv.a, address, bytes, "incomplete GPU-backed buffer range");
+                if (srv.source == 2) diagnose_root_srv(self, address);
                 ReleaseSRWLockExclusive(&draw_lock);
                 return false;
             }
@@ -3509,7 +3927,7 @@ bool draw_translated(Wrapper* self, bool indexed, UINT count, UINT instances, UI
                                          : typed_view ? x2w_startup::typed_buffer_format_bytes(view.Format) : 4;
                     address = reinterpret_cast<u64>(resource->own().title_memory) + view.Buffer.FirstElement * element;
                     bytes = std::size_t{view.Buffer.NumElements} * element;
-                    strides[i] = typed_view ? element : view.Buffer.StructureByteStride;
+                    strides[i] = view.Buffer.StructureByteStride ? view.Buffer.StructureByteStride : element;
                 }
             }
         }
@@ -3612,6 +4030,8 @@ bool draw_translated(Wrapper* self, bool indexed, UINT count, UINT instances, UI
         static const bool identity_for_null = x2w_local::env_on("X2W_DRAW_NULL_IDENTITY");
         if (!have && formatted.entry) {
             // A readable range whose copy failed (upload ring full) is a ring_full refusal, not an unresolved buffer.
+            log_incomplete_buffer(tr->key, i, srv.source, srv.a, address, bytes, "formatted buffer unresolved");
+            if (srv.source == 2) diagnose_root_srv(self, address);
             if (readable_range) count_null_binding(x2w_local::NullCause::ring_full);
             InterlockedIncrement(&formatted_draws_refused);
             static LONG refused;
@@ -3626,6 +4046,7 @@ bool draw_translated(Wrapper* self, bool indexed, UINT count, UINT instances, UI
             static LONG copy_refused;
             if (first_calls(copy_refused, 6))
                 log("x2w-draw %016llx srv %u: buffer copy failed (upload ring), draw refused", tr->key, i);
+            log_incomplete_buffer(tr->key, i, srv.source, srv.a, address, bytes, "buffer copy failed");
             count_null_binding(x2w_local::NullCause::ring_full);
             ReleaseSRWLockExclusive(&draw_lock);
             return false;
@@ -3656,6 +4077,7 @@ bool draw_translated(Wrapper* self, bool indexed, UINT count, UINT instances, UI
             barrier.UAV.pResource = uav_bindings[j].resource;
             list->ResourceBarrier(1, &barrier);
         }
+        diag_placed_touch(uav_bindings[j].resource, false);
         device_of(the_device)->CreateUnorderedAccessView(uav_bindings[j].resource, nullptr, &uav_bindings[j].view, dest);
         static LONG shown;
         if (first_calls(shown, 6)) {
@@ -3735,9 +4157,11 @@ bool draw_translated(Wrapper* self, bool indexed, UINT count, UINT instances, UI
     if (indirect) {
         if (validated) {
             list->IASetIndexBuffer(&indirect->indices.view);
+            dred_marker(list, "ei-idx-xlat", tr->key);
             list->ExecuteIndirect(tr->indexed_signature.Get(), 1, validated, 4, validated, 0);
         } else {
             require_state(self, indirect->argument, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
+            dred_marker(list, "ei-draw-xlat", tr->key);
             list->ExecuteIndirect(indirect->signature, 1, indirect->argument, indirect->offset, nullptr, 0);
         }
         // The translated root invalidated the desktop arguments of the tracked guest root.
@@ -3795,6 +4219,16 @@ bool draw_translated(Wrapper* self, bool indexed, UINT count, UINT instances, UI
 
 LONG missing_shader_fallback_draws;
 
+void count_direct_draw(Wrapper* self, bool drawn)
+{
+    InterlockedIncrement(drawn ? &translated_draws : &untranslated_draws);
+    if (drawn) return;
+    const auto& refusal = last_draw_refusal;
+    const u64 key = refusal.code && refusal.key ? refusal.key : known_pipeline_key(pass_of(self).pipeline);
+    direct_draw_refusal_census.note(key, refusal.code, InterlockedCompareExchange(&frame_number, 0, 0));
+    if (pipeline_colour_enabled()) draw_pipeline_colour(self, refusal.key, refusal.why);
+}
+
 void draw_startup_direct(Wrapper* self, UINT count, UINT instances, UINT start, UINT start_instance)
 {
     bool used_fallback = false;
@@ -3803,8 +4237,7 @@ void draw_startup_direct(Wrapper* self, UINT count, UINT instances, UINT start, 
         const LONG n = InterlockedIncrement(&missing_shader_fallback_draws);
         if (n == 1) log("x2w-draw recorded first missing shader fallback");
     } else {
-        InterlockedIncrement(drawn ? &translated_draws : &untranslated_draws);
-        if (!drawn && pipeline_colour_enabled()) draw_pipeline_colour(self, last_draw_refusal.key, last_draw_refusal.why);
+        count_direct_draw(self, drawn);
     }
 }
 
@@ -3976,6 +4409,5 @@ void __stdcall list_vertex_buffers(Wrapper* self, UINT start, UINT count, const 
 void __stdcall list_draw_indexed(Wrapper* self, UINT count, UINT instances, UINT start, INT base_vertex, UINT start_instance)
 {
     const bool drawn = draw_translated(self, true, count, instances, start, base_vertex, start_instance);
-    InterlockedIncrement(drawn ? &translated_draws : &untranslated_draws);
-    if (!drawn && pipeline_colour_enabled()) draw_pipeline_colour(self, last_draw_refusal.key, last_draw_refusal.why);
+    count_direct_draw(self, drawn);
 }

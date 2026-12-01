@@ -6,6 +6,7 @@ static const std::map<Name,AluRule> alu_rules = {
     {"v_add_nc_u32",{2,AluType::Bits,"{0} + {1}"}},
     {"v_and_b32",{2,AluType::Bits,"{0} & {1}"}},
     {"v_and_or_b32",{3,AluType::Bits,"({0} & {1}) | {2}"}},
+    {"v_or3_b32",{3,AluType::Bits,"{0} | {1} | {2}"}},
     {"v_ashrrev_i32",{2,AluType::Bits,"uint(int({1}) >> ({0} & 31))"}},
     {"v_bfe_u32",{3,AluType::Bits,"({0} >> ({1} & 31)) & ((1u << ({2} & 31)) - 1)"}},
     {"v_bfi_b32",{3,AluType::Bits,"({0} & {1}) | (~{0} & {2})"}},

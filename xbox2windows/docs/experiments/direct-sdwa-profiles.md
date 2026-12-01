@@ -33,8 +33,9 @@ SDWA validation is per operand, mirroring
   `place_subword` destination placement; no modifier or subword selection is
   silently ignored.
 
-Still refused in SDWA: `v_sin_f16`/`v_cos_f16` (no direct lowering),
-`v_fmac_f32`/`v_fmac_f16` and the rest of `VOP2_SDWA_UNSUPPORTED_OPS`,
+The SDWA forms of `v_sin_f16`/`v_cos_f16` are covered by the separate
+`native_sin_cos_f16` suite. Still refused in SDWA: `v_fmac_f32`/`v_fmac_f16`
+and the rest of `VOP2_SDWA_UNSUPPORTED_OPS`,
 64-bit `_f64`/`_b64` forms, and VOP3-only ops (`v_fma_f16`, `v_min3_f16`,
 `v_med3_f16`, `v_cvt_pknorm_*`).
 
@@ -56,7 +57,7 @@ a second and third program (12, 28 and 6 slots, each under the 32-slot
 hardware layout) with an independent Python/ISA reference model, plus 15
 refusal controls: disallowed VOP2 SDWA ops, float/int modifier violations,
 omod/clamp on integer destinations, invalid 16-bit destination selection and
-unused mode, a byte source pick, literal 255, and `v_sin_f16`. The new
+unused mode, a byte source pick, and literal 255. The new
 profiles also pin the `v_frexp_*_f32` SDWA source pick (a WORD_1 pick reads
 only the high half, so the picked value is a subnormal) and destination
 placement (a WORD destination keeps only the result's low half, with the

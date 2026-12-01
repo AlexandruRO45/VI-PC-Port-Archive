@@ -11,7 +11,9 @@
 #include <array>
 #include <fstream>
 #include <iterator>
+#include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "startup_stream_draw.h"
@@ -28,6 +30,7 @@ __declspec(dllexport) const char* D3D12SDKPath = ".\\D3D12\\";
 using Microsoft::WRL::ComPtr;
 extern "C" __declspec(dllimport) HRESULT WINAPI D3D12XboxCreateDevice(IUnknown*, const void*, REFIID, void**);
 extern "C" __declspec(dllimport) void x2w_d3d12_compute_census();
+extern "C" __declspec(dllimport) UINT64 x2w_d3d12_snapshot_pool_used();
 extern "C" __declspec(dllimport) BOOL x2w_d3d12_record_uncreated_buffer_srv(void* resource, const void* desc,
                                                                            UINT desc_bytes, UINT64 title_cpu);
 
@@ -178,6 +181,7 @@ static void* desktop_pipeline(void* device)
 //   dispatch, dispatch-swapped, dispatch-none, dispatch-records32, dispatch-sampled, dispatch-sampled-unbound, dispatch-sampled-2x1, dispatch-sampled-depth, dispatch-heap,
 //   dispatch-heap-outside, dispatch-heap-word*, dispatch-input-*, dispatch-output-*: one creation, then dispatch_slot67 below
 //   texture-store and texture-array modes: one creation, then texture_slot67 below
+//   sampler-heap, sampler-heap-views-only: one creation, then sampler_heap_slot67 below
 // The unreadable cases point at a PAGE_NOACCESS page; code-past-end ends the code on the last byte before one.
 static void* slot67_pipeline;
 static void* slot67_root;
@@ -255,16 +259,21 @@ static void* make_committed(void* device, D3D12_HEAP_TYPE type, const D3D12_RESO
 // names a D3D12_UNORDERED_ACCESS_VIEW_DESC that replaces the view; dispatch-uav-token-large views a committed buffer.
 // (The long case puts its input at 0x28000, not at a 64 KiB multiple like 0x20000: there the placed buffer would alias title memory
 // and the input would be read in place, never snapshotted, which is how an earlier version of this case passed without a snapshot.)
+// dispatch-input-snapshot-after-seed records a zero-filled snapshot first on the same list, then records the real input.
 // dispatch-input-snapshot-long: dispatch-input-snapshot with an 8 MiB input range (the descriptor declares 2M records; the program
 // reads the first 320 words) dispatched in 48 frames, 384 MiB of snapshots in all, with the queue completed between frames. The
 // snapshot pool holds 128 MiB, so every frame after the sixteenth reuses chunks the GPU is done with; a pool that is not recycled
 // refuses them. Every frame must translate and give the first frame's words.
 // Table controls bind away from the heap start or change the root/view heap after slot 35 without rebinding.
-static int dispatch_slot67(IDXGIAdapter* adapter, void* device, const std::string& mode)
+// output_variable names the variable that holds the output path, so two concurrent calls can write two files.
+static int dispatch_slot67(IDXGIAdapter* adapter, void* device, const std::string& mode,
+                           const char* output_variable = "X2W_TEST_DISPATCH_OUT")
 {
     constexpr UINT words = 320;
     const bool keep_closed = mode == "dispatch-input-snapshot-long-keep";
     const bool long_run = keep_closed || mode == "dispatch-input-snapshot-long";
+    const bool seed_snapshot = mode == "dispatch-input-snapshot-after-seed";
+    const bool snapshot_input = mode == "dispatch-input-snapshot" || seed_snapshot;
     constexpr UINT long_records = 2u << 20, long_frames = 48;
     const bool shared_uav = mode == "dispatch-read-write-uav";
     const bool typed_output_offset = mode == "dispatch-records32-output-offset";
@@ -347,7 +356,7 @@ static int dispatch_slot67(IDXGIAdapter* adapter, void* device, const std::strin
     // leaves that memory zero.
     if (mode == "dispatch-input-snapshot" || long_run) std::memcpy(reinterpret_cast<void*>(between), input, sizeof(input));
     void* copied = nullptr;
-    if (mode == "dispatch-input-copied" || mode == "dispatch-input-snapshot" || long_run || mode == "dispatch-root-srv-copied" ||
+    if (mode == "dispatch-input-copied" || snapshot_input || long_run || mode == "dispatch-root-srv-copied" ||
         mode == "dispatch-output-copied" || mode == "dispatch-input-token-copied") {
         const D3D12_RESOURCE_DESC desc{D3D12_RESOURCE_DIMENSION_BUFFER, 0, long_run ? long_records * sizeof(UINT) : words * sizeof(UINT), 1, 1, 1, DXGI_FORMAT_UNKNOWN, {1, 0},
             D3D12_TEXTURE_LAYOUT_ROW_MAJOR};
@@ -361,9 +370,10 @@ static int dispatch_slot67(IDXGIAdapter* adapter, void* device, const std::strin
         std::memset(descriptors[0], 0, sizeof(descriptors[0]));  // an unbound buffer: all four words zero
     } else if (mode == "dispatch-input-past") {
         descriptors[0][2] = words + 4;
-    } else if (mode == "dispatch-input-unplaced" || mode == "dispatch-input-copied" || mode == "dispatch-input-snapshot" || long_run) {
+    } else if (mode == "dispatch-input-unplaced" || mode == "dispatch-input-copied" || snapshot_input || long_run) {
         descriptors[0][0] = static_cast<UINT>(between);
-        descriptors[0][1] = static_cast<UINT>(between >> 32) | 4u << 16;
+        const UINT stride = seed_snapshot ? fields[0][0] : 4u;
+        descriptors[0][1] = static_cast<UINT>(between >> 32) | stride << 16;
     } else if (mode == "dispatch-output-unplaced" || mode == "dispatch-output-copied") {
         descriptors[1][0] = static_cast<UINT>(between);
         descriptors[1][1] = static_cast<UINT>(between >> 32) | 4u << 16;
@@ -434,8 +444,9 @@ static int dispatch_slot67(IDXGIAdapter* adapter, void* device, const std::strin
     // X2W_TEST_RECORDS32=1 moves the output descriptor to byte 32 for programs whose descriptor loads are
     // split into aligned dwordx4 loads (the D16 sample tests).
     const char* records32 = std::getenv("X2W_TEST_RECORDS32");
-    if (mode == "dispatch-records32" || native_totals || typed_output_offset || input_offset || shared_uav ||
-        mode == "dispatch-srv-token-typed" || mode == "dispatch-records32-input-null" ||
+    if (mode == "dispatch-records32" || mode == "dispatch-root-srv-records32" || native_totals ||
+        typed_output_offset || input_offset || shared_uav || mode == "dispatch-srv-token-typed" ||
+        mode == "dispatch-records32-input-null" ||
         mode.rfind("dispatch-cube", 0) == 0 ||
         (records32 && std::strcmp(records32, "1") == 0)) {  // output at byte 32, none at byte 16
         std::memset(reinterpret_cast<void*>(cpu + sizeof(descriptors[0])), 0, sizeof(descriptors[1]));
@@ -904,6 +915,14 @@ static int dispatch_slot67(IDXGIAdapter* adapter, void* device, const std::strin
         invoke(list, 39, 0, 1, word(&constants[1]), 1);
     }
     if (mode == "dispatch-table-offset") invoke(list, 32, 1, word(&heap));  // same heap keeps the offset table
+    if (seed_snapshot) {
+        // Keep the zero-filled slice on this recording while the next dispatch takes its own snapshot.
+        std::memset(reinterpret_cast<void*>(between), 0, sizeof(input));
+        invoke(list, 14, 3, 2, 2);
+        std::memcpy(reinterpret_cast<void*>(between), input, sizeof(input));
+    }
+    const bool measure_snapshot_pool = snapshot_input || mode == "dispatch-input-null";
+    const UINT64 snapshot_used_before = measure_snapshot_pool ? x2w_d3d12_snapshot_pool_used() : 0;
     if (pixel) record.capture_before_consumer(adapter, device, list);
     if (native_refusals) {
         for (auto* pipeline : native_refusal_pipelines) {
@@ -915,8 +934,11 @@ static int dispatch_slot67(IDXGIAdapter* adapter, void* device, const std::strin
     else if (heap_waterfall) invoke(list, 14, 1, 1, 1);
     else if (mode == "dispatch-reference-2" || mode == "dispatch-reference-5")
         invoke(list, 14, mode == "dispatch-reference-2" ? 2 : 5, 1, 1);
+    else if (mode == "dispatch-root-srv-records32") invoke(list, 14, 3, 3, 1);
     else if (mode != "dispatch-none" && mode != "dispatch-root-srv-none")
         invoke(list, 14, 3, full_wave ? 3 : 2, full_wave ? 1 : 2);
+    if (measure_snapshot_pool)
+        std::printf("snapshot pool used bytes: %llu -> %llu\n", snapshot_used_before, x2w_d3d12_snapshot_pool_used());
     if (copied_token_output) {
         // An attempted read of the very placement whose UAV could not be made guest-visible.
         invoke(list, 15, word(placed[1]), 16, word(copied_token_output), 16, 16);
@@ -970,10 +992,101 @@ static int dispatch_slot67(IDXGIAdapter* adapter, void* device, const std::strin
         for (int frame = 0; frame < 300; ++frame) invoke(queue, 32, 0, 0, 0);
     x2w_d3d12_compute_census();
     char path[MAX_PATH];
-    const DWORD n = GetEnvironmentVariableA("X2W_TEST_DISPATCH_OUT", path, MAX_PATH);
+    const DWORD n = GetEnvironmentVariableA(output_variable, path, MAX_PATH);
     if (!n || n >= MAX_PATH) return 2;
     std::ofstream(path, std::ios::binary).write(reinterpret_cast<const char*>(buffers[1]), words * sizeof(UINT));
     return 0;
+}
+
+using DispatchTestEvent = std::unique_ptr<void, decltype(&CloseHandle)>;
+
+static DispatchTestEvent dispatch_test_event(const wchar_t* variable)
+{
+    const std::wstring name = L"x2w-startup-compute-" + std::to_wstring(GetCurrentProcessId()) + L"-" + variable;
+    DispatchTestEvent event(CreateEventW(nullptr, TRUE, FALSE, name.c_str()), CloseHandle);
+    if (event && !SetEnvironmentVariableW(variable, name.c_str())) event.reset();
+    return event;
+}
+
+static int dispatch_native_worker(IDXGIAdapter* adapter, void* device)
+{
+    const auto gate = dispatch_test_event(L"X2W_TEST_NATIVE_COMPUTE_GATE");
+    const auto done = dispatch_test_event(L"X2W_TEST_NATIVE_COMPUTE_DONE");
+    if (!gate || !done) return 2;
+    if (const int rc = dispatch_slot67(adapter, device, "dispatch-records32")) return rc;
+    std::puts("first slot 67 Dispatch fenced");
+    std::fflush(stdout);
+    if (std::getchar() != '\n' || !SetEvent(gate.get())) return 2;
+    if (WaitForSingleObject(done.get(), 30000) != WAIT_OBJECT_0) {
+        std::fputs("slot 67 native worker did not complete\n", stderr);
+        return 86;
+    }
+    return dispatch_slot67(adapter, device, "dispatch-records32");
+}
+
+static int dispatch_published_lock(IDXGIAdapter* adapter, void* device)
+{
+    const auto gate = dispatch_test_event(L"X2W_TEST_PUBLISHED_COMPUTE_GATE");
+    const auto entered = dispatch_test_event(L"X2W_TEST_PUBLISHED_COMPUTE_ENTERED");
+    if (!gate || !entered) return 2;
+    int result = 0;
+    std::thread dispatch([&] { result = dispatch_slot67(adapter, device, "dispatch-records32"); });
+    const bool loading = WaitForSingleObject(entered.get(), 20000) == WAIT_OBJECT_0;
+    if (loading) x2w_d3d12_compute_census();  // this must acquire draw_lock while the loader waits
+    const bool released = SetEvent(gate.get());
+    dispatch.join();
+    return loading && released ? result : 86;
+}
+
+// dispatch-published-native: the native worker publishes while the first Dispatch's published load is paused.
+// The loaded candidate must be discarded and the Dispatch must record the native program.
+static int dispatch_published_native(IDXGIAdapter* adapter, void* device)
+{
+    const auto gate = dispatch_test_event(L"X2W_TEST_PUBLISHED_COMPUTE_GATE");
+    const auto entered = dispatch_test_event(L"X2W_TEST_PUBLISHED_COMPUTE_ENTERED");
+    const auto native_gate = dispatch_test_event(L"X2W_TEST_NATIVE_COMPUTE_GATE");
+    const auto native_done = dispatch_test_event(L"X2W_TEST_NATIVE_COMPUTE_DONE");
+    if (!gate || !entered || !native_gate || !native_done) return 2;
+    int result = 0;
+    std::thread dispatch([&] { result = dispatch_slot67(adapter, device, "dispatch-records32"); });
+    const bool loading = WaitForSingleObject(entered.get(), 20000) == WAIT_OBJECT_0;
+    const bool native = loading && SetEvent(native_gate.get()) &&
+                        WaitForSingleObject(native_done.get(), 30000) == WAIT_OBJECT_0;
+    const bool released = SetEvent(gate.get());
+    dispatch.join();
+    if (!loading) std::fputs("slot 67 published load did not start\n", stderr);
+    else if (!native) std::fputs("slot 67 native worker did not complete during the published load\n", stderr);
+    return loading && native && released ? result : 86;
+}
+
+// dispatch-published-concurrent: a second thread dispatches the same key while the first one's published load is
+// paused. The second Dispatch must wait for that load instead of starting its own, then record the same program.
+// Its output goes to X2W_TEST_DISPATCH_OUT2.
+static int dispatch_published_concurrent(IDXGIAdapter* adapter, void* device)
+{
+    const auto gate = dispatch_test_event(L"X2W_TEST_PUBLISHED_COMPUTE_GATE");
+    const auto entered = dispatch_test_event(L"X2W_TEST_PUBLISHED_COMPUTE_ENTERED");
+    if (!gate || !entered) return 2;
+    int first = 0, second = 0;
+    std::thread one([&] { first = dispatch_slot67(adapter, device, "dispatch-records32"); });
+    const bool loading = WaitForSingleObject(entered.get(), 20000) == WAIT_OBJECT_0;
+    const bool started = loading && ResetEvent(entered.get());
+    std::thread two;
+    bool second_load = false;
+    if (started) {
+        two = std::thread([&] { second = dispatch_slot67(adapter, device, "dispatch-records32", "X2W_TEST_DISPATCH_OUT2"); });
+        // A second load of the key signals the entered event again; a waiting Dispatch does not.
+        second_load = WaitForSingleObject(entered.get(), 10000) == WAIT_OBJECT_0;
+        // Counts a Dispatch only once it has released draw_lock: in the wait, or in a second load.
+        x2w_d3d12_compute_census();
+    }
+    std::printf("second published load entered: %s\n", second_load ? "yes" : "no");
+    std::fflush(stdout);
+    const bool released = SetEvent(gate.get());
+    one.join();
+    if (two.joinable()) two.join();
+    if (!started || !released) return 86;
+    return first ? first : second;
 }
 
 // The image store program of startup_compute_image_store_d16_check.py through the stand-in's own list: a committed
@@ -1233,6 +1346,124 @@ static int texture_slot67(IDXGIAdapter* adapter, void* device, const std::string
     return output ? 0 : 2;
 }
 
+// A compute program that reads the directly indexed sampler heap (#3076, tests/startup_compute_sampler_heap_check.py)
+// through the stand-in's own list. The root is the guest's: one descriptor table at parameter 0, with flags that index
+// both descriptor heaps. Table byte 0 holds the shader resource view token of a committed 4x4 R32G32B32A32_FLOAT texture
+// (the floats of X2W_TEST_SAMPLER_TEXTURE, copied by CopyTextureRegion, list slot 16), byte 32 the hardware descriptor of a
+// placed 128-word output buffer that aliases this process's memory. The title's sampler heap has one 16-byte entry per
+// 16 bytes of X2W_TEST_SAMPLER_HEAP, descriptor words as the title writes them (a shader-visible heap with title memory,
+// device slot 14). sampler-heap sets the view heap and the sampler heap (list slot 32) and records Dispatch(1, 1, 1);
+// sampler-heap-views-only sets the view heap alone. The 128 output words go to X2W_TEST_DISPATCH_OUT.
+static int sampler_heap_slot67(void* device, const std::string& mode)
+{
+    constexpr UINT words = 128, texture_bytes = 4 * 4 * 16, pitch = D3D12_TEXTURE_DATA_PITCH_ALIGNMENT;
+    const auto word = [](const void* value) { return reinterpret_cast<StreamWord>(value); };
+    const auto read_env = [](const char* variable, std::vector<char>& bytes) {
+        char path[MAX_PATH];
+        const DWORD n = GetEnvironmentVariableA(variable, path, MAX_PATH);
+        if (!n || n >= MAX_PATH) return false;
+        std::ifstream file(path, std::ios::binary);
+        bytes.assign(std::istreambuf_iterator<char>(file), {});
+        return !bytes.empty();
+    };
+    std::vector<char> entry_bytes, floats;
+    if (!read_env("X2W_TEST_SAMPLER_HEAP", entry_bytes) || entry_bytes.size() % 16 ||
+        !read_env("X2W_TEST_SAMPLER_TEXTURE", floats) || floats.size() != texture_bytes) return 2;
+    const UINT entries = static_cast<UINT>(entry_bytes.size() / 16);
+    const bool views_only = mode == "sampler-heap-views-only";
+
+    auto* const memory = static_cast<UINT*>(VirtualAlloc(nullptr, 0x10000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+    if (!memory) return 70;
+    std::fill_n(memory, words, 0x69696969u);
+    const D3D12_RESOURCE_DESC output_desc{D3D12_RESOURCE_DIMENSION_BUFFER, 0, words * sizeof(UINT), 1, 1, 1, DXGI_FORMAT_UNKNOWN,
+        {1, 0}, D3D12_TEXTURE_LAYOUT_ROW_MAJOR, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS};
+    void* placed = nullptr;
+    if (FAILED(static_cast<HRESULT>(invoke(device, 133, word(memory), word(&output_desc), D3D12_RESOURCE_STATE_COMMON, 0,
+            word(&__uuidof(ID3D12Resource)), word(&placed)))) || !placed) return 71;
+    const UINT64 address = reinterpret_cast<UINT64>(memory);
+    const UINT output_descriptor[4] = {static_cast<UINT>(address), static_cast<UINT>(address >> 32) | (4u << 16), words, 0};
+
+    constexpr DXGI_FORMAT format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+    const D3D12_RESOURCE_DESC texture_desc{D3D12_RESOURCE_DIMENSION_TEXTURE2D, 0, 4, 4, 1, 1, format, {1, 0}};
+    const D3D12_RESOURCE_DESC upload_desc{D3D12_RESOURCE_DIMENSION_BUFFER, 0, pitch * 4, 1, 1, 1, DXGI_FORMAT_UNKNOWN, {1, 0},
+        D3D12_TEXTURE_LAYOUT_ROW_MAJOR};
+    void* const texture = make_committed(device, D3D12_HEAP_TYPE_DEFAULT, texture_desc, D3D12_RESOURCE_STATE_COMMON);
+    void* const upload = make_committed(device, D3D12_HEAP_TYPE_UPLOAD, upload_desc, D3D12_RESOURCE_STATE_GENERIC_READ);
+    void* mapped = nullptr;
+    if (!texture || !upload || FAILED(static_cast<HRESULT>(invoke(upload, 8, 0, 0, word(&mapped)))) || !mapped) return 80;
+    for (UINT row = 0; row < 4; ++row)
+        std::memcpy(static_cast<char*>(mapped) + row * pitch, floats.data() + row * 64, 64);
+    invoke(upload, 9, 0, 0);
+
+    // The title's sampler heap: title memory the words are written into, and a shader-visible heap of that size.
+    void* sampler_heap = nullptr;
+    if (!views_only) {
+        auto* const backing = static_cast<unsigned char*>(
+            VirtualAlloc(nullptr, entry_bytes.size(), MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+        if (!backing) return 70;
+        std::memcpy(backing, entry_bytes.data(), entry_bytes.size());
+        const struct {
+            D3D12_DESCRIPTOR_HEAP_DESC desc;
+            UINT64 address, bytes;
+        } sampler_desc{{D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, entries, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE},
+                       reinterpret_cast<UINT64>(backing), entry_bytes.size()};
+        if (FAILED(static_cast<HRESULT>(invoke(device, 14, word(&sampler_desc), word(&__uuidof(ID3D12DescriptorHeap)),
+                                               word(&sampler_heap)))) || !sampler_heap) return 72;
+    }
+
+    constexpr StreamWord record_bytes = 32;
+    const StreamWord increment = invoke(device, 15, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+    const UINT descriptor_count = 2;
+    // On wider heaps, a separate region holds the shader's packed 32-byte records.
+    const UINT table_slot = increment == record_bytes ? 0 : descriptor_count;
+    const struct {
+        D3D12_DESCRIPTOR_HEAP_DESC desc;
+        UINT64 backing, bytes;
+    } heap_desc{{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, table_slot + descriptor_count, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE}, 0, 0};
+    void *heap = nullptr, *queue = nullptr, *allocator = nullptr, *list = nullptr, *fence = nullptr;
+    const D3D12_COMMAND_QUEUE_DESC queue_desc{};
+    const UINT list_desc[]{D3D12_COMMAND_LIST_TYPE_DIRECT, 2, 1, 0};
+    if (FAILED(static_cast<HRESULT>(invoke(device, 14, word(&heap_desc), word(&__uuidof(ID3D12DescriptorHeap)), word(&heap)))) ||
+        FAILED(static_cast<HRESULT>(invoke(device, 8, word(&queue_desc), word(&__uuidof(ID3D12CommandQueue)), word(&queue)))) ||
+        FAILED(static_cast<HRESULT>(invoke(device, 9, D3D12_COMMAND_LIST_TYPE_DIRECT, word(&__uuidof(ID3D12CommandAllocator)), word(&allocator)))) ||
+        FAILED(static_cast<HRESULT>(invoke(device, 73, word(list_desc), word(allocator), 0, word(&__uuidof(ID3D12GraphicsCommandList)), word(&list)))) ||
+        FAILED(static_cast<HRESULT>(invoke(device, 36, 0, 0, word(&__uuidof(ID3D12Fence)), word(&fence))))) return 72;
+    const StreamWord cpu = invoke(heap, 9), gpu = invoke(heap, 10);
+    if (!cpu || !gpu || increment < record_bytes) return 73;
+    const StreamWord table_cpu = cpu + table_slot * increment;
+    D3D12_SHADER_RESOURCE_VIEW_DESC view{format, D3D12_SRV_DIMENSION_TEXTURE2D, D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING};
+    view.Texture2D.MipLevels = 1;
+    invoke(device, 18, word(texture), word(&view), cpu);
+    if (table_slot) std::memcpy(reinterpret_cast<void*>(table_cpu), reinterpret_cast<const void*>(cpu), record_bytes);
+    std::memcpy(reinterpret_cast<void*>(table_cpu + record_bytes), output_descriptor, sizeof(output_descriptor));
+
+    if (FAILED(static_cast<HRESULT>(invoke(list, 139, word(allocator))))) return 74;
+    void* heaps[2] = {heap, sampler_heap};
+    invoke(list, 32, views_only ? 1 : 2, word(heaps));
+    D3D12_TEXTURE_COPY_LOCATION image{static_cast<ID3D12Resource*>(texture), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
+    D3D12_TEXTURE_COPY_LOCATION source{static_cast<ID3D12Resource*>(upload), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT};
+    source.PlacedFootprint = {0, {format, 4, 4, 1, pitch}};
+    invoke(list, 16, word(&image), 0, 0, 0, word(&source), 0);
+    invoke(list, 25, word(slot67_pipeline));
+    invoke(list, 33, word(slot67_root));
+    invoke(list, 35, 0, gpu + table_slot * increment);
+    invoke(list, 14, 1, 1, 1);
+    if (FAILED(static_cast<HRESULT>(invoke(list, 9)))) return 75;
+    invoke(queue, 10, 1, word(&list));
+    if (FAILED(static_cast<HRESULT>(invoke(queue, 14, word(fence), 1)))) return 76;
+    for (const ULONGLONG deadline = GetTickCount64() + 10000; invoke(fence, 8) < 1;) {
+        if (GetTickCount64() >= deadline) return 78;
+        Sleep(1);
+    }
+    x2w_d3d12_compute_census();
+    char path[MAX_PATH];
+    const DWORD n = GetEnvironmentVariableA("X2W_TEST_DISPATCH_OUT", path, MAX_PATH);
+    if (!n || n >= MAX_PATH) return 2;
+    std::ofstream output(path, std::ios::binary);
+    output.write(reinterpret_cast<const char*>(memory), words * sizeof(UINT));
+    return output ? 0 : 2;
+}
+
 static bool create_slot67(void* device, const char* code_path, const char* data_path, const char* state_path, const char* mode)
 {
     std::ifstream code_file(code_path, std::ios::binary), data_file(data_path, std::ios::binary), state_file(state_path, std::ios::binary);
@@ -1360,6 +1591,11 @@ int main(int argc, char** argv)
     // <vs> <ps> <root> slot67 <code> <data> <state> [case]: WARP device and root only, then slot-67 creations.
     if (argc == 9 && std::strcmp(argv[4], "slot67") == 0 && std::strncmp(argv[8], "dispatch", 8) == 0) {
         if (!create_slot67(device, argv[5], argv[6], argv[7], argv[8])) return 10;
+        if (std::strcmp(argv[8], "dispatch-native-worker") == 0) return dispatch_native_worker(adapter.Get(), device);
+        if (std::strcmp(argv[8], "dispatch-published-lock") == 0) return dispatch_published_lock(adapter.Get(), device);
+        if (std::strcmp(argv[8], "dispatch-published-native") == 0) return dispatch_published_native(adapter.Get(), device);
+        if (std::strcmp(argv[8], "dispatch-published-concurrent") == 0)
+            return dispatch_published_concurrent(adapter.Get(), device);
         if (std::strcmp(argv[8], "dispatch-retry") == 0) {
             if (int rc = dispatch_slot67(adapter.Get(), device, "dispatch")) return rc;
             std::puts("first slot 67 Dispatch fenced");
@@ -1370,6 +1606,8 @@ int main(int argc, char** argv)
     }
     if (argc == 9 && std::strcmp(argv[4], "slot67") == 0 && std::strncmp(argv[8], "texture", 7) == 0)
         return create_slot67(device, argv[5], argv[6], argv[7], argv[8]) ? texture_slot67(adapter.Get(), device, argv[8]) : 10;
+    if (argc == 9 && std::strcmp(argv[4], "slot67") == 0 && std::strncmp(argv[8], "sampler-heap", 12) == 0)
+        return create_slot67(device, argv[5], argv[6], argv[7], argv[8]) ? sampler_heap_slot67(device, argv[8]) : 10;
     if ((argc == 8 || argc == 9) && std::strcmp(argv[4], "slot67") == 0)
         return create_slot67(device, argv[5], argv[6], argv[7], argc == 9 ? argv[8] : "valid") ? 0 : 10;
     if (GetEnvironmentVariableW(L"X2W_TEST_TRUNCATED_ONLY", nullptr, 0)) return 0;

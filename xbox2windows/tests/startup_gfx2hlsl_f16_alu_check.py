@@ -5,7 +5,8 @@ usage: startup_gfx2hlsl_f16_alu_check.py
 v_add/sub/subrev/mul/min/max/fmac/fmamk/fmaak_f16 and v_cvt_f16_i16/u16, v_cvt_i16/u16_f16 read the low 16 bits of
 their sources and write the low 16 bits of the destination (RDNA 2 zeroes the upper half). The check lowers each
 instruction through Stage.one() and runs the emitted statement with a small Python model of the HLSL helpers, so the
-result is compared as bits, not as text.
+result is compared as bits, not as text. The packed forms v_pk_add/mul/fma_f16 also accept a numeric SGPR, a 32-bit
+hex literal or inline 0 in any source position, like v_pk_min/max_f16 already did.
 """
 import math
 from fractions import Fraction
@@ -76,28 +77,46 @@ def f2h_exact(x):
     return sign | (n if e == -14 and n < 0x400 else ((e + 15) << 10) | (n & 0x3ff))
 
 
-def stage():
+def stage(sym=None, masks=()):
     s = G.Stage.__new__(G.Stage)
-    s.lines, s.sym, s.used_s, s.used_v, s.masks = [], {}, set(), set(), set()
+    s.lines, s.sym, s.used_s, s.used_v, s.masks = [], sym or {}, set(), set(), set(masks)
     s.exec_known = True
     return s
 
 
-def run(asm, regs):
-    """Lower one instruction and evaluate its single statement over the register values in regs (v0, v1, ...)."""
-    s = stage()
-    name = asm.split()[0]
-    s.one(name, asm)
+def refuses(asm, reason, **kwargs):
+    try:
+        stage(**kwargs).one(asm.split()[0], asm)
+    except G.Unsupported as error:
+        check('refuses ' + asm, reason in str(error), 'got %r want substring %r' % (str(error), reason))
+    else:
+        check('refuses ' + asm, False, 'accepted')
+
+
+def lowered(asm, **kwargs):
+    """The stage that lowered one instruction, for pins on its emitted text and used registers."""
+    s = stage(**kwargs)
+    s.one(asm.split()[0], asm)
     assert len(s.lines) == 1, s.lines
+    return s
+
+
+def run(asm, regs, sgprs=None, sym=None, extra=None):
+    """Lower one instruction and evaluate its single statement over the register values in regs (v0, v1, ...).
+    sgprs maps a scalar register number to its word, for sources that lower to a bare sN name; sym supplies
+    symbolic scalar registers to S(), and extra supplies evaluation names such as a user-data word."""
+    s = lowered(asm, sym=sym)
     dst, expr = re.fullmatch(r'(v\d+) = (.*);', s.lines[0]).groups()
     env = {f'v{i}': v for i, v in enumerate(regs)}
+    env.update({f's{n}': w for n, w in (sgprs or {}).items()})
+    env.update(extra or {})
     env.update(
         mul16=lambda a, b: a * b,
         f16tof32=lambda x: h2f(x), fma16o=fma16o, f16rn=lambda x: 0x7e00 if math.isnan(x) else (f2h(x) if abs(x) < 65520.0 else (0xfc00 if x < 0 else 0x7c00)), asuint=lambda x: x, saturate=lambda x: min(max(x, 0.0), 1.0),
         abs=abs, min=min, max=max, clamp=lambda x, lo, hi: min(max(x, lo), hi),
         trunc=lambda x: float(int(x)), isnan=math.isnan,
         asint=lambda x: x - (1 << 32) if x >> 31 else x, float=float, uint=lambda x: int(x) & 0xffffffff, int=int)
-    py = expr.replace('0u', '0').replace('&&', 'and')
+    py = re.sub(r'(?<=\d)f\b', '', expr).replace('0u', '0').replace('&&', 'and')
     py = re.sub(r'(0x[0-9a-f]+)u', r'\1', py)
     py = re.sub(r'\b(\d+)u\b', r'\1', py)
     py = re.sub(r'^isnan\((.*?)\) \? 0 : (.*)$', r'(0 if isnan(\1) else \2)', py)
@@ -257,21 +276,192 @@ PK = [
     ('v_pk_fma_f16 v3, v0, v1, v2', [TWO | TWO << 16, THREE | HALF << 16, ONE | ONE << 16], f2h(7.0) | f2h(2.0) << 16),
     ('v_pk_mul_f16 v3, v0, v1', [0x7bff | 0x8000 << 16, 0x4000 | 0x3c00 << 16], 0x7c00 | 0x8000 << 16),
     ('v_pk_mul_f16 v3, v0, v1', [0x8000 | 0x0000 << 16, 0x3c00 | 0xbc00 << 16], 0x80008000),
+    ('v_pk_mul_f16 v3, v0, 0x4000', [THREE | THREE << 16], 0x00004600),
 ]
 for asm, regs, expected in PK:
     got = run(asm, regs + [0] * (4 - len(regs)))[1]
     check(asm + ' ' + str([hex(r) for r in regs]), got == expected, 'got %#x want %#x' % (got, expected))
+
+# The three forms the old refusal list pinned and this change admits: a numeric SGPR source (s0, s20), and
+# inline 0 as a source. The SGPR word is supplied through run()'s sgprs, as the lowering names it sN.
+PK_SRC = [
+    ('v_pk_add_f16 v3, s0, v1', [0, 0x4200 | 0x4000 << 16], {0: 0x4000 | 0x3c00 << 16}, 0x42004500),
+    ('v_pk_mul_f16 v3, s20, v0', [TWO | TWO << 16], {20: THREE | THREE << 16}, 0x46004600),
+    ('v_pk_mul_f16 v3, v0, 0', [0x4000 | 0x3c00 << 16], None, 0x00000000),
+]
+for asm, regs, sgprs, expected in PK_SRC:
+    got = run(asm, regs + [0] * (4 - len(regs)), sgprs)[1]
+    check(asm + ' ' + str([hex(r) for r in regs]), got == expected, 'got %#x want %#x' % (got, expected))
+check('-0.0 + +0.0 is +0.0 in both lanes',
+      run('v_pk_add_f16 v3, v0, 0', [0x8000 | 0x8000 << 16, 0, 0, 0])[1] == 0)
+check('Inf * 0 is NaN in both lanes (inline zero)',
+      run('v_pk_mul_f16 v3, v0, 0', [0x7c00 | 0xfc00 << 16, 0, 0, 0])[1] == 0x7e007e00)
+check('fma(-0.0, x, 0) is +0.0 in both lanes',
+      run('v_pk_fma_f16 v3, v0, v1, 0', [0x8000 | 0x8000 << 16, THREE | THREE << 16, 0, 0])[1] == 0)
+
+# Boundary pins for the unified source forms. Symbolic SGPRs lower through S(), not as a bare sN name: a
+# const word is inlined as a literal and never marks the register used, a user-data word lowers to its udN
+# name, and a TG_SIZE register still refuses outside s_and_b32. The const word 0x4400c000 holds (-2.0, +4.0)
+# and ud4 is given (3.0, 2.0) in the evaluation environment.
+s = lowered('v_pk_add_f16 v3, s20, v0', sym={20: ('const', 0x4400c000)})
+check('const SGPR lowers to its word, s20 unused', '0x4400c000u' in s.lines[0] and not s.used_s, s.lines[0])
+check('const SGPR value', run('v_pk_add_f16 v3, s20, v0', [ONE | TWO << 16], sym={20: ('const', 0x4400c000)})[1] == 0x4600bc00)
+s = lowered('v_pk_add_f16 v3, s20, v0', sym={20: ('ud', 4)})
+check('user-data SGPR lowers to ud4, s20 unused', 'ud4' in s.lines[0] and not s.used_s, s.lines[0])
+check('user-data SGPR value', run('v_pk_add_f16 v3, s20, v0', [ONE | TWO << 16], sym={20: ('ud', 4)}, extra={'ud4': THREE | TWO << 16})[1] == 0x44004400)
+refuses('v_pk_add_f16 v3, s20, v0', 'TG_SIZE register s20 read outside s_and_b32 with 0xfc0', sym={20: ('tg_size',)})
+
+# The same numeric SGPR in both source positions adds to itself, and short hex literals are zero-extended
+# words (0x0 is +0.0 in both halves, 0x3c00 is +1.0 in the low half only). Uppercase hex is not a hex word.
+check('repeated SGPR source adds to itself',
+      run('v_pk_add_f16 v3, s20, s20', [0, 0, 0, 0], {20: ONE | TWO << 16})[1] == 0x44004000)
+s = lowered('v_pk_add_f16 v3, s20, s20')
+check('repeated SGPR source names s20 in both positions', s.lines[0].count('s20') >= 2, s.lines[0])
+check('short hex 0x0 is inline zero',
+      run('v_pk_add_f16 v3, v0, 0x0', [ONE | TWO << 16, 0, 0, 0])[1] == 0x40003c00)
+check('short hex 0x3c00 is +1.0 in the low half only',
+      run('v_pk_add_f16 v3, v0, 0x3c00', [ONE | TWO << 16, 0, 0, 0])[1] == 0x40004000)
+s = lowered('v_pk_add_f16 v3, v0, 0x3c00')
+check('short hex 0x3c00 is zero-extended', '0x00003c00u' in s.lines[0], s.lines[0])
+refuses('v_pk_add_f16 v3, v0, 0x80003C00', 'source 0x80003C00 requires')
+
+# Synthetic gfx1013 VOP3P words. The literal holds +1.5 in the low half and -4 in the high half.
+# With default selectors the low product is halfway between 0x3e01 and 0x3e02 and rounds to even.
+# The add and fma words change only the opcode field of the mul words (0x10 -> 0x0f / 0x0e); the fma words
+# also carry v0 in the src2 field (256 << 18), since a src2 of 0 would decode to s0. The last two words
+# carry no literal: s20 in src0, and the inline 0 in src1 (source id 128).
+V0W, V1W = 0x42003c01, 0x40003c00
+for words, regs, sgprs, expected in (
+        ((0xcc104003, 0x180200ff, 0xc4003e00), [V0W, 0, 0, 0], None, 0xca003e02),  # literal src0 with default selectors
+        ((0xcc105003, 0x0801ff00, 0xc4003e00), [V0W, 0, 0, 0], None, 0x4480c401),  # literal src1 with just its two selectors swapped
+        ((0xcc0f4003, 0x180200ff, 0xc4003e00), [V0W, 0, 0, 0], None, 0xbc004100),  # add, literal src0
+        ((0xcc0f5003, 0x0801ff00, 0xc4003e00), [V0W, 0, 0, 0], None, 0x4480c200),  # add, literal src1, selectors swapped
+        ((0xcc0e4003, 0x1c0200ff, 0xc4003e00), [V0W, 0, 0, 0], None, 0xc8804101),  # fma, literal src0
+        ((0xcc0e5003, 0x0c01ff00, 0xc4003e00), [V0W, 0, 0, 0], None, 0x4780c202),  # fma, literal src1, selectors swapped
+        ((0xcc0e4003, 0x1bfe0300, 0xc4003e00), [V0W, V1W, 0, 0], None, 0x40004100),  # fma, literal src2
+        ((0xcc0f4003, 0x18020014), [V0W, 0, 0, 0], {20: V0W}, 0x46004001),  # add, SGPR src0
+        ((0xcc0f4003, 0x18010100), [V0W, 0, 0, 0], None, 0x42003c01),  # add, inline 0 src1
+):
+    length, name, asm, _ = G.D.decode_instruction(struct.pack('<%dI' % len(words), *words), 0)
+    assert (length, name) in ((12, 'v_pk_mul_f16'), (12, 'v_pk_add_f16'), (12, 'v_pk_fma_f16'),
+                              (8, 'v_pk_add_f16')), (length, name, asm)
+    got = run(asm, regs, sgprs)[1]
+    check(asm, got == expected, 'got %#x want %#x' % (got, expected))
+
 check('inf * 0 is NaN in both lanes', M.is_nan(run('v_pk_mul_f16 v3, v0, v1', [0x7c00 | 0xfc00 << 16, 0 | 0x8000 << 16, 0, 0])[1] & 0xffff)
       and M.is_nan(run('v_pk_mul_f16 v3, v0, v1', [0x7c00 | 0xfc00 << 16, 0 | 0x8000 << 16, 0, 0])[1] >> 16))
-for asm in ('v_pk_mul_f16 v3, v0, v1 neg_lo:[1,0]', 'v_pk_mul_f16 v3, v0, v1 neg_hi:[0,1]', 'v_pk_add_f16 v3, v0, v1 clamp',
-            'v_pk_mul_f16 v3, 2.0, v1 op_sel_hi:[0,1]', 'v_pk_mul_f16 v3, v0, 0x4000', 'v_pk_add_f16 v3, s0, v1',
-            'v_pk_mul_f16 v3, v0, v1 op_sel:[1]', 'v_pk_fma_f16 v3, v0, v1 op_sel:[0,0]', 'v_pk_mul_f16 v3, v0, v1 op_sel:[2,0]',
-            'v_pk_mul_f16 v3, -v0, v1', 'v_pk_fma_f16 v3, v0, v1, v2 mul:2', 'v_pk_mul_f16 v[3:4], v0, v1'):
-    try:
-        stage().one(asm.split()[0], asm)
-        check('refuses ' + asm, False)
-    except G.Unsupported:
-        check('refuses ' + asm, True)
+
+# Non-VGPR sources in every source position: a numeric SGPR at both ends of the range (s0, s105), each of the
+# three 32-bit hex literals from the task ((-0.0, +1.0), (max f16, denormal), (+Inf, +NaN)) and inline 0, over
+# every selector pair (two sources) or the covering sample of sixteen (three sources, as in M.combos), plus
+# mixed combinations. The effective word per position is what the model sees: the SGPR word, the literal, or 0.
+FORMS = ('s0', 's105', '0x80003c00', '0x7bff0400', '0x7c00fc00', '0')
+MIXED = {2: (('s0', '0x7bff0400'), ('0x80003c00', '0'), ('s105', '0')),
+         3: (('s0', '0x80003c00', '0'), ('0', 's105', '0x7c00fc00'))}
+for name, op, arity in (('v_pk_mul_f16', 'mul', 2), ('v_pk_add_f16', 'add', 2), ('v_pk_fma_f16', 'fma', 3)):
+    samples = M.sample(100 + arity, 12, arity)
+    combos = M.combos(arity)
+
+    def spell(template, words):
+        tokens, eff, regs, sgprs = [], list(words), [], {}
+        for j, token in enumerate(template):
+            if token.startswith('s'):
+                sgprs[int(token[1:])] = words[j]
+            elif token.startswith('0x'):
+                eff[j] = int(token, 16)
+            elif token == '0':
+                eff[j] = 0
+            else:
+                tokens.append('v%d' % len(regs))
+                regs.append(words[j])
+                continue
+            tokens.append(token)
+        return tokens, eff, regs, sgprs
+
+    bad = []
+    for pos in range(arity):
+        for kind in FORMS:
+            template = ['v%d' % j for j in range(arity)]
+            template[pos] = kind
+            for words in samples:
+                tokens, eff, regs, sgprs = spell(template, words)
+                for sel, hi in combos:
+                    asm = '%s v3, %s op_sel:[%s] op_sel_hi:[%s]' % (
+                        name, ', '.join(tokens), ','.join(map(str, sel)), ','.join(map(str, hi)))
+                    _, got = run(asm, regs + [0] * (4 - len(regs)), sgprs or None)
+                    want = M.packed(op, eff, sel, hi)
+                    if not M.same(got, want):
+                        bad.append((asm, [hex(w) for w in eff], hex(got), hex(want)))
+    for template in MIXED[arity]:
+        for words in samples:
+            tokens, eff, regs, sgprs = spell(template, words)
+            for sel, hi in combos:
+                asm = '%s v3, %s op_sel:[%s] op_sel_hi:[%s]' % (
+                    name, ', '.join(tokens), ','.join(map(str, sel)), ','.join(map(str, hi)))
+                _, got = run(asm, regs + [0] * (4 - len(regs)), sgprs or None)
+                want = M.packed(op, eff, sel, hi)
+                if not M.same(got, want):
+                    bad.append((asm, [hex(w) for w in eff], hex(got), hex(want)))
+    check('%s accepts a numeric SGPR, a 32-bit hex literal or inline 0 in every source position, and mixed '
+          'combinations (%d forms x %d pairs x %d value sets)' % (name, arity * len(FORMS) + len(MIXED[arity]),
+                                                                 len(combos), len(samples)),
+          not bad, str(bad[:2]))
+
+for asm, reason, kwargs in (
+        ('v_pk_mul_f16 v3, v0, v1 neg_lo:[1,0]', 'with neg_lo:[1,0]', {}),
+        ('v_pk_mul_f16 v3, v0, v1 neg_hi:[0,1]', 'with neg_hi:[0,1]', {}),
+        ('v_pk_add_f16 v3, v0, v1 clamp', 'with clamp', {}),
+        ('v_pk_fma_f16 v3, v0, v1, v2 clamp', 'with clamp', {}),
+        ('v_pk_mul_f16 v3, 2.0, v1 op_sel_hi:[0,1]',
+         'source 2.0 requires a single VGPR, numeric SGPR, hex word or inline 0', {}),
+        ('v_pk_fma_f16 v3, 0.0, v1, v2',
+         'source 0.0 requires a single VGPR, numeric SGPR, hex word or inline 0', {}),
+        ('v_pk_add_f16 v3, -1, v1', 'source -1 requires', {}),
+        ('v_pk_mul_f16 v3, v0, 0x100000000', 'source 0x100000000 requires', {}),
+        ('v_pk_mul_f16 0xc4003e00, v0, v1', 'operand 0xc4003e00 is not a single VGPR', {}),
+        ('v_pk_add_f16 s0, v0, v1', 'operand s0 is not a single VGPR', {}),
+        ('v_pk_mul_f16 0, v0, v1', 'operand 0 is not a single VGPR', {}),
+        ('v_pk_mul_f16 v3, v0, 0xc4003e00 clamp', 'with clamp', {}),
+        ('v_pk_mul_f16 v3, v0, v1 op_sel:[1]', 'with op_sel:[1]', {}),
+        ('v_pk_add_f16 v3, v0', 'with 2 operands, expected 3', {}),
+        ('v_pk_fma_f16 v3, v0, v1, v2, v0', 'with 5 operands, expected 4', {}),
+        ('v_pk_fma_f16 v3, v0, v1, v2 op_sel:[0,0]', 'with op_sel:[0,0]', {}),
+        ('v_pk_mul_f16 v3, v0, v1 op_sel:[2,0]', 'with op_sel:[2,0]', {}),
+        ('v_pk_fma_f16 v3, v0, v1, v2 op_sel_hi:[0,2,1]', 'with op_sel_hi:[0,2,1]', {}),
+        ('v_pk_mul_f16 v3, v0, v1 op_sel:[1,0] op_sel_hi:[0,1,0]', 'with op_sel_hi:[0,1,0]', {}),
+        ('v_pk_mul_f16 v3, -v0, v1', 'source -v0 requires', {}),
+        ('v_pk_fma_f16 v3, v0, v1, v2 mul:2', 'with mul:2', {}),
+        ('v_pk_mul_f16 v[3:4], v0, v1', 'operand v[3:4] is not a single VGPR', {}),
+        ('v_pk_mul_f16 v3, v[3:4], v1', 'source v[3:4] requires', {}),
+        ('v_pk_add_f16 v256, v0, v1', 'destination v256 is out of range', {}),
+        ('v_pk_mul_f16 v3, v256, v1', 'source v256 requires', {}),
+        ('v_pk_mul_f16 v3, v0, s106', 'source s106 requires', {}),
+        ('v_pk_add_f16 v3, s[0:1], v1', 'source s[0:1] requires', {}),
+        ('v_pk_add_f16 v3, vcc_lo, v1', 'source vcc_lo requires', {}),
+        ('v_pk_mul_f16 v3, exec_lo, v1', 'source exec_lo requires', {}),
+        ('v_pk_fma_f16 v3, m0, v1, v2', 'source m0 requires', {}),
+        ('v_pk_add_f16 v3, src_scc, v1', 'source src_scc requires', {}),
+        ('v_pk_add_f16 v3, s20, v1', 'is a lane mask', {'masks': (20,)}),
+        ('v_pk_mul_f16 v3, v0, s20', 'is a lane mask', {'masks': (20,)}),
+        ('v_pk_fma_f16 v3, v0, v1, s20', 'is a lane mask', {'masks': (20,)}),
+        ('v_pk_mul_f16 v3, v0, s20', 'numeric use of s20 holding root', {'sym': {20: ('root',)}}),
+):
+    refuses(asm, reason, **kwargs)
+
+# A d16 load leaves the upper half of v0 undefined: a packed op that selects the high half of v0 must refuse,
+# while one that reads only the low half of both sources is still accepted (low16_only, not any(both)).
+s = stage()
+s.low16_only_v = {0}
+try:
+    s.one('v_pk_add_f16', 'v_pk_add_f16 v3, v0, v1 op_sel_hi:[1,1]')
+    check('packed f16 refuses the undefined upper half of a d16 load as a source', False)
+except G.Unsupported as error:
+    check('packed f16 refuses the undefined upper half of a d16 load as a source',
+          'whole-word read of v0 after odd d16 image_load' in str(error), str(error))
+s = stage()
+s.low16_only_v = {0}
+s.one('v_pk_add_f16', 'v_pk_add_f16 v3, v0, v1 op_sel:[0,0] op_sel_hi:[0,0]')
+check('packed f16 reads only the low half of a d16 load when both selectors pick low', True)
 
 if failures:
     print('FAILED: ' + ', '.join(failures))

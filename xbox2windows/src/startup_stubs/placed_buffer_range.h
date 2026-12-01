@@ -20,7 +20,9 @@
 // the walk from the base that stops at the end of the buffer.
 
 #include <windows.h>
+#include <cstddef>
 #include <cstdint>
+#include <cstdio>
 
 #include "startup_stubs/local_log.h"
 
@@ -135,6 +137,47 @@ inline bool measure_placed_buffer(const void* address, std::uint64_t width, Plac
     });
     out.queries = queries;
     return committed;
+}
+
+// How slot 133 backed a placed buffer it returned, for the census line and x2w_d3d12_placed_backing_snapshot
+// (#3676). shared: placed on the allocation's existing heap; copied_at_submit: the linear backing's copy
+// (X2W_D3D12_LINEAR_BUFFERS); every other class is a committed desktop copy and names the reason.
+enum class PlacedBacking : int {
+    shared, copied_at_submit, mapped, uncovered, unaligned, acceleration, capped, create_failed, count
+};
+constexpr const char* placed_backing_names[] = {"shared", "copied-at-submit", "mapped", "uncovered", "unaligned",
+                                                "acceleration-structure", "capped", "create-failed"};
+static_assert(sizeof(placed_backing_names) / sizeof(*placed_backing_names) == static_cast<int>(PlacedBacking::count));
+
+// Why the default backing refuses the existing heap, or shared when nothing refuses it. Checked in this order, so
+// unaligned means a private, covered range refused only by the 64 KiB offset rule. The opt-in size cap
+// (X2W_D3D12_CAP_EXISTING_HEAP) costs a region query and is checked by the caller after this returns shared.
+// Type 0 (a re-measure that found nothing committed) is not mapped memory; it falls through to uncovered.
+inline PlacedBacking placed_refusal(DWORD type, bool covered, std::uint64_t offset, bool acceleration)
+{
+    if (type && type != MEM_PRIVATE) return PlacedBacking::mapped;
+    if (!covered) return PlacedBacking::uncovered;
+    if (offset & 0xFFFF) return PlacedBacking::unaligned;
+    if (acceleration) return PlacedBacking::acceleration;
+    return PlacedBacking::shared;
+}
+
+// Placements slot 133 returned since the start, by class: buffers and requested bytes, then the UAV-capable
+// (ALLOW_UNORDERED_ACCESS at creation, not an observed GPU write) share of each.
+struct PlacedBackingCounts {
+    long long buffers[static_cast<int>(PlacedBacking::count)];
+    long long bytes[static_cast<int>(PlacedBacking::count)];
+    long long uav_buffers[static_cast<int>(PlacedBacking::count)];
+    long long uav_bytes[static_cast<int>(PlacedBacking::count)];
+};
+
+// "x2w-d3d12 placed buffers by backing: shared N/bytes (uav-capable N/bytes), ..." with every class, zeros included.
+inline void placed_backing_line(const PlacedBackingCounts& c, char* out, std::size_t size)
+{
+    int n = std::snprintf(out, size, "x2w-d3d12 placed buffers by backing:");
+    for (int i = 0; i < static_cast<int>(PlacedBacking::count) && n > 0 && static_cast<std::size_t>(n) < size; ++i)
+        n += std::snprintf(out + n, size - n, "%s %s %lld/%lld (uav-capable %lld/%lld)", i ? "," : "",
+                           placed_backing_names[i], c.buffers[i], c.bytes[i], c.uav_buffers[i], c.uav_bytes[i]);
 }
 
 // True when an uncovered buffer at [address, address + width) lies inside a MEM_PRIVATE

@@ -97,8 +97,12 @@ uint2 tb_f64_norm128(uint sign, int exp, uint4 m, uint mode) {
     else if (lead > 116u) m = tb_u128_shr_sticky(m, lead - 116u);
     if (E < -1022) {
         if ((mode & 0x80u) == 0u) {
-            bool upZero = (rmode == 1u && sign == 0u) || (rmode == 2u && sign != 0u);
-            return uint2(upZero ? 1u : 0u, sign);
+            // Tininess is detected after rounding: a value just below 2^-1022 that rounds up to it is kept.
+            bool g0 = (m.y >> 31) != 0u, st0 = ((m.y & 0x7fffffffu) | m.x) != 0u;
+            bool up0 = rmode == 0u ? g0 : ((rmode == 1u && sign == 0u) || (rmode == 2u && sign != 0u)) && (g0 || st0);
+            if (E == -1023 && m.z == 0xffffffffu && (m.w & 0x1fffffu) == 0x1fffffu && up0) return uint2(0u, sign | 0x100000u);
+            // Flushed to a signed zero under every round mode.
+            return uint2(0u, sign);
         }
         uint sub = uint(-1022 - E);
         m = sub > 56u ? uint4(1u, 0u, 0u, 0u) : tb_u128_shr_sticky(m, sub);
@@ -122,6 +126,37 @@ uint2 tb_f64_norm128(uint sign, int exp, uint4 m, uint mode) {
     if (E == -1022 && (top.y & 0x100000u) == 0u) return uint2(top.x, sign | top.y);
     return uint2(top.x, sign | (uint(E + 1023) << 20) | (top.y & 0xfffffu));
 }
+// m * 2^(exp - 124) rounded once to f32 by MODE's f32 round mode. With f32
+// output denormals off, a result below 2^-126 after rounding is a signed zero.
+uint tb_f32_norm128(uint sign, int exp, uint4 m, uint mode) {
+    uint rmode = mode & 3u;
+    if ((m.x | m.y | m.z | m.w) == 0u) return rmode == 2u ? 0x80000000u : 0u;
+    uint lead = tb_u128_lead(m);
+    int E = exp + int(lead) - 124;
+    m = tb_u128_shl(m, 127u - lead);
+    bool away = (rmode == 1u && sign == 0u) || (rmode == 2u && sign != 0u);
+    if (E < -126) {
+        if ((mode & 0x20u) == 0u) {
+            bool g0 = (m.w & 0x80u) != 0u, st0 = (m.w & 0x7fu) != 0u || (m.z | m.y | m.x) != 0u;
+            bool up0 = rmode == 0u ? g0 : away && (g0 || st0);
+            return E == -127 && (m.w >> 8) == 0xffffffu && up0 ? sign | 0x800000u : sign;
+        }
+        m = tb_u128_shr_sticky(m, uint(min(-126 - E, 40)));
+        E = -126;
+    }
+    uint sig = m.w >> 8;
+    bool g = (m.w & 0x80u) != 0u, st = (m.w & 0x7fu) != 0u || (m.z | m.y | m.x) != 0u;
+    if (rmode == 0u ? g && (st || (sig & 1u) != 0u) : away && (g || st)) {
+        sig += 1u;
+        if (sig == 0x1000000u) {
+            sig = 0x800000u;
+            E += 1;
+        }
+    }
+    if (E > 127) return tb_overflow_inf(rmode, sign != 0u) ? sign | 0x7f800000u : sign | 0x7f7fffffu;
+    if ((sig & 0x800000u) == 0u) return sign | sig;
+    return sign | (uint(E + 127) << 23) | (sig & 0x7fffffu);
+}
 void tb_f64_unpack(uint2 x, uint mode, out uint sign, out int exp, out uint2 sig, out bool isNaN, out bool isInf, out bool isZero) {
     sign = x.y & 0x80000000u;
     uint e = (x.y >> 20) & 0x7ffu;
@@ -129,15 +164,25 @@ void tb_f64_unpack(uint2 x, uint mode, out uint sign, out int exp, out uint2 sig
     isNaN = e == 0x7ffu && (f.x | f.y) != 0u;
     isInf = e == 0x7ffu && (f.x | f.y) == 0u;
     isZero = (e == 0u && ((f.x | f.y) == 0u || (mode & 0x40u) == 0u));
-    if (isNaN || isInf || isZero) { exp = 0; sig = uint2(0u, 0u); return; }
-    if (e == 0u) {
-        uint p = tb_u64_lead(f);
-        sig = tb_u64_shl(f, 52u - p);
-        exp = int(p) - 1074;
-    } else {
-        sig = uint2(f.x, f.y | 0x100000u);
-        exp = int(e) - 1023;
+    // Two scalars merge at the end: late inlining leaves a vector merge in vector form.
+    uint low = 0u, high = 0u;
+    exp = 0;
+    if (!(isNaN || isInf || isZero)) {
+        if (e == 0u) {
+            uint p = tb_u64_lead(f);
+            uint2 s = tb_u64_shl(f, 52u - p);
+            low = s.x; high = s.y;
+            exp = int(p) - 1074;
+        } else {
+            low = f.x; high = f.y | 0x100000u;
+            exp = int(e) - 1023;
+        }
     }
+    sig = uint2(low, high);
+}
+// A denormal result is flushed to a signed zero unless MODE allows f64 output denormals.
+uint2 tb_f64_out(uint2 x, uint mode) {
+    return (x.y & 0x7ff00000u) == 0u && (mode & 0x80u) == 0u ? uint2(0u, x.y & 0x80000000u) : x;
 }
 uint2 tb_f64_qnan(uint2 x, uint mode) { return (mode & 0x200u) != 0u ? uint2(x.x, x.y | 0x80000u) : x; }
 uint2 tb_f64_add_sub_128(uint sa, int ea, uint4 ma, uint sc, int ec, uint4 mc, uint mode) {
@@ -159,8 +204,8 @@ uint2 tb_f64_add(uint2 a, uint2 b, uint mode) {
     if (ia) return a;
     if (ib) return b;
     if (za && zb) return uint2(0u, (sa == sb ? sa : (((mode >> 2) & 3u) == 2u ? 0x80000000u : 0u)));
-    if (za) return b;
-    if (zb) return a;
+    if (za) return tb_f64_out(b, mode);
+    if (zb) return tb_f64_out(a, mode);
     return tb_f64_add_sub_128(sa, ea, tb_u128_shl(uint4(sigA.x, sigA.y, 0u, 0u), 72u),
                                sb, eb, tb_u128_shl(uint4(sigB.x, sigB.y, 0u, 0u), 72u), mode);
 }
@@ -176,7 +221,8 @@ uint2 tb_f64_mul(uint2 a, uint2 b, uint mode) {
     if (za || zb) return uint2(0u, sign);
     return tb_f64_norm128(sign, ea + eb, tb_u128_shl(tb_u64_mul128(sigA, sigB), 20u), mode);
 }
-uint2 tb_f64_fma(uint2 a, uint2 b, uint2 c, uint mode) {
+// The exact a * b + c times 2^k, rounded once. V_DIV_FMAS_F64 scales this way.
+uint2 tb_f64_fma_scaled(uint2 a, uint2 b, uint2 c, int k, uint mode) {
     uint sa, sb, sc; int ea, eb, ec; uint2 sigA, sigB, sigC; bool na, nb, nc, ia, ib, ic, za, zb, zc;
     tb_f64_unpack(a, mode, sa, ea, sigA, na, ia, za);
     tb_f64_unpack(b, mode, sb, eb, sigB, nb, ib, zb);
@@ -184,20 +230,26 @@ uint2 tb_f64_fma(uint2 a, uint2 b, uint2 c, uint mode) {
     uint sp = sa ^ sb;
     if (na) return tb_f64_qnan(a, mode);
     if (nb) return tb_f64_qnan(b, mode);
-    if (nc) return tb_f64_qnan(c, mode);
+    // Zero times infinity is invalid even when S2 is a NaN.
     if ((ia && zb) || (za && ib)) return uint2(0u, 0xfff80000u);
+    if (nc) return tb_f64_qnan(c, mode);
     bool ip = ia || ib;
     if (ip && ic) return sp == sc ? uint2(0u, sp | 0x7ff00000u) : uint2(0u, 0xfff80000u);
     if (ip) return uint2(0u, sp | 0x7ff00000u);
     if (ic) return c;
     if ((za || zb) && zc) return uint2(0u, (sp == sc ? sp : (((mode >> 2) & 3u) == 2u ? 0x80000000u : 0u)));
-    if (za || zb) return c;
-    uint4 prod = tb_u128_shl(tb_u64_mul128(sigA, sigB), 20u);
-    if (zc) return tb_f64_norm128(sp, ea + eb, prod, mode);
     uint4 addend = tb_u128_shl(uint4(sigC.x, sigC.y, 0u, 0u), 72u);
-    return tb_f64_add_sub_128(sp, ea + eb, prod, sc, ec, addend, mode);
+    if (za || zb) return k == 0 ? tb_f64_out(c, mode) : tb_f64_norm128(sc, ec + k, addend, mode);
+    uint4 prod = tb_u128_shl(tb_u64_mul128(sigA, sigB), 20u);
+    if (zc) return tb_f64_norm128(sp, ea + eb + k, prod, mode);
+    return tb_f64_add_sub_128(sp, ea + eb + k, prod, sc, ec + k, addend, mode);
 }
+uint2 tb_f64_fma(uint2 a, uint2 b, uint2 c, uint mode) { return tb_f64_fma_scaled(a, b, c, 0, mode); }
+// v_rcp_f64, v_sqrt_f64 and v_rsq_f64 approximate on the card, which ignores MODE's rounding
+// field for them: an overflow is an infinity under every round mode (tools/native_rdna2). The
+// helpers round to nearest; the card's own result lies within 2^-23 of theirs.
 uint2 tb_f64_rcp(uint2 x, uint mode) {
+    mode &= ~0xcu;
     uint sign; int ex; uint2 sig; bool nx, ix, zx;
     tb_f64_unpack(x, mode, sign, ex, sig, nx, ix, zx);
     if (nx) return tb_f64_qnan(x, mode);
@@ -217,6 +269,7 @@ uint2 tb_f64_rcp(uint2 x, uint mode) {
     return tb_f64_norm128(sign, outE, mag, mode);
 }
 uint2 tb_f64_sqrt_bits(uint2 x, uint mode) {
+    mode &= ~0xcu;
     uint sign; int ex; uint2 sig; bool nx, ix, zx;
     tb_f64_unpack(x, mode, sign, ex, sig, nx, ix, zx);
     if (nx) return tb_f64_qnan(x, mode);

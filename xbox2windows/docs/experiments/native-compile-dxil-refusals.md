@@ -21,19 +21,24 @@
 3. **Compute programs without a runtime manifest (#3224):**
    - A slot-67 compute program that translates but that `format_compute_runtime_manifest`
      (`src/direct_compute_cache.cpp`) cannot describe gets one fixed reason, for example
-     `unsupported startup runtime manifest bindings: SRV kind root_buffer_srv`. The reasons name the
+     `unsupported startup runtime manifest bindings: SRV kind cube_comparison_srv cube`. The reasons name the
      exit: a zero group dimension, root constants above parameter 15 or more than 8 in one parameter,
      more than 32 user data words, a resource or sampler heap view, a view above root parameter 15,
      non-contiguous SRV or UAV registers, an SRV or UAV kind with no manifest line (the kind, and for
      images the dimension and `array`; a texture SRV of dimension 1D, 2D, 3D or 2D array has a line, as
-     has a cube sample of one cube (`srv N texcubearr table R B`); a cube comparison, a cube array and a
-     multisampled one do not, and an `image_load` on a cube is refused earlier by the translator), more than 32 SRVs or 8 UAVs, a comparison sampler, and stride
-     words from a view that is not one raw vector SRV. No register numbers, offsets or keys.
+     has a comparison texture SRV of dimension 2D or 2D array, a cube sample of one cube
+     (`srv N texcubearr table R B`) and a root buffer SRV at byte offset 0, as one view, without
+     `identity_dst_sel`, for a root SRV parameter (`srv N buf root R`) — a root CBV has no line and
+     refuses the whole program as `SRV kind root_buffer_srv`; a 1D or 3D comparison, a cube comparison,
+     a cube array and a multisampled one do not, and an `image_load` on a cube is refused earlier by the
+     translator), more than 32 SRVs or 8 UAVs, and stride words from a view that is not one raw vector
+     SRV. A comparison sampler is published as `smpc`, never as `smpl`. No register numbers, offsets or keys.
    - `--requests` still publishes `<key>.cs.cso` and no `<key>.txt`, still counts the request as
      compiled and still removes `<key>.fail`. It prints the reason in that job's report as
      `no_manifest input=req_<key>.c67 <reason line>`. It writes no `.fail`, because `.fail` is the retry
      marker of both watchers: with `X2W_SKIP_FAILED=1` / `--skip-failed` the Python watcher keeps
-     selecting such a key in a live cache.
+     selecting such a key in a live cache. A root CBV is refused this way too: it compiles to DXIL with
+     no manifest, so Dispatch never sees a manifest naming it.
    - `--watch`, which refuses the key, writes the same line to `<key>.fail` instead of the former
      reasonless one. `--refusals` counts the request under it instead of under no refusal.
      `triage_run.py` reports the `.fail` line as `runtime manifest: <reason>`.

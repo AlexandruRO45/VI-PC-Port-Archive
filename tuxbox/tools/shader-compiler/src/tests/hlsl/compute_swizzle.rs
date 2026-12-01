@@ -87,6 +87,38 @@ fn multi_wave_group_is_refused() {
 }
 
 #[test]
+fn a_whole_wave_branch_inside_the_loop_translates() {
+    // The body's VCC branch is lowered as a vote over the wave, so every
+    // invocation takes it together and the loop still runs the exchange the
+    // same number of times in each.
+    let ex = fixture::shader_loop_inner_branch(0x041f, false);
+    let isa = disassemble(&ex.isa);
+    assert_eq!(isa.iter().filter(|i| i.mnemonic == "s_cbranch_vccnz").count(), 1);
+    let hlsl = translate(&ex).map(|t| t.hlsl).expect("a loop with a whole-wave inner branch translates");
+    assert!(hlsl.contains("tb_swizzle"), "{hlsl}");
+    assert!(hlsl.contains("uint(WaveActiveAnyTrue((vcc_lo & 1u) != 0u))"), "{hlsl}");
+    assert!(hlsl.contains("WaveActiveAnyTrue(tb_c"), "{hlsl}");
+}
+
+#[test]
+fn the_gpu_control_steps_over_the_exchange_with_a_wave_vote() {
+    // `tools/check_compute_swizzle_loop_step.py` runs this program and checks
+    // that the exchange ran on two of the four passes.
+    let hlsl = translate(&fixture::shader_loop_step(0x8039)).map(|t| t.hlsl).expect("the stepping loop translates");
+    assert!(hlsl.contains("uint(WaveActiveAnyTrue((vcc_lo & 1u) != 0u))"), "{hlsl}");
+    assert!(hlsl.contains("WaveActiveAnyTrue(tb_c"), "{hlsl}");
+    assert!(hlsl.contains("    // 0x002c s_endpgm"), "{hlsl}");
+}
+
+#[test]
+fn a_per_lane_branch_inside_the_loop_is_refused() {
+    // A VCC compare of each lane's own value branches per invocation: the
+    // skipped step could hold an exchange some invocations never reach.
+    let error = translate(&fixture::shader_loop_inner_branch(0x041f, true)).map(|t| t.hlsl).unwrap_err();
+    assert!(error.contains("compute swizzle inside a loop"), "{error}");
+}
+
+#[test]
 fn forward_exit_inside_the_loop_is_refused() {
     // A per-thread forward exit out of the loop body leaves the barrier count
     // mismatched: threads that leave stop reaching the exchange while others
@@ -130,6 +162,19 @@ fn paired_wave64_lowers_quad_and_bitmask_swizzles_without_shared_memory() {
         let error = translate_paired_wave64(&fixture::shader(offset, extra)).map(|t| t.hlsl).unwrap_err();
         assert!(error.contains("unsupported compute DS swizzle encoding"), "{offset:#x}/{extra:#x}: {error}");
     }
+}
+
+#[test]
+fn a_taken_over_loop_reports_the_stride_table_the_two_lane_form_needs() {
+    // ProjectScarlett's CS_EntityFireResolve_* keep a 64-lane console wave and
+    // exchange lanes in a loop: the two-lane form takes them over, but reads a
+    // raw buffer by index, which needs the runtime's stride table. Reporting
+    // the swizzle refusal stopped the runtime from retrying with the table.
+    use crate::hlsl::taken_over_refusal;
+    let stride = "raw buffer IDXEN needs the console descriptor stride [buffer_load_dwordx4 @ 0x1ca4]";
+    let first = "compute swizzle inside a loop";
+    assert_eq!(taken_over_refusal(first.into(), stride.into()), stride);
+    assert_eq!(taken_over_refusal(first.into(), "paired wave64: 9 MiB of HLSL".into()), first);
 }
 
 #[test]

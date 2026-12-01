@@ -32,11 +32,10 @@ Each other shape is refused before a dispatch is recorded, with one of these rea
 The range checks of raw inputs also apply. A typed input on an indirect Dispatch is refused. 8- and 16-bit
 formats, UNORM, SNORM and 16-bit FLOAT need a conversion that a UINT view does not do.
 
-This binding is on the manifest route only, which a default run does not take. Since #3449 the launchers set
-`X2W_NATIVE_SHADERS_ONLY=1`, and `load_compute_translation` then returns before it reads `<key>.txt`. The
-in-process route (`translate_compute_natively`) is unchanged and still refuses `typed_buffer_srv` with
-`view kind 1 is not bound for a natively translated program`. The `srv typed` line is bound only in runs with
-`X2W_NATIVE_SHADERS_ONLY=0` and `compile_dxil` manifests.
+Since #3449 the launchers set `X2W_NATIVE_SHADERS_ONLY=1`, and `load_compute_translation` then returns before
+it reads `<key>.txt`. A default run therefore takes the in-process route (`translate_compute_natively`), which
+refused `typed_buffer_srv` with `view kind 1 is not bound for a natively translated program` until the change in
+[In-process route](#in-process-route).
 
 ## Test
 
@@ -97,9 +96,9 @@ The refusal reasons are `a typed output FORMAT is not 32 bits per channel`,
 `an output typed buffer format does not support typed UAV stores` and
 `a typed output token is not a typed buffer UAV of the stored width`.
 
-As for the inputs, this binding is on the manifest route only. A default run (`X2W_NATIVE_SHADERS_ONLY=1`) does
-not read the `uav typed` line, and the in-process route still refuses `typed_buffer_uav` with
-`view kind 8 is not bound for a natively translated program`.
+As for the inputs, a default run (`X2W_NATIVE_SHADERS_ONLY=1`) does not read the `uav typed` line. The
+in-process route refused `typed_buffer_uav` with `view kind 8 is not bound for a natively translated program`
+until the change in [In-process route](#in-process-route).
 
 ## Test
 
@@ -129,3 +128,40 @@ Measured on the same machine as above, stacked on the typed input commits:
   word 0.
 - **Regressions:** `startup_compute_half_buffer_uav_hardware` and `startup_compute_packed_d16_x_uav_controls` /
   `_hardware` also passed on the RTX 4090.
+
+## In-process route
+
+`translate_compute_natively` now binds `typed_buffer_srv` and `typed_buffer_uav` views as the manifest parser does:
+an input or output slot with `typed_bytes` set to the binding's `required_bytes`, when that is 4, 8, 12 or 16 bytes
+(the same test `compile_dxil` applies before it writes a `typed` line). Any other width keeps the
+`view kind ... is not bound` refusal. Both routes compile the same module (`translate_compute(request, 0, true)`,
+which declares `Buffer<uint4>` and `RWBuffer<uint[n]>`), and the root signature has no per-kind range, so the
+dispatch path, its UINT views and all refusals above are shared. A typed view selected from the resource heap
+stays refused (its root parameter is above 15).
+
+### Test
+
+The two checks above take a `native` argument. It sets `X2W_NATIVE_SHADERS` to the DXC directory and
+`X2W_NATIVE_SHADERS_ONLY=1`, skips publication, and runs the same cases and refusals. Each translated Dispatch must
+log `translated natively` and no `not translated natively`. Without wave32 or shader model 6.6 the native refusal is checked with the output
+untouched, and the check exits 77.
+
+```powershell
+ctest --preset dev --no-tests=error -R '^startup_compute_typed_buffer_(srv|uav)_native_' -V
+```
+
+Measured at 087b17ca (on the #3397 head 4932e061), Debug build, Windows build 26300, debug layer enabled:
+
+- **NVIDIA GeForce RTX 4090, driver 32.0.16.1088:** both native checks passed (26.6 s and 21.5 s). Inputs: 1 to 4
+  components read 50 elements and then zeros, the 4-component token read the same elements, and 8, 11, 11 and 12
+  refusal controls passed. Outputs: 1, 2 and 4 components stored 50 elements, the `R32_UINT` token stored 312, the
+  2- and 4-component tokens stored 50, the 3-component store was refused with
+  `an output typed buffer format does not support typed UAV stores`, and 7, 8, 8 and 9 refusal controls passed.
+  Every translated Dispatch logged `translated natively`.
+- **WARP:** capability skip (77), as above.
+- **Negative control:** with `d3d12_compute_dispatch.inl` reverted to 4932e061, both hardware checks fail at word 0
+  with the sentinel `c5c5c5c5`. The log shows `view kind 1 is not bound for a natively translated program`
+  (inputs) or `view kind 8 ...` (outputs), then `Dispatch(3, 2, 2) refused: no translation`.
+- **Regressions:** the manifest-route `startup_compute_typed_buffer_srv_hardware` and `_uav_hardware` checks,
+  `startup_compute_typed_buffer_srv_controls` / `_uav_controls` and `startup_compute_dispatch_native_hardware`
+  passed on the same build.

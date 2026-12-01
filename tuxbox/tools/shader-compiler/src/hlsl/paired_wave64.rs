@@ -7,11 +7,12 @@
 //! with that lane's registers and mask bits, and a mask it produces is rebuilt from
 //! all 64 results. No part of this needs a barrier.
 //!
-//! A group of exactly 32 threads is half a console wave: lanes 0..32 run the threads
-//! and lanes 32..64 never start. Each host thread still holds two lanes. The upper one
-//! begins outside EXEC, so it takes part only where the program widens EXEC itself, as
-//! a reduction over all 64 lanes does. Its thread ID, which the console leaves
-//! unspecified, continues the lower half's numbering.
+//! A group of 32 to 63 threads is part of one console wave: lanes 0..32 run the first
+//! threads, the upper lanes run the rest and the lanes past the group never start. Each
+//! host thread still holds two lanes. An upper lane past the group begins outside EXEC,
+//! so it takes part only where the program widens EXEC itself, as a reduction over all
+//! 64 lanes does. Its thread ID, which the console leaves unspecified, continues the
+//! group's numbering.
 
 use std::collections::BTreeSet;
 
@@ -29,6 +30,14 @@ mod row_scan_tests;
 #[path = "../tests/hlsl/paired_half_reduction.rs"]
 mod half_reduction_tests;
 
+#[cfg(test)]
+#[path = "../tests/hlsl/paired_spills.rs"]
+mod spill_tests;
+
+#[cfg(test)]
+#[path = "../tests/hlsl/paired_mask_source.rs"]
+mod mask_source_tests;
+
 /// Translate a wave64 compute program for hosts with 32-lane waves.
 ///
 /// # Errors
@@ -36,7 +45,17 @@ mod half_reduction_tests;
 /// The first pairing's message when the program cannot be translated for 32-lane waves, even after its
 /// per-key count rewrite.
 pub fn translate_paired_wave64(ex: &ShaderExtract) -> Result<Translated, String> {
-    let first = paired_once(ex);
+    translate_paired(ex, false)
+}
+
+/// The translation [`takes_over`] chose for `reason`. Programs whose lane accesses
+/// `whole_wave_safe` proved also keep their spilled scalars in scalars.
+pub(super) fn translate_taken_over(ex: &ShaderExtract, reason: &str) -> Result<Translated, String> {
+    translate_paired(ex, reason.starts_with("v_readlane_b32 at ") || reason.starts_with("wave reduction at "))
+}
+
+fn translate_paired(ex: &ShaderExtract, spills: bool) -> Result<Translated, String> {
+    let first = paired_once(ex, spills);
     if first.is_ok() {
         return first;
     }
@@ -45,24 +64,35 @@ pub fn translate_paired_wave64(ex: &ShaderExtract) -> Result<Translated, String>
     if lower_local_pc_transfers(&mut insns).is_err() {
         return first;
     }
-    match with_key_counts(&insns, || paired_once(ex)) {
+    match with_key_counts(&insns, || paired_once(ex, spills)) {
         Some(Ok(retried)) => Ok(retried),
         _ => first,
     }
 }
 
-fn paired_once(ex: &ShaderExtract) -> Result<Translated, String> {
+fn paired_once(ex: &ShaderExtract, spills: bool) -> Result<Translated, String> {
     let threads = compute_group(ex).into_iter().try_fold(1u32, u32::checked_mul).unwrap_or(0);
-    if threads == 0 || !(threads % 64 == 0 || threads == HALF_WAVE) || threads > 2048 {
-        return Err("paired wave64 needs whole console waves, or half of one, and at most 2048 threads".into());
+    if threads == 0 || !(threads % 64 == 0 || part_wave(threads)) || threads > 2048 {
+        return Err("paired wave64 needs whole console waves, or at least half of one, and at most 2048 threads".into());
     }
     let mut insns = disassemble(&ex.isa);
     lower_local_pc_transfers(&mut insns)?;
     let key_counts = if rewriting() { lower_key_counts(&mut insns) } else { Vec::new() };
+    if spills {
+        lower_scalar_spills(&mut insns);
+    }
     let mut em = Emitter::new(ex, insns);
     em.paired = true;
     em.required_wave_size = Some(32);
     em.vreg_array = false;
+    let spilled: Vec<_> = em
+        .insns
+        .iter()
+        .flat_map(|i| i.dst.iter().chain(&i.src))
+        .filter(|o| matches!(o, Opnd::Temp(LANE_TEMP_BASE..)))
+        .map(name)
+        .collect::<Result<_, _>>()?;
+    em.regs.extend(spilled);
     if !em.resolve_packed(None)? {
         em.resolve_resources()?;
     }
@@ -106,6 +136,13 @@ fn paired_once(ex: &ShaderExtract) -> Result<Translated, String> {
 /// The group size that fills the lower half of one console wave and one host wave.
 pub(super) const HALF_WAVE: u32 = 32;
 
+/// Whether a group is one console wave that fills at least its lower half but not the
+/// whole wave. One host wave then holds every lane, those that start and those that
+/// never do. A smaller group would leave lanes of the lower half with no host thread.
+pub(super) fn part_wave(threads: u32) -> bool {
+    (HALF_WAVE..64).contains(&threads)
+}
+
 /// Whether the program keeps EXEC in two words, as only a 64-lane console wave does.
 fn console_wave64(insns: &[Insn]) -> bool {
     let exec = |i: &&Insn| {
@@ -127,11 +164,12 @@ fn console_wave64(insns: &[Insn]) -> bool {
 /// Whether the two-lane form can stand in for a one-lane-per-thread translation
 /// refused for `reason`, on any host.
 ///
-/// - A group of 32 threads is the lower half of one 64-lane console wave. A
+/// - A group of 32 to 63 threads is part of one 64-lane console wave. A
 ///   reduction over the whole wave reads the lanes that never start.
 /// - A lane exchange inside a loop needs every thread to take the loop in step.
 ///   Here a 64-lane console wave already branches as one.
 /// - A constant lane read in a non-uniform loop needs the same wave-local PC.
+///   Scalars it spills to vector lanes are spilled once per wave.
 ///   Group barriers must remain unconditional and outside all backward spans.
 pub(super) fn takes_over(ex: &ShaderExtract, reason: &str) -> bool {
     if ex.stage != Stage::Compute {
@@ -139,7 +177,7 @@ pub(super) fn takes_over(ex: &ShaderExtract, reason: &str) -> bool {
     }
     let threads = compute_group(ex).into_iter().try_fold(1u32, u32::checked_mul).unwrap_or(0);
     match reason {
-        "wave operation requires complete 64-lane compute waves" => threads == HALF_WAVE,
+        "wave operation requires complete 64-lane compute waves" => part_wave(threads),
         "compute swizzle inside a loop" => threads != 0 && threads % 64 == 0 && console_wave64(&disassemble(&ex.isa)),
         _ if reason.starts_with("v_readlane_b32 at ")
             && reason.contains(": inside non-uniform loop (")
@@ -210,26 +248,18 @@ fn whole_wave_safe(ex: &ShaderExtract, threads: u32, split_exec: bool) -> bool {
                 | "s_cbranch_i_fork"
                 | "s_cbranch_g_fork"
                 | "s_join_b64"
-                | "v_writelane_b32"
         ) || (ins.mnemonic == "s_endpgm" && last_barrier.is_some_and(|barrier| index < barrier))
         {
             return false;
         }
-        if ins.mnemonic != "v_readlane_b32" {
+        if !matches!(ins.mnemonic.as_str(), "v_readlane_b32" | "v_writelane_b32") {
             continue;
         }
-        reads += 1;
-        if ins.enc != Enc::Vop3
-            || ins.op != 0x360
-            || !matches!(ins.dst.as_slice(), [Opnd::Vgpr(0..=105) | Opnd::Sgpr(0..=105)])
-            || !matches!(ins.src.as_slice(), [Opnd::Vgpr(_), Opnd::ConstInt(0..=63), ..])
-            || ins.aux.sdwa.is_some()
-            || ins.aux.imm != 0
-            || ins.aux.imm2 != 0
-            || ins.aux.mask != 0
-        {
+        // Neither looks at EXEC: a write reaches its lane from one scalar of the wave.
+        if !lane_access(ins) {
             return false;
         }
+        reads += usize::from(ins.mnemonic == "v_readlane_b32");
     }
     if reads == 0 {
         return false;
@@ -259,7 +289,11 @@ fn whole_wave_safe(ex: &ShaderExtract, threads: u32, split_exec: bool) -> bool {
         }
     }
     // Interleaved loops require a block dispatcher. Its group-barrier schedule
-    // is not established by the straight-path proof above.
+    // is not established by the straight-path proof above. Without a barrier
+    // there is no schedule: each console wave runs alone in its host wave.
+    if barriers.is_empty() {
+        return true;
+    }
     loops.sort_unstable_by_key(|&(head, tail)| (head, std::cmp::Reverse(tail)));
     let mut stack = Vec::new();
     for (head, tail) in loops {
@@ -346,8 +380,16 @@ pub(super) fn branch_condition(op: u32) -> Option<&'static str> {
 pub(super) fn prologue(em: &Emitter<'_>, header: &mut String, group_register: usize) {
     let [x, y, z] = compute_group(em.ex);
     let threads = x * y * z;
-    // Half a console wave is one whole host wave, whose upper lanes start inactive.
-    let (host, upper) = if threads == HALF_WAVE { (threads, "0u") } else { (threads / 2, "0xffffffffu") };
+    // Part of a console wave is one whole host wave. Its upper lanes past the group start
+    // inactive.
+    let (host, upper) = if part_wave(threads) {
+        match (1u32 << (threads - HALF_WAVE)) - 1 {
+            0 => (HALF_WAVE, "0u".to_owned()),
+            mask => (HALF_WAVE, format!("{mask:#x}u")),
+        }
+    } else {
+        (threads / 2, "0xffffffffu".to_owned())
+    };
     let _ = writeln!(header, "[WaveSize(32)]\n[numthreads({host}, 1, 1)]");
     let _ = writeln!(header, "void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID) {{");
     let _ = writeln!(
@@ -888,7 +930,26 @@ pub(super) fn emit(em: &mut Emitter<'_>, idx: usize, ins: &Insn, is_ps: bool, br
         written.push(words);
     }
     let mut read: Vec<[String; 2]> = vec![["vcc_lo".into(), "vcc_hi".into()], ["exec_lo".into(), "exec_hi".into()]];
-    if (m.starts_with("v_cndmask") || m.contains("_co_ci_"))
+    // Only a select, a carry-in and v_div_fmas read VCC as a mask: elsewhere it is a scalar value.
+    let selects = m.starts_with("v_cndmask") || m.contains("_co_ci_");
+    let values = || ins.src.iter().enumerate().filter(|&(index, _)| !selects || index != 2).map(|(_, operand)| operand);
+    if values().any(|o| matches!(o, Opnd::ExecLo | Opnd::ExecHi)) {
+        return Err(format!("paired wave64: {m} reads EXEC as a value"));
+    }
+    if values().any(|o| matches!(o, Opnd::VccLo | Opnd::VccHi)) {
+        let implicit = m.starts_with("v_div_fmas") || (selects && ins.src.get(2).is_none_or(|o| *o == Opnd::VccLo));
+        if implicit {
+            return Err(format!("paired wave64: {m} reads VCC as a mask and as a value"));
+        }
+        read.remove(0);
+    }
+    if selects
+        && let Some(Opnd::Sgpr(mask)) = ins.src.get(2)
+        && values().any(|o| matches!(o, Opnd::Sgpr(n) if *n == *mask || *n == *mask + 1))
+    {
+        return Err(format!("paired wave64: {m} reads s{mask} as a mask and as a value"));
+    }
+    if selects
         && let Some(words) = ins.src.get(2).and_then(mask_words)
         && !read.contains(&words)
     {
@@ -922,8 +983,24 @@ pub(super) fn emit(em: &mut Emitter<'_>, idx: usize, ins: &Insn, is_ps: bool, br
             shadowed.push(words.clone());
         }
     }
+    // A written mask's registers can also be a scalar source, as in `s[0:1] = s0 < v1`.
+    // Each lane's mask then starts from the value the instruction reads, not clear; a lane
+    // that is not active keeps to zero when the mask is rebuilt.
+    let sourced: Vec<&[String; 2]> = written
+        .iter()
+        .filter(|words| !read.contains(words))
+        .filter(|words| {
+            identifiers(&code).any(|(word, after)| {
+                let after = after.trim_start();
+                words.iter().any(|name| name == word) && (!after.starts_with('=') || after.starts_with("=="))
+            })
+        })
+        .collect();
     let exec = ["exec_lo".to_string(), "exec_hi".to_string()];
     em.line("{");
+    for [low, high] in &sourced {
+        em.line(&format!("uint tbs_{low} = {low}, tbs_{high} = {high};"));
+    }
     if let Some(reads) = &moved {
         for line in reads {
             em.line(line);
@@ -946,18 +1023,23 @@ pub(super) fn emit(em: &mut Emitter<'_>, idx: usize, ins: &Insn, is_ps: bool, br
     // lane's registers. A loop over the lanes costs DXC far more than two copies do.
     let mut lane = String::new();
     for words @ [low, high] in &shadowed {
-        // A mask the instruction only writes starts clear in every lane.
+        // A mask the instruction only writes starts clear in every lane, unless it is also a source.
         let bit = format!("(tbx_{low}[tb_h] >> tb_pair) & 1u");
+        let (clear, clear_high) = if sourced.contains(&words) {
+            (format!("tbs_{low}"), format!("tbs_{high}"))
+        } else {
+            ("0u".into(), "0u".into())
+        };
         let value = if gated && low == "exec_lo" {
             format!("{bit} & (tb_h == 0u ? tbw_0 : tbw_1)")
         } else if read.contains(words) {
             bit
         } else {
-            "0u".into()
+            clear
         };
         // The upper word of a lane's own mask is zero; declare it only for code that names it.
         if written.contains(words) || used.contains(high.as_str()) {
-            let _ = writeln!(lane, "    uint {low} = {value}, {high} = 0u;");
+            let _ = writeln!(lane, "    uint {low} = {value}, {high} = {clear_high};");
         } else {
             let _ = writeln!(lane, "    uint {low} = {value};");
         }

@@ -23,6 +23,8 @@ inline bool env_on(const char* name) noexcept
     return on;
 }
 
+inline void time_anchor() noexcept;  // defined below, after process_seconds
+
 inline void logf(const char* format, ...) noexcept
 {
     char line[1536];
@@ -35,6 +37,7 @@ inline void logf(const char* format, ...) noexcept
     line[n++] = '\r';
     line[n++] = '\n';
     const DWORD error = GetLastError();
+    time_anchor();
     x2w_trap::write_all(GetStdHandle(STD_ERROR_HANDLE), line, static_cast<DWORD>(n));
     x2w_trap::append_log(line, static_cast<DWORD>(n), false);
     SetLastError(error);
@@ -61,6 +64,34 @@ inline double process_seconds() noexcept
     GetSystemTimeAsFileTime(&now);
     const auto ticks = [](const FILETIME& t) { return (std::uint64_t{t.dwHighDateTime} << 32) | t.dwLowDateTime; };
     return ticks(now) > ticks(created) ? static_cast<double>(ticks(now) - ticks(created)) / 1e7 : 0.0;
+}
+
+// X2W_LOG_TIME=1 (read once per module): log lines carry no time, so a line "x2w-time <seconds> s" goes out before
+// a log line when this module wrote no such line in the last time_anchor_ms. The seconds are process_seconds().
+// Every other line stays byte for byte what it is without the switch, so tools that match whole lines still do.
+// For lines from one thread, a logged line is then about time_anchor_ms (plus one GetTickCount64 step) later, at
+// most, than the x2w-time line before it; across threads the exchange can race and stderr and X2W_TRAP_LOG may
+// order lines differently. Trap lines (x2w_trap::record) get none. The caller's last-error value is kept. Unset: one
+// cached test per line.
+constexpr LONG64 time_anchor_ms = 100;
+inline void time_anchor() noexcept
+{
+    static const bool on = env_on("X2W_LOG_TIME");
+    if (!on) return;
+    static volatile LONG64 next = 0;  // GetTickCount64 value from which the next x2w-time line is due
+    const DWORD error = GetLastError();
+    const LONG64 now = static_cast<LONG64>(GetTickCount64());
+    const LONG64 due = InterlockedCompareExchange64(&next, 0, 0);
+    // The exchange lets one thread write the line when several log at the same moment.
+    if (now >= due && InterlockedCompareExchange64(&next, now + time_anchor_ms, due) == due) {
+        char line[48];
+        const int n = std::snprintf(line, sizeof(line), "x2w-time %.3f s\r\n", process_seconds());
+        if (n > 0 && n < static_cast<int>(sizeof(line))) {
+            x2w_trap::write_all(GetStdHandle(STD_ERROR_HANDLE), line, static_cast<DWORD>(n));
+            x2w_trap::append_log(line, static_cast<DWORD>(n), false);
+        }
+    }
+    SetLastError(error);
 }
 
 // First-chance exceptions stop the whole process while a debugger is attached, so a probe or a copy that is

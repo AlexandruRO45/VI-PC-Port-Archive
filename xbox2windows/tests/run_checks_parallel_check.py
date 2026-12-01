@@ -102,10 +102,9 @@ with tempfile.TemporaryDirectory() as tmp:
     out = subprocess.run([sys.executable, "-B", driver, RUNNER], env=env,
                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     assert out.returncode == 0, out.stdout
-    # Both commands run the same script, so the groups tie on their header; check the bodies.
-    assert out.stdout.count("::group::" + echo) == 2, out.stdout
+    assert group(out.stdout, echo + " first", "ok").endswith("first alpha\n"), out.stdout
+    assert group(out.stdout, echo + " second", "ok").endswith("second inherited\n"), out.stdout
     assert out.stdout.splitlines().count("::endgroup::") == 2, out.stdout
     assert out.stdout.index("first alpha") < out.stdout.index("second inherited"), out.stdout
-    assert "first alpha\n" in out.stdout and "second inherited\n" in out.stdout, out.stdout
     assert "all 2 checks passed" in out.stdout, out.stdout
 print("run_checks_parallel_check: ok")

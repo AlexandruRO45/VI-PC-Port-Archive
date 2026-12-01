@@ -2424,8 +2424,30 @@ int run_self_test()
     return 0;
 }
 
+bool x2w_test_ring_copy(const unsigned char* reserved_page, std::size_t readable_prefix_bytes);
+
 int main(int argc, char** argv)
 {
+    if (argc == 2 && std::string_view(argv[1]) == "--ring-copy-fault") {
+        SYSTEM_INFO system_info{};
+        GetSystemInfo(&system_info);
+        const std::size_t page_size = system_info.dwPageSize;
+        auto* const pages = static_cast<unsigned char*>(VirtualAlloc(nullptr, 2 * page_size, MEM_RESERVE, PAGE_NOACCESS));
+        if (!pages) {
+            std::fprintf(stderr, "ring-copy fixture could not reserve two pages\n");
+            return 1;
+        }
+        if (!VirtualAlloc(pages, page_size, MEM_COMMIT, PAGE_READWRITE)) {
+            std::fprintf(stderr, "ring-copy fixture could not commit the first page\n");
+            VirtualFree(pages, 0, MEM_RELEASE);
+            return 1;
+        }
+        constexpr std::size_t readable_prefix_bytes = 16;
+        const bool passed = x2w_test_ring_copy(pages + page_size, readable_prefix_bytes);
+        VirtualFree(pages, 0, MEM_RELEASE);
+        if (!passed) std::fprintf(stderr, "ring-copy fixture failed the refusal or adjacent copy checks\n");
+        return passed ? 0 : 1;
+    }
     const CliResolution cli = resolve_cli(argc, argv);
     if (cli.action == CliAction::usage_error) return 2;
     if (cli.action == CliAction::self_test) return run_self_test();

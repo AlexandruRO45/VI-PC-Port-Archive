@@ -115,6 +115,7 @@ public:
                 ++shape_count_;
             } else {
                 ++more_shape_calls_;
+                ++more_shape_reasons_[reason];
             }
         }
         ReleaseSRWLockExclusive(&lock_);
@@ -131,7 +132,7 @@ public:
             ReleaseSRWLockExclusive(&lock_);
             return false;
         }
-        char line[1024];
+        char line[1534];
         int n = std::snprintf(line, sizeof(line), "x2w-d3d12 memory SRV refusals (slot 70): total %llu;",
                               static_cast<unsigned long long>(total_));
         for (int r = 0; r <= memory_srv_reason_count && n > 0 && n < static_cast<int>(sizeof(line)); ++r)
@@ -154,6 +155,14 @@ public:
                           static_cast<unsigned long long>(s.calls));
             emit(static_cast<const char*>(line));
         }
+        if (more_shape_calls_) {
+            n = std::snprintf(line, sizeof(line), "x2w-d3d12 memory SRV refusals past the shape table (slot 70):");
+            for (int r = 0; r < memory_srv_reason_count && n > 0 && n < static_cast<int>(sizeof(line)); ++r)
+                if (more_shape_reasons_[r])
+                    n += std::snprintf(line + n, sizeof(line) - n, " %s=%llu", memory_srv_reasons[r],
+                                       static_cast<unsigned long long>(more_shape_reasons_[r]));
+            emit(static_cast<const char*>(line));
+        }
         ReleaseSRWLockExclusive(&lock_);
         return true;
     }
@@ -166,6 +175,7 @@ private:
     }
     SRWLOCK lock_ = SRWLOCK_INIT;
     std::uint64_t reasons_[memory_srv_reason_count + 1] = {};
+    std::uint64_t more_shape_reasons_[memory_srv_reason_count] = {};
     std::uint64_t total_ = 0, reported_ = 0, more_shape_calls_ = 0;
     RefusedShape shapes_[max_shapes] = {};
     unsigned shape_count_ = 0;

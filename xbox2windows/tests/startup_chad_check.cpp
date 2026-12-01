@@ -184,12 +184,32 @@ int main(int argc, char** argv)
 
     // XDspActivate reports the documented failure and clears both outputs; the caller below gates its
     // first submit on activation success, so no submit happens and the sequence keeps its sentinel.
-    check(activate(0x11, 0x22, 0x33, 0x44) == hr_pointer, "XDspActivate(unwritable outputs) -> E_POINTER");
+    unsigned char params[64]{};
+    for (std::size_t i = 0; i < sizeof(params); ++i) params[i] = static_cast<unsigned char>(0xc0 + i);
     void* status_out = reinterpret_cast<void*>(0x1);
     void* stream_out = reinterpret_cast<void*>(0x2);
-    check(activate(0x11, 0x22, reinterpret_cast<u64>(&status_out), reinterpret_cast<u64>(&stream_out)) ==
+    const auto status_arg = reinterpret_cast<u64>(&status_out);
+    const auto stream_arg = reinterpret_cast<u64>(&stream_out);
+    check(activate(0x11, reinterpret_cast<u64>(params), status_arg, stream_arg) ==
               hr_no_device_resources && status_out == nullptr && stream_out == nullptr,
           "XDspActivate -> XDSP_E_NO_DEVICE_RESOURCES with both outputs cleared");
+    void* reserved = VirtualAlloc(nullptr, 0x1000, MEM_RESERVE, PAGE_NOACCESS);
+    check(reserved != nullptr, "VirtualAlloc MEM_RESERVE for activation parameters");
+    const auto reserved_arg = reinterpret_cast<u64>(reserved);
+    if (reserved) {
+        status_out = reinterpret_cast<void*>(0x1);
+        stream_out = reinterpret_cast<void*>(0x2);
+        check(activate(0x11, reserved_arg, status_arg, stream_arg) == hr_no_device_resources &&
+                  status_out == nullptr && stream_out == nullptr,
+              "XDspActivate(reserved params) refuses activation and clears both outputs");
+        VirtualFree(reserved, 0, MEM_RELEASE);
+    }
+    status_out = reinterpret_cast<void*>(0x1);
+    stream_out = reinterpret_cast<void*>(0x2);
+    check(activate(0x11, 0, status_arg, stream_arg) == hr_no_device_resources &&
+              status_out == nullptr && stream_out == nullptr,
+          "XDspActivate(null params) refuses activation and clears both outputs");
+    check(activate(0x11, 0x22, 0x33, 0x44) == hr_pointer, "XDspActivate(unwritable outputs) -> E_POINTER");
     check(activate(0x11, 0x22, 0, reinterpret_cast<u64>(&stream_out)) == hr_pointer,
           "XDspActivate(null status*) -> E_POINTER");
     check(activate(0x11, 0x22, reinterpret_cast<u64>(&status_out), 0) == hr_pointer,
@@ -238,6 +258,20 @@ int main(int argc, char** argv)
 
     if (!log_path.empty()) {
         const std::string log_text = read_file_bytes(log_path.c_str());
+        const auto activation_logged = [&](u64 address, const char* value) {
+            char prefix[80];
+            std::snprintf(prefix, sizeof(prefix), "x2w-audio XDspActivate rdx=0x%llx params=",
+                          static_cast<unsigned long long>(address));
+            return log_text.find(std::string(prefix) + value + "\r\n") != std::string::npos;
+        };
+        check(activation_logged(reinterpret_cast<u64>(params),
+                                "c0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedf"
+                                "e0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff"),
+              "XDspActivate logs all 64 sentinel parameter bytes");
+        if (reserved_arg) {
+            check(activation_logged(reserved_arg, "unreadable"), "XDspActivate logs reserved params as unreadable");
+        }
+        check(activation_logged(0, "unreadable"), "XDspActivate logs null params as unreadable");
         const char* connect_prefix =
             "x2w-audio XDspConnectWithMaximumStreamLimit memory=0x1000 bytes=0x60000 streams=30 r9=0x80 flag=1 handle_out=";
         std::size_t epointer_hits = 0;

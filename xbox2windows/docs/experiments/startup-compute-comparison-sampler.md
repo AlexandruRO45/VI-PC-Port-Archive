@@ -12,8 +12,10 @@ An `smpheap` line is still refused with `a sampler from the sampler heap`.
 - Only `tools/startup/gfx2hlsl.py` writes `smpc` for a compute program today (`image_sample_c_lz` and
   `image_sample_c` with a constant comparison sampler). Before this change the runtime refused that translation
   when it loaded the manifest, so such a request could not be dispatched.
-- The C++ compiler's publisher is unchanged. `format_compute_runtime_manifest` (`src/direct_compute_cache.cpp`)
-  returns no manifest for a comparison sampler, so `compile_dxil` publishes no compute `smpc` line.
+- The C++ compiler's publisher now writes the same lines. `format_compute_runtime_manifest`
+  (`src/direct_compute_cache.cpp`) publishes a `comparison_texture_srv` view like a plain texture view and a
+  comparison sampler as `smpc` (never `smpl`): see
+  [comparison texture SRVs in the compute runtime manifest](compute-comparison-texture-manifest.md).
 - The in-process route (`X2W_NATIVE_SHADERS`, `translate_compute_natively`) is unchanged. It reads no manifest
   lines and refuses every sampler, and every view that is not a raw buffer, before it reaches one.
 
@@ -84,7 +86,8 @@ AssertionError: smpc LESS: x2w-draw compute e9f1d94c2215f572 Dispatch(3, 2, 2) r
 
 - A bilinear comparison filter, a border address mode, a 2D array and the other six functions. The fixture runs
   point, clamp, LESS and GREATER on a 2D texture with one mip.
-- A comparison sampler on the in-process route or from the C++ compiler's publisher. Both still stop before the
-  manifest reader, as listed above.
+- A comparison sampler on the in-process route. The C++ compiler's publisher now writes `smpc` lines and
+  `comparison_texture_srv` views: see
+  [comparison texture SRVs in the compute runtime manifest](compute-comparison-texture-manifest.md).
 - Console behaviour. The comparison is the desktop sampler's. The function mapping is the draw path's
   (`decode_sampler` in `src/startup_stubs/translated_sampler_bindings.h`).

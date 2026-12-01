@@ -211,6 +211,20 @@ bool copy_source_authoritative(Wrapper* self, const CopyEndpoint& from, u64 offs
     return placed.alias || list_copied_gpu_range(self, from.resource, offset, bytes);
 }
 
+// X2W_D3D12_TITLE_COPY_SNAPSHOT=1: a buffer source with no desktop copy the list can refresh is read from its
+// title memory at record time into the snapshot pool, for copies of up to 64 KiB (constant updates). Bytes a GPU
+// wrote into the source are not in title memory and are not seen.
+bool title_copy_snapshot(Wrapper* self, const CopyEndpoint& from, u64 offset, u64 bytes, ID3D12Resource** ring,
+                         u64* ring_offset)
+{
+    static const bool enabled = x2w_local::env_on("X2W_D3D12_TITLE_COPY_SNAPSHOT");
+    if (!enabled || !from.wrapper || !from.wrapper->own().title_memory || bytes > (u64{64} << 10)) return false;
+    if (from.resource->GetDesc().Dimension != D3D12_RESOURCE_DIMENSION_BUFFER) return false;
+    const u64 address = reinterpret_cast<u64>(from.wrapper->own().title_memory) + offset;
+    return readable_window(address, static_cast<std::size_t>(bytes)) >= bytes &&
+        ring_copy(self, address, static_cast<std::size_t>(bytes), ring_offset, ring, true) && *ring;
+}
+
 // List slot 15, CopyBufferRegion(destination, destination offset, source, source offset, bytes).
 void __stdcall list_copy_buffer_region(Wrapper* self, u64 destination, u64 destination_offset, u64 source, u64 source_offset,
                                        u64 bytes)
@@ -229,19 +243,27 @@ void __stdcall list_copy_buffer_region(Wrapper* self, u64 destination, u64 desti
     if (refusal == x2w_startup::CopyRefusal::none) refusal = check_endpoint_roles(to, from);
     const bool authoritative = refusal == x2w_startup::CopyRefusal::none && indirect_copy_ranges() &&
         copy_source_authoritative(self, from, source_offset, bytes);
-    if (refusal == x2w_startup::CopyRefusal::none && !authoritative && !sync_title_source(self, from))
+    ID3D12Resource* snapshot = nullptr;
+    u64 snapshot_offset = 0;
+    if (refusal == x2w_startup::CopyRefusal::none && !authoritative && !sync_title_source(self, from) &&
+        !title_copy_snapshot(self, from, source_offset, bytes, &snapshot, &snapshot_offset))
         refusal = x2w_startup::CopyRefusal::title_backed_source;
     if (refusal != x2w_startup::CopyRefusal::none) return refuse_copy("CopyBufferRegion", refusal);
-    require_copy_state(self, from.resource, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    if (snapshot) {
+        static LONG snapshot_copies = 0;
+        if (InterlockedIncrement(&snapshot_copies) <= 10)
+            log("x2w-render CopyBufferRegion used a title snapshot (%llu bytes)", bytes);
+    }
+    if (!snapshot) require_copy_state(self, from.resource, D3D12_RESOURCE_STATE_COPY_SOURCE);
     require_copy_state(self, to.resource, D3D12_RESOURCE_STATE_COPY_DEST);
-    static_cast<ID3D12GraphicsCommandList*>(self->own().real)
-        ->CopyBufferRegion(to.resource, destination_offset, from.resource, source_offset, bytes);
+    static_cast<ID3D12GraphicsCommandList*>(self->own().real)->CopyBufferRegion(
+        to.resource, destination_offset, snapshot ? snapshot : from.resource, snapshot ? snapshot_offset : source_offset, bytes);
     trace_compute_output_use(self, OutputUse::copy_read_recorded, "copy-read-recorded", from.wrapper, 0, source_offset, bytes);
     trace_compute_output_use(self, OutputUse::copy_write_recorded, "copy-write-recorded", to.wrapper, 0, destination_offset, bytes);
     if (mesh_xmem_tracking()) {
         D3D12_HEAP_TYPE source_heap;
         const bool upload = fixed_heap(from.resource, source_heap) && source_heap == D3D12_HEAP_TYPE_UPLOAD;
-        const bool srv_word = mesh_xmem_handoff() && bytes == sizeof(UINT) && upload;
+        const bool srv_word = mesh_xmem_handoff() && bytes == sizeof(UINT) && (upload || snapshot);
         auto* list = static_cast<ID3D12GraphicsCommandList*>(self->own().real);
         D3D12_HEAP_PROPERTIES source_properties{};
         const bool mesh_record = mesh_xmem_indirect() && bytes == sizeof(D3D12_DISPATCH_MESH_ARGUMENTS) &&
@@ -252,8 +274,11 @@ void __stdcall list_copy_buffer_region(Wrapper* self, u64 destination, u64 desti
         const char* source_kind = upload ? "upload" : mesh_record ? "default-uav" :
             (from_desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) ? "uav-capable-buffer" : "buffer";
         note_mesh_xmem_write(self, to.wrapper, destination_offset, bytes, 15, source_kind,
-                             srv_word || mesh_record ? from.resource : nullptr, source_offset);
+                             srv_word || mesh_record ? (snapshot ? snapshot : from.resource) : nullptr,
+                             snapshot ? snapshot_offset : source_offset);
     }
+    if (to.wrapper) diag_placed_copy(to.resource);
+    if (to.wrapper && indirect_cross_list_copy()) indirect_copy_tracker().record(self, to.resource, destination_offset, bytes);
     note_linear_gpu_write(self, to);
     if (indirect_copy_ranges()) {
         const auto* info = to.wrapper ? resource_info(to.wrapper) : nullptr;
@@ -282,6 +307,8 @@ void __stdcall list_copy_resource(Wrapper* self, u64 destination, u64 source)
     retire_hold(self, to.wrapper);
     retire_hold(self, from.wrapper);
     if (to_desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER) {
+        if (to.wrapper) diag_placed_copy(to.resource);
+        if (to.wrapper && indirect_cross_list_copy()) indirect_copy_tracker().record(self, to.resource, 0, to_desc.Width);
         note_mesh_xmem_write(self, to.wrapper, 0, to_desc.Width, 17, "buffer");
         note_copy_gpu_range(self, to.resource, 0, to_desc.Width, false);
         note_linear_gpu_write(self, to);

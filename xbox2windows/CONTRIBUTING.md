@@ -65,6 +65,12 @@ Use the records directory of the preset that produced the JUnit file, for exampl
 2 if that directory does not exist, and warns on stderr if none of its records
 was written during the JUnit run, since no record-mode or shader form then counts.
 
+For `gfx1013` and `gfx1030`, the chart counts only the passing fixtures of
+`tools/pixel_aot.py` and the direct-compute path (the `pixel_aot_*` and
+`compute_store_aot_*` tests), because only those fixtures write records. An
+`unobserved` gfx form is one that those fixtures have not covered. It does not
+mean that no translator in the repository lowers it.
+
 Use original source, synthetic inputs or a public sample with its revision and license. Store local inputs in `game-files/` and generated output in `out/`. Keep game files, distribution links, SDK redistributables and dumps out of issues, PRs and Git. Remove personal paths and credentials from logs.
 
 State what the test measured and which behavior remains a hypothesis. For example, a BVH report can identify the first differing ray and give the CPU, shader and DXR hit distances. If several primitives coincide, describe which IDs are valid. Claims about the inspected build should identify their source. A passing fixture supports the behavior under test; full-game startup requires its own execution evidence.

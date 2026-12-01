@@ -153,6 +153,7 @@ mod persistent_lanes;
 mod persistent_resources;
 mod pixel_quad;
 mod ps09_classify;
+mod quad_forms;
 mod quad_sad;
 #[cfg(test)]
 #[path = "tests/hlsl/raw_idxen.rs"]
@@ -167,11 +168,13 @@ mod scalar_bits;
 mod scalar_values;
 pub mod structured_cfg;
 mod subsurface_setup;
+mod uniform_control_flow;
 mod uniform_texel;
 mod wave_alloc;
 #[cfg(test)]
 #[path = "tests/hlsl/wide_atomic_test.rs"]
 mod wide_atomic_test;
+pub(crate) use crate::loop_guard;
 use params::Param;
 pub(crate) use params::{flat_registers, half_inputs};
 mod fspx_wave;
@@ -395,6 +398,8 @@ struct Emitter<'a> {
     /// whether a store noted one in the bitmap.
     heap_slot_regs: BTreeSet<u16>,
     heap_writes_used: bool,
+    /// An image view taken from the heap noted its slot in the bitmap's read half.
+    heap_reads_used: bool,
     /// Compute sampler heap base SGPR (FSSM user-data class 6).
     sampler_heap_base: Option<u8>,
     /// Sampler slots read from that heap: bound from SamplerDescriptorHeap in main.
@@ -483,6 +488,8 @@ struct Emitter<'a> {
     /// Each host thread runs two lanes of a console wave64 (see `paired_wave64`).
     paired: bool,
     wave32_compare_masks: bool,
+    exec_hi_read: bool,
+    vcc_hi_read: bool,
     /// Emit per-instruction `// 0xXXXX <mnemonic>` comments. Enabled for small shaders
     /// (<= 1500 insns) or when `TB_ISA_COMMENTS` is set; omitted on large shaders so
     /// HLSL size stays compact for DXC.
@@ -547,6 +554,12 @@ struct Emitter<'a> {
     pixel_wave: bool,
     /// Entry WQM proven to dominate converged nonheap pixel axis swaps.
     straight_pixel_quad: Option<usize>,
+    /// A pixel program lowered per quad whose guards test a count over the
+    /// quad: EXEC starts as the pixel's coverage, and whole-quad mode turns the
+    /// helper pixels on, so the program's own count of them is the console's.
+    /// Every first-lane read of such a program was proved to read a value all
+    /// lanes share, so each pixel reads its own.
+    quad_coverage: bool,
     dispatched: bool,
     /// Mixed-lane Wave32 with whole-wave dispatch proven (`wave_loops::uniform_dispatch`):
     /// the host wave is the guest's and every branch is a decision of the whole wave,
@@ -621,6 +634,19 @@ enum HeapView {
 }
 
 impl HeapView {
+    /// A texture or image view, as opposed to a buffer or constants.
+    fn is_image(self) -> bool {
+        !matches!(
+            self,
+            HeapView::Raw
+                | HeapView::RawRw
+                | HeapView::Constants
+                | HeapView::Typed
+                | HeapView::TypedUint
+                | HeapView::TypedRw
+        )
+    }
+
     fn hlsl(self) -> &'static str {
         match self {
             HeapView::Raw => "ByteAddressBuffer",
@@ -754,6 +780,61 @@ fn heap_image_atomic(mnemonic: &str) -> bool {
     )
 }
 
+/// Sum the byte sizes of all `groupshared` declarations in `hlsl`, returning `None`
+/// if any declaration has a type or array bound that cannot be sized statically.
+pub(in crate::hlsl) fn groupshared_bytes(hlsl: &str) -> Option<usize> {
+    let mut defines: HashMap<&str, usize> = HashMap::new();
+    for line in hlsl.lines() {
+        if let Some(rest) = line.trim().strip_prefix("#define ")
+            && let Some((name, val)) = rest.split_once(' ')
+            && let Ok(n) = val.trim().trim_end_matches(['u', 'U']).parse::<usize>()
+        {
+            defines.insert(name.trim(), n);
+        }
+    }
+    let parse_dim = |expr: &str| -> Option<usize> {
+        let e = expr.trim();
+        if let Ok(n) = e.trim_end_matches(['u', 'U']).parse::<usize>() {
+            return Some(n);
+        }
+        if let Some(&n) = defines.get(e) {
+            return Some(n);
+        }
+        if let Some((lhs, rhs)) = e.split_once('/') {
+            let l =
+                defines.get(lhs.trim()).copied().or_else(|| lhs.trim().trim_end_matches(['u', 'U']).parse().ok())?;
+            let r = rhs.trim().trim_end_matches(['u', 'U']).parse::<usize>().ok()?;
+            return (r != 0).then(|| l / r);
+        }
+        None
+    };
+    let mut bytes = 0usize;
+    for decl in hlsl.lines().filter_map(|line| line.trim().strip_prefix("groupshared ")) {
+        let (ty, variables) = decl.split_once(' ')?;
+        let (elem_bytes, lanes) = if ty == "uint64_t" {
+            (8usize, 1usize)
+        } else {
+            let scalar = ty.trim_end_matches(|c: char| c.is_ascii_digit());
+            if !matches!(scalar, "uint" | "int" | "float") {
+                return None;
+            }
+            let lanes = match &ty[scalar.len()..] {
+                "" => 1usize,
+                n => n.parse().ok()?,
+            };
+            (4usize, lanes)
+        };
+        for variable in variables.split_once(';')?.0.split(',') {
+            let mut size = elem_bytes.checked_mul(lanes)?;
+            for dim in variable.split('[').skip(1) {
+                size = size.checked_mul(parse_dim(dim.split_once(']')?.0)?)?;
+            }
+            bytes = bytes.checked_add(size)?;
+        }
+    }
+    Some(bytes)
+}
+
 /// Distance between the names of resources that share a register in different spaces.
 const SPACE_ALIAS: u32 = 1 << 16;
 /// Synthetic opcode of the wave-reduction instruction produced by `lower_wave_reductions`.
@@ -805,3 +886,10 @@ mod float64_arith_tests;
 #[cfg(test)]
 #[path = "tests/hlsl/rdna2_mem_gaps.rs"]
 mod rdna2_mem_gap_tests;
+
+#[cfg(test)]
+#[path = "tests/hlsl/codegen_opt.rs"]
+mod codegen_opt_tests;
+#[cfg(test)]
+#[path = "tests/loop_guard.rs"]
+mod loop_guard_tests;

@@ -63,10 +63,30 @@ def _desktop_dxbc(stage: int, marker_byte: int = 0) -> bytes:
     return b"DXBC" + bytes(16) + struct.pack("<IIII", 1, 36 + len(part), 1, 36) + part
 
 
-def _write_request(cache_dir: Path, *, with_pixel: bool = True) -> int:
+def _root_blob(constants=((0, 0, 2),), table=False, flags=0, constant_visibility=0, cbv_table=None) -> bytes:
+    """A DXBC root signature with constants and optional SRV and CBV tables."""
+    params = [(1, c[3] if len(c) > 3 else constant_visibility, struct.pack("<3I", *c[:3])) for c in constants]
+    if table:
+        params.append((0, 0, struct.pack("<2I", 1, 0) + struct.pack("<5I", 0, 4, 0, 1, 0)))
+    if cbv_table is not None:
+        params.append((0, cbv_table, struct.pack("<2I", 1, 0) + struct.pack("<5I", 2, 1, 0, 0, 0)))
+    header = 24
+    table_at = header
+    body_at = table_at + 12 * len(params)
+    entries, bodies = b"", b""
+    for kind, visibility, payload in params:
+        if kind == 0:  # the range follows the table header inside the same body
+            payload = struct.pack("<2I", 1, body_at + len(bodies) + 8) + payload[8:]
+        entries += struct.pack("<3I", kind, visibility, body_at + len(bodies))
+        bodies += payload
+    rts0 = struct.pack("<6I", 1, len(params), table_at, 0, body_at + len(bodies), flags) + entries + bodies
+    part = b"RTS0" + struct.pack("<I", len(rts0)) + rts0
+    return b"DXBC" + bytes(16) + struct.pack("<IIII", 1, 36 + len(part), 1, 36) + part
+
+
+def _write_request(cache_dir: Path, *, with_pixel: bool = True, root: bytes = b"DXBC" + bytes(28)) -> int:
     ms = _source_envelope(13)
     ps = _source_envelope(0) if with_pixel else b""
-    root = b"DXBC" + bytes(28)
     stream = bytes(32)
     key = mesh86_cache.request_key(ms, ps, root, stream)
     stem = cache_dir / f"req_{key:016x}"
@@ -183,6 +203,126 @@ class Mesh86CacheCliTests(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertEqual(proc.stderr, "")
             self.assertIn(f"{key:016x}: MS", proc.stdout)
+
+    def test_heap_buffer_window(self):
+        def bindings(*rows):
+            return ("; Resource Bindings:\n;\n; Name Type Format Dim ID HLSL Bind Count\n; ----------\n"
+                    + "".join(f"; {row}\n" for row in rows) + ";\n")
+
+        entry = "Entry cbuffer NA NA CB0 cb0 1"
+        mesh = (bindings() + "define void @mesh() {\n"
+                "  call void @dx.op.emitIndices(i32 169, i32 0, i32 0, i32 1, i32 2)\n  ret void\n}\n")
+
+        def read(handle, index, sampler="false", kind=10, props=1033):
+            # One heap read: handle %h, annotation %h+1, BufferLoad %h+2. props 1033 is 4 x F32, 1029 4 x U32.
+            return (
+                f"  %{handle} = call %dx.types.Handle @dx.op.createHandleFromHeap(i32 218, i32 {index}, i1 {sampler}, "
+                "i1 false)  ; CreateHandleFromHeap(index,samplerHeap,nonUniformIndex)\n"
+                f"  %{handle + 1} = call %dx.types.Handle @dx.op.annotateHandle(i32 216, %dx.types.Handle %{handle}, "
+                f"%dx.types.ResourceProperties {{ i32 {kind}, i32 {props} }})  ; AnnotateHandle(res,props)  "
+                f"resource: {'TypedBuffer<4xF32>' if kind == 10 else 'RWTypedBuffer<4xF32>'}\n"
+                f"  %{handle + 2} = call %dx.types.ResRet.f32 @dx.op.bufferLoad.f32(i32 68, "
+                f"%dx.types.Handle %{handle + 1}, i32 0, i32 undef)\n"
+            )
+
+        def pixel(index_lines, index, rows=(entry,), **kwargs):
+            return (bindings(*rows) + "define void @main() {\n" + index_lines + read(7, index, **kwargs)
+                    + "  ret void\n}\n")
+
+        clamped = ("  %5 = call i32 @dx.op.binary.i32(i32 40, i32 %4, i32 1)  ; UMin(a,b)\n"
+                   "  %6 = add i32 %5, 4\n")
+        mixed = (bindings(entry) + "define void @main() {\n" + read(7, "4") + read(10, "5", props=1029)
+                 + "  ret void\n}\n")
+        wide = _root_blob(table=True)
+        cases = (
+            ("clamped", pixel(clamped, "%6"), (4, 2), None, "f32"),
+            ("constant", pixel("", "5"), (5, 1), None, "f32"),
+            ("uint", pixel("", "4", props=1029), (4, 1), None, "u32"),
+            ("no cbuffer", pixel("", "4", rows=()), (4, 1), None, "f32"),
+            ("unused table", pixel("", "4"), (4, 1), None, "f32", wide),
+            ("outside", pixel(clamped, "%6"), (4, 1), "leaves the window 4+1", None),
+            ("unbounded", pixel("  %6 = add i32 %4, 4\n", "%6"), (4, 2), "neither a constant", None),
+            ("sampler", pixel("", "4", sampler="true"), (4, 1), "sampler-heap", None),
+            ("uav", pixel("", "4", kind=4106), (4, 1), "typed buffer SRV", None),
+            ("half", pixel("", "4", props=1032), (4, 1), "32-bit float, uint or int", None),
+            ("mixed", mixed, (4, 2), "mix read types", None),
+            ("limit", pixel("", "4"), (0, 65), "runtime limits", None),
+            ("other cbuffer", pixel("", "4", rows=("Other cbuffer NA NA CB0 cb1 1",)), (4, 1),
+             "outside the root constants", None),
+            ("table texture", pixel("", "4", rows=(entry, "t texture f32 buf T0 t0,space1 1")), (4, 1),
+             "outside the root constants", None, wide),
+            # D3D12 lets disjoint visibilities share b0: with mesh-only constants, the pixel stage's cb0 is the
+            # pixel-only CBV table, which the runtime leaves unset.
+            ("split visibility", pixel("", "4"), (4, 1), "outside the root constants", None,
+             _root_blob(constants=((0, 0, 2, 7),), cbv_table=5)),
+            ("pixel constants", pixel("", "4"), (4, 1), None, "f32", _root_blob(constants=((0, 0, 2, 5),), cbv_table=7)),
+        )
+        for name, dump, window, refusal, read_type, *request_root in cases:
+            with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                cache = root / "cache"
+                cache.mkdir()
+                key = _write_request(cache, with_pixel=True, root=request_root[0] if request_root else _root_blob())
+                ms_cso, ps_cso = root / "desktop.ms.cso", root / "desktop.ps.cso"
+                ms_cso.write_bytes(_desktop_dxbc(13))
+                ps_cso.write_bytes(_desktop_dxbc(0))
+                fake_dxc = _make_fake_dxc(
+                    root, "fake_dxc",
+                    "import sys\n"
+                    "target = sys.argv[-1]\n"
+                    f"print({mesh!r} if target.endswith('ms') else {dump!r})\n",
+                )
+                argv = [str(cache), f"{key:016x}", "--mesh", str(ms_cso), "--pixel", str(ps_cso),
+                        "--heap-buffer", str(window[0]), str(window[1]), "--dxc", str(fake_dxc)]
+                rc, _, stderr = _run_cli(argv)
+                ready = cache / f"{key:016x}.mesh86.txt"
+                if refusal:
+                    self.assertEqual(rc, 1)
+                    self.assertIn(refusal, stderr)
+                    self.assertFalse(ready.exists())
+                else:
+                    self.assertEqual(rc, 0, stderr)
+                    marker = ready.read_text(encoding="ascii")
+                    self.assertTrue(marker.startswith("x2w-mesh86 3 "), marker)
+                    self.assertTrue(marker.endswith(f" heap-buffer {window[0]} {window[1]} {read_type} constants-only\n"),
+                                    marker)
+                # --heap-buffer and --dxc go together, and both require --mesh.
+                for partial in (argv[:-2], argv[:6] + argv[-2:], [str(cache), f"{key:016x}", "--heap-buffer", "4", "2"]):
+                    rc, _, stderr = _run_cli(partial)
+                    self.assertEqual(rc, 1)
+                    self.assertNotIn("Traceback", stderr)
+
+    def test_root_constants_proof(self):
+        header = "; Resource Bindings:\n;\n; Name Type Format Dim ID HLSL Bind Count\n; ----------\n"
+        constants = "; Entry cbuffer NA NA CB0 cb0 1\n"
+        table_read = "; Table texture f32 buf T0 t0,space1 1\n"
+        heap_read = ("  %1 = call %dx.types.Handle @dx.op.createHandleFromHeap("
+                     "i32 218, i32 2, i1 true, i1 false)\n")
+        for name, flags, visibility, bindings, instructions, refusal in (
+            ("unused table", 0, 0, constants, "", None),
+            ("table read", 0, 0, constants + table_read, "", "outside the root constants"),
+            ("heap read", 0, 0, constants, heap_read, "excludes resource and sampler heap reads"),
+            ("heap root", 0x400, 0, constants, "", "without direct heap indexing"),
+            ("mesh-only constants used in pixel", 0, 7, constants, "", "outside the root constants"),
+        ):
+            with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
+                work = Path(tmp)
+                key = _write_request(work, root=_root_blob(table=True, flags=flags, constant_visibility=visibility))
+                ms, ps = work / "mesh.cso", work / "pixel.cso"
+                ms.write_bytes(_desktop_dxbc(13))
+                ps.write_bytes(_desktop_dxbc(0))
+                dump = header + bindings + ";\ndefine void @main() {\n" + instructions + "  ret void\n}\n"
+                dxc = _make_fake_dxc(work, "fake_dxc", f"print({dump!r})\n")
+                rc, _, stderr = _run_cli([str(work), f"{key:016x}", "--mesh", str(ms), "--pixel", str(ps),
+                                          "--prove-root-constants", str(dxc)])
+                marker = work / f"{key:016x}.mesh86.txt"
+                if refusal:
+                    self.assertEqual(rc, 1)
+                    self.assertIn(refusal, stderr)
+                    self.assertFalse(marker.exists())
+                else:
+                    self.assertEqual(rc, 0, stderr)
+                    self.assertTrue(marker.read_text().startswith("x2w-mesh86 4 "))
 
     def test_key_range_and_argparse_guards(self):
         with tempfile.TemporaryDirectory() as tmp:

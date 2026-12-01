@@ -495,7 +495,39 @@ impl Recording {
         true
     }
 
+    /// `TUXBOX_GPU_TIMING`: open a timed call on the active native list.
+    pub(super) fn timer_begin(&mut self) -> Option<u32> {
+        if !crate::gpu_timing::enabled() || self.error.is_err() {
+            return None;
+        }
+        if self.gpu_timer.is_none() {
+            if !matches!(self.list_type, D3D12_COMMAND_LIST_TYPE_DIRECT | D3D12_COMMAND_LIST_TYPE_COMPUTE) {
+                return None;
+            }
+            self.gpu_timer = crate::gpu_timing::ListTimer::new(&self.active.native).ok();
+        }
+        let pipeline = match &self.bindings.pipeline {
+            Some(compute_bindings::Pipeline::Regular(pso, ..)) => pso.as_raw().addr(),
+            Some(compute_bindings::Pipeline::Ray(object)) => object.as_raw().addr(),
+            None => 0,
+        };
+        let label = self.bindings.trace_name.as_ref();
+        self.gpu_timer.as_mut()?.begin(&self.active.native, label, pipeline)
+    }
+
+    pub(super) fn timer_end(&self, index: Option<u32>) {
+        if let (Some(index), Some(timer)) = (index, &self.gpu_timer) {
+            timer.end(&self.active.native, index);
+        }
+    }
+
     pub(super) fn compute_dispatch(&mut self, list: &List, dispatch: impl FnOnce(&ID3D12GraphicsCommandList)) {
+        let timed = self.timer_begin();
+        self.compute_dispatch_untimed(list, dispatch);
+        self.timer_end(timed);
+    }
+
+    fn compute_dispatch_untimed(&mut self, list: &List, dispatch: impl FnOnce(&ID3D12GraphicsCommandList)) {
         self.record_unknown_write();
         let null_usage = self.bindings.null_usage.clone();
         let native = self.active.native.clone();
@@ -548,6 +580,7 @@ impl Recording {
                 self.resource_heap.as_ref(),
                 &mut self.sampled_heaps,
                 &mut self.read_heaps,
+                &mut self.fed_heaps,
                 &mut self.heap_writes,
                 &self.resources,
                 scene,
@@ -585,8 +618,12 @@ impl Recording {
         }
         let result = self.inline_scenes(list).map(|(vas, geometry)| {
             let Some(root) = self.bindings.scene_root() else { return };
+            let console = root
+                .bvh
+                .as_ref()
+                .and_then(|_| self.bindings.console_scenes(list, root, self.descriptor_arena.as_ref()));
             // SAFETY: the active list is open, as `dispatch_scene` requires.
-            unsafe { self.bindings.dispatch_scene(&self.active.native, root, &vas, geometry, dispatch) };
+            unsafe { self.bindings.dispatch_scene(&self.active.native, root, &vas, geometry, console, dispatch) };
             crate::diagnostics::log_once(&root.program.first_dispatch, || {
                 format!(
                     "recorded inline compute shader {} dispatch with scene GPU VA {:#x}",
@@ -634,6 +671,12 @@ impl Recording {
         if self.bindings.skip_draws {
             return;
         }
+        let timed = self.timer_begin();
+        self.draw_untimed(list, rasterizes, draw);
+        self.timer_end(timed);
+    }
+
+    fn draw_untimed(&mut self, list: &List, rasterizes: bool, draw: impl FnOnce(&ID3D12GraphicsCommandList)) {
         // Unlike a dispatch or a copy, a draw is not taken as a writer of
         // indirect arguments: a barrier before each indirect draw would end
         // the host's render pass every time.
@@ -727,6 +770,7 @@ impl Recording {
                 self.resource_heap.as_ref(),
                 &mut self.sampled_heaps,
                 &mut self.read_heaps,
+                &mut self.fed_heaps,
                 &mut self.heap_writes,
                 &self.resources,
                 None,

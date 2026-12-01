@@ -30,6 +30,8 @@ int main(int argc, char** argv)
     const bool use_magenta = argc >= 2 && std::strcmp(argv[1], "auto-magenta") == 0;
     const bool automatic = use_magenta || (argc >= 2 && std::strcmp(argv[1], "auto") == 0);
     const bool barriers = argc >= 2 && std::strcmp(argv[1], "barriers") == 0;
+    const bool colour_readback = argc >= 2 && std::strcmp(argv[1], "colour-readback") == 0;
+    const bool colour_log = colour_readback || (argc >= 2 && std::strcmp(argv[1], "colour") == 0);
     const bool hardware = argc == 3 && std::strcmp(argv[2], "hardware") == 0;
     ComPtr<ID3D12Debug> debug;
     if (SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&debug)))) debug->EnableDebugLayer();
@@ -66,8 +68,8 @@ int main(int argc, char** argv)
         !ok(call(device, 73, arg(list_desc), arg(allocator), 0, arg(&__uuidof(ID3D12GraphicsCommandList)), arg(&list))) ||
         !ok(call(device, 36, 0, 0, arg(&__uuidof(ID3D12Fence)), arg(&fence)))) return 5;
     const D3D12_HEAP_PROPERTIES properties{D3D12_HEAP_TYPE_DEFAULT};
-    constexpr auto format = DXGI_FORMAT_R8G8B8A8_UNORM;
-    const D3D12_RESOURCE_DESC desc{D3D12_RESOURCE_DIMENSION_TEXTURE2D, 0, 16, 16, 1, 1, format, {1, 0},
+    const auto format = colour_log && !colour_readback ? DXGI_FORMAT_B8G8R8A8_UNORM : DXGI_FORMAT_R8G8B8A8_UNORM;
+    const D3D12_RESOURCE_DESC desc{D3D12_RESOURCE_DIMENSION_TEXTURE2D, 0, 16, colour_log ? 12u : 16u, 1, 1, format, {1, 0},
                                    D3D12_TEXTURE_LAYOUT_UNKNOWN, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET};
     using Create = HRESULT (WINAPI*)(void*, const D3D12_HEAP_PROPERTIES*, D3D12_HEAP_FLAGS, const D3D12_RESOURCE_DESC*,
                                      D3D12_RESOURCE_STATES, const D3D12_CLEAR_VALUE*, REFIID, void**);
@@ -129,6 +131,16 @@ int main(int argc, char** argv)
         void* lists[]{list};
         call(queue, 10, 1, arg(lists));
         if (!finish()) return 17;
+    } else if (colour_log) {
+        // Clear to uniform colours so this checks the sampled RGBA and the sample present number.
+        constexpr float transparent[]{0, 0, 0, 0}, black[]{0, 0, 0, 1};
+        const unsigned interval = colour_readback ? 60 : 1;
+        for (const float* colour : {transparent, transparent, black, black, red, red, transparent}) {
+            if (!emit(colour)) return 18;
+            for (unsigned i = 0; i < interval; ++i)
+                if (!present()) return 18;
+        }
+        if (!present()) return 18; // publish the last asynchronous signature
     } else if (!emit(automatic ? chosen : blue) || !present()) {
         return 8; // discover the title's present surface
     } else if (automatic) {

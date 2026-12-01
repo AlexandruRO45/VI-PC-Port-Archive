@@ -42,7 +42,10 @@ const char* bind_mesh57_buffers(Wrapper* self, Pass& pass, ID3D12GraphicsCommand
             std::memcpy(words, reinterpret_cast<const void*>(entry), sizeof(words));
             if (words[0] == view_token_magic) {
                 ViewRecord record{};
-                if (!token_view(words, record) || record.slot != 18) return "MS descriptor table slot is not an SRV";
+                if (!token_view(words, record) || (record.slot != 18 && record.slot != 17))
+                    return "MS descriptor table slot is not an SRV or CBV";
+                if (record.slot == 17 && record.desc_bytes < 12)
+                    return "MS descriptor table CBV lacks its buffer location and size";
             } else if (words[3] != 0x31016fac || (words[1] & 0xffff0000)) {
                 return "unsupported MS native byte buffer descriptor";
             }
@@ -218,16 +221,199 @@ extern "C" __declspec(dllexport) void x2w_d3d12_mesh57_profile_stats(LONG* looku
     if (opens) *opens = mesh57_profile_opens;
 }
 
+enum class Mesh57Outcome {
+    disabled, ps_absent, unsupported_stage_or_descriptor, missing_creation_root_or_state,
+    profile_absent, profile_open_failed, profile_header, profile_pixel_entry, profile_version,
+    profile_constants, profile_root_mapping, profile_view_count, profile_view_entries,
+    profile_view_mapping, profile_heap_mapping, profile_input_length, profile_input_content,
+    profile_trailing_bytes, profile_attachment_state, profile_creation_root, profile_exception,
+    lowering_reached, lowering_refused, pipeline_refused, ready, count
+};
+
+volatile LONG64 mesh57_outcomes[static_cast<int>(Mesh57Outcome::count)];
+
+void note_mesh57_outcome(Mesh57Outcome outcome)
+{
+    InterlockedIncrement64(&mesh57_outcomes[static_cast<int>(outcome)]);
+}
+
+void mesh57_outcome_line(char (&line)[1536])
+{
+    static constexpr const char* names[]{
+        "disabled", "ps_absent", "unsupported_stage_or_descriptor", "missing_creation_root_or_state",
+        "profile_absent", "profile_open_failed", "profile_rejected_header", "profile_rejected_pixel_entry",
+        "profile_rejected_version", "profile_rejected_constants", "profile_rejected_root_mapping",
+        "profile_rejected_view_count", "profile_rejected_view_entries", "profile_rejected_view_mapping",
+        "profile_rejected_heap_mapping", "profile_rejected_input_length", "profile_rejected_input_content",
+        "profile_rejected_trailing_bytes", "profile_rejected_attachment_state", "profile_rejected_creation_root",
+        "profile_rejected_exception", "lowering_reached", "lowering_refused", "pipeline_refused", "ready"
+    };
+    static_assert(std::size(names) == std::size(mesh57_outcomes));
+    constexpr char prefix[] = "x2w-render native slot57 preparation:";
+    std::memcpy(line, prefix, sizeof(prefix));
+    int used = sizeof(prefix) - 1;
+    for (int i = 0; i < static_cast<int>(Mesh57Outcome::count); ++i) {
+        const auto count = InterlockedCompareExchange64(&mesh57_outcomes[i], 0, 0);
+        const int remaining = static_cast<int>(sizeof(line)) - used;
+        const int n = std::snprintf(line + used, remaining, " %s %lld", names[i], static_cast<long long>(count));
+        if (n < 0 || n >= remaining)
+            return;
+        used += n;
+    }
+}
+
+// The native mesh frontend refuses one fixed R1 group-index exchange shape. Do not hide any
+// other translation refusal behind the publisher's pair. The refusal carries a code so a
+// reworded message cannot silently disable the fallback.
+bool is_mesh57_group_index_refusal(const x2w::UnsupportedComputeShader& error)
+{
+    return error.code && std::strcmp(error.code, "mesh57_group_index") == 0;
+}
+
+// The published pair is legacy input, so it needs its own opt-in. A default native-only
+// run must keep the native refusal even when a pair is present on disk.
+bool allow_published_mesh57_pair()
+{
+    return x2w_local::env_on("X2W_ALLOW_PUBLISHED_MESH57_PAIR");
+}
+
+// Version 4 is the publisher's slot 57 mesh manifest: stage ms, and every buffer SRV line
+// carries the accessed byte span. The reads keep the translated register order and the table's
+// own descriptor offset, instead of assuming the profile's view-entry order.
+bool read_published_mesh57_manifest(u64 key, const D3D12_ROOT_SIGNATURE_DESC1& root,
+                                    const std::vector<x2w_startup::Mesh57ViewEntry>& views,
+                                    unsigned constant_parameter, unsigned constant_count,
+                                    std::vector<x2w_startup::Mesh57BufferRead>& reads,
+                                    std::string& why)
+{
+    wchar_t path[MAX_PATH];
+    std::string text;
+    reads.clear();
+    if (!cache_path(path, L"", key, L".ms57.txt") || !read_text(path, text)) {
+        why = "published MS57 manifest is absent";
+        return false;
+    }
+    bool header = false, stage = false, ud = false;
+    unsigned ud_count = 0;
+    std::vector<bool> ud_ok;
+    for (std::size_t at = 0; at < text.size();) {
+        std::size_t end = text.find('\n', at);
+        if (end == std::string::npos) end = text.size();
+        std::string line = text.substr(at, end - at);
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        at = end + 1;
+        if (line.empty()) continue;
+        if (line == "x2w-manifest 4") {
+            if (header) {
+                why = "published MS57 manifest repeats its header";
+                return false;
+            }
+            header = true;
+        } else if (line == "stage ms") {
+            stage = true;
+        } else if (line.compare(0, 3, "ud ") == 0) {
+            unsigned count = 0;
+            int used = 0;
+            if (ud || std::sscanf(line.c_str(), "ud %u%n", &count, &used) != 1 ||
+                used != static_cast<int>(line.size()) || count > constant_count || count > 64) {
+                why = "published MS57 manifest constant layout differs from the profile: " + line;
+                return false;
+            }
+            ud = true;
+            ud_count = count;
+            ud_ok.assign(count, false);
+        } else if (line.compare(0, 6, "udsrc ") == 0) {
+            unsigned index = 0, parameter = 0, word = 0;
+            int used = 0;
+            if (!ud || std::sscanf(line.c_str(), "udsrc %u rootconst %u %u%n", &index, &parameter, &word, &used) != 3 ||
+                used != static_cast<int>(line.size()) || index >= ud_count || ud_ok[index] ||
+                parameter != constant_parameter || word != index) {
+                why = "published MS57 manifest constant layout differs from the profile: " + line;
+                return false;
+            }
+            ud_ok[index] = true;
+        } else if (line.compare(0, 4, "srv ") == 0) {
+            unsigned index = 0, parameter = 0, offset = 0, bytes = 0;
+            char kind[16] = "", source[16] = "";
+            int used = 0;
+            int fields = std::sscanf(line.c_str(), "srv %u %15s %15s %u %u bytes %u%n",
+                                     &index, kind, source, &parameter, &offset, &bytes, &used);
+            bool direct = false;
+            if (fields == 6 && used == static_cast<int>(line.size())) {
+                direct = false;
+            } else {
+                used = 0;
+                fields = std::sscanf(line.c_str(), "srv %u %15s root %u bytes %u%n",
+                                     &index, kind, &parameter, &bytes, &used);
+                if (fields != 4 || used != static_cast<int>(line.size())) {
+                    why = "invalid MS57 manifest srv line: " + line;
+                    return false;
+                }
+                offset = 0;
+                direct = true;
+            }
+            if (std::strcmp(kind, "buf") || index != reads.size() || index >= 32 || parameter >= 16 ||
+                !bytes || bytes % 4 || bytes > (1u << 20) || (!direct && offset % 32)) {
+                why = "unsupported MS57 manifest buffer read: " + line;
+                return false;
+            }
+            if (!direct && std::strcmp(source, "table")) {
+                why = "unsupported MS57 manifest read source: " + line;
+                return false;
+            }
+            reads.push_back({parameter, offset, bytes, direct});
+        } else if (line.compare(0, 4, "uav ") == 0) {
+            why = "published MS57 pair writes a UAV, which the fallback does not bind";
+            return false;
+        }
+    }
+    if (!header || !stage) {
+        why = "published MS57 manifest is not a version 4 mesh manifest";
+        return false;
+    }
+    if (!ud || std::find(ud_ok.begin(), ud_ok.end(), false) != ud_ok.end()) {
+        why = "published MS57 manifest constant layout differs from the profile";
+        return false;
+    }
+    if (reads.empty()) {
+        why = "published MS57 manifest names no mesh buffer read";
+        return false;
+    }
+    for (const auto& read : reads) {
+        const bool mapped = std::any_of(views.begin(), views.end(), [&](const auto& view) {
+            return view.root_parameter == read.root_parameter &&
+                   (view.root_address != 0) == read.root_address;
+        });
+        if (!mapped) {
+            why = "published MS57 manifest read is not mapped by the profile";
+            return false;
+        }
+        if (read.root_parameter >= root.NumParameters) {
+            why = "published MS57 manifest read names no creation root parameter";
+            return false;
+        }
+        const auto& parameter = root.pParameters[read.root_parameter];
+        if (read.root_address ? parameter.ParameterType != D3D12_ROOT_PARAMETER_TYPE_SRV
+                              : parameter.ParameterType != D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE) {
+            why = "published MS57 manifest read disagrees with the creation root";
+            return false;
+        }
+    }
+    return true;
+}
+
 #ifdef X2W_NATIVE_SHADERS
 void prepare_native_mesh57(Wrapper* pipeline)
 {
     wchar_t sdk[MAX_PATH], path[MAX_PATH];
     const DWORD sdk_length = GetEnvironmentVariableW(L"X2W_NATIVE_SHADERS", sdk, MAX_PATH);
     if (!sdk_length || sdk_length >= MAX_PATH)
-        return;
+        return note_mesh57_outcome(Mesh57Outcome::disabled);
     const auto* info = pipeline_info(pipeline);
-    if (!info || !info->fixed_ms || !info->fixed_ps || info->desc.size() != 0x300)
-        return;
+    if (!info || !info->fixed_ms || info->desc.size() != 0x300)
+        return note_mesh57_outcome(Mesh57Outcome::unsupported_stage_or_descriptor);
+    if (!info->fixed_ps)
+        return note_mesh57_outcome(Mesh57Outcome::ps_absent);
     const auto& ms_bytes = *info->fixed_ms;
     const auto& ps_bytes = *info->fixed_ps;
     u64 fields[0x300 / sizeof(u64)];
@@ -235,34 +421,39 @@ void prepare_native_mesh57(Wrapper* pipeline)
     auto* root = as_wrapper(reinterpret_cast<const void*>(fields[0]));
     if (!root || root->own().kind != root_signature_kind || !root->own().real || !root_info(root) ||
         fields[2] != info->state_a.size() || fields[4] != info->state_b.size())
-        return;
+        return note_mesh57_outcome(Mesh57Outcome::missing_creation_root_or_state);
     std::vector<unsigned char> root_blob;
     {
         x2w_startup::ExclusiveNoteLock guard(note_lock);
         const auto it = root_blobs().find(root);
         if (it == root_blobs().end())
-            return;
+            return note_mesh57_outcome(Mesh57Outcome::missing_creation_root_or_state);
         root_blob = it->second;
     }
-    constexpr char revision[] = "x2w-startup-mesh-57-3";
+    constexpr char revision[] = "x2w-startup-mesh-57-4";
     const u64 key = fnv_part(root_blob, fnv_part(ps_bytes, fnv_part(ms_bytes, fnv_bytes(revision, sizeof(revision) - 1))));
     const auto normalized = x2w_startup::normalize_mesh57_descriptor(info->desc);
     const auto variant = fnv_part(info->state_b, fnv_part(info->state_a, fnv_part(normalized, key)));
     if (!cache_path(path, L"", variant, L".mesh57-state"))
-        return;
+        return note_mesh57_outcome(Mesh57Outcome::profile_absent);
     InterlockedIncrement(&mesh57_profile_lookups);
     // Profiles are placed before the process starts and most creations have none: skip the open when the
     // cache listing has no such name. A profile written while the process runs is read by the next one.
     if (cache_lookup(L"", variant, L".mesh57-state") == x2w_startup::CacheLookup::absent)
-        return;
+        return note_mesh57_outcome(Mesh57Outcome::profile_absent);
     InterlockedIncrement(&mesh57_profile_opens);
     std::ifstream file(std::filesystem::path(path), std::ios::binary);
     if (!file)
-        return;
+        return note_mesh57_outcome(Mesh57Outcome::profile_open_failed);
+    auto refusal = Mesh57Outcome::profile_exception;
+    const auto profile_error = [&](Mesh57Outcome reason, const auto& message) {
+        refusal = reason;
+        return std::runtime_error(message);
+    };
     try {
         x2w_startup::Mesh57Profile profile{};
         if (!file.read(reinterpret_cast<char*>(&profile), sizeof(profile)))
-            throw std::runtime_error("invalid profile header");
+            throw profile_error(Mesh57Outcome::profile_header, "invalid profile header");
         const bool pixel_heap = !std::memcmp(profile.magic,"X2WM576",8);
         const bool direct_heap = pixel_heap || !std::memcmp(profile.magic, "X2WM575", 8);
         const bool buffers = direct_heap || !std::memcmp(profile.magic, "X2WM574", 8);
@@ -271,43 +462,42 @@ void prepare_native_mesh57(Wrapper* pipeline)
         x2w_startup::Mesh57PixelEntry entry{};
         if (varying_pixel) {
             if (!file.read(reinterpret_cast<char*>(&entry), sizeof(entry)))
-                throw std::runtime_error("truncated fixed pixel entry");
+                throw profile_error(Mesh57Outcome::profile_pixel_entry, "truncated fixed pixel entry");
         } else if (std::memcmp(profile.magic, "X2WM571", 8)) {
-            throw std::runtime_error("unknown fixed profile version");
+            throw profile_error(Mesh57Outcome::profile_version, "unknown fixed profile version");
         }
         x2w_startup::Mesh57ConstantEntry mapping{};
         if (mapped) {
             if (!file.read(reinterpret_cast<char*>(&mapping), sizeof(mapping)) || mapping.root_parameter >= 16 ||
                 !mapping.count || mapping.count > 8 || !root_heap_flags(root))
-                throw std::runtime_error("invalid MS constant mapping or guest root is not deferred");
+                throw profile_error(Mesh57Outcome::profile_constants, "invalid MS constant mapping or guest root is not deferred");
         } else if (!root_info(root)->empty() || root_heap_flags(root)) {
-            throw std::runtime_error("fixed mesh profile lacks guest root mapping");
+            throw profile_error(Mesh57Outcome::profile_root_mapping, "fixed mesh profile lacks guest root mapping");
         }
         std::vector<x2w_startup::Mesh57ViewEntry> view_entries;
         if (buffers) {
             UINT count{};
             if (!file.read(reinterpret_cast<char*>(&count), sizeof(count)) || !count || count > 15)
-                throw std::runtime_error("invalid MS view entry count");
+                throw profile_error(Mesh57Outcome::profile_view_count, "invalid MS view entry count");
             view_entries.resize(count);
             if (!file.read(reinterpret_cast<char*>(view_entries.data()), count * sizeof(view_entries[0])))
-                throw std::runtime_error("truncated MS view mappings");
+                throw profile_error(Mesh57Outcome::profile_view_entries, "truncated MS view mappings");
             for (const auto& e : view_entries)
-                if (e.root_address > 1) throw std::runtime_error("invalid MS view mapping");
+                if (e.root_address > 1) throw profile_error(Mesh57Outcome::profile_view_mapping, "invalid MS view mapping");
         }
         UINT heap_sgpr{};
         if (direct_heap && (!file.read(reinterpret_cast<char*>(&heap_sgpr), sizeof(heap_sgpr)) ||
                             !(root_heap_flags(root) & D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED)))
-            throw std::runtime_error("missing MS resource heap mapping");
+            throw profile_error(Mesh57Outcome::profile_heap_mapping, "missing MS resource heap mapping");
         const auto match = [&](UINT part, const char* name, const void* bytes, size_t size) {
             if (size != profile.lengths[part])
-                throw std::runtime_error(std::string("profile input bytes differ: ") + name +
-                                         " length " + std::to_string(profile.lengths[part]) +
-                                         " != " + std::to_string(size));
+                throw profile_error(Mesh57Outcome::profile_input_length, std::string("profile input bytes differ: ") + name +
+                                    " length " + std::to_string(profile.lengths[part]) + " != " + std::to_string(size));
             if (!size)
                 return;
             std::string copy(size, 0);
             if (!file.read(copy.data(), size) || std::memcmp(copy.data(), bytes, size))
-                throw std::runtime_error(std::string("profile input bytes differ: ") + name + " content");
+                throw profile_error(Mesh57Outcome::profile_input_content, std::string("profile input bytes differ: ") + name + " content");
         };
         match(0, "normalized descriptor", normalized.data(), normalized.size());
         match(1, "state_a", info->state_a.data(), info->state_a.size());
@@ -316,13 +506,13 @@ void prepare_native_mesh57(Wrapper* pipeline)
         match(4, "mesh shader", ms_bytes.data(), ms_bytes.size());
         match(5, "pixel shader", ps_bytes.data(), ps_bytes.size());
         if (file.peek() != EOF)
-            throw std::runtime_error("profile input bytes differ: trailing bytes after the pixel shader");
+            throw profile_error(Mesh57Outcome::profile_trailing_bytes, "profile input bytes differ: trailing bytes after the pixel shader");
         if (!profile.targets.NumRenderTargets || profile.targets.NumRenderTargets > D3D12_SIMULTANEOUS_RENDER_TARGET_COUNT ||
             ((profile.depth.DepthEnable || profile.depth.StencilEnable) && profile.depth_format == DXGI_FORMAT_UNKNOWN) ||
             profile.samples.Count != 1 ||
             profile.samples.Quality || profile.sample_mask != UINT_MAX ||
             (profile.wave_size != 32 && profile.wave_size != 64))
-            throw std::runtime_error("unsupported fixed attachment or sample state");
+            throw profile_error(Mesh57Outcome::profile_attachment_state, "unsupported fixed attachment or sample state");
         const std::string ms(ms_bytes.begin(), ms_bytes.end()), ps(ps_bytes.begin(), ps_bytes.end());
         x2w::MeshStageLayout mesh_layout{profile.threads, profile.vertices, profile.primitives,
                                          profile.topology, profile.group_stride, profile.wave_size == 32};
@@ -336,84 +526,150 @@ void prepare_native_mesh57(Wrapper* pipeline)
         if (mapped) {
             if (FAILED(D3D12CreateVersionedRootSignatureDeserializer(root_blob.data(), root_blob.size(), IID_PPV_ARGS(&deserializer))) ||
                 FAILED(deserializer->GetRootSignatureDescAtVersion(D3D_ROOT_SIGNATURE_VERSION_1_1, &guest_desc)))
-                throw std::runtime_error("invalid MS creation root signature");
+                throw profile_error(Mesh57Outcome::profile_creation_root, "invalid MS creation root signature");
             mesh_layout.root_inputs.push_back({mapping.sgpr, mapping.root_parameter, mapping.count});
             for (const auto& e : view_entries)
                 mesh_layout.root_inputs.push_back({e.sgpr, e.root_parameter, 0, e.root_address != 0});
         }
-        auto native = mapped ? x2w::translate_mesh_program(ms, mesh_layout, guest_desc->Desc_1_1)
-                             : x2w::translate_mesh_program(ms, mesh_layout);
-        const bool mapped_constants = mapped && native.constants.size() == 1 &&
-            native.constants[0].root_parameter == mapping.root_parameter && native.constants[0].count == mapping.count &&
-            native.constants[0].first_sgpr == mapping.sgpr;
-        if ((mapped ? !mapped_constants : !native.constants.empty()) || (!buffers && !native.bindings.empty()) || !native.samplers.empty() || native.sampler_heap ||
-            (direct_heap ? native.mesh_heap_reads.empty() : !native.mesh_heap_reads.empty()))
-            throw std::runtime_error("MS needs root or heap bindings");
-        UINT heap_word = UINT_MAX;
-        for (const auto& guard : native.mesh_heap_reads) {
-            if (guard.root_parameter != mapping.root_parameter || guard.dword >= mapping.count || guard.mask != 1023 ||
-                (heap_word != UINT_MAX && heap_word != guard.dword))
-                throw std::runtime_error("unsupported MS resource heap index contract");
-            heap_word = guard.dword;
-        }
+        // This milestone overlaps the terminal counts below.
+        note_mesh57_outcome(Mesh57Outcome::lowering_reached);
+        refusal = Mesh57Outcome::lowering_refused;
         std::vector<x2w_startup::Mesh57BufferRead> reads;
-        if (buffers) {
-            if (native.bindings.empty() || native.bindings.size() > 32)
-                throw std::runtime_error("unsupported MS buffer binding count");
-            for (auto b : native.bindings) {
-                if (b.shader_register != reads.size() || b.root_parameter >= guest_desc->Desc_1_1.NumParameters ||
-                    b.root_parameter >= 16 || !b.required_bytes || b.array_count != 1 || b.array_position)
-                    throw std::runtime_error("unsupported MS buffer register or span");
-                const bool direct = b.kind == x2w::ComputeViewKind::root_buffer_srv;
-                const auto& param = guest_desc->Desc_1_1.pParameters[b.root_parameter];
-                if (direct) {
-                    if (param.ParameterType != D3D12_ROOT_PARAMETER_TYPE_SRV || b.byte_offset)
-                        throw std::runtime_error("MS root buffer requires a root SRV");
-                } else {
-                    if (b.kind != x2w::ComputeViewKind::buffer_srv || param.ParameterType != D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE)
-                        throw std::runtime_error("MS table read requires a scalar SRV");
-                    // Validate this creation root's range even when reflection already classified the slot.
-                    using Table = x2w::ComputeViewBinding::ScalarTable;
-                    if (b.scalar_table != Table::unknown && b.scalar_table != Table::srv)
-                        throw std::runtime_error("MS table binding is not an SRV");
-                    b.scalar_table = Table::unknown;
-                    x2w::apply_scalar_table_layout(b, param.DescriptorTable);
-                    if (b.scalar_table != x2w::ComputeViewBinding::ScalarTable::srv || b.byte_offset % 32)
-                        throw std::runtime_error("MS buffer slot outside a verified SRV range");
-                }
-                reads.push_back({b.root_parameter, b.byte_offset, b.required_bytes, direct});
-            }
-        }
-        std::string ps_ir;
         std::vector<x2w::PixelHeapSpan> spans;
         std::vector<D3D12_STATIC_SAMPLER_DESC> samplers;
-        if (varying_pixel) {
-            auto pixel = x2w::translate_mesh_pixel_program(ps, entry.enable, entry.address, entry.wave_size, pixel_heap ? &guest_desc->Desc_1_1 : nullptr);
-            if (pixel_heap) {
-                if (pixel.pixel_heap_spans.empty()) throw std::runtime_error("missing PS texture heap reads");
-                spans=std::move(pixel.pixel_heap_spans);
-                for (const auto& c:pixel.constants)
-                    if (c.root_parameter!=mapping.root_parameter || c.count!=mapping.count)
-                        throw std::runtime_error("PS constants differ from the bound MS constant block");
-                for (const auto& s:pixel.samplers)
-                    samplers.push_back(x2w_startup::decode_sampler(s.words,static_cast<UINT>(samplers.size()),s.comparison,s.explicit_lod));
+        UINT heap_word = UINT_MAX;
+        std::vector<unsigned char> ms_code, ps_code;
+        const auto prepare_native = [&] {
+            auto native = mapped ? x2w::translate_mesh_program(ms, mesh_layout, guest_desc->Desc_1_1)
+                                 : x2w::translate_mesh_program(ms, mesh_layout);
+            const bool mapped_constants = mapped && native.constants.size() == 1 &&
+                native.constants[0].root_parameter == mapping.root_parameter && native.constants[0].count == mapping.count &&
+                native.constants[0].first_sgpr == mapping.sgpr;
+            if ((mapped ? !mapped_constants : !native.constants.empty()) || (!buffers && !native.bindings.empty()) || !native.samplers.empty() || native.sampler_heap ||
+                (direct_heap ? native.mesh_heap_reads.empty() : !native.mesh_heap_reads.empty()))
+                throw std::runtime_error("MS needs root or heap bindings");
+            // MeshStageLayout::heap_tokens is off here: the token views and cbuffer b1 are not bound yet.
+            if (native.mesh_heap_tokens)
+                throw std::runtime_error("MS heap token reads are not bound yet");
+            for (const auto& guard : native.mesh_heap_reads) {
+                if (guard.root_parameter != mapping.root_parameter || guard.dword >= mapping.count || guard.mask != 1023 ||
+                    (heap_word != UINT_MAX && heap_word != guard.dword))
+                    throw std::runtime_error("unsupported MS resource heap index contract");
+                heap_word = guard.dword;
             }
-            if ((!pixel_heap && (!pixel.constants.empty() || !pixel.samplers.empty())) || !pixel.bindings.empty() || pixel.sampler_heap)
-                throw std::runtime_error("PS needs root or heap bindings");
-            x2w::validate_raster_link(native, pixel);
-            ps_ir = std::move(pixel.dxil_ir);
-        } else {
-            ps_ir = x2w::direct_gfx1013_constant_pixel(ps);
+            if (buffers) {
+                if (native.bindings.empty() || native.bindings.size() > 32)
+                    throw std::runtime_error("unsupported MS buffer binding count");
+                for (auto b : native.bindings) {
+                    if (b.shader_register != reads.size() || b.root_parameter >= guest_desc->Desc_1_1.NumParameters ||
+                        b.root_parameter >= 16 || !b.required_bytes || b.array_count != 1 || b.array_position)
+                        throw std::runtime_error("unsupported MS buffer register or span");
+                    const bool direct = b.kind == x2w::ComputeViewKind::root_buffer_srv;
+                    const auto& param = guest_desc->Desc_1_1.pParameters[b.root_parameter];
+                    if (direct) {
+                        if (param.ParameterType != D3D12_ROOT_PARAMETER_TYPE_SRV || b.byte_offset)
+                            throw std::runtime_error("MS root buffer requires a root SRV");
+                    } else {
+                        if ((b.kind != x2w::ComputeViewKind::buffer_srv && b.kind != x2w::ComputeViewKind::byte_window_srv &&
+                             b.kind != x2w::ComputeViewKind::heap_buffer_srv) ||
+                            param.ParameterType != D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE)
+                            throw std::runtime_error("MS table read requires a scalar SRV");
+                        // Validate this creation root's range even when reflection already classified the slot.
+                        using Table = x2w::ComputeViewBinding::ScalarTable;
+                        if (b.scalar_table != Table::unknown && b.scalar_table != Table::srv)
+                            throw std::runtime_error("MS table binding is not an SRV");
+                        b.scalar_table = Table::unknown;
+                        x2w::apply_scalar_table_layout(b, param.DescriptorTable);
+                        // A CBV range is read here through its memory as raw dwords, exactly like a
+                        // byte-window SRV: s_buffer_load has no format, filtering or typed element.
+                        // The console also reads descriptors past the last declared range (a table is
+                        // just a heap region); those stay unclassified here and the submission resolves
+                        // the slot's token, refusing anything that is not a buffer SRV or a CBV.
+                        using ScalarTable = x2w::ComputeViewBinding::ScalarTable;
+                        uint64_t declared_slots = 0;
+                        for (UINT r = 0; r < param.DescriptorTable.NumDescriptorRanges; ++r) {
+                            const auto& range = param.DescriptorTable.pDescriptorRanges[r];
+                            const uint64_t first = range.OffsetInDescriptorsFromTableStart == D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND
+                                                       ? declared_slots : range.OffsetInDescriptorsFromTableStart;
+                            declared_slots = (std::max)(declared_slots, first + range.NumDescriptors);
+                        }
+                        const bool past_table = b.scalar_table == ScalarTable::unknown && b.byte_offset / 32 >= declared_slots;
+                        if ((b.scalar_table != ScalarTable::srv && b.scalar_table != ScalarTable::declared_cbv &&
+                             !past_table) || b.byte_offset % 32)
+                            throw std::runtime_error("MS buffer slot outside a verified SRV range");
+                    }
+                    reads.push_back({b.root_parameter, b.byte_offset, b.required_bytes, direct});
+                }
+            }
+            std::string ps_ir;
+            if (varying_pixel) {
+                auto pixel = x2w::translate_mesh_pixel_program(ps, entry.enable, entry.address, entry.wave_size, pixel_heap ? &guest_desc->Desc_1_1 : nullptr);
+                if (pixel_heap) {
+                    if (pixel.pixel_heap_spans.empty()) throw std::runtime_error("missing PS texture heap reads");
+                    spans=std::move(pixel.pixel_heap_spans);
+                    for (const auto& c:pixel.constants)
+                        if (c.root_parameter!=mapping.root_parameter || c.count!=mapping.count)
+                            throw std::runtime_error("PS constants differ from the bound MS constant block");
+                    for (const auto& s:pixel.samplers)
+                        samplers.push_back(x2w_startup::decode_sampler(s.words,static_cast<UINT>(samplers.size()),s.comparison,s.explicit_lod));
+                }
+                if ((!pixel_heap && (!pixel.constants.empty() || !pixel.samplers.empty())) || !pixel.bindings.empty() || pixel.sampler_heap)
+                    throw std::runtime_error("PS needs root or heap bindings");
+                x2w::validate_raster_link(native, pixel);
+                ps_ir = std::move(pixel.dxil_ir);
+            } else {
+                ps_ir = x2w::direct_gfx1013_constant_pixel(ps);
+            }
+            refusal = Mesh57Outcome::pipeline_refused;
+            auto compiler = x2w::ShaderDxilCompiler::runtime_worker(sdk);
+            const auto cache = std::filesystem::path(path).parent_path();
+            const auto ms_output = compiler.compile(native.dxil_ir, L"ms_6_6", cache, x2w::ShaderSourceFormat::dxil_ir);
+            const auto ps_output =
+                compiler.compile(ps_ir, L"ps_6_6", cache, x2w::ShaderSourceFormat::dxil_ir);
+            ms_code.assign(ms_output.dxil.begin(), ms_output.dxil.end());
+            ps_code.assign(ps_output.dxil.begin(), ps_output.dxil.end());
+        };
+        bool published = false;
+        std::string native_refusal;
+        try {
+            prepare_native();
+        } catch (const x2w::UnsupportedComputeShader& error) {
+            if (!is_mesh57_group_index_refusal(error) || !allow_published_mesh57_pair()) throw;
+            if (!buffers || direct_heap)
+                throw std::runtime_error("published MS57 pair does not describe this profile");
+            native_refusal = error.what();
+            published = true;
         }
-        auto compiler = x2w::ShaderDxilCompiler::runtime_worker(sdk);
-        const auto cache = std::filesystem::path(path).parent_path();
-        const auto ms_output = compiler.compile(native.dxil_ir, L"ms_6_6", cache, x2w::ShaderSourceFormat::dxil_ir);
-        const auto ps_output =
-            compiler.compile(ps_ir, L"ps_6_6", cache, x2w::ShaderSourceFormat::dxil_ir);
+        if (published) {
+            // The native mesh frontend does not cover every fixed group-index exchange. The
+            // publisher compiled the same source pair; use it with the reviewed profile state
+            // and the manifest's register order, table offsets and accessed spans.
+            refusal = Mesh57Outcome::pipeline_refused;
+            std::string reason;
+            if (!read_published_mesh57_manifest(key, guest_desc->Desc_1_1, view_entries, mapping.root_parameter,
+                                                mapping.count, reads, reason)) {
+                if (reason == "published MS57 manifest is absent") {
+                    // With no published pair the native refusal is the result, as before.
+                    refusal = Mesh57Outcome::lowering_refused;
+                    throw x2w::UnsupportedComputeShader(native_refusal);
+                }
+                throw std::runtime_error(reason);
+            }
+            const auto read_cso = [&](const wchar_t* extension, std::vector<unsigned char>& out) {
+                wchar_t cso[MAX_PATH];
+                if (!cache_path(cso, L"", key, extension)) return false;
+                std::ifstream file(std::filesystem::path(cso), std::ios::binary);
+                if (!file) return false;
+                out.assign(std::istreambuf_iterator<char>(file), {});
+                return !out.empty();
+            };
+            if (!read_cso(L".ms57.cso", ms_code) || !read_cso(L".ps57.cso", ps_code))
+                throw std::runtime_error("published MS57 pair is incomplete");
+        }
         x2w::meshlet::MeshOnlyPipelineStream stream{};
         stream.root_signature.value = reinterpret_cast<ID3D12RootSignature*>(root);
-        stream.ms.value = {ms_output.dxil.data(), ms_output.dxil.size()};
-        stream.ps.value = {ps_output.dxil.data(), ps_output.dxil.size()};
+        stream.ms.value = {ms_code.data(), ms_code.size()};
+        stream.ps.value = {ps_code.data(), ps_code.size()};
         stream.blend.value = profile.blend;
         stream.sample_mask.value = profile.sample_mask;
         stream.rasterizer.value = profile.rasterizer;
@@ -461,8 +717,10 @@ void prepare_native_mesh57(Wrapper* pipeline)
             info->mesh57_reads = std::move(reads);
             info->mesh57_heap_word = heap_word;
         }
+        note_mesh57_outcome(Mesh57Outcome::ready);
         log("x2w-render native slot57 mesh %016llx ready", key);
     } catch (const std::exception& e) {
+        note_mesh57_outcome(refusal);
         log("x2w-render native slot57 mesh %016llx refused: %s", key, e.what());
     }
 }

@@ -360,6 +360,10 @@ impl<'a> Emitter<'a> {
             {
                 return Err("D16 image access to an integer-typed image unsupported".into());
             }
+            // A read of a texel the program's 64-bit atomics also address.
+            if is_uav && wide_texel_load(ins) && self.wide_visibility_uavs.contains(&slot) {
+                return packed_root::ps09_raster::emit_wide_image(self, ins, &format!("uav{slot}"));
+            }
             if atomic {
                 // Image atomics → Interlocked* on a RWTexture<uint> texel; vdata carries the
                 // operand in and the previous value out.
@@ -520,7 +524,7 @@ impl<'a> Emitter<'a> {
                     let e = match ety {
                         "float4" => format!("asuint({x})"),
                         "int4" => format!("(uint){x}"),
-                        _ => x.clone(),
+                        _ => x,
                     };
                     self.wv(&Opnd::Vgpr(vd + n), &e)?;
                 }
@@ -776,6 +780,14 @@ impl<'a> Emitter<'a> {
                 return Err("image_get_lod requires 32-bit X/Y results".into());
             }
             self.require_compute_derivatives()?;
+            // The level comes from how the coordinates within a slice change
+            // between pixels. The slice of an array view has no part in it, and
+            // HLSL's query takes the coordinates without it.
+            let cvec = match dim {
+                4 => coords[0].clone(),
+                5 => format!("float2({}, {})", coords[0], coords[1]),
+                _ => cvec,
+            };
             self.line(&format!("float2 t{t} = float2({tex}.CalculateLevelOfDetail({smp}, {cvec}), {tex}.CalculateLevelOfDetailUnclamped({smp}, {cvec}));"));
             let mut dst = vd;
             for (bit, component) in [(1, "x"), (2, "y")] {

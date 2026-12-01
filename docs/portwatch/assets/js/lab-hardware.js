@@ -25,6 +25,8 @@ export const GPUS = [
   ['GTX 1650', 'NVIDIA', 4, 17], ['GTX 750 Ti', 'NVIDIA', 2, 8], ['GT 1030', 'NVIDIA', 2, 6],
   // NVIDIA workstation
   ['RTX PRO 6000', 'NVIDIA', 96, 270], ['Quadro RTX 4000', 'NVIDIA', 8, 45],
+  // RTX PRO 4500 Blackwell (added 2026-11-30, owner's list): the RTX 5080's chip at 200 W, so about an RTX 5070 Ti
+  ['RTX PRO 4500 Blackwell', 'NVIDIA', 32, 140],
   // NVIDIA laptops (added 2026-11-30 from testers' PCs; laptop chips run well below the desktop card of the same name)
   ['RTX 5090 Laptop', 'NVIDIA', 24, 118], ['RTX 4090 Laptop', 'NVIDIA', 16, 105], ['RTX 5080 Laptop', 'NVIDIA', 16, 103],
   ['RTX 4080 Laptop', 'NVIDIA', 12, 90], ['RTX 5070 Ti Laptop', 'NVIDIA', 12, 88], ['RTX 3080 Ti Laptop', 'NVIDIA', 16, 70],
@@ -80,6 +82,11 @@ export const CPUS = [
   // Intel laptops
   ['Core Ultra 9 275HX', 100], ['Core Ultra 7 255HX', 96], ['Core i7-14700HX', 92], ['Core i7-13850HX', 90],
   ['Core i7-13645HX', 85], ['Core i7-13620H', 72], ['Core i5-12500H', 68], ['Core i5-12450H', 62],
+  // Added 2026-11-30 from the owner's list of testers' PCs
+  ['Ryzen 5 5500X3D', 84], ['Ryzen 5 5600G', 64], ['Ryzen 9 5900HS', 66], ['Core i7-12650H', 69], ['Core i7-10700F', 62],
+  ['Core i7-7700K', 44],
+  // A 24-core server chip: many cores, but gaming runs on a few at 3.9 GHz with server-class latency
+  ['Xeon Platinum 8268', 45],
 ].map(([name, index]) => ({ name, index }));
 
 const norm = (s) => String(s || '').toLowerCase().replace(/nvidia|geforce|amd|radeon|intel\(r\)|intel|\(tm\)|\(r\)|graphics|processor|\d+-core|cpu|@.*$/g, ' ').replace(/[^a-z0-9]+/g, ' ').trim();
@@ -122,22 +129,56 @@ export function parseDxDiag(text) {
   };
 }
 
-// Reads a frame-time log from PresentMon (CSV), CapFrameX (JSON) or OCAT (CSV) in the browser.
-// Returns the numbers the engine needs, worked out from the frames themselves rather than typed in:
-// average fps, 1% low, the game process name, how long the capture ran, the spread of frame times
-// (a real game's frame times wobble; a made-up log tends to be suspiciously smooth) and the share of
-// generated frames. PresentMon 2's FrameType column marks frames that frame generation made up
-// (AMD AFMF, Intel XeSS-FG and others); the engine refuses a log where they're more than 1%.
-// Not every kind of frame generation is marked, so the "no frame generation" rule still rests on the tester.
+// ---------- frame-time logs ----------
+// Since 2026-12-01 the browser only reads the file: it sends each frame's time to the Lab API, which works every
+// number out again itself (frameStats), so a log can't be stood in for by typed or copied numbers. Until then the
+// browser sent its own summary and the API took it on trust. A log counts as evidence from LOG_RULE's frames and
+// seconds; maxFrames caps what's sent (over 2.5 hours at 20 fps).
+export const LOG_RULE = { minFrames: 300, minSeconds: 60, maxFrames: 200000 };
+
+// The numbers the engine needs, from frame times in milliseconds: average fps, 1% low, how long the capture ran,
+// the spread of frame times (a real game's frame times wobble; a made-up log tends to be suspiciously smooth) and
+// the share of generated frames. `kinds` has one letter per frame where the log says what made it: 'a' the game,
+// 'g' frame generation, '?' not said. Runs in the browser and in the Lab API, which trusts only its own run.
+export function frameStats(times, kinds = '') {
+  const n = times.length;
+  if (!n) return null;
+  const totalMs = times.reduce((a, b) => a + b, 0);
+  const sorted = [...times].sort((a, b) => b - a);
+  const worst = sorted.slice(0, Math.max(1, Math.floor(n / 100)));
+  const mean = totalMs / n;
+  const sd = Math.sqrt(times.reduce((a, b) => a + (b - mean) ** 2, 0) / n);
+  const said = (kinds.match(/[ag]/g) || []).length;
+  const made = (kinds.match(/g/g) || []).length;
+  return {
+    frames: n,
+    seconds: Math.round(totalMs / 100) / 10,
+    avg: Math.round((1000 * n / totalMs) * 10) / 10,
+    low1: Math.round((1000 * worst.length / worst.reduce((a, b) => a + b, 0)) * 10) / 10,
+    cov: Math.round((sd / mean) * 1000) / 1000,
+    generated: said ? Math.round((made / said) * 1000) / 1000 : 0,
+  };
+}
+
+// Reads a frame-time log from PresentMon (CSV), CapFrameX (JSON) or OCAT (CSV) in the browser. Returns
+// frameStats' numbers plus `app` (the game process), `times` (each frame, to 0.01 ms: what the API is sent) and
+// `kinds`. PresentMon 2's FrameType column marks frames that frame generation made up (AMD AFMF, Intel XeSS-FG
+// and others); the engine refuses a log where they're more than 1%. Not every kind of frame generation is
+// marked, so the "no frame generation" rule still rests on the tester.
 export function parseFrameLog(text, fileName = '') {
-  let times = [];
+  const times = [];
+  let kinds = '';
   let app = '';
-  let made = 0, typed = 0;
+  const add = (v, kind = '?') => {
+    v = Number(v);
+    if (Number.isFinite(v) && v > 0 && v < 5000 && times.length < LOG_RULE.maxFrames) { times.push(Math.round(v * 100) / 100); kinds += kind; }
+  };
   const trimmed = text.trim();
+  if (parseBenchmarkSummary(trimmed)) throw new Error('This is MSI Afterburner\'s benchmark summary, not a frame-time log.');
   if (trimmed.startsWith('{')) {
     const j = JSON.parse(trimmed);
     const run = j.Runs?.[0]?.CaptureData || j.CaptureData || {};
-    times = run.MsBetweenPresents || run.FrameTimes || [];
+    for (const v of run.MsBetweenPresents || run.FrameTimes || []) add(v);
     app = j.Info?.ProcessName || j.Info?.GameName || '';
   } else {
     const rows = trimmed.split(/\r?\n/);
@@ -145,29 +186,60 @@ export function parseFrameLog(text, fileName = '') {
     const col = ['MsBetweenPresents', 'FrameTime', 'MsBetweenDisplayChange', 'msBetweenPresents'].map((h) => head.indexOf(h)).find((i) => i >= 0);
     const appCol = head.findIndex((h) => /^application$/i.test(h) || /^processname$/i.test(h));
     const typeCol = head.findIndex((h) => /^frametype$/i.test(h));
-    if (col == null || col < 0) throw new Error('No frame-time column (MsBetweenPresents or FrameTime) in this file.');
+    if (col == null || col < 0) throw new Error('This file has no frame times in it (no MsBetweenPresents or FrameTime column). Record a log with PresentMon, CapFrameX or OCAT.');
     for (let i = 1; i < rows.length; i++) {
       const cells = rows[i].split(',');
-      const v = parseFloat(cells[col]);
-      if (Number.isFinite(v) && v > 0 && v < 5000) times.push(v);
+      const type = typeCol >= 0 ? (cells[typeCol] || '').trim() : '';
+      add(parseFloat(cells[col]), !type ? '?' : /^(application|notset|unspecified)$/i.test(type) ? 'a' : 'g');
       if (!app && appCol >= 0 && cells[appCol]) app = cells[appCol].trim();
-      if (typeCol >= 0 && cells[typeCol]) { typed++; if (!/^(application|notset|unspecified|)$/i.test(cells[typeCol].trim())) made++; }
     }
   }
-  times = times.map(Number).filter((v) => Number.isFinite(v) && v > 0 && v < 5000);
-  if (times.length < 300) throw new Error('This log has fewer than 300 frames. Capture at least a minute of play.');
-  const totalMs = times.reduce((a, b) => a + b, 0);
-  const sorted = [...times].sort((a, b) => b - a);
-  const worst = sorted.slice(0, Math.max(1, Math.floor(times.length / 100)));
-  const mean = totalMs / times.length;
-  const sd = Math.sqrt(times.reduce((a, b) => a + (b - mean) ** 2, 0) / times.length);
-  return {
-    app: app || fileName,
-    frames: times.length,
-    seconds: Math.round(totalMs / 100) / 10,
-    avg: Math.round((1000 * times.length / totalMs) * 10) / 10,
-    low1: Math.round((1000 * worst.length / worst.reduce((a, b) => a + b, 0)) * 10) / 10,
-    cov: Math.round((sd / mean) * 1000) / 1000,
-    generated: typed ? Math.round((made / typed) * 1000) / 1000 : 0,
-  };
+  if (times.length < LOG_RULE.minFrames) throw new Error(`This log has fewer than ${LOG_RULE.minFrames} frames. Capture at least a minute of play.`);
+  return { app: app || fileName, ...frameStats(times, kinds), times, kinds };
+}
+
+// MSI Afterburner's benchmark file (Benchmark.txt), which a tester sent as a log on 2026-12-01:
+//   01-12-2026, 02:59:39 victory.exe benchmark completed, 9041 frames rendered in 661.063 s
+//                        Average framerate  :   13.6 FPS
+//                        Minimum framerate  :    7.7 FPS
+//                        Maximum framerate  :   23.3 FPS
+//                        1% low framerate   :    7.2 FPS
+//                        0.1% low framerate :    4.7 FPS
+// It's a summary: totals, not each frame, so it's typed numbers in a file and can't be a frame-time log. The form
+// fills the frame rates in from it. Afterburner adds a block per run, so the last one is the newest. null if the
+// text isn't one.
+export function parseBenchmarkSummary(text) {
+  const blocks = String(text || '').split(/\r?\n(?=[^\n]*benchmark completed)/i).filter((b) => /benchmark completed/i.test(b));
+  const b = blocks[blocks.length - 1];
+  if (!b) return null;
+  const head = b.match(/,\s*\d{1,2}:\d{2}:\d{2}\s+(.*?)\s+benchmark completed,\s*(\d+)\s+frames rendered in\s+([\d.]+)\s*s/i);
+  const fps = (name) => { const m = b.match(new RegExp(`${name} framerate\\s*:\\s*([\\d.]+)`, 'i')); return m ? +m[1] : null; };
+  const avg = fps('Average');
+  if (!head || avg == null) return null;
+  return { source: 'MSI Afterburner', app: head[1], frames: +head[2], seconds: +head[3], avg, min: fps('Minimum'), max: fps('Maximum'), low1: fps('1% low') };
+}
+
+// Fingerprints of a log's frames, so one recording can't back two reports, even trimmed or joined to another
+// (the Lab API keeps them, one row each). A fingerprint is the SHA-256 of a run of 64 frame times (0.01 ms): two
+// real recordings never share one. The runs are the 16 with the smallest cheap hash, chosen by content, not by
+// position, so cutting the start off a log keeps most of them. Runs with fewer than 8 different times (a game
+// locked to a frame cap can repeat the same time for a while) aren't used: two honest logs could share those.
+export async function framePrints(times, { run = 64, keep = 16 } = {}) {
+  const t = times.map((v) => Math.round(v * 100));
+  const picks = [];
+  for (let i = 0; i + run <= t.length; i++) {
+    let h = 2166136261;
+    for (let j = i; j < i + run; j++) h = Math.imul(h ^ t[j], 16777619) >>> 0;
+    picks.push([h, i]);
+  }
+  picks.sort((a, b) => a[0] - b[0]);
+  const out = new Set();
+  for (const [, i] of picks) {
+    if (out.size >= keep) break;
+    const slice = t.slice(i, i + run);
+    if (new Set(slice).size < 8) continue;
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(slice.join(',')));
+    out.add([...new Uint8Array(digest).slice(0, 12)].map((x) => x.toString(16).padStart(2, '0')).join(''));
+  }
+  return [...out];
 }

@@ -4,7 +4,7 @@ Options for `python tuxbox.py run`. `python tuxbox.py run --help` lists all of t
 
 ## Shader preparation
 
-On Linux, the launcher prepares shaders before opening Frosty, from a profile of its game files. ProjectScarlett records the shaders the game requests, but a normal launch doesn't wait for them: it translates shaders as the game asks. After an update that changes the shader translator, run `python tuxbox.py run --prepare-only` first. Preparing the recorded requests together is much faster than translating them during play.
+On Linux, the launcher prepares shaders before opening Frosty, from a profile of its game files. ProjectScarlett records the shaders the game requests. After an update that changes the shader translator or the provider, the next launch prepares the recorded requests and pipelines first, which is much faster than translating them during play; other launches translate new shaders as the game asks.
 
 The launcher shows compilation progress and reuses the cache on later runs. After a TuxBox update, shaders that translate to the same source reuse their compiled output. While ProjectScarlett runs, a small panel over the game shows shader and pipeline progress. Pass `--prepare-only` to prepare the cache without opening the game, or `--no-shader-prep` to skip preparation for one launch. Place either option before the game path.
 
@@ -14,9 +14,9 @@ A compute program whose optimised compile takes over a minute, which a busy mach
 
 ## Project Scarlett graphics trials
 
-On Linux, put `--graphics-menu` before the game path to choose the packaged settings or experimental Series S mode. Use `--graphics-profile series-s` to select it from a script. Series S mode uses Bubblewrap and a temporary copy of the Wine prefix. The copy is discarded at exit.
+On Linux, put `--graphics-menu` before the game path to choose the packaged settings or experimental Series S mode. Use `--graphics-profile series-s` to select it from a script. Series S mode runs without network access, as `--offline` does, in a separate copy of the Wine prefix at `<prefix>-series-s`. The copy is kept between launches, because the Series S settings compile a pipeline set of their own and rebuilding it on every launch costs minutes. Delete `<prefix>-series-s` to start from a fresh copy, for example after changing the runtime in the prefix by hand.
 
-The Series S trial requested a 1920×1080 render resource and stopped on a texture allocation before presenting. Use the packaged settings for the current playable startup path.
+The Series S trial reached the title's intro at 30-35 fps on an RX 7600, but then hit the same placement readback stall and title watchdog as the packaged settings. Treat both profiles as experimental until that stall is fixed.
 
 ## Host profile
 

@@ -48,3 +48,29 @@ WARP 1.0.22 with the Agility headers.
 
 The [WARP setup report](https://github.com/R0Y00/Xbox2Windows/issues/3160#issuecomment-7226553102)
 records the two header sizes.
+
+## Device view slots
+
+The device's view slots (18 to 21, `CreateShaderResourceView` through
+`CreateDepthStencilView`) take the same title record. A description that ends
+exactly where a readable page ends used to be handled at the desktop header's
+width: the 48-byte readability test failed, the 3D mip range check was skipped,
+and the title's 40-byte record was forwarded for the desktop to read at its own
+width. The shim now sizes its own checks by the record (40 bytes for slots 18
+and 19, 24 for a render target and 24 for a depth-stencil view), copies the
+record into a zero-filled desktop-sized buffer, and forwards that buffer.
+
+`startup_view_dimension_*` measures it by placing the description at the end of
+a committed page with an unreadable page after it:
+
+| Case | Before | After |
+|---|---|---|
+| Out-of-range 3D mip at an ordinary address | refused, descriptor kept | refused, descriptor kept |
+| Out-of-range 3D mip at a page boundary | device removed, `0x887a0001` | refused, descriptor kept |
+| Valid 3D mip at a page boundary | device removed, `0x887a0001` | created, device alive |
+
+The three rows agree on both WARP and a physical device; the control row is what
+separates a working range check from a skipped one. In the in-box configuration
+the desktop struct is already 40 bytes, so every row passes before and after the
+change: the case is only measurable with the Agility headers, which is why both
+Windows CI jobs cannot see it.

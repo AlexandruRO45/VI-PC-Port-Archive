@@ -130,6 +130,14 @@ pub(super) struct Graphics<'a> {
     pub rooted: [bool; 2],
 }
 
+/// Whether a stage still holds console code: its translation failed and the
+/// title's bytecode went to the driver as it was. Such a record fills no cache
+/// entry a launch looks up, and replaying it crashed vkd3d-proton, which took
+/// every record after it down with the replay.
+fn holds_console_code(stages: &[(usize, usize, &[u8])]) -> bool {
+    stages.iter().any(|(_, _, bytes)| super::shader_cache::console_code(bytes))
+}
+
 /// Record one pipeline. `fields` are the stream's shader subobjects, as the
 /// caller found them, so their offsets are read from the pointers themselves.
 pub(super) fn capture(
@@ -166,7 +174,7 @@ pub(super) fn capture(
         let bytes = unsafe { std::slice::from_raw_parts(code.pShaderBytecode.cast::<u8>(), code.BytecodeLength) };
         stages.push((index, offset, bytes));
     }
-    if stages.is_empty() {
+    if stages.is_empty() || holds_console_code(&stages) {
         return;
     }
     // The addresses in a stream differ every run, so the name leaves them out:
@@ -188,7 +196,10 @@ pub(super) fn capture(
         .collect();
     let Some(name) = fingerprint(stream, &identified, &addresses) else { return };
     let folder = directory.join(&name);
-    if folder.join("recipe.txt").is_file() {
+    // A record written before `root_used` keeps the title's root even where a
+    // reflected root replaced it, and cannot be replayed (dxil-spirv "Failed to
+    // remap CBV"). Write it again; anything newer is already right.
+    if std::fs::read_to_string(folder.join("recipe.txt")).is_ok_and(|recipe| recipe.contains("root_used 1\n")) {
         return;
     }
     if std::fs::create_dir_all(&folder).is_err() {
@@ -201,6 +212,8 @@ pub(super) fn capture(
         // did cannot be replayed, because the device would follow whatever the
         // writing process had at those addresses. Only a marked stream is played.
         recipe.push_str("replayable 1\n");
+        // The root below is the one the pipeline was created with.
+        recipe.push_str("root_used 1\n");
         recipe.push_str(&format!("size {size}\n"));
         let title = stages.iter().all(|(index, _, _)| graphics.guest[*index].is_some());
         if title {

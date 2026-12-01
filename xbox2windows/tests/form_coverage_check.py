@@ -271,12 +271,15 @@ def check_shader_records():
         os.utime(record, (now - 3600, now - 3600))
         assert fc.read_records(record.parent, (now - 60, now + 60)) == {}
     # The same holds in the real controls. The scheduling-hint fixtures translate programs with s_nop
-    # and the hints, so those forms are recorded; s_code_end reaches only rejections and stays out. Since
-    # issue #1413 stage 2, s_branch is recorded as the terminal branch of a uniform if/else diamond.
+    # and the hints, so those forms are recorded; s_code_end is recorded only as trailing padding after
+    # s_endpgm and s_wait_idle as a complete wait. Since issue #1413 stage 2, s_branch is recorded as the
+    # terminal branch of a uniform if/else diamond.
     assert ("SOPP", "s_branch") in gfx
     _controls_accepted()
     assert {"s_nop", "s_clause", "s_setprio", "s_sleep", "image_sample"} <= pixel.ACCEPTED
-    assert "s_branch" in pixel.ACCEPTED and "s_code_end" not in pixel.ACCEPTED
+    assert "s_branch" in pixel.ACCEPTED
+    assert {"s_code_end", "s_wait_idle"} <= pixel.ACCEPTED
+    assert not {"s_endpgm_saved", "s_endpgm_ordered_ps_done"} & pixel.ACCEPTED
     # The mode-register fixtures record the immediate write and, with the SGPR write and the read of MODE[3:2], the
     # two register forms. A program the controls expect to be rejected is never recorded.
     sopk_hwreg = {("SOPK", "s_setreg_imm32_b32"), ("SOPK", "s_setreg_b32"), ("SOPK", "s_getreg_b32")}
@@ -288,6 +291,28 @@ def check_shader_records():
     assert s_call <= gfx and {"s_call_b64", "s_setpc_b64"} <= pixel.ACCEPTED
     assert s_call <= fc.gfx_forms(pixel.ACCEPTED, gfx)
     assert not {"s_swappc_b64", "s_getpc_b64", "s_subvector_loop_begin", "s_subvector_loop_end"} & pixel.ACCEPTED
+    # Measure each admitted SOPP form's real coverage delta. s_code_end is a reference form in both tables;
+    # s_wait_idle is present in the gfx1013 table but not in the gfx1030 table generated from LLVM 15's
+    # GFX1030 asm page, so its measured delta there is zero even though the same gfx10 opcode is accepted.
+    for key, name in (("gfx1013", "gfx1013.tsv"), ("gfx1030", "rdna2.tsv")):
+        reference = fc.load_reference(name)
+        assert ("SOPP", "s_code_end") in reference, name
+        with tempfile.TemporaryDirectory() as tmp:
+            root = sample_repo(Path(tmp) / "repo", {})
+            accepted = set(pixel.ACCEPTED)
+            covered = fc.measure({"pixel_aot_warp": "pass"}, root, {"pixel_aot_warp": accepted})[key]["covered"]
+            without = fc.measure({"pixel_aot_warp": "pass"}, root,
+                                 {"pixel_aot_warp": accepted - {"s_code_end"}})[key]["covered"]
+            assert covered == without + 1, (name, covered, without)
+    assert ("SOPP", "s_wait_idle") in gfx
+    assert ("SOPP", "s_wait_idle") not in fc.load_reference("rdna2.tsv")
+    with tempfile.TemporaryDirectory() as tmp:
+        root = sample_repo(Path(tmp) / "repo", {})
+        accepted = set(pixel.ACCEPTED)
+        covered = fc.measure({"pixel_aot_warp": "pass"}, root, {"pixel_aot_warp": accepted})["gfx1013"]["covered"]
+        without = fc.measure({"pixel_aot_warp": "pass"}, root,
+                             {"pixel_aot_warp": accepted - {"s_wait_idle"}})["gfx1013"]["covered"]
+        assert covered == without + 1, (covered, without)
     with tempfile.TemporaryDirectory() as tmp:
         root = sample_repo(Path(tmp) / "repo", {})
         accepted = set(pixel.ACCEPTED)
@@ -392,7 +417,7 @@ def check_shader_records():
     sop2_scalar_alu_forms = {("SOP2", op) for op in pixel.SCALAR_ALU_SOP2_OPS}
     rejected_forms = {
         "s_or_saveexec_b64", "s_andn2_saveexec_b64",
-        "v_rcp_f16_sdwa",
+        "v_fmac_f16_sdwa",
         "v_cvt_pk_u8_f32", "v_cvt_pknorm_i16_f32", "v_cvt_pknorm_u16_f32",
         "v_cvt_pknorm_i16_f16", "v_cvt_pknorm_u16_f16",
         "s_lshl0_add_u32", "s_lshl5_add_u32",
@@ -479,7 +504,12 @@ def check_shader_records():
         assert compare_forms <= covered, (name, sorted(compare_forms - covered))
         assert not {form for _, form in covered} & (compare_neighbours | {f"{n}_e64" for n in compare_neighbours})
         assert cmpx_forms <= reference and cmpx_forms <= covered, (name, sorted(cmpx_forms - covered))
-        assert {form for _, form in covered if form.startswith("v_cmpx_")} == {form for _, form in cmpx_forms}, name
+        # The non-SDWA v_cmpx family is the 190 forms above; the 62 exec-writing SDWA forms are a separate
+        # family, checked by check_cmpx_sdwa_coverage and counted here from the same control run.
+        assert {form for _, form in covered
+                if form.startswith("v_cmpx_") and not form.endswith("_sdwa")} == {form for _, form in cmpx_forms}, name
+        assert {form for _, form in covered if form.startswith("v_cmpx_") and form.endswith("_sdwa")} == \
+               {entry["form"] for entry in pixel.CMPX_SDWA_FORMS}, name
     # The scalar ALU fixture counts its SOP1, SOP2, SOPK and SOPC forms; the neighbours the controls
     # reject (s_addc_u32, s_cmp_lt_u64) stay out; s_getreg_b32 joined the accepted forms with the mode-register fixture.
     scalar = {"s_movk_i32", "s_cmovk_i32", "s_not_b32", "s_add_u32", "s_sub_u32", "s_add_i32", "s_sub_i32",
@@ -516,7 +546,7 @@ def check_shader_records():
         for group in ("DPP16", "DPP8")
         for form in ("v_cvt_flr_i32_f32_dpp", "v_cvt_rpi_i32_f32_dpp", "v_cvt_pkrtz_f16_f32_dpp")
     }
-    cvt_f32_excluded = {"v_rcp_f16_sdwa", "v_rsq_f16_sdwa"}
+    cvt_f32_excluded = {"v_fmac_f16_sdwa", "v_pk_fmac_f16_sdwa"}
     for name in ("gfx1013.tsv", "rdna2.tsv"):
         reference = fc.load_reference(name)
         assert cvt_f32_int | cvt_dpp_forms <= reference, name
@@ -651,7 +681,8 @@ def check_f16_arith_forms():
 
 def check_f16_round_forms():
     """The eight plain binary16 VOP1 rounding forms (e32 and e64 spellings of floor, ceil, trunc and rndne) count as
-    covered once the translator accepts their fixtures; fract, rcp, sqrt and the DPP and SDWA spellings stay uncovered."""
+    covered once the translator accepts their fixtures; fract and the DPP and SDWA spellings stay uncovered here, and
+    rcp and sqrt have their own fixture."""
     import pixel_aot_check as pixel
     saved = set(pixel.ACCEPTED)
     pixel.ACCEPTED.clear()
@@ -674,6 +705,141 @@ def check_f16_round_forms():
         pixel.ACCEPTED.clear()
         for key in pixel.F16_ARITH_PROGRAMS:
             pixel.translate_f16(pixel.f16_arith_program(*key))
+        assert not forms & fc.gfx_forms(pixel.ACCEPTED, fc.load_reference("gfx1013.tsv"))
+    finally:
+        pixel.ACCEPTED.clear()
+        pixel.ACCEPTED.update(saved)
+
+
+def check_f16_rcp_sqrt_forms():
+    """The four plain binary16 VOP1 reciprocal and square root forms (e32 and e64 spellings of rcp and sqrt) count as
+    covered once the translator accepts their fixtures; the DPP, SDWA and rsq neighbours are not covered by this
+    fixture."""
+    import pixel_aot_check as pixel
+    saved = set(pixel.ACCEPTED)
+    pixel.ACCEPTED.clear()
+    try:
+        for key in pixel.F16_RCP_SQRT_PROGRAMS:
+            pixel.translate_f16(pixel.f16_rcp_sqrt_program(*key))
+        ops = ("rcp", "sqrt")
+        forms = {("VOP1", f"v_{op}_f16") for op in ops} | {("VOP3", f"v_{op}_f16_e64") for op in ops}
+        assert len(forms) == 4
+        neighbours = {
+            ("VOP1", "v_rsq_f16"), ("VOP3", "v_rsq_f16_e64"),
+            ("DPP16", "v_rcp_f16_dpp"), ("DPP16", "v_sqrt_f16_dpp"),
+            ("DPP8", "v_rcp_f16_dpp"), ("DPP8", "v_sqrt_f16_dpp"),
+            ("SDWA", "v_rcp_f16_sdwa"), ("SDWA", "v_sqrt_f16_sdwa"),
+        }
+        # The two operations add one VOP1 and one VOP3 row to each reference table.
+        for name in ("gfx1013.tsv", "rdna2.tsv"):
+            reference = fc.load_reference(name)
+            assert forms <= reference, (name, sorted(forms - reference))
+            assert neighbours <= reference, (name, sorted(neighbours - reference))
+            covered = fc.gfx_forms(pixel.ACCEPTED, reference)
+            assert forms <= covered, (name, sorted(forms - covered))
+            assert not neighbours & covered, (name, sorted(neighbours & covered))
+        pixel.ACCEPTED.clear()
+        for body in pixel.F16_EXACT_EXTRA_PROGRAMS.values():
+            pixel.translate_f16(pixel.uncompressed_export(body))
+        assert not forms & fc.gfx_forms(pixel.ACCEPTED, fc.load_reference("gfx1013.tsv"))
+    finally:
+        pixel.ACCEPTED.clear()
+        pixel.ACCEPTED.update(saved)
+
+
+def check_f16_rsq_exp_forms():
+    """The four plain binary16 VOP1 reciprocal-square-root and exponent forms (e32 and e64 spellings of rsq and
+    exp) count as covered once the translator accepts their fixtures; the DPP and SDWA spellings and log, sin and
+    cos are not covered by this fixture."""
+    import pixel_aot_check as pixel
+    saved = set(pixel.ACCEPTED)
+    pixel.ACCEPTED.clear()
+    try:
+        for key in pixel.F16_RSQ_EXP_PROGRAMS:
+            pixel.translate_f16(pixel.f16_rsq_exp_program(*key))
+        ops = ("rsq", "exp")
+        forms = {("VOP1", f"v_{op}_f16") for op in ops} | {("VOP3", f"v_{op}_f16_e64") for op in ops}
+        assert len(forms) == 4
+        neighbours = {
+            ("VOP1", "v_log_f16"), ("VOP3", "v_log_f16_e64"),
+            ("VOP1", "v_sin_f16"), ("VOP3", "v_cos_f16_e64"),
+            ("DPP16", "v_rsq_f16_dpp"), ("DPP16", "v_exp_f16_dpp"),
+            ("DPP8", "v_rsq_f16_dpp"), ("DPP8", "v_exp_f16_dpp"),
+            ("SDWA", "v_rsq_f16_sdwa"), ("SDWA", "v_exp_f16_sdwa"),
+        }
+        for name in ("gfx1013.tsv", "rdna2.tsv"):
+            reference = fc.load_reference(name)
+            assert forms <= reference, (name, sorted(forms - reference))
+            assert neighbours <= reference, (name, sorted(neighbours - reference))
+            covered = fc.gfx_forms(pixel.ACCEPTED, reference)
+            assert forms <= covered, (name, sorted(forms - covered))
+            assert not neighbours & covered, (name, sorted(neighbours & covered))
+        # Without the rsq/exp fixtures none of the four forms is covered, not even through the other unary ones.
+        pixel.ACCEPTED.clear()
+        for body in pixel.F16_EXACT_EXTRA_PROGRAMS.values():
+            pixel.translate_f16(pixel.uncompressed_export(body))
+        assert not forms & fc.gfx_forms(pixel.ACCEPTED, fc.load_reference("gfx1013.tsv"))
+    finally:
+        pixel.ACCEPTED.clear()
+        pixel.ACCEPTED.update(saved)
+
+
+def check_f16_log_trig_forms():
+    """The six plain binary16 VOP1 logarithm, sine and cosine forms (e32 and e64 spellings of log, sin and cos)
+    count as covered once the translator accepts their fixtures; the DPP and SDWA spellings are not covered by this
+    fixture."""
+    import pixel_aot_check as pixel
+    saved = set(pixel.ACCEPTED)
+    pixel.ACCEPTED.clear()
+    try:
+        for key in pixel.F16_LOG_TRIG_PROGRAMS:
+            pixel.translate_f16(pixel.f16_log_trig_program(*key))
+        ops = ("log", "sin", "cos")
+        forms = {("VOP1", f"v_{op}_f16") for op in ops} | {("VOP3", f"v_{op}_f16_e64") for op in ops}
+        assert len(forms) == 6
+        neighbours = {
+            ("DPP16", "v_log_f16_dpp"), ("DPP8", "v_log_f16_dpp"),
+            ("DPP16", "v_sin_f16_dpp"), ("DPP8", "v_sin_f16_dpp"),
+            ("DPP16", "v_cos_f16_dpp"), ("DPP8", "v_cos_f16_dpp"),
+            ("SDWA", "v_log_f16_sdwa"), ("SDWA", "v_sin_f16_sdwa"), ("SDWA", "v_cos_f16_sdwa"),
+        }
+        for name in ("gfx1013.tsv", "rdna2.tsv"):
+            reference = fc.load_reference(name)
+            assert forms <= reference, (name, sorted(forms - reference))
+            assert neighbours <= reference, (name, sorted(neighbours - reference))
+            covered = fc.gfx_forms(pixel.ACCEPTED, reference)
+            assert forms <= covered, (name, sorted(forms - covered))
+            assert not neighbours & covered, (name, sorted(neighbours & covered))
+        # Without the fixtures none of the six forms is covered, not even through the other unary ones.
+        pixel.ACCEPTED.clear()
+        for body in pixel.F16_EXACT_EXTRA_PROGRAMS.values():
+            pixel.translate_f16(pixel.uncompressed_export(body))
+        assert not forms & fc.gfx_forms(pixel.ACCEPTED, fc.load_reference("gfx1013.tsv"))
+    finally:
+        pixel.ACCEPTED.clear()
+        pixel.ACCEPTED.update(saved)
+
+
+def check_f16_minmax3_forms():
+    """The three plain VOP3 binary16 three-operand min/max/med3 forms count as covered once the translator accepts
+    their fixtures."""
+    import pixel_aot_check as pixel
+    saved = set(pixel.ACCEPTED)
+    pixel.ACCEPTED.clear()
+    try:
+        for key in pixel.F16_MINMAX3_PROGRAMS:
+            pixel.translate_f16(pixel.f16_minmax3_program(*key))
+        forms = {("VOP3", "v_min3_f16"), ("VOP3", "v_max3_f16"), ("VOP3", "v_med3_f16")}
+        assert len(forms) == 3
+        for name in ("gfx1013.tsv", "rdna2.tsv"):
+            reference = fc.load_reference(name)
+            assert forms <= reference, (name, sorted(forms - reference))
+            covered = fc.gfx_forms(pixel.ACCEPTED, reference)
+            assert forms <= covered, (name, sorted(forms - covered))
+        # Without the fixtures none of the three forms is covered.
+        pixel.ACCEPTED.clear()
+        for body in pixel.F16_EXACT_EXTRA_PROGRAMS.values():
+            pixel.translate_f16(pixel.uncompressed_export(body))
         assert not forms & fc.gfx_forms(pixel.ACCEPTED, fc.load_reference("gfx1013.tsv"))
     finally:
         pixel.ACCEPTED.clear()
@@ -847,6 +1013,44 @@ def check_s_version_form():
         assert form in reference, name
         assert form in fc.gfx_forms(pixel.ACCEPTED, reference), name
     pixel.ACCEPTED.clear()
+
+
+def check_p9_leftovers_coverage():
+    """The two operandless MUBUF invalidations and both VINTRP/VOP3 p0 moves are the only new rows."""
+    gfx = fc.load_reference("gfx1013.tsv")
+    forms = {"buffer_gl0_inv", "buffer_gl1_inv", "v_interp_mov_f32_e32", "v_interp_mov_f32_e64"}
+    expected = {
+        ("MUBUF", "buffer_gl0_inv"), ("MUBUF", "buffer_gl1_inv"),
+        ("VINTRP", "v_interp_mov_f32"), ("VOP3", "v_interp_mov_f32_e64"),
+    }
+    assert expected <= gfx
+    assert fc.gfx_forms(forms, gfx) == expected
+    mubuf_expected = {("MUBUF", "buffer_gl0_inv"), ("MUBUF", "buffer_gl1_inv")}
+    assert fc.gfx_forms({"buffer_gl0_inv", "buffer_gl1_inv"}, gfx) == mubuf_expected
+    # The neighbouring SMEM cache operations stay outside this patch and outside its records.
+    assert {("SMEM", "s_dcache_inv"), ("SMEM", "s_gl1_inv")} <= gfx
+    assert not {("SMEM", "s_dcache_inv"), ("SMEM", "s_gl1_inv")} & expected
+
+    import pixel_aot_check as pixel
+    pixel.ACCEPTED.clear()
+    pixel.translate_flat(pixel.interp_mov_program())
+    assert {"v_interp_mov_f32_e32", "v_interp_mov_f32_e64"} <= pixel.ACCEPTED
+    pixel.ACCEPTED.clear()
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = sample_repo(Path(tmp) / "repo", {})
+        records = {
+            "compute_store_aot_mubuf_cache_invalidation_warp": {"buffer_gl0_inv", "buffer_gl1_inv"},
+            "pixel_aot_interp_mov_warp": {"v_interp_mov_f32_e32", "v_interp_mov_f32_e64"},
+        }
+        results = {name: "pass" for name in records}
+        measured = fc.measure(results, root, records)["gfx1013"]
+        assert measured["covered"] == len(expected) == 4
+        for name, form in (("compute_store_aot_mubuf_cache_invalidation_warp", "buffer_gl1_inv"),
+                           ("pixel_aot_interp_mov_warp", "v_interp_mov_f32_e64")):
+            without = {key: set(value) for key, value in records.items()}
+            without[name].remove(form)
+            assert fc.measure(results, root, without)["gfx1013"]["covered"] == 3
 
 
 def check_parsing():
@@ -1063,6 +1267,30 @@ def check_cpu_records():
             report = fc.measure(results, root, {test: forms})
             assert report['x64_zen2']['covered'] == 0
             assert len(report['x64_zen2']['blocked_by_skip']) == (12 if state == 'skip' else 0)
+
+
+def check_hint_nop_record():
+    """hint_nop.asm is a record-mode manifest: reservednop counts only from the decoded record."""
+    manifest = (Path(fc.__file__).resolve().parents[1] / "tests" / "cpu" / "hint_nop.asm").read_text(
+        encoding="utf-8")
+    assert manifest.splitlines()[0].strip() == "; coverage: record cpu_hint_nop"
+    reference = fc.load_reference("x64_zen2.tsv")
+    assert ("Integer", "reservednop") in reference
+    with tempfile.TemporaryDirectory() as tmp:
+        root = sample_repo(tmp, {"hint_nop": manifest})
+        empty = fc.measure({"cpu_hint_nop": "pass"}, root, {"cpu_hint_nop": set()})["x64_zen2"]
+        assert empty["covered"] == 0 and empty["groups"]["Integer"]["covered"] == 0
+        recorded = fc.measure({"cpu_hint_nop": "pass"}, root, {"cpu_hint_nop": {"reservednop"}})
+        assert recorded["fixtures"]["hint_nop.asm"] == "pass"
+        assert recorded["x64_zen2"]["covered"] == 1
+        assert recorded["x64_zen2"]["groups"]["Integer"]["covered"] == 1
+        assert recorded["x64_zen2"]["fixture_forms_not_in_reference"] == []
+        for state in ("fail", "skip", "absent"):
+            results = {} if state == "absent" else {"cpu_hint_nop": state}
+            measured = fc.measure(results, root, {"cpu_hint_nop": {"reservednop"}})["x64_zen2"]
+            assert measured["covered"] == 0, state
+
+
 def check_vector_bit_forms():
     import pixel_aot_check as pixel
     recorded = set(pixel.ACCEPTED)
@@ -1422,9 +1650,37 @@ def check_sdwa_cmp_coverage():
         assert ("SDWA", "v_cmp_lt_f16_sdwa") not in fc.gfx_forms(stripped, reference), name
 
 
+def check_cmpx_sdwa_coverage():
+    """The 62 exec-writing VOPC SDWA comparisons are the complete SDWA v_cmpx family of both references,
+    counted from this fixture's accepted words. The non-SDWA exec writers and the v_cmp SDWA forms stay out."""
+    import pixel_aot_check as pixel
+    wanted = {("SDWA", entry["form"]) for entry in pixel.CMPX_SDWA_FORMS}
+    assert len(wanted) == 62
+    saved = set(pixel.ACCEPTED)
+    pixel.ACCEPTED.clear()
+    try:
+        pixel.translate(pixel.uncompressed_export(pixel.cmpx_sdwa_body()))
+        accepted = set(pixel.ACCEPTED)
+    finally:
+        pixel.ACCEPTED.clear()
+        pixel.ACCEPTED.update(saved)
+    assert not {form for form in accepted if form.startswith("v_cmp_")}
+    assert not {form for form in accepted if form.startswith("v_cmpx_") and not form.endswith("_sdwa")}
+    for name in ("gfx1013.tsv", "rdna2.tsv"):
+        reference = fc.load_reference(name)
+        family = {entry for entry in reference if entry[0] == "SDWA" and entry[1].startswith("v_cmpx_")}
+        assert family == wanted, (name, sorted(family ^ wanted))
+        covered = fc.gfx_forms(accepted, reference)
+        assert wanted <= covered, (name, sorted(wanted - covered))
+        # Control: removing one accepted SDWA word removes exactly that form from the count.
+        stripped = accepted - {"v_cmpx_lt_f16_sdwa"}
+        assert ("SDWA", "v_cmpx_lt_f16_sdwa") not in fc.gfx_forms(stripped, reference), name
+
+
 def check_dpp_f16_arith_round_forms():
     """The 16 quad-local DPP16/DPP8 binary16 arithmetic and rounding forms count as covered once
-    the translator accepts their fixtures; unlowered f16 DPP/SDWA neighbours stay uncovered."""
+    the translator accepts their fixtures; the f16 DPP/SDWA neighbours outside these fixtures stay
+    uncovered by this fixture."""
     import pixel_aot_check as pixel
     saved = set(pixel.ACCEPTED)
     pixel.ACCEPTED.clear()
@@ -1438,7 +1694,7 @@ def check_dpp_f16_arith_round_forms():
             ("DPP16", "v_min_f16_dpp"), ("DPP8", "v_min_f16_dpp"),
             ("DPP16", "v_max_f16_dpp"), ("DPP8", "v_max_f16_dpp"),
             ("DPP16", "v_fract_f16_dpp"), ("DPP8", "v_fract_f16_dpp"),
-            ("DPP16", "v_rcp_f16_dpp"), ("DPP8", "v_rcp_f16_dpp"),
+            ("DPP16", "v_rsq_f16_dpp"), ("DPP8", "v_rsq_f16_dpp"),
             ("DPP16", "v_cvt_norm_i16_f16_dpp"), ("DPP8", "v_cvt_norm_i16_f16_dpp"),
             ("SDWA", "v_add_f16_sdwa"), ("SDWA", "v_floor_f16_sdwa"),
         }
@@ -1460,7 +1716,8 @@ def check_dpp_f16_arith_round_forms():
 
 def check_dpp_f16_cvt_fmac_ldexp_forms():
     """The 12 quad-local DPP16/DPP8 binary16 fmac, ldexp and int16 conversion forms count as covered
-    once the translator accepts their fixtures; unlowered f16 DPP/SDWA neighbours stay uncovered."""
+    once the translator accepts their fixtures; the f16 DPP/SDWA neighbours outside this fixture stay
+    uncovered by it."""
     import pixel_aot_check as pixel
     saved = set(pixel.ACCEPTED)
     pixel.ACCEPTED.clear()
@@ -1476,7 +1733,7 @@ def check_dpp_f16_cvt_fmac_ldexp_forms():
             ("DPP16", "v_cvt_norm_u16_f16_dpp"), ("DPP8", "v_cvt_norm_u16_f16_dpp"),
             ("DPP16", "v_frexp_mant_f16_dpp"), ("DPP8", "v_frexp_mant_f16_dpp"),
             ("DPP16", "v_frexp_exp_i16_f16_dpp"), ("DPP8", "v_frexp_exp_i16_f16_dpp"),
-            ("DPP16", "v_rcp_f16_dpp"), ("DPP8", "v_rcp_f16_dpp"),
+            ("DPP16", "v_rsq_f16_dpp"), ("DPP8", "v_rsq_f16_dpp"),
             ("SDWA", "v_ldexp_f16_sdwa"), ("SDWA", "v_cvt_f16_i16_sdwa"), ("SDWA", "v_cvt_i16_f16_sdwa"),
         }
         for name in ("gfx1013.tsv", "rdna2.tsv"):
@@ -1490,6 +1747,74 @@ def check_dpp_f16_cvt_fmac_ldexp_forms():
         stripped = pixel.ACCEPTED - {"v_fmac_f16_dpp"}
         assert not {("DPP16", "v_fmac_f16_dpp"), ("DPP8", "v_fmac_f16_dpp")} & fc.gfx_forms(
             stripped, fc.load_reference("gfx1013.tsv"))
+    finally:
+        pixel.ACCEPTED.clear()
+        pixel.ACCEPTED.update(saved)
+
+
+def check_dpp_f16_unary_forms():
+    """The four quad-local DPP16/DPP8 binary16 VOP1 reciprocal and square root forms count as
+    covered once the translator accepts their fixtures; the out-of-scope dot2c form and the SDWA
+    neighbours stay uncovered."""
+    import pixel_aot_check as pixel
+    saved = set(pixel.ACCEPTED)
+    pixel.ACCEPTED.clear()
+    try:
+        for body in pixel.DPP_F16_UNARY_PROGRAMS.values():
+            pixel.translate_f16(pixel.uncompressed_export(body))
+        forms = {(group, f"v_{op}_f16_dpp") for group in ("DPP16", "DPP8") for op in ("rcp", "sqrt")}
+        assert len(forms) == 4
+        neighbours = {
+            ("DPP16", "v_dot2c_f32_f16_dpp"), ("DPP8", "v_dot2c_f32_f16_dpp"),
+            ("SDWA", "v_rcp_f16_sdwa"), ("SDWA", "v_sqrt_f16_sdwa"),
+        }
+        for name in ("gfx1013.tsv", "rdna2.tsv"):
+            reference = fc.load_reference(name)
+            assert forms <= reference, (name, sorted(forms - reference))
+            assert neighbours <= reference, (name, sorted(neighbours - reference))
+            covered = fc.gfx_forms(pixel.ACCEPTED, reference)
+            assert forms <= covered, (name, sorted(forms - covered))
+            assert not neighbours & covered, (name, sorted(neighbours & covered))
+        # Control: removing one opcode removes both its DPP16 and DPP8 forms from the count.
+        stripped = pixel.ACCEPTED - {"v_rcp_f16_dpp"}
+        assert not {("DPP16", "v_rcp_f16_dpp"), ("DPP8", "v_rcp_f16_dpp")} & fc.gfx_forms(
+            stripped, fc.load_reference("gfx1013.tsv"))
+    finally:
+        pixel.ACCEPTED.clear()
+        pixel.ACCEPTED.update(saved)
+
+
+def check_dpp_f16_unary_rest_forms():
+    """The ten remaining quad-local DPP16/DPP8 binary16 VOP1 unary forms (rsq, exp, log, sin and
+    cos) count as covered once the translator accepts their fixtures; v_dot2c_f32_f16_dpp, the plain
+    dot2c form and the SDWA spellings stay uncovered."""
+    import pixel_aot_check as pixel
+    saved = set(pixel.ACCEPTED)
+    pixel.ACCEPTED.clear()
+    try:
+        for body in pixel.DPP_F16_UNARY_REST_PROGRAMS.values():
+            pixel.translate_f16(pixel.uncompressed_export(body))
+        ops = ("rsq", "exp", "log", "sin", "cos")
+        forms = {(group, f"v_{op}_f16_dpp") for group in ("DPP16", "DPP8") for op in ops}
+        assert len(forms) == 10
+        neighbours = {
+            ("DPP16", "v_dot2c_f32_f16_dpp"), ("DPP8", "v_dot2c_f32_f16_dpp"),
+            ("VOP2", "v_dot2c_f32_f16"),
+            ("SDWA", "v_rsq_f16_sdwa"), ("SDWA", "v_exp_f16_sdwa"), ("SDWA", "v_log_f16_sdwa"),
+            ("SDWA", "v_sin_f16_sdwa"), ("SDWA", "v_cos_f16_sdwa"),
+        }
+        for name in ("gfx1013.tsv", "rdna2.tsv"):
+            reference = fc.load_reference(name)
+            assert forms <= reference, (name, sorted(forms - reference))
+            assert neighbours <= reference, (name, sorted(neighbours - reference))
+            covered = fc.gfx_forms(pixel.ACCEPTED, reference)
+            assert forms <= covered, (name, sorted(forms - covered))
+            assert not neighbours & covered, (name, sorted(neighbours & covered))
+        # Control: removing one opcode removes both its DPP16 and DPP8 forms from the count.
+        stripped = pixel.ACCEPTED - {"v_log_f16_dpp"}
+        assert not {("DPP16", "v_log_f16_dpp"), ("DPP8", "v_log_f16_dpp")} & fc.gfx_forms(
+            stripped, fc.load_reference("gfx1013.tsv"))
+        assert not pixel.ACCEPTED & {"v_dot2c_f32_f16_dpp", "v_rsq_f16_sdwa", "v_log_f16_sdwa"}
     finally:
         pixel.ACCEPTED.clear()
         pixel.ACCEPTED.update(saved)
@@ -1529,6 +1854,38 @@ def check_sdwa_f16_forms():
         # Control: removing one opcode removes its SDWA form from the count.
         stripped = pixel.ACCEPTED - {"v_ldexp_f16_sdwa"}
         assert ("SDWA", "v_ldexp_f16_sdwa") not in fc.gfx_forms(stripped, fc.load_reference("gfx1013.tsv"))
+    finally:
+        pixel.ACCEPTED.clear()
+        pixel.ACCEPTED.update(saved)
+
+
+def check_f16_sdwa_unary_forms():
+    """The seven SDWA binary16 VOP1 unary forms count as covered once the translator accepts their fixtures; the
+    other binary16 SDWA forms and the generic SDWA neighbours stay uncovered."""
+    import pixel_aot_check as pixel
+    saved = set(pixel.ACCEPTED)
+    pixel.ACCEPTED.clear()
+    try:
+        for key in pixel.F16_SDWA_UNARY_PROGRAMS:
+            pixel.translate_f16(pixel.f16_sdwa_unary_program(*key))
+        forms = {("SDWA", f"v_{op}_f16_sdwa") for op in pixel.F16_SDWA_UNARY_OPS}
+        assert len(forms) == 7
+        neighbours = {
+            ("SDWA", "v_add_f16_sdwa"), ("SDWA", "v_floor_f16_sdwa"),
+            ("SDWA", "v_ldexp_f16_sdwa"), ("SDWA", "v_cvt_f16_f32_sdwa"),
+            ("SDWA", "v_min_f16_sdwa"), ("SDWA", "v_cndmask_b32_sdwa"),
+            ("SDWA", "v_cvt_i32_f32_sdwa"),
+        }
+        for name in ("gfx1013.tsv", "rdna2.tsv"):
+            reference = fc.load_reference(name)
+            assert forms <= reference, (name, sorted(forms - reference))
+            assert neighbours <= reference, (name, sorted(neighbours - reference))
+            covered = fc.gfx_forms(pixel.ACCEPTED, reference)
+            assert forms <= covered, (name, sorted(forms - covered))
+            assert not neighbours & covered, (name, sorted(neighbours & covered))
+        # Control: removing one opcode removes its SDWA form from the count.
+        stripped = pixel.ACCEPTED - {"v_rcp_f16_sdwa"}
+        assert ("SDWA", "v_rcp_f16_sdwa") not in fc.gfx_forms(stripped, fc.load_reference("gfx1013.tsv"))
     finally:
         pixel.ACCEPTED.clear()
         pixel.ACCEPTED.update(saved)
@@ -1692,6 +2049,205 @@ def check_f16_cvt_norm_forms():
         pixel.ACCEPTED.update(saved)
 
 
+def check_ds_src2_coverage():
+    """The private 16-byte-record fixture records every gfx1013 DS _src2 row.
+    GWS and ordered-count stay outside that record until their barrier/order model exists."""
+    forms = {
+        "ds_add_src2_f32", "ds_add_src2_u32", "ds_add_src2_u64",
+        "ds_and_src2_b32", "ds_and_src2_b64",
+        "ds_dec_src2_u32", "ds_dec_src2_u64",
+        "ds_inc_src2_u32", "ds_inc_src2_u64",
+        "ds_max_src2_f32", "ds_max_src2_f64", "ds_max_src2_i32", "ds_max_src2_i64",
+        "ds_max_src2_u32", "ds_max_src2_u64",
+        "ds_min_src2_f32", "ds_min_src2_f64", "ds_min_src2_i32", "ds_min_src2_i64",
+        "ds_min_src2_u32", "ds_min_src2_u64",
+        "ds_or_src2_b32", "ds_or_src2_b64",
+        "ds_rsub_src2_u32", "ds_rsub_src2_u64",
+        "ds_sub_src2_u32", "ds_sub_src2_u64",
+        "ds_write_src2_b32", "ds_write_src2_b64",
+        "ds_xor_src2_b32", "ds_xor_src2_b64",
+    }
+    gfx = fc.load_reference("gfx1013.tsv")
+    rdna = fc.load_reference("rdna2.tsv")
+    expected = {("DS", form) for form in forms}
+    reference_rows = {(group, form) for group, form in gfx if form.startswith("ds_") and "_src2_" in form}
+    assert reference_rows == expected and len(expected) == 31
+    assert not expected & rdna
+    assert fc.gfx_forms(forms, gfx) == expected
+    neighbours = {("DS", f"ds_gws_{name}") for name in
+                  ("barrier", "init", "sema_br", "sema_p", "sema_release_all", "sema_v")}
+    neighbours.add(("DS", "ds_ordered_count"))
+    assert neighbours <= gfx and not neighbours & expected
+    assert not neighbours & fc.gfx_forms(forms, gfx)
+    with tempfile.TemporaryDirectory() as tmp:
+        root = sample_repo(tmp, {})
+        passed = fc.measure({"compute_store_aot_lds_src2_warp": "pass"}, root,
+                            {"compute_store_aot_lds_src2_warp": forms})
+        assert passed["gfx1013"]["covered"] == 31
+        assert passed["gfx1030"]["covered"] == 0
+        assert passed["gfx1013"]["fixture_forms_not_in_reference"] == []
+        for state in ("fail", "skip", "absent"):
+            results = {} if state == "absent" else {"compute_store_aot_lds_src2_warp": state}
+            measured = fc.measure(results, root, {"compute_store_aot_lds_src2_warp": forms})
+            assert measured["gfx1013"]["covered"] == 0, state
+    stripped = forms - {"ds_add_src2_u32"}
+    assert ("DS", "ds_add_src2_u32") not in fc.gfx_forms(stripped, gfx)
+
+
+def check_smem_cache_coverage():
+    """The five SMEM cache-control forms are the only new gfx1013 rows. Memtime, wave-ID, discard and
+    the scratch forms stay outside the record, and removing any one form drops the count from five to four."""
+    forms = {"s_gl1_inv", "s_dcache_inv", "s_dcache_wb", "s_atc_probe", "s_atc_probe_buffer"}
+    expected = {("SMEM", form) for form in forms}
+    gfx = fc.load_reference("gfx1013.tsv")
+    assert expected <= gfx and len(expected) == 5
+    assert fc.gfx_forms(forms, gfx) == expected
+    neighbours = {("SMEM", form) for form in (
+        "s_dcache_discard", "s_dcache_discard_x2", "s_memtime", "s_memrealtime",
+        "s_get_waveid_in_workgroup", "s_scratch_load_dword", "s_scratch_load_dwordx2",
+        "s_scratch_load_dwordx4", "s_scratch_store_dword", "s_scratch_store_dwordx2",
+        "s_scratch_store_dwordx4")}
+    assert neighbours <= gfx and not neighbours & expected
+    # The gfx1030 reference lists only the two invalidations; the probes and writeback stay unobserved there.
+    rdna = fc.load_reference("rdna2.tsv")
+    rdna_expected = {("SMEM", "s_dcache_inv"), ("SMEM", "s_gl1_inv")}
+    assert rdna_expected <= rdna and fc.gfx_forms(forms, rdna) == rdna_expected
+    with tempfile.TemporaryDirectory() as tmp:
+        root = sample_repo(tmp, {})
+        name = "compute_store_aot_smem_cache_controls"
+        passed = fc.measure({name: "pass"}, root, {name: forms})
+        assert passed["gfx1013"]["covered"] == 5
+        assert passed["gfx1013"]["fixture_forms_not_in_reference"] == []
+        for state in ("fail", "skip", "absent"):
+            results = {} if state == "absent" else {name: state}
+            measured = fc.measure(results, root, {name: forms})
+            assert measured["gfx1013"]["covered"] == 0, state
+        for form in sorted(forms):
+            without = forms - {form}
+            measured = fc.measure({name: "pass"}, root, {name: without})
+            assert measured["gfx1013"]["covered"] == 4, form
+
+
+def check_f64_minmax_ldexp_forms():
+    """The three binary64 arithmetic forms of this fixture count once their controls translate them; the
+    other binary64 arithmetic forms stay uncovered."""
+    import pixel_aot_check as pixel
+    saved = set(pixel.ACCEPTED)
+    pixel.ACCEPTED.clear()
+    try:
+        pixel.check_f64_minmax_ldexp_controls()
+        forms = {("VOP3", "v_min_f64"), ("VOP3", "v_max_f64"), ("VOP3", "v_ldexp_f64")}
+        neighbours = {
+            ("VOP3", "v_add_f64"), ("VOP3", "v_mul_f64"), ("VOP3", "v_fma_f64"),
+            ("VOP3", "v_div_fixup_f64"), ("VOP3", "v_div_fmas_f64"), ("VOP3", "v_div_scale_f64"),
+            ("VOP3", "v_trig_preop_f64"),
+        }
+        for name in ("gfx1013.tsv", "rdna2.tsv"):
+            reference = fc.load_reference(name)
+            assert forms <= reference, (name, sorted(forms - reference))
+            assert neighbours <= reference, (name, sorted(neighbours - reference))
+            covered = fc.gfx_forms(pixel.ACCEPTED, reference)
+            assert forms <= covered, (name, sorted(forms - covered))
+            assert not neighbours & covered, (name, sorted(neighbours & covered))
+        stripped = pixel.ACCEPTED - {"v_ldexp_f64"}
+        assert ("VOP3", "v_ldexp_f64") not in fc.gfx_forms(stripped, fc.load_reference("gfx1013.tsv"))
+    finally:
+        pixel.ACCEPTED.clear()
+        pixel.ACCEPTED.update(saved)
+
+
+def check_f64_round_forms():
+    """The ten binary64 rounding and fraction forms of this fixture are covered once its controls translate
+    them; every other binary64 form in either reference stays uncovered."""
+    import pixel_aot_check as pixel
+    saved = set(pixel.ACCEPTED)
+    pixel.ACCEPTED.clear()
+    try:
+        pixel.check_f64_round_controls()
+        ops = ("ceil", "floor", "trunc", "rndne", "fract")
+        forms = ({("VOP1", f"v_{op}_f64") for op in ops}
+                 | {("VOP3", f"v_{op}_f64_e64") for op in ops})
+        neighbours = {
+            ("VOP1", "v_cvt_f64_i32"), ("VOP1", "v_cvt_f64_u32"), ("VOP1", "v_cvt_f64_f32"),
+            ("VOP3", "v_cvt_f64_f32_e64"),
+            ("VOP1", "v_cvt_i32_f64"), ("VOP1", "v_cvt_u32_f64"), ("VOP1", "v_cvt_f32_f64"),
+            ("VOP3", "v_cvt_i32_f64_e64"), ("VOP3", "v_cvt_u32_f64_e64"),
+            ("VOP3", "v_cvt_f32_f64_e64"),
+            ("VOP3", "v_min_f64"), ("VOP3", "v_max_f64"), ("VOP3", "v_ldexp_f64"),
+            ("VOP3", "v_add_f64"), ("VOP3", "v_mul_f64"), ("VOP3", "v_fma_f64"),
+            ("VOP3", "v_div_fixup_f64"), ("VOP3", "v_div_fmas_f64"), ("VOP3", "v_div_scale_f64"),
+            ("VOP3", "v_trig_preop_f64"),
+            ("VOP1", "v_rcp_f64"), ("VOP3", "v_rcp_f64_e64"),
+            ("VOP1", "v_rsq_f64"), ("VOP3", "v_rsq_f64_e64"),
+            ("VOP1", "v_sqrt_f64"), ("VOP3", "v_sqrt_f64_e64"),
+            ("VOP1", "v_frexp_exp_i32_f64"), ("VOP1", "v_frexp_mant_f64"),
+            ("DS", "ds_min_f64"), ("DS", "ds_max_f64"), ("DS", "ds_cmpst_f64"),
+        }
+        assert len(forms) == 10
+        for name in ("gfx1013.tsv", "rdna2.tsv"):
+            reference = fc.load_reference(name)
+            assert forms <= reference, (name, sorted(forms - reference))
+            assert neighbours <= reference, (name, sorted(neighbours - reference))
+            covered = fc.gfx_forms(pixel.ACCEPTED, reference)
+            all_f64 = {form for form in reference if "f64" in form[1]}
+            assert covered & all_f64 == forms, (name, sorted((covered & all_f64) - forms),
+                                               sorted(forms - covered))
+        stripped = pixel.ACCEPTED - {"v_fract_f64_e64"}
+        assert ("VOP3", "v_fract_f64_e64") not in fc.gfx_forms(
+            stripped, fc.load_reference("gfx1013.tsv"))
+    finally:
+        pixel.ACCEPTED.clear()
+        pixel.ACCEPTED.update(saved)
+
+
+def check_f64_arith_forms():
+    """The add and multiply fixture covers exactly the two VOP3 binary64 arithmetic forms."""
+    import pixel_aot_check as pixel
+    saved = set(pixel.ACCEPTED)
+    pixel.ACCEPTED.clear()
+    try:
+        pixel.check_f64_arith_controls()
+        forms = {("VOP3", "v_add_f64"), ("VOP3", "v_mul_f64")}
+        assert pixel.ACCEPTED == {name for _, name in forms}, pixel.ACCEPTED
+        for name in ("gfx1013.tsv", "rdna2.tsv"):
+            reference = fc.load_reference(name)
+            assert forms <= reference, (name, sorted(forms - reference))
+            covered = fc.gfx_forms(pixel.ACCEPTED, reference)
+            all_f64 = {form for form in reference if "f64" in form[1]}
+            assert covered & all_f64 == forms, (name, sorted((covered & all_f64) - forms),
+                                               sorted(forms - covered))
+        stripped = pixel.ACCEPTED - {"v_mul_f64"}
+        assert ("VOP3", "v_mul_f64") not in fc.gfx_forms(
+            stripped, fc.load_reference("gfx1013.tsv"))
+    finally:
+        pixel.ACCEPTED.clear()
+        pixel.ACCEPTED.update(saved)
+
+
+def check_f64_fma_forms():
+    """The fused multiply-add fixture covers exactly the VOP3 binary64 FMA form."""
+    import pixel_aot_check as pixel
+    saved = set(pixel.ACCEPTED)
+    pixel.ACCEPTED.clear()
+    try:
+        pixel.check_f64_fma_controls()
+        forms = {("VOP3", "v_fma_f64")}
+        assert pixel.ACCEPTED == {name for _, name in forms}, pixel.ACCEPTED
+        for name in ("gfx1013.tsv", "rdna2.tsv"):
+            reference = fc.load_reference(name)
+            assert forms <= reference, (name, sorted(forms - reference))
+            covered = fc.gfx_forms(pixel.ACCEPTED, reference)
+            all_f64 = {form for form in reference if "f64" in form[1]}
+            assert covered & all_f64 == forms, (name, sorted((covered & all_f64) - forms),
+                                               sorted(forms - covered))
+        stripped = pixel.ACCEPTED - {"v_fma_f64"}
+        assert ("VOP3", "v_fma_f64") not in fc.gfx_forms(
+            stripped, fc.load_reference("gfx1013.tsv"))
+    finally:
+        pixel.ACCEPTED.clear()
+        pixel.ACCEPTED.update(saved)
+
+
 if __name__ == "__main__":
     check_denominators()
     check_example()
@@ -1700,6 +2256,7 @@ if __name__ == "__main__":
     check_unclassified()
     check_local_cpu_registration()
     check_cpu_records()
+    check_hint_nop_record()
     check_shader_records()
     check_vector_bit_forms()
     check_scalar_brev()
@@ -1709,21 +2266,36 @@ if __name__ == "__main__":
     check_int16_ternary_forms()
     check_f16_arith_forms()
     check_f16_round_forms()
+    check_f16_rcp_sqrt_forms()
+    check_f16_rsq_exp_forms()
+    check_f16_log_trig_forms()
+    check_f16_minmax3_forms()
     check_f16_fmac_ldexp_forms()
     check_f16_cvt_int16_forms()
     check_f16_to_int16_forms()
     check_dpp_f16_arith_round_forms()
     check_dpp_f16_cvt_fmac_ldexp_forms()
+    check_dpp_f16_unary_forms()
+    check_dpp_f16_unary_rest_forms()
     check_sdwa_f16_forms()
+    check_f16_sdwa_unary_forms()
     check_sdwa_int_extra_forms()
     check_f16_exact_extra_forms()
     check_sdwa_cvt_forms()
     check_f16_cvt_norm_forms()
+    check_ds_src2_coverage()
+    check_f64_minmax_ldexp_forms()
+    check_f64_round_forms()
+    check_f64_arith_forms()
+    check_f64_fma_forms()
     check_swap_coverage()
     check_pk_fmac_coverage()
     check_sdwa_cmp_coverage()
+    check_cmpx_sdwa_coverage()
     check_sopk_wait_forms()
     check_s_version_form()
+    check_smem_cache_coverage()
+    check_p9_leftovers_coverage()
     check_parsing()
     check_junit_errors()
     check_records_errors()

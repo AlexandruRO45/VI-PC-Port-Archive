@@ -7,7 +7,7 @@ You supply the game package. TuxBox doesn't include any game files. The recorded
 ## Requirements
 
 - The project's Linux build tools: Python 3.10 or newer, Rust with the `x86_64-pc-windows-msvc` target, `clang-cl`, `lld-link` and the xwin Windows SDK. [Build requirements](../examples/lanes/README.md#build-requirements)
-- [GE-Proton11-14](https://github.com/GloriousEggroll/proton-ge-custom/releases/tag/GE-Proton11-14), extracted into Steam's `compatibilitytools.d`, and `umu-run`. TuxBox selects this release unless `--proton` or `PROTONPATH` names another. Its shader converter handles large translated shaders far faster than the one in the Proton Experimental build used for earlier runs.
+- [GE-Proton11-15](https://github.com/GloriousEggroll/proton-ge-custom/releases/tag/GE-Proton11-15), extracted into Steam's `compatibilitytools.d`, and `umu-run`. TuxBox selects this release unless `--proton` or `PROTONPATH` names another. Its shader converter handles large translated shaders far faster than the one in the Proton Experimental build used for earlier runs.
 - Microsoft's Linux DXC release with `dxc` and `dxv`, for shader preparation and runtime translation. Arch's `directx-shader-compiler` 1.10.2605.37 fails on a minimal compute shader. Use Microsoft's release instead. [DirectX Shader Compiler releases](https://github.com/microsoft/DirectXShaderCompiler/releases)
 - The Windows x64 DXC release (same-release `dxcompiler.dll` and `dxil.dll`) for generating rectangle geometry shaders inside the game process. The Linux `dxc` executable alone does not supply these DLLs. Use [Microsoft's official DXC releases](https://github.com/microsoft/DirectXShaderCompiler/releases).
 - A C compiler and Vulkan headers. The launcher builds TuxBox's constant-buffer Vulkan layer on first use.
@@ -68,7 +68,7 @@ from other pipeline errors.
 
 The package's `XboxBvhBuilder.dll` runs its own console compute programs, and vkd3d-proton can't compile them: the log shows `Function 'xbox.…' is declared but has no definition` and failed compute pipelines. TuxBox's builder passes acceleration structure builds to the graphics driver instead. The structures the title streams in the console's own form and asks the builder to rehydrate are built the same way, from the geometry each call names. This removes those failures. Whether the title's ray traced effects look right hasn't been checked.
 
-Copy the providers again after each rebuild. The launcher enables the constant-buffer layer only when the staged `d3d12_xs.dll` is byte-identical to `build/d3d12-smoke/d3d12_xs.dll`. With it, the launcher also adds `force_raw_va_cbv` to `VKD3D_CONFIG`, so constant buffers bound by address are read from the guest's 16-byte offsets.
+After a rebuild, `tuxbox.py run` copies each provider whose build differs over the one staged in the working copy, and names what it replaced in the game log. It only updates providers that are already there, and only in a folder with a staged `d3d12_xs.dll`, so it never writes into the original package. `--keep-staged-provider` launches with what is staged instead. The launcher enables the constant-buffer layer only when the staged `d3d12_xs.dll` is byte-identical to `build/d3d12-smoke/d3d12_xs.dll`. With it, the launcher also adds `force_raw_va_cbv` to `VKD3D_CONFIG`, so constant buffers bound by address are read from the guest's 16-byte offsets.
 
 ## Launch
 
@@ -80,13 +80,13 @@ The game installs a Breakpad crash handler that uploads minidumps to an online c
 
 An offline launch also stops umu-run from updating the Steam Runtime. If the runtime isn't installed yet, run another program through TuxBox once first, such as `python tuxbox.py check`.
 
-The game log goes to the terminal only. Add `--log-file build/scarlett.log` to keep it, `--overlay` to see frame times and memory use over the game, and `--mangohud` to record frame times with MangoHud, all before the package path. The prefix defaults to `~/.local/share/project-tuxbox/prefixes/GE-Proton11-14-x86_64`. Pass `--prefix` to use another one.
+The game log goes to the terminal only. Add `--log-file build/scarlett.log` to keep it, `--overlay` to see frame times and memory use over the game, and `--mangohud` to record frame times with MangoHud, all before the package path. The prefix defaults to `~/.local/share/project-tuxbox/prefixes/GE-Proton11-15-x86_64`. Pass `--prefix` to use another one.
 
 On Linux distributions where `/tmp` is `tmpfs`, `wineserver` still places `/tmp/.wine-$UID` there (it ignores `TMPDIR` and rejects symlinks), so open `tmpmap-*` files stay in RAM (`shmem`). When `bwrap` is available, `tuxbox.py run` automatically binds `<prefix>/wine-server` (mode `0700`) over `/tmp/.wine-$UID` to keep those mappings on disk; if `bwrap` cannot wrap the launch, bind-mount a mode-`0700` disk directory onto `/tmp/.wine-$UID`.
 
 ## Shader preparation
 
-TuxBox records each shader the game requests in the prefix. A normal launch translates requests as they arrive and doesn't wait for the recorded set. Pass `--prepare-only` to compile every recorded request without starting the game, and the next launch reuses those translations. Place the option before the package path. [Preparation results](../evidence/projectscarlett-shader-preparation.json)
+TuxBox records each shader the game requests in the prefix. The first launch, and the first launch after the translator or the staged `d3d12_xs.dll` changes, compiles every recorded request and replays the recorded pipelines before starting the game; other launches translate new requests as they arrive. `--prepare-only` does the same preparation without starting the game, and `--no-shader-prep` skips it. Place the option before the package path. [Preparation results](../evidence/projectscarlett-shader-preparation.json)
 
 ### Large pipeline compiles
 
@@ -200,9 +200,12 @@ to preparation and to translation during play. A DXC or validator change starts
 over. A shader whose optimised compile timed out goes straight to `-O0` after
 that. Deleting the `dxil` folder is safe.
 
-Set `TUXBOX_SCARLETT_SEED_PACK=1` to add every shader stored in the package's
-`shaders.rpf` to the preparation list before compiling, so the first launch
-does not depend on which scenes earlier runs reached. The launcher reads the
+Preparation adds every shader stored in the package's `shaders.rpf` to the
+preparation list before compiling, so it does not depend on which scenes
+earlier runs reached. Requests recorded in our runs up to 30 November covered
+19,048 of the pack's 25,889 programs; the other 6,841 were only compiled when
+the game first asked for them. Set `TUXBOX_SCARLETT_SEED_PACK=0` to prepare
+only the recorded requests. The launcher reads the
 plain shader records after the archive's table of contents; it does not
 decrypt anything. Linked vertex/pixel pairs, stencil variants and programs
 that receive their root signature at pipeline creation are still recorded
@@ -270,8 +273,8 @@ The worker retries once if a helper exits during compilation and falls
 back to the command line if the helper cannot build a program or validation
 fails. A compile that runs out of time is treated as a slow command line
 compile. `-O0` compiles also run through the helper with `-opt-disable debug-nops`
-(`-fdisable-loc-tracking` past 1 MiB) and a `-simplifycfg` pass, falling back to
-the command line when needed. Each newly compiled result still passes DXV before
+(`-fdisable-loc-tracking` past 1 MiB) and `-simplifycfg` and `-loop-simplify`
+passes, falling back to the command line when needed. Each newly compiled result still passes DXV before
 publication. The cache identity includes the helper
 binary, so turning it on or off compiles into a separate cache.
 

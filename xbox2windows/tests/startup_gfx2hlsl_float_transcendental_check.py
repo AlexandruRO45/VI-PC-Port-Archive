@@ -61,8 +61,8 @@ DRAW = {
 F = r'F\((v\d+)\)'
 # A wrong lowering of each operation: (pattern in the translated text, replacement, reference of the mutation).
 MUTATIONS = {
-    'v_rcp_f32': (r'U\(1\.0 / ', r'U(2.0 / ', op(lambda x: 2.0 / x)),
-    'v_rcp_iflag_f32': (r'U\(1\.0 / ', r'U(2.0 / ', op(lambda x: 2.0 / x)),
+    'v_rcp_f32': (r'U\(1\.0f / ', r'U(2.0f / ', op(lambda x: 2.0 / x)),
+    'v_rcp_iflag_f32': (r'U\(1\.0f / ', r'U(2.0f / ', op(lambda x: 2.0 / x)),
     'v_sqrt_f32': (r'U\(sqrt\(', r'U(rsqrt(', op(lambda x: 1.0 / math.sqrt(x))),
     'v_rsq_f32': (r'U\(rsqrt\(', r'U(sqrt(', op(math.sqrt)),
     'v_exp_f32': (r'U\(exp2\(%s\)\)' % F, r'U(exp2(F(\1)) * 2.0)', op(lambda x: 2.0 ** (x + 1))),

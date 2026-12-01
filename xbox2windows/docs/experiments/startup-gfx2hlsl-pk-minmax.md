@@ -6,7 +6,9 @@ integer zero. The inputs are packed words. `op_sel` selects each source's
 half for the result's low half and `op_sel_hi` selects each source's half for
 the result's high half. The defaults select the low and high halves
 respectively. Other modifiers and source forms are refused. Packed add, mul
-and fma still require VGPRs.
+and fma accept the same source forms, covered in
+`tests/startup_gfx2hlsl_f16_alu_check.py` and
+`tests/startup_gfx2hlsl_f16_alu_draw_check.py`.
 
 The helper strips the binary16 sign and compares the remaining encoding
 against infinity to identify NaNs. One NaN yields the other operand's

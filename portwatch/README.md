@@ -7,7 +7,7 @@
 - A leaderboard card per effort shows its own bar, milestone ladder, groundwork breakdown, what works and what's blocking.
 - Further sections cover the watchlist of early projects, a toolkit of asset tools, the scout's inbox of new candidates, and fake-download warnings.
 
-No game files, keys or executables are hosted or linked, ever.
+No leaked game files, keys or executables are hosted or linked, ever.
 
 ## Deploy on GitHub Pages
 

@@ -5,8 +5,9 @@ Each synthetic wave64 program uses lane masks, lane reads, row exchanges, shared
 memory or interleaved loops. It is translated for 32-lane waves and run, and
 every lane's registers are compared with a model of the console: one program
 counter and one set of scalar registers per wave, vector writes under EXEC.
-The programs also run in groups of 32 threads, which fill half a console wave:
-its other 32 lanes never start, and count only where a program widens EXEC.
+The programs also run in groups of 32, 36 and 48 threads, which fill part of a
+console wave: its other lanes never start, and count only where a program widens
+EXEC.
 Only the translator's input and output are instrumented. No game data is needed.
 """
 import argparse
@@ -53,6 +54,12 @@ def bits(value):
 
 def number(word):
     return struct.unpack('<f', struct.pack('<I', word))[0]
+
+
+def double(pair):
+    return struct.unpack('<d', struct.pack('<Q', pair))[0]
+
+
 M32, M64 = 0xffffffff, (1 << 64) - 1
 WAVES = 256
 START = ['v_lshrrev_b32_e32 v3, 31, v0', 'v_and_b32_e32 v0, 0x7fffffff, v0', 'v_cmpx_ne_u32_e32 0, v3']
@@ -91,6 +98,45 @@ def masked_readlane_loop_program():
             ('label', 'done'), 's_barrier', 'v_mov_b32_e32 v11, s21']
 
 
+def spill_loop_program(vector=False):
+    """Lanes leave a loop at different times, and its scalars are spilled to vector lanes.
+
+    v20 holds EXEC and a running sum, in lanes that may not run. The loop reads a lane
+    that may have left it, or never started: lane 32 decides when the whole wave leaves,
+    and the lanes still in the loop add lane 0. `vector` also reads v20 as a vector.
+    """
+    return ['s_mov_b64 s[10:11], exec', 'v_writelane_b32 v20, s10, 0', 'v_writelane_b32 v20, s11, 63',
+            'v_writelane_b32 v20, 0x12345, 33', 's_mov_b64 exec, -1', 'v_and_b32_e32 v4, 7, v0',
+            'v_mov_b32_e32 v5, 9', 'v_mov_b32_e32 v10, 0', 's_mov_b64 exec, s[10:11]', 's_mov_b32 s21, 0',
+            ('label', 'again'), 's_or_saveexec_b64 s[12:13], -1', 'v_add_nc_u32_e32 v4, 1, v4',
+            's_mov_b64 exec, s[12:13]', 'v_readlane_b32 s22, v4, 32', 'v_readlane_b32 s23, v4, 0',
+            'v_readlane_b32 s10, v20, 33', 's_add_u32 s10, s10, s22', 'v_writelane_b32 v20, s10, 33',
+            'v_add_nc_u32_e32 v10, s23, v10', 'v_cmp_lt_u32_e32 vcc, v4, v5', 's_and_b64 exec, exec, vcc',
+            's_add_u32 s21, s21, 1', 's_cmp_lt_u32 s22, 17', ('branch', 's_cbranch_scc1', 'again'),
+            'v_readlane_b32 s20, v20, 33', 'v_readlane_b32 s10, v20, 0', 'v_readlane_b32 s11, v20, 63',
+            's_mov_b64 exec, s[10:11]', 's_lshl_b32 s24, s20, 13', 's_add_u32 s25, s20, 0x40300000',
+            'v_cvt_f32_f64_e32 v11, s[24:25]', *(['v_xor_b32_e32 v10, v20, v10'] if vector else [])]
+
+
+def f64_sum_loop_program():
+    """Sum a double over the wave in a loop that lanes leave at different times."""
+    def add(*moves):
+        return [*moves, 'v_add_f64 v[2:3], v[8:9], v[2:3]']
+    return ['s_or_saveexec_b64 s[10:11], -1', 'v_and_b32_e32 v4, 7, v0', 'v_mov_b32_e32 v5, 9',
+            'v_mov_b32_e32 v10, 0', 'v_mov_b32_e32 v11, 0', 's_mov_b64 exec, s[10:11]', 's_mov_b32 s21, 0',
+            ('label', 'again'), 's_or_saveexec_b64 s[12:13], -1', 'v_add_nc_u32_e32 v4, 1, v4',
+            'v_cndmask_b32_e64 v6, 0, v0, s[12:13]', 'v_cvt_f64_u32_e32 v[2:3], v6',
+            *[line for step in (1, 2, 4) for line in add(*(
+                f'v_mov_b32 v{8 + k}, v{2 + k} dpp8:[{",".join(str(i ^ step) for i in range(8))}]' for k in (0, 1)))],
+            *add(*(f'v_mov_b32_dpp v{8 + k}, v{2 + k} row_ror:8 row_mask:0xf bank_mask:0xf' for k in (0, 1))),
+            *add('v_permlanex16_b32 v8, v2, 0, 0', 'v_permlanex16_b32 v9, v3, 0, 0'),
+            'v_readlane_b32 s14, v2, 32', 'v_readlane_b32 s15, v3, 32', 'v_add_f64 v[2:3], s[14:15], v[2:3]',
+            'v_readlane_b32 s16, v2, 0', 'v_readlane_b32 s17, v3, 0', 's_mov_b64 exec, s[12:13]',
+            'v_cvt_f32_f64_e32 v11, s[16:17]', 'v_readlane_b32 s20, v4, 32', 'v_add_nc_u32_e32 v10, s20, v10',
+            'v_cmp_lt_u32_e32 vcc, v4, v5', 's_and_b64 exec, exec, vcc', 's_add_u32 s21, s21, 1',
+            's_cmp_lt_u32 s20, 12', ('branch', 's_cbranch_scc1', 'again'), 's_mov_b64 exec, s[10:11]']
+
+
 def row_scan64_program():
     """A masked exclusive prefix scan with split low/high EXEC mask moves."""
     return ['s_or_saveexec_b64 s[10:11], -1', 'v_cndmask_b32_e64 v12, 0, v0, s[10:11]',
@@ -104,6 +150,14 @@ def row_scan64_program():
             'v_add_nc_u32_e32 v10, s20, v10', 's_mov_b32 exec_lo, -1', 's_mov_b32 exec_hi, -1',
             'v_sub_nc_u32_e32 v10, v10, v12', 'v_readlane_b32 s21, v10, 63',
             's_mov_b64 exec, s[10:11]', 'v_mov_b32_e32 v11, v12']
+
+
+def interleaved_loops():
+    """Two scalar loops whose bodies overlap without nesting, and no group barrier."""
+    return ['s_mov_b32 s30, 0', 's_mov_b32 s31, 0', ('label', 'outer'), 's_add_u32 s30, s30, 1',
+            ('label', 'inner'), 's_add_u32 s31, s31, 1', 'v_add_nc_u32_e32 v20, 1, v20',
+            's_cmp_lt_u32 s30, 3', ('branch', 's_cbranch_scc1', 'outer'),
+            's_cmp_lt_u32 s31, 5', ('branch', 's_cbranch_scc1', 'inner')]
 
 
 def half_reduce_program():
@@ -149,6 +203,24 @@ PROGRAMS = {
                  'v_mbcnt_lo_u32_b32 v10, exec_lo, 0', 'v_mbcnt_hi_u32_b32 v10, exec_hi, v10',
                  'v_readfirstlane_b32 s20, v0', 's_bcnt1_i32_b64 s21, exec', 'v_add_nc_u32_e32 v11, s20, v1',
                  ('label', 'end'), 's_mov_b64 exec, s[10:11]'],
+    # A compare that reads, as scalar values, the registers its mask replaces: the low word,
+    # the high word, both words of a 64-bit value, and a mask the compare before left there.
+    'mask_source': ['s_mov_b32 s30, 0x3e8', 's_mov_b32 s33, 0x5dc', 's_mov_b64 s[34:35], 0x3e8',
+                    'v_mov_b32_e32 v6, v0', 'v_mov_b32_e32 v7, 0', 'v_cmp_lt_u32_e64 s[30:31], s30, v0',
+                    's_bcnt1_i32_b64 s20, s[30:31]', 'v_cmp_lt_u32_e64 s[32:33], s33, v0',
+                    'v_cmp_lt_u64_e64 s[34:35], s[34:35], v[6:7]', 'v_cndmask_b32_e64 v10, 5, v0, s[32:33]',
+                    'v_cndmask_b32_e64 v11, v1, v0, s[34:35]', 's_and_b32 s30, s30, 0x7ff',
+                    'v_cmp_lt_u32_e64 s[30:31], s30, v0', 'v_add_co_u32 v4, s[30:31], s30, v0',
+                    'v_add_nc_u32_e32 v11, v4, v11', 's_bcnt1_i32_b64 s21, s[30:31]'],
+    # A carry out that replaces an addend.
+    'carry_source': ['s_mov_b32 s30, 0xfffffc00', 'v_add_co_u32 v10, s[30:31], s30, v0',
+                     's_bcnt1_i32_b64 s20, s[30:31]', 'v_add_co_ci_u32_e64 v11, s[32:33], v1, 7, s[30:31]',
+                     's_bcnt1_i32_b64 s21, s[32:33]'],
+    # VCC holds two numbers, and the last instruction replaces them with a mask.
+    'vcc_source': ['s_mov_b32 vcc_lo, 0x3e8', 's_mov_b32 vcc_hi, 0x5dc', 'v_add_nc_u32_e32 v10, vcc_lo, v0',
+                   'v_cmp_lt_u32_e64 s[30:31], vcc_lo, v0', 's_bcnt1_i32_b64 s20, s[30:31]',
+                   'v_cndmask_b32_e64 v11, vcc_hi, v0, s[30:31]', 'v_cmp_lt_u32_e32 vcc, vcc_hi, v0',
+                   's_bcnt1_i32_b64 s21, vcc', 'v_cndmask_b32_e32 v10, 5, v10, vcc'],
     'mbcnt': ['v_cmp_lt_u32_e64 s[30:31], 0x3e8, v0', 'v_mbcnt_lo_u32_b32 v10, s30, 100', 'v_mbcnt_hi_u32_b32 v10, s31, v10',
               'v_mbcnt_lo_u32_b32 v11, -1, 0', 'v_mbcnt_hi_u32_b32 v11, -1, v11'],
     'waterfall': ['v_and_b32_e32 v4, 7, v0', 's_mov_b64 s[10:11], exec', ('label', 'again'),
@@ -309,6 +381,8 @@ class Wave:
         if token == 'm0': return self.m0
         if token == 'exec_lo': return self.exec & M32
         if token == 'exec_hi': return self.exec >> 32
+        if token == 'vcc_lo': return self.vcc & M32
+        if token == 'vcc_hi': return self.vcc >> 32
         if m := re.fullmatch(r's\[(\d+):(\d+)\]', token): return self.s[int(m[1])] | self.s[int(m[2])] << 32
         if m := re.fullmatch(r's(\d+)', token):
             n = int(m[1]); return self.s[n] | (self.s[n + 1] << 32 if wide else 0)
@@ -320,6 +394,8 @@ class Wave:
         elif token == 'exec_lo': self.exec = self.exec & ~M32 | value & M32
         elif token == 'exec_hi': self.exec = self.exec & M32 | (value & M32) << 32
         elif token == 'vcc': self.vcc = value & M64
+        elif token == 'vcc_lo': self.vcc = self.vcc & ~M32 | value & M32
+        elif token == 'vcc_hi': self.vcc = self.vcc & M32 | (value & M32) << 32
         elif token == 'm0': self.m0 = value & M32
         elif m := re.fullmatch(r's\[(\d+):(\d+)\]', token):
             self.s[int(m[1])], self.s[int(m[2])] = value & M32, (value >> 32) & M32
@@ -448,6 +524,14 @@ def step(w, text):
             if fetch_inactive or w.active(source): w.v[int(ops[0][1:])][l] = old[source]
             elif zero_inactive: w.v[int(ops[0][1:])][l] = 0
         return
+    if base in ('v_add_f64', 'v_cvt_f64_u32'):
+        first = int(re.match(r'v\[(\d+)', ops[0])[1])
+        for l in range(64):
+            if not w.active(l): continue
+            terms = [w.value(op, l) for op in ops[1:]]
+            total = float(terms[0]) if base == 'v_cvt_f64_u32' else sum(double(term) for term in terms)
+            w.v[first][l], w.v[first + 1][l] = struct.unpack('<2I', struct.pack('<d', total))
+        return
     dst = int(ops[0][1:])
     if base in ('v_add_co_u32', 'v_add_co_ci_u32'):
         carry_out, a, b = ops[1], ops[2], ops[3]
@@ -488,6 +572,7 @@ def step(w, text):
                       'v_lshlrev_b32': lambda: x[0] << (a & 31), 'v_lshrrev_b32': lambda: x[0] >> (a & 31),
                       'v_cndmask_b32': lambda: x[0] if (select >> l) & 1 else a,
                       'v_cvt_f32_u32': lambda: bits(a),
+                      'v_cvt_f32_f64': lambda: bits(double(a)),
                       'v_mbcnt_lo_u32_b32': lambda: x[0] + bin(a & ((1 << min(l, 32)) - 1)).count('1'),
                       'v_mbcnt_hi_u32_b32': lambda: x[0] + bin(a & ((1 << max(l - 32, 0)) - 1)).count('1')}[base]() & M32
     for l, result in results.items(): w.v[dst][l] = result
@@ -635,11 +720,12 @@ def inputs(rng):
 
 
 def selected():
-    """Each program in one console wave per group, some in four, and most in half of one."""
+    """Each program in one console wave per group, some in four, and most in part of one."""
     single = [(name, body, 64) for name, body in PROGRAMS.items()]
     four = [(f"{name}_x4", PROGRAMS[name], 256) for name in ("saveexec", "waterfall", "permlane", "dispatch")]
     # Shared memory nothing wrote is undefined, and half the lanes never write.
-    half = [(f"{name}_half", body, 32) for name, body in PROGRAMS.items() if name != "shared"]
+    half = [(f"{name}_half" if threads == 32 else f"{name}_part{threads}", body, threads)
+            for threads in (32, 36, 48) for name, body in PROGRAMS.items() if name != "shared"]
     quads = [(name, QUADS, x * y) for name, (x, y) in QUAD_GROUPS.items()]
     automatic = [(f"auto_readlane_{kind}{'_shared' if shared else ''}_x{threads//64}",
                   readlane_loop_program(vcc=kind == 'vcc', shared=shared), threads)
@@ -653,8 +739,13 @@ def selected():
               for threads in (64, 128, 256)]
     scans = [(f'auto_row_scan{"_console" if console else ""}_x{threads//64}', row_scan64_program(), threads)
              for console in (False, True) for threads in (64, 128, 256)]
+    scans += [(f'auto_row_scan_loops_x{threads//64}', interleaved_loops() + row_scan64_program(), threads)
+              for threads in (64, 128)]
     halves = [(f'auto_half_reduce_x{threads//64}', half_reduce_program(), threads) for threads in (64, 128, 256)]
-    return single + four + half + quads + automatic + long + early + masked + scans + halves
+    spills = [(f'auto_readlane_{name}_x{threads//64}', body, threads) for threads in (64, 128, 256)
+              for name, body in (('spill', spill_loop_program()), ('spill_vector', spill_loop_program(vector=True)),
+                                 ('f64', f64_sum_loop_program()))]
+    return single + four + half + quads + automatic + long + early + masked + scans + halves + spills
 
 
 def main(argv=None):

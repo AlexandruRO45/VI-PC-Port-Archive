@@ -34,7 +34,8 @@ nt_dll.NtSuspendThread.restype = ctypes.c_ulong
 
 from launch import STARTUPINFOW, PROCESS_INFORMATION, EXTENDED_LIMIT, inheritable_file, startup_for_create  # noqa: E402
 import host_cpu  # noqa: E402
-from hook_window import StepWindow, ReturnBook, classify_hold, classify_status, GONE, HELD  # noqa: E402
+from stall_watch import StallWatch  # noqa: E402
+from hook_window import LateBreakpoints, StepWindow, ReturnBook, classify_hold, classify_status, GONE, HELD  # noqa: E402
 from window_capture import FILE_CAP, Series, png_bytes  # noqa: E402
 
 
@@ -502,6 +503,7 @@ def main():
             addr = k32.GetProcAddress(ntdll, name.encode())
             if addr:
                 hooks[addr] = (name, "valloc")
+    syscall_hooks = set(hooks)
     bink_counts, bink_state = {}, {}
     hit_counts = {}
     redirects = {}
@@ -569,12 +571,15 @@ def main():
         print(f"  bink luma plane -> bink_luma.png (pointer {pointer:#x}, pitch {pitch})")
 
     breakpoints = {}  # addr -> original byte
-    retired = set()  # X2W_LOG_AT breakpoints removed at their hit limit
+    late_breakpoints = LateBreakpoints()
     late_hits = {}  # retired addr -> INT3 events that arrived after the removal
     returns = ReturnBook()
     stepping = {}  # tid -> addr to re-arm
     file_log = open(os.path.join(logdir, "files.txt"), "w", encoding="utf-8") if trace or log_at else None
     hook_entries = [0]
+    emulated_hooks = set()
+    emulated_steps = 0
+    disarmed_steps = 0
     held_threads = {}  # tid -> handle of a thread held for the current step window
     os_handles = {}  # tid -> hThread of CREATE_*_DEBUG_EVENT: valid until its EXIT_THREAD is continued; never closed here
     sync_raw = (ctypes.c_ubyte * (1232 + 16))()
@@ -631,11 +636,16 @@ def main():
     def arm(addr, *, skip_int3=False):
         if addr not in breakpoints:
             original = read(addr, 1)
+            emulate = (window.protect and addr in syscall_hooks
+                       and read(addr, 3) == b"\x4c\x8b\xd1")
             if original and (not skip_int3 or original != b"\xcc") and write(addr, b"\xcc"):
                 breakpoints[addr] = original
+                if emulate:
+                    emulated_hooks.add(addr)
         return addr in breakpoints and (not skip_int3 or breakpoints[addr] != b"\xcc")
 
     def handle_breakpoint(tid, addr):
+        nonlocal emulated_steps, disarmed_steps
         thread, ctx = get_ctx(tid)
         if not thread:
             return False
@@ -760,17 +770,33 @@ def main():
                 # call returns, before anything else runs, so a failure or a retry sees the name it built.
                 returns.add(ret, tid, rsp + 8, desc, addr, restore)
                 arm(ret)
-        for description in returns.take(addr, tid, rsp):
+        descriptions = returns.take(addr, tid, rsp)
+        for description in descriptions:
             file_log.write(f"{time.time() - start:7.3f} {description} -> {regs['Rax'] & 0xFFFFFFFF:#010x}\n")
             file_log.flush()
         struct.pack_into("<Q", ctx, 0xF8, addr)
         # After the final logged hit, let the restored instruction run at full speed unless
         # another hook still owns this breakpoint.
-        if (point and logged_hits[rva] == point[0] and addr not in hooks and not returns.pending(addr)
-                and write(addr, breakpoints[addr])):
-            del breakpoints[addr]
-            retired.add(addr)
+        log_at_done = point and logged_hits[rva] == point[0]
+        last_return = window.protect and descriptions and not point and breakpoints[addr] != b"\xcc"
+        if (log_at_done or last_return) and addr not in hooks and not returns.pending(addr):
+            if write(addr, breakpoints[addr]):
+                del breakpoints[addr]
+                region = query_region(addr)
+                # AllocationBase identifies the image even when the hook is in a later section. Without it the
+                # site is still kept (as before this change), only no unload can drop it.
+                late_breakpoints.add(addr, region.AllocationBase if region else None,
+                                     "X2W_LOG_AT" if log_at_done else "return")
+                if not log_at_done:
+                    disarmed_steps += 1
+                set_ctx(thread)
+                return True
+        if addr in emulated_hooks and addr in hooks and arg not in ("count", "runtime", "bink"):
+            # The armed byte stays in place while this thread advances past mov r10, rcx.
+            struct.pack_into("<Q", ctx, 0xC8, regs["Rcx"])
+            struct.pack_into("<Q", ctx, 0xF8, addr + 3)
             set_ctx(thread)
+            emulated_steps += 1
             return True
         # Hold other threads while stepping over the original instruction.
         eflags = struct.unpack_from("<I", ctx, 0x44)[0]
@@ -836,6 +862,31 @@ def main():
     # X2W_STOP_AT=<rva>[,...]: stop at a main-image breakpoint at one of these addresses even while
     # --continue-asserts would step over it, and write threads_stop.txt.
     stop_at = {int(r, 16) for r in filter(None, os.environ.get("X2W_STOP_AT", "").split(","))}
+    # X2W_DUMP_ON_STALL=<seconds>: write every thread's stack to threads_stall_<seconds into the run>.txt when the
+    # stand-in's heartbeat frame count in trap.log has not changed for that long (stall_watch.py), at most three
+    # times. For a stall whose start is not known in advance.
+    stall_after = float(os.environ.get("X2W_DUMP_ON_STALL", "0") or 0)
+    stall_watch = StallWatch(stall_after) if stall_after > 0 else None
+    stall_read = {"offset": 0, "next": 0.0}
+
+    def poll_stall(now):
+        if now < stall_read["next"]:
+            return
+        stall_read["next"] = now + 1.0
+        try:
+            with open(trap_log, "rb") as handle:
+                handle.seek(0, os.SEEK_END)
+                end = handle.tell()
+                handle.seek(max(stall_read["offset"], end - (1 << 20)))
+                text = handle.read()
+                stall_read["offset"] = end
+        except OSError:
+            return
+        if stall_watch.feed(now, text):
+            elapsed = now - start
+            log(f"{elapsed:7.3f} no new frame for {stall_after:g} s (last heartbeat {stall_watch.frames} frames): "
+                "threads dumped")
+            dump_threads(os.path.join(logdir, f"threads_stall_{elapsed:.0f}.txt"))
 
     def poll_watches():
         for rva, size in watches:
@@ -929,6 +980,8 @@ def main():
                 break
         if dump_at and time.time() - start >= dump_at[0]:
             dump_threads(os.path.join(logdir, f"threads_{dump_at.pop(0):g}.txt"))
+        if stall_watch:
+            poll_stall(time.time())
         if watches and time.time() >= watch_next:
             watch_next = time.time() + 1.0
             poll_watches()
@@ -984,6 +1037,9 @@ def main():
                             arm(base + (address - local))
             if h_file:
                 k32.CloseHandle(wt.HANDLE(h_file))
+        elif code == UNLOAD_DLL:
+            base = struct.unpack_from("<Q", event, 16)[0]
+            late_breakpoints.forget_module(base)
         elif code == CREATE_THREAD:
             log(f"{time.time() - start:7.3f} thread {tid} created")
             live_threads.add(tid)
@@ -1014,17 +1070,19 @@ def main():
                 handle_breakpoint(tid, ex_addr)
                 k32.ContinueDebugEvent(pid, tid, DBG_CONTINUE)
                 continue
-            if ex_code == 0x80000003 and ex_addr in retired:
-                # Another thread executed this INT3 before the hit limit restored the original byte,
-                # and its event arrived after that. Rewind and run the restored instruction.
+            source = late_breakpoints.rewind_source(ex_addr, read) if ex_code == 0x80000003 else None
+            if source:
+                # A thread executed this INT3 before the original byte was restored, and its
+                # event arrived afterward. Rewind and run the restored instruction.
                 thread, ctx = get_ctx(tid)
                 if thread:
                     struct.pack_into("<Q", ctx, 0xF8, ex_addr)
                     set_ctx(thread)
-                    late_hits[ex_addr] = late_hits.get(ex_addr, 0) + 1
+                    if source == "X2W_LOG_AT":
+                        late_hits[ex_addr] = late_hits.get(ex_addr, 0) + 1
                     k32.ContinueDebugEvent(pid, tid, DBG_CONTINUE)
                     continue
-                log(f"{time.time() - start:7.3f} X2W_LOG_AT late hit at {where(ex_addr)} on thread {tid}: "
+                log(f"{time.time() - start:7.3f} {source} late hit at {where(ex_addr)} on thread {tid}: "
                     f"thread context unavailable (error {ctx_error[0]}), handled as a breakpoint")
             if ex_code == 0x80000004 and tid in stepping:
                 addr = stepping.pop(tid)
@@ -1203,6 +1261,7 @@ def main():
                   ", ".join(f"+{addr - main_base:x} x{n}" for addr, n in sorted(late_hits.items())))
     report = window.summary(hook_entries[0])
     print("  " + report)
+    print(f"  hook emulated: {emulated_steps} disarmed: {disarmed_steps}")
     if file_log:
         file_log.write(report + "\n")
         file_log.flush()

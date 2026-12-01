@@ -650,6 +650,13 @@ foreach(adapter IN ITEMS hardware warp)
     add_test(NAME startup_null_views_${adapter} COMMAND startup_null_views_check ${adapter})
 endforeach()
 set_tests_properties(startup_null_views_hardware PROPERTIES SKIP_RETURN_CODE 77)
+# Presenter allocator reuse: pure decisions and a real queue held beyond two seconds.
+add_executable(startup_presenter_fence tests/startup_presenter_fence.cpp)
+target_include_directories(startup_presenter_fence PRIVATE src)
+target_compile_features(startup_presenter_fence PRIVATE cxx_std_17)
+target_link_libraries(startup_presenter_fence PRIVATE d3d12 dxgi)
+# Registrations: tests/cmake/startup_presenter_fence.cmake
+
 # Device slot 15 (GetDescriptorHandleIncrementSize, #870) next to a desktop device on the same adapter.
 add_executable(startup_descriptor_increment tests/startup_descriptor_increment.cpp)
 target_compile_features(startup_descriptor_increment PRIVATE cxx_std_17)
@@ -669,9 +676,11 @@ add_test(NAME startup_descriptor_heap_type COMMAND startup_descriptor_heap_type_
 add_test(NAME startup_descriptor_heap_type_off_by_one_control COMMAND startup_descriptor_heap_type_check --mutate off-by-one)
 add_test(NAME startup_descriptor_heap_type_signed_control COMMAND startup_descriptor_heap_type_check --mutate signed)
 set_tests_properties(startup_descriptor_heap_type_off_by_one_control startup_descriptor_heap_type_signed_control PROPERTIES WILL_FAIL TRUE)
-# The one-time shader-cache listing that gates the native slot-57 profile open (src/startup_stubs/cache_index.h),
-# without a device. The per-call control probes the disk for every name, as before the index, and must fail on the
-# probe count alone.
+# The one-time shader-cache listing that gates the native slot-57 profile open and the draw and Dispatch existence
+# probes (src/startup_stubs/cache_index.h), and its change feed, without a device. The per-call control probes the
+# disk for every name, as before the index, and must fail on the probe count alone. The feed controls drop created
+# files, drop renamed-to names, or answer translator names from the listing alone; the retry controls trust a mark
+# whatever changed, or watch names but not writes. Each must fail only those parts.
 add_executable(startup_cache_index_check tests/startup_cache_index_check.cpp)
 target_include_directories(startup_cache_index_check PRIVATE src)
 target_compile_features(startup_cache_index_check PRIVATE cxx_std_17)
@@ -679,7 +688,27 @@ add_test(NAME startup_cache_index COMMAND startup_cache_index_check)
 add_test(NAME startup_cache_index_per_call_control COMMAND startup_cache_index_check --mutate per-call)
 set_tests_properties(startup_cache_index_per_call_control PROPERTIES
     PASS_REGULAR_EXPRESSION "FAIL: \\(a\\) 515 disk probes for 515 lookups.*startup_cache_index_check: 1 failed"
-    FAIL_REGULAR_EXPRESSION "FAIL: \\([b-h]\\)")
+    FAIL_REGULAR_EXPRESSION "FAIL: \\([b-q]\\)")
+add_test(NAME startup_cache_index_no_added_control COMMAND startup_cache_index_check --mutate no-added)
+set_tests_properties(startup_cache_index_no_added_control PROPERTIES
+    PASS_REGULAR_EXPRESSION "FAIL: \\(j\\) a file created by another process after the listing never read present.*FAIL: \\(j\\) a file this process wrote after the listing never read present.*startup_cache_index_check: 2 failed"
+    FAIL_REGULAR_EXPRESSION "FAIL: \\([a-ik-q]\\)|renamed into place by another process after the listing")
+add_test(NAME startup_cache_index_no_rename_control COMMAND startup_cache_index_check --mutate no-rename)
+set_tests_properties(startup_cache_index_no_rename_control PROPERTIES
+    PASS_REGULAR_EXPRESSION "FAIL: \\(j\\) a file renamed into place by another process after the listing never read present.*startup_cache_index_check: 1 failed"
+    FAIL_REGULAR_EXPRESSION "FAIL: \\([a-ik-q]\\)|created by another process|this process wrote")
+add_test(NAME startup_cache_index_listing_only_control COMMAND startup_cache_index_check --mutate listing-only)
+set_tests_properties(startup_cache_index_listing_only_control PROPERTIES
+    PASS_REGULAR_EXPRESSION "FAIL: \\(k\\) fresh, without a feed,.*FAIL: \\(l\\) fresh, feed started after the listing,.*FAIL: \\(m\\) fresh, after the dropped batch,.*startup_cache_index_check: 4 failed"
+    FAIL_REGULAR_EXPRESSION "FAIL: \\([a-j]\\)|FAIL: \\([n-q]\\)")
+add_test(NAME startup_cache_index_ignore_changes_control COMMAND startup_cache_index_check --mutate ignore-changes)
+set_tests_properties(startup_cache_index_ignore_changes_control PROPERTIES
+    PASS_REGULAR_EXPRESSION "FAIL: \\(q\\) a manifest published after the miss was never picked up.*startup_cache_index_check: 1 failed"
+    FAIL_REGULAR_EXPRESSION "FAIL: \\([a-p]\\)")
+add_test(NAME startup_cache_index_names_only_control COMMAND startup_cache_index_check --mutate names-only)
+set_tests_properties(startup_cache_index_names_only_control PROPERTIES
+    PASS_REGULAR_EXPRESSION "FAIL: \\(o\\) a file another process rewrote in place never read changed.*startup_cache_index_check: 1 failed"
+    FAIL_REGULAR_EXPRESSION "FAIL: \\([a-np-q]\\)")
 # The same header without a GPU (src/startup_stubs/null_texture_view.h): fake adapters that lack
 # or have each use, R8G8B8A8 with one use, only B8G8R8A8, and failed queries. WARP has both uses, so
 # only this check reaches the rewrite on CI. The mutated run is the negative control.
@@ -1809,9 +1838,17 @@ foreach(backend IN ITEMS warp hardware)
     add_test(NAME startup_list_copy_${backend} COMMAND startup_list_copy ${backend})
     set_tests_properties(startup_list_copy_${backend} PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77
         ENVIRONMENT "X2W_D3D12_PERMISSIVE=1;X2W_D3D12_LIST_NOOP=1;X2W_D3D12_RENDER=1;X2W_D3D12_DEBUG=1")
+    add_test(NAME startup_list_copy_title_snapshot_${backend} COMMAND startup_list_copy ${backend})
+    set_tests_properties(startup_list_copy_title_snapshot_${backend} PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77
+        ENVIRONMENT "X2W_D3D12_PERMISSIVE=1;X2W_D3D12_LIST_NOOP=1;X2W_D3D12_RENDER=1;X2W_D3D12_DEBUG=1;X2W_D3D12_TITLE_COPY_SNAPSHOT=1")
 endforeach()
 
 # Validation of the whole-resource copies (src/startup_stubs/list_copy.h); the mutated runs are negative controls.
+add_executable(startup_indirect_cross_list_copy_check tests/startup_indirect_cross_list_copy_check.cpp)
+target_include_directories(startup_indirect_cross_list_copy_check PRIVATE src)
+target_compile_features(startup_indirect_cross_list_copy_check PRIVATE cxx_std_17)
+add_test(NAME startup_indirect_cross_list_copy COMMAND startup_indirect_cross_list_copy_check)
+
 add_executable(startup_list_copy_check tests/startup_list_copy_check.cpp)
 target_include_directories(startup_list_copy_check PRIVATE src)
 target_compile_features(startup_list_copy_check PRIVATE cxx_std_17)
@@ -1916,6 +1953,25 @@ if(EXISTS "${INTAKE_PYTHON}")
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/startup_indirect_mesh_cache_check.py"
             "${DXC_EXECUTABLE}" "$<TARGET_FILE:startup_indirect_draw_indexed>" ${backend})
         set_tests_properties(startup_indirect_mesh_cache_${backend} PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77)
+        add_test(NAME startup_indirect_mesh_cache_heap_${backend} COMMAND "${INTAKE_PYTHON}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/startup_indirect_mesh_cache_check.py"
+            "${DXC_EXECUTABLE}" "$<TARGET_FILE:startup_indirect_draw_indexed>" ${backend} --heap)
+        set_tests_properties(startup_indirect_mesh_cache_heap_${backend} PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77)
+        add_test(NAME startup_indirect_mesh_cache_texture_map_${backend} COMMAND "${INTAKE_PYTHON}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/startup_indirect_mesh_cache_check.py"
+            "${DXC_EXECUTABLE}" "$<TARGET_FILE:startup_indirect_draw_indexed>" ${backend} --texture-map)
+        set_tests_properties(startup_indirect_mesh_cache_texture_map_${backend} PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77)
+        add_test(NAME startup_indirect_mesh_cache_heap_wide_${backend} COMMAND "${INTAKE_PYTHON}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/startup_indirect_mesh_cache_check.py"
+            "${DXC_EXECUTABLE}" "$<TARGET_FILE:startup_indirect_draw_indexed>" ${backend} --heap wide)
+        set_tests_properties(startup_indirect_mesh_cache_heap_wide_${backend} PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77)
+        add_test(NAME startup_indirect_mesh_cache_constants_wide_${backend} COMMAND "${INTAKE_PYTHON}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/startup_indirect_mesh_cache_check.py"
+            "${DXC_EXECUTABLE}" "$<TARGET_FILE:startup_indirect_draw_indexed>" ${backend} --constants-wide)
+        set_tests_properties(startup_indirect_mesh_cache_constants_wide_${backend} PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77)
+        add_test(NAME startup_mesh86_committed_root_probe_${backend} COMMAND "$<TARGET_FILE:startup_indirect_draw_indexed>"
+            ${backend} mesh86-committed-root-probe)
+        set_tests_properties(startup_mesh86_committed_root_probe_${backend} PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77)
         foreach(mode IN ITEMS ordered_control skip-wait dual dual-skip-srv dual-skip-argument dual-init-only loose-root)
             set(test_name startup_indirect_mesh_lease_${backend}_${mode})
             add_test(NAME ${test_name} COMMAND "${INTAKE_PYTHON}" -B
@@ -1955,6 +2011,15 @@ if(TARGET compile_dxil AND EXISTS "${DXC_BIN_DIR}/dxcompiler.dll" AND EXISTS "${
         add_test(NAME native_fixed_mesh57_${backend} COMMAND startup_indirect_draw_indexed ${backend} mesh)
         set_tests_properties(native_fixed_mesh57_${backend} PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77
             ENVIRONMENT "X2W_TEST_NATIVE_MESH57=1;X2W_NATIVE_SHADERS=${DXC_BIN_DIR}")
+        add_test(NAME native_mesh_guarded_allocation_${backend} COMMAND startup_indirect_draw_indexed ${backend} mesh)
+        set_tests_properties(native_mesh_guarded_allocation_${backend} PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77
+            ENVIRONMENT "X2W_TEST_NATIVE_MESH57=1;X2W_TEST_NATIVE_MESH57_GUARDED_ALLOC=1;X2W_NATIVE_SHADERS=${DXC_BIN_DIR}")
+        add_test(NAME native_mesh_empty_allocation_${backend} COMMAND startup_indirect_draw_indexed ${backend} mesh)
+        set_tests_properties(native_mesh_empty_allocation_${backend} PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77
+            ENVIRONMENT "X2W_TEST_NATIVE_MESH57=1;X2W_TEST_NATIVE_MESH57_GUARDED_ALLOC=empty;X2W_NATIVE_SHADERS=${DXC_BIN_DIR}")
+        add_test(NAME native_mesh_missing_position_${backend} COMMAND startup_indirect_draw_indexed ${backend} mesh)
+        set_tests_properties(native_mesh_missing_position_${backend} PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77
+            ENVIRONMENT "X2W_TEST_NATIVE_MESH57=1;X2W_TEST_NATIVE_MESH57_GUARDED_ALLOC=missing-pos;X2W_NATIVE_SHADERS=${DXC_BIN_DIR}")
         add_test(NAME native_fixed_mesh57_mrt_${backend} COMMAND startup_indirect_draw_indexed ${backend} mesh)
         set_tests_properties(native_fixed_mesh57_mrt_${backend} PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77
             ENVIRONMENT "X2W_TEST_NATIVE_MESH57=1;X2W_TEST_NATIVE_MESH57_MRT=1;X2W_NATIVE_SHADERS=${DXC_BIN_DIR}")
@@ -1976,9 +2041,24 @@ if(TARGET compile_dxil AND EXISTS "${DXC_BIN_DIR}/dxcompiler.dll" AND EXISTS "${
         add_test(NAME native_fixed_mesh57_buffers_${backend} COMMAND startup_indirect_draw_indexed ${backend} mesh)
         set_tests_properties(native_fixed_mesh57_buffers_${backend} PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77
             ENVIRONMENT "X2W_TEST_NATIVE_MESH57=1;X2W_TEST_NATIVE_MESH57_BUFFERS=1;X2W_NATIVE_SHADERS=${DXC_BIN_DIR}")
+        add_test(NAME native_fixed_mesh57_published_pair_${backend} COMMAND startup_indirect_draw_indexed ${backend} mesh)
+        set_tests_properties(native_fixed_mesh57_published_pair_${backend} PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77
+            ENVIRONMENT "X2W_TEST_NATIVE_MESH57=1;X2W_TEST_NATIVE_MESH57_BUFFERS=1;X2W_TEST_NATIVE_MESH57_PUBLISHED_PAIR=1;X2W_ALLOW_PUBLISHED_MESH57_PAIR=1;X2W_NATIVE_SHADERS=${DXC_BIN_DIR}")
+        add_test(NAME native_fixed_mesh57_published_pair_refusal_${backend} COMMAND startup_indirect_draw_indexed ${backend} mesh)
+        set_tests_properties(native_fixed_mesh57_published_pair_refusal_${backend} PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77
+            ENVIRONMENT "X2W_TEST_NATIVE_MESH57=1;X2W_TEST_NATIVE_MESH57_CBV_UAV=1;X2W_TEST_NATIVE_MESH57_PUBLISHED_PAIR=1;X2W_ALLOW_PUBLISHED_MESH57_PAIR=1;X2W_NATIVE_SHADERS=${DXC_BIN_DIR}")
         add_test(NAME native_fixed_mesh57_constant_${backend} COMMAND startup_indirect_draw_indexed ${backend} mesh)
         set_tests_properties(native_fixed_mesh57_constant_${backend} PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77
             ENVIRONMENT "X2W_TEST_NATIVE_MESH57=1;X2W_TEST_NATIVE_MESH57_CONSTANT=1;X2W_NATIVE_SHADERS=${DXC_BIN_DIR}")
+        # The same MS reads the same dword through table slot 3 of root parameter 1. Declared as a
+        # CBV range it is a byte window over the descriptor's memory; declared as a UAV range the
+        # creation still refuses it.
+        add_test(NAME native_fixed_mesh57_cbv_${backend} COMMAND startup_indirect_draw_indexed ${backend} mesh)
+        set_tests_properties(native_fixed_mesh57_cbv_${backend} PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77
+            ENVIRONMENT "X2W_TEST_NATIVE_MESH57=1;X2W_TEST_NATIVE_MESH57_CBV=1;X2W_NATIVE_SHADERS=${DXC_BIN_DIR}")
+        add_test(NAME native_fixed_mesh57_cbv_uav_${backend} COMMAND startup_indirect_draw_indexed ${backend} mesh)
+        set_tests_properties(native_fixed_mesh57_cbv_uav_${backend} PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77
+            ENVIRONMENT "X2W_TEST_NATIVE_MESH57=1;X2W_TEST_NATIVE_MESH57_CBV_UAV=1;X2W_NATIVE_SHADERS=${DXC_BIN_DIR}")
         add_test(NAME native_fixed_mesh57_mask_${backend} COMMAND startup_indirect_draw_indexed ${backend} mesh)
         set_tests_properties(native_fixed_mesh57_mask_${backend} PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77
             ENVIRONMENT "X2W_TEST_NATIVE_MESH57=1;X2W_TEST_NATIVE_MESH57_MRT=1;X2W_TEST_NATIVE_MESH57_MASK=1;X2W_NATIVE_SHADERS=${DXC_BIN_DIR}")
@@ -2062,6 +2142,9 @@ if(TARGET compile_dxil AND EXISTS "${DXC_BIN_DIR}/dxcompiler.dll" AND EXISTS "${
         "$<TARGET_FILE:compile_dxil>" "${DXC_BIN_DIR}")
     add_test(NAME native_direct_mesh
         COMMAND "${INTAKE_PYTHON}" -B "${CMAKE_SOURCE_DIR}/tests/native_direct_mesh_check.py"
+        "$<TARGET_FILE:compile_dxil>" "${DXC_BIN_DIR}")
+    add_test(NAME native_fixed_graphics_psi1
+        COMMAND "${INTAKE_PYTHON}" -B "${CMAKE_SOURCE_DIR}/tests/native_fixed_graphics_psi1_check.py"
         "$<TARGET_FILE:compile_dxil>" "${DXC_BIN_DIR}")
     add_executable(native_frozen_request_check tests/native_frozen_request_check.cpp)
     target_include_directories(native_frozen_request_check PRIVATE src)
@@ -2202,6 +2285,9 @@ else()
     target_sources(offscreen_check PRIVATE src/startup_stubs/d3d12_xs_device.cpp)
 endif()
 target_link_libraries(offscreen_check PRIVATE d3d12 dxgi dxguid d3dcompiler user32 gdi32 x2w_build_rev)
+# An incremental debug link of this fixture stops with LNK1104 on its own output file (MSVC 14.44,
+# Windows 11 26300), also under another output name; a full link of the same objects succeeds.
+target_link_options(offscreen_check PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/INCREMENTAL:NO>)
 target_include_directories(offscreen_check PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 if(OFFSCREEN_AGILITY_620_DIR)
     if(EXISTS "${OFFSCREEN_AGILITY_620_DIR}/sdk.nupkg")
@@ -4318,6 +4404,9 @@ if(EXISTS "${INTAKE_PYTHON}")
             "$<TARGET_FILE:offscreen_check>" ${adapter} $<$<BOOL:${STARTUP_FXC}>:${STARTUP_FXC}>)
         set_tests_properties(startup_image_load_d16_${adapter} PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
     endforeach()
+    add_test(NAME startup_fixed_heap_state COMMAND "${INTAKE_PYTHON}" -B
+        "${CMAKE_SOURCE_DIR}/tests/startup_fixed_heap_state_check.py")
+    set_tests_properties(startup_fixed_heap_state PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77)
     # Build revision generator in temporary repositories: clean commit, no rewrite of an unchanged file,
     # untracked-only, tracked edit, new commit, not a repository, a directory inside another repository,
     # an inherited GIT_DIR and no git executable.
@@ -6999,6 +7088,8 @@ if(EXISTS "${INTAKE_PYTHON}")
     # and the neighbours that decode as another mnemonic (ENDBR64/32, CLDEMOTE, RDSSPD) must stay refused.
     add_test(NAME cpu_hint_nop COMMAND "${INTAKE_PYTHON}" -B
         "${CMAKE_SOURCE_DIR}/tests/cpu/hint_nop_check.py")
+    set_tests_properties(cpu_hint_nop PROPERTIES
+        ENVIRONMENT "FORM_COVERAGE_RECORD=${CMAKE_BINARY_DIR}/form_coverage/cpu_hint_nop.txt")
     # Native-versus-lifted comparison for the same hint-NOP encodings: the native bytes and the lowered C++
     # are generated from one byte list, the memory forms are handed a PAGE_NOACCESS pointer, and two controls
     # prove the fixture can see a memory access and a register write at all (#1476).
@@ -10315,6 +10406,14 @@ if(EXISTS "${INTAKE_PYTHON}")
     set_tests_properties(bcpack_symbols_cli_check PROPERTIES TIMEOUT 60)
     add_test(NAME bcpack_tables COMMAND "${INTAKE_PYTHON}" -B
         "${CMAKE_SOURCE_DIR}/tests/bcpack_tables_check.py")
+    # The class of a failed BCPack request from the synthetic streams (src/startup_stubs/bcpack_inspect.h, #1198);
+    # the collapse control reports every failure as one class and must fail.
+    add_executable(bcpack_inspect_check tests/bcpack_inspect_check.cpp)
+    target_compile_features(bcpack_inspect_check PRIVATE cxx_std_17)
+    target_include_directories(bcpack_inspect_check PRIVATE src)
+    add_test(NAME bcpack_inspect COMMAND bcpack_inspect_check)
+    add_test(NAME bcpack_inspect_collapse_control COMMAND bcpack_inspect_check --mutate collapse)
+    set_tests_properties(bcpack_inspect_collapse_control PROPERTIES WILL_FAIL TRUE)
     add_test(NAME bcpack_probe_cli COMMAND "${INTAKE_PYTHON}" -B
         "${CMAKE_SOURCE_DIR}/tests/bcpack_probe_cli_check.py")
     add_test(NAME bc7_block_reference COMMAND "${INTAKE_PYTHON}" -B
@@ -10404,6 +10503,21 @@ if(EXISTS "${INTAKE_PYTHON}")
         "${CMAKE_SOURCE_DIR}/tests/mesh_entry_aot_cli_check.py")
     add_test(NAME mesh_bitcmp_clause_cpu COMMAND "${INTAKE_PYTHON}" -B
         "${CMAKE_SOURCE_DIR}/tests/mesh_bitcmp_clause_check.py")
+    # Source-built wide SMEM loads: x16 descriptor slots and x8/x16 constant reads.
+    add_test(NAME compute_store_aot_smem_wide_loads COMMAND "${INTAKE_PYTHON}" -B
+        "${CMAKE_SOURCE_DIR}/tests/compute_store_check.py" smem-wide-loads)
+    set_tests_properties(compute_store_aot_smem_wide_loads PROPERTIES TIMEOUT 30
+        ENVIRONMENT "FORM_COVERAGE_RECORD=${CMAKE_BINARY_DIR}/form_coverage/compute_store_aot_smem_wide_loads.txt")
+    # Source-built descriptor-backed SMEM stores: the six s_store and s_buffer_store forms.
+    add_test(NAME compute_store_aot_smem_stores COMMAND "${INTAKE_PYTHON}" -B
+        "${CMAKE_SOURCE_DIR}/tests/compute_store_check.py" smem-stores)
+    set_tests_properties(compute_store_aot_smem_stores PROPERTIES TIMEOUT 30
+        ENVIRONMENT "FORM_COVERAGE_RECORD=${CMAKE_BINARY_DIR}/form_coverage/compute_store_aot_smem_stores.txt")
+    # Operandless GL0/GL1 invalidations are no-ops in the cacheless compute model; SMEM cache forms still refuse.
+    add_test(NAME compute_store_aot_mubuf_cache_invalidation_controls COMMAND "${INTAKE_PYTHON}" -B
+        "${CMAKE_SOURCE_DIR}/tests/compute_store_check.py" mubuf-cache-invalidation)
+    set_tests_properties(compute_store_aot_mubuf_cache_invalidation_controls PROPERTIES TIMEOUT 30
+        ENVIRONMENT "FORM_COVERAGE_RECORD=${CMAKE_BINARY_DIR}/form_coverage/compute_store_aot_mubuf_cache_invalidation_controls.txt")
     foreach(adapter IN ITEMS hardware warp)
         add_test(NAME mesh_dynamic_aot_draw_${adapter} COMMAND "${INTAKE_PYTHON}" -B
             "${CMAKE_SOURCE_DIR}/tests/mesh_dynamic_aot_draw_check.py" "${DXC_EXECUTABLE}"
@@ -10580,6 +10694,17 @@ if(EXISTS "${INTAKE_PYTHON}")
             "$<TARGET_FILE:offscreen_check>" ${adapter})
         set_tests_properties(compute_store_aot_${adapter} PROPERTIES TIMEOUT 45
             ENVIRONMENT "FORM_COVERAGE_RECORD=${CMAKE_BINARY_DIR}/form_coverage/compute_store_aot_${adapter}.txt")
+        add_test(NAME compute_store_aot_mubuf_cache_invalidation_${adapter} COMMAND "${INTAKE_PYTHON}" -B
+            "${CMAKE_SOURCE_DIR}/tests/compute_store_check.py" draw-mubuf-cache-invalidation "${DXC_EXECUTABLE}"
+            "$<TARGET_FILE:offscreen_check>" ${adapter})
+        set_tests_properties(compute_store_aot_mubuf_cache_invalidation_${adapter} PROPERTIES TIMEOUT 45 SKIP_RETURN_CODE 77
+            ENVIRONMENT "FORM_COVERAGE_RECORD=${CMAKE_BINARY_DIR}/form_coverage/compute_store_aot_mubuf_cache_invalidation_${adapter}.txt")
+        # The six descriptor-backed SMEM stores through the raw u0 readback.
+        add_test(NAME compute_store_aot_smem_stores_${adapter} COMMAND "${INTAKE_PYTHON}" -B
+            "${CMAKE_SOURCE_DIR}/tests/compute_store_check.py" draw-smem-stores "${DXC_EXECUTABLE}"
+            "$<TARGET_FILE:offscreen_check>" ${adapter})
+        set_tests_properties(compute_store_aot_smem_stores_${adapter} PROPERTIES TIMEOUT 45 SKIP_RETURN_CODE 77
+            ENVIRONMENT "FORM_COVERAGE_RECORD=${CMAKE_BINARY_DIR}/form_coverage/compute_store_aot_smem_stores_${adapter}.txt")
         # A whole-register immediate write to the scratch base must leave the indexed kernel's HLSL and its
         # readback unchanged, guards included (#1648).
         add_test(NAME compute_store_aot_scratch_base_${adapter} COMMAND "${INTAKE_PYTHON}" -B
@@ -10981,6 +11106,11 @@ if(EXISTS "${INTAKE_PYTHON}")
             "$<TARGET_FILE:offscreen_check>" ${adapter})
         set_tests_properties(compute_store_aot_lds_f32_${adapter} PROPERTIES TIMEOUT 45 SKIP_RETURN_CODE 77
             ENVIRONMENT "FORM_COVERAGE_RECORD=${CMAKE_BINARY_DIR}/form_coverage/compute_store_aot_lds_f32_${adapter}.txt")
+        add_test(NAME compute_store_aot_lds_src2_${adapter} COMMAND "${INTAKE_PYTHON}" -B
+            "${CMAKE_SOURCE_DIR}/tests/compute_store_check.py" draw-lds-src2 "${DXC_EXECUTABLE}"
+            "$<TARGET_FILE:offscreen_check>" ${adapter})
+        set_tests_properties(compute_store_aot_lds_src2_${adapter} PROPERTIES TIMEOUT 240 SKIP_RETURN_CODE 77
+            ENVIRONMENT "FORM_COVERAGE_RECORD=${CMAKE_BINARY_DIR}/form_coverage/compute_store_aot_lds_src2_${adapter}.txt")
         add_test(NAME compute_store_aot_mubuf_store_format_${adapter} COMMAND "${INTAKE_PYTHON}" -B
             "${CMAKE_SOURCE_DIR}/tests/compute_store_check.py" draw-mubuf-format-store "${DXC_EXECUTABLE}"
             "$<TARGET_FILE:offscreen_check>" ${adapter})
@@ -11085,6 +11215,11 @@ if(EXISTS "${INTAKE_PYTHON}")
             "$<TARGET_FILE:offscreen_check>" ${adapter})
         set_tests_properties(pixel_aot_sdwa_f16_${adapter} PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77
             ENVIRONMENT "FORM_COVERAGE_RECORD=${CMAKE_BINARY_DIR}/form_coverage/pixel_aot_sdwa_f16_${adapter}.txt")
+        add_test(NAME pixel_aot_f16_sdwa_unary_${adapter} COMMAND "${INTAKE_PYTHON}" -B
+            "${CMAKE_SOURCE_DIR}/tests/pixel_aot_check.py" draw-f16-sdwa-unary "${DXC_EXECUTABLE}"
+            "$<TARGET_FILE:offscreen_check>" ${adapter})
+        set_tests_properties(pixel_aot_f16_sdwa_unary_${adapter} PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77
+            ENVIRONMENT "FORM_COVERAGE_RECORD=${CMAKE_BINARY_DIR}/form_coverage/pixel_aot_f16_sdwa_unary_${adapter}.txt")
         add_test(NAME pixel_aot_sdwa_int_extra_${adapter} COMMAND "${INTAKE_PYTHON}" -B
             "${CMAKE_SOURCE_DIR}/tests/pixel_aot_check.py" draw-sdwa-int-extra "${DXC_EXECUTABLE}"
             "$<TARGET_FILE:offscreen_check>" ${adapter})
@@ -11110,6 +11245,11 @@ if(EXISTS "${INTAKE_PYTHON}")
             "$<TARGET_FILE:offscreen_check>" ${adapter})
         set_tests_properties(pixel_aot_dpp_extra_${adapter} PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77
             ENVIRONMENT "FORM_COVERAGE_RECORD=${CMAKE_BINARY_DIR}/form_coverage/pixel_aot_dpp_extra_${adapter}.txt")
+        add_test(NAME pixel_aot_interp_mov_${adapter} COMMAND "${INTAKE_PYTHON}" -B
+            "${CMAKE_SOURCE_DIR}/tests/pixel_aot_check.py" draw-interp-mov "${DXC_EXECUTABLE}"
+            "$<TARGET_FILE:offscreen_check>" ${adapter})
+        set_tests_properties(pixel_aot_interp_mov_${adapter} PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77
+            ENVIRONMENT "FORM_COVERAGE_RECORD=${CMAKE_BINARY_DIR}/form_coverage/pixel_aot_interp_mov_${adapter}.txt")
         add_test(NAME pixel_aot_compressed_export_${adapter} COMMAND "${INTAKE_PYTHON}" -B
             "${CMAKE_SOURCE_DIR}/tests/pixel_aot_check.py" draw-compressed-export "${DXC_EXECUTABLE}"
             "$<TARGET_FILE:offscreen_check>" ${adapter})
@@ -11153,6 +11293,11 @@ if(EXISTS "${INTAKE_PYTHON}")
             "$<TARGET_FILE:offscreen_check>" ${adapter})
         set_tests_properties(pixel_aot_cmpx_e64_${adapter} PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77
             ENVIRONMENT "FORM_COVERAGE_RECORD=${CMAKE_BINARY_DIR}/form_coverage/pixel_aot_cmpx_e64_${adapter}.txt")
+        add_test(NAME pixel_aot_cmpx_sdwa_${adapter} COMMAND "${INTAKE_PYTHON}" -B
+            "${CMAKE_SOURCE_DIR}/tests/pixel_aot_check.py" draw-cmpx-sdwa "${DXC_EXECUTABLE}"
+            "$<TARGET_FILE:offscreen_check>" ${adapter})
+        set_tests_properties(pixel_aot_cmpx_sdwa_${adapter} PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77
+            ENVIRONMENT "FORM_COVERAGE_RECORD=${CMAKE_BINARY_DIR}/form_coverage/pixel_aot_cmpx_sdwa_${adapter}.txt")
         add_test(NAME pixel_aot_region_body_${adapter} COMMAND "${INTAKE_PYTHON}" -B
             "${CMAKE_SOURCE_DIR}/tests/pixel_aot_check.py" draw-region-body "${DXC_EXECUTABLE}"
             "$<TARGET_FILE:offscreen_check>" ${adapter})
@@ -11344,6 +11489,30 @@ if(EXISTS "${INTAKE_PYTHON}")
             "${CMAKE_SOURCE_DIR}/tests/pixel_aot_check.py" draw-f16-round "${DXC_EXECUTABLE}"
             "$<TARGET_FILE:offscreen_check>" ${adapter})
         set_tests_properties(pixel_aot_f16_round_${adapter} PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77)
+        add_test(NAME pixel_aot_f16_rcp_sqrt_${adapter} COMMAND "${INTAKE_PYTHON}" -B
+            "${CMAKE_SOURCE_DIR}/tests/pixel_aot_check.py" draw-f16-rcp-sqrt "${DXC_EXECUTABLE}"
+            "$<TARGET_FILE:offscreen_check>" ${adapter})
+        set_tests_properties(pixel_aot_f16_rcp_sqrt_${adapter} PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77)
+        add_test(NAME pixel_aot_f16_dpp_unary_${adapter} COMMAND "${INTAKE_PYTHON}" -B
+            "${CMAKE_SOURCE_DIR}/tests/pixel_aot_check.py" draw-f16-dpp-unary "${DXC_EXECUTABLE}"
+            "$<TARGET_FILE:offscreen_check>" ${adapter})
+        set_tests_properties(pixel_aot_f16_dpp_unary_${adapter} PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77)
+        add_test(NAME pixel_aot_f16_dpp_unary_rest_${adapter} COMMAND "${INTAKE_PYTHON}" -B
+            "${CMAKE_SOURCE_DIR}/tests/pixel_aot_check.py" draw-f16-dpp-unary-rest "${DXC_EXECUTABLE}"
+            "$<TARGET_FILE:offscreen_check>" ${adapter})
+        set_tests_properties(pixel_aot_f16_dpp_unary_rest_${adapter} PROPERTIES TIMEOUT 90 SKIP_RETURN_CODE 77)
+        add_test(NAME pixel_aot_f16_rsq_exp_${adapter} COMMAND "${INTAKE_PYTHON}" -B
+            "${CMAKE_SOURCE_DIR}/tests/pixel_aot_check.py" draw-f16-rsq-exp "${DXC_EXECUTABLE}"
+            "$<TARGET_FILE:offscreen_check>" ${adapter})
+        set_tests_properties(pixel_aot_f16_rsq_exp_${adapter} PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77)
+        add_test(NAME pixel_aot_f16_log_trig_${adapter} COMMAND "${INTAKE_PYTHON}" -B
+            "${CMAKE_SOURCE_DIR}/tests/pixel_aot_check.py" draw-f16-log-trig "${DXC_EXECUTABLE}"
+            "$<TARGET_FILE:offscreen_check>" ${adapter})
+        set_tests_properties(pixel_aot_f16_log_trig_${adapter} PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77)
+        add_test(NAME pixel_aot_f16_minmax3_${adapter} COMMAND "${INTAKE_PYTHON}" -B
+            "${CMAKE_SOURCE_DIR}/tests/pixel_aot_check.py" draw-f16-minmax3 "${DXC_EXECUTABLE}"
+            "$<TARGET_FILE:offscreen_check>" ${adapter})
+        set_tests_properties(pixel_aot_f16_minmax3_${adapter} PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77)
         add_test(NAME pixel_aot_f16_fmac_ldexp_${adapter} COMMAND "${INTAKE_PYTHON}" -B
             "${CMAKE_SOURCE_DIR}/tests/pixel_aot_check.py" draw-f16-fmac-ldexp "${DXC_EXECUTABLE}"
             "$<TARGET_FILE:offscreen_check>" ${adapter})
@@ -11386,6 +11555,11 @@ if(EXISTS "${INTAKE_PYTHON}")
             "$<TARGET_FILE:offscreen_check>" ${adapter})
         set_tests_properties(pixel_aot_sopp_round_mode_${adapter} PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77
             ENVIRONMENT "FORM_COVERAGE_RECORD=${CMAKE_BINARY_DIR}/form_coverage/pixel_aot_sopp_round_mode_${adapter}.txt")
+        add_test(NAME pixel_aot_sopp_terminals_${adapter} COMMAND "${INTAKE_PYTHON}" -B
+            "${CMAKE_SOURCE_DIR}/tests/pixel_aot_check.py" draw-sopp-terminals "${DXC_EXECUTABLE}"
+            "$<TARGET_FILE:offscreen_check>" ${adapter})
+        set_tests_properties(pixel_aot_sopp_terminals_${adapter} PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77
+            ENVIRONMENT "FORM_COVERAGE_RECORD=${CMAKE_BINARY_DIR}/form_coverage/pixel_aot_sopp_terminals_${adapter}.txt")
         add_test(NAME pixel_aot_e64_${adapter} COMMAND "${INTAKE_PYTHON}" -B
             "${CMAKE_SOURCE_DIR}/tests/pixel_aot_check.py" draw-e64 "${DXC_EXECUTABLE}"
             "$<TARGET_FILE:offscreen_check>" ${adapter})
@@ -11492,6 +11666,26 @@ if(EXISTS "${INTAKE_PYTHON}")
             "$<TARGET_FILE:offscreen_check>" ${adapter})
         set_tests_properties(pixel_aot_cvt_f32_f64_${adapter} PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77
             ENVIRONMENT "FORM_COVERAGE_RECORD=${CMAKE_BINARY_DIR}/form_coverage/pixel_aot_cvt_f32_f64_${adapter}.txt")
+        add_test(NAME pixel_aot_f64_minmax_ldexp_${adapter} COMMAND "${INTAKE_PYTHON}" -B
+            "${CMAKE_SOURCE_DIR}/tests/pixel_aot_check.py" draw-f64-minmax-ldexp "${DXC_EXECUTABLE}"
+            "$<TARGET_FILE:offscreen_check>" ${adapter})
+        set_tests_properties(pixel_aot_f64_minmax_ldexp_${adapter} PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77
+            ENVIRONMENT "FORM_COVERAGE_RECORD=${CMAKE_BINARY_DIR}/form_coverage/pixel_aot_f64_minmax_ldexp_${adapter}.txt")
+        add_test(NAME pixel_aot_f64_round_${adapter} COMMAND "${INTAKE_PYTHON}" -B
+            "${CMAKE_SOURCE_DIR}/tests/pixel_aot_check.py" draw-f64-round "${DXC_EXECUTABLE}"
+            "$<TARGET_FILE:offscreen_check>" ${adapter})
+        set_tests_properties(pixel_aot_f64_round_${adapter} PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77
+            ENVIRONMENT "FORM_COVERAGE_RECORD=${CMAKE_BINARY_DIR}/form_coverage/pixel_aot_f64_round_${adapter}.txt")
+        add_test(NAME pixel_aot_f64_arith_${adapter} COMMAND "${INTAKE_PYTHON}" -B
+            "${CMAKE_SOURCE_DIR}/tests/pixel_aot_check.py" draw-f64-arith "${DXC_EXECUTABLE}"
+            "$<TARGET_FILE:offscreen_check>" ${adapter})
+        set_tests_properties(pixel_aot_f64_arith_${adapter} PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77
+            ENVIRONMENT "FORM_COVERAGE_RECORD=${CMAKE_BINARY_DIR}/form_coverage/pixel_aot_f64_arith_${adapter}.txt")
+        add_test(NAME pixel_aot_f64_fma_${adapter} COMMAND "${INTAKE_PYTHON}" -B
+            "${CMAKE_SOURCE_DIR}/tests/pixel_aot_check.py" draw-f64-fma "${DXC_EXECUTABLE}"
+            "$<TARGET_FILE:offscreen_check>" ${adapter})
+        set_tests_properties(pixel_aot_f64_fma_${adapter} PROPERTIES TIMEOUT 240 SKIP_RETURN_CODE 77
+            ENVIRONMENT "FORM_COVERAGE_RECORD=${CMAKE_BINARY_DIR}/form_coverage/pixel_aot_f64_fma_${adapter}.txt")
         add_test(NAME pixel_aot_sad_${adapter} COMMAND "${INTAKE_PYTHON}" -B
             "${CMAKE_SOURCE_DIR}/tests/pixel_aot_check.py" draw-sad "${DXC_EXECUTABLE}"
             "$<TARGET_FILE:offscreen_check>" ${adapter})
@@ -11630,6 +11824,18 @@ if(EXISTS "${INTAKE_PYTHON}")
             ENVIRONMENT "FORM_COVERAGE_RECORD=${CMAKE_BINARY_DIR}/form_coverage/pixel_aot_f16_arith_${adapter}.txt")
         set_tests_properties(pixel_aot_f16_round_${adapter} PROPERTIES
             ENVIRONMENT "FORM_COVERAGE_RECORD=${CMAKE_BINARY_DIR}/form_coverage/pixel_aot_f16_round_${adapter}.txt")
+        set_tests_properties(pixel_aot_f16_rcp_sqrt_${adapter} PROPERTIES
+            ENVIRONMENT "FORM_COVERAGE_RECORD=${CMAKE_BINARY_DIR}/form_coverage/pixel_aot_f16_rcp_sqrt_${adapter}.txt")
+        set_tests_properties(pixel_aot_f16_dpp_unary_${adapter} PROPERTIES
+            ENVIRONMENT "FORM_COVERAGE_RECORD=${CMAKE_BINARY_DIR}/form_coverage/pixel_aot_f16_dpp_unary_${adapter}.txt")
+        set_tests_properties(pixel_aot_f16_dpp_unary_rest_${adapter} PROPERTIES
+            ENVIRONMENT "FORM_COVERAGE_RECORD=${CMAKE_BINARY_DIR}/form_coverage/pixel_aot_f16_dpp_unary_rest_${adapter}.txt")
+        set_tests_properties(pixel_aot_f16_rsq_exp_${adapter} PROPERTIES
+            ENVIRONMENT "FORM_COVERAGE_RECORD=${CMAKE_BINARY_DIR}/form_coverage/pixel_aot_f16_rsq_exp_${adapter}.txt")
+        set_tests_properties(pixel_aot_f16_log_trig_${adapter} PROPERTIES
+            ENVIRONMENT "FORM_COVERAGE_RECORD=${CMAKE_BINARY_DIR}/form_coverage/pixel_aot_f16_log_trig_${adapter}.txt")
+        set_tests_properties(pixel_aot_f16_minmax3_${adapter} PROPERTIES
+            ENVIRONMENT "FORM_COVERAGE_RECORD=${CMAKE_BINARY_DIR}/form_coverage/pixel_aot_f16_minmax3_${adapter}.txt")
         set_tests_properties(pixel_aot_f16_fmac_ldexp_${adapter} PROPERTIES
             ENVIRONMENT "FORM_COVERAGE_RECORD=${CMAKE_BINARY_DIR}/form_coverage/pixel_aot_f16_fmac_ldexp_${adapter}.txt")
         set_tests_properties(pixel_aot_f16_cvt_int16_${adapter} PROPERTIES
@@ -11819,6 +12025,9 @@ if(EXISTS "${INTAKE_PYTHON}")
     set_tests_properties(tooling_bink_descriptors_aot_cli_check PROPERTIES TIMEOUT 60)
     add_test(NAME range_manifest_check COMMAND "${INTAKE_PYTHON}" -B
         "${CMAKE_SOURCE_DIR}/tests/range_manifest_check.py")
+    add_test(NAME sampled_table_neighbor_check COMMAND "${INTAKE_PYTHON}" -B
+        "${CMAKE_SOURCE_DIR}/tests/sampled_table_neighbor_check.py")
+    set_tests_properties(sampled_table_neighbor_check PROPERTIES SKIP_RETURN_CODE 77)
     add_test(NAME pe_resource_inventory_cli_check COMMAND "${INTAKE_PYTHON}" -B
         "${CMAKE_SOURCE_DIR}/tests/resource_inventory_cli_check.py")
 else()

@@ -35,6 +35,7 @@ using Microsoft::WRL::ComPtr;
 
 struct TableLockProbe {
     BOOL held_done, resource_known, destination_valid, table_resolved, placed_owner;
+    UINT initial_state;
 };
 extern "C" __declspec(dllimport) HRESULT WINAPI D3D12XboxCreateDevice(IUnknown*, const void*, REFIID, void**);
 extern "C" __declspec(dllimport) void x2w_d3d12_table_lock_probe(void*, void*, unsigned long long, unsigned long long,
@@ -153,6 +154,43 @@ int main(int argc, char** argv)
         x2w_d3d12_table_lock_probe(guest.Get(), resource, cpu, gpu, hold, &p);
         return p;
     };
+
+    // Generic desktop buffers must be recorded without entering title placement, and forgotten on final Release.
+    D3D12_RESOURCE_DESC generic_desc{};
+    generic_desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    generic_desc.Width = 65536;
+    generic_desc.Height = generic_desc.DepthOrArraySize = generic_desc.MipLevels = 1;
+    generic_desc.SampleDesc.Count = 1;
+    generic_desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    D3D12_HEAP_DESC generic_heap_desc{65536, default_heap, 0, D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS};
+    ComPtr<IUnknown> generic_heap;
+    if (FAILED(invoke(guest.Get(), 28, &generic_heap_desc, &__uuidof(ID3D12Heap), generic_heap.GetAddressOf()))) return 3;
+    for (unsigned slot : {27u, 29u, 30u}) {
+        ComPtr<IUnknown> buffer;
+        HRESULT hr = slot == 27
+            ? invoke(guest.Get(), 27, &default_heap, D3D12_HEAP_FLAG_NONE, &generic_desc, D3D12_RESOURCE_STATE_COPY_DEST,
+                     static_cast<const D3D12_CLEAR_VALUE*>(nullptr), &resource_iid, buffer.GetAddressOf())
+            : slot == 29
+            ? invoke(guest.Get(), 29, generic_heap.Get(), UINT64{0}, &generic_desc, D3D12_RESOURCE_STATE_COPY_DEST,
+                     static_cast<const D3D12_CLEAR_VALUE*>(nullptr), &resource_iid, buffer.GetAddressOf())
+            : invoke(guest.Get(), 30, &generic_desc, D3D12_RESOURCE_STATE_COPY_DEST,
+                     static_cast<const D3D12_CLEAR_VALUE*>(nullptr), &resource_iid, buffer.GetAddressOf());
+        if (FAILED(hr) && slot == 30) {
+            std::printf("SKIP: reserved buffer unavailable (0x%08lx)\n", static_cast<unsigned long>(hr));
+            continue;
+        }
+        if (FAILED(hr) || !buffer) { expect(false, "generic buffer creation failed"); continue; }
+        void* const identity = buffer.Get();
+        const UINT64 va = invoke<UINT64>(buffer.Get(), 11);
+        expect(va != 0, "generic buffer has no GPU address");
+        const TableLockProbe buffer_info = probe(identity, va, 0, 0);
+        expect(buffer_info.resource_known, "generic buffer has no resource record");
+        expect(buffer_info.initial_state == D3D12_RESOURCE_STATE_COPY_DEST, "generic buffer creation state was not preserved");
+        expect(!probe(identity, va, 0, 0).placed_owner, "desktop buffer was classified as title placement");
+        buffer.Reset();
+        expect(!probe(identity, va, 0, 0).resource_known, "released generic buffer retains its record");
+    }
+    expect(!probe(texture.Get(), 0, 0, 0).placed_owner, "texture was classified as title placement");
 
     // 1 and 2.
     const TableLockProbe held = probe(texture.Get(), heap.cpu + stride, heap.gpu, hold_ms);

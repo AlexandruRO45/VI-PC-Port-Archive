@@ -63,19 +63,36 @@ SAMPLERS = (
     (CLAMP | CLAMP << 3 | 1 << 12 | 1 << 27, 0, 0, 0),    # image_sample_c_lz: LESS, point
 )
 U_BASE, REFERENCE_BASE = 0x3e99999a, 0xbe400000  # 0.3 and -0.1875: adding X << 23 doubles them X times
-SAMPLED_PROGRAM = [
-    's_load_dwordx8 s[24:31], s[12:13], 0x20', 's_waitcnt lgkmcnt(0)',
-    *('s_mov_b32 s%d, 0x%x' % (40 + i, word) for i, word in enumerate(w for words in SAMPLERS for w in words)),
-    's_mov_b32 s56, 0x3e99999a', 's_mov_b32 s57, 0xbe400000',
-    'v_lshl_add_u32 v12, v2, 23, s56', 'v_mov_b32_e32 v13, 0x3e800000', 'v_mov_b32_e32 v14, 0x3fa00000',
-    'image_sample_lz v8, v[12:13], s[24:31], s[40:43] dmask:0x1 dim:SQ_RSRC_IMG_2D',
-    'image_sample_l v9, v[12:14], s[24:31], s[44:47] dmask:0x1 dim:SQ_RSRC_IMG_2D',
-    'v_mov_b32_e32 v14, 0',
-    'image_sample_l v10, v[12:14], s[24:31], s[48:51] dmask:0x1 dim:SQ_RSRC_IMG_2D',
-    'v_lshl_add_u32 v15, v2, 23, s57', 'v_mov_b32_e32 v16, v12', 'v_mov_b32_e32 v17, v13',
-    'image_sample_c_lz v11, v[15:17], s[24:31], s[52:55] dmask:0x1 dim:SQ_RSRC_IMG_2D',
-    's_waitcnt vmcnt(0) lgkmcnt(15)',
-]
+# Step 5 border variant: the comparison sampler has CLAMP_BORDER on U and an OPAQUE_WHITE border, and the reference is
+# positive (0.1875). At x = 2 (u = 1.2, outside the texture) 0.75 < 1.0 passes only against the white border: a clamped
+# texel (about -0.5) or a black border (0) fails, and so does x = 3 (1.5 < 1.0).
+BORDER, OPAQUE_WHITE = 6, 2 << 30
+BORDER_SAMPLER = (BORDER | CLAMP << 3 | 1 << 12 | 1 << 27, 0, 0, OPAQUE_WHITE)
+BORDER_REFERENCE_BASE = 0x3e400000
+
+
+def samplers(border):
+    return (*SAMPLERS[:3], BORDER_SAMPLER) if border else SAMPLERS
+
+
+def sampled_listing(border=False):
+    reference = BORDER_REFERENCE_BASE if border else REFERENCE_BASE
+    return [
+        's_load_dwordx8 s[24:31], s[12:13], 0x20', 's_waitcnt lgkmcnt(0)',
+        *('s_mov_b32 s%d, 0x%x' % (40 + i, word) for i, word in enumerate(w for words in samplers(border) for w in words)),
+        's_mov_b32 s56, 0x3e99999a', 's_mov_b32 s57, 0x%x' % reference,
+        'v_lshl_add_u32 v12, v2, 23, s56', 'v_mov_b32_e32 v13, 0x3e800000', 'v_mov_b32_e32 v14, 0x3fa00000',
+        'image_sample_lz v8, v[12:13], s[24:31], s[40:43] dmask:0x1 dim:SQ_RSRC_IMG_2D',
+        'image_sample_l v9, v[12:14], s[24:31], s[44:47] dmask:0x1 dim:SQ_RSRC_IMG_2D',
+        'v_mov_b32_e32 v14, 0',
+        'image_sample_l v10, v[12:14], s[24:31], s[48:51] dmask:0x1 dim:SQ_RSRC_IMG_2D',
+        'v_lshl_add_u32 v15, v2, 23, s57', 'v_mov_b32_e32 v16, v12', 'v_mov_b32_e32 v17, v13',
+        'image_sample_c_lz v11, v[15:17], s[24:31], s[52:55] dmask:0x1 dim:SQ_RSRC_IMG_2D',
+        's_waitcnt vmcnt(0) lgkmcnt(15)',
+    ]
+
+
+SAMPLED_PROGRAM = sampled_listing()
 MEMORY_SAMPLER = 's_load_dwordx4 s[40:43], s[12:13], 0x60'
 MEMORY_SAMPLER_REFUSAL = 'nonconstant sampler'
 CAPABILITY_REFUSALS = (
@@ -125,7 +142,7 @@ def scalar_window_case(consumer, dxc_dir, adapter):
         assert lines(result, 'refused: an input is in title memory outside any placed buffer'), result.stderr[-3000:]
 
 
-def sampled_program(memory_sampler):
+def sampled_program(memory_sampler, border=False):
     def s_mov(register, word):
         return struct.pack('<2I', 0xbe8003ff | register << 16, word)
 
@@ -138,34 +155,39 @@ def sampled_program(memory_sampler):
     # Keep the volume fixture's table pointer, UAV descriptor, coordinates and final store.
     wait = bytes.fromhex('7fc08cbf')
     prologue, _, tail = V.program('volume').partition(wait)
-    words = [word for sampler in SAMPLERS for word in sampler]
+    words = [word for sampler in samplers(border) for word in sampler]
+    reference = BORDER_REFERENCE_BASE if border else REFERENCE_BASE
     body = (bytes.fromhex('06060cf4200000fa') + wait + b''.join(s_mov(40 + i, word) for i, word in enumerate(words))
-            + s_mov(56, U_BASE) + s_mov(57, REFERENCE_BASE) + scaled(12, 56)
+            + s_mov(56, U_BASE) + s_mov(57, reference) + scaled(12, 56)
             + struct.pack('<4I', 0x7e1a02ff, 0x3e800000, 0x7e1c02ff, 0x3fa00000)  # V 0.25, LOD 1.25
             + image(39, 8, 12, 40) + image(36, 9, 12, 44) + bytes.fromhex('80021c7e') + image(36, 10, 12, 48)
             + scaled(15, 57) + bytes.fromhex('0c03207e' '0d03227e') + image(47, 11, 15, 52) + bytes.fromhex('700f8cbf'))
-    assert [i[3] for i in G.decode(body)] == SAMPLED_PROGRAM, G.decode(body)
+    assert [i[3] for i in G.decode(body)] == sampled_listing(border), G.decode(body)
     if memory_sampler:  # after the literal words, so the sample reads the loaded ones
         body = body.replace(scaled(12, 56), bytes.fromhex('060a08f4600000fa') + scaled(12, 56))
         assert MEMORY_SAMPLER in [i[3] for i in G.decode(body)]
     return prologue + body + tail[32:]  # the four samples replace the four literal moves
 
 
-def sampled_reference(x, mips):
+def sampled_reference(x, mips, border=False):
     """The four words thread x stores: what each sampler's address mode, LOD clamp and comparison select."""
     def f32(bits):
         return struct.unpack('<f', struct.pack('<I', bits & 0xffffffff))[0]
 
     def texel(sampler, lod):
-        address, limits = SAMPLERS[sampler][:2]
+        address, limits, _, colour = samplers(border)[sampler]
         low, high = (limits & 0xfff) / 256, (limits >> 12 & 0xfff) / 256
         mip = mips[min(int(min(max(lod, low), high) + 0.5), len(mips) - 1)]  # point mip filter
         u = f32(U_BASE + (x << 23))
+        if address & 7 == BORDER and not 0 <= u * len(mip) < len(mip):
+            assert colour >> 30 == 2, 'the model has only the white border'
+            return 0x3f800000  # OPAQUE_WHITE: red 1.0
         u = u % 1 if address & 7 == WRAP else 1 - abs(u % 2 - 1) if address & 7 == MIRROR else min(max(u, 0), 1)
         return mip[min(int(u * len(mip)), len(mip) - 1)]
 
-    assert SAMPLERS[3][0] >> 12 & 7 == 1, 'the model compares with LESS'
-    passed = f32(REFERENCE_BASE + (x << 23)) < f32(texel(3, 0))
+    assert samplers(border)[3][0] >> 12 & 7 == 1, 'the model compares with LESS'
+    reference = BORDER_REFERENCE_BASE if border else REFERENCE_BASE
+    passed = f32(reference + (x << 23)) < f32(texel(3, 0))
     return texel(0, 0), texel(1, 1.25), texel(2, 0), 0x3f800000 if passed else 0
 
 
@@ -179,16 +201,26 @@ def sampled_views(directory, consumer, dxc_dir, adapter, capability_refusal):
     initial = [0xbf000000 | (z << 12) | i for z in range(6) for i in range(plane)]
     # The input's mip 0 holds the first two sentinel words and its mip 1 the word at upload byte 512.
     mips = (initial[:2], initial[128:129])
-    expected = initial.copy()
-    for y in range(group[1]):
-        start = 2 * plane + y * 32 * 4  # view FirstWSlice 1, shader Z 1
-        expected[start:start + 32] = [word for x in range(8) for word in sampled_reference(x, mips)]
-    # The row must tell the cases apart: both texels under wrap and mirror in different threads, both comparison results.
-    rows = [expected[2 * plane + 4 * x:2 * plane + 4 * x + 4] for x in range(8)]
-    assert all(len({row[c] for row in rows}) == 2 for c in (0, 1, 3)) and len({tuple(row[:2]) for row in rows}) > 2, rows
 
-    for memory_sampler in (False, True):
-        (directory / 'program').write_bytes(sampled_program(memory_sampler))
+    def volume(border):
+        expected = initial.copy()
+        for y in range(group[1]):
+            start = 2 * plane + y * 32 * 4  # view FirstWSlice 1, shader Z 1
+            expected[start:start + 32] = [word for x in range(8) for word in sampled_reference(x, mips, border)]
+        # The row must tell the cases apart: both texels under wrap and mirror in different threads, both comparison
+        # results.
+        rows = [expected[2 * plane + 4 * x:2 * plane + 4 * x + 4] for x in range(8)]
+        assert all(len({row[c] for row in rows}) == 2 for c in (0, 1, 3)) and len({tuple(row[:2]) for row in rows}) > 2
+        return expected, rows
+
+    _, border_rows = volume(True)
+    # Only x = 2 passes the border comparison (0.75 < 1.0); a clamped texel (about -0.5) or a black border (0) passes
+    # nowhere, and x >= 3 is above the white border.
+    assert [row[3] for row in border_rows] == [0, 0, 0x3f800000, 0, 0, 0, 0, 0], border_rows
+
+    for memory_sampler, border in ((False, False), (True, False), (False, True)):
+        expected, _ = volume(border)
+        (directory / 'program').write_bytes(sampled_program(memory_sampler, border))
         got, result = T.run(directory, consumer, env, 'texture-volume-native-sampled', '<%dI' % len(initial))
         if memory_sampler or capability_refusal:
             reason = lines(result, 'not translated natively: ')
@@ -203,7 +235,8 @@ def sampled_views(directory, consumer, dxc_dir, adapter, capability_refusal):
         assert not wrong, 'sampled: word %d got=%08x expected=%08x (%d words differ)\n%s' % (
             wrong[0], got[wrong[0]], expected[wrong[0]], len(wrong), result.stderr[-3000:])
         print('constant samplers: all %d volume words match the CPU model (wrap, mirror with MAX_LOD, clamp with '
-              'MIN_LOD, LESS comparison); debug layer: %s' % (len(got), T.clean(result)))
+              'MIN_LOD, LESS comparison%s); debug layer: %s'
+              % (len(got), ' with CLAMP_BORDER on U and a white border' if border else '', T.clean(result)))
     assert all(p.name.startswith('req_') or p.name in ('native', 'revision.txt') for p in cache.iterdir())
 
 

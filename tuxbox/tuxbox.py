@@ -23,14 +23,33 @@ from project_tuxbox.host import Host, requires_offline
 from project_tuxbox.inspect import binary_file, image, launch_target, package, package_root
 from project_tuxbox.d3d12_status import d3d12_table
 from project_tuxbox.progress_map import library_table, shader_table, write_map
-from project_tuxbox.scarlett_prep import announce_programs
+from project_tuxbox.scarlett_prep import announce_programs, needs_preparation
 from project_tuxbox.shader_prep import prepare_for_launch
 from project_tuxbox.check import run_checks
+from project_tuxbox.memory_scope import MARKER, scope_command, systemd_available
+from project_tuxbox.provider_staging import stage_providers
 from project_tuxbox.symbols import lookup_symbols
 from project_tuxbox.verify import SUITES, verify, status
 
 
+def enter_memory_scope(args):
+    """Relaunch this command in a systemd scope with memory limits (Linux)."""
+    # The relaunch runs this script again, so it needs to be started as one.
+    if (args.backend or ("native" if os.name == "nt" else "proton")) == "native" or not Path(sys.argv[0]).is_file():
+        return
+    try:
+        meminfo = Path("/proc/meminfo").read_text()
+    except OSError:
+        return
+    command = scope_command([sys.executable, *sys.argv], os.environ, meminfo, available=systemd_available(),
+                            pid=os.getpid(), platform=sys.platform)
+    if command:
+        os.environ[MARKER] = "1"
+        os.execvp(command[0], command)
+
+
 def launch_game(args):
+    enter_memory_scope(args)
     exe = launch_target(args.target.expanduser(), args.app_id)
     package_dir = package_root(args.target.expanduser(), exe)
     forced = requires_offline(exe)
@@ -61,13 +80,18 @@ def run_game(args, exe, host, package_dir, profile=None):
         if host.offline:
             log.status("Network: offline. The game cannot reach servers or upload crash reports.")
         try:
+            if not args.keep_staged_provider:
+                stage_providers(exe, log.status)
             report_provider(exe, log.status, require_current=args.require_current_provider)
-            # Project Scarlett's recorded archive blocks launch for many minutes.
-            # The runtime worker still compiles requests. --prepare-only keeps the archive pass.
+            # Project Scarlett's recorded archive blocks launch for many minutes, so
+            # a launch prepares it only when the translator or provider changed
+            # since the last complete preparation. Without that, a cold run made
+            # the driver compile thousands of pipelines during play and ran out of
+            # memory. The runtime worker still compiles new requests.
             scarlett = exe.name.casefold() == "game_scarlett_master.exe"
             automatic = (not args.no_shader_prep and os.environ.get("TUXBOX_SHADER_PREP") != "0"
                          and "-nullrhi" not in (arg.lower() for arg in args.arguments)
-                         and not scarlett)
+                         and (not scarlett or needs_preparation(exe, host)))
             if args.prepare_only or automatic:
                 try:
                     with redirect_stderr(log):
@@ -120,6 +144,8 @@ def main():
                      help="show TuxBox's panel with frame rate, frame times and processor and memory use")
     run.add_argument("--require-current-provider", action="store_true",
                      help="refuse launch unless staged D3D12 DLL matches build/d3d12-smoke/d3d12_xs.dll")
+    run.add_argument("--keep-staged-provider", action="store_true",
+                     help="launch with the providers staged beside the game even where the build differs")
     run.add_argument("--profile-pipelines", action="store_true",
                      help="record vkd3d-proton pipeline creation times and keys beside the log file")
     graphics = run.add_mutually_exclusive_group()
@@ -139,7 +165,8 @@ def main():
     check.add_argument("--adapter", help="select a hardware graphics adapter by PCI vendor:device")
     gate = subs.add_parser("check", help="run every check a change needs before it can be merged")
     gate.add_argument("--no-gpu", action="store_true",
-                      help="run only the checks CI runs; see CONTRIBUTING.md for the GPU checks a change needs")
+                      help="run only the code checks (CI's, less Miri and rustdoc); "
+                           "see CONTRIBUTING.md for the GPU checks a change needs")
     gate.add_argument("--baseline", type=Path, metavar="RESULTS",
                       help="compare the Lanes benchmark with an earlier check's results")
     gate.add_argument("--windows-dxc", type=Path, metavar="DIR",

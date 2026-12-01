@@ -14,8 +14,10 @@ impl<'a> Emitter<'a> {
         h.push_str(HALF_HELPERS);
         let has_fp_mode = self.regs.contains("tb_fp_mode");
         if self.insns.iter().any(|ins| {
-            matches!(ins.mnemonic.as_str(), "v_cvt_u32_f32" | "v_cvt_i32_f32" | "v_cvt_pk_u8_f32")
-                || (has_fp_mode && matches!(ins.mnemonic.as_str(), "v_cvt_f32_i32" | "v_cvt_f32_u32"))
+            matches!(
+                ins.mnemonic.as_str(),
+                "v_cvt_u32_f32" | "v_cvt_i32_f32" | "v_cvt_flr_i32_f32" | "v_cvt_rpi_i32_f32" | "v_cvt_pk_u8_f32"
+            ) || (has_fp_mode && matches!(ins.mnemonic.as_str(), "v_cvt_f32_i32" | "v_cvt_f32_u32"))
         }) {
             h.push_str(include_str!("../../float_to_integer.hlsl"));
         }
@@ -52,7 +54,10 @@ uint tb_quad_extrema(uint a, uint b, bool maximum, uint mode) {
         }) {
             h.push_str(compare::FLOAT_HELPERS);
         }
-        let needs_f64_arith = self.insns.iter().any(|i| float64_arith::handles(&i.mnemonic));
+        // The f16 dot products round their exact sum with the f32 helper there.
+        let needs_f64_arith = self.insns.iter().any(|i| {
+            float64_arith::handles(&i.mnemonic) || matches!(i.mnemonic.as_str(), "v_dot2_f32_f16" | "v_dot2c_f32_f16")
+        });
         let needs_f64_div = self.insns.iter().any(|i| float64_div::handles(&i.mnemonic));
         if self.insns.iter().any(|i| float64::handles(&i.mnemonic)) || needs_f64_arith || needs_f64_div {
             h.push_str(float64::HELPERS);
@@ -78,21 +83,20 @@ uint tb_quad_extrema(uint a, uint b, bool maximum, uint mode) {
                 r#"
 uint2 tb_shr64(uint lo, uint hi, uint n, bool sign) {
     n &= 63u;
-    uint fill = sign ? asuint(asint(hi) >> 31) : 0u;
-    if (n == 0u) return uint2(lo, hi);
+    uint fill = select(sign, asuint(asint(hi) >> 31), 0u);
     uint k = n & 31u;
-    uint upper = sign ? asuint(asint(hi) >> k) : hi >> k;
-    return n >= 32u ? uint2(upper, fill) : uint2((lo >> k) | (hi << (32u-k)), upper);
+    uint upper = select(sign, asuint(asint(hi) >> k), hi >> k);
+    uint2 shifted = select(n >= 32u, uint2(upper, fill), uint2((lo >> k) | (hi << ((32u - k) & 31u)), upper));
+    return select(n == 0u, uint2(lo, hi), shifted);
 }
 uint2 tb_field64(uint lo, uint hi, uint control, bool sign) {
-    uint offset = control & 63u, width = min((control >> 16) & 127u, 64u-offset);
-    if (width == 0u) return uint2(0u,0u);
+    uint offset = control & 63u, width = min((control >> 16) & 127u, 64u - offset);
     uint2 v = tb_shr64(lo, hi, offset, false);
-    uint bit = width - 1u;
-    uint fill = sign && (((bit < 32u ? v.x : v.y) >> (bit & 31u)) & 1u) ? ~0u : 0u;
-    uint2 mask = uint2(width >= 32u ? ~0u : (1u << width)-1u,
-                       width == 64u ? ~0u : width <= 32u ? 0u : (1u << (width-32u))-1u);
-    return (v & mask) | (fill & ~mask);
+    uint bit = select(width == 0u, 0u, width - 1u);
+    uint fill = select(and(sign, (((select(bit < 32u, v.x, v.y) >> (bit & 31u)) & 1u) != 0u)), 0xffffffffu, 0u);
+    uint2 mask = uint2(select(width >= 32u, 0xffffffffu, (1u << (width & 31u)) - 1u),
+                       select(width == 64u, 0xffffffffu, select(width <= 32u, 0u, (1u << ((width - 32u) & 31u)) - 1u)));
+    return select(width == 0u, uint2(0u, 0u), (v & mask) | (fill & ~mask));
 }
 "#,
             );
@@ -277,20 +281,28 @@ uint tb_fmac_half(uint a, uint b, uint c) {
             let _ = writeln!(h, "cbuffer TBIndex{slot}_{space} : register(b{slot}, space{space}) {{ {members} }};");
         }
         if self.resource_heap_base.is_some() && (self.heap_map || !self.compute_heap) {
-            h.push_str("ByteAddressBuffer tb_heap_map : register(t0, space32766);\nstruct TBHeapConstants { uint4 data[4096]; };\nuint tb_heap_index(uint i) { return tb_heap_map.Load(0) == 0u ? i : tb_heap_map.Load(4u+i*4u); }\n");
+            // Word 0 of the map is its slot count, 0 for the identity map. An
+            // index past the count reads slot 0, as an index nobody wrote does,
+            // not past the end of a root SRV, which nothing bounds: the stray
+            // word it found there sent the descriptor fetch anywhere.
+            h.push_str("ByteAddressBuffer tb_heap_map : register(t0, space32766);\nstruct TBHeapConstants { uint4 data[4096]; };\nuint tb_heap_index(uint i) { uint n = tb_heap_map.Load(0); return n == 0u ? i : (i < n ? tb_heap_map.Load(4u+i*4u) : 0u); }\n");
         } else if self.compute_heap {
             // Without TuxBox's index map the guest heap index is the host heap index.
             h.push_str("struct TBHeapConstants { uint4 data[4096]; };\nuint tb_heap_index(uint i) { return i; }\n");
         }
-        if self.heap_writes_used {
-            use tuxbox_dxbc::heap_writes::{REGISTER, SLOTS, SPACE};
+        if self.heap_writes_used || self.heap_reads_used {
+            use tuxbox_dxbc::heap_writes::{READS, REGISTER, SLOTS, SPACE};
             // Bit 0: a slot the translation could not name; slot n is bit n + 1.
             // A load first keeps a slot every pixel stores through to a few atomics.
+            // Reads are kept the same way in the buffer's second half.
             let _ = writeln!(
                 h,
                 "RWByteAddressBuffer tb_heap_writes : register(u{REGISTER}, space{SPACE});\n\
                 void tb_note_heap_write(uint slot) {{ uint bit = slot < {SLOTS}u ? slot + 1u : 0u; \
                 uint at = (bit >> 5) * 4u, mask = 1u << (bit & 31u); \
+                if ((tb_heap_writes.Load(at) & mask) == 0u) tb_heap_writes.InterlockedOr(at, mask); }}\n\
+                void tb_note_heap_read(uint slot) {{ uint bit = slot < {SLOTS}u ? slot + 1u : 0u; \
+                uint at = {READS}u + (bit >> 5) * 4u, mask = 1u << (bit & 31u); \
                 if ((tb_heap_writes.Load(at) & mask) == 0u) tb_heap_writes.InterlockedOr(at, mask); }}"
             );
         }
@@ -375,20 +387,31 @@ uint tb_fmac_half(uint a, uint b, uint c) {
             let (ty, nm, reg) =
                 if *is_uav { ("RWStructuredBuffer", "ubuf", "u") } else { ("StructuredBuffer", "sbuf", "t") };
             let qualifier = if *is_uav { coherent } else { "" };
+            let words = self.sbuf_words((*is_uav, *slot)).max(1);
+            let stride = words * 4;
             let _ = writeln!(
                 h,
-                "struct TbElem_{nm}{slot} {{ uint w[{}]; }};
-{qualifier}{ty}<TbElem_{nm}{slot}> {nm}{slot} : register({reg}{}{space});",
-                self.sbuf_words((*is_uav, *slot)),
+                "struct TbElem_{nm}{slot} {{ uint w[{words}]; }};\n{qualifier}{ty}<TbElem_{nm}{slot}> {nm}{slot} : register({reg}{}{space});",
                 self.register_of(u32::from(*is_uav), *slot)
             );
             if self.sbuf_flat.contains(&(*is_uav, *slot)) {
-                // Word at a byte offset: the element stride is a property of the view, not of
-                // the shader, so it is queried.
-                let _ = writeln!(
-                    h,
-                    "uint tb_sbw_{nm}{slot}(uint off) {{ uint n, st; {nm}{slot}.GetDimensions(n, st); st = max(st, 4u); uint e = off / st; return {nm}{slot}[e].w[(off - e * st) >> 2]; }}"
-                );
+                // In DXIL, StructuredBuffer<T>::GetDimensions always folds stride to sizeof(T) = 4 * words.
+                // Specializing on `words` avoids a stack alloca, UMax, and dynamic udiv on every load at -O0.
+                if words == 1 {
+                    let _ = writeln!(h, "uint tb_sbw_{nm}{slot}(uint off) {{ return {nm}{slot}[off >> 2].w[0]; }}");
+                } else if words.is_power_of_two() {
+                    let sh = words.trailing_zeros() + 2;
+                    let mask = words - 1;
+                    let _ = writeln!(
+                        h,
+                        "uint tb_sbw_{nm}{slot}(uint off) {{ return {nm}{slot}[off >> {sh}u].w[(off >> 2) & {mask:#x}u]; }}"
+                    );
+                } else {
+                    let _ = writeln!(
+                        h,
+                        "uint tb_sbw_{nm}{slot}(uint off) {{ uint e = off / {stride}u; return {nm}{slot}[e].w[(off - e * {stride}u) >> 2]; }}"
+                    );
+                }
             }
         }
         for (is_uav, slot) in &self.tbuf {
@@ -604,6 +627,7 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID) {{"
             }
             if self.page_waves || self.wave_cull {
                 let _ = writeln!(h, "    uint tb_wave_tid = {lane};");
+                h.push_str("    tb_page_init(tb_wave_tid);\n");
             }
             let masked_dpp =
                 self.insns.iter().any(|i| i.op == OP_DPP_BINARY && group_extrema::destination_mask(i).is_some());
@@ -621,6 +645,9 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID) {{"
             } else if self.resolve_wave32 {
                 let _ =
                     writeln!(h, "    v0 = WaveGetLaneIndex(); v1 = gtid.y; v2 = gtid.z; uint tb_lane_bit = 1u << v0;");
+            } else if lockstep::lane_sweep() {
+                // The lane a read by number reaches is the host's (`lockstep::translate_outputs`).
+                let _ = writeln!(h, "    {}", lockstep::HOST_LANE_NUMBER);
             } else {
                 let _ = writeln!(h, "    v0 = gtid.x; v1 = gtid.y; v2 = gtid.z;");
             }
@@ -747,8 +774,13 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID) {{"
             }
             let _ = writeln!(h, "SOut main(SIn i) {{\n    SOut o = (SOut)0;");
         }
-        let _ =
-            writeln!(h, "    uint exec_lo = 1u, exec_hi = 0u, vcc_lo = 0u, vcc_hi = 0u, scc = 0u, m0 = 0u, nul = 0u;");
+        // The console starts a pixel wave with its covered pixels active and
+        // the helper pixels of each quad off until whole-quad mode.
+        let active = if self.quad_coverage { "(IsHelperLane() ? 0u : 1u)" } else { "1u" };
+        let _ = writeln!(
+            h,
+            "    uint exec_lo = {active}, exec_hi = 0u, vcc_lo = 0u, vcc_hi = 0u, scc = 0u, m0 = 0u, nul = 0u;"
+        );
         self.heap_sampler_locals(&mut h);
         // Vertex attributes arrive after the fetch call in consecutive groups of four VGPRs
         // from v4, one group per input register the shader reads. A register none of whose

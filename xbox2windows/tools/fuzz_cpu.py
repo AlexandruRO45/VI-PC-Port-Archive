@@ -2121,12 +2121,274 @@ def generate_fault_reads(seed, count):
     return [*functions, *fault_reads_controls()]
 
 
+# Stack arguments of internal callees: a caller writes the fifth to eighth arguments at [RSP+20h]..[RSP+38h]
+# when the CALL executes, and the callee reads them at entry RSP+28h and up (see tests/cpu/stack_args.asm).
+# Every export is fn(x, y, out) with x in RCX, y in RDX and the output buffer in R8. The callees are shared
+# and unexported, so one callee is reached by several callers with different arguments. A caller keeps the
+# output pointer in RBX and x and y in RSI and RDI across the calls, defines RCX, RDX, R8 and R9 again
+# before each call, and reads only RAX after one. The plan of each caller is a pure function of
+# (seed, index), so the check file can replay it as the Python reference.
+STACK_LEAF = ("sum64", "mix32", "narrow", "eight", "branch", "scratch")
+STACK_POOL = STACK_LEAF + ("fwd", "rec")
+STACK_RECIPES = ("single", "pair", "cond", "fwd", "rec")
+# Per callee kind, the low bytes of each stack slot that some read reaches: the demand the translator
+# computes, which the caller must write before the call. A 0 slot is never read.
+STACK_DEMANDS = {
+    "sum64": (8, 8),
+    "mix32": (8, 4),
+    "narrow": (4, 0, 1, 2),
+    "eight": (8, 8, 8, 8),
+    "branch": (8, 8),
+    "scratch": (8,),
+    "fwd": (4, 8, 1),
+    "rec": (8,),
+}
+STACK_CALLER_PROLOG = ["push rbx", ".pushreg rbx", "push rsi", ".pushreg rsi", "push rdi", ".pushreg rdi",
+                       "sub rsp, 40h", ".allocstack 40h"]
+# Pair callers spill the first result at [rsp+40h], which is the saved-RDI slot in the plain
+# frame, so they save R12 too and subtract 48h instead: the frame is 104 bytes, RSP stays
+# 8 mod 16 at a call, and [rsp+40h] sits above the stack arguments and below the saved
+# registers, outside the home space and stack arguments a call zeroes.
+STACK_PAIR_PROLOG = ["push rbx", ".pushreg rbx", "push rsi", ".pushreg rsi", "push rdi", ".pushreg rdi",
+                     "push r12", ".pushreg r12", "sub rsp, 48h", ".allocstack 48h"]
+STACK_BASES = {"x": "rsi", "y": "rdi", "prev": "rax"}
+
+
+def _stack_expr(rng, allow_prev=False):
+    """One argument expression: a base (x, y, or the previous call's RAX) with an optional step."""
+    bases = ["x", "y"] + (["prev"] if allow_prev else [])
+    form = rng.choice(("plain", "plain", "add", "xor", "sub", "and", "shr", "mul", "pair", "const"))
+    if form == "const":
+        return ("const", rng.choice((0, 1, 5, 0x1234)))
+    if form == "plain":
+        return (rng.choice(bases),)
+    if form == "pair":
+        return (rng.choice(("add2", "xor2", "sub2")), rng.choice(bases), rng.choice(bases))
+    base = rng.choice(bases)
+    if form == "add":
+        return ("add", base, rng.choice((1, 3, 7, 17, 0x21, 0x7F, 0x1234)))
+    if form == "xor":
+        return ("xor", base, rng.choice((1, 5, 0x5A, 0x1234, 0xDEAD)))
+    if form == "sub":
+        return ("sub", base, rng.choice((1, 3, 9, 0x21)))
+    if form == "and":
+        # Every constant is below 0x80000000, so the 32-bit immediate sign-extends to itself.
+        return ("and", base, rng.choice((0xFF, 0xFFFF, 0x55555555)))
+    if form == "shr":
+        return ("shr", base, rng.choice((1, 3, 8, 16)))
+    return ("mul", base, rng.choice((3, 5, 7)))
+
+
+def _stack_expr_lines(expr, target):
+    """Lines that compute expr into target, a 64-bit register."""
+    if expr[0] == "const":
+        return [f"mov {target}, {expr[1]}"]
+    if len(expr) == 1:
+        return [f"mov {target}, {STACK_BASES[expr[0]]}"]
+    op = expr[0]
+    if op in ("add2", "xor2", "sub2"):
+        return [f"mov {target}, {STACK_BASES[expr[1]]}",
+                f"{'add' if op == 'add2' else 'xor' if op == 'xor2' else 'sub'} {target}, {STACK_BASES[expr[2]]}"]
+    lines = [f"mov {target}, {STACK_BASES[expr[1]]}"]
+    if op == "add":
+        lines.append(f"add {target}, {expr[2]}")
+    elif op == "xor":
+        lines.append(f"xor {target}, {expr[2]}")
+    elif op == "sub":
+        lines.append(f"sub {target}, {expr[2]}")
+    elif op == "and":
+        lines.append(f"and {target}, {expr[2]}")
+    elif op == "shr":
+        lines.append(f"shr {target}, {expr[2]}")
+    elif op == "mul":
+        lines.append(f"imul {target}, {target}, {expr[2]}")
+    else:
+        raise ValueError(f"unknown stack argument expression {expr!r}")
+    return lines
+
+
+def _stack_slot_lines(slot, width, expr):
+    """Lines that compute expr into R10 and store its low width bytes as stack argument 5 + slot."""
+    lines = _stack_expr_lines(expr, "r10")
+    ptr = {8: "QWORD PTR", 4: "DWORD PTR", 2: "WORD PTR", 1: "BYTE PTR"}[width]
+    part = {8: "r10", 4: "r10d", 2: "r10w", 1: "r10b"}[width]
+    lines.append(f"mov {ptr} [rsp+{0x20 + 8 * slot:x}h], {part}")
+    return lines
+
+
+def _stack_slots(rng, callee, allow_prev=False):
+    """One expression per demanded slot, None where the callee never reads the slot."""
+    return [_stack_expr(rng, allow_prev) if width else None for width in STACK_DEMANDS[callee]]
+
+
+def stack_args_plan(seed, index):
+    """The caller recipe for fuzz_stack_<index>: its calls, their arguments and stack arguments.
+
+    The recipe cycles by index, so every recipe appears; the callee of a leaf call cycles by index too,
+    so every leaf callee is reached by several callers. The expressions come from a per-index stream,
+    so callers that share a callee still pass it different arguments and a different seed changes them.
+    """
+    rng = random.Random(seed ^ (0x5A17 + index * 0x9E3779B1))
+    recipe = STACK_RECIPES[index % len(STACK_RECIPES)]
+    if recipe == "fwd":
+        calls = [{"callee": "fwd", "args": [_stack_expr(rng) for _ in range(4)],
+                  "slots": _stack_slots(rng, "fwd"), "alt_slots": None}]
+    elif recipe == "rec":
+        calls = [{"callee": "rec", "args": [("and", "x", 0x1F), ("y",), _stack_expr(rng), _stack_expr(rng)],
+                  "slots": [("x",)], "alt_slots": None}]
+    else:
+        def one_call(allow_prev, offset):
+            callee = STACK_LEAF[(index + offset) % len(STACK_LEAF)]
+            return {"callee": callee, "args": [_stack_expr(rng, allow_prev) for _ in range(4)],
+                    "slots": _stack_slots(rng, callee, allow_prev), "alt_slots": None}
+
+        if recipe == "pair":
+            calls = [one_call(False, 0), one_call(True, 2)]
+        elif recipe == "cond":
+            call = one_call(False, 0)
+            call["alt_slots"] = _stack_slots(rng, call["callee"])
+            calls = [call]
+        else:
+            calls = [one_call(False, 0)]
+    return {"recipe": recipe, "calls": calls}
+
+
+def _stack_callee(name, kind, target=None):
+    """One shared unexported callee. fwd calls target (mix32); rec calls itself, set by the caller."""
+    if kind == "sum64":
+        lines = ["mov rax, rcx", "lea rax, [rax+rdx*2]", "lea rdx, [r8+r8*2]", "add rax, rdx",
+                 "imul rdx, r9, 4", "add rax, rdx", "mov rdx, QWORD PTR [rsp+28h]", "imul rdx, rdx, 5",
+                 "add rax, rdx", "mov rdx, QWORD PTR [rsp+30h]", "imul rdx, rdx, 6", "add rax, rdx", "ret"]
+    elif kind == "mix32":
+        lines = ["mov rax, rcx", "xor rax, rdx", "lea rdx, [r8+r8*2]", "add rax, rdx",
+                 "mov edx, DWORD PTR [rsp+30h]", "imul rdx, rdx, 7", "add rax, rdx",
+                 "mov rdx, QWORD PTR [rsp+28h]", "xor rax, rdx", "ret"]
+    elif kind == "narrow":
+        lines = ["movzx eax, BYTE PTR [rsp+38h]", "imul rax, rax, 11",
+                 "movzx rdx, WORD PTR [rsp+40h]", "imul rdx, rdx, 13", "add rax, rdx",
+                 "mov edx, DWORD PTR [rsp+28h]", "add rax, rdx", "add rax, rcx", "ret"]
+    elif kind == "eight":
+        lines = ["lea rax, [rdx+rdx*2]", "add rax, rcx", "lea rcx, [r8+r8*4]", "add rax, rcx",
+                 "imul rcx, r9, 7", "add rax, rcx", "imul rcx, QWORD PTR [rsp+28h], 9", "add rax, rcx",
+                 "imul rcx, QWORD PTR [rsp+30h], 11", "add rax, rcx",
+                 "imul rcx, QWORD PTR [rsp+38h], 13", "add rax, rcx",
+                 "imul rcx, QWORD PTR [rsp+40h], 15", "add rax, rcx", "ret"]
+    elif kind == "branch":
+        below = f"{name}_below"
+        lines = ["cmp rcx, rdx", f"jb {below}", "mov rax, QWORD PTR [rsp+28h]", "add rax, rcx", "ret",
+                 f"{below}:", "mov rax, QWORD PTR [rsp+30h]", "add rax, rdx", "ret"]
+    elif kind == "scratch":
+        lines = ["add QWORD PTR [rsp+28h], rcx", "mov rax, QWORD PTR [rsp+28h]", "xor rax, rdx", "ret"]
+    elif kind == "fwd":
+        # Reads its own fifth to seventh arguments through its frame and forwards the fifth and sixth,
+        # swapped, to mix32; the seventh is a byte, kept in RSI across the call.
+        lines = ["movzx esi, BYTE PTR [rsp+70h]", "mov rax, QWORD PTR [rsp+68h]",
+                 "mov QWORD PTR [rsp+20h], rax", "mov eax, DWORD PTR [rsp+60h]",
+                 "mov DWORD PTR [rsp+28h], eax", f"call {target.name}", "imul rsi, rsi, 7", "add rax, rsi",
+                 "add rsp, 30h", "pop rsi", "ret"]
+        return Function(name, lines, ["push rsi", ".pushreg rsi", "sub rsp, 30h", ".allocstack 30h"],
+                        [target], export=False)
+    else:  # kind == "rec"
+        done = f"{name}_done"
+        lines = ["mov rax, rdx", "test rcx, rcx", f"jz {done}", "mov rax, QWORD PTR [rsp+60h]",
+                 "add rdx, rax", "lea rax, [rax+rax*2]", "mov QWORD PTR [rsp+20h], rax", "dec rcx",
+                 f"call {name}", f"{done}:", "add rsp, 38h", "ret"]
+        return Function(name, lines, ["sub rsp, 38h", ".allocstack 38h"], export=False)
+    return Function(name, lines, export=False)
+
+
+def _stack_call_lines(name, call, callee_name):
+    """The stack arguments, register arguments and call of one planned call.
+
+    A conditional call writes the stack arguments on both arms: the odd arm falls through, the even
+    arm is the jump target, and the widths are the same on both, so the frame proof sees every
+    demanded byte written on every path to the call.
+    """
+    lines = []
+    demands = STACK_DEMANDS[call["callee"]]
+    if call["alt_slots"] is not None:
+        even, join = f"{name}_even", f"{name}_join"
+        lines += ["test esi, 1", f"jz {even}"]
+        for slot, (width, expr) in enumerate(zip(demands, call["slots"])):
+            if width:
+                lines += _stack_slot_lines(slot, width, expr)
+        lines += [f"jmp {join}", f"{even}:"]
+        for slot, (width, expr) in enumerate(zip(demands, call["alt_slots"])):
+            if width:
+                lines += _stack_slot_lines(slot, width, expr)
+        lines += [f"{join}:"]
+    else:
+        for slot, (width, expr) in enumerate(zip(demands, call["slots"])):
+            if width:
+                lines += _stack_slot_lines(slot, width, expr)
+    for register, expr in zip(("rcx", "rdx", "r8", "r9"), call["args"]):
+        lines += _stack_expr_lines(expr, register)
+    lines.append(f"call {callee_name}")
+    return lines
+
+
+def stack_caller_function(name, seed, index, by_kind):
+    """One export from its plan: one or two calls, with the results in the output buffer."""
+    plan = stack_args_plan(seed, index)
+    lines = ["mov rbx, r8", "mov rsi, rcx", "mov rdi, rdx"]
+    callees = [by_kind[call["callee"]] for call in plan["calls"]]
+    pair = plan["recipe"] == "pair"
+    if pair:
+        lines += _stack_call_lines(name, plan["calls"][0], callees[0].name)
+        # The first result is stored and spilled above the stack arguments, where no call writes.
+        lines += ["mov QWORD PTR [rbx], rax", "mov QWORD PTR [rsp+40h], rax"]
+        lines += _stack_call_lines(name, plan["calls"][1], callees[1].name)
+        lines += ["mov r10, QWORD PTR [rsp+40h]", "xor rax, r10", "mov QWORD PTR [rbx+8], rax"]
+    else:
+        lines += _stack_call_lines(name, plan["calls"][0], callees[0].name)
+        lines += ["mov QWORD PTR [rbx], rax"]
+    if pair:
+        lines += ["add rsp, 48h", "pop r12", "pop rdi", "pop rsi", "pop rbx", "ret"]
+        return Function(name, lines, list(STACK_PAIR_PROLOG), reached(callees))
+    lines += ["add rsp, 40h", "pop rdi", "pop rsi", "pop rbx", "ret"]
+    return Function(name, lines, list(STACK_CALLER_PROLOG), reached(callees))
+
+
+def stack_args_controls(by_kind):
+    """Two negative controls: a tail jump to a callee with stack arguments, and a call whose sixth
+    stack argument is never written."""
+    sum64 = by_kind["sum64"]
+    tail = Function("fuzz_stack_refused_tail_jump_stack_args", [f"jmp {sum64.name}"], callees=[sum64],
+                    refused="tail jump to a function with stack arguments")
+    uninit = Function("fuzz_stack_refused_uninit_stack_arg", [
+        "mov rbx, r8", "mov QWORD PTR [rsp+20h], rcx", "mov r8, rcx", "xor r9d, r9d",
+        f"call {sum64.name}", "mov QWORD PTR [rbx], rax", "add rsp, 30h", "pop rbx", "ret"],
+        ["push rbx", ".pushreg rbx", "sub rsp, 30h", ".allocstack 30h"], [sum64],
+        refused="stack argument 6 of the call")
+    return [tail, uninit]
+
+
+def generate_stack_args(seed, count):
+    """Exports that call shared unexported callees through stack arguments, then two refused controls."""
+    by_kind = {}
+    pool = []
+    for kind in STACK_LEAF:
+        function = _stack_callee(f"fuzz_stack_callee_{kind}", kind)
+        by_kind[kind] = function
+        pool.append(function)
+    fwd = _stack_callee("fuzz_stack_callee_fwd", "fwd", by_kind["mix32"])
+    by_kind["fwd"] = fwd
+    pool.append(fwd)
+    rec = _stack_callee("fuzz_stack_callee_rec", "rec")
+    rec.callees = [rec]
+    by_kind["rec"] = rec
+    pool.append(rec)
+    callers = [stack_caller_function(f"fuzz_stack_{index}", seed, index, by_kind) for index in range(count)]
+    return [*pool, *callers, *stack_args_controls(by_kind)]
+
+
 AREAS = {"leaf": (generate, "cpu_fuzz"), "frames": (generate_frames, "cpu_fuzz_frames"),
          "calls": (generate_calls, "cpu_fuzz_calls"), "chains": (generate_chains, "cpu_fuzz_chains"),
          "switches": (generate_switches, "cpu_fuzz_switches"),
          "scalar_fp": (generate_scalar_fp, "cpu_fuzz_scalar_fp"), "rsp": (generate_rsp, "cpu_fuzz_rsp"),
          "loops": (generate_loops, "cpu_fuzz_loops"), "x87": (generate_x87, "cpu_fuzz_x87"),
-         "bits": (generate_bits, "cpu_fuzz_bits"), "fault_reads": (generate_fault_reads, "cpu_fuzz_fault_reads")}
+         "bits": (generate_bits, "cpu_fuzz_bits"), "fault_reads": (generate_fault_reads, "cpu_fuzz_fault_reads"),
+         "stack_args": (generate_stack_args, "cpu_fuzz_stack_args")}
 
 
 def inputs_for(seed, area="leaf", signature=None):
@@ -2823,12 +3085,79 @@ def plant_drop_dead_read(cpu_switch_aot, image, functions):
     cpu_switch_aot.translate = translate
 
 
+def _split_top_level(text):
+    """Split text on commas that are not inside parentheses."""
+    args, current, depth = [], [], 0
+    for char in text:
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+        if char == "," and depth == 0:
+            args.append("".join(current).strip())
+            current = []
+        else:
+            current.append(char)
+    args.append("".join(current).strip())
+    return args
+
+
+_STACK_CALL_SITE = re.compile(r"\b(rax = |return )(fn_[0-9a-f]+)\(")
+
+
+def _swap_stack_args(source):
+    """Swap the fifth and sixth arguments of every direct call or tail jump with at least two
+    stack arguments. Definitions are untouched: only a call site starts with 'rax = ' or 'return '."""
+    parts, count, position = [], 0, 0
+    while True:
+        match = _STACK_CALL_SITE.search(source, position)
+        if not match:
+            parts.append(source[position:])
+            break
+        open_paren = match.end() - 1
+        depth, index = 1, open_paren + 1
+        while index < len(source) and depth:
+            if source[index] == "(":
+                depth += 1
+            elif source[index] == ")":
+                depth -= 1
+            index += 1
+        args = _split_top_level(source[open_paren + 1:index - 1])
+        if len(args) >= 6:
+            args[4], args[5] = args[5], args[4]
+            count += 1
+        parts.append(source[position:open_paren + 1])
+        parts.append(", ".join(args))
+        parts.append(")")
+        position = index
+    return "".join(parts), count
+
+
+def plant_swap_stack_args(cpu_switch_aot, image, functions):
+    """Pass the fifth stack argument as the sixth and the sixth as the fifth at every call.
+
+    This is a planted translator fault for the negative control: a callee that reads both slots
+    computes another value whenever the two arguments differ, which the return value shows.
+    """
+    original = cpu_switch_aot.translate
+
+    def translate(*args, **kwargs):
+        source, rest = original(*args, **kwargs)
+        mutated, count = _swap_stack_args(source)
+        if not count:
+            raise SystemExit("the swap_stack_args fault found no call with two stack arguments")
+        return mutated, rest
+
+    cpu_switch_aot.translate = translate
+
+
 MUTANTS = {"frames": ("reload_shift", plant_reload_shift), "calls": ("call_retarget", plant_call_retarget),
            "chains": ("swapped_arguments", plant_swapped_arguments),
            "switches": ("table_rotate", plant_table_rotate), "scalar_fp": ("minmax_swap", plant_minmax_swap),
            "rsp": ("stale_rsp", plant_stale_rsp), "loops": ("back_edge_exit", plant_back_edge_exit),
            "x87": ("subr_as_sub", plant_subr_as_sub), "bits": ("set_reset_swap", plant_set_reset_swap),
-           "fault_reads": ("drop_dead_read", plant_drop_dead_read)}
+           "fault_reads": ("drop_dead_read", plant_drop_dead_read),
+           "stack_args": ("swap_stack_args", plant_swap_stack_args)}
 
 
 def translate(seed, count, image, output, area="leaf", mutant=False):

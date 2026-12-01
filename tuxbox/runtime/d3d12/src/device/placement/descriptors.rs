@@ -103,6 +103,11 @@ impl<T> Views<T> {
         lock(&self.0).range(..=address).next_back()?.1.upgrade()
     }
 
+    /// Up to `limit` live entries at or below `address`, nearest first.
+    pub(crate) fn preceding_entries(&self, address: usize, limit: usize) -> Vec<Arc<T>> {
+        lock(&self.0).range(..=address).rev().filter_map(|(_, entry)| entry.upgrade()).take(limit).collect()
+    }
+
     pub(crate) fn remove_if(&self, handle: usize, value: *const T) {
         let mut entries = lock(&self.0);
         if entries.get(&handle).is_some_and(|entry| entry.as_ptr() == value) {
@@ -114,6 +119,12 @@ impl<T> Views<T> {
 pub(crate) struct PlacedView<T = super::Texture> {
     texture: Weak<T>,
     writable: bool,
+}
+
+impl<T> PlacedView<T> {
+    pub(crate) fn texture(&self) -> Option<Arc<T>> {
+        self.texture.upgrade()
+    }
 }
 
 impl<T> Clone for PlacedView<T> {
@@ -192,19 +203,28 @@ impl<T> DescriptorMap<PlacedView<T>> {
     ///
     /// Every list of a batch that indexes a heap directly names the whole
     /// heap, so the ranges repeat. Each descriptor is visited once.
+    /// `fed` is reach only programs that note their reads have (`read_residency`):
+    /// with `narrow`, a view there joins the batch only where `keep` says its
+    /// texture was read lately. Otherwise it is a read reach like `read`.
     pub(crate) fn gather(
         &self,
         sampled: &[Range<usize>],
         read: &[Range<usize>],
+        fed: &[Range<usize>],
+        narrow: Option<&dyn Fn(&T) -> bool>,
         reads: &mut Vec<Arc<T>>,
         writes: &mut Vec<Arc<T>>,
     ) {
-        if sampled.is_empty() && read.is_empty() {
+        if sampled.is_empty() && read.is_empty() && fed.is_empty() {
             return;
         }
         let sampled = coalesce(sampled);
         // A view in a sampled range already joins the batch, as a read or a write.
         let read = outside(&coalesce(read), &sampled);
+        // Reach another program also had is not narrowed.
+        let mut reached = sampled.clone();
+        reached.extend(read.iter().cloned());
+        let fed = outside(&coalesce(fed), &coalesce(&reached));
         let views = lock(&self.0);
         for heap in &sampled {
             for (_, view) in views.range(heap.clone()) {
@@ -219,6 +239,18 @@ impl<T> DescriptorMap<PlacedView<T>> {
         }
         for heap in &read {
             reads.extend(views.range(heap.clone()).filter_map(|(_, view)| view.texture.upgrade()));
+        }
+        // A writable view stays: a program that stores through the heap may
+        // write it without reading it, and the store needs the image backed.
+        for heap in &fed {
+            let found =
+                views.range(heap.clone()).filter_map(|(_, view)| Some((view.writable, view.texture.upgrade()?)));
+            match narrow {
+                Some(keep) => {
+                    reads.extend(found.filter(|(writable, texture)| *writable || keep(texture)).map(|(_, t)| t))
+                }
+                None => reads.extend(found.map(|(_, texture)| texture)),
+            }
         }
     }
 }

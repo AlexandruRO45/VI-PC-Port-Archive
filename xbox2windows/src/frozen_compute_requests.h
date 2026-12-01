@@ -35,6 +35,7 @@ public:
     void put(ComputeRequest request) {
         const auto bytes = size(request);
         if (!max_entries_ || bytes > max_bytes_) return;
+        request.wave32 = compute_request_wave32(request.sa);
         std::lock_guard guard(lock_);
         if (index_.count(request.key)) return;
         while (requests_.size() >= max_entries_ || bytes_ > max_bytes_ - bytes) {

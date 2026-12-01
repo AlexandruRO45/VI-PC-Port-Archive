@@ -28,7 +28,8 @@ BASE_SUITES = ("cpu", "xmem", "xapu", "xgameruntime", "xcrdapi", "graphics", "gr
                "cpu-benchmark", "d3d12-exports", "d3d12-features", "d3d12-indirect", "d3d12-queries", "d3d12-queues", "d3d12-tables",
                "d3d12-heaps", "d3d12-placement", "d3d12-copy-resource", "d3d12-draw", "d3d12-stream", "d3d12-frame-events",
                "d3d12-guids", "d3d12-signatures", "xg-provider", "lanes-descriptor-tail")
-OPTIONAL_PROVIDERS = {"dxc-utils": "dxc-utils/dxcompiler.dll", "xg": "xg/xg_xs.dll"}
+OPTIONAL_PROVIDERS = {"dxc-utils": "dxc-utils/dxcompiler.dll", "xg": "xg/xg_xs.dll",
+                      "acphal": "acphal/acphal-control.exe"}
 SUITES = (*BASE_SUITES, "d3d12-mesh", *OPTIONAL_PROVIDERS)
 # Suites that stage binaries `build.py` produces: the target that rebuilds them,
 # the files it writes and the sources it compiles. An incremental check builds
@@ -564,10 +565,11 @@ def lanes_bindless_compute(host, check, gpu_args, pci, memory_symbols):
     """
     from functools import partial
     from examples.lanes.shader_fixture import (bindless_compute_shader, bindless_sampler_shader,
-                                               bindless_table_store_shader, bindless_texture_store_shader, sampler_only_shader)
+                                               bindless_table_heap_store_shader, bindless_table_store_shader,
+                                               bindless_texture_store_shader, sampler_only_shader)
 
     names = ("TUXBOX_LOG", "WINEDEBUG", "TUXBOX_SHADER_SESSION",
-             "TUXBOX_DESCRIPTOR_HEAP_LIMIT", "TUXBOX_NULL_PIPELINES")
+             "TUXBOX_DESCRIPTOR_HEAP_LIMIT", "TUXBOX_NULL_PIPELINES", "TUXBOX_READ_RESIDENCY")
     saved = {name: host.env.get(name) for name in names}
     try:
         trials = [(scenario, hashlib.sha256(build()).hexdigest(), kind, limit)
@@ -575,9 +577,11 @@ def lanes_bindless_compute(host, check, gpu_args, pci, memory_symbols):
                                           ("bindless-sampler", bindless_sampler_shader),
                                           ("bindless-sampler-only", sampler_only_shader),
                                           ("bindless-heap-read", bindless_compute_shader),
+                                          ("bindless-read-residency", bindless_sampler_shader),
                                           ("bindless-texture-store", bindless_texture_store_shader),
                                           ("bindless-table-store", bindless_table_store_shader),
                                           ("bindless-heap-slot", bindless_texture_store_shader),
+                                          ("bindless-table-heap-store", bindless_table_heap_store_shader),
                                           ("bindless-table-compare", partial(bindless_table_store_shader, compare=True)),
                                           ("bindless-table-select", partial(bindless_table_store_shader, select=True)),
                                           ("bindless-table-compute", partial(bindless_compute_shader, table=True)),
@@ -589,6 +593,11 @@ def lanes_bindless_compute(host, check, gpu_args, pci, memory_symbols):
             host.env.update(TUXBOX_LOG="1", WINEDEBUG="-all,+debugstr",
                             TUXBOX_DESCRIPTOR_HEAP_LIMIT=limit, TUXBOX_NULL_PIPELINES="0")
             host.env.pop("TUXBOX_SHADER_SESSION", None)
+            # Only this scenario narrows heap reach to the textures read.
+            if scenario == "bindless-read-residency":
+                host.env["TUXBOX_READ_RESIDENCY"] = "1"
+            else:
+                host.env.pop("TUXBOX_READ_RESIDENCY", None)
             def keys(messages=messages):
                 return {m[1] for line in messages if (m := re.match(r"Compiled Xbox shader ([0-9a-f]{64})", line))}
             def receipt(output, keys=keys, original=original, scenario=scenario):
@@ -906,6 +915,13 @@ def lanes_raster_tables(host, check, gpu_args, pci, memory_symbols):
     `mesh-sampler-single`: the one-sampler pixel program in that mesh pipeline. `mesh-sampler-rootless`:
     two pixel programs in mesh pipelines under a root with no static samplers,
     whose literal samplers the provider must add to the mesh root whole.
+    `mesh-direct-indexed`:
+    the same mesh pipeline under a root that indexes the resource heap directly:
+    the provider must append the guest-to-host index map to the mesh root it
+    builds, and bind it for the draw.
+    `mesh-heap-read`: a mesh program that reads a heap buffer by index under a
+    heap-indexed root and a paged resource heap, so the provider must
+    translate it on the root with the index map and bind the map.
     `raster-heap-stride`: the vertex program reads a heap buffer by index under
     a root with no parameters, so the provider must translate it against a root
     with its stride table and bind that table, with a paged resource heap.
@@ -913,7 +929,7 @@ def lanes_raster_tables(host, check, gpu_args, pci, memory_symbols):
     sampler heap back through a waterfall loop, after an if/else copied it into
     vector registers; the sampled value is its position's w.
     """
-    from examples.lanes.raster_fixture import (constants_pixel, descriptor_gap_pixel, heap_stride_pixel, heap_stride_vertex, mesh, mesh_sampler_pixel, pixel,
+    from examples.lanes.raster_fixture import (constants_pixel, descriptor_gap_pixel, heap_stride_pixel, heap_stride_vertex, mesh, mesh_heap_read, mesh_sampler_pixel, pixel,
                                                rootless_sampler_pixel, sampler_pixel, sampler_waterfall_vertex, vertex)
     from functools import partial
     from examples.lanes.spill_fixture import pixel as spill_pixel
@@ -921,7 +937,7 @@ def lanes_raster_tables(host, check, gpu_args, pci, memory_symbols):
     rootless = {hashlib.sha256(data).hexdigest()
                 for data in (vertex(), pixel(), constants_pixel(), sampler_pixel(), mesh_sampler_pixel(), rootless_sampler_pixel(),
                              spill_pixel(), heap_stride_vertex(), heap_stride_pixel(), sampler_waterfall_vertex(),
-                             mesh(table=True), descriptor_gap_pixel())}
+                             mesh(table=True), descriptor_gap_pixel(), mesh_heap_read())}
     mesh_key = hashlib.sha256(mesh()).hexdigest()
 
     def compiled(messages):
@@ -973,6 +989,18 @@ def lanes_raster_tables(host, check, gpu_args, pci, memory_symbols):
             return f"the worker translated a program without its root: {messages}"
         return None
 
+    def expect_index_map(messages, output):
+        problem = expect_translated(messages, output)
+        if problem:
+            return problem
+        if "created Xbox mesh pipeline" not in output:
+            return "the provider did not create the mesh pipeline"
+        if "bound paged resource descriptor index map at graphics root slot" not in output:
+            return "the draw did not bind the paged index map"
+        if compiled(messages) & rootless:
+            return f"the worker translated a program without its root: {messages}"
+        return None
+
     names = ("TUXBOX_LOG", "WINEDEBUG", "TUXBOX_TRACE_RASTER_ROOTS", "TUXBOX_SHADER_SESSION",
              "TUXBOX_RASTER_ROOT_FALLBACK", "TUXBOX_NULL_PIPELINES", "TUXBOX_DESCRIPTOR_HEAP_LIMIT")
     saved = {name: host.env.get(name) for name in names}
@@ -984,10 +1012,10 @@ def lanes_raster_tables(host, check, gpu_args, pci, memory_symbols):
     try:
         for scenario, slots in (("raster-tables", 3), ("raster-table-constants", 3), ("lane-spill-interp", None), ("raster-samplers", RASTER_SAMPLER_SLOTS),
                                 ("mesh-samplers", MESH_SAMPLER_SLOTS), ("mesh-sampler-single", MESH_SAMPLER_SLOTS),
-                                ("mesh-sampler-rootless", MESH_SAMPLER_SLOTS), ("mesh-descriptor-empty", 1),
+                                ("mesh-sampler-rootless", MESH_SAMPLER_SLOTS), ("mesh-direct-indexed", MESH_SAMPLER_SLOTS), ("mesh-heap-read", None), ("mesh-descriptor-empty", 1),
                                 ("mesh-descriptor-sparse", 4), ("raster-heap-stride", None),
                                 ("raster-sampler-waterfall", None)):
-            if scenario in ("raster-heap-stride", "raster-table-constants"):
+            if scenario in ("raster-heap-stride", "raster-table-constants", "mesh-heap-read"):
                 # Exercise stride-table and reflected-table binding with a paged heap.
                 host.env["TUXBOX_DESCRIPTOR_HEAP_LIMIT"] = "64"
             elif saved["TUXBOX_DESCRIPTOR_HEAP_LIMIT"] is None:
@@ -1001,6 +1029,7 @@ def lanes_raster_tables(host, check, gpu_args, pci, memory_symbols):
                              "lanes/d3d12_xs.dll": ("D3D12XboxCreateDevice",)},
                   config="lanes/MicrosoftGame.config", device_factory="xbox",
                   log_check=partial(expect_strides, messages) if scenario == "raster-heap-stride"
+                  else partial(expect_index_map, messages) if scenario == "mesh-heap-read"
                   else partial(expect_translated, messages) if slots is None
                   else expect_reflected(messages, slots, scenario.startswith("mesh-"), scenario != "raster-table-constants"),
                   around=lambda runner, messages=messages: worker_session(
@@ -1242,6 +1271,12 @@ def verify(host, output, adapter, selected=None, samples=1):
             check("xapu", "xapu/xapu-control.exe", [],
                   r"xapu PASS Opus=960 pre-skip=312 output=648 queue=ordered",
                   providers={"xapu/xapu.dll": ("XApuConnect", "XApuEnqueueCommand", "XApuDequeueResult")})
+        if "acphal" in selected:
+            check("acphal", "acphal/acphal-control.exe", [],
+                  r"acphal PASS shapes=xma,all-six,invalid,max-xma channel=honest",
+                  providers={"acphal/AcpHal.dll": ("AcpHalCreate", "AcpHalAllocateShapeContexts",
+                                                   "AcpHalReleaseShapeContexts", "ApuCreateHeap",
+                                                   "ApuHeapGetState", "ApuMapVirtualAddress")})
         if "xcrdapi" in selected:
             check("xcrdapi", "xcrdapi/xcrdapi-read.exe", [],
                   r"xcrd=21 raw=16 zlib=16 guards=2 errors=2 cancellation=2 bc1=4 bc7=2 pages=3 autosubmit=64 PASS",
@@ -1454,6 +1489,20 @@ def verify(host, output, adapter, selected=None, samples=1):
                 host.env.pop("TUXBOX_HOST_PROFILE", None)
             else:
                 host.env["TUXBOX_HOST_PROFILE"] = saved_profile
+            # vkd3d-proton's conversion of this program alone takes about 30 s, past
+            # the 20 s deadline, and the stand-in pipeline would drop the dispatch.
+            saved_deadline = host.env.get("TUXBOX_PIPELINE_DEADLINE")
+            host.env["TUXBOX_PIPELINE_DEADLINE"] = "600"
+            check("lanes-selftest-branch-chain", "lanes/lanes.exe",
+                  ["--selftest", "branch-chain", *gpu_args, "--report"],
+                  rf"lanes-selftest PASS pci={pci} scenario=branch-chain passed=1",
+                  providers={"lanes/xmem.dll": memory_symbols, "lanes/GameInput.dll": ("#1",),
+                             "lanes/d3d12_xs.dll": ("D3D12XboxCreateDevice",)},
+                  config="lanes/MicrosoftGame.config", device_factory="xbox", timeout=240)
+            if saved_deadline is None:
+                host.env.pop("TUXBOX_PIPELINE_DEADLINE", None)
+            else:
+                host.env["TUXBOX_PIPELINE_DEADLINE"] = saved_deadline
             if saved_limit is None:
                 host.env.pop("TUXBOX_DESCRIPTOR_HEAP_LIMIT", None)
             else:
@@ -1549,6 +1598,7 @@ def verify(host, output, adapter, selected=None, samples=1):
 
 GATE_LABELS = {
     "xapu": "Opus PCM, decoder pre-skip and command completion",
+    "acphal": "SHAPE context allocation and honest ACP channel",
     "xgameruntime": "Game Runtime initialization, task delivery and cancellation",
     "xcrdapi": "Xbox storage file reads, zlib and queue completion",
     "guest-factories": "Xbox 0x20004 and default factories, compute queues and process debug flags",
@@ -1652,6 +1702,8 @@ GATE_LABELS = {
     "lanes-descriptor-tail-raster-original": "The same with a corroborated already-matching raster root",
     "lanes-mesh-descriptor-empty": "A mesh-rewritten table's resource-free final pixel stage does not materialize poisoned mirror records",
     "lanes-mesh-descriptor-sparse": "A mesh-rewritten table's final pixel stage materializes only its actual sparse mirror accesses",
+    "lanes-mesh-direct-indexed": "A mesh pipeline under a heap-indexed root, with the guest-to-host index map appended to the mesh root",
+    "lanes-mesh-heap-read": "A mesh program reads a heap buffer by index under a paged heap, through the index map of its root",
     "lanes-large-dispatch": "A console compute program dispatched with more than 65,535 groups in a dimension, split with its group IDs intact",
     "lanes-late-pipeline": "A console compute program whose driver compile misses the pipeline deadline runs once the finished compile replaces its stand-in",
     "lanes-compute-heap-stride": "A root-less console compute program reads a structured buffer by thread number, through the paged stride table",
@@ -1665,12 +1717,16 @@ GATE_LABELS = {
     "lanes-bindless-table-compute-constrained": "The same with fewer resident descriptors than the index it uses",
     "lanes-bindless-heap-read-wide": "A direct-indexed program with no image write leaving a heap UAV texture's title memory alone",
     "lanes-bindless-heap-read-constrained": "The same with fewer resident descriptors than the indices in use",
+    "lanes-bindless-read-residency-wide": "With read residency, a placed texture a direct-indexed program samples gets memory once its read is noted",
+    "lanes-bindless-read-residency-constrained": "The same with fewer resident descriptors than the indices in use",
     "lanes-bindless-texture-store-wide": "A direct-indexed store to a heap UAV texture, published to title memory",
     "lanes-bindless-texture-store-constrained": "The same with fewer resident descriptors than the index it uses",
     "lanes-bindless-table-store-wide": "A table store under a direct-indexed root published alone, leaving another heap UAV texture's title memory alone",
     "lanes-bindless-table-store-constrained": "The same with fewer resident descriptors than the indices in use",
     "lanes-bindless-heap-slot-wide": "A direct-indexed store through one heap slot published alone, leaving the texture at the next slot's title memory alone",
     "lanes-bindless-heap-slot-constrained": "The same with fewer resident descriptors than the indices in use",
+    "lanes-bindless-table-heap-store-wide": "One program's stores through a table slot and a heap slot both published, leaving the texture at the next heap slot alone",
+    "lanes-bindless-table-heap-store-constrained": "The same with fewer resident descriptors than the indices in use",
     "lanes-bindless-table-compare-wide": "A table store whose address sits after a 32-lane comparison's mask published alone",
     "lanes-bindless-table-compare-constrained": "The same with fewer resident descriptors than the indices in use",
     "lanes-bindless-table-select-wide": "A store through one of two table slots by path leaving another heap UAV texture's title memory alone",

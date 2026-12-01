@@ -5,6 +5,7 @@ import json
 import os
 import re
 import shutil
+import struct
 from pathlib import Path
 import subprocess
 import sys
@@ -231,7 +232,7 @@ def warm_recorded_pipelines(host, directory, progress=None, executable=None):
     the entries it creates are the ones this launch will read. Returns the replay
     guest's receipt, or None when there is nothing to do.
     """
-    from .host import configure_pipeline_cache
+    from .host import configure_nvidia_shader_cache, configure_pipeline_cache
 
     replay = ROOT / "build/d3d12-smoke/d3d12-pso-replay.exe"
     if not replay.is_file():
@@ -240,6 +241,10 @@ def warm_recorded_pipelines(host, directory, progress=None, executable=None):
     prefix = env.get("WINEPREFIX")
     if prefix:
         configure_pipeline_cache(env, Path(prefix))
+        # The driver's own compiles go where the launch will look for them. Left
+        # to itself, NVIDIA's driver wrote them to its default folder, which the
+        # launch never reads and which it drops past a small size.
+        configure_nvidia_shader_cache(env)
     # Staged beside the records rather than in the system temporary directory: a
     # prefix's records run to hundreds of megabytes, and /tmp can be a tmpfs with
     # a fraction of the room.
@@ -268,7 +273,16 @@ def warm_recorded_pipelines(host, directory, progress=None, executable=None):
         # A file, not a pipe: the wineserver a guest starts keeps a pipe open, so
         # reading one would wait for output that has already been written.
         try:
-            result = own.run(guest, ["--report", str(report)], timeout=3600, output=said)
+            # A replay after a translator change runs to tens of thousands of
+            # records, and one hour cut it off part way; a record that hangs the
+            # driver is what this guards against, so the limit is generous.
+            limit = int(env.get("TUXBOX_REPLAY_TIMEOUT", "") or 4 * 3600)
+            # The guest writes how many records it has replayed, so the window
+            # shows the replay moving through its records instead of standing still.
+            counts = Path(scratch) / "replay-progress.txt"
+            env["TUXBOX_REPLAY_PROGRESS"] = str(counts)
+            result = _run_reporting(lambda: own.run(guest, ["--report", str(report)], timeout=limit, output=said),
+                                    counts, progress)
         except (OSError, subprocess.SubprocessError) as exc:
             report_progress(progress, f"Pipeline warming failed: {exc}", 1, 1)
             return None
@@ -289,6 +303,42 @@ def warm_recorded_pipelines(host, directory, progress=None, executable=None):
         except OSError:
             said = ""
     return said
+
+
+PROGRESS_SECONDS = 1
+
+
+def _run_reporting(run, counts, progress):
+    """Call `run` while showing the replay's progress, and return its result."""
+    import threading
+
+    outcome = {}
+
+    def target():
+        try:
+            outcome["result"] = run()
+        except BaseException as exc:  # handed to the caller below
+            outcome["error"] = exc
+
+    worker = threading.Thread(target=target, name="pipeline-replay", daemon=True)
+    worker.start()
+    shown = None
+    while True:
+        finished = not worker.is_alive()
+        try:
+            done, total, failed = (int(word) for word in counts.read_text().split()[:3])
+        except (OSError, ValueError):
+            done = None
+        if done is not None and (done, total) != shown:
+            shown = (done, total)
+            report_progress(progress, f"Building recorded pipelines: {done:,} of {total:,} ({failed:,} could not "
+                            "be built)", done, total)
+        if finished:
+            break
+        worker.join(PROGRESS_SECONDS)
+    if "error" in outcome:
+        raise outcome["error"]
+    return outcome["result"]
 
 
 def _recipe_fields(record):
@@ -371,6 +421,72 @@ def _recorded_translation(record, target):
         stage, file = declaration.split()[:2]
         shutil.copyfile(record / file, target / f"{stage.lower()}.bin")
     return True
+
+
+# Size and alignment of each pipeline-state subobject's payload on x64
+# (D3D12_PIPELINE_STATE_SUBOBJECT_TYPE 0 to 29; 23 is unused).
+_SUBOBJECTS = {
+    0: (8, 8), 1: (16, 8), 2: (16, 8), 3: (16, 8), 4: (16, 8), 5: (16, 8), 6: (16, 8),
+    7: (40, 8), 8: (328, 4), 9: (4, 4), 10: (44, 4), 11: (52, 4), 12: (16, 8), 13: (4, 4),
+    14: (4, 4), 15: (36, 4), 16: (4, 4), 17: (8, 4), 18: (4, 4), 19: (16, 8), 20: (4, 4),
+    21: (56, 4), 22: (24, 8), 24: (16, 8), 25: (16, 8), 26: (60, 4), 27: (44, 4), 28: (44, 4),
+    29: (16, 8),
+}
+# Subobjects holding a D3D12_SHADER_BYTECODE: VS, PS, DS, HS, GS, CS, AS and MS.
+_SHADER_STAGES = {1, 2, 3, 4, 5, 6, 24, 25}
+
+
+def _unpatched_stage(record):
+    """Whether a graphics record's stream names shader code the replay would not replace.
+
+    The replay writes a fresh address into each stage its recipe lists. A stage
+    the recipe leaves out keeps the address it had in the process that recorded
+    it: the provider appends a geometry stage to screen-rectangle streams, and
+    records written before it recorded that stage hold the old address. vkd3d-
+    proton reads through it and crashed the replay on the first such record.
+    """
+    try:
+        data = (record / "stream.bin").read_bytes()
+    except OSError:
+        return False
+    patched = set()
+    for declaration in _recipe_fields(record).get("stage", []):
+        words = declaration.split()
+        if len(words) >= 2 and words[1].isdigit():
+            patched.add(int(words[1]))
+    at = 0
+    while at + 4 <= len(data):
+        kind = struct.unpack_from("<I", data, at)[0]
+        if kind not in _SUBOBJECTS:
+            # A stream this walk cannot follow is left to the replay as before.
+            return False
+        size, align = _SUBOBJECTS[kind]
+        payload = at + (4 if align == 4 else 8)
+        if kind in _SHADER_STAGES and payload + 16 <= len(data):
+            address, length = struct.unpack_from("<QQ", data, payload)
+            if address and length and payload not in patched:
+                return True
+        at = (payload + size + 7) & ~7
+    return False
+
+
+def _recorded_console_code(record):
+    """Whether a graphics record was written by a launch whose translation failed.
+
+    That launch passed the title's console code to the driver, and the record
+    kept it as its translation. Such a record fills no cache entry a launch looks
+    up, and replaying it, even with its stages translated again, crashed
+    vkd3d-proton and took every record after it down with the replay.
+    """
+    from .runtime_shaders import container_stage, portable_stage
+
+    for declaration in _recipe_fields(record).get("translated", []):
+        source = record / declaration.split()[1]
+        if source.is_file():
+            code = source.read_bytes()
+            if container_stage(code, portable=False) is not None and portable_stage(code) is None:
+                return True
+    return False
 
 
 def _rebuild_graphics(record, target, work, index, xshader, dxc, dxv):
@@ -469,7 +585,9 @@ def _current_translations(directory, work, cache=None, jobs=1):
             # A graphics record keeps the title's bytecode per stage once the
             # provider wrote one; older records hold only what the translator
             # emitted, which nothing can rebuild.
-            if _recipe_fields(record).get("title") != ["1"]:
+            if (_recipe_fields(record).get("title") != ["1"] or _recorded_console_code(record)
+                    or _unpatched_stage(record)):
+                shutil.rmtree(target, ignore_errors=True)
                 return "dropped"
             if _rebuild_graphics(record, target, work, index, *tools()):
                 return "rebuilt"

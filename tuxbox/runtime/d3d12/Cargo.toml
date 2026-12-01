@@ -11,6 +11,7 @@ name = "tuxbox_d3d12"
 crate-type = ["staticlib"]
 
 [dependencies]
+tuxbox-bvh-layout = { path = "../bvh-layout" }
 tuxbox-dxbc = { path = "../dxbc", features = ["native-bindings"] }
 tuxbox-xg-layout = { path = "../xg-layout" }
 windows = { workspace = true, features = [
@@ -21,6 +22,7 @@ windows = { workspace = true, features = [
     "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",
     "Win32_System_Diagnostics_Debug",
+    "Win32_System_Diagnostics_ToolHelp",
     "Win32_Storage_FileSystem",
     "Win32_System_IO",
     "Win32_Security_Cryptography",

@@ -156,18 +156,22 @@ def run_checks(checks, jobs=None):
     checks = list(checks)
     failed = []
     skipped = []
+    format_args = subprocess.list2cmdline if os.name == "nt" else shlex.join
     max_workers = max(1, os.cpu_count() or 2) if jobs is None else max(1, jobs)
     with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
-        for script, code, output, secs in pool.map(run_one, checks):
-            print(f"::group::{script} ({'ok' if code == 0 else f'exit {code}'}, {secs:.1f}s)", flush=True)
+        for (command, _), (script, code, output, secs) in zip(checks, pool.map(run_one, checks)):
+            label = str(script)
+            if len(command) > 1:
+                label += " " + format_args(map(os.fsdecode, command[1:]))
+            print(f"::group::{label} ({'ok' if code == 0 else f'exit {code}'}, {secs:.1f}s)", flush=True)
             sys.stdout.write(output)
             if output and not output.endswith("\n"):
                 print()
             print("::endgroup::", flush=True)
             if code == SKIP_EXIT_CODE:
-                skipped.append(script)
+                skipped.append(label)
             elif code != 0:
-                failed.append(script)
+                failed.append(label)
     if failed:
         print("FAILED: " + " ".join(failed))
     if skipped:

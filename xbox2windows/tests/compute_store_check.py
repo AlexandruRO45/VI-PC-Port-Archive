@@ -1105,6 +1105,389 @@ def read_controls():
     assert "inputData.Load(tid.x * 16u + 0u)" in source
 
 
+# Wide SMEM loads: x16 fetches four consecutive 16-byte descriptor slots, while an x8 or x16
+# constant read fills eight or all sixteen words of the bound constant record.
+SMEM_WIDE_BINDING = dict(table_reg=7, descriptor_offset=0x30, constant_descriptor=0x40,
+                         image_descriptor=0x50, image_format="R32G32B32A32_UINT")
+SMEM_WIDE_PREFIX = ["s_mov_b32 s12, s7", "s_mov_b32 s13, 0"]
+SMEM_WIDE_SLOAD16 = SMEM_WIDE_PREFIX + [
+    "s_load_dwordx16 s[16:31], s[12:13], 0x30",
+    "s_waitcnt lgkmcnt(0)",
+    "v_mov_b32_e32 v0, 0x600d",
+    "v_mov_b32_e32 v1, 0x1234",
+    "buffer_store_dwordx2 v[0:1], off, s[16:19], 0",
+    "s_endpgm",
+]
+SMEM_WIDE_CONSTANT_PREFIX = SMEM_WIDE_PREFIX + [
+    "s_load_dwordx4 s[16:19], s[12:13], 0x30",
+    "s_load_dwordx4 s[20:23], s[12:13], 0x40",
+    "s_waitcnt lgkmcnt(0)",
+]
+SMEM_WIDE_SBUFFER8 = SMEM_WIDE_CONSTANT_PREFIX + [
+    "s_buffer_load_dwordx8 s[24:31], s[20:23], 0x20",
+    "s_waitcnt lgkmcnt(0)",
+    "v_mov_b32_e32 v0, s24",
+    "v_mov_b32_e32 v1, s31",
+    "buffer_store_dwordx2 v[0:1], off, s[16:19], 0",
+    "s_endpgm",
+]
+SMEM_WIDE_SBUFFER16 = SMEM_WIDE_CONSTANT_PREFIX + [
+    "s_buffer_load_dwordx16 s[32:47], s[20:23], null",
+    "s_waitcnt lgkmcnt(0)",
+    "v_mov_b32_e32 v0, s32",
+    "v_mov_b32_e32 v1, s47",
+    "buffer_store_dwordx2 v[0:1], off, s[16:19], 0",
+    "s_endpgm",
+]
+
+
+def smem_wide_load_controls():
+    """x16 descriptor loads and x8/x16 constant reads: accepted words, boundaries and refusals."""
+    def lower(lines, **binding):
+        return aot.lower(lines, 1, **(SMEM_WIDE_BINDING | binding)).splitlines()
+
+    def reject(message, lines, **binding):
+        rejects(message, aot.lower, lines, 1, **(SMEM_WIDE_BINDING | binding))
+
+    # The four slots map in order to u0, b0 and both halves of the t0 image descriptor; the u0
+    # words drive the store and the words picked from b0 prove the x8/x16 offsets.
+    assert "    outputData.Store2(0u, uint2(0x0000600du, 0x00001234u));" in lower(SMEM_WIDE_SLOAD16)
+    assert "    outputData.Store2(0u, uint2(params[2].x, params[3].w));" in lower(SMEM_WIDE_SBUFFER8)
+    assert "    outputData.Store2(0u, uint2(params[0].x, params[3].w));" in lower(SMEM_WIDE_SBUFFER16)
+
+    # The last destination word stays at or below s105: s88 ends the x16 table load at s103,
+    # s96:103 is the highest x8 constant read and s80:95 the highest x16 one.
+    lower(variant(SMEM_WIDE_SLOAD16,
+                  ("s_load_dwordx16 s[16:31], s[12:13], 0x30",
+                   "s_load_dwordx4 s[16:19], s[12:13], 0x30\n"
+                   "s_load_dwordx16 s[88:103], s[12:13], 0x30")))
+    lower(variant(SMEM_WIDE_SBUFFER8, ("s[24:31]", "s[96:103]"),
+                  ("v_mov_b32_e32 v0, s24", "v_mov_b32_e32 v0, s96"),
+                  ("v_mov_b32_e32 v1, s31", "v_mov_b32_e32 v1, s103")))
+    lower(variant(SMEM_WIDE_SBUFFER16, ("s[32:47]", "s[80:95]"),
+                  ("v_mov_b32_e32 v0, s32", "v_mov_b32_e32 v0, s80"),
+                  ("v_mov_b32_e32 v1, s47", "v_mov_b32_e32 v1, s95")))
+
+    unresolved = "Unresolved compute descriptor load"
+    constant = "Unresolved or out-of-range compute constant read"
+    # Destination alignment, the 0..105 register bound, a base pair or a fourth table slot that
+    # is missing, and a destination that overlaps an outstanding load are each refused.
+    reject(unresolved, variant(SMEM_WIDE_SLOAD16, ("s[16:31]", "s[17:32]")))
+    reject(unresolved, variant(SMEM_WIDE_SLOAD16, ("s[16:31]", "s[92:107]")))
+    reject(unresolved, variant(SMEM_WIDE_SLOAD16, ("s[12:13], 0x30", "s[12:14], 0x30")))
+    reject(unresolved, variant(SMEM_WIDE_SLOAD16, ("s[12:13], 0x30", "s[11:12], 0x30")))
+    reject(unresolved, SMEM_WIDE_SLOAD16, image_descriptor=None, image_format=None)
+    reject(unresolved, variant(
+        SMEM_WIDE_SLOAD16, ("s_load_dwordx16 s[16:31], s[12:13], 0x30",
+                            "s_load_dwordx4 s[16:19], s[12:13], 0x30\n"
+                            "s_load_dwordx16 s[16:31], s[12:13], 0x30")))
+    # An x8 read must start on an eight-word boundary and an x16 read on a sixteen-word one; the
+    # 16-word constant record bounds the offset, and the base must be the ready four-word b0 view.
+    reject(constant, variant(SMEM_WIDE_SBUFFER8, ("s[24:31]", "s[25:32]")))
+    reject(constant, variant(SMEM_WIDE_SBUFFER8, ("s[24:31]", "s[104:111]")))
+    reject(constant, variant(SMEM_WIDE_SBUFFER8, ("0x20", "0x24")))
+    reject(constant, variant(SMEM_WIDE_SBUFFER8, ("s[20:23], 0x20", "s[20:22], 0x20")))
+    reject(constant, variant(SMEM_WIDE_SBUFFER8, ("s[20:23], 0x20", "s[21:24], 0x20")))
+    reject(constant, variant(SMEM_WIDE_SBUFFER8, ("s[20:23], 0x20", "s[16:19], 0x20")))
+    reject(constant, variant(
+        SMEM_WIDE_SBUFFER8, ("s_buffer_load_dwordx8 s[24:31], s[20:23], 0x20",
+                             "s_load_dwordx4 s[24:27], s[12:13], 0x30\n"
+                             "s_buffer_load_dwordx8 s[24:31], s[20:23], 0x20")))
+    reject(constant, variant(SMEM_WIDE_SBUFFER16, ("s[32:47]", "s[33:48]")))
+    reject(constant, variant(SMEM_WIDE_SBUFFER16, ("s[32:47]", "s[96:111]")))
+    reject(constant, variant(SMEM_WIDE_SBUFFER16, (", null", ", 0x4")))
+    reject(constant, variant(SMEM_WIDE_SBUFFER16, ("s[20:23], null", "s[20:22], null")))
+    reject(constant, variant(SMEM_WIDE_SBUFFER16, ("s[20:23], null", "s[16:19], null")))
+    reject(constant, variant(
+        SMEM_WIDE_SBUFFER16, ("s_buffer_load_dwordx16 s[32:47], s[20:23], null",
+                              "s_buffer_load_dwordx4 s[32:35], s[20:23], null\n"
+                              "s_buffer_load_dwordx16 s[32:47], s[20:23], null")))
+    # The x16 load needs four distinct table slots.
+    reject("Invalid or overlapping constant descriptor binding", SMEM_WIDE_SBUFFER8,
+           constant_descriptor=0x38)
+
+
+def smem_wide_loads(directory):
+    """Check and record the wide SMEM forms."""
+    smem_wide_load_controls()
+    if record := os.environ.get("FORM_COVERAGE_RECORD"):
+        path = Path(record)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("s_load_dwordx16\ns_buffer_load_dwordx8\ns_buffer_load_dwordx16\n",
+                        encoding="utf-8")
+    return 0
+
+
+# Descriptor-backed SMEM stores: s_store_dword* names the bound u0 descriptor by its 64-bit
+# base-address pair, and s_buffer_store_dword* by its full four-word V#; both write the raw u0
+# buffer at the immediate byte offset. The data are width-aligned consecutive SGPR words.
+SMEM_STORE_BINDING = dict(table_reg=7, descriptor_offset=0x30, constant_descriptor=0x40,
+                          source_descriptor=0x50)
+SMEM_STORE_PREFIX = [
+    "s_mov_b32 s12, s7", "s_mov_b32 s13, 0",
+    "s_load_dwordx4 s[16:19], s[12:13], 0x30",
+    "s_load_dwordx4 s[24:27], s[12:13], 0x40",
+    "s_load_dwordx4 s[28:31], s[12:13], 0x50",
+    "s_waitcnt lgkmcnt(0)",
+]
+SMEM_STORE_WORDS = [
+    "s_mov_b32 s20, 0x11223344", "s_mov_b32 s21, 0x55667788",
+    "s_mov_b32 s22, 0x99aabbcc", "s_mov_b32 s23, 0xddeeff00",
+]
+SMEM_STORES = SMEM_STORE_PREFIX + SMEM_STORE_WORDS + [
+    "s_store_dword s20, s[16:17], 0x0",
+    "s_buffer_store_dwordx2 s[20:21], s[16:19], 0x8",
+    "s_store_dwordx4 s[20:23], s[16:17], 0x10",
+    "s_buffer_store_dword s22, s[16:19], 0x20",
+    "s_store_dwordx2 s[22:23], s[16:17], 0x28",
+    "s_buffer_store_dwordx4 s[20:23], s[16:19], 0x30",
+    "s_endpgm",
+]
+SMEM_CONSTANT_STORE = SMEM_STORE_PREFIX + [
+    "s_buffer_load_dword s20, s[24:27], 0x3c",
+    "s_waitcnt lgkmcnt(0)",
+    "s_store_dword s20, s[16:17], null",
+    "s_endpgm",
+]
+SMEM_TABLE_STORE = [
+    "s_mov_b32 s12, s7", "s_mov_b32 s13, 0", "s_mov_b32 s20, 0x1234",
+    "s_store_dword s20, s[12:13], 0x0", "s_endpgm",
+]
+SMEM_UNBOUND_STORE = [
+    "s_mov_b32 s20, 0x1234", "s_store_dword s20, s[16:17], 0x0", "s_endpgm",
+]
+
+
+def smem_store_controls():
+    """The six descriptor-backed SMEM stores: accepted words, boundaries and refusals."""
+    def lower(lines, **binding):
+        return aot.lower(lines, 1, **(SMEM_STORE_BINDING | binding)).splitlines()
+
+    def reject(message, lines, **binding):
+        rejects(message, aot.lower, lines, 1, **(SMEM_STORE_BINDING | binding))
+
+    lines = lower(SMEM_STORES)
+    for expected in (
+            "    outputData.Store(0u, 0x11223344u);",
+            "    outputData.Store2(8u, uint2(0x11223344u, 0x55667788u));",
+            "    outputData.Store4(16u, uint4(0x11223344u, 0x55667788u, 0x99aabbccu, 0xddeeff00u));",
+            "    outputData.Store(32u, 0x99aabbccu);",
+            "    outputData.Store2(40u, uint2(0x99aabbccu, 0xddeeff00u));",
+            "    outputData.Store4(48u, uint4(0x11223344u, 0x55667788u, 0x99aabbccu, 0xddeeff00u));"):
+        assert expected in lines, expected
+    # The constant record's last word is a known store source, and null is offset zero.
+    assert "    outputData.Store(0u, params[3].w);" in lower(SMEM_CONSTANT_STORE)
+
+    # Copies of the descriptor base pair keep its symbol.
+    copied = variant(SMEM_STORES, ("s_store_dword s20, s[16:17], 0x0",
+                                   "s_mov_b32 s32, s16\ns_mov_b32 s33, s17\n"
+                                   "s_store_dword s20, s[32:33], 0x0"))
+    assert "    outputData.Store(0u, 0x11223344u);" in lower(copied)
+
+    # The 21-bit positive immediate bound is inclusive; a wide span may cross it.
+    assert "    outputData.Store(1048572u, 0x11223344u);" in lower(
+        variant(SMEM_STORES, ("s_store_dword s20, s[16:17], 0x0",
+                              "s_store_dword s20, s[16:17], 0xffffc")))
+
+    unresolved = "Unresolved compute SMEM store"
+    # Data pairs and quads start at an even or four-word boundary, stay consecutive and at or below s105.
+    reject(unresolved, variant(SMEM_STORES, ("s_store_dwordx2 s[22:23]", "s_store_dwordx2 s[21:22]")))
+    reject(unresolved, variant(SMEM_STORES, ("s_store_dwordx2 s[22:23]", "s_store_dwordx2 s[22:24]")))
+    reject(unresolved, variant(SMEM_STORES, ("s_store_dwordx4 s[20:23]", "s_store_dwordx4 s[22:25]")))
+    reject(unresolved, variant(SMEM_STORES, ("s_buffer_store_dwordx4 s[20:23]",
+                                             "s_buffer_store_dwordx4 s[21:24]")))
+    reject(unresolved, variant(SMEM_STORES, ("s_store_dwordx4 s[20:23]", "s_store_dwordx4 s[104:107]")))
+    # The descriptor base pair or quad is aligned, consecutive and not an outstanding load.
+    reject(unresolved, variant(SMEM_STORES, ("s_store_dword s20, s[16:17], 0x0",
+                                             "s_store_dword s20, s[17:18], 0x0")))
+    reject(unresolved, variant(SMEM_STORES, ("s_store_dword s20, s[16:17], 0x0",
+                                             "s_store_dword s20, s[16:18], 0x0")))
+    reject(unresolved, variant(SMEM_STORES, ("s_buffer_store_dword s22, s[16:19], 0x20",
+                                             "s_buffer_store_dword s22, s[17:20], 0x20")))
+    reject(unresolved, variant(SMEM_STORES, ("s_buffer_store_dword s22, s[16:19], 0x20",
+                                             "s_buffer_store_dword s22, s[16:18], 0x20")))
+    reject(unresolved, variant(SMEM_STORES, ("s_waitcnt lgkmcnt(0)", "")))
+    # Offsets are dword aligned and stay in the 21-bit positive immediate field.
+    reject(unresolved, variant(SMEM_STORES, ("s_store_dword s20, s[16:17], 0x0",
+                                             "s_store_dword s20, s[16:17], 0x2")))
+    reject(unresolved, variant(SMEM_STORES, ("s_store_dword s20, s[16:17], 0x0",
+                                             "s_store_dword s20, s[16:17], 0x100000")))
+    # Constant, source and table descriptors do not name the writable u0 buffer.
+    reject("Constant buffers are read-only", variant(SMEM_STORES, (
+        "s_store_dword s20, s[16:17], 0x0", "s_store_dword s20, s[24:25], 0x0")))
+    reject("Constant buffers are read-only", variant(SMEM_STORES, (
+        "s_buffer_store_dword s22, s[16:19], 0x20", "s_buffer_store_dword s22, s[24:27], 0x20")))
+    reject("Source buffers are read-only", variant(SMEM_STORES, (
+        "s_store_dword s20, s[16:17], 0x0", "s_store_dword s20, s[28:29], 0x0")))
+    reject("Source buffers are read-only", variant(SMEM_STORES, (
+        "s_buffer_store_dword s22, s[16:19], 0x20", "s_buffer_store_dword s22, s[28:31], 0x20")))
+    reject("SMEM store requires the bound u0 descriptor", variant(SMEM_STORES, (
+        "s_store_dword s20, s[16:17], 0x0", "s_store_dword s20, s[12:13], 0x0")))
+    reject("SMEM store requires the bound u0 descriptor", variant(SMEM_STORES, (
+        "s_buffer_store_dword s22, s[16:19], 0x20", "s_buffer_store_dword s22, s[12:15], 0x20")))
+    reject("SMEM store requires the bound u0 descriptor", SMEM_TABLE_STORE)
+    reject("SMEM store requires the bound u0 descriptor", SMEM_UNBOUND_STORE)
+    # A descriptor word is not a numeric data source.
+    reject("SMEM store data is not a known word", variant(SMEM_STORES, (
+        "s_store_dword s20, s[16:17], 0x0", "s_store_dword s16, s[16:17], 0x0")))
+    # Overlapping destinations with another SMEM store or with a raw UAV store.
+    reject("Overlapping raw UAV stores", variant(SMEM_STORES, (
+        "s_store_dword s20, s[16:17], 0x0",
+        "s_store_dword s20, s[16:17], 0x0\ns_store_dword s21, s[16:17], 0x0")))
+    reject("Overlapping raw UAV stores", variant(SMEM_STORES, (
+        "s_buffer_store_dword s22, s[16:19], 0x20",
+        "s_buffer_store_dword s22, s[16:19], 0x20\n"
+        "v_mov_b32_e32 v4, 0x1234\nbuffer_store_dword v4, off, s[16:19], 0 offset:32")))
+    # Unmodelled spellings: register offsets, offset: modifiers, cache hints and negatives.
+    spelling = "Unsupported SMEM store spelling"
+    for old, new in (("s_store_dword s20, s[16:17], 0x0", "s_store_dword s20, s[16:17], s0"),
+                     ("s_store_dword s20, s[16:17], 0x0", "s_store_dword s20, s[16:17], s0 offset:0x4"),
+                     ("s_store_dword s20, s[16:17], 0x0", "s_store_dword s20, s[16:17], 0x0 glc"),
+                     ("s_store_dword s20, s[16:17], 0x0", "s_store_dword s20, s[16:17], -0x4"),
+                     ("s_buffer_store_dwordx2 s[20:21], s[16:19], 0x8",
+                      "s_buffer_store_dwordx2 s[20:21], s[16:19], 0x8 dlc")):
+        reject(spelling, variant(SMEM_STORES, (old, new)))
+    # Scratch stores have no memory model in this profile and stay refused.
+    for name in ("s_scratch_store_dword", "s_scratch_store_dwordx2", "s_scratch_store_dwordx4"):
+        reject("Scratch memory is not modelled in the compute store profile", variant(
+            SMEM_STORES, ("s_store_dword s20, s[16:17], 0x0", f"{name} s20, s[16:17], 0x0")))
+
+
+def smem_stores(directory):
+    """Check and record the descriptor-backed SMEM store forms."""
+    smem_store_controls()
+    if record := os.environ.get("FORM_COVERAGE_RECORD"):
+        path = Path(record)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("s_store_dword\ns_store_dwordx2\ns_store_dwordx4\n"
+                        "s_buffer_store_dword\ns_buffer_store_dwordx2\ns_buffer_store_dwordx4\n",
+                        encoding="utf-8")
+    return 0
+
+
+# The five SMEM cache-control forms. The profile models no scalar data cache, so each is a no-op, but
+# the probe operands are parsed rather than skipped.
+SMEM_CACHE_CASES = (
+    ("gl1", "s_gl1_inv"),
+    ("dcache_inv", "s_dcache_inv"),
+    ("dcache_wb", "s_dcache_wb"),
+    ("probe", "s_atc_probe 7, s[4:5], 0x10"),
+    ("probe_buffer", "s_atc_probe_buffer 7, s[4:7], 0x10"),
+)
+SMEM_CACHE_FORMS = ("s_gl1_inv", "s_dcache_inv", "s_dcache_wb", "s_atc_probe", "s_atc_probe_buffer")
+SMEM_CACHE_VARIANTS = (
+    ("probe_high", "s_atc_probe 127, s[20:21], -0x4"),
+    ("probe_sgpr", "s_atc_probe 0, s[4:5], s2"),
+    ("probe_addend", "s_atc_probe 7, s[4:5], s2 offset:0x8"),
+    ("probe_buffer_addend", "s_atc_probe_buffer 64, s[20:23], s4 offset:0x10"),
+    ("probe_pair_max", "s_atc_probe 7, s[104:105], 0xfffff"),
+    ("probe_buffer_quad_max", "s_atc_probe_buffer 0, s[100:103], 0xfffff"),
+)
+# The repository disassembler can print glc/dlc on ATC probes while LLVM 15's assembler rejects them,
+# so the text-only variants stay in the lowering controls instead of the CLI round trip.
+SMEM_CACHE_TEXT_VARIANTS = (
+    ("probe_glc", "s_atc_probe 7, s[4:5], 0x0 glc"),
+    ("probe_dlc", "s_atc_probe 7, s[4:5], 0x0 dlc"),
+    ("probe_glc_dlc", "s_atc_probe 7, s[4:5], s2 offset:0x8 glc dlc"),
+    ("probe_buffer_glc_dlc", "s_atc_probe_buffer 7, s[4:7], 0x0 glc dlc"),
+    ("probe_negative_addend", "s_atc_probe_buffer 64, s[20:23], s4 offset:-0x10"),
+    ("probe_buffer_negative", "s_atc_probe_buffer 0, s[100:103], -0x100000"),
+)
+
+
+def smem_cache_program(line):
+    return INDEXED[:-1] + [line, INDEXED[-1]]
+
+
+def smem_cache_control_lowerings():
+    """Each accepted cache form leaves the indexed-store control textually identical; malformed forms
+    and the neighbouring memtime, wave-ID, discard and scratch forms stay refused."""
+    original = aot.lower(INDEXED, 32, **INDEX_BINDING)
+    for name, line in (*SMEM_CACHE_CASES, *SMEM_CACHE_VARIANTS, *SMEM_CACHE_TEXT_VARIANTS):
+        assert aot.lower(smem_cache_program(line), 32, **INDEX_BINDING) == original, (name, line)
+    # A changed store word is a real difference the comparison must catch.
+    changed = aot.lower(variant(INDEXED, ("v_mov_b32_e32 v15, 19", "v_mov_b32_e32 v15, 20")),
+                        32, **INDEX_BINDING)
+    assert changed != original
+    for name, line in SMEM_CACHE_CASES:
+        assert aot.lower(smem_cache_program(line), 32, **INDEX_BINDING) != changed, name
+
+    invalid = "Malformed SMEM cache invalidation"
+    for line in ("s_gl1_inv glc", "s_dcache_inv v0", "s_dcache_wb glc", "s_dcache_wb 0"):
+        rejects(invalid, aot.lower, smem_cache_program(line), 32, **INDEX_BINDING)
+    probe = "Malformed SMEM cache probe"
+    for line in (
+            "s_atc_probe 128, s[4:5], 0x10",
+            "s_atc_probe 7, s[5:6], 0x10",
+            "s_atc_probe 7, s[4:7], 0x10",
+            "s_atc_probe_buffer 7, s[4:5], 0x10",
+            "s_atc_probe_buffer 7, s[6:9], 0x10",
+            "s_atc_probe 7, s[4:5], 0x100000",
+            "s_atc_probe 7, s[4:5], -0x100001",
+            "s_atc_probe 7, s[4:5], s2 offset:0x100000",
+            "s_atc_probe 7, s[4:5], 0x10 offset:0x4",
+            "s_atc_probe 7, s[4:5]",
+            "s_atc_probe 7, s[4:5], s106",
+            "s_atc_probe 7, vcc, 0x10"):
+        rejects(probe, aot.lower, smem_cache_program(line), 32, **INDEX_BINDING)
+    for extra, unexpected in (("slc", "slc"), ("glc glc", "glc"), ("dlc glc", "glc"),
+                              ("garbage", "garbage")):
+        rejects(f"Unsupported SMEM cache probe modifier: {unexpected}", aot.lower,
+                smem_cache_program(f"s_atc_probe 7, s[4:5], 0x10 {extra}"), 32, **INDEX_BINDING)
+    rejects("Unsupported SMEM cache probe modifier: slc", aot.lower,
+            smem_cache_program("s_atc_probe_buffer 7, s[4:7], 0x10 slc"), 32, **INDEX_BINDING)
+
+    unsupported = "Unsupported compute instruction: "
+    for line in ("s_dcache_discard s[4:5], 0x10", "s_dcache_discard_x2 s[4:7], 0x20",
+                 "s_memtime s[4:5]", "s_memrealtime s[4:5]", "s_get_waveid_in_workgroup s0",
+                 "s_scratch_load_dword v0, s[0:1], 0x0"):
+        rejects(unsupported + line, aot.lower, smem_cache_program(line), 32, **INDEX_BINDING)
+    rejects("Scratch memory is not modelled in the compute store profile", aot.lower,
+            smem_cache_program("s_scratch_store_dword s0, s[0:1], 0x0"), 32, **INDEX_BINDING)
+
+
+def smem_cache_controls(directory):
+    """Check the five SMEM cache no-ops and record them; the LLVM round trip is a separate test."""
+    smem_cache_control_lowerings()
+    if record := os.environ.get("FORM_COVERAGE_RECORD"):
+        path = Path(record)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("".join(f"{form}\n" for form in SMEM_CACHE_FORMS), encoding="utf-8")
+    return 0
+
+
+def smem_cache_cli(directory):
+    """Round-trip each SMEM cache form through LLVM 15 and the CLI; skip without the tools."""
+    llvm = find_llvm15()
+    if llvm is None:
+        print("SMEM cache controls: LLVM 15 AMDGPU tools are not available; skipping the CLI control")
+        return 77
+    kind, assembler, objcopy, library = llvm
+    original = aot.lower(INDEXED, 32, **INDEX_BINDING)
+    dims = aot.checked_group(32)
+    for name, line in (*SMEM_CACHE_CASES, *SMEM_CACHE_VARIANTS):
+        lines = smem_cache_program(line)
+        code = (assemble(directory, assembler, objcopy, lines) if kind == "mc"
+                else clang_assemble(directory, assembler, objcopy, lines))
+        decoded = aot.labelled(disassemble(code, library, offsets=True, cpu=b"gfx1013"))
+        assert aot.lower(decoded, 32, **INDEX_BINDING) == original, (name, decoded)
+        container, output = directory / f"smem-cache-{name}.dxbc", directory / f"smem-cache-{name}.hlsl"
+        container.write_bytes(store_container(code, dims))
+        subprocess.run([sys.executable, "-B", str(Path(aot.__file__)), str(container), "--output", str(output),
+                        "--llvm", library, *binding_cli(INDEX_BINDING)], check=True)
+        assert output.read_text(encoding="ascii") == original, name
+    print("SMEM cache controls: the five forms and six operand variants round-tripped through the CLI")
+    return 0
+
+
+SMEM_STORE_CASES = (("smem_stores", SMEM_STORES, 1, SMEM_STORE_BINDING),)
+
+
+def smem_store_draw(directory, compiler, renderer, backend):
+    """The six accepted SMEM stores through the raw u0 readback."""
+    return draw(directory, compiler, renderer, backend, cases=SMEM_STORE_CASES)
+
+
 def alu_controls():
     """Read-compute-write: exact output, then one rejection per instruction or operand outside the subset."""
     def alu(*changes, **binding):
@@ -4904,6 +5287,399 @@ def lds_wave_counter_reference(groups):
     return words
 
 
+# The DS _src2 family on the private gfx1030 16-byte record: the second source is the
+# same lane's dword or qword at A + 4 * offset. The GPU programs initialise all four
+# record words, apply one form, and read the record back. Tables spread edge values
+# over the lanes; the remaining cases pin one signed-zero, NaN, tie or carry rule.
+LDS_SRC2_BINDING = LDS_WIDE_BINDING | {
+    "stride": 16, "lds_f32_mode": "ieee-rne", "lds_f64_mode": "ieee",
+}
+LDS_SRC2_FORMS = {
+    "ds_add_src2_f32", "ds_add_src2_u32", "ds_add_src2_u64",
+    "ds_and_src2_b32", "ds_and_src2_b64",
+    "ds_dec_src2_u32", "ds_dec_src2_u64",
+    "ds_inc_src2_u32", "ds_inc_src2_u64",
+    "ds_max_src2_f32", "ds_max_src2_f64", "ds_max_src2_i32", "ds_max_src2_i64",
+    "ds_max_src2_u32", "ds_max_src2_u64",
+    "ds_min_src2_f32", "ds_min_src2_f64", "ds_min_src2_i32", "ds_min_src2_i64",
+    "ds_min_src2_u32", "ds_min_src2_u64",
+    "ds_or_src2_b32", "ds_or_src2_b64",
+    "ds_rsub_src2_u32", "ds_rsub_src2_u64",
+    "ds_sub_src2_u32", "ds_sub_src2_u64",
+    "ds_write_src2_b32", "ds_write_src2_b64",
+    "ds_xor_src2_b32", "ds_xor_src2_b64",
+}
+LDS_SRC2_OLD32 = (0x00000000, 0x7fffffff, 0x80000000, 0xffffffff)
+LDS_SRC2_SRC32 = (0xffffffff, 0x80000000, 0x7fffffff, 0x00000001)
+LDS_SRC2_OLD64 = (0x0000000000000000, 0x7fffffffffffffff, 0x8000000000000000, 0xffffffffffffffff)
+LDS_SRC2_SRC64 = (0x7fffffffffffffff, 0x8000000000000000, 0x0000000000000000, 0x0000000000000001)
+LDS_SRC2_COUNTER32 = ((0x00000000, 0x00000001, 0x7fffffff, 0xffffffff),
+                      (0x00000001, 0x00000001, 0x80000000, 0xfffffffe))
+LDS_SRC2_COUNTER64 = ((0x0000000000000000, 0x0000000000000001,
+                        0x7fffffffffffffff, 0xffffffffffffffff),
+                       (0x0000000000000001, 0x0000000000000001,
+                        0x8000000000000000, 0xfffffffffffffffe))
+
+
+def lds_src2_table_lines(reg, values, shift):
+    """Select one of four values with two lane bits, using an ALU compare and mask."""
+    assert len(values) == 4
+    if shift:
+        lines = [f"v_lshrrev_b32_e32 v20, {shift}, v8", "v_and_b32_e32 v20, 3, v20"]
+    else:
+        lines = ["v_and_b32_e32 v20, 3, v8"]
+    lines += [f"v_cmp_eq_u32_e32 vcc_lo, 0, v20", f"v_mov_b32_e32 v{reg}, 0x{values[0]:08x}"]
+    for index, value in enumerate(values[1:], 1):
+        lines += [f"v_mov_b32_e32 v21, 0x{value:08x}",
+                  f"v_cmp_eq_u32_e32 vcc_lo, {index}, v20",
+                  f"v_cndmask_b32_e32 v{reg}, v{reg}, v21, vcc_lo"]
+    return lines
+
+
+def lds_src2_slot_lines(specs):
+    lines = []
+    for reg, spec in zip((16, 17, 18, 19), specs):
+        if isinstance(spec, int):
+            lines.append(f"v_mov_b32_e32 v{reg}, 0x{spec:08x}")
+        elif spec[0] == "table":
+            lines += lds_src2_table_lines(reg, spec[1], spec[2])
+        elif spec[0] == "table64":
+            words = [(value >> (32 if spec[3] else 0)) & 0xffffffff for value in spec[1]]
+            lines += lds_src2_table_lines(reg, words, spec[2])
+        elif spec[0] == "linear":
+            lines.append(f"v_mad_u32_u24 v{reg}, {spec[1]}, v8, 0")
+            lines.append(f"v_add_nc_u32_e32 v{reg}, 0x{spec[2]:08x}, v{reg}")
+        else:
+            raise AssertionError(f"unknown src2 slot {spec!r}")
+    return lines
+
+
+def lds_src2_slot_value(spec, lane):
+    if isinstance(spec, int):
+        return spec
+    if spec[0] == "table":
+        return spec[1][(lane >> spec[2]) & 3]
+    if spec[0] == "table64":
+        return (spec[1][(lane >> spec[2]) & 3] >> (32 if spec[3] else 0)) & 0xffffffff
+    return (lane * spec[1] + spec[2]) & 0xffffffff
+
+
+def _signed32(word):
+    return word - (1 << 32) if word >> 31 else word
+
+
+def _as_f32(word):
+    return struct.unpack("<f", struct.pack("<I", word))[0]
+
+
+def _as_f64(word):
+    return struct.unpack("<d", struct.pack("<Q", word))[0]
+
+
+def _f32_less(source, old):
+    return _as_f32(source) < _as_f32(old)
+
+
+def _f64_less(source, old):
+    return _as_f64(source) < _as_f64(old)
+
+
+def _f32_add(source, old):
+    return struct.unpack("<I", struct.pack("<f", _as_f32(source) + _as_f32(old)))[0]
+
+
+LDS_SRC2_UPDATES32 = {
+    "add_u32": lambda old, source: (old + source) & 0xffffffff,
+    "sub_u32": lambda old, source: (old - source) & 0xffffffff,
+    "rsub_u32": lambda old, source: (source - old) & 0xffffffff,
+    "and_b32": lambda old, source: old & source,
+    "or_b32": lambda old, source: old | source,
+    "xor_b32": lambda old, source: old ^ source,
+    "inc_u32": lambda old, source: 0 if old >= source else (old + 1) & 0xffffffff,
+    "dec_u32": lambda old, source: source if old == 0 or old > source else (old - 1) & 0xffffffff,
+    "min_i32": lambda old, source: old if _signed32(old) < _signed32(source) else source,
+    "max_i32": lambda old, source: old if _signed32(old) > _signed32(source) else source,
+    "min_u32": min, "max_u32": max,
+    "write_b32": lambda old, source: source,
+    "add_f32": _f32_add,
+    "min_f32": lambda old, source: source if _f32_less(source, old) else old,
+    "max_f32": lambda old, source: source if _f32_less(old, source) else old,
+}
+LDS_SRC2_UPDATES64 = {
+    "add_u64": lambda old, source: (old + source) & 0xffffffffffffffff,
+    "sub_u64": lambda old, source: (old - source) & 0xffffffffffffffff,
+    "rsub_u64": lambda old, source: (source - old) & 0xffffffffffffffff,
+    "and_b64": lambda old, source: old & source,
+    "or_b64": lambda old, source: old | source,
+    "xor_b64": lambda old, source: old ^ source,
+    "inc_u64": lambda old, source: 0 if old >= source else (old + 1) & 0xffffffffffffffff,
+    "dec_u64": lambda old, source: source if old == 0 or old > source else (old - 1) & 0xffffffffffffffff,
+    "min_i64": lambda old, source: old if _signed64(old) < _signed64(source) else source,
+    "max_i64": lambda old, source: old if _signed64(old) > _signed64(source) else source,
+    "min_u64": min, "max_u64": max,
+    "write_b64": lambda old, source: source,
+    "min_f64": lambda old, source: source if _f64_less(source, old) else old,
+    "max_f64": lambda old, source: source if _f64_less(old, source) else old,
+}
+
+
+def lds_src2_reference(op, offset, specs, groups):
+    width = int(op.rsplit("_", 1)[1][1:])
+    operation = op.removeprefix("ds_").replace("_src2_", "_")
+    update = LDS_SRC2_UPDATES32 if width == 32 else LDS_SRC2_UPDATES64
+    words = []
+    for lane in range(groups * 32):
+        slots = [lds_src2_slot_value(spec, lane) for spec in specs]
+        if width == 32:
+            new = update[operation](slots[0], slots[offset]) & 0xffffffff
+            words.extend((new, slots[1], slots[2], slots[3]))
+        else:
+            old = slots[0] | slots[1] << 32
+            source = slots[offset] | slots[offset + 1] << 32
+            new = update[operation](old, source) & 0xffffffffffffffff
+            words.extend((new & 0xffffffff, new >> 32, slots[2], slots[3]))
+    return words
+
+
+def lds_src2_program(op, offset, specs):
+    suffix = f" offset:{offset}" if offset else ""
+    return LDS_WIDE_SETUP + lds_src2_slot_lines(specs) + [
+        "ds_write_b128 v5, v[16:19]", "s_waitcnt lgkmcnt(0)",
+        f"{op} v5{suffix}", "s_waitcnt lgkmcnt(0)",
+        "ds_read_b128 v[10:13], v5", "s_waitcnt lgkmcnt(0)",
+        "buffer_store_dwordx4 v[10:13], v8, s[20:23], 0 idxen", "s_endpgm",
+    ]
+
+
+LDS_SRC2_META = {}
+
+
+def lds_src2_case(name, op, offset, specs):
+    lines = lds_src2_program(op, offset, specs)
+    LDS_SRC2_META[name] = (op, offset, specs)
+    return name, lines, LDS_SRC2_BINDING, (lambda groups: lds_src2_reference(op, offset, specs, groups))
+
+
+LDS_SRC2_TABLE32 = [("table", LDS_SRC2_OLD32, 0), ("table", LDS_SRC2_SRC32, 2), 0, 0]
+LDS_SRC2_COUNTER_SPEC32 = [("table", LDS_SRC2_COUNTER32[0], 0), ("table", LDS_SRC2_COUNTER32[1], 2), 0, 0]
+LDS_SRC2_TABLE64 = [("table64", LDS_SRC2_OLD64, 0, False), ("table64", LDS_SRC2_OLD64, 0, True),
+                    ("table64", LDS_SRC2_SRC64, 2, False), ("table64", LDS_SRC2_SRC64, 2, True)]
+LDS_SRC2_COUNTER_SPEC64 = [("table64", LDS_SRC2_COUNTER64[0], 0, False),
+                           ("table64", LDS_SRC2_COUNTER64[0], 0, True),
+                           ("table64", LDS_SRC2_COUNTER64[1], 2, False),
+                           ("table64", LDS_SRC2_COUNTER64[1], 2, True)]
+
+LDS_SRC2_CASES = []
+for name in ("ds_add_src2_u32", "ds_sub_src2_u32", "ds_rsub_src2_u32", "ds_and_src2_b32",
+             "ds_or_src2_b32", "ds_xor_src2_b32", "ds_min_src2_i32", "ds_max_src2_i32",
+             "ds_min_src2_u32", "ds_max_src2_u32", "ds_write_src2_b32"):
+    LDS_SRC2_CASES.append(lds_src2_case(name, name, 1, LDS_SRC2_TABLE32))
+for name in ("ds_inc_src2_u32", "ds_dec_src2_u32"):
+    LDS_SRC2_CASES.append(lds_src2_case(name, name, 1, LDS_SRC2_COUNTER_SPEC32))
+for name in ("ds_add_src2_u64", "ds_sub_src2_u64", "ds_rsub_src2_u64", "ds_and_src2_b64",
+             "ds_or_src2_b64", "ds_xor_src2_b64", "ds_min_src2_i64", "ds_max_src2_i64",
+             "ds_min_src2_u64", "ds_max_src2_u64", "ds_write_src2_b64"):
+    LDS_SRC2_CASES.append(lds_src2_case(name, name, 2, LDS_SRC2_TABLE64))
+for name in ("ds_inc_src2_u64", "ds_dec_src2_u64"):
+    LDS_SRC2_CASES.append(lds_src2_case(name, name, 2, LDS_SRC2_COUNTER_SPEC64))
+
+LDS_SRC2_CASES += [
+    lds_src2_case("ds_add_src2_f32", "ds_add_src2_f32", 1, [0x3f800000, 0x40000000, 0, 0]),
+    lds_src2_case("ds_min_src2_f32", "ds_min_src2_f32", 1, [0x3f800000, 0x40000000, 0, 0]),
+    lds_src2_case("ds_max_src2_f32", "ds_max_src2_f32", 1, [0x3f800000, 0x40000000, 0, 0]),
+    lds_src2_case("ds_min_src2_f64", "ds_min_src2_f64", 2,
+                  [0x00000000, 0x3ff00000, 0x00000000, 0x40000000]),
+    lds_src2_case("ds_max_src2_f64", "ds_max_src2_f64", 2,
+                  [0x00000000, 0x3ff00000, 0x00000000, 0x40000000]),
+]
+
+LDS_SRC2_CASES += [
+    lds_src2_case("src2_add_u32_offset0", "ds_add_src2_u32", 0, [0x11223344, 0, 0, 0]),
+    lds_src2_case("src2_add_u32_offset3", "ds_add_src2_u32", 3, [0x11223344, 0, 0, 0x55667788]),
+    lds_src2_case("src2_add_u64_offset0", "ds_add_src2_u64", 0,
+                  [0xfffffff0, 0x00000000, 0, 0]),
+    lds_src2_case("src2_add_u64_carry", "ds_add_src2_u64", 2,
+                  [0xfffffff0, 0x00000000, 0x00000020, 0x00000000]),
+    lds_src2_case("src2_sub_u64_borrow", "ds_sub_src2_u64", 2,
+                  [0x00000000, 0x00000001, 0x00000020, 0x00000000]),
+    lds_src2_case("src2_inc_u64_carry", "ds_inc_src2_u64", 2,
+                  [0xffffffff, 0x00000000, 0x00000000, 0x00000001]),
+    lds_src2_case("src2_dec_u64_borrow", "ds_dec_src2_u64", 2,
+                  [0x00000000, 0x00000001, 0x00000000, 0x00000002]),
+    lds_src2_case("src2_min_u64_low_tie", "ds_min_src2_u64", 2,
+                  [0x00000000, 0x00000001, 0x00000001, 0x00000001]),
+    lds_src2_case("src2_max_u64_low_tie", "ds_max_src2_u64", 2,
+                  [0x00000000, 0x00000001, 0x00000001, 0x00000001]),
+]
+
+LDS_SRC2_F32_EDGES = [
+    ("src2_min_f32_zero_pos_neg", "ds_min_src2_f32", 0x00000000, 0x80000000),
+    ("src2_min_f32_zero_neg_pos", "ds_min_src2_f32", 0x80000000, 0x00000000),
+    ("src2_max_f32_zero_pos_neg", "ds_max_src2_f32", 0x00000000, 0x80000000),
+    ("src2_max_f32_zero_neg_pos", "ds_max_src2_f32", 0x80000000, 0x00000000),
+    ("src2_min_f32_nan_src", "ds_min_src2_f32", 0x3f800000, 0x7fc00000),
+    ("src2_min_f32_nan_old", "ds_min_src2_f32", 0x7fc00000, 0x3f800000),
+    ("src2_max_f32_nan_src", "ds_max_src2_f32", 0x3f800000, 0x7fc00000),
+    ("src2_max_f32_nan_old", "ds_max_src2_f32", 0x7fc00000, 0x3f800000),
+    ("src2_min_f32_nan_both", "ds_min_src2_f32", 0x7fc00001, 0x7fc00002),
+    ("src2_max_f32_nan_both", "ds_max_src2_f32", 0x7fc00001, 0x7fc00002),
+    ("src2_min_f32_tie", "ds_min_src2_f32", 0x3f800000, 0x3f800000),
+    ("src2_max_f32_tie", "ds_max_src2_f32", 0x3f800000, 0x3f800000),
+]
+LDS_SRC2_CASES += [lds_src2_case(name, op, 1, [old, source, 0, 0])
+                   for name, op, old, source in LDS_SRC2_F32_EDGES]
+
+LDS_SRC2_F64_EDGES = [
+    ("src2_min_f64_zero_pos_neg", "ds_min_src2_f64", 0x0000000000000000, 0x8000000000000000),
+    ("src2_min_f64_zero_neg_pos", "ds_min_src2_f64", 0x8000000000000000, 0x0000000000000000),
+    ("src2_max_f64_zero_pos_neg", "ds_max_src2_f64", 0x0000000000000000, 0x8000000000000000),
+    ("src2_max_f64_zero_neg_pos", "ds_max_src2_f64", 0x8000000000000000, 0x0000000000000000),
+    ("src2_min_f64_nan_src", "ds_min_src2_f64", 0x3ff0000000000000, 0x7ff8000000000000),
+    ("src2_min_f64_nan_old", "ds_min_src2_f64", 0x7ff8000000000000, 0x3ff0000000000000),
+    ("src2_max_f64_nan_src", "ds_max_src2_f64", 0x3ff0000000000000, 0x7ff8000000000000),
+    ("src2_max_f64_nan_old", "ds_max_src2_f64", 0x7ff8000000000000, 0x3ff0000000000000),
+    ("src2_min_f64_nan_both", "ds_min_src2_f64", 0x7ff8000000000001, 0x7ff8000000000002),
+    ("src2_max_f64_nan_both", "ds_max_src2_f64", 0x7ff8000000000001, 0x7ff8000000000002),
+    ("src2_min_f64_tie", "ds_min_src2_f64", 0x3ff0000000000000, 0x3ff0000000000000),
+    ("src2_max_f64_tie", "ds_max_src2_f64", 0x3ff0000000000000, 0x3ff0000000000000),
+]
+for name, op, old, source in LDS_SRC2_F64_EDGES:
+    specs = [old & 0xffffffff, old >> 32, source & 0xffffffff, source >> 32]
+    LDS_SRC2_CASES.append(lds_src2_case(name, op, 2, specs))
+
+
+def lds_src2_controls():
+    """Static controls: accepted address/offset rules and every refusal the lowering states."""
+    name, lines, binding, _ = next(case for case in LDS_SRC2_CASES if case[0] == "ds_add_src2_u32")
+    aot.lower(lines, 32, **binding)
+    write = "ds_add_src2_u32 v5 offset:1"
+    for old, new, message in (
+        (write, "ds_add_src2_u32 v6 offset:1", "Unverified private LDS src2 address"),
+        (write, "ds_add_src2_u32 v5 offset:32768", "Unverified private LDS src2 dynamic offset"),
+        (write, "ds_add_src2_u32 v5 offset:4", "Unverified private LDS src2 offset"),
+        (write, "ds_add_src2_u32 v5 offset:0x1", "Unverified private LDS src2 dynamic offset"),
+        (write, "ds_add_src2_u32 v5, v6", "Unsupported private LDS src2 form"),
+        (write, "ds_add_src2_u32 v5 gds", "Unsupported private LDS src2 form"),
+        (write, "ds_add_src2_u32 v5 offset1:1", "Unsupported private LDS src2 form"),
+        (write, "ds_add_src2_i32 v5 offset:1", "Unsupported private LDS src2 form"),
+        (write, "ds_write_src2_u32 v5 offset:1", "Unsupported private LDS src2 form"),
+        (write, "ds_add_src2_f64 v5 offset:2", "Unsupported private LDS src2 form"),
+        (write, "ds_gws_init v6", "Unsupported DS GWS or ordered-count form"),
+        (write, "ds_ordered_count v10, v5", "Unsupported DS GWS or ordered-count form"),
+    ):
+        rejects(message, aot.lower, variant(lines, (old, new)), 32, **binding)
+    rejects("Private LDS src2 access under a lane guard", aot.lower,
+            variant(lines, (write, "v_cmp_gt_u32_e32 vcc_lo, 16, v8\n"
+                                   "s_and_saveexec_b32 s5, vcc_lo\n" + write)), 32, **binding)
+
+    u64 = next(case for case in LDS_SRC2_CASES if case[0] == "ds_add_src2_u64")
+    rejects("Unaligned private LDS src2 qword pair", aot.lower,
+            variant(u64[1], ("ds_add_src2_u64 v5 offset:2", "ds_add_src2_u64 v5 offset:1")), 32, **u64[2])
+    rejects("Unverified private LDS src2 offset", aot.lower,
+            variant(u64[1], ("ds_add_src2_u64 v5 offset:2", "ds_add_src2_u64 v5 offset:4")), 32, **u64[2])
+
+    # A source-only write needs no destination; an initialised source at slot 2 is enough.
+    source_only = LDS_WIDE_SETUP + [
+        "v_mov_b32_e32 v16, 0x11223344", "v_mov_b32_e32 v17, 0x55667788",
+        "ds_write_b64 v5, v[16:17] offset:8", "s_waitcnt lgkmcnt(0)",
+        "ds_write_src2_b32 v5 offset:2", "s_waitcnt lgkmcnt(0)",
+        "v_mov_b32_e32 v10, 0x12345678",
+        "buffer_store_dword v10, v8, s[20:23], 0 idxen", "s_endpgm",
+    ]
+    aot.lower(source_only, 32, **binding)
+    rejects("Uninitialized private LDS src2 destination", aot.lower,
+            variant(source_only, ("ds_write_src2_b32", "ds_add_src2_u32")), 32, **binding)
+    source_missing = LDS_WIDE_SETUP + [
+        "v_mov_b32_e32 v16, 0x11223344", "v_mov_b32_e32 v17, 0x55667788",
+        "ds_write_b64 v5, v[16:17]", "s_waitcnt lgkmcnt(0)",
+        "ds_add_src2_u32 v5 offset:2", "s_waitcnt lgkmcnt(0)",
+        "v_mov_b32_e32 v10, 0x12345678",
+        "buffer_store_dword v10, v8, s[20:23], 0 idxen", "s_endpgm",
+    ]
+    rejects("Uninitialized private LDS src2 source", aot.lower, source_missing, 32, **binding)
+
+    f32 = next(case for case in LDS_SRC2_CASES if case[0] == "ds_add_src2_f32")
+    rejects("Unverified private LDS floating-point mode", aot.lower, f32[1], 32,
+            **(f32[2] | {"lds_f32_mode": None}))
+    aot.lower(f32[1], 32, **(f32[2] | {"lds_f32_mode": "normal-rne"}))
+    f64 = next(case for case in LDS_SRC2_CASES if case[0] == "src2_min_f64_tie")
+    rejects("Unverified private LDS binary64 mode", aot.lower, f64[1], 32,
+            **(f64[2] | {"lds_f64_mode": None}))
+    aot.lower(f64[1], 32, **(f64[2] | {"lds_f64_mode": "normal"}))
+    assert len({case[0] for case in LDS_SRC2_CASES}) == len(LDS_SRC2_CASES)
+    assert {line.split()[0] for _, case_lines, _, _ in LDS_SRC2_CASES for line in case_lines
+            if "_src2_" in line} == LDS_SRC2_FORMS
+
+
+LDS_SRC2_MUTANT_SWAPS = {
+    "ds_add_src2_u32": "ds_sub_src2_u32", "ds_sub_src2_u32": "ds_add_src2_u32",
+    "ds_min_src2_i32": "ds_max_src2_i32", "ds_max_src2_i32": "ds_min_src2_i32",
+    "ds_min_src2_u32": "ds_max_src2_u32", "ds_max_src2_u32": "ds_min_src2_u32",
+    "ds_inc_src2_u32": "ds_dec_src2_u32", "ds_dec_src2_u32": "ds_inc_src2_u32",
+    "ds_add_src2_u64": "ds_sub_src2_u64", "ds_sub_src2_u64": "ds_add_src2_u64",
+    "ds_min_src2_i64": "ds_max_src2_i64", "ds_max_src2_i64": "ds_min_src2_i64",
+    "ds_min_src2_u64": "ds_max_src2_u64", "ds_max_src2_u64": "ds_min_src2_u64",
+    "ds_inc_src2_u64": "ds_dec_src2_u64", "ds_dec_src2_u64": "ds_inc_src2_u64",
+    "ds_min_src2_f32": "ds_max_src2_f32", "ds_max_src2_f32": "ds_min_src2_f32",
+    "ds_min_src2_f64": "ds_max_src2_f64", "ds_max_src2_f64": "ds_min_src2_f64",
+    "ds_write_src2_b32": "ds_add_src2_u32", "ds_write_src2_b64": "ds_add_src2_u64",
+    "ds_and_src2_b32": "ds_or_src2_b32", "ds_or_src2_b32": "ds_and_src2_b32",
+    "ds_xor_src2_b32": "ds_or_src2_b32", "ds_and_src2_b64": "ds_or_src2_b64",
+    "ds_or_src2_b64": "ds_and_src2_b64", "ds_xor_src2_b64": "ds_or_src2_b64",
+}
+
+
+def lds_src2_mutants(name, lines, binding):
+    """A wrong source form and the first word it must change in a two-group dispatch."""
+    op, offset, specs = LDS_SRC2_META[name]
+    replacement = LDS_SRC2_MUTANT_SWAPS.get(op)
+    if replacement is None:
+        return
+    mutated = variant(lines, (op + " v5", replacement + " v5"))
+    original = lds_src2_reference(op, offset, specs, 2)
+    changed = lds_src2_reference(replacement, offset, specs, 2)
+    first = next((index for index, (before, after) in enumerate(zip(original, changed)) if before != after), None)
+    if first is not None:
+        yield aot.lower(mutated, 32, **binding), first
+
+
+def lds_src2_draw(directory, compiler, renderer, backend):
+    lds_src2_controls()
+    accepted = set()
+    for name, lines, binding, reference in LDS_SRC2_CASES:
+        source = aot.lower(lines, 32, **binding)
+        src, cso, case = (directory / f"{name}.{ext}" for ext in ("hlsl", "cso", "case"))
+        src.write_text(source, encoding="ascii")
+        compile = [compiler, "-T", "cs_6_0", "-E", "main", "-Fo", cso, src]
+        subprocess.run(compile, check=True)
+        run = [renderer, backend, "--compute-store-case", cso, case]
+        for groups in (1, 2):
+            words = reference(groups)
+            words += [SENTINEL] * (320 - len(words))
+            case.write_bytes(struct.pack("<321I", groups, *words))
+            execution = subprocess.run(run)
+            if execution.returncode:
+                return execution.returncode
+        for mutated, mismatched_word in lds_src2_mutants(name, lines, binding):
+            words = reference(2)
+            words += [SENTINEL] * (320 - len(words))
+            case.write_bytes(struct.pack("<321I", 2, *words))
+            src.write_text(mutated, encoding="ascii")
+            subprocess.run(compile, check=True)
+            bad = subprocess.run(run, capture_output=True, text=True)
+            if bad.returncode != 1 or f"word={mismatched_word} expected=" not in bad.stderr:
+                raise AssertionError(f"{name}: DS src2 mutation escaped detection\n{bad.stderr}")
+            print(bad.stderr, end="")
+        accepted.update(line.split()[0] for line in lines)
+    assert {line.split()[0] for _, lines, _, _ in LDS_SRC2_CASES for line in lines
+            if "_src2_" in line} == LDS_SRC2_FORMS
+    if record := os.environ.get("FORM_COVERAGE_RECORD"):
+        path = Path(record)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("".join(f"{op}\n" for op in sorted(accepted)), encoding="utf-8")
+    return 0
+
+
 def lds_controls():
     op, lines, binding = LDS_WIDE_REPLACEMENT_CASES[1]
     target = lds_wide_replacement_instruction(op)
@@ -6603,32 +7379,101 @@ def mimg_load_binary(directory, assembler, objcopy, library):
     gfx1030_binary(directory, assembler, objcopy, library, cases, "image_", group=(8, 8, 1))
 
 
+CACHE_INVALIDATIONS = ("buffer_gl0_inv", "buffer_gl1_inv")
+
+
+def cache_invalidation_lines(op):
+    return INDEXED[:-1] + [op, "s_waitcnt vmcnt(0)", INDEXED[-1]]
+
+
+def cache_invalidation_controls():
+    """Both operandless MUBUF invalidations are no-ops in the cacheless model; malformed forms stay out, and
+    the SMEM invalidations are accepted by the separate SMEM cache-control lowering."""
+    for cpu in ("gfx1013", "gfx1030"):
+        binding = INDEX_BINDING | {"cpu": cpu}
+        original = aot.lower(INDEXED, 32, **binding)
+        for op in CACHE_INVALIDATIONS:
+            assert aot.lower(cache_invalidation_lines(op), 32, **binding) == original, (cpu, op)
+        for op in ("s_dcache_inv", "s_gl1_inv"):
+            assert aot.lower(cache_invalidation_lines(op), 32, **binding) == original, (cpu, op)
+    binding = INDEX_BINDING | {"cpu": "gfx1013"}
+    for op in ("buffer_gl0_inv glc", "buffer_gl1_inv v0"):
+        rejects(f"Malformed MUBUF cache invalidation: {op}", aot.lower,
+                cache_invalidation_lines(op), 32, **binding)
+
+
+def mubuf_cache_invalidation_controls(directory):
+    cache_invalidation_controls()
+    if record := os.environ.get("FORM_COVERAGE_RECORD"):
+        path = Path(record)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("".join(f"{op}\n" for op in CACHE_INVALIDATIONS), encoding="utf-8")
+    return 0
+
+
 def mubuf_cache_invalidate_binary(directory, assembler, objcopy, library):
-    """Check that recognized cache operations stop before the CLI emits HLSL."""
-    binding = INDEX_BINDING | {"cpu": "gfx1030"}
+    """Round-trip both operandless invalidations on both profiles and check the CLI emits the control HLSL."""
+    cache_invalidation_controls()
     dims = aot.checked_group(32)
-    original = aot.lower(INDEXED, dims, **binding)
-    options = [item for key, value in binding.items() for item in ("--" + key.replace("_", "-"), str(value))]
-    for op in ("s_nop 0", "buffer_gl0_inv", "buffer_gl1_inv"):
-        lines = INDEXED[:-1] + [op, "s_waitcnt vmcnt(0)", INDEXED[-1]]
-        code = assemble(directory, assembler, objcopy, lines, cpu="gfx1030", features=DS_FEATURES)
-        decoded = aot.labelled(disassemble(code, library, offsets=True, cpu=b"gfx1030",
-                                          features=DS_FEATURES.encode()))
-        assert decoded[-3:] == lines[-3:], decoded
-        name = op.split()[0]
-        container, output = directory / f"{name}.dxbc", directory / f"{name}.hlsl"
-        container.write_bytes(store_container(code, dims))
-        cli = subprocess.run([sys.executable, "-B", aot.__file__, container, "--output", output,
-                              "--llvm", library, *options], capture_output=True, text=True)
-        if op == "s_nop 0":
+    for cpu in ("gfx1013", "gfx1030"):
+        features = DS_FEATURES if cpu == "gfx1030" else None
+        binding = INDEX_BINDING | {"cpu": cpu}
+        original = aot.lower(INDEXED, dims, **binding)
+        options = [item for key, value in binding.items() for item in ("--" + key.replace("_", "-"), str(value))]
+        for op in CACHE_INVALIDATIONS:
+            lines = cache_invalidation_lines(op)
+            code = assemble(directory, assembler, objcopy, lines, cpu=cpu, features=features)
+            decoded = aot.labelled(disassemble(code, library, offsets=True, cpu=cpu.encode(),
+                                               features=features.encode() if features else b""))
+            assert decoded[-3:] == lines[-3:], (cpu, decoded)
+            assert aot.lower(decoded, dims, **binding) == original, (cpu, op)
+            container, output = directory / f"{cpu}-{op}.dxbc", directory / f"{cpu}-{op}.hlsl"
+            container.write_bytes(store_container(code, dims))
+            cli = subprocess.run([sys.executable, "-B", aot.__file__, container, "--output", output,
+                                  "--llvm", library, *options], capture_output=True, text=True)
             assert cli.returncode == 0, cli.stderr
-            assert output.read_text() == original
-            continue
-        diagnostic = f"Unsupported MUBUF cache invalidation: {op}"
-        assert cli.returncode == 1 and cli.stderr.splitlines()[-1:] == [f"ValueError: {diagnostic}"], cli.stderr
-        assert not output.exists()
-        rejects(diagnostic, aot.lower, lines, dims, **binding)
-        print(diagnostic)
+            assert output.read_text() == original, (cpu, op)
+
+
+def cache_invalidation_words(groups):
+    words = [SENTINEL] * 320
+    for i in range(groups * 32):
+        words[3 * i + 1:3 * i + 3] = [19, 0xfffffffb]
+    return words
+
+
+def mubuf_cache_invalidation_draw(directory, compiler, renderer, backend):
+    """Both no-ops preserve the indexed-store readback; two changed stores must mismatch."""
+    cache_invalidation_controls()
+    binding = INDEX_BINDING | {"cpu": "gfx1013"}
+    source, shader, case = [directory / x for x in ("cache.hlsl", "cache.cso", "cache.case")]
+    original = aot.lower(INDEXED, 32, **binding)
+    programs = [("control", INDEXED)] + [(op, cache_invalidation_lines(op)) for op in CACHE_INVALIDATIONS]
+    for name, lines in programs:
+        generated = aot.lower(lines, 32, **binding)
+        assert generated == original, name
+        source.write_text(generated, encoding="ascii")
+        subprocess.run([compiler, "-T", "cs_6_0", "-E", "main", "-Fo", shader, source], check=True)
+        cmd = [renderer, backend, "--compute-store-case", shader, case]
+        for groups in (1, 3):
+            case.write_bytes(struct.pack("<321I", groups, *cache_invalidation_words(groups)))
+            subprocess.run(cmd, check=True)
+    for label, old, new in (("stored word", "0x00000013u", "0x00000014u"),
+                            ("store offset", "4u, uint2(", "8u, uint2(")):
+        mutated = original.replace(old, new, 1)
+        assert mutated != original, label
+        source.write_text(mutated, encoding="ascii")
+        subprocess.run([compiler, "-T", "cs_6_0", "-E", "main", "-Fo", shader, source], check=True)
+        case.write_bytes(struct.pack("<321I", 1, *cache_invalidation_words(1)))
+        bad = subprocess.run([renderer, backend, "--compute-store-case", shader, case], capture_output=True, text=True)
+        if bad.returncode != 1 or "Compute readback differs" not in bad.stderr:
+            raise AssertionError(f"MUBUF no-op mutation '{label}' escaped detection\n{bad.stderr}")
+    print("MUBUF cache invalidations: control, GL0 and GL1 read back identically; two store mutations mismatched")
+    if record := os.environ.get("FORM_COVERAGE_RECORD"):
+        path = Path(record)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("".join(f"{op}\n" for op in CACHE_INVALIDATIONS), encoding="utf-8")
+    return 0
 
 
 def binary(directory, assembler, objcopy, library):
@@ -6679,6 +7524,7 @@ def binary(directory, assembler, objcopy, library):
     gfx1030_binary(directory, assembler, objcopy, library, mubuf_subword_store_cases(), "buffer_store_")
     ds_controls()
     lds_controls()
+    lds_src2_controls()
     ds_binary(directory, assembler, objcopy, library)
     shared_controls()
     gfx1030_binary(directory, assembler, objcopy, library, SHARED_CASES, "ds_", 64, cpu="gfx1013", features=None)
@@ -9376,6 +10222,14 @@ def draw(directory, compiler, renderer, backend, cases=None):
                 words[2:4] = [0x12345678, 0xfffffffc]
                 words[8:10] = [0x12345678, 7]
                 guard_word, stored_word = 4, 9
+            elif name == "smem_stores":
+                words[0] = 0x11223344
+                words[2:4] = [0x11223344, 0x55667788]
+                words[4:8] = [0x11223344, 0x55667788, 0x99aabbcc, 0xddeeff00]
+                words[8] = 0x99aabbcc
+                words[10:12] = [0x99aabbcc, 0xddeeff00]
+                words[12:16] = [0x11223344, 0x55667788, 0x99aabbcc, 0xddeeff00]
+                guard_word, stored_word = 1, 0
             else:
                 for i in range(groups * 32):
                     words[3*i] = 0x00abcdef
@@ -9993,6 +10847,14 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         # The store cases and the guard/read cases run as separate CTest entries so each stays within its timeout.
         modes = {"binary": binary, "draw": draw,
+                 "smem-cache-controls": smem_cache_controls,
+                 "smem-cache-cli": smem_cache_cli,
+                 "mubuf-cache-invalidation": mubuf_cache_invalidation_controls,
+                 "binary-mubuf-cache-invalidation": mubuf_cache_invalidate_binary,
+                 "draw-mubuf-cache-invalidation": mubuf_cache_invalidation_draw,
+                 "smem-wide-loads": smem_wide_loads,
+                 "smem-stores": smem_stores,
+                 "draw-smem-stores": smem_store_draw,
                  "draw-scratch-base-write": draw_scratch_base_write,
                  "draw-mubuf-subword": mubuf_subword_draw,
                  "draw-mubuf-reduction": mubuf_reduction_draw,
@@ -10038,6 +10900,7 @@ if __name__ == "__main__":
                  "draw-lds-strided": lambda d, *a: ds_draw(d, *a, private=True, cases=LDS_STRIDED_CASES),
                  "draw-lds-wide-replacement": lambda d, *a: ds_draw(d, *a, private=True, cases=LDS_WIDE_REPLACEMENT_CASES),
                  "draw-lds-f32": lambda d, *a: ds_draw(d, *a, private=True, cases=LDS_FLOAT_CASES),
+                 "draw-lds-src2": lds_src2_draw,
                  "draw-lds-private": lambda d, *a: ds_draw(d, *a, private=True),
                  "draw-lds-shared": shared_draw,
                  "draw-lds-packed": lambda d, *a: ds_draw(d, *a, private=True, cases=LDS_PACKED_CASES),

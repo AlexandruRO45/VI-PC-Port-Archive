@@ -243,6 +243,7 @@ impl RasterDraw {
 
 pub(super) fn device_created(device: &ID3D12Device) {
     crate::survey::install();
+    crate::stall_dump::start();
     static FIRST_DEVICE: Once = Once::new();
     log_once(&FIRST_DEVICE, || {
         // SAFETY: The factory holds this native device reference through the call.
@@ -265,6 +266,10 @@ pub(super) fn submitted(kind: D3D12_COMMAND_LIST_TYPE, count: u32) {
 }
 
 pub(super) fn presented(width: u64, height: u32) {
+    // The clock the console structures' places rest by; nothing reads it otherwise.
+    if crate::device::console_heap::enabled() {
+        crate::device::console_heap::presented();
+    }
     static FIRST_PRESENT: Once = Once::new();
     log_once(&FIRST_PRESENT, || format!("PresentX presented first frame ({width}x{height})"));
 }
@@ -429,6 +434,8 @@ pub(crate) fn watch(kind: &str, start: u64, len: u64, detail: impl FnOnce() -> S
     let line = format!("watch {address:#x}: {kind} {start:#x}+{len:#x} {} from title RVA {rva:#x}", detail());
     log_once(&Once::new(), || line);
 }
+
+pub(crate) mod compaction;
 
 /// With `TUXBOX_TRACE_PRESENT`, count GPU writes aimed at display resources
 /// (created with ALLOW_DISPLAY) so a black presented image can be attributed.

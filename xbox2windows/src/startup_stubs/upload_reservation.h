@@ -1,7 +1,9 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <limits>
 
 struct ID3D12Resource;
@@ -119,23 +121,89 @@ struct UploadReservation {
     std::uint64_t generation = 0;
 };
 
+enum class SnapshotRefusal {
+    invalid_size, no_unused_capacity, no_device, create_failed, map_failed, bookkeeping_failed, count
+};
+
+// Protected by the allocator lock. Used bytes are the allocated prefixes of all chunks,
+// cleared per chunk when it is recycled. Reservations and refusals are cumulative.
+struct SnapshotPoolTotals {
+    unsigned long long used_bytes = 0, high_water_bytes = 0, reserved_bytes = 0, reservations = 0;
+    unsigned long long logged_refusals = 0;
+    std::array<unsigned long long, static_cast<unsigned>(SnapshotRefusal::count)> refusals{};
+
+    void note_reserved(std::uint64_t rounded, std::uint64_t recycled = 0)
+    {
+        used_bytes = used_bytes - recycled + rounded;
+        if (used_bytes > high_water_bytes) high_water_bytes = used_bytes;
+        reserved_bytes += rounded;
+        ++reservations;
+    }
+
+    bool note_refusal(SnapshotRefusal reason)
+    {
+        ++refusals[static_cast<unsigned>(reason)];
+        if (reason == SnapshotRefusal::invalid_size || logged_refusals == 8) return false;
+        ++logged_refusals;
+        return true;
+    }
+
+    void report(char* line, std::size_t size, std::size_t chunks) const
+    {
+        std::snprintf(line, size,
+                      "snapshot pool: used %llu bytes, high-water %llu bytes, chunks %zu, reserved %llu bytes in %llu reservations, "
+                      "refusals (invalid_size %llu, no_unused_capacity %llu, no_device %llu, create_failed %llu, map_failed %llu, bookkeeping_failed %llu)",
+                      used_bytes, high_water_bytes, chunks, reserved_bytes, reservations,
+                      refused(SnapshotRefusal::invalid_size), refused(SnapshotRefusal::no_unused_capacity),
+                      refused(SnapshotRefusal::no_device), refused(SnapshotRefusal::create_failed),
+                      refused(SnapshotRefusal::map_failed), refused(SnapshotRefusal::bookkeeping_failed));
+    }
+
+    unsigned long long refused(SnapshotRefusal reason) const
+    {
+        return refusals[static_cast<unsigned>(reason)];
+    }
+};
+
 // Caller holds the lock. A successful reservation owns previously unused bytes.
-inline UploadReservation reserve_upload_chunk(UploadRingChunk& chunk, std::uint64_t rounded)
+inline UploadReservation reserve_upload_chunk(UploadRingChunk& chunk, std::uint64_t rounded,
+                                              SnapshotPoolTotals* totals = nullptr)
 {
     if (chunk.used > chunk.capacity || rounded > chunk.capacity - chunk.used) return {};
     const auto start = chunk.used;
     chunk.used += rounded;
+    if (totals) totals->note_reserved(rounded);
     return {chunk.mapped + start, start, chunk.resource, chunk.generation};
 }
 
-// Called only after the unused tails and the capacity budget have been tried.
+// Called after unused tails have been tried.
 template <class Queues>
-UploadReservation reuse_upload_chunk(UploadRingChunk& chunk, unsigned index, std::uint64_t rounded, const Queues& queues)
+UploadReservation reuse_upload_chunk(UploadRingChunk& chunk, unsigned index, std::uint64_t rounded, const Queues& queues,
+                                     SnapshotPoolTotals* totals = nullptr)
 {
     if (rounded > chunk.capacity || chunk.recordings) return {};
     for (const auto& queue : queues)
         if (!queue.second.completed(index)) return {};
+    const auto recycled = chunk.used;
     chunk.used = 0;
     ++chunk.generation;
+    if (totals) totals->note_reserved(rounded, recycled);
     return reserve_upload_chunk(chunk, rounded);
+}
+
+// Prefer existing safe space before allocating another chunk. Caller holds the lock.
+template <class Chunks, class Queues>
+UploadReservation reserve_existing_upload_chunk(Chunks& chunks, unsigned base, std::uint64_t rounded,
+                                                const Queues& queues, unsigned& index,
+                                                SnapshotPoolTotals* totals = nullptr)
+{
+    for (index = 0; index < chunks.size(); ++index) {
+        auto reservation = reserve_upload_chunk(chunks[index], rounded, totals);
+        if (reservation.mapped) return reservation;
+    }
+    for (index = 0; index < chunks.size(); ++index) {
+        auto reservation = reuse_upload_chunk(chunks[index], base + index, rounded, queues, totals);
+        if (reservation.mapped) return reservation;
+    }
+    return {};
 }

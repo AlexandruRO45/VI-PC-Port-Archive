@@ -29,8 +29,10 @@ impl Upload {
         if data.is_null() {
             return Err(E_POINTER.into());
         }
+        // Word 0 is the slot count, 0 for the identity map: a translation
+        // reads slot 0 for an index past it rather than past the buffer.
         // SAFETY: `data` is the mapped upload buffer, at least 4 bytes; the CPU only writes it.
-        unsafe { data.cast::<u32>().write_volatile(u32::from(count != 0)) };
+        unsafe { data.cast::<u32>().write_volatile(count) };
         Ok(Self::Native { native, address: data.addr() })
     }
 
@@ -95,7 +97,7 @@ pub(crate) struct Refresh {
 
 impl Arena {
     pub(crate) fn check_index_capacity(&self) -> Result<()> {
-        if self.tables.lock().unwrap_or_else(|e| e.into_inner()).direct.exhausted {
+        if self.tables().direct.exhausted {
             return Err(E_OUTOFMEMORY.into());
         }
         Ok(())
@@ -111,7 +113,7 @@ impl Arena {
     /// finds the view: its resident slot when the arena keeps an index map
     /// (`None` if it has none), the index itself otherwise, as `tb_heap_index`.
     pub(crate) fn resident_slot(&self, logical: u32) -> Option<u32> {
-        let tables = self.tables.lock().unwrap_or_else(|e| e.into_inner());
+        let tables = self.tables();
         match tables.direct.resident.as_ref() {
             Some(resident) => resident.slots.get(logical as usize).copied().filter(|&slot| slot != u32::MAX),
             None => Some(logical),
@@ -125,7 +127,7 @@ impl Arena {
         }
         let mut retired = RetiredViews::default();
         {
-            let mut tables = self.tables.lock().unwrap_or_else(|e| e.into_inner());
+            let mut tables = self.tables_mut();
             let Some(resident) = tables.direct.resident.as_mut() else {
                 return refresh;
             };
@@ -291,6 +293,36 @@ impl Direct {
         }
     }
 
+    /// Copy a written range into its resident slots without changing the map:
+    /// only where every index already has a slot and none is a followed copy
+    /// (`Resident::copy` would change the map for those). `false` leaves the
+    /// work to `publish_resident` under the write lock.
+    pub(super) fn copy_present(&self, arena: &Arena, range: Range<u32>, retired: &mut RetiredViews) -> bool {
+        let Some(resident) = &self.resident else {
+            return false;
+        };
+        if resident.missing_in(range.clone()) != 0 || range.clone().any(|i| resident.is_copy(i)) {
+            return false;
+        }
+        let mut run: Option<(u32, u32)> = None;
+        for i in range.clone() {
+            let slot = resident.slots[i as usize];
+            match run {
+                Some((first, physical)) if slot == physical + (i - first) => {}
+                previous => {
+                    if let Some((first, physical)) = previous {
+                        arena.copy(first, physical, i - first, retired);
+                    }
+                    run = Some((i, slot));
+                }
+            }
+        }
+        if let Some((first, physical)) = run {
+            arena.copy(first, physical, range.end - first, retired);
+        }
+        true
+    }
+
     pub(super) fn record_written(&mut self, mut range: Range<u32>) {
         if let Some((&lo, &hi)) = self.written.range(..=range.start).next_back() {
             if range.end <= hi {
@@ -336,7 +368,7 @@ pub(crate) unsafe fn index_map(owner: &IUnknown, arena: Option<&Arena>) -> Resul
     };
     let mut retired = RetiredViews::default();
     let result = (|| -> Result<ID3D12Resource> {
-        let mut tables = arena.tables.lock().unwrap_or_else(|e| e.into_inner());
+        let mut tables = arena.tables_mut();
         if tables.direct.exhausted {
             return Err(E_OUTOFMEMORY.into());
         }

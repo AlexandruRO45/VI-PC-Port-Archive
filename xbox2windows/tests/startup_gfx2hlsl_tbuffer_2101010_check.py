@@ -82,7 +82,7 @@ def run_components(lines, word):
     for line in lines:
         m = re.fullmatch(r'v(\d+) = (.*);', line.strip())
         if m:
-            out[int(m.group(1))] = eval(m.group(2), {'U': lambda x: x, 'ldu': lambda *_: 0}, {'w': word})
+            out[int(m.group(1))] = eval(re.sub(r'\b(\d+\.\d+)f\b', r'\1', m.group(2)), {'U': lambda x: x, 'ldu': lambda *_: 0}, {'w': word})
     return out
 
 

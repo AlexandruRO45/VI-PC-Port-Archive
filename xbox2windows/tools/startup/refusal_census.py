@@ -53,6 +53,8 @@ WEIGHT_LINES = (
     (re.compile(r"not drawn key " + KEY + r": (\d+)"), 2),
 )
 NORMALIZE = (
+    # Keep the slot 57 refusal class stable when the translator adds proof details.
+    (re.compile(r"^(slot 57 mesh: .+?) \(proof stage [^()]+\)$"), r"\1"),
     (re.compile(r"\b(?:s|v|ttmp)(?:\d+|\[\d+:\d+\])"), "R"),
     (re.compile(r"\b(?:vcc_hi|vcc_lo|vcc|exec_lo|exec_hi|exec|m0)\b"), "R"),
     (re.compile(r"0x[0-9a-fA-F]+"), "H"),

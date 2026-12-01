@@ -1,0 +1,4 @@
+add_executable(unique_recording_holds_check tests/unique_recording_holds_check.cpp)
+target_include_directories(unique_recording_holds_check PRIVATE src)
+target_compile_features(unique_recording_holds_check PRIVATE cxx_std_17)
+add_test(NAME unique_recording_holds COMMAND unique_recording_holds_check)

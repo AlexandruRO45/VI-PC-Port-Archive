@@ -4,6 +4,7 @@
 #include <array>
 #include <optional>
 #include <stdexcept>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -14,7 +15,9 @@ enum class GpuStage;
 struct GuestShaderStage;
 class UnsupportedComputeShader : public std::runtime_error {
   public:
-    using std::runtime_error::runtime_error;
+    explicit UnsupportedComputeShader(const std::string& message, const char* code = nullptr)
+        : std::runtime_error(message), code(code) {}
+    const char* code;
 };
 enum class ComputeViewKind {
     buffer_srv,
@@ -74,6 +77,8 @@ inline bool compute_buffer_uav(ComputeViewKind kind) {
            kind == ComputeViewKind::half_buffer_uav || kind == ComputeViewKind::packed_d16_x_uav ||
            kind == ComputeViewKind::indexed_atomic_uav;
 }
+// The widths of a typed buffer view (`srv/uav <i> typed`) in bytes: one to four 32-bit components.
+inline bool typed_dword_view_bytes(unsigned bytes) { return bytes && bytes <= 16 && bytes % 4 == 0; }
 struct IndexedAtomicView {
     unsigned stride = 0, count = 0; // Bytes per guest index and number of valid indices.
 };
@@ -134,9 +139,27 @@ struct GraphicsLinkage {
 struct MeshHeapRead {
     unsigned root_parameter, dword, mask; // R32_UINT SRV at (root constant & mask).
 };
+// Formatted mesh reads of heap buffers chosen by GPU data, checked through view tokens (MeshStageLayout::heap_tokens).
+// The title keeps a 32-byte view token at the descriptor address of a registered view: word 0 heap_token_magic,
+// word 1 the view id. Per read the shader loads those words from token_srv at the guest byte address, looks up the
+// view kind of the id in kinds_srv (one uint per view id) and reads ResourceDescriptorHeap[base + id] when the magic
+// matches, id < count and the kind has the heap_token_r32_uint_buffer bit; otherwise it reads the null slot and the first lane
+// of the wave adds one to the uint at byte 0 of miss_uav. base, count and null are words 0-2 of cbuffer b1.
+inline constexpr unsigned heap_token_magic = 0x56573258u;
+inline constexpr unsigned heap_token_r32_uint_buffer = 16;
+struct MeshHeapTokens {
+    unsigned token_srv, kinds_srv, miss_uav, reads;
+};
 struct NativeComputeShader {
     std::vector<PixelHeapSpan> pixel_heap_spans;
     std::vector<MeshHeapRead> mesh_heap_reads;
+    bool mesh_texture_heap_slot_map = false;
+    bool pixel_texture_heap_slot_map = false;
+    bool pixel_quad_coverage_branch = false;
+    std::vector<unsigned> pixel_descriptor_word_tables;
+    // Pair of guest root parameter and byte offset of a numerically read image descriptor.
+    std::vector<std::pair<unsigned, unsigned>> pixel_descriptor_records;
+    std::optional<MeshHeapTokens> mesh_heap_tokens;
     std::vector<GraphicsLinkage> inputs, outputs;
     std::vector<ComputeConstants> constants;
     // Additional b0 words, after root constants, read from these bound SRVs.
@@ -206,7 +229,9 @@ DirectGraphicsPair translate_reflected_graphics(GuestShaderStage &vs, GuestShade
                                                 const D3D12_ROOT_SIGNATURE_DESC1 &layout);
 std::string native_rectangle_geometry(const std::vector<GraphicsLinkage>& vertex_outputs,
                                       const std::vector<GraphicsLinkage>& pixel_inputs);
-NativeComputeShader translate_graphics_container(const std::string &bytes, bool pixel);
+NativeComputeShader translate_graphics_container(const std::string &bytes, bool pixel,
+                                                 const D3D12_ROOT_SIGNATURE_DESC1 *root = nullptr,
+                                                 bool quad_coverage_branch = false);
 struct MeshRootInput {
     unsigned sgpr, root_parameter, constant_count; // Zero words denotes a table unless root_address is set.
     bool root_address{};
@@ -222,12 +247,17 @@ struct MeshStageLayout {
     std::vector<MeshRootInput> root_inputs{};
     std::optional<unsigned> resource_heap_sgpr{};
     bool validate_uint_heap_reads{};
+    // With validate_uint_heap_reads: a heap descriptor at a GPU-computed byte offset (a proven multiple of 32) is
+    // read through its view token (MeshHeapTokens); the runtime then provides the token views and cbuffer b1.
+    bool heap_tokens{};
     bool packed_parameters{};
+    bool texture_heap_slot_map{};
 };
 NativeComputeShader translate_mesh_pixel_program(std::string_view code, unsigned enable, unsigned address,
                                                  unsigned wave_size, const D3D12_ROOT_SIGNATURE_DESC1 *root = nullptr);
 NativeComputeShader translate_mesh_program(const std::string &code, const MeshStageLayout &layout);
 NativeComputeShader translate_mesh_program(const std::string &code, const MeshStageLayout &layout,
                                            const D3D12_ROOT_SIGNATURE_DESC1 &root);
-NativeComputeShader translate_mesh_container(const std::string &container, bool validate_uint_heap_reads = false);
+NativeComputeShader translate_mesh_container(const std::string &container, bool validate_uint_heap_reads = false,
+                                              bool texture_heap_slot_map = false);
 } // namespace x2w

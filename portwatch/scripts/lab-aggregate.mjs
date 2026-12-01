@@ -1,20 +1,34 @@
-// PortWatch Lab scoring run (.github/workflows/lab.yml, every hour at :47).
+// PortWatch Lab scoring run (.github/workflows/lab.yml, every 15 minutes).
 //  1. Downloads the last 30 days of reports from the Lab API (functions/api/lab, admin token).
 //  2. Runs the engine (assets/js/lab-engine.js) over all of them.
-//  3. Writes data/community.json, which the Lab pages read. TRIAL ONLY: nothing here touches
-//     data/tracker.json or the site's progress bar (owner's call, 2026-11-29).
-//  4. Sends each tester's new reliability, accuracy bonuses and flags back to the API, which updates
-//     points and levels and queues their Fluxer roles.
+//  3. Writes data/community.json, which the site reads (the main bar, the race and the Lab page).
+//  4. Sends each tester's new reliability back to the API (it weights their reports in the next run; since
+//     2026-12-01 it pays no bonus and gates no level), which updates levels and queues their Fluxer roles.
+//     Reports are no longer flagged (owner, 2026-12-01); the first call asks the API to lift any flag still
+//     standing, with its points.
 //  5. Posts score changes to #results and anything odd (a burst of new accounts, a big jump) to #owner-desk.
-// Usage: LAB_ADMIN_TOKEN=… node scripts/lab-aggregate.mjs [--dry-run]
+// Steps 1-3 take seconds; step 4 takes about 15 minutes (it relevels every tester, ~1,300 on 2026-12-01). Run
+// in one go, the scores waited for it before they could be committed, so the workflow runs two parts
+// (2026-12-01, after the owner saw cards up to 2.5 hours old):
+//   --publish            steps 1-3 and 5, and saves step 4's input to lab-users.json; the workflow then
+//                        commits and deploys the scores. --hourly also posts the "burst of new accounts"
+//                        warnings, which would otherwise repeat every 15 minutes.
+//   --levels             step 4 from lab-users.json (a separate job, once an hour).
+//   (no flag)            everything in one go, as before.
+// Usage: LAB_ADMIN_TOKEN=… node scripts/lab-aggregate.mjs [--publish [--hourly] | --levels] [--dry-run]
 import { readFile, writeFile } from 'node:fs/promises';
 import { scoreBuilds } from '../assets/js/lab-engine.js';
 import { scoreEffort } from '../assets/js/scoring.js';
 
 const LAB = (process.env.LAB_API || 'https://portwatch-vi.xyz/api/lab').replace(/\/$/, '');
 const TOKEN = process.env.LAB_ADMIN_TOKEN;
-const DRY = process.argv.includes('--dry-run');
+const args = process.argv.slice(2);
+const DRY = args.includes('--dry-run');
+const PUBLISH = args.includes('--publish');
+const LEVELS = args.includes('--levels');
+const HOURLY = !PUBLISH || args.includes('--hourly');
 const OUT = new URL('../data/community.json', import.meta.url);
+const USERS = new URL('../lab-users.json', import.meta.url); // git-ignored; handed to the levels job as an artifact
 if (!TOKEN) { console.log('No LAB_ADMIN_TOKEN: the Lab isn\'t set up yet, nothing to do.'); process.exit(0); }
 
 async function lab(path, init = {}) {
@@ -28,6 +42,23 @@ async function post(url, content) {
   for (let i = 0; i < content.length; i += 1900) {
     await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ content: content.slice(i, i + 1900), allowed_mentions: { parse: [] } }) }).catch((e) => console.log('webhook failed', e.message));
   }
+}
+
+// 4. Reliability and levels back to the Lab, 40 testers per call, then drain the Fluxer role queue.
+async function sendLevels(users) {
+  const entries = Object.entries(users);
+  if (DRY) { console.log(`Would send levels for ${entries.length} testers.`); return; }
+  for (let i = 0; i < entries.length; i += 40) {
+    const r = await lab('/admin/apply', { method: 'POST', body: JSON.stringify({ users: Object.fromEntries(entries.slice(i, i + 40)), liftAll: i === 0 }) });
+    if (r.lifted) console.log(`Lifted ${r.lifted} old flags and gave their points back.`);
+  }
+  for (let i = 0; i < 20; i++) { const r = await lab('/admin/roles', { method: 'POST', body: '{}' }); if (!r.done || r.waiting) break; }
+  console.log(`Sent levels for ${entries.length} testers.`);
+}
+
+if (LEVELS) {
+  await sendLevels(JSON.parse(await readFile(USERS, 'utf8')));
+  process.exit(0);
 }
 
 // 1. Export, page by page.
@@ -48,7 +79,7 @@ const efforts = Object.fromEntries((tracker.efforts || []).map((e) => [e.id, e])
 // fps is put on, which the Lab page shows.
 const out = {
   updated: new Date().toISOString(),
-  note: 'Trial scores from PortWatch Lab reports. They are not used by the site\'s progress bar.',
+  note: 'Scores from PortWatch Lab reports. Since 2026-11-30 they are the site\'s main progress bar and race.',
   reference: result.model?.reference || null,
   totals: { testers: Object.keys(result.users).length, reports: result.model?.reportsUsed ?? 0 },
   builds: {},
@@ -66,7 +97,8 @@ for (const b of builds) {
   };
 }
 
-// 3. What changed, for #results and #owner-desk.
+// 3. What changed, for #results and #owner-desk. A burst stays true run after run, so its warning goes out
+// with the hourly run only; a big jump is news at once.
 const lines = [], flags = [];
 for (const [id, b] of Object.entries(out.builds)) {
   const before = previous.builds?.[id]?.lab?.score;
@@ -75,22 +107,20 @@ for (const [id, b] of Object.entries(out.builds)) {
   if (before == null) lines.push(`🆕 **${b.name}**: first trial score, **${now}%** from ${b.testers} testers`);
   else if (Math.abs(now - before) >= 1) lines.push(`${now > before ? '📈' : '📉'} **${b.name}**: ${before}% → **${now}%** (${b.testers} testers)`);
   if (before != null && Math.abs(now - before) >= 10) flags.push(`⚠️ **${b.name}** moved ${Math.round((now - before) * 10) / 10} points in one run. Check #evidence and recent reports; \`!hold ${id}\` freezes it.`);
-  if (b.burst) flags.push(`⚠️ **${b.name}**: many of its reports come from accounts a few days old. That's what a brigade looks like. Their reports already count less; \`!hold ${id}\` freezes the score while you look.`);
+  if (b.burst && HOURLY) flags.push(`⚠️ **${b.name}**: many of its reports come from accounts a few days old. That's what a brigade looks like. Their reports already count less; \`!hold ${id}\` freezes the score while you look.`);
 }
 
 if (DRY) { console.log(JSON.stringify(out, null, 2)); process.exit(0); }
-// Only a real change is written. A new timestamp alone would mean a commit and a site deploy every hour
+// Only a real change is written. A new timestamp alone would mean a commit and a site deploy every run
 // with nothing to show.
 const same = JSON.stringify({ ...out, updated: null }) === JSON.stringify({ ...previous, updated: null });
 if (same) console.log('Scores unchanged: community.json left as it is.');
 else await writeFile(OUT, `${JSON.stringify(out, null, 2)}\n`);
 
-// 4. Reliability, bonuses and flags back to the Lab, 40 testers per call.
-const entries = Object.entries(result.users);
-for (let i = 0; i < entries.length; i += 40) await lab('/admin/apply', { method: 'POST', body: JSON.stringify({ users: Object.fromEntries(entries.slice(i, i + 40)) }) });
-for (let i = 0; i < 20; i++) { const r = await lab('/admin/roles', { method: 'POST', body: '{}' }); if (!r.done || r.waiting) break; }
+if (PUBLISH) await writeFile(USERS, JSON.stringify(result.users));
+else await sendLevels(result.users);
 
 // 5. Tell the server.
-if (lines.length) await post(process.env.LAB_WEBHOOK_RESULTS, ['**Lab scoring run** (trial scores, not PortWatch\'s main bar)', ...lines].join('\n'));
+if (lines.length) await post(process.env.LAB_WEBHOOK_RESULTS, ['**Lab scoring run**', ...lines].join('\n'));
 if (flags.length) await post(process.env.LAB_WEBHOOK_STAFF, flags.join('\n'));
 console.log(`Wrote ${Object.keys(out.builds).length} builds; ${lines.length} changes, ${flags.length} flags.`);

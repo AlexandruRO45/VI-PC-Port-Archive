@@ -35,6 +35,9 @@ pub(in super::super) struct ImportedHeap {
     pub(super) _pin: ImportPin,
     // The host memory the heap was imported from (or mirrors).
     memory: u64,
+    // The pages the GPU reads stay mapped while the heap lives: a host copy of
+    // them (see `shadowed`), or title pages under an xmem hold.
+    held: bool,
 }
 
 impl ImportedHeap {
@@ -43,10 +46,15 @@ impl ImportedHeap {
         pin: ImportPin,
         backing: super::backing::Backing,
     ) -> windows::core::Result<Self> {
+        let held = backing.hold.is_some();
         if let Some(guard) = BackingGuard::new(None, backing.hold) {
             attach_heap_guard(&native, &guard)?;
         }
-        Ok(Self { native, piece_heaps: Vec::new(), _pin: pin, memory: backing.address })
+        Ok(Self { native, piece_heaps: Vec::new(), _pin: pin, memory: backing.address, held })
+    }
+
+    pub(in super::super) fn pages_held(&self) -> bool {
+        self.held
     }
 
     pub(super) fn shadowed(
@@ -58,7 +66,7 @@ impl ImportedHeap {
         if let Some(guard) = BackingGuard::new(Some(shadow), backing.hold) {
             attach_heap_guard(&native, &guard)?;
         }
-        Ok(Self { native, piece_heaps: Vec::new(), _pin: pin, memory: backing.address })
+        Ok(Self { native, piece_heaps: Vec::new(), _pin: pin, memory: backing.address, held: true })
     }
 
     pub(super) fn scattered(
@@ -66,7 +74,14 @@ impl ImportedHeap {
         piece_heaps: Vec<Arc<super::pages::PieceHeap>>,
         pin: ImportPin,
     ) -> Self {
-        Self { native, piece_heaps, _pin: pin, memory: 0 }
+        Self {
+            native,
+            piece_heaps,
+            _pin: pin,
+            memory: 0,
+            // Its pieces are opened under the buffer's xmem hold.
+            held: true,
+        }
     }
 
     /// Whether a later import of the same guest pages, now backed by
@@ -357,8 +372,9 @@ pub(super) fn import_with_commit(
                     offset.checked_add(bytes)?.checked_next_multiple_of(65536)
                 });
             if let Some(size) = size
-                && commit_guest_pages(base, size)
-                && let Ok(import) = import_buffer_with_heap(device, address, desc, state, source)
+                && let Some(import) = retry_with_committed_pages(base, size, || {
+                    import_buffer_with_heap(device, address, desc, state, source)
+                })
             {
                 static COMMITTED: std::sync::Once = std::sync::Once::new();
                 crate::diagnostics::log_once(&COMMITTED, || {
@@ -369,6 +385,33 @@ pub(super) fn import_with_commit(
                 return Ok(import);
             }
             Err(error)
+        }
+    }
+}
+
+// Commit the guest pages this import needs and retry once. A failed retry
+// leaves those pages committed, as before. `None` means nothing there was
+// reserved, or the retry failed; either way the caller keeps the original
+// error.
+fn retry_with_committed_pages<T>(
+    base: u64,
+    bytes: u64,
+    mut import: impl FnMut() -> windows::core::Result<T>,
+) -> Option<T> {
+    // Hold the title's hang watchdog across the commit-and-retry block: a
+    // native import over committed guest pages can outlast it. The initial
+    // import attempt never pauses the title.
+    let _pause = crate::title_watchdog::pause();
+    let commit = GuestCommit::commit(base, bytes)?;
+    match import() {
+        Ok(import) => Some(import),
+        Err(_) => {
+            let committed = commit.bytes();
+            static FAILED: std::sync::Once = std::sync::Once::new();
+            crate::diagnostics::log_once(&FAILED, || {
+                format!("buffer import failed after committing {committed} guest page bytes; kept them committed")
+            });
+            None
         }
     }
 }
@@ -457,3 +500,7 @@ impl ImportedHeap {
         Ok((alias, first))
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/device/heap_import.rs"]
+mod tests;

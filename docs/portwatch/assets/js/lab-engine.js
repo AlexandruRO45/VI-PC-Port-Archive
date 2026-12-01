@@ -29,12 +29,17 @@
 //  6. Truth discovery: testers whose reports keep landing far from what others see lose weight, which
 //     moves the averages, which updates the weights again. Six rounds settle it. Hidden frame generation or a
 //     lower upscaling preset shows up here: it makes a card look 1.5 to 3 times faster than every other card like it.
+//     This weight is all it does. Since 2026-12-01 landing close to the rest earns no points and no level: the
+//     public Stats view shows every build's median, so paying for agreement paid for copying it (a tester's
+//     point, the owner agreed). Points come from testing, and a frame-time log, checked by the Lab API from its
+//     frames, is what earns more.
 //  7. "How far it gets" is the furthest ladder step several independent testers confirm, with evidence
 //     needed from "In the world" on.
 //  8. A number is published only once enough independent weight is behind it.
 //
-// The method is public (the repo is), so none of this relies on secrecy: it relies on evidence, on trust
-// that has to be earned with reports that hold up, and on statistics that a minority can't move.
+// The method is public (the repo is), and so are each build's medians (the Stats view), so none of this relies on
+// secrecy, and nothing pays for landing near them: it relies on evidence the Lab checks itself, and on statistics
+// that a minority can't move.
 
 import { GPUS, CPUS, findGpu, findCpu } from './lab-hardware.js';
 import { scoreEffort } from './scoring.js';
@@ -271,7 +276,7 @@ function prepare(reports, users, now, cfg) {
       w0: (u.untrusted ? 0 : 1) * tenure * cfg.evidenceWeight[ev] * 0.5 ** (age / cfg.halfLifeDays) * (inWorld && minutes < 5 ? 0.5 : 1),
       ev, newAccount: days < cfg.burst.newDays,
       reached: ladderIdx(r.reached), inWorld,
-      card: gpu?.name || null, vendor: gpu?.vendor || null,
+      card: gpu?.name || null, vendor: gpu?.vendor || null, os: osFamily(r.rig?.os),
       y: fps && gpu && cpu ? Math.log(fps) : null,
       lg: gpu ? Math.log(gpu.index / ref.gpu) : 0, lc: cpu ? Math.log(cpu.index / ref.cpu) : 0,
       render: inWorld ? reportRender(r) : null,
@@ -491,10 +496,17 @@ export function scoreBuilds({ reports, users = {}, now = Date.now(), config = {}
       }
     }
     const people = new Set(xs.map((x) => x.user)).size;
-    const byVendor = {};
+    // The frame rate on each graphics-card brand and each system (Windows, Linux), put on the reference PC, for
+    // the brand and system labels (labGpus, labSystems).
+    const groupFps = (rows) => ({ reports: rows.length, fps: Math.round(Math.exp(weightedMedian(rows.map((x) => [beta + (x.z.perf || 0) * state.sigma.perf, wOf(x)]))) * 10) / 10 });
+    const byVendor = {}, byOs = {};
     for (const v of ['NVIDIA', 'AMD', 'Intel']) {
       const vs = perfRows.filter((x) => x.vendor === v);
-      if (vs.length >= 3) byVendor[v] = { reports: vs.length, fps: Math.round(Math.exp(weightedMedian(vs.map((x) => [beta + (x.z.perf || 0) * state.sigma.perf, wOf(x)]))) * 10) / 10 };
+      if (vs.length >= 3) byVendor[v] = groupFps(vs);
+    }
+    for (const o of LAB_SYSTEM_NAMES) {
+      const os = perfRows.filter((x) => x.os === o);
+      if (os.length >= 3) byOs[o] = groupFps(os);
     }
     // Crashes per hour, pooled over all play time (most sessions have no crash, so a median would say 0).
     // Reports whose fps was far off count less here too.
@@ -526,22 +538,27 @@ export function scoreBuilds({ reports, users = {}, now = Date.now(), config = {}
         return [f.key, tw ? Math.round((rated.reduce((s, x) => s + wOf(x) * clamp(+x.r.features[f.key], 0, 1), 0) / tw) * 100) / 100 : null];
       })),
       byVendor,
+      byOs,
       // Many reports from accounts a few days old is how a brigade looks. The owner gets a flag; nothing is hidden.
       burst: xs.length >= cfg.burst.minReports && xs.filter((x) => x.newAccount).length / xs.length >= Math.max(cfg.burst.share, cfg.burst.vsAll * allNewShare),
     };
   }
 
+  // Per tester: reliability, which only weights their reports in the next run's scores. No report loses its
+  // points for standing out (owner, 2026-12-01: "I don't want people who submit genuine tests to get them
+  // removed"): until then the run flagged reports far from the rest and took their points, and about a third of
+  // reports that reached the game world were flagged, most of them honest (AMD cards with RT on, 8 GB cards out of
+  // video memory). And none gains points for fitting in: until later that day, reports close to the rest earned
+  // +POINTS.accurate, which rewarded copying the public medians (step 6). A wild report just counts for less.
   const outUsers = {};
   for (const x of rows) {
-    const u = outUsers[x.user] || (outUsers[x.user] = { reliability: Math.round(state.rel(x.user) * 1000) / 1000, reports: 0, accurate: [], flagged: [] });
+    const u = outUsers[x.user] || (outUsers[x.user] = { reliability: Math.round(state.rel(x.user) * 1000) / 1000, reports: 0 });
     u.reports += 1;
-    const zs = Object.values(x.z);
-    if (builds[x.build].testers >= 8 && zs.length && zs.every((z) => Math.abs(z) < 1.5)) u.accurate.push(x.r.id);
-    if (zs.some((z) => Math.abs(z) > 4)) u.flagged.push(x.r.id);
   }
 
-  // Each build's published result is its better mode (by trial score; RT on wins a tie), labelled with
-  // which one it is, plus a short summary of both.
+  // Each build's published result is its better mode (by score; RT on wins a tie), labelled with which one
+  // it is, plus both modes in full (less the feature ratings), so the homepage's RT filter can show either.
+  // score, fps and render stay at the top of each mode for anything that read the earlier short summary.
   const byBase = {};
   for (const [key, res] of Object.entries(builds)) {
     const [base, mode] = key.split('~');
@@ -554,7 +571,7 @@ export function scoreBuilds({ reports, users = {}, now = Date.now(), config = {}
       ...modes[pick],
       rt: pick,
       testers: new Set(rows.filter((x) => x.r.base === base).map((x) => x.user)).size,
-      modes: Object.fromEntries(Object.entries(modes).map(([m, res]) => [m, { score: res.lab.score, testers: res.testers, fps: res.gta.fps ?? null, render: res.gta.render ?? null }])),
+      modes: Object.fromEntries(Object.entries(modes).map(([m, { features, ...res }]) => [m, { score: res.lab.score, fps: res.gta.fps ?? null, render: res.gta.render ?? null, ...res }])),
     };
   }
   return {
@@ -571,23 +588,211 @@ export function scoreBuilds({ reports, users = {}, now = Date.now(), config = {}
 
 // ---------- 6. Points and levels ----------
 
-export const POINTS = { report: 10, screenshot: 10, log: 25, pioneer: 5, accurate: 10 };
-// What each Fluxer role needs. Levels need reliability as well as points, so a pile of made-up reports
-// earns points but never the perks. A level is lost again if reliability drops below its bar.
+// A plain report's points depend on how many testers the build already has in the ray-tracing mode tested
+// (owner, 2026-12-01: the most for new builds, progressively less for builds tested enough). See testerPoints.
+// Evidence bonuses are the same on every build. `report` and `needsTesters` are the pre-2026-12-01 pair, kept
+// adding up to newBuild for pages cached from before (app.js and lab-app.js used to add them up). `accurate` was the
+// bonus for a report close to everyone else's, no longer paid since 2026-12-01 (step 6 at the top); bonuses already
+// paid were kept.
+export const POINTS = { newBuild: 20, floor: 2, screenshot: 10, log: 25, accurate: 10, report: 10, needsTesters: 10 };
+
+// Testers in one ray-tracing mode at which a build counts as tested enough. A 2026-12-01 simulation of this
+// engine, with fps spreads calibrated to the live builds' ranges, found that once every part is measured a
+// typical Playable build's score is within about ±6-8 points (95%) at 25 to 50 testers, ±4 at 100, ±3 at 200
+// and ±2 at 500 (the 2026-11-30 estimate of ±2.6 at 100 left out fidelity's and memory's spread and was too
+// hopeful). At 25 testers most modes weren't complete yet: memory was missing about 80% of the time and frame
+// rate about 30%, and a missing part counts as 0, so those scores showed about 15 points too low. Hence
+// modeCounts: with every part measured as well, typical builds joined the bar at about 40 testers (1 in 10 at
+// 65 or more), with no average error. Past 100 testers, each report adds little.
+export const LAB_ENOUGH_TESTERS = 100;
+// A plain report's points for a mode that already has `testers` testers: POINTS.newBuild while the build is
+// short of LAB_MIN_TESTERS (it isn't on the bar yet), then halving each time its testers double, never under
+// POINTS.floor: 20 under 25, 10 at 50, 5 at 100, 3 at 200, 2 from about 250. A mode with 25 testers that is
+// off the bar only for a missing part (modeCounts) pays on this same curve.
+export function testerPoints(testers) {
+  const n = Math.max(0, Number(testers) || 0);
+  if (n < LAB_MIN_TESTERS) return POINTS.newBuild;
+  return Math.max(POINTS.floor, Math.round((POINTS.newBuild * LAB_MIN_TESTERS) / n));
+}
+
+// Known issues staff have confirmed with a build's team, shown as a yellow note on its cards (homepage race,
+// Lab page), in the report form and in its Stats view. `mode`: the RT mode the issue is about ('on', 'off'),
+// or null for the whole build. Scores are untouched. Remove an entry once the team says it's fixed.
+export const LAB_NOTICES = {
+  // Owner, 2026-12-01, after talking to the Whiplash team.
+  'whiplash-nvidia': {
+    mode: 'off',
+    text: {
+      en: 'Known issue: the Whiplash team says this build has problems with ray tracing off. Its RT-off numbers may not show how it really runs, so test with RT on if you can.',
+      es: 'Problema conocido: el equipo de Whiplash dice que esta versión tiene fallos con el trazado de rayos desactivado. Sus cifras con RT desactivado pueden no reflejar cómo funciona de verdad; si puedes, pruébala con RT activado.',
+      'pt-BR': 'Problema conhecido: a equipe do Whiplash diz que esta versão tem problemas com o ray tracing desligado. Os números com RT desligado podem não mostrar como ela roda de verdade; se puder, teste com RT ligado.',
+    },
+  },
+};
+export const labNotice = (id, lang = 'en') => {
+  const n = LAB_NOTICES[id];
+  return n ? { mode: n.mode ?? null, text: n.text[lang] || n.text.en } : null;
+};
+
+// Builds that run on one system only, whatever the reports say (a stray Windows report on one is a mix-up), labelled
+// with that system alone. Owner, 2026-12-01: VIctory-xmem runs on Linux with an AMD card only (patched RADV).
+// VKtory (vktory6/VKtory) is the same: Linux, AMD RDNA2 or newer on RADV, by its README.
+export const LAB_PLATFORMS = { 'victory-xmem': 'Linux', vktory: 'Linux' };
+// The systems the labels name. A PC's "System" in the Lab's form is Windows 11, Windows 10, Linux or Other.
+export const LAB_SYSTEM_NAMES = ['Windows', 'Linux'];
+export const osFamily = (os) => (/^windows/i.test(os || '') ? 'Windows' : /^linux/i.test(os || '') ? 'Linux' : null);
+// The marks are drawn for PortWatch, not copied from any logo artwork. Linux: the penguin's body takes the label's
+// text colour (its belly and eyes are cut out), beak and feet are amber. Windows: a window's four panes.
+const SYSTEM_MARKS = {
+  Linux: '<svg class="plat-ic" viewBox="0 0 16 16" aria-hidden="true" focusable="false">'
+    + '<path fill="currentColor" fill-rule="evenodd" d="M8 1.3c-2.5 0-4.3 2-4.3 4.6v1.6C2.6 8.8 2 10.4 2.3 12c.2 1.2 1.1 2.1 2.3 2.4h6.8c1.2-.3 2.1-1.2 2.3-2.4.3-1.6-.3-3.2-1.4-4.5V5.9C12.3 3.3 10.5 1.3 8 1.3ZM8 6.6c-1.6 0-2.9 1.9-2.9 4.1 0 1.6.9 2.9 2.9 2.9s2.9-1.3 2.9-2.9C10.9 8.5 9.6 6.6 8 6.6ZM6.5 3.9a.8.8 0 1 0 0 1.6.8.8 0 0 0 0-1.6ZM9.5 3.9a.8.8 0 1 0 0 1.6.8.8 0 0 0 0-1.6Z"/>'
+    + '<path fill="#f2b01e" d="M6.8 6.1h2.4L8 7.6ZM3.4 14.1c0-.6.8-.9 1.9-.9s1.9.4 1.9.9-.8.8-1.9.8-1.9-.2-1.9-.8ZM8.8 14.1c0-.6.8-.9 1.9-.9s1.9.4 1.9.9-.8.8-1.9.8-1.9-.2-1.9-.8Z"/>'
+    + '</svg>',
+  Windows: '<svg class="plat-ic" viewBox="0 0 16 16" aria-hidden="true" focusable="false">'
+    + '<path fill="currentColor" d="M2 2.4h5.4v5.4H2ZM8.6 2.4H14v5.4H8.6ZM2 8.6h5.4V14H2ZM8.6 8.6H14V14H8.6Z"/></svg>',
+};
+export const labSystemMark = (name) => SYSTEM_MARKS[name] || '';
+// Before 2026-12-01 the cards drew only LAB_PLATFORMS' label with these two. They stay so a browser that pairs an
+// older app.js with this file during a deploy still finds them.
+export const labPlatform = (id) => (LAB_PLATFORMS[id] ? LAB_PLATFORMS[id].toLowerCase() : null);
+export function labPlatformHtml(id, { cls = '', title = '' } = {}) {
+  const name = LAB_PLATFORMS[id];
+  if (!name) return '';
+  return `<span class="${cls} plat-${name.toLowerCase()}"${title ? ` title="${title.replaceAll('{name}', name)}"` : ''}>${SYSTEM_MARKS[name]}<span>${name}</span></span>`;
+}
+
+// The graphics-card brands and the systems a build runs on, worked out from testers' reports so nobody labels
+// builds by hand (owner, 2026-12-01). Names can't be trusted for it: VIctory-NVIDIA runs as well on AMD cards, and
+// nothing in ReVIctory's or vesper's name says NVIDIA cards get about 2 fps on them. Every scoring run (GitHub's
+// and tools/update-lab.ps1 on the owner's PC) publishes `byVendor` and `byOs` per RT mode: each brand or system
+// with 3+ reports that got into the game, and its frame rate put on the reference PC, so a weaker card doesn't
+// count against its brand. One is judged with RT off when it has LAB_GPU_MIN_REPORTS there (most testers play
+// with RT off), else with RT on, against the best one in that same mode: it `works` at LAB_GPU_SHARE of that
+// frame rate or more, and runs badly below it. Ones with fewer reports get no label.
+export const LAB_GPU_MIN_REPORTS = 5;
+export const LAB_GPU_SHARE = 0.5;
+export const LAB_GPU_BRANDS = ['AMD', 'NVIDIA', 'Intel'];
+function runsOnFrom(entry, key, names) {
+  const best = {}, rows = {};
+  for (const m of ['off', 'on']) {
+    const src = entry?.rt === m ? entry : entry?.modes?.[m];
+    rows[m] = Object.fromEntries(Object.entries(src?.[key] || {})
+      .filter(([n, x]) => names.includes(n) && x?.reports >= LAB_GPU_MIN_REPORTS && Number.isFinite(x.fps)));
+    for (const [n, x] of Object.entries(rows[m])) if (!best[m] || x.fps > best[m].fps) best[m] = { name: n, fps: x.fps };
+  }
+  const cards = [];
+  for (const n of names) {
+    const mode = ['off', 'on'].find((m) => rows[m][n]);
+    if (!mode) continue;
+    const x = rows[mode][n];
+    cards.push({ name: n, mode, fps: x.fps, reports: x.reports, works: x.fps >= best[mode].fps * LAB_GPU_SHARE, best: best[mode] });
+  }
+  return cards.sort((a, b) => b.works - a.works || b.reports - a.reports);
+}
+// `cards`: one per brand with enough reports (`works` false where it runs badly); `few`: AMD and NVIDIA when they
+// have too few reports for a label.
+export function labGpus(entry) {
+  const cards = runsOnFrom(entry, 'byVendor', LAB_GPU_BRANDS);
+  return { cards, few: ['AMD', 'NVIDIA'].filter((n) => !cards.some((c) => c.name === n)) };
+}
+// The same for Windows and Linux (`byOs`, from 2026-12-01's scoring runs on). A build in LAB_PLATFORMS shows its
+// one system (`only`), whatever the reports say. Every other build is a Windows build until its reports say
+// otherwise (owner, 2026-12-01): without LAB_GPU_MIN_REPORTS Windows reports it gets an `assumed` Windows label,
+// so the race's Windows filter shows it. Only a measured Windows label that runs badly takes it off that filter.
+export function labSystems(entry, id) {
+  const only = LAB_PLATFORMS[id];
+  if (only) return { cards: [{ name: only, only: true, works: true }], few: [] };
+  const cards = runsOnFrom(entry, 'byOs', LAB_SYSTEM_NAMES);
+  if (!cards.some((c) => c.name === 'Windows')) cards.unshift({ name: 'Windows', assumed: true, works: true });
+  return { cards, few: LAB_SYSTEM_NAMES.filter((n) => !cards.some((c) => c.name === n)) };
+}
+// Whether build `id` runs on `name` (a brand or a system) by those labels: the race's "Runs on" filter. Windows
+// takes in every build but the Linux-only ones and those shown to run badly on Windows (the `assumed` label).
+export const labRunsOn = (entry, id, name) => [...labGpus(entry).cards, ...labSystems(entry, id).cards].some((c) => c.name === name && c.works);
+
+// A build needs this many testers in one ray-tracing mode before that mode's score counts: on the site's main
+// bar, its avatars and the race's ranks (owner asked for a minimum, 2026-11-30). With fewer, one keen group or a
+// small brigade could put a build at the top of the site. Since 2026-12-01 every part of the score has to be
+// measured as well: see modeCounts.
+export const LAB_MIN_TESTERS = 25;
+// Testers in one ray-tracing mode of a community.json build entry, as the site counts them ('' or null: the
+// build's busiest mode). The main entry is the build's better-scoring mode (`rt`).
+export function modeTesters(entry, mode) {
+  if (!entry) return 0;
+  if (mode !== 'on' && mode !== 'off') return Math.max(modeTesters(entry, 'on'), modeTesters(entry, 'off'));
+  const m = entry.modes?.[mode];
+  return (entry.rt === mode ? m?.testers ?? entry.testers : m?.testers) || 0;
+}
+export const needsTesters = (entry, mode) => modeTesters(entry, mode) < LAB_MIN_TESTERS;
+
+// The three parts of a Playable mode's score after the ladder (labScore), and the community.json fields that
+// publish each. scoreBuilds publishes a part only once enough independent reports back it (`need` says how many
+// more); until then labScore counts it as 0, so the mode's score is too low, by about 15 points on a typical
+// build at 25 testers (2026-12-01 simulation, see LAB_ENOUGH_TESTERS).
+export const LAB_PARTS = ['perf', 'render', 'memory'];
+const PART_FIELDS = { perf: ['fps'], render: ['render'], memory: ['vramGb', 'ramGb'] };
+// Each part's mark where a page draws what a mode still lacks: a gauge, a picture, a memory stick. Line drawings
+// for a 24×24 viewBox in currentColor (the page wraps them in its own <svg>), drawn for PortWatch.
+export const LAB_PART_MARKS = {
+  perf: '<path d="M4 18a8 8 0 1 1 16 0"/><path d="m12 18 4.2-5.6"/><circle cx="12" cy="18" r="1.2"/>',
+  render: '<rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="m5.5 17 4.5-5 3.2 3.2 2.3-2.3 3 4.1"/><circle cx="16" cy="8.5" r="1.4"/>',
+  memory: '<rect x="2" y="6" width="20" height="10" rx="1.5"/><path d="M6.5 9.5v3M10.5 9.5v3M14.5 9.5v3M18.5 9.5v3M5 16v3M9 16v3M13 16v3M17 16v3"/>',
+};
+// One ray-tracing mode of a community.json build entry, in full. Runs before 2026-11-30 gave the other mode
+// only score, testers, fps and fidelity: read as Playable from its score, with memory unknown.
+function modeEntry(entry, mode) {
+  const m = entry?.modes?.[mode];
+  if (m?.lab) return m;
+  if (entry?.rt === mode && entry.lab) return entry;
+  return m ? { lab: { playable: m.score >= LADDER_SHARE }, gta: { fps: m.fps, render: m.render } } : null;
+}
+// The parts a mode's score still lacks, as [{ part, need, cards }]: `need` is how many more reports with that part
+// measured it needs (null if the file doesn't say), `cards` how many more graphics cards the frame rate needs.
+// None when the mode hasn't reached Playable: its score is the ladder alone, and already complete.
+export function modeMissing(entry, mode) {
+  const m = modeEntry(entry, mode);
+  if (!m?.lab?.playable) return [];
+  const has = (v) => v != null && v !== '' && Number.isFinite(+v);
+  return LAB_PARTS
+    .filter((k) => !(PART_FIELDS[k].some((f) => has(m.gta?.[f])) || m.need?.[k] === 0))
+    .map((part) => ({ part, need: +m.need?.[part] || null, cards: part === 'perf' ? +m.need?.cards || 0 : 0 }));
+}
+// Whether a mode counts: on the site's main bar, its avatars and the race's ranks. It needs LAB_MIN_TESTERS
+// testers and every part of its score measured (owner, 2026-12-01). The testers keep a small group from
+// brigading a build to the top; the parts keep a half-measured score, too low, off the bar. '' or null: either
+// mode counts.
+export function modeCounts(entry, mode) {
+  if (mode !== 'on' && mode !== 'off') return modeCounts(entry, 'on') || modeCounts(entry, 'off');
+  return !needsTesters(entry, mode) && !modeMissing(entry, mode).length;
+}
+// At least how many more reports a mode needs before it counts: the testers it's short of, or the most any
+// missing part needs, whichever is more (one report can add to every part at once). 0 once it counts. '' or
+// null: the mode that's closer.
+export function modeToGo(entry, mode) {
+  if (mode !== 'on' && mode !== 'off') return Math.min(modeToGo(entry, 'on'), modeToGo(entry, 'off'));
+  return Math.max(0, LAB_MIN_TESTERS - modeTesters(entry, mode), ...modeMissing(entry, mode).map((x) => x.need || 1));
+}
+// What each Fluxer role needs. Until 2026-12-01 levels also needed reliability (how close a tester's reports
+// landed to everyone else's), meant to keep a pile of made-up reports from earning the perks. But the Stats view
+// publishes every build's median, so it was easiest met by copying the median, and honest testers whose PCs or
+// results differ missed it. Evidence is what the higher levels need instead.
 export const LEVELS = [
   { level: 0, key: 'visitor', name: 'Visitor', needs: {} },
   { level: 1, key: 'tester', name: 'Tester', needs: { specs: true } },
   // 2026-11-30: three typed-in reports were enough, and the first day's Trusted Testers included people who
   // nominated joke builds. Requiring 2 reports with evidence stopped almost everyone (most testers can't take
-  // 4K screenshots), so the owner made evidence optional but worth more: 50 points means 3 reports with 2
-  // screenshots, 5 plain reports, or plain reports that hold up against everyone else's (+10 each).
-  { level: 2, key: 'trusted', name: 'Trusted Tester', needs: { specs: true, builds: 3, points: 50, reliability: 0.6 } },
-  { level: 3, key: 'veteran', name: 'Veteran Tester', needs: { specs: true, builds: 8, reports: 15, evidence: 3, reliability: 0.75, points: 300 } },
-  { level: 4, key: 'lead', name: 'Lab Lead', needs: { specs: true, builds: 15, reports: 50, evidence: 10, reliability: 0.85, points: 1000 } },
+  // 4K screenshots), so the owner made evidence optional but worth more. Since 2026-12-01 a plain report earns
+  // 2 to 20 (testerPoints), so 50 points means 3 reports on builds that need testers, or more on busy ones, or
+  // reports with a screenshot (+10) or a frame-time log (+25).
+  { level: 2, key: 'trusted', name: 'Trusted Tester', needs: { specs: true, builds: 3, points: 50 } },
+  { level: 3, key: 'veteran', name: 'Veteran Tester', needs: { specs: true, builds: 8, reports: 15, evidence: 3, points: 300 } },
+  { level: 4, key: 'lead', name: 'Lab Lead', needs: { specs: true, builds: 15, reports: 50, evidence: 10, points: 1000 } },
 ];
 
-export function reportPoints({ evidence = 0, pioneer = false }) {
-  return POINTS.report + (evidence >= 2 ? POINTS.log : evidence >= 1 ? POINTS.screenshot : 0) + (pioneer ? POINTS.pioneer : 0);
+export const evidencePoints = (evidence = 0) => (evidence >= 2 ? POINTS.log : evidence >= 1 ? POINTS.screenshot : 0);
+// base: the plain report's points, testerPoints(testers in that mode) for a new report.
+export function reportPoints({ evidence = 0, base = POINTS.newBuild }) {
+  return base + evidencePoints(evidence);
 }
 
 // stats: { specs, builds (distinct builds reported), reports, evidence (reports with evidence), days, reliability, points }
@@ -618,7 +823,6 @@ export function nextLevelGap(stats, atLeast = 0) {
   if ((stats.days || 0) < (n.days || 0)) gap.push(`${Math.ceil(n.days - stats.days)} more days in the server`);
   const pointsBefore = gap.length;
   more(stats.points, n.points || 0, 'point', 'points');
-  if (gap.length > pointsBefore) gap[gap.length - 1] += ` (a report earns ${POINTS.report}, +${POINTS.screenshot} with a screenshot, +${POINTS.log} with a frame-time log)`;
-  if ((stats.reliability ?? 1) < (n.reliability || 0)) gap.push('reports closer to what others with similar PCs see');
+  if (gap.length > pointsBefore) gap[gap.length - 1] += ` (a report earns ${POINTS.newBuild} on a build that needs testers, down to ${POINTS.floor} on one with hundreds; +${POINTS.screenshot} with a screenshot, +${POINTS.log} with a frame-time log)`;
   return { next, gap };
 }

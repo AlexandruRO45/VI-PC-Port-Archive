@@ -21,6 +21,9 @@ Rules:
   raise before they are recorded. A record not written during the JUnit file's run is ignored, so a
   record and a test status always come from the same run. A --records path that is not a directory is an
   error (exit 2); a directory whose records all come from another run is measured with a warning.
+- gfx coverage is scoped to the passing fixtures of tools/pixel_aot.py and the direct-compute path
+  (pixel_aot_* and compute_store_aot_* tests), the only ones that write records. A form reported
+  `unobserved` has not been covered by those fixtures; that does not mean no translator lowers it.
 - Reference lists (denominators) live in docs/coverage/ and are produced by tools/form_reference.py.
 Python standard library only.
 """

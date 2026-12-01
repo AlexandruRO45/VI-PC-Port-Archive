@@ -110,6 +110,72 @@ def check_refusals():
     except G.Unsupported as e:
         assert 'buffer load through a modified descriptor' in str(e), f'unexpected refusal: {e}'
 
+    # 6b. Joins after the conversion. Both arms of a uniform branch convert the load descriptor and join at the load:
+    # every path brings the same converted words, so the join keeps them and the load translates as on one path.
+    # A join that mixes a converted word with another word refuses, and so does a loop whose back edge rewrites one.
+    def sopp(op, simm):
+        return struct.pack('<I', 0xbf800000 | op << 16 | (simm & 0xffff))
+
+    def diamond(arm_a, arm_b):
+        # s_cmp_eq_u32 s4, 0; s_cbranch_scc0 over arm A and its s_branch; arm A; s_branch over arm B; arm B; load
+        return (struct.pack('<I', 0xbf068004) + sopp(4, len(arm_a) // 4 + 1) + arm_a + sopp(2, len(arm_b) // 4)
+                + arm_b)
+
+    def joined_load(arms):
+        return translate_code(W[:LOAD_SITE] + arms + W[LOAD_SITE:])
+
+    clamped = (sop2(0x27, 21, 13, 255, 0xe0010) + sop2(0x09, 21, 21, 129) + sop2(0x0e, 13, 13, 255, 0xc000ffff) +
+               sop2(0x26, 14, 14, 21) + sop2(0x0e, 15, 15, 255, 0xcfffffff) + sop2(0x10, 15, 15, 255, 0x30000000))
+    for label, arms in (('raw conversion on both arms', diamond(raw_conv, raw_conv)),
+                        ('clamped conversion on both arms', diamond(clamped, clamped)),
+                        # The two byte counts share one tag: no consumer reads the count (raw loads are unbounded).
+                        ('clamped and plain conversion', diamond(clamped, raw_conv)),
+                        ('stride clear on both arms', diamond(stride0_inst, stride0_inst))):
+        assert 'v5 = r0.Load(a + 0);' in joined_load(arms), label
+    # Nothing reads the count: a vector read of the joined byte-count word, or of a scalar computed from it, refuses.
+    def v_mov_s(vdst, sgpr):
+        return struct.pack('<I', 0x7e000000 | vdst << 17 | 1 << 9 | sgpr)
+
+    for label, read in (('v_mov_b32 v5, s14', v_mov_s(5, 14)),
+                        ('s_add_u32 s22, s14, 1 then v_mov_b32 v5, s22', sop2(0x00, 22, 14, 129) + v_mov_s(5, 22))):
+        try:
+            joined_load(diamond(clamped, raw_conv) + read)
+            raise AssertionError(f'{label} after the joined byte count translates')
+        except G.Unsupported as e:
+            assert 'numeric use of s' in str(e), f'unexpected refusal for {label}: {e}'
+    refused_joins = {
+        'one arm converts': diamond(raw_conv, sopp(0, 0)),  # s_nop 0 on arm B
+        'one arm clears the stride only': diamond(raw_conv, stride0_inst),
+    }
+    for label, arms in refused_joins.items():
+        try:
+            joined_load(arms)
+            raise AssertionError(f'expected a join refusal for {label}, but translation succeeded')
+        except G.Unsupported as e:
+            assert 'joined at a branch target' in str(e), f'unexpected refusal for {label}: {e}'
+    # A loop at the load that enters with the loaded words and converts them before the back edge: the header
+    # mixes plain and converted words, so the load refuses.
+    loop_body = raw_conv + sop2(0x00, 22, 22, 129) + struct.pack('<I', 0xbf0a8216)  # s_add_u32 s22; s_cmp_lt_u32 s22, 2
+    load_words = W[LOAD_SITE:LOAD_SITE + 8]
+    loop = (W[:LOAD_SITE] + sop1(0x03, 22, 128) + load_words + loop_body
+            + sopp(5, -(len(load_words + loop_body) // 4 + 1)) + W[LOAD_SITE + 8:])
+    try:
+        translate_code(loop)
+        raise AssertionError('expected a refusal for the loop that converts before its back edge, but translated')
+    except G.Unsupported as e:
+        assert 'joined at a branch target' in str(e), f'unexpected refusal: {e}'
+    # Mutant control: without the join rule for converted words, the kept case refuses as before.
+    real_raw = G.raw_conversion_word
+    try:
+        G.raw_conversion_word = lambda sym: False
+        try:
+            joined_load(diamond(raw_conv, raw_conv))
+            raise AssertionError('the join of converted words translates without raw_conversion_word')
+        except G.Unsupported as e:
+            assert 'joined at a branch target' in str(e), f'unexpected refusal: {e}'
+    finally:
+        G.raw_conversion_word = real_raw
+
     # 7. Formatted indexed buffer load through a modified descriptor is refused.
     # Inserting `s_and_b32 s21, s13, 0xc000ffff` immediately before LOAD_L writes
     # a derived descriptor word to s21, leaving the four operand registers s[12:15]

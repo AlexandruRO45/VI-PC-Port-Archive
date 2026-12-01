@@ -220,7 +220,8 @@ loop iteration after an EXEC write. The two cache keys advance together.
 Revision 21 refuses a compute lane-mask form that revision 20 translated (`s_and_b32 M, X, exec_lo` with X data).
 Revision 20 decodes MTBUF/MUBUF format 50 (`R10G10B10A2_UNORM`) in the run-time FORMAT switch.
 Revision 19 folds `s_mov_b32` from a scalar register that holds a plain constant, so later reads of the copy use the constant word. The fixed slot 57 mesh
-(`x2w-startup-mesh-57-3`) key stays, because that shader is not translated from guest code.
+key stayed at its then-current revision because that shader is not translated from guest code; it is now `x2w-startup-mesh-57-4`, tied to the version 4
+mesh manifest and its opt-in published-pair fallback.
 Revisions before 19 read a register copied from a constant as a run-time value.
 Revision 18 preserves the sign of zero in floating-point min, max, min3, max3 and med3.
 Revisions before 17 lower `v_med3_f32` through a branchless median, which returns the smaller of the
@@ -795,7 +796,9 @@ desktop would reject is counted, logged (first six) and not forwarded, with the 
 `range_overflow`, `heap_direction` (an upload buffer as a destination, a readback buffer as a source),
 `initial_state` (a placed buffer that does not start in COMMON) or `title_backed_source` (a title-backed default-heap
 buffer or an upload buffer, which have no desktop copy the list can refresh without rewriting bytes an earlier submission may
-still read). A source the title maps at its own memory must be current: a texture takes the draw path's upload and is refused
+still read). With `X2W_D3D12_TITLE_COPY_SNAPSHOT=1`, `CopyBufferRegion` of up to 64 KiB from such a buffer reads its
+title memory at record time into the snapshot pool instead; CPU writes after recording and GPU writes into the source are not
+seen. A source the title maps at its own memory must be current: a texture takes the draw path's upload and is refused
 when that upload cannot stage it (unreadable or unsupported memory), and an aliased placed buffer is already current. A copy or resolve destination with title memory is marked GPU-written when its list is submitted (on its own list at once), so a later draw does not
 upload the stale title memory over the result; a list discarded by Reset or a failed Close marks nothing. CopyResource accepts formats of one DXGI family (colour, depth, 8/16/32-bit
 and block-compressed). A resolve format is exact against a fully typed endpoint and only family-compatible with a
@@ -1138,14 +1141,45 @@ program declares a TextureCubeArray) and bound from the title's described TEXTUR
 texture, created as a one-cube TEXTURECUBEARRAY. Cube comparison and cube arrays are not published;
 `image_load` on a cube is refused earlier by the translator (`unsupported cube or multisample operation`).
 This binding is read only on the published route (`-Translate` or `X2W_NATIVE_SHADERS_ONLY=0`): with the
-launchers' default `X2W_NATIVE_SHADERS_ONLY=1`, `load_compute_translation` returns before it reads
-`<key>.txt`, and the in-process route still refuses `cube_sample_srv`. The first 16
+launchers' default `X2W_NATIVE_SHADERS_ONLY=1`, the stand-in skips the published compute cache, and the
+in-process route still refuses `cube_sample_srv`. The first 16
 refusals of a process are logged as
 `compute pipeline <key> not translated natively: <reason>`. A refused key is left to the
 published translations, so `-Translate` can run beside it for those pipelines. A direct module requires
-shader model 6.6 and wave32. The in-process
-translation is tried once per key and before a published `<key>.txt`. It covers compute only; graphics
-pipelines still need a published translation.
+shader model 6.6 and wave32. The stand-in queues in-process compute translation once per key.
+
+The translation runs on one worker thread of a private thread pool, without `draw_lock`
+([#3451](https://github.com/R0Y00/Xbox2Windows/issues/3451)): it takes about 100 ms per key and more when
+refused, and a title thread that waited for it while holding `draw_lock` held up every other draw and
+dispatch. While native translation is pending, Dispatch uses a compatible published translation if
+published shaders are enabled and one is available. A missing translation counts as an untranslated
+Dispatch (`Dispatch(...) refused: no translation`). Once the worker publishes a native result, subsequent
+dispatches use it. If native translation is refused, Dispatch continues to look for the published route.
+The Dispatch that looks up a published translation reads and parses the manifest and creates the root
+signature and PSO outside `draw_lock`. Dispatches of the same key can wait for that load without holding
+`draw_lock`. A native result that arrives during the load takes precedence. When a native result replaces a
+published one, the published PSO and root signature are kept until teardown, because lists recorded before
+the switch can still use them. Native keys queue behind each other, and each job holds a reference on the
+desktop device and on the stand-in DLL until its callback returns. Six test switches are read.
+`X2W_TEST_NATIVE_COMPUTE_WAIT=1` makes the Dispatch that queues a key wait (without `draw_lock`) for the
+worker's result, for fixtures that record a single Dispatch; `X2W_TEST_NATIVE_COMPUTE_DELAY_MS=<n>` makes
+the worker sleep before it translates. `X2W_TEST_NATIVE_COMPUTE_GATE`/`_DONE` and
+`X2W_TEST_PUBLISHED_COMPUTE_GATE`/`_ENTERED` name process-local events that the fixtures use to pause the
+worker and the published load and to observe them; each is inert unless it names an existing event.
+`startup_compute_native_worker_<warp|hardware>` delays the
+translation by 4 s and requires the consumer, which records one Dispatch and exits, to finish sooner with
+that Dispatch untranslated and its output untouched. `startup_compute_native_worker_wait_control_*` adds
+the wait switch and checks that the consumer waits for the worker. The
+`startup_compute_native_worker_transition_<warp|hardware>` fixture holds the worker until the first
+Dispatch fences. It checks the fallback readback or counted skip, then checks the native program's output
+on the same key after worker completion. `startup_compute_published_load_unlock_<warp|hardware>` checks
+that the compute census can acquire `draw_lock` while a published load is paused.
+`startup_compute_published_load_native_wins_<warp|hardware>` lets the native worker publish while the
+published load is paused, and requires the Dispatch to record the native program with no published
+`translated:` line; it reports a capability skip (77) where native translation is refused.
+`startup_compute_published_load_concurrent_<warp|hardware>` dispatches the same key from a second thread
+during the paused load, and requires one load, the second Dispatch waiting for it, and the published
+program's output from both.
 
 Published compute translations from `compile_dxil --requests` and `--watch` carry a `native 1` line in the
 `x2w-manifest 2` manifest. The stand-in requires the current native output revision. An unmarked manifest
@@ -1419,6 +1453,16 @@ text is grouped as `other (text omitted)` and never copied; raw snippets stay in
 `aliased` or `not aliased` field. Those lines are not counted as unhandled; they are counted by
 outcome (`aliased`, `not_aliased`, `failed`) in a separate table, and a line with an HRESULT other than 0
 (or an uncommitted address) still counts as `failed` and as an unhandled `Device::slot133` event.
+
+Each handled buffer placement also ends with `type=0x<memory type> backing=<class>`, and every five
+seconds `x2w-d3d12 placed buffers by backing:` prints the placements since the start per class, as
+buffers/requested bytes with the UAV-capable share of each (`ALLOW_UNORDERED_ACCESS` at creation; it does not show that the GPU wrote the buffer). `shared` is placed on the
+allocation's existing heap and `copied-at-submit` is the linear backing's copy (`X2W_D3D12_LINEAR_BUFFERS`). The
+other classes are committed desktop copies named by the first refusal in this order: `mapped` (not private
+memory), `uncovered` (the range is not committed from the allocation base to the end of the buffer), `unaligned`
+(offset not a multiple of 64 KiB), `acceleration-structure`, `capped` (`X2W_D3D12_CAP_EXISTING_HEAP`) and
+`create-failed` (D3D12 refused the heap or the placement). `startup_placed_backing_census_{warp,hardware}` places
+one buffer of each class except `copied-at-submit` and checks the counts.
 
 The `ExecuteIndirect` table reports the highest sampled cumulative count for each outcome and
 command-signature kind in the `x2w-render indirect:` census. A repeated snapshot does not increase
@@ -1809,8 +1853,9 @@ ctest --preset dev --no-tests=error -R '^startup_hook_(window|overlap)$' -V
 | `X2W_D3D12_RENDER=1` | draws through translated pipelines from `X2W_SHADER_CACHE` and forwards [single-record indirect Dispatch](experiments.md#gpu-written-indirect-dispatch-arguments), [DrawIndexed](experiments.md#gpu-written-indirect-indexed-draw-arguments), [Draw](experiments.md#gpu-written-indirect-draw-arguments), and [DispatchMesh](experiments.md#gpu-written-indirect-mesh-dispatch-arguments) for supported desktop pipelines and tracked placed buffers |
 | `X2W_DRAW_MISSING_SHADER=1` | records a [diagnostic fallback draw](experiments/missing-shader-fallback.md) for direct, non-indexed triangle lists while the requested translation manifest is absent. Requires single-sample attachments and a guest viewport and scissor. The shader pair leaves the attachments untouched. The render totals report `missing shader fallback draws`. |
 | `X2W_PIPELINE_COLOUR=1` | diagnostic only, debug switch, in render mode: a `DrawInstanced`, `DrawIndexedInstanced` or `ExecuteIndirect` draw that draws nothing gets one flat marker tile in render target 0, in a colour taken from its pipeline key, and logs `x2w-draw colour #rrggbb for <key> <reason>` once per key ([details](experiments/pipeline-colour-fallback.md)). Not a fallback: the refused draw still draws nothing, and the tiles can tint later passes. Unset, nothing is drawn or logged |
-| `X2W_SHADER_CACHE=<dir>` | translation cache: the runtime writes source requests `req_<key>.{a,b,root}`, when needed RTV variants `req_<key>.rtv`, and for device slot 67 compute pipelines `req_<key>.{desc,sa,sb,data,root,c67}` (see [Compute pipeline requests](#compute-pipeline-requests)). A console pipeline that an `ExecuteIndirect` draw (list slot 61) refuses writes the same request as a direct draw, once per pipeline, and draws nothing (`startup_indirect_requests_warp`). Only direct draws poll for its manifest, so such a pipeline stays in the `missing` count until a direct draw uses it; the `x2w-render totals` line counts `pipelines first looked up by ExecuteIndirect N`. This is a per-process lookup count. Check for the ready marker `req_<key>.a` to confirm a complete request is available. Run `tools/startup/gfx2hlsl.py --pending <dir>` while the process is running, or start the run with `run.ps1 -Translate` (see [Translating shaders during a run](#translating-shaders-during-a-run)). Active draws poll for an absent manifest at most once per second per pipeline and use the published translation on a subsequent draw. The translator compiles `.vs.cso` and `.ps.cso` with `fxc.exe`: `X2W_FXC`, else the Windows SDK 10.0.26100.0 copy, else the newest `Windows Kits\10\bin\<version>\x64`, else `PATH`. When none exists it writes `<key>.fail` naming `X2W_FXC` without publishing a new manifest. `X2W_FXC=` (empty) publishes the manifest alone. Rerun `--pending` with compilation enabled to fill in missing bytecode for an existing manifest. At its first native slot-57 profile lookup the runtime lists the directory's top-level file names once and logs `x2w-draw cache index: <n> names in <ms> ms` (`src/startup_stubs/cache_index.h`). A `<variant>.mesh57-state` profile is opened only when that listing has its name, so a profile written while the process runs is read by the next process. Manifests and every other cache file are still looked up on disk. |
+| `X2W_SHADER_CACHE=<dir>` | translation cache: the runtime writes source requests `req_<key>.{a,b,root}`, when needed RTV variants `req_<key>.rtv`, and for device slot 67 compute pipelines `req_<key>.{desc,sa,sb,data,root,c67}` (see [Compute pipeline requests](#compute-pipeline-requests)). A console pipeline that an `ExecuteIndirect` draw (list slot 61) refuses writes the same request as a direct draw, once per pipeline, and draws nothing (`startup_indirect_requests_warp`). Only direct draws poll for its manifest, so such a pipeline stays in the `missing` count until a direct draw uses it; the `x2w-render totals` line counts `pipelines first looked up by ExecuteIndirect N`. This is a per-process lookup count. Check for the ready marker `req_<key>.a` to confirm a complete request is available. Run `tools/startup/gfx2hlsl.py --pending <dir>` while the process is running, or start the run with `run.ps1 -Translate` (see [Translating shaders during a run](#translating-shaders-during-a-run)). Active draws poll for an absent manifest at most once per second per pipeline and use the published translation on a subsequent draw. The translator compiles `.vs.cso` and `.ps.cso` with `fxc.exe`: `X2W_FXC`, else the Windows SDK 10.0.26100.0 copy, else the newest `Windows Kits\10\bin\<version>\x64`, else `PATH`. When none exists it writes `<key>.fail` naming `X2W_FXC` without publishing a new manifest. `X2W_FXC=` (empty) publishes the manifest alone. Rerun `--pending` with compilation enabled to fill in missing bytecode for an existing manifest. At its first cache lookup the runtime starts a change feed on the directory (`ReadDirectoryChangesW`, top-level file names), then lists the directory's top-level file names once on the feed's thread and logs `x2w-draw cache index: <n> names in <ms> ms; change feed <state>` (`src/startup_stubs/cache_index.h`). A `<variant>.mesh57-state` profile is opened only when that listing has its name, so a profile written while the process runs is read by the next process. The request-part and compute-marker probes (`req_` names, which only runtimes write) skip the disk for a name that is absent from the listing and from this process's own writes. The probes for `<key>.txt` (graphics and compute manifests and the slot 57 base manifest) and `<key>.cs.hlsl` skip it only while the change feed is reading and was reading before the listing began, so a file the translator writes later is found once its change record arrives. After a dropped batch or a feed error they use the disk again. A compute manifest retry (an absent, stale or unmarked `<key>.txt`) whose `<key>.*` names have no change record from the feed since its last miss repeats that miss without a file-system call; the feed records created, removed, renamed and rewritten files, and without a reading feed every retry looks on disk. Every 10 s while probes run, `x2w-draw cache probes (skipped as absent/on disk): ...` gives each probe's counts (and the compute retries repeated without I/O), the feed state, records and added names, the lookups that found a name added after the listing, and contradictions (a write that found a file the index had reported absent). |
 | `X2W_NATIVE_SHADERS=<dir>` (`run.ps1 -NativeShaders <dir>`) | experimental, in render mode: translates device slot 67 compute requests in the stand-in with the C++ compiler; `<dir>` holds `dxcompiler.dll` and `dxil.dll`. See [Translating compute programs in the stand-in](#translating-compute-programs-in-the-stand-in) |
+| `X2W_ALLOW_PUBLISHED_MESH57_PAIR=1` | opt-in, in render mode with `X2W_NATIVE_SHADERS`: permits the buffer-view slot 57 path to load a publisher's `.ms57.cso` / `.ps57.cso` pair after native translation refuses with the exact `mesh57_group_index` code. Native translation still runs first. Unset, the pair is ignored and that native refusal is rethrown before the manifest or a CSO is opened, including with `X2W_NATIVE_SHADERS_ONLY=1`. See [fixed mesh pipelines through slot 57](experiments/native-fixed-mesh57.md#published-pair-for-the-r1-group-index-exchange) |
 | `X2W_D3D12_LINEAR_BUFFERS=1` or `=copy` | opt-in backing for linear buffers placed at a title address (device slot 133, initial state `COMMON`): shared where the adapter, extent and memory allow it (private allocations larger than 256 MiB are skipped only with `X2W_D3D12_CAP_EXISTING_HEAP=1`), otherwise copied from title memory at each submission, otherwise the default backing is kept and the refusal recorded; `copy` never shares. Unset or `0`, slot 133 keeps its default backing. See [Linear buffer backing (device slot 133, opt-in)](#linear-buffer-backing-device-slot-133-opt-in) |
 | `X2W_D3D12_CAP_EXISTING_HEAP=1` | opt-in 256 MiB (`unplaced_existing_heap_allowed`) allocation-size cap on `OpenExistingHeapFromAddress` in device slot 133 (`startup_slot133_heap_cap_*`). Unset (default), private allocations larger than 256 MiB keep the formerly aliased path: a capped copied placement is refused by `CopyBufferRegion` (list slot 15) as `title_backed_source`, losing a late guest write made after recording and before submit. Set, allocations larger than 256 MiB skip `OpenExistingHeapFromAddress` so multi-GiB startup blocks are not pinned in `WorkingSetSize` and `NonLocal` GPU memory |
 | `X2W_D3D12_ROOT_SRV_AT_DRAW=1` | opt-in, render mode: a graphics root SRV (slot 44) without an upload mapping is not copied into the upload ring, since no draw reads that desktop binding (default: a 64 KiB copy at every slot 44 call). Translated draws copy the SRV themselves and are unaffected (`startup_root_srv_draw_*`). See [the experiment note](experiments/startup-root-srv-at-draw.md) |
@@ -1819,9 +1864,12 @@ ctest --preset dev --no-tests=error -R '^startup_hook_(window|overlap)$' -V
 | `X2W_D3D12_BUDGET=1` | adds [video memory budget and allocation counts](#d3d12-resource-budget) to the D3D12 heartbeat |
 | `X2W_D3D12_RELEASE_RETIRED=1` | opt-in, effective with `X2W_D3D12_RENDER=1` only (the list handlers that record holds exist only there): frees the desktop object of a released committed 2D texture of one narrow class once no recorded list, submission or release-time fence refers to it ([details](#d3d12-resource-budget)). Unset, nothing changes |
 | `X2W_D3D12_INLINE_DESCRIPTORS=1` | opt-in: leaves byte +0x18 of the guest device at 0, so the title writes constant buffer views and copies CBV/SRV/UAV descriptors itself instead of calling device slots 17 and 24 (sampler copies still arrive through slot 24); with `X2W_D3D12_RELEASE_RETIRED=1`, a retired resource is then freed once its release fences pass ([details](#d3d12-inline-descriptors)). Unset, nothing changes |
+| `X2W_D3D12_NO_VISIBLE_HEAP_MIRROR=1` | negative control only: title view and sampler heaps created shader-visible get no CPU-only mirror. By default every view, sampler and copy the stand-in writes into a shader-visible range goes to the mirror first and is copied from there, and copies and `ClearUnorderedAccessView*` read a visible descriptor from the mirror, because desktop D3D12 reads those only from CPU-only heaps (debug layer message 654; a driver fault on a GTX 1060, #3558). The switch restores the direct read |
 | `X2W_D3D12_RELEASE_RETIRED_VIEWS=1` | legacy diagnostic. Logs that clearing live slots is disabled and enables the existing retirement breakdown when base retirement and budgets are on ([details](#d3d12-resource-budget)) |
+| `X2W_D3D12_AGILITY=<dir>` | opt-in: the stand-ins select the Agility SDK `D3D12Core.dll` in `<dir>` before the first D3D12 device of the process (Windows Developer Mode only; `<dir>` on the executable's drive). Unset, the in-box runtime stays and nothing is read ([details](#d3d12-agility-sdk-runtime)) |
 | `X2W_D3D12_RETIRE_REASONS=1` | diagnostic only, effective with `X2W_D3D12_RELEASE_RETIRED=1` and `X2W_D3D12_BUDGET=1`: adds one `x2w-retire held:` line to the heartbeat that counts final-released resources whose desktop object is still alive, by reason ([details](#d3d12-resource-budget)). Unset, nothing is recorded |
 | `X2W_D3D12_VIEW_DEFAULTS=all` or `=off` | `all` is experimental: UAV, RTV and DSV descriptions with `ViewDimension` 0 also get the resource's default view, which drops their requested format and component mapping. `off` skips the measured SRV case too. Unset, only SRVs of typed non-depth textures get the default view ([details](#unknown-and-mismatched-view-dimensions)) |
+| `X2W_DIAG_PLACED_INPUT=1` | For a refused draw input in a non-aliasing placed buffer, logs up to four lines per shader key and SRV index: resource, width, requested range, same-list copy tracking status, recorded ranges, up to 64 recorded buffer copies per resource, and observed translated UAV bindings and accepted UAV clears. Same-list tracking requires `X2W_TRANSLATED_INDIRECT_COPY_RANGES=1` and retains at most 64 ranges per list. UAV observations cover translated compute buffer outputs, translated pixel UAVs and accepted UAV clears, not all possible bindings or writes. Records are bounded to 4096 resources and 4096 shader/index pairs; resource pointer reuse may conflate observations. Recorded commands and bindings do not prove GPU execution or a write. |
 | `X2W_D3D12_VIEW_CENSUS=1` | diagnostic only: counts new distinct view records by device slot (a heartbeat line), and logs the record vector capacity and hash bucket count before either grows ([details](#d3d12-view-census)). Unset, nothing is counted or logged |
 | `X2W_D3D12_VIEW_CONTENT_TOKENS=1` | opt-in: constant buffer views and buffer shader-resource views are written into title descriptor memory as tokens that carry the view itself instead of a record id, and their records are freed and reused once no shadow slot names them, so the record count stays bounded ([details](#d3d12-view-content-tokens)). Off under `X2W_D3D12_CAPTURE`. Unset, every view keeps an id token and records are never removed |
 | `X2W_D3D12_TABLE_LOCK=1` | opt-in: the resource, slot 133 placement and descriptor heap tables get their own lock, so the four lookups that read only them stop queueing on the view-record lock behind view creation and descriptor copies ([details](#d3d12-table-lock)). Unset, they take that lock as before |
@@ -1829,6 +1877,7 @@ ctest --preset dev --no-tests=error -R '^startup_hook_(window|overlap)$' -V
 | `X2W_D3D12_TABLE_ALIAS=1` | opt-in, render mode: a translated draw's table buffer view whose whole range lies in a slot 133 placed buffer that aliases title memory binds that alias instead of a per-draw frame copy, so the GPU reads the bytes at execution and the view is not cut at 16 MiB (`startup_table_alias_*`). Unset, every table buffer view is copied as before. See [Copies of title memory within a frame](#copies-of-title-memory-within-a-frame) |
 | `X2W_DEPTH_STATE=1` | translated draws of slot 57 pipelines take their depth-stencil state and stencil reference from state block A instead of the desktop default (depth and stencil off); a refused block keeps the default. Off by default, then nothing changes: see [Shortcuts that are known to be wrong](#shortcuts-that-are-known-to-be-wrong) |
 | `X2W_PRESENT_SIGNATURE_EVERY=<n>` | in render mode, samples a coarse signature of the presented picture every `n` presents from the start, without a script request (`0` off). Unset, sampling starts, every 4 presents, only once a script with a `wait` asks for it: see [Waiting for the presented picture](#waiting-for-the-presented-picture) |
+| `X2W_D3D12_TITLE_COPY_SNAPSHOT=1` | opt-in, in render mode: `CopyBufferRegion` of up to 64 KiB from a title-backed buffer that has no desktop copy (otherwise skipped as `title_backed_source`) reads that memory at record time; later CPU writes and GPU writes into the source are not seen |
 | `X2W_D3D12_DUMP_SURFACE=<bmp>` | writes the last presented surface |
 | `X2W_PRESENT_COMPOSITE=1` | experimental, in render mode: the output window composites every presented plane, bottom to top, instead of showing plane 0 alone, and the highest plane above plane 0 is sampled as `x2w-render raw plane <i> (not composited)`. Off by default; the baseline capture and `x2w-render presented` read plane 0 either way. The compositor reserves the largest present it can draw (`src/startup_stubs/window_plane_capacity.h`), so an earlier one-plane present does not cap the switch at one plane. See [Presented planes](#presented-planes) |
 | `X2W_PRESENT_PLANE=<n>` | diagnostic, in render mode: the output window shows plane `n` of each present alone (plane 0 when `n` is past the count), with or without `X2W_PRESENT_COMPOSITE`; it takes priority over compositing. See [Presented planes](#presented-planes) |
@@ -1844,6 +1893,9 @@ ctest --preset dev --no-tests=error -R '^startup_hook_(window|overlap)$' -V
 | `X2W_STORAGE_PATH`, `X2W_STORAGE_MB`, `X2W_TITLE_ID` | persistent local storage and the manifest values the runtime would return. The path is the root of the drive the title sees, not its save folder: the title appends `x2w-gamesave` itself. It is UTF-8, with a trailing separator added when missing. If the path is invalid or exceeds 259 bytes including the separator, the proxy logs the refusal and uses `S:\` (`src/startup_stubs/storage_root_utf8.h`, `ctest --preset release --no-tests=error -R '^startup_storage_root'`). |
 | `X2W_INPUT_SCRIPT=mask@sec,...` | timed virtual gamepad presses, holds, stick or trigger values and waits for the presented picture: see [Input script](#input-script); keyboard and XInput pad 0 also work. Up to 256 entries and 4,095 characters; a longer value is ignored and logged, and dropped or malformed entries are logged (`ctest --preset dev --no-tests=error -R '^startup_gameinput_script_(long|entries|syntax)$'`) |
 | `X2W_INPUT_TRACE=1` | opt-in: logs the resolved virtual gamepad state (buttons and all six axes), the script time or `off`, the present number or `none`, and one line per script wait, mark or skipped group, all prefixed `x2w-input-trace`. At most one state line per change and one per 250 ms while unchanged; unset, nothing is logged. See [Input trace](#input-trace). |
+| `X2W_LOG_TIME=1` | opt-in: before a log line, the stand-ins write `x2w-time <seconds> s` (seconds since the process was created, three decimals) to stderr and `X2W_TRAP_LOG` when the same module wrote no such line in the last 100 ms. Every other line is unchanged, so a line can be placed in time from the `x2w-time` line before it (for lines from one thread; across threads the order can differ, also between stderr and `X2W_TRAP_LOG`). Each stand-in DLL keeps its own 100 ms window; `x2w-trap` lines get none. Unset, nothing is added. Fixture: `ctest --preset dev --no-tests=error -R '^startup_local_log_time' -V`. |
+| `X2W_D3D12_DRED=1` | opt-in, with `X2W_D3D12_PERMISSIVE=1`: before the desktop device is created, forces on DRED auto-breadcrumbs, page fault reporting and (where available) breadcrumb contexts; DRED needs no SDK layers DLL. `x2w-d3d12 DRED enabled` or `x2w-d3d12 DRED unavailable 0x<hr>` is logged once. Each desktop queue and command list the stand-in creates gets a debug name (`x2w direct queue 0`, `x2w compute queue 2`, `x2w list 17`), logged once as `x2w-d3d12-dred name "<name>" <pointer>` (the first 256), and a `SetMarker` text `<word> <key>` (shader cache key or pipeline hash in hex, 0 when unknown) is recorded before each dispatch, ExecuteIndirect and mesh dispatch the stand-in records. When the device is removed, the `x2w-d3d12 DEVICE REMOVED` line is followed once by `x2w-d3d12-dred` lines: first every unfinished breadcrumb node (completed below the op count or unknown, at most 256), then per queue a summary line (nodes, completed, partial, not started) and its 8 newest nodes not printed yet. A node line gives its position in the chain (older to newer), the command list and queue (debug name, else pointer), the op count and the completed count (the number of ops the GPU completed); a partly completed node lists its ops up to 4 past that count (the last 64), any other node the ops from 4 before to 4 after it, with the first op that did not complete marked `<- first not completed` and a marker or event text after its op. The stand-in also keeps a CPU copy of its marker texts per desktop list since that list's last `Reset` (the first 512 per recording, at most 4096 lists), so each unfinished node is followed by `x2w-d3d12-dred node <n> markers: journal <n>, SetMarker ops <n>, completed SetMarker ops <k>` and `x2w-d3d12-dred node <n> marker <i> "<text>"` lines (rank `i` among the recording's markers, at most 64 up to 4 past rank `k - 1`), rank `k - 1` marked `<- before first not completed` (the marker recorded before the first op that did not complete, found without breadcrumb contexts), or `markers: no CPU journal`; a copy is kept per submission (the last 8 per list) and a node reads the submission as many back from the list's last as newer nodes of that list follow it in the chain (the count line shows a mismatch); then the page fault address and the existing and recently freed allocations (name, else pointer, and type, at most 64 per list). At most 2000 detail lines; the summary lines give the skipped counts. Unset, nothing changes. Fixture: `ctest --preset dev --no-tests=error -R '^startup_d3d12_dred' -V`. |
+| `X2W_STOP_AFTER_DEVICE_REMOVED=<seconds>` | after the `x2w-d3d12 DEVICE REMOVED` line (and the `X2W_D3D12_DRED` lines), logs `x2w-d3d12 stopping <seconds> s after DEVICE REMOVED`, waits that long (at most 3600) so other threads' lines reach the log, then ends the process with exit code `0x887a0006`. Unset or not a number, the process goes on. |
 | `X2W_SAMPLER_HEAP=1` | `gfx2hlsl.py` translates a sampler-heap load with a run-time offset into `SamplerState qh[2048] : register(s0, space1)` and writes `smpheap 2048 1 fallback 2047`. The stand-in uses entries 0 to 2046 for the bound heap and reserves entry 2047 for unaligned or out-of-range offsets. It also accepts the original `smpheap 2048 1` manifest with all 2,048 entries available. [#1143](https://github.com/R0Y00/Xbox2Windows/issues/1143) |
 | `X2W_XG_VERBOSE=1` | logs every texture layout query with its mip sizes |
 | `X2W_XG_BC7_4K_S_LAYOUT=1` | enables the BC7 tiled layout, copy and draw upload when `X2W_D3D12_PERMISSIVE=1` |
@@ -1852,6 +1904,7 @@ ctest --preset dev --no-tests=error -R '^startup_hook_(window|overlap)$' -V
 | `X2W_LOG_AT=<rva>[@<max hits>][:<item>[;<item>...]][,...]` | logs the elapsed time, thread ID, main-image instruction RVA, hit number and selected values to `files.txt`. RVAs and offsets are hexadecimal. The hit limit is decimal and defaults to 16 per RVA. Items are `rax`, `rcx`, `rdx`, `rbx`, `rsp`, `rbp`, `rsi`, `rdi`, `r8` through `r15`, or `[reg+hex]` / `[reg-hex]` for a qword read (`unreadable` on failure). Omit the item list to log all 16 registers. At the limit the debugger restores the original instruction unless another hook shares the breakpoint. INT3 events that other threads raised before the restore are resumed at the restored instruction, not logged, and counted on a separate `LOG_AT late hits resumed after the limit` summary line. Malformed entries (including a repeated item, compared by register and offset) and unusable breakpoints are reported in `events.txt`. The end summary lists logged hits per RVA. Fixture: `ctest --preset dev --no-tests=error -R '^startup_debug' -V`. |
 | `X2W_NOP_SOFT_ASSERTS=1` | after `-ContinueAsserts` steps over a main-image `int3` for the first time, the startup debugger replaces its `cc` byte with a `NOP`, so a routine that traps once per chunk runs at native speed. The patch lasts for the life of the process and only targets RVAs of the main image; `X2W_STOP_AT` sites are never patched. `DBG_CONTINUE` already bypasses the title's handler, so the visible behavior is unchanged. Once a site is patched it no longer raises an exception and `asserts_seen` stops counting it, so the `--continue-asserts N` budget no longer measures real hits at that site |
 | `X2W_DUMP_AT=<seconds>[,...]` | the startup debugger writes every thread's stack to `threads_<seconds>.txt` at those times, for a run that stalls before a watchdog or the timeout ends it |
+| `X2W_DUMP_ON_STALL=<seconds>` | the startup debugger writes every thread's stack to `threads_stall_<seconds into the run>.txt` once the stand-in's `x2w-d3d12 heartbeat:` frame count in `trap.log` has not changed for that long, then again after each further stall of that length, at most three times (`tools/startup/stall_watch.py`). For a stall whose start is not known in advance, such as a title watchdog that ends the run some time after presents stop. `ctest --preset dev --no-tests=error -R '^startup_stall_watch'` (both controls must fail) |
 | `X2W_VALLOC_MIN=<hex bytes>` | the startup debugger logs each virtual-memory allocation of at least that size to `files.txt` (`VALLOC`), with the requested address (0 for any, unreadable for an incomplete read), size, type, protection and the main-image and stand-in return addresses on the caller's stack |
 | `X2W_HOST_CPU=1` (`run.ps1 -HostCpu`) | the startup debugger rewrites main-image instructions the host processor lacks at their first fault: see [Host processors without the console's instructions](#host-processors-without-the-consoles-instructions) |
 
@@ -2308,6 +2361,52 @@ creation return at once; every other expectation is the same.
 ctest --preset dev --no-tests=error -R "^startup_table_lock_" --output-on-failure
 ```
 
+## D3D12 Agility SDK runtime
+
+The title executable exports no `D3D12SDKVersion`, so a desktop process started from it uses the
+in-box D3D12 runtime. On Windows 10 that runtime has no shader model 6.6, and native compute
+pipelines (`X2W_NATIVE_SHADERS`) that need cs_6_6 fail to be created.
+
+With the opt-in `X2W_D3D12_AGILITY=<dir>`, where `<dir>` holds an Agility SDK `D3D12Core.dll`
+(for example the `build/native/bin/x64` folder of the
+[Agility SDK package](https://www.nuget.org/packages/Microsoft.Direct3D.D3D12/1.620.2)), the three
+stand-ins that create a device (`d3d12_xs` `D3D12XboxCreateDevice`, the permissive device, and the
+XG layout device) call `ID3D12SDKConfiguration::SetSDKVersion` first
+(`src/startup_stubs/agility_sdk.h`). The version comes from the DLL's own `D3D12SDKVersion`
+export. The first call in the process decides: a mutex named after the process id guards it, so a
+later call (another stand-in DLL or thread) waits for that decision and then does nothing, and a child
+process decides for itself. The result is logged once:
+`x2w-d3d12 agility: SetSDKVersion(<version>, "<relative path>") -> 0x<hr>`.
+
+Limits:
+
+- `SetSDKVersion` works only in Windows Developer Mode. Otherwise it fails, the failure is logged,
+  and the in-box runtime stays.
+- The path passed to the runtime has to be relative to the executable's directory: with an absolute
+  one the call succeeds but device creation then fails to load `D3D12Core.dll`. The stand-in turns
+  `<dir>` into such a path, so `<dir>` has to be on the executable's drive. When the executable
+  runs from a substituted drive, a junction on that drive to the SDK folder works. A path with a
+  character that the ANSI code page cannot hold exactly is refused and logged.
+- On a runtime with shader model 6.6, root signatures keep their heap-indexing flags (`0xC00`, see
+  `X2W_D3D12_PERMISSIVE` in [Switches](#switches)), so the stand-in does not set them on the desktop
+  list (`heap-indexed roots deferred` in the render totals).
+- Pipelines whose root signature indexes the heaps directly get other cache keys than on a runtime
+  without shader model 6.6: the root blob's DXBC checksum differs. A cache built on the in-box
+  runtime needs their requests translated again.
+- The first run with a new runtime version starts slowly while the driver fills its shader cache.
+
+`startup_agility_sdk` checks the relative paths and the ANSI conversion, then selects the runtime in
+`OFFSCREEN_AGILITY_620_DIR` and requires the device to load that `D3D12Core.dll`, a second call to
+do nothing, and a child process to select for itself. `startup_agility_sdk_no_select_control` leaves
+the switch unset and must fail on the loaded-DLL check. `startup_agility_sdk_entry_{shim,permissive,xg}`
+create the first device of a fresh process through each stand-in's own entry and require the selected
+`D3D12Core.dll`. All skip (77) without the SDK directory, without Developer Mode, or when the in-box
+runtime is not older than the SDK.
+
+```powershell
+ctest --preset dev --no-tests=error -R "^startup_agility_sdk" --output-on-failure
+```
+
 ## Wrapper allocation failure
 
 Every object the D3D12 stand-in returns is a wrapper allocated in `wrap()`. When that allocation (or its
@@ -2454,6 +2553,12 @@ formats are read; for others it logs
 `x2w-present picture signature: surface format <n> is not sampled` once. Two pictures differ when
 at least 16 cells differ by more than 12 levels, so a blinking cursor does not count as a new screen.
 Without a presenter every wait times out and says so.
+
+The presenter logs `x2w-present sampled colour: present=<n> rgba=<r>,<g>,<b>,<a> target=<w>x<h> format=<dxgi>`
+for the first plane-0 colour sample and whenever its RGBA changes. The colour comes from the middle
+signature row. While signature sampling is idle, the existing plane-0 readback supplies a colour
+at most every 60 presents for the 8-bit RGBA and BGRA formats it already reads. This adds no GPU
+copies. `X2W_PRESENT_SIGNATURE_EVERY=0` disables the colour log.
 
 Log lines, each once per item:
 
@@ -4247,3 +4352,14 @@ reported wave32 and shader model limits for its capability skips. The separate t
 fixture exercises the existing portable Python-published path.
 
 `ctest --preset dev --no-tests=error -R '^startup_compute_dispatch_texture_(native_)?(warp|hardware)$' -V`
+
+`X2W_TRANSLATED_INDIRECT_CROSS_LIST_COPY=1` is an experimental opt-in for
+translated indirect buffer inputs. It also requires
+`X2W_TRANSLATED_INDIRECT_COPY_RANGES=1`; both default to off. When enabled,
+buffer ranges written by recorded `CopyBufferRegion` or buffer `CopyResource`
+commands become available to later recordings after their closed command list is
+submitted to the desktop queue. Adjacent and overlapping copied ranges coalesce;
+a requested input must be fully covered. Unsubmitted and failed recordings do
+not publish ranges, and resource release removes their provenance. Submission is
+not GPU completion: applications remain responsible for queue synchronization.
+The default same-list behavior is unchanged.

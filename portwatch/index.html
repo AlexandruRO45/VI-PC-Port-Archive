@@ -158,6 +158,8 @@
           <h1 data-i18n="hero.title">Does GTA VI run on&nbsp;PC&nbsp;yet?</h1>
           <p class="answer" id="answer" data-i18n="answer.notYet">Not yet.</p>
           <p class="lede" data-i18n="hero.lede">Every serious attempt to recompile, emulate or port the leaked Xbox Series build to PC, scored on one scale from groundwork to a game you can play to the end.</p>
+          <!-- Sponsored: GTA VI console keys from Instant Gaming, filled by assets/js/sponsor.js. -->
+          <aside class="ig-deal" id="ig-deal" aria-label="Sponsored: Instant Gaming" data-i18n-attr="aria-label:ig.aria" hidden></aside>
         </div>
 
         <div class="hero-side">
@@ -199,27 +201,25 @@
       <div class="card overall" id="overall">
         <div class="overall-head">
           <div class="ov-main">
-            <p class="kicker" id="ov-title" data-i18n="ov.title">Overall progress · closest effort to playable</p>
+            <p class="kicker" id="ov-title" data-i18n="ov.title">Overall progress · community-tested in PortWatch Lab</p>
             <div class="big-score"><span id="ov-score">0</span><span class="pct">%</span></div>
             <p class="ov-leader" id="ov-leader">&nbsp;</p>
           </div>
           <div class="ov-stats">
             <div class="ov-stat"><b id="ov-stage">-</b><small data-i18n="ov.furthest">Furthest milestone</small></div>
             <div class="ov-stat"><b id="ov-top3">-</b><small data-i18n="ov.top3">Top-3 average</small></div>
-            <div class="ov-stat"><b id="ov-boot">-</b><small data-i18n="ov.boot">Boot GTA VI</small></div>
-            <div class="ov-stat"><b id="ov-count">-</b><small data-i18n="ov.count">Efforts tracked</small></div>
+            <div class="ov-stat"><b id="ov-testers">-</b><small data-i18n="ov.testers">Testers</small></div>
+            <div class="ov-stat"><b id="ov-builds">-</b><small data-i18n="ov.builds">Builds ranked</small></div>
           </div>
         </div>
+        <!-- PortWatch Lab's community-tested scores (data/community.json), drawn by renderOverall in app.js. -->
         <div class="mega" id="mega">
           <div class="mega-markers" id="mega-markers"></div>
           <div class="mega-track"><div class="mega-fill" id="mega-fill"></div><div class="mega-ticks" id="mega-ticks"></div></div>
           <div class="mega-labels" id="mega-labels"></div>
         </div>
-        <div class="ov-history" id="ov-history" hidden></div>
+        <p class="lab-foot" id="ov-foot"></p>
       </div>
-      <!-- PortWatch Lab (experimental): the community-tested trial score from data/community.json, shown under the
-           main bar while it's tested. It doesn't change the main bar or the race (LAB.md). Filled by renderLabBar in app.js. -->
-      <div class="lab-bar card" id="lab-bar" hidden></div>
       <!-- Teams tracked on their own goals (teamBars in data/tracker.json), outside the race and the headline. Each card starts collapsed. -->
       <div class="team-bars" id="team-bars" hidden></div>
     </section>
@@ -236,27 +236,35 @@
         <div>
           <p class="kicker" data-i18n="race.kicker">Leaderboard</p>
           <h2 id="race-title" data-i18n="race.title">The race</h2>
-          <p class="sub" data-i18n="race.sub">The efforts with public code, ranked by how close each is to running the game. Scores come from each project's public README, commits and issues. Self-reported claims are labelled. Private builds are listed below the race, without a rank.</p>
+          <p class="sub" data-i18n="race.sub">The builds being tested in PortWatch Lab, ranked by their community-tested score. Testers run each one at 1440p upscaled to 4K with no frame generation and report how far it gets, how fast it runs, how it looks and how much memory it needs.</p>
         </div>
         <div class="controls">
-          <div class="chips" id="race-chips" role="group" aria-label="Filter efforts" data-i18n-attr="aria-label:race.filterLabel">
-            <button class="chip is-on" data-filter="all" data-i18n="race.all">All</button>
+          <!-- Ray tracing: each build in its better mode, or only RT on / RT off (renderRace in app.js). -->
+          <div class="chips" id="rt-chips" role="group" aria-label="Ray tracing" data-i18n-attr="aria-label:race.rtLabel">
+            <button class="chip is-on" type="button" data-rt="" aria-pressed="true" data-i18n="race.rtBest" data-i18n-attr="title:race.rtBestTitle" title="Each build in whichever mode scores better">Best mode</button>
+            <button class="chip" type="button" data-rt="on" aria-pressed="false" data-i18n="race.rtOn">RT on</button>
+            <button class="chip" type="button" data-rt="off" aria-pressed="false" data-i18n="race.rtOff">RT off</button>
+          </div>
+          <!-- "Runs on": builds whose testers show they run on this card brand and/or system (labRunsOn in lab-engine.js).
+               One brand and one system at most; a second click clears one. Remembered on this browser (bindControls in app.js). -->
+          <div class="chips runs-on" id="runs-on" role="group" aria-label="Runs on" data-i18n-attr="aria-label:race.runsOn">
+            <span class="runs-on-label" data-i18n="race.runsOn">Runs on</span>
+            <button class="chip" type="button" data-gpu="AMD" aria-pressed="false">AMD</button>
+            <button class="chip" type="button" data-gpu="NVIDIA" aria-pressed="false">NVIDIA</button>
+            <span class="runs-on-sep" aria-hidden="true"></span>
+            <button class="chip" type="button" data-os="Windows" aria-pressed="false">Windows</button>
+            <button class="chip" type="button" data-os="Linux" aria-pressed="false">Linux</button>
           </div>
           <label class="sort"><span data-i18n="race.sort">Sort</span>
             <select id="sort">
               <option value="score" data-i18n="race.sortScore">Progress</option>
-              <option value="stars" data-i18n="race.sortStars">Stars</option>
-              <option value="active" data-i18n="race.sortActive">Recently active</option>
+              <option value="testers" data-i18n="race.sortTesters">Testers</option>
+              <option value="fps" data-i18n="race.sortFps">Frame rate</option>
             </select>
           </label>
         </div>
       </div>
       <ol class="race" id="race-list"></ol>
-      <div class="private-builds" id="private-builds" hidden>
-        <h3 class="pb-title"><span class="pb-lock" aria-hidden="true"></span><span data-i18n="private.title">Private builds · not ranked</span></h3>
-        <p class="sub" data-i18n="private.sub">These have no public code, so nobody outside the group can check or run them. Each one names the public project it builds on, and that project keeps its place in the race.</p>
-        <ul class="pb-list" id="private-list"></ul>
-      </div>
     </section>
 
     <section class="wrap section" id="news" aria-labelledby="news-title">
@@ -270,6 +278,9 @@
       </div>
       <div class="news" id="news-list"></div>
     </section>
+
+    <!-- Sponsored: Instant Gaming deals banner, filled by assets/js/sponsor.js. Its own section, apart from the race and the news. -->
+    <section class="wrap section ig-section" id="ig-banner" aria-label="Sponsored: Instant Gaming" data-i18n-attr="aria-label:ig.aria" hidden></section>
 
     <dialog class="reader" id="reader" aria-labelledby="reader-title">
       <button class="reader-close" id="reader-close" aria-label="Close article" data-i18n-attr="aria-label:news.close">×</button>
@@ -328,7 +339,8 @@
     <div class="wrap footer-inner">
       <div>
         <a class="brand brand-sm" href="#top"><span>PortWatch<b>VI</b></span></a>
-        <p data-i18n="footer.disclaimer">Fan-made tracker. Not affiliated with or endorsed by Rockstar Games, Take-Two or Microsoft. Grand Theft Auto and related marks belong to their owners. No game files, keys or executables are hosted or linked here.</p>
+        <p data-i18n="footer.disclaimer">Fan-made tracker. Not affiliated with or endorsed by Rockstar Games, Take-Two or Microsoft. Grand Theft Auto and related marks belong to their owners. No leaked game files, keys or executables are hosted or linked here.</p>
+        <p class="footer-ig" data-i18n="footer.sponsor">PortWatch VI is sponsored by Instant Gaming. Links marked Sponsored are affiliate links: we may earn a commission when you buy, at no extra cost to you.</p>
       </div>
       <div class="footer-meta">
         <p><span data-i18n="footer.data">Data:</span> <a href="data/tracker.json">tracker.json</a><span data-i18n="footer.dataTail">, refreshed every 3 hours by the scout.</span></p>

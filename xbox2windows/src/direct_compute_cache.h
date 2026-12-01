@@ -17,9 +17,19 @@ public:
                              std::string &diagnostic) const;
     size_t size() const { return records_.size(); }
 };
+// Every published file of a pack holds at most this many payload bytes (the cache lookup limit).
+constexpr size_t compute_pack_part_limit = (256u << 20) - 128;
+// Part 0 is CACHE/compute-<entry>.pack; a record that would cross part_limit starts compute-<entry>.<n>.pack.
+// part_limit is lowered only by tests. Translates the requests on up to `jobs` threads; the pack is the same for
+// every thread count.
 ComputePackCounts build_compute_frontend_pack(const std::filesystem::path &requests, const std::filesystem::path &cache,
-                                              unsigned entry);
-size_t index_graphics_interfaces(const std::filesystem::path &source, const std::filesystem::path &cache);
+                                              unsigned entry, size_t part_limit = compute_pack_part_limit,
+                                              unsigned jobs = 1);
+// Part n of the pack whose part 0 is file: compute-0.pack -> compute-0.<n>.pack.
+std::filesystem::path compute_pack_part(const std::filesystem::path &file, unsigned n);
+// jobs: worker threads (1 = in this thread). The catalog does not depend on it.
+size_t index_graphics_interfaces(const std::filesystem::path &source, const std::filesystem::path &cache,
+                                 unsigned jobs = 1);
 // A logical match identifies the source shader. Only exact matches establish
 // the compiled entry ABI, instruction offsets, and resource register layout.
 GuestShaderStage reviewed_graphics_stage(std::string_view raw, GpuStage kind,

@@ -33,9 +33,13 @@ void guard() {
         uint adjusted = idx + args.w;
         if ((base < 0 && adjusted > idx) || (base >= 0 && adjusted < idx) || adjusted >= vertices) return;
     }
-    verified.Store(4, args.w);     // graphic root constant: translated base vertex
-    verified.Store4(8, args);      // D3D12_DRAW_INDEXED_ARGUMENTS
-    verified.Store(24, start_instance);
+    // FXC cs_5_0 (flags=0) drops the separate Store(24, start_instance)
+    // below: store_raw then emits only offsets 0 and 8, leaving word 6
+    // at the sentinel. Grouping the writes as two Store3 calls preserves
+    // every word (D3DDisassemble: store_raw u0.xyz, l(16) +
+    // store_raw u0.xyzw, l(0)).
+    verified.Store3(4, uint3(args.w, args.x, args.y));  // root constant + count, instances
+    verified.Store3(16, uint3(args.z, args.w, start_instance)); // start_index, base, start_instance
     verified.Store(0, 1);
 }
 )guard";

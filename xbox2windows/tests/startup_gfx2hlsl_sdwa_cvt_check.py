@@ -203,6 +203,7 @@ HLSL_ENV = {
 def eval_emitted_v0(statement, v0_in, v1_in):
     assert statement.startswith('v0 = ') and statement.endswith(';'), statement
     expr = re.sub(r'\b(0x[0-9a-fA-F]+|\d+)u\b', r'U32(\1)', statement[len('v0 = '):-1])
+    expr = re.sub(r'\b(\d+\.\d+)f\b', r'\1', expr)
     return int(eval(expr, {'__builtins__': {}}, {**HLSL_ENV, 'v0': U32(v0_in), 'v1': U32(v1_in)}))
 
 
@@ -275,12 +276,12 @@ def controls():
     asm, emitted = translate(encode_vop1_sdwa(VOP1_CVT_F32_U32, 0, 1, src0_sel='WORD_0', omod='mul:2'))
     check('u32 conversion SDWA with mul:2 decodes and doubles',
           asm == ['v_cvt_f32_u32_sdwa v0, v1 mul:2 dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:WORD_0']
-          and emitted == 'v0 = U((float(((v1 >> 0u) & 0xffffu))) * 2.0);',
+          and emitted == 'v0 = U((float(((v1 >> 0u) & 0xffffu))) * 2.0f);',
           f'{asm!r} -> {emitted}')
     asm, emitted = translate(encode_vop1_sdwa(VOP1_CVT_F32_U32, 0, 1, src0_sel='WORD_1', omod='div:2', clamp=1))
     check('clamp is applied after omod scaling, despite printing before div:2',
           asm == ['v_cvt_f32_u32_sdwa v0, v1 clamp div:2 dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:WORD_1']
-          and emitted == 'v0 = U(saturate((float(((v1 >> 16u) & 0xffffu))) * 0.5));',
+          and emitted == 'v0 = U(saturate((float(((v1 >> 16u) & 0xffffu))) * 0.5f));',
           f'{asm!r} -> {emitted}')
     # At v1 WORD_1 = 3, hardware order (3 * 0.5 -> saturate = 1.0) differs from text order (saturate(3) * 0.5 = 0.5).
     check('u=3 under clamp + div:2 evaluates to 1.0 (0x3f800000), not 0.5',
@@ -388,24 +389,24 @@ PS_WORDS = (
 
 DRAW_MUTATIONS = {
     'dropped mul:2': (
-        '(float(((v0 >> 0u) & 0xffffu))) * 2.0',
+        '(float(((v0 >> 0u) & 0xffffu))) * 2.0f',
         'float(((v0 >> 0u) & 0xffffu))',
     ),
     'early clamp before div:2': (
-        'saturate((float(((v0 >> 16u) & 0xffffu))) * 0.5)',
-        'saturate(float(((v0 >> 16u) & 0xffffu))) * 0.5',
+        'saturate((float(((v0 >> 16u) & 0xffffu))) * 0.5f)',
+        'saturate(float(((v0 >> 16u) & 0xffffu))) * 0.5f',
     ),
     'dropped mul:4': (
-        '(float(int(asuint(asint(v1 << 16u) >> 24u)))) * 4.0',
+        '(float(int(asuint(asint(v1 << 16u) >> 24u)))) * 4.0f',
         'float(int(asuint(asint(v1 << 16u) >> 24u)))',
     ),
     'dropped div:2 on f16': (
-        'saturate((f16tof32(((v6 >> 0u) & 0xffffu))) * 0.5)',
+        'saturate((f16tof32(((v6 >> 0u) & 0xffffu))) * 0.5f)',
         'saturate(f16tof32(((v6 >> 0u) & 0xffffu)))',
     ),
     'dropped WORD_0 dst_sel': (
-        '((asuint(v5) & 0xffff0000u) | (((U(saturate((f16tof32(((v6 >> 0u) & 0xffffu))) * 0.5))) & 0xffffu) << 0u))',
-        'U(saturate((f16tof32(((v6 >> 0u) & 0xffffu))) * 0.5))',
+        '((asuint(v5) & 0xffff0000u) | (((U(saturate((f16tof32(((v6 >> 0u) & 0xffffu))) * 0.5f))) & 0xffffu) << 0u))',
+        'U(saturate((f16tof32(((v6 >> 0u) & 0xffffu))) * 0.5f))',
     ),
 }
 

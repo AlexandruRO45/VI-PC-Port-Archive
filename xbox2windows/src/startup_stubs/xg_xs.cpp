@@ -4,6 +4,7 @@
 #define X2W_TRAP_MODULE_ID 5
 #include "startup_stubs/trap.h"
 #include "startup_stubs/local_log.h"
+#include "startup_stubs/agility_sdk.h"
 #include "startup_stubs/bc7_4k_s.h"
 #include "startup_stubs/clear_value_format.h"
 
@@ -35,6 +36,7 @@ ID3D12Device* layout_device()
 {
     static ID3D12Device* device = [] {
         ID3D12Device* created = nullptr;
+        x2w_startup::select_agility_sdk();  // X2W_D3D12_AGILITY: whichever stand-in creates a device first
         const HRESULT hr = D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&created));
         x2w_local::logf("x2w-xg layout device -> 0x%08lx", static_cast<unsigned long>(hr));
         return created;

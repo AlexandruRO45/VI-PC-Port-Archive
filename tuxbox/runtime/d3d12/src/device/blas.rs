@@ -16,12 +16,13 @@ pub(crate) use buffers::{
 mod guest_memory;
 mod inline_geometry;
 pub(crate) mod instance_fixup;
+pub(crate) use guest_memory::reserved_instances;
 mod lifetime;
 mod native_normals;
 mod scene_view;
 pub(crate) use inline_geometry::{NativeBuild, copy_geometry, inline_geometry, set_inline_instances};
 pub(crate) use scene_view::SceneView;
-pub(crate) use scene_view::{inline_scene, inline_scene_address};
+pub(crate) use scene_view::{inline_scene, inline_scene_address, scene_view_address};
 mod rebuild;
 pub(super) use rebuild::upload_buffer;
 
@@ -168,6 +169,8 @@ impl Drop for Registration {
 #[derive(Default)]
 pub(super) struct Buffers {
     pub(super) views: Arc<super::placement::DescriptorMap<SceneView>>,
+    /// Console-format structures for the title's ray walks.
+    console: super::console_heap::ConsoleHeap,
     index: Arc<Index>,
     geometry: Arc<Mutex<inline_geometry::Geometry>>,
     builder: Mutex<Option<rebuild::Builder>>,
@@ -290,6 +293,16 @@ unsafe fn guest(owner: &IUnknown) -> &Device {
     unsafe { &*owner.as_raw().cast::<Device>() }
 }
 
+/// The console-format structures of `owner`'s device, and its native device.
+///
+/// # Safety
+/// The owner must identify the controlling guest device.
+pub(crate) unsafe fn console(owner: &IUnknown) -> (&super::console_heap::ConsoleHeap, &ID3D12Device) {
+    // SAFETY: `owner` is the controlling guest device (`# Safety`), as `guest` requires.
+    let device = unsafe { guest(owner) };
+    (&device.state.blas.console, &device.native)
+}
+
 /// # Safety
 /// The owner must identify the controlling guest device.
 pub(crate) unsafe fn has_relocations(owner: &IUnknown) -> bool {
@@ -303,6 +316,36 @@ pub(crate) unsafe fn has_relocations(owner: &IUnknown) -> bool {
 pub(crate) unsafe fn relocated(owner: &IUnknown) -> Arc<[(u64, u64)]> {
     // SAFETY: `owner` is the controlling unknown of a live guest device (`# Safety`), as `guest` requires.
     lock(&unsafe { guest(owner) }.state.blas.mappings).snapshot()
+}
+
+/// Snapshot of all currently published structure guest addresses, sorted for
+/// compaction overlap checks (`TUXBOX_TRACE_AS_COMPACTION`).
+///
+/// # Safety
+/// The owner must identify the controlling guest device.
+pub(crate) unsafe fn published(owner: &IUnknown) -> Vec<(u64, u64)> {
+    // SAFETY: `owner` is the controlling unknown of a live guest device (`# Safety`), as `guest` requires.
+    let registry = &unsafe { guest(owner) }.state.blas;
+    let index = lock(&registry.index);
+    let mappings = lock(&registry.mappings);
+    let mut entries: Vec<(u64, u64)> = mappings.addresses.iter().map(|(&guest, &native)| (guest, native)).collect();
+    for ((kind, _), group) in index.iter() {
+        if *kind != Kind::Structure {
+            continue;
+        }
+        for buffer in group {
+            if buffer.native.is_some() {
+                for &guest in lock(&buffer.sizes).keys() {
+                    if !mappings.addresses.contains_key(&guest) {
+                        entries.push((guest, guest));
+                    }
+                }
+            }
+        }
+    }
+    entries.sort_unstable_by_key(|&(guest, _)| guest);
+    entries.dedup_by_key(|entry| entry.0);
+    entries
 }
 
 /// Whether an instance naming `address` would make the host traverse title
@@ -549,7 +592,8 @@ pub(crate) unsafe fn resolve(owner: &IUnknown, address: u64) -> Result<Option<ID
 /// The storage a build at `address` with `bytes` of result space writes to,
 /// or None when the address is native. A title's own memory, which no
 /// resource names, gets private storage. `in_place` says that the build is an
-/// update of the structure already there.
+/// update of the structure already there. New storage in title memory gets
+/// `reserve` bytes if that is more, so that a later, larger build stays there.
 ///
 /// # Safety
 /// The owner must identify the list's controlling TuxBox device.
@@ -557,6 +601,7 @@ pub(crate) unsafe fn build_destination(
     owner: &IUnknown,
     address: u64,
     bytes: u64,
+    reserve: u64,
     in_place: bool,
 ) -> Result<Option<(ID3D12Resource, Vec<Released>)>> {
     // SAFETY: `owner` is the controlling unknown of a live guest device (`# Safety`), as `guest` requires.
@@ -573,7 +618,7 @@ pub(crate) unsafe fn build_destination(
     }
     let extent = if in_place { guest_memory::updated_extent(&lock(&pool.extents), address, bytes) } else { bytes };
     // Published once the build is recorded, so a refused build leaves none.
-    guest_memory::target(&device.native, registry, &pool, address, extent, bytes, false)
+    guest_memory::target(&device.native, registry, &pool, address, extent, bytes, reserve, false)
         .map(|(storage, _, released)| Some((storage, released)))
 }
 
@@ -622,7 +667,7 @@ pub(crate) unsafe fn replacement_destination(
     if pool.native.is_some() {
         target(&device.native, registry, &pool, address, extent, capacity)
     } else {
-        guest_memory::target(&device.native, registry, &pool, address, extent, capacity, true)
+        guest_memory::target(&device.native, registry, &pool, address, extent, capacity, 0, true)
     }
 }
 
@@ -866,7 +911,7 @@ fn target(
         // A copy's result size is unknown while recording; reserve only the
         // structure alignment so no live neighbour is released.
         let extent = guest_bytes.max(u64::from(D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT));
-        return guest_memory::target(device, registry, buffer, address, extent, bytes.max(guest_bytes), true);
+        return guest_memory::target(device, registry, buffer, address, extent, bytes.max(guest_bytes), 0, true);
     };
     let mut targets = lock(&buffer.targets);
     if let Some(Some(existing)) = targets.get(&address) {

@@ -1,6 +1,7 @@
 """Offline lowering for selected gfx1013 and gfx1030 pixel shaders."""
 import argparse
 import ctypes as C
+from decimal import Decimal, localcontext
 from fractions import Fraction
 import hashlib
 import json
@@ -565,6 +566,20 @@ float sin32(float value) {
 float cos32(float value) {
     return cos(turns(value) * 6.28318548f);
 }
+// v_sin_f16 and v_cos_f16 take turns like their binary32 forms, but the direct compute path also
+// selects the exact zero at half a turn for sin and a quarter turn for cos after reducing.
+float turns16(float value) {
+    float part = value - round(value);
+    return value == 0.0f ? value : part;
+}
+float sin16(float value) {
+    float part = turns16(value);
+    return abs(part) == 0.5f ? 0.0f : sin(part * 6.28318548f);
+}
+float cos16(float value) {
+    float part = turns16(value);
+    return abs(part) == 0.25f ? 0.0f : cos(part * 6.28318548f);
+}
 // v_cvt_f32_f16: widen the binary16 in the low half of a word, built from its encoding so that
 // desktop denormal handling cannot change it. Subnormal halves stay exact as m * 2^-24; NaN payloads widen.
 float widen16(uint word) {
@@ -724,17 +739,16 @@ HALF_ROUNDING_EXEMPT = ("v_cvt_f32_f16", "v_cvt_pkrtz_f16_f32")
 HALF_DENORM_PRESERVE = "preserve"
 # FLAT_SCR_LO and FLAT_SCR_HI hold the scratch base address. Only scratch_* and flat_* memory instructions and
 # s_getreg_b32 can observe it. scratch_* and s_getreg_b32 of these registers are not lowered, and the lowered flat
-# forms, flat_load_dword, flat_load_dwordx2 and flat_load_dwordx4, read only through the title ranges below (no
-# private aperture), so a whole-register write (an immediate or any SGPR value) changes no result.
+# DWORD load forms read only through the title ranges below, so a whole-register write (an immediate or any
+# SGPR value) changes no result.
 FLAT_SCRATCH = ("HW_REG_FLAT_SCR_LO", "HW_REG_FLAT_SCR_HI")
 
 # flat_load_dword and global_load_dword with `off` read one DWORD at a 64-bit title address: the address pair
 # plus the instruction offset, sign-extended to 64 bits with the carry or borrow taken into the high word.
 # TitleLookup (src/title_va_lookup.hlsli) finds the range holding the whole DWORD; the load then reads that
 # range's aliased buffer at the byte offset. An address in no range, a DWORD that does not lie inside a single
-# range and a misaligned address read TITLE_MISS instead of zero. The dwordx2 and dwordx4 forms look up 8 and 16
-# bytes at once: every word reads TITLE_MISS unless the whole access lies inside one range, so an access across two
-# ranges is a miss.
+# range and a misaligned address read TITLE_MISS instead of zero. The dwordx2, dwordx3 and dwordx4 forms look up
+# 8, 12 and 16 bytes at once: every word reads TITLE_MISS unless the whole access lies inside one range.
 # The range count is fixed at translation time (lower(title_ranges=...)), and TITLE_ALIAS_SLOTS bounds the aliased
 # descriptors; a slot past it also reads TITLE_MISS. LLVM 15 assembles gfx1013 flat offsets as 11-bit unsigned
 # and global offsets as 12-bit signed.
@@ -769,6 +783,20 @@ uint2 title_load_dwordx2(uint2 base, uint2 offset)
         return uint2({miss:#x}u, {miss:#x}u);
     }}
     return TitleAliases[NonUniformResourceIndex(slot)].Load2(byteOffset);
+}}
+"""
+
+TITLE_MEMORY_X3 = """// The 12 bytes at base + offset: all three words come from one range, or all read the miss word.
+uint3 title_load_dwordx3(uint2 base, uint2 offset)
+{{
+    const uint low = base.x + offset.x;
+    const uint2 address = uint2(low, base.y + offset.y + (low < base.x ? 1u : 0u));
+    uint slot;
+    uint byteOffset;
+    if (!TitleLookup(TitleRanges, TITLE_RANGE_COUNT, address, 12, slot, byteOffset) || slot >= {slots}u) {{
+        return uint3({miss:#x}u, {miss:#x}u, {miss:#x}u);
+    }}
+    return TitleAliases[NonUniformResourceIndex(slot)].Load3(byteOffset);
 }}
 """
 
@@ -973,6 +1001,642 @@ uint class64(uint lo, uint hi) {
     if ((magnitude | lo) != 0u) return negative ? 0x10u : 0x80u;
     return negative ? 0x20u : 0x40u;
 }""",
+    "minmax_f64": """// v_min_f64 and v_max_f64 on the raw (low, high) words of binary64 sources; no HLSL binary64 type is used.
+// A NaN operand loses to a number, two NaNs return the first operand quieted, and the unsigned keys order
+// the non-NaN values with -0 below +0, as the direct compute path does.
+bool nan64(uint lo, uint hi) {
+    uint magnitude = hi & 0x7fffffffu;
+    return magnitude > 0x7ff00000u || (magnitude == 0x7ff00000u && lo != 0u);
+}
+uint2 minmax_key64(uint lo, uint hi) {
+    bool negative = (hi & 0x80000000u) != 0u;
+    return uint2(negative ? ~lo : lo, negative ? ~hi : (hi | 0x80000000u));
+}
+uint2 minmax64(uint2 a, uint2 b, bool want_max) {
+    uint2 ka = minmax_key64(a.x, a.y);
+    uint2 kb = minmax_key64(b.x, b.y);
+    bool below = ka.y < kb.y || (ka.y == kb.y && ka.x < kb.x);
+    bool take_a = want_max ? !below : below;
+    bool a_nan = nan64(a.x, a.y);
+    bool b_nan = nan64(b.x, b.y);
+    take_a = b_nan || (take_a && !a_nan);
+    uint lo = take_a ? a.x : b.x;
+    uint hi = take_a ? a.y : b.y;
+    if (a_nan && b_nan) hi = a.y | 0x00080000u;
+    return uint2(lo, hi);
+}
+""",
+    "ldexp_f64": """// v_ldexp_f64: exact scaling of a binary64 pair by 2^delta with 32-bit integer operations only.
+// The caller proves delta in [-4096, 4096], the range the direct compute path clamps to. Zero, infinity and
+// NaN pass unchanged, a subnormal input is normalized, a result below the normal range rounds to nearest even,
+// and a result above the normal range becomes infinity.
+uint2 ldexp64(uint2 v, int delta) {
+    uint lo = v.x;
+    uint hi = v.y;
+    uint sign = hi & 0x80000000u;
+    uint exponent = (hi >> 20) & 0x7ffu;
+    if (exponent == 0x7ffu || ((hi & 0x7fffffffu) == 0u && lo == 0u)) return v;
+    uint mh = hi & 0xfffffu;
+    uint ml = lo;
+    uint steps = 0u;
+    if (mh == 0u && ml < 0x200000u) { mh = ml; ml = 0u; steps += 32u; }
+    if (mh < 0x20u) { mh = (mh << 16u) | (ml >> 16u); ml <<= 16u; steps += 16u; }
+    if (mh < 0x2000u) { mh = (mh << 8u) | (ml >> 24u); ml <<= 8u; steps += 8u; }
+    if (mh < 0x20000u) { mh = (mh << 4u) | (ml >> 28u); ml <<= 4u; steps += 4u; }
+    if (mh < 0x80000u) { mh = (mh << 2u) | (ml >> 30u); ml <<= 2u; steps += 2u; }
+    if (mh < 0x100000u) { mh = (mh << 1u) | (ml >> 31u); ml <<= 1u; steps += 1u; }
+    bool subnormal = exponent == 0u;
+    uint field_hi = subnormal ? (mh & 0xfffffu) : (hi & 0xfffffu);
+    uint field_lo = subnormal ? ml : lo;
+    int e = subnormal ? (1 - (int)steps) : (int)exponent;
+    e += delta;
+    uint normal_hi = sign | ((uint)e << 20) | field_hi;
+    uint full_hi = field_hi | 0x100000u;
+    uint amount = e > 0 ? 1u : (e < -52 ? 53u : (uint)(1 - e));
+    uint q_lo;
+    uint q_hi;
+    if (amount >= 32u) {
+        q_lo = full_hi >> (amount - 32u);
+        q_hi = 0u;
+    } else {
+        q_lo = (field_lo >> amount) | (full_hi << (32u - amount));
+        q_hi = full_hi >> amount;
+    }
+    uint b = amount - 1u;
+    uint round_bit;
+    bool sticky;
+    if (b >= 32u) {
+        round_bit = (full_hi >> (b - 32u)) & 1u;
+        uint high_mask = (1u << (b - 32u)) - 1u;
+        sticky = field_lo != 0u || (full_hi & high_mask) != 0u;
+    } else {
+        round_bit = (field_lo >> b) & 1u;
+        uint low_mask = (1u << b) - 1u;
+        sticky = (field_lo & low_mask) != 0u;
+    }
+    uint increment = (round_bit != 0u && (sticky || (q_lo & 1u) != 0u)) ? 1u : 0u;
+    uint r_lo = q_lo + increment;
+    uint r_hi = q_hi + ((increment != 0u && r_lo == 0u) ? 1u : 0u);
+    uint out_hi = e > 0 ? normal_hi : (e < -52 ? sign : (sign | r_hi));
+    uint out_lo = e > 0 ? field_lo : (e < -52 ? 0u : r_lo);
+    if (e > 2046) {
+        out_hi = sign | 0x7ff00000u;
+        out_lo = 0u;
+    }
+    return uint2(out_lo, out_hi);
+}
+""",
+    "f64_round": """// v_ceil_f64, v_floor_f64, v_trunc_f64, v_rndne_f64 and v_fract_f64 on the raw (low, high) words of one
+// binary64 source; no HLSL binary64 type is used. The rounding modes are 0 trunc, 1 floor, 2 ceil and 3 rndne. A finite
+// value with exponent 1075 or more is already integral, and a NaN or infinity passes through. A magnitude below 1
+// gives a signed zero or +/-1, and a value with fractional bits rounds on the significand with ties to even. fract
+// is x - floor(x), kept strictly below 1; an infinity becomes the canonical quiet NaN and a NaN keeps its payload
+// with the quiet bit set. The subnormal rule is the one fract32 and the binary16 direct path use: a negative
+// subnormal or tiny normal fraction returns the largest value below 1.
+uint2 r64_shl(uint2 v, uint s) {
+    if (s == 0u) return v;
+    if (s < 32u) return uint2(v.x << s, (v.y << s) | (v.x >> (32u - s)));
+    if (s == 32u) return uint2(0u, v.x);
+    return uint2(0u, v.x << (s - 32u));
+}
+uint r64_length(uint hi, uint lo) {
+    return hi != 0u ? 33u + (uint)firstbithigh(hi) : 1u + (uint)firstbithigh(lo);
+}
+uint2 r64_round(uint2 v, uint mode) {
+    uint lo = v.x;
+    uint hi = v.y;
+    uint sign = hi & 0x80000000u;
+    uint exponent = (hi >> 20) & 0x7ffu;
+    uint frac_hi = hi & 0x000fffffu;
+    if (exponent == 0x7ffu || exponent >= 1075u) return v;
+    if (exponent < 1023u) {
+        if (((hi & 0x7fffffffu) | lo) == 0u) return v;
+        if (mode == 0u) return uint2(0u, sign);
+        if (mode == 1u) return sign != 0u ? uint2(0u, 0xbff00000u) : uint2(0u, 0u);
+        if (mode == 2u) return sign != 0u ? uint2(0u, sign) : uint2(0u, 0x3ff00000u);
+        bool above_half = exponent == 1022u && (frac_hi | lo) != 0u;
+        return above_half ? uint2(0u, sign | 0x3ff00000u) : uint2(0u, sign);
+    }
+    uint bits = 1075u - exponent;
+    uint mask_lo;
+    uint mask_hi;
+    uint unit_lo;
+    uint unit_hi;
+    uint half_lo;
+    uint half_hi;
+    if (bits < 32u) {
+        mask_lo = (1u << bits) - 1u;
+        mask_hi = 0u;
+        unit_lo = 1u << bits;
+        unit_hi = 0u;
+        half_lo = 1u << (bits - 1u);
+        half_hi = 0u;
+    } else if (bits == 32u) {
+        mask_lo = 0xffffffffu;
+        mask_hi = 0u;
+        unit_lo = 0u;
+        unit_hi = 1u;
+        half_lo = 0x80000000u;
+        half_hi = 0u;
+    } else {
+        mask_lo = 0xffffffffu;
+        mask_hi = (1u << (bits - 32u)) - 1u;
+        unit_lo = 0u;
+        unit_hi = 1u << (bits - 32u);
+        half_lo = 0u;
+        half_hi = 1u << (bits - 33u);
+    }
+    uint cut_lo = lo & mask_lo;
+    uint cut_hi = hi & mask_hi;
+    if ((cut_hi | cut_lo) == 0u) return v;
+    uint base_lo = lo & ~mask_lo;
+    uint base_hi = hi & ~mask_hi;
+    bool increment;
+    if (mode == 1u) {
+        increment = sign != 0u;
+    } else if (mode == 2u) {
+        increment = sign == 0u;
+    } else if (mode == 3u) {
+        bool greater = cut_hi > half_hi || (cut_hi == half_hi && cut_lo > half_lo);
+        bool tie = cut_hi == half_hi && cut_lo == half_lo;
+        bool odd;
+        if (bits < 32u) odd = ((lo >> bits) & 1u) != 0u;
+        else if (bits == 32u) odd = (hi & 1u) != 0u;
+        else odd = ((hi >> (bits - 32u)) & 1u) != 0u;
+        increment = greater || (tie && odd);
+    } else {
+        increment = false;
+    }
+    if (!increment) return uint2(base_lo, base_hi);
+    uint sum_lo = base_lo + unit_lo;
+    uint carry = sum_lo < base_lo ? 1u : 0u;
+    return uint2(sum_lo, base_hi + unit_hi + carry);
+}
+uint2 r64_one_minus(uint2 v) {
+    // One minus a positive binary64 value below 1, from its significand and exponent.
+    uint lo = v.x;
+    uint hi = v.y;
+    uint exponent = (hi >> 20) & 0x7ffu;
+    uint frac_hi = hi & 0x000fffffu;
+    if (exponent <= 969u) return uint2(0xffffffffu, 0x3fefffffu);
+    if (exponent == 1022u) {
+        // p = (2^52 + f) / 2^53; 1 - p = (2^52 - f) / 2^53.
+        uint t_lo = 0u - lo;
+        uint borrow = lo != 0u ? 1u : 0u;
+        uint t_hi = 0x00100000u - frac_hi - borrow;
+        if (t_hi == 0x00100000u && t_lo == 0u) return uint2(0u, 0x3fe00000u);
+        uint length = r64_length(t_hi, t_lo);
+        uint2 shifted = r64_shl(uint2(t_lo, t_hi), 53u - length);
+        return uint2(shifted.x, ((length + 969u) << 20) | (shifted.y & 0x000fffffu));
+    }
+    // p = (2^52 + f) / 2^(52+k), k = 1023 - exponent >= 2; the result has exponent -1.
+    uint shift = 1023u - exponent - 1u;
+    uint weight_hi = 0x00100000u | frac_hi;
+    uint weight_lo = lo;
+    uint quotient_lo;
+    uint quotient_hi;
+    uint remainder_lo;
+    uint remainder_hi;
+    uint half_lo;
+    uint half_hi;
+    if (shift < 32u) {
+        quotient_lo = (weight_lo >> shift) | (weight_hi << (32u - shift));
+        quotient_hi = weight_hi >> shift;
+        remainder_lo = weight_lo & ((1u << shift) - 1u);
+        remainder_hi = 0u;
+        half_lo = 1u << (shift - 1u);
+        half_hi = 0u;
+    } else if (shift == 32u) {
+        quotient_lo = weight_hi;
+        quotient_hi = 0u;
+        remainder_lo = weight_lo;
+        remainder_hi = 0u;
+        half_lo = 0x80000000u;
+        half_hi = 0u;
+    } else {
+        quotient_lo = weight_hi >> (shift - 32u);
+        quotient_hi = 0u;
+        remainder_lo = weight_lo;
+        remainder_hi = weight_hi & ((1u << (shift - 32u)) - 1u);
+        half_lo = 0u;
+        half_hi = 1u << (shift - 33u);
+    }
+    uint result_lo = 0u - quotient_lo;
+    uint borrow = quotient_lo != 0u ? 1u : 0u;
+    uint result_hi = 0x00100000u - quotient_hi - borrow;
+    bool greater = remainder_hi > half_hi || (remainder_hi == half_hi && remainder_lo > half_lo);
+    bool tie = remainder_hi == half_hi && remainder_lo == half_lo;
+    bool down = greater || (tie && (result_lo & 1u) != 0u);
+    if (down) {
+        uint next_lo = result_lo - 1u;
+        uint next_borrow = result_lo == 0u ? 1u : 0u;
+        result_lo = next_lo;
+        result_hi -= next_borrow;
+    }
+    return uint2(result_lo, (1022u << 20) | result_hi);
+}
+uint2 r64_fract(uint2 v) {
+    uint lo = v.x;
+    uint hi = v.y;
+    uint sign = hi & 0x80000000u;
+    uint exponent = (hi >> 20) & 0x7ffu;
+    uint frac_hi = hi & 0x000fffffu;
+    if (exponent == 0x7ffu) {
+        if ((frac_hi | lo) == 0u) return uint2(0u, 0x7ff80000u);
+        return uint2(lo, hi | 0x00080000u);
+    }
+    if (((hi & 0x7fffffffu) | lo) == 0u) return uint2(0u, 0u);
+    if (exponent < 1023u) {
+        if (sign == 0u) return v;
+        return r64_one_minus(uint2(lo, hi & 0x7fffffffu));
+    }
+    if (exponent >= 1075u) return uint2(0u, 0u);
+    uint bits = 1075u - exponent;
+    uint mask_lo;
+    uint mask_hi;
+    if (bits < 32u) {
+        mask_lo = (1u << bits) - 1u;
+        mask_hi = 0u;
+    } else if (bits == 32u) {
+        mask_lo = 0xffffffffu;
+        mask_hi = 0u;
+    } else {
+        mask_lo = 0xffffffffu;
+        mask_hi = (1u << (bits - 32u)) - 1u;
+    }
+    uint part_lo = lo & mask_lo;
+    uint part_hi = hi & mask_hi;
+    if ((part_hi | part_lo) == 0u) return uint2(0u, 0u);
+    uint length = r64_length(part_hi, part_lo);
+    uint2 shifted = r64_shl(uint2(part_lo, part_hi), 53u - length);
+    uint2 positive = uint2(shifted.x, ((length - bits + 1022u) << 20) | (shifted.y & 0x000fffffu));
+    if (sign == 0u) return positive;
+    return r64_one_minus(positive);
+}
+""",
+    "f64_arith": """// v_add_f64 and v_mul_f64 on raw (low, high) binary64 words; no HLSL binary64 type is used. The
+// finite significands are exact integers. Addition aligns the smaller 53-bit significand under the larger
+// exponent, adds or subtracts magnitudes in two's complement, and rounds once to nearest even. Multiplication
+// forms the exact 53x53-bit product from four 32-bit partial products. A finite result is normalized from a
+// 128-bit unsigned integer, rounded once (ties to even), encoded as a subnormal when its exponent is at most
+// zero, and raised to signed infinity when it overflows. Signed zeros follow IEEE 754; an infinity or NaN is
+// handled before the finite path. A NaN keeps its payload and has the quiet bit set, and the invalid combinations
+// (+inf) + (-inf) and zero * infinity give the canonical positive quiet NaN 0x7ff8000000000000.
+// v_fma_f64 forms the exact 53x53-bit product, aligns the addend at the product's least significant
+// bit, adds or subtracts the aligned integers, and rounds that single exact sum once. Bits of the
+// addend that fall below the alignment are carried as a rounding tail instead of being discarded, so
+// an exact tie or an exactly representable sum still rounds in the direction of the true value.
+uint2 r64a_mul32(uint a, uint b) {
+    uint al = a & 0xffffu;
+    uint ah = a >> 16;
+    uint bl = b & 0xffffu;
+    uint bh = b >> 16;
+    uint ll = al * bl;
+    uint lh = al * bh;
+    uint hl = ah * bl;
+    uint hh = ah * bh;
+    uint middle = (ll >> 16) + (lh & 0xffffu) + (hl & 0xffffu);
+    return uint2((middle << 16) | (ll & 0xffffu),
+                 hh + (lh >> 16) + (hl >> 16) + (middle >> 16));
+}
+uint4 r64a_add128(uint4 a, uint4 b) {
+    uint x = a.x + b.x;
+    uint c0 = x < a.x ? 1u : 0u;
+    uint y0 = a.y + b.y;
+    uint c1 = y0 < a.y ? 1u : 0u;
+    uint y = y0 + c0;
+    c1 += y < y0 ? 1u : 0u;
+    uint z0 = a.z + b.z;
+    uint c2 = z0 < a.z ? 1u : 0u;
+    uint z = z0 + c1;
+    c2 += z < z0 ? 1u : 0u;
+    return uint4(x, y, z, a.w + b.w + c2);
+}
+uint4 r64a_sub128(uint4 a, uint4 b) {
+    uint b0 = a.x < b.x ? 1u : 0u;
+    uint x = a.x - b.x;
+    uint b1 = (a.y < b.y || (a.y == b.y && b0 != 0u)) ? 1u : 0u;
+    uint y = a.y - b.y - b0;
+    uint b2 = (a.z < b.z || (a.z == b.z && b1 != 0u)) ? 1u : 0u;
+    uint z = a.z - b.z - b1;
+    return uint4(x, y, z, a.w - b.w - b2);
+}
+uint4 r64a_shl128(uint4 v, uint s) {
+    if (s == 0u) return v;
+    if (s < 32u) return uint4(v.x << s, (v.y << s) | (v.x >> (32u - s)),
+                              (v.z << s) | (v.y >> (32u - s)), (v.w << s) | (v.z >> (32u - s)));
+    if (s == 32u) return uint4(0u, v.x, v.y, v.z);
+    if (s < 64u) {
+        s -= 32u;
+        return uint4(0u, v.x << s, (v.y << s) | (v.x >> (32u - s)),
+                     (v.z << s) | (v.y >> (32u - s)));
+    }
+    if (s == 64u) return uint4(0u, 0u, v.x, v.y);
+    if (s < 96u) {
+        s -= 64u;
+        return uint4(0u, 0u, v.x << s, (v.y << s) | (v.x >> (32u - s)));
+    }
+    if (s == 96u) return uint4(0u, 0u, 0u, v.x);
+    if (s < 128u) return uint4(0u, 0u, 0u, v.x << (s - 96u));
+    return uint4(0u, 0u, 0u, 0u);
+}
+uint4 r64a_shr128(uint4 v, uint s) {
+    if (s == 0u) return v;
+    if (s < 32u) return uint4((v.x >> s) | (v.y << (32u - s)),
+                              (v.y >> s) | (v.z << (32u - s)),
+                              (v.z >> s) | (v.w << (32u - s)), v.w >> s);
+    if (s == 32u) return uint4(v.y, v.z, v.w, 0u);
+    if (s < 64u) {
+        s -= 32u;
+        return uint4((v.y >> s) | (v.z << (32u - s)),
+                     (v.z >> s) | (v.w << (32u - s)), v.w >> s, 0u);
+    }
+    if (s == 64u) return uint4(v.z, v.w, 0u, 0u);
+    if (s < 96u) {
+        s -= 64u;
+        return uint4((v.z >> s) | (v.w << (32u - s)), v.w >> s, 0u, 0u);
+    }
+    if (s == 96u) return uint4(v.w, 0u, 0u, 0u);
+    if (s < 128u) return uint4(v.w >> (s - 96u), 0u, 0u, 0u);
+    return uint4(0u, 0u, 0u, 0u);
+}
+uint r64a_bitlen(uint4 v) {
+    if (v.w != 0u) return 97u + (uint)firstbithigh(v.w);
+    if (v.z != 0u) return 65u + (uint)firstbithigh(v.z);
+    if (v.y != 0u) return 33u + (uint)firstbithigh(v.y);
+    return 1u + (uint)firstbithigh(v.x);
+}
+uint r64a_bit(uint4 v, uint n) {
+    if (n < 32u) return (v.x >> n) & 1u;
+    n -= 32u;
+    if (n < 32u) return (v.y >> n) & 1u;
+    n -= 32u;
+    if (n < 32u) return (v.z >> n) & 1u;
+    n -= 32u;
+    return n < 32u ? ((v.w >> n) & 1u) : 0u;
+}
+bool r64a_any_below(uint4 v, uint n) {
+    if (n == 0u) return false;
+    if (n < 32u) return (v.x & ((1u << n) - 1u)) != 0u;
+    if (n == 32u) return v.x != 0u;
+    if (n < 64u) return v.x != 0u || (v.y & ((1u << (n - 32u)) - 1u)) != 0u;
+    if (n == 64u) return (v.x | v.y) != 0u;
+    if (n < 96u) return (v.x | v.y) != 0u || (v.z & ((1u << (n - 64u)) - 1u)) != 0u;
+    if (n == 96u) return (v.x | v.y | v.z) != 0u;
+    if (n < 128u) return (v.x | v.y | v.z) != 0u || (v.w & ((1u << (n - 96u)) - 1u)) != 0u;
+    return (v.x | v.y | v.z | v.w) != 0u;
+}
+uint2 r64a_round(uint4 exact, int exponent_base, uint sign, uint tail) {
+    uint length = r64a_bitlen(exact);
+    int exponent = exponent_base + (int)length - 53;
+    if (exponent >= 0x7ff) return uint2(0u, (sign << 31u) | 0x7ff00000u);
+    if (exponent >= 1) {
+        int shift = (int)length - 53;
+        uint4 normalized;
+        bool guard = false;
+        bool sticky = false;
+        if (shift < 0) {
+            normalized = r64a_shl128(exact, (uint)(-shift));
+        } else {
+            normalized = r64a_shr128(exact, (uint)shift);
+            guard = shift != 0 && r64a_bit(exact, (uint)shift - 1u) != 0u;
+            sticky = shift > 1 && r64a_any_below(exact, (uint)shift - 1u);
+        }
+        uint lo = normalized.x;
+        uint hi = normalized.y;
+        if (tail != 0u && guard && !sticky) sticky = true;
+        if (guard && (sticky || (lo & 1u) != 0u)) {
+            uint next = lo + 1u;
+            if (next == 0u) hi += 1u;
+            lo = next;
+        }
+        if (hi >= 0x00200000u) {
+            lo = (lo >> 1u) | ((hi & 1u) << 31u);
+            hi >>= 1u;
+            exponent += 1;
+            if (exponent >= 0x7ff) return uint2(0u, (sign << 31u) | 0x7ff00000u);
+        }
+        return uint2(lo, (sign << 31u) | ((uint)exponent << 20u) | (hi & 0x000fffffu));
+    }
+    int sub_shift = 1 - exponent_base;
+    uint4 subnormal;
+    bool guard = false;
+    bool sticky = false;
+    if (sub_shift <= 0) {
+        subnormal = r64a_shl128(exact, (uint)(-sub_shift));
+    } else {
+        uint shift = (uint)sub_shift;
+        if (shift >= 128u) return uint2(0u, sign << 31u);
+        subnormal = r64a_shr128(exact, shift);
+        guard = r64a_bit(exact, shift - 1u) != 0u;
+        sticky = shift > 1u && r64a_any_below(exact, shift - 1u);
+    }
+    uint lo = subnormal.x;
+    uint hi = subnormal.y;
+    if (tail != 0u && guard && !sticky) sticky = true;
+    if (guard && (sticky || (lo & 1u) != 0u)) {
+        uint next = lo + 1u;
+        if (next == 0u) hi += 1u;
+        lo = next;
+    }
+    if (subnormal.z != 0u || subnormal.w != 0u || hi >= 0x00100000u)
+        return uint2(0u, (sign << 31u) | 0x00100000u);
+    return uint2(lo, (sign << 31u) | (hi & 0x000fffffu));
+}
+uint2 r64a_add(uint alo, uint ahi, uint blo, uint bhi) {
+    uint aexp = (ahi >> 20u) & 0x7ffu;
+    uint bexp = (bhi >> 20u) & 0x7ffu;
+    uint afrac = ahi & 0x000fffffu;
+    uint bfrac = bhi & 0x000fffffu;
+    uint asign = ahi >> 31u;
+    uint bsign = bhi >> 31u;
+    if (aexp == 0x7ffu && (afrac | alo) != 0u) return uint2(alo, ahi | 0x00080000u);
+    if (bexp == 0x7ffu && (bfrac | blo) != 0u) return uint2(blo, bhi | 0x00080000u);
+    bool ainf = aexp == 0x7ffu;
+    bool binf = bexp == 0x7ffu;
+    if (ainf || binf) {
+        if (ainf && binf && asign != bsign) return uint2(0u, 0x7ff80000u);
+        return ainf ? uint2(alo, ahi) : uint2(blo, bhi);
+    }
+    bool azero = ((ahi & 0x7fffffffu) | alo) == 0u;
+    bool bzero = ((bhi & 0x7fffffffu) | blo) == 0u;
+    if (azero && bzero) return uint2(0u, asign != 0u && bsign != 0u ? 0x80000000u : 0u);
+    if (azero) return uint2(blo, bhi);
+    if (bzero) return uint2(alo, ahi);
+    uint ae = max(aexp, 1u);
+    uint be = max(bexp, 1u);
+    uint amhi = (aexp != 0u ? 0x00100000u : 0u) | afrac;
+    uint bmhi = (bexp != 0u ? 0x00100000u : 0u) | bfrac;
+    if (be > ae || (be == ae && (bmhi > amhi || (bmhi == amhi && blo > alo)))) {
+        uint t = alo; alo = blo; blo = t;
+        t = ahi; ahi = bhi; bhi = t;
+        t = ae; ae = be; be = t;
+        t = amhi; amhi = bmhi; bmhi = t;
+        t = asign; asign = bsign; bsign = t;
+    }
+    uint distance = ae - be;
+    if (distance >= 64u) return uint2(alo, ahi);
+    uint4 aligned = r64a_shl128(uint4(alo, amhi, 0u, 0u), distance);
+    uint4 other = uint4(blo, bmhi, 0u, 0u);
+    if (asign == bsign) return r64a_round(r64a_add128(aligned, other), (int)be, asign, 0u);
+    uint4 difference = r64a_sub128(aligned, other);
+    if ((difference.x | difference.y | difference.z | difference.w) == 0u) return uint2(0u, 0u);
+    return r64a_round(difference, (int)be, asign, 0u);
+}
+uint2 r64a_mul(uint alo, uint ahi, uint blo, uint bhi) {
+    uint aexp = (ahi >> 20u) & 0x7ffu;
+    uint bexp = (bhi >> 20u) & 0x7ffu;
+    uint afrac = ahi & 0x000fffffu;
+    uint bfrac = bhi & 0x000fffffu;
+    if (aexp == 0x7ffu && (afrac | alo) != 0u) return uint2(alo, ahi | 0x00080000u);
+    if (bexp == 0x7ffu && (bfrac | blo) != 0u) return uint2(blo, bhi | 0x00080000u);
+    uint sign = (ahi ^ bhi) >> 31u;
+    bool ainf = aexp == 0x7ffu;
+    bool binf = bexp == 0x7ffu;
+    bool azero = ((ahi & 0x7fffffffu) | alo) == 0u;
+    bool bzero = ((bhi & 0x7fffffffu) | blo) == 0u;
+    if ((ainf && bzero) || (binf && azero)) return uint2(0u, 0x7ff80000u);
+    if (ainf || binf) return uint2(0u, (sign << 31u) | 0x7ff00000u);
+    if (azero || bzero) return uint2(0u, sign << 31u);
+    uint ae = max(aexp, 1u);
+    uint be = max(bexp, 1u);
+    uint amhi = (aexp != 0u ? 0x00100000u : 0u) | afrac;
+    uint bmhi = (bexp != 0u ? 0x00100000u : 0u) | bfrac;
+    uint2 ll = r64a_mul32(alo, blo);
+    uint2 lh = r64a_mul32(alo, bmhi);
+    uint2 hl = r64a_mul32(amhi, blo);
+    uint2 hh = r64a_mul32(amhi, bmhi);
+    uint4 product = uint4(ll.x, ll.y, 0u, 0u);
+    product = r64a_add128(product, uint4(0u, lh.x, lh.y, 0u));
+    product = r64a_add128(product, uint4(0u, hl.x, hl.y, 0u));
+    product = r64a_add128(product, uint4(0u, 0u, hh.x, hh.y));
+    return r64a_round(product, (int)ae + (int)be - 1075, sign, 0u);
+}
+bool r64a_gt128(uint4 a, uint4 b) {
+    if (a.w != b.w) return a.w > b.w;
+    if (a.z != b.z) return a.z > b.z;
+    if (a.y != b.y) return a.y > b.y;
+    return a.x > b.x;
+}
+uint2 r64a_fma(uint alo, uint ahi, uint blo, uint bhi, uint clo, uint chi) {
+    uint aexp = (ahi >> 20u) & 0x7ffu;
+    uint bexp = (bhi >> 20u) & 0x7ffu;
+    uint cexp = (chi >> 20u) & 0x7ffu;
+    uint afrac = ahi & 0x000fffffu;
+    uint bfrac = bhi & 0x000fffffu;
+    uint cfrac = chi & 0x000fffffu;
+    uint psign = (ahi ^ bhi) >> 31u;
+    uint csign = chi >> 31u;
+    if (aexp == 0x7ffu && (afrac | alo) != 0u) return uint2(alo, ahi | 0x00080000u);
+    if (bexp == 0x7ffu && (bfrac | blo) != 0u) return uint2(blo, bhi | 0x00080000u);
+    if (cexp == 0x7ffu && (cfrac | clo) != 0u) return uint2(clo, chi | 0x00080000u);
+    bool ainf = aexp == 0x7ffu;
+    bool binf = bexp == 0x7ffu;
+    bool cinf = cexp == 0x7ffu;
+    bool azero = ((ahi & 0x7fffffffu) | alo) == 0u;
+    bool bzero = ((bhi & 0x7fffffffu) | blo) == 0u;
+    bool czero = ((chi & 0x7fffffffu) | clo) == 0u;
+    if ((ainf && bzero) || (binf && azero)) return uint2(0u, 0x7ff80000u);
+    if (ainf || binf) {
+        if (cinf && csign != psign) return uint2(0u, 0x7ff80000u);
+        return uint2(0u, (psign << 31u) | 0x7ff00000u);
+    }
+    if (cinf) return uint2(clo, chi);
+    if (azero || bzero) {
+        if (czero) return uint2(0u, (psign != 0u && csign != 0u) ? 0x80000000u : 0u);
+        return uint2(clo, chi);
+    }
+    if (czero) return r64a_mul(alo, ahi, blo, bhi);
+    uint ae = max(aexp, 1u);
+    uint be = max(bexp, 1u);
+    uint ce = max(cexp, 1u);
+    uint amhi = (aexp != 0u ? 0x00100000u : 0u) | afrac;
+    uint bmhi = (bexp != 0u ? 0x00100000u : 0u) | bfrac;
+    uint cmhi = (cexp != 0u ? 0x00100000u : 0u) | cfrac;
+    uint2 ll = r64a_mul32(alo, blo);
+    uint2 lh = r64a_mul32(alo, bmhi);
+    uint2 hl = r64a_mul32(amhi, blo);
+    uint2 hh = r64a_mul32(amhi, bmhi);
+    uint4 product = uint4(ll.x, ll.y, 0u, 0u);
+    product = r64a_add128(product, uint4(0u, lh.x, lh.y, 0u));
+    product = r64a_add128(product, uint4(0u, hl.x, hl.y, 0u));
+    product = r64a_add128(product, uint4(0u, 0u, hh.x, hh.y));
+    int pe = (int)ae + (int)be - 1075;
+    int cebase = (int)ce;
+    uint4 addend = uint4(clo, cmhi, 0u, 0u);
+    int ptop = pe + (int)r64a_bitlen(product) - 1;
+    int ctop = cebase + (int)r64a_bitlen(addend) - 1;
+    bool cbig;
+    if (ctop != ptop) {
+        cbig = ctop > ptop;
+    } else {
+        int common = min(pe, cebase);
+        cbig = r64a_gt128(r64a_shl128(addend, (uint)(cebase - common)),
+                          r64a_shl128(product, (uint)(pe - common)));
+    }
+    uint sign = cbig ? csign : psign;
+    uint osign = cbig ? psign : csign;
+    int biasbig = cbig ? cebase : pe;
+    uint4 big = cbig ? addend : product;
+    uint4 small = cbig ? product : addend;
+    int distance = (cbig ? pe : cebase) - biasbig;
+    int position = 128 + distance;
+    uint4 otherlo = uint4(0u, 0u, 0u, 0u);
+    uint4 otherhi = uint4(0u, 0u, 0u, 0u);
+    uint tail = 0u;
+    if (position >= 0) {
+        if (position < 128) {
+            otherlo = r64a_shl128(small, (uint)position);
+            if (position > 0) otherhi = r64a_shr128(small, (uint)(128 - position));
+        } else {
+            otherhi = r64a_shl128(small, (uint)(position - 128));
+        }
+    } else {
+        uint shift = (uint)(-position);
+        if (shift >= 128u) {
+            tail = (small.x | small.y | small.z | small.w) != 0u ? 1u : 0u;
+        } else {
+            otherlo = r64a_shr128(small, shift);
+            tail = r64a_any_below(small, shift) ? 1u : 0u;
+        }
+    }
+    uint4 vlo = otherlo;
+    uint4 vhi = big;
+    if (sign == osign) {
+        vhi = r64a_add128(vhi, otherhi);
+    } else {
+        vlo = r64a_sub128(uint4(0u, 0u, 0u, 0u), otherlo);
+        vhi = r64a_sub128(vhi, otherhi);
+        if ((otherlo.x | otherlo.y | otherlo.z | otherlo.w) != 0u)
+            vhi = r64a_sub128(vhi, uint4(1u, 0u, 0u, 0u));
+        if (tail != 0u) {
+            if ((vlo.x | vlo.y | vlo.z | vlo.w) == 0u) {
+                vlo = uint4(0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu);
+                vhi = r64a_sub128(vhi, uint4(1u, 0u, 0u, 0u));
+            } else {
+                vlo = r64a_sub128(vlo, uint4(1u, 0u, 0u, 0u));
+            }
+        }
+    }
+    if ((vlo.x | vlo.y | vlo.z | vlo.w | vhi.x | vhi.y | vhi.z | vhi.w) == 0u) return uint2(0u, 0u);
+    uint top = (vhi.x | vhi.y | vhi.z | vhi.w) != 0u ? 128u + r64a_bitlen(vhi) : r64a_bitlen(vlo);
+    uint4 window;
+    if (top <= 128u) {
+        if (top < 128u) window = r64a_shl128(vlo, 128u - top);
+        else window = vlo;
+        return r64a_round(window, biasbig - 128 - (int)(128u - top), sign, tail);
+    }
+    uint drop = top - 128u;
+    if (drop < 128u) {
+        window = r64a_add128(r64a_shr128(vlo, drop), r64a_shl128(vhi, 128u - drop));
+        if (r64a_any_below(vlo, drop)) tail = 1u;
+    } else {
+        window = r64a_shr128(vhi, drop - 128u);
+        if ((vlo.x | vlo.y | vlo.z | vlo.w) != 0u || r64a_any_below(vhi, drop - 128u)) tail = 1u;
+    }
+    return r64a_round(window, biasbig - 128 + (int)drop, sign, tail);
+}
+""",
     "s_lshl_b64": (
         "uint2 s_lshl_b64(uint2 v, uint s) {\n"
         "    s &= 63u;\n"
@@ -1075,6 +1739,49 @@ uint class64(uint lo, uint hi) {
         "    return asuint(int(exp) - 126);\n"
         "}"
     ),
+    # The direct compute v_min3_f16/v_max3_f16/v_med3_f16 order key, x ^ (x >= 0x8000 ? 0xffff : 0x8000): it sorts -0.0h
+    # below +0.0h and every negative encoding below every positive one, and the pair selects whole source bits so
+    # the ternary forms need no rounding. clamp maps a negative result (including -0.0h) to +0 and a result above
+    # 0x3bff to 1.0h; the NaN test mirrors the direct compute block even though the finite source proof excludes it.
+    "f16_minmax2_bits": (
+        "uint f16_minmax2_bits(uint a, uint b, bool is_max) {\n"
+        "    a &= 0xffffu; b &= 0xffffu;\n"
+        "    uint ka = (a & 0x8000u) != 0u ? (~a & 0xffffu) : (a ^ 0x8000u);\n"
+        "    uint kb = (b & 0x8000u) != 0u ? (~b & 0xffffu) : (b ^ 0x8000u);\n"
+        "    return (is_max ? (ka > kb) : (ka < kb)) ? a : b;\n"
+        "}"
+    ),
+    "f16_minmax3_clamp": (
+        "uint f16_minmax3_clamp(uint result) {\n"
+        "    if ((result & 0x7fffu) > 0x7c00u || (result & 0x8000u) != 0u) return 0u;\n"
+        "    return result > 15359u ? 15360u : result;\n"
+        "}"
+    ),
+    "f16_min3_bits": (
+        "uint f16_min3_bits(uint a, uint b, uint c, bool clamp_result) {\n"
+        "    uint result = f16_minmax2_bits(f16_minmax2_bits(a, b, false), c, false);\n"
+        "    if (!clamp_result) return result;\n"
+        "    return f16_minmax3_clamp(result);\n"
+        "}"
+    ),
+    "f16_max3_bits": (
+        "uint f16_max3_bits(uint a, uint b, uint c, bool clamp_result) {\n"
+        "    uint result = f16_minmax2_bits(f16_minmax2_bits(a, b, true), c, true);\n"
+        "    if (!clamp_result) return result;\n"
+        "    return f16_minmax3_clamp(result);\n"
+        "}"
+    ),
+    # The median is max(min(a, b), min(max(a, b), c)) under the same key. With finite sources every branch selects
+    # one whole source encoding; the NaN branch of the direct compute block is unreachable under the finite proof.
+    "f16_med3_bits": (
+        "uint f16_med3_bits(uint a, uint b, uint c, bool clamp_result) {\n"
+        "    uint lo = f16_minmax2_bits(a, b, false);\n"
+        "    uint hi = f16_minmax2_bits(a, b, true);\n"
+        "    uint result = f16_minmax2_bits(lo, f16_minmax2_bits(hi, c, false), true);\n"
+        "    if (!clamp_result) return result;\n"
+        "    return f16_minmax3_clamp(result);\n"
+        "}"
+    ),
     "f16_min_bits": (
         "uint f16_min_bits(uint a, uint b) {\n"
         "    int sa = (a & 0x8000u) != 0u ? -int(a & 0x7fffu) : int(a & 0x7fffu);\n"
@@ -1087,6 +1794,105 @@ uint class64(uint lo, uint hi) {
         "    int sa = (a & 0x8000u) != 0u ? -int(a & 0x7fffu) : int(a & 0x7fffu);\n"
         "    int sb = (b & 0x8000u) != 0u ? -int(b & 0x7fffu) : int(b & 0x7fffu);\n"
         "    return sa > sb ? (a & 0xffffu) : (b & 0xffffu);\n"
+        "}"
+    ),
+    # The RDNA 2 special results of v_rsq_f16 and v_exp_f16 from the source half bits, as the direct compute path
+    # selects them after packed_half_rne. The exp2 corrections are the 70 sources whose exact 2^S0 lies within the
+    # D3D exp2 error window of a binary16 rounding midpoint.
+    "f16_rsq_result": (
+        "uint f16_rsq_result(uint source, uint rounded) {\n"
+        "    if ((source & 0x7fffu) == 0u) return source | 0x7c00u;\n"
+        "    if (source == 0x7c00u) return 0u;\n"
+        "    if (source > 0x7c00u) return 0x7e00u;\n"
+        "    return rounded;\n"
+        "}"
+    ),
+    "f16_exp2_result": (
+        "uint f16_exp2_result(uint source, uint rounded) {\n"
+        "    if (source == 0x11c3u) return 0x3c00u; if (source == 0x11c4u) return 0x3c00u;\n"
+        "    if (source == 0x11c5u) return 0x3c01u; if (source == 0x11c6u) return 0x3c01u;\n"
+        "    if (source == 0x11c7u) return 0x3c01u; if (source == 0x1853u) return 0x3c01u;\n"
+        "    if (source == 0x1b34u) return 0x3c02u; if (source == 0x1b35u) return 0x3c03u;\n"
+        "    if (source == 0x1e7au) return 0x3c04u; if (source == 0x1feau) return 0x3c06u;\n"
+        "    if (source == 0x2164u) return 0x3c08u; if (source == 0x221bu) return 0x3c08u;\n"
+        "    if (source == 0x2389u) return 0x3c0au; if (source == 0x2bdbu) return 0x3c2cu;\n"
+        "    if (source == 0x2e7cu) return 0x3c4au; if (source == 0x2ea7u) return 0x3c4cu;\n"
+        "    if (source == 0x2fe7u) return 0x3c5bu; if (source == 0x36b6u) return 0x3d5au;\n"
+        "    if (source == 0x3863u) return 0x3dd9u; if (source == 0x39f8u) return 0x3eb5u;\n"
+        "    if (source == 0x3a8au) return 0x3f0cu; if (source == 0x3b12u) return 0x3f62u;\n"
+        "    if (source == 0x3b82u) return 0x3faau; if (source == 0x3efcu) return 0x42b5u;\n"
+        "    if (source == 0x3f45u) return 0x430cu; if (source == 0x3f89u) return 0x4362u;\n"
+        "    if (source == 0x3fc1u) return 0x43aau; if (source == 0x417eu) return 0x46b5u;\n"
+        "    if (source == 0x437eu) return 0x4ab5u; if (source == 0x44bfu) return 0x4eb5u;\n"
+        "    if (source == 0x45bfu) return 0x52b5u; if (source == 0x46bfu) return 0x56b5u;\n"
+        "    if (source == 0x47bfu) return 0x5ab5u; if (source == 0x8dc3u) return 0x3c00u;\n"
+        "    if (source == 0x8dc4u) return 0x3c00u; if (source == 0x8dc5u) return 0x3c00u;\n"
+        "    if (source == 0x8dc6u) return 0x3bffu; if (source == 0x8dc7u) return 0x3bffu;\n"
+        "    if (source == 0x8dc8u) return 0x3bffu; if (source == 0x9454u) return 0x3bffu;\n"
+        "    if (source == 0x9455u) return 0x3bfeu; if (source == 0x9738u) return 0x3bfdu;\n"
+        "    if (source == 0x990eu) return 0x3bfcu; if (source == 0x9a80u) return 0x3bfbu;\n"
+        "    if (source == 0x9bf2u) return 0x3bfbu; if (source == 0x9e25u) return 0x3bf7u;\n"
+        "    if (source == 0x9f98u) return 0x3bf5u; if (source == 0xa2b4u) return 0x3bedu;\n"
+        "    if (source == 0xa52du) return 0x3be3u; if (source == 0xa86du) return 0x3bd0u;\n"
+        "    if (source == 0xa8b4u) return 0x3bccu; if (source == 0xa9d1u) return 0x3bc0u;\n"
+        "    if (source == 0xabe0u) return 0x3baau; if (source == 0xaf57u) return 0x3b63u;\n"
+        "    if (source == 0xaf70u) return 0x3b62u; if (source == 0xb1d8u) return 0x3b0cu;\n"
+        "    if (source == 0xb410u) return 0x3ab5u; if (source == 0xb4dbu) return 0x3a7cu;\n"
+        "    if (source == 0xb73au) return 0x39d9u; if (source == 0xb8a5u) return 0x395au;\n"
+        "    if (source == 0xbc3fu) return 0x37aau; if (source == 0xbc77u) return 0x3762u;\n"
+        "    if (source == 0xbcbbu) return 0x370cu; if (source == 0xbd04u) return 0x36b5u;\n"
+        "    if (source == 0xc082u) return 0x32b5u; if (source == 0xc282u) return 0x2eb5u;\n"
+        "    if (source == 0xc441u) return 0x2ab5u; if (source == 0xc541u) return 0x26b5u;\n"
+        "    if (source == 0xc641u) return 0x22b5u; if (source == 0xc741u) return 0x1eb5u;\n"
+        "    if (source == 0xce40u) return 0u;\n"
+        "    if ((source & 0x7fffu) > 0x7c00u) return 0x7e00u;\n"
+        "    return rounded;\n"
+        "}"
+    ),
+    # The RDNA 2 special results of v_log_f16 from the source half bits, as the direct compute path selects them
+    # after packed_half_rne. The 73 corrections are the positive finite sources whose exact log2 lies within the
+    # D3D Log error window of a binary16 rounding midpoint.
+    "f16_log_result": (
+        "uint f16_log_result(uint source, uint rounded) {\n"
+        "    if (source == 0x144u) return 0xcbd4u; if (source == 0x288u) return 0xcb54u; if (source == 0x509u) return 0xcad5u; if (source == 0x510u) return 0xcad4u;\n"
+        "    if (source == 0x6a3u) return 0xcaa2u; if (source == 0x909u) return 0xca55u; if (source == 0xaa3u) return 0xca22u; if (source == 0xd09u) return 0xc9d5u;\n"
+        "    if (source == 0xea3u) return 0xc9a2u; if (source == 0x12a3u) return 0xc922u; if (source == 0x16a3u) return 0xc8a2u; if (source == 0x1aa3u) return 0xc822u;\n"
+        "    if (source == 0x1c29u) return 0xc7f2u; if (source == 0x1c80u) return 0xc7d4u; if (source == 0x1cb3u) return 0xc7c5u; if (source == 0x2029u) return 0xc6f2u;\n"
+        "    if (source == 0x2080u) return 0xc6d4u; if (source == 0x20b3u) return 0xc6c5u; if (source == 0x24b3u) return 0xc5c5u; if (source == 0x28b3u) return 0xc4c5u;\n"
+        "    if (source == 0x2c79u) return 0xc3aeu; if (source == 0x2e00u) return 0xc2d4u; if (source == 0x3079u) return 0xc1aeu; if (source == 0x3489u) return 0xbf47u;\n"
+        "    if (source == 0x34ffu) return 0xbeb8u; if (source == 0x3548u) return 0xbe65u; if (source == 0x3ab1u) return 0xb420u; if (source == 0x3abdu) return 0xb3ecu;\n"
+        "    if (source == 0x3ae8u) return 0xb2cau; if (source == 0x3b13u) return 0xb1adu; if (source == 0x3b80u) return 0xadf6u; if (source == 0x3ba3u) return 0xac4au;\n"
+        "    if (source == 0x3bcbu) return 0xa8d8u; if (source == 0x3bedu) return 0xa2e3u; if (source == 0x3bfau) return 0x9c56u; if (source == 0x3bfeu) return 0x95c6u;\n"
+        "    if (source == 0x3bffu) return 0x91c6u; if (source == 0x3c00u) return 0x0u; if (source == 0x3c01u) return 0x15c5u; if (source == 0x3c04u) return 0x1dc2u;\n"
+        "    if (source == 0x3c0bu) return 0x23e4u; if (source == 0x3c28u) return 0x2b13u; if (source == 0x3c3eu) return 0x2d6eu; if (source == 0x3c8cu) return 0x31eau;\n"
+        "    if (source == 0x3e80u) return 0x399bu; if (source == 0x4089u) return 0x3cb9u; if (source == 0x40ffu) return 0x3d48u; if (source == 0x4148u) return 0x3d9bu;\n"
+        "    if (source == 0x4479u) return 0x4052u; if (source == 0x4879u) return 0x4252u; if (source == 0x4a00u) return 0x432cu; if (source == 0x4cb3u) return 0x443bu;\n"
+        "    if (source == 0x50b3u) return 0x453bu; if (source == 0x54b3u) return 0x463bu; if (source == 0x5829u) return 0x470eu; if (source == 0x5880u) return 0x472cu;\n"
+        "    if (source == 0x58b3u) return 0x473bu; if (source == 0x5ea3u) return 0x485eu; if (source == 0x62a3u) return 0x48deu; if (source == 0x66a3u) return 0x495eu;\n"
+        "    if (source == 0x6909u) return 0x49abu; if (source == 0x6aa3u) return 0x49deu; if (source == 0x6d09u) return 0x4a2bu; if (source == 0x6ea3u) return 0x4a5eu;\n"
+        "    if (source == 0x7109u) return 0x4aabu; if (source == 0x7110u) return 0x4aacu; if (source == 0x72a3u) return 0x4adeu; if (source == 0x7509u) return 0x4b2bu;\n"
+        "    if (source == 0x7510u) return 0x4b2cu; if (source == 0x76a3u) return 0x4b5eu; if (source == 0x7909u) return 0x4babu; if (source == 0x7910u) return 0x4bacu;\n"
+        "    if (source == 0x7aa3u) return 0x4bdeu;\n"
+        "    if ((source & 0x7fffu) == 0u) return 0xfc00u;\n"
+        "    if (source == 0x7c00u) return 0x7c00u;\n"
+        "    if ((source & 0x7fffu) > 0x7c00u) return 0x7e00u;\n"
+        "    if (source > 0x7c00u) return 0x7e00u;\n"
+        "    return rounded;\n"
+        "}"
+    ),
+    # The RDNA 2 special results of v_sin_f16 and v_cos_f16 from the source half bits: every infinity and NaN is
+    # the canonical quiet NaN, and v_sin_f16 preserves -0.
+    "f16_sin_result": (
+        "uint f16_sin_result(uint source, uint rounded) {\n"
+        "    if ((source & 0x7fffu) >= 0x7c00u) return 0x7e00u;\n"
+        "    if (source == 0x8000u) return 0x8000u;\n"
+        "    return rounded;\n"
+        "}"
+    ),
+    "f16_cos_result": (
+        "uint f16_cos_result(uint source, uint rounded) {\n"
+        "    if ((source & 0x7fffu) >= 0x7c00u) return 0x7e00u;\n"
+        "    return rounded;\n"
         "}"
     ),
     "frexp_mant_f16": (
@@ -1579,6 +2385,9 @@ VOP3_INT16_TERNARY = {
     "min3_i16": "min3_i16", "min3_u16": "min3_u16", "max3_i16": "max3_i16", "max3_u16": "max3_u16",
     "med3_i16": "med3_i16", "med3_u16": "med3_u16",
 }
+# Plain VOP3 binary16 three-operand minimum, maximum and median. LLVM 15 prints these VOP3-only forms without an
+# encoding suffix; the low halves of the three finite sources are compared and one whole source encoding is selected.
+VOP3_F16_TERNARY = ("min3", "max3", "med3")
 
 # Quad-local DPP16/DPP8 extra f32, carry-in/carry-out, and dot-accumulate ops.
 # Tuple fields: (kind, allow_fp_mods, helper_name)
@@ -1960,6 +2769,47 @@ def f16_minmax_result(name, b0, b1):
     return (b0 if s0 < s1 else b1) if name == "min" else (b0 if s0 > s1 else b1)
 
 
+def f16_minmax3_result(name, b0, b1, b2, *, clamp=False):
+    """Exact binary16 result bits of v_min3_f16, v_max3_f16 or v_med3_f16 on three finite operands.
+
+    Follows the direct compute block without a floating-point conversion: the unsigned sign-magnitude key
+    x ^ (x >= 0x8000 ? 0xffff : 0x8000) orders -0.0h below +0.0h, min3 and max3 fold the pair twice, and med3 is
+    max(min(a, b), min(max(a, b), c)). A tie keeps the second operand as the select does. clamp maps a negative
+    result (including -0.0h) to +0.0h and a result above 0x3bff to 1.0h (0x3c00). Unlike the two-operand helpers,
+    opposite-signed zeros are part of the semantics.
+    """
+    if name not in ("min3", "max3", "med3"):
+        raise ValueError(f"Unknown binary16 ternary op: {name}")
+    if any((bits >> 10) & 0x1f == 0x1f for bits in (b0, b1, b2)):
+        raise ValueError(f"binary16 operand is not finite: v_{name}_f16")
+
+    def key(bits):
+        return (bits ^ 0xffff) if bits & 0x8000 else (bits ^ 0x8000)
+
+    def choose_min(x, y):
+        kx, ky = key(x), key(y)
+        return x if kx < ky else y
+
+    def choose_max(x, y):
+        kx, ky = key(x), key(y)
+        return x if kx > ky else y
+
+    a, b, c = b0 & 0xffff, b1 & 0xffff, b2 & 0xffff
+    if name == "min3":
+        result = choose_min(choose_min(a, b), c)
+    elif name == "max3":
+        result = choose_max(choose_max(a, b), c)
+    else:
+        lo, hi = choose_min(a, b), choose_max(a, b)
+        result = choose_max(lo, choose_min(hi, c))
+    if clamp:
+        if (result & 0x7fff) > 0x7c00 or result & 0x8000:
+            return 0
+        if result > 0x3bff:
+            return 0x3c00
+    return result
+
+
 def f16_fract_result(bits):
     """Exact binary16 result bits of v_fract_f16 (x - floor(x)) on a finite operand.
 
@@ -2106,6 +2956,346 @@ def pk_fmac_f16_source(token, scalar, vector, pending, sample_dest, known_ssa_bi
 # L449-452 selects ffloor, fceil, ftrunc and frint for them; frint is round to nearest even under the default
 # rounding mode, and HLSL round is round-half-to-even in DXIL (the binary32 rndne entry of ALU relies on it).
 VOP1_F16_ROUND = {"floor": "floor({0})", "ceil": "ceil({0})", "trunc": "trunc({0})", "rndne": "round({0})"}
+
+# Plain binary16 VOP1 unary arithmetic (issue #839). These follow the direct compute lowering: widen the low half
+# exactly, evaluate one binary32 operation, then narrow with the same integer nearest-even conversion v_cvt_f16_f32
+# uses. AMD RDNA 2 section 12.8 defines D.f16 = 1.0 / S0.f16, sqrt(S0.f16), 1.0 / sqrt(S0.f16) and 2^S0.f16. The
+# rsqrt and exp2 approximations have a measured error window, so the lowered shader also applies the special-result
+# and midpoint corrections of src/gfx1013_direct_compute.inl to the narrowed half.
+VOP1_F16_UNARY = {"rcp": "(1.0f / {0})", "sqrt": "sqrt({0})", "rsq": "rsqrt({0})", "exp": "exp2({0})",
+                  "log": "log2({0})", "sin": "sin16({0})", "cos": "cos16({0})"}
+
+# Quad-local binary16 VOP1 unary forms lowered by the DPP path (issue #839): reciprocal, square root,
+# reciprocal square root, exponent, logarithm, sine and cosine, in both the DPP16 and DPP8
+# encodings. Each one reuses the plain lowering's binary32 operation and special-result selection.
+VOP1_F16_DPP_UNARY = ("rcp", "sqrt", "rsq", "exp", "log", "sin", "cos")
+
+# The 70 finite binary16 sources whose exact 2^S0 lies within the D3D exp2 error window of a binary16 rounding
+# midpoint, with the RDNA 2 result. This is the exp_f16_midpoints table of src/gfx1013_direct_compute.inl;
+# tests/f16_exp_midpoints.py regenerates the C++ array, and check_f16_rsq_exp_reference pins this copy to it.
+EXP_F16_MIDPOINTS = {
+    0x11c3: 0x3c00, 0x11c4: 0x3c00, 0x11c5: 0x3c01, 0x11c6: 0x3c01,
+    0x11c7: 0x3c01, 0x1853: 0x3c01, 0x1b34: 0x3c02, 0x1b35: 0x3c03,
+    0x1e7a: 0x3c04, 0x1fea: 0x3c06, 0x2164: 0x3c08, 0x221b: 0x3c08,
+    0x2389: 0x3c0a, 0x2bdb: 0x3c2c, 0x2e7c: 0x3c4a, 0x2ea7: 0x3c4c,
+    0x2fe7: 0x3c5b, 0x36b6: 0x3d5a, 0x3863: 0x3dd9, 0x39f8: 0x3eb5,
+    0x3a8a: 0x3f0c, 0x3b12: 0x3f62, 0x3b82: 0x3faa, 0x3efc: 0x42b5,
+    0x3f45: 0x430c, 0x3f89: 0x4362, 0x3fc1: 0x43aa, 0x417e: 0x46b5,
+    0x437e: 0x4ab5, 0x44bf: 0x4eb5, 0x45bf: 0x52b5, 0x46bf: 0x56b5,
+    0x47bf: 0x5ab5, 0x8dc3: 0x3c00, 0x8dc4: 0x3c00, 0x8dc5: 0x3c00,
+    0x8dc6: 0x3bff, 0x8dc7: 0x3bff, 0x8dc8: 0x3bff, 0x9454: 0x3bff,
+    0x9455: 0x3bfe, 0x9738: 0x3bfd, 0x990e: 0x3bfc, 0x9a80: 0x3bfb,
+    0x9bf2: 0x3bfb, 0x9e25: 0x3bf7, 0x9f98: 0x3bf5, 0xa2b4: 0x3bed,
+    0xa52d: 0x3be3, 0xa86d: 0x3bd0, 0xa8b4: 0x3bcc, 0xa9d1: 0x3bc0,
+    0xabe0: 0x3baa, 0xaf57: 0x3b63, 0xaf70: 0x3b62, 0xb1d8: 0x3b0c,
+    0xb410: 0x3ab5, 0xb4db: 0x3a7c, 0xb73a: 0x39d9, 0xb8a5: 0x395a,
+    0xbc3f: 0x37aa, 0xbc77: 0x3762, 0xbcbb: 0x370c, 0xbd04: 0x36b5,
+    0xc082: 0x32b5, 0xc282: 0x2eb5, 0xc441: 0x2ab5, 0xc541: 0x26b5,
+    0xc641: 0x22b5, 0xc741: 0x1eb5,
+}
+
+# The 73 positive finite binary16 sources whose exact log2 lies within the D3D Log error window of a binary16
+# rounding midpoint, with the RDNA 2 result. This is the log_f16_midpoints table of src/gfx1013_direct_compute.inl;
+# tests/f16_log_midpoints.py regenerates the C++ array, and check_f16_log_trig_reference pins this copy to it.
+LOG_F16_MIDPOINTS = {
+    0x144: 0xcbd4, 0x288: 0xcb54, 0x509: 0xcad5, 0x510: 0xcad4,
+    0x6a3: 0xcaa2, 0x909: 0xca55, 0xaa3: 0xca22, 0xd09: 0xc9d5,
+    0xea3: 0xc9a2, 0x12a3: 0xc922, 0x16a3: 0xc8a2, 0x1aa3: 0xc822,
+    0x1c29: 0xc7f2, 0x1c80: 0xc7d4, 0x1cb3: 0xc7c5, 0x2029: 0xc6f2,
+    0x2080: 0xc6d4, 0x20b3: 0xc6c5, 0x24b3: 0xc5c5, 0x28b3: 0xc4c5,
+    0x2c79: 0xc3ae, 0x2e00: 0xc2d4, 0x3079: 0xc1ae, 0x3489: 0xbf47,
+    0x34ff: 0xbeb8, 0x3548: 0xbe65, 0x3ab1: 0xb420, 0x3abd: 0xb3ec,
+    0x3ae8: 0xb2ca, 0x3b13: 0xb1ad, 0x3b80: 0xadf6, 0x3ba3: 0xac4a,
+    0x3bcb: 0xa8d8, 0x3bed: 0xa2e3, 0x3bfa: 0x9c56, 0x3bfe: 0x95c6,
+    0x3bff: 0x91c6, 0x3c00: 0x0, 0x3c01: 0x15c5, 0x3c04: 0x1dc2,
+    0x3c0b: 0x23e4, 0x3c28: 0x2b13, 0x3c3e: 0x2d6e, 0x3c8c: 0x31ea,
+    0x3e80: 0x399b, 0x4089: 0x3cb9, 0x40ff: 0x3d48, 0x4148: 0x3d9b,
+    0x4479: 0x4052, 0x4879: 0x4252, 0x4a00: 0x432c, 0x4cb3: 0x443b,
+    0x50b3: 0x453b, 0x54b3: 0x463b, 0x5829: 0x470e, 0x5880: 0x472c,
+    0x58b3: 0x473b, 0x5ea3: 0x485e, 0x62a3: 0x48de, 0x66a3: 0x495e,
+    0x6909: 0x49ab, 0x6aa3: 0x49de, 0x6d09: 0x4a2b, 0x6ea3: 0x4a5e,
+    0x7109: 0x4aab, 0x7110: 0x4aac, 0x72a3: 0x4ade, 0x7509: 0x4b2b,
+    0x7510: 0x4b2c, 0x76a3: 0x4b5e, 0x7909: 0x4bab, 0x7910: 0x4bac,
+    0x7aa3: 0x4bde,
+}
+
+
+def _f16_fraction(bits):
+    """The exact value of a finite binary16 encoding."""
+    exponent, mantissa = (bits >> 10) & 0x1f, bits & 0x3ff
+    if exponent == 0x1f:
+        raise ValueError(f"binary16 operand is not finite: {bits:#06x}")
+    magnitude = Fraction(mantissa, 1 << 24) if exponent == 0 else Fraction(mantissa | 0x400) * Fraction(2) ** (exponent - 25)
+    return -magnitude if bits & 0x8000 else magnitude
+
+
+def _round_fraction_integer(numerator, denominator):
+    """Round a non-negative rational to the nearest integer, ties to even."""
+    quotient, remainder = divmod(numerator, denominator)
+    if remainder * 2 > denominator or (remainder * 2 == denominator and quotient & 1):
+        quotient += 1
+    return quotient
+
+
+def _floor_log2_fraction(value):
+    """floor(log2(value)) for a positive Fraction."""
+    exponent = value.numerator.bit_length() - value.denominator.bit_length()
+    if value < Fraction(2) ** exponent:
+        exponent -= 1
+    elif value >= Fraction(2) ** (exponent + 1):
+        exponent += 1
+    return exponent
+
+
+def _fraction_to_f32(value):
+    """Binary32 bits nearest to a finite Fraction, ties to even. The binary16 unary results need no binary32 subnormal."""
+    sign = 0x80000000 if value < 0 else 0
+    magnitude = abs(value)
+    if magnitude == 0:
+        return sign
+    exponent = _floor_log2_fraction(magnitude)
+    if exponent < -126:
+        scaled = magnitude * (1 << 149)
+        significand = _round_fraction_integer(scaled.numerator, scaled.denominator)
+        if significand == 0:
+            return sign
+        if significand >= 1 << 23:
+            return sign | (1 << 23)
+        return sign | significand
+    scaled = magnitude / (Fraction(2) ** (exponent - 23))
+    significand = _round_fraction_integer(scaled.numerator, scaled.denominator)
+    if significand == 1 << 24:
+        significand, exponent = 1 << 23, exponent + 1
+    if exponent > 127:
+        return sign | 0x7f800000
+    return sign | ((exponent + 127) << 23) | (significand - (1 << 23))
+
+
+def _f32_fraction(bits):
+    """The exact positive value of a finite non-negative binary32 encoding."""
+    exponent, mantissa = (bits >> 23) & 0xff, bits & 0x7fffff
+    assert not bits & 0x80000000 and exponent != 0xff
+    if exponent == 0:
+        return Fraction(mantissa, 1 << 149)
+    return Fraction(mantissa | 0x800000, 1) * Fraction(2) ** (exponent - 150)
+
+
+def _f32_sqrt_bits(value):
+    """Nearest binary32 encoding of the square root of a non-negative Fraction, ties to even."""
+    if value == 0:
+        return 0
+    low, high = 0, 0x7f7fffff
+    while low < high:
+        middle = (low + high + 1) // 2
+        if _f32_fraction(middle) ** 2 <= value:
+            low = middle
+        else:
+            high = middle - 1
+    square = _f32_fraction(low) ** 2
+    if square == value:
+        return low
+    upper = low + 1
+    midpoint = (_f32_fraction(low) + _f32_fraction(upper)) / 2
+    if value < midpoint ** 2:
+        return low
+    if value > midpoint ** 2:
+        return upper
+    return low if low & 1 == 0 else upper
+
+
+def _fraction_to_f16(value):
+    """Binary16 encoding nearest to a finite Fraction, ties to even, with narrow16's overflow and zero rules."""
+    sign = 0x8000 if value < 0 else 0
+    magnitude = abs(value)
+    if magnitude == 0:
+        return sign
+    if magnitude >= 65520:
+        return sign | 0x7c00
+    if magnitude < Fraction(2) ** -14:
+        scaled = magnitude * (1 << 24)
+        return sign | _round_fraction_integer(scaled.numerator, scaled.denominator)
+    exponent = _floor_log2_fraction(magnitude)
+    scaled = magnitude / (Fraction(2) ** (exponent - 10))
+    significand = _round_fraction_integer(scaled.numerator, scaled.denominator)
+    if significand == 1 << 11:
+        significand, exponent = 1 << 10, exponent + 1
+    if exponent >= 16:
+        return sign | 0x7c00
+    return sign | ((exponent + 15) << 10) | (significand - (1 << 10))
+
+
+def f16_rcp_sqrt_result(name, bits):
+    """Binary16 result bits of v_rcp_f16 or v_sqrt_f16 on a finite operand, or None for an unknown NaN.
+
+    The direct compute lowering divides in binary32 or calls its square-root intrinsic (opcode 24), then narrows with
+    packed_half_rne. The intermediate binary32 rounding therefore matters: rounding the exact quotient or root straight
+    to binary16 would double-round. A reciprocal of zero gives the signed infinity. The square root of a negative operand
+    is a NaN whose payload is not modelled, so None is returned for it.
+    """
+    value = _f16_fraction(bits)
+    sign = bits & 0x8000
+    if name == "rcp":
+        if value == 0:
+            return sign | 0x7c00
+        return _fraction_to_f16(_f32_fraction(_fraction_to_f32(1 / abs(value))) * (-1 if sign else 1))
+    assert name == "sqrt"
+    if value == 0:
+        return bits
+    if sign:
+        return None
+    return _fraction_to_f16(_f32_fraction(_f32_sqrt_bits(value)))
+
+
+_F16_LN2 = None
+
+
+def _f16_ln2():
+    """ln(2) to 90 significant digits, computed once for the exact exp2 references."""
+    global _F16_LN2
+    if _F16_LN2 is None:
+        with localcontext() as context:
+            context.prec = 90
+            _F16_LN2 = Decimal(2).ln()
+    return _F16_LN2
+
+
+def _f16_rsq_result(value):
+    """Binary16 encoding nearest to 1/sqrt(value) for a positive finite Fraction, ties to even.
+
+    No positive finite binary16 has a reciprocal square root that is exactly a binary16 rounding midpoint, so a
+    90-digit reference decides every encoding; the rounding itself uses the translator's integer narrow16 rule.
+    """
+    with localcontext() as context:
+        context.prec = 90
+        root = (Decimal(value.numerator) / Decimal(value.denominator)).sqrt()
+        return _fraction_to_f16(Fraction(1 / root))
+
+
+def _f16_exp2_result(value):
+    """Binary16 encoding nearest to 2^value for a finite Fraction whose result is finite and nontrivial.
+
+    The exact power is evaluated with a 90-digit Decimal instead of the binary32 exp2 intrinsic; the 70 sources
+    whose exact result lies inside that intrinsic's error window of a rounding midpoint are corrected from
+    EXP_F16_MIDPOINTS before this call, so every remaining source rounds deterministically.
+    """
+    if value >= 16:
+        return 0x7c00
+    if value <= -25:
+        return 0
+    with localcontext() as context:
+        context.prec = 90
+        exponent = Decimal(value.numerator) / Decimal(value.denominator)
+        return _fraction_to_f16(Fraction((exponent * _f16_ln2()).exp()))
+
+
+def f16_rsq_exp_result(name, bits):
+    """Binary16 result bits of v_rsq_f16 or v_exp_f16 on a finite operand.
+
+    The direct compute lowering widens with widen16, calls unary.f32 opcode 25 (rsqrt) or 21 (exp2), narrows with
+    packed_half_rne and then applies the RDNA 2 special results from the source half: rsq maps a source above
+    +infinity to 0x7e00, +infinity to zero and a zero magnitude to source | 0x7c00; exp pins the 70 midpoint
+    sources, 2^-25 to zero and a magnitude above +infinity to 0x7e00. The two approximations are not reproduced
+    bit for bit: every other rsq source rounds the exact reciprocal square root, and every other exp source rounds
+    the exact 2^S0, which is what the error windows guarantee after the midpoint corrections. The negative
+    reciprocal square root is the direct compute path's canonical quiet NaN, so both operations have a modelled
+    result on every finite source; None is never returned today.
+    """
+    value = _f16_fraction(bits)
+    if name == "rsq":
+        if value == 0:
+            return bits | 0x7c00
+        if value < 0:
+            return 0x7e00
+        return _f16_rsq_result(value)
+    assert name == "exp"
+    if bits == 0xce40:
+        return 0
+    entry = EXP_F16_MIDPOINTS.get(bits)
+    if entry is not None:
+        return entry
+    return _f16_exp2_result(value)
+
+
+def _f16_log2_result(value):
+    """Binary16 encoding nearest to log2(value) for a positive finite Fraction.
+
+    No binary16 log2 is exactly a rounding midpoint (tests/f16_log_midpoints.py asserts it), so a 90-digit Decimal
+    reference decides every encoding; the midpoint exceptions are applied by f16_log_trig_result before this call.
+    """
+    with localcontext() as context:
+        context.prec = 90
+        operand = Decimal(value.numerator) / Decimal(value.denominator)
+        logarithm = operand.ln() / Decimal(2).ln()
+    return _fraction_to_f16(Fraction(logarithm))
+
+
+# The direct compute trig_turns radian constant: double 0x401921FB60000000 rounded to binary32.
+_F16_TWO_PI_F32 = struct.unpack('<f', struct.pack('<f', struct.unpack('>d', bytes.fromhex('401921FB60000000'))[0]))[0]
+
+
+def _f16_round_f32(value):
+    """Round a Python float to binary32, as the direct compute path's fmul and intrinsic results do."""
+    return struct.unpack('<f', struct.pack('<f', value))[0]
+
+
+def _f16_from_f32(value):
+    """Binary16 encoding of one finite binary32 value with narrow16's nearest-even rule and signed zero."""
+    bits = struct.unpack('<I', struct.pack('<f', value))[0]
+    sign = bits & 0x80000000
+    magnitude = bits & 0x7fffffff
+    assert (magnitude >> 23) != 0xff
+    return (0x8000 if sign else 0) | _fraction_to_f16(_f32_fraction(magnitude))
+
+
+def _f16_sin_cos_result(name, bits):
+    """Binary16 result bits of v_sin_f16 or v_cos_f16 on a finite operand.
+
+    The direct compute lowering widens the low half, subtracts the nearest integer in binary32 (Round_ne), and
+    evaluates sin or cos of the remainder times the same binary32 2*pi constant, then narrows with packed_half_rne.
+    The exact zeros at half a turn for sin and a quarter turn for cos are selected as +0 before the intrinsic, as
+    trig_turns does; a zero angle keeps the sign of the source, so sin(-0) stays -0.
+    """
+    value = float(_f16_fraction(bits))
+    part = value if value == 0 else _f16_round_f32(value - round(value))
+    if abs(part) == (0.25 if name == "cos" else 0.5):
+        return 0
+    radians = _f16_round_f32(part * _F16_TWO_PI_F32)
+    widened = _f16_round_f32(math.cos(radians) if name == "cos" else math.sin(radians))
+    return _f16_from_f32(widened)
+
+
+def f16_log_trig_result(name, bits):
+    """Binary16 result bits of v_log_f16, v_sin_f16 or v_cos_f16 on any binary16 encoding.
+
+    Log widens the low half, calls unary.f32 opcode 23 (log2), narrows with packed_half_rne and applies the RDNA 2
+    special results and the 73 midpoint corrections from the source half: +infinity stays +infinity, every NaN and
+    every negative nonzero source becomes 0x7e00, and either zero becomes 0xfc00. The exact log2 of every other
+    positive finite source is rounded to binary16; the midpoint table pins the sources whose exact result lies inside
+    the D3D Log error window of a rounding midpoint. Sin and cos widen the low half, reduce the turn count and evaluate
+    the same binary32 intrinsic as the direct compute trig_turns helper, with its exact zero selections; every source
+    of magnitude at or above +infinity is the canonical quiet NaN 0x7e00, and v_sin_f16 preserves -0. Every source
+    encoding has a modelled result, so None is never returned today. Used at translation time so that a chained
+    result stays a proven value.
+    """
+    assert name in ("log", "sin", "cos")
+    bits &= 0xffff
+    if name != "log":
+        if (bits & 0x7fff) >= 0x7c00:
+            return 0x7e00
+        if name == "sin" and bits == 0x8000:
+            return 0x8000
+        return _f16_sin_cos_result(name, bits)
+    magnitude = bits & 0x7fff
+    if magnitude == 0:
+        return 0xfc00
+    if bits == 0x7c00:
+        return 0x7c00
+    if magnitude >= 0x7c00 or bits & 0x8000:
+        return 0x7e00
+    entry = LOG_F16_MIDPOINTS.get(bits)
+    if entry is not None:
+        return entry
+    return _f16_log2_result(_f16_fraction(bits))
 
 
 def f16_round_result(name, bits):
@@ -2525,6 +3715,101 @@ def f64_operand(token, scalar, vector, pending, sample_dest, *, encoding, positi
     return low, high
 
 
+def f64_pair_operand(token, scalar, vector, pending, sample_dest, *, name, allow_mods):
+    """Return the (low, high) HLSL words of a binary64 register-pair source.
+
+    Accepted: an unaligned VGPR pair v[a:a+1] (0 <= a <= 254) and an aligned SGPR pair s[a:a+1]
+    (a even, last <= 105), the same shapes the direct compute path reads. The neg (-x) and abs (|x|)
+    modifiers act on the sign bit of the high word. Inline constants and literals are refused.
+    """
+    invalid = ValueError(f"{name} requires 64-bit register pair sources: {token}")
+    raw = token.strip()
+    negate = absolute = False
+    while True:
+        if raw.startswith("-"):
+            negate = not negate
+            raw = raw[1:].strip()
+            continue
+        if m := re.fullmatch(r"neg\((.+)\)", raw):
+            negate = not negate
+            raw = m[1].strip()
+            continue
+        if m := re.fullmatch(r"abs\((.+)\)", raw):
+            absolute = True
+            raw = m[1].strip()
+            continue
+        if m := re.fullmatch(r"\|(.+)\|", raw):
+            absolute = True
+            raw = m[1].strip()
+            continue
+        break
+    if (negate or absolute) and not allow_mods:
+        raise ValueError(f"unsupported {name} stage or operand modifiers")
+    if m := re.fullmatch(r"v\[(0|[1-9]\d*):(0|[1-9]\d*)\]", raw):
+        first, last = int(m[1]), int(m[2])
+        if last != first + 1 or first > 254:
+            raise invalid
+        names = (f"v{first}", f"v{last}")
+        if any(register not in vector for register in names):
+            raise ValueError(f"Untracked binary64 pair source: {token}")
+        low = int_operand(names[0], scalar, vector, pending, sample_dest, signed=False)
+        high = int_operand(names[1], scalar, vector, pending, sample_dest, signed=False)
+    elif m := re.fullmatch(r"s\[(\d+):(\d+)\]", raw):
+        names = sgpr_pair(raw)
+        if pending.intersection(names):
+            raise ValueError("Constant read before load completion")
+        low = scalar_u32(names[0], scalar, pending)
+        high = scalar_u32(names[1], scalar, pending)
+    else:
+        raise invalid
+    if absolute:
+        high = f"({high} & 0x7fffffffu)"
+    if negate:
+        high = f"({high} ^ 0x80000000u)"
+    return low, high
+
+
+def f64_ldexp_exponent(token, scalar, vector, pending, sample_dest, known_ssa_bits):
+    """Return the statically proven signed binary64 exponent of v_ldexp_f64, or raise ValueError.
+
+    Accepted: an integer or 32-bit hex literal and an SGPR or VGPR whose exact 32-bit value is known
+    (the same proofs v_ldexp_f32 uses). The value is a signed 32-bit integer in [-4096, 4096], the range
+    the direct compute path clamps to; a larger magnitude is refused. Every modifier is refused.
+    """
+    if re.fullmatch(r"-?\d+", token):
+        value = int(token)
+    elif re.fullmatch(r"0x[0-9a-f]{1,8}", token):
+        value = int(token, 16)
+        if value & 0x80000000:
+            value -= 0x100000000
+    elif re.fullmatch(r"s\d+", token):
+        sgpr_name(token)
+        if token in pending:
+            raise ValueError("Constant read before load completion")
+        stored = scalar.get(token)
+        if type(stored) is not int:
+            raise ValueError(f"Unproven v_ldexp_f64 exponent source: {token}")
+        value = stored & 0xffffffff
+        if value & 0x80000000:
+            value -= 0x100000000
+    elif re.fullmatch(r"v\d+", token):
+        if int(token[1:]) > 255:
+            raise ValueError(f"Register out of range: {token}")
+        if token in sample_dest:
+            raise ValueError("Sample used before vmcnt wait")
+        ssa = vector.get(token)
+        if not isinstance(ssa, str) or ssa not in known_ssa_bits:
+            raise ValueError(f"Unproven v_ldexp_f64 exponent source: {token}")
+        value = known_ssa_bits[ssa] & 0xffffffff
+        if value & 0x80000000:
+            value -= 0x100000000
+    else:
+        raise ValueError(f"Unsupported v_ldexp_f64 exponent {token}")
+    if not -4096 <= value <= 4096:
+        raise ValueError(f"v_ldexp_f64 exponent out of range: {token}")
+    return value
+
+
 def f64_comparison(i, op, tokens, encoding, scalar, vector, pending, sample_dest):
     """HLSL word declarations and the predicate of a binary64 v_cmp or v_cmpx of `tokens` (op may be "class").
 
@@ -2558,6 +3843,34 @@ def f64_comparison(i, op, tokens, encoding, scalar, vector, pending, sample_dest
     else:
         expr = {"o": f"cmp{i}_o", "u": f"!cmp{i}_o"}.get(op, COMPARE[op])
     return lines, expr
+
+
+def f64_round_operand(token, scalar, vector, pending, sample_dest, *, instruction):
+    """Return the (low, high) HLSL words of an unmodified binary64 register-pair source.
+
+    Accepted: an unaligned VGPR pair v[a:a+1] (0 <= a <= 254) and an aligned SGPR pair s[a:a+1]
+    (a even, last <= 105). Inline constants, literals and the neg and abs modifiers are refused with
+    the instruction name, as are register pairs a shader does not write or read before a load completes.
+    """
+    raw = token.strip()
+    if raw.startswith(("-", "|")) or raw.startswith(("abs(", "neg(")):
+        raise ValueError(f"unsupported {instruction} source modifier: {token}")
+    if m := re.fullmatch(r"v\[(0|[1-9]\d*):(0|[1-9]\d*)\]", raw):
+        first, last = int(m[1]), int(m[2])
+        if last != first + 1 or first > 254:
+            raise ValueError(f"{instruction} requires a 64-bit VGPR source pair: {token}")
+        names = (f"v{first}", f"v{last}")
+        if any(register not in vector for register in names):
+            raise ValueError(f"Untracked binary64 pair source: {token}")
+        low = int_operand(names[0], scalar, vector, pending, sample_dest, signed=False)
+        high = int_operand(names[1], scalar, vector, pending, sample_dest, signed=False)
+        return low, high
+    if m := re.fullmatch(r"s\[(\d+):(\d+)\]", raw):
+        names = sgpr_pair(raw)
+        if pending.intersection(names):
+            raise ValueError("Constant read before load completion")
+        return scalar_u32(names[0], scalar, pending), scalar_u32(names[1], scalar, pending)
+    raise ValueError(f"{instruction} requires a 64-bit register pair source: {token}")
 
 
 def int64_comparison(i, op, kind, tokens, encoding, scalar, vector, pending, sample_dest):
@@ -3215,6 +4528,41 @@ def sdwa_cmp_bits(token, sel, sext, scalar, vector, pending, sample_dest, *, f16
     word = (vop3p_f16_word(token, scalar, vector, pending, sample_dest) if f16
             else int_operand(token, scalar, vector, pending, sample_dest, signed=False))
     return sdwa_source(word, sel, sext)
+
+
+def cmpx_exec_save(instructions, index, guest_wave32):
+    """The EXEC save that must immediately precede a v_cmpx opener, as (pair, width, entry values)."""
+    previous = instructions[index - 1] if index else ""
+    previous = previous[1] if isinstance(previous, tuple) else previous
+    if m := re.fullmatch(r"s_mov_b64 (s\[\d+:\d+\]), exec", previous):
+        return sgpr_pair(m[1]), 64, [("entry", 0), ("entry", 1)]
+    # A wave32 guest saves exec_lo, its whole EXEC, into one SGPR; the save branch already refused it
+    # without the wave32 profile. The region then closes and switches with the wave32 spellings.
+    if guest_wave32 and (m := re.fullmatch(r"s_mov_b32 (s\d+), exec_lo", previous)):
+        return [m[1]], 32, [("entry", "w32")]
+    return None
+
+
+def open_cmpx_region(index, lines, expr, pair, width, pending, sample_dest, vector, scalar):
+    """Emit predicate cmpx<index> and open the v_cmpx EXEC region that it masks."""
+    lines.append(f"    bool cmp{index} = {expr};")
+    for reg in pair:
+        scalar[reg] = ("exec_saved",)
+    vector.masked = True
+    scalar.masked = True
+    return {"save": pair, "cond": f"cmp{index}", "written": {}, "skip": None, "start": index,
+            "arm_start": index, "else": None, "then": {}, "else_written": {},
+            "else_undefined": set(), "skipped": False, "scalar_written": set(), "scc_written": False,
+            "opener": "cmpx", "width": width,
+            "arm_outstanding": (set(pending), dict(sample_dest))}
+
+
+def cmpx_save_pair(saved, region, mask, scalar):
+    """The pair and width of a v_cmpx EXEC save, refusing a missing save or a non-entry mask."""
+    if (region is not None or mask != "entry" or saved is None
+            or [scalar.get(r) for r in saved[0]] != saved[2]):
+        raise ValueError("Unsupported v_cmpx execution mask save")
+    return saved[0], saved[1]
 # Binary32 arithmetic with SDWA forms on gfx1013 (docs/coverage/gfx1013.tsv): the exact operations, then the
 # remaining unary ones. Each reuses its e32/e64 entry in ALU unchanged.
 SDWA_ALU = ("add", "sub", "subrev", "mul", "mul_legacy", "max", "min", "floor", "ceil", "fract", "trunc",
@@ -3686,6 +5034,9 @@ def lower(instructions, texture_sgpr, interp_sgpr, sampler, constant_descriptor=
     s_and_saveexec_b32, its s_mov_b32/s_or_b32 exec_lo close and its s_andn2_b32 exec_lo else) require a
     validated guest wave32 profile (wave_size=32); native Scarlett/GFX10 wave64 operations remain independent
     of guest profile declarations.
+    v_interp_mov_f32 p0 reads nointerpolation attr0 from TEXCOORD1; p10 and p20 are refused because the
+    profile binds no per-vertex attribute words. The p0 move shares the p1/p2 interpolation context and mask
+    rules.
     half_denorm declares the binary16 denormal state at shader entry (MODE[7:6]). Only "preserve" is accepted; None
     means unknown, and the plain binary16 VOP2 arithmetic forms are then refused. The caller takes it from validated
     guest state; the translator does not measure or track it.
@@ -3814,6 +5165,7 @@ def lower(instructions, texture_sgpr, interp_sgpr, sampler, constant_descriptor=
     vector_loads = 0  # image samples and title loads issued, in vmcnt order
     title_loads = False
     title_loads_x2 = False
+    title_loads_x3 = False
     title_loads_x4 = False
     sample_dest = {}  # VGPR -> issue number of its outstanding image_sample or title load
     ds_needs_wait = False
@@ -3824,6 +5176,7 @@ def lower(instructions, texture_sgpr, interp_sgpr, sampler, constant_descriptor=
     result_type = "uint4" if integer_export else "float4"
     lines.append(f"{result_type} main(float2 uv : TEXCOORD0) : SV_Target0 {{")
     attribute_input = False
+    attribute_flat = False  # v_interp_mov_f32 p0 reads the flat attr0 word
     attribute_scales = False  # a sampled program read attr0.z/w as plain values
     free_coordinates = False  # a sample took a coordinate that is not attr0.x/y
     interpolated = False
@@ -3933,6 +5286,12 @@ def lower(instructions, texture_sgpr, interp_sgpr, sampler, constant_descriptor=
         if call_pair is not None and names_sgpr(line, call_pair):
             raise ValueError(f"The s_call_b64 return address is opaque: {line}")
         if ended:
+            # s_code_end is the ISA's end-of-buffer marker.  It is not executable: only its padding after the
+            # terminal s_endpgm is accepted, and any other instruction after the end stays refused.
+            if line == "s_code_end":
+                continue
+            if line.startswith("s_code_end "):
+                raise ValueError(f"Malformed s_code_end operand: {line}")
             raise ValueError("Instruction follows program end")
         if ds_needs_wait:
             if line != "s_waitcnt lgkmcnt(0)":
@@ -4009,8 +5368,34 @@ def lower(instructions, texture_sgpr, interp_sgpr, sampler, constant_descriptor=
             continue
         if match(r"s_waitcnt\s+expcnt\([0-7]\)"):
             continue
+        # These two end the wave as well, but each carries a signal our pixel model cannot reproduce:
+        # s_endpgm_saved reports a context-saved wave, and s_endpgm_ordered_ps_done sends MSG_ORDERED_PS_DONE.
+        # Accepting either as s_endpgm would silently drop that observable effect, so both stay refused.
+        if line.startswith("s_endpgm_saved"):
+            if line != "s_endpgm_saved":
+                raise ValueError(f"Malformed s_endpgm_saved operand: {line}")
+            raise ValueError("s_endpgm_saved is not modelled: it signals a context-saved wave")
+        if line.startswith("s_endpgm_ordered_ps_done"):
+            if line != "s_endpgm_ordered_ps_done":
+                raise ValueError(f"Malformed s_endpgm_ordered_ps_done operand: {line}")
+            raise ValueError("s_endpgm_ordered_ps_done is not modelled: it sends MSG_ORDERED_PS_DONE")
+        # The ISA defines s_code_end as an illegal instruction if executed.  Only the trailing padding form is
+        # safe; between the export and s_endpgm the export rule below reports its own placement error.
+        if line == "s_code_end" or line.startswith("s_code_end "):
+            if line != "s_code_end":
+                raise ValueError(f"Malformed s_code_end operand: {line}")
+            raise ValueError("s_code_end is only allowed after s_endpgm")
         if exported and line != "s_endpgm":
             raise ValueError("Unexpected instruction after color export")
+        # s_wait_idle waits for all activity in the wave (all dependency and memory counters at zero).  This
+        # model tracks outstanding scalar loads and samples, so the complete wait clears both sets.  It is not
+        # admitted in a masked region or a skip block (those checks ran above), nor after the color export.
+        if line == "s_wait_idle" or line.startswith("s_wait_idle "):
+            if line != "s_wait_idle":
+                raise ValueError(f"Malformed s_wait_idle operand: {line}")
+            pending.clear()
+            sample_dest.clear()
+            continue
         # The operandless DS NOP leaves registers and memory untouched in either EXEC region.
         if line == "ds_nop":
             continue
@@ -4328,18 +5713,7 @@ def lower(instructions, texture_sgpr, interp_sgpr, sampler, constant_descriptor=
             fop, iop, kind, op16, kind16, cls, hop, hcls, f64op, enc, src0, src1 = m.groups()
             if op16 is not None:
                 iop, kind = op16, kind16
-            previous = instructions[i - 1] if i else ""
-            previous = previous[1] if isinstance(previous, tuple) else previous
-            saved = re.fullmatch(r"s_mov_b64 (s\[\d+:\d+\]), exec", previous)
-            pair = sgpr_pair(saved[1]) if saved else None
-            width, entry = 64, [("entry", 0), ("entry", 1)]
-            # A wave32 guest saves exec_lo, its whole EXEC, into one SGPR; the save branch already refused it
-            # without the wave32 profile. The region then closes and switches with the wave32 spellings.
-            if pair is None and guest_wave32 and (saved32 := re.fullmatch(r"s_mov_b32 (s\d+), exec_lo", previous)):
-                pair, width, entry = [saved32[1]], 32, [("entry", "w32")]
-            if (region is not None or mask != "entry" or pair is None
-                    or [scalar.get(r) for r in pair] != entry):
-                raise ValueError("Unsupported v_cmpx execution mask save")
+            pair, width = cmpx_save_pair(cmpx_exec_save(instructions, i, guest_wave32), region, mask, scalar)
             # VOPC e32 encodes VSRC1 as a VGPR (a VGPR pair at 64 bits) and carries no source modifiers.
             wide = kind in ("i64", "u64") or f64op not in (None, "class")
             vsrc1 = r"v\[\d+:\d+\]" if wide else r"v\d+"
@@ -4376,15 +5750,49 @@ def lower(instructions, texture_sgpr, interp_sgpr, sampler, constant_descriptor=
                 values = [read(t, scalar, vector, pending, sample_dest, signed=kind in ("i32", "i16"))
                           for t in (src0, src1)]
                 expr = INT_COMPARE[iop].format(*values)
-            lines.append(f"    bool cmp{i} = {expr};")
-            for reg in pair:
-                scalar[reg] = ("exec_saved",)
-            region = {"save": pair, "cond": f"cmp{i}", "written": {}, "skip": None, "start": i, "arm_start": i, "else": None, "then": {}, "else_written": {},
-                      "else_undefined": set(), "skipped": False,
-                      "scalar_written": set(), "scc_written": False, "opener": "cmpx", "width": width,
-                      "arm_outstanding": (set(pending), dict(sample_dest))}
-            vector.masked = True
-            scalar.masked = True
+            region = open_cmpx_region(i, lines, expr, pair, width, pending, sample_dest, vector, scalar)
+        elif m := match(rf"v_cmpx_({'|'.join(COMPARE)})_f32_sdwa ([^,]+), ([^,]+)"
+                        r" src0_sel:DWORD src1_sel:DWORD"):
+            # A VOPC SDWA compare that writes EXEC (issue #932). VOPC SDWA encodes only the two source
+            # selections and no destination: the comparison writes EXEC, which becomes the entry mask
+            # intersected with the predicate. With whole-dword selections the f32 form is the e32 one;
+            # byte and word selections would compare zero-extended fields as binary32 and are refused.
+            op, src0, src1 = m.groups()
+            pair, width = cmpx_save_pair(cmpx_exec_save(instructions, i, guest_wave32), region, mask, scalar)
+            tokens = [SDWA_NEG_DECIMAL.sub(r"-\1", token) for token in (src0, src1)]
+            expr = f32_comparison(op, tokens, scalar, vector, pending, sample_dest)
+            region = open_cmpx_region(i, lines, expr, pair, width, pending, sample_dest, vector, scalar)
+        elif m := match(rf"v_cmpx_((?:{'|'.join(COMPARE)})_f16|class_(?:f16|f32)"
+                        rf"|(?:{'|'.join(INT_COMPARE)})_(?:i32|u32)"
+                        rf"|(?:eq|ne|lt|le|gt|ge)_(?:i16|u16))_sdwa (.+)"):
+            # The remaining VOPC SDWA exec writers: every binary16 predicate and class test, the 32-bit
+            # signed and unsigned predicates and the six 16-bit relations, each applying its source
+            # selections before the e32 table. The region opens exactly as the non-SDWA v_cmpx path does.
+            form, rest = m.groups()
+            pair, width = cmpx_save_pair(cmpx_exec_save(instructions, i, guest_wave32), region, mask, scalar)
+            (src0, sel0, sext0), (src1, sel1, sext1) = sdwa_cmp_operands(rest)
+            if form.startswith("class_"):
+                kind = form[len("class_"):]
+                value = sdwa_cmp_bits(src0, sel0, sext0, scalar, vector, pending, sample_dest,
+                                      f16=kind == "f16")
+                classes = sdwa_cmp_bits(src1, sel1, sext1, scalar, vector, pending, sample_dest, f16=False)
+                expr = (f16_class_bits(value, classes) if kind == "f16"
+                        else f"(class32(asfloat({value})) & {classes}) != 0u")
+            elif form.endswith("_f16"):
+                raw = [sdwa_cmp_bits(src0, sel0, sext0, scalar, vector, pending, sample_dest, f16=True),
+                       sdwa_cmp_bits(src1, sel1, sext1, scalar, vector, pending, sample_dest, f16=True)]
+                expr = f16_comparison_bits(form[:-len("_f16")], raw)
+            else:
+                op, kind = form.rsplit("_", 1)
+                raw = [sdwa_cmp_bits(src0, sel0, sext0, scalar, vector, pending, sample_dest, f16=False),
+                       sdwa_cmp_bits(src1, sel1, sext1, scalar, vector, pending, sample_dest, f16=False)]
+                if kind in ("i32", "u32"):
+                    values = [f"asint({word})" if kind == "i32" else word for word in raw]
+                else:
+                    values = [f"(asint({word} << 16) >> 16)" if kind == "i16" else f"({word} & 0xffffu)"
+                              for word in raw]
+                expr = INT_COMPARE[op].format(*values)
+            region = open_cmpx_region(i, lines, expr, pair, width, pending, sample_dest, vector, scalar)
         elif m := S_CALL.fullmatch(line):
             # The inlined call (inline_calls): the pair receives the address after the call, an opaque value that
             # only the removed s_setpc_b64 consumed. Neither the callee nor the code after it may name either word.
@@ -5118,6 +6526,22 @@ def lower(instructions, texture_sgpr, interp_sgpr, sampler, constant_descriptor=
                 expression = f"saturate({expression})"
             vector[dst] = f"alu{i}"
             lines.append(f"    precise float alu{i} = {expression};")
+        # p0 is the flat copy. p10/p20 are named here so their refusal carries the selector; the exact operand
+        # shape below also excludes source modifiers, clamp and output modifiers, as for p1/p2.
+        elif m := match(r"v_interp_mov_f32_e(?:32|64) (v\d+), (p10|p20|p0), attr0\.([xyzw])"):
+            dst, selector, component = m.groups()
+            # Only p0 is a data move: it is the flat attribute of the provoking vertex. p10 (P1 - P0) and
+            # p20 (P2 - P0) need per-vertex attribute words, which this profile does not bind.
+            if selector != "p0":
+                raise ValueError(f"v_interp_mov_f32 parameter selector {selector}: only p0 is lowered")
+            if ((mask != "entry" and (mask != "quad" or component not in "xy"))
+                    or scalar.get("m0") != "interp_base"):
+                raise ValueError("Unknown interpolation context")
+            if dst in sample_dest:
+                raise ValueError("Write overlaps an outstanding sample")
+            attribute_flat = True
+            vector[dst] = f"alu{i}"
+            lines.append(f"    float alu{i} = flat0.{component};")
         # The VOP3 (e64) spelling is accepted only in the operand shape of the e32 form. Its source modifiers,
         # clamp and output modifiers do not match here and stay unrecognised.
         elif m := match(r"v_interp_p([12])_f32_e(?:32|64) (v\d+), (v\d+), attr0\.([xyzw])"):
@@ -5317,10 +6741,10 @@ def lower(instructions, texture_sgpr, interp_sgpr, sampler, constant_descriptor=
             for channel, n in zip("xy", dest):
                 vector[f"v{n}"] = f"sample{i}.{channel}"
                 sample_dest[f"v{n}"] = vector_loads
-        elif m := match(r"(flat|global)_load_dword(x2|x4)? (?:(v\d+)|v\[(\d+):(\d+)\]), v\[(\d+):(\d+)\](, off)?"
+        elif m := match(r"(flat|global)_load_dword(x[234])? (?:(v\d+)|v\[(\d+):(\d+)\]), v\[(\d+):(\d+)\](, off)?"
                         r"(?: offset:(-?\d+))?"):
-            # One DWORD, with x2 one QWORD, with x4 16 bytes, through a 64-bit title address. Cache-policy bits,
-            # the global saddr form and every other width or direction are refused by the fall-through.
+            # One to four DWORDs through a 64-bit title address. Cache-policy bits, the global saddr form
+            # and every other width or direction are refused by the fall-through.
             segment, wide, single, dst_first, dst_last, first, last, off, imm = m.groups()
             if (wide is None) != (single is not None):
                 raise ValueError(f"Unsupported {segment} load form")
@@ -5350,6 +6774,7 @@ def lower(instructions, texture_sgpr, interp_sgpr, sampler, constant_descriptor=
                     lines.append(f"    precise float alu{i}{component} = asfloat(title{i}.{component});")
                     values.append(f"alu{i}{component}")
                 title_loads_x2 |= count == 2
+                title_loads_x3 |= count == 3
                 title_loads_x4 |= count == 4
             title_loads = True
             vector_loads += 1
@@ -5977,6 +7402,47 @@ def lower(instructions, texture_sgpr, interp_sgpr, sampler, constant_descriptor=
             lines.append(f"    precise float hs{i} = widen16(hf{i}_0) * asfloat({(127 + exponent) << 23}u);")
             emit_sdwa_f16_dest(lines, i, dst, f"narrow16(hs{i})", dst_sel, unused, vector,
                                known_ssa_bits, known_half, tag="half16", known_result=result)
+        elif m := match(rf"v_({'|'.join(VOP1_F16_UNARY)})_f16_sdwa (.+)"):
+            # SDWA binary16 VOP1 reciprocal, square root, reciprocal square root, exponent, logarithm, sine and
+            # cosine under the static finite-proof contract (#839) and the rules of their plain forms above: the
+            # selected half is statically proven finite, the entry profile is declared and no modifier, clamp or
+            # omod is accepted. The half is widened exactly, one binary32 operation is evaluated, then narrow16;
+            # rsq, exp, log, sin and cos apply the same RDNA 2 special-result helpers as the plain forms. The
+            # result is placed like the SDWA rounding forms: dst_sel:DWORD keeps the low-16-only ("half16", alu)
+            # contract, WORD_0/WORD_1 with UNUSED_PAD or UNUSED_PRESERVE define the whole word.
+            name, rest = m.groups()
+            parsed = SDWA_F16_UNARY_OPERANDS.fullmatch(rest)
+            if not parsed:
+                raise ValueError(f"Unsupported binary16 SDWA operands: v_{name}_f16_sdwa {rest}")
+            dst, src0, dst_sel, unused, sel0 = parsed.groups()
+            if mask != "entry" or not 0 <= int(dst[1:]) <= 255:
+                raise ValueError("Invalid binary16 SDWA operation")
+            if half_denorm != HALF_DENORM_PRESERVE:
+                raise ValueError("binary16 denormal mode unknown at entry")
+            if dst in sample_dest:
+                raise ValueError("Write overlaps an outstanding sample")
+            s0_bits, b0 = half16_sdwa_source(
+                src0, sel0, scalar, vector, pending, sample_dest, known_ssa_bits, known_half)
+            if name in ("rcp", "sqrt"):
+                result = f16_rcp_sqrt_result(name, b0)
+            elif name in ("rsq", "exp"):
+                result = f16_rsq_exp_result(name, b0)
+            else:
+                result = f16_log_trig_result(name, b0)
+            lines.append(f"    uint hf{i}_0 = {s0_bits};")
+            lines.append(f"    precise float hs{i} = {VOP1_F16_UNARY[name].format(f'widen16(hf{i}_0)')};")
+            if name in ("rsq", "exp"):
+                helper = "f16_rsq_result" if name == "rsq" else "f16_exp2_result"
+                helpers.add(helper)
+                placed = f"{helper}(hf{i}_0, narrow16(hs{i}))"
+            elif name in ("log", "sin", "cos"):
+                helper = {"log": "f16_log_result", "sin": "f16_sin_result", "cos": "f16_cos_result"}[name]
+                helpers.add(helper)
+                placed = f"{helper}(hf{i}_0, narrow16(hs{i}))"
+            else:
+                placed = f"narrow16(hs{i})"
+            emit_sdwa_f16_dest(lines, i, dst, placed, dst_sel, unused, vector,
+                               known_ssa_bits, known_half, tag="half16", known_result=result)
         elif m := match(rf"v_({'|'.join(VOP1_F16_ROUND)})_f16_sdwa (.+)"):
             # SDWA binary16 VOP1 rounding under the static finite-proof contract (#839).
             name, rest = m.groups()
@@ -6311,6 +7777,56 @@ def lower(instructions, texture_sgpr, interp_sgpr, sampler, constant_descriptor=
             lines.append(f"    precise float alu{i}l = asfloat(m{i}lo);")
             lines.append(f"    precise float alu{i}h = asfloat(m{i}hi);")
             vector[names[0]], vector[names[1]] = f"alu{i}l", f"alu{i}h"
+        elif m := match(r"v_(min|max)_f64(?:_e64)? v\[(0|[1-9]\d*):(0|[1-9]\d*)\], ([^,\s]+), ([^,\s]+)(.*)"):
+            # Binary64 minimum and maximum of two register pairs (#3518 follow-up), with the direct compute
+            # path's rules on the raw words and no HLSL double: a NaN loses to a number, two NaNs return the
+            # first operand quieted, and -0 orders below +0. Inline constants, clamp, omod, op_sel, DPP and
+            # SDWA are refused; the neg and abs modifiers act on the sign bit of the high word.
+            op, first, last, src0, src1, suffix = m.groups()
+            name = f"v_{op}_f64"
+            if suffix.strip():
+                raise ValueError(f"unsupported {name} stage or operand modifiers")
+            first, last = int(first), int(last)
+            names = (f"v{first}", f"v{last}")
+            if last != first + 1 or last > 255:
+                raise ValueError(f"{name} requires a 64-bit VGPR destination pair")
+            if mask != "entry" or any(register in sample_dest for register in names):
+                raise ValueError(f"Invalid {name} operation")
+            if half_denorm != HALF_DENORM_PRESERVE:
+                raise ValueError("binary64 denormal mode unknown at entry")
+            a_lo, a_hi = f64_pair_operand(src0, scalar, vector, pending, sample_dest, name=name, allow_mods=True)
+            b_lo, b_hi = f64_pair_operand(src1, scalar, vector, pending, sample_dest, name=name, allow_mods=True)
+            helpers.add("minmax_f64")
+            lines.append(f"    uint2 mm{i} = minmax64(uint2({a_lo}, {a_hi}), uint2({b_lo}, {b_hi}), "
+                         f"{'true' if op == 'max' else 'false'});")
+            lines.append(f"    precise float alu{i}l = asfloat(mm{i}.x);")
+            lines.append(f"    precise float alu{i}h = asfloat(mm{i}.y);")
+            vector[names[0]], vector[names[1]] = f"alu{i}l", f"alu{i}h"
+        elif m := match(r"v_ldexp_f64(?:_e64)? v\[(0|[1-9]\d*):(0|[1-9]\d*)\], ([^,\s]+), ([^,\s]+)(.*)"):
+            # Exact binary64 scaling of the pair S0 by 2^S1 (#3518 follow-up), with the direct compute path's
+            # 32-bit integer algorithm: zero, infinity and NaN pass unchanged, a subnormal S0 is normalized, a
+            # result below the normal range rounds to nearest even, and a result above it becomes infinity. S1
+            # must be a statically proven signed integer in [-4096, 4096]; a wider magnitude is refused rather
+            # than clamped. Modifiers on S1, clamp, omod, op_sel, DPP and SDWA are refused.
+            first, last, src0, src1, suffix = m.groups()
+            if suffix.strip():
+                raise ValueError("unsupported v_ldexp_f64 stage or operand modifiers")
+            first, last = int(first), int(last)
+            names = (f"v{first}", f"v{last}")
+            if last != first + 1 or last > 255:
+                raise ValueError("v_ldexp_f64 requires a 64-bit VGPR destination pair")
+            if mask != "entry" or any(register in sample_dest for register in names):
+                raise ValueError("Invalid v_ldexp_f64 operation")
+            if half_denorm != HALF_DENORM_PRESERVE:
+                raise ValueError("binary64 denormal mode unknown at entry")
+            delta = f64_ldexp_exponent(src1.strip(), scalar, vector, pending, sample_dest, known_ssa_bits)
+            a_lo, a_hi = f64_pair_operand(src0, scalar, vector, pending, sample_dest, name="v_ldexp_f64",
+                                          allow_mods=True)
+            helpers.add("ldexp_f64")
+            lines.append(f"    uint2 ld{i} = ldexp64(uint2({a_lo}, {a_hi}), {delta});")
+            lines.append(f"    precise float alu{i}l = asfloat(ld{i}.x);")
+            lines.append(f"    precise float alu{i}h = asfloat(ld{i}.y);")
+            vector[names[0]], vector[names[1]] = f"alu{i}l", f"alu{i}h"
         elif m := match(r"v_cvt_f64_(i32|u32)(?:_e32)? v\[(0|[1-9]\d*):(0|[1-9]\d*)\], ([^,\s]+)"):
             # Exact 32-bit integer to binary64 conversion into a VGPR pair v[d:d+1]. Every 32-bit integer is
             # representable, so there is no rounding: the two binary64 words are built from uint operations (sign,
@@ -6432,6 +7948,111 @@ def lower(instructions, texture_sgpr, interp_sgpr, sampler, constant_descriptor=
                 raise ValueError(f"v_cvt_f32_f64 of a v_cvt_f64_{record[0]} pair (integer origin) is not supported")
             lines.append(f"    precise float alu{i} = asfloat({cvt_f32_f64_exact_bits(record[1], record[2])}u);")
             vector[dst] = f"alu{i}"
+        elif m := match(r"v_(ceil|floor|trunc|rndne|fract)_f64(?:_e32|_e64)? "
+                        r"v\[(0|[1-9]\d*):(0|[1-9]\d*)\], ([^,\s]+)(.*)"):
+            # The binary64 VOP1 rounding forms and v_fract_f64 (#3641 follow-up), on the raw words and with
+            # no HLSL double: ceil, floor, trunc and rndne give an integral value with ties to even, and fract
+            # gives x - floor(x) kept strictly below 1. A finite value with exponent 1075 or more is already
+            # integral; a NaN or infinity passes through the rounding forms, while fract makes an infinity the
+            # canonical quiet NaN and quiets a NaN. The pair source is an unmodified VGPR or SGPR pair; clamp,
+            # omod, DPP, SDWA, inline constants, literals and modifiers are refused. The destination pair must
+            # not hold an outstanding sample, and the entry state must declare preserved binary64 denormals.
+            op, first, last, src, suffix = m.groups()
+            instruction = f"v_{op}_f64"
+            if suffix.strip():
+                raise ValueError(f"unsupported {instruction} stage or operand modifiers")
+            first, last = int(first), int(last)
+            names = (f"v{first}", f"v{last}")
+            if last != first + 1 or last > 255:
+                raise ValueError(f"{instruction} requires a 64-bit VGPR destination pair")
+            if mask != "entry" or any(register in sample_dest for register in names):
+                raise ValueError(f"Invalid {instruction} operation")
+            if half_denorm != HALF_DENORM_PRESERVE:
+                raise ValueError("binary64 denormal mode unknown at entry")
+            a_lo, a_hi = f64_round_operand(src, scalar, vector, pending, sample_dest,
+                                           instruction=instruction)
+            helpers.add("f64_round")
+            if op == "fract":
+                lines.append(f"    uint2 f64r{i} = r64_fract(uint2({a_lo}, {a_hi}));")
+            else:
+                mode = {"trunc": 0, "floor": 1, "ceil": 2, "rndne": 3}[op]
+                lines.append(f"    uint2 f64r{i} = r64_round(uint2({a_lo}, {a_hi}), {mode}u);")
+            lines.append(f"    precise float alu{i}l = asfloat(f64r{i}.x);")
+            lines.append(f"    precise float alu{i}h = asfloat(f64r{i}.y);")
+            vector[names[0]], vector[names[1]] = f"alu{i}l", f"alu{i}h"
+        elif m := match(r"v_(add|mul)_f64 "
+                        r"v\[(0|[1-9]\d*):(0|[1-9]\d*)\], ([^,\s]+), ([^,\s]+)(.*)"):
+            # The VOP3 binary64 add and multiply forms (#3641 follow-up), on the raw words and with no HLSL
+            # binary64 type. The helpers align or multiply 53-bit significands as 32-bit limbs, round once to
+            # nearest even, preserve signed zeros and subnormal results, overflow to signed infinity, and quiet
+            # NaNs. Each source is an unmodified VGPR pair or an aligned SGPR pair; literals, inline constants,
+            # modifiers, clamp, omod, op_sel, DPP and SDWA are refused. The destination is a VGPR pair with no
+            # outstanding sample. A partly overlapping source and destination is refused because the pair is
+            # captured before either result word is written; an identical pair is harmless and accepted.
+            op, first, last, src0, src1, suffix = m.groups()
+            instruction = f"v_{op}_f64"
+            if suffix.strip():
+                raise ValueError(f"unsupported {instruction} stage or operand modifiers")
+            first, last = int(first), int(last)
+            names = (f"v{first}", f"v{last}")
+            if last != first + 1 or last > 255:
+                raise ValueError(f"{instruction} requires a 64-bit VGPR destination pair")
+            if mask != "entry" or any(register in sample_dest for register in names):
+                raise ValueError(f"Invalid {instruction} operation")
+            if half_denorm != HALF_DENORM_PRESERVE:
+                raise ValueError("binary64 denormal mode not preserved at entry")
+            destination = set(names)
+            for source in (src0, src1):
+                if pair := re.fullmatch(r"v\[(0|[1-9]\d*):(0|[1-9]\d*)\]", source):
+                    source_names = {f"v{pair[1]}", f"v{pair[2]}"}
+                    if destination & source_names and source_names != destination:
+                        raise ValueError(f"dangerous overlapping {instruction} destination")
+            a_lo, a_hi = f64_round_operand(src0, scalar, vector, pending, sample_dest, instruction=instruction)
+            b_lo, b_hi = f64_round_operand(src1, scalar, vector, pending, sample_dest, instruction=instruction)
+            helpers.add("f64_arith")
+            lines.append(f"    uint2 f64a{i} = r64a_{op}({a_lo}, {a_hi}, {b_lo}, {b_hi});")
+            lines.append(f"    precise float alu{i}l = asfloat(f64a{i}.x);")
+            lines.append(f"    precise float alu{i}h = asfloat(f64a{i}.y);")
+            vector[names[0]], vector[names[1]] = f"alu{i}l", f"alu{i}h"
+        elif m := match(r"v_fma_f64 "
+                        r"v\[(0|[1-9]\d*):(0|[1-9]\d*)\], ([^,\s]+), ([^,\s]+), ([^,\s]+)(.*)"):
+            # The VOP3 binary64 fused multiply-add on the raw words and with no HLSL binary64 type. The
+            # helper forms the exact 53x53-bit product, aligns the third source at the product's least
+            # significant bit and rounds the single exact sum once to nearest even; the product is never
+            # rounded before the addition. Each source is an unmodified VGPR pair or an aligned SGPR pair;
+            # literals, inline constants, modifiers, clamp, omod, op_sel, DPP and SDWA are refused. The
+            # destination is a VGPR pair with no outstanding sample. A partly overlapping source and
+            # destination is refused because every source word is captured before either result word is
+            # written; an identical pair is harmless and accepted, including for the third source.
+            first, last, src0, src1, src2, suffix = m.groups()
+            instruction = "v_fma_f64"
+            if suffix.strip():
+                raise ValueError(f"unsupported {instruction} stage or operand modifiers")
+            first, last = int(first), int(last)
+            names = (f"v{first}", f"v{last}")
+            if last != first + 1 or last > 255:
+                raise ValueError(f"{instruction} requires a 64-bit VGPR destination pair")
+            if mask != "entry" or any(register in sample_dest for register in names):
+                raise ValueError(f"Invalid {instruction} operation")
+            if half_denorm != HALF_DENORM_PRESERVE:
+                raise ValueError("binary64 denormal mode not preserved at entry")
+            destination = set(names)
+            for source in (src0, src1, src2):
+                if pair := re.fullmatch(r"v\[(0|[1-9]\d*):(0|[1-9]\d*)\]", source):
+                    source_first, source_last = int(pair[1]), int(pair[2])
+                    if source_last != source_first + 1 or source_first > 254:
+                        raise ValueError(f"{instruction} requires a 64-bit VGPR source pair: {source}")
+                    source_names = {f"v{source_first}", f"v{source_last}"}
+                    if destination & source_names and source_names != destination:
+                        raise ValueError(f"dangerous overlapping {instruction} destination")
+            a_lo, a_hi = f64_round_operand(src0, scalar, vector, pending, sample_dest, instruction=instruction)
+            b_lo, b_hi = f64_round_operand(src1, scalar, vector, pending, sample_dest, instruction=instruction)
+            c_lo, c_hi = f64_round_operand(src2, scalar, vector, pending, sample_dest, instruction=instruction)
+            helpers.add("f64_arith")
+            lines.append(f"    uint2 f64f{i} = r64a_fma({a_lo}, {a_hi}, {b_lo}, {b_hi}, {c_lo}, {c_hi});")
+            lines.append(f"    precise float alu{i}l = asfloat(f64f{i}.x);")
+            lines.append(f"    precise float alu{i}h = asfloat(f64f{i}.y);")
+            vector[names[0]], vector[names[1]] = f"alu{i}l", f"alu{i}h"
         elif m := match(rf"v_(add|sub|subrev)_co_ci_u32_(e32|e64) (v\d+), {LANE_MASK}, ([^,\s]+), ([^,\s]+), {LANE_MASK}"):
             # The carry-out add and subtracts above with a carry or borrow of each lane read from a lane mask.
             # LLVM 15 prints both encodings with their suffix. The VOP2 (e32) encoding reads and writes VCC and
@@ -7106,6 +8727,49 @@ def lower(instructions, texture_sgpr, interp_sgpr, sampler, constant_descriptor=
             lines.append(f"    precise float alu{i} = asfloat(narrow16(hs{i}));")
             vector[dst] = ("half16", f"alu{i}")
             known_half[f"alu{i}"] = result
+        elif m := match(rf"v_({'|'.join(VOP1_F16_DPP_UNARY)})_f16_dpp (v\d+), (.+)"):
+            # Quad-local DPP16/DPP8 binary16 VOP1 unary arithmetic under the same low-16-only and
+            # static finite-proof contract (#839). The selected quad word is widened exactly, the
+            # plain path's binary32 operation or emitted helper evaluates it, and narrow16 rounds once.
+            # rcp and sqrt select the signed infinity of a zero reciprocal and preserve sqrt(-0) through
+            # f16_rcp_sqrt_result; rsq, exp, log, sin and cos apply the plain path's special-result and
+            # midpoint helpers to the post-modifier source half.
+            name, dst, rest = m.groups()
+            if mask != "entry" or not 0 <= int(dst[1:]) <= 255:
+                raise ValueError("Invalid f16 DPP operation")
+            if half_denorm != HALF_DENORM_PRESERVE:
+                raise ValueError("binary16 denormal mode unknown at entry")
+            if dst in sample_dest:
+                raise ValueError("Write overlaps an outstanding sample")
+            tokens, perm, is_dpp8 = parse_dpp(rest, 1)
+            s0_val, b0, abs0, neg0 = half16_dpp_source(
+                tokens[0], vector, sample_dest, known_ssa_bits, known_half, allow_mods=not is_dpp8)
+            if name in ("rcp", "sqrt"):
+                result = f16_rcp_sqrt_result(name, b0)
+            elif name in ("rsq", "exp"):
+                result = f16_rsq_exp_result(name, b0)
+            else:
+                result = f16_log_trig_result(name, b0)
+            s0_bits = f"(({emit_quad_swizzle_u32(lines, i, s0_val, perm)}) & 0xffffu)"
+            if abs0:
+                s0_bits = f"({s0_bits} & 0x7fffu)"
+            if neg0:
+                s0_bits = f"({s0_bits} ^ 0x8000u)"
+            lines.append(f"    uint hf{i}_0 = {s0_bits};")
+            lines.append(f"    precise float hs{i} = {VOP1_F16_UNARY[name].format(f'widen16(hf{i}_0)')};")
+            if name in ("rsq", "exp"):
+                helper = "f16_rsq_result" if name == "rsq" else "f16_exp2_result"
+                helpers.add(helper)
+                lines.append(f"    precise float alu{i} = asfloat({helper}(hf{i}_0, narrow16(hs{i})));")
+            elif name in ("log", "sin", "cos"):
+                helper = {"log": "f16_log_result", "sin": "f16_sin_result", "cos": "f16_cos_result"}[name]
+                helpers.add(helper)
+                lines.append(f"    precise float alu{i} = asfloat({helper}(hf{i}_0, narrow16(hs{i})));")
+            else:
+                lines.append(f"    precise float alu{i} = asfloat(narrow16(hs{i}));")
+            vector[dst] = ("half16", f"alu{i}")
+            if result is not None:
+                known_half[f"alu{i}"] = result
         elif m := match(r"v_(min|max)_f16_dpp (v\d+), (.+)"):
             # Quad-local DPP16/DPP8 binary16 min/max under the static finite-proof contract.
             name, dst, rest = m.groups()
@@ -7740,6 +9404,44 @@ def lower(instructions, texture_sgpr, interp_sgpr, sampler, constant_descriptor=
                 lines.append(f"    precise float alu{i} = asfloat(narrow16(hs{i}));")
             vector[dst] = ("half16", f"alu{i}")
             known_half[f"alu{i}"] = result
+        elif m := match(rf"v_({'|'.join(VOP1_F16_UNARY)})_f16(_e32|_e64)? (v\d+), ([^,\s]+)"):
+            # Plain binary16 VOP1 reciprocal, square root, reciprocal square root, exponent, logarithm, sine and cosine
+            # under the rules of the VOP2 arithmetic above: a statically proven finite source, the declared entry
+            # profile, no modifier, clamp or omod. These match the direct compute lowering: widen16, one binary32
+            # division, sqrt, rsqrt, exp2, log2, sin or cos, then narrow16. rsq, exp, log, sin and cos additionally
+            # select the RDNA 2 special results from the source half bits; log adds its midpoint corrections.
+            # The result is ("half16", alu).
+            name, encoding, dst, token = m.groups()
+            if mask != "entry":
+                raise ValueError("Invalid binary16 unary operation")
+            if half_denorm != HALF_DENORM_PRESERVE:
+                raise ValueError("binary16 denormal mode unknown at entry")
+            if not 0 <= int(dst[1:]) <= 255:
+                raise ValueError(f"Register out of range: {dst}")
+            if dst in sample_dest:
+                raise ValueError("Write overlaps an outstanding sample")
+            word, proven = half16_arith_source(token, scalar, vector, pending, sample_dest, known_ssa_bits, known_half)
+            if name in ("rcp", "sqrt"):
+                result = f16_rcp_sqrt_result(name, proven)
+            elif name in ("rsq", "exp"):
+                result = f16_rsq_exp_result(name, proven)
+            else:
+                result = f16_log_trig_result(name, proven)
+            lines.append(f"    uint hf{i}_0 = ({word}) & 0xffffu;")
+            lines.append(f"    precise float hs{i} = {VOP1_F16_UNARY[name].format(f'widen16(hf{i}_0)')};")
+            if name in ("rsq", "exp"):
+                helper = "f16_rsq_result" if name == "rsq" else "f16_exp2_result"
+                helpers.add(helper)
+                lines.append(f"    precise float alu{i} = asfloat({helper}(hf{i}_0, narrow16(hs{i})));")
+            elif name in ("log", "sin", "cos"):
+                helper = {"log": "f16_log_result", "sin": "f16_sin_result", "cos": "f16_cos_result"}[name]
+                helpers.add(helper)
+                lines.append(f"    precise float alu{i} = asfloat({helper}(hf{i}_0, narrow16(hs{i})));")
+            else:
+                lines.append(f"    precise float alu{i} = asfloat(narrow16(hs{i}));")
+            vector[dst] = ("half16", f"alu{i}")
+            if result is not None:
+                known_half[f"alu{i}"] = result
         elif m := match(rf"v_({'|'.join(VOP1_F16_ROUND)})_f16(_e32|_e64)? (v\d+), ([^,\s]+)"):
             # Plain binary16 VOP1 rounding under the rules of the VOP2 arithmetic above: a statically proven finite
             # source, the declared entry profile, no modifier, clamp or omod (those fall through to the generic
@@ -7782,6 +9484,32 @@ def lower(instructions, texture_sgpr, interp_sgpr, sampler, constant_descriptor=
             for k, word in enumerate(words):
                 lines.append(f"    uint hf{i}_{k} = ({word}) & 0xffffu;")
             lines.append(f"    precise float alu{i} = asfloat({helper}(hf{i}_0, hf{i}_1));")
+            vector[dst] = ("half16", f"alu{i}")
+            known_half[f"alu{i}"] = result
+        elif m := match(r"v_(min3|max3|med3)_f16(?:_e64)? (v\d+), ([^,\s]+), ([^,\s]+), ([^,\s]+?)( clamp)?"):
+            # Plain VOP3 binary16 three-operand minimum, maximum and median. These are the only VOP3 spellings: an
+            # _e32 suffix, DPP, SDWA, op_sel and omod never match the anchored operands and fall through to the generic
+            # refusal. All three sources must have a statically proven finite low half (half16_arith_source), clamp is
+            # accepted, and the result is exactly one of the sources with no rounding. The helper applies the direct
+            # compute sign-magnitude order and clamp rule, and the result stays a proven value for a later binary16 op.
+            name, dst, *tokens, clamp = m.groups()
+            if mask != "entry":
+                raise ValueError("Invalid binary16 ternary operation")
+            if half_denorm != HALF_DENORM_PRESERVE:
+                raise ValueError("binary16 denormal mode unknown at entry")
+            if not 0 <= int(dst[1:]) <= 255:
+                raise ValueError(f"Register out of range: {dst}")
+            if dst in sample_dest:
+                raise ValueError("Write overlaps an outstanding sample")
+            words, proven = zip(*(half16_arith_source(tok, scalar, vector, pending, sample_dest, known_ssa_bits,
+                                                      known_half) for tok in tokens))
+            result = f16_minmax3_result(name, *proven, clamp=bool(clamp))
+            helper = f"f16_{name}_bits"
+            helpers.update(("f16_minmax2_bits", "f16_minmax3_clamp", helper))
+            for k, word in enumerate(words):
+                lines.append(f"    uint hf{i}_{k} = ({word}) & 0xffffu;")
+            lines.append(f"    precise float alu{i} = asfloat({helper}(hf{i}_0, hf{i}_1, hf{i}_2, "
+                         f"{'true' if clamp else 'false'}));")
             vector[dst] = ("half16", f"alu{i}")
             known_half[f"alu{i}"] = result
         elif m := match(r"v_fract_f16(_e32|_e64)? (v\d+), ([^,\s]+)"):
@@ -8047,9 +9775,12 @@ def lower(instructions, texture_sgpr, interp_sgpr, sampler, constant_descriptor=
                 if return_write_mask:
                     args.extend(["0.0f", "0.0f"])
             components = 4 if attribute_input else texcoord_components
-            inputs = f"float{components} uv : TEXCOORD0"
-            if not bindings and not interpolated:
-                inputs = ""
+            inputs = []
+            if bindings or interpolated or attribute_input:
+                inputs.append(f"float{components} uv : TEXCOORD0")
+            if attribute_flat:
+                inputs.append("nointerpolation float4 flat0 : TEXCOORD1")
+            inputs = ", ".join(inputs)
             lines[entry_line] = f"float{len(args)} main({inputs}) : SV_Target0 {{"
             lines.append(f"    return float{len(args)}({', '.join(args)});")
             exported = True
@@ -8072,7 +9803,12 @@ def lower(instructions, texture_sgpr, interp_sgpr, sampler, constant_descriptor=
                 if reg == "off":
                     args.insert(index, padding)
             input_type = f"float{4 if attribute_input else texcoord_components}"
-            lines[entry_line] = f"{result_type} main({input_type} uv : TEXCOORD0) : SV_Target0 {{"
+            inputs = []
+            if bindings or interpolated or attribute_input:
+                inputs.append(f"{input_type} uv : TEXCOORD0")
+            if attribute_flat:
+                inputs.append("nointerpolation float4 flat0 : TEXCOORD1")
+            lines[entry_line] = f"{result_type} main({', '.join(inputs)}) : SV_Target0 {{"
             lines.append(f"    return {result_type}({', '.join(args)});")
             exported = True
         elif line == "s_endpgm" and exported:
@@ -8158,6 +9894,7 @@ def lower(instructions, texture_sgpr, interp_sgpr, sampler, constant_descriptor=
     if title_loads:
         lookup = (Path(__file__).resolve().parents[1] / "src/title_va_lookup.hlsli").read_text()
         memory = TITLE_MEMORY + (TITLE_MEMORY_X2 if title_loads_x2 else "")
+        memory += TITLE_MEMORY_X3 if title_loads_x3 else ""
         memory += TITLE_MEMORY_X4 if title_loads_x4 else ""
         lines[:0] = [lookup, memory.format(slots=TITLE_ALIAS_SLOTS, count=title_ranges, miss=TITLE_MISS)]
     source = "\n".join([FLOAT_MINMAX, *lines, "}", ""])

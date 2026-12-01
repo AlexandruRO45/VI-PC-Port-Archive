@@ -97,7 +97,7 @@ class Toolchain:
         flags = ["/subsystem:console"]
         if exports is not None:
             flags = ["/dll", f"/def:{exports}", f"/implib:{output.stem}.lib"]
-        subprocess.run([self.linker, "/nologo", "/machine:x64", "/Brepro", "/incremental:no",
+        subprocess.run([self.linker, "/nologo", "/machine:x64", "/Brepro", "/incremental:no", "/map",
                         *flags, f"/out:{output.name}", *self.libraries, *inputs],
                        cwd=output.parent, check=True)
         print(output, flush=True)
@@ -255,7 +255,10 @@ def build_target(tools, target, dxc, d3d12_reference=None):
         src, out = ROOT / "runtime/acphal", OUTPUT / "acphal"
         out.mkdir(parents=True, exist_ok=True)
         archive = tools.rust_library("tuxbox-acphal")
-        tools.link(out / "AcpHal.dll", archive, *RUST_STD_LIBS, exports=src / "AcpHal.def")
+        abi = tools.compile(src / "abi.cpp", out, "/W4", "/WX")
+        tools.link(out / "AcpHal.dll", abi, archive, *RUST_STD_LIBS, exports=src / "AcpHal.def")
+        guest = tools.compile(src / "guest.cpp", out, "/W4", "/WX")
+        tools.link(out / "acphal-control.exe", guest, "AcpHal.lib", "kernel32.lib")
     elif target == "xg":
         src, out = ROOT / "runtime/xg", OUTPUT / "xg-provider"
         out.mkdir(parents=True, exist_ok=True)
@@ -330,6 +333,7 @@ def build_target(tools, target, dxc, d3d12_reference=None):
             ("affine", "accumulate", "cs_6_0", "affine_accumulate", "accumulate_dxil"),
             ("table", "main", "cs_6_0", "table", "table_dxil"),
             ("root_cbv", "main", "cs_6_0", "root_cbv", "root_cbv_dxil"),
+            ("root_srv", "main", "cs_6_0", "root_srv", "root_srv_dxil"),
             ("triangle", "VSMain", "vs_6_0", "triangle_vs", "triangle_vs"),
             ("triangle", "VSFromBuffer", "vs_6_0", "triangle_input_vs", "triangle_input_vs"),
             ("triangle", "PSMain", "ps_6_0", "triangle_ps", "triangle_ps"),
@@ -340,14 +344,21 @@ def build_target(tools, target, dxc, d3d12_reference=None):
             ("mesh_groups", "amplify", "as_6_5", "mesh_as", "mesh_as"),
             ("mesh_groups", "pixel", "ps_6_5", "mesh_ps", "mesh_ps"),
             ("address_uav", "main", "cs_6_0", "address_uav", "address_uav_dxil"),
+            ("cbv_reads", "main", "cs_6_0", "cbv_reads", "cbv_reads"),
+            ("cbv_reads", "main", "cs_6_0", "cbv_reads_srv", "cbv_reads_srv"),
+            ("cbv_reads", "vertex", "vs_6_0", "cbv_reads_vs", "cbv_reads_vs"),
+            ("cbv_reads", "mesh", "ms_6_5", "cbv_reads_ms", "cbv_reads_ms"),
+            ("cbv_reads", "pixel", "ps_6_0", "cbv_reads_ps", "cbv_reads_ps"),
         ):
-            payload = ["-DWITH_PAYLOAD=1"] if header == "mesh_ms_payload" else []
-            subprocess.run([dxc, "-T", profile, "-E", entry, "-O3", *payload, "-Fh", f"{header}.h",
+            defines = {"mesh_ms_payload": ["-DWITH_PAYLOAD=1"], "cbv_reads_srv": ["-DVIEW_SRV=1"]}.get(header, [])
+            subprocess.run([dxc, "-T", profile, "-E", entry, "-O3", *defines, "-Fh", f"{header}.h",
                             "-Vn", variable, str(src / f"{shader}.hlsl")], cwd=out, check=True)
         for name, source in (("tables", "table_guest.cpp"), ("indirect", "indirect_guest.cpp"),
                              ("address-uav", "address_uav_guest.cpp"),
                              ("draw", "graphics_guest.cpp"), ("mesh", "mesh_guest.cpp"),
-                             ("null-usage", "null_usage_guest.cpp"), ("root-cbv-window", "root_cbv_guest.cpp")):
+                             ("null-usage", "null_usage_guest.cpp"), ("root-cbv-window", "root_cbv_guest.cpp"),
+                             ("cbv-reads", "cbv_reads_guest.cpp"),
+                             ("root-srv-reach", "root_srv_guest.cpp")):
             obj = tools.compile(src / source, out, "/W4", "/WX", f"/I{out}")
             tools.link(out / f"d3d12-{name}.exe", obj, "d3d12_xs.lib", "dxgi.lib", "kernel32.lib")
         guest = tools.compile(src / "guest.cpp", out, f"/I{out}")
@@ -377,6 +388,11 @@ def build_target(tools, target, dxc, d3d12_reference=None):
                         "-Vn", "reclaim_dxil", str(src / "reclaim.hlsl")], cwd=objects, check=True)
         subprocess.run([dxc, "-T", "cs_6_0", "-E", "main", "-O3", "-Fh", "gpu_indirect_shader.h",
                         "-Vn", "gpu_indirect_dxil", str(src / "gpu_indirect.hlsl")], cwd=objects, check=True)
+        # -Od: the optimizer takes minutes and gigabytes on this many branches.
+        subprocess.run([sys.executable, str(src / "branch_chain_fixture.py"), "branch_chain.hlsl", "branch_chain.h"],
+                       cwd=objects, check=True)
+        subprocess.run([dxc, "-T", "cs_6_0", "-E", "main", "-Od", "-Fh", "branch_chain_shader.h",
+                        "-Vn", "branch_chain_dxil", "branch_chain.hlsl"], cwd=objects, check=True)
         subprocess.run([dxc, "-T", "cs_6_5", "-E", "main", "-O3", "-Fh", "ray_query_shader.h",
                         "-Vn", "ray_query_dxil", str(ROOT / "tools/reference/blas/query.hlsl")], cwd=objects, check=True)
         course = tools.compile(src / "course.cpp", objects, f"/I{objects}")

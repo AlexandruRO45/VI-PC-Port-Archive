@@ -90,6 +90,55 @@ int overlapping_opens()
     std::printf("overlap opens %ld of %d\n", static_cast<long>(shared.opened), total);
     return waited == WAIT_OBJECT_0 && shared.opened == total ? 0 : 1;
 }
+
+DWORD WINAPI idle_thread(LPVOID stop)
+{
+    return WaitForSingleObject(stop, INFINITE);
+}
+
+int idle_opens()
+{
+    wchar_t path[MAX_PATH]{};
+    const DWORD length = GetEnvironmentVariableW(L"X2W_LAUNCH_PROBE_FILE", path, MAX_PATH);
+    if (length == 0 || length >= MAX_PATH) return 64;
+    const HANDLE stop = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!stop) return 65;
+    HANDLE threads[96]{};
+    int started = 0;
+    for (HANDLE& thread : threads) {
+        thread = CreateThread(nullptr, 0, idle_thread, stop, 0, nullptr);
+        if (!thread) break;
+        ++started;
+    }
+
+    int result = 65;
+    LARGE_INTEGER frequency{}, begin{}, end{};
+    if (started == static_cast<int>(std::size(threads)) && QueryPerformanceFrequency(&frequency)
+        && QueryPerformanceCounter(&begin)) {
+        constexpr int total = 500;
+        int opened = 0;
+        for (int i = 0; i < total; ++i) {
+            const HANDLE file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+            if (file == INVALID_HANDLE_VALUE) continue;
+            CloseHandle(file);
+            ++opened;
+        }
+        if (QueryPerformanceCounter(&end)) {
+            const double ms = 1000.0 * (end.QuadPart - begin.QuadPart) / frequency.QuadPart;
+            std::printf("idle opens %d of %d with %d idle threads: %.3f ms/open\n",
+                        opened, total, started, ms / total);
+            result = opened == total ? 0 : 1;
+        }
+    }
+
+    SetEvent(stop);
+    for (int i = 0; i < started; ++i) {
+        WaitForSingleObject(threads[i], INFINITE);
+        CloseHandle(threads[i]);
+    }
+    CloseHandle(stop);
+    return result;
+}
 }  // namespace
 
 int main(int argc, char** argv)
@@ -98,6 +147,7 @@ int main(int argc, char** argv)
     char from_env[16]{};
     if (argc == 1 && GetEnvironmentVariableA("X2W_LAUNCH_PROBE_MODE", from_env, sizeof(from_env))) mode = from_env;
     if (std::strcmp(mode, "overlap") == 0) return overlapping_opens();
+    if (std::strcmp(mode, "idle_opens") == 0) return idle_opens();
     if (std::strcmp(mode, "report") == 0) {
         stream(stdout, "launch-probe stdout\n");
         stream(stderr, "launch-probe stderr\n");

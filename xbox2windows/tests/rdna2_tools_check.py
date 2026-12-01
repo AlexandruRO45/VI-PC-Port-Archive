@@ -3364,7 +3364,9 @@ class TestRdna2Disasm(unittest.TestCase):
                          ["v_mul_lo_i32 <unsupported VOP3A encoding>"])
 
     def test_binary_scan_recognizes_vop1_rounding_frexp_and_no_operand_opcodes(self):
-        """The scan report names the eleven VOP1 forms instead of listing v_vop1_NN as unknown opcodes."""
+        """The scan report names the eleven VOP1 forms instead of listing v_vop1_NN as unknown opcodes.
+        The three binary64 rounding pair forms are now translator-supported, while the inline-constant
+        and literal spellings stay on the untranslated list."""
         shader = bytes.fromhex(
             "022f087e"              # v_trunc_f64
             "0230007e"              # v_ceil_f64
@@ -3385,12 +3387,12 @@ class TestRdna2Disasm(unittest.TestCase):
             result = {r["shader_name"]: r for r in scan_directory_or_files([tmp_path])}["ps_vop1_forms.bin"]
         self.assertTrue(result["opcodes_recognized"])
         self.assertEqual(result["unsupported_opcodes"], {})
-        # v_frexp_mant_f32 is lowered by pixel_aot, so it is not listed as untranslated; the other ten are.
+        # v_frexp_mant_f32 and the three unmodified binary64 rounding pair forms are lowered by pixel_aot,
+        # so they are not listed; the inline-constant and literal spellings and the rest are.
         self.assertEqual(
             [d["raw"].split()[0] for d in result["unsupported_details"]],
-            ["v_trunc_f64_e32", "v_ceil_f64_e32", "v_rndne_f64_e32", "v_floor_f64_e32", "v_pipeflush",
-             "v_frexp_exp_i32_f64_e32", "v_frexp_mant_f64_e32", "v_fract_f64_e32", "v_frexp_exp_i32_f32_e32",
-             "v_clrexcp"],
+            ["v_floor_f64_e32", "v_pipeflush", "v_frexp_exp_i32_f64_e32", "v_frexp_mant_f64_e32",
+             "v_fract_f64_e32", "v_frexp_exp_i32_f32_e32", "v_clrexcp"],
         )
 
     def test_mtbuf_opcode_table_synthetic_forms(self):
@@ -4926,7 +4928,8 @@ class TestRdna2Scanner(unittest.TestCase):
                     f"src0_sel:{entry['sel0']} src1_sel:{entry['sel1']}")
             self.assertTrue(is_instruction_supported(line), line)
             self.assertTrue(is_instruction_supported(line.replace("vcc_lo", "s52")), line)
-        # VOPC SDWA takes no destination selection; the cmpx form and the 16-bit f/t predicates stay out.
+        # VOPC SDWA takes no destination selection; the 16-bit f/t predicates stay out and a cmpx
+        # spelling with a destination is not one of the exec-writing forms.
         for line in (
             "v_cmp_eq_i32_sdwa vcc_lo, s44, v18 dst_sel:WORD_0 dst_unused:UNUSED_PAD "
             "src0_sel:BYTE_0 src1_sel:DWORD",
@@ -4935,6 +4938,25 @@ class TestRdna2Scanner(unittest.TestCase):
             "v_cmp_f_i16_sdwa vcc_lo, s44, v18 src0_sel:WORD_0 src1_sel:DWORD",
             "v_cmp_lt_f16_sdwa vcc_lo, s44, v18 src0_sel:WORD_0",
             "v_cmpx_lt_f16_sdwa vcc_lo, s44, v18 src0_sel:WORD_0 src1_sel:WORD_1",
+        ):
+            self.assertFalse(is_instruction_supported(line), line)
+
+    def test_vopc_sdwa_cmpx_forms_recognition(self):
+        """The 62 exec-writing VOPC SDWA compares are recognized with every selection."""
+        from pixel_aot_check import CMPX_SDWA_FORMS
+        for entry in CMPX_SDWA_FORMS:
+            src0 = "sext(s44)" if entry["sext0"] else "s44"
+            src1 = "sext(v18)" if entry["sext1"] else "v18"
+            line = (f"{entry['form']} {src0}, {src1} "
+                    f"src0_sel:{entry['sel0']} src1_sel:{entry['sel1']}")
+            self.assertTrue(is_instruction_supported(line), line)
+        # VOPC SDWA prints no destination and takes no destination fields.
+        for line in (
+            "v_cmpx_eq_i32_sdwa vcc_lo, s44, v18 src0_sel:BYTE_0 src1_sel:DWORD",
+            "v_cmpx_eq_i32_sdwa s44, v18 dst_sel:WORD_0 dst_unused:UNUSED_PAD "
+            "src0_sel:BYTE_0 src1_sel:DWORD",
+            "v_cmpx_eq_i32_sdwa s44, v18 src0_sel:WORD_2 src1_sel:DWORD",
+            "v_cmpx_lt_f32_sdwa s44, v18 src0_sel:WORD_1 src1_sel:DWORD",
         ):
             self.assertFalse(is_instruction_supported(line), line)
 
@@ -4971,13 +4993,11 @@ class TestRdna2Scanner(unittest.TestCase):
         self.assertEqual(res_unl["unsupported_opcodes"], {})
         self.assertFalse(res_unl["translator_accepted"])
         self.assertEqual(res_unl["compatibility_category"], "opcode_recognized_translator_rejected")
-        self.assertEqual(res_unl["unsupported_count"], 2)
+        # The exec-writing cmpx now reaches the lowerer; the file still fails on the byte selection.
+        self.assertEqual(res_unl["unsupported_count"], 1)
         self.assertEqual(
             [d["raw"] for d in res_unl["unsupported_details"]],
-            [
-                "v_cmp_gt_f32_sdwa vcc_lo, v1, v2 src0_sel:WORD_1 src1_sel:DWORD",
-                "v_cmpx_eq_f32_sdwa -v1, v2 src0_sel:DWORD src1_sel:DWORD",
-            ],
+            ["v_cmp_gt_f32_sdwa vcc_lo, v1, v2 src0_sel:WORD_1 src1_sel:DWORD"],
         )
 
         res_bad = results["ps_vopc_sdwa_f64_fallback.bin"]
@@ -5100,9 +5120,10 @@ class TestRdna2Scanner(unittest.TestCase):
                         f"v_{name} v5, v1, v2, s106"):
                 self.assertFalse(is_instruction_supported(bad), bad)
         for line in ("v_mad_u16_e64 v5, v1, v2, v3", "v_max3_i16 v5, v1, v2, 4", "v_med3_u16 v5, v1, -16, 64",
-                     "v_mad_i16 v5, v1, 0x0012, s105"):
+                     "v_mad_i16 v5, v1, 0x0012, s105", "v_med3_f16 v5, v1, v2, v3",
+                     "v_med3_f16 v5, v1, v2, v3 clamp"):
             self.assertTrue(is_instruction_supported(line), line)
-        for line in ("v_mad_u32_u16 v5, v1, v2, v3", "v_med3_f16 v5, v1, v2, v3"):
+        for line in ("v_mad_u32_u16 v5, v1, v2, v3",):
             self.assertFalse(is_instruction_supported(line), line)
 
     def test_float_to_word_conversions_e32_and_e64(self):
@@ -5840,8 +5861,9 @@ class TestRdna2Scanner(unittest.TestCase):
                      "s_icache_inv", "s_ttracedata", "s_wakeup"):
             self.assertTrue(is_instruction_supported(line), line)
         for line in ("s_incperflevel 16", "s_decperflevel 0x10", "s_ttracedata_imm 0x10000",
-                     "s_waitcnt_depctr 0xffe3", "s_wait_idle", "s_code_end"):
+                     "s_waitcnt_depctr 0xffe3", "s_code_end"):
             self.assertFalse(is_instruction_supported(line), line)
+        self.assertTrue(is_instruction_supported("s_wait_idle"))
 
     def test_supported_shader_instructions(self):
         """Verify scanner patterns recognize subrev, mov_b32, waitcnt_expcnt as supported."""
@@ -6252,7 +6274,7 @@ class TestRdna2Scanner(unittest.TestCase):
             self.assertFalse(is_instruction_supported(line), line)
 
     def test_low16_binary16_e32_scanner_support(self):
-        """The twelve plain binary16 e32 forms pixel_aot lowers (low 16 bits only) are supported; modifiers, the e64
+        """The plain binary16 e32 forms pixel_aot lowers (low 16 bits only) are supported; modifiers, the e64
         spelling of the integer conversions and sources the translator refuses are not."""
         supported = []
         for op in ("add", "sub", "subrev", "mul"):
@@ -6263,6 +6285,8 @@ class TestRdna2Scanner(unittest.TestCase):
             supported += [f"v_{op}_f16_e32 v24, v18, v19", f"v_{op}_f16_e32 v24, 1.0, v19", f"v_{op}_f16_e32 v24, s45, v19",
                           f"v_{op}_f16_e32 v24, 0x3c00, v19", f"v_{op}_f16_e32 v24, 0, v19"]
         for op in ("floor", "ceil", "trunc", "rndne"):
+            supported += [f"v_{op}_f16_e32 v24, v18", f"v_{op}_f16_e32 v24, 2.0", f"v_{op}_f16_e32 v24, 0x4248"]
+        for op in ("rcp", "sqrt", "rsq", "exp", "log", "sin", "cos"):
             supported += [f"v_{op}_f16_e32 v24, v18", f"v_{op}_f16_e32 v24, 2.0", f"v_{op}_f16_e32 v24, 0x4248"]
         for kind in ("i16", "u16"):
             supported += [f"v_cvt_f16_{kind}_e32 v24, v18", f"v_cvt_f16_{kind}_e32 v24, s45",
@@ -6290,6 +6314,16 @@ class TestRdna2Scanner(unittest.TestCase):
             "v_fmac_f16_e32 v24, 3, v19",
             "v_floor_f16_e32 v24, -v18",
             "v_floor_f16_e32 v24, v18 clamp",
+            "v_rcp_f16_e32 v24, -v18",
+            "v_sqrt_f16_e32 v24, v18 clamp",
+            "v_rsq_f16_e32 v24, -v18",
+            "v_exp_f16_e32 v24, v18 clamp",
+            "v_log_f16_e32 v24, -v18",
+            "v_log_f16_e32 v24, v18 clamp",
+            "v_sin_f16_e32 v24, -v18",
+            "v_sin_f16_e32 v24, v18 clamp",
+            "v_cos_f16_e32 v24, -v18",
+            "v_cos_f16_e32 v24, v18 clamp",
             "v_fract_f16_e32 v24, v18",
             "v_cvt_f16_i16_e32 v24, 65",
             "v_cvt_f16_u16_e32 v24, 0x10000",
@@ -6299,15 +6333,19 @@ class TestRdna2Scanner(unittest.TestCase):
         ]
         for line in refused:
             self.assertFalse(is_instruction_supported(line), line)
-        for opcode in ("v_add_f16", "v_subrev_f16", "v_rndne_f16", "v_cvt_f16_u16", "v_fmac_f16", "v_ldexp_f16"):
+        for opcode in ("v_add_f16", "v_subrev_f16", "v_rndne_f16", "v_rcp_f16", "v_sqrt_f16",
+                       "v_rsq_f16", "v_exp_f16", "v_log_f16", "v_sin_f16", "v_cos_f16",
+                       "v_cvt_f16_u16", "v_fmac_f16", "v_ldexp_f16"):
             self.assertIn(opcode, KNOWN_RDNA2_BASE_OPCODES)
 
     def test_binary16_e64_scanner_translator_agreement(self):
-        """The scanner accepts the plain binary16 VOP2 and VOP1 rounding e64 forms exactly when pixel_aot lowers them."""
+        """The scanner accepts the plain binary16 VOP2, VOP1 rounding and VOP1 unary e64 forms exactly when pixel_aot
+        lowers them."""
         import pixel_aot
         from pixel_aot_check import uncompressed_export
 
-        prelude = ["s_mov_b32 s60, 0x3c00", "v_mov_b32_e32 v18, 0x3c00", "v_mov_b32_e32 v19, 0x4000"]
+        prelude = ["s_mov_b32 s60, 0x3c00", "v_mov_b32_e32 v18, 0x3c00", "v_mov_b32_e32 v19, 0x4000",
+                   "v_mov_b32_e32 v20, 0xb800"]
 
         def translator_accepts(line):
             program = uncompressed_export([*prelude, line, "v_cvt_f32_f16_e32 v12, v24"])
@@ -6326,6 +6364,14 @@ class TestRdna2Scanner(unittest.TestCase):
         for op in ("floor", "ceil", "trunc", "rndne"):
             accepted += [f"v_{op}_f16_e64 v24, v18", f"v_{op}_f16_e64 v24, s60", f"v_{op}_f16_e64 v24, 2.0",
                          f"v_{op}_f16_e64 v24, 0x4248"]
+        for op in ("rcp", "sqrt", "rsq", "exp", "log", "sin", "cos"):
+            accepted += [f"v_{op}_f16_e64 v24, v18", f"v_{op}_f16_e64 v24, s60", f"v_{op}_f16_e64 v24, 2.0",
+                         f"v_{op}_f16_e64 v24, 0x4248"]
+        for op in ("min3", "max3", "med3"):
+            accepted += [f"v_{op}_f16 v24, v18, v19, v20", f"v_{op}_f16_e64 v24, v18, v19, v20",
+                         f"v_{op}_f16 v24, v18, v19, v20 clamp", f"v_{op}_f16_e64 v24, s60, v19, v20",
+                         f"v_{op}_f16 v24, 1.0, v19, v20", f"v_{op}_f16 v24, v18, 0.5, -2.0",
+                         f"v_{op}_f16 v24, v18, v19, 0x3555 clamp"]
         refused = [
             "v_add_f16_e64 v24, -v18, v19", "v_add_f16_e64 v24, v18, -v19", "v_add_f16_e64 v24, |v18|, v19",
             "v_add_f16_e64 v24, abs(v18), v19", "v_add_f16_e64 v24, neg(v18), v19",
@@ -6334,10 +6380,27 @@ class TestRdna2Scanner(unittest.TestCase):
             "v_add_f16_e64 v24, 3, v19", "v_add_f16_e64 v24, v18, 3", "v_add_f16_e64 v24, 3.0, v19",
             "v_add_f16_e64 v24, 0x10000, v19", "v_add_f16_e64 v24, v256, v19", "v_add_f16_e64 v256, v18, v19",
             "v_add_f16_e64 v24, s106, v19", "v_add_f16_e64 v24, v18", "v_add_f16_e64 v24, v18, v19, v19",
-            "v_fma_f16_e64 v24, v18, v19, v19", "v_rcp_f16_e64 v24, v18", "v_mul_f16_e64 v24, v18, v19 clamp",
+            "v_fma_f16_e64 v24, v18, v19, v19", "v_mul_f16_e64 v24, v18, v19 clamp",
             "v_floor_f16_e64 v24, -v18", "v_floor_f16_e64 v24, |v18|", "v_floor_f16_e64 v24, v18 clamp",
             "v_floor_f16_e64 v24, v18 mul:2", "v_floor_f16_e64 v24, 3", "v_floor_f16_e64 v24, 0x10000",
             "v_floor_f16_e64 v24, v256", "v_floor_f16_e64 v24, v18, v19", "v_rndne_f16_e64 v24",
+            "v_rcp_f16_e64 v24, -v18", "v_sqrt_f16_e64 v24, |v18|", "v_rcp_f16_e64 v24, v18 clamp",
+            "v_sqrt_f16_e64 v24, v18 mul:2", "v_rcp_f16_e64 v24, 3", "v_sqrt_f16_e64 v24, 0x10000",
+            "v_rsq_f16_e64 v24, -v18", "v_exp_f16_e64 v24, |v18|", "v_rsq_f16_e64 v24, v18 clamp",
+            "v_exp_f16_e64 v24, v18 mul:2", "v_rsq_f16_e64 v24, 3", "v_exp_f16_e64 v24, 0x10000",
+            "v_log_f16_e64 v24, -v18", "v_log_f16_e64 v24, |v18|", "v_log_f16_e64 v24, v18 clamp",
+            "v_log_f16_e64 v24, v18 mul:2", "v_log_f16_e64 v24, 3", "v_log_f16_e64 v24, 0x10000",
+            "v_sin_f16_e64 v24, -v18", "v_sin_f16_e64 v24, |v18|", "v_sin_f16_e64 v24, v18 clamp",
+            "v_sin_f16_e64 v24, v18 mul:2", "v_sin_f16_e64 v24, 3", "v_sin_f16_e64 v24, 0x10000",
+            "v_cos_f16_e64 v24, -v18", "v_cos_f16_e64 v24, |v18|", "v_cos_f16_e64 v24, v18 clamp",
+            "v_cos_f16_e64 v24, v18 mul:2", "v_cos_f16_e64 v24, 3", "v_cos_f16_e64 v24, 0x10000",
+            "v_min3_f16_e32 v24, v18, v19, v20", "v_max3_f16_e32 v24, v18, v19, v20",
+            "v_med3_f16_e32 v24, v18, v19, v20",
+            "v_min3_f16 v24, -v18, v19, v20", "v_max3_f16 v24, |v18|, v19, v20",
+            "v_min3_f16 v24, v18, v19, v20 mul:2", "v_max3_f16 v24, v18, v19, v20 div:2",
+            "v_med3_f16 v24, v18, v19, v20 mul:2",
+            "v_min3_f16 v24, v18, v19, v20 op_sel:[0,0,0,1]", "v_max3_f16 v24, 3, v19, v20",
+            "v_min3_f16 v24, v18, v19, 0x10000", "v_max3_f16 v256, v18, v19, v20",
         ]
         for line in accepted:
             self.assertTrue(is_instruction_supported(line), line)
@@ -6349,6 +6412,393 @@ class TestRdna2Scanner(unittest.TestCase):
         self.assertEqual((result["supported_instructions"], result["unsupported_count"]), (len(accepted) + 1, 0))
         result = analyze_shader_instructions("f16_e64_refused", [*refused, "s_endpgm"])
         self.assertEqual(result["unsupported_count"], len(refused))
+
+    def test_binary16_dpp_unary_scanner_translator_agreement(self):
+        """The scanner accepts the fourteen DPP16/DPP8 binary16 VOP1 unary forms exactly when
+        pixel_aot lowers them, and refuses the out-of-scope dot2c and SDWA spellings with it."""
+        import pixel_aot
+        from pixel_aot_check import uncompressed_export
+
+        prelude = ["v_mov_b32_e32 v20, 0x3c00"]  # +1.0
+
+        def translator_accepts(line):
+            program = uncompressed_export([*prelude, line,
+                                           "v_mov_b32_sdwa v12, v24 dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:WORD_0"])
+            try:
+                pixel_aot.lower(program, 20, 24, [1, 2, 3, 4], constant_descriptor=64, integer_export=True,
+                                half_denorm=pixel_aot.HALF_DENORM_PRESERVE)
+            except ValueError:
+                return False
+            return True
+
+        accepted = []
+        for op in ("rcp", "sqrt", "rsq", "exp", "log", "sin", "cos"):
+            accepted += [
+                f"v_{op}_f16_dpp v24, v20 quad_perm:[0,1,2,3] row_mask:0xf bank_mask:0xf",
+                f"v_{op}_f16_dpp v24, -v20 quad_perm:[1,0,3,2] row_mask:0xf bank_mask:0xf",
+                f"v_{op}_f16_dpp v24, |v20| quad_perm:[2,3,0,1] row_mask:0xf bank_mask:0xf",
+                f"v_{op}_f16_dpp v24, v20 dpp8:[1,2,3,0,5,6,7,4]",
+            ]
+        refused = [
+            "v_rcp_f16_dpp v24, -v20 dpp8:[1,2,3,0,5,6,7,4]",
+            "v_sqrt_f16_dpp v24, |v20| dpp8:[1,2,3,0,5,6,7,4]",
+            "v_log_f16_dpp v24, -v20 dpp8:[1,2,3,0,5,6,7,4]",
+            "v_sin_f16_dpp v24, |v20| dpp8:[1,2,3,0,5,6,7,4]",
+            "v_exp_f16_dpp v24, v256 dpp8:[1,2,3,0,5,6,7,4]",
+            "v_rcp_f16_dpp v24, v20 dpp8:[4,5,6,7,0,1,2,3]",
+            "v_rcp_f16_dpp v24, v20 dpp8:[1,0,3,2,4,5,6,7]",
+            "v_rcp_f16_dpp v24, v20 quad_perm:[0,1,2,3] row_mask:0x7 bank_mask:0xf",
+            "v_rcp_f16_dpp v24, v20 quad_perm:[0,1,2,3] row_mask:0xf bank_mask:0xf bound_ctrl:1",
+            "v_rcp_f16_dpp v24, v20 quad_perm:[0,1,2,3] row_mask:0xf bank_mask:0xf dpp8:[1,2,3,0,5,6,7,4]",
+            "v_rcp_f16_dpp v24, v20 clamp",
+            "v_rcp_f16_dpp v24, v20",
+            "v_rcp_f16_dpp v24, 1.0 quad_perm:[0,1,2,3] row_mask:0xf bank_mask:0xf",
+            "v_fmac_f16_sdwa v24, v20, v21 dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:WORD_0 src1_sel:WORD_0"
+            "v_dot2c_f32_f16_dpp v24, v20, v21 quad_perm:[0,1,2,3] row_mask:0xf bank_mask:0xf"
+        ]
+        for line in accepted:
+            self.assertTrue(is_instruction_supported(line), line)
+            self.assertTrue(translator_accepts(line), line)
+        for line in refused:
+            self.assertFalse(is_instruction_supported(line), line)
+            self.assertFalse(translator_accepts(line), line)
+        result = analyze_shader_instructions("f16_dpp_unary", [*accepted, "s_endpgm"])
+        self.assertEqual((result["supported_instructions"], result["unsupported_count"]), (len(accepted) + 1, 0))
+
+    def test_binary16_sdwa_unary_scanner_translator_agreement(self):
+        """The scanner accepts the seven SDWA binary16 VOP1 unary forms exactly when pixel_aot lowers them: the
+        source and destination WORD_0/WORD_1/DWORD selections, bit-15 abs/neg, and no literal, BYTE, sext(), clamp or
+        omod."""
+        import pixel_aot
+        from pixel_aot_check import uncompressed_export
+
+        ops = ("rcp", "sqrt", "rsq", "exp", "log", "sin", "cos")
+        prelude = ["v_mov_b32_e32 v18, 0x3e004000", "v_mov_b32_e32 v19, 0x4400c000",
+                   "s_mov_b32 s60, 0x38003c00", "v_mov_b32_e32 v24, 0x3c00"]
+
+        def translator_accepts(line):
+            program = uncompressed_export([*prelude, line,
+                                           "v_mov_b32_sdwa v12, v24 dst_sel:DWORD dst_unused:UNUSED_PAD "
+                                           "src0_sel:WORD_0"])
+            try:
+                pixel_aot.lower(program, 20, 24, [1, 2, 3, 4], constant_descriptor=64, integer_export=True,
+                                half_denorm=pixel_aot.HALF_DENORM_PRESERVE)
+            except ValueError:
+                return False
+            return True
+
+        accepted = []
+        for op in ops:
+            for source in ("v18", "v19", "s60", "|v18|", "abs(v18)", "-v18", "-|s60|"):
+                for sel in ("WORD_0", "WORD_1", "DWORD"):
+                    accepted.append(f"v_{op}_f16_sdwa v24, {source} dst_sel:DWORD dst_unused:UNUSED_PAD "
+                                    f"src0_sel:{sel}")
+            accepted += [f"v_{op}_f16_sdwa v24, v18 dst_sel:WORD_0 dst_unused:UNUSED_PAD src0_sel:WORD_0",
+                         f"v_{op}_f16_sdwa v24, v18 dst_sel:WORD_1 dst_unused:UNUSED_PAD src0_sel:WORD_0",
+                         f"v_{op}_f16_sdwa v24, v18 dst_sel:WORD_1 dst_unused:UNUSED_PRESERVE src0_sel:WORD_1"]
+        refused = [
+            "v_rcp_f16_sdwa v24, 1.0 dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:WORD_0",
+            "v_rcp_f16_sdwa v24, v18 dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:BYTE_0",
+            "v_rcp_f16_sdwa v24, v18 dst_sel:BYTE_0 dst_unused:UNUSED_PAD src0_sel:WORD_0",
+            "v_rcp_f16_sdwa v24, sext(v18) dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:WORD_0",
+            "v_rcp_f16_sdwa v24, v18 dst_sel:WORD_0 dst_unused:UNUSED_SEXT src0_sel:WORD_0",
+            "v_rcp_f16_sdwa v24, v18 dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:WORD_0 clamp",
+            "v_sqrt_f16_sdwa v24, v18 dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:WORD_0 mul:2",
+            "v_rsq_f16_sdwa v256, v18 dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:WORD_0",
+            "v_exp_f16_sdwa v24, v256 dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:WORD_0",
+            "v_log_f16_sdwa v24, s106 dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:WORD_0",
+            "v_sin_f16_sdwa v24, v18",
+            "v_cos_f16_sdwa v24, v18, v19 dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:WORD_0",
+            "v_rcp_f16_e32_sdwa v24, v18 dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:WORD_0",
+            "v_fmac_f16_sdwa v24, v18, v19 dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:WORD_0 src1_sel:WORD_0",
+        ]
+        for line in accepted:
+            self.assertTrue(is_instruction_supported(line), line)
+            self.assertTrue(translator_accepts(line), line)
+        for line in refused:
+            self.assertFalse(is_instruction_supported(line), line)
+            self.assertFalse(translator_accepts(line), line)
+        result = analyze_shader_instructions("f16_sdwa_unary", [*accepted, "s_endpgm"])
+        self.assertEqual((result["supported_instructions"], result["unsupported_count"]),
+                         (len(accepted) + 1, 0))
+        result = analyze_shader_instructions("f16_sdwa_unary_refused", [*refused, "s_endpgm"])
+        self.assertEqual(result["unsupported_count"], len(refused))
+
+
+    def test_binary64_minmax_ldexp_scanner_translator_agreement(self):
+        """The scanner accepts the binary64 min/max/ldexp pair forms exactly when pixel_aot lowers them."""
+        import pixel_aot
+
+        prelude = [
+            "v_mov_b32_e32 v16, 0x3ff00000", "v_mov_b32_e32 v17, 0",
+            "v_mov_b32_e32 v18, 0x40000000", "v_mov_b32_e32 v19, 0",
+            "s_mov_b32 s44, 0x3ff00000", "s_mov_b32 s45, 0",
+            "v_mov_b32_e32 v24, 3", "s_mov_b32 s60, 0xfffffffe",
+        ]
+
+        def translator_accepts(line):
+            try:
+                pixel_aot.lower([*prelude, line, "exp mrt0 v16, v17, v18, v19 done vm", "s_endpgm"],
+                                texture_sgpr=20, interp_sgpr=24,
+                                sampler=None, constant_descriptor=None,
+                                half_denorm=pixel_aot.HALF_DENORM_PRESERVE)
+            except ValueError:
+                return False
+            return True
+
+        accepted = [
+            "v_min_f64 v[20:21], v[16:17], v[18:19]",
+            "v_max_f64 v[20:21], v[16:17], v[18:19]",
+            "v_min_f64 v[20:21], -v[16:17], |v[18:19]|",
+            "v_max_f64 v[20:21], v[16:17], s[44:45]",
+            "v_ldexp_f64 v[20:21], v[16:17], v24",
+            "v_ldexp_f64 v[20:21], -|v[16:17]|, s60",
+            "v_ldexp_f64 v[20:21], v[16:17], 3",
+            "v_ldexp_f64 v[20:21], v[16:17], 0xfffffffe",
+        ]
+        refused = [
+            "v_min_f64 v[20:21], 1.0, v[18:19]",
+            "v_min_f64 v[20:21], v[16:17], v[18:19] clamp",
+            "v_max_f64 v[20:21], v[16:17], v[18:19] mul:2",
+            "v_min_f64 v[20:22], v[16:17], v[18:19]",
+            "v_min_f64 v[20:21], v21, v[18:19]",
+            "v_min_f64 v[20:21], s[45:46], v[18:19]",
+            "v_ldexp_f64 v[20:21], v[16:17], v24 clamp",
+            "v_ldexp_f64 v[20:21], v[16:17], -v24",
+            "v_ldexp_f64 v[20:21], v[16:17], 4097",
+            "v_ldexp_f64 v[20:21], v[16:17], 0x10000000",
+            "v_ldexp_f64 v[20:22], v[16:17], v24",
+        ]
+        for line in accepted:
+            self.assertTrue(is_instruction_supported(line), line)
+            self.assertTrue(translator_accepts(line), line)
+        for line in refused:
+            self.assertFalse(is_instruction_supported(line), line)
+            self.assertFalse(translator_accepts(line), line)
+        # The scanner checks syntax only: an exponent register is accepted, while the translator needs its value.
+        self.assertTrue(is_instruction_supported("v_ldexp_f64 v[20:21], v[16:17], v25"))
+        self.assertFalse(translator_accepts("v_ldexp_f64 v[20:21], v[16:17], v25"))
+        result = analyze_shader_instructions("f64_minmax_ldexp",
+                                             [*prelude, *accepted, "exp mrt0 v16, v17, v18, v19 done vm",
+                                              "s_endpgm"],
+                                             half_denorm="preserve")
+        self.assertEqual((result["supported_instructions"], result["unsupported_count"]),
+                         (len(prelude) + len(accepted) + 2, 0))
+        result = analyze_shader_instructions("f64_minmax_ldexp_refused",
+                                             [*refused, "exp mrt0 v16, v17, v18, v19 done vm", "s_endpgm"],
+                                             half_denorm="preserve")
+        self.assertEqual(result["unsupported_count"], len(refused))
+        for opcode in ("v_min_f64", "v_max_f64", "v_ldexp_f64"):
+            self.assertIn(opcode, KNOWN_RDNA2_BASE_OPCODES)
+
+
+    def test_binary64_rounding_scanner_translator_agreement(self):
+        """The scanner accepts the ten binary64 rounding and fraction forms exactly when pixel_aot lowers
+        them: an unmodified VGPR or aligned SGPR pair source and a VGPR pair destination."""
+        import pixel_aot
+
+        prelude = [
+            "v_mov_b32_e32 v16, 0x3ff00000", "v_mov_b32_e32 v17, 0",
+            "v_mov_b32_e32 v18, 0", "v_mov_b32_e32 v19, 0",
+            "s_mov_b32 s44, 0x3ff00000", "s_mov_b32 s45, 0",
+        ]
+
+        def translator_accepts(line):
+            try:
+                pixel_aot.lower([*prelude, line, "exp mrt0 v16, v17, v18, v19 done vm", "s_endpgm"],
+                                texture_sgpr=20, interp_sgpr=24,
+                                sampler=None, constant_descriptor=None,
+                                half_denorm=pixel_aot.HALF_DENORM_PRESERVE)
+            except ValueError:
+                return False
+            return True
+
+        accepted = []
+        for op in ("ceil", "floor", "trunc", "rndne", "fract"):
+            accepted += [f"v_{op}_f64_e32 v[20:21], v[16:17]",
+                         f"v_{op}_f64_e64 v[20:21], v[16:17]"]
+        accepted += ["v_ceil_f64_e64 v[20:21], s[44:45]",
+                     "v_fract_f64_e64 v[20:21], s[44:45]"]
+        refused = [
+            "v_ceil_f64_e64 v[20:21], -v[16:17]",
+            "v_floor_f64_e64 v[20:21], |v[16:17]|",
+            "v_trunc_f64_e64 v[20:21], abs(v[16:17])",
+            "v_rndne_f64_e64 v[20:21], neg(v[16:17])",
+            "v_fract_f64_e64 v[20:21], 1.0",
+            "v_fract_f64_e64 v[20:21], 0x3ff0000000000000",
+            "v_ceil_f64_e32 v[20:21], v16",
+            "v_ceil_f64_e64 v[20:21], v[16:18]",
+            "v_ceil_f64_e64 v[20:21], s[45:46]",
+            "v_ceil_f64_e64 v[20:22], v[16:17]",
+            "v_ceil_f64_e64 v[21:20], v[16:17]",
+            "v_floor_f64_e64 v[255:256], v[16:17]",
+            "v_ceil_f64_e64 v24, v[16:17]",
+            "v_ceil_f64_e64 v[20:21], v[16:17] clamp",
+            "v_floor_f64_e64 v[20:21], v[16:17] mul:2",
+            "v_trunc_f64_e64 v[20:21], v[16:17] div:2",
+            "v_rndne_f64_e64 v[20:21], v[16:17] op_sel:[0,1]",
+            "v_ceil_f64_dpp v[20:21], v[16:17] quad_perm:[0,1,2,3] row_mask:0xf bank_mask:0xf",
+            "v_floor_f64_sdwa v[20:21], v[16:17] dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:DWORD",
+            "v_rcp_f64 v[20:21], v[16:17]",
+        ]
+        for line in accepted:
+            self.assertTrue(is_instruction_supported(line), line)
+            self.assertTrue(translator_accepts(line), line)
+        for line in refused:
+            self.assertFalse(is_instruction_supported(line), line)
+            self.assertFalse(translator_accepts(line), line)
+        result = analyze_shader_instructions("f64_round",
+                                             [*prelude, *accepted, "s_endpgm"],
+                                             half_denorm="preserve")
+        self.assertEqual((result["supported_instructions"], result["unsupported_count"]),
+                         (len(prelude) + len(accepted) + 1, 0))
+        result = analyze_shader_instructions("f64_round_refused", [*refused, "s_endpgm"],
+                                             half_denorm="preserve")
+        self.assertEqual(result["unsupported_count"], len(refused))
+        for opcode in ("v_ceil_f64", "v_floor_f64", "v_trunc_f64", "v_rndne_f64", "v_fract_f64"):
+            self.assertIn(opcode, KNOWN_RDNA2_BASE_OPCODES)
+
+
+    def test_binary64_add_mul_scanner_translator_agreement(self):
+        """The scanner accepts the two VOP3 arithmetic forms under the same pair and overlap rules."""
+        import pixel_aot
+
+        prelude = [
+            "v_mov_b32_e32 v16, 0x3ff00000", "v_mov_b32_e32 v17, 0",
+            "v_mov_b32_e32 v18, 0", "v_mov_b32_e32 v19, 0",
+            "s_mov_b32 s44, 0x3ff00000", "s_mov_b32 s45, 0",
+            "s_mov_b32 s46, 0", "s_mov_b32 s47, 0",
+        ]
+
+        def translator_accepts(line):
+            try:
+                pixel_aot.lower([*prelude, line, "exp mrt0 v16, v17, v18, v19 done vm", "s_endpgm"],
+                                texture_sgpr=20, interp_sgpr=24,
+                                sampler=None, constant_descriptor=None,
+                                half_denorm=pixel_aot.HALF_DENORM_PRESERVE)
+            except ValueError:
+                return False
+            return True
+
+        accepted = [
+            "v_add_f64 v[20:21], v[16:17], v[18:19]",
+            "v_mul_f64 v[20:21], v[16:17], v[18:19]",
+            "v_add_f64 v[20:21], s[44:45], v[18:19]",
+            "v_mul_f64 v[20:21], v[16:17], s[46:47]",
+            "v_add_f64 v[16:17], v[16:17], v[18:19]",
+            "v_mul_f64 v[20:21], v[16:17], v[16:17]",
+        ]
+        refused = [
+            "v_add_f64 v[20:21], -v[16:17], v[18:19]",
+            "v_mul_f64 v[20:21], |v[16:17]|, v[18:19]",
+            "v_add_f64 v[20:21], abs(v[16:17]), v[18:19]",
+            "v_mul_f64 v[20:21], v[16:17], neg(v[18:19])",
+            "v_add_f64 v[20:21], 1.0, v[18:19]",
+            "v_mul_f64 v[20:21], 0x3ff0000000000000, v[18:19]",
+            "v_add_f64 v[20:21], v16, v[18:19]",
+            "v_add_f64 v[20:21], v[16:18], v[18:19]",
+            "v_mul_f64 v[20:21], s[45:46], v[18:19]",
+            "v_add_f64 v[20:22], v[16:17], v[18:19]",
+            "v_mul_f64 v[21:20], v[16:17], v[18:19]",
+            "v_add_f64 v[255:256], v[16:17], v[18:19]",
+            "v_mul_f64 v24, v[16:17], v[18:19]",
+            "v_add_f64 v[20:21], v[21:22], v[18:19]",
+            "v_mul_f64 v[20:21], v[16:17], v[19:20]",
+            "v_add_f64 v[20:21], v[16:17], v[18:19] clamp",
+            "v_mul_f64 v[20:21], v[16:17], v[18:19] mul:2",
+            "v_add_f64 v[20:21], v[16:17], v[18:19] op_sel:[0,1,0]",
+            "v_add_f64_dpp v[20:21], v[16:17], v[18:19] quad_perm:[0,1,2,3] row_mask:0xf bank_mask:0xf",
+            "v_mul_f64_sdwa v[20:21], v[16:17], v[18:19] dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:DWORD",
+            "v_add_f64_e64 v[20:21], v[16:17], v[18:19]",
+            "v_add_f64 v[20:21], v[16:17]",
+        ]
+        for line in accepted:
+            self.assertTrue(is_instruction_supported(line), line)
+            self.assertTrue(translator_accepts(line), line)
+        for line in refused:
+            self.assertFalse(is_instruction_supported(line), line)
+            self.assertFalse(translator_accepts(line), line)
+        result = analyze_shader_instructions("f64_arith", [*prelude, *accepted, "s_endpgm"],
+                                             half_denorm="preserve")
+        self.assertEqual((result["supported_instructions"], result["unsupported_count"]),
+                         (len(prelude) + len(accepted) + 1, 0))
+        result = analyze_shader_instructions("f64_arith_refused", [*refused, "s_endpgm"],
+                                             half_denorm="preserve")
+        self.assertEqual(result["unsupported_count"], len(refused))
+        for opcode in ("v_add_f64", "v_mul_f64"):
+            self.assertIn(opcode, KNOWN_RDNA2_BASE_OPCODES)
+
+
+    def test_binary64_fma_scanner_translator_agreement(self):
+        """The scanner accepts the VOP3 fused multiply-add under the same pair and overlap rules."""
+        import pixel_aot
+
+        prelude = [
+            "v_mov_b32_e32 v16, 0x3ff00000", "v_mov_b32_e32 v17, 0",
+            "v_mov_b32_e32 v18, 0", "v_mov_b32_e32 v19, 0",
+            "v_mov_b32_e32 v20, 0", "v_mov_b32_e32 v21, 0",
+            "v_mov_b32_e32 v22, 0", "v_mov_b32_e32 v23, 0x3ff00000",
+            "s_mov_b32 s44, 0x3ff00000", "s_mov_b32 s45, 0",
+            "s_mov_b32 s46, 0", "s_mov_b32 s47, 0",
+        ]
+
+        def translator_accepts(line):
+            try:
+                pixel_aot.lower([*prelude, line, "exp mrt0 v16, v17, v18, v19 done vm", "s_endpgm"],
+                                texture_sgpr=20, interp_sgpr=24,
+                                sampler=None, constant_descriptor=None,
+                                half_denorm=pixel_aot.HALF_DENORM_PRESERVE)
+            except ValueError:
+                return False
+            return True
+
+        accepted = [
+            "v_fma_f64 v[22:23], v[16:17], v[18:19], v[20:21]",
+            "v_fma_f64 v[22:23], s[44:45], v[18:19], v[20:21]",
+            "v_fma_f64 v[22:23], v[16:17], s[46:47], v[20:21]",
+            "v_fma_f64 v[22:23], v[16:17], v[18:19], s[44:45]",
+            "v_fma_f64 v[16:17], v[16:17], v[18:19], v[20:21]",
+            "v_fma_f64 v[22:23], v[16:17], v[18:19], v[22:23]",
+        ]
+        refused = [
+            "v_fma_f64 v[22:23], -v[16:17], v[18:19], v[20:21]",
+            "v_fma_f64 v[22:23], |v[16:17]|, v[18:19], v[20:21]",
+            "v_fma_f64 v[22:23], abs(v[16:17]), v[18:19], v[20:21]",
+            "v_fma_f64 v[22:23], v[16:17], neg(v[18:19]), v[20:21]",
+            "v_fma_f64 v[22:23], v[16:17], v[18:19], -v[20:21]",
+            "v_fma_f64 v[22:23], 1.0, v[18:19], v[20:21]",
+            "v_fma_f64 v[22:23], v[16:17], 0x3ff0000000000000, v[20:21]",
+            "v_fma_f64 v[22:23], v[16:17], v[18:19], v20",
+            "v_fma_f64 v[22:23], v[16:17], v[18:19], v[20:22]",
+            "v_fma_f64 v[23:22], v[16:17], v[18:19], v[20:21]",
+            "v_fma_f64 v[255:256], v[16:17], v[18:19], v[20:21]",
+            "v_fma_f64 v22, v[16:17], v[18:19], v[20:21]",
+            "v_fma_f64 v[22:23], v[21:22], v[18:19], v[20:21]",
+            "v_fma_f64 v[22:23], v[16:17], v[18:19], v[21:22]",
+            "v_fma_f64 v[22:23], s[45:46], v[18:19], v[20:21]",
+            "v_fma_f64 v[22:23], v[16:17], v[18:19], v[20:21] clamp",
+            "v_fma_f64 v[22:23], v[16:17], v[18:19], v[20:21] mul:2",
+            "v_fma_f64 v[22:23], v[16:17], v[18:19], v[20:21] op_sel:[0,1,0]",
+            "v_fma_f64_dpp v[22:23], v[16:17], v[18:19], v[20:21] quad_perm:[0,1,2,3] row_mask:0xf bank_mask:0xf",
+            "v_fma_f64_sdwa v[22:23], v[16:17], v[18:19], v[20:21] dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:DWORD",
+            "v_fma_f64_e64 v[22:23], v[16:17], v[18:19], v[20:21]",
+            "v_fma_f64 v[22:23], v[16:17], v[18:19]",
+        ]
+        for line in accepted:
+            self.assertTrue(is_instruction_supported(line), line)
+            self.assertTrue(translator_accepts(line), line)
+        for line in refused:
+            self.assertFalse(is_instruction_supported(line), line)
+            self.assertFalse(translator_accepts(line), line)
+        result = analyze_shader_instructions("f64_fma", [*prelude, *accepted, "s_endpgm"],
+                                             half_denorm="preserve")
+        self.assertEqual((result["supported_instructions"], result["unsupported_count"]),
+                         (len(prelude) + len(accepted) + 1, 0))
+        result = analyze_shader_instructions("f64_fma_refused", [*refused, "s_endpgm"],
+                                             half_denorm="preserve")
+        self.assertEqual(result["unsupported_count"], len(refused))
+        self.assertIn("v_fma_f64", KNOWN_RDNA2_BASE_OPCODES)
+
 
     def test_sopk_s_version(self):
         """s_version with a 16-bit immediate is supported and known; larger, negative and register operands are not."""

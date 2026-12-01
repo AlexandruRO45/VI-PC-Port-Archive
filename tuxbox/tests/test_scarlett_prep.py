@@ -253,3 +253,68 @@ class BoundedPreparation(unittest.TestCase):
                 verify_host = SimpleNamespace(env={**host.env, "TUXBOX_SHADER_PREP_VERIFY": "1"})
                 self.assertTrue(prepare_scarlett(exe, verify_host))
                 self.assertEqual(mock_compile.call_count, 3)
+
+
+class PreparationStamp(unittest.TestCase):
+    """A plain launch prepares again only when what preparation built for changed."""
+
+    def setUp(self):
+        self.temp = TemporaryDirectory()
+        root = Path(self.temp.name)
+        self.exe = root / "game" / "game_scarlett_master.exe"
+        self.exe.parent.mkdir()
+        self.exe.touch()
+        self.provider = self.exe.with_name("d3d12_xs.dll")
+        self.provider.write_bytes(b"provider 1")
+        self.translator = root / "xshader"
+        self.translator.write_bytes(b"translator 1")
+        self.host = SimpleNamespace(env={"WINEPREFIX": str(root / "prefix")})
+        self.compiler = patch("project_tuxbox.shader_prep.shader_compiler", return_value=self.translator)
+        self.compiler.start()
+
+    def tearDown(self):
+        self.compiler.stop()
+        self.temp.cleanup()
+
+    def test_a_prefix_never_prepared_needs_preparation(self):
+        from project_tuxbox.scarlett_prep import needs_preparation
+        self.assertTrue(needs_preparation(self.exe, self.host))
+
+    def test_nothing_changed_since_the_last_preparation(self):
+        from project_tuxbox.scarlett_prep import needs_preparation, record_preparation
+        record_preparation(self.exe, self.host)
+        self.assertFalse(needs_preparation(self.exe, self.host))
+
+    def test_a_new_translator_or_provider_needs_preparation(self):
+        from project_tuxbox.scarlett_prep import needs_preparation, record_preparation
+        for changed in (self.translator, self.provider):
+            with self.subTest(changed=changed.name):
+                record_preparation(self.exe, self.host)
+                changed.write_bytes(changed.read_bytes() + b"+")
+                self.assertTrue(needs_preparation(self.exe, self.host))
+
+    def test_a_missing_translator_leaves_the_decision_to_preparation(self):
+        from project_tuxbox.scarlett_prep import needs_preparation, record_preparation
+        record_preparation(self.exe, self.host)
+        with patch("project_tuxbox.shader_prep.shader_compiler", side_effect=ValueError("not built")):
+            self.assertTrue(needs_preparation(self.exe, self.host))
+
+    def test_a_driver_cache_that_lost_most_of_itself_needs_preparation(self):
+        from project_tuxbox.scarlett_prep import needs_preparation, record_preparation
+        cache = Path(self.host.env["WINEPREFIX"]) / "shadercache" / "GLCache"
+        cache.mkdir(parents=True)
+        (cache / "tuxbox12.bin").write_bytes(bytes(1000))
+        record_preparation(self.exe, self.host)
+        (cache / "tuxbox12.bin").write_bytes(bytes(600))
+        self.assertFalse(needs_preparation(self.exe, self.host))
+        (cache / "tuxbox12.bin").write_bytes(bytes(400))
+        self.assertTrue(needs_preparation(self.exe, self.host))
+
+    def test_a_replay_whose_compiles_missed_the_prefix_cache_is_not_complete(self):
+        from project_tuxbox.scarlett_prep import replay_reached_cache
+        receipt = "d3d12-pso-replay PASS threads=8 records=14955 compute=1866 graphics=3229 failed=9860 driver_ms=9490824"
+        self.assertFalse(replay_reached_cache(receipt, 21 << 30, (21 << 30) + 4096))
+        self.assertTrue(replay_reached_cache(receipt, 21 << 30, (22 << 30)))
+        # A warm replay finds everything in the cache and adds nothing.
+        warm = receipt.replace("driver_ms=9490824", "driver_ms=41000")
+        self.assertTrue(replay_reached_cache(warm, 21 << 30, 21 << 30))

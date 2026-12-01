@@ -9,17 +9,20 @@ into an even SGPR pair with a constant-zero high word, load one sampler (s_load_
 
   SAMPLE  image_sample_lz with entry 67           TWO    entries 67 and 68 from one s_load_dwordx8
   LOD     image_sample_l at LOD 1, MaxLOD decides MIXED  one literal static sampler and entry 67
+  MIXED_BORDER  as MIXED, the literal sampler's words 0 and 3 built with s_bfe_u32 and s_brev_b32 (white border)
 
 The `native_sampler_heap` fixture runs them with a sampler heap of decoys, compares every lane with a CPU model, puts each
 decoy in place of the entry under test (the result must change), checks the frontend cache round trip and the binding
 record, and shows that bind() without a sampler heap throws. This script also compiles the refusal shapes and checks each
-refusal text (and that no .cso is written), each with a control that compiles. Exit 77 when the fixture reports a
+refusal text (and that no .cso is written), each with a control that compiles, and compares the runtime manifest that
+`--requests` publishes (an `smpidx` line, #3076 stage 2a). Exit 77 when the fixture reports a
 capability skip (WARP has no 32-lane waves).
 
 Instruction words were assembled once with LLVM 15 (clang -cc1as -triple amdgcn-amd-amdhsa -target-cpu gfx1013
 -filetype asm -show-encoding); the comment on each line is the assembler source. The test needs no LLVM.
 """
 import pathlib
+import re
 import struct
 import subprocess
 import sys
@@ -206,6 +209,32 @@ PROGRAMS = {
                 0xf40c0405, 0xfa007fd0,  # s_load_dwordx8 s[16:23], s[10:11], 0x7fd0   (entries 2045 and 2046)
                 *END],
 }
+# Constant folding of s_bfe_u32 and s_brev_b32. MIXED_BORDER is MIXED with the literal static sampler built from them:
+# word 0 = bfe(0x3200, offset 8, width 6) = 0x32 (CLAMP on x, BORDER on y: the top field bit), word 3 = brev(1) =
+# 0x80000000 (OPAQUE_WHITE).
+LITERAL_FOLDED = [
+    0xbeac03ff, 0x00060008,  # s_mov_b32 s44, 0x60008
+    0x93a82cff, 0x00003200,  # s_bfe_u32 s40, 0x3200, s44
+    0xbea90380,  # s_mov_b32 s41, 0
+    0xbeaa0380,  # s_mov_b32 s42, 0
+    0xbeab0b81,  # s_brev_b32 s43, 1
+]
+PROGRAMS["mixed_border"] = [
+    *BASES, *TABLE_LOADS, *SAMPLER_X4, *LITERAL_FOLDED, *COORDINATES, *WAIT_SCALAR,
+    0xf09c0f08, 0x01440401,  # image_sample_lz v[4:7], v[1:2], s[16:23], s[40:43] dmask:0xf dim:SQ_RSRC_IMG_2D
+    0xf09c0f08, 0x00640c01,  # image_sample_lz v[12:15], v[1:2], s[16:23], s[12:15] dmask:0xf dim:SQ_RSRC_IMG_2D
+    *WAIT_VECTOR, *STORE_TWO, *END]
+SAMPLE_LZ_LITERAL = [0xf09c0f08, 0x00640401]  # image_sample_lz v[4:7], v[1:2], s[16:23], s[12:15] dmask:0xf dim:SQ_RSRC_IMG_2D
+# Word 3 of a literal sampler from s_brev_b32 s15, 1 (0x80000000) folds; from a GPU value (v_readfirstlane_b32 s44, v0)
+# it does not. The value itself is checked by the MIXED_BORDER run.
+PROGRAMS["brev_word3"] = with_sampler(operation(SAMPLE_LZ_LITERAL), [*SAMPLER_LITERAL[:6], 0xbe8f0b81])
+PROGRAMS["brev_gpu_word3"] = with_sampler(operation(SAMPLE_LZ_LITERAL),
+                                          [*SAMPLER_LITERAL[:6], 0x7e580500, 0xbe8f0b2c])
+# Word 0 from s_bfe_u32 with width 32 (s44 = 0x200000) is not folded.
+PROGRAMS["bfe_wide_word0"] = with_sampler(operation(SAMPLE_LZ_LITERAL), [
+    0xbeac03ff, 0x00200000,  # s_mov_b32 s44, 0x200000
+    0x938c2cff, 0x08001012,  # s_bfe_u32 s12, 0x8001012, s44
+    *SAMPLER_LITERAL[2:]])
 for op_name, op_words in OPERATIONS.items():
     PROGRAMS["heap_" + op_name] = with_sampler(operation(op_words), SAMPLER_X4)
     PROGRAMS["literal_" + op_name] = with_sampler(operation(op_words), SAMPLER_LITERAL)
@@ -288,6 +317,10 @@ def main():
 
         # Four reserved SGPRs and one table leave no user SGPR for the sampler heap.
         refused("sample", "table", root_text=ROOT_SAMPLERS_ONLY, user=5)
+        # Compile-only fold controls, before the fixture runs so a runner without 32-lane waves (exit 77) still checks them.
+        accepted("brev_word3", "control: a literal sampler whose word 3 is s_brev_b32 s15, 1 compiles")
+        refused("brev_gpu_word3", "mixed")
+        refused("bfe_wide_word0", "mixed")
 
         # 1. Fixture runs. A fresh frontend cache per run: the fixture asserts a miss and then a hit.
         expected_lines = {
@@ -303,6 +336,10 @@ def main():
             "mixed": ["the literal static sampler result matches the CPU model", "entry 67 (result 1) equals the CPU model",
                       *[f"decoy {n} in place of entry 67 changes result 1" for n in range(3)],
                       "1088 bytes}"],
+            "mixed_border": ["the literal static sampler result matches the CPU model",
+                             "entry 67 (result 1) equals the CPU model",
+                             *[f"decoy {n} in place of entry 67 changes result 1" for n in range(3)],
+                             "1088 bytes}"],
         }
         cases = [(mode, mode, ROOT_RW) for mode in expected_lines]
         cases.append(("sampler_only", "sample", ROOT_SAMPLERS_ONLY))
@@ -339,13 +376,23 @@ def main():
                 "createHandleFromHeap(i32 218, i32 67, i1 true, i1 false)" in listing and
                 "createHandleFromHeap(i32 218, i32 68, i1 true, i1 false)" in listing,
                 "TWO: one s_load_dwordx8 gives sampler heap handles 67 and 68")
-        marker = request("sample")
-        requests = marker.parent
-        out_dir = base / "requests_out"
-        code, out, err = run([compile_dxil, sdk, base / "cache_requests", "gfx1013-direct-cs@0", "--requests", requests, out_dir])
-        stem = marker.stem[len("req_"):]
-        require(code == 0 and (out_dir / (stem + ".cs.cso")).exists() and not (out_dir / (stem + ".txt")).exists(),
-                "--requests publishes .cs.cso and no runtime manifest (.txt) for a sampler heap program")
+        # --requests publishes the runtime manifest too: the heap binding is the `smpidx <bytes>` line (#3076 stage 2a),
+        # after the static samplers and before the `native <revision>` line. startup_compute_sampler_heap_check.py runs it.
+        views = "x2w-manifest 2\nstage cs\ngroup 32 1 1\nud 0\nsrv 0 tex2d table 0 0\nuav 0 table 0 32\n"
+        static = "smpl 0 00000092 00000000 00000000 00000000\n"
+        for name, wanted in (("sample", views + "smpidx 1088\n"), ("two", views + "smpidx 1104\n"),
+                             ("mixed", views + static + "smpidx 1088\n")):
+            marker = request(name)
+            out_dir = base / f"requests_out_{name}"
+            code, out, err = run([compile_dxil, sdk, base / f"cache_requests_{name}", "gfx1013-direct-cs@0", "--requests",
+                                  marker.parent, out_dir])
+            stem = marker.stem[len("req_"):]
+            published = out_dir / (stem + ".txt")
+            require(code == 0 and (out_dir / (stem + ".cs.cso")).exists() and published.exists(),
+                    f"--requests publishes .cs.cso and a runtime manifest (.txt) for {name}")
+            text = published.read_text()
+            require(text.startswith(wanted) and re.fullmatch(r"native [0-9]+\n", text[len(wanted):]),
+                    f"{name}: the manifest is exactly the views, the static samplers and the smpidx line ({wanted.splitlines()[-1]})")
 
         # 3. Refusals, each with its text, and controls that compile.
         refused("off438", "align")

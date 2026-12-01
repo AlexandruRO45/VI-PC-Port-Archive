@@ -1,0 +1,2 @@
+# Unit, boundary, CLI/refusal and mutation tests for tools/bcpack_recover_constants.py.
+tests/bcpack_recover_constants_meta_check.py

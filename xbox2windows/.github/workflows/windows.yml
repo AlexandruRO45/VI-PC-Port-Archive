@@ -307,6 +307,7 @@ jobs:
             tests/startup_shader_cache_revision_check.py \
             tests/startup_gfx2hlsl_scalar_m0_check.py \
             tests/startup_gfx2hlsl_waitcnt_depctr_check.py \
+            tests/startup_mesh57_interface_check.py \
             tests/startup_mesh57_skeleton_check.py \
             tests/startup_mesh57_depth_only_check.py \
             tests/startup_mesh57_loop_refusal_check.py \

@@ -1,11 +1,16 @@
 name: Lab scoring
 
-# Turns PortWatch Lab reports into trial scores (data/community.json) every hour, at :47 so it doesn't
-# overlap the scout's :17. Does nothing until the LAB_ADMIN_TOKEN secret exists (see LAB.md).
-# It never touches data/tracker.json: the site's progress bar is unchanged while the Lab is on trial.
+# Turns PortWatch Lab reports into the site's scores (data/community.json) about every 15 minutes, and once an
+# hour sends testers' new levels and points back to the Lab. Does nothing until the LAB_ADMIN_TOKEN secret
+# exists (see LAB.md). It never touches data/tracker.json.
+#
+# Until 2026-12-01 this ran hourly at :47 in one job, and the owner saw cards up to 2.5 hours old: GitHub drops
+# scheduled runs when it's busy (15 of 23 hourly runs that day), and each run held its finished scores for
+# ~15 minutes while it relevelled every tester. Now the scores are committed and deployed first (about a
+# minute in), four tries an hour, and the slow levels part is a job of its own, once per clock hour.
 on:
   schedule:
-    - cron: '47 * * * *' # every hour at :47; a quiet hour writes nothing, so it makes no commit or deploy
+    - cron: '7,22,37,52 * * * *' # off the scout's :17 and the busy top of the hour; a quiet run writes nothing
   workflow_dispatch: {}
 
 permissions:
@@ -13,16 +18,17 @@ permissions:
   pages: write
   id-token: write
 
-concurrency:
-  group: lab
-  cancel-in-progress: false
-
 jobs:
   score:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
+    # One scoring job at a time: a newer run waits for the commit before it, never races it.
+    concurrency:
+      group: lab-score
+      cancel-in-progress: false
     outputs:
       changed: ${{ steps.commit.outputs.changed }}
+      levels: ${{ steps.hour.outputs.levels }}
     steps:
       - uses: actions/checkout@v4
 
@@ -30,14 +36,33 @@ jobs:
         with:
           node-version: 22
 
+      # Levels go back once per clock hour: the first run of the hour that gets through does it, and leaves a
+      # marker for that hour in the Actions cache so the next three don't. A manual run always does it.
+      - name: Name this hour's marker
+        id: hourkey
+        run: echo "key=lab-levels-$(date -u +%Y%m%d%H)" >> "$GITHUB_OUTPUT"
+
+      - name: Look for this hour's marker
+        id: marker
+        if: github.event_name != 'workflow_dispatch'
+        uses: actions/cache/restore@v4
+        with:
+          path: .lab-levels-hour
+          key: ${{ steps.hourkey.outputs.key }}
+          lookup-only: true
+
+      - name: Levels this run?
+        id: hour
+        run: echo "levels=${{ steps.marker.outputs.cache-hit != 'true' }}" >> "$GITHUB_OUTPUT"
+
       - name: Score the reports
-        run: node scripts/lab-aggregate.mjs
+        run: node scripts/lab-aggregate.mjs --publish ${{ steps.hour.outputs.levels == 'true' && '--hourly' || '' }}
         env:
           LAB_ADMIN_TOKEN: ${{ secrets.LAB_ADMIN_TOKEN }}
           LAB_WEBHOOK_RESULTS: ${{ secrets.LAB_WEBHOOK_RESULTS }}
           LAB_WEBHOOK_STAFF: ${{ secrets.LAB_WEBHOOK_STAFF }}
 
-      - name: Commit the trial scores
+      - name: Commit the scores
         id: commit
         run: |
           git config user.name "portwatch-lab[bot]"
@@ -47,14 +72,63 @@ jobs:
             echo "No changes."
             echo "changed=false" >> "$GITHUB_OUTPUT"
           else
-            git commit -m "lab: trial scores $(date -u '+%F %H:%M') UTC"
+            git commit -m "lab: scores $(date -u '+%F %H:%M') UTC"
             git pull --rebase --autostash origin "${GITHUB_REF_NAME}"
             git push
             echo "changed=true" >> "$GITHUB_OUTPUT"
           fi
+
+      # Everything below runs after the commit, so it never holds the scores back.
+      - name: Hand the testers' results to the levels job
+        if: steps.hour.outputs.levels == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: lab-users
+          path: lab-users.json
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Write this hour's marker
+        if: steps.hour.outputs.levels == 'true'
+        run: echo "${{ github.run_id }}" > .lab-levels-hour
+
+      - name: Save this hour's marker
+        if: steps.hour.outputs.levels == 'true'
+        continue-on-error: true # a manual run in an hour that already has one: nothing to save
+        uses: actions/cache/save@v4
+        with:
+          path: .lab-levels-hour
+          key: ${{ steps.hourkey.outputs.key }}
 
   deploy:
     needs: score
     if: needs.score.outputs.changed == 'true'
     uses: ./.github/workflows/pages.yml
     secrets: inherit
+
+  # About 15 minutes at ~1,300 testers (the API relevels every one); 15 was nearly hit on 2026-11-30.
+  levels:
+    needs: score
+    if: needs.score.outputs.levels == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    concurrency:
+      group: lab-levels
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: lab-users
+
+      - name: Send levels and points back to the Lab
+        run: node scripts/lab-aggregate.mjs --levels
+        env:
+          LAB_ADMIN_TOKEN: ${{ secrets.LAB_ADMIN_TOKEN }}

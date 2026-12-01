@@ -33,7 +33,7 @@ public:
 
     // Counts one refusal for (key, reason_name). Returns true on the first insertion of one of
     // the first detail_entries distinct (key, reason) pairs so callers can budget detail logs.
-    bool note(std::uint64_t key, const char* reason_name)
+    bool note(std::uint64_t key, const char* reason_name, std::int64_t frame = -1)
     {
         char reason[max_reason_bytes] = {};
         copy_sanitized(reason, sizeof(reason), reason_name, "unknown");
@@ -72,6 +72,7 @@ public:
         std::memcpy(entry.reason, reason, sizeof(reason));
         entry.calls = 1;
         entry.reported_calls = 0;
+        entry.first_frame = frame;
         const bool detail = entry_count_ < detail_entries;
         ++entry_count_;
         return detail;
@@ -96,10 +97,13 @@ public:
             Entry& entry = entries_[i];
             if (only_if_changed && entry.calls == entry.reported_calls) continue;
             if (only_if_changed) entry.reported_calls = entry.calls;
-            std::snprintf(line, sizeof(line),
+            const int used = std::snprintf(line, sizeof(line),
                           "x2w-d3d12 %s refusal %u: key=%016llx reason=%s calls=%llu",
                           label_, i + 1, static_cast<unsigned long long>(entry.key), entry.reason,
                           static_cast<unsigned long long>(entry.calls));
+            if (entry.first_frame >= 0 && used > 0 && static_cast<std::size_t>(used) < sizeof(line))
+                std::snprintf(line + used, sizeof(line) - used, " first_seen_frame=%lld",
+                              static_cast<long long>(entry.first_frame));
             emit(static_cast<const char*>(line));
         }
         emit_key_totals_locked(emit, only_if_changed, line, sizeof(line));
@@ -136,6 +140,7 @@ private:
         char reason[max_reason_bytes] = {};
         std::uint64_t calls = 0;
         std::uint64_t reported_calls = 0;
+        std::int64_t first_frame = -1;
     };
 
     static void copy_sanitized(char* out, std::size_t out_size, const char* src, const char* fallback)

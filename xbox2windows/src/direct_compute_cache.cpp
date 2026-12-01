@@ -11,12 +11,14 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <future>
 #include <charconv>
 #include <sstream>
 #include <set>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <thread>
 #include <d3d12.h>
 #include <wrl/client.h>
 
@@ -297,31 +299,54 @@ GuestShaderStage reviewed_graphics_stage(std::string_view raw, GpuStage kind, co
     return match_graphics_stage(raw, blob, exact, kind);
 }
 
-size_t index_graphics_interfaces(const fs::path &source, const fs::path &cache) {
+size_t index_graphics_interfaces(const fs::path &source, const fs::path &cache, unsigned jobs) {
     const auto dir = cache / "interfaces" / "library";
+    std::vector<fs::path> files;
+    for (const auto &entry : fs::recursive_directory_iterator(source))
+        if (entry.is_regular_file() && entry.path().extension() == L".cdxil") files.push_back(entry.path());
+    std::sort(files.begin(), files.end());
+    // Workers read and publish containers; keys are merged below in file order.
+    struct Indexed { Bytes id; std::vector<Bytes> keys; std::exception_ptr error; };
+    std::vector<Indexed> results(files.size());
+    std::atomic<size_t> next{};
+    auto work = [&] {
+        for (size_t i = next++; i < files.size(); i = next++) {
+            auto &out = results[i];
+            try {
+                const auto blob = read_shader_container_bytes(files[i]);
+                const auto stages = read_guest_shader_container(blob);
+                out.id = shader_digest(blob);
+                for (const auto &stage : stages) {
+                    const bool mesh = stage.stage == GpuStage::ms;
+                    if (!mesh && stage.stage != GpuStage::vs && stage.stage != GpuStage::ps) continue;
+                    out.keys.push_back((mesh ? "M" : "F") + shader_digest(stage.code));
+                    if (!stage.exports.empty()) out.keys.push_back("F" + shader_digest(stage.full_precision_code()));
+                    if (embedded_graphics_id(stage.code))
+                        out.keys.push_back((mesh ? "N" : "I") + shader_digest(std::string_view(stage.code).substr(0,24)));
+                }
+                if (!out.keys.empty()) publish(dir / (out.id + ".stage"), out.id, blob);
+            } catch (...) {
+                out.error = std::current_exception();
+            }
+        }
+    };
+    const auto workers = (std::min)(static_cast<size_t>((std::max)(jobs, 1u)), files.size());
+    if (workers <= 1) {
+        work();
+    } else {
+        std::vector<std::thread> threads;
+        for (size_t w = 0; w < workers; ++w) threads.emplace_back(work);
+        for (auto &thread : threads) thread.join();
+    }
     InterfaceMap index;
     size_t count = 0;
-    for (const auto &entry : fs::recursive_directory_iterator(source)) {
-        if (!entry.is_regular_file() || entry.path().extension() != L".cdxil") continue;
-        auto blob = read_shader_container_bytes(entry.path());
-        auto stages = read_guest_shader_container(blob);
-        const auto id = shader_digest(blob);
-        auto add = [&](const Bytes &key) {
-            auto [it, fresh] = index.emplace(key,id);
-            if (!fresh && it->second != id) it->second.assign(64,'-');
-        };
-        bool graphics = false;
-        for (const auto &stage : stages) {
-            const bool mesh = stage.stage == GpuStage::ms;
-            if (!mesh && stage.stage != GpuStage::vs && stage.stage != GpuStage::ps) continue;
-            graphics = true;
-            add((mesh ? "M" : "F") + shader_digest(stage.code));
-            if (!stage.exports.empty()) add("F" + shader_digest(stage.full_precision_code()));
-            if (embedded_graphics_id(stage.code))
-                add((mesh ? "N" : "I") + shader_digest(std::string_view(stage.code).substr(0,24)));
+    for (const auto &result : results) {
+        if (result.error) std::rethrow_exception(result.error);
+        if (result.keys.empty()) continue;
+        for (const auto &key : result.keys) {
+            auto [it, fresh] = index.emplace(key, result.id);
+            if (!fresh && it->second != result.id) it->second.assign(64,'-');
         }
-        if (!graphics) continue;
-        publish(dir / (id + ".stage"), id, blob);
         ++count;
     }
     if (!count) throw std::runtime_error("no graphics .cdxil containers in interface directory");
@@ -354,10 +379,19 @@ NativeComputeShader cached_compute_ir(const fs::path &cache, const Bytes &key, b
     return program;
 }
 Bytes pack_version(unsigned entry) {
-    Bytes version = X2W_NATIVE_SHADER_REVISION "/slot67/cs_6_6/prepared-1";
+    Bytes version = X2W_NATIVE_SHADER_REVISION "/slot67/cs_6_6/prepared-2";
     word(version, entry);
     return shader_digest(version);
 }
+// Every part's payload starts with [part count][record count][64-byte id of the next part, zeros in the last].
+// Part 0 is published under pack_version; part n > 0 under the digest of pack_version and its payload digest.
+// The chain lets lookup refuse a missing, stale or swapped part without hashing a payload twice.
+constexpr size_t pack_header = 72;
+Bytes pack_part_id(const Bytes &version, const Bytes &payload) { return shader_digest(version + shader_digest(payload)); }
+}
+fs::path compute_pack_part(const fs::path &file, unsigned n) {
+    auto part = file;
+    return n ? part.replace_extension(L"." + std::to_wstring(n) + file.extension().wstring()) : part;
 }
 NativeComputeShader prepare_direct_compute(const fs::path &input, unsigned entry, bool container,
                                            const fs::path &cache, bool &cache_hit, HeapViewContract heap_view) {
@@ -381,7 +415,8 @@ NativeComputeShader prepare_direct_compute(const fs::path &input, unsigned entry
                              [&] { return translate_compute_container(std::move(packed), heap_view); });
 }
 
-ComputePackCounts build_compute_frontend_pack(const fs::path &requests, const fs::path &cache, unsigned entry) {
+ComputePackCounts build_compute_frontend_pack(const fs::path &requests, const fs::path &cache, unsigned entry,
+                                              size_t part_limit, unsigned jobs) {
     std::vector<fs::path> markers;
     for (const auto &file : fs::directory_iterator(requests))
         if (file.is_regular_file() && file.path().extension() == ".c67" && file.path().stem().wstring().rfind(L"req_",0) == 0)
@@ -389,67 +424,127 @@ ComputePackCounts build_compute_frontend_pack(const fs::path &requests, const fs
     if (markers.empty() || markers.size() > 100000)
         throw std::runtime_error("invalid compute pack request count");
     std::sort(markers.begin(), markers.end());
-    Bytes pack;
-    word(pack, 0);
-    ComputePackCounts counts;
-    for (const auto &marker : markers) {
+    // The requests are translated independently (the frontend keeps no state between them and the IR cache
+    // publishes through unique temporary files), on up to `jobs` threads. Their records are placed in parts in
+    // the sorted order afterwards, so the pack does not depend on the thread count.
+    struct Record { Bytes bytes; bool unsupported = false; std::string error; };
+    std::vector<Record> records(markers.size());
+    auto prepare = [&](size_t i) {
+        Record &record = records[i];
         try {
-            const auto request = read_compute_request(marker);
+            const auto request = read_compute_request(markers[i]);
             const auto digest = slot67_digest(request, entry);
             Bytes payload;
-            bool unsupported = false, hit = false;
+            bool hit = false;
             try {
                 auto program = cached_compute_ir(cache, digest, hit, [&] { return translate_compute(request, entry, true); });
                 payload = encode(program);
-
             } catch (const UnsupportedComputeShader &error) {
                 payload = error.what();
-                unsupported = true;
-
+                record.unsupported = true;
             }
-            constexpr size_t limit = (256u << 20) - 128;
-            if (payload.empty() || payload.size() > limit || pack.size() + 80 + payload.size() > limit)
+            if (payload.empty() || part_limit < pack_header + 80 || payload.size() > part_limit - pack_header - 80)
                 throw std::runtime_error("invalid compute pack size");
-            word(pack, static_cast<uint32_t>(request.key));
-            word(pack, static_cast<uint32_t>(request.key >> 32));
-            pack += digest;
-            word(pack, unsupported);
-            word(pack, static_cast<uint32_t>(payload.size()));
-            pack += payload;
-            if (unsupported) ++counts.unsupported;
-            else ++counts.prepared;
+            word(record.bytes, static_cast<uint32_t>(request.key));
+            word(record.bytes, static_cast<uint32_t>(request.key >> 32));
+            record.bytes += digest;
+            word(record.bytes, record.unsupported);
+            word(record.bytes, static_cast<uint32_t>(payload.size()));
+            record.bytes += payload;
         } catch (const std::runtime_error &e) {
-            counts.errors.push_back(marker.filename().string() + ": " + e.what());
+            record.error = markers[i].filename().string() + ": " + e.what();
         }
+    };
+    const size_t threads = (std::min<size_t>)((std::max)(1u, jobs), markers.size());
+    if (threads == 1) {
+        for (size_t i = 0; i < markers.size(); ++i) prepare(i);
+    } else {
+        std::atomic<size_t> next{};
+        std::vector<std::future<void>> workers;
+        workers.reserve(threads);
+        for (size_t t = 0; t < threads; ++t)
+            workers.emplace_back(std::async(std::launch::async, [&] {
+                for (size_t i = next++; i < markers.size(); i = next++) prepare(i);
+            }));
+        for (auto &worker : workers) worker.get();
     }
-    const uint32_t total = static_cast<uint32_t>(counts.prepared + counts.unsupported);
-    if (!total) throw std::runtime_error(counts.errors.at(0));
-    std::memcpy(pack.data(), &total, sizeof(total));
-    publish(cache / ("compute-" + std::to_string(entry) + ".pack"), pack_version(entry), pack);
+    std::vector<Bytes> parts;
+    std::vector<uint32_t> part_counts;
+    ComputePackCounts counts;
+    for (auto &record : records) {
+        if (!record.error.empty()) {
+            counts.errors.push_back(std::move(record.error));
+            continue;
+        }
+        // A record that would cross the limit starts the next part; the records stay in sorted order.
+        if (parts.empty() || parts.back().size() + record.bytes.size() > part_limit) {
+            parts.emplace_back(pack_header, '\0');
+            part_counts.push_back(0);
+        }
+        parts.back() += record.bytes;
+        Bytes().swap(record.bytes);  // the part holds it now
+        ++part_counts.back();
+        if (record.unsupported) ++counts.unsupported;
+        else ++counts.prepared;
+    }
+    if (parts.empty()) throw std::runtime_error(counts.errors.at(0));
+    // Publish the last part first and part 0 last, so a reader never finds a new part 0 naming parts not yet written.
+    const auto file = cache / ("compute-" + std::to_string(entry) + ".pack");
+    const auto version = pack_version(entry);
+    const uint32_t total = static_cast<uint32_t>(parts.size());
+    Bytes next(64, '\0');
+    for (uint32_t n = total; n-- > 0;) {
+        auto &pack = parts[n];
+        std::memcpy(pack.data(), &total, 4);
+        std::memcpy(pack.data() + 4, &part_counts[n], 4);
+        std::memcpy(pack.data() + 8, next.data(), 64);
+        if (!n) {
+            for (unsigned stale = total; fs::remove(compute_pack_part(file, stale)); ++stale) {}
+            publish(file, version, pack);
+        } else {
+            next = pack_part_id(version, pack);
+            publish(compute_pack_part(file, n), next, pack);
+        }
+        Bytes().swap(pack);
+    }
     return counts;
 }
 
 ComputeFrontendPack ComputeFrontendPack::load(const fs::path &file, unsigned entry) {
-    Bytes bytes;
-    if (!x2w::lookup(file, pack_version(entry), bytes))
-        throw std::runtime_error("missing, stale or damaged compute pack");
-    Reader in{bytes};
+    const auto version = pack_version(entry);
     ComputeFrontendPack pack;
     pack.entry_ = entry;
-    auto count = in.count(100000);
-    if (!count) throw std::runtime_error("empty compute pack");
-    pack.records_.reserve(count);
-    for (unsigned j = 0; j < count; ++j) {
-        uint64_t key = in.word();
-        key |= uint64_t(in.word()) << 32;
-        auto digest = in.take(64);
-        bool unsupported = in.count(1) != 0;
-        auto payload = in.take(in.word());
-        if (!digest_text(digest) || payload.empty() || (unsupported && payload.size() > 4096) ||
-            !pack.records_.emplace(key, Record{Bytes(digest), Bytes(payload), unsupported}).second)
-            throw std::runtime_error("invalid compute pack record");
+    Bytes id = version;
+    uint32_t parts = 1;
+    for (uint32_t n = 0; n < parts; ++n) {
+        Bytes bytes;
+        if (!x2w::lookup(compute_pack_part(file, n), id, bytes))
+            throw std::runtime_error("missing, stale or damaged compute pack");
+        Reader in{bytes};
+        const auto total = in.count(100000);
+        const auto count = in.count(100000);
+        id = in.take(64);
+        if (!total || (n && total != parts)) throw std::runtime_error("invalid compute pack part count");
+        parts = total;
+        if (!count) throw std::runtime_error("empty compute pack");
+        if (pack.records_.size() + count > 100000) throw std::runtime_error("invalid compute pack record count");
+        if (n + 1 < parts ? !digest_text(id) : id != Bytes(64, '\0'))
+            throw std::runtime_error("invalid compute pack part");
+        pack.records_.reserve(pack.records_.size() + count);
+        for (unsigned j = 0; j < count; ++j) {
+            uint64_t key = in.word();
+            key |= uint64_t(in.word()) << 32;
+            auto digest = in.take(64);
+            bool unsupported = in.count(1) != 0;
+            auto payload = in.take(in.word());
+            if (!digest_text(digest) || payload.empty() || (unsupported && payload.size() > 4096) ||
+                !pack.records_.emplace(key, Record{Bytes(digest), Bytes(payload), unsupported}).second)
+                throw std::runtime_error("invalid compute pack record");
+        }
+        if (!in.remaining.empty()) throw std::runtime_error("trailing compute pack data");
     }
-    if (!in.remaining.empty()) throw std::runtime_error("trailing compute pack data");
+    // A part past the count is left from an earlier, larger pack; the writer removes it before publishing part 0.
+    if (fs::exists(compute_pack_part(file, parts))) throw std::runtime_error("stale compute pack part");
     return pack;
 }
 
@@ -698,11 +793,34 @@ DirectGraphicsPair prepare_direct_graphics(std::string_view a, std::string_view 
     bool exact_pixel_code = false;
     Bytes entry;
     const bool fixed_entry = pixel_entry.size() == 12 && pixel_entry.substr(0,4) == "PSI1";
-    if (fixed_entry && !reflected)
-        throw UnsupportedComputeShader("fixed graphics entry requires matching stage interfaces");
+    uint32_t address = 0, interpolants = 0;
+    if (fixed_entry) {
+        std::memcpy(&address, pixel_entry.data() + 4, 4);
+        std::memcpy(&interpolants, pixel_entry.data() + 8, 4);
+    }
+    // Bit 7 allocates the VGPR before POS_FIXED_PT. The packed XY input is
+    // consequently v1, while the existing 0x8002 layout places it at v2.
+    const bool packed_position_only = fixed_entry && address == 0x8080 && interpolants == 0;
     bool packed_xy = false;
     std::optional<unsigned> captured_interp_count;
     std::optional<std::array<bool,2>> stage_wave32;
+    if (fixed_entry && !reflected) {
+        // Fixed slot 57 exposes SPI_PS_INPUT_ADDR and SPI_PS_IN_CONTROL but no .cdxil
+        // sidecar. The raw frontend derives both stage interfaces from the programs;
+        // hand it the same psin1 record the reflected path would build.
+        if (!packed_position_only) {
+            if (address != 2 && address != 0x8002)
+                throw UnsupportedComputeShader("unsupported fixed pixel entry layout");
+            if (!interpolants || interpolants > 7)
+                throw UnsupportedComputeShader("unsupported fixed pixel entry control");
+        }
+        captured_interp_count = interpolants;
+        packed_xy = address == 0x8002;
+        entry = "psin1";
+        word(entry, address);
+        word(entry, address);
+        pixel_entry = entry;
+    }
     if (reflected) {
         for (size_t i = 0; i < companions.size(); ++i) {
             bool exact = false;
@@ -721,18 +839,17 @@ DirectGraphicsPair prepare_direct_graphics(std::string_view a, std::string_view 
         if (fixed_entry) {
             // Fixed slot 57 supplies ADDR and NUM_INTERP, not ENA. Intersect
             // the observed ABI with the reviewed stage and the raw consumers.
-            uint32_t address, interpolants;
-            std::memcpy(&address, pixel_entry.data() + 4, 4);
-            std::memcpy(&interpolants, pixel_entry.data() + 8, 4);
-            if (!interpolants || interpolants > 7 || interpolants > pixel_defaults.attributes.size())
-                throw UnsupportedComputeShader("captured interpolation count disagrees with pixel interface");
+            if (!packed_position_only) {
+                if (!interpolants || interpolants > 7 || interpolants > pixel_defaults.attributes.size())
+                    throw UnsupportedComputeShader("captured interpolation count disagrees with pixel interface");
+                packed_xy = address == 0x8002 && pixel_defaults.pixel_input_address == 0x302;
+                if (!(address == 2 && pixel_defaults.pixel_input_address == 2) && !packed_xy)
+                    throw UnsupportedComputeShader("unsupported fixed pixel entry layout");
+            }
             captured_interp_count = interpolants;
-            packed_xy = address == 0x8002 && pixel_defaults.pixel_input_address == 0x302;
-            if (!(address == 2 && pixel_defaults.pixel_input_address == 2) && !packed_xy)
-                throw UnsupportedComputeShader("unsupported fixed pixel entry layout");
             // Center I/J and, in the specialized position variant, packed XY
-            // are the only allocated inputs. The raw frontend checks each
-            // register use; the interpolants are checked below after linking.
+            // are the supported inputs. The frontend checks each register
+            // use and the linked inputs are checked below.
             entry = "psin1";
             word(entry, address);
             word(entry, address);
@@ -772,8 +889,23 @@ DirectGraphicsPair prepare_direct_graphics(std::string_view a, std::string_view 
         interfaces.at(GpuStage::ps).target_components = targets;
         pair = translate_reflected_graphics(interfaces.at(GpuStage::vs),interfaces.at(GpuStage::ps),layout);
     } else pair = translate_graphics_pair(a, b, layout, pixel_entry, first_stage, targets, stage_wave32);
+    if (packed_position_only) {
+        // The captured zero count describes the running program. A catalog
+        // variant can still contain PARAM attributes that it has dropped.
+        const auto &inputs = pair.pixel.inputs;
+        if (inputs.size() != 1 || inputs.front().name != "SV_Position" || inputs.front().kind != 3 ||
+            inputs.front().index != 0 || inputs.front().component != 9 || inputs.front().first != 0 ||
+            (inputs.front().used & 3) != 3 || inputs.front().interpolation != 4)
+            throw UnsupportedComputeShader("fixed packed pixel entry requires screen XY without interpolants");
+    } else if (fixed_entry && !reflected && captured_interp_count) {
+        for (const auto &r : pair.pixel.inputs) {
+            if (r.kind == 28 || r.name == "SV_Position") continue;
+            if (r.name != "TEXCOORD" || r.index / 4 >= *captured_interp_count)
+                throw UnsupportedComputeShader("raw interpolation exceeds captured pixel entry");
+        }
+    }
     pair.target_components = targets;
-    if (!entry.empty()) {
+    if (!packed_position_only && !entry.empty() && reflected) {
         const auto &attrs = interfaces.at(GpuStage::ps).attributes;
         std::vector<unsigned> channels(attrs.size());
         for (const auto &r : pair.pixel.inputs) {
@@ -941,6 +1073,22 @@ std::optional<std::string> format_compute_runtime_manifest(const NativeComputeSh
         return refuse("more than 32 user data words");
 
     auto sorted = program.bindings;
+    // The directly indexed sampler heap (#3076) is no SRV or UAV register and has no table: its one binding leaves the
+    // view bookkeeping below and becomes the line `smpidx <bytes>`, the span the program reads (16 bytes per title entry,
+    // whole entries below the fallback entry 2047 that the translator never reads). A binding the runtime cannot bind
+    // keeps the reason this function always gave for the sampler heap.
+    unsigned sampler_heap_bytes = 0;
+    for (auto at = sorted.begin(); at != sorted.end();) {
+        if (at->kind != ComputeViewKind::heap_sampler) {
+            ++at;
+            continue;
+        }
+        if (sampler_heap_bytes || at->root_parameter != compute_sampler_heap || at->shader_register != 0 ||
+            at->array_count != 1 || !at->required_bytes || at->required_bytes % 16 || at->required_bytes > 16 * 2047)
+            return refuse("sampler heap");
+        sampler_heap_bytes = at->required_bytes;
+        at = sorted.erase(at);
+    }
     std::sort(sorted.begin(), sorted.end(), [](const auto &a, const auto &b) {
         const bool ua = compute_uav(a.kind), ub = compute_uav(b.kind);
         if (ua != ub)
@@ -966,8 +1114,19 @@ std::optional<std::string> format_compute_runtime_manifest(const NativeComputeSh
                 if (b.requires_identity_dst_sel)
                     srv_lines << " identity_dst_sel";
                 srv_lines << '\n';
-            } else if (b.kind == ComputeViewKind::typed_buffer_srv && b.array_count == 1 && b.required_bytes &&
-                       b.required_bytes <= 16 && b.required_bytes % 4 == 0) {
+            } else if (b.kind == ComputeViewKind::root_buffer_srv && b.byte_offset == 0 && b.array_count == 1 &&
+                       !b.requires_identity_dst_sel &&
+                       b.scalar_table != ComputeViewBinding::ScalarTable::declared_cbv &&
+                       b.scalar_table != ComputeViewBinding::ScalarTable::reflected_cbv) {
+                // One root SRV descriptor, read from the start: the same line format_graphics_runtime_manifest
+                // publishes and the compute Dispatch reader parses (`srv <i> buf root <param>`). A root CBV
+                // (declared or reflected) has no line: Dispatch refuses non-SRV root parameters, so it falls
+                // through to the `SRV kind root_buffer_srv` refusal below instead of publishing a manifest
+                // that never dispatches. Any other shape stays refused by name below, and stride words still
+                // refuse it (not a raw vector SRV).
+                srv_lines << "srv " << b.shader_register << " buf root " << b.root_parameter << '\n';
+            } else if (b.kind == ComputeViewKind::typed_buffer_srv && b.array_count == 1 &&
+                       typed_dword_view_bytes(b.required_bytes)) {
                 // buffer_load_format_*: read as Buffer<uint4>; bytes is the widest load (4 per component).
                 srv_lines << "srv " << b.shader_register << " typed table " << b.root_parameter << ' ' << b.byte_offset
                           << " bytes " << b.required_bytes << '\n';
@@ -980,6 +1139,17 @@ std::optional<std::string> format_compute_runtime_manifest(const NativeComputeSh
                                   : b.image_dimension == 2 ? "tex3d"
                                                            : "tex2da";
                 srv_lines << "srv " << b.shader_register << ' ' << tex << " table " << b.root_parameter << ' '
+                          << b.byte_offset << '\n';
+            } else if (b.kind == ComputeViewKind::comparison_texture_srv && b.array_count == 1 &&
+                       (b.image_dimension == 1 || b.image_dimension == 5)) {
+                // A comparison sample reads its texture through the same kind of view as a plain one; the
+                // sampler line below carries the comparison. Only 2D and 2D-array comparisons can reach
+                // here: the translator refuses a compare op unless the dimension is 1, 3 or 5
+                // (src/gfx1013_direct_compute.inl), and dimension 3 is the cube kind
+                // (cube_comparison_srv), which stays refused by name. A 1D or 3D comparison is refused
+                // below, like the cube.
+                srv_lines << "srv " << b.shader_register << ' '
+                          << (b.image_dimension == 5 ? "tex2da" : "tex2d") << " table " << b.root_parameter << ' '
                           << b.byte_offset << '\n';
             } else if (b.kind == ComputeViewKind::cube_sample_srv && b.array_count == 1 && b.image_dimension == 3) {
                 // The program declares a TextureCubeArray (resource kind 9); the runtime binds the title's cube view
@@ -999,8 +1169,8 @@ std::optional<std::string> format_compute_runtime_manifest(const NativeComputeSh
                        (b.required_bytes == 2 || b.required_bytes == 4 || b.required_bytes == 8)) {
                 uav_lines << "uav " << b.shader_register << " bufhalf table " << b.root_parameter << ' '
                           << b.byte_offset << " bytes " << b.required_bytes << '\n';
-            } else if (b.kind == ComputeViewKind::typed_buffer_uav && b.array_count == 1 && b.required_bytes &&
-                       b.required_bytes <= 16 && b.required_bytes % 4 == 0) {
+            } else if (b.kind == ComputeViewKind::typed_buffer_uav && b.array_count == 1 &&
+                       typed_dword_view_bytes(b.required_bytes)) {
                 // buffer_store_format_*: an RWBuffer<uint4>; bytes is the stored width (4 per component).
                 uav_lines << "uav " << b.shader_register << " typed table " << b.root_parameter << ' ' << b.byte_offset
                           << " bytes " << b.required_bytes << '\n';
@@ -1048,10 +1218,11 @@ std::optional<std::string> format_compute_runtime_manifest(const NativeComputeSh
 
     for (size_t i = 0; i < program.samplers.size(); ++i) {
         const auto &s = program.samplers[i];
-        if (s.comparison)
-            return refuse("comparison sampler");
+        // A comparison sampler is its own static sampler (smpc), never an smpl: the comparison wins over
+        // the LOD limits, as in format_graphics_runtime_manifest and the dispatch reader.
+        const char *tag = s.comparison ? "smpc" : s.explicit_lod ? "smpl" : "smp";
         char line[64];
-        std::snprintf(line, sizeof(line), "%s %zu %08x %08x %08x %08x\n", s.explicit_lod ? "smpl" : "smp", i,
+        std::snprintf(line, sizeof(line), "%s %zu %08x %08x %08x %08x\n", tag, i,
                       s.words[0], s.words[1], s.words[2], s.words[3]);
         sampler_lines << line;
     }
@@ -1069,8 +1240,10 @@ std::optional<std::string> format_compute_runtime_manifest(const NativeComputeSh
             return refuse("stride words from a view that is not one raw vector SRV");
         out << "udsrc " << ud_index++ << " stride " << srv << '\n';
     }
-    out << srv_lines.str() << uav_lines.str() << sampler_lines.str()
-        << "native " << native_compute_output_revision << '\n';
+    out << srv_lines.str() << uav_lines.str() << sampler_lines.str();
+    if (sampler_heap_bytes)
+        out << "smpidx " << sampler_heap_bytes << '\n';
+    out << "native " << native_compute_output_revision << '\n';
     return out.str();
 }
 

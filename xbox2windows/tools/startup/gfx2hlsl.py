@@ -133,29 +133,29 @@ FETCH_DXGI = {2: ('BUF_FMT_32_32_32_32_FLOAT', 16), 6: ('BUF_FMT_32_32_32_FLOAT'
 # Typed buffer loads: (word load or None, the four component expressions). Components a format lacks read as
 # 0, 0, 0, 1 here, as in the existing tbuffer translation; that default is an assumption, not a measurement.
 FETCH_FORMATS = {
-    'BUF_FMT_8_8_8_8_UNORM': ('ldu({0}, a)', ['U((w & 255) / 255.0)', 'U(((w >> 8) & 255) / 255.0)', 'U(((w >> 16) & 255) / 255.0)', 'U((w >> 24) / 255.0)']),
+    'BUF_FMT_8_8_8_8_UNORM': ('ldu({0}, a)', ['U((w & 255) / 255.0f)', 'U(((w >> 8) & 255) / 255.0f)', 'U(((w >> 16) & 255) / 255.0f)', 'U((w >> 24) / 255.0f)']),
     'BUF_FMT_8_8_8_8_UINT': ('ldu({0}, a)', ['w & 255u', '(w >> 8) & 255u', '(w >> 16) & 255u', 'w >> 24']),
-    'BUF_FMT_8_8_UNORM': ('ldu({0}, a)', ['U((w & 255) / 255.0)', 'U(((w >> 8) & 255) / 255.0)', '0u', 'U(1.0)']),
-    'BUF_FMT_8_UNORM': ('ldu({0}, a)', ['U((w & 255) / 255.0)', '0u', '0u', 'U(1.0)']),
+    'BUF_FMT_8_8_UNORM': ('ldu({0}, a)', ['U((w & 255) / 255.0f)', 'U(((w >> 8) & 255) / 255.0f)', '0u', 'U(1.0f)']),
+    'BUF_FMT_8_UNORM': ('ldu({0}, a)', ['U((w & 255) / 255.0f)', '0u', '0u', 'U(1.0f)']),
     'BUF_FMT_8_UINT': ('{0}.Load(a & ~3u) >> ((a & 3u) * 8u)', ['w & 255u', '0u', '0u', '1u']),
     # Three 10-bit fields and a 2-bit one in one dword, lowest bits first: x, y, z, then w.
-    'BUF_FMT_2_10_10_10_UNORM': ('ldu({0}, a)', ['U((w & 1023) / 1023.0)', 'U(((w >> 10) & 1023) / 1023.0)', 'U(((w >> 20) & 1023) / 1023.0)', 'U((w >> 30) / 3.0)']),
-    'BUF_FMT_16_16_UNORM': ('ldu({0}, a)', ['U((w & 65535) / 65535.0)', 'U((w >> 16) / 65535.0)', '0u', 'U(1.0)']),
+    'BUF_FMT_2_10_10_10_UNORM': ('ldu({0}, a)', ['U((w & 1023) / 1023.0f)', 'U(((w >> 10) & 1023) / 1023.0f)', 'U(((w >> 20) & 1023) / 1023.0f)', 'U((w >> 30) / 3.0f)']),
+    'BUF_FMT_16_16_UNORM': ('ldu({0}, a)', ['U((w & 65535) / 65535.0f)', 'U((w >> 16) / 65535.0f)', '0u', 'U(1.0f)']),
     # Two unsigned 16-bit fields, x in the low half (LLVM 15: BUF_DATA_FORMAT_16_16 with BUF_NUM_FORMAT_UINT,
     # gfx10 unified format 27); a missing W of an integer format reads 1.
     'BUF_FMT_16_16_UINT': ('ldu({0}, a)', ['w & 65535u', 'w >> 16', '0u', '1u']),
     # SNORM: sign-extend each half, divide by 32767 and clamp to -1.0, so that -32768 and -32767 both give -1.0
     # (Direct3D / Vulkan SNORM rule; LLVM 15 and Mesa ac_formats name the format 16_16_SNORM, number 24).
-    'BUF_FMT_16_16_SNORM': ('ldu({0}, a)', ['U(max(float(int(w << 16) >> 16) / 32767.0, -1.0))',
-                                            'U(max(float(int(w) >> 16) / 32767.0, -1.0))', '0u', 'U(1.0)']),
-    'BUF_FMT_16_16_FLOAT': ('ldu({0}, a)', ['U(f16tof32(w))', 'U(f16tof32(w >> 16))', '0u', 'U(1.0)']),
+    'BUF_FMT_16_16_SNORM': ('ldu({0}, a)', ['U(max(float(int(w << 16) >> 16) / 32767.0f, -1.0f))',
+                                            'U(max(float(int(w) >> 16) / 32767.0f, -1.0f))', '0u', 'U(1.0f)']),
+    'BUF_FMT_16_16_FLOAT': ('ldu({0}, a)', ['U(f16tof32(w))', 'U(f16tof32(w >> 16))', '0u', 'U(1.0f)']),
     # Four half channels in one 8-byte element: x/y in the first dword, z/w in the second.
     'BUF_FMT_16_16_16_16_FLOAT': (None, ['U(f16tof32(ldu({0}, a)))', 'U(f16tof32(ldu({0}, a) >> 16))',
                                          'U(f16tof32(ldu({0}, a + 4)))', 'U(f16tof32(ldu({0}, a + 4) >> 16))']),
     'BUF_FMT_32_32_32_32_FLOAT': (None, ['{0}.Load(a)', '{0}.Load(a + 4)', '{0}.Load(a + 8)', '{0}.Load(a + 12)']),
-    'BUF_FMT_32_32_32_FLOAT': (None, ['{0}.Load(a)', '{0}.Load(a + 4)', '{0}.Load(a + 8)', 'U(1.0)']),
-    'BUF_FMT_32_32_FLOAT': (None, ['{0}.Load(a)', '{0}.Load(a + 4)', '0u', 'U(1.0)']),
-    'BUF_FMT_32_FLOAT': (None, ['{0}.Load(a)', '0u', '0u', 'U(1.0)'])}
+    'BUF_FMT_32_32_32_FLOAT': (None, ['{0}.Load(a)', '{0}.Load(a + 4)', '{0}.Load(a + 8)', 'U(1.0f)']),
+    'BUF_FMT_32_32_FLOAT': (None, ['{0}.Load(a)', '{0}.Load(a + 4)', '0u', 'U(1.0f)']),
+    'BUF_FMT_32_FLOAT': (None, ['{0}.Load(a)', '0u', '0u', 'U(1.0f)'])}
 
 
 # gfx10 buffer-descriptor FORMAT field (word 3, bits 12..18) for each FETCH_FORMATS entry: the same unified
@@ -948,6 +948,19 @@ def names_one_value(sym):
     if sym[0] == 'ptr' and len(sym) == 3 and sym[1][0] == 'table':
         return isinstance(sym[2], int)
     return sym[0] in ('const', 'ud', 'execcopy') or (sym[0] in ('ptr', 'ptrhi') and len(sym) == 2)
+
+
+def raw_conversion_word(sym):
+    """True for a loaded descriptor word after one step of the structured-to-raw conversion (raw_descriptor_alu): the
+    stride cleared, the byte count, or OOB_SELECT set to 3. The tag names what was applied to a word names_one_value
+    accepts, so a join where every path brings the same symbol keeps it. Two byte counts share a tag (stride, or stride
+    clamped to at least 1; they differ for a stride of 0), but no consumer reads the count: compute and vertex raw loads
+    and stores are unbounded, and a numeric read of a descriptor word is refused. Only compute joins use this; a spill
+    of a modified word stays refused."""
+    if not sym or sym[0] != 'desc':
+        return False
+    loaded = 5 if len(sym) > 4 and isinstance(sym[4], int) else 4
+    return len(sym) > loaded and sym[loaded] in ('stride0', 'byte_count', 'oob3') and names_one_value(sym[:loaded])
 
 
 def descriptor_select(sym):
@@ -1748,9 +1761,15 @@ VCC_KEYS = {'vcc', 'vcc_hi'}
 
 
 MESH_LOOP_REFUSAL = 'slot 57 mesh: a loop outside the group-memory exchanges is not covered'
+MESH_EXECZ_EFFECTS = 'slot 57 mesh: s_cbranch_execz skips code with effects outside active lanes'
 SCALAR_LOADS = ('s_buffer_load_dword', 's_buffer_load_dwordx2', 's_buffer_load_dwordx4',
                 's_buffer_load_dwordx8', 's_buffer_load_dwordx16', 's_load_dword', 's_load_dwordx2',
                 's_load_dwordx4', 's_load_dwordx8', 's_load_dwordx16')
+
+
+def mesh_execz_refusal(stage, branch, target, instruction):
+    return Unsupported('%s (proof stage %s, branch offset 0x%x, target offset 0x%x, instruction offset 0x%x)'
+                       % (MESH_EXECZ_EFFECTS, stage, branch, target, instruction))
 
 
 def mesh_wave_block_scalar(name, asm):
@@ -2045,8 +2064,7 @@ def mesh_skeleton(ins, vcc_branches, wave_limits, wave_loads):
         raise Unsupported(exchange_branch_refusal)
     first_post_count_branch = next((i for i in edges if i >= b_end), None)
     shift_branch = None
-    load_compares = {}  # compare index -> thread VGPR of each accepted pre-exchange wave block
-    execz_effects = 'slot 57 mesh: s_cbranch_execz skips code with effects outside active lanes'
+    load_compares = {}  # compare index -> (thread VGPR, branch index, target index)
 
     def live_at_join(reg, join):
         pending, seen = [join], set()
@@ -2100,11 +2118,12 @@ def mesh_skeleton(ins, vcc_branches, wave_limits, wave_loads):
                     # The lowering runs them for all lanes of such a wave, so they may only read and write SGPRs,
                     # SCC and a VCC that is dead at the join: no EXEC, M0, branch, barrier, message, store or atomic.
                     # A per-lane v_cmp into VCC is allowed under the same dead-at-join rule.
-                    written, masks = set(), set()
+                    written, mask_writers = set(), {}
                     for i in scalar:
                         reads, must, may = scalar_effects(*ins[i][2:])
                         written |= {reg for reg in must | may if re.fullmatch(r's\d+', reg)}
-                        masks |= ((must | may) & VCC_KEYS) | (must & {'scc'})  # every s_ op may-writes SCC
+                        for reg in ((must | may) & VCC_KEYS) | (must & {'scc'}):  # every s_ op may-writes SCC
+                            mask_writers.setdefault(reg, i)
                     live = sorted((reg for reg in written if live_at_join(reg, target)), key=lambda r: int(r[1:]))
                     # EXEC is full at the compare when a reset precedes it with no EXEC or VCC use and no branch
                     # target in between.
@@ -2117,13 +2136,27 @@ def mesh_skeleton(ins, vcc_branches, wave_limits, wave_loads):
                     # land between the compare and the execz branch, and the block itself is straight-line code.
                     entries = [s for s, d in edges.items() if (reset < d <= compare and not reset <= s < d)
                                or compare < d <= source]
-                    if (compare <= a_end or ins[reset][3] != 's_mov_b64 exec, -1' or not match or entries
-                            or targets.intersection(range(source + 1, target))
-                            or any(s in edges for s in range(source + 1, target))
-                            or any(live_at_join(reg, target) for reg in masks)
-                            or any(not mesh_wave_block_scalar(*ins[i][2:]) for i in scalar)):
-                        raise Unsupported(exchange_branch_refusal if target == count_at else execz_effects)
-                    load_compares[compare] = int(match[2])
+                    stage = 'reaching EXEC or thread-index'
+                    if compare <= a_end:
+                        failed = compare
+                    elif ins[reset][3] != 's_mov_b64 exec, -1':
+                        failed = reset
+                    elif not match:
+                        failed = compare
+                    elif entries:
+                        failed = entries[0]
+                    else:
+                        stage = 'region effects'
+                        failed = next((i for i in range(source + 1, target) if i in targets or i in edges), None)
+                        if failed is None:
+                            failed = next((i for reg, i in mask_writers.items() if live_at_join(reg, target)), None)
+                        if failed is None:
+                            failed = next((i for i in scalar if not mesh_wave_block_scalar(*ins[i][2:])), None)
+                    if failed is not None:
+                        if target == count_at:
+                            raise Unsupported(exchange_branch_refusal)
+                        raise mesh_execz_refusal(stage, ins[source][0], ins[target][0], ins[failed][0])
+                    load_compares[compare] = (int(match[2]), source, target)
                     wave_loads[ins[source][0]] = (ins[compare][0], match[1],
                                                   tuple(ins[i][0] for i in loads), tuple(live))
                     continue
@@ -2138,7 +2171,7 @@ def mesh_skeleton(ins, vcc_branches, wave_limits, wave_loads):
                             and all(no_effect(k) for k in range(target, edges[i])))
                         or lane_only(i) or (source == count_entry_branch and dead_count_entry_scalar(i))
                         or dead_block_scalar(i, target)):
-                    raise Unsupported(execz_effects)
+                    raise mesh_execz_refusal('region effects', ins[source][0], ins[target][0], ins[i][0])
         elif any(ins[i][2] == 'exp' for i in range(source + 1, target)):
             raise Unsupported('slot 57 mesh: a branch bypasses an export')
 
@@ -2258,7 +2291,8 @@ def mesh_skeleton(ins, vcc_branches, wave_limits, wave_loads):
         if base_name == 'v_readfirstlane_b32':
             if (not a_end <= index < count_at or asm != 'v_readfirstlane_b32 %s, v5' % ops[0]
                     or mask is not None or 5 not in stale):
-                raise Unsupported('slot 57 mesh: v_readfirstlane_b32 outside the group-index read is not covered')
+                raise Unsupported('slot 57 mesh: v_readfirstlane_b32 outside the group-index read is not covered '
+                                  '(proof stage group-index read, instruction offset 0x%x)' % off)
             keep = (off, size, 'x2w_mesh_group', 'x2w_mesh_group ' + ops[0])
             ops = ops[:1]
         writes_s = set()
@@ -2309,8 +2343,9 @@ def mesh_skeleton(ins, vcc_branches, wave_limits, wave_loads):
                 raise Unsupported(exchange_branch_refusal)
             mask = 'count_entry'
         elif index in load_compares:
-            if mask is not None or thread != load_compares[index] or thread in stale:
-                raise Unsupported(execz_effects)
+            required_thread, source, target = load_compares[index]
+            if mask is not None or thread != required_thread or thread in stale:
+                raise mesh_execz_refusal('reaching EXEC or thread-index', ins[source][0], ins[target][0], off)
             mask = 'wave_load'
         elif base_name.startswith('v_cmpx'):
             count = {env['verts']: 'verts', env['prims']: 'prims'}.get(ops[0] if ops else None)
@@ -2755,9 +2790,9 @@ class Stage:
         if absolute:
             tok = tok[1:-1]
         if tok in FLOATS:
-            text = repr(FLOATS[tok])
+            text = repr(FLOATS[tok]) + 'f'
         elif tok == '-0':
-            text = '0.0'
+            text = '0.0f'
         else:
             text = 'F(%s)' % self.u(tok)
         if absolute:
@@ -2992,7 +3027,7 @@ class Stage:
                 raise Unsupported('modifier %s' % m)
         if scale != 1.0:
             factor = ('%d.0' % int(scale)) if scale == int(scale) else ('%g' % scale)
-            expr = '(%s) * %s' % (expr, factor)
+            expr = '(%s) * %sf' % (expr, factor)
         if clamp:
             expr = 'saturate(%s)' % expr
         return expr
@@ -3962,9 +3997,8 @@ class Stage:
         vcc_branches = getattr(self, 'mesh_vcc_branches', {})
         wave_limits = getattr(self, 'mesh_wave_limits', {})
         wave_loads = getattr(self, 'mesh_wave_loads', {})
-        wave_load_compares = {compare: bound for compare, bound, _, _ in wave_loads.values()}
-        wave_load_sites = {load for _, _, loads, _ in wave_loads.values() for load in loads}
-        execz_effects = 'slot 57 mesh: s_cbranch_execz skips code with effects outside active lanes'
+        wave_load_compares = {compare: (branch, bound) for branch, (compare, bound, _, _) in wave_loads.items()}
+        wave_load_sites = {load: branch for branch, (_, _, loads, _) in wave_loads.items() for load in loads}
         vcc_compares = set().union(*vcc_branches.values())
         try:
             self.calculated_pc = calculated_pc_proof(self.ins, getattr(self, 'kind', None))
@@ -3988,6 +4022,7 @@ class Stage:
                 target = int(parse(asm)[1][0].split('_')[1], 16)
                 targets.add(target)
                 branches.append((off, target))
+        wave_load_targets = {pc: target for pc, target in branches if pc in wave_loads}
         if getattr(self, 'kind', None) == 'cs':
             self.address_carry_pairs = adjacent_address_carries(self.ins, targets)
         # Forward edges reach each block in disassembly order. A back edge could
@@ -4037,6 +4072,7 @@ class Stage:
                     lo, hi = bounds[block]
                     self.loads_after_exec_write.update(pc for pc, _, name, _ in self.ins[lo:hi] if name in all_uniform_loads)
                     pending.extend(succ[block])
+        self.exec_nonempty_loads = self.nonempty_exec_loads() if getattr(self, 'kind', None) == 'cs' else set()
         self.spill_reach = self.spill_reaching(self.spill_cfg)
         init_sym = dict(self.sym)
         init_exec_known = getattr(self, 'exec_known', True)
@@ -4219,7 +4255,9 @@ class Stage:
                         if any(reg not in w for _, w in arriving) and any(p and not run_time_symbol(p) for p in paths):
                             self.sym[reg] = ('joined at a branch target',)
                             continue
-                        if force is None and paths and names_one_value(paths[0]) and all(p == paths[0] for p in paths):
+                        if (force is None and paths and all(p == paths[0] for p in paths) and (
+                                names_one_value(paths[0]) or getattr(self, 'kind', None) == 'cs'
+                                and raw_conversion_word(paths[0]))):
                             self.sym[reg] = kept[off][reg] = paths[0]
                             continue
                         if force == 'refuse' or any(p and not run_time_symbol(p) for p in paths):
@@ -4308,16 +4346,17 @@ class Stage:
                         raise Unsupported(refused[off])
                     base = re.sub(r'_e(32|64)$', '', name)
                     if off in wave_load_compares:
-                        bound = wave_load_compares[off]
+                        branch, bound = wave_load_compares[off]
                         if not self.uniform_source(bound) or int(bound[1:]) not in self.defined_uniform_s:
-                            raise Unsupported(execz_effects)
+                            raise mesh_execz_refusal('uniform bound', branch, wave_load_targets[branch], off)
                         # Capture the bound at the compare, before any intervening SGPR write.
                         self.emit('wave_any = (tid & ~63u) < %s;' % self.u(bound))
                     if off in wave_load_sites:
                         offset = smem_offset(parse(asm)[1][2])
                         if not self.uniform_source(offset) or (
                                 re.fullmatch(r's\d+', offset) and int(offset[1:]) not in self.defined_uniform_s):
-                            raise Unsupported(execz_effects)
+                            branch = wave_load_sites[off]
+                            raise mesh_execz_refusal('load offset', branch, wave_load_targets[branch], off)
                     if off in vcc_compares and all(
                         not mesh_vregs([tok]) and self.uniform_source(tok)
                         for tok in parse(asm)[1][1:]
@@ -4330,7 +4369,7 @@ class Stage:
                             # join reads, so each must be wave-uniform and defined before the block.
                             for dst in wave_loads[off][3]:
                                 if not self.uniform_source(dst) or int(dst[1:]) not in self.defined_uniform_s:
-                                    raise Unsupported(execz_effects)
+                                    raise mesh_execz_refusal('live scalar incoming value', off, wave_load_targets[off], off)
                                 self.u(dst)  # declare the variable; refuses a symbol with no run-time value
                         cond_uniform = ((cond in ('scc0', 'scc1') and self.scc_uniform)
                                         or off in wave_limits or off in wave_loads)
@@ -4511,6 +4550,51 @@ class Stage:
 
     def tracks_uniformity(self):
         return all(hasattr(self, name) for name in ('uniform_v', 'varying_s', 'scc_uniform'))
+
+    def nonempty_exec_loads(self):
+        """Offsets of the uniform buffer loads that run with a nonempty wave EXEC on every path, over the block graph.
+
+        A dispatched wave starts with at least one lane, and only the entry mask (exec_known) is taken as that start.
+        The fallthrough of s_cbranch_execz and the taken edge of s_cbranch_execnz have a nonempty EXEC (RDNA 2 ISA,
+        SOPP: the branch tests the whole mask). Any instruction that can write EXEC ends the proof, and a join keeps
+        it only when every edge in has it. A branch whose target is not resolved proves nothing in the program."""
+        if not getattr(self, 'exec_known', True):
+            return set()
+        bounds, block_of, _, _ = self.spill_cfg
+        ins, index = self.ins, {off: i for i, (off, *_) in enumerate(self.ins)}
+        calculated = getattr(self, 'calculated_pc', {})
+        edges = [[] for _ in bounds]  # block -> [(successor, None to pass the state on, or the edge's own value)]
+        for b, (lo, hi) in enumerate(bounds):
+            off, _, name, asm = ins[hi - 1]
+            if name.startswith('s_cbranch') or name in ('s_branch', 's_setpc_b64'):
+                target = calculated.get(off) if name == 's_setpc_b64' else int(parse(asm)[1][0].split('_')[1], 16)
+                if target not in index:
+                    return set()
+                taken = {'s_cbranch_execz': False, 's_cbranch_execnz': True}.get(name)
+                edges[b].append((block_of[index[target]], taken))
+            if name not in ('s_branch', 's_setpc_b64', 's_endpgm') and hi < len(ins):
+                edges[b].append((block_of[hi], {'s_cbranch_execz': True, 's_cbranch_execnz': False}.get(name)))
+
+        def through(b, state, upto=None):
+            lo, hi = bounds[b]
+            for _, _, name, asm in ins[lo:hi if upto is None else upto]:
+                if writes_exec(name, parse(asm)[1]):
+                    state = False
+            return state
+
+        has_pred = {s for out in edges for s, _ in out}
+        state_in = [b == 0 or b in has_pred for b in range(len(bounds))]  # a block nothing reaches proves nothing
+        changed = True
+        while changed:
+            new = [True] * len(bounds)
+            for b in range(len(bounds)):
+                out = through(b, state_in[b])
+                for s, value in edges[b]:
+                    new[s] = new[s] and (out if value is None else value)
+            new = [n and has for n, has in zip(new, state_in)]  # must-analysis: only ever drops to False
+            changed, state_in = new != state_in, new
+        return {ins[i][0] for b, (lo, hi) in enumerate(bounds) for i in range(lo, hi)
+                if ins[i][2] in UNIFORM_LOADS and through(b, state_in[b], i)}
 
     def vgpr_writer(self, reg, before, after=-1):
         """Index of the last instruction in self.ins[after + 1:before] that may write VGPR reg (the first operand,
@@ -4845,8 +4929,12 @@ class Stage:
         # cannot reproduce it. Require the entry mask until the path proves a nonempty wave.
         vaddr = reg_range(ops[1]) if load_form and ops[1] != 'off' else None
         exprs = getattr(self, 'uniform_expr', None)
+        # Under a narrowed EXEC that every path proves nonempty (exec_nonempty_loads), a lane the address definition
+        # skipped holds an older copy, so the reload needs the address's recomputable expression.
         recomputed = (load_form and getattr(self, 'past_entry', False) and exprs is not None
-                      and getattr(self, 'exec_known', False) and self.pc not in self.loads_after_exec_write)
+                      and (getattr(self, 'exec_known', False) and self.pc not in self.loads_after_exec_write
+                           or self.pc in getattr(self, 'exec_nonempty_loads', ()) and
+                           (vaddr is None or vaddr[1] in exprs)))
         loaded_regs = ()
         if loaded or recomputed:
             candidate = reg_range(ops[0])
@@ -5613,9 +5701,9 @@ class Stage:
         if absolute:
             tok = tok[1:-1]
         if tok in FLOATS:
-            text = repr(struct.unpack('<e', struct.pack('<e', FLOATS[tok]))[0])  # inline constants are binary16 here
+            text = repr(struct.unpack('<e', struct.pack('<e', FLOATS[tok]))[0]) + 'f'  # inline constants are binary16 here
         elif tok == '-0':
-            text = '0.0'
+            text = '0.0f'
         else:
             text = 'f16tof32(%s & 0xffffu)' % self.u(tok)
         if absolute:
@@ -7204,7 +7292,6 @@ class Stage:
         dst = reg_range(ops[0])
         if not dst or dst[0] != 's' or dst[2] - dst[1] + 1 != count or dst[2] > 105:
             raise Unsupported('s_buffer_load destination %s for %d dwords' % (ops[0], count))
-        buf = self.pipe.resource(self.descriptor(ops[1]), 'buf')
         token = smem_offset(ops[2])
         is_lit = bool(re.fullmatch(r'-?(?:0[xX][0-9a-fA-F]+|\d+)', token))
         if is_lit:
@@ -7222,6 +7309,10 @@ class Stage:
             if sreg and offset == ('s%d' % sreg[1]) and dst[1] <= sreg[1] < dst[2]:
                 self.emit('a = %s;' % offset)
                 offset = 'a'
+        # A literal offset is a lower bound the descriptor must expose. With a runtime
+        # soffset only the transfer width is known, as in the native path.
+        buf = self.resource_bytes(self.descriptor(ops[1]), 'buf',
+                                       4 * count + (val if is_lit else 0))
         # A word read from an unmodified table buffer at a literal offset or at a root constant word times a literal
         # plus a literal is the same for the whole dispatch: heap_record names it by (table parameter, table byte,
         # root constant parameter and word or None, scale, byte offset). Any other buffer word is only marked.
@@ -7256,7 +7347,15 @@ class Stage:
     def op_s_buffer_load_dwordx16(self, ops, mods):
         self.op_s_buffer_load_dword(ops, mods, 16)
 
-    def buffer_address(self, ops, mods, *, is_formatted=False):
+    def resource_bytes(self, key, kind, span):
+        """Bind a buffer and record the lowest accessed byte span for the mesh manifest."""
+        name = self.pipe.resource(key, kind)
+        r = getattr(self.pipe, 'resources', {}).get(key)
+        if isinstance(r, dict):
+            r['bytes'] = max(r.get('bytes', 0), span)
+        return name
+
+    def buffer_address(self, ops, mods, *, is_formatted=False, span=0):
         # MUBUF and MTBUF share the same address calculation: optional index * stride (idxen),
         # optional byte VGPR offset (offen), scalar byte offset (soffset) and 12-bit immediate
         # offset. Cache-policy flags (glc, slc, dlc) do not change the loaded bytes; lds, tfe
@@ -7314,6 +7413,11 @@ class Stage:
         if soffset is not None:
             terms.append(soffset)
         terms.append('%d' % offset)
+        # The lowest address this load can name is the immediate offset; the descriptor
+        # must expose at least that many bytes plus the transfer width.
+        r = getattr(self.pipe, 'resources', {}).get(key)
+        if isinstance(r, dict):
+            r['bytes'] = max(r.get('bytes', 0), max(offset, 0) + span)
         return buf, ' + '.join(terms)
 
     def op_buffer_load_dword(self, ops, mods, count=1):
@@ -7323,7 +7427,7 @@ class Stage:
         if not ops:
             raise Unsupported('buffer load with 0 operands, expected 4')
         dst = reg_range(ops[0])
-        buf, address = self.buffer_address(ops, mods)
+        buf, address = self.buffer_address(ops, mods, span=4 * count)
         self.emit('a = %s;' % address)
         for i in range(count):
             self.set_v(dst[1] + i, '%s.Load(a + %d)' % (buf, 4 * i))
@@ -7391,7 +7495,7 @@ class Stage:
         total_off = base_off + offset
         if total_off > 0xffffffff or total_off < -0xffffffff:
             raise Unsupported('global load byte offset %#x' % total_off)
-        buf = self.pipe.resource((p[1], None), 'buf')
+        buf = self.resource_bytes((p[1], None), 'buf', max(total_off, 0) + 4)
         # Guard the signed 64-bit view-relative byte offset (zext(vaddr) + base_off + sext(offset)) against
         # [0, 0xffffffff] before converting to a 32-bit ByteAddressBuffer offset so overflow above 4 GiB or
         # underflow below base cannot wrap into an in-bounds word of a bounded root view.
@@ -7710,7 +7814,8 @@ class Stage:
         dst = reg_range(ops[0])
         formats = [m for m in mods if m.startswith('format:')]
         fmt = formats[0][8:-1] if formats else 'BUF_FMT_8_UNORM'  # the disassembler omits the default format
-        buf, address = self.buffer_address(ops, [m for m in mods if not m.startswith('format:')])
+        buf, address = self.buffer_address(ops, [m for m in mods if not m.startswith('format:')],
+                                           span=4 * count)
         self.emit('a = %s;' % address)
         self.load_format(fmt, buf, dst[1], count)
 
@@ -7755,8 +7860,8 @@ class Stage:
             regs.update((106, 107))
         return regs
 
-    def formatted_pointer_reaches(self, pointer, before):
-        """Refuse a write to the original root pointer on any predecessor path of this read."""
+    def prepare_descriptor_flow(self):
+        """Build the instruction predecessors and scalar writes for descriptor proofs."""
         if not hasattr(self, 'descriptor_predecessors'):
             by_offset = {off: i for i, (off, *_rest) in enumerate(self.ins)}
             self.descriptor_predecessors = [[] for _ in self.ins]
@@ -7773,6 +7878,10 @@ class Stage:
                     target = by_offset.get(int(args[0].split('_')[1], 16))
                     if target is not None:
                         self.descriptor_predecessors[target].append(index)
+
+    def formatted_pointer_reaches(self, pointer, before):
+        """Refuse a write to the original root pointer on any predecessor path of this read."""
+        self.prepare_descriptor_flow()
         seen = set()
         pending = list(self.descriptor_predecessors[before])
         while pending:
@@ -7785,31 +7894,35 @@ class Stage:
             pending.extend(self.descriptor_predecessors[earlier])
         return True
 
-    def formatted_pointer_copy(self, pointer, before):
-        """(source register, instruction index) of the one s_mov_b32 that is the last write to this pointer on
-        every path from the entry to this read, or None.
+    def descriptor_last_writers(self, regs, before):
+        """Find the last write to any of regs on each incoming path, stopping at disagreement.
 
-        One writer found walking back, with no path that reaches the entry without a write, means that the copy is
-        on every path to the read and that no path from the copy to the read writes the pointer again."""
-        self.formatted_pointer_reaches(pointer, before)  # builds the predecessor tables
-        writers, seen, expand = set(), set(), [before]
-        while expand:
+        None marks a path carrying the entry value. At instruction zero, back edges can also supply writes.
+        """
+        self.prepare_descriptor_flow()
+        writers, seen, expand = set(), {before}, [before]
+        while expand and len(writers) < 2:
             at = expand.pop()
             if at == 0 or not self.descriptor_predecessors[at]:
-                return None  # the entry value of the register reaches the read
+                writers.add(None)
             for earlier in self.descriptor_predecessors[at]:
-                if earlier in seen:
-                    continue
-                seen.add(earlier)
                 _, _, name, asm = self.ins[earlier]
                 wrote = self.descriptor_writes_by_instruction[earlier] | scalar_destinations(name, asm)
-                if pointer in wrote or 'any' in wrote:
+                if 'any' in wrote or not regs.isdisjoint(wrote):
                     writers.add(earlier)
-                else:
+                elif earlier not in seen:
+                    seen.add(earlier)
                     expand.append(earlier)
+        return writers
+
+    def formatted_pointer_copy(self, pointer, before):
+        """(source register, instruction index) when every path brings the same s_mov_b32 of the pointer."""
+        writers = self.descriptor_last_writers({pointer}, before)
         if len(writers) != 1:
             return None
         index, = writers
+        if index is None:
+            return None
         _, _, name, asm = self.ins[index]
         _, args, _ = parse(asm)
         source = reg_range(args[1]) if name == 's_mov_b32' and len(args) == 2 else None
@@ -7871,11 +7984,47 @@ class Stage:
                 read = start + previous
                 break
             else:
-                copy = getattr(self, 'kind', None) == 'cs' and self.formatted_pointer_copy(pointer, read)
+                copy = self.formatted_pointer_copy(pointer, read)
                 if copy:
                     pointer, read = copy
             return self.entry_table_pointers.get(pointer) == first[1] and self.formatted_pointer_reaches(pointer, read)
         return False
+
+    def formatted_descriptor_from_predecessor(self, reg, first):
+        """Prove one literal table load supplies the unchanged V# on every path to this use."""
+        writers = self.descriptor_last_writers(set(range(reg[1], reg[2] + 1)), self.descriptor_instruction_index)
+        if len(writers) != 1 or None in writers:
+            return False
+        read, = writers
+        if read >= self.descriptor_block_first:
+            return False  # the local-load proof already handled this block
+        _, _, name, asm = self.ins[read]
+        _, args, mods = parse(asm)
+        if not re.fullmatch(r's_load_dwordx(4|8|16)', name) or len(args) != 3:
+            return False
+        dst, base = map(reg_range, args[:2])
+        offset = _lit_u32(smem_offset(args[2]))
+        if (not dst or dst[0] != 's' or dst[1] + first[3] != reg[1] or dst[2] < reg[2]
+                or not base or base[0] != 's' or base[2] != base[1] + 1 or base[2] > 105
+                or offset is None or offset != first[2] or any(m not in ('glc', 'dlc') for m in mods)):
+            return False
+
+        # Match the bindable 32-bit table address, including the high word at the point of the scalar load.
+        high = self.descriptor_last_writers({base[2]}, read)
+        if len(high) != 1 or None in high:
+            return False
+        high_at, = high
+        _, _, high_name, high_asm = self.ins[high_at]
+        _, high_args, high_mods = parse(high_asm)
+        if high_name != 's_mov_b32' or high_args != ['s%d' % base[2], '0'] or high_mods:
+            return False
+
+        pointer, before = base[1], read
+        copy = self.formatted_pointer_copy(pointer, before)
+        if copy:
+            pointer, before = copy
+        return (self.entry_table_pointers.get(pointer) == first[1]
+                and self.descriptor_last_writers({pointer}, before) == {None})
 
     def mubuf_format(self, ops, mods, count):
         """buffer_load_format_x/xy/xyz/xyzw: FORMAT and DST_SEL come from word 3 of the descriptor, known at draw time.
@@ -7888,7 +8037,7 @@ class Stage:
         For compute, the caller must validate the native descriptor and reachable byte addresses, and bind the
         SRV and entry constants from that same descriptor snapshot.
         """
-        buf, address = self.buffer_address(ops, mods, is_formatted=True)
+        buf, address = self.buffer_address(ops, mods, is_formatted=True, span=4 * count)
         dst = reg_range(ops[0])
         if not dst or dst[0] != 'v' or dst[2] - dst[1] + 1 != count or dst[2] > 255:
             raise Unsupported('formatted buffer load destination %s for %d components' % (ops[0], count))
@@ -7901,11 +8050,12 @@ class Stage:
             raise Unsupported('formatted buffer load through a descriptor whose words were rewritten')
         if first[1][0] != 'table':
             raise Unsupported('formatted buffer load requires a hardware table descriptor')
-        if self.past_entry and not self.formatted_descriptor_from_block(r, first):
+        if (self.past_entry and not self.formatted_descriptor_from_block(r, first)
+                and not self.formatted_descriptor_from_predecessor(r, first)):
             raise Unsupported('formatted buffer load requires descriptor words proven in the entry block or a local table load')
         word3 = 'ud%d' % self.pipe.ud(('descword3', self.pipe.resources[self.descriptor(ops[2])]['index']))
         self.emit('a = %s;' % address)
-        self.emit('{ uint c0 = 0, c1 = 0, c2 = 0, c3 = 0, one = U(1.0);')
+        self.emit('{ uint c0 = 0, c1 = 0, c2 = 0, c3 = 0, one = U(1.0f);')
         self.emit('switch ((%s >> %d) & %du) {' % (word3, DESC_FORMAT_SHIFT, DESC_FORMAT_MASK))
         for fmt, code in sorted(DESC_FORMAT_CODES.items(), key=lambda kv: kv[1]):
             load, comps = FETCH_FORMATS[fmt]
@@ -10001,7 +10151,7 @@ class Stage:
                 raise Unsupported('op_sel on a binary32 fma_mix source %s' % tok)
             if tok == '-0':
                 # neg on inline 0 is -0.0 in either format; f() would print +0.0, which changes a -0 product.
-                return '(-0.0)'
+                return '(-0.0f)'
             if not is_half:
                 if tok.startswith('--') and tok[1:] in FLOATS:
                     # neg on a negative inline float prints as `--0.5`; `(--0.5)` is an HLSL decrement.
@@ -10019,7 +10169,7 @@ class Stage:
                 tok = tok[1:-1]
             r = reg_range(tok)
             if tok == '0':
-                text = '0.0'
+                text = '0.0f'
             elif re.fullmatch(r'0x[0-9a-fA-F]{1,8}', tok):
                 word = (int(tok, 16) >> (16 if is_hi else 0)) & 0xffff
                 text = 'f16tof32(0x%04xu)' % word
@@ -10090,8 +10240,10 @@ class Stage:
 
         Result low half = op(source i half op_sel[i], ...); high half = op(source i half op_sel_hi[i], ...). Absent
         modifiers mean op_sel [0,0,0] and op_sel_hi [1,1,1] (LLVM VOP3P defaults). Both lanes are written (no zeroing).
-        Add, mul and fma require plain VGPRs. Min and max also accept numeric SGPRs, 32-bit hex literals and inline 0,
-        and select a result by its encoding. All forms refuse neg_lo, neg_hi, clamp and other modifiers.
+        Every source accepts a single VGPR (v0..v255), a numeric SGPR (s0..s105, lane-mask SGPRs refused), a 32-bit
+        hex literal or inline 0; the destination stays a single VGPR (v0..v255). Forms with select_bits=True select a
+        result by its encoding; add, mul and fma convert each selected half through f16tof32/f16rn instead.
+        All forms refuse neg_lo, neg_hi, clamp and other modifiers.
         """
         if len(ops) != arity + 1:
             raise Unsupported('%s with %d operands, expected %d' % (base, len(ops), arity + 1))
@@ -10106,7 +10258,7 @@ class Stage:
             sel[key] = [int(b) for b in bits]
         for i, tok in enumerate(ops):
             r = reg_range(tok)
-            if select_bits and i:
+            if i:
                 if re.fullmatch(r'0x[0-9a-f]{1,8}|0', tok):
                     continue
                 if r and tok == '%s%d' % (r[0], r[1]) and r[1] <= (255 if r[0] == 'v' else 105):
@@ -10115,13 +10267,13 @@ class Stage:
                                   % (base, tok))
             if not r or r[0] != 'v' or r[1] != r[2] or tok != 'v%d' % r[1]:
                 raise Unsupported('%s operand %s is not a single VGPR' % (base, tok))
-            if select_bits and r[1] > 255:
+            if r[1] > 255:
                 raise Unsupported('%s destination %s is out of range' % (base, tok))
         lanes = []
         for picks in (sel['op_sel'], sel['op_sel_hi']):
             args = []
             for tok, hi, both in zip(ops[1:], picks, zip(sel['op_sel'], sel['op_sel_hi'])):
-                if select_bits and tok.startswith('s'):
+                if tok.startswith('s'):
                     self.reject_lane_mask_data(base, tok)
                     word = self.S(int(tok[1:]))
                 else:
@@ -11343,10 +11495,10 @@ VEC_F = {
     'v_mad_legacy_f32': (3, 'mad32({0}, {1}, {2}, true)'),
     'v_fmamk_f32': (3, '{0} * {1} + {2}'), 'v_fmaak_f32': (3, '{0} * {1} + {2}'),
     'v_madmk_f32': (3, 'mad32({0}, {1}, {2}, false)'), 'v_madak_f32': (3, 'mad32({0}, {1}, {2}, false)'),
-    'v_rcp_f32': (1, '1.0 / {0}'), 'v_rcp_iflag_f32': (1, '1.0 / {0}'), 'v_rsq_f32': (1, 'rsqrt({0})'), 'v_sqrt_f32': (1, 'sqrt({0})'),
+    'v_rcp_f32': (1, '1.0f / {0}'), 'v_rcp_iflag_f32': (1, '1.0f / {0}'), 'v_rsq_f32': (1, 'rsqrt({0})'), 'v_sqrt_f32': (1, 'sqrt({0})'),
     'v_exp_f32': (1, 'exp2({0})'), 'v_log_f32': (1, 'log2({0})'), 'v_floor_f32': (1, 'floor({0})'), 'v_ceil_f32': (1, 'ceil({0})'),
     'v_trunc_f32': (1, 'trunc({0})'), 'v_fract_f32': (1, 'fract32({0})'), 'v_rndne_f32': (1, 'round({0})'),
-    'v_sin_f32': (1, 'sin({0} * 6.283185307)'), 'v_cos_f32': (1, 'cos({0} * 6.283185307)'),
+    'v_sin_f32': (1, 'sin({0} * 6.283185307f)'), 'v_cos_f32': (1, 'cos({0} * 6.283185307f)'),
     'v_med3_f32': (3, 'med3_32({0}, {1}, {2})'),
     'v_min3_f32': (3, 'minmax_zero32({0}, minmax_zero32({1}, {2}, false), false)'),
     'v_max3_f32': (3, 'minmax_zero32({0}, minmax_zero32({1}, {2}, true), true)'),
@@ -11375,7 +11527,7 @@ VEC_U_TO_F = {
     'v_cvt_f32_ubyte0': (1, 'float({0} & 255)'), 'v_cvt_f32_ubyte1': (1, 'float(({0} >> 8) & 255)'),
     'v_cvt_f32_ubyte2': (1, 'float(({0} >> 16) & 255)'), 'v_cvt_f32_ubyte3': (1, 'float({0} >> 24)'),
     'v_cvt_f32_f16': (1, 'f16tof32({0})'),
-    'v_cvt_off_f32_i4': (1, '(float(int({0} << 28) >> 28) * 0.0625)'),
+    'v_cvt_off_f32_i4': (1, '(float(int({0} << 28) >> 28) * 0.0625f)'),
 }
 # operands are uints; the result is a uint expression
 VEC_U = {
@@ -11390,7 +11542,7 @@ VEC_U = {
     'v_min3_i32': (3, 'uint(min(min(int({0}), int({1})), int({2})))'),
     'v_max3_i32': (3, 'uint(max(max(int({0}), int({1})), int({2})))'),
     'v_med3_i32': (3, 'uint(max(min(int({0}), int({1})), min(max(int({0}), int({1})), int({2}))))'),
-    'v_cvt_u32_f32': (1, 'uint(max(F({0}), 0.0))'),
+    'v_cvt_u32_f32': (1, 'uint(max(F({0}), 0.0f))'),
     'v_cvt_f16_f32': (1, 'f32tof16(F({0}))'),
     'v_bfe_u32': (3, '({0} >> ({1} & 31)) & ((1u << ({2} & 31)) - 1)'), 'v_mad_u32_u24': (3, '({0} & 0xffffffu) * ({1} & 0xffffffu) + {2}'),
     'v_mad_i32_i24': (3, 'asuint(asint({0} << 8) >> 8) * asuint(asint({1} << 8) >> 8) + {2}'),
@@ -12031,7 +12183,9 @@ class Pipeline:
                  refusals=None, decoded=None, ps_attr_map=None, srv_formats=()):
         self._init_pixel_context(root_blob, sampler_heap, rtv_formats, ps_hw_inputs, vs_fetch,
                                  ps_attr_map, srv_formats)
-        self.rect = self.ud(('rect',))
+        # Only the vertex wrapper consumes the rectangle-list selector. Mesh pipelines have no such
+        # wrapper, and keeping the word first shifted their root constants by one in the published HLSL.
+        self.rect = self.ud(('rect',)) if self.vertex_kind == 'vs' else 0
         if refusals is None:
             self.vs = Stage(self, self.vertex_kind, vs_code)
             self.ps = Stage(self, 'ps', ps_code) if ps_code is not None else None
@@ -12094,7 +12248,7 @@ class Pipeline:
             return 'rh[NonUniformResourceIndex(%s)]' % expr
         if key in self.stored_images():
             raise Unsupported('resource %s is both read and stored to' % (key,))
-        r = self.resources.setdefault(key, dict(index=len(self.resources), kind=kind))
+        r = self.resources.setdefault(key, dict(index=len(self.resources), kind=kind, bytes=0))
         if r['kind'] != kind:
             raise Unsupported('resource %s used as %s and %s' % (key, r['kind'], kind))
         return 'r%d' % r['index']
@@ -12134,7 +12288,7 @@ class Pipeline:
     def common(self):
         import pixel_aot
         out = ['#define F(x) asfloat(x)', '#define U(x) asuint(x)', FLOAT_MINMAX,
-               'float mul_legacy(float a, float b) { return (a == 0.0 || b == 0.0) ? 0.0 : a * b; }',
+               'float mul_legacy(float a, float b) { return (a == 0.0f || b == 0.0f) ? 0.0f : a * b; }',
                # Match pixel_aot: round the product before adding and flush denormals to signed zero.
                'float ftz32(float value) {',
                '    uint bits = asuint(value);',
@@ -12930,17 +13084,50 @@ class MeshPixelStage(Pipeline):
 class MeshPipeline(Pipeline):
     """A slot 57 mesh pipeline with an optional pixel stage. The mesh stage is self.vs."""
     vertex_kind = 'ms'
+    def mesh_linear_params(self):
+        # Plain f16 exports use separate fields; compressed f16 reads use paramN.
+        return {a for a, how in self.ps.attrs.items()
+                if 'linear' in how or ('f16' in how and a in self.vs.compr_params)} if self.ps else set()
+
+    def interface(self, for_pixel):
+        linear = self.mesh_linear_params()
+        return [line for line in super().interface(for_pixel)
+                if not (match := re.match(r'    float4 param(\d+) :', line)) or int(match[1]) in linear]
+
+    def mesh_param_line(self, line):
+        # Drop writes to unread parameters but keep the EXEC guard and mesh_vertex assignment.
+        linear = self.mesh_linear_params()
+        return re.sub(r' o\.param(\d+) = [^;]*;',
+                      lambda m: m[0] if int(m[1]) in linear else '', line)
+
+    def manifest(self):
+        # Version 4 is the slot 57 mesh manifest: every buffer SRV line carries the number of
+        # bytes the translated stage can access, so the runtime can refuse a view that is too short.
+        lines = super().manifest().splitlines()
+        if not lines or not lines[0].startswith('x2w-manifest '):
+            raise Unsupported('slot 57 mesh manifest header is missing')
+        lines[0] = 'x2w-manifest 4'
+        lines.insert(1, 'stage ms')
+        by_index = {r['index']: r for r in self.resources.values()}
+        for i, line in enumerate(lines):
+            fields = line.split()
+            if len(fields) < 3 or fields[0] != 'srv' or fields[2] != 'buf':
+                continue
+            r = by_index.get(int(fields[1]))
+            if r is None:
+                raise Unsupported('slot 57 mesh manifest names an unknown buffer')
+            if not r.get('bytes'):
+                raise Unsupported('slot 57 mesh buffer %d has no accessed byte span' % r['index'])
+            lines[i] = line + ' bytes %d' % r['bytes']
+        return '\n'.join(lines) + '\n'
 
     def hlsl_ms(self):
         s = self.vs
-        lines = [re.sub(r' o\.fparam(\d+) = [^;]*;', lambda m: m[0] if int(m[1]) in self.flat else '',
-                        re.sub(r' o\.hparam(\d+)_(?:lo|hi) = [^;]*;',
-                               lambda m: m[0] if int(m[1]) in self.f16_plain else '', line))
+        lines = [self.mesh_param_line(
+                     re.sub(r' o\.fparam(\d+) = [^;]*;', lambda m: m[0] if int(m[1]) in self.flat else '',
+                            re.sub(r' o\.hparam(\d+)_(?:lo|hi) = [^;]*;',
+                                   lambda m: m[0] if int(m[1]) in self.f16_plain else '', line)))
                  for line in s.body()]
-        if self.ps is None:
-            # Nothing reads a parameter without a pixel stage: drop its writes but keep the rest of the export
-            # line (its exec guard and mesh_vertex = true), as for unread fparam/hparam fields above.
-            lines = [re.sub(r' o\.param\d+ = [^;]*;', '', line) for line in lines]
         return '\n'.join(
             self.common() + ['struct VSOut {'] + self.interface(False) + [
                 '};', 'groupshared uint lds[2];', '[numthreads(%d, 1, 1)]' % MESH_THREADS, '[outputtopology("triangle")]',
@@ -13429,7 +13616,7 @@ def read_slot57_entry(path):
 
 
 def mesh57_key(ms, ps, root):
-    value = fnv(b'x2w-startup-mesh-57-3')
+    value = fnv(b'x2w-startup-mesh-57-4')
     for part in (ms, ps, root):
         value = fnv(part, fnv(struct.pack('<Q', len(part)), value))
     return value
@@ -13466,7 +13653,7 @@ def translate_mesh57(out_dir, key):
     """Translate a fixed-descriptor mesh request of the accepted shape (mesh_skeleton), or raise Unsupported.
 
     Writes <key>.ms57.hlsl and the compiled .ms57.cso, their .ps57 counterparts if present, and <key>.ms57.txt (last).
-    No runtime path loads these names yet."""
+    The native runtime reads the version 4 manifest and, for the one R1 group-index refusal, the published pair."""
     source = os.path.join(out_dir, 'req_%016x' % key)
     ms, ps, root = (open(source + ext, 'rb').read() for ext in ('.m57', '.ps57', '.root'))
     if mesh57_key(ms, ps, root) != key:
@@ -13531,8 +13718,9 @@ def translate_request(out_dir, key):
         try:
             return translate_mesh57(out_dir, key)
         except (Unsupported, OSError, UnicodeError, struct.error) as reason:
-            open(os.path.join(out_dir, '%016x.fail' % key), 'w').write(str(reason) + '\n')
-            return 'unsupported: %s' % reason
+            message = str(reason)
+            open(os.path.join(out_dir, '%016x.fail' % key), 'w').write(message + '\n')
+            return 'unsupported: ' + message
     try:
         try:
             _, base, _, description = request_source(out_dir, key)
@@ -14081,6 +14269,20 @@ def pending_keys(out_dir, skip_failed, completed=None, watch_since_ns=None, atte
         fail_name = base_name + '.fail'
         fail_entry = files.get(fail_name)
         recheck = lost and (manifest_entry is not None)
+
+        # A watch pass sees a request written after it started even when an
+        # earlier pass already recorded its failure. Keep that failure
+        # unchanged: retrying it every second would rewrite <key>.fail and
+        # make its mtime look like new work.
+        if watch_since_ns is not None and fail_entry is not None and not recheck:
+            try:
+                fail_stat = fail_entry.stat()
+                if (fail_stat.st_mtime_ns > watch_since_ns and
+                        fail_stat.st_mtime >= max(entry.stat().st_mtime, described or 0)):
+                    continue
+            except OSError:
+                pass
+
         if skip_failed and not recheck and fail_entry is not None:
             try:
                 fail_mtime = fail_entry.stat().st_mtime

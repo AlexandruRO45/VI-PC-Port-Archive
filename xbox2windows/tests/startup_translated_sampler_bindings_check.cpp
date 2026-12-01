@@ -337,6 +337,26 @@ int main(int argc, char** argv)
         other.reserved_fallback = true;
         if (other == first) fail("changed reserved entry", "equal", 1, 0);
     }
+    {
+        // A failed compute root names the missing capability only when the device refused a serialised root that takes
+        // the flag, on an adapter that lacks it. A serialisation failure is always the plain text.
+        ++cases;
+        const char* capability = "the device does not take a directly indexed sampler heap";
+        const char* plain = "root signature creation failed";
+        struct Row { const char* name; bool flag, serialized, lacks; const char* want; };
+        const Row rows[] = {
+            {"CreateRootSignature refused, flag, lacks capability", true, true, true, capability},
+            {"CreateRootSignature refused, flag, has capability", true, true, false, plain},
+            {"serialisation failed, flag, lacks capability", true, false, true, plain},
+            {"serialisation failed, flag, has capability", true, false, false, plain},
+            {"CreateRootSignature refused, no flag, lacks capability", false, true, true, plain},
+            {"CreateRootSignature refused, no flag, has capability", false, true, false, plain},
+            {"serialisation failed, no flag, lacks capability", false, false, true, plain},
+            {"serialisation failed, no flag, has capability", false, false, false, plain},
+        };
+        for (const Row& r : rows)
+            if (std::strcmp(compute_root_refusal(r.flag, r.serialized, r.lacks), r.want)) fail("root refusal", r.name, 0, 1);
+    }
 
     if (failures) {
         std::printf("startup_translated_sampler_bindings: %d FAILED in %d cases\n", failures, cases);

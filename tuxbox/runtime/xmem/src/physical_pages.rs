@@ -19,7 +19,9 @@ const PAGE: usize = shared_pages::PAGE;
 const FLAGS: u64 = 0x2040_0000;
 mod backing;
 mod copy_mappings;
+mod private_alias_veh;
 mod private_views;
+pub(crate) mod section_watch;
 pub(crate) mod tracking;
 use backing::{DeferredKind, HoldRecord, PageBacking};
 
@@ -54,7 +56,9 @@ pub(super) struct PrivateSpan {
 ///   token's bytes. Inside a `private_views` span it is a committed private
 ///   page, read-write unless it is a secondary alias, which stays
 ///   `PAGE_NOACCESS` (`PAGE_READONLY` in `readonly_secondary_aliases`) until a
-///   fault promotes it. Outside one it is a committed read-write section view.
+///   fault promotes it. Outside one it is a committed read-write section view,
+///   or `PAGE_READONLY` while `section_watch` has it armed; its first store
+///   faults it read-write again.
 /// - A GPU alias is never a secondary alias, and neither is any page's backing.
 /// - `PageBacking::PrivateView(at)` names a mapped, committed read-write page,
 ///   and `PrivateArena { arena, offset }` a committed read-write slot that
@@ -65,6 +69,9 @@ struct Pool {
     next: u64,
     pages: HashMap<u64, Page>,
     mappings: HashMap<usize, u64>,
+    /// `mappings` inverted: every address that shows a token. Changed only
+    /// through `set_mapping` and `clear_mapping`.
+    views_of: HashMap<u64, Vec<usize>>,
     gpu_aliases: HashSet<usize>,
     // Contiguous token batches share one OS view until a partial unmap.
     views: BTreeMap<usize, usize>,
@@ -87,6 +94,37 @@ struct Pool {
     arena_slabs: Vec<backing::ArenaSlab>,
     deferred_unmaps: HashMap<usize, DeferredKind>,
     tracking: tracking::Tracking,
+}
+
+impl Pool {
+    /// Records that `at` shows `token`, keeping `views_of` in step.
+    fn set_mapping(&mut self, at: usize, token: u64) {
+        if let Some(old) = self.mappings.insert(at, token) {
+            self.forget_view(old, at);
+        }
+        self.views_of.entry(token).or_default().push(at);
+    }
+
+    /// Records that `at` shows nothing, and returns what it showed.
+    fn clear_mapping(&mut self, at: usize) -> Option<u64> {
+        let token = self.mappings.remove(&at)?;
+        self.forget_view(token, at);
+        Some(token)
+    }
+
+    fn forget_view(&mut self, token: u64, at: usize) {
+        if let Some(views) = self.views_of.get_mut(&token) {
+            views.retain(|&view| view != at);
+            if views.is_empty() {
+                self.views_of.remove(&token);
+            }
+        }
+    }
+
+    /// Every address that shows `token`.
+    pub(super) fn views_of(&self, token: u64) -> &[usize] {
+        self.views_of.get(&token).map_or(&[], Vec::as_slice)
+    }
 }
 
 static POOL: LazyLock<Mutex<Pool>> = LazyLock::new(|| Mutex::new(Pool::default()));
@@ -284,7 +322,7 @@ impl Pool {
         page.aliases += 1;
         page.cpu_views += 1;
         page.backing = PageBacking::SharedSection;
-        self.mappings.insert(at, token);
+        self.set_mapping(at, token);
         self.apertures.entry(base).or_insert((extent, 0)).1 += 1;
         self.mapped_at(at, token);
         Ok(true)
@@ -337,7 +375,7 @@ impl Pool {
             p.cpu_views += 1;
             p.has_section_data = true;
             p.backing = PageBacking::SharedSection;
-            self.mappings.insert(start + i * PAGE, token);
+            self.set_mapping(start + i * PAGE, token);
             self.mapped_at(start + i * PAGE, token);
         }
         Ok(true)
@@ -422,12 +460,12 @@ impl Pool {
         Ok(())
     }
 
-    fn map_cpu_page(&mut self, at: usize, token: u64) -> Result<bool, u32> {
+    fn map_cpu_page(&mut self, at: usize, token: u64, invalidated: &mut Vec<usize>) -> Result<bool, u32> {
         match self.pages[&token].backing {
             PageBacking::SharedSection => self.map_shared_page(at, token),
             PageBacking::Unbacked if sections_only() => self.map_shared_page(at, token),
             PageBacking::Unbacked | PageBacking::PrivateView(_) | PageBacking::PrivateArena { .. } => {
-                self.map_private_page(at, token, false)
+                self.map_private_page(at, token, false, invalidated)
             }
         }
     }
@@ -438,8 +476,8 @@ impl Pool {
         }
         self.mappings.try_reserve(tokens.len()).map_err(|_| ERROR_NOT_ENOUGH_MEMORY)?;
         let sections = sections_only();
-        let invalidated = if !sections { self.eager_promote_dual_cpu_aliases(address, tokens) } else { Vec::new() };
-        if !sections && self.map_private_contiguous(address, tokens, false)? {
+        let mut invalidated = if !sections { self.eager_promote_dual_cpu_aliases(address, tokens) } else { Vec::new() };
+        if !sections && self.map_private_contiguous(address, tokens, false, &mut invalidated)? {
             return Ok(invalidated);
         }
         if tokens.iter().all(|t| match self.pages[t].backing {
@@ -450,11 +488,15 @@ impl Pool {
         {
             return Ok(invalidated);
         }
-        if self.map_cpu_page(address, tokens[0])? {
+        if self.map_cpu_page(address, tokens[0], &mut invalidated)? {
             let (base, extent) = self.aperture(address).expect("a mapped CPU page lies in an aperture");
             for (i, &token) in tokens.iter().enumerate().skip(1) {
                 let at = address + i * PAGE;
-                let result = if at - base < extent { self.map_cpu_page(at, token) } else { Err(ERROR_INVALID_ADDRESS) };
+                let result = if at - base < extent {
+                    self.map_cpu_page(at, token, &mut invalidated)
+                } else {
+                    Err(ERROR_INVALID_ADDRESS)
+                };
                 if !matches!(result, Ok(true)) {
                     for prior in (0..i).rev() {
                         let prev = address + prior * PAGE;
@@ -543,7 +585,7 @@ impl Pool {
             page.saved = Vec::new();
             page.mapped = true;
             page.backing = PageBacking::PrivateView(at);
-            self.mappings.insert(at, *token);
+            self.set_mapping(at, *token);
             self.mapped_at(at, *token);
         }
         Ok(invalidated)
@@ -575,7 +617,7 @@ impl Pool {
                 if let Err(e) = res {
                     for &(prior, token, prior_private) in entries[..i].iter().rev() {
                         if prior_private {
-                            let _ = self.map_private_page(prior, token, false);
+                            let _ = self.map_private_page(prior, token, false, &mut Vec::new());
                         } else {
                             let _ = self.map_shared_page(prior, token);
                         }
@@ -614,7 +656,7 @@ impl Pool {
             } else if unsafe { VirtualFree(at as _, PAGE, MEM_DECOMMIT) } == 0 {
                 return Err(crate::last_error());
             }
-            let token = self.mappings.remove(&at).expect("validated under pool lock");
+            let token = self.clear_mapping(at).expect("validated under pool lock");
             let page = self.pages.get_mut(&token).expect("mapping owns a live page");
             page.mapped = false;
             if matches!(page.backing, PageBacking::PrivateView(v) if v == at) {
@@ -797,7 +839,7 @@ pub unsafe extern "system" fn free(count: usize, tokens: *const u64) -> i32 {
             };
             if let Err(error) = result {
                 for &(prior, token) in mapped[..first].iter().rev() {
-                    if !matches!(pool.map_cpu_page(prior, token), Ok(true)) {
+                    if !matches!(pool.map_cpu_page(prior, token, &mut Vec::new()), Ok(true)) {
                         return failure(ERROR_INVALID_ADDRESS);
                     }
                 }
@@ -866,6 +908,36 @@ pub unsafe extern "system" fn map(address: *mut c_void, count: usize, tokens: *c
             address
         }
         Err(e) => {
+            use std::sync::atomic::{AtomicU32, Ordering};
+            static LOGGED: AtomicU32 = AtomicU32::new(0);
+            if LOGGED.fetch_add(1, Ordering::Relaxed) < 64 {
+                let (shared_count, max_aliases) = if tokens.is_null() {
+                    (0usize, 0usize)
+                } else {
+                    // SAFETY: `tokens` is non-null, aligned, and holds `count` entries (validated above).
+                    let slice = unsafe { slice::from_raw_parts(tokens, count) };
+                    let mut shared = 0usize;
+                    let mut aliases = 0usize;
+                    for t in slice {
+                        if let Some(p) = pool.pages.get(t)
+                            && matches!(p.backing, PageBacking::SharedSection)
+                        {
+                            shared += 1;
+                            aliases = aliases.max(p.aliases);
+                        }
+                    }
+                    (shared, aliases)
+                };
+                let span_held = (at..at + bytes)
+                    .step_by(PAGE)
+                    .any(|va| pool.private_span(va).is_some_and(|(lo, span)| pool.has_hold(lo, span.end)));
+                let line = format!(
+                    "TuxBox xmem: XMemMapPhysicalPages failed at={at:#x} count={count} unmap={} err={e} shared_tokens={shared_count} max_aliases={max_aliases} span_held={span_held}\n\0",
+                    tokens.is_null(),
+                );
+                // SAFETY: `line` ends in a NUL byte and outlives the call.
+                unsafe { windows_sys::Win32::System::Diagnostics::Debug::OutputDebugStringA(line.as_ptr()) };
+            }
             failure(e);
             ptr::null_mut()
         }

@@ -579,6 +579,9 @@ WORDS_L = bytes.fromhex(
     '06038abe' '80038bbe' '05030cf4000000fa' '7fc08cbf' '8102027e' '02300ce000050380'
     '703f8cbf' '84000834' '001078e004050480' '000081bf')
 LOAD_L = bytes.fromhex('02300ce000050380')
+SOURCE_L_JOIN = SOURCE_L.replace('buffer_load_format_xyzw',
+                                 's_cmp_eq_u32 s4, 0\ns_cbranch_scc0 1\ns_nop 0\nbuffer_load_format_xyzw')
+WORDS_L_JOIN = WORDS_L.replace(LOAD_L, bytes.fromhex('048006bf010084bf000080bf') + LOAD_L, 1)
 L_STRIDE = 6
 L_WORD3 = {
     'L-uint': (27 << 12) | 5 | (4 << 3) | (1 << 6),  # Y, X, one, zero
@@ -1758,8 +1761,18 @@ def check_formatted_loads():
     # The indexed formatted load is refused because the descriptor is modified.
     refused('indexed load through a modified descriptor',
             lambda: translate('L-uint', code=prefix + bytes.fromhex('0dff1587ffff00c0') + LOAD_L + end))
-    # At a branch target, there is no local descriptor load to prove.
-    refused('local table load', lambda: translate('L-uint', code=prefix + bytes.fromhex('000082bf') + LOAD_L + end))
+    # The table load dominates the branch target and neither path writes any descriptor word.
+    joined = translate('L-uint', code=WORDS_L_JOIN)
+    assert 'a = v0 * ud2 + v1 + 2;' in joined.hlsl_cs()
+    assert 'switch ((ud3 >> 12) & 127u)' in joined.hlsl_cs()
+    assert joined.manifest() == manifest
+    # A second writer of word 3 on one path keeps its symbol, so reaching definitions must reject it.
+    word_write = WORDS_L_JOIN.replace(bytes.fromhex('000080bf') + LOAD_L, bytes.fromhex('0f038fbe') + LOAD_L, 1)
+    refused('local table load', lambda: translate('L-uint', code=word_write))
+    high_write = WORDS_L_JOIN.replace(bytes.fromhex('80038bbe'), bytes.fromhex('81038bbe'), 1)
+    refused('local table load', lambda: translate('L-uint', code=high_write))
+    root_write = bytes.fromhex('060386be') + WORDS_L_JOIN  # s_mov_b32 s6, s6 before the pointer copy
+    refused('local table load', lambda: translate('L-uint', code=root_write))
     local_load = bytes.fromhex('000082bf') + prefix + LOAD_L + end
     assert 'switch ((ud3 >> 12) & 127u)' in translate('L-uint', code=local_load).hlsl_cs()
     check_formatted_pointer_copy()
@@ -2535,6 +2548,7 @@ def assemble(llvm_mc, source):
 def check_binary(llvm_mc):
     assert assemble(llvm_mc, LOOP_BREAK_SOURCE) == LOOP_BREAK_WORDS
     assert assemble(llvm_mc, EXIT_RUN_SOURCE) == EXIT_RUN_WORDS
+    assert assemble(llvm_mc, SOURCE_L_JOIN) == WORDS_L_JOIN
     for name, (source, words, *_rest) in CASES.items():
         built = assemble(llvm_mc, source)
         assert built == words, '%s: assembled %s, recorded %s' % (name, built.hex(), words.hex())

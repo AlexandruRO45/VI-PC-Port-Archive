@@ -33,6 +33,115 @@ def assert_position_x(text, result_op):
     ), result_op
 
 
+def _sop1(op, dst, src):
+    return 0xBE800000 | ((dst & 0x7F) << 16) | ((op & 0xFF) << 8) | (src & 0xFF)
+
+
+def assert_export_column(text, value, column):
+    """A 32-bit SSA value reaches one POS0 column through uitofp and bitcasts."""
+    value_re = r"%[\w.]+"
+    as_float = re.search(rf"(?P<float>{value_re}) = uitofp i32 {re.escape(value)} to float\n", text)
+    assert as_float, text
+    bits = re.search(rf"(?P<bits>{value_re}) = bitcast float {re.escape(as_float['float'])} to i32\n", text)
+    assert bits, text
+    back = re.search(rf"(?P<back>{value_re}) = bitcast i32 {re.escape(bits['bits'])} to float\n", text)
+    assert back, text
+    assert re.search(rf"call void @dx\.op\.storeVertexOutput\.f32\(i32 171, i32 \d+, i32 0, i8 {column}, "
+                     rf"float {re.escape(back['back'])},", text), text
+
+
+def _inline_u32(value):
+    if 0 <= value <= 64:
+        return 128 + value
+    if value == 0xFFFFFFFF:
+        return 193
+    raise ValueError(value)
+
+
+def _ir_u32(value):
+    return r'(?:-1|4294967295)' if value == 0xFFFFFFFF else str(value)
+
+
+def s_cmp_le_u32_words(program, left, right):
+    """s20/s21 hold the operands; SCC selects 1 or 0 into the position export."""
+    moves = [
+        _sop1(3, 20, _inline_u32(left)),   # s_mov_b32 s20, left
+        _sop1(3, 21, _inline_u32(right)),  # s_mov_b32 s21, right
+        0xBF0B0000 | (21 << 8) | 20,       # s_cmp_le_u32 s20, s21
+        0x85168081,                        # s_cselect_b32 s22, 1, 0
+        0x7E020216,                        # v_mov_b32 v1, s22
+    ]
+    return program[:5] + moves + program[6:]
+
+
+def assert_unsigned_le(text, left, right):
+    value = r'%[\w.]+'
+    ule = re.search(rf'(?P<ule>{value}) = icmp ule i32 {_ir_u32(left)}, {_ir_u32(right)}\n', text)
+    assert ule, text
+    assert 'icmp sle' not in text
+    scc = re.search(rf'(?P<scc>{value}) = zext i1 {re.escape(ule["ule"])} to i32\n', text)
+    assert scc, text
+    take = re.search(rf'(?P<take>{value}) = icmp ne i32 {re.escape(scc["scc"])}, 0\n', text)
+    assert take, text
+    chosen = rf'select i1 {re.escape(take["take"])}, i32 1, i32 0'
+    assert re.search(rf'{value} = {chosen}\n', text), text
+    assert_position_x(text, chosen)
+
+
+def v_cmpx_ne_u32_words(program, compare):
+    # Save EXEC, replace it with the compare, skip the mov where the mask is empty, then restore.
+    body = [
+        0xBE96047E,  # s_mov_b64 s[22:23], exec
+        compare,
+        0xBF880001,  # s_cbranch_execz +1
+        0x7E020282,  # v_mov_b32 v1, 2
+        0xBEFE0416,  # s_mov_b64 exec, s[22:23]
+    ]
+    return program[:7] + body + program[7:]
+
+
+def _v_mov_b32(dst, src):
+    return (63 << 25) | ((dst & 0xFF) << 17) | (1 << 9) | (src & 0x1FF)
+
+
+def _vopc(opcode, src0, vsrc1):
+    return (62 << 25) | ((opcode & 0xFF) << 17) | ((vsrc1 & 0xFF) << 9) | (src0 & 0x1FF)
+
+
+def v_cmpx_lt_u32_words(program, src0, vsrc1, prepare=()):
+    # Save EXEC, optionally set the VGPR source, replace EXEC with the compare,
+    # skip v_mov v1, 2 where that mask is empty, then restore EXEC.
+    body = [
+        0xBE96047E,  # s_mov_b64 s[22:23], exec
+        *prepare,
+        _vopc(0xD1, src0, vsrc1),  # v_cmpx_lt_u32
+        0xBF880001,  # s_cbranch_execz +1
+        0x7E020282,  # v_mov_b32 v1, 2
+        0xBEFE0416,  # s_mov_b64 exec, s[22:23]
+    ]
+    return program[:7] + body + program[7:]
+
+
+def assert_cmpx_ne(text, predicate):
+    value = r'%[\w.]+'
+    pred = re.search(rf'(?P<pred>{value}) = {predicate}\n', text)
+    assert pred, text
+    # CMPX replaces EXEC. It does not emit a VCC ballot or an SGPR destination.
+    assert 'waveActiveBallot' not in text
+    assert re.search(
+        rf'br i1 {re.escape(pred["pred"])}, label %mesh_work\d+, label %mesh_empty\d+\n', text), text
+    old = re.search(rf'(?P<old>{value}) = and i32 (?:1, {value}|{value}, 1)\n', text)
+    assert old, text
+    chosen = re.search(
+        rf'(?P<chosen>{value}) = select i1 {re.escape(pred["pred"])}, i32 2, i32 {re.escape(old["old"])}\n',
+        text)
+    assert chosen, text
+    joined = (rf'phi i32 \[ {re.escape(old["old"])}, %mesh_empty\d+ \], '
+              rf'\[ {re.escape(chosen["chosen"])}, %mesh_done\d+ \]')
+    assert re.search(rf'{value} = {joined}\n', text), text
+    assert_position_x(text, joined)
+
+
 def check_profile_writer(folder, archive, profile, blob):
     # Desktop state from the one-RTV native fixture in startup_indirect_draw_indexed.cpp.
     state = {
@@ -176,6 +285,225 @@ def main():
         text = run('v-mul-hi-u32', program[:5] + program[6:7] + mul_hi + program[7:])
         assert 'mul i32' in text
         assert_position_x(text, r'add i32')
+        # VOP3 0x363: v_bfm_b32 v1, v0, 2 gives ((1 << (v0 & 31)) - 1) << 2.
+        bfm = [0xd7630001, 256 | (130 << 9)]
+        text = run('v-bfm-b32', program[:5] + program[6:7] + bfm + program[7:])
+        value = r'%[\w.]+'
+        width = re.search(rf'(?P<one>{value}) = shl i32 1, {value}\n\s*(?P<mask>{value}) = sub i32 (?P=one), 1\n'
+                          rf'\s*(?P<at>{value}) = and i32 2, 31\n\s*{value} = shl i32 (?P=mask), (?P=at)\n', text)
+        assert width, text
+        assert_position_x(text, rf'shl i32 {re.escape(width["mask"])}, {re.escape(width["at"])}')
+        # VOP3 0x364: v_bcnt_u32_b32 v1, v0, 5 adds 5 to the bit count of v0.
+        bcnt = [0xd7640001, 256 | (133 << 9)]
+        text = run('v-bcnt-u32-b32', program[:5] + program[6:7] + bcnt + program[7:])
+        count = re.search(rf'(?P<count>{value}) = call i32 @dx\.op\.unaryBits\.i32\(i32 31, i32 {value}\)', text)
+        assert count, text
+        assert_position_x(text, rf'add i32 {re.escape(count["count"])}, 5\b')
+        # v_cvt_f32_u32 v1, v0 feeds v_cvt_i32_f32 v1, v1 (VOP1 op 8): a saturating fptosi with NaN mapped to 0.
+        to_float = 0x7e020d00
+        text = run('v-cvt-i32-f32', program[:5] + program[6:7] + [to_float, 0x7e021101] + program[7:])
+        assert re.search(r'fptosi float [^\n]* to i32', text) and 'fcmp ord float' in text, text
+        assert_position_x(text, r'select i1')
+        # The VOP3 form with clamp (word 0 bit 15) keeps the shared refusal.
+        run('v-cvt-i32-f32-clamp', program[:5] + program[6:7] + [to_float, 0xd5888001, 257] + program[7:],
+            'integer conversion output modifier')
+        # v_mad_f32 v1, v1, 2.0, -1.0 (VOP3 0x141) is unfused: a separate multiply and add, not fma.
+        mad = [to_float, 0xd5410001, 257 | (244 << 9) | (243 << 18), 0x7e020f01]  # then v_cvt_u32_f32 v1, v1
+        text = run('v-mad-f32', program[:5] + program[6:7] + mad + program[7:])
+        assert re.search(r'fmul float', text) and re.search(r'fadd float', text), text
+        assert '@dx.op.tertiary.f32' not in text, text
+        # Pack the thread ID, the inline constant 2 and the sign-extended immediate in s7.
+        pack_position = [0xb0078000, 0xd7720001, 256 | (130 << 9) | (7 << 18)]
+        text = run('v-or3-b32', program[:5] + program[6:7] + pack_position + program[7:])
+        value = r'%[\w.]+'
+        packed = rf'or i32 (?P<low>{value}), (?:-32768|4294934528)\b'
+        assert_position_x(text, packed)
+        low = re.search(packed, text)["low"]
+        assert re.search(rf'{re.escape(low)} = or i32 {value}, 2\b', text), text
+        # SOPC s_cmp_le_u32 writes SCC as an unsigned <=. Equal and ordered
+        # pairs agree with a signed compare; 0 versus all-ones does not.
+        for name, left, right in (
+            ('s-cmp-le-equal', 5, 5),
+            ('s-cmp-le-less', 1, 2),
+            ('s-cmp-le-greater', 2, 1),
+            ('s-cmp-le-unsigned-zero', 0, 0xFFFFFFFF),
+            ('s-cmp-le-unsigned-ones', 0xFFFFFFFF, 0),
+        ):
+            assert_unsigned_le(run(name, s_cmp_le_u32_words(program, left, right)), left, right)
+        signed_le = s_cmp_le_u32_words(program, 1, 2)
+        signed_le[7] = 0xBF051514  # s_cmp_le_i32 s20, s21 stays refused
+        run('s-cmp-le-i32-refused', signed_le, 'unsupported mesh instruction or EXEC state: s_cmp_le_i32')
+        # V_CMPX replaces EXEC with the per-lane predicate and does not write a VCC ballot.
+        assert_cmpx_ne(run('v-cmpx-ne-narrow', v_cmpx_ne_u32_words(program, 0x7DAA0080)),
+                       r'icmp ne i32 0, %[\w.]+')
+        assert_cmpx_ne(run('v-cmpx-ne-empty', v_cmpx_ne_u32_words(program, 0x7DAA0100)),
+                       r'icmp ne i32 (?P<same>%[\w.]+), (?P=same)')
+        # v_cmpx_lt_u32 writes EXEC from icmp ult and leaves VCC unused.
+        # Lane id < 2 is true for the lower lanes, false when the lane is equal or greater.
+        lane = r'%[\w.]+'
+        less = v_cmpx_lt_u32_words(program, 256, 2, (_v_mov_b32(2, _inline_u32(2)),))
+        assert_cmpx_ne(run('v-cmpx-lt-lanes', less), rf'icmp ult i32 {lane}, 2')
+        equal = v_cmpx_lt_u32_words(program, 256, 2, (_v_mov_b32(2, 256),))
+        assert_cmpx_ne(run('v-cmpx-lt-equal', equal), rf'icmp ult i32 (?P<same>{lane}), (?P=same)')
+        greater = v_cmpx_lt_u32_words(program, _inline_u32(2), 2, (_v_mov_b32(2, _inline_u32(1)),))
+        assert_cmpx_ne(run('v-cmpx-lt-greater', greater), r'icmp ult i32 2, 1')
+        wrap = v_cmpx_lt_u32_words(program, _inline_u32(0), 2, (_v_mov_b32(2, _inline_u32(0xFFFFFFFF)),))
+        assert_cmpx_ne(run('v-cmpx-lt-unsigned', wrap),
+                       rf'icmp ult i32 0, {_ir_u32(0xFFFFFFFF)}')
+        wrap_back = v_cmpx_lt_u32_words(program, _inline_u32(0xFFFFFFFF), 2, (_v_mov_b32(2, _inline_u32(0)),))
+        assert_cmpx_ne(run('v-cmpx-lt-unsigned-ones', wrap_back),
+                       rf'icmp ult i32 {_ir_u32(0xFFFFFFFF)}, 0')
+        assert_cmpx_ne(run('v-cmpx-lt-empty', v_cmpx_lt_u32_words(program, 256, 0)),
+                       rf'icmp ult i32 (?P<same>{lane}), (?P=same)')
+        signed = v_cmpx_lt_u32_words(program, 256, 2, (_v_mov_b32(2, _inline_u32(2)),))
+        signed[9] = _vopc(0x91, 256, 2)  # v_cmpx_lt_i32 v0, v2 stays refused
+        run('v-cmpx-lt-i32-refused', signed, 'unsupported mesh instruction or EXEC state: v_cmpx_lt_i32')
+        # Two scalar tests select either EXEC or zero. Their OR still gives
+        # every active lane the same bit for CNDMASK and READFIRSTLANE.
+        wave = [0x9396ff03, 0x40018]  # s_bfe_u32 s22, s3, 0x40018
+        first = [0xbf068016, 0x859e807e]  # s22 == 0; select s[30:31]
+        second = [0xbf068216, 0x85a0807e]  # s22 == 2; select s[32:33]
+        select = [
+            0x88a2201e,  # s_or_b64 s[34:35], s[30:31], s[32:33]
+            0xd5010006, 128 | (129 << 9) | (34 << 18),  # v_cndmask_b32 v6, 0, 1, s34
+            0x7e240506,  # v_readfirstlane_b32 s18, v6
+            0x7e020c12,  # v_cvt_f32_u32 v1, s18
+        ]
+        prefix = program[:7] + wave
+        text = run('or-uniform-exec-masks', prefix + first + second + select + program[8:])
+        assert_position_x(text, r'select i1 %\w+, i32 1, i32 0')
+        invert = [0x89a2c122]  # s_xor_b64 s[34:35], s[34:35], -1
+        text = run('invert-uniform-exec-mask', prefix + first + second + select[:1] + invert + select[1:] + program[8:])
+        assert re.search(r'xor i1 %\w+, true', text), text
+        assert_position_x(text, r'select i1 %\w+, i32 1, i32 0')
+        varying = [0xd4c2001e, 0x20080]  # v_cmp_eq_u32 s[30:31], 0, v0
+        run('or-varying-exec-mask', prefix + varying + second + select + program[8:],
+            'unsupported mesh instruction or EXEC state: v_readfirstlane_b32')
+        flat = [
+            *wave, 0xd7650000, 0x100c1,  # mbcnt_lo v0, -1, 0
+            0xd7660000, 0x200c1,  # mbcnt_hi v0, -1, v0
+            0xd7460000, 22 | (134 << 9) | (256 << 18),  # v0 = wave * 64 + lane
+            0xbe860383, 0xbe870381,  # vertex count 3 and primitive count 1
+            0xbe8c047e,  # s[12:13] = EXEC
+            0xbf068116, 0x858e807e,  # fallback flag from wave == 1
+            0xd5010018, 6 | (129 << 9) | (14 << 18),  # fallback vertex count = 1
+            0xd5010019, 7 | (129 << 9) | (14 << 18),  # fallback primitive count = 1
+            0x7e0c0518, 0x7e0e0519,
+        ]
+        guarded_alloc = [
+            0x7da40080, 0xbf88000d,  # CMPX on flat thread zero; skip to the wait
+            0x8f078c07, 0x8aea0e7e, 0x88060607, 0xbefc0306,  # pack counts into m0
+            0xbf900009, 0xbf8c0000, 0xbf870006, 0xbf8a0000,  # allocate; valid counts skip the dummy exports
+            0x7e147081, 0xf80008c0, 0, 0xf8000941, 10,  # v10 = cull bit; null position and culled primitive
+            0xbf8cff0f, 0xbefe040c, 0xbf8a0000,  # restore s[12:13] and reconverge
+        ]
+        text = run('lane-zero-allocation', flat + guarded_alloc + program[3:])
+        assert text.count('call void @dx.op.setMeshOutputCounts') == 1
+        assert re.search(r'store i32 [^\n]+\n.*?dx\.op\.barrier.*?setMeshOutputCounts\(i32 168, i32 %\w+, i32 %\w+\)',
+                         text, re.S), text
+        run('lane-zero-allocation-trailing-wait',flat+guarded_alloc[:-1]+[0xbf8c0f70,guarded_alloc[-1]]+program[3:])
+        invalid_fallback = guarded_alloc.copy()
+        invalid_fallback[14] = 11  # Dummy primitive would use a register without a proven cull bit.
+        run('lane-zero-allocation-wrong-cull', flat + invalid_fallback + program[3:],
+            'mesh scalar branch crosses allocation')
+        wrong_counts = flat.copy()
+        wrong_counts[-3] = 7 | (130 << 9) | (14 << 18)
+        run('lane-zero-allocation-wrong-count', wrong_counts + guarded_alloc + program[3:],
+            'mesh scalar branch crosses allocation')
+        narrow_after_alloc = [
+            0xd4c2000e, 0x20080,  # v_cmp_eq_u32 s[14:15], 0, v0
+            0xbe8e240e,  # s_and_saveexec_b64 s[14:15], s[14:15]
+            0xbf880001, 0x7e320281,  # skip or write a scratch VGPR
+            0xbefe040e,  # restore the pre-SAVEEXEC mask
+        ]
+        text = run('mesh-saveexec-aliased', flat + guarded_alloc + narrow_after_alloc + program[3:])
+        assert 'br i1' in text and 'mesh_resume' in text
+        produce = [
+            0xb0140003, 0xb0150004,  # s20 = 3, s21 = 4
+            0xbe8c047e, 0x7da80014,  # save EXEC; restrict to flat thread < s20
+            0xbf880001, 0x7e380281,  # only active lanes write v28 = 1
+            0xbefe040c,
+        ]
+        consume = [
+            0x7d880014, 0xbe8e246a,  # compare against s20 and save EXEC
+            0xbf880001, 0x7e3c031c,  # only active lanes read v28
+            0xbefe040e,
+        ]
+        prefix = flat + guarded_alloc + produce
+        text = run('mesh-retains-bounded-vgpr', prefix + consume + program[3:])
+        assert 'phi i32 [ 0, %mesh_empty' in text, text
+        wider = [0x7d880015] + consume[1:]  # consume under flat thread < s21
+        reader = 'mesh register read outside its proven lane range: 284'
+        run('mesh-refuses-wider-vgpr-read', prefix + wider + program[3:], reader)
+        run('mesh-refuses-unmasked-vgpr-read', prefix + [consume[3]] + program[3:], reader)
+        overwrite = [
+            0xbe8c047e, 0x7da80015, 0xbf880002,  # flat thread < s21
+            0x7e380282, 0x7e3a031c, 0xbefe040c,  # overwrite and read v28 before restoring EXEC
+        ]
+        run('mesh-replaces-bounded-vgpr', prefix + overwrite + wider + program[3:])
+        # POS and indices may be exported from an EXEC arm that skips
+        # directly to ENDPGM. The group must reconverge before emitting indices.
+        outputs = program[5:-1]
+        mask_outputs = [0xb0140003, 0x7d880014, 0xbe8e246a, 0xbf880000 | len(outputs)]
+        text = run('mesh-masked-outputs', flat + guarded_alloc + mask_outputs + outputs + program[-1:])
+        assert '@meshPositionWritten' in text and '@meshPackedIndices' in text
+        assert text.index('call void @dx.op.storeVertexOutput') < text.index('call void @dx.op.emitIndices')
+        from native_direct_container_check import pack, signature_rows, words as isa_words
+        record = 112
+        io = record + 84
+        body = bytearray(io + 0x450)
+        struct.pack_into('<Q', body, 0, 6)
+        for offset in (8, 16, 24, 32, 40, 48, 96):
+            struct.pack_into('<Q', body, offset, 0xDEADBEEFDEADBEEF)
+        struct.pack_into('<Q', body, 72, record)
+        struct.pack_into('<HHH', body, io + 0x448, 128, 3, 1)
+        body[io + 0x44f] = 2
+        struct.pack_into('<I', body, io + 0x188, 1)
+        body[io + 0xc8:io + 0xce] = bytes((7, 1, 0, 0, 0, 0))
+        outputs = signature_rows([(b'SV_Position', 1, 3, 0, 15), (b'SV_ClipDistance', 2, 3, 1, 15)])
+        for name, control, alias, error in (
+            ('exact', 0x40000f, program[12], None),
+            ('wrong-mask', 0x400007, program[12], 'unmapped mesh export target 13'),
+            ('wrong-alias', 0x40000f, 0, 'unsupported packed vertex export'),
+        ):
+            code = isa_words(*program[:11], 0xf80000cf, program[12], 0xf80008df, program[12],
+                             0xf800020f, alias, *program[13:])
+            struct.pack_into('<QQ', body, record, len(body), len(code))
+            struct.pack_into('<I', body, io + 0x194, control)
+            guest = root / 'clip.dxbc'
+            guest.write_bytes(pack(body + code, ((b'OSG1', outputs),)))
+            out = root / f'clip-{name}.cso'
+            result = subprocess.run([compiler, sdk, root/'cache', 'gfx1013-container-ms', guest, out],
+                                    capture_output=True, text=True)
+            if error:
+                assert result.returncode and error in result.stderr and not out.exists(), result.stderr
+            else:
+                assert result.returncode == 0, result.stderr
+                text = subprocess.check_output([sdk/'dxc.exe', '-dumpbin', out], text=True)
+                assert 'SV_ClipDistance' in text and 'storeVertexOutput.f32(i32 171, i32 1' in text, text
+        # An odd-width FP16 row leaves its last high half unused. The next row
+        # starts at the next whole DWORD and consumes both halves of each source.
+        struct.pack_into('<I', body, io + 0x194, 0)
+        body[io + 0xc8:io + 0xce] = bytes((6, 1, 0, 1, 0, 3))
+        code = isa_words(*program[:11], 0xf80000cf, program[12],
+                         0xf800020f, program[12], *program[13:])
+        struct.pack_into('<QQ', body, record, len(body), len(code))
+        for name, component in (('packed', 6), ('packed-missing-half-row', 3)):
+            outputs = signature_rows([(b'SV_Position', 1, 3, 0, 15),
+                                      (b'TEXCOORD', 0, 6, 1, 7), (b'COLOR', 0, component, 2, 15)])
+            guest = root / f'{name}.dxbc'
+            guest.write_bytes(pack(body + code, ((b'OSG1', outputs),)))
+            out = root / f'{name}.cso'
+            result = subprocess.run([compiler, sdk, root/'cache', 'gfx1013-container-ms', guest, out],
+                                    capture_output=True, text=True)
+            if component != 6:
+                assert result.returncode and 'unproven pair of packed mesh signature rows' in result.stderr
+                assert not out.exists()
+            else:
+                assert result.returncode == 0, result.stderr
+                text = subprocess.check_output([sdk/'dxc.exe', '-dumpbin', out], text=True)
+                assert text.count('call float @dx.op.legacyF16ToF32') == 7, text
+                assert 'TEXCOORD' in text and 'COLOR' in text, text
         # A VALU write changes only active lanes; other lanes keep their earlier value.
         nested_or_widen = [
             0x7d880080, 0x7da40480, 0xbe96047e,  # Clear VCC, narrow to lanes 0 and 1, save EXEC.
@@ -224,6 +552,20 @@ def main():
             run(scalar_vcc_case,
                 program[:7] + [0x7d880080, scalar_vcc_word, 0x02020285] + program[7:],
                 '+0x20: mesh scalar write to VCC')
+        # s_movk_i32 s20, 0xfffe sign-extends to -2; s_xor_b32 s21, s20, -1 gives 1, which feeds
+        # v_and_b32 v1, s21, v0 and so the exported X position.
+        text = run('scalar-movk-xor', program[:5] + [0xb014fffe, 0x8915c114, 0x36020015] + program[6:])
+        xor = re.search(r'(%[\w.]+) = xor i32 -2, -1\n', text)
+        assert xor, text
+        assert_position_x(text, r'and i32 ' + re.escape(xor[1]) + ',')
+        for scalar_k_case, scalar_k_word, scalar_k_reason in (
+            ('scalar-movk-vcc', 0xb06afffe, 'unsupported mesh instruction or EXEC state: s_movk_i32'),
+            ('scalar-movk-exec', 0xb07efffe, 'unsupported mesh instruction or EXEC state: s_movk_i32'),
+            ('scalar-movk-m0', 0xb07cfffe, 'unsupported mesh instruction or EXEC state: s_movk_i32'),
+            ('scalar-xor-exec', 0x897ec114, 'unsupported mesh instruction or EXEC state: s_xor_b32'),
+            ('scalar-xor-vcc', 0x896ac114, 'unsupported mesh instruction or EXEC state: s_xor_b32'),
+        ):
+            run(scalar_k_case, program[:5] + [scalar_k_word] + program[5:], '+0x14: ' + scalar_k_reason)
         # The three primitive slots are 9-bit indices with the edge flag in
         # bit 9. 0x20280600 encodes (0,1,2) with all three edge flags set.
         edge = program.copy()
@@ -271,6 +613,12 @@ def main():
                             r'(?P<zero>%[\w.]+) = icmp eq i32 (?P=word), 0\b.*?br i1 (?P=zero),')
         assert re.search(compares_root + r'.*?(?:' + branches_on_compare + '|' + branches_on_zero + ')',
                          text, re.DOTALL), text
+        text = run('scalar-buffer-vcc-branch', words[:3]+words[7:]+compare_root+choose_output+controlled)
+        assert 'rawBufferLoad' in text and 'br i1' in text
+        # Convert a whole-wave scalar through a VGPR before READFIRSTLANE.
+        wave_body = words[7:] + [0x7e340e14, 0x7e30051a] + compare_root + choose_output
+        wave_range = [0xb0140003, 0xbe8c047e, 0x7da80014, 0xbf880000 | len(wave_body)]
+        run('scalar-buffer-vcc-under-wave-skip', flat[:8]+words[:3]+wave_range+wave_body+[0xbefe040c]+program)
 
         vcc_refusal = 'mesh VCC branch lacks a proven guest whole-wave mask'
         lane_id = program[3:5]  # v0 = mbcnt_lo(-1, 0)
@@ -316,6 +664,195 @@ def main():
             assert marker in text, marker
         overwritten = typed[:7] + [0xbea10380] + typed[7:]
         run('overwritten-heap-word',overwritten+exported,'overwritten mesh heap descriptor')
+        # Unindexed buffer_load_format_x reads element 0 without touching vaddr, and its result is uniform under full EXEC.
+        heap_setup = typed[:7]
+        load_idxen = [0xe0002000, 0x80080a01]  # buffer_load_format_x v10, v1, s[32:35], 0 idxen
+        load_elem0 = [0xe0000000, 0x80080a0f]  # buffer_load_format_x v10, off, s[32:35], 0 (v15 deliberately undefined)
+        text = run('typed-heap-element-zero', heap_setup + load_elem0 + exported)
+        assert re.search(r'bufferLoad\.i32\(i32 68, %dx\.types\.Handle %[\w.]+, i32 0, i32 undef\)', text), text
+        readfirst_exported = exported.copy()
+        readfirst_exported[7] = 0x7e020c12  # v_cvt_f32_u32 v1, s18
+        text = run('typed-heap-element-zero-uniform', heap_setup + load_elem0 + [0x7e24050a] + readfirst_exported)
+        assert re.search(r'bufferLoad\.i32\(i32 68, %dx\.types\.Handle %[\w.]+, i32 0, i32 undef\)', text), text
+        # buffer_load_format_x inside a per-lane EXECZ skip preserves inactive lanes' pre-skip value via select + phi.
+        def skip_load(body, seed=True):
+            pre = [0x7e140287] if seed else []  # v_mov_b32 v10, 7
+            return heap_setup + exported[:7] + pre + [0x7da40081, 0xbf880000 | len(body), *body, 0xbefe04c1] + exported[7:]
+        text = run('typed-heap-lane-skip', skip_load(load_idxen))
+        for marker in ('createHandleFromHeap', 'bufferLoad.i32', 'i32 261'):
+            assert marker in text, marker
+        assert re.search(r'select i1 %[\w.]+, i32 %[\w.]+, i32 7\b', text), text
+        assert re.search(r'phi i32 \[ 7, %mesh_empty\d+ \]', text), text
+        text = run('typed-heap-lane-skip-element-zero', skip_load(load_elem0))
+        assert re.search(r'bufferLoad\.i32\(i32 68, %dx\.types\.Handle %[\w.]+, i32 0, i32 undef\)', text), text
+        assert re.search(r'select i1 %[\w.]+, i32 %[\w.]+, i32 7\b', text), text
+        # Negative controls: fresh VGPR read after non-limit skip, narrowed EXEC without EXECZ, per-lane readfirstlane,
+        # multi-channel _xy, and nonzero immediate offset.
+        run('typed-heap-lane-skip-undef', skip_load(load_idxen, seed=False),
+            'graphics register undefined on an incoming path: 266')
+        run('typed-heap-no-skip', heap_setup + exported[:7] + [0x7e140287, 0x7da40081, *load_idxen, 0xbefe04c1] + exported[7:],
+            'unsupported mesh instruction or EXEC state: buffer_load_format_x')
+        run('typed-heap-per-lane-readfirstlane', skip_load(load_elem0 + [0x7e24050a]),
+            'unsupported mesh instruction or EXEC state: v_readfirstlane_b32')
+        run('typed-heap-xy-full', heap_setup + [0x7e020280, 0xe0042000, 0x80080a01] + exported,
+            'unsupported mesh instruction or EXEC state: buffer_load_format_xy')
+        run('typed-heap-xy-skip', skip_load([0xe0042000, 0x80080a01]),
+            'unsupported mesh instruction or EXEC state: buffer_load_format_xy')
+        run('typed-heap-offset-skip', skip_load([0xe0002004, 0x80080a01]),
+            'formatted load requires zero or a single linear index')
+        # Inside a whole-wave lane-limit skip (v_cmpx_gt_u32 + s_cbranch_execz), a fresh destination VGPR keeps its
+        # lane-count bound across EXEC restore, uniform element-0 loads permit readfirstlane inside the skip, and
+        # unmasked reads after restore are still refused.
+        wave_limit_body = load_elem0 + [0x7e24050a]  # element 0 -> v10; v_readfirstlane_b32 s18, v10
+        wave_limit_prefix = (
+            heap_setup + flat + guarded_alloc +
+            [0xb0140003, 0xbe8c047e, 0x7da80014, 0xbf880000 | len(wave_limit_body), *wave_limit_body, 0xbefe040c]
+        )
+        wave_limit_consume = [0x7d880014, 0xbe8e246a, 0xbf880001, 0x7e38030a, 0xbefe040e]  # v28 = v10 under thread < s20
+        text = run('typed-heap-whole-wave-bounded', wave_limit_prefix + wave_limit_consume + program[3:])
+        assert 'phi i32 [ 0, %mesh_empty' in text and 'bufferLoad.i32' in text, text
+        run('typed-heap-whole-wave-unmasked-refused', wave_limit_prefix + [0x7e38030a] + program[3:],
+            'mesh register read outside its proven lane range: 266')
+        # Inside a SAVEEXEC then arm within an enclosing lane skip, buffer_load_format_x lowers cleanly.
+        saveexec_load = [
+            0x7d080015,  # v_cmp_gt_i32_e32 vcc, s21, v0
+            0x87987e6a,  # s_and_b64 s[24:25], vcc, exec
+            0xbe962418,  # s_and_saveexec_b64 s[22:23], s[24:25]
+            0xbf880002, *load_idxen,
+            0x8afe7e16, 0x7e140283,  # else: v10 = 3
+        ]
+        text = run('typed-heap-saveexec-then', skip_load(saveexec_load))
+        assert 'bufferLoad.i32' in text and 'mesh_then' in text and 'phi i32' in text, text
+        texture = [
+            0xbe9e0317, 0xbe9f0380,  # heap base and zero high word
+            0x8f148515,  # s20 = s21 << 5
+            0xf40c080f, 0x28000000,  # s_load_dwordx8 s[32:39], s[30:31], s20
+            0x9394ff23, 0x4000c, 0x7e020214,  # v1 = base mip from descriptor word 3
+            0xf0001f00, 0x00080a01,  # image_load 1D v[10:13] at v1
+        ]
+        texture_export = program.copy()
+        texture_export[7] = 0x7e02030a  # pass the red float to POS0.x
+        run('mesh-texture-heap-without-map',texture+texture_export,'unsupported mesh heap descriptor address')
+        with layout.open('a') as meta:
+            meta.write('\ntexture_heap_slot_map')
+        text = run('mesh-texture-heap-slot-map',texture+texture_export)
+        for marker in ('t0,space1', 'RawBuffer', 'createHandleFromHeap', 'textureLoad.f32', 'texture1d'):
+            assert marker.lower() in text.lower(), marker
+        bad_shift = texture.copy()
+        bad_shift[2] = 0x8f148415
+        run('mesh-texture-heap-unaligned',bad_shift+texture_export,'32-byte alignment proof')
+        bad_dim = texture.copy()
+        bad_dim[-2] |= 8
+        run('mesh-texture-heap-wrong-dimension',bad_dim+texture_export,'remapped Texture1D heap contract')
+        run('mesh-texture-heap-overwritten',texture[:5]+[0xbea70380]+texture[5:]+texture_export,
+            'overwritten mesh texture heap descriptor')
+        half_frontend = [0xcc210014, 242 | (242 << 9) | (242 << 18)]  # v_fma_mixlo_f16 v20, 1, 1, 1
+        half_pack = [0xd711001a, 276 | (276 << 9)]  # pack the defined low half of v20 twice
+        text = run('mesh-pack-from-defined-half',half_frontend+half_pack+program)
+        assert 'legacyF32ToF16' in text
+        run('mesh-pack-from-undefined-half',half_frontend+[half_pack[0] | 0x800, half_pack[1]]+program,
+            'graphics register read includes undefined bits: 276')
+        run('mesh-full-read-of-partial-half',half_frontend+[0x7e340314]+program,
+            'graphics register read includes undefined bits: 276')
+        # A mixed f16 pair writes the low and high halves of one VGPR; only
+        # both together make the whole word readable.
+        half_pair = [0xcc210014, 242 | (242 << 9) | (242 << 18),  # v_fma_mixlo_f16 v20, 1, 1, 1
+                     0xcc220014, 242 | (242 << 9) | (242 << 18)]  # v_fma_mixhi_f16 v20, 1, 1, 1
+        layout.write_text('mesh1 128 3 1 2 128 64')
+        text = run('mesh-mixed-half-pair', program[:5] + half_pair + [0x7e020314] + program[6:])
+        assert 'legacyF32ToF16' in text
+        packed = re.findall(r'(%[\w.]+) = or i32 ', text)
+        assert len(packed) >= 2, text
+        assert_export_column(text, packed[-1], 0)
+        run('mesh-mixed-half-single', program[:5] + half_frontend + [0x7e020314] + program[6:],
+            'graphics register read includes undefined bits: 276')
+        # GPU-selected slot through a view token: the heap byte offset is a dword read from a root-table buffer SRV,
+        # times 32. The token at that address names the view; the shader checks it before reading the heap.
+        select_word = [0xbe910380,                # s_mov_b32 s17, 0 (table high word)
+                       0xf4080808,0xfa000000,     # s_load_dwordx4 s[32:35], s[16:17], 0 (table 1, slot 0)
+                       0xf4200910,0xfa0007f8]     # s_buffer_load_dword s36, s[32:35], 0x7f8
+        times_32 = [0x8f248524]                   # s_lshl_b32 s36, s36, 5
+        heap_base = [0xbe9e0317,0xbe9f0380]       # s[30:31] = heap base s23, high word 0
+        selected_fetch = [0xf4080a0f,0x48000000]  # s_load_dwordx4 s[40:43], s[30:31], s36
+        formatted = [0x7e020280,0xe0002000,0x800a0a01]  # v1 = 0; buffer_load_format_x v10, v1, s[40:43] idxen
+        selected = select_word + times_32 + heap_base + selected_fetch + formatted
+        gpu_layout = 'mesh1 128 3 1 2 128 64\ntable 16 1\nresource_heap 23\nvalidate_uint_heap_reads'
+        layout.write_text(gpu_layout)
+        run('token-no-contract',selected+exported,'mesh heap slot lacks masked root constant provenance')
+        layout.write_text('mesh1 128 3 1 2 128 64\ntable 16 1\nresource_heap 23\nheap_tokens')
+        run('token-unvalidated',selected+exported,'mesh heap tokens require validated heap reads')
+        token_layout = gpu_layout + '\nheap_tokens'
+
+        def token_module(name, words, report):
+            result, out = compile_mesh(name, words)
+            assert result.returncode == 0, result.stderr
+            assert report in result.stdout, result.stdout
+            return subprocess.check_output([sdk/'dxc.exe','-dumpbin',out], text=True)
+
+        def assert_token_guard(text, reads):
+            # Token words (magic, id) and the kind word come from raw views; base, count and null from cbuffer b1.
+            assert re.search(rf'icmp eq i32 [^\n]*, {0x56573258}\n', text), text  # heap_token_magic
+            # heap_token_r32_uint_buffer as a bit test: (kind & 16) != 0, so other kind bits on the id still pass.
+            typed = re.search(r'(%[\w.]+) = and i32 [^\n]*, 16\n', text)
+            assert typed and re.search(r'icmp ne i32 ' + re.escape(typed[1]) + r', 0\n', text), text
+            assert not re.search(r'icmp eq i32 [^\n]*, 16\n', text), text
+            assert re.search(r'icmp ult i32', text), text
+            assert 'waveIsFirstLane' in text and 'atomicBinOp.i32(i32 78' in text, text
+            assert 'cbufferLoadLegacy' in text, text
+            heaps = re.findall(r'createHandleFromHeap\(i32 218, i32 (%[\w.]+), i1 false, i1 (true|false)\)', text)
+            assert len(heaps) == reads and all(u == 'false' for _, u in heaps), heaps
+            for slot, _ in heaps:  # the slot is base + id or the null word, never the title's dword
+                assert re.search(re.escape(slot) + r' = select i1 ', text), (slot, text)
+            assert 'i32 10, i32 261' in text and 'bufferLoad.i32' in text, text
+
+        layout.write_text(token_layout)
+        text = token_module('token', selected+exported,
+                            'requires_heap_tokens srv=1 kinds_srv=2 miss_uav=0 words=b1 reads=1')
+        assert_token_guard(text, 1)
+        # The token is read at the computed byte address: the selector dword shifted left by 5.
+        loaded = re.search(r'(%[\w.]+) = call %dx\.types\.ResRet\.i32 @dx\.op\.rawBufferLoad\.i32\(i32 139, '
+                           r'%dx\.types\.Handle %[\w.]+, i32 2040,', text)
+        assert loaded, text
+        selector = re.search(r'(%[\w.]+) = extractvalue %dx\.types\.ResRet\.i32 ' + re.escape(loaded[1]) + r', 0', text)
+        assert selector, text
+        shifted = re.search(r'(%[\w.]+) = shl i32 ' + re.escape(selector[1]) + r', ', text)  # amount: 5 & 31
+        assert shifted, text
+        assert re.search(r'rawBufferLoad\.i32\(i32 139, %dx\.types\.Handle %[\w.]+, i32 ' + re.escape(shifted[1]) + ',',
+                         text), text
+        # Two guarded reads share one set of token views and words.
+        second = [0xf4080b0f,0x48000000, 0xe0002000,0x800b0b01]  # s[44:47] at the same offset; v11 from it
+        text = token_module('token-twice', selected+second+exported,
+                            'requires_heap_tokens srv=1 kinds_srv=2 miss_uav=0 words=b1 reads=2')
+        assert_token_guard(text, 2)
+        # wave32: the same chain with 32-lane waves.
+        layout.write_text(token_layout.replace(' 128 64\n', ' 128 32\n', 1))
+        assert_token_guard(token_module('token-wave32', selected+exported,
+                                        'requires_heap_tokens srv=1 kinds_srv=2 miss_uav=0 words=b1 reads=1'), 1)
+        # Token-guarded buffer_load_format_x inside a lane skip preserves inactive lanes and keeps the guard.
+        layout.write_text(token_layout)
+        token_in_skip = (select_word + times_32 + heap_base + selected_fetch + exported[:7] +
+                         [0x7e140287, 0x7da40081, 0xbf880002, 0xe0002000, 0x800a0a01, 0xbefe04c1] + exported[7:])
+        text = token_module('token-in-skip', token_in_skip,
+                            'requires_heap_tokens srv=1 kinds_srv=2 miss_uav=0 words=b1 reads=1')
+        assert_token_guard(text, 1)
+        assert re.search(r'select i1 %[\w.]+, i32 %[\w.]+, i32 7\b', text), text
+        # The root-constant route is unchanged with heap_tokens on: no token views.
+        layout.write_text('mesh1 128 3 1 2 128 64\nconstants 21 0 1\nresource_heap 23\nvalidate_uint_heap_reads\n'
+                          'heap_tokens')
+        result, out = compile_mesh('token-root-route', typed+exported)
+        assert result.returncode == 0 and 'requires_heap_tokens' not in result.stdout, result.stdout + result.stderr
+        # Negative controls: another scale, no scale, a raw read, an overwritten descriptor word and a table descriptor in a skip.
+        layout.write_text(token_layout)
+        unaligned = 'mesh heap token byte offset is not a proven multiple of 32'
+        run('token-shift4',select_word+[0x8f248424]+heap_base+selected_fetch+formatted+exported,unaligned)
+        run('token-unshifted',select_word+heap_base+selected_fetch+formatted+exported,unaligned)
+        run('token-raw-read',select_word+times_32+heap_base+selected_fetch+[0x7e020280,0xe0302000,0x800a0a01]+
+            exported,'indexed raw load needs a reflected table SRV')
+        run('token-overwritten',select_word+times_32+heap_base+selected_fetch+[0xbea90380]+formatted+exported,
+            'overwritten mesh heap descriptor')
+        table_in_skip = (select_word[:3] + exported[:7] +
+                         [0x7e140287, 0x7da40081, 0xbf880002, 0xe0002000, 0x80080a01, 0xbefe04c1] + exported[7:])
+        run('typed-table-in-skip', table_in_skip, 'formatted mesh load lacks an R32_UINT resource heap contract')
         layout.write_text('mesh1 128 3 1 2 128 64\nconstants 21 0 1')
         widen_only = [
             0xbe96047e,  # s_mov_b64 s[22:23], exec
@@ -372,6 +909,287 @@ def main():
         cmpx = [0xbe96047e,  # s_mov_b64 s[22:23], exec
                 0x7d280015]  # v_cmpx_gt_i32_e32 s21, v0
         assert 'phi i32' in lane_skip('signed-cmpx-exec-restore', cmpx+cmpx_tail)
+
+        # A compiler may place EXEC-independent scalar work between the join
+        # and the restore: a table load, its wait and SALU run once per wave
+        # whatever EXEC holds, so the restore still closes the diamond.
+        layout.write_text('mesh1 128 3 1 2 128 64\nconstants 21 0 1\ntable 16 1')
+        scalar_gap = [0xbe910380,              # s_mov_b32 s17, 0
+                      0xf4080608, 0xfa000000,  # s_load_dwordx4 s[24:27], s[16:17], 0
+                      0xbf8c3f70,              # s_waitcnt
+                      0xf420078c, 0xfa000000,  # s_buffer_load_dword s30, s[24:27], 0
+                      0xbf8c3f70,              # s_waitcnt
+                      0x800c8415]              # s_add_u32 s12, s21, 4
+        def gap_diamond(gap):
+            # The else arm's EXECZ target, index 7 of the tail, is the join.
+            return cmpx+cmpx_tail[:7]+gap+cmpx_tail[7:]
+        assert 'phi i32' in lane_skip('signed-cmpx-scalar-gap', gap_diamond(scalar_gap))
+        # The join is body word 9 after the outer CMPX and EXECZ at +0x1c.
+        def gap_refused(name, gap):
+            body = gap_diamond(gap)
+            wrapped = [0x7da40081, 0xbf880000 | len(body), *body, 0xbefe04c1]
+            restore = 0x24 + 4 * (9 + len(gap))
+            run(name, program[:7]+wrapped+program[7:], f'+0x{restore:x}: {exec_write}')
+        # Writes to VCC, a branch, an overwritten saved mask or a read of
+        # EXEC in the gap keep the restore refused.
+        gap_refused('gap-vcc-write', scalar_gap + [0xbeea04c1])        # s_mov_b64 vcc, -1
+        gap_refused('gap-branch', scalar_gap + [0xbf820000])           # s_branch to the next word
+        gap_refused('gap-saved-mask', scalar_gap + [0xbe960380])       # s_mov_b32 s22, 0
+        gap_refused('gap-exec-read', scalar_gap + [0xbe9c047e])        # s_mov_b64 s[28:29], exec
+        gap_refused('gap-salu-b64', scalar_gap + [0xbe9e0480])        # s_mov_b64 s[30:31], 0: not on the SALU allowlist
+        layout.write_text('mesh1 128 3 1 2 128 64\nconstants 21 0 1')
+        # Inside a lane skip, SAVEEXEC opens an if/else on s[24:25]. Body words start at +0x24
+        # (after the outer CMPX and EXECZ); the SAVEEXEC is at +0x2c.
+        def saveexec_skip(name, body, expected=None, end=0xbefe04c1, guard=0x7da40081):
+            wrapped = [guard, 0xbf880000 | len(body), *body, end]
+            return run(name, program[:7]+wrapped+program[7:], expected)
+        saveexec_head = [0x7d080015,  # v_cmp_gt_i32_e32 vcc, s21, v0
+                         0x87987e6a,  # s_and_b64 s[24:25], vcc, exec
+                         0xbe962418]  # s_and_saveexec_b64 s[22:23], s[24:25]
+        def saveexec_open(then, other):
+            # The else arm writes only VGPRs and joins at the skip's full EXEC restore.
+            return saveexec_head + [0xbf880000 | len(then), *then,
+                                    0x8afe7e16,  # s_andn2_b64 exec, s[22:23], exec
+                                    *other]
+        then_v1, else_v1 = [0x7e020282], [0x7e020283]  # v_mov_b32_e32 v1, 2 / 3
+        text = saveexec_skip('saveexec-skip-end', saveexec_open(then_v1, else_v1))
+        arms = r'= phi i32 \[ 2, %mesh_then_end\d+ \], \[ 3, %mesh_else_end\d+ \]'
+        # The s[24:25] lanes branch to the then arm (2); the others to the else arm (3).
+        take = r'br i1 %\w+, label %mesh_then(\d+), label %mesh_else\1\n'
+        assert re.search(arms, text) and re.search(take, text), text
+        # The paired-EXECZ form restores the saved mask before the skip ends.
+        paired = saveexec_head + [0xbf880001, *then_v1, 0x8afe7e16,
+                                  0xbf880001, *else_v1,
+                                  0xbefe0416,  # s_mov_b64 exec, s[22:23]
+                                  0xbf800000]  # s_nop 0 keeps the join inside the skip
+        text = saveexec_skip('saveexec-paired', paired)
+        assert re.search(arms, text) and re.search(take, text), text
+        # A scalar written in the then arm only stays out of the else arm.
+        then_scalar = [0xbe9e0387, 0x7e02021e]  # s_mov_b32 s30, 7; v_mov_b32_e32 v1, s30
+        assert 'phi i32' in saveexec_skip('saveexec-then-scalar', saveexec_open(then_scalar, else_v1))
+        # A then-arm VCC write leaves VCC clobbered at the join; the arm itself may still use it.
+        for name, vcc_write in (('saveexec-then-vopc', [0x7d080015]),  # v_cmp_gt_i32_e32 vcc, s21, v0
+                                ('saveexec-then-vop3-vcc', [0xd484006a, 0x00020015]),  # v_cmp_gt_i32_e64 vcc, s21, v0
+                                ('saveexec-then-carry', [0x50020281])):  # v_add_co_ci_u32_e32 v1, vcc, 1, v1, vcc
+            text = saveexec_skip(name, saveexec_open(vcc_write + then_v1, else_v1))
+            assert re.search(arms, text) and re.search(take, text), text
+        vcc_after = saveexec_head + [0xbf880002, 0x7d080015, *then_v1, 0x8afe7e16,
+                                     0xbf880001, *else_v1,
+                                     0xbefe0416,  # s_mov_b64 exec, s[22:23]
+                                     0x02020285]  # v_cndmask_b32 v1, 5, v1, vcc: reads the clobbered VCC
+        saveexec_skip('saveexec-then-vcc-read-after', vcc_after, '+0x4c: graphics register undefined on an incoming path: 106')
+        for name, then, other, at, reason in (
+            ('saveexec-then-exec-read', [0xbe9c047e] + then_v1, else_v1, 0x34,  # s_mov_b64 s[28:29], exec
+             'mesh SAVEEXEC then arm depends on EXEC'),
+            ('saveexec-then-cmpx', [0x7da40081] + then_v1, else_v1, 0x34, 'mesh SAVEEXEC then arm depends on EXEC'),
+            ('saveexec-then-lds', [0xd8340008, 0x500] + then_v1, else_v1, 0x34,  # ds_write
+             'mesh SAVEEXEC then arm has a wave or memory side effect'),
+            ('saveexec-then-readlane', [0xd760001e, 0x00010101] + then_v1, else_v1, 0x34,  # v_readlane_b32 s30, v1, 0
+             'mesh SAVEEXEC then arm reads another lane'),
+            ('saveexec-then-saved-mask', [0xbe960380] + then_v1, else_v1, 0x2c,  # s_mov_b32 s22, 0
+             'mesh SAVEEXEC then arm overwrites the saved EXEC'),
+            ('saveexec-else-reads-then', then_scalar, [0x7e02021e], 0x40,  # v_mov_b32_e32 v1, s30
+             'mesh SAVEEXEC else arm reads a scalar the then arm writes'),
+            ('saveexec-else-scalar', then_v1, [0xbe9e0381], 0x3c,  # s_mov_b32 s30, 1
+             'mesh SAVEEXEC else arm is not vector-only'),
+            ('saveexec-else-cndmask', then_v1, [0x02020285], 0x3c,  # v_cndmask_b32 v1, 5, v1, vcc
+             'mesh SAVEEXEC else arm is not vector-only'),
+        ):
+            saveexec_skip(name, saveexec_open(then, other), f'+0x{at:x}: {reason}')
+        no_inverse = saveexec_open(then_v1, else_v1)
+        no_inverse[5] = 0xbf800000  # s_nop 0 in place of the inverse
+        saveexec_skip('saveexec-no-inverse', no_inverse, '+0x2c: mesh SAVEEXEC else arm lacks the saved-mask inverse')
+        saveexec_skip('saveexec-skip-end-restores-saved', saveexec_open(then_v1, else_v1),
+                      '+0x2c: mesh SAVEEXEC else arm does not end at a full EXEC restore', end=0xbefe0416)
+        wrong_restore = paired.copy()
+        wrong_restore[8] = 0xbefe0418  # s_mov_b64 exec, s[24:25]: not the saved mask
+        saveexec_skip('saveexec-paired-wrong-restore', wrong_restore,
+                      '+0x2c: mesh SAVEEXEC else arm does not restore the saved EXEC')
+        # The compiler also saves EXEC against VCC directly, without the s_and_b64 copy.
+        vcc_open = [0x7d080015, 0xbe96246a] + saveexec_open(then_v1, else_v1)[3:]  # s_and_saveexec_b64 s[22:23], vcc
+        text = saveexec_skip('saveexec-vcc', vcc_open)
+        assert re.search(arms, text) and re.search(take, text), text
+        vcc_hi = vcc_open.copy()
+        vcc_hi[1] = 0xbe96246b  # s_and_saveexec_b64 s[22:23], vcc_hi: not a mask pair
+        saveexec_skip('saveexec-vcc-hi', vcc_hi, '+0x28: unsupported mesh SAVEEXEC operands')
+        # "If not VCC": the compiler inverts the compare into a pair, then saves EXEC against it.
+        # Lanes with s21 > v0 now take the else arm (3), the others the then arm (2).
+        not_vcc = saveexec_open(then_v1, else_v1)
+        not_vcc[1] = 0x8998c16a  # s_xor_b64 s[24:25], vcc, -1
+        text = saveexec_skip('saveexec-not-vcc', not_vcc)
+        assert re.search(arms, text), text
+        # The VCC bit is the compare under the skip guard; the branch takes its complement.
+        inverted = re.search(r'(?P<cmp>%[\w.]+) = icmp sgt i32 %[\w.]+, %[\w.]+\n'
+                             r'\s*(?P<lane>%[\w.]+) = and i1 (?P=cmp), %[\w.]+\n'
+                             r'\s*(?P<bit>%[\w.]+) = zext i1 (?P=lane) to i32\n.*?'
+                             r'(?P<not>%[\w.]+) = xor i32 (?P=bit), 1\n.*?'
+                             r'(?P<take>%[\w.]+) = icmp ne i32 (?P=not), 0\n'
+                             r'(?:\s*%[\w.]+ = [^\n]*\n)*\s*br i1 (?P=take), label %mesh_then\d+', text, re.S)
+        assert inverted, text
+        # The paired form opens the same way (the if-only form is checked below).
+        not_vcc_paired = paired.copy()
+        not_vcc_paired[1] = 0x8998c16a
+        assert re.search(arms, saveexec_skip('saveexec-paired-not-vcc', not_vcc_paired))
+        # The complement's SCC comes from VCC's wave words, not from the lane bit. A wave-uniform compare
+        # (s20 > 0) records those words; read SCC with s_cselect_b32 s21, 1, 0 right after the xor.
+        not_vcc_scc = [0xb014fffe,              # s_movk_i32 s20, 0xfffe
+                       0xd4c4006a, 0x00010014,  # v_cmp_gt_u32_e64 vcc, s20, 0
+                       0x8998c16a,              # s_xor_b64 s[24:25], vcc, -1
+                       0x85158081,              # s_cselect_b32 s21, 1, 0
+                       0x36020015]              # v_and_b32 v1, s21, v0
+        text = run('not-vcc-scc', program[:5] + not_vcc_scc + program[6:])
+        scc_words = re.search(r'(?P<lo>%[\w.]+) = xor i32 %[\w.]+, -1\n\s*'
+                          r'(?P<hi>%[\w.]+) = xor i32 %[\w.]+, -1\n.*?'
+                          r'(?P<any>%[\w.]+) = or i32 (?P=lo), (?P=hi)\n.*?'
+                          r'(?P<scc>%[\w.]+) = icmp ne i32 (?P=any), 0\n', text, re.S)
+        assert scc_words, text
+        assert_position_x(text, r'and i32 %[\w.]+,')
+        # A per-lane compare (0 > v0) has no known wave words, so SCC after the xor stays unknown.
+        per_lane_scc = not_vcc_scc[:1] + [0x7d880080] + not_vcc_scc[3:]  # v_cmp_gt_u32 vcc, 0, v0
+        run('not-vcc-scc-per-lane', program[:5] + per_lane_scc + program[6:],
+            '+0x20: graphics register undefined on an incoming path: 128')
+        # Only the full complement of the VCC pair is a lane mask.
+        for name, word, reason in (
+            ('saveexec-not-vcc-hi', 0x8998c16b, 'unsupported mesh instruction or EXEC state: s_xor_b64'),  # vcc_hi
+            ('saveexec-xor-vcc-one', 0x8998816a, 'unsupported mesh instruction or EXEC state: s_xor_b64'),  # vcc ^ 1
+        ):
+            body = saveexec_open(then_v1, else_v1)
+            body[1] = word
+            saveexec_skip(name, body, f'+0x28: {reason}')
+        # An if without an else: EXECZ skips the then arm straight to the saved-mask restore,
+        # with or without scalar waits between them. Untaken lanes keep their old v1.
+        def saveexec_if(gap, restore=0xbefe0416):  # s_mov_b64 exec, s[22:23]
+            return saveexec_head + [0xbf880000 | len(then_v1), *then_v1, *gap, restore]
+        kept = (r'(?P<then>%[\w.]+) = select i1 %[\w.]+, i32 2, i32 (?P<old>%[\w.]+)\n.*?'
+                r'= phi i32 \[ (?P=then), %mesh_then_end\d+ \], \[ (?P=old), %mesh_else_end\d+ \]')
+        for name, gap in (('saveexec-if', []), ('saveexec-if-gap', [0xbf8c3f70, 0xbf800000])):  # s_waitcnt; s_nop
+            text = saveexec_skip(name, saveexec_if(gap))
+            assert re.search(kept, text, re.S) and re.search(take, text), text
+        saveexec_skip('saveexec-if-salu-gap', saveexec_if([0xbe9e0381]),  # s_mov_b32 s30, 1
+                      '+0x2c: mesh SAVEEXEC else arm lacks the saved-mask inverse')
+        saveexec_skip('saveexec-if-wrong-restore', saveexec_if([], 0xbefe0418),  # s_mov_b64 exec, s[24:25]
+                      '+0x2c: mesh SAVEEXEC else arm lacks the saved-mask inverse')
+        # Without an else arm only the clobber keeps a then-arm VCC write from reaching a later read.
+        vcc_if = saveexec_head + [0xbf880002, 0x7d080015, *then_v1,  # v_cmp_gt_i32_e32 vcc, s21, v0
+                                  0xbefe0416]  # s_mov_b64 exec, s[22:23]
+        assert re.search(take, saveexec_skip('saveexec-if-then-vcc', vcc_if))
+        saveexec_skip('saveexec-if-vcc-read-after', vcc_if + [0x02020285],  # v_cndmask_b32 v1, 5, v1, vcc
+                      '+0x40: graphics register undefined on an incoming path: 106')
+        # "If not VCC" without an else arm: lanes with s21 <= v0 take 2, the others keep v1.
+        not_vcc_if = saveexec_if([])
+        not_vcc_if[1] = 0x8998c16a  # s_xor_b64 s[24:25], vcc, -1
+        text = saveexec_skip('saveexec-if-not-vcc', not_vcc_if)
+        assert re.search(kept, text, re.S) and re.search(take, text), text
+        assert re.search(r'(?P<not>%[\w.]+) = xor i32 %[\w.]+, 1\n\s*%[\w.]+ = icmp ne i32 (?P=not), 0\n', text), text
+
+        # Both active lanes under v2 == 1 can reach these arms. Independent root
+        # constants in s20 and s21 select the inner and outer masks.
+        rs.write_text('#define RS "RootConstants(num32BitConstants=2,b0),DescriptorTable(SRV(t0))"')
+        subprocess.run([sdk/'dxc.exe', '-T', 'rootsig_1_1', '-E', 'RS', '-Fo', root_signature, rs], check=True)
+        layout.write_text('mesh1 128 3 1 2 128 64\nconstants 20 0 2')
+        inner_compare = 0x7d080014  # v_cmp_gt_i32 vcc, s20, v0
+        inner_head = [inner_compare, 0xbe9a246a]  # s_and_saveexec_b64 s[26:27], vcc
+        inner_reset = 0xbefe041a  # s_mov_b64 exec, s[26:27]
+        inner_xor = 0x89fe7e1a  # s_xor_b64 exec, s[26:27], exec
+        inner_or = 0x88fe1a7e  # s_or_b64 exec, exec, s[26:27]
+        def nested_if(then, reset=inner_reset):
+            return inner_head + [0xbf880000 | len(then), *then, reset]
+
+        def nested_pair(then, other):
+            return inner_head + [0xbf880000 | len(then), *then, inner_xor,
+                                 0xbf880000 | len(other), *other, inner_or]
+
+        def checked_nested(name, body, paired_inner=False, outer_else=True):
+            # This THEN instruction must read the inner join's v1, and write
+            # under the restored outer THEN mask. ELSE must read the entry v1.
+            then = body + [0x36020287]  # v_and_b32 v1, 7, v1
+            outer = (saveexec_open(then, [0x36020283]) if outer_else else
+                     saveexec_head + [0xbf880000 | len(then), *then, 0xbefe0416])
+            text = saveexec_skip(name, outer, guard=0x7da40481)  # v_cmpx_eq_u32 1, v2
+            ssa = r'%[\w.]+'
+            def match(pattern):
+                found = re.search(pattern, text)
+                assert found, (name, pattern, text)
+                return found
+
+            (outer_take, outer_tag), (inner_take, inner_tag) = re.findall(
+                rf'br i1 ({ssa}), label %mesh_then(\d+), label %mesh_else\2\b', text)
+            old = match(rf'({ssa}) = and i32 1, {ssa}\n')[1]
+            outer_mask = match(rf'({ssa}) = and i1 {ssa}, {outer_take}\n')[1]
+            inner_mask = match(rf'({ssa}) = and i1 {outer_mask}, {inner_take}\n')[1]
+            inner_then = match(rf'({ssa}) = select i1 {inner_mask}, i32 2, i32 {old}\n')[1]
+            inner_other = old
+            if paired_inner:
+                inv = match(rf'({ssa}) = xor i1 {inner_take}, true\n')[1]
+                mask = match(rf'({ssa}) = and i1 {outer_mask}, {inv}\n')[1]
+                inner_other = match(rf'({ssa}) = select i1 {mask}, i32 3, i32 {old}\n')[1]
+            joined = match(rf'({ssa}) = phi i32 \[ {inner_then}, %mesh_then_end{inner_tag} \], '
+                           rf'\[ {inner_other}, %mesh_else_end{inner_tag} \]')[1]
+            after = match(rf'({ssa}) = and i32 7, {joined}\n')[1]
+            outer_then = match(rf'({ssa}) = select i1 {outer_mask}, i32 {after}, i32 {joined}\n')[1]
+            outer_other = old
+            if outer_else:
+                other = match(rf'({ssa}) = and i32 3, {old}\n')[1]
+                inv = match(rf'({ssa}) = xor i1 {outer_take}, true\n')[1]
+                mask = match(rf'({ssa}) = and i1 {ssa}, {inv}\n')[1]
+                outer_other = match(rf'({ssa}) = select i1 {mask}, i32 {other}, i32 {old}\n')[1]
+            result = match(rf'({ssa}) = phi i32 \[ {outer_then}, %mesh_then_end{outer_tag} \], '
+                           rf'\[ {outer_other}, %mesh_else_end{outer_tag} \]')[1]
+            assert_position_x(text, rf'phi i32 \[ {old}, %mesh_empty\d+ \], \[ {result}, %mesh_done\d+ \]')
+
+        checked_nested('saveexec-nested-if', nested_if(then_v1))
+        checked_nested('saveexec-nested-pair', nested_pair(then_v1, else_v1), paired_inner=True)
+        unpaired_inner = nested_pair(then_v1, else_v1)
+        del unpaired_inner[5]  # Omit the ELSE EXECZ and retain the local restore.
+        checked_nested('saveexec-nested-pair-no-else-execz', unpaired_inner, paired_inner=True)
+        checked_nested('saveexec-if-nested-pair', nested_pair(then_v1, else_v1), paired_inner=True, outer_else=False)
+        # Materialize an explicit copy of the current lane mask before the inner save.
+        mask_copy = [inner_compare, 0x879c7e6a, 0xbe9a241c]  # s_and_b64 s[28:29], vcc, exec; save from s[28:29]
+        checked_nested('saveexec-nested-mask-copy', mask_copy + nested_if(then_v1)[2:])
+
+        # Uniform predicates let the child compute wave-wide SCC in the THEN
+        # arm. A lane-varying predicate leaves that scalar result unavailable.
+        choose_scc = [0x851e8081, 0x7e02021e]  # s_cselect_b32 s30, 1, 0; v_mov_b32 v1, s30
+        uniform_child = [0xd4c4006a, 0x00010014] + nested_if(choose_scc)[1:]  # v_cmp_gt_u32 vcc, s20, 0
+        uniform_outer = [0xd4c4006a, 0x00010015, 0xbe96246a] + saveexec_open(uniform_child, else_v1)[3:]
+        text = saveexec_skip('saveexec-nested-wave-scc', uniform_outer)
+        assert re.search(r'zext i1 %[\w.]+ to i32\n\s*(%[\w.]+) = icmp ne i32 %[\w.]+, 0\n'
+                         r'\s*%[\w.]+ = select i1 \1, i32 1, i32 0', text), text
+        saveexec_skip('saveexec-nested-unknown-scc', saveexec_open(nested_if(choose_scc), else_v1),
+                      'graphics register undefined on an incoming path: 128')
+
+        def nested_control(name, body, reason, other=else_v1):
+            saveexec_skip(name, saveexec_open(body, other), reason)
+
+        nested_control('saveexec-nested-wrong-restore', nested_if(then_v1, 0xbefe0416),
+                       'mesh SAVEEXEC else arm lacks the saved-mask inverse')
+        nested_control('saveexec-nested-overwritten', nested_if([0xbe9b0380] + then_v1),
+                       'mesh SAVEEXEC then arm overwrites the saved EXEC')  # s_mov_b32 s27, 0
+        overlap = nested_if(then_v1)
+        overlap[1] = 0xbe96246a  # Save into the outer pair.
+        overlap[-1] = 0xbefe0416
+        nested_control('saveexec-nested-overlapping-save', overlap,
+                       'mesh SAVEEXEC then arm overwrites the saved EXEC')
+        escape = nested_if(then_v1)
+        escape[2] = 0xbf880002  # Inner EXECZ lands on the outer inverse.
+        nested_control('saveexec-nested-escaping-then', escape,
+                       'mesh SAVEEXEC then arm lacks an EXECZ skip')
+        escape = nested_pair(then_v1, else_v1)
+        escape[5] = 0xbf880002  # Inner else EXECZ lands on the outer inverse.
+        nested_control('saveexec-nested-escaping-else', escape, 'mesh SAVEEXEC else arm leaves the lane skip')
+        interior = nested_if([0xd484006a, inner_reset])  # A restore bit pattern inside a VOP3 word.
+        interior[2] = 0xbf880001  # Inner EXECZ lands in the compare's second word.
+        nested_control('saveexec-nested-split', interior, 'mesh SAVEEXEC then arm splits an instruction')
+        unproven = nested_if(then_v1)
+        unproven[1] = 0xbe9a241c  # s[28:29] has no reaching mask definition.
+        nested_control('saveexec-nested-unproven', unproven, 'unproven mesh SAVEEXEC mask')
+        nested_control('saveexec-nested-extra-restore', nested_if(then_v1) + [inner_reset],
+                       'mesh SAVEEXEC then arm depends on EXEC')
+        nested_control('saveexec-nested-else-reads-then',
+                       nested_if([0xbe9e0387] + then_v1), 'mesh SAVEEXEC else arm reads a scalar the then arm writes',
+                       other=[0x7e02021e])  # v_mov_b32 v1, s30
+        root_signature.write_bytes(branch_root)
+        layout.write_text('mesh1 128 3 1 2 128 64\nconstants 21 0 1')
 
         # No diamond follows either write. The generic mask ALU must use
         # the narrowed lane predicate for the following v1 update.
@@ -440,6 +1258,23 @@ def main():
         text = run('explicit-mesh-root', mapped)
         for marker in ('cbufferLoadLegacy', 'rawBufferLoad', 'createHandleFromHeap'):
             assert marker in text, marker
+        # A stride-one byte window over the root SRV: bit 16 of the high address word set with s_or_b32 or with
+        # s_bitset1_b32 (SOP1 0x1d, inline constant 16), and an unbounded byte count. Both forms read the same view.
+        def stride_one(*set_bit):
+            return mapped[:8] + list(set_bit) + [0xbe9c03c1, 0xbe9d03ff, 0x11014fac] + mapped[12:]
+        run('root-stride-one-or', stride_one(0x881bff1b, 0x10000))      # s_or_b32 s27, s27, 0x10000
+        run('root-stride-one-bitset1', stride_one(0xbe9b1d90))          # s_bitset1_b32 s27, 16
+        assert (root/'root-stride-one-bitset1.dxil').read_bytes() == (root/'root-stride-one-or.dxil').read_bytes()
+        # s_or_b32 sets SCC (its result is nonzero); s_bitset1_b32 keeps the SCC of s_cmp_eq_u32 s19, 0 for
+        # s_cselect_b32 s20, 1, 2, whose result reaches the exported s12.
+        scc = {name: run(f'root-stride-one-scc-{name}', stride_one(0xbf068013, *bit, 0x85148281))
+               for name, bit in (('or', (0x881bff1b, 0x10000)), ('bitset1', (0xbe9b1d90,)))}
+        assert 'icmp ne i32 1, 0' in scc['or'], scc['or']
+        assert 'icmp ne i32 1, 0' not in scc['bitset1'], scc['bitset1']
+        for name, word in (('bit15', 0xbe9b1d8f),    # s_bitset1_b32 s27, 15
+                           ('low', 0xbe9a1d90),      # s_bitset1_b32 s26, 16: the low address word
+                           ('bitset0', 0xbe9b1b90)): # s_bitset0_b32 s27, 16
+            run(f'root-stride-one-{name}', stride_one(word), 'unbound numeric SGPR')
         layout.write_text(base_layout + 'guest_root\n')
         run('derived-mesh-root', mapped)
         assert (root/'derived-mesh-root.dxil').read_bytes() == (root/'explicit-mesh-root.dxil').read_bytes()
@@ -518,7 +1353,17 @@ def main():
         run('wrong-count-slot',count_setup+bad_slot+program[3:],'mesh count exchange shape or entry state is not covered')
         overflow=count_setup.copy()
         overflow[-1]=0x87238315
-        run('too-many-primitives',overflow+allocate+program[3:],'exceeds declared range')
+        # Counts above the declared output range are clamped to it (#3537): at most 3 vertices and 1 primitive.
+        text=run('too-many-primitives',overflow+allocate+program[3:])
+        clamped={}
+        for limit in ('3','1'):
+            compare=re.search(r'(%[\w.]+) = icmp ugt i32 (%[\w.]+), '+limit+r'\n', text)
+            assert compare, text
+            chosen=re.search(r'(%[\w.]+) = select i1 '+re.escape(compare[1])+r', i32 '+limit+', i32 '+
+                             re.escape(compare[2])+r'\n', text)
+            assert chosen, text
+            clamped[limit]=chosen[1]
+        assert ('setMeshOutputCounts(i32 168, i32 %s, i32 %s)' % (clamped['3'], clamped['1'])) in text, text
 
         # Write v10 for threads 0..2, then export it after the count exchange.
         # v10 is outside the exchange's scratch set but its write is partial.
@@ -546,6 +1391,50 @@ def main():
             assert result.returncode and diagnostic.endswith(': ' + reason) and not out.exists(), (
                 name, result.stdout, result.stderr)
             print(f'{name}: refused: {diagnostic}', flush=True)
+
+        # A vertex skip writes v10 for threads below V, full EXEC returns and the count exchange
+        # shares select(V == 0, 0, V). An export of v10 under that count reads only writing lanes,
+        # provided V is equal in every wave: here it comes from the root constant in s21.
+        layout.write_text('mesh1 128 4 1 2 128 64\nconstants 21 0 1')
+        def bounded(v=(0x8717ff15, 0x3), select=0x85221780, guard=(0x7d280022, 0xbf880002), before_export=()):
+            return (count_setup[:4] + list(v) +       # s_and_b32 s23, s21, 3: V
+                    [0xbf068017, select,               # s_cmp_eq_u32 s23, 0; s_cselect_b32 s34, 0, s23
+                     0xbea30381,                       # s_mov_b32 s35, 1
+                     0x8f1c8616,                       # s_lshl_b32 s28, s22, 6 (wave base)
+                     0xd7650000, 0x000038c1, 0xd7660000, 0x000200c1,  # v0 = thread
+                     0x7da80017, 0xbf880001,           # v_cmpx_gt_u32 s23, v0; s_cbranch_execz
+                     0x7e1402f2,                       # v_mov_b32 v10, 1.0 for threads below V
+                     0xbefe04c1] + allocate +          # full EXEC, then the count exchange
+                    list(guard) + list(before_export) +  # v_cmpx_gt_i32 s34, v0; s_cbranch_execz
+                    [0xf8000201, 0x0000000a,           # exp param0 v10
+                     0xbefe04c1] + program[3:])
+        text = run('bounded-export', bounded())
+        assert 'storeVertexOutput' in text, text
+        lane_range = 'mesh register read outside its proven lane range: 266'
+        # The inner arm can read a previously bounded VGPR. Its mask is a
+        # subset of the same count guard, which must still hold at the export.
+        bounded_read = nested_if([0x7e12030a])  # v_mov_b32 v9, v10
+        bounded_read[0] = 0x7d080015  # v_cmp_gt_i32 vcc, s21, v0
+        bounded_region = saveexec_head + [0xbf880000 | len(bounded_read), *bounded_read, 0x8afe7e16,
+                                          0xbf880001, *else_v1, 0xbefe0416]
+        bounded_guard = (0x7d280022, 0xbf880000 | (2 + len(bounded_region)))
+        assert 'storeVertexOutput' in run('bounded-nested-saveexec',
+                                         bounded(guard=bounded_guard, before_export=bounded_region))
+        run('bounded-nested-saveexec-widened',
+            bounded(select=0x85221784, guard=bounded_guard, before_export=bounded_region), lane_range)
+
+        # V from the wave index differs between waves; wave 0's count says nothing about this wave.
+        run('bounded-export-wave-v', bounded(v=(0x8717ff16, 0x3)), lane_range)  # s_and_b32 s23, s22, 3
+        # s_cselect_b32 s34, 4, s23 can exceed V.
+        run('bounded-export-select-4', bounded(select=0x85221784), lane_range)
+        # Without the count guard the export reads every lane.
+        run('bounded-export-full-exec', bounded(guard=()), lane_range)
+        # A merge keeps V group-uniform only behind a group-uniform branch condition.
+        def merged(condition):
+            return (0x8717ff15, 0x3, condition, 0xbf850001,  # s_cbranch_scc1 over the next write
+                    0xbe970382)                           # s_mov_b32 s23, 2
+        assert 'storeVertexOutput' in run('bounded-export-root-branch', bounded(v=merged(0xbf068015)))  # s21 == 0
+        run('bounded-export-wave-branch', bounded(v=merged(0xbf068016)), lane_range)  # s22 == 0
 
         layout.write_text('mesh1 128 3 1 2 128 64\ntable 16 0')
         run('mistyped-root',words+controlled,'root parameter kind')

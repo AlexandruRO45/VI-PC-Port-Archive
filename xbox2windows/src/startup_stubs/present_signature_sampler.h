@@ -27,6 +27,7 @@
 
 #include <d3d12.h>
 
+#include <array>
 #include <initializer_list>
 
 namespace x2w_present_signature {
@@ -46,6 +47,22 @@ inline bool layout_of(DXGI_FORMAT format, Layout& layout)
     }
 }
 
+using Rgba = std::array<unsigned char, 4>;
+
+inline Rgba sampled_rgba(const unsigned char* texel, Layout layout, DXGI_FORMAT format)
+{
+    if (layout == Layout::rgb10a2) {
+        std::uint32_t packed;
+        std::memcpy(&packed, texel, sizeof(packed));
+        return {static_cast<unsigned char>((packed >> 2) & 255), static_cast<unsigned char>((packed >> 12) & 255),
+                static_cast<unsigned char>((packed >> 22) & 255), static_cast<unsigned char>((packed >> 30) * 85)};
+    }
+    if (layout == Layout::rgba8) return {texel[0], texel[1], texel[2], texel[3]};
+    const auto view = x2w_startup::present_view_format(format);
+    const bool opaque = view == DXGI_FORMAT_B8G8R8X8_UNORM || view == DXGI_FORMAT_B8G8R8X8_UNORM_SRGB;
+    return {texel[2], texel[1], texel[0], opaque ? static_cast<unsigned char>(255) : texel[3]};
+}
+
 class Sampler {
 public:
     explicit Sampler(int every, bool always = true, bool capture_center = false)
@@ -61,33 +78,34 @@ public:
             // One observation per present decision: device removal (UINT64_MAX) is never a
             // completion, exactly like a failed Signal.
             switch (x2w_startup::fence_completion(fence_->GetCompletedValue(), fence_value_)) {
-            case x2w_startup::FenceCompletion::completed:
+            case x2w_startup::FenceCompletion::completed: {
                 in_flight_ = false;
-                if (capture_center_) {
-                    last_present_ = copied_present_;
-                    last_format_ = format_;
-                    last_surface_ = source_;
-                }
+                ID3D12Resource* const copied_surface = source_;
                 retire_source();
-                {
-                    void* mapped = nullptr;
-                    const D3D12_RANGE range{0, static_cast<SIZE_T>(row_stride_ * rows_)};
-                    if (SUCCEEDED(readback_->Map(0, &range, &mapped))) {
-                        const auto* base = static_cast<const unsigned char*>(mapped);
-                        if (capture_center_)
-                            std::memcpy(last_rgba_, base + row_stride_ * (cells_y / 2) + (width_ / 2) * 4, 4);
-                        std::uint8_t luma[cells];
-                        for (int band = 0; band < cells_y; ++band) reduce_row(base + row_stride_ * band, width_, layout_, luma + band * cells_x);
-                        if (rows_ > cells_y)
-                            for (int band = 0; band < fine_y; ++band)
-                                reduce_row(base + row_stride_ * (cells_y + band), width_, layout_, fine_ + band * fine_x, fine_x);
-                        const D3D12_RANGE none{0, 0};
-                        readback_->Unmap(0, &none);
-                        if (block) publish(block, luma, copied_present_, rows_ > cells_y ? fine_ : nullptr);
-                        published = true;
+                void* mapped = nullptr;
+                const D3D12_RANGE range{0, static_cast<SIZE_T>(row_stride_ * rows_)};
+                if (SUCCEEDED(readback_->Map(0, &range, &mapped)) && mapped) {
+                    const auto* base = static_cast<const unsigned char*>(mapped);
+                    if (capture_center_) {
+                        last_present_ = copied_present_;
+                        last_format_ = format_;
+                        last_width_ = width_;
+                        last_height_ = height_;
+                        last_surface_ = copied_surface;
+                        last_rgba_ = sampled_rgba(base + row_stride_ * (cells_y / 2) + (width_ / 2) * 4, layout_, format_);
                     }
+                    std::uint8_t luma[cells];
+                    for (int band = 0; band < cells_y; ++band) reduce_row(base + row_stride_ * band, width_, layout_, luma + band * cells_x);
+                    if (rows_ > cells_y)
+                        for (int band = 0; band < fine_y; ++band)
+                            reduce_row(base + row_stride_ * (cells_y + band), width_, layout_, fine_ + band * fine_x, fine_x);
+                    const D3D12_RANGE none{0, 0};
+                    readback_->Unmap(0, &none);
+                    if (block) publish(block, luma, copied_present_, rows_ > cells_y ? fine_ : nullptr);
+                    published = true;
                 }
                 break;
+            }
             case x2w_startup::FenceCompletion::removed:
                 // Device removal: the copy's end cannot be seen. Publish nothing (the readback
                 // is stale) and keep the prior historical sample state as it is, as a failed
@@ -149,7 +167,10 @@ public:
         }
         in_flight_ = true;
         layout_ = layout;
-        if (capture_center_) format_ = desc.Format;
+        if (capture_center_) {
+            format_ = desc.Format;
+            height_ = desc.Height;
+        }
         width_ = width;
         row_stride_ = stride;
         rows_ = rows;
@@ -159,7 +180,9 @@ public:
 
     DXGI_FORMAT last_format() const { return last_format_; }
     LONG64 last_present() const { return last_present_; }
-    const unsigned char* last_rgba() const { return last_rgba_; }
+    UINT last_width() const { return last_width_; }
+    UINT last_height() const { return last_height_; }
+    const Rgba& last_rgba() const { return last_rgba_; }
     ID3D12Resource* last_surface() const { return last_surface_; }
 
     bool failed() const { return failed_; }
@@ -247,7 +270,7 @@ private:
     const bool capture_center_;
     DXGI_FORMAT format_ = DXGI_FORMAT_UNKNOWN, last_format_ = DXGI_FORMAT_UNKNOWN;
     LONG64 last_present_ = 0;
-    unsigned char last_rgba_[4]{};
+    Rgba last_rgba_{};
     ID3D12Resource* last_surface_ = nullptr;
     int every_;
     bool always_;
@@ -258,7 +281,7 @@ private:
     ID3D12Resource* readback_ = nullptr;
     ID3D12Resource* source_ = nullptr;  // the surface of the copy in flight
     UINT64 readback_bytes_ = 0, fence_value_ = 0, row_stride_ = 0;
-    UINT width_ = 0;
+    UINT width_ = 0, height_ = 0, last_width_ = 0, last_height_ = 0;
     int rows_ = cells_y;
     std::uint8_t fine_[fine_cells] = {};
     Layout layout_ = Layout::rgba8;

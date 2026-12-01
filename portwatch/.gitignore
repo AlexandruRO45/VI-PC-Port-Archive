@@ -18,3 +18,6 @@ lab/sim.html
 assets/js/lab-sim.js
 # Launch promo video and its renderer (owner's PC only)
 promo/
+# Scoring run hand-off between its two jobs (scripts/lab-aggregate.mjs --publish / --levels)
+lab-users.json
+.lab-levels-hour

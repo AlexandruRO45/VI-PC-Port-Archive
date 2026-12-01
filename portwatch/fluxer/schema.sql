@@ -28,6 +28,7 @@ CREATE TABLE IF NOT EXISTS builds (
   id TEXT PRIMARY KEY,                 -- slug; the same as the effort id in tracker.json when there is one
   name TEXT NOT NULL,
   repo TEXT,                           -- owner/name on GitHub, never a download link
+  source TEXT,                         -- where to get a build with no public repo, as text (the API adds it to older tables)
   effort_id TEXT,
   exe_name TEXT,                       -- the game process name a frame-time log should show
   status TEXT NOT NULL DEFAULT 'nominated' CHECK (status IN ('nominated', 'testing', 'held', 'rejected', 'retired')),
@@ -55,8 +56,9 @@ CREATE TABLE IF NOT EXISTS reports (
   data TEXT NOT NULL,                  -- the report as JSON, with a copy of the rig at the time
   evidence INTEGER NOT NULL DEFAULT 0, -- 0 none, 1 screenshot checked by the API, 2 frame-time log, 3 checked by staff
   points INTEGER NOT NULL DEFAULT 0,
-  bonus INTEGER NOT NULL DEFAULT 0,    -- accuracy bonus, paid once by the aggregation run
-  flagged INTEGER NOT NULL DEFAULT 0,
+  bonus INTEGER NOT NULL DEFAULT 0,    -- accuracy bonus, paid once by the aggregation run until 2026-12-01 (no longer paid)
+  flagged INTEGER NOT NULL DEFAULT 0,  -- unused since 2026-12-01 (reports no longer lose points for standing out);
+                                       -- the scoring run's first write-back lifts any still set, points and all
   UNIQUE (user_id, build_id, rig_id, rt) -- a new report from the same PC and RT mode replaces the old one
 );
 CREATE INDEX IF NOT EXISTS reports_build ON reports (build_id, at);
@@ -86,3 +88,9 @@ CREATE TABLE IF NOT EXISTS rate (key TEXT PRIMARY KEY, n INTEGER NOT NULL, reset
 
 -- Screenshots already used as evidence, so one screenshot can't back two reports.
 CREATE TABLE IF NOT EXISTS evidence_used (message_id TEXT PRIMARY KEY, report_key TEXT NOT NULL);
+
+-- Fingerprints of frame-time logs (framePrints in lab-hardware.js), so one recording backs one report: not a
+-- second build, PC or RT mode, and not another account's. report_key = user|build|rig|rt. Since 2026-12-01; the
+-- API also creates this table on first use.
+CREATE TABLE IF NOT EXISTS log_prints (print TEXT PRIMARY KEY, report_key TEXT NOT NULL, at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS log_prints_report ON log_prints (report_key);

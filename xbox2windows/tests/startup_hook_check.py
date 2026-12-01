@@ -1,12 +1,12 @@
 """Check that the startup debugger's function hooks see every concurrent call (#1281).
 
 usage: startup_hook_check.py                              the step-window bookkeeping
-       startup_hook_check.py <startup_launch_probe.exe>  two threads through a hooked function
+       startup_hook_check.py <startup_launch_probe.exe>  concurrent calls through a hooked function
 
 A hook is one patched byte. While one thread steps over it the original byte is back, so a second
 thread entering the function at that moment ran untraced. tools/startup/hook_window.py holds the
-other threads for the step. The first form checks that bookkeeping with fake threads and needs no
-Windows. The second runs the source-built probe, whose two threads open one file 32 times each,
+other threads when a step is needed. The first form checks that bookkeeping with fake threads and needs no
+Windows. The second runs the source-built probe, whose four threads open one file 16 times each,
 entering CreateFileW together, under tools/startup/debug_launch.py: every one of the 64 opens must
 appear in files.txt with its result, and the run reports no unprotected window. Control:
 --suspend-others 0 must lose opens and say so.
@@ -20,7 +20,10 @@ import tempfile
 
 TOOLS = Path(__file__).resolve().parents[1] / "tools/startup"
 sys.path.insert(0, str(TOOLS))
-from hook_window import FAILED, GONE, HELD, STILL_ACTIVE, STATUS_INVALID_HANDLE, STATUS_THREAD_IS_TERMINATING, ReturnBook, StepWindow, classify_hold, classify_status  # noqa: E402
+from hook_window import (  # noqa: E402
+    FAILED, GONE, HELD, STILL_ACTIVE, STATUS_INVALID_HANDLE, STATUS_THREAD_IS_TERMINATING,
+    LateBreakpoints, ReturnBook, StepWindow, classify_hold, classify_status,
+)
 
 NAME = "x2w_hook_overlap.dat"
 OPENS = 64
@@ -101,6 +104,7 @@ def bookkeeping():
     assert not window.finish(3) and window.finish(1) and log["released"] == [2]
 
     returns_bookkeeping()
+    late_breakpoint_bookkeeping()
     hold_outcomes()
 
     # The summary is always there, with zeros.
@@ -187,6 +191,33 @@ def returns_bookkeeping():
     assert not book.pending(0x30)
 
 
+def late_breakpoint_bookkeeping():
+    sites = LateBreakpoints()
+    base, other_base = 0x10000, 0x20000
+    return_site, log_site, other_site = base + 0x2100, base + 0x3500, other_base + 0x2100
+    sites.add(return_site, base, "return")
+    sites.add(log_site, base, "X2W_LOG_AT")
+    sites.add(other_site, other_base, "return")
+
+    memory = {return_site: b"\xcc", log_site: b"\x90", other_site: b"\x90"}
+
+    def read(address, size):
+        assert size == 1
+        return memory.get(address, b"")
+
+    assert sites.rewind_source(return_site, read) is None, "a live INT3 must reach normal exception handling"
+    del memory[return_site]
+    assert sites.rewind_source(return_site, read) is None, "an unreadable byte cannot justify a rewind"
+    memory[return_site] = b"\x90"
+    assert sites.rewind_source(return_site, read) == "return"
+    assert sites.rewind_source(log_site, read) == "X2W_LOG_AT"
+
+    sites.forget_module(base)
+    assert sites.rewind_source(return_site, read) is None, "an unloaded return site must be forgotten"
+    assert sites.rewind_source(log_site, read) is None, "an unloaded single-use site must be forgotten"
+    assert sites.rewind_source(other_site, read) == "return", "another image's sites must survive"
+
+
 def run(probe, scratch, name, options):
     logdir = scratch / name
     data = scratch / NAME
@@ -202,22 +233,28 @@ def run(probe, scratch, name, options):
     stdout = (logdir / "stdout.txt").read_text(encoding="utf-8", errors="replace")
     summary = re.search(r"hook windows: entries=\d+ windows=(\d+) unprotected=(\d+) deferred=\d+ timeouts=(\d+) "
                         r"protection=(on|off)", result.stdout + files)
-    assert summary, (result.returncode, result.stdout, result.stderr[-2000:])
-    return traced, stdout, [int(summary.group(i)) for i in (1, 2, 3)], summary.group(4)
+    avoided = re.search(r"hook emulated: (\d+) disarmed: (\d+)", result.stdout)
+    assert summary and avoided, (result.returncode, result.stdout, result.stderr[-2000:])
+    return traced, stdout, [int(summary.group(i)) for i in (1, 2, 3)], summary.group(4), tuple(map(int, avoided.groups()))
 
 
 def launcher(probe, scratch):
     for attempt in range(3):
-        traced, stdout, (windows, unprotected, timeouts), protection = run(probe, scratch, f"held{attempt}", [])
+        traced, stdout, (windows, unprotected, timeouts), protection, (emulated, disarmed) = run(
+            probe, scratch, f"held{attempt}", [])
         assert "overlap opens 64 of 64" in stdout, stdout
         assert traced == OPENS, f"attempt {attempt}: {traced} of {OPENS} opens traced (more than made means double counting)"
-        assert windows >= OPENS and unprotected == 0 and timeouts == 0 and protection == "on", (windows, unprotected, timeouts)
+        assert windows + emulated >= OPENS, (windows, emulated)
+        assert emulated > 0, f"attempt {attempt}: no hook entries were emulated"
+        assert disarmed > 0, f"attempt {attempt}: no return breakpoints were disarmed"
+        assert unprotected == 0 and timeouts == 0 and protection == "on", (unprotected, timeouts, protection)
     # Control: without holding the other thread the same run loses opens, and the report says so.
     for attempt in range(8):
-        traced, stdout, (windows, unprotected, timeouts), protection = run(probe, scratch, f"free{attempt}",
-                                                                          ["--suspend-others", "0"])
+        traced, stdout, (_, unprotected, _), protection, (emulated, disarmed) = run(
+            probe, scratch, f"free{attempt}", ["--suspend-others", "0"])
         assert "overlap opens 64 of 64" in stdout, stdout
         assert protection == "off"
+        assert emulated == 0 and disarmed == 0, (emulated, disarmed)
         assert traced <= OPENS, f"control attempt {attempt}: {traced} traces for {OPENS} opens: a call was counted twice"
         lost = max(0, OPENS - traced)
         if lost:
@@ -233,4 +270,4 @@ if __name__ == "__main__":
         sys.exit(0)
     with tempfile.TemporaryDirectory() as temporary:
         lost = launcher(Path(sys.argv[1]).resolve(), Path(temporary))
-    print(f"startup_hook_overlap: PASS ({OPENS} of {OPENS} opens traced with the window; control lost {lost})")
+    print(f"startup_hook_overlap: PASS ({OPENS} of {OPENS} opens traced with protection; control lost {lost})")

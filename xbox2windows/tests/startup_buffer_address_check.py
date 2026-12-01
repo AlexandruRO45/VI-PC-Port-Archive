@@ -207,7 +207,7 @@ def formatted_mubuf_request_controls():
         # With the same descriptor and address, adjacent raw and MTBUF loads can publish a translation.
         for load, hlsl in (
             (encode_mubuf(0x0f, vdata=6, srsrc=32), 'v8 = r0.Load(a + 8);'),
-            (encode_mtbuf(0x02, vdata=6, srsrc=32), 'v8 = U(((w >> 16) & 255) / 255.0);'),
+            (encode_mtbuf(0x02, vdata=6, srsrc=32), 'v8 = U(((w >> 16) & 255) / 255.0f);'),
         ):
             result, name = request(load)
             assert result == 'ok', result

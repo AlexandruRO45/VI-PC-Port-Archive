@@ -1,4 +1,5 @@
 """Exercise offline pixel translation with independently assembled test programs."""
+from decimal import Decimal, localcontext
 from fractions import Fraction
 from pathlib import Path
 import bisect
@@ -4876,6 +4877,15 @@ SDWA_CMP_FORMS = tuple({"form": entry[0], "kind": entry[1], "op": entry[2],
                        for entry in SDWA_CMP_FORMS)
 assert len(SDWA_CMP_FORMS) == 46
 
+# The 62 exec-writing VOPC SDWA comparisons of lot 1b: the same 46 forms as v_cmpx (no destination operand)
+# plus the 16 binary32 predicates, which take whole-dword selections as their v_cmp forms do.
+CMPX_SDWA_FORMS = (tuple({"form": f"v_cmpx_{op}_f32_sdwa", "kind": "f32", "op": op,
+                          "sel0": "DWORD", "sel1": "DWORD", "sext0": False, "sext1": False}
+                         for op in PREDICATES)
+                    + tuple(dict(entry, form="v_cmpx_" + entry["form"][len("v_cmp_"):])
+                            for entry in SDWA_CMP_FORMS))
+assert len(CMPX_SDWA_FORMS) == 62 and len({entry["form"] for entry in CMPX_SDWA_FORMS}) == 62
+
 # Runtime words: s44 is A and s45/v18 is B. Their byte, word and dword fields disagree, and the signed
 # rows put 0x8000/0xffff in the selected halves so a signedness or selection error changes a bit.
 SDWA_CMP_WORDS = (
@@ -4924,8 +4934,7 @@ def f16_bits_value(bits):
     return struct.unpack("<e", struct.pack("<H", bits & 0xffff))[0]
 
 
-def f16_cmp_reference(op, left, right):
-    a, b = f16_bits_value(left), f16_bits_value(right)
+def float_cmp_reference(op, a, b):
     if op == "f":
         return False
     if op == "tru":
@@ -4940,6 +4949,14 @@ def f16_cmp_reference(op, left, right):
         return relation[op]
     base = {"nge": "ge", "nlg": "lg", "ngt": "gt", "nle": "le", "neq": "eq", "nlt": "lt"}[op]
     return not relation[base]
+
+
+def f16_cmp_reference(op, left, right):
+    return float_cmp_reference(op, f16_bits_value(left), f16_bits_value(right))
+
+
+def f32_cmp_reference(op, left, right):
+    return float_cmp_reference(op, *struct.unpack("<2f", struct.pack("<2I", left, right)))
 
 
 def class16_reference(bits):
@@ -4982,6 +4999,8 @@ def sdwa_cmp_expected(entry, word0, word1, *, select=None, signed=None, sext=Tru
     a = sdwa_field(word0, sel0, entry["sext0"] if sext else False)
     b = sdwa_field(word1, sel1, entry["sext1"] if sext else False)
     kind = entry["kind"]
+    if kind == "f32":
+        return f32_cmp_reference(entry["op"], a, b)
     if kind == "f16":
         return f16_cmp_reference(entry["op"], a, b)
     if kind == "class_f16":
@@ -5006,6 +5025,7 @@ def sdwa_cmp_expected_words(word0, word1, *, select=None, signed=None, sext=True
     for index, entry in enumerate(SDWA_CMP_FORMS):
         if sdwa_cmp_expected(entry, word0, word1, select=select, signed=signed, sext=sext):
             words[index // 32] |= 1 << (index % 32)
+    # Each addend is 2^(8 + bit), so the accumulator holds the bitmap shifted left by 8.
     return tuple(words)
 
 
@@ -5148,6 +5168,120 @@ def check_sdwa_cmp_draw(directory, compiler, renderer, backend):
     write_case(path, bytes(constants), tuple(as_float(word) for word in wrong), integer_rt=True)
     dest_cases.append((path, "mismatch"))
     run_pixel_batch(renderer, backend, shader, dest_cases)
+    return 0
+
+
+# The 62 exec-writing VOPC SDWA comparisons: each opens a v_cmpx region that adds one exact power of two to
+# one of three exported binary32 accumulators, so a pixel's channel words hold the predicate bitmap. 24 bits
+# per channel keep every partial sum an integer below 2^24, which binary32 represents exactly.
+CMPX_SDWA_WORDS = (0x8000ffff, 0x7fff8000, 0x04030201, 0x7f800000, 0x12345678)
+
+
+def cmpx_sdwa_instruction(entry):
+    src0 = "sext(s44)" if entry["sext0"] else "s44"
+    src1 = "sext(v18)" if entry["sext1"] else "v18"
+    return (f"{entry['form']} {src0}, {src1} "
+            f"src0_sel:{entry['sel0']} src1_sel:{entry['sel1']}")
+
+
+def cmpx_sdwa_body():
+    """All 62 forms, each folded into one bit of four exported binary32 words.
+
+    The four accumulators carry bits 8..23 of each word, so every addend is an exact power of two
+    that LLVM prints as a hex literal (small values become float inline constants and would not
+    round-trip). Each word holds 16 bits; the fourth uses 14.
+    """
+    body = ["v_mov_b32_e32 v18, v12"]
+    body += [f"v_mov_b32_e32 v{12 + channel}, 0" for channel in range(4)]
+    for index, entry in enumerate(CMPX_SDWA_FORMS):
+        channel, bit = divmod(index, 16)
+        body += [f"v_mov_b32_e32 v16, {(135 + bit) << 23:#x}",
+                 CMPX_SAVE, cmpx_sdwa_instruction(entry),
+                 f"v_add_f32_e32 v{12 + channel}, v{12 + channel}, v16",
+                 CMPX_MOV_RESTORE]
+    return body
+
+
+def cmpx_sdwa_expected_words(word0, word1, *, select=None, signed=None, sext=True, unmasked=False):
+    words = [0, 0, 0, 0]
+    for index, entry in enumerate(CMPX_SDWA_FORMS):
+        if unmasked or sdwa_cmp_expected(entry, word0, word1, select=select, signed=signed, sext=sext):
+            words[index // 16] |= 1 << (index % 16)
+    # Each addend is 2^(8 + bit), so the accumulator holds the bitmap shifted left by 8.
+    return tuple(word << 8 for word in words)
+
+
+def cmpx_sdwa_pixels(word0, **kwargs):
+    pixels = []
+    for g in MASKED_RAMP:
+        for r in MASKED_RAMP:
+            bits, = struct.unpack("<I", struct.pack("<f", single(r / 255)))
+            w0, w1, w2, w3 = cmpx_sdwa_expected_words(word0, bits, **kwargs)
+            pixels.append((float(w0), float(w1), float(w2), float(w3)))
+    return pixels
+
+
+def check_cmpx_sdwa_controls(directory=None):
+    """Static checks: all 62 forms lower, every region saves EXEC, and the neighbours stay refused."""
+    assert len(CMPX_SDWA_FORMS) == 62 and len({entry["form"] for entry in CMPX_SDWA_FORMS}) == 62
+    source = translate(uncompressed_export(cmpx_sdwa_body()))
+    assert source.count("bool cmp") == 62
+    missing = [entry["form"] for entry in CMPX_SDWA_FORMS if entry["form"] not in ACCEPTED]
+    assert not missing, missing
+    # Every opener requires the s_mov_b64 exec immediately before it, as the non-SDWA path does.
+    must_reject(translate, uncompressed_export([
+        "v_mov_b32_e32 v18, v12",
+        "v_cmpx_eq_f32_sdwa s44, v18 src0_sel:DWORD src1_sel:DWORD"]))
+    must_reject(translate, uncompressed_export([
+        CMPX_SAVE, "s_nop 0", "v_cmpx_eq_f32_sdwa s44, v18 src0_sel:DWORD src1_sel:DWORD"]))
+    # VOPC SDWA has no destination fields and no SGPR pair: the compare writes EXEC only.
+    for extra in ("dst_sel:WORD_0 dst_unused:UNUSED_PAD ", "dst_sel:DWORD dst_unused:UNUSED_SEXT "):
+        must_reject(translate, uncompressed_export([
+            CMPX_SAVE, "v_cmpx_eq_f32_sdwa s44, v18 " + extra + "src0_sel:DWORD src1_sel:DWORD"]))
+    must_reject(translate, uncompressed_export([
+        CMPX_SAVE, "v_cmpx_eq_f32_sdwa s[60:61], v18 src0_sel:DWORD src1_sel:DWORD"]))
+    # The binary32 predicates keep their whole-dword-only rule; byte and word selections would compare
+    # zero-extended fields as binary32 and stay refused.
+    must_reject(translate, uncompressed_export([
+        CMPX_SAVE, "v_cmpx_lt_f32_sdwa s44, v18 src0_sel:WORD_1 src1_sel:DWORD"]))
+    # VOPC SDWA is a 32-bit encoding: the binary64 and 64-bit integer exec writers have no such form.
+    for line in ("v_cmpx_lt_f64_sdwa s44, v18 src0_sel:DWORD src1_sel:DWORD",
+                 "v_cmpx_eq_i64_sdwa s44, v18 src0_sel:DWORD src1_sel:DWORD"):
+        must_reject(translate, uncompressed_export([CMPX_SAVE, line]))
+    return 0
+
+
+def check_cmpx_sdwa_draw(directory, compiler, renderer, backend):
+    """Draw the 62 exec-writing VOPC SDWA comparisons on WARP or hardware."""
+    check_cmpx_sdwa_controls(directory)
+    source = directory / "cmpx_sdwa.hlsl"
+    shader = directory / "cmpx_sdwa.cso"
+    source.write_text(translate(uncompressed_export(cmpx_sdwa_body())), encoding="ascii")
+    compile_shader(compiler, source, shader)
+    cases = []
+    for index, word0 in enumerate(CMPX_SDWA_WORDS):
+        constants = bytearray(256)
+        struct.pack_into("<I", constants, 12, word0)
+        path = directory / f"cmpx-sdwa-{index}.case"
+        write_case(path, bytes(constants), cmpx_sdwa_pixels(word0))
+        cases.append((path, "pass"))
+    # The wrong references each hold on the row whose selected halves contain 0x8000/0xffff.
+    word0 = CMPX_SDWA_WORDS[0]
+    constants = bytearray(256)
+    struct.pack_into("<I", constants, 12, word0)
+    correct = cmpx_sdwa_pixels(word0)
+    reverse = {"BYTE_0": "BYTE_3", "BYTE_1": "BYTE_2", "BYTE_2": "BYTE_1", "BYTE_3": "BYTE_0",
+               "WORD_0": "WORD_1", "WORD_1": "WORD_0", "DWORD": "DWORD"}
+    for label, options in (("selection-ignored", {"select": lambda _sel: "DWORD"}),
+                           ("width-reversed", {"select": reverse.__getitem__}),
+                           ("signed", {"signed": True}), ("zero-extended", {"sext": False}),
+                           ("region-unmasked", {"unmasked": True})):
+        wrong = cmpx_sdwa_pixels(word0, **options)
+        assert wrong != correct, label
+        path = directory / f"cmpx-sdwa-{label}.case"
+        write_case(path, bytes(constants), wrong)
+        cases.append((path, "mismatch"))
+    run_pixel_batch(renderer, backend, shader, cases)
     return 0
 
 
@@ -7629,8 +7763,12 @@ def check_int16_ternary_controls():
     # The two-operand forms keep their operand count; the neighbours that stay unsupported are still refused.
     refuse("v_add_nc_u16 v24, v18, v19, v20", "Wrong 16-bit integer operand count for v_add_nc_u16")
     for line in ("v_mad_u32_u16 v24, v18, v19, v20", "v_mad_i32_i16 v24, v18, v19, v20",
-                 "v_med3_f16 v24, v18, v19, v20", "v_mad_f16 v24, v18, v19, v20"):
+                 "v_mad_f16 v24, v18, v19, v20"):
         refuse(line, "Unsupported instruction")
+    # v_med3_f16 is an accepted binary16 ternary op now, so without the entry profile it stops on the mode check
+    # before the integer path.
+    expect_value_error(translate_int, uncompressed_export([*prefix, "v_med3_f16 v24, v18, v19, v20"]),
+                       "binary16 denormal mode unknown at entry")
     sample = next(i for i, line in enumerate(with_constants([])) if line.startswith("image_sample"))
     overlap = with_constants([])
     overlap.insert(sample + 1, "v_mad_u16 v12, 1, 2, 3")
@@ -7691,7 +7829,7 @@ def check_int16_vop3_controls():
     for line in ("v_add_nc_u16 v24, v18, v19 op_sel:[0,0,1]", "v_add_nc_u16 v24, v18, v19 clamp",
                  "v_add_nc_u16_dpp v24, v18, v19 quad_perm:[0,1,2,3]",
                  "v_add_nc_u16_sdwa v24, v18, v19 dst_sel:WORD_0 dst_unused:UNUSED_PAD src0_sel:WORD_0 src1_sel:WORD_0",
-                 "v_rcp_f16_e64 v24, v18"):
+                 "v_cvt_f16_f16_e64 v24, v18"):
         refuse(line, "Unsupported instruction")
     refuse("v_add_nc_u16 v24, v18, -v19", "Unsupported 16-bit integer operand")
     refuse("v_add_nc_u16 v24, v18, 1.0", "Unsupported 16-bit integer operand")
@@ -9396,18 +9534,118 @@ def check_scheduling_hints():
         must_reject(translate, plain[:-1] + [hint, plain[-1]])
     assert translate(["v_nop"] + plain) == nop
     must_reject(translate, ["v_nop 0"] + plain)
-    # s_wait_idle and s_waitcnt_depctr are waits, not hints, and stay refused.
-    must_reject(translate, ["s_wait_idle"] + plain)
+    # s_waitcnt_depctr is a wait, not a hint, and stays refused; s_wait_idle and s_code_end have their own
+    # source-built controls below.
     must_reject(translate, ["s_waitcnt_depctr 0xffe3"] + plain)
-    # s_code_end stays unknown, and nothing may follow the program end or sit between the color
-    # export and s_endpgm.
-    must_reject(translate, ["s_code_end"] + plain)
-    must_reject(translate, plain + ["s_code_end"])
+    # Nothing may follow the program end or sit between the color export and s_endpgm.
     must_reject(translate, plain + ["s_nop 0"])
     must_reject(translate, plain + ["v_nop"])
     must_reject(translate, plain[:-1] + ["s_setprio 0", plain[-1]])
     must_reject(translate, plain[:-1] + ["v_nop", plain[-1]])
     check_e64_spelling_lowering()
+
+
+def sopp_terminals_program(wait):
+    """The standard sampled pixel with a scalar load and the sample both outstanding at `wait`, then both read.
+    A trailing s_code_end is the only admissible code_end position: the ISA calls an executed code_end illegal."""
+    program = with_constants([])
+    # Keep the constant-buffer load outstanding: with_constants() waits it immediately before the sample.
+    del program[[i for i, line in enumerate(program) if line == "s_waitcnt lgkmcnt(0)"][1]]
+    at = program.index("s_waitcnt vmcnt(0)")
+    program[at:at + 1] = [
+        wait,
+        "v_mov_b32_e32 v16, s45",
+        "v_add_f32_e32 v12, v12, v16",
+    ]
+    program.append("s_code_end")
+    return program
+
+
+def sopp_terminals_early(read):
+    """The same outstanding load and sample read before the complete wait."""
+    program = with_constants([])
+    del program[[i for i, line in enumerate(program) if line == "s_waitcnt lgkmcnt(0)"][1]]
+    at = program.index("s_waitcnt vmcnt(0)")
+    program[at:at + 1] = [read, "s_wait_idle"]
+    return program
+
+
+def check_sopp_terminals_controls():
+    """s_code_end as trailing padding, s_wait_idle as a complete wait, and every neighbouring refusal."""
+    plain = assembly(False)
+    assert translate(plain + ["s_code_end"]) == translate(plain)
+    assert translate(plain + ["s_code_end"] * 5) == translate(plain)
+    must_reject(translate, ["s_code_end"] + plain)
+    must_reject(translate, plain[:-1] + ["s_code_end", plain[-1]])
+    must_reject(translate, plain + ["s_code_end 0"])
+    must_reject(translate, plain + ["s_code_end", "s_nop 0"])
+    must_reject(translate, ["S_CODE_END"] + plain)
+    for opener in REGION_WAIT_OPENERS:
+        expect_value_error(translate, region_wait_program(("s_code_end",), opener),
+                           "Instruction cannot run in a masked region")
+    expect_value_error(translate, scc_skip(body=(*SCC_SKIP_BODY, "s_code_end")),
+                       "Instruction cannot run in a uniform skip block")
+    # A complete wait clears both outstanding sets.  The reference uses the existing full-drain spelling.
+    reference = translate(sopp_terminals_program("s_waitcnt 0"))
+    assert translate(sopp_terminals_program("s_wait_idle")) == reference
+    assert translate(sopp_terminals_program("s_waitcnt vmcnt(0) lgkmcnt(0)")) == reference
+    expect_value_error(translate, sopp_terminals_early("v_mov_b32_e32 v16, s45"),
+                       "Constant read before load completion")
+    expect_value_error(translate, sopp_terminals_early("v_add_f32_e32 v17, v12, v13"),
+                       "Sample used before vmcnt wait")
+    expect_value_error(translate, plain[:-1] + ["s_wait_idle", plain[-1]],
+                       "Unexpected instruction after color export")
+    for opener in REGION_WAIT_OPENERS:
+        expect_value_error(translate, region_wait_program(("s_wait_idle",), opener),
+                           "Instruction cannot run in a masked region")
+    expect_value_error(translate, scc_skip(body=(*SCC_SKIP_BODY, "s_wait_idle")),
+                       "Instruction cannot run in a uniform skip block")
+    for operand in ("0", "0x0", "s0"):
+        expect_value_error(translate, [f"s_wait_idle {operand}"] + plain,
+                           "Malformed s_wait_idle operand")
+    must_reject(translate, ["S_WAIT_IDLE"] + plain)
+    # The context-save and POPS variants carry signals this pixel model cannot reproduce, so both stay refused.
+    for line in ("s_endpgm_saved", "s_endpgm_ordered_ps_done"):
+        expect_value_error(translate, [line] + plain, "not modelled")
+        expect_value_error(translate, [line + " 0"] + plain, "Malformed")
+        must_reject(translate, [line.upper()] + plain)
+
+
+def check_sopp_terminals_draw(directory, compiler, renderer, backend):
+    """Draw the standard sampled pixel with s_wait_idle as its full drain and trailing s_code_end padding."""
+    source = directory / "sopp_terminals.hlsl"
+    shader = directory / "sopp_terminals.cso"
+    source.write_text(translate(sopp_terminals_program("s_wait_idle")), encoding="ascii")
+    compile_shader(compiler, source, shader, ieee=False)
+    subprocess.run([renderer, backend, "--check-pixel", shader, "rgba"], check=True)
+    wrong = subprocess.run([renderer, backend, "--check-pixel", shader, "bgra"], capture_output=True, text=True)
+    if wrong.returncode != 1 or "pixel_mismatch" not in wrong.stderr:
+        raise AssertionError("The renderer failed to detect the changed channel order")
+
+
+def check_sopp_terminals_binary(directory, assembler, objcopy, library):
+    """LLVM 15 gfx1013 encodings and printed spellings of the four SOPP forms, including the refusals' words."""
+    source, obj, binary = directory / "sopp_terminals.s", directory / "sopp_terminals.o", directory / "sopp_terminals.bin"
+
+    def assemble(line):
+        source.write_text(line + "\n" + "s_endpgm" + "\n", encoding="ascii")
+        subprocess.run([assembler, "-triple=amdgcn--amdpal", "-mcpu=gfx1013", "-filetype=obj", source, "-o", obj],
+                       check=True, capture_output=True)
+        subprocess.run([objcopy, "-O", "binary", "--only-section=.text", obj, binary], check=True)
+        code = binary.read_bytes()
+        return code[:4].hex(), disassemble(code, library)[0]
+
+    for line, encoded, text in (("s_code_end", "00009fbf", "s_code_end"),
+                                ("s_wait_idle", "0000a2bf", "s_wait_idle"),
+                                ("s_endpgm_saved", "00009bbf", "s_endpgm_saved"),
+                                ("s_endpgm_ordered_ps_done", "00009ebf", "s_endpgm_ordered_ps_done")):
+        assert assemble(line) == (encoded, text), (line, assemble(line))
+    for line in ("s_code_end 0", "s_wait_idle 0", "s_endpgm_saved 0", "s_endpgm_ordered_ps_done 0"):
+        try:
+            assemble(line)
+        except subprocess.CalledProcessError:
+            continue
+        raise AssertionError(f"LLVM 15 assembled {line}")
 
 
 def check_adapter_skip(directory: Path) -> None:
@@ -9562,6 +9800,87 @@ def attribute_color(rg):
 
 def translate_attribute(code):
     return lower(code, 8, 14, None)
+
+
+INTERP_MOV_VALUES = (0.125, -0.25, 2.0, 4.0)
+
+
+def interp_mov_program(*, with_uv=True):
+    """p0 moves of attr0.xyzw in alternating encodings, optionally beside an interpolation pair."""
+    program = ["s_mov_b32 m0, s24"]
+    if with_uv:
+        program += ["v_interp_p1_f32_e32 v8, v0, attr0.x",
+                    "v_interp_p2_f32_e32 v8, v1, attr0.x"]
+    program += ["v_interp_mov_f32_e32 v12, p0, attr0.x",
+                "v_interp_mov_f32_e64 v13, p0, attr0.y",
+                "v_interp_mov_f32_e32 v14, p0, attr0.z",
+                "v_interp_mov_f32_e64 v15, p0, attr0.w",
+                "exp mrt0 v12, v13, v14, v15 done vm", "s_endpgm"]
+    return program
+
+
+def translate_flat(code):
+    """The unsampled profile: p0 uses a flat vertex input and needs no texture binding."""
+    return lower(code, 20, 24, None, constant_descriptor=64)
+
+
+def check_interp_mov_lowering():
+    """p0 is a flat attr0 move in both encodings; p10/p20 and every neighbouring refusal stay out."""
+    flat = translate_flat(interp_mov_program(with_uv=False))
+    assert "float4 main(nointerpolation float4 flat0 : TEXCOORD1) : SV_Target0" in flat, flat
+    assert "float4 uv : TEXCOORD0" not in flat
+    for index, component in enumerate("xyzw", 1):
+        assert f"float alu{index} = flat0.{component};" in flat, flat
+    mixed = translate_flat(interp_mov_program())
+    assert ("float4 main(float4 uv : TEXCOORD0, nointerpolation float4 flat0 : TEXCOORD1) "
+            ": SV_Target0") in mixed, mixed
+    assert {"v_interp_mov_f32_e32", "v_interp_mov_f32_e64"} <= ACCEPTED
+
+    plain = interp_mov_program(with_uv=False)
+    first = plain[1]
+    for selector in ("p10", "p20"):
+        expect_value_error(translate_flat, [first.replace("p0", selector)] + plain[2:],
+                           f"v_interp_mov_f32 parameter selector {selector}: only p0 is lowered")
+    for lines, message in (
+            (plain[1:], "Unknown interpolation context"),
+            ([line.replace("attr0.x", "attr1.x") if line == first else line for line in plain],
+             "Unsupported instruction"),
+            ([line.replace("attr0.x", "attr0.q") if line == first else line for line in plain],
+             "Unsupported instruction"),
+            ([line.replace("attr0.x", "attr0.x clamp") if line == first else line for line in plain],
+             "Unsupported instruction"),
+            ([line.replace("v12, p0, attr0.x", "v12, p0") if line == first else line for line in plain],
+             "Unsupported instruction")):
+        expect_value_error(translate_flat, lines, message)
+    sampled = assembly(False)
+    sampled.insert(sampled.index("s_waitcnt vmcnt(0)"), "v_interp_mov_f32_e32 v12, p0, attr0.x")
+    expect_value_error(translate, sampled, "Write overlaps an outstanding sample")
+
+
+def check_interp_mov_draw(directory, compiler, renderer, backend):
+    """Draw the p0 flat move on the GPU and reject a wrong channel or the interpolated uv input."""
+    source = directory / "interp_mov.hlsl"
+    shader = directory / "interp_mov.cso"
+    original = translate_flat(interp_mov_program())
+    source.write_text(original, encoding="ascii")
+    compile_shader(compiler, source, shader)
+    case = write_case(directory / "interp_mov.case", bytearray(256), INTERP_MOV_VALUES)
+    result = run_pixel_batch(renderer, backend, shader, [(case, "pass")])
+    for line in result.stdout.splitlines():
+        if line.startswith(("backend=", "adapter=", "driver=", "debug_errors=")):
+            print(line)
+    for label, old, new in (("channel y", "flat0.x", "flat0.y"),
+                            ("interpolated uv", "flat0.x", "uv.x")):
+        mutated = original.replace(old, new, 1)
+        assert mutated != original, label
+        source.write_text(mutated, encoding="ascii")
+        compile_shader(compiler, source, shader)
+        wrong = subprocess.run([renderer, backend, "--check-pixel-case", shader, case],
+                               capture_output=True, text=True)
+        if wrong.returncode != 1 or "pixel_mismatch" not in wrong.stderr:
+            raise AssertionError(f"v_interp_mov_f32 mutation '{label}' escaped detection\n{wrong.stderr}")
+    print("v_interp_mov_f32 p0: four flat channels matched; channel and uv mutations mismatched")
+    return 0
 
 
 # VOP3 (e64) spellings left over after the other e64 draws: v_interp_p1_f32_e64, v_interp_p2_f32_e64 and
@@ -9958,7 +10277,7 @@ def check_dpp_cvt_refusals():
          "DPP operand v255 is read before it is written"),
         ("v_cvt_pkrtz_f16_f32_dpp v16, v12, v13 quad_perm:[0,1,2,3] row_mask:0xf bank_mask:0xf bound_ctrl:1",
          "Unsupported DPP16 modifier"),
-        ("v_rcp_f16_dpp v55, v12 quad_perm:[0,1,2,3] row_mask:0xf bank_mask:0xf",
+        ("v_dot2c_f32_f16_dpp v55, v12, v13 quad_perm:[0,1,2,3] row_mask:0xf bank_mask:0xf",
          "Unsupported instruction"),
         ("v_cvt_f32_i32_dpp v12, v255 quad_perm:[0,1,2,3] row_mask:0xf bank_mask:0xf",
          "DPP operand v255 is read before it is written"),
@@ -10250,6 +10569,181 @@ DPP_F16_ARITH_ROUND_MUTATIONS = {
     ),
 }
 
+# Quad-local DPP16 and DPP8 binary16 VOP1 reciprocal and square root (v_rcp_f16_dpp and
+# v_sqrt_f16_dpp) under the low-16-only and static finite-proof contract (#839). All static inputs
+# carry noisy upper-16 halves, destinations are preloaded with sentinels, and the results cover an
+# exact reciprocal, an exact root, a signed reciprocal, a subnormal root, the signed infinities of
+# a zero reciprocal, an inexact root and the largest finite half. DPP16 also exercises the bit-15
+# abs/neg modifiers; DPP8 refuses them. A chain feeds a DPP result into the other DPP encoding.
+DPP_F16_UNARY_PROGRAMS = {
+    "unary_dpp16": [
+        "v_mov_b32_e32 v20, 0xdead4000",  # +2.0
+        "v_mov_b32_e32 v21, 0xbeefc400",  # -4.0
+        "v_mov_b32_e32 v22, 0x12343c00",  # +1.0
+        "v_mov_b32_e32 v23, 0x56780001",  # 2^-24 (smallest positive subnormal)
+        "v_mov_b32_e32 v24, 0x3f400000",
+        "v_mov_b32_e32 v25, 0xdeadbeef",
+        "v_mov_b32_e32 v26, 0xc0a00000",
+        "v_mov_b32_e32 v27, 0x41200000",
+        "v_rcp_f16_dpp v24, v20 quad_perm:[0,1,2,3] row_mask:0xf bank_mask:0xf",      # 1/2 = 0.5
+        "v_sqrt_f16_dpp v25, |v21| quad_perm:[1,0,3,2] row_mask:0xf bank_mask:0xf",  # sqrt(4) = 2
+        "v_rcp_f16_dpp v26, -v22 quad_perm:[2,3,0,1] row_mask:0xf bank_mask:0xf",    # 1/-1 = -1
+        "v_sqrt_f16_dpp v27, v23 quad_perm:[3,2,1,0] row_mask:0xf bank_mask:0xf",    # sqrt(2^-24) = 2^-12
+        "v_mov_b32_sdwa v12, v24 dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:WORD_0",
+        "v_mov_b32_sdwa v13, v25 dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:WORD_0",
+        "v_mov_b32_sdwa v14, v26 dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:WORD_0",
+        "v_mov_b32_sdwa v15, v27 dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:WORD_0",
+    ],
+    "unary_dpp8": [
+        "v_mov_b32_e32 v20, 0xdead8000",  # -0.0
+        "v_mov_b32_e32 v21, 0xbeef0001",  # 2^-24
+        "v_mov_b32_e32 v22, 0x12343c02",  # 1 + 2^-10
+        "v_mov_b32_e32 v23, 0x56787bff",  # 65504
+        "v_mov_b32_e32 v24, 0x3f400000",
+        "v_mov_b32_e32 v25, 0xdeadbeef",
+        "v_mov_b32_e32 v26, 0xc0a00000",
+        "v_mov_b32_e32 v27, 0x41200000",
+        "v_rcp_f16_dpp v24, v20 dpp8:[1,2,3,0,5,6,7,4]",   # 1/-0 = -infinity
+        "v_rcp_f16_dpp v25, v21 dpp8:[2,3,0,1,6,7,4,5]",   # 1/2^-24 overflows to +infinity
+        "v_sqrt_f16_dpp v26, v22 dpp8:[3,2,1,0,7,6,5,4]",  # inexact root, rounds down
+        "v_sqrt_f16_dpp v27, v23 dpp8:[1,0,3,2,5,4,7,6]",  # largest finite root
+        "v_mov_b32_sdwa v12, v24 dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:WORD_0",
+        "v_mov_b32_sdwa v13, v25 dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:WORD_0",
+        "v_mov_b32_sdwa v14, v26 dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:WORD_0",
+        "v_mov_b32_sdwa v15, v27 dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:WORD_0",
+    ],
+    "chain_dpp_mixed": [
+        "v_mov_b32_e32 v20, 0xdead4400",  # +4.0
+        "v_mov_b32_e32 v24, 0x3f400000",
+        "v_mov_b32_e32 v25, 0xdeadbeef",
+        "v_mov_b32_e32 v26, 0xc0a00000",
+        "v_mov_b32_e32 v27, 0x41200000",
+        "v_sqrt_f16_dpp v24, v20 quad_perm:[0,1,2,3] row_mask:0xf bank_mask:0xf",  # sqrt(4) = 2
+        "v_rcp_f16_dpp v25, v24 dpp8:[1,2,3,0,5,6,7,4]",                          # 1/2 = 0.5
+        "v_rcp_f16_dpp v26, v20 dpp8:[2,3,0,1,6,7,4,5]",                          # 1/4 = 0.25
+        "v_sqrt_f16_dpp v27, v26 quad_perm:[3,2,1,0] row_mask:0xf bank_mask:0xf",  # sqrt(0.25) = 0.5
+        "v_mov_b32_sdwa v12, v24 dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:WORD_0",
+        "v_mov_b32_sdwa v13, v25 dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:WORD_0",
+        "v_mov_b32_sdwa v14, v26 dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:WORD_0",
+        "v_mov_b32_sdwa v15, v27 dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:WORD_0",
+    ],
+}
+DPP_F16_UNARY_EXPECTED = {
+    "unary_dpp16": (0x3800, 0x4000, 0xbc00, 0x0c00),
+    "unary_dpp8": (0xfc00, 0x7c00, 0x3c01, 0x5bff),
+    "chain_dpp_mixed": (0x4000, 0x3800, 0x3400, 0x3800),
+}
+
+# Quad-local DPP16 and DPP8 binary16 VOP1 reciprocal square root, exponent, logarithm, sine and cosine
+# (the ten forms left by the rcp/sqrt lot, #839). Every source word carries junk in bits 31:16, results are
+# packed two per exported word with SDWA WORD_0/UNUSED_PAD then WORD_1/UNUSED_PRESERVE, and the sources follow
+# the plain fixtures: exact roots and powers, inexact values, both signed zeros, subnormals, the 2^-25 and
+# midpoint rows of exp, the log midpoint row, log of zero and of a negative source, and the exact zero turns of
+# sin and cos. DPP16 exercises the bit-15 abs/neg modifiers; DPP8 refuses them. The chain program feeds a DPP16
+# result into DPP8 and back.
+DPP_F16_UNARY_REST_PROGRAMS = {
+    "rest_dpp16": [
+        "v_mov_b32_e32 v18, 0x35550000",  # +0.0
+        "v_mov_b32_e32 v19, 0xd1a73c00",  # +1.0, negated by the instruction
+        "v_mov_b32_e32 v20, 0x4248bc00",  # -1.0, absolutised by the instruction
+        "v_mov_b32_e32 v21, 0xa5c3ce40",  # 2^-25
+        "v_mov_b32_e32 v22, 0x355511c3",  # exp2 midpoint row
+        "v_mov_b32_e32 v23, 0xd1a70000",  # +0.0
+        "v_mov_b32_e32 v24, 0x42488000",  # -0.0
+        "v_mov_b32_e32 v25, 0xa5c33400",  # +0.25
+        "v_rsq_f16_dpp v26, v18 quad_perm:[0,1,2,3] row_mask:0xf bank_mask:0xf",       # rsq(+0) = +inf
+        "v_rsq_f16_dpp v27, -v19 quad_perm:[1,0,3,2] row_mask:0xf bank_mask:0xf",     # rsq(-1) = 0x7e00
+        "v_rsq_f16_dpp v28, |v20| quad_perm:[2,3,0,1] row_mask:0xf bank_mask:0xf",    # rsq(1) = 1
+        "v_exp_f16_dpp v29, v21 quad_perm:[3,2,1,0] row_mask:0xf bank_mask:0xf",      # exp(2^-25) = 0
+        "v_exp_f16_dpp v30, v22 quad_perm:[0,2,1,3] row_mask:0xf bank_mask:0xf",      # midpoint = 1
+        "v_log_f16_dpp v31, v23 quad_perm:[1,3,0,2] row_mask:0xf bank_mask:0xf",      # log(+0) = -inf
+        "v_sin_f16_dpp v32, v24 quad_perm:[2,0,3,1] row_mask:0xf bank_mask:0xf",      # sin(-0) = -0
+        "v_cos_f16_dpp v33, v25 quad_perm:[3,1,2,0] row_mask:0xf bank_mask:0xf",      # cos(0.25) = +0
+        "v_mov_b32_sdwa v12, v26 dst_sel:WORD_0 dst_unused:UNUSED_PAD src0_sel:WORD_0",
+        "v_mov_b32_sdwa v12, v27 dst_sel:WORD_1 dst_unused:UNUSED_PRESERVE src0_sel:WORD_0",
+        "v_mov_b32_sdwa v13, v28 dst_sel:WORD_0 dst_unused:UNUSED_PAD src0_sel:WORD_0",
+        "v_mov_b32_sdwa v13, v29 dst_sel:WORD_1 dst_unused:UNUSED_PRESERVE src0_sel:WORD_0",
+        "v_mov_b32_sdwa v14, v30 dst_sel:WORD_0 dst_unused:UNUSED_PAD src0_sel:WORD_0",
+        "v_mov_b32_sdwa v14, v31 dst_sel:WORD_1 dst_unused:UNUSED_PRESERVE src0_sel:WORD_0",
+        "v_mov_b32_sdwa v15, v32 dst_sel:WORD_0 dst_unused:UNUSED_PAD src0_sel:WORD_0",
+        "v_mov_b32_sdwa v15, v33 dst_sel:WORD_1 dst_unused:UNUSED_PRESERVE src0_sel:WORD_0",
+    ],
+    "rest_dpp8": [
+        "v_mov_b32_e32 v18, 0x35550001",  # 2^-24, the smallest positive subnormal
+        "v_mov_b32_e32 v19, 0xd1a74400",  # +4.0
+        "v_mov_b32_e32 v20, 0x42483c00",  # +1.0
+        "v_mov_b32_e32 v21, 0xa5c3bc00",  # -1.0
+        "v_mov_b32_e32 v22, 0x35550001",  # 2^-24
+        "v_mov_b32_e32 v23, 0xd1a73c01",  # 1 + 2^-10, a log midpoint row
+        "v_mov_b32_e32 v24, 0x4248bc00",  # -1.0
+        "v_mov_b32_e32 v25, 0xa5c38000",  # -0.0
+        "v_rsq_f16_dpp v26, v18 dpp8:[1,2,3,0,5,6,7,4]",   # rsq(2^-24) = 2^12
+        "v_rsq_f16_dpp v27, v19 dpp8:[2,3,0,1,6,7,4,5]",   # rsq(4) = 0.5
+        "v_exp_f16_dpp v28, v20 dpp8:[3,2,1,0,7,6,5,4]",   # exp(1) = 2
+        "v_log_f16_dpp v29, v21 dpp8:[1,0,3,2,5,4,7,6]",   # log(-1) = 0x7e00
+        "v_log_f16_dpp v30, v22 dpp8:[1,2,3,0,5,6,7,4]",   # log(2^-24) = -24
+        "v_log_f16_dpp v31, v23 dpp8:[2,3,0,1,6,7,4,5]",   # 1 + ulp midpoint row
+        "v_sin_f16_dpp v32, v24 dpp8:[3,2,1,0,7,6,5,4]",   # sin(-1), inexact
+        "v_cos_f16_dpp v33, v25 dpp8:[1,0,3,2,5,4,7,6]",   # cos(-0) = 1
+        "v_mov_b32_sdwa v12, v26 dst_sel:WORD_0 dst_unused:UNUSED_PAD src0_sel:WORD_0",
+        "v_mov_b32_sdwa v12, v27 dst_sel:WORD_1 dst_unused:UNUSED_PRESERVE src0_sel:WORD_0",
+        "v_mov_b32_sdwa v13, v28 dst_sel:WORD_0 dst_unused:UNUSED_PAD src0_sel:WORD_0",
+        "v_mov_b32_sdwa v13, v29 dst_sel:WORD_1 dst_unused:UNUSED_PRESERVE src0_sel:WORD_0",
+        "v_mov_b32_sdwa v14, v30 dst_sel:WORD_0 dst_unused:UNUSED_PAD src0_sel:WORD_0",
+        "v_mov_b32_sdwa v14, v31 dst_sel:WORD_1 dst_unused:UNUSED_PRESERVE src0_sel:WORD_0",
+        "v_mov_b32_sdwa v15, v32 dst_sel:WORD_0 dst_unused:UNUSED_PAD src0_sel:WORD_0",
+        "v_mov_b32_sdwa v15, v33 dst_sel:WORD_1 dst_unused:UNUSED_PRESERVE src0_sel:WORD_0",
+    ],
+    "rest_extra": [
+        "v_mov_b32_e32 v18, 0x35553800",  # +0.5, an exact zero turn of sin
+        "v_mov_b32_e32 v19, 0xd1a73a00",  # +0.75, an exact zero turn of cos
+        "v_mov_b32_e32 v20, 0x42482e66",  # 0.1, inexact sin and cos
+        "v_mov_b32_e32 v21, 0xa5c32e66",  # 0.1
+        "v_mov_b32_e32 v22, 0x35558dc6",  # exp2 midpoint row below zero
+        "v_mov_b32_e32 v23, 0xd1a73c00",  # +1.0
+        "v_mov_b32_e32 v24, 0x42484900",  # +10.0
+        "v_mov_b32_e32 v25, 0xa5c37bff",  # +65504.0
+        "v_sin_f16_dpp v26, v18 quad_perm:[0,1,2,3] row_mask:0xf bank_mask:0xf",   # exact +0
+        "v_cos_f16_dpp v27, v19 quad_perm:[1,0,3,2] row_mask:0xf bank_mask:0xf",   # exact +0
+        "v_sin_f16_dpp v28, v20 dpp8:[1,2,3,0,5,6,7,4]",                          # inexact
+        "v_cos_f16_dpp v29, v21 dpp8:[2,3,0,1,6,7,4,5]",                          # inexact
+        "v_exp_f16_dpp v30, v22 quad_perm:[2,3,0,1] row_mask:0xf bank_mask:0xf",   # midpoint row below zero
+        "v_log_f16_dpp v31, v23 dpp8:[3,2,1,0,7,6,5,4]",                          # log(1) = 0
+        "v_log_f16_dpp v32, v24 quad_perm:[3,2,1,0] row_mask:0xf bank_mask:0xf",   # log(10), inexact
+        "v_rsq_f16_dpp v33, v25 dpp8:[1,0,3,2,5,4,7,6]",                          # rsq(65504)
+        "v_mov_b32_sdwa v12, v26 dst_sel:WORD_0 dst_unused:UNUSED_PAD src0_sel:WORD_0",
+        "v_mov_b32_sdwa v12, v27 dst_sel:WORD_1 dst_unused:UNUSED_PRESERVE src0_sel:WORD_0",
+        "v_mov_b32_sdwa v13, v28 dst_sel:WORD_0 dst_unused:UNUSED_PAD src0_sel:WORD_0",
+        "v_mov_b32_sdwa v13, v29 dst_sel:WORD_1 dst_unused:UNUSED_PRESERVE src0_sel:WORD_0",
+        "v_mov_b32_sdwa v14, v30 dst_sel:WORD_0 dst_unused:UNUSED_PAD src0_sel:WORD_0",
+        "v_mov_b32_sdwa v14, v31 dst_sel:WORD_1 dst_unused:UNUSED_PRESERVE src0_sel:WORD_0",
+        "v_mov_b32_sdwa v15, v32 dst_sel:WORD_0 dst_unused:UNUSED_PAD src0_sel:WORD_0",
+        "v_mov_b32_sdwa v15, v33 dst_sel:WORD_1 dst_unused:UNUSED_PRESERVE src0_sel:WORD_0",
+    ],
+    "rest_chain": [
+        "v_mov_b32_e32 v18, 0x35554400",  # +4.0
+        "v_mov_b32_e32 v19, 0xd1a73c00",  # +1.0
+        "v_mov_b32_e32 v20, 0x42484200",  # +3.0
+        "v_mov_b32_e32 v21, 0xa5c33900",  # +0.625
+        "v_rsq_f16_dpp v26, v18 quad_perm:[0,1,2,3] row_mask:0xf bank_mask:0xf",   # rsq(4) = 0.5
+        "v_rsq_f16_dpp v27, v26 dpp8:[1,2,3,0,5,6,7,4]",                          # rsq(0.5), inexact
+        "v_exp_f16_dpp v28, v19 dpp8:[2,3,0,1,6,7,4,5]",                          # exp(1) = 2
+        "v_log_f16_dpp v29, v28 quad_perm:[1,0,3,2] row_mask:0xf bank_mask:0xf",   # log(2) = 1
+        "v_log_f16_dpp v30, v20 quad_perm:[2,3,0,1] row_mask:0xf bank_mask:0xf",   # log(3), inexact
+        "v_exp_f16_dpp v31, v30 dpp8:[3,2,1,0,7,6,5,4]",                          # exp(log(3))
+        "v_sin_f16_dpp v32, v21 dpp8:[1,0,3,2,5,4,7,6]",                          # sin(0.625), inexact
+        "v_cos_f16_dpp v33, v32 quad_perm:[3,2,1,0] row_mask:0xf bank_mask:0xf",   # cos(sin(0.625))
+        "v_mov_b32_sdwa v12, v26 dst_sel:WORD_0 dst_unused:UNUSED_PAD src0_sel:WORD_0",
+        "v_mov_b32_sdwa v12, v27 dst_sel:WORD_1 dst_unused:UNUSED_PRESERVE src0_sel:WORD_0",
+        "v_mov_b32_sdwa v13, v28 dst_sel:WORD_0 dst_unused:UNUSED_PAD src0_sel:WORD_0",
+        "v_mov_b32_sdwa v13, v29 dst_sel:WORD_1 dst_unused:UNUSED_PRESERVE src0_sel:WORD_0",
+        "v_mov_b32_sdwa v14, v30 dst_sel:WORD_0 dst_unused:UNUSED_PAD src0_sel:WORD_0",
+        "v_mov_b32_sdwa v14, v31 dst_sel:WORD_1 dst_unused:UNUSED_PRESERVE src0_sel:WORD_0",
+        "v_mov_b32_sdwa v15, v32 dst_sel:WORD_0 dst_unused:UNUSED_PAD src0_sel:WORD_0",
+        "v_mov_b32_sdwa v15, v33 dst_sel:WORD_1 dst_unused:UNUSED_PRESERVE src0_sel:WORD_0",
+    ],
+}
+
 # Quad-local DPP16 and DPP8 binary16 fused multiply-accumulate (v_fmac_f16_dpp), exponent scaling
 # (v_ldexp_f16_dpp), and 16-bit integer conversions (v_cvt_f16_{i16,u16}_dpp, v_cvt_{i16,u16}_f16_dpp)
 # fixtures under the low-16-only and static finite-proof contract (#839). All static inputs carry
@@ -10465,13 +10959,7 @@ def check_dpp_f16_contract_controls():
         ("v_cvt_f16_f32_dpp v23, -v20 dpp8:[1,2,3,0,5,6,7,4]", "Source modifiers are not allowed on -v20"),
         (f"v_cvt_f16_f32_dpp v23, v70 {identity}", "DPP operand v70 is read before it is written"),
         (f"v_cvt_f16_f32_dpp v256, v20 {identity}", "Invalid f16 DPP operation"),
-        (f"v_rsq_f16_dpp v23, v20 {identity}", "Unsupported instruction"),
-        (f"v_rcp_f16_dpp v23, v20 {identity}", "Unsupported instruction"),
-        (f"v_exp_f16_dpp v23, v20 {identity}", "Unsupported instruction"),
-        (f"v_log_f16_dpp v23, v20 {identity}", "Unsupported instruction"),
-        (f"v_sin_f16_dpp v23, v20 {identity}", "Unsupported instruction"),
-        (f"v_cos_f16_dpp v23, v20 {identity}", "Unsupported instruction"),
-        (f"v_sqrt_f16_dpp v23, v20 {identity}", "Unsupported instruction"),
+        (f"v_dot2c_f32_f16_dpp v23, v20, v21 {identity}", "Unsupported instruction"),
     ):
         expect_value_error(translate_f16, uncompressed_export(["v_mov_b32_e32 v20, s44", bad]), message)
     # Positive and negative controls for binary16 arithmetic & rounding DPP16/DPP8.
@@ -11016,17 +11504,13 @@ def check_sdwa_f16_controls():
          "binary16 value out of range: v_cvt_u16_f16_sdwa"),
         (["v_mov_b32_e32 v20, 0x78000000"], f"v_cvt_i16_f16_sdwa v24, v20 {sdwa1}WORD_1",
          "binary16 value out of range: v_cvt_i16_f16_sdwa"),
-        # clamp / omod, bad dst register, and unlowered SDWA neighbours.
+        # clamp / omod, bad dst register, and the DPP spelling of a binary16 op.
         (proven_pair, f"v_add_f16_sdwa v24, v20, v21 clamp {sdwa2}", "Unsupported binary16 SDWA operands"),
         (proven_pair, f"v_floor_f16_sdwa v24, v20 mul:2 {sdwa1}WORD_0", "Unsupported binary16 SDWA operands"),
         (proven_pair, f"v_cvt_f16_f32_sdwa v24, v20 clamp {sdwa1}DWORD", "Unsupported binary16 SDWA operands"),
         (proven_pair, f"v_add_f16_sdwa v256, v20, v21 {sdwa2}", "Invalid binary16 SDWA operation"),
-        (proven_pair, f"v_exp_f16_sdwa v24, v20 {sdwa1}WORD_0", "Unsupported instruction"),
-        (proven_pair, f"v_log_f16_sdwa v24, v20 {sdwa1}WORD_0", "Unsupported instruction"),
-        (proven_pair, f"v_sqrt_f16_sdwa v24, v20 {sdwa1}WORD_0", "Unsupported instruction"),
-        (proven_pair, f"v_rcp_f16_sdwa v24, v20 {sdwa1}WORD_0", "Unsupported instruction"),
-        (proven_pair, f"v_rsq_f16_sdwa v24, v20 {sdwa1}WORD_0", "Unsupported instruction"),
-        (proven_pair, f"v_sin_f16_sdwa v24, v20 {sdwa1}WORD_0", "Unsupported instruction"),
+        (proven_pair, "v_exp_f16_dpp v24, v20 dpp8:[4,5,6,7,0,1,2,3]",
+         "Cross-quad DPP8 permutation is unsupported"),
     ):
         expect_value_error(translate_f16, uncompressed_export([*prefix, bad]), message)
     # Scheduling: pending scalar load, outstanding sample, and non-entry EXEC mask must refuse.
@@ -16133,26 +16617,22 @@ def check_cmpx_controls():
                                ("v_cmpx_class_f32_e64 -v12, 0x204", "v_cmp_class_f32_e64 s52, -v12, 0x204"),
                                ("v_cmpx_class_f16_e64 |v12|, s44", "v_cmp_class_f16_e64 s52, |v12|, s44")):
         assert opener(compare) == plain(reference), (compare, opener(compare), plain(reference))
-    # Out of scope for this stage: SDWA, an e32 VSRC1 that is not a VGPR (a pair at 64 bits; binary64 refusals
-    # are in check_cmpf64_controls), the 16-bit f/t forms gfx10 lacks, a float token on a 16-bit integer, e32
-    # source modifiers and, for binary16, a literal wider than 16 bits. In e64: an SGPR destination (gfx10
-    # v_cmpx writes only EXEC), clamp, omod, modifiers on an integer source or on a class mask.
+    # Out of scope for this stage: an e32 VSRC1 that is not a VGPR (a pair at 64 bits; binary64 refusals are in
+    # check_cmpf64_controls), the 16-bit f/t forms gfx10 lacks, a float token on a 16-bit integer, e32 source
+    # modifiers and, for binary16, a literal wider than 16 bits. In e64: an SGPR destination (gfx10 v_cmpx writes
+    # only EXEC), clamp, omod, modifiers on an integer source or on a class mask.
     for compare in ("v_cmpx_gt_f32_e64 s52, s44, v12", "v_cmpx_gt_f32_e64 s44, v12 clamp",
                     "v_cmpx_gt_f32_e64 s44, v12 mul:2", "v_cmpx_gt_i32_e64 -s44, v12",
                     "v_cmpx_gt_u16_e64 |s44|, v12", "v_cmpx_class_f32_e64 s44, -v12",
                     "v_cmpx_class_f32_e64 s44, |v12|", "v_cmpx_gt_f16_e64 s44, 0x10000",
-                    "v_cmpx_gt_f32_sdwa s44, v12 src0_sel:DWORD src1_sel:DWORD",
                     "v_cmpx_t_i16_e32 s44, v12", "v_cmpx_gt_i16_e32 1.0, v12", "v_cmpx_gt_u64_e32 s[44:45], v12",
                     "v_cmpx_gt_i64_e32 v[12:13], s[44:45]", "v_cmpx_t_u16_e64 s44, v12",
                     "v_cmpx_class_f32_e32 v12, s44",
                     "v_cmpx_class_f32_e32 -v13, v12", "v_cmpx_class_f32_e32 |v13|, v12",
-                    "v_cmpx_class_f32_sdwa s44, v12 src0_sel:DWORD src1_sel:DWORD",
-                    "v_cmpx_gt_f16_sdwa s44, v12 src0_sel:WORD_0 src1_sel:WORD_0",
                     "v_cmpx_gt_f16_e32 v12, s44", "v_cmpx_gt_f16_e32 -v13, v12", "v_cmpx_gt_f16_e32 -s44, v12",
                     "v_cmpx_gt_f16_e32 |v13|, v12", "v_cmpx_gt_f16_e32 abs(v13), v12",
                     "v_cmpx_gt_f16_e32 neg(v13), v12", "v_cmpx_gt_f16_e32 0x10000, v12", "v_cmpx_gt_f16_e32 s44",
                     "v_cmpx_gt_f16 s44, v12", "v_cmpx_class_f16_e64 s44, -v12",
-                    "v_cmpx_class_f16_sdwa s44, v12 src0_sel:WORD_0 src1_sel:DWORD",
                     "v_cmpx_class_f16_e32 v12, s44", "v_cmpx_class_f16_e32 v12, 0x200",
                     "v_cmpx_class_f16_e32 -v13, v12", "v_cmpx_class_f16_e32 |v13|, v12",
                     "v_cmpx_class_f16_e32 0x10000, v12",
@@ -16775,10 +17255,10 @@ def check_f16_arith_controls(*, run_reference=True):
         refuse(line, "Binary16 e32 src1 must be a VGPR")
     # Forms the lowering does not accept fall through to the generic refusal, and so do the neighbouring binary16 ops.
     for line in ("v_add_f16_e64 v24, v18, v19 clamp", "v_mul_f16_e64 v24, v18, v19 mul:2", "v_mul_f16_e64 v24, v18, v19 div:2",
-                 "v_add_f16_e64 v24, v18, v19 op_sel:[0,1]", "v_rcp_f16_dpp v24, v18 quad_perm:[0,1,2,3] row_mask:0xf bank_mask:0xf",
-                 "v_rcp_f16_sdwa v24, v18 dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:WORD_0",
-                 "v_add_f16 v24, v18, v19, v19", "v_add_f16 v24, v18", "v_sqrt_f16_e64 v24, v18",
-                 "v_exp_f16_e32 v24, v18"):
+                 "v_add_f16_e64 v24, v18, v19 op_sel:[0,1]", "v_dot2c_f32_f16_dpp v24, v18, v19 quad_perm:[0,1,2,3] row_mask:0xf bank_mask:0xf",
+                 "v_fmac_f16_sdwa v24, v18, v19 dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:WORD_0 src1_sel:WORD_0",
+                 "v_add_f16 v24, v18, v19, v19", "v_add_f16 v24, v18", "v_cvt_f16_f16_e64 v24, v18",
+                 "v_cvt_f16_f16_e32 v24, v18"):
         refuse(line, "Unsupported instruction")
 
     # Scheduling around the load and the samples: a pending SGPR, an outstanding sample, a non-entry mask.
@@ -17604,10 +18084,10 @@ def check_f16_round_controls():
     for line in ("v_floor_f16_e64 v24, v18 clamp", "v_ceil_f16_e64 v24, v18 clamp", "v_trunc_f16_e64 v24, v18 mul:2",
                  "v_rndne_f16_e64 v24, v18 div:2", "v_rndne_f16_e64 v24, v18 mul:4", "v_floor_f16_e64 v24, v18 op_sel:[0,1]",
                  "v_floor_f16_e64 v24, -v18 clamp", "v_floor_f16_e32 v24, v18 clamp",
-                 "v_rcp_f16_dpp v24, v18 quad_perm:[0,1,2,3] row_mask:0xf bank_mask:0xf",
-                 "v_rcp_f16_sdwa v24, v18 dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:WORD_0",
-                 "v_floor_f16 v24, v18, v19", "v_floor_f16 v24", "v_log_f16_e32 v24, v18", "v_rcp_f16_e32 v24, v18",
-                 "v_sqrt_f16_e64 v24, v18", "v_exp_f16_e64 v24, v18"):
+                 "v_dot2c_f32_f16_dpp v24, v18, v19 quad_perm:[0,1,2,3] row_mask:0xf bank_mask:0xf",
+                 "v_fmac_f16_sdwa v24, v18, v19 dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:WORD_0 src1_sel:WORD_0",
+                 "v_floor_f16 v24, v18, v19", "v_floor_f16 v24",
+                 "v_cvt_f16_f16_e32 v24, v18", "v_cvt_f16_f16_e64 v24, v18"):
         refuse(line, "Unsupported instruction")
 
     # Scheduling around the load and the samples: a pending SGPR, an outstanding sample, a non-entry mask.
@@ -17668,6 +18148,2421 @@ def check_f16_round_controls():
             f"exp mrt0 {registers} done vm", "s_endpgm"]
         expect_value_error(translate_f16, export, "Unsupported export")
 
+
+# Plain binary16 VOP1 reciprocal and square root (issue #839): v_rcp_f16 and v_sqrt_f16, e32 and e64. The lowering
+# follows the direct compute path: widen16, one binary32 division or sqrt, then narrow16. The Python reference applies
+# the same two rounds explicitly, from binary16 to binary32 and from binary32 to binary16, with ties to even.
+F16_RCP_SQRT_OPS = ("rcp", "sqrt")
+F16_RCP_SQRT_VALUES = (
+    0x0001, 0x0003, 0x0400, 0x0401, 0x3555,                      # subnormals, binade edges, a plain fraction
+    0x3800, 0x3c00, 0x3c01, 0x3c02, 0x3e00,                      # 0.5, 1, and near 1 where the two rounds matter
+    0x4000, 0x4080, 0x4248, 0x4400, 0x4500,                      # 2, 2.5, pi-ish, 4 and 5
+    0x4900, 0x5100, 0x5b00, 0x6400, 0x7bff,                      # 10, 40, 112, 1024 and 65504
+)
+F16_RCP_SQRT_READER_VALUES = (0x4000, 0x4400, 0x3c02, 0x7bff)
+# Chains (a, b): sqrt(a), rcp(sqrt(a)), rcp(b), sqrt(rcp(b)). Both operations feed a result of the other.
+F16_RCP_SQRT_CHAINS = ((0x4400, 0x4000), (0x0400, 0x3c02))
+F16_RCP_SQRT_MUTATIONS = ("ops_swapped", "src_high")
+
+
+def f16_rcp_sqrt_reference(op, word, *, mutation=None):
+    """Binary16 result bits of v_rcp_f16 or v_sqrt_f16 on the low half of word, from the semantics only.
+
+    The source is widened exactly, the real quotient or root is rounded once to binary32 nearest even, and that
+    binary32 value is rounded to binary16 nearest even. The final rounding uses the sorted finite binary16 grid, so no
+    formula is shared with the translator. A reciprocal below the binary16 overflow threshold becomes a signed zero;
+    at or above it, infinity. The negative square root is not used by a fixture and returns a canonical NaN.
+    """
+    if mutation == "ops_swapped":
+        op = "sqrt" if op == "rcp" else "rcp"
+    half = (word >> 16 if mutation == "src_high" else word) & 0xffff
+    value = f16_grid_value(half)
+    sign = half & 0x8000
+    if op == "rcp":
+        if value == 0:
+            return sign | 0x7c00
+        exact = 1.0 / float(value)
+    else:
+        if value < 0:
+            return 0x7e00
+        if value == 0:
+            return half
+        exact = math.sqrt(float(value))
+    binary32 = struct.unpack("<f", struct.pack("<f", exact))[0]
+    if math.isinf(binary32):
+        return sign | 0x7c00
+    result = f16_grid_nearest(Fraction.from_float(binary32), bool(sign))
+    return sign | 0x7c00 if result is None else result
+
+
+def f16_rcp_sqrt_word(index, slot):
+    """The 32-bit source word of F16_RCP_SQRT_VALUES[4 * index + slot], with junk in bits 31:16."""
+    value = 4 * index + slot
+    return (F16_ARITH_JUNK[value % 4] << 16) | F16_RCP_SQRT_VALUES[value]
+
+
+def f16_rcp_sqrt_program(kind, index):
+    """One draw program. Kinds: main (four values, both ops, two results packed per word), reader (one value through
+    the four readers) and chain (both ops in both orders)."""
+    pack = "v_mov_b32_sdwa v{dst}, v{src} dst_sel:{sel} dst_unused:{unused} src0_sel:WORD_0"
+    body = []
+    if kind == "main":
+        for slot in range(4):
+            value = 4 * index + slot
+            word = f16_rcp_sqrt_word(index, slot)
+            reg, sgpr = 18 + slot, 60 + slot
+            body += [f"v_mov_b32_e32 v{reg}, {word:#x}", f"s_mov_b32 s{sgpr}, {word:#x}"]
+            literal = f16_arith_token(word & 0xffff)
+            for k, op in enumerate(F16_RCP_SQRT_OPS):
+                dst, form = 24 + 2 * slot + k, (value + k) % 4
+                if form == 3 and literal is None:
+                    form = 0
+                body.append([f"v_{op}_f16_e32 v{dst}, v{reg}", f"v_{op}_f16_e64 v{dst}, v{reg}",
+                             f"v_{op}_f16_e64 v{dst}, s{sgpr}", f"v_{op}_f16_e32 v{dst}, {literal}"][form])
+        for word in range(4):
+            body.append(pack.format(dst=12 + word, src=24 + 2 * word, sel="WORD_0", unused="UNUSED_PAD"))
+            body.append(pack.format(dst=12 + word, src=25 + 2 * word, sel="WORD_1", unused="UNUSED_PRESERVE"))
+    elif kind == "reader":
+        word = (F16_ARITH_JUNK[index] << 16) | F16_RCP_SQRT_READER_VALUES[index]
+        body += [f"v_mov_b32_e32 v18, {word:#x}", "v_rcp_f16_e32 v24, v18", "v_sqrt_f16_e64 v25, v18"]
+        body += [line.format(24 + (r + index) % 2) for r, line in enumerate(F16_ROUND_READERS)]
+    else:
+        word_a, word_b = ((F16_ARITH_JUNK[k] << 16) | half for k, half in enumerate(F16_RCP_SQRT_CHAINS[index]))
+        body += [f"v_mov_b32_e32 v18, {word_a:#x}", f"v_mov_b32_e32 v19, {word_b:#x}",
+                 "v_sqrt_f16_e32 v24, v18", "v_rcp_f16_e64 v25, v24",
+                 "v_rcp_f16_e32 v26, v19", "v_sqrt_f16_e64 v27, v26"]
+        body += [f"v_cvt_f32_f16_e32 v{12 + slot}, v{24 + slot}" for slot in range(4)]
+    return uncompressed_export(body)
+
+
+def f16_rcp_sqrt_source_halves(kind, index):
+    """The binary16 source encodings of one draw program."""
+    if kind == "main":
+        return list(F16_RCP_SQRT_VALUES[4 * index:4 * index + 4])
+    return [F16_RCP_SQRT_READER_VALUES[index]] if kind == "reader" else list(F16_RCP_SQRT_CHAINS[index])
+
+
+def f16_rcp_sqrt_expected(kind, index, mutation=None):
+    """The four exported words of f16_rcp_sqrt_program(kind, index)."""
+    def result(op, word):
+        return f16_rcp_sqrt_reference(op, word, mutation=mutation)
+
+    if kind == "main":
+        results = []
+        for slot in range(4):
+            results += [result(op, f16_rcp_sqrt_word(index, slot)) for op in F16_RCP_SQRT_OPS]
+        return tuple(results[2 * word] | results[2 * word + 1] << 16 for word in range(4))
+    if kind == "reader":
+        word = (F16_ARITH_JUNK[index] << 16) | F16_RCP_SQRT_READER_VALUES[index]
+        results = [result(op, word) for op in F16_RCP_SQRT_OPS]
+        chosen = [results[(r + index) % 2] for r in range(4)]
+        return (*(f16_widen_word(bits) for bits in chosen[:3]), chosen[3])
+    word_a, word_b = ((F16_ARITH_JUNK[k] << 16) | half for k, half in enumerate(F16_RCP_SQRT_CHAINS[index]))
+    root = result("sqrt", word_a)
+    reciprocal = result("rcp", root)
+    other_reciprocal = result("rcp", word_b)
+    other_root = result("sqrt", other_reciprocal)
+    return tuple(f16_widen_word(bits) for bits in (root, reciprocal, other_reciprocal, other_root))
+
+
+F16_RCP_SQRT_PROGRAMS = (*(('main', i) for i in range(len(F16_RCP_SQRT_VALUES) // 4)),
+                        *(('reader', i) for i in range(len(F16_RCP_SQRT_READER_VALUES))),
+                        *(('chain', i) for i in range(len(F16_RCP_SQRT_CHAINS))))
+
+
+def f16_rcp_sqrt_mutated(mutation, program):
+    """The lowered source of program with one deviation applied."""
+    text = translate_f16(program)
+    if mutation == "ops_swapped":
+        mutated = re.sub(r"\(1\.0f / (widen16\(hf\d+_0\))\)|sqrt\((widen16\(hf\d+_0\))\)",
+                         lambda m: f"sqrt({m[1]})" if m[1] else f"(1.0f / {m[2]})", text)
+        assert mutated != text, mutation
+    else:
+        mutated = re.sub(r"uint (hf\d+_0) = \((.+)\) & 0xffffu;", r"uint \1 = ((\2) >> 16u) & 0xffffu;", text)
+        assert mutated != text, mutation
+    return mutated
+
+
+def f16_rcp_sqrt_detecting_program(mutation):
+    """The first program whose expected words the modelled mutation changes."""
+    for kind, index in F16_RCP_SQRT_PROGRAMS:
+        if f16_rcp_sqrt_expected(kind, index, mutation) != f16_rcp_sqrt_expected(kind, index):
+            return kind, index
+    raise AssertionError(f"No program separates {mutation}")
+
+
+def check_f16_rcp_sqrt_reference():
+    """The Python side of the draw: pinned rows, the baked values, and the translator's own result on every finite
+    binary16 source (all 65,536 encodings, of which the negative half of sqrt has no modelled NaN payload)."""
+    assert len(F16_RCP_SQRT_VALUES) == 20 and len(set(F16_RCP_SQRT_VALUES)) == 20
+    assert all((half >> 10) & 31 != 31 for half in F16_RCP_SQRT_VALUES)
+    for op, half, expected in (
+            ("rcp", 0x4000, 0x3800), ("rcp", 0x4400, 0x3400), ("rcp", 0x6400, 0x1400),
+            ("rcp", 0x0001, 0x7c00), ("rcp", 0x0400, 0x7400), ("rcp", 0x3c01, 0x3bfe),
+            ("sqrt", 0x4400, 0x4000), ("sqrt", 0x4000, 0x3da8), ("sqrt", 0x4080, 0x3e00),
+            ("sqrt", 0x0001, 0x0c00), ("sqrt", 0x6400, 0x5000), ("sqrt", 0x7bff, 0x5bff)):
+        assert f16_rcp_sqrt_reference(op, 0xa5c3_0000 | half) == expected, (op, hex(half), hex(expected))
+    for half in range(0x10000):
+        if (half >> 10) & 31 == 31:
+            continue
+        for op in F16_RCP_SQRT_OPS:
+            ours = f16_rcp_sqrt_reference(op, 0x1234_0000 | half)
+            theirs = pixel_aot.f16_rcp_sqrt_result(op, half)
+            if op == "sqrt" and half & 0x8000 and half & 0x7fff:
+                assert theirs is None, (op, hex(half), theirs)
+            else:
+                assert ours == theirs, (op, hex(half), hex(ours), theirs)
+    assert {"rcp", "sqrt", "rsq", "exp"} <= set(pixel_aot.VOP1_F16_UNARY)
+
+
+def check_f16_rcp_sqrt_mutation_coverage():
+    """Every deviation changes an expected word of some program."""
+    for kind, index in F16_RCP_SQRT_PROGRAMS:
+        assert len(f16_rcp_sqrt_expected(kind, index)) == 4, (kind, index)
+    for mutation in F16_RCP_SQRT_MUTATIONS:
+        f16_rcp_sqrt_detecting_program(mutation)
+    assert f16_rcp_sqrt_reference("rcp", 0x4000) == 0x3800
+    assert f16_rcp_sqrt_reference("rcp", 0x4000, mutation="ops_swapped") == 0x3da8
+    assert f16_rcp_sqrt_reference("sqrt", 0x4400) == 0x4000
+    assert f16_rcp_sqrt_reference("sqrt", 0x4400, mutation="ops_swapped") == 0x3400
+
+
+def check_f16_rcp_sqrt_controls():
+    """Lowering, spelling, input proof, mode, modifier and reader refusals of v_rcp_f16 and v_sqrt_f16."""
+    check_f16_rcp_sqrt_reference()
+    check_f16_rcp_sqrt_mutation_coverage()
+    prefix = ["v_mov_b32_e32 v18, 0x35554000", "v_mov_b32_e32 v19, 0xd1a74400", "s_mov_b32 s60, 0x35550400"]
+    calls = {"rcp": "(1.0f / ", "sqrt": "sqrt("}
+
+    def program(*lines):
+        return uncompressed_export([*prefix, *lines])
+
+    def refuse(line, message, translator=translate_f16):
+        expect_value_error(translator, program(line), message)
+
+    # Lowering and spelling: the bare, _e32 and _e64 spellings are one lowering.
+    for op in F16_RCP_SQRT_OPS:
+        spelled = [translate_f16(program(f"v_{op}_f16{suffix} v24, v18")) for suffix in ("", "_e32", "_e64")]
+        assert spelled[0] == spelled[1] == spelled[2], op
+        body = spelled[0].split("uint4 main", 1)[1]
+        assert calls[op] + "widen16(hf" in body, (op, body)
+        assert "narrow16(hs" in body, op
+        for forbidden in ("f32tof16", "f16tof32", "float16_t", "half ", "0xffff0000u"):
+            assert forbidden not in body, (op, forbidden)
+    # Operand kinds: VGPR, SGPR, every binary16 inline constant, zero and 16-bit literals.
+    for token, bits in (*pixel_aot.INLINE_F16.items(), ("0", 0), ("0x3555", 0x3555), ("0x8000", 0x8000),
+                        ("0x7bff", 0x7bff)):
+        for op in F16_RCP_SQRT_OPS:
+            for encoding in ("_e32", "_e64"):
+                assert f"_0 = ({bits}u) & 0xffffu;" in translate_f16(program(f"v_{op}_f16{encoding} v24, {token}")), token
+    for line in ("v_rcp_f16_e64 v24, s60", "v_sqrt_f16_e32 v24, s60", "v_rcp_f16_e32 v24, v18"):
+        translate_f16(program(line))
+    # A finite source is enough even when the result is not finite: rcp(0) is a signed infinity, and sqrt(-2) is a NaN.
+    for op, token in (("rcp", "0x0001"), ("rcp", "0"), ("rcp", "0x8000"), ("rcp", "-2.0"), ("sqrt", "-2.0")):
+        translate_f16(program(f"v_{op}_f16_e64 v24, {token}"))
+    translate_f16(program("v_mov_b32_e32 v20, v18", "v_rcp_f16 v24, v20"))
+    translate_f16(program("s_mov_b32 s61, s60", "v_sqrt_f16_e64 v24, s61"))
+    translate_f16(program("v_sqrt_f16 v24, 0x4400", "v_rcp_f16 v25, v24", "v_sqrt_f16 v26, v25",
+                          "v_cvt_f32_f16 v12, v26"))
+    expect_value_error(translate_f16, program("v_rcp_f16 v24, 0", "v_sqrt_f16 v25, v24"),
+                       "binary16 operand is not finite: v24")
+    # Entry profile: unknown or an unsupported declaration refuses every spelling.
+    for op in F16_RCP_SQRT_OPS:
+        for suffix in ("", "_e32", "_e64"):
+            expect_value_error(lambda p: lower(p, 20, 24, [1, 2, 3, 4], constant_descriptor=64, integer_export=True),
+                               program(f"v_{op}_f16{suffix} v24, v18"), "binary16 denormal mode unknown at entry")
+    for state in ("flush", "ftz", "", False):
+        expect_value_error(lambda p: lower(p, 20, 24, [1, 2, 3, 4], constant_descriptor=64, integer_export=True,
+                                           half_denorm=state), program("v_rcp_f16 v24, v18"),
+                           "Invalid binary16 denormal entry state")
+    # No finite proof: a constant-buffer word, an uninitialized register, a sample and an integer result.
+    for line, token in (("v_rcp_f16_e64 v24, s44", "s44"), ("v_sqrt_f16 v24, v30", "v30"),
+                        ("v_rcp_f16_e64 v24, v12", "v12")):
+        refuse(line, f"binary16 operand lacks a finite proof: {token}")
+    expect_value_error(translate_f16, program("v_mov_b32_e32 v20, s44", "v_sqrt_f16 v24, v20"),
+                       "binary16 operand lacks a finite proof: v20")
+    expect_value_error(translate_f16, program("v_add_nc_u16 v25, v18, v19", "v_rcp_f16 v24, v25"),
+                       "binary16 operand lacks a finite proof: v25")
+    # NaN and infinity are refused wherever the proof finds them; the largest finite values and subnormals are not.
+    for op in F16_RCP_SQRT_OPS:
+        for token in ("0x7c00", "0xfc00", "0x7e00", "0x7c01", "0xffff"):
+            refuse(f"v_{op}_f16_e64 v24, {token}", f"binary16 operand is not finite: {token}")
+        for token in ("0x7bff", "0xfbff", "0x0001", "0x8001", "0x0400", "-2.0", "-0.5", "0"):
+            translate_f16(program(f"v_{op}_f16_e64 v24, {token}"))
+    expect_value_error(translate_f16, program("v_mov_b32_e32 v20, 0x7e00", "v_rcp_f16 v24, v20"),
+                       "binary16 operand is not finite: v20")
+    # Source modifiers, integer inline constants, floats and other operands.
+    for token in ("-v18", "|v18|", "abs(v18)", "neg(v18)", "-|v18|", "-s60", "-3.0"):
+        refuse(f"v_rcp_f16_e64 v24, {token}", f"Unsupported binary16 source modifier {token}")
+        refuse(f"v_sqrt_f16_e32 v24, {token}", f"Unsupported binary16 source modifier {token}")
+    for token in ("1", "64", "-1", "-16", "5"):
+        refuse(f"v_sqrt_f16_e64 v24, {token}", f"Unsupported binary16 integer inline constant {token}")
+    for token in ("3.0", "0.25", "vcc_lo", "m0", "exec_lo", "null", "v[18:19]"):
+        refuse(f"v_rcp_f16_e64 v24, {token}", f"Unsupported binary16 operand {token}")
+    refuse("v_sqrt_f16_e64 v24, 0x10000", "16-bit literal out of range: 0x10000")
+    refuse("v_rcp_f16_e64 v256, 1.0", "Register out of range: v256")
+    refuse("v_sqrt_f16_e64 v24, v256", "Register out of range: v256")
+    refuse("v_rcp_f16_e64 v24, s106", "Register out of range: s106")
+    # Unmodelled modifiers and neighbouring forms fall through to the generic refusal.
+    for line in ("v_rcp_f16_e64 v24, v18 clamp", "v_sqrt_f16_e64 v24, v18 clamp",
+                 "v_rcp_f16_e64 v24, v18 mul:2", "v_sqrt_f16_e64 v24, v18 div:2",
+                 "v_rcp_f16_e64 v24, v18 mul:4", "v_sqrt_f16_e64 v24, v18 op_sel:[0,1]",
+                 "v_rcp_f16_e32 v24, v18 clamp", "v_dot2c_f32_f16_dpp v24, v18, v19 quad_perm:[0,1,2,3] row_mask:0xf bank_mask:0xf",
+                 "v_fmac_f16_sdwa v24, v18, v19 dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:WORD_0 src1_sel:WORD_0",
+                 "v_rcp_f16 v24, v18, v19", "v_sqrt_f16 v24",
+                 "v_cvt_f16_f16_e32 v24, v18"):
+        refuse(line, "Unsupported instruction")
+
+    # Scheduling around the load and the samples: a pending SGPR, an outstanding sample, a non-entry mask.
+    def float_f16(instructions):
+        return lower(instructions, 20, 24, [1, 2, 3, 4], constant_descriptor=64, half_denorm=pixel_aot.HALF_DENORM_PRESERVE)
+
+    base = with_constants([])
+    load = next(i for i, line in enumerate(base) if line.startswith("s_buffer_load_dwordx4"))
+    sample = next(i for i, line in enumerate(base) if line.startswith("image_sample"))
+    expect_value_error(float_f16, base[:load + 1] + ["v_rcp_f16_e64 v24, s44"] + base[load + 1:],
+                       "Constant read before load completion")
+    expect_value_error(float_f16, base[:sample + 1] + ["v_sqrt_f16_e64 v12, 1.0"] + base[sample + 1:],
+                       "Write overlaps an outstanding sample")
+    expect_value_error(float_f16, base[:sample + 1] + ["v_rcp_f16_e64 v24, v12"] + base[sample + 1:],
+                       "Sample used before vmcnt wait")
+    float_f16(base[:sample + 1] + ["v_sqrt_f16_e64 v20, 1.0"] + base[sample + 1:])
+    masked = base.index("s_wqm_b64 exec, exec") + 1
+    expect_value_error(float_f16, base[:masked] + ["v_rcp_f16_e64 v24, 1.0"] + base[masked:],
+                       "Invalid binary16 unary operation")
+    # Mode: every spelling is refused under round toward zero, a restored mode lowers like no write at all.
+    for spelling in (f"v_{op}_f16{suffix}" for op in F16_RCP_SQRT_OPS for suffix in ("_e32", "_e64")):
+        line = f"{spelling} v24, v18"
+        expect_value_error(translate_f16, uncompressed_export([HALF_RTZ, *prefix, line]),
+                           f"under round toward zero: {spelling}")
+        assert translate_f16(uncompressed_export([HALF_RTZ, HALF_RNE, *prefix, line])) == translate_f16(
+            uncompressed_export(["s_nop 0", "s_nop 0", *prefix, line]))
+    # Readers. The audited ones read a unary result; every other reader of the tag refuses it.
+    produced = [*prefix, "v_rcp_f16_e32 v24, v18", "v_sqrt_f16_e64 v25, v18"]
+    for register in (24, 25):
+        for line in (f"v_cvt_f32_f16_e32 v12, v{register}", f"v_cvt_f32_f16_e64 v12, v{register}",
+                     f"v_cvt_f32_f16_sdwa v12, v{register} dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:WORD_0",
+                     f"v_mov_b32_sdwa v12, v{register} dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:WORD_0"):
+            translate_f16(program(*produced, line))
+        sdwa = "dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:"
+        for line, message in ((f"v_cvt_f32_f16_sdwa v12, v{register} {sdwa}WORD_1",
+                               "Reads the undefined high half of a 16-bit result"),
+                              (f"v_mov_b32_e32 v12, v{register}", "Expected a numeric register"),
+                              (f"v_add_nc_u16 v12, v{register}, v18", "Expected a numeric register")):
+            expect_value_error(translate_f16, program(*produced, line), message)
+
+
+def check_f16_dpp_unary_controls():
+    """Lowering, spelling, source proof, mode, modifier, DPP-control, scheduling and reader refusals of
+    v_rcp_f16_dpp and v_sqrt_f16_dpp in the DPP16 and DPP8 encodings."""
+    identity = "quad_perm:[0,1,2,3] row_mask:0xf bank_mask:0xf"
+    sdwa = "dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:"
+    # The baked expectations follow the independent reference with the source modifiers applied.
+    for op, half, expected in (("rcp", 0x4000, 0x3800), ("sqrt", 0x4400, 0x4000),
+                               ("rcp", 0xbc00, 0xbc00), ("sqrt", 0x0001, 0x0c00),
+                               ("rcp", 0x8000, 0xfc00), ("rcp", 0x0001, 0x7c00),
+                               ("sqrt", 0x3c02, 0x3c01), ("sqrt", 0x7bff, 0x5bff)):
+        assert f16_rcp_sqrt_reference(op, 0xa5c3_0000 | half) == expected, (op, hex(half), hex(expected))
+    assert DPP_F16_UNARY_EXPECTED["unary_dpp16"] == (0x3800, 0x4000, 0xbc00, 0x0c00)
+    assert DPP_F16_UNARY_EXPECTED["unary_dpp8"] == (0xfc00, 0x7c00, 0x3c01, 0x5bff)
+    assert DPP_F16_UNARY_EXPECTED["chain_dpp_mixed"] == (0x4000, 0x3800, 0x3400, 0x3800)
+
+    # Lowering text: both encodings widen the low half, evaluate one binary32 op and narrow it.
+    for name, body in DPP_F16_UNARY_PROGRAMS.items():
+        hlsl = translate_f16(uncompressed_export(body))
+        assert "widen16(hf" in hlsl and "narrow16(hs" in hlsl, name
+        if name != "unary_dpp8":
+            assert "QuadRead" in hlsl, name
+        if name != "unary_dpp16":
+            assert "QuadReadLaneAt(" in hlsl, name
+        body_text = hlsl.split("uint4 main", 1)[1]
+        for forbidden in ("f32tof16", "f16tof32", "float16_t", "half ", "0xffff0000u"):
+            assert forbidden not in body_text, (name, forbidden)
+    # The two operations and the two DPP controls are distinct lowerings.
+    swapped = [re.sub(r"v_(rcp|sqrt)_f16_dpp", lambda m: "v_sqrt_f16_dpp" if m[1] == "rcp" else "v_rcp_f16_dpp", line)
+               for line in DPP_F16_UNARY_PROGRAMS["unary_dpp16"]]
+    assert swapped != DPP_F16_UNARY_PROGRAMS["unary_dpp16"]
+    assert translate_f16(uncompressed_export(swapped)) != translate_f16(
+        uncompressed_export(DPP_F16_UNARY_PROGRAMS["unary_dpp16"]))
+
+    prefix = ["v_mov_b32_e32 v20, 0xdead3c00"]  # +1.0 with a noisy high half
+
+    def program(*lines):
+        return uncompressed_export([*prefix, *lines])
+
+    def refuse(line, message, translator=translate_f16):
+        expect_value_error(translator, program(line), message)
+
+    # Entry profile and mode: every DPP16/DPP8 spelling needs the preserved entry state and nearest-even.
+    for op in pixel_aot.VOP1_F16_DPP_UNARY:
+        for control in (identity, "dpp8:[1,2,3,0,5,6,7,4]"):
+            line = f"v_{op}_f16_dpp v24, v20 {control}"
+            expect_value_error(lambda p: lower(p, 20, 24, [1, 2, 3, 4], constant_descriptor=64,
+                                               integer_export=True), program(line),
+                               "binary16 denormal mode unknown at entry")
+            for state in ("flush", "ftz", "", False):
+                expect_value_error(lambda p, state=state: lower(p, 20, 24, [1, 2, 3, 4], constant_descriptor=64,
+                                                                integer_export=True, half_denorm=state),
+                                   program(line), "Invalid binary16 denormal entry state")
+            expect_value_error(translate_f16, uncompressed_export([HALF_RTZ, *prefix, line]),
+                               f"under round toward zero: v_{op}_f16_dpp")
+            assert translate_f16(uncompressed_export([HALF_RTZ, HALF_RNE, *prefix, line])) == translate_f16(
+                uncompressed_export(["s_nop 0", "s_nop 0", *prefix, line]))
+    # Source proof: a runtime word, an uninitialized register and a non-finite constant are refused.
+    refuse(f"v_rcp_f16_dpp v24, v30 {identity}", "DPP operand v30 is read before it is written")
+    refuse(f"v_sqrt_f16_dpp v24, v12 {identity}", "binary16 operand lacks a finite proof: v12")
+    expect_value_error(translate_f16, uncompressed_export(["v_mov_b32_e32 v20, s44",
+                                                           f"v_rcp_f16_dpp v24, v20 {identity}"]),
+                       "binary16 operand lacks a finite proof: v20")
+    expect_value_error(translate_f16, uncompressed_export(["v_mov_b32_e32 v20, 0x7c00",
+                                                           f"v_sqrt_f16_dpp v24, v20 {identity}"]),
+                       "binary16 operand is not finite: v20")
+    # DPP controls: partial masks, bound_ctrl/fi, cross-quad and non-repeated DPP8, mixed controls, modifiers.
+    for line, message in (
+            (f"v_rcp_f16_dpp v24, v20 quad_perm:[0,1,2,3] row_mask:0x7 bank_mask:0xf",
+             "Unsupported DPP16 modifier row_mask:0x7"),
+            (f"v_rcp_f16_dpp v24, v20 {identity} bound_ctrl:1", "Unsupported DPP16 modifier bound_ctrl:1"),
+            (f"v_sqrt_f16_dpp v24, v20 {identity} fi:1", "Unsupported DPP16 modifier fi:1"),
+            ("v_rcp_f16_dpp v24, v20 dpp8:[4,5,6,7,0,1,2,3]", "Cross-quad DPP8 permutation is unsupported"),
+            ("v_rcp_f16_dpp v24, v20 dpp8:[1,0,3,2,4,5,6,7]",
+             "DPP8 permutation must repeat the same quad selection in both halves"),
+            (f"v_rcp_f16_dpp v24, v20 {identity} dpp8:[1,2,3,0,5,6,7,4]",
+             "Unsupported DPP16 modifier dpp8:[1,2,3,0,5,6,7,4]"),
+            ("v_sqrt_f16_dpp v24, v20 dpp8:[1,2,3,0,5,6,7,4] row_mask:0xf",
+             "Unsupported DPP8 modifier row_mask:0xf"),
+            ("v_rcp_f16_dpp v24, -v20 dpp8:[1,2,3,0,5,6,7,4]", "Source modifiers are not allowed on -v20"),
+            ("v_sqrt_f16_dpp v24, |v20| dpp8:[1,2,3,0,5,6,7,4]", "Source modifiers are not allowed on |v20|"),
+            ("v_rcp_f16_dpp v24, v20 clamp", "Unsupported DPP control clamp"),
+            (f"v_sqrt_f16_dpp v24, v20 {identity} clamp", "Unsupported DPP16 modifier clamp"),
+            ("v_rcp_f16_dpp v24, v20", "Missing DPP control modifiers"),
+            (f"v_rcp_f16_dpp v24, v20, v21 {identity}", "Invalid DPP operand count"),
+            (f"v_rcp_f16_dpp v256, v20 {identity}", "Invalid f16 DPP operation"),
+            (f"v_sqrt_f16_dpp v24, 1.0 {identity}", "DPP operand must be a VGPR, got 1.0"),
+            (f"v_rcp_f16_dpp v24, v70 {identity}", "DPP operand v70 is read before it is written")):
+        refuse(line, message)
+    # DPP16 abs/neg modifiers are accepted on a proven source and change the tracked result.
+    assert translate_f16(program(f"v_rcp_f16_dpp v24, -v20 {identity}")) != translate_f16(
+        program(f"v_rcp_f16_dpp v24, v20 {identity}"))
+    translate_f16(program(f"v_sqrt_f16_dpp v24, |v20| {identity}"))
+    # The out-of-scope binary16 forms stay refused: the VOP2 dot2c accumulator and an unmodelled SDWA
+    # destination selection.
+    # The five other VOP1 unary DPP forms have their own fixture (draw-f16-dpp-unary-rest).
+    refuse(f"v_dot2c_f32_f16_dpp v24, v20, v21 {identity}", "Unsupported instruction")
+    refuse("v_rsq_f16_sdwa v24, v20 dst_sel:WORD_0 dst_unused:UNUSED_SEXT src0_sel:WORD_0",
+           "UNUSED_SEXT is not lowered")
+    # Scheduling: a destination with an outstanding sample, a sample source, and a non-entry mask.
+    base = uncompressed_export([])
+    sample = next(i for i, line in enumerate(base) if line.startswith("image_sample"))
+    expect_value_error(translate_f16, base[:sample + 1] + ["v_mov_b32_e32 v20, 0x3c00",
+                                                           f"v_rcp_f16_dpp v12, v20 {identity}"] + base[sample + 1:],
+                       "Write overlaps an outstanding sample")
+    expect_value_error(translate_f16, base[:sample + 1] + [f"v_rcp_f16_dpp v24, v12 {identity}"] + base[sample + 1:],
+                       "Sample used before vmcnt wait")
+    mask = base.index("s_wqm_b64 exec, exec")
+    expect_value_error(translate_f16, base[:mask] + ["v_mov_b32_e32 v20, 0x3c00", base[mask],
+                                                     f"v_rcp_f16_dpp v24, v20 {identity}"] + base[mask + 1:],
+                       "Invalid f16 DPP operation")
+    # Readers: the audited binary16 readers see the result; other readers refuse the tag.
+    produced = (f"v_rcp_f16_dpp v24, v20 {identity}", f"v_sqrt_f16_dpp v25, v20 {identity}")
+    for register in (24, 25):
+        for line in (f"v_cvt_f32_f16_e32 v12, v{register}", f"v_cvt_f32_f16_e64 v12, v{register}",
+                     f"v_cvt_f32_f16_sdwa v12, v{register} {sdwa}WORD_0",
+                     f"v_mov_b32_sdwa v12, v{register} {sdwa}WORD_0"):
+            translate_f16(program(*produced, line))
+        for line, message in ((f"v_cvt_f32_f16_sdwa v12, v{register} {sdwa}WORD_1",
+                               "Reads the undefined high half of a 16-bit result"),
+                              (f"v_mov_b32_e32 v12, v{register}", "Expected a numeric register"),
+                              (f"v_add_nc_u16 v12, v{register}, v18", "Expected a numeric register")):
+            expect_value_error(translate_f16, program(*produced, line), message)
+    # A proven DPP result feeds the other encoding; an infinity result and an unmodelled negative root do not.
+    translate_f16(program(f"v_sqrt_f16_dpp v24, v20 {identity}",
+                          "v_rcp_f16_dpp v25, v24 dpp8:[1,2,3,0,5,6,7,4]",
+                          f"v_mov_b32_sdwa v12, v25 {sdwa}WORD_0"))
+    expect_value_error(translate_f16, uncompressed_export(["v_mov_b32_e32 v20, 0x8000",
+                                                           f"v_rcp_f16_dpp v24, v20 {identity}",
+                                                           f"v_sqrt_f16_dpp v25, v24 {identity}"]),
+                       "binary16 operand is not finite: v24")
+    expect_value_error(translate_f16, uncompressed_export(["v_mov_b32_e32 v20, 0xbc00",
+                                                           f"v_sqrt_f16_dpp v24, v20 {identity}",
+                                                           f"v_rcp_f16_dpp v25, v24 {identity}"]),
+                       "binary16 operand lacks a finite proof: v24")
+
+
+def check_f16_dpp_unary_rest_reference():
+    """The new fixture's rows against the plain references, and both encodings against the translator.
+
+    The baked words pin the special results (rsq of zero and of a negative source, exp of 2^-25 and a
+    midpoint row, log of zero and of a negative source, the exact zero turns of sin and cos) and the
+    subnormal rows; the translator is then compared with the plain result function on a deterministic
+    sample of every op, and the emitted operation and helper text with the plain lowering.
+    """
+    assert pixel_aot.VOP1_F16_DPP_UNARY == ("rcp", "sqrt", "rsq", "exp", "log", "sin", "cos")
+    prefix = ["v_mov_b32_e32 v20, 0xdead3c00"]  # +1.0 with a noisy high half
+
+    def program(*lines):
+        return uncompressed_export([*prefix, *lines])
+
+    assert f16_dpp_unary_rest_expected("rest_dpp16") == (0x7e00_7c00, 0x0000_3c00, 0xfc00_3c00, 0x0000_8000)
+    expected8 = f16_dpp_unary_rest_expected("rest_dpp8")
+    assert expected8[:3] == (0x3800_6c00, 0x7e00_4000, 0x15c5_ce00)
+    assert expected8[3] >> 16 == 0x3c00 and expected8[3] & 0xffff == f16_log_trig_reference("sin", 0xbc00)
+    expected_extra = f16_dpp_unary_rest_expected("rest_extra")
+    assert expected_extra[0] == 0
+    assert expected_extra[2] == 0x0000_3bff
+    assert expected_extra[3] & 0xffff == f16_log_trig_reference("log", 0x4900)
+    assert expected_extra[3] >> 16 == f16_rsq_exp_reference("rsq", 0x7bff)
+    expected_chain = f16_dpp_unary_rest_expected("rest_chain")
+    assert expected_chain[0] & 0xffff == 0x3800 and expected_chain[1] == 0x3c00_4000
+    assert expected_chain[0] >> 16 == f16_rsq_exp_reference("rsq", 0x3800)
+    # The DPP source modifiers apply to the selected half before the plain semantics (abs first, then neg).
+    assert f16_dpp_unary_rest_result("rsq", 0xbc00) == 0x7e00
+    assert f16_dpp_unary_rest_result("rsq", 0xbc00 & 0x7fff) == 0x3c00
+    assert f16_dpp_unary_rest_result("exp", 0x3c00) == 0x4000
+    assert f16_dpp_unary_rest_result("log", 0x0000) == 0xfc00
+    assert f16_dpp_unary_rest_result("sin", 0x8000) == 0x8000
+    assert f16_dpp_unary_rest_result("cos", 0x3400) == 0x0000
+    # The pinned rows plus a deterministic sample of every finite source agree with the plain translator
+    # result, including the 2^-25 and midpoint rows the fixture draws.
+    for op in F16_DPP_UNARY_REST_OPS:
+        for half in (*range(0, 0x7c00, 0x3d), 0x0000, 0x0001, 0x3c00, 0x3c01, 0x7bff, 0x11c3, 0x8dc6, 0xce40):
+            plain = (pixel_aot.f16_rsq_exp_result if op in ("rsq", "exp") else pixel_aot.f16_log_trig_result)(op, half)
+            assert f16_dpp_unary_rest_result(op, half) == plain, (op, hex(half))
+    # The emitted DPP operation and helper call are the plain ones, differing only in temporary names.
+    def operation(text):
+        line = next(line for line in text.splitlines() if "precise float hs" in line)
+        return re.sub(r"hs\d+", "hsN", line.split("=", 1)[1].strip())
+
+    def correction(text):
+        line = next(line for line in text.splitlines() if "precise float alu" in line)
+        return re.sub(r"(?:hf\d+_0|hs\d+|alu\d+)", lambda m: m[0].rstrip("0123456789") + "N",
+                      line.split("=", 1)[1].strip())
+
+    for op in F16_DPP_UNARY_REST_OPS:
+        plain = translate_f16(program(f"v_{op}_f16_e64 v24, v20"))
+        dpp = translate_f16(program(f"v_{op}_f16_dpp v24, v20 quad_perm:[0,1,2,3] row_mask:0xf bank_mask:0xf"))
+        assert operation(plain) == operation(dpp), op
+        assert correction(plain) == correction(dpp), op
+
+
+def check_f16_dpp_unary_rest_mutation_coverage():
+    """Both deviations change an expected word of every program, and the swap map is a five-cycle."""
+    assert sorted(F16_DPP_UNARY_REST_SWAP) == sorted(F16_DPP_UNARY_REST_OPS)
+    assert set(F16_DPP_UNARY_REST_SWAP.values()) == set(F16_DPP_UNARY_REST_OPS)
+    assert len({op for op in F16_DPP_UNARY_REST_SWAP.values()}) == 5
+    for name in DPP_F16_UNARY_REST_PROGRAMS:
+        assert len(f16_dpp_unary_rest_expected(name)) == 4
+        for mutation in F16_DPP_UNARY_REST_MUTATIONS:
+            assert f16_dpp_unary_rest_expected(name, mutation=mutation) != f16_dpp_unary_rest_expected(name), \
+                (mutation, name)
+
+
+def check_f16_dpp_unary_rest_controls():
+    """Lowering, spelling, reference, proof, mode, modifier, DPP-control, scheduling and reader
+    refusals of the ten remaining binary16 DPP unary forms, and the unchanged rcp/sqrt forms."""
+    check_f16_dpp_unary_rest_reference()
+    check_f16_dpp_unary_rest_mutation_coverage()
+    identity = "quad_perm:[0,1,2,3] row_mask:0xf bank_mask:0xf"
+    dpp8 = "dpp8:[1,2,3,0,5,6,7,4]"
+    sdwa = "dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:"
+    helpers = {"rsq": "f16_rsq_result(", "exp": "f16_exp2_result(", "log": "f16_log_result(",
+               "sin": "f16_sin_result(", "cos": "f16_cos_result("}
+    prefix = ["v_mov_b32_e32 v20, 0xdead3c00"]  # +1.0 with a noisy high half
+
+    def program(*lines):
+        return uncompressed_export([*prefix, *lines])
+
+    def refuse(line, message):
+        expect_value_error(translate_f16, program(line), message)
+
+    def body(hlsl):
+        return hlsl.split("uint4 main", 1)[1]
+
+    # Spelling and lowering: each new form widens the selected low half, calls the plain operation and
+    # its own special-result helper, and narrows once. The identity quad needs no quad intrinsic and a
+    # repeated DPP8 selection does.
+    for op in F16_DPP_UNARY_REST_OPS:
+        text = body(translate_f16(program(f"v_{op}_f16_dpp v24, v20 {identity}")))
+        assert helpers[op] in text and "widen16(hf" in text and "narrow16(hs" in text, op
+        assert "QuadRead" not in text, op
+        text = body(translate_f16(program(f"v_{op}_f16_dpp v24, v20 {dpp8}")))
+        assert helpers[op] in text and "QuadReadLaneAt(" in text, op
+    # The four already covered rcp/sqrt forms keep their single narrow16 lowering and add no helper.
+    for op in ("rcp", "sqrt"):
+        for control in (identity, dpp8):
+            text = body(translate_f16(program(f"v_{op}_f16_dpp v24, v20 {control}")))
+            assert "asfloat(narrow16(hs" in text, (op, control)
+            assert not any(helper in text for helper in helpers.values()), (op, control)
+    assert f16_rcp_sqrt_reference("rcp", 0x4000) == 0x3800
+    assert f16_rcp_sqrt_reference("sqrt", 0x4400) == 0x4000
+
+    # Source proof: a runtime word, an uninitialized register and a non-finite constant are refused.
+    for op in F16_DPP_UNARY_REST_OPS:
+        refuse(f"v_{op}_f16_dpp v24, v30 {identity}", "DPP operand v30 is read before it is written")
+        refuse(f"v_{op}_f16_dpp v24, v12 {identity}", "binary16 operand lacks a finite proof: v12")
+    expect_value_error(translate_f16, uncompressed_export(["v_mov_b32_e32 v20, s44",
+                                                           f"v_rsq_f16_dpp v24, v20 {identity}"]),
+                       "binary16 operand lacks a finite proof: v20")
+    for op in F16_DPP_UNARY_REST_OPS:
+        expect_value_error(translate_f16, uncompressed_export(["v_mov_b32_e32 v20, 0x7c00",
+                                                               f"v_{op}_f16_dpp v24, v20 {identity}"]),
+                           "binary16 operand is not finite: v20")
+
+    # Mode: every new spelling needs the preserved entry profile and nearest-even, and a restored mode
+    # lowers like no write at all.
+    for op in F16_DPP_UNARY_REST_OPS:
+        for control in (identity, dpp8):
+            line = f"v_{op}_f16_dpp v24, v20 {control}"
+            expect_value_error(lambda p: lower(p, 20, 24, [1, 2, 3, 4], constant_descriptor=64,
+                                               integer_export=True), program(line),
+                               "binary16 denormal mode unknown at entry")
+            for state in ("flush", "ftz", "", False):
+                expect_value_error(lambda p, state=state: lower(p, 20, 24, [1, 2, 3, 4], constant_descriptor=64,
+                                                                integer_export=True, half_denorm=state),
+                                   program(line), "Invalid binary16 denormal entry state")
+            expect_value_error(translate_f16, uncompressed_export([HALF_RTZ, *prefix, line]),
+                               f"under round toward zero: v_{op}_f16_dpp")
+            assert translate_f16(uncompressed_export([HALF_RTZ, HALF_RNE, *prefix, line])) == translate_f16(
+                uncompressed_export(["s_nop 0", "s_nop 0", *prefix, line]))
+
+    # DPP controls: partial masks, bound_ctrl/fi, cross-quad and non-repeated DPP8, mixed controls, clamp.
+    for line, message in (
+            (f"v_rsq_f16_dpp v24, v20 quad_perm:[0,1,2,3] row_mask:0x7 bank_mask:0xf",
+             "Unsupported DPP16 modifier row_mask:0x7"),
+            (f"v_exp_f16_dpp v24, v20 {identity} bound_ctrl:1", "Unsupported DPP16 modifier bound_ctrl:1"),
+            (f"v_log_f16_dpp v24, v20 {identity} fi:1", "Unsupported DPP16 modifier fi:1"),
+            ("v_sin_f16_dpp v24, v20 dpp8:[4,5,6,7,0,1,2,3]", "Cross-quad DPP8 permutation is unsupported"),
+            ("v_cos_f16_dpp v24, v20 dpp8:[1,0,3,2,4,5,6,7]",
+             "DPP8 permutation must repeat the same quad selection in both halves"),
+            (f"v_rsq_f16_dpp v24, v20 {identity} dpp8:[1,2,3,0,5,6,7,4]",
+             "Unsupported DPP16 modifier dpp8:[1,2,3,0,5,6,7,4]"),
+            ("v_exp_f16_dpp v24, v20 dpp8:[1,2,3,0,5,6,7,4] row_mask:0xf",
+             "Unsupported DPP8 modifier row_mask:0xf"),
+            ("v_log_f16_dpp v24, v20 clamp", "Unsupported DPP control clamp"),
+            (f"v_sin_f16_dpp v24, v20 {identity} clamp", "Unsupported DPP16 modifier clamp"),
+            ("v_cos_f16_dpp v24, v20", "Missing DPP control modifiers"),
+            (f"v_rsq_f16_dpp v24, v20, v21 {identity}", "Invalid DPP operand count"),
+            (f"v_exp_f16_dpp v256, v20 {identity}", "Invalid f16 DPP operation"),
+            (f"v_log_f16_dpp v24, 1.0 {identity}", "DPP operand must be a VGPR, got 1.0"),
+            (f"v_sin_f16_dpp v24, v70 {identity}", "DPP operand v70 is read before it is written")):
+        refuse(line, message)
+    # DPP8 refuses the bit-15 modifiers; DPP16 accepts them. Cos is even, so the modifier control is the
+    # bit-level lowering text there rather than a different numeric result.
+    for op in F16_DPP_UNARY_REST_OPS:
+        refuse(f"v_{op}_f16_dpp v24, -v20 {dpp8}", "Source modifiers are not allowed on -v20")
+        refuse(f"v_{op}_f16_dpp v24, |v20| {dpp8}", "Source modifiers are not allowed on |v20|")
+    for op in ("rsq", "exp", "log", "sin"):
+        assert translate_f16(program(f"v_{op}_f16_dpp v24, -v20 {identity}")) != translate_f16(
+            program(f"v_{op}_f16_dpp v24, v20 {identity}")), op
+    assert translate_f16(program(f"v_cos_f16_dpp v24, -v20 {identity}")) != translate_f16(
+        program(f"v_cos_f16_dpp v24, v20 {identity}"))
+    translate_f16(program(f"v_rsq_f16_dpp v24, |v20| {identity}"))
+
+    # Scheduling: an outstanding sample destination, a sample source and a non-entry mask.
+    base = uncompressed_export([])
+    sample = next(i for i, line in enumerate(base) if line.startswith("image_sample"))
+    expect_value_error(translate_f16, base[:sample + 1] + ["v_mov_b32_e32 v20, 0x3c00",
+                                                           f"v_rsq_f16_dpp v12, v20 {identity}"] + base[sample + 1:],
+                       "Write overlaps an outstanding sample")
+    expect_value_error(translate_f16, base[:sample + 1] + [f"v_log_f16_dpp v24, v12 {identity}"] + base[sample + 1:],
+                       "Sample used before vmcnt wait")
+    mask = base.index("s_wqm_b64 exec, exec")
+    expect_value_error(translate_f16, base[:mask] + ["v_mov_b32_e32 v20, 0x3c00", base[mask],
+                                                     f"v_exp_f16_dpp v24, v20 {identity}"] + base[mask + 1:],
+                       "Invalid f16 DPP operation")
+
+    # Readers: the audited binary16 readers see the result; other readers refuse the tag.
+    produced = tuple(f"v_{op}_f16_dpp v{24 + slot}, v20 {identity}"
+                     for slot, op in enumerate(F16_DPP_UNARY_REST_OPS))
+    for register in range(24, 29):
+        for line in (f"v_cvt_f32_f16_e32 v12, v{register}", f"v_cvt_f32_f16_e64 v12, v{register}",
+                     f"v_cvt_f32_f16_sdwa v12, v{register} {sdwa}WORD_0",
+                     f"v_mov_b32_sdwa v12, v{register} {sdwa}WORD_0"):
+            translate_f16(program(*produced, line))
+        for line, message in ((f"v_cvt_f32_f16_sdwa v12, v{register} {sdwa}WORD_1",
+                               "Reads the undefined high half of a 16-bit result"),
+                              (f"v_mov_b32_e32 v12, v{register}", "Expected a numeric register"),
+                              (f"v_add_nc_u16 v12, v{register}, v18", "Expected a numeric register")):
+            expect_value_error(translate_f16, program(*produced, line), message)
+
+    # Chains: a proven result feeds the other DPP encoding, and an infinity or the canonical negative-root
+    # NaN cannot. An rcp or sqrt result feeds a new form and a new result feeds rcp.
+    translate_f16(program(f"v_rsq_f16_dpp v24, v20 {identity}", f"v_exp_f16_dpp v25, v24 {dpp8}",
+                          f"v_mov_b32_sdwa v12, v25 {sdwa}WORD_0"))
+    translate_f16(program(f"v_sqrt_f16_dpp v24, v20 {identity}", f"v_log_f16_dpp v25, v24 {dpp8}",
+                          f"v_mov_b32_sdwa v12, v25 {sdwa}WORD_0"))
+    translate_f16(program(f"v_exp_f16_dpp v24, v20 {dpp8}", f"v_sqrt_f16_dpp v25, v24 {identity}",
+                          f"v_mov_b32_sdwa v12, v25 {sdwa}WORD_0"))
+    expect_value_error(translate_f16, uncompressed_export(["v_mov_b32_e32 v20, 0x0000",
+                                                           f"v_rsq_f16_dpp v24, v20 {identity}",
+                                                           f"v_log_f16_dpp v25, v24 {identity}"]),
+                       "binary16 operand is not finite: v24")
+    expect_value_error(translate_f16, uncompressed_export(["v_mov_b32_e32 v20, 0x0000",
+                                                           f"v_log_f16_dpp v24, v20 {identity}",
+                                                           f"v_exp_f16_dpp v25, v24 {identity}"]),
+                       "binary16 operand is not finite: v24")
+    expect_value_error(translate_f16, uncompressed_export(["v_mov_b32_e32 v20, 0xbc00",
+                                                           f"v_rsq_f16_dpp v24, v20 {identity}",
+                                                           f"v_exp_f16_dpp v25, v24 {identity}"]),
+                       "binary16 operand is not finite: v24")
+    # The out-of-scope dot2c accumulator and the unmodelled SDWA selections stay refused.
+    refuse(f"v_dot2c_f32_f16_dpp v24, v20, v21 {identity}", "Unsupported instruction")
+    for op in F16_DPP_UNARY_REST_OPS:
+        refuse(f"v_{op}_f16_sdwa v24, v20 dst_sel:WORD_0 dst_unused:UNUSED_SEXT src0_sel:WORD_0",
+               "UNUSED_SEXT is not lowered")
+
+
+# Plain binary16 VOP1 reciprocal square root and exponent (issue #839): v_rsq_f16 and v_exp_f16, e32 and e64. The
+# lowering follows the direct compute path: widen16, one binary32 rsqrt or exp2, narrow16, then the RDNA 2 special
+# selects from the source half (rsq: above +infinity to 0x7e00, +infinity to zero, zero magnitude to source | 0x7c00;
+# exp: the 70 midpoint corrections, 2^-25 to zero, a magnitude above +infinity to 0x7e00). The Python reference
+# evaluates the exact reciprocal square root and 2^S0 without pixel_aot. The chosen rsq sources avoid the 8 f32 ULP
+# window of a binary16 rounding midpoint where the D3D rsqrt error allows either encoding.
+F16_RSQ_EXP_OPS = ("rsq", "exp")
+F16_RSQ_EXP_VALUES = (
+    0x3c00, 0x4400, 0xbc00, 0x0000,   # 1 and 4 are exact roots; -1 is the canonical NaN; +0 is +infinity
+    0x8000, 0x4000, 0x3800, 0xb800,   # -0 gives -infinity; 2 and 0.5 are inexact; -0.5 is the canonical NaN
+    0x0001, 0x0400, 0x7bff, 0x8001,   # smallest subnormal, smallest normal, largest finite, -subnormal
+    0x4900, 0x5100, 0x5b00, 0x6400,   # 10, 40, 112 and 1024: exp overflows from 40 on
+    0xce40, 0xc500, 0x11c3, 0x8dc6,   # 2^-25 (exact tie to zero), -5, and two exp midpoint table rows
+    0x4bff, 0x4c00, 0x3bff, 0x3c01,   # just below 16, 16, 1 - ulp and 1 + ulp
+)
+F16_RSQ_EXP_READER_VALUES = (0x4400, 0x3c00, 0x0400, 0x0001)
+# Chains (a, b): rsq(a), exp(rsq(a)), exp(b), rsq(exp(b)). Both orders stay finite in either operation order.
+F16_RSQ_EXP_CHAINS = ((0x4400, 0x3c00), (0x3c00, 0x4000))
+F16_RSQ_EXP_MUTATIONS = ("ops_swapped", "src_high")
+
+_F16_EXP_MIDPOINT_CACHE = None
+
+
+def f16_exp2_midpoints():
+    """The direct compute exp2 midpoint corrections, generated by tests/f16_exp_midpoints.py."""
+    global _F16_EXP_MIDPOINT_CACHE
+    if _F16_EXP_MIDPOINT_CACHE is None:
+        from f16_exp_midpoints import exp_f16_midpoints
+        _F16_EXP_MIDPOINT_CACHE = exp_f16_midpoints()
+    return _F16_EXP_MIDPOINT_CACHE
+
+
+def f16_rsq_exp_reference(op, word, *, mutation=None):
+    """Binary16 result bits of v_rsq_f16 or v_exp_f16 on the low half of word, from the semantics only.
+
+    The positive reciprocal square root is decided on the binary16 grid by exact integer comparisons (the search
+    boundary and every midpoint are squared against the source), so no rounding formula is shared with the
+    translator. A negative finite source is the canonical quiet NaN the direct compute path selects. Exp2 uses a
+    90-digit reference and the same 70 midpoint corrections as the direct compute array; 2^-25 is the exact tie to
+    zero and 2^16 overflows. mutation models a deliberate deviation of the draw's mutated shaders.
+    """
+    if mutation == "ops_swapped":
+        op = "exp" if op == "rsq" else "rsq"
+    half = (word >> 16 if mutation == "src_high" else word) & 0xffff
+    if op == "rsq":
+        if (half & 0x7fff) == 0:
+            return half | 0x7c00
+        if half & 0x8000:
+            return 0x7e00
+        source = f16_grid_value(half)
+
+        def below(value):
+            return source * value * value < 1
+
+        low, high = 0x0400, 0x6c01
+        while high - low > 1:
+            middle = (low + high) // 2
+            if below(f16_grid_value(middle)):
+                low = middle
+            else:
+                high = middle
+        if source * f16_grid_value(high) ** 2 == 1:
+            return high
+        midpoint = (f16_grid_value(low) + f16_grid_value(high)) / 2
+        if source * midpoint ** 2 == 1:
+            return low if low % 2 == 0 else high
+        return high if below(midpoint) else low
+    assert op == "exp" and (half & 0x7fff) < 0x7c00, hex(half)
+    if half == 0xce40:
+        return 0
+    entry = f16_exp2_midpoints().get(half)
+    if entry is not None:
+        return entry
+    value = f16_grid_value(half)
+    if value >= 16:
+        return 0x7c00
+    if value <= -25:
+        return 0
+    with localcontext() as context:
+        context.prec = 90
+        exponent = Decimal(value.numerator) / Decimal(value.denominator)
+        exact = Fraction((exponent * Decimal(2).ln()).exp())
+    result = f16_grid_nearest(exact)
+    assert result is not None
+    return result
+
+
+def f16_rsq_exp_word(index, slot):
+    """The 32-bit source word of F16_RSQ_EXP_VALUES[4 * index + slot], with junk in bits 31:16."""
+    value = 4 * index + slot
+    return (F16_ARITH_JUNK[value % 4] << 16) | F16_RSQ_EXP_VALUES[value]
+
+
+def f16_widen_any(bits):
+    """The binary32 encoding of any binary16 encoding as the widen16 helper reads it: finite exact, NaN payload
+    shifted into bits 22:13."""
+    sign, exponent, mantissa = bits >> 15, (bits >> 10) & 31, bits & 1023
+    if exponent == 0x1f:
+        return (sign << 31) | 0x7f800000 | (mantissa << 13)
+    return f16_widen_word(bits)
+
+
+def f16_rsq_exp_program(kind, index):
+    """One draw program. Kinds: main (four values, both ops, two results packed per word), reader (one value through
+    the four readers) and chain (both ops in both orders)."""
+    pack = "v_mov_b32_sdwa v{dst}, v{src} dst_sel:{sel} dst_unused:{unused} src0_sel:WORD_0"
+    body = []
+    if kind == "main":
+        for slot in range(4):
+            value = 4 * index + slot
+            word = f16_rsq_exp_word(index, slot)
+            reg, sgpr = 18 + slot, 60 + slot
+            body += [f"v_mov_b32_e32 v{reg}, {word:#x}", f"s_mov_b32 s{sgpr}, {word:#x}"]
+            literal = f16_arith_token(word & 0xffff)
+            for k, op in enumerate(F16_RSQ_EXP_OPS):
+                dst, form = 24 + 2 * slot + k, (value + k) % 4
+                if form == 3 and literal is None:
+                    form = 0
+                body.append([f"v_{op}_f16_e32 v{dst}, v{reg}", f"v_{op}_f16_e64 v{dst}, v{reg}",
+                             f"v_{op}_f16_e64 v{dst}, s{sgpr}", f"v_{op}_f16_e32 v{dst}, {literal}"][form])
+        for word in range(4):
+            body.append(pack.format(dst=12 + word, src=24 + 2 * word, sel="WORD_0", unused="UNUSED_PAD"))
+            body.append(pack.format(dst=12 + word, src=25 + 2 * word, sel="WORD_1", unused="UNUSED_PRESERVE"))
+    elif kind == "reader":
+        word = (F16_ARITH_JUNK[index] << 16) | F16_RSQ_EXP_READER_VALUES[index]
+        body += [f"v_mov_b32_e32 v18, {word:#x}", "v_rsq_f16_e32 v24, v18", "v_exp_f16_e64 v25, v18"]
+        body += [line.format(24 + (r + index) % 2) for r, line in enumerate(F16_ROUND_READERS)]
+    else:
+        word_a, word_b = ((F16_ARITH_JUNK[k] << 16) | half for k, half in enumerate(F16_RSQ_EXP_CHAINS[index]))
+        body += [f"v_mov_b32_e32 v18, {word_a:#x}", f"v_mov_b32_e32 v19, {word_b:#x}",
+                 "v_rsq_f16_e32 v24, v18", "v_exp_f16_e64 v25, v24",
+                 "v_exp_f16_e32 v26, v19", "v_rsq_f16_e64 v27, v26"]
+        body += [f"v_cvt_f32_f16_e32 v{12 + slot}, v{24 + slot}" for slot in range(4)]
+    return uncompressed_export(body)
+
+
+def f16_rsq_exp_source_halves(kind, index):
+    """The binary16 source encodings of one draw program."""
+    if kind == "main":
+        return list(F16_RSQ_EXP_VALUES[4 * index:4 * index + 4])
+    return [F16_RSQ_EXP_READER_VALUES[index]] if kind == "reader" else list(F16_RSQ_EXP_CHAINS[index])
+
+
+def f16_rsq_exp_expected(kind, index, mutation=None):
+    """The four exported words of f16_rsq_exp_program(kind, index)."""
+    def result(op, word):
+        return f16_rsq_exp_reference(op, word, mutation=mutation)
+
+    if kind == "main":
+        results = []
+        for slot in range(4):
+            results += [result(op, f16_rsq_exp_word(index, slot)) for op in F16_RSQ_EXP_OPS]
+        return tuple(results[2 * word] | results[2 * word + 1] << 16 for word in range(4))
+    if kind == "reader":
+        word = (F16_ARITH_JUNK[index] << 16) | F16_RSQ_EXP_READER_VALUES[index]
+        results = [result(op, word) for op in F16_RSQ_EXP_OPS]
+        chosen = [results[(r + index) % 2] for r in range(4)]
+        return (*(f16_widen_any(bits) for bits in chosen[:3]), chosen[3])
+    word_a, word_b = ((F16_ARITH_JUNK[k] << 16) | half for k, half in enumerate(F16_RSQ_EXP_CHAINS[index]))
+    root = result("rsq", word_a)
+    other_exp = result("exp", word_b)
+    return tuple(f16_widen_any(bits) for bits in (root, result("exp", root), other_exp, result("rsq", other_exp)))
+
+
+F16_RSQ_EXP_PROGRAMS = (*(('main', i) for i in range(len(F16_RSQ_EXP_VALUES) // 4)),
+                        *(('reader', i) for i in range(len(F16_RSQ_EXP_READER_VALUES))),
+                        *(('chain', i) for i in range(len(F16_RSQ_EXP_CHAINS))))
+
+
+def f16_rsq_exp_mutated(mutation, program):
+    """The lowered source of program with one deviation applied."""
+    if mutation == "ops_swapped":
+        swapped = [re.sub(r"v_(rsq|exp)_f16", lambda m: "v_exp_f16" if m[1] == "rsq" else "v_rsq_f16", line)
+                   for line in program]
+        assert swapped != program, mutation
+        return translate_f16(swapped)
+    text = translate_f16(program)
+    mutated = re.sub(r"uint (hf\d+_0) = \((.+)\) & 0xffffu;", r"uint \1 = ((\2) >> 16u) & 0xffffu;", text)
+    assert mutated != text, mutation
+    return mutated
+
+
+def f16_rsq_exp_detecting_program(mutation):
+    """The first program whose expected words the modelled mutation changes."""
+    for kind, index in F16_RSQ_EXP_PROGRAMS:
+        if f16_rsq_exp_expected(kind, index, mutation) != f16_rsq_exp_expected(kind, index):
+            return kind, index
+    raise AssertionError(f"No program separates {mutation}")
+
+
+def check_f16_rsq_exp_reference():
+    """Pinned rows, the exp2 midpoint table against the direct compute source, and the translator's own result on
+    every finite binary16 source (all 65,536 encodings)."""
+    from f16_exp_midpoints import check_cpp_table
+    check_cpp_table()
+    table = f16_exp2_midpoints()
+    assert len(table) == 70 and pixel_aot.EXP_F16_MIDPOINTS == table
+    assert len(F16_RSQ_EXP_VALUES) == 24 and len(set(F16_RSQ_EXP_VALUES)) == 24
+    assert all((half >> 10) & 31 != 31 for half in F16_RSQ_EXP_VALUES + F16_RSQ_EXP_READER_VALUES)
+    for op, half, expected in (
+            ("rsq", 0x3c00, 0x3c00), ("rsq", 0x4400, 0x3800), ("rsq", 0x4000, 0x39a8),
+            ("rsq", 0x0400, 0x5800), ("rsq", 0x0001, 0x6c00), ("rsq", 0x7bff, 0x1c00),
+            ("rsq", 0x0000, 0x7c00), ("rsq", 0x8000, 0xfc00), ("rsq", 0x8001, 0x7e00),
+            ("rsq", 0xbc00, 0x7e00),
+            ("exp", 0x0000, 0x3c00), ("exp", 0x8000, 0x3c00), ("exp", 0x3c00, 0x4000),
+            ("exp", 0xbc00, 0x3800), ("exp", 0x3bff, 0x3fff), ("exp", 0x3c01, 0x4001),
+            ("exp", 0x4c00, 0x7c00), ("exp", 0xce40, 0x0000), ("exp", 0x11c3, 0x3c00),
+            ("exp", 0x8dc6, 0x3bff)):
+        assert f16_rsq_exp_reference(op, 0xa5c3_0000 | half) == expected, (op, hex(half), hex(expected))
+    for half in range(0x10000):
+        if (half >> 10) & 31 == 31:
+            continue
+        for op in F16_RSQ_EXP_OPS:
+            ours = f16_rsq_exp_reference(op, 0x1234_0000 | half)
+            theirs = pixel_aot.f16_rsq_exp_result(op, half)
+            assert ours == theirs, (op, hex(half), hex(ours), theirs)
+    assert {"rcp", "sqrt", "rsq", "exp"} <= set(pixel_aot.VOP1_F16_UNARY)
+
+
+def check_f16_rsq_exp_mutation_coverage():
+    """Every deviation changes an expected word of some program."""
+    for kind, index in F16_RSQ_EXP_PROGRAMS:
+        assert len(f16_rsq_exp_expected(kind, index)) == 4, (kind, index)
+    for mutation in F16_RSQ_EXP_MUTATIONS:
+        f16_rsq_exp_detecting_program(mutation)
+    assert f16_rsq_exp_reference("rsq", 0x4400) == 0x3800
+    assert f16_rsq_exp_reference("rsq", 0x4400, mutation="ops_swapped") == 0x4c00
+    assert f16_rsq_exp_reference("exp", 0x3c00) == 0x4000
+    assert f16_rsq_exp_reference("exp", 0x3c00, mutation="ops_swapped") == 0x3c00
+    assert f16_widen_any(0x7e00) == 0x7fc00000 and f16_widen_any(0x7c00) == 0x7f800000
+
+
+def check_f16_rsq_exp_controls():
+    """Lowering, spelling, input proof, mode, modifier, special-result and reader refusals of v_rsq_f16 and
+    v_exp_f16."""
+    check_f16_rsq_exp_reference()
+    check_f16_rsq_exp_mutation_coverage()
+    prefix = ["v_mov_b32_e32 v18, 0x35554000", "v_mov_b32_e32 v19, 0xd1a74400", "s_mov_b32 s60, 0x35550400"]
+    calls = {"rsq": "rsqrt(", "exp": "exp2("}
+    helpers = {"rsq": "f16_rsq_result(", "exp": "f16_exp2_result("}
+
+    def program(*lines):
+        return uncompressed_export([*prefix, *lines])
+
+    def refuse(line, message, translator=translate_f16):
+        expect_value_error(translator, program(line), message)
+
+    # Lowering and spelling: the bare, _e32 and _e64 spellings are one lowering, with the special-result select.
+    for op in F16_RSQ_EXP_OPS:
+        spelled = [translate_f16(program(f"v_{op}_f16{suffix} v24, v18")) for suffix in ("", "_e32", "_e64")]
+        assert spelled[0] == spelled[1] == spelled[2], op
+        body = spelled[0].split("uint4 main", 1)[1]
+        assert calls[op] + "widen16(hf" in body, (op, body)
+        assert "narrow16(hs" in body and helpers[op] in body, op
+        for forbidden in ("f32tof16", "f16tof32", "float16_t", "half ", "0xffff0000u"):
+            assert forbidden not in body, (op, forbidden)
+    # Operand kinds: VGPR, SGPR, every binary16 inline constant, zero and 16-bit literals.
+    for token, bits in (*pixel_aot.INLINE_F16.items(), ("0", 0), ("0x3555", 0x3555), ("0x8000", 0x8000),
+                        ("0x7bff", 0x7bff)):
+        for op in F16_RSQ_EXP_OPS:
+            for encoding in ("_e32", "_e64"):
+                assert f"_0 = ({bits}u) & 0xffffu;" in translate_f16(program(f"v_{op}_f16{encoding} v24, {token}")), token
+    for line in ("v_rsq_f16_e64 v24, s60", "v_exp_f16_e32 v24, s60", "v_rsq_f16_e32 v24, v18"):
+        translate_f16(program(line))
+    # A finite source is enough even when the result is not finite: rsq(0) is a signed infinity, rsq(-1) the
+    # canonical NaN and exp(16) an infinity; the canonical NaN can be read but does not stay a proven source.
+    for op, token in (("rsq", "0x0001"), ("rsq", "0"), ("rsq", "0x8000"), ("rsq", "-2.0"),
+                      ("exp", "0x4c00"), ("exp", "0xce40"), ("exp", "0x7bff"), ("exp", "-2.0")):
+        translate_f16(program(f"v_{op}_f16_e64 v24, {token}"))
+    translate_f16(program("v_mov_b32_e32 v20, v18", "v_rsq_f16 v24, v20"))
+    translate_f16(program("s_mov_b32 s61, s60", "v_exp_f16_e64 v24, s61"))
+    translate_f16(program("v_rsq_f16 v24, 0x4400", "v_exp_f16 v25, v24", "v_mov_b32_sdwa v12, v25 "
+                         "dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:WORD_0"))
+    translate_f16(program("v_exp_f16 v24, 0xce40", "v_rsq_f16 v25, v24"))
+    expect_value_error(translate_f16, program("v_rsq_f16 v24, 0", "v_exp_f16 v25, v24"),
+                       "binary16 operand is not finite: v24")
+    expect_value_error(translate_f16, program("v_exp_f16 v24, 0xce40", "v_rsq_f16 v25, v24", "v_exp_f16 v26, v25"),
+                       "binary16 operand is not finite: v25")
+    expect_value_error(translate_f16, program("v_rsq_f16 v24, 0xbc00", "v_exp_f16 v25, v24"),
+                       "binary16 operand is not finite: v24")
+    # Entry profile: unknown or an unsupported declaration refuses every spelling.
+    for op in F16_RSQ_EXP_OPS:
+        for suffix in ("", "_e32", "_e64"):
+            expect_value_error(lambda p: lower(p, 20, 24, [1, 2, 3, 4], constant_descriptor=64, integer_export=True),
+                               program(f"v_{op}_f16{suffix} v24, v18"), "binary16 denormal mode unknown at entry")
+    for state in ("flush", "ftz", "", False):
+        expect_value_error(lambda p: lower(p, 20, 24, [1, 2, 3, 4], constant_descriptor=64, integer_export=True,
+                                           half_denorm=state), program("v_rsq_f16 v24, v18"),
+                           "Invalid binary16 denormal entry state")
+    # No finite proof: a constant-buffer word, an uninitialized register, a sample and an integer result.
+    for line, token in (("v_rsq_f16_e64 v24, s44", "s44"), ("v_exp_f16 v24, v30", "v30"),
+                        ("v_rsq_f16_e64 v24, v12", "v12")):
+        refuse(line, f"binary16 operand lacks a finite proof: {token}")
+    expect_value_error(translate_f16, program("v_mov_b32_e32 v20, s44", "v_exp_f16 v24, v20"),
+                       "binary16 operand lacks a finite proof: v20")
+    expect_value_error(translate_f16, program("v_add_nc_u16 v25, v18, v19", "v_rsq_f16 v24, v25"),
+                       "binary16 operand lacks a finite proof: v25")
+    # NaN and infinity are refused wherever the proof finds them; the largest finite values and subnormals are not.
+    for op in F16_RSQ_EXP_OPS:
+        for token in ("0x7c00", "0xfc00", "0x7e00", "0x7c01", "0xffff"):
+            refuse(f"v_{op}_f16_e64 v24, {token}", f"binary16 operand is not finite: {token}")
+        for token in ("0x7bff", "0xfbff", "0x0001", "0x8001", "0x0400", "-2.0", "-0.5", "0"):
+            translate_f16(program(f"v_{op}_f16_e64 v24, {token}"))
+    expect_value_error(translate_f16, program("v_mov_b32_e32 v20, 0x7e00", "v_exp_f16 v24, v20"),
+                       "binary16 operand is not finite: v20")
+    # Source modifiers, integer inline constants, floats and other operands.
+    for token in ("-v18", "|v18|", "abs(v18)", "neg(v18)", "-|v18|", "-s60", "-3.0"):
+        refuse(f"v_rsq_f16_e64 v24, {token}", f"Unsupported binary16 source modifier {token}")
+        refuse(f"v_exp_f16_e32 v24, {token}", f"Unsupported binary16 source modifier {token}")
+    for token in ("1", "64", "-1", "-16", "5"):
+        refuse(f"v_exp_f16_e64 v24, {token}", f"Unsupported binary16 integer inline constant {token}")
+    for token in ("3.0", "0.25", "vcc_lo", "m0", "exec_lo", "null", "v[18:19]"):
+        refuse(f"v_rsq_f16_e64 v24, {token}", f"Unsupported binary16 operand {token}")
+    refuse("v_exp_f16_e64 v24, 0x10000", "16-bit literal out of range: 0x10000")
+    refuse("v_rsq_f16_e64 v256, 1.0", "Register out of range: v256")
+    refuse("v_exp_f16_e64 v24, v256", "Register out of range: v256")
+    refuse("v_rsq_f16_e64 v24, s106", "Register out of range: s106")
+    # Unmodelled modifiers and neighbouring forms fall through to the generic refusal.
+    for line in ("v_rsq_f16_e64 v24, v18 clamp", "v_exp_f16_e64 v24, v18 clamp",
+                 "v_rsq_f16_e64 v24, v18 mul:2", "v_exp_f16_e64 v24, v18 div:2",
+                 "v_rsq_f16_e64 v24, v18 mul:4", "v_exp_f16_e64 v24, v18 op_sel:[0,1]",
+                 "v_rsq_f16_e32 v24, v18 clamp", "v_exp_f16_e32 v24, v18 clamp",
+                 "v_dot2c_f32_f16_dpp v24, v18, v19 quad_perm:[0,1,2,3] row_mask:0xf bank_mask:0xf",
+                 "v_rsq_f16 v24, v18, v19", "v_exp_f16 v24", "v_cvt_f16_f16_e32 v24, v18",
+                 "v_cvt_f16_f16_e64 v24, v18"):
+        refuse(line, "Unsupported instruction")
+
+    # Scheduling around the load and the samples: a pending SGPR, an outstanding sample, a non-entry mask.
+    def float_f16(instructions):
+        return lower(instructions, 20, 24, [1, 2, 3, 4], constant_descriptor=64, half_denorm=pixel_aot.HALF_DENORM_PRESERVE)
+
+    base = with_constants([])
+    load = next(i for i, line in enumerate(base) if line.startswith("s_buffer_load_dwordx4"))
+    sample = next(i for i, line in enumerate(base) if line.startswith("image_sample"))
+    expect_value_error(float_f16, base[:load + 1] + ["v_rsq_f16_e64 v24, s44"] + base[load + 1:],
+                       "Constant read before load completion")
+    expect_value_error(float_f16, base[:sample + 1] + ["v_exp_f16_e64 v12, 1.0"] + base[sample + 1:],
+                       "Write overlaps an outstanding sample")
+    expect_value_error(float_f16, base[:sample + 1] + ["v_rsq_f16_e64 v24, v12"] + base[sample + 1:],
+                       "Sample used before vmcnt wait")
+    float_f16(base[:sample + 1] + ["v_exp_f16_e64 v20, 1.0"] + base[sample + 1:])
+    masked = base.index("s_wqm_b64 exec, exec") + 1
+    expect_value_error(float_f16, base[:masked] + ["v_rsq_f16_e64 v24, 1.0"] + base[masked:],
+                       "Invalid binary16 unary operation")
+    # Mode: every spelling is refused under round toward zero, a restored mode lowers like no write at all.
+    for spelling in (f"v_{op}_f16{suffix}" for op in F16_RSQ_EXP_OPS for suffix in ("_e32", "_e64")):
+        line = f"{spelling} v24, v18"
+        expect_value_error(translate_f16, uncompressed_export([HALF_RTZ, *prefix, line]),
+                           f"under round toward zero: {spelling}")
+        assert translate_f16(uncompressed_export([HALF_RTZ, HALF_RNE, *prefix, line])) == translate_f16(
+            uncompressed_export(["s_nop 0", "s_nop 0", *prefix, line]))
+    # Readers. The audited ones read a unary result; every other reader of the tag refuses it.
+    produced = [*prefix, "v_rsq_f16_e32 v24, v18", "v_exp_f16_e64 v25, v18"]
+    for register in (24, 25):
+        for line in (f"v_cvt_f32_f16_e32 v12, v{register}", f"v_cvt_f32_f16_e64 v12, v{register}",
+                     f"v_cvt_f32_f16_sdwa v12, v{register} dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:WORD_0",
+                     f"v_mov_b32_sdwa v12, v{register} dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:WORD_0"):
+            translate_f16(program(*produced, line))
+        sdwa = "dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:"
+        for line, message in ((f"v_cvt_f32_f16_sdwa v12, v{register} {sdwa}WORD_1",
+                               "Reads the undefined high half of a 16-bit result"),
+                              (f"v_mov_b32_e32 v12, v{register}", "Expected a numeric register"),
+                              (f"v_add_nc_u16 v12, v{register}, v18", "Expected a numeric register")):
+            expect_value_error(translate_f16, program(*produced, line), message)
+
+
+# Plain binary16 VOP1 logarithm (issue #839): v_log_f16, e32 and e64. The lowering follows the direct compute path:
+# widen16, one binary32 log2, narrow16, then the RDNA 2 special selects and the 73 midpoint corrections from the
+# source half (+infinity stays +infinity, NaN and negative nonzero become 0x7e00, either zero becomes 0xfc00).
+# The reference evaluates the exact log2 with a 90-digit Decimal and uses the generated midpoint table, so it shares
+# no rounding formula with pixel_aot.
+F16_LOG_TRIG_OPS = ("log", "sin", "cos")
+F16_LOG_TRIG_VALUES = {
+    "log": (
+        0x0000, 0x8000, 0x0001, 0x03ff, 0x0400, 0x3c00,   # zeros, subnormals, min normal, 1
+        0x3c01, 0x3bff, 0x4000, 0x3800, 0x3400, 0x4400,   # 1 +- ulp, 2, 0.5, 0.25, 4
+        0x4800, 0x6400, 0x7bff, 0xfbff, 0xbc00, 0x8001,   # 8, 1024, +-max, -1, -min subnormal
+        0x4200, 0x4900, 0x2e66, 0x0144, 0x7aa3, 0x4089,   # 3, 10, 0.1, three midpoint rows
+    ),
+    "sin": (
+        0x0000, 0x8000, 0x3c00, 0x4000, 0x6800, 0x7bff,   # +0, -0, whole turns (including 2048 and 65504)
+        0x3800, 0xb800, 0x3400, 0xb400, 0x3a00, 0xba00,   # +-0.5 (exact zero), +-0.25 (+-1), +-0.75 (-+1)
+        0x3e00, 0xbf00, 0x3000, 0x5555, 0x3bff, 0x2b22,   # 1.5 (zero), -1.75 (+1), then inexact values
+        0x32fb, 0x3600, 0x2f00, 0x3d80, 0x3aff, 0x3c7f,   # inexact values with a wide margin to the half midpoint
+    ),
+    "cos": (
+        0x0000, 0x8000, 0x3c00, 0x4000, 0x6800, 0x7bff,   # +0, -0, whole turns (including 2048 and 65504)
+        0x3400, 0xb400, 0x3a00, 0xba00, 0xbf00, 0x3800,   # +-0.25, 0.75, -1.75 (exact zero), 0.5 (-1)
+        0x3e00, 0xb800, 0x2c00, 0x3000, 0x5555, 0x2e66,   # -0.5 and 1.5 (-1), then inexact values
+        0x3bff, 0x2b22, 0x32fb, 0x3600, 0x3b00, 0x2f00,   # inexact values with a wide margin to the half midpoint
+    ),
+}
+# Chains: eight positive values above 1 whose log2 is finite and positive, so log2(log2(x)) is finite.
+F16_LOG_TRIG_CHAINS = (
+    (0x4000, 0x4400, 0x4800, 0x6400, 0x4200, 0x4900, 0x3c01, 0x7bff),
+    (0x2c00, 0x3000, 0x5555, 0x3bff, 0x3400, 0x3800, 0xb800, 0x3a00),
+)
+F16_LOG_TRIG_CHAIN_OPS = (("log", "log"), ("sin", "cos"))
+F16_LOG_TRIG_MUTATIONS = ("ops_swapped", "src_high", "table_off", "natural_log", "no_exact_zero")
+
+_F16_LOG_MIDPOINT_CACHE = None
+
+
+def f16_log_midpoints():
+    """The direct compute log2 midpoint corrections, generated by tests/f16_log_midpoints.py."""
+    global _F16_LOG_MIDPOINT_CACHE
+    if _F16_LOG_MIDPOINT_CACHE is None:
+        from f16_log_midpoints import log_f16_midpoints
+        _F16_LOG_MIDPOINT_CACHE = log_f16_midpoints()
+    return _F16_LOG_MIDPOINT_CACHE
+
+
+_F16_TRIG_TWO_PI_F32 = struct.unpack(
+    '<f', struct.pack('<f', struct.unpack('>d', bytes.fromhex('401921FB60000000'))[0]))[0]
+
+
+def _f32_round(value):
+    """Round a Python float to binary32, as the direct compute path's fmul and intrinsic results do."""
+    return struct.unpack('<f', struct.pack('<f', value))[0]
+
+
+def f16_log_trig_reference(op, word, *, mutation=None):
+    """Binary16 result bits of v_log_f16, v_sin_f16 or v_cos_f16 on the low half of word, from the semantics only.
+
+    Log2 uses a 90-digit reference and the same 73 midpoint corrections as the direct compute array. Sin and cos
+    widen the half exactly, subtract the nearest integer in binary32, multiply by the direct compute path's binary32
+    2*pi constant and evaluate the host intrinsic; the exact zeros at half a turn for sin and a quarter turn for cos
+    are +0. The special results follow RDNA 2: log maps +-0 to -infinity, keeps +infinity and maps every NaN or
+    negative nonzero source to 0x7e00; sin and cos map an infinity or NaN magnitude to 0x7e00, and sin preserves -0.
+    mutation models a deliberate deviation of the draw's mutated shaders: src_high reads bits 31:16, table_off
+    mis-corrects the 1 + ulp midpoint row, natural_log computes ln instead of log2, and no_exact_zero drops the
+    exact zero selections of sin and cos. The mnemonic swap is applied to the instruction lines instead.
+    """
+    assert op in F16_LOG_TRIG_OPS
+    half = (word >> 16 if mutation == "src_high" else word) & 0xffff
+    if op != "log":
+        if (half & 0x7fff) >= 0x7c00:
+            return 0x7e00
+        if op == "sin" and half == 0x8000:
+            return 0x8000
+        value = float(f16_grid_value(half))
+        part = value if value == 0 else _f32_round(value - round(value))
+        if abs(part) == (0.25 if op == "cos" else 0.5) and mutation != "no_exact_zero":
+            return 0
+        radians = _f32_round(part * _F16_TRIG_TWO_PI_F32)
+        widened = _f32_round(math.cos(radians) if op == "cos" else math.sin(radians))
+        result = f16_grid_nearest(Fraction(widened))
+        assert result is not None
+        return result
+    magnitude = half & 0x7fff
+    if magnitude == 0:
+        return 0xfc00
+    if half == 0x7c00:
+        return 0x7c00
+    if magnitude >= 0x7c00 or half & 0x8000:
+        return 0x7e00
+    if mutation == "table_off" and half == 0x3c01:
+        return 0x15c4
+    if mutation != "natural_log":
+        entry = f16_log_midpoints().get(half)
+        if entry is not None:
+            return entry
+    value = f16_grid_value(half)
+    with localcontext() as context:
+        context.prec = 90
+        operand = Decimal(value.numerator) / Decimal(value.denominator)
+        logarithm = operand.ln() if mutation == "natural_log" else operand.ln() / Decimal(2).ln()
+    result = f16_grid_nearest(Fraction(logarithm))
+    assert result is not None
+    return result
+
+
+def f16_log_trig_word(op, index, slot):
+    """The 32-bit source word of F16_LOG_TRIG_VALUES[op][8 * index + slot], with junk in bits 31:16."""
+    value = 8 * index + slot
+    return (F16_ARITH_JUNK[value % 4] << 16) | F16_LOG_TRIG_VALUES[op][value]
+
+
+# The ten quad-local DPP16/DPP8 binary16 VOP1 unary forms left by the rcp/sqrt lot. The reference takes the
+# selected quad word (the low half of the source, or bits 31:16 under the source-high mutation), applies the
+# DPP16 bit-15 abs/neg modifiers in the translator's order, and then evaluates the same plain reference as the
+# e32/e64 forms. The opcode-swap mutation cycles the five mnemonics, and the expected words follow it.
+F16_DPP_UNARY_REST_OPS = ("rsq", "exp", "log", "sin", "cos")
+F16_DPP_UNARY_REST_SWAP = {"rsq": "exp", "exp": "log", "log": "sin", "sin": "cos", "cos": "rsq"}
+F16_DPP_UNARY_REST_MUTATIONS = ("ops_swapped", "src_high")
+
+
+def f16_dpp_unary_rest_result(op, half, *, mutation=None):
+    """Binary16 result bits of one new DPP unary op on a finite source half, from the plain semantics only.
+
+    The source modifiers have already been applied to `half`; this function delegates to the independent plain
+    references, so the DPP path cannot use a different special-result or midpoint model. mutation applies the
+    opcode cycle of the draw's swapped-mnemonic shaders.
+    """
+    assert op in F16_DPP_UNARY_REST_OPS, op
+    if mutation == "ops_swapped":
+        op = F16_DPP_UNARY_REST_SWAP[op]
+    if op in ("rsq", "exp"):
+        return f16_rsq_exp_reference(op, half)
+    return f16_log_trig_reference(op, half)
+
+
+def f16_dpp_unary_rest_expected(name, *, mutation=None):
+    """The four exported words of one DPP_F16_UNARY_REST_PROGRAMS program, from the instruction text alone.
+
+    Only the three line kinds the fixture uses are interpreted: a constant move, a DPP unary instruction and an
+    SDWA half move. A DPP result is a word whose low half is the result and whose high half is zero, exactly as
+    the emitted alu value is asfloat(narrow16(hs)); the source-high mutation therefore reads zero from a chained
+    result. The SDWA packing keeps the low half written by UNUSED_PAD and merges the high half under
+    UNUSED_PRESERVE, so the initial sample color cannot leak into an expected word.
+    """
+    words, results, packed = {}, {}, {}
+    assert name in DPP_F16_UNARY_REST_PROGRAMS
+    for line in DPP_F16_UNARY_REST_PROGRAMS[name]:
+        if m := re.fullmatch(r"v_mov_b32_e32 (v\d+), (0x[0-9a-f]+)", line):
+            words[m[1]] = int(m[2], 16)
+            continue
+        if m := re.fullmatch(r"v_mov_b32_sdwa (v\d+), (v\d+) dst_sel:(WORD_[01]) dst_unused:UNUSED_(PAD|PRESERVE)"
+                             r" src0_sel:WORD_0", line):
+            dst, src, select, unused = m.groups()
+            assert src in results or src in packed, line
+            half = results[src] if src in results else packed[src] & 0xffff
+            if select == "WORD_0":
+                assert unused == "PAD", line
+                packed[dst] = half
+            else:
+                assert unused == "PRESERVE" and dst in packed, line
+                packed[dst] = (packed[dst] & 0xffff) | (half << 16)
+            continue
+        m = re.fullmatch(rf"v_({'|'.join(F16_DPP_UNARY_REST_OPS)})_f16_dpp (v\d+), "
+                         r"(-?)(?:\|(v\d+)\|)?(v\d+)? .+", line)
+        assert m, line
+        op, dst, negate, bars = m.group(1), m.group(2), bool(m.group(3)), m.group(4)
+        src = bars or m.group(5)
+        assert src, line
+        if src in results:
+            word = results[src]
+        else:
+            assert src in words, line
+            word = words[src]
+        half = (word >> 16) if mutation == "src_high" else word & 0xffff
+        if bars:
+            half &= 0x7fff
+        if negate:
+            half ^= 0x8000
+        results[dst] = f16_dpp_unary_rest_result(op, half, mutation=mutation)
+    assert set(packed) == {"v12", "v13", "v14", "v15"}, packed
+    return tuple(packed[f"v{12 + slot}"] for slot in range(4))
+
+
+def f16_dpp_unary_rest_mutated(mutation, program):
+    """The lowered source of an instruction list with one deviation applied."""
+    if mutation == "ops_swapped":
+        step = F16_DPP_UNARY_REST_SWAP
+        swapped = [re.sub(r"v_(rsq|exp|log|sin|cos)_f16_dpp", lambda m: f"v_{step[m[1]]}_f16_dpp", line)
+                   for line in program]
+        assert swapped != program, mutation
+        return translate_f16(swapped)
+    assert mutation == "src_high", mutation
+    text = translate_f16(program)
+    mutated = "".join(line.replace("& 0xffffu", ">> 16u", 1) if line.lstrip().startswith("uint hf") else line
+                      for line in text.splitlines(keepends=True))
+    assert mutated != text, mutation
+    return mutated
+
+
+def f16_log_trig_program(kind, index):
+    """One draw program. Kinds: an op name (eight values, packed two results per word) and chain."""
+    pack = "v_mov_b32_sdwa v{dst}, v{src} dst_sel:{sel} dst_unused:{unused} src0_sel:WORD_0"
+    body = []
+    if kind != "chain":
+        for slot in range(8):
+            word = f16_log_trig_word(kind, index, slot)
+            body += [f"v_mov_b32_e32 v{18 + slot}, {word:#x}", f"s_mov_b32 s{60 + slot}, {word:#x}"]
+        for slot in range(8):
+            half = F16_LOG_TRIG_VALUES[kind][8 * index + slot]
+            literal = f16_arith_token(half)
+            form = (8 * index + slot) % 4
+            if form == 3 and literal is None:
+                form = 0
+            body.append([
+                f"v_{kind}_f16_e32 v{26 + slot}, v{18 + slot}",
+                f"v_{kind}_f16_e64 v{26 + slot}, v{18 + slot}",
+                f"v_{kind}_f16_e64 v{26 + slot}, s{60 + slot}",
+                f"v_{kind}_f16_e32 v{26 + slot}, {literal}",
+            ][form])
+        for word in range(4):
+            body.append(pack.format(dst=12 + word, src=26 + 2 * word, sel="WORD_0", unused="UNUSED_PAD"))
+            body.append(pack.format(dst=12 + word, src=27 + 2 * word, sel="WORD_1", unused="UNUSED_PRESERVE"))
+    else:
+        first_op, second_op = F16_LOG_TRIG_CHAIN_OPS[index]
+        for slot, half in enumerate(F16_LOG_TRIG_CHAINS[index]):
+            word = (F16_ARITH_JUNK[slot % 4] << 16) | half
+            body += [f"v_mov_b32_e32 v{18 + slot}, {word:#x}", f"s_mov_b32 s{60 + slot}, {word:#x}",
+                     f"v_mov_b32_e32 v{26 + slot}, {(F16_ARITH_JUNK[(slot + 1) % 4] << 16) | 0:#x}"]
+            literal = f16_arith_token(half)
+            form = slot % 4
+            if form == 3 and literal is None:
+                form = 0
+            body.append([
+                f"v_{first_op}_f16_e32 v{26 + slot}, v{18 + slot}",
+                f"v_{first_op}_f16_e64 v{26 + slot}, v{18 + slot}",
+                f"v_{first_op}_f16_e64 v{26 + slot}, s{60 + slot}",
+                f"v_{first_op}_f16_e32 v{26 + slot}, {literal}",
+            ][form])
+            body.append([f"v_{second_op}_f16_e32 v{34 + slot}, v{26 + slot}",
+                         f"v_{second_op}_f16_e64 v{34 + slot}, v{26 + slot}"][slot % 2])
+        for word in range(4):
+            body.append(pack.format(dst=12 + word, src=34 + 2 * word, sel="WORD_0", unused="UNUSED_PAD"))
+            body.append(pack.format(dst=12 + word, src=35 + 2 * word, sel="WORD_1", unused="UNUSED_PRESERVE"))
+    return uncompressed_export(body)
+
+
+def f16_log_trig_source_halves(kind, index):
+    """The binary16 source encodings of one draw program."""
+    if kind != "chain":
+        return list(F16_LOG_TRIG_VALUES[kind][8 * index:8 * index + 8])
+    return list(F16_LOG_TRIG_CHAINS[index])
+
+
+def f16_log_trig_expected(kind, index, mutation=None):
+    """The four exported words of f16_log_trig_program(kind, index)."""
+    if kind != "chain":
+        results = [f16_log_trig_reference(kind, f16_log_trig_word(kind, index, slot), mutation=mutation)
+                   for slot in range(8)]
+        return tuple(results[2 * word] | results[2 * word + 1] << 16 for word in range(4))
+    assert mutation is None
+    first_op, second_op = F16_LOG_TRIG_CHAIN_OPS[index]
+    results = []
+    for half in F16_LOG_TRIG_CHAINS[index]:
+        first = f16_log_trig_reference(first_op, half)
+        results.append(f16_log_trig_reference(second_op, first))
+    return tuple(results[2 * word] | results[2 * word + 1] << 16 for word in range(4))
+
+
+F16_LOG_TRIG_PROGRAMS = (*( (op, i) for op in F16_LOG_TRIG_OPS
+                           for i in range(len(F16_LOG_TRIG_VALUES[op]) // 8)),
+                         *(("chain", i) for i in range(len(F16_LOG_TRIG_CHAINS))))
+
+
+def f16_log_trig_mutated(mutation, program):
+    """The lowered source of program (instruction lines) with one deviation applied."""
+    if mutation == "ops_swapped":
+        step = {"log": "sin", "sin": "cos", "cos": "log"}
+        swapped = [re.sub(r"v_(log|sin|cos)_f16", lambda m: f"v_{step[m.group(1)]}_f16", line) for line in program]
+        assert swapped != program, mutation
+        return translate_f16(swapped)
+    text = translate_f16(program)
+    if mutation == "src_high":
+        mutated = re.sub(r"uint (hf\d+_0) = \((.+)\) & 0xffffu;", r"uint \1 = ((\2) >> 16u) & 0xffffu;", text)
+    elif mutation == "table_off":
+        mutated = text.replace("if (source == 0x3c01u) return 0x15c5u;",
+                               "if (source == 0x3c01u) return 0x15c4u;")
+    elif mutation == "natural_log":
+        mutated = text.replace("log2(widen16(hf", "log(widen16(hf")
+    else:
+        assert mutation == "no_exact_zero"
+        mutated = text.replace("return abs(part) == 0.5f ? 0.0f : sin(part * 6.28318548f);",
+                               "return sin(part * 6.28318548f);")
+        mutated = mutated.replace("return abs(part) == 0.25f ? 0.0f : cos(part * 6.28318548f);",
+                                  "return cos(part * 6.28318548f);")
+    assert mutated != text, mutation
+    return mutated
+
+
+def f16_log_trig_detecting_program(mutation):
+    """The first program whose expected words the modelled mutation changes."""
+    for kind, index in F16_LOG_TRIG_PROGRAMS:
+        if kind == "chain":
+            continue
+        if mutation == "ops_swapped":
+            return kind, index
+        if f16_log_trig_expected(kind, index, mutation) != f16_log_trig_expected(kind, index):
+            return kind, index
+    raise AssertionError(f"No program separates {mutation}")
+
+
+def check_f16_log_trig_reference():
+    """Pinned rows, the log2 midpoint table against the direct compute source, and the translator's own result on
+    every binary16 encoding of all three ops."""
+    from f16_log_midpoints import check_cpp_table
+    check_cpp_table()
+    table = f16_log_midpoints()
+    assert len(table) == 73 and pixel_aot.LOG_F16_MIDPOINTS == table
+    for half, expected in (
+            (0x3c00, 0x0000), (0x4000, 0x3c00), (0x3800, 0xbc00), (0x3400, 0xc000),
+            (0x0000, 0xfc00), (0x8000, 0xfc00), (0x0001, 0xce00), (0x7bff, 0x4c00),
+            (0xbc00, 0x7e00), (0xfbff, 0x7e00), (0x7c00, 0x7c00), (0xfc00, 0x7e00),
+            (0x7e00, 0x7e00), (0xfe01, 0x7e00),
+            (0x0144, 0xcbd4), (0x3c01, 0x15c5), (0x7aa3, 0x4bde), (0x4089, 0x3cb9)):
+        assert f16_log_trig_reference("log", 0xa5c3_0000 | half) == expected, (hex(half), hex(expected))
+    for half, expected in (
+            (0x0000, 0x0000), (0x8000, 0x8000), (0x3c00, 0x0000), (0x4000, 0x0000), (0x6800, 0x0000),
+            (0x7bff, 0x0000), (0x3800, 0x0000), (0xb800, 0x0000), (0x3400, 0x3c00), (0xb400, 0xbc00),
+            (0x3a00, 0xbc00), (0xba00, 0x3c00), (0x3e00, 0x0000), (0xbf00, 0x3c00),
+            (0x7c00, 0x7e00), (0xfc00, 0x7e00), (0x7e00, 0x7e00), (0xfe01, 0x7e00),
+            (0x3000, 0x39a8), (0x5555, 0x3b64), (0x3bff, 0x9a48)):
+        assert f16_log_trig_reference("sin", 0xa5c3_0000 | half) == expected, ("sin", hex(half), hex(expected))
+    for half, expected in (
+            (0x0000, 0x3c00), (0x8000, 0x3c00), (0x3c00, 0x3c00), (0x4000, 0x3c00), (0x6800, 0x3c00),
+            (0x7bff, 0x3c00), (0x3400, 0x0000), (0xb400, 0x0000), (0x3a00, 0x0000), (0xba00, 0x0000),
+            (0xbf00, 0x0000), (0x3800, 0xbc00), (0xb800, 0xbc00), (0x3e00, 0xbc00),
+            (0x7c00, 0x7e00), (0xfc00, 0x7e00), (0x7e00, 0x7e00),
+            (0x2c00, 0x3b64), (0x3000, 0x39a8), (0x5555, 0xb61f), (0x3bff, 0x3c00)):
+        assert f16_log_trig_reference("cos", 0xa5c3_0000 | half) == expected, ("cos", hex(half), hex(expected))
+    for op in F16_LOG_TRIG_OPS:
+        for half in range(0x10000):
+            ours = f16_log_trig_reference(op, 0x1234_0000 | half)
+            theirs = pixel_aot.f16_log_trig_result(op, half)
+            assert ours == theirs, (op, hex(half), hex(ours), theirs)
+    assert set(F16_LOG_TRIG_OPS) <= set(pixel_aot.VOP1_F16_UNARY)
+
+
+def check_f16_log_trig_mutation_coverage():
+    """Every deviation changes an expected word of some program."""
+    for kind, index in F16_LOG_TRIG_PROGRAMS:
+        assert len(f16_log_trig_expected(kind, index)) == 4, (kind, index)
+    for mutation in F16_LOG_TRIG_MUTATIONS:
+        f16_log_trig_detecting_program(mutation)
+    assert f16_log_trig_reference("log", 0x3c01) == 0x15c5
+    assert f16_log_trig_reference("log", 0x3c01, mutation="table_off") == 0x15c4
+    assert f16_log_trig_reference("log", 0x4000) == 0x3c00
+    assert f16_log_trig_reference("log", 0x4000, mutation="natural_log") != 0x3c00
+    assert f16_log_trig_reference("sin", 0x3400) == 0x3c00
+    assert f16_log_trig_reference("sin", 0x3800) == 0x0000
+    assert f16_log_trig_reference("sin", 0x3800, mutation="no_exact_zero") != 0x0000
+    assert f16_log_trig_reference("cos", 0x3400) == 0x0000
+    assert f16_log_trig_reference("cos", 0x3400, mutation="no_exact_zero") != 0x0000
+    assert f16_log_trig_reference("cos", 0x3800) == 0xbc00
+
+
+def check_f16_log_trig_controls():
+    """Lowering, spelling, input proof, mode, modifier, special-result and reader refusals of v_log_f16,
+    v_sin_f16 and v_cos_f16."""
+    check_f16_log_trig_reference()
+    check_f16_log_trig_mutation_coverage()
+    prefix = ["v_mov_b32_e32 v18, 0x35554000", "v_mov_b32_e32 v19, 0xd1a74400", "s_mov_b32 s60, 0x35550400"]
+    calls = {"log": "log2(", "sin": "sin16(", "cos": "cos16("}
+    helpers = {"log": "f16_log_result(", "sin": "f16_sin_result(", "cos": "f16_cos_result("}
+
+    def program(*lines):
+        return uncompressed_export([*prefix, *lines])
+
+    def refuse(line, message, translator=translate_f16):
+        expect_value_error(translator, program(line), message)
+
+    # Lowering and spelling: the bare, _e32 and _e64 spellings are one lowering, with the special-result select.
+    for op in F16_LOG_TRIG_OPS:
+        spelled = [translate_f16(program(f"v_{op}_f16{suffix} v24, v18")) for suffix in ("", "_e32", "_e64")]
+        assert spelled[0] == spelled[1] == spelled[2], op
+        body = spelled[0].split("uint4 main", 1)[1]
+        assert calls[op] + "widen16(hf" in body, (op, body)
+        assert "narrow16(hs" in body and helpers[op] in body, op
+        for forbidden in ("f32tof16", "f16tof32", "float16_t", "half ", "0xffff0000u"):
+            assert forbidden not in body, (op, forbidden)
+    # Operand kinds: VGPR, SGPR, every binary16 inline constant, zero and 16-bit literals.
+    for op in F16_LOG_TRIG_OPS:
+        for token, bits in (*pixel_aot.INLINE_F16.items(), ("0", 0), ("0x3555", 0x3555), ("0x8000", 0x8000),
+                            ("0x7bff", 0x7bff)):
+            for encoding in ("_e32", "_e64"):
+                assert f"_0 = ({bits}u) & 0xffffu;" in translate_f16(program(f"v_{op}_f16{encoding} v24, {token}")), token
+        for line in (f"v_{op}_f16_e64 v24, s60", f"v_{op}_f16_e32 v24, s60", f"v_{op}_f16_e32 v24, v18"):
+            translate_f16(program(line))
+    # A finite source is enough even when the result is not finite: log2(0) is -infinity and a negative source is
+    # the canonical NaN; sin and cos of every finite source are finite. The canonical NaN can be read but does not
+    # stay a proven source.
+    for op in F16_LOG_TRIG_OPS:
+        for token in ("0x0001", "0", "0x8000", "-1.0", "0x7bff", "0xfbff"):
+            translate_f16(program(f"v_{op}_f16_e64 v24, {token}"))
+        translate_f16(program("v_mov_b32_e32 v20, v18", f"v_{op}_f16 v24, v20"))
+        translate_f16(program("s_mov_b32 s61, s60", f"v_{op}_f16_e64 v24, s61"))
+    translate_f16(program("v_log_f16 v24, 0x3c01", "v_log_f16 v25, v24", "v_mov_b32_sdwa v12, v25 "
+                         "dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:WORD_0"))
+    translate_f16(program("v_sin_f16 v24, 0x3c00", "v_cos_f16 v25, v24", "v_mov_b32_sdwa v12, v25 "
+                         "dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:WORD_0"))
+    translate_f16(program("v_cos_f16 v24, 0x3400", "v_sin_f16 v25, v24", "v_mov_b32_sdwa v12, v25 "
+                         "dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:WORD_0"))
+    expect_value_error(translate_f16, program("v_log_f16 v24, 0", "v_log_f16 v25, v24"),
+                       "binary16 operand is not finite: v24")
+    expect_value_error(translate_f16, program("v_log_f16 v24, -1.0", "v_sin_f16 v25, v24"),
+                       "binary16 operand is not finite: v24")
+    expect_value_error(translate_f16, program("v_log_f16 v24, 0", "v_cos_f16 v25, v24"),
+                       "binary16 operand is not finite: v24")
+    # Entry profile: unknown or an unsupported declaration refuses every spelling.
+    for op in F16_LOG_TRIG_OPS:
+        for suffix in ("", "_e32", "_e64"):
+            expect_value_error(lambda p: lower(p, 20, 24, [1, 2, 3, 4], constant_descriptor=64, integer_export=True),
+                               program(f"v_{op}_f16{suffix} v24, v18"), "binary16 denormal mode unknown at entry")
+    for state in ("flush", "ftz", "", False):
+        expect_value_error(lambda p: lower(p, 20, 24, [1, 2, 3, 4], constant_descriptor=64, integer_export=True,
+                                           half_denorm=state), program("v_sin_f16 v24, v18"),
+                           "Invalid binary16 denormal entry state")
+    # No finite proof: a constant-buffer word, an uninitialized register, a sample and an integer result.
+    for op in F16_LOG_TRIG_OPS:
+        for line, token in ((f"v_{op}_f16_e64 v24, s44", "s44"), (f"v_{op}_f16 v24, v30", "v30"),
+                            (f"v_{op}_f16_e64 v24, v12", "v12")):
+            refuse(line, f"binary16 operand lacks a finite proof: {token}")
+        expect_value_error(translate_f16, program("v_mov_b32_e32 v20, s44", f"v_{op}_f16 v24, v20"),
+                           "binary16 operand lacks a finite proof: v20")
+        expect_value_error(translate_f16, program("v_add_nc_u16 v25, v18, v19", f"v_{op}_f16 v24, v25"),
+                           "binary16 operand lacks a finite proof: v25")
+    # NaN and infinity are refused wherever the proof finds them; the largest finite values and subnormals are not.
+    for op in F16_LOG_TRIG_OPS:
+        for token in ("0x7c00", "0xfc00", "0x7e00", "0x7c01", "0xffff"):
+            refuse(f"v_{op}_f16_e64 v24, {token}", f"binary16 operand is not finite: {token}")
+        for token in ("0x7bff", "0xfbff", "0x0001", "0x8001", "0x0400", "-2.0", "-0.5", "0"):
+            translate_f16(program(f"v_{op}_f16_e64 v24, {token}"))
+        expect_value_error(translate_f16, program("v_mov_b32_e32 v20, 0x7e00", f"v_{op}_f16 v24, v20"),
+                           "binary16 operand is not finite: v20")
+    # Source modifiers, integer inline constants, floats and other operands.
+    for op in F16_LOG_TRIG_OPS:
+        for token in ("-v18", "|v18|", "abs(v18)", "neg(v18)", "-|v18|", "-s60", "-3.0"):
+            refuse(f"v_{op}_f16_e64 v24, {token}", f"Unsupported binary16 source modifier {token}")
+        for token in ("1", "64", "-1", "-16", "5"):
+            refuse(f"v_{op}_f16_e64 v24, {token}", f"Unsupported binary16 integer inline constant {token}")
+        for token in ("3.0", "0.25", "vcc_lo", "m0", "exec_lo", "null", "v[18:19]"):
+            refuse(f"v_{op}_f16_e64 v24, {token}", f"Unsupported binary16 operand {token}")
+        refuse(f"v_{op}_f16_e64 v24, 0x10000", "16-bit literal out of range: 0x10000")
+        refuse(f"v_{op}_f16_e64 v256, 1.0", "Register out of range: v256")
+        refuse(f"v_{op}_f16_e64 v24, v256", "Register out of range: v256")
+        refuse(f"v_{op}_f16_e64 v24, s106", "Register out of range: s106")
+    # Unmodelled modifiers and neighbouring forms fall through to the generic refusal.
+    for op in F16_LOG_TRIG_OPS:
+        for line in (f"v_{op}_f16_e64 v24, v18 clamp", f"v_{op}_f16_e64 v24, v18 mul:2",
+                     f"v_{op}_f16_e64 v24, v18 div:2", f"v_{op}_f16_e64 v24, v18 op_sel:[0,1]",
+                     f"v_{op}_f16_e32 v24, v18 clamp",
+                     f"v_{op}_f16 v24, v18, v19", f"v_{op}_f16 v24"):
+            refuse(line, "Unsupported instruction")
+    for line in ("v_cvt_f16_f16_e32 v24, v18", "v_cvt_f16_f16_e64 v24, v18"):
+        refuse(line, "Unsupported instruction")
+
+    # Scheduling around the load and the samples: a pending SGPR, an outstanding sample, a non-entry mask.
+    def float_f16(instructions):
+        return lower(instructions, 20, 24, [1, 2, 3, 4], constant_descriptor=64,
+                     half_denorm=pixel_aot.HALF_DENORM_PRESERVE)
+
+    base = with_constants([])
+    load = next(i for i, line in enumerate(base) if line.startswith("s_buffer_load_dwordx4"))
+    sample = next(i for i, line in enumerate(base) if line.startswith("image_sample"))
+    expect_value_error(float_f16, base[:load + 1] + ["v_sin_f16_e64 v24, s44"] + base[load + 1:],
+                       "Constant read before load completion")
+    expect_value_error(float_f16, base[:sample + 1] + ["v_cos_f16_e64 v12, 1.0"] + base[sample + 1:],
+                       "Write overlaps an outstanding sample")
+    expect_value_error(float_f16, base[:sample + 1] + ["v_sin_f16_e64 v24, v12"] + base[sample + 1:],
+                       "Sample used before vmcnt wait")
+    float_f16(base[:sample + 1] + ["v_cos_f16_e64 v20, 1.0"] + base[sample + 1:])
+    masked = base.index("s_wqm_b64 exec, exec") + 1
+    expect_value_error(float_f16, base[:masked] + ["v_sin_f16_e64 v24, 1.0"] + base[masked:],
+                       "Invalid binary16 unary operation")
+    # Mode: every spelling is refused under round toward zero, a restored mode lowers like no write at all.
+    for op in F16_LOG_TRIG_OPS:
+        for spelling in (f"v_{op}_f16", f"v_{op}_f16_e32", f"v_{op}_f16_e64"):
+            line = f"{spelling} v24, v18"
+            expect_value_error(translate_f16, uncompressed_export([HALF_RTZ, *prefix, line]),
+                               f"under round toward zero: {spelling}")
+            assert translate_f16(uncompressed_export([HALF_RTZ, HALF_RNE, *prefix, line])) == translate_f16(
+                uncompressed_export(["s_nop 0", "s_nop 0", *prefix, line]))
+    # Readers. The audited ones read a unary result; every other reader of the tag refuses it.
+    produced = [*prefix, "v_log_f16_e32 v24, v18", "v_sin_f16_e64 v25, v18", "v_cos_f16_e32 v26, v18"]
+    for register in (24, 25, 26):
+        for line in (f"v_cvt_f32_f16_e32 v12, v{register}", f"v_cvt_f32_f16_e64 v12, v{register}",
+                     f"v_cvt_f32_f16_sdwa v12, v{register} dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:WORD_0",
+                     f"v_mov_b32_sdwa v12, v{register} dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:WORD_0"):
+            translate_f16(program(*produced, line))
+        sdwa = "dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:"
+        for line, message in ((f"v_cvt_f32_f16_sdwa v12, v{register} {sdwa}WORD_1",
+                               "Reads the undefined high half of a 16-bit result"),
+                              (f"v_mov_b32_e32 v12, v{register}", "Expected a numeric register"),
+                              (f"v_add_nc_u16 v12, v{register}, v18", "Expected a numeric register")):
+            expect_value_error(translate_f16, program(*produced, line), message)
+
+
+# SDWA binary16 VOP1 reciprocal, square root, reciprocal square root, exponent, logarithm, sine and cosine. The seven
+# forms share the plain path's source proof and special-result tables; the fixture selects the operand half with
+# src0_sel, accepts bit-15 abs/neg modifiers, and places results with dst_sel:DWORD (low-16-only) or WORD_0/WORD_1.
+F16_SDWA_UNARY_OPS = ("rcp", "sqrt", "rsq", "exp", "log", "sin", "cos")
+F16_SDWA_UNARY_VALUES = {
+    "rcp": (0x3c00, 0x4000, 0x4400, 0x3c01, 0x0000, 0x8000, 0x0001, 0x7bff),
+    "sqrt": (0x0000, 0x8000, 0x0400, 0x0001, 0x4000, 0x4400, 0x7bff, 0x3c00),
+    "rsq": (0x0000, 0x8000, 0x0001, 0x0400, 0x3c00, 0x4000, 0x7bff, 0xbc00),
+    "exp": (0x0000, 0x8000, 0x3c00, 0xc000, 0x11c3, 0x7bff, 0xce40, 0x3800),
+    "log": (0x0000, 0x8000, 0x3c00, 0x4000, 0x4400, 0x3800, 0x3c01, 0xbc00),
+    "sin": (0x0000, 0x8000, 0x3400, 0x3a00, 0x3800, 0xb800, 0x5555, 0x3bff),
+    "cos": (0x0000, 0x8000, 0x3c00, 0x4000, 0x3400, 0xb400, 0x5555, 0x3bff),
+}
+F16_SDWA_UNARY_SELECT_SOURCES = (
+    ("v18", 0x3e004000),   # WORD_0=2.0, WORD_1=1.5
+    ("v19", 0x4400c000),   # WORD_0=-2.0, WORD_1=4.0
+    ("v20", 0x38003c00),   # WORD_0=1.0, WORD_1=0.5
+)
+F16_SDWA_UNARY_SELECT_BODY = (
+    "v_rcp_f16_sdwa v12, v18 dst_sel:WORD_0 dst_unused:UNUSED_PAD src0_sel:WORD_1",
+    "v_rcp_f16_sdwa v12, v20 dst_sel:WORD_1 dst_unused:UNUSED_PRESERVE src0_sel:WORD_1",
+    "v_sqrt_f16_sdwa v13, v18 dst_sel:WORD_0 dst_unused:UNUSED_PAD src0_sel:WORD_0",
+    "v_rsq_f16_sdwa v13, -|v20| dst_sel:WORD_1 dst_unused:UNUSED_PRESERVE src0_sel:WORD_0",
+    "v_exp_f16_sdwa v14, -v20 dst_sel:WORD_0 dst_unused:UNUSED_PAD src0_sel:WORD_1",
+    "v_log_f16_sdwa v14, v19 dst_sel:WORD_1 dst_unused:UNUSED_PRESERVE src0_sel:WORD_1",
+    "v_sin_f16_sdwa v15, v19 dst_sel:WORD_0 dst_unused:UNUSED_PAD src0_sel:WORD_1",
+    "v_cos_f16_sdwa v15, v20 dst_sel:WORD_1 dst_unused:UNUSED_PRESERVE src0_sel:WORD_1",
+)
+F16_SDWA_UNARY_READER_VALUES = (
+    (0xbc003c00, 0x38004400),  # WORD_0=1, WORD_1=-1; WORD_0=4, WORD_1=0.5
+    (0xb8003400, 0xbc003c00),  # WORD_0=0.25, WORD_1=-0.5; WORD_0=1, WORD_1=-1
+)
+F16_SDWA_UNARY_CHAINS = (0x4400, 0x3e00)   # 4.0 through rcp/sqrt/rcp/sqrt; 1.5 through log/sin/cos/log
+F16_SDWA_UNARY_MUTATIONS = {
+    "rcp_sqrt_swap": ("main", "rcp"),
+    "rsq_exp_swap": ("main", "exp"),
+    "sin_cos_swap": ("main", "sin"),
+    "src_high": ("main", "rcp"),
+    "dst_pad": ("select", None),
+}
+SDWA_DWORD = "dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:"
+
+
+def f16_sdwa_unary_reference(op, half):
+    """Binary16 result bits of one SDWA unary op on a selected half, from the plain path's independent references."""
+    assert op in F16_SDWA_UNARY_OPS and (half >> 10) & 0x1f != 0x1f, (op, hex(half))
+    word = 0x1234_0000 | (half & 0xffff)
+    if op in ("rcp", "sqrt"):
+        return f16_rcp_sqrt_reference(op, word)
+    if op in ("rsq", "exp"):
+        return f16_rsq_exp_reference(op, word)
+    return f16_log_trig_reference(op, word)
+
+
+def f16_sdwa_unary_selected_result(op, token, sel):
+    """The reference result of one modifier and src0_sel pair of the select program."""
+    register = token.lstrip("-").replace("abs(", "").replace("|", "").replace(")", "")
+    full = dict(F16_SDWA_UNARY_SELECT_SOURCES)[register]
+    half = (full >> 16 if sel == "WORD_1" else full) & 0xffff
+    if token.count("|") == 2 or token.startswith("abs("):
+        half &= 0x7fff
+    if token.startswith("-"):
+        half ^= 0x8000
+    return f16_sdwa_unary_reference(op, half)
+
+
+def f16_sdwa_unary_place(bits_lo, bits_hi):
+    """Pack a WORD_0/UNUSED_PAD result and a WORD_1/UNUSED_PRESERVE result."""
+    return (bits_lo & 0xffff) | ((bits_hi & 0xffff) << 16)
+
+
+def f16_sdwa_unary_program(kind, index):
+    """One draw program. Kinds: main (one op, eight selected values, two results per word), select (WORD_0/WORD_1
+    selections, abs/neg modifiers and all three destination placements), reader (four ops through the four readers)
+    and chain (each op reads the previous half16 result)."""
+    pack = "v_mov_b32_sdwa v{dst}, v{src} dst_sel:{sel} dst_unused:{unused} src0_sel:WORD_0"
+    body = []
+    if kind == "main":
+        for slot, half in enumerate(F16_SDWA_UNARY_VALUES[index]):
+            word = (F16_ARITH_JUNK[slot % 4] << 16) | half
+            body.append(f"v_mov_b32_e32 v{18 + slot}, {word:#x}")
+        for slot in range(8):
+            body.append(f"v_{index}_f16_sdwa v{30 + slot}, v{18 + slot} dst_sel:DWORD dst_unused:UNUSED_PAD "
+                        f"src0_sel:WORD_0")
+        for word in range(4):
+            body.append(pack.format(dst=12 + word, src=30 + 2 * word, sel="WORD_0", unused="UNUSED_PAD"))
+            body.append(pack.format(dst=12 + word, src=31 + 2 * word, sel="WORD_1", unused="UNUSED_PRESERVE"))
+    elif kind == "select":
+        body = [f"v_mov_b32_e32 {register}, {word:#x}" for register, word in F16_SDWA_UNARY_SELECT_SOURCES]
+        body += list(F16_SDWA_UNARY_SELECT_BODY)
+    elif kind == "reader":
+        word0, word1 = F16_SDWA_UNARY_READER_VALUES[index]
+        body = [f"v_mov_b32_e32 v18, {word0:#x}", f"v_mov_b32_e32 v19, {word1:#x}"]
+        if index == 0:
+            body += [f"v_rcp_f16_sdwa v24, v18 {SDWA_DWORD}WORD_0",
+                     f"v_sqrt_f16_sdwa v25, v19 {SDWA_DWORD}WORD_0",
+                     f"v_rsq_f16_sdwa v26, v18 {SDWA_DWORD}WORD_0",
+                     f"v_exp_f16_sdwa v27, v19 {SDWA_DWORD}WORD_1"]
+        else:
+            body += [f"v_log_f16_sdwa v24, v19 {SDWA_DWORD}WORD_0",
+                     f"v_sin_f16_sdwa v25, v18 {SDWA_DWORD}WORD_0",
+                     f"v_cos_f16_sdwa v26, v18 {SDWA_DWORD}WORD_0",
+                     f"v_log_f16_sdwa v27, v19 {SDWA_DWORD}WORD_1"]
+        body += [line.format(24 + (r + index) % 4) for r, line in enumerate(F16_ROUND_READERS)]
+    else:
+        word = (F16_ARITH_JUNK[index] << 16) | F16_SDWA_UNARY_CHAINS[index]
+        body = [f"v_mov_b32_e32 v18, {word:#x}"]
+        if index == 0:
+            body += [f"v_rcp_f16_sdwa v24, v18 {SDWA_DWORD}WORD_0",
+                     f"v_sqrt_f16_sdwa v25, v24 {SDWA_DWORD}WORD_0",
+                     f"v_rcp_f16_sdwa v26, v25 {SDWA_DWORD}WORD_0",
+                     f"v_sqrt_f16_sdwa v27, v26 {SDWA_DWORD}WORD_0"]
+        else:
+            body += [f"v_log_f16_sdwa v24, v18 {SDWA_DWORD}WORD_0",
+                     f"v_sin_f16_sdwa v25, v24 {SDWA_DWORD}WORD_0",
+                     f"v_cos_f16_sdwa v26, v25 {SDWA_DWORD}WORD_0",
+                     f"v_log_f16_sdwa v27, v26 {SDWA_DWORD}WORD_0"]
+        body += [f"v_cvt_f32_f16_e32 v{12 + slot}, v{24 + slot}" for slot in range(4)]
+    return uncompressed_export(body)
+
+
+def f16_sdwa_unary_source_halves(kind, index):
+    """The binary16 source encodings a draw program reads."""
+    if kind == "main":
+        return list(F16_SDWA_UNARY_VALUES[index])
+    if kind == "select":
+        return [half for _, word in F16_SDWA_UNARY_SELECT_SOURCES for half in (word & 0xffff, word >> 16)]
+    if kind == "reader":
+        return [half for word in F16_SDWA_UNARY_READER_VALUES[index] for half in (word & 0xffff, word >> 16)]
+    return [F16_SDWA_UNARY_CHAINS[index]]
+
+
+def f16_sdwa_unary_expected(kind, index):
+    """The four exported words of f16_sdwa_unary_program(kind, index)."""
+    if kind == "main":
+        results = [f16_sdwa_unary_reference(index, half) for half in F16_SDWA_UNARY_VALUES[index]]
+        return tuple(f16_sdwa_unary_place(results[2 * word], results[2 * word + 1]) for word in range(4))
+    if kind == "select":
+        rcp_hi = f16_sdwa_unary_selected_result("rcp", "v18", "WORD_1")
+        rcp_lo = f16_sdwa_unary_selected_result("rcp", "v20", "WORD_1")
+        sqrt_lo = f16_sdwa_unary_selected_result("sqrt", "v18", "WORD_0")
+        rsq_hi = f16_sdwa_unary_selected_result("rsq", "-|v20|", "WORD_0")
+        exp_lo = f16_sdwa_unary_selected_result("exp", "-v20", "WORD_1")
+        log_hi = f16_sdwa_unary_selected_result("log", "v19", "WORD_1")
+        sin_lo = f16_sdwa_unary_selected_result("sin", "v19", "WORD_1")
+        cos_hi = f16_sdwa_unary_selected_result("cos", "v20", "WORD_1")
+        return (f16_sdwa_unary_place(rcp_hi, rcp_lo), f16_sdwa_unary_place(sqrt_lo, rsq_hi),
+                f16_sdwa_unary_place(exp_lo, log_hi), f16_sdwa_unary_place(sin_lo, cos_hi))
+    if kind == "reader":
+        word0, word1 = F16_SDWA_UNARY_READER_VALUES[index]
+        ops = (("rcp", "sqrt", "rsq", "exp") if index == 0 else ("log", "sin", "cos", "log"))
+        halves = ((word0 & 0xffff, word1 & 0xffff, word0 & 0xffff, word1 >> 16) if index == 0 else
+                  (word1 & 0xffff, word0 & 0xffff, word0 & 0xffff, word1 >> 16))
+        results = [f16_sdwa_unary_reference(op, half) for op, half in zip(ops, halves)]
+        chosen = [results[(r + index) % 4] for r in range(4)]
+        return (*(f16_widen_any(bits) for bits in chosen[:3]), chosen[3])
+    source = (F16_ARITH_JUNK[index] << 16) | F16_SDWA_UNARY_CHAINS[index]
+    chain = []
+    for op in (("rcp", "sqrt", "rcp", "sqrt") if index == 0 else ("log", "sin", "cos", "log")):
+        half = (source & 0xffff) if not chain else chain[-1]
+        chain.append(f16_sdwa_unary_reference(op, half))
+    return tuple(f16_widen_any(bits) for bits in chain)
+
+
+F16_SDWA_UNARY_PROGRAMS = (*(('main', op) for op in F16_SDWA_UNARY_OPS), ('select', None),
+                           *(('reader', i) for i in range(2)), *(('chain', i) for i in range(2)))
+
+
+def f16_sdwa_unary_mutated(mutation, program):
+    """The lowered source of program (instruction lines) with one deviation applied."""
+    lines = list(program)
+    if mutation == "rcp_sqrt_swap":
+        lines = [re.sub(r"v_(rcp|sqrt)_f16_sdwa", lambda m: f"v_{'sqrt' if m[1] == 'rcp' else 'rcp'}_f16_sdwa", line)
+                 for line in lines]
+    elif mutation == "rsq_exp_swap":
+        lines = [re.sub(r"v_(rsq|exp)_f16_sdwa", lambda m: f"v_{'exp' if m[1] == 'rsq' else 'rsq'}_f16_sdwa", line)
+                 for line in lines]
+    elif mutation == "sin_cos_swap":
+        lines = [re.sub(r"v_(sin|cos)_f16_sdwa", lambda m: f"v_{'cos' if m[1] == 'sin' else 'sin'}_f16_sdwa", line)
+                 for line in lines]
+    elif mutation == "src_high":
+        lines = [line.replace("src0_sel:WORD_0", "src0_sel:WORD_1")
+                 if re.match(r"v_(?:rcp|sqrt|rsq|exp|log|sin|cos)_f16_sdwa ", line) else line for line in lines]
+    elif mutation == "dst_pad":
+        lines = [line.replace("dst_sel:WORD_1 dst_unused:UNUSED_PRESERVE",
+                              "dst_sel:WORD_1 dst_unused:UNUSED_PAD") for line in lines]
+    else:
+        raise ValueError(f"Unknown f16 SDWA unary mutation: {mutation}")
+    assert lines != program, mutation
+    return translate_f16(lines)
+
+
+def check_f16_sdwa_unary_reference():
+    """Pinned special results and the reference agreement on every fixture value."""
+    assert set(F16_SDWA_UNARY_OPS) <= set(pixel_aot.VOP1_F16_UNARY)
+    for op, half, expected in (
+            ("rcp", 0x4000, 0x3800), ("rcp", 0x0000, 0x7c00), ("rcp", 0x8000, 0xfc00),
+            ("sqrt", 0x0000, 0x0000), ("sqrt", 0x8000, 0x8000), ("sqrt", 0x4400, 0x4000),
+            ("rsq", 0x0000, 0x7c00), ("rsq", 0x8000, 0xfc00), ("rsq", 0xbc00, 0x7e00),
+            ("exp", 0x0000, 0x3c00), ("exp", 0x7bff, 0x7c00), ("exp", 0xce40, 0x0000),
+            ("exp", 0x11c3, 0x3c00), ("log", 0x0000, 0xfc00), ("log", 0x4000, 0x3c00),
+            ("log", 0xbc00, 0x7e00), ("log", 0x3c01, 0x15c5), ("sin", 0x8000, 0x8000),
+            ("sin", 0x3400, 0x3c00), ("cos", 0x3400, 0x0000)):
+        assert f16_sdwa_unary_reference(op, half) == expected, (op, hex(half), hex(expected))
+    for op in F16_SDWA_UNARY_OPS:
+        for half in F16_SDWA_UNARY_VALUES[op]:
+            expected = pixel_aot.f16_rcp_sqrt_result(op, half) if op in ("rcp", "sqrt") else (
+                pixel_aot.f16_rsq_exp_result(op, half) if op in ("rsq", "exp") else
+                pixel_aot.f16_log_trig_result(op, half))
+            ours = f16_sdwa_unary_reference(op, half)
+            if expected is None:
+                assert op == "sqrt" and half & 0x8000, (op, hex(half))
+            else:
+                assert ours == expected, (op, hex(half), hex(ours), expected)
+
+
+def check_f16_sdwa_unary_mutation_coverage():
+    """Every deviation changes an expected word of the program it is drawn against."""
+    for kind, index in F16_SDWA_UNARY_PROGRAMS:
+        assert len(f16_sdwa_unary_expected(kind, index)) == 4, (kind, index)
+    for mutation, key in F16_SDWA_UNARY_MUTATIONS.items():
+        program = f16_sdwa_unary_program(*key)
+        f16_sdwa_unary_mutated(mutation, program)
+    assert f16_sdwa_unary_reference("rcp", 0x4000) == 0x3800
+    assert f16_sdwa_unary_reference("sqrt", 0x4000) == 0x3da8
+    assert f16_sdwa_unary_reference("rsq", 0x4400) == 0x3800
+    assert f16_sdwa_unary_reference("exp", 0x3c00) == 0x4000
+    assert f16_sdwa_unary_reference("log", 0x4400) == 0x4000
+    assert f16_sdwa_unary_reference("sin", 0x3400) == 0x3c00
+    assert f16_sdwa_unary_reference("cos", 0x3400) == 0x0000
+
+
+def check_f16_sdwa_unary_controls():
+    """Lowering, spelling, source proof, mode, modifier, SDWA control and reader refusals of the seven SDWA binary16
+    VOP1 unary forms."""
+    check_f16_sdwa_unary_reference()
+    check_f16_sdwa_unary_mutation_coverage()
+    sdwa1 = "dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:"
+    prefix = ["v_mov_b32_e32 v18, 0x3e004000", "v_mov_b32_e32 v19, 0x4400c000", "s_mov_b32 s60, 0x38003c00"]
+    calls = {"rcp": "(1.0f / ", "sqrt": "sqrt(", "rsq": "rsqrt(", "exp": "exp2(", "log": "log2(",
+             "sin": "sin16(", "cos": "cos16("}
+    helpers = {"rsq": "f16_rsq_result(", "exp": "f16_exp2_result(", "log": "f16_log_result(",
+               "sin": "f16_sin_result(", "cos": "f16_cos_result("}
+
+    def program(*lines):
+        return uncompressed_export([*prefix, *lines])
+
+    def refuse(line, message):
+        expect_value_error(translate_f16, program(line), message)
+
+    # Lowering and spelling: each SDWA form widens the selected half, calls one binary32 operation and narrows.
+    for op in F16_SDWA_UNARY_OPS:
+        hlsl = translate_f16(program(f"v_{op}_f16_sdwa v24, v18 {sdwa1}WORD_0",
+                                     f"v_mov_b32_sdwa v12, v24 {sdwa1}WORD_0"))
+        body = hlsl.split("uint4 main", 1)[1]
+        assert calls[op] + "widen16(hf" in body, (op, body)
+        assert "narrow16(hs" in body, op
+        if op in helpers:
+            assert helpers[op] in body, (op, body)
+        for forbidden in ("f32tof16", "f16tof32", "float16_t", "half "):
+            assert forbidden not in body, (op, forbidden)
+    # Source selections, the two abs spellings, neg and the combined -|...| modifier; SGPR sources too.
+    for sel in ("WORD_0", "WORD_1", "DWORD"):
+        for token in ("v18", "|v18|", "abs(v18)", "-v18", "-|v18|", "-s60"):
+            translate_f16(program(f"v_rcp_f16_sdwa v24, {token} {sdwa1}{sel}"))
+    # Entry profile: an undeclared or unsupported declaration refuses every op, and a restored mode lowers like a nop.
+    for op in F16_SDWA_UNARY_OPS:
+        line = f"v_{op}_f16_sdwa v24, v18 {sdwa1}WORD_0"
+        expect_value_error(lambda p: lower(p, 20, 24, [1, 2, 3, 4], constant_descriptor=64, integer_export=True),
+                           program(line), "binary16 denormal mode unknown at entry")
+        for state in ("flush", "ftz", "", False):
+            expect_value_error(lambda p: lower(p, 20, 24, [1, 2, 3, 4], constant_descriptor=64,
+                                               integer_export=True, half_denorm=state),
+                               program(line), "Invalid binary16 denormal entry state")
+        expect_value_error(translate_f16, uncompressed_export([HALF_RTZ, *prefix, line]),
+                           f"under round toward zero: v_{op}_f16_sdwa")
+        assert translate_f16(uncompressed_export([HALF_RTZ, HALF_RNE, *prefix, line])) == translate_f16(
+            uncompressed_export(["s_nop 0", "s_nop 0", *prefix, line]))
+    # No finite proof: a constant-buffer word, an untracked register, a copy and an integer result.
+    for line, token in ((f"v_rcp_f16_sdwa v24, s44 {sdwa1}WORD_0", "s44"),
+                        (f"v_sqrt_f16_sdwa v24, v30 {sdwa1}WORD_0", "v30"),
+                        (f"v_rsq_f16_sdwa v24, v12 {sdwa1}WORD_0", "v12")):
+        refuse(line, f"binary16 operand lacks a finite proof: {token}")
+    expect_value_error(translate_f16, program("v_mov_b32_e32 v20, s44", f"v_exp_f16_sdwa v24, v20 {sdwa1}WORD_0"),
+                       "binary16 operand lacks a finite proof: v20")
+    expect_value_error(translate_f16, program("v_add_nc_u16 v25, v18, v19", f"v_log_f16_sdwa v24, v25 {sdwa1}WORD_0"),
+                       "binary16 operand lacks a finite proof: v25")
+    # Non-finite selected halves are refused; junk in the unselected half and finite subnormals are not.
+    expect_value_error(translate_f16, program("v_mov_b32_e32 v20, 0x7c003c00", f"v_sin_f16_sdwa v24, v20 {sdwa1}WORD_1"),
+                       "binary16 operand is not finite: v20")
+    expect_value_error(translate_f16, program("s_mov_b32 s61, 0xdead7e00", f"v_cos_f16_sdwa v24, s61 {sdwa1}WORD_0"),
+                       "binary16 operand is not finite: s61")
+    translate_f16(program("v_mov_b32_e32 v20, 0x7c003c00", f"v_rcp_f16_sdwa v24, v20 {sdwa1}WORD_0"))
+    for register in ("v18", "s60"):
+        translate_f16(program(f"v_sqrt_f16_sdwa v24, {register} {sdwa1}WORD_0"))
+    translate_f16(program("v_mov_b32_e32 v20, 0xbc00", f"v_sqrt_f16_sdwa v24, v20 {sdwa1}WORD_0"))
+    expect_value_error(translate_f16, program("v_mov_b32_e32 v20, 0xbc00",
+                                              f"v_sqrt_f16_sdwa v24, v20 {sdwa1}WORD_0",
+                                              f"v_rcp_f16_sdwa v25, v24 {sdwa1}WORD_0"),
+                       "binary16 operand lacks a finite proof: v24")
+    # Operand grammar and the static readers: literals, sext(), BYTE selections and out-of-range registers.
+    refuse(f"v_rcp_f16_sdwa v24, 1.0 {sdwa1}WORD_0", "Unsupported binary16 SDWA operand: 1.0")
+    refuse(f"v_rcp_f16_sdwa v24, sext(v18) {sdwa1}WORD_0", "Unsupported binary16 SDWA source modifier: sext(v18)")
+    refuse(f"v_rcp_f16_sdwa v24, v18 dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:BYTE_0",
+           "Unsupported binary16 SDWA source selection: BYTE_0")
+    refuse(f"v_rcp_f16_sdwa v24, s106 {sdwa1}WORD_0", "Register out of range: s106")
+    refuse(f"v_rcp_f16_sdwa v256, v18 {sdwa1}WORD_0", "Invalid binary16 SDWA operation")
+    # Destination placement: BYTE_* and UNUSED_SEXT are refused, preserve needs a tracked value, and a half16
+    # destination cannot be preserved into.
+    refuse(f"v_rcp_f16_sdwa v24, v18 dst_sel:BYTE_0 dst_unused:UNUSED_PAD src0_sel:WORD_0",
+           "Unsupported 16-bit SDWA destination selection: BYTE_0")
+    refuse(f"v_rcp_f16_sdwa v24, v18 dst_sel:WORD_0 dst_unused:UNUSED_SEXT src0_sel:WORD_0",
+           "UNUSED_SEXT is not lowered")
+    expect_value_error(translate_f16, program(f"v_rcp_f16_sdwa v20, v18 dst_sel:WORD_0 "
+                                              f"dst_unused:UNUSED_PRESERVE src0_sel:WORD_0"),
+                       "UNUSED_PRESERVE needs a tracked numeric destination")
+    expect_value_error(translate_f16, program(f"v_rcp_f16_sdwa v24, v18 {sdwa1}WORD_0",
+                                              f"v_sqrt_f16_sdwa v24, v18 dst_sel:WORD_1 "
+                                              f"dst_unused:UNUSED_PRESERVE src0_sel:WORD_0"),
+                       "Reads the undefined high half of a 16-bit result")
+    expect_value_error(translate_f16, program(f"v_rcp_f16_sdwa v24, v18 {sdwa1}WORD_0",
+                                              f"v_sqrt_f16_sdwa v25, v24 {sdwa1}WORD_1"),
+                       "Reads the undefined high half of a 16-bit result")
+    # Half16 sources are readable through WORD_0 only; the plain, e32 and the out-of-scope dot2c DPP spelling
+    # stay refused.
+    refuse(f"v_rcp_f16_sdwa v24, v18 dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:WORD_0 clamp",
+           "Unsupported binary16 SDWA operands")
+    refuse(f"v_sqrt_f16_sdwa v24, v18 dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:WORD_0 mul:2",
+           "Unsupported binary16 SDWA operands")
+    for line in ("v_rcp_f16_sdwa v24, v18", "v_rcp_f16_sdwa v24, v18, v19 dst_sel:DWORD dst_unused:UNUSED_PAD "
+                 "src0_sel:WORD_0", "v_rcp_f16_e32_sdwa v24, v18 dst_sel:DWORD dst_unused:UNUSED_PAD "
+                 "src0_sel:WORD_0", "v_dot2c_f32_f16_dpp v24, v18, v19 quad_perm:[0,1,2,3] row_mask:0xf bank_mask:0xf"):
+        refuse(line, "Unsupported binary16 SDWA operands" if "_f16_sdwa" in line else "Unsupported instruction")
+    # Scheduling: a pending scalar load, an outstanding sample, a sample source and a non-entry EXEC mask.
+    base = uncompressed_export([])
+    load = next(i for i, line in enumerate(base) if line.startswith("s_buffer_load_dwordx4"))
+    expect_value_error(translate_f16, base[:load + 1] + [f"v_rcp_f16_sdwa v24, s44 {sdwa1}DWORD"] + base[load + 1:],
+                       "Constant read before load completion")
+    sample = next(i for i, line in enumerate(base) if line.startswith("image_sample"))
+    expect_value_error(translate_f16, base[:sample + 1] + [f"v_rcp_f16_sdwa v12, v18 {sdwa1}WORD_0"] + base[sample + 1:],
+                       "Write overlaps an outstanding sample")
+    expect_value_error(translate_f16, base[:sample + 1] + [f"v_rcp_f16_sdwa v24, v12 {sdwa1}WORD_0"] + base[sample + 1:],
+                       "Sample used before vmcnt wait")
+    masked = base.index("s_wqm_b64 exec, exec") + 1
+    expect_value_error(translate_f16, base[:masked] + [f"v_rcp_f16_sdwa v24, v18 {sdwa1}WORD_0"] + base[masked:],
+                       "Invalid binary16 SDWA operation")
+    # Readers. The audited low-half readers accept a unary half16 result; the high half and the whole-word ones refuse.
+    produced = [*prefix, f"v_rcp_f16_sdwa v24, v18 {sdwa1}WORD_0", f"v_sqrt_f16_sdwa v25, v18 {sdwa1}WORD_0"]
+    for register in (24, 25):
+        for line in (f"v_cvt_f32_f16_e32 v12, v{register}", f"v_cvt_f32_f16_e64 v12, v{register}",
+                     f"v_cvt_f32_f16_sdwa v12, v{register} {sdwa1}WORD_0",
+                     f"v_mov_b32_sdwa v12, v{register} {sdwa1}WORD_0"):
+            translate_f16(program(*produced, line))
+        for line, message in ((f"v_cvt_f32_f16_sdwa v12, v{register} {sdwa1}WORD_1",
+                               "Reads the undefined high half of a 16-bit result"),
+                              (f"v_mov_b32_e32 v12, v{register}", "Expected a numeric register"),
+                              (f"v_add_nc_u16 v12, v{register}, v18", "Expected a numeric register"),
+                              (f"v_cvt_f32_f16_e64 v12, -v{register}",
+                               "Modifiers on a binary16 arithmetic result are not lowered")):
+            expect_value_error(translate_f16, program(*produced, line), message)
+
+
+def check_f16_sdwa_unary_draw(directory, compiler, renderer, backend):
+    """The seven SDWA binary16 VOP1 unary forms against the plain path's independent Python references, through the
+    lossless R32G32B32A32_UINT readback.
+
+    Seven main programs run eight values each through one op, covering exact and inexact results, signed zeros,
+    subnormals, reciprocal/exponent overflow and the modelled log and reciprocal-square-root NaNs. One select program
+    reads both source halves, applies abs and neg and places results with all three destination forms; two reader
+    programs cover the four audited readers; two chains feed each half16 result into the next op. The subnormal
+    programs also run under a binary32 -denorm ftz build. Five deviations of the programs must each mismatch (one
+    batch per mutation; the statuses are printed): rcp and sqrt swapped, rsq and exp swapped, sin and cos swapped, a
+    source read from bits 31:16, and a WORD_1 preserve turned into a pad. The controls also refuse a widening through
+    the undefined high half of a half16 result.
+    """
+    check_f16_sdwa_unary_controls()
+    source = directory / "f16_sdwa_unary.hlsl"
+    shader = directory / "f16_sdwa_unary.cso"
+    constants = bytes(256)
+
+    def build(text, mode=None):
+        source.write_text(text, encoding="ascii")
+        chosen = mode if mode is not None else (LOG2_DENORM_MODE if "log2(" in text else F32_DENORM_MODE)
+        compile_shader(compiler, source, shader, mode=chosen)
+
+    def case(kind, index, tag):
+        path = directory / f"f16_sdwa_unary-{tag}-{kind}-{index}.case"
+        write_case(path, constants, tuple(as_float(word) for word in f16_sdwa_unary_expected(kind, index)),
+                   integer_rt=True)
+        return path
+
+    programs = {key: f16_sdwa_unary_program(*key) for key in F16_SDWA_UNARY_PROGRAMS}
+    for key in F16_SDWA_UNARY_PROGRAMS:
+        build(translate_f16(programs[key]))
+        run_pixel_batch(renderer, backend, shader, [(case(*key, "ref"), "pass")])
+    # Binary32 flushing cannot reach binary16 values: every widened half is a binary32 normal.
+    subnormal = [key for key in F16_SDWA_UNARY_PROGRAMS if any(
+        half & 0x7c00 == 0 and half & 0x3ff for half in f16_sdwa_unary_source_halves(*key))]
+    assert subnormal and len(subnormal) < len(F16_SDWA_UNARY_PROGRAMS), subnormal
+    for key in subnormal:
+        build(translate_f16(programs[key]), mode="ftz")
+        run_pixel_batch(renderer, backend, shader, [(case(*key, "ftz"), "pass")])
+    for mutation, key in F16_SDWA_UNARY_MUTATIONS.items():
+        build(f16_sdwa_unary_mutated(mutation, programs[key]))
+        statuses, _ = run_pixel_batch_statuses(renderer, backend, shader, [case(*key, "mut")])
+        print(f"f16_sdwa_unary mutation {mutation}: program {key} statuses {statuses}")
+        if "mismatch" not in statuses:
+            raise AssertionError(f"Mutating {mutation} escaped detection")
+
+
+# Plain VOP3 binary16 three-operand minimum, maximum and median (issue #839): v_min3_f16, v_max3_f16 and
+# v_med3_f16. The direct compute path orders the encodings with the unsigned sign-magnitude key
+# x ^ (x >= 0x8000 ? 0xffff : 0x8000), so -0.0h sorts below +0.0h and every negative below every positive value,
+# and it selects one whole source: there is no rounding. clamp maps a negative result (including -0.0h) to +0.0h
+# and a result above 0x3bff to 1.0h (0x3c00). The translator refuses every source whose finite proof fails and every
+# encoding other than the plain VOP3 one.
+F16_MINMAX3_OPS = ("min3", "max3")
+F16_MINMAX3_TERNARY_OPS = ("min3", "max3", "med3")
+F16_MINMAX3_TRIPLES = (
+    (0xbc00, 0x3c00, 0x0000),   # -1, 1, +0
+    (0xc000, 0xb800, 0xbe00),   # -2, -0.5, -1.5
+    (0x8000, 0x0000, 0x3c00),   # -0, +0, 1
+    (0x0000, 0x8000, 0xbc00),   # +0, -0, -1
+    (0x3e00, 0x3e00, 0x3e00),   # three equal 1.5
+    (0x3c00, 0x3c00, 0x4000),   # 1, 1, 2
+    (0x7bff, 0x3c00, 0x0000),   # 65504, 1, +0
+    (0xfbff, 0x7bff, 0x0000),   # -65504, 65504, +0
+)
+F16_MINMAX3_CLAMP_TRIPLES = (
+    (0xbc00, 0x3800, 0x3e00),   # min -1 -> +0; max 1.5 -> 1.0
+    (0x8000, 0x3c00, 0x4000),   # min -0 -> +0; max 2 -> 1.0
+    (0x3bff, 0x3c00, 0x3bff),   # 0x3bff and 1.0 stay inside the clamp
+    (0x4400, 0x0000, 0x8001),   # min -subnormal -> +0; max 4 -> 1.0
+)
+F16_MINMAX3_INLINE_TRIPLES = (
+    (0x3c00, 0x4000, 0xc000),   # 1, 2, -2
+    (0x3800, 0xb800, 0x0000),   # 0.5, -0.5, +0
+    (0x4400, 0xc400, 0x3bff),   # 4, -4, 0x3bff
+    (0x3118, 0x7bff, 0x8000),   # 0.15915494, 65504, -0
+)
+F16_MINMAX3_MED3_CLAMP_TRIPLES = (
+    (0xc000, 0xbc00, 0xbe00),   # median -1.5 -> +0
+    (0xbc00, 0x3800, 0x3e00),   # median 0.5 stays
+    (0x8000, 0x3c00, 0x4000),   # median 1.0 stays
+    (0x3bff, 0x3c00, 0x3bff),   # median 0x3bff stays
+)
+# Chains (a, b, c, d): min3(a, b, c), max3(previous, c, d), min3(c, d, a), clamp(max3(previous, a, d)).
+F16_MINMAX3_CHAINS = (
+    (0xbc00, 0x4000, 0x8000, 0x3c00),
+    (0x3c00, 0xc000, 0x3800, 0x3e00),
+)
+F16_MINMAX3_MUTATIONS = ("ops_swapped", "order_signed", "order_reversed", "clamp_removed", "src_high",
+                         "med3_as_min", "med3_as_max")
+
+
+def f16_minmax3_reference(op, word0, word1, word2, *, clamp=False, mutation=None):
+    """Binary16 result bits of v_min3_f16, v_max3_f16 or v_med3_f16 on the low halves of three source words.
+
+    The order is the direct compute sign-magnitude key (so -0.0 sorts below +0.0), min3 and max3 fold a pair twice,
+    med3 is max(min(a, b), min(max(a, b), c)), and clamp maps a negative result to +0 and one above 0x3bff to 1.0.
+    mutation models the draw's deviations: min3/max3 swapped, a signed comparison of the raw halves, the full key
+    order reversed, the clamp dropped, a source read from bits 31:16, or med3 replaced by min3 or max3.
+    """
+    if mutation == "ops_swapped":
+        op = {"min3": "max3", "max3": "min3"}.get(op, op)
+    elif mutation == "med3_as_min" and op == "med3":
+        op = "min3"
+    elif mutation == "med3_as_max" and op == "med3":
+        op = "max3"
+
+    def operand(word):
+        return (word >> 16 if mutation == "src_high" else word) & 0xffff
+
+    a, b, c = operand(word0), operand(word1), operand(word2)
+
+    def key(bits):
+        return bits ^ (0xffff if bits & 0x8000 else 0x8000)
+
+    def choose(x, y, is_max):
+        if mutation == "order_signed":
+            sx = x - 0x10000 if x & 0x8000 else x
+            sy = y - 0x10000 if y & 0x8000 else y
+            win = sx > sy if is_max else sx < sy
+        elif mutation == "order_reversed":
+            win = key(x) < key(y) if is_max else key(x) > key(y)
+        else:
+            win = key(x) > key(y) if is_max else key(x) < key(y)
+        return x if win else y
+
+    if op == "min3":
+        result = choose(choose(a, b, False), c, False)
+    elif op == "max3":
+        result = choose(choose(a, b, True), c, True)
+    else:
+        lo, hi = choose(a, b, False), choose(a, b, True)
+        result = choose(lo, choose(hi, c, False), True)
+    if clamp and mutation != "clamp_removed":
+        if result & 0x8000:
+            return 0
+        if result > 0x3bff:
+            return 0x3c00
+    return result
+
+
+def f16_minmax3_token(bits):
+    """The source token of an inline/literal form, as LLVM 15 prints it."""
+    inverse = {value: token for token, value in pixel_aot.INLINE_F16.items()}
+    if bits in inverse:
+        return inverse[bits]
+    return "0" if bits == 0 else f"{bits:#x}"
+
+
+def f16_minmax3_triples(kind, index):
+    if kind == "med3":
+        return F16_MINMAX3_TRIPLES[:4] if index == 0 else F16_MINMAX3_MED3_CLAMP_TRIPLES
+    table = {"main": F16_MINMAX3_TRIPLES, "clamp": F16_MINMAX3_CLAMP_TRIPLES,
+             "inline": F16_MINMAX3_INLINE_TRIPLES,
+             "reader": F16_MINMAX3_TRIPLES}[kind]
+    return table[4 * index:4 * index + 4] if kind != "reader" else table[2 * index:2 * index + 2]
+
+
+def f16_minmax3_source_words(triple, salt=0):
+    """The three 32-bit source words of a triple, with junk in bits 31:16."""
+    return tuple((F16_ARITH_JUNK[(salt + k) % 4] << 16) | bits for k, bits in enumerate(triple))
+
+
+def f16_minmax3_program(kind, index):
+    """One draw program. Kinds: main and clamp (four triples, both ops, two results packed per word), inline (every
+    source an inline constant or 16-bit literal), reader (one triple through the four readers) and chain (both ops
+    where a min3/max3 result feeds the next one)."""
+    pack = "v_mov_b32_sdwa v{dst}, v{src} dst_sel:{sel} dst_unused:{unused} src0_sel:WORD_0"
+    body = []
+    if kind in ("main", "clamp"):
+        for slot, triple in enumerate(f16_minmax3_triples(kind, index)):
+            regs, sgprs = (18 + 3 * slot, 19 + 3 * slot, 20 + 3 * slot), (60 + 3 * slot, 61 + 3 * slot, 62 + 3 * slot)
+            for k, word in enumerate(f16_minmax3_source_words(triple, index * 12 + 3 * slot)):
+                body += [f"v_mov_b32_e32 v{regs[k]}, {word:#x}", f"s_mov_b32 s{sgprs[k]}, {word:#x}"]
+            for k, op in enumerate(F16_MINMAX3_OPS):
+                dst, form = 32 + 2 * slot + k, (slot + k + index) % 4
+                sources = {0: (f"v{regs[0]}", f"v{regs[1]}", f"v{regs[2]}"),
+                           1: (f"v{regs[0]}", f"v{regs[1]}", f"v{regs[2]}"),
+                           2: (f"s{sgprs[0]}", f"v{regs[1]}", f"s{sgprs[2]}"),
+                           3: (f"v{regs[0]}", f"s{sgprs[1]}", f"v{regs[2]}")}[form]
+                line = f"v_{op}_f16{'_e64' if form == 1 else ''} v{dst}, {sources[0]}, {sources[1]}, {sources[2]}"
+                body.append(line + (" clamp" if kind == "clamp" else ""))
+        for word in range(4):
+            body.append(pack.format(dst=12 + word, src=32 + 2 * word, sel="WORD_0", unused="UNUSED_PAD"))
+            body.append(pack.format(dst=12 + word, src=33 + 2 * word, sel="WORD_1", unused="UNUSED_PRESERVE"))
+    elif kind == "inline":
+        for slot, triple in enumerate(f16_minmax3_triples(kind, index)):
+            tokens = [f16_minmax3_token(bits) for bits in triple]
+            for k, op in enumerate(F16_MINMAX3_OPS):
+                dst, form = 32 + 2 * slot + k, (slot + k) % 2
+                body.append(f"v_{op}_f16{'_e64' if form else ''} v{dst}, {tokens[0]}, {tokens[1]}, {tokens[2]}")
+        for word in range(4):
+            body.append(pack.format(dst=12 + word, src=32 + 2 * word, sel="WORD_0", unused="UNUSED_PAD"))
+            body.append(pack.format(dst=12 + word, src=33 + 2 * word, sel="WORD_1", unused="UNUSED_PRESERVE"))
+    elif kind == "med3":
+        for slot, triple in enumerate(f16_minmax3_triples(kind, index)):
+            regs, sgprs = (18 + 3 * slot, 19 + 3 * slot, 20 + 3 * slot), (60 + 3 * slot, 61 + 3 * slot, 62 + 3 * slot)
+            for k, word in enumerate(f16_minmax3_source_words(triple, index * 12 + 3 * slot)):
+                body += [f"v_mov_b32_e32 v{regs[k]}, {word:#x}", f"s_mov_b32 s{sgprs[k]}, {word:#x}"]
+            form = (slot + index) % 4
+            sources = {0: (f"v{regs[0]}", f"v{regs[1]}", f"v{regs[2]}"),
+                       1: (f"v{regs[0]}", f"v{regs[1]}", f"v{regs[2]}"),
+                       2: (f"s{sgprs[0]}", f"v{regs[1]}", f"s{sgprs[2]}"),
+                       3: (f"v{regs[0]}", f"s{sgprs[1]}", f"v{regs[2]}")}[form]
+            line = (f"v_med3_f16{'_e64' if form == 1 else ''} v{40 + slot}, "
+                    f"{sources[0]}, {sources[1]}, {sources[2]}")
+            body.append(line + (" clamp" if index == 1 else ""))
+        body += [f"v_cvt_f32_f16_e32 v{12 + k}, v{40 + k}" for k in range(4)]
+    elif kind == "chain":
+        words = f16_minmax3_source_words(F16_MINMAX3_CHAINS[index], index * 4)
+        body += [f"v_mov_b32_e32 v{18 + k}, {word:#x}" for k, word in enumerate(words)]
+        body += ["v_min3_f16 v24, v18, v19, v20", "v_max3_f16 v25, v24, v20, v21",
+                 "v_min3_f16 v26, v20, v21, v18", "v_max3_f16 v27, v26, v18, v21 clamp"]
+        body += [f"v_cvt_f32_f16_e32 v{12 + k}, v{24 + k}" for k in range(4)]
+    else:
+        for slot, triple in enumerate(f16_minmax3_triples(kind, index)):
+            regs = (18 + 3 * slot, 19 + 3 * slot, 20 + 3 * slot)
+            body += [f"v_mov_b32_e32 v{regs[k]}, {word:#x}"
+                     for k, word in enumerate(f16_minmax3_source_words(triple, index * 6 + 3 * slot))]
+            body += [f"v_min3_f16 v{24 + 2 * slot}, v{regs[0]}, v{regs[1]}, v{regs[2]}",
+                     f"v_max3_f16 v{25 + 2 * slot}, v{regs[0]}, v{regs[1]}, v{regs[2]}"]
+        body += [line.format(24 + (r + index) % 4) for r, line in enumerate(F16_ROUND_READERS)]
+    return uncompressed_export(body)
+
+
+def f16_minmax3_group_results(kind, index, mutation=None):
+    """The eight results of a main, clamp or inline program (or four for a reader program)."""
+    clamp = kind == "clamp"
+    results = []
+    for slot, triple in enumerate(f16_minmax3_triples(kind, index)):
+        words = f16_minmax3_source_words(triple, index * (12 if kind != "reader" else 6) + 3 * slot)
+        results += [f16_minmax3_reference(op, *words, clamp=clamp, mutation=mutation) for op in F16_MINMAX3_OPS]
+    return results
+
+
+def f16_minmax3_expected(kind, index, mutation=None):
+    """The four exported words of f16_minmax3_program(kind, index)."""
+    if kind in ("main", "clamp", "inline"):
+        results = f16_minmax3_group_results(kind, index, mutation)
+        return tuple(results[2 * w] | results[2 * w + 1] << 16 for w in range(4))
+    if kind == "med3":
+        results = []
+        for slot, triple in enumerate(f16_minmax3_triples(kind, index)):
+            words = f16_minmax3_source_words(triple, index * 12 + 3 * slot)
+            results.append(f16_minmax3_reference("med3", *words, clamp=index == 1, mutation=mutation))
+        return tuple(f16_widen_word(bits) for bits in results)
+    if kind == "reader":
+        results = f16_minmax3_group_results(kind, index, mutation)
+        chosen = [results[(r + index) % 4] for r in range(4)]
+        return (*(f16_widen_word(bits) for bits in chosen[:3]), chosen[3])
+    words = f16_minmax3_source_words(F16_MINMAX3_CHAINS[index], index * 4)
+    first = f16_minmax3_reference("min3", words[0], words[1], words[2], mutation=mutation)
+    second = f16_minmax3_reference("max3", first, words[2], words[3], mutation=mutation)
+    third = f16_minmax3_reference("min3", words[2], words[3], words[0], mutation=mutation)
+    fourth = f16_minmax3_reference("max3", third, words[0], words[3], clamp=True, mutation=mutation)
+    return tuple(f16_widen_word(bits) for bits in (first, second, third, fourth))
+
+
+F16_MINMAX3_PROGRAMS = (("main", 0), ("main", 1), ("clamp", 0), ("inline", 0),
+                        ("med3", 0), ("med3", 1), ("chain", 0), ("chain", 1),
+                        ("reader", 0), ("reader", 1))
+
+
+def f16_minmax3_mutated(mutation, program):
+    """The lowered source of program with one deviation applied to the helpers."""
+    text = translate_f16(program)
+    if mutation == "ops_swapped":
+        low = "uint result = f16_minmax2_bits(f16_minmax2_bits(a, b, false), c, false);"
+        high = "uint result = f16_minmax2_bits(f16_minmax2_bits(a, b, true), c, true);"
+        mutated = text.replace(low, "@@LOW@@").replace(high, low).replace("@@LOW@@", high)
+    elif mutation == "order_signed":
+        old = "    return (is_max ? (ka > kb) : (ka < kb)) ? a : b;"
+        new = ("    return (is_max ? (asint(a << 16) > asint(b << 16)) "
+               ": (asint(a << 16) < asint(b << 16))) ? a : b;")
+        mutated = text.replace(old, new)
+    elif mutation == "order_reversed":
+        old = "    return (is_max ? (ka > kb) : (ka < kb)) ? a : b;"
+        new = "    return (is_max ? (ka < kb) : (ka > kb)) ? a : b;"
+        mutated = text.replace(old, new)
+    elif mutation in ("med3_as_min", "med3_as_max"):
+        fold = "false" if mutation == "med3_as_min" else "true"
+        old = ("    uint lo = f16_minmax2_bits(a, b, false);\n"
+               "    uint hi = f16_minmax2_bits(a, b, true);\n"
+               "    uint result = f16_minmax2_bits(lo, f16_minmax2_bits(hi, c, false), true);")
+        new = f"    uint result = f16_minmax2_bits(f16_minmax2_bits(a, b, {fold}), c, {fold});"
+        mutated = text.replace(old, new)
+    elif mutation == "clamp_removed":
+        mutated = text.replace("    if (!clamp_result) return result;", "    return result;")
+    else:
+        mutated = re.sub(r"uint (hf\d+_\d+) = \((.+)\) & 0xffffu;", r"uint \1 = ((\2) >> 16u) & 0xffffu;", text)
+    assert mutated != text, mutation
+    return mutated
+
+
+def f16_minmax3_detecting_program(mutation):
+    """The first program whose expected words the modelled mutation changes."""
+    for kind, index in F16_MINMAX3_PROGRAMS:
+        if f16_minmax3_expected(kind, index, mutation) != f16_minmax3_expected(kind, index):
+            return kind, index
+    raise AssertionError(f"No program separates {mutation}")
+
+
+def check_f16_minmax3_reference():
+    """The Python side of the draw: pinned rows, the special triples and the translator's own result on every
+    finite encoding of the first source (the other two fixed) and on every triple of a small special set."""
+    assert len(F16_MINMAX3_TRIPLES) == 8 and len(set(F16_MINMAX3_TRIPLES)) == 8
+    assert len(F16_MINMAX3_CLAMP_TRIPLES) == 4 and len(F16_MINMAX3_INLINE_TRIPLES) == 4
+    assert len(F16_MINMAX3_MED3_CLAMP_TRIPLES) == 4
+    for op, triple, expected in (
+            ("min3", (0xbc00, 0x3c00, 0x0000), 0xbc00), ("max3", (0xbc00, 0x3c00, 0x0000), 0x3c00),
+            ("min3", (0xc000, 0xb800, 0xbe00), 0xc000), ("max3", (0xc000, 0xb800, 0xbe00), 0xb800),
+            ("min3", (0x8000, 0x0000, 0x3c00), 0x8000), ("max3", (0x8000, 0x0000, 0x3c00), 0x3c00),
+            ("min3", (0x3e00, 0x3e00, 0x3e00), 0x3e00), ("max3", (0x3c00, 0x3c00, 0x4000), 0x4000),
+            ("min3", (0xbc00, 0x3800, 0x3e00), 0xbc00), ("max3", (0x4400, 0x0000, 0x8001), 0x4400),
+            ("med3", (0xbc00, 0x3c00, 0x0000), 0x0000), ("med3", (0xc000, 0xb800, 0xbe00), 0xbe00),
+            ("med3", (0x8000, 0x0000, 0x3c00), 0x0000), ("med3", (0x0000, 0x8000, 0xbc00), 0x8000),
+            ("med3", (0x3e00, 0x3e00, 0x3e00), 0x3e00), ("med3", (0x3c00, 0x3c00, 0x4000), 0x3c00),
+            ("med3", (0x7bff, 0x3c00, 0x0000), 0x3c00), ("med3", (0xfbff, 0x7bff, 0x0000), 0x0000)):
+        assert f16_minmax3_reference(op, *triple) == expected, (op, triple)
+    assert f16_minmax3_reference("min3", 0xbc00, 0x3800, 0x3e00, clamp=True) == 0x0000
+    assert f16_minmax3_reference("max3", 0xbc00, 0x3800, 0x3e00, clamp=True) == 0x3c00
+    assert f16_minmax3_reference("min3", 0x8000, 0x3c00, 0x4000, clamp=True) == 0x0000
+    assert f16_minmax3_reference("min3", 0x3bff, 0x3c00, 0x3bff, clamp=True) == 0x3bff
+    assert f16_minmax3_reference("max3", 0x3bff, 0x3c00, 0x3bff, clamp=True) == 0x3c00
+    assert f16_minmax3_reference("med3", 0xc000, 0xbc00, 0xbe00, clamp=True) == 0x0000
+    assert f16_minmax3_reference("med3", 0xbc00, 0x3800, 0x3e00, clamp=True) == 0x3800
+    assert f16_minmax3_reference("med3", 0x8000, 0x3c00, 0x4000, clamp=True) == 0x3c00
+    assert f16_minmax3_reference("med3", 0x3bff, 0x3c00, 0x3bff, clamp=True) == 0x3bff
+    for half in range(0x10000):
+        if (half >> 10) & 0x1f == 0x1f:
+            continue
+        for op in F16_MINMAX3_TERNARY_OPS:
+            for clamp in (False, True):
+                ours = f16_minmax3_reference(op, 0xa5c3_0000 | half, 0x1234_bc00, 0x4248_3c00, clamp=clamp)
+                theirs = pixel_aot.f16_minmax3_result(op, half, 0xbc00, 0x3c00, clamp=clamp)
+                assert ours == theirs, (op, hex(half), clamp, hex(ours), hex(theirs))
+    specials = (0x0000, 0x8000, 0x0001, 0x8001, 0x3c00, 0xbc00, 0x7bff, 0xfbff, 0x3bff, 0xbbff,
+                0x0400, 0x8400, 0x3e00, 0xbe00, 0x3800, 0xb800)
+    for a in specials:
+        for b in specials:
+            for c in specials:
+                for op in F16_MINMAX3_TERNARY_OPS:
+                    for clamp in (False, True):
+                        ours = f16_minmax3_reference(op, 0x3555_0000 | a, 0xd1a7_0000 | b, 0x4248_0000 | c,
+                                                     clamp=clamp)
+                        theirs = pixel_aot.f16_minmax3_result(op, a, b, c, clamp=clamp)
+                        assert ours == theirs, (op, hex(a), hex(b), hex(c), clamp)
+    rng = random.Random(839)
+    finite = [bits for bits in range(0x10000) if (bits >> 10) & 0x1f != 0x1f]
+    for _ in range(20_000):
+        a, b, c = (rng.choice(finite) for _ in range(3))
+        for op in F16_MINMAX3_TERNARY_OPS:
+            for clamp in (False, True):
+                assert f16_minmax3_reference(op, a, b, c, clamp=clamp) == pixel_aot.f16_minmax3_result(
+                    op, a, b, c, clamp=clamp), (op, hex(a), hex(b), hex(c), clamp)
+    assert set(pixel_aot.VOP3_F16_TERNARY) == {"min3", "max3", "med3"}
+
+
+def check_f16_minmax3_mutation_coverage():
+    """Every deviation changes an expected word of some program."""
+    for kind, index in F16_MINMAX3_PROGRAMS:
+        assert len(f16_minmax3_expected(kind, index)) == 4, (kind, index)
+    for mutation in F16_MINMAX3_MUTATIONS:
+        f16_minmax3_detecting_program(mutation)
+    assert f16_minmax3_detecting_program("med3_as_min")[0] == "med3"
+    assert f16_minmax3_detecting_program("med3_as_max")[0] == "med3"
+    assert any(f16_minmax3_expected("med3", i, "order_signed") != f16_minmax3_expected("med3", i)
+               for i in (0, 1))
+    # A full reversal of the key order leaves a median unchanged; the min3/max3 programs detect that deviation.
+    assert all(f16_minmax3_expected("med3", i, "order_reversed") == f16_minmax3_expected("med3", i)
+               for i in (0, 1))
+    assert f16_minmax3_reference("min3", 0xbc00, 0x3c00, 0x0000) == 0xbc00
+    assert f16_minmax3_reference("min3", 0xbc00, 0x3c00, 0x0000, mutation="ops_swapped") == 0x3c00
+    assert f16_minmax3_reference("min3", 0x8000, 0x0000, 0xbc00) == 0xbc00
+    assert f16_minmax3_reference("min3", 0x8000, 0x0000, 0xbc00, mutation="order_signed") == 0x8000
+    assert f16_minmax3_reference("max3", 0xbc00, 0x3800, 0x3e00, clamp=True) == 0x3c00
+    assert f16_minmax3_reference("max3", 0xbc00, 0x3800, 0x3e00, clamp=True, mutation="clamp_removed") == 0x3e00
+    assert f16_minmax3_reference("med3", 0xbc00, 0x3800, 0x3e00) == 0x3800
+    assert f16_minmax3_reference("med3", 0xbc00, 0x3800, 0x3e00, mutation="med3_as_min") == 0xbc00
+    assert f16_minmax3_reference("med3", 0xbc00, 0x3800, 0x3e00, mutation="med3_as_max") == 0x3e00
+    assert f16_minmax3_reference("med3", 0xbc00, 0x3e00, 0xc000) == 0xbc00
+    assert f16_minmax3_reference("med3", 0xbc00, 0x3e00, 0xc000, mutation="order_signed") == 0xc000
+
+
+def check_f16_minmax3_controls():
+    """Lowering, spelling, source proof, clamp, mode, modifier and reader refusals of the three ternary ops."""
+    check_f16_minmax3_reference()
+    check_f16_minmax3_mutation_coverage()
+    prefix = ["v_mov_b32_e32 v18, 0x3555bc00", "v_mov_b32_e32 v19, 0xd1a73c00",
+              "v_mov_b32_e32 v20, 0x42480000", "s_mov_b32 s60, 0x35550400", "s_mov_b32 s61, 0xd1a73c00"]
+    helpers = {"min3": "f16_min3_bits(", "max3": "f16_max3_bits(", "med3": "f16_med3_bits("}
+
+    def program(*lines):
+        return uncompressed_export([*prefix, *lines])
+
+    def refuse(line, message, translator=translate_f16):
+        expect_value_error(translator, program(line), message)
+
+    # Lowering and spelling: the bare and _e64 spellings are one VOP3 lowering; clamp selects the clamp in the helper.
+    for op in F16_MINMAX3_TERNARY_OPS:
+        spelled = [translate_f16(program(f"v_{op}_f16{suffix} v24, v18, v19, v20")) for suffix in ("", "_e64")]
+        assert spelled[0] == spelled[1], op
+        body = spelled[0].split("uint4 main", 1)[1]
+        assert helpers[op] + "hf" in body and ", false));" in body, (op, body)
+        clamped = translate_f16(program(f"v_{op}_f16 v24, v18, v19, v20 clamp")).split("uint4 main", 1)[1]
+        assert helpers[op] + "hf" in clamped and ", true));" in clamped, (op, clamped)
+        assert f"uint f16_minmax2_bits(" in spelled[0] and helpers[op][:-1] in spelled[0], op
+        for forbidden in ("f32tof16", "f16tof32", "float16_t", "half ", "0xffff0000u"):
+            assert forbidden not in body, (op, forbidden)
+    # Operand kinds: VGPR, SGPR, every binary16 inline constant, zero and 16-bit literals, in every source position.
+    tokens = [*pixel_aot.INLINE_F16, "0", "0x3555", "0x7bff", "0x8000", "0xfbff"]
+    for op in F16_MINMAX3_TERNARY_OPS:
+        for token in tokens:
+            for position in range(3):
+                sources = ["v18", "v19", "v20"]
+                sources[position] = token
+                translate_f16(program(f"v_{op}_f16 v24, {sources[0]}, {sources[1]}, {sources[2]}"))
+                translate_f16(program(f"v_{op}_f16_e64 v24, {sources[0]}, {sources[1]}, {sources[2]} clamp"))
+        translate_f16(program(f"v_{op}_f16 v24, s60, v19, s61"))
+        translate_f16(program("v_mov_b32_e32 v21, v18", f"v_{op}_f16 v24, v21, v19, v20"))
+        translate_f16(program("s_mov_b32 s61, s60", f"v_{op}_f16 v24, s61, v19, v20"))
+    # A result is one source and stays a proven binary16 value for a later ternary op or a reader.
+    translate_f16(program("v_min3_f16 v24, v18, v19, v20", "v_max3_f16 v25, v24, v19, v20",
+                          "v_min3_f16 v26, v25, 0x3c00, 0", "v_cvt_f32_f16_e32 v12, v26"))
+    translate_f16(program("v_max3_f16 v24, v18, v19, v20 clamp", "v_min3_f16 v25, v24, 1.0, -2.0 clamp"))
+    translate_f16(program("v_med3_f16 v24, v18, v19, v20", "v_med3_f16 v25, v24, v19, v20 clamp",
+                          "v_cvt_f32_f16_e32 v12, v25"))
+    # Entry profile: unknown or an unsupported declaration refuses every spelling.
+    for op in F16_MINMAX3_TERNARY_OPS:
+        for suffix in ("", "_e64"):
+            expect_value_error(lambda p: lower(p, 20, 24, [1, 2, 3, 4], constant_descriptor=64, integer_export=True),
+                               program(f"v_{op}_f16{suffix} v24, v18, v19, v20"),
+                               "binary16 denormal mode unknown at entry")
+    for state in ("flush", "ftz", "", False):
+        expect_value_error(lambda p: lower(p, 20, 24, [1, 2, 3, 4], constant_descriptor=64, integer_export=True,
+                                           half_denorm=state), program("v_min3_f16 v24, v18, v19, v20"),
+                           "Invalid binary16 denormal entry state")
+    # No finite proof: a constant-buffer word, an uninitialized register, a sample and an integer result.
+    for op in F16_MINMAX3_TERNARY_OPS:
+        for lines, token in (([f"v_{op}_f16 v24, s44, v19, v20"], "s44"),
+                             ([f"v_{op}_f16 v24, v18, v30, v20"], "v30"),
+                             ([f"v_{op}_f16_e64 v24, v18, v19, v12"], "v12")):
+            expect_value_error(translate_f16, program(*lines), f"binary16 operand lacks a finite proof: {token}")
+        expect_value_error(translate_f16, program("v_mov_b32_e32 v21, s44", f"v_{op}_f16 v24, v21, v19, v20"),
+                           "binary16 operand lacks a finite proof: v21")
+        expect_value_error(translate_f16, program("v_add_nc_u16 v21, v18, v19", f"v_{op}_f16 v24, v21, v19, v20"),
+                           "binary16 operand lacks a finite proof: v21")
+    # NaN and infinity are refused wherever the proof finds them; the largest finite values and subnormals are not.
+    for op in F16_MINMAX3_TERNARY_OPS:
+        for token in ("0x7c00", "0xfc00", "0x7e00", "0x7c01", "0xffff"):
+            refuse(f"v_{op}_f16 v24, {token}, v19, v20", f"binary16 operand is not finite: {token}")
+            refuse(f"v_{op}_f16 v24, v18, v19, {token}", f"binary16 operand is not finite: {token}")
+        for token in ("0x7bff", "0xfbff", "0x0001", "0x8001", "0x0400", "-2.0", "-0.5", "0"):
+            translate_f16(program(f"v_{op}_f16 v24, {token}, v19, v20"))
+        expect_value_error(translate_f16, program("v_mov_b32_e32 v21, 0x7e00", f"v_{op}_f16 v24, v18, v21, v20"),
+                           "binary16 operand is not finite: v21")
+    # Source modifiers, integer inline constants, floats and other operands.
+    for op in F16_MINMAX3_TERNARY_OPS:
+        for token in ("-v18", "|v18|", "abs(v18)", "neg(v18)", "-|v18|", "-s60", "-3.0"):
+            refuse(f"v_{op}_f16 v24, {token}, v19, v20", f"Unsupported binary16 source modifier {token}")
+        for token in ("1", "64", "-1", "-16", "5"):
+            refuse(f"v_{op}_f16 v24, {token}, v19, v20", f"Unsupported binary16 integer inline constant {token}")
+        for token in ("3.0", "0.25", "vcc_lo", "m0", "exec_lo", "null", "v[18:19]"):
+            refuse(f"v_{op}_f16 v24, {token}, v19, v20", f"Unsupported binary16 operand {token}")
+        refuse(f"v_{op}_f16 v24, 0x10000, v19, v20", "16-bit literal out of range: 0x10000")
+        refuse(f"v_{op}_f16 v256, v18, v19, v20", "Register out of range: v256")
+        refuse(f"v_{op}_f16 v24, v256, v19, v20", "Register out of range: v256")
+        refuse(f"v_{op}_f16 v24, v18, v19, s106", "Register out of range: s106")
+    # Unmodelled encodings and modifiers fall through to the generic refusal.
+    for op in F16_MINMAX3_TERNARY_OPS:
+        for line in (f"v_{op}_f16_e32 v24, v18, v19, v20", f"v_{op}_f16_dpp v24, v18, v19, v20 quad_perm:[0,1,2,3] "
+                     "row_mask:0xf bank_mask:0xf", f"v_{op}_f16_sdwa v24, v18, v19, v20 dst_sel:DWORD "
+                     "dst_unused:UNUSED_PAD src0_sel:WORD_0", f"v_{op}_f16 v24, v18, v19, v20 op_sel:[0,0,0,1]",
+                     f"v_{op}_f16 v24, v18, v19, v20 mul:2", f"v_{op}_f16 v24, v18, v19, v20 div:2",
+                     f"v_{op}_f16 v24, v18, v19, v20 clamp op_sel:[0,0,0,1]",
+                     f"v_{op}_f16 v24, v18, v19", f"v_{op}_f16 v24, v18, v19, v20, v21", f"v_{op}_f16 v24"):
+            refuse(line, "Unsupported instruction")
+    # Scheduling around the load and the samples: a pending SGPR, an outstanding sample, a non-entry mask.
+    def float_f16(instructions):
+        return lower(instructions, 20, 24, [1, 2, 3, 4], constant_descriptor=64,
+                     half_denorm=pixel_aot.HALF_DENORM_PRESERVE)
+
+    base = with_constants([])
+    load = next(i for i, line in enumerate(base) if line.startswith("s_buffer_load_dwordx4"))
+    sample = next(i for i, line in enumerate(base) if line.startswith("image_sample"))
+    expect_value_error(float_f16, base[:load + 1] + ["v_min3_f16 v24, s44, v19, v20"] + base[load + 1:],
+                       "Constant read before load completion")
+    expect_value_error(float_f16, base[:sample + 1] + ["v_max3_f16 v12, 1.0, 2.0, 4.0"] + base[sample + 1:],
+                       "Write overlaps an outstanding sample")
+    expect_value_error(float_f16, base[:sample + 1] + ["v_min3_f16 v24, v12, 1.0, 2.0"] + base[sample + 1:],
+                       "Sample used before vmcnt wait")
+    float_f16(base[:sample + 1] + ["v_max3_f16 v20, 1.0, 2.0, 4.0"] + base[sample + 1:])
+    masked = base.index("s_wqm_b64 exec, exec") + 1
+    expect_value_error(float_f16, base[:masked] + ["v_min3_f16 v24, 1.0, 2.0, 4.0"] + base[masked:],
+                       "Invalid binary16 ternary operation")
+    # Mode: every spelling is refused under round toward zero, a restored mode lowers like no write at all.
+    for op in F16_MINMAX3_TERNARY_OPS:
+        for spelling in (f"v_{op}_f16", f"v_{op}_f16_e64"):
+            line = f"{spelling} v24, v18, v19, v20"
+            expect_value_error(translate_f16, uncompressed_export([HALF_RTZ, *prefix, line]),
+                               f"under round toward zero: {spelling}")
+            assert translate_f16(uncompressed_export([HALF_RTZ, HALF_RNE, *prefix, line])) == translate_f16(
+                uncompressed_export(["s_nop 0", "s_nop 0", *prefix, line]))
+    # Readers. The audited ones read a ternary result; every other reader of the tag refuses it.
+    produced = [*prefix, "v_min3_f16 v24, v18, v19, v20", "v_max3_f16 v25, v18, v19, v20 clamp",
+                "v_med3_f16 v26, v18, v19, v20 clamp"]
+    for register in (24, 25, 26):
+        for line in (f"v_cvt_f32_f16_e32 v12, v{register}", f"v_cvt_f32_f16_e64 v12, v{register}",
+                     f"v_cvt_f32_f16_sdwa v12, v{register} dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:WORD_0",
+                     f"v_mov_b32_sdwa v12, v{register} dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:WORD_0"):
+            translate_f16(program(*produced, line))
+        sdwa = "dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:"
+        for line, message in ((f"v_cvt_f32_f16_sdwa v12, v{register} {sdwa}WORD_1",
+                               "Reads the undefined high half of a 16-bit result"),
+                              (f"v_mov_b32_e32 v12, v{register}", "Expected a numeric register"),
+                              (f"v_add_nc_u16 v12, v{register}, v18", "Expected a numeric register")):
+            expect_value_error(translate_f16, program(*produced, line), message)
 
 # Integer to binary16 (issue #839): v_cvt_f16_i16 and v_cvt_f16_u16, e32 and e64 (LLVM 15.0.7 VOP1Instructions.td L432-433:
 # sint_to_fp and uint_to_fp, round to nearest even). The source is the low 16 bits through the audited low-16 integer
@@ -18029,10 +20924,8 @@ def check_f16_cvt_int_controls():
     for line in ("v_cvt_f16_i16_e64 v24, v18 clamp", "v_cvt_f16_u16_e64 v24, v18 clamp", "v_cvt_f16_i16_e64 v24, v18 mul:2",
                  "v_cvt_f16_u16_e64 v24, v18 div:2", "v_cvt_f16_i16_e64 v24, v18 op_sel:[0,1]",
                  "v_cvt_f16_i16_e64 v24, -v18 clamp", "v_cvt_f16_i16_e32 v24, v18 clamp", "v_cvt_f16_u16_e32 v24, 1 clamp",
-                 "v_rcp_f16_sdwa v24, v18 dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:WORD_0",
-                 "v_rsq_f16_sdwa v24, v18 dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:WORD_0",
                  "v_cvt_f16_i16 v24, v18, v19", "v_cvt_f16_i16 v24",
-                 "v_rcp_f16_e32 v24, v18", "v_rsq_f16_e64 v24, v18", "v_cvt_f16_i32 v24, v18",
+                 "v_cvt_f16_f16_e32 v24, v18", "v_cvt_f16_f16_e64 v24, v18", "v_cvt_f16_i32 v24, v18",
                  "v_cvt_f16_f16_e32 v24, v18"):
         refuse(line, "Unsupported instruction")
 
@@ -18392,10 +21285,8 @@ def check_f16_to_int_controls():
     for line in ("v_cvt_i16_f16_e64 v24, v18 clamp", "v_cvt_u16_f16_e64 v24, v18 clamp", "v_cvt_i16_f16_e64 v24, v18 mul:2",
                  "v_cvt_u16_f16_e64 v24, v18 div:2", "v_cvt_i16_f16_e64 v24, v18 mul:4", "v_cvt_i16_f16_e64 v24, v18 op_sel:[0,1]",
                  "v_cvt_i16_f16_e64 v24, -v18 clamp", "v_cvt_i16_f16_e32 v24, v18 clamp", "v_cvt_u16_f16_e32 v24, 1.0 clamp",
-                 "v_rcp_f16_sdwa v24, v18 dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:WORD_0",
-                 "v_rsq_f16_sdwa v24, v18 dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:WORD_0",
                  "v_cvt_i16_f16 v24, v18, v19", "v_cvt_u16_f16 v24",
-                 "v_rcp_f16_e32 v24, v18", "v_rsq_f16_e64 v24, v18", "v_cvt_i32_f16 v24, v18"):
+                 "v_cvt_f16_f16_e32 v24, v18", "v_cvt_f16_f16_e64 v24, v18", "v_cvt_i32_f16 v24, v18"):
         refuse(line, "Unsupported instruction")
     # Entry profile: unknown or an unsupported declaration refuses every spelling of both kinds.
     for kind in ("i16", "u16"):
@@ -19300,9 +22191,9 @@ def _check_controls_inline(directory):
     for expected in ("= ceil(alu", "= round(alu", "= round(params[1].x);", "= ceil((-params[1].y));"):
         assert expected in source, expected
     # Neighbouring forms: other widths, output modifiers, a second source and the IEEE-flag reciprocal.
-    for old, new in (("v_ceil_f32_e32 v12, v18", "v_rcp_f16_e32 v12, v18"),
+    for old, new in (("v_ceil_f32_e32 v12, v18", "v_cvt_f16_f16_e32 v12, v18"),
                      ("v_ceil_f32_e32 v12, v18", "v_ceil_f64_e32 v[12:13], v[18:19]"),
-                     ("v_rndne_f32_e32 v13, v19", "v_rcp_f16_e32 v13, v19"),
+                     ("v_rndne_f32_e32 v13, v19", "v_cvt_f16_f16_e32 v13, v19"),
                      ("v_rndne_f32_e32 v13, v19", "v_rndne_f32_e32 v13, v19, v18"),
                      ("v_rndne_f32_e64 v14, s45", "v_rndne_f32_e64 v14, s45 mul:2"),
                      ("v_ceil_f32_e64 v15, -s46", "v_ceil_f32_e64 v15, -s46 div:2"),
@@ -20490,10 +23381,12 @@ _CONTROL_SUBCHECKS = (
     "check_dpp_cvt_refusals",
     "check_dpp_f16_contract_controls",
     "check_sdwa_f16_controls",
+    "check_f16_sdwa_unary_controls",
     "check_sdwa_int_extra_controls",
     "check_f16_exact_extra_controls",
     "check_f16_cvt_norm_controls",
     "check_sdwa_cvt_controls",
+    "check_interp_mov_lowering",
     "check_smem_pointer_controls",
     "check_masked_controls",
     "check_masked_mov_close_controls",
@@ -20520,6 +23413,7 @@ _CONTROL_SUBCHECKS = (
     "check_mode_register_controls",
     "check_sopk_hwreg_controls",
     "check_sopp_round_mode_controls",
+    "check_sopp_terminals_controls",
     "check_constant_descriptor_bounds",
     "check_scalar_constant_reads",
     "check_three_constant_buffers",
@@ -20538,9 +23432,14 @@ _CONTROL_SUBCHECKS = (
     "check_cvt_f64_f32_lowering",
     "check_cvt_int_f64_lowering",
     "check_cvt_f32_f64_lowering",
+    "check_f64_minmax_ldexp_controls",
+    "check_f64_round_controls",
+    "check_f64_arith_controls",
+    "check_f64_fma_controls",
     "check_sdwa_integer_lowering",
     "check_sdwa_int_compare_lowering",
     "check_sdwa_cmp_controls",
+    "check_cmpx_sdwa_controls",
     "check_pack_int16_lowering",
     "check_sat_pack_u8_lowering",
     "check_pack_b32_lowering",
@@ -20558,6 +23457,11 @@ _CONTROL_SUBCHECKS = (
     "check_int16_ternary_controls",
     "check_f16_arith_controls",
     "check_f16_round_controls",
+    "check_f16_rcp_sqrt_controls",
+    "check_f16_dpp_unary_controls",
+    "check_f16_rsq_exp_controls",
+    "check_f16_log_trig_controls",
+    "check_f16_minmax3_controls",
     "check_f16_fmac_ldexp_controls",
     "check_f16_cvt_int_controls",
     "check_f16_to_int_controls",
@@ -20566,6 +23470,11 @@ _CONTROL_SUBCHECKS = (
 _PRIORITY_SUBCHECKS = (
     "check_s_version",
     "check_f16_round_controls",
+    "check_f16_rcp_sqrt_controls",
+    "check_f16_dpp_unary_controls",
+    "check_f16_rsq_exp_controls",
+    "check_f16_log_trig_controls",
+    "check_f16_minmax3_controls",
     "check_f16_fmac_ldexp_controls",
     "check_f16_cvt_int_controls",
     "check_f16_to_int_controls",
@@ -21038,6 +23947,7 @@ def check_binary(directory, assembler, objcopy, library):
     check_f16_cvt_int16_binary(directory, assembler, objcopy, library)
     check_f16_to_int16_binary(directory, assembler, objcopy, library)
     check_sopk_hwreg_binary(directory, assembler, objcopy, library)
+    check_sopp_terminals_binary(directory, assembler, objcopy, library)
     fixtures = [(assembly(False), translate), (assembly(True), translate), (curve(), translate), (shaping(), translate), (select(), translate), (absolute_value(), translate),
                 (rounding(), translate), (arithmetic(), translate), (with_scalar_constant_reads(), translate), (with_scalar_pair_reads(), translate),
                 (with_three_constant_buffers(), translate_three_buffers), (smem_pointer_loads(), translate_smem_pointers),
@@ -21102,12 +24012,14 @@ def check_binary(directory, assembler, objcopy, library):
     fixtures.extend((predicate_group(first, sdwa=True), translate) for first in range(0, 16, 4))
     fixtures.append((uncompressed_export(sdwa_cmp_body()), translate_int))
     fixtures.append((uncompressed_export(sdwa_cmp_destination_body()), translate_int))
+    fixtures.append((uncompressed_export(cmpx_sdwa_body()), translate))
     fixtures.extend((cvt_int_fixture(encoding), translate) for encoding in ("e32", "e64"))
     fixtures.append((cvt_int_literals(), translate))
     fixtures.append((with_constants(CUBE_BODY), translate))
     fixtures.append((with_constants(MAD_BODY), translate))
     fixtures.extend((dual_program(case), translate_dual) for case in DUAL_CASES)
     fixtures.append((with_constants(MOVK_BODY), translate))
+    fixtures.append((interp_mov_program(), translate_flat))
     fixtures.append((with_constants(HALF_BODY), translate))
     fixtures.append((with_constants(VOP3P_BODY), translate))
     fixtures.extend((pk_fmac_program(kind), translate_f16) for kind in PK_FMAC_PROGRAMS)
@@ -21143,6 +24055,7 @@ def check_binary(directory, assembler, objcopy, library):
     fixtures.append((uncompressed_export(DPP_F16_CVT_WORDS), translate_f16))
     fixtures.extend((uncompressed_export(body), translate_f16) for body in DPP_F16_ARITH_ROUND_PROGRAMS.values())
     fixtures.extend((uncompressed_export(body), translate_f16) for body in DPP_F16_CVT_FMAC_LDEXP_PROGRAMS.values())
+    fixtures.extend((uncompressed_export(body), translate_f16) for body in DPP_F16_UNARY_PROGRAMS.values())
     fixtures.append((uncompressed_export(DPP_F16_CVT_I16_LANES), translate_f16))
     fixtures.extend((uncompressed_export(body), translate_f16) for body in SDWA_F16_PROGRAMS.values())
     fixtures.append((uncompressed_export(SDWA_F16_CVT_F32_BODY), translate_f16))
@@ -21182,6 +24095,7 @@ def check_binary(directory, assembler, objcopy, library):
     fixtures.extend((uncompressed_export(nc_integer_group(group)), translate_int) for group in (1, 2, 3))
     fixtures.append((title_program(), translate_title))
     fixtures.append((uncompressed_export(TITLE_X2_BODY), translate_title))
+    fixtures.extend((title_x3_program(segment), translate_title) for segment in TITLE_X3_LOADS)
     fixtures.extend((uncompressed_export(body), translate_title) for body in TITLE_X4_BODIES.values())
     fixtures.append((uncompressed_export(CVT_FLOAT_E64_PLAIN_BODY), translate_int))
     fixtures.append((uncompressed_export(CVT_FLOAT_E64_U32_MOD_BODY), translate_int))
@@ -22360,6 +25274,1300 @@ def check_cvt_f32_f64_draws(directory, compiler, renderer, backend):
     return 0
 
 
+# binary64 minimum, maximum and ldexp (issue #3518 follow-up). The direct compute path lowers v_min_f64,
+# v_max_f64 and v_ldexp_f64 on 32-bit words; the pixel path reuses the same rules and the existing
+# word-provenance helpers, with no HLSL double. min/max order the sign-magnitude words, ignore a NaN in
+# favour of a number, quiet the first of two NaNs, and keep -0 below +0. ldexp takes a statically proven
+# signed exponent in [-4096, 4096], normalizes a subnormal S0, rounds underflow to nearest even, and
+# overflows to infinity.
+F64_POS_ZERO = 0x0000000000000000
+F64_NEG_ZERO = 0x8000000000000000
+F64_ONE = 0x3FF0000000000000
+F64_TWO = 0x4000000000000000
+F64_NEG_ONE = 0xBFF0000000000000
+F64_QNAN = 0x7FF8000000001234
+F64_SNAN = 0x7FF4000000000001
+F64_INF = 0x7FF0000000000000
+F64_NEG_INF = 0xFFF0000000000000
+F64_MAX = 0x7FEFFFFFFFFFFFFF
+F64_MIN_SUBNORMAL = 0x0000000000000001
+F64_MAX_SUBNORMAL = 0x000FFFFFFFFFFFFF
+F64_MINMAX_ROWS = (
+    (F64_ONE, F64_TWO),
+    (F64_NEG_ONE, F64_TWO),
+    (F64_NEG_ZERO, F64_POS_ZERO),
+    (F64_POS_ZERO, F64_NEG_ZERO),
+    (0x3FF0000000000001, F64_ONE),
+    (F64_MIN_SUBNORMAL, 0x8000000000000005),
+    (F64_INF, F64_NEG_INF),
+    (F64_QNAN, F64_NEG_ONE),
+    (F64_NEG_ONE, F64_SNAN),
+    (F64_SNAN, F64_QNAN),
+    (F64_MAX, F64_MAX),
+)
+F64_LDEXP_DELTAS = (3, 1, -1, 1074, -1074, -1075, 4096, -4096)
+F64_LDEXP_ROWS = (
+    (F64_ONE, 3),
+    (F64_MIN_SUBNORMAL, 1074),
+    (F64_MAX_SUBNORMAL, 1),
+    (0x3FF8000000000000, -1074),
+    (0x3FF0000000000001, -1075),
+    (F64_MAX, 4096),
+    (F64_MAX, -4096),
+    (F64_NEG_ONE, -1),
+    (F64_NEG_ZERO, 3),
+    (F64_INF, 4096),
+    (F64_SNAN, 3),
+)
+
+
+def f64_words(bits):
+    return bits & 0xFFFFFFFF, (bits >> 32) & 0xFFFFFFFF
+
+
+def f64_bits(low, high):
+    return (low & 0xFFFFFFFF) | ((high & 0xFFFFFFFF) << 32)
+
+
+def f64_is_nan(low, high):
+    magnitude = high & 0x7FFFFFFF
+    return magnitude > 0x7FF00000 or (magnitude == 0x7FF00000 and low != 0)
+
+
+def f64_order_key(low, high):
+    if high & 0x80000000:
+        return (~low) & 0xFFFFFFFF, (~high) & 0xFFFFFFFF
+    return low, high | 0x80000000
+
+
+def f64_minmax_ref(a, b, want_max):
+    """The direct compute path's min/max on two 64-bit patterns, including its NaN and signed-zero rules."""
+    al, ah = f64_words(a)
+    bl, bh = f64_words(b)
+    ka = f64_order_key(al, ah)
+    kb = f64_order_key(bl, bh)
+    below = ka[1] < kb[1] or (ka[1] == kb[1] and ka[0] < kb[0])
+    take_a = (not below) if want_max else below
+    a_nan = f64_is_nan(al, ah)
+    b_nan = f64_is_nan(bl, bh)
+    take_a = b_nan or (take_a and not a_nan)
+    low, high = (al, ah) if take_a else (bl, bh)
+    if a_nan and b_nan:
+        high = ah | 0x00080000
+    return f64_bits(low, high)
+
+
+def f64_ldexp_ref(bits, delta):
+    """S0 * 2^delta rounded once to binary64, with zero, infinity and NaN unchanged."""
+    sign = bits & (1 << 63)
+    if ((bits >> 52) & 0x7FF) == 0x7FF or (bits & ((1 << 63) - 1)) == 0:
+        return bits
+    value = struct.unpack("<d", struct.pack("<Q", bits))[0]
+    try:
+        result = math.ldexp(value, delta)
+    except OverflowError:
+        result = math.copysign(math.inf, value)
+    return struct.unpack("<Q", struct.pack("<d", result))[0]
+
+
+def f64_minmax_program():
+    return uncompressed_export([
+        "v_mov_b32_e32 v16, s44", "v_mov_b32_e32 v17, s45",
+        "v_mov_b32_e32 v18, s46", "v_mov_b32_e32 v19, s47",
+        "v_min_f64 v[20:21], v[16:17], v[18:19]",
+        "v_max_f64 v[22:23], v[16:17], v[18:19]",
+        "v_mov_b32_e32 v12, v20", "v_mov_b32_e32 v13, v21",
+        "v_mov_b32_e32 v14, v22", "v_mov_b32_e32 v15, v23",
+    ])
+
+
+def f64_ldexp_program(delta):
+    return uncompressed_export([
+        "v_mov_b32_e32 v16, s44", "v_mov_b32_e32 v17, s45",
+        f"v_mov_b32_e32 v24, {delta & 0xFFFFFFFF:#x}",
+        "v_ldexp_f64 v[12:13], v[16:17], v24",
+        "v_ldexp_f64 v[14:15], -|v[16:17]|, v24",
+    ])
+
+
+def f64_minmax_expected(a, b):
+    return (*f64_words(f64_minmax_ref(a, b, False)), *f64_words(f64_minmax_ref(a, b, True)))
+
+
+def f64_ldexp_expected(bits, delta):
+    return (*f64_words(f64_ldexp_ref(bits, delta)), *f64_words(f64_ldexp_ref(bits | (1 << 63), delta)))
+
+
+def check_f64_minmax_ldexp_controls():
+    """Translation controls for v_min_f64, v_max_f64 and v_ldexp_f64, including their refusals."""
+    minmax = translate_f64(f64_minmax_program())
+    assert "uint2 minmax64(" in minmax and "bool nan64(" in minmax, minmax
+    assert ("minmax64(uint2(asuint(alu20), asuint(alu21)), uint2(asuint(alu22), asuint(alu23)), false)"
+            in minmax), minmax
+    assert ("minmax64(uint2(asuint(alu20), asuint(alu21)), uint2(asuint(alu22), asuint(alu23)), true)"
+            in minmax), minmax
+    assert "double" not in minmax and " i64 " not in minmax, minmax
+    ldexp = translate_f64(f64_ldexp_program(3))
+    assert "uint2 ldexp64(" in ldexp, ldexp
+    assert "ldexp64(uint2(asuint(alu20), asuint(alu21)), 3)" in ldexp, ldexp
+    assert ("ldexp64(uint2(asuint(alu20), ((asuint(alu21) & 0x7fffffffu) ^ 0x80000000u)), 3)"
+            in ldexp), ldexp
+    assert "double" not in ldexp and " i64 " not in ldexp, ldexp
+    # A literal and an SGPR exponent take the same static path.
+    for line in ("v_ldexp_f64 v[20:21], v[16:17], 3",
+                 "v_ldexp_f64 v[20:21], v[16:17], 0xfffffffe"):
+        base = f64_ldexp_program(3)
+        index = next(i for i, text in enumerate(base) if text.startswith("v_ldexp_f64 v[12:13]"))
+        base[index] = line
+        translate_f64(base)
+    base = f64_ldexp_program(3)
+    index = next(i for i, text in enumerate(base) if text.startswith("v_ldexp_f64 v[12:13]"))
+    base[index:index + 1] = ["s_mov_b32 s60, 0xfffffffe", "v_ldexp_f64 v[20:21], v[16:17], s60"]
+    translate_f64(base)
+
+    # The reference has the rules the task names: signed zeros, equal high words, a NaN against a number,
+    # two NaNs quieted, subnormal and overflow ldexp results.
+    assert f64_minmax_ref(F64_NEG_ZERO, F64_POS_ZERO, False) == F64_NEG_ZERO
+    assert f64_minmax_ref(F64_NEG_ZERO, F64_POS_ZERO, True) == F64_POS_ZERO
+    assert f64_minmax_ref(0x3FF0000000000001, F64_ONE, False) == F64_ONE
+    assert f64_minmax_ref(0x3FF0000000000001, F64_ONE, True) == 0x3FF0000000000001
+    assert f64_minmax_ref(F64_QNAN, F64_NEG_ONE, False) == F64_NEG_ONE
+    assert f64_minmax_ref(F64_SNAN, F64_QNAN, False) == (F64_SNAN | 0x0008000000000000)
+    assert f64_ldexp_ref(F64_MIN_SUBNORMAL, 1074) == F64_ONE
+    assert f64_ldexp_ref(F64_ONE, -1075) == 0
+    assert f64_ldexp_ref(F64_MAX, 4096) == F64_INF
+    assert f64_ldexp_ref(F64_MIN_SUBNORMAL, 1) == 2
+    assert any(f64_minmax_expected(a, b) !=
+               (*f64_words(f64_minmax_ref(a, b, True)), *f64_words(f64_minmax_ref(a, b, False)))
+               for a, b in F64_MINMAX_ROWS)
+    assert any(f64_ldexp_expected(bits, delta) != f64_ldexp_expected(bits, delta + 1)
+               for bits, delta in F64_LDEXP_ROWS)
+
+    def minmax_with(line, base=None):
+        program = f64_minmax_program() if base is None else list(base)
+        index = next(i for i, text in enumerate(program) if text.startswith("v_min_f64 v[20:21]"))
+        program[index] = line
+        return program
+
+    def ldexp_with(line):
+        program = f64_ldexp_program(3)
+        index = next(i for i, text in enumerate(program) if text.startswith("v_ldexp_f64 v[12:13]"))
+        program[index] = line
+        return program
+
+    for line, message in (
+        ("v_min_f64 v[20:21], 1.0, v[18:19]", "v_min_f64 requires 64-bit register pair sources"),
+        ("v_min_f64 v[20:21], v[16:17], v[18:19] clamp", "unsupported v_min_f64 stage or operand modifiers"),
+        ("v_max_f64 v[20:21], v[16:17], v[18:19] mul:2", "unsupported v_max_f64 stage or operand modifiers"),
+        ("v_min_f64 v[20:21], v[16:17], v[18:19] op_sel:[1,0]",
+         "unsupported v_min_f64 stage or operand modifiers"),
+        ("v_min_f64 v[20:22], v[16:17], v[18:19]", "v_min_f64 requires a 64-bit VGPR destination pair"),
+        ("v_min_f64 v[21:20], v[16:17], v[18:19]", "v_min_f64 requires a 64-bit VGPR destination pair"),
+        ("v_min_f64 v[255:256], v[16:17], v[18:19]", "v_min_f64 requires a 64-bit VGPR destination pair"),
+        ("v_min_f64 v[20:21], v16, v[18:19]", "v_min_f64 requires 64-bit register pair sources"),
+        ("v_min_f64 v[20:21], v[16:18], v[18:19]", "v_min_f64 requires 64-bit register pair sources"),
+        ("v_ldexp_f64 v[20:21], v[16:17], v24 clamp", "unsupported v_ldexp_f64 stage or operand modifiers"),
+        ("v_ldexp_f64 v[20:21], v[16:17], -v24", "Unsupported v_ldexp_f64 exponent -v24"),
+        ("v_ldexp_f64 v[20:21], 1.0, v24", "v_ldexp_f64 requires 64-bit register pair sources"),
+        ("v_ldexp_f64 v[20:21], v[16:17], 4097", "v_ldexp_f64 exponent out of range: 4097"),
+        ("v_ldexp_f64 v[20:21], v[16:17], -4097", "v_ldexp_f64 exponent out of range: -4097"),
+        ("v_ldexp_f64 v[20:21], v[16:17], 0x10000000", "v_ldexp_f64 exponent out of range: 0x10000000"),
+        ("v_ldexp_f64 v[20:21], v[16:17], v25", "Unproven v_ldexp_f64 exponent source: v25"),
+        ("v_ldexp_f64 v[20:21], v[16:17], s46", "Unproven v_ldexp_f64 exponent source: s46"),
+        ("v_ldexp_f64 v[20:21], v[16:17], 1.0", "Unsupported v_ldexp_f64 exponent 1.0"),
+        ("v_ldexp_f64 v[20:22], v[16:17], v24", "v_ldexp_f64 requires a 64-bit VGPR destination pair"),
+    ):
+        expect_value_error(translate_f64, minmax_with(line) if line.startswith(("v_min", "v_max")) else ldexp_with(line),
+                           message)
+    expect_value_error(translate_int, f64_minmax_program(), "binary64 denormal mode unknown at entry")
+    expect_value_error(translate_int, f64_ldexp_program(3), "binary64 denormal mode unknown at entry")
+    sample = assembly(False)
+    wait = sample.index("s_waitcnt vmcnt(0)")
+    expect_value_error(translate_f64, sample[:wait] + ["v_min_f64 v[12:13], v[12:13], v[12:13]"] + sample[wait:],
+                       "Invalid v_min_f64 operation")
+
+
+def check_f64_minmax_ldexp_draw(directory, compiler, renderer, backend):
+    """Draw v_min_f64, v_max_f64 and v_ldexp_f64 through the integer readback target, bit for bit.
+
+    The min/max program reads A and B from constants and exports min(A, B) and max(A, B); its rows cover finite
+    values, both signed zeros, equal high words ordered by the low word, subnormals, infinities and NaNs
+    (including the first of two NaNs quieted). Each ldexp program bakes one exponent and exports S0 * 2^e and
+    -|S0| * 2^e; its rows cover normalization, underflow rounding, signed zeros, infinities, NaNs and overflow
+    to infinity. Four mutations must each report a mismatch: min and max exchanged, the sign order inverted,
+    a NaN preferred over a number, and the ldexp exponent one too high.
+    """
+    source = directory / "f64_minmax_ldexp.hlsl"
+    shader = directory / "f64_minmax_ldexp.cso"
+
+    def add_minmax_case(cases, a, b, status):
+        constants = bytearray(256)
+        struct.pack_into("<4I", constants, 12, *f64_words(a), *f64_words(b))
+        path = directory / f"f64-minmax-{len(cases)}.case"
+        write_case(path, bytes(constants), tuple(as_float(word) for word in f64_minmax_expected(a, b)),
+                   integer_rt=True)
+        cases.append((path, status))
+
+    def add_ldexp_case(cases, bits, delta, status, tag):
+        constants = bytearray(256)
+        struct.pack_into("<2I", constants, 12, *f64_words(bits))
+        path = directory / f"f64-ldexp-{tag}-{len(cases)}.case"
+        write_case(path, bytes(constants), tuple(as_float(word) for word in f64_ldexp_expected(bits, delta)),
+                   integer_rt=True)
+        cases.append((path, status))
+
+    def write_ldexp_case(path, bits, delta):
+        constants = bytearray(256)
+        struct.pack_into("<2I", constants, 12, *f64_words(bits))
+        write_case(path, bytes(constants), tuple(as_float(word) for word in f64_ldexp_expected(bits, delta)),
+                   integer_rt=True)
+
+    def build(text):
+        source.write_text(text, encoding="ascii")
+        compile_shader(compiler, source, shader)
+
+    minmax_hlsl = translate_f64(f64_minmax_program())
+    build(minmax_hlsl)
+    cases = []
+    for a, b in F64_MINMAX_ROWS:
+        add_minmax_case(cases, a, b, "pass")
+    try:
+        run_pixel_batch(renderer, backend, shader, cases)
+    except subprocess.CalledProcessError as error:
+        if error.returncode == 77:
+            return 77
+        raise
+
+    for delta in F64_LDEXP_DELTAS:
+        build(translate_f64(f64_ldexp_program(delta)))
+        cases = []
+        for bits, row_delta in F64_LDEXP_ROWS:
+            if row_delta == delta:
+                add_ldexp_case(cases, bits, delta, "pass", str(delta))
+        if not cases:
+            add_ldexp_case(cases, F64_ONE, delta, "pass", str(delta))
+        try:
+            run_pixel_batch(renderer, backend, shader, cases)
+        except subprocess.CalledProcessError as error:
+            if error.returncode == 77:
+                return 77
+            raise
+
+    def mismatch(label, text, prepare):
+        build(text)
+        path = directory / f"f64-mutant-{label}.case"
+        prepare(path)
+        statuses, _ = run_pixel_batch_statuses(renderer, backend, shader, [path])
+        if "mismatch" not in statuses:
+            raise AssertionError(f"Mutating {label} escaped detection")
+
+    swapped = minmax_hlsl.replace(", false);", ", @SWAP@);").replace(", true);", ", false);")
+    swapped = swapped.replace(", @SWAP@);", ", true);")
+    assert swapped != minmax_hlsl
+
+    def minmax_prepare(a, b):
+        def write(path):
+            constants = bytearray(256)
+            struct.pack_into("<4I", constants, 12, *f64_words(a), *f64_words(b))
+            write_case(path, bytes(constants), tuple(as_float(word) for word in f64_minmax_expected(a, b)),
+                       integer_rt=True)
+        return write
+
+    mismatch("minmax-swapped", swapped, minmax_prepare(F64_ONE, F64_TWO))
+    inverted = minmax_hlsl.replace("bool negative = (hi & 0x80000000u) != 0u;",
+                                   "bool negative = (hi & 0x80000000u) == 0u;")
+    assert inverted != minmax_hlsl
+    mismatch("sign-order", inverted, minmax_prepare(F64_ONE, F64_TWO))
+    preferred = minmax_hlsl.replace("take_a = b_nan || (take_a && !a_nan);",
+                                    "take_a = a_nan || (take_a && !b_nan);")
+    assert preferred != minmax_hlsl
+    mismatch("nan-preferred", preferred, minmax_prepare(F64_QNAN, F64_ONE))
+    ldexp_hlsl = translate_f64(f64_ldexp_program(3))
+    scaled = ldexp_hlsl.replace("), 3);", "), 4);", 1)
+    assert scaled != ldexp_hlsl
+    mismatch("ldexp-exponent", scaled, lambda path: write_ldexp_case(path, F64_ONE, 3))
+
+
+# binary64 rounding and fraction (issue #3641 follow-up). The direct compute path lowers the binary16 and
+# binary32 forms and the f64 min/max/ldexp pair forms; the pixel path now lowers the five VOP1 operations on
+# the raw words of a binary64 pair, in both the e32 and e64 spellings, with no HLSL binary64 type. ceil,
+# floor, trunc and rndne round to an integral value with ties to even; fract is x - floor(x), kept strictly
+# below 1 for a tiny negative input, as fract32 and the binary16 direct path do. Signed zeros keep their sign
+# through the four rounding forms, an infinity or NaN passes through them, and fract quiets a NaN and turns
+# an infinity into the canonical quiet NaN.
+F64_ROUND_OPS = ("ceil", "floor", "trunc", "rndne", "fract")
+F64_ROUND_MODES = {"trunc": 0, "floor": 1, "ceil": 2, "rndne": 3}
+
+
+def f64_round_bits(value):
+    return struct.unpack("<Q", struct.pack("<d", value))[0]
+
+
+def f64_round_words(bits):
+    return bits & 0xFFFFFFFF, (bits >> 32) & 0xFFFFFFFF
+
+
+F64_ROUND_ROWS = (
+    0x0000000000000000, 0x8000000000000000,                                   # +0 and -0
+    f64_round_bits(1.0), f64_round_bits(-1.0),                                # integral values
+    f64_round_bits(2.0), f64_round_bits(-3.0),
+    f64_round_bits(0.25), f64_round_bits(-0.25),                              # positive and negative fractions
+    f64_round_bits(0.75), f64_round_bits(-0.75),
+    f64_round_bits(1.25), f64_round_bits(-1.25),
+    f64_round_bits(3.75), f64_round_bits(-3.75),
+    f64_round_bits(0.1), f64_round_bits(-0.1),
+    f64_round_bits(0.5), f64_round_bits(-0.5),                                # exact rndne ties
+    f64_round_bits(1.5), f64_round_bits(-1.5),
+    f64_round_bits(2.5), f64_round_bits(-2.5),
+    f64_round_bits(2 ** 51 + 0.5), f64_round_bits(-(2 ** 51 + 0.5)),         # ties at a binary64 ulp of 0.5
+    f64_round_bits(2 ** 51 + 1.5), f64_round_bits(-(2 ** 51 + 1.5)),
+    f64_round_bits(2 ** 51 + 2.5), f64_round_bits(-(2 ** 51 + 2.5)),
+    f64_round_bits(2 ** 52), f64_round_bits(-(2 ** 52)),                      # above 2^52: already integral
+    f64_round_bits(2 ** 52 - 1), f64_round_bits(-(2 ** 52 - 1)),
+    f64_round_bits(2 ** 52 + 1), f64_round_bits(-(2 ** 52 + 1)),
+    f64_round_bits(2 ** 53), f64_round_bits(-(2 ** 53)),
+    0x7FEFFFFFFFFFFFFF, 0xFFEFFFFFFFFFFFFF,                                   # largest finite
+    0x0000000000000001, 0x8000000000000001,                                   # minimum subnormals
+    0x000FFFFFFFFFFFFF, 0x800FFFFFFFFFFFFF,                                   # maximum subnormals
+    0x0010000000000000, 0x8010000000000000,                                   # minimum normals
+    f64_round_bits(0.9999999999999999), f64_round_bits(-0.9999999999999999),
+    0x7FF0000000000000, 0xFFF0000000000000,                                   # infinities
+    0x7FF8000000001234, 0xFFF8000000005678,                                   # quiet NaNs, both signs
+    0x7FF4000000000001, 0xFFF4000000000002,                                   # signaling NaNs, both signs
+)
+
+
+def f64_round_reference(op, bits):
+    """Integral rounding of one binary64 pattern, from the bit fields only.
+
+    NaN and infinity pass through. A finite magnitude with exponent 1075 or more is already integral. Below 1
+    the result is a signed zero or +/-1, with rndne ties to even (0.5 stays at zero). Otherwise the fractional
+    bits of the significand are cleared, or one integer unit is added for floor of a negative value, ceil of a
+    positive one, and rndne past the midpoint or at a midpoint whose integer bit is odd.
+    """
+    sign = bits >> 63
+    exponent = (bits >> 52) & 0x7FF
+    mantissa = bits & 0xFFFFFFFFFFFFF
+    if exponent == 0x7FF or exponent >= 1075:
+        return bits
+    sign_bit = sign << 63
+    if exponent < 1023:
+        if exponent == 0 and mantissa == 0:
+            return bits
+        if op == "trunc":
+            return sign_bit
+        if op == "floor":
+            return 0xBFF0000000000000 if sign else 0
+        if op == "ceil":
+            return 0x8000000000000000 if sign else 0x3FF0000000000000
+        above_half = exponent == 1022 and mantissa != 0
+        return (sign_bit | 0x3FF0000000000000) if above_half else sign_bit
+    fbits = 1075 - exponent
+    mask = (1 << fbits) - 1
+    cut = mantissa & mask
+    if cut == 0:
+        return bits
+    base = bits & ~mask
+    if op == "trunc":
+        return base
+    unit = 1 << fbits
+    if op == "floor":
+        return base + (unit if sign else 0)
+    if op == "ceil":
+        return base + (unit if not sign else 0)
+    half = 1 << (fbits - 1)
+    if cut > half or (cut == half and ((base >> fbits) & 1) != 0):
+        return base + unit
+    return base
+
+
+def f64_round_ties_away_reference(bits):
+    """rndne with ties away from zero, used only to show the draw detects the half-even mutation."""
+    sign = bits >> 63
+    exponent = (bits >> 52) & 0x7FF
+    mantissa = bits & 0xFFFFFFFFFFFFF
+    if exponent == 0x7FF or exponent >= 1075:
+        return bits
+    sign_bit = sign << 63
+    if exponent < 1023:
+        if exponent == 0 and mantissa == 0:
+            return bits
+        return (sign_bit | 0x3FF0000000000000) if exponent == 1022 else sign_bit
+    fbits = 1075 - exponent
+    mask = (1 << fbits) - 1
+    cut = mantissa & mask
+    if cut == 0:
+        return bits
+    base = bits & ~mask
+    unit = 1 << fbits
+    return base + unit if cut * 2 >= unit else base
+
+
+def f64_fract_reference(bits):
+    """x - floor(x) of one binary64 pattern, with the strict upper bound and the non-finite rules."""
+    exponent = (bits >> 52) & 0x7FF
+    mantissa = bits & 0xFFFFFFFFFFFFF
+    if exponent == 0x7FF:
+        if mantissa == 0:
+            return 0x7FF8000000000000
+        return bits | 0x0008000000000000
+    if bits & 0x7FFFFFFFFFFFFFFF == 0:
+        return 0
+    value = struct.unpack("<d", struct.pack("<Q", bits))[0]
+    result = value - math.floor(value)
+    if result == 0.0:
+        return 0
+    if result >= 1.0:
+        return 0x3FEFFFFFFFFFFFFF
+    return struct.unpack("<Q", struct.pack("<d", result))[0]
+
+
+def f64_round_mutation_expected(op, bits, mutation):
+    if mutation == "floor_ceil":
+        return f64_round_reference({"floor": "ceil", "ceil": "floor"}.get(op, op), bits)
+    if mutation == "trunc_as_floor":
+        return f64_round_reference("floor" if op == "trunc" else op, bits)
+    if mutation == "rndne_away":
+        return f64_round_ties_away_reference(bits)
+    if mutation == "neg_zero_lost":
+        result = f64_round_reference(op, bits)
+        return 0 if result in (0, 0x8000000000000000) else result
+    result = f64_fract_reference(bits)
+    return 0x3FF0000000000000 if result == 0x3FEFFFFFFFFFFFFF else result
+
+
+def f64_round_program(op):
+    return uncompressed_export([
+        "v_mov_b32_e32 v16, s44", "v_mov_b32_e32 v17, s45",
+        f"v_{op}_f64_e32 v[20:21], v[16:17]",
+        f"v_{op}_f64_e64 v[22:23], v[16:17]",
+        "v_mov_b32_e32 v12, v20", "v_mov_b32_e32 v13, v21",
+        "v_mov_b32_e32 v14, v22", "v_mov_b32_e32 v15, v23",
+    ])
+
+
+def check_f64_round_controls():
+    """Lowering, spelling, mode and refusal controls of the five binary64 rounding and fraction forms."""
+    calls = {"trunc": "r64_round", "floor": "r64_round", "ceil": "r64_round", "rndne": "r64_round",
+             "fract": "r64_fract"}
+    for op in F64_ROUND_OPS:
+        text = translate_f64(f64_round_program(op))
+        assert "uint2 r64_round(" in text and "uint2 r64_fract(" in text, op
+        assert "double" not in text and " i64 " not in text, op
+        assert f"uint2 f64r" in text and calls[op] + "(uint2(" in text, op
+        if op == "fract":
+            assert "r64_fract(uint2(asuint(alu20), asuint(alu21)));" in text, op
+        else:
+            assert (f"{calls[op]}(uint2(asuint(alu20), asuint(alu21)), {F64_ROUND_MODES[op]}u);"
+                    in text), op
+        # The unmodified VOP1 spelling and an aligned SGPR pair are the same pair operand, and a destination
+        # that overlaps its source reads the pair before writing it.
+        translate_f64(f64_round_program(op))
+        translate_f64(uncompressed_export([f"v_{op}_f64_e64 v[20:21], s[44:45]",
+                                           "v_mov_b32_e32 v12, v20", "v_mov_b32_e32 v13, v21"]))
+        translate_f64(uncompressed_export(["v_mov_b32_e32 v16, s44", "v_mov_b32_e32 v17, s45",
+                                           f"v_{op}_f64_e64 v[16:17], v[16:17]",
+                                           "v_mov_b32_e32 v12, v16", "v_mov_b32_e32 v13, v17"]))
+    # The reference and the mutation model are not vacuous: pinned rows cover every operation and the
+    # categories the task names.
+    assert len(set(F64_ROUND_ROWS)) == len(F64_ROUND_ROWS)
+    pinned = ((("floor", f64_round_bits(-1.25)), f64_round_bits(-2.0)),
+              (("ceil", f64_round_bits(-1.25)), f64_round_bits(-1.0)),
+              (("trunc", f64_round_bits(-1.25)), f64_round_bits(-1.0)),
+              (("floor", f64_round_bits(0.25)), f64_round_bits(0.0)),
+              (("ceil", f64_round_bits(0.25)), f64_round_bits(1.0)),
+              (("trunc", f64_round_bits(0.25)), f64_round_bits(0.0)),
+              (("floor", f64_round_bits(-0.25)), f64_round_bits(-1.0)),
+              (("ceil", f64_round_bits(-0.25)), f64_round_bits(-0.0)),
+              (("trunc", f64_round_bits(-0.25)), f64_round_bits(-0.0)),
+              (("rndne", f64_round_bits(0.5)), f64_round_bits(0.0)),
+              (("rndne", f64_round_bits(-0.5)), f64_round_bits(-0.0)),
+              (("rndne", f64_round_bits(0.5000000000000001)), f64_round_bits(1.0)),
+              (("rndne", f64_round_bits(1.5)), f64_round_bits(2.0)),
+              (("rndne", f64_round_bits(2.5)), f64_round_bits(2.0)),
+              (("rndne", f64_round_bits(2 ** 51 + 0.5)), f64_round_bits(2 ** 51)),
+              (("rndne", f64_round_bits(2 ** 51 + 1.5)), f64_round_bits(2 ** 51 + 2)),
+              (("floor", 0x0000000000000001), 0),
+              (("ceil", 0x0000000000000001), 0x3FF0000000000000),
+              (("trunc", 0x8000000000000001), 0x8000000000000000),
+              (("floor", 0x8000000000000001), 0xBFF0000000000000),
+              (("rndne", 0x8000000000000001), 0x8000000000000000),
+              (("floor", 0x000FFFFFFFFFFFFF), 0),
+              (("ceil", 0x000FFFFFFFFFFFFF), 0x3FF0000000000000),
+              (("trunc", 0x000FFFFFFFFFFFFF), 0),
+              (("floor", 0x7FF0000000000000), 0x7FF0000000000000),
+              (("ceil", 0xFFF0000000000000), 0xFFF0000000000000),
+              (("rndne", 0x7FF4000000000001), 0x7FF4000000000001))
+    for (op, bits), expected in pinned:
+        assert f64_round_reference(op, bits) == expected, (op, hex(bits), hex(expected))
+    assert f64_fract_reference(f64_round_bits(1.25)) == f64_round_bits(0.25)
+    assert f64_fract_reference(f64_round_bits(-1.25)) == f64_round_bits(0.75)
+    assert f64_fract_reference(f64_round_bits(-0.25)) == f64_round_bits(0.75)
+    assert f64_fract_reference(f64_round_bits(0.25)) == f64_round_bits(0.25)
+    assert f64_fract_reference(0x8000000000000000) == 0
+    assert f64_fract_reference(0x0000000000000001) == 0x0000000000000001
+    assert f64_fract_reference(0x8000000000000001) == 0x3FEFFFFFFFFFFFFF
+    assert f64_fract_reference(0x7FF0000000000000) == 0x7FF8000000000000
+    assert f64_fract_reference(0x7FF4000000000001) == 0x7FFC000000000001
+    assert f64_fract_reference(f64_round_bits(-2.0)) == 0
+    assert f64_fract_reference(f64_round_bits(2 ** 52 + 1)) == 0
+    assert f64_round_reference("trunc", 0x8000000000000000) == 0x8000000000000000
+    assert f64_round_reference("floor", 0x8000000000000000) == 0x8000000000000000
+    assert f64_round_reference("ceil", 0x8000000000000000) == 0x8000000000000000
+    assert f64_round_reference("rndne", 0x8000000000000000) == 0x8000000000000000
+    assert f64_round_reference("trunc", f64_round_bits(2 ** 52 + 1)) == f64_round_bits(2 ** 52 + 1)
+    assert f64_round_reference("floor", 0x7FEFFFFFFFFFFFFF) == 0x7FEFFFFFFFFFFFFF
+    # Every mutation changes the expected words of at least one drawn row, and the row chosen in the draw
+    # is one of them. A mutation must not move an integral row it should leave alone.
+    for mutation, op, bits in (("floor_ceil", "floor", f64_round_bits(0.25)),
+                               ("trunc_as_floor", "trunc", f64_round_bits(-0.25)),
+                               ("rndne_away", "rndne", f64_round_bits(0.5)),
+                               ("neg_zero_lost", "floor", 0x8000000000000000),
+                               ("fract_uncapped", "fract", 0x8000000000000001)):
+        assert f64_round_mutation_expected(op, bits, mutation) != f64_round_reference(op, bits), mutation
+    assert f64_round_mutation_expected("floor", f64_round_bits(1.0), "floor_ceil") == f64_round_bits(1.0)
+    assert f64_round_mutation_expected("trunc", f64_round_bits(1.0), "trunc_as_floor") == f64_round_bits(1.0)
+    assert f64_round_mutation_expected("rndne", f64_round_bits(2.5), "rndne_away") != f64_round_reference(
+        "rndne", f64_round_bits(2.5))
+
+    def program(line):
+        return uncompressed_export(["v_mov_b32_e32 v16, s44", "v_mov_b32_e32 v17, s45", line])
+
+    for line, message in (
+        ("v_floor_f64_e64 v[20:21], -v[16:17]", "unsupported v_floor_f64 source modifier: -v[16:17]"),
+        ("v_ceil_f64_e64 v[20:21], |v[16:17]|", "unsupported v_ceil_f64 source modifier: |v[16:17]|"),
+        ("v_rndne_f64_e64 v[20:21], abs(v[16:17])", "unsupported v_rndne_f64 source modifier: abs(v[16:17])"),
+        ("v_fract_f64_e64 v[20:21], neg(v[16:17])", "unsupported v_fract_f64 source modifier: neg(v[16:17])"),
+        ("v_trunc_f64_e64 v[20:21], 1.0", "v_trunc_f64 requires a 64-bit register pair source: 1.0"),
+        ("v_trunc_f64_e64 v[20:21], 0x3ff0000000000000",
+         "v_trunc_f64 requires a 64-bit register pair source: 0x3ff0000000000000"),
+        ("v_trunc_f64_e32 v[20:21], v16", "v_trunc_f64 requires a 64-bit register pair source: v16"),
+        ("v_ceil_f64_e64 v[20:21], v[16:18]", "v_ceil_f64 requires a 64-bit VGPR source pair: v[16:18]"),
+        ("v_ceil_f64_e64 v[20:21], s[45:46]", "Invalid 64-bit scalar register pair: s[45:46]"),
+        ("v_ceil_f64_e64 v[20:22], v[16:17]", "v_ceil_f64 requires a 64-bit VGPR destination pair"),
+        ("v_floor_f64_e64 v[21:20], v[16:17]", "v_floor_f64 requires a 64-bit VGPR destination pair"),
+        ("v_rndne_f64_e64 v[255:256], v[16:17]", "v_rndne_f64 requires a 64-bit VGPR destination pair"),
+        ("v_fract_f64_e64 v24, v[16:17]", "Unsupported instruction"),
+        ("v_ceil_f64_e64 v[20:21], v[16:17] clamp", "unsupported v_ceil_f64 stage or operand modifiers"),
+        ("v_floor_f64_e64 v[20:21], v[16:17] mul:2", "unsupported v_floor_f64 stage or operand modifiers"),
+        ("v_trunc_f64_e64 v[20:21], v[16:17] div:2", "unsupported v_trunc_f64 stage or operand modifiers"),
+        ("v_rndne_f64_e64 v[20:21], v[16:17] op_sel:[0,1]",
+         "unsupported v_rndne_f64 stage or operand modifiers"),
+        ("v_ceil_f64_dpp v[20:21], v[16:17] quad_perm:[0,1,2,3] row_mask:0xf bank_mask:0xf",
+         "Unsupported instruction"),
+        ("v_floor_f64_sdwa v[20:21], v[16:17] dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:DWORD",
+         "Unsupported instruction"),
+        ("v_ceil_f64_e64 v[20:21], v[16:17], v[18:19]",
+         "unsupported v_ceil_f64 stage or operand modifiers"),
+        ("v_ceil_f64_e64 v[20:21]", "Unsupported instruction"),
+    ):
+        expect_value_error(translate_f64, program(line), message)
+
+    expect_value_error(translate_int, f64_round_program("ceil"), "binary64 denormal mode unknown at entry")
+    # A pending scalar load blocks an SGPR pair source, and the four rounding results obey the entry mask.
+    base = with_constants([])
+    load = next(i for i, line in enumerate(base) if line.startswith("s_buffer_load_dwordx4"))
+    expect_value_error(translate_f64, base[:load + 1] + ["v_ceil_f64_e64 v[20:21], s[44:45]"]
+                       + base[load + 1:], "Constant read before load completion")
+    sample = assembly(False)
+    wait = sample.index("s_waitcnt vmcnt(0)")
+    expect_value_error(translate_f64, sample[:wait] + ["v_ceil_f64_e64 v[12:13], v[16:17]"]
+                       + sample[wait:], "Invalid v_ceil_f64 operation")
+    expect_value_error(translate_f64, sample[:wait] + ["v_floor_f64_e64 v[24:25], v[12:13]"]
+                       + sample[wait:], "Sample used before vmcnt wait")
+    masked = base.index("s_wqm_b64 exec, exec") + 1
+    expect_value_error(translate_f64, base[:masked] + ["v_trunc_f64_e64 v[20:21], v[16:17]"]
+                       + base[masked:], "Invalid v_trunc_f64 operation")
+    expect_value_error(translate_f64, uncompressed_export([HALF_RTZ, "v_mov_b32_e32 v16, s44",
+                                                           "v_mov_b32_e32 v17, s45",
+                                                           "v_ceil_f64_e64 v[20:21], v[16:17]"]),
+                       "Unsupported binary16 or binary64 operation under round toward zero: v_ceil_f64_e64")
+
+
+def check_f64_round_draw(directory, compiler, renderer, backend):
+    """Draw the ten binary64 rounding and fraction forms through the integer readback target, bit for bit.
+
+    One program per operation computes the e32 and the e64 spelling from the same constant pair and exports
+    the four result words. Its rows cover integral values, exact rndne ties, positive and negative fractions,
+    signed zeros, values above 2^52, subnormals, infinities and NaNs. Five mutations must each report a
+    mismatch: floor and ceil exchanged, trunc lowered as floor, rndne ties away from zero, the sign of a zero
+    lost, and fract's tiny-negative result raised from the largest value below 1 to 1.0.
+    """
+    source = directory / "f64_round.hlsl"
+    shader = directory / "f64_round.cso"
+
+    def build(text):
+        source.write_text(text, encoding="ascii")
+        compile_shader(compiler, source, shader)
+
+    def write_expected(path, bits, words):
+        constants = bytearray(256)
+        lo, hi = f64_round_words(bits)
+        struct.pack_into("<4I", constants, 12, lo, hi, 0, 0)
+        write_case(path, bytes(constants), tuple(as_float(word) for word in words), integer_rt=True)
+
+    for op in F64_ROUND_OPS:
+        build(translate_f64(f64_round_program(op)))
+        cases = []
+        for index, bits in enumerate(F64_ROUND_ROWS):
+            if op == "fract":
+                result = f64_fract_reference(bits)
+            else:
+                result = f64_round_reference(op, bits)
+            words = (*f64_round_words(result), *f64_round_words(result))
+            path = directory / f"f64-round-{op}-{index}.case"
+            write_expected(path, bits, words)
+            cases.append((path, "pass"))
+        try:
+            run_pixel_batch(renderer, backend, shader, cases)
+        except subprocess.CalledProcessError as error:
+            if error.returncode == 77:
+                return 77
+            raise
+
+    def mismatch(label, op, old, new, bits):
+        text = translate_f64(f64_round_program(op))
+        mutated = text.replace(old, new)
+        assert mutated != text, label
+        expected = f64_fract_reference(bits) if op == "fract" else f64_round_reference(op, bits)
+        assert f64_round_mutation_expected(op, bits, label) != expected, (label, hex(bits))
+        build(mutated)
+        path = directory / f"f64-round-mutant-{label}.case"
+        write_expected(path, bits, (*f64_round_words(expected), *f64_round_words(expected)))
+        try:
+            statuses, _ = run_pixel_batch_statuses(renderer, backend, shader, [path])
+        except subprocess.CalledProcessError as error:
+            if error.returncode == 77:
+                return 77
+            raise
+        if "mismatch" not in statuses:
+            raise AssertionError(f"Mutating {label} escaped detection")
+
+    mismatch("floor_ceil", "floor", ", 1u);", ", 2u);", f64_round_bits(0.25))
+    mismatch("trunc_as_floor", "trunc", ", 0u);", ", 1u);", f64_round_bits(-0.25))
+    mismatch("rndne_away", "rndne", "increment = greater || (tie && odd);", "increment = greater || tie;",
+             f64_round_bits(2.5))
+    mismatch("neg_zero_lost", "floor",
+             "if (((hi & 0x7fffffffu) | lo) == 0u) return v;",
+             "if (((hi & 0x7fffffffu) | lo) == 0u) return uint2(0u, 0u);",
+             0x8000000000000000)
+    mismatch("fract_uncapped", "fract", "if (exponent <= 969u) return uint2(0xffffffffu, 0x3fefffffu);",
+             "if (exponent <= 969u) return uint2(0u, 0x3ff00000u);", 0x8000000000000001)
+    return 0
+
+
+QNAN64 = 0x7FF8000000000000
+F64_ARITH_OPS = ("add", "mul")
+
+
+def f64_arith_is_nan(bits):
+    return (bits & 0x7FF0000000000000) == 0x7FF0000000000000 and (bits & 0xFFFFFFFFFFFFF) != 0
+
+
+def f64_arith_is_inf(bits):
+    return (bits & 0x7FFFFFFFFFFFFFFF) == 0x7FF0000000000000
+
+
+def f64_arith_is_zero(bits):
+    return (bits & 0x7FFFFFFFFFFFFFFF) == 0
+
+
+def f64_arith_sign(bits):
+    return bits >> 63
+
+
+def f64_arith_reference(op, a, b):
+    """Binary64 add or multiply in Python, with the fixture's NaN and invalid rules.
+
+    Finite, infinity and signed-zero results are computed with binary64 and read back through
+    struct.pack('<d'), so the expectation is the host IEEE result rather than the HLSL model. The
+    first NaN keeps its payload and gains the quiet bit; the invalid pairs (+inf) + (-inf) and
+    zero * infinity return the canonical positive quiet NaN.
+    """
+    if f64_arith_is_nan(a):
+        return a | 0x0008000000000000
+    if f64_arith_is_nan(b):
+        return b | 0x0008000000000000
+    if (op == "add" and f64_arith_is_inf(a) and f64_arith_is_inf(b)
+            and f64_arith_sign(a) != f64_arith_sign(b)):
+        return QNAN64
+    if op == "mul" and ((f64_arith_is_inf(a) and f64_arith_is_zero(b))
+                        or (f64_arith_is_zero(a) and f64_arith_is_inf(b))):
+        return QNAN64
+    left = struct.unpack("<d", struct.pack("<Q", a))[0]
+    right = struct.unpack("<d", struct.pack("<Q", b))[0]
+    value = left + right if op == "add" else left * right
+    return struct.unpack("<Q", struct.pack("<d", value))[0]
+
+
+# Rows exercise both instructions from the same constant pair. They include signed zero, normal values of both
+# signs, subnormal inputs and outputs, normal/subnormal boundaries, exponent changes, exact cancellation, exact
+# ties (both even and odd quotients), significand carry, overflow, infinities and quiet/signaling NaNs.
+F64_ARITH_ROWS = (
+    ("zero-pp", 0x0000000000000000, 0x0000000000000000),
+    ("zero-nn", 0x8000000000000000, 0x8000000000000000),
+    ("zero-pn", 0x0000000000000000, 0x8000000000000000),
+    ("finite-plus-negzero", f64_round_bits(-3.25), 0x8000000000000000),
+    ("normal-positive", f64_round_bits(1.5), f64_round_bits(2.0)),
+    ("normal-negative", f64_round_bits(-1.5), f64_round_bits(0.25)),
+    ("normal-mixed", f64_round_bits(-7.25), f64_round_bits(3.5)),
+    ("subnormal-min", 0x0000000000000001, f64_round_bits(2.0)),
+    ("subnormal-pair", 0x0000000000000001, 0x0000000000000001),
+    ("subnormal-max-to-normal", 0x000FFFFFFFFFFFFF, 0x0010000000000000),
+    ("normal-to-subnormal", 0x0010000000000000, 0x8000000000000001),
+    ("cancel-exact", f64_round_bits(1.0), f64_round_bits(-1.0)),
+    ("cancel-adjacent", f64_round_bits(2.0 ** 53), f64_round_bits(-(2.0 ** 53 - 1))),
+    ("cancel-one-bit", f64_round_bits(1.0 + 2.0 ** -52), f64_round_bits(-1.0)),
+    ("add-tie-even-down", f64_round_bits(1.0), f64_round_bits(2.0 ** -53)),
+    ("add-tie-odd-up", f64_round_bits(1.0 + 2.0 ** -52), f64_round_bits(2.0 ** -53)),
+    ("add-significand-carry", f64_round_bits(2.0 - 2.0 ** -52), f64_round_bits(2.0 ** -53)),
+    ("add-adjacent-exponent", f64_round_bits(1.0), f64_round_bits(2.0 ** -52)),
+    ("mul-tie-odd-up", f64_round_bits(1.0 + 2.0 ** -52), f64_round_bits(1.5)),
+    ("mul-tie-even-down", f64_round_bits(1.0 + 2.0 ** -51), f64_round_bits(1.0 + 2.0 ** -50)),
+    ("mul-subnormal-tie-zero", 0x0000000000000001, f64_round_bits(0.5)),
+    ("mul-subnormal-tie-up", 0x0000000000000001, f64_round_bits(1.5)),
+    ("mul-subnormal-to-normal", 0x0000000000000001, f64_round_bits(2.0)),
+    ("mul-max-subnormal", 0x000FFFFFFFFFFFFF, f64_round_bits(2.0)),
+    ("mul-min-normal", 0x0010000000000000, f64_round_bits(0.5)),
+    ("mul-underflow-exact", f64_round_bits(2.0 ** -537), f64_round_bits(2.0 ** -537)),
+    ("mul-underflow-tie-zero", f64_round_bits(2.0 ** -537), f64_round_bits(2.0 ** -538)),
+    ("mul-max-finite-half", 0x7FEFFFFFFFFFFFFF, f64_round_bits(0.5)),
+    ("mul-overflow", 0x7FEFFFFFFFFFFFFF, f64_round_bits(2.0)),
+    ("mul-overflow-negative", 0xFFEFFFFFFFFFFFFF, f64_round_bits(2.0)),
+    ("add-overflow", 0x7FEFFFFFFFFFFFFF, 0x7FEFFFFFFFFFFFFF),
+    ("add-inf-opposite", 0x7FF0000000000000, 0xFFF0000000000000),
+    ("add-inf-finite", 0x7FF0000000000000, f64_round_bits(-1.0)),
+    ("mul-inf-zero", 0x7FF0000000000000, 0x0000000000000000),
+    ("mul-inf-negzero", 0xFFF0000000000000, 0x8000000000000000),
+    ("mul-inf-finite", 0xFFF0000000000000, f64_round_bits(2.0)),
+    ("nan-quiet-payload", 0x7FF8000000001234, f64_round_bits(1.0)),
+    ("nan-signaling", 0x7FF4000000000001, 0xFFF0000000000000),
+    ("nan-two-operands", 0x7FF4000000000002, 0xFFF8000000005678),
+)
+
+
+def f64_arith_program():
+    return uncompressed_export([
+        "v_mov_b32_e32 v16, s44", "v_mov_b32_e32 v17, s45",
+        "v_mov_b32_e32 v18, s46", "v_mov_b32_e32 v19, s47",
+        "v_add_f64 v[20:21], v[16:17], v[18:19]",
+        "v_mul_f64 v[22:23], v[16:17], v[18:19]",
+        "v_mov_b32_e32 v12, v20", "v_mov_b32_e32 v13, v21",
+        "v_mov_b32_e32 v14, v22", "v_mov_b32_e32 v15, v23",
+    ])
+
+
+def translate_f64_arith(instructions):
+    """Translate the arithmetic fixture and record exactly the target mnemonics it contains."""
+    source = pixel_aot.lower(instructions, 20, 24, [1, 2, 3, 4], constant_descriptor=64,
+                             integer_export=True, half_denorm="preserve")
+    ACCEPTED.update(word for word in ("v_add_f64", "v_mul_f64")
+                    if any(line.split()[0] == word for line in instructions))
+    return source
+
+
+def check_f64_arith_controls():
+    """Lowering, reference, row and refusal controls of binary64 add and multiply."""
+    text = translate_f64_arith(f64_arith_program())
+    for name in ("r64a_add", "r64a_mul", "r64a_add128", "r64a_sub128", "r64a_mul32", "r64a_round"):
+        assert name in text, name
+    assert "double" not in text and "uint64_t" not in text and " i64 " not in text
+    assert re.search(r"uint2 f64a\d+ = r64a_add\(.*\);\n", text)
+    assert re.search(r"uint2 f64a\d+ = r64a_mul\(.*\);\n", text)
+    assert set(ACCEPTED) >= {"v_add_f64", "v_mul_f64"}
+
+    # Reference pins: signed zeros, both tie directions, cancellation, carry, underflow and overflow.
+    assert f64_arith_reference("add", 0, 0x8000000000000000) == 0
+    assert f64_arith_reference("add", 0x8000000000000000, 0x8000000000000000) == 0x8000000000000000
+    assert f64_arith_reference("add", f64_round_bits(1.0), f64_round_bits(2.0 ** -53)) == f64_round_bits(1.0)
+    assert f64_arith_reference("add", f64_round_bits(1.0 + 2.0 ** -52),
+                               f64_round_bits(2.0 ** -53)) == f64_round_bits(1.0 + 2.0 ** -51)
+    assert f64_arith_reference("add", f64_round_bits(2.0 ** 53),
+                               f64_round_bits(-(2.0 ** 53 - 1))) == f64_round_bits(1.0)
+    assert f64_arith_reference("add", f64_round_bits(2.0 - 2.0 ** -52),
+                               f64_round_bits(2.0 ** -53)) == f64_round_bits(2.0)
+    assert f64_arith_reference("mul", f64_round_bits(1.0 + 2.0 ** -52),
+                               f64_round_bits(1.5)) == 0x3FF8000000000002
+    assert f64_arith_reference("mul", f64_round_bits(1.0 + 2.0 ** -51),
+                               f64_round_bits(1.0 + 2.0 ** -50)) == 0x3FF0000000000006
+    assert f64_arith_reference("mul", 1, f64_round_bits(0.5)) == 0
+    assert f64_arith_reference("mul", 1, f64_round_bits(1.5)) == 2
+    assert f64_arith_reference("mul", 0x7FEFFFFFFFFFFFFF, f64_round_bits(2.0)) == 0x7FF0000000000000
+    assert f64_arith_reference("add", 0x7FF0000000000000, 0xFFF0000000000000) == QNAN64
+    assert f64_arith_reference("mul", 0x7FF0000000000000, 0) == QNAN64
+    assert f64_arith_reference("add", 0x7FF4000000000001, 0) == 0x7FFC000000000001
+    assert len({name for name, _, _ in F64_ARITH_ROWS}) == len(F64_ARITH_ROWS)
+    # The row expected values are computed through struct.pack('<d'), and the two named tie rows are distinct.
+    for _, a, b in F64_ARITH_ROWS:
+        for op in F64_ARITH_OPS:
+            assert 0 <= f64_arith_reference(op, a, b) <= 0xffffffffffffffff
+    assert f64_arith_reference("mul", f64_round_bits(1.0 + 2.0 ** -52), f64_round_bits(1.5)) != \
+        f64_arith_reference("add", f64_round_bits(1.0 + 2.0 ** -52), f64_round_bits(1.5))
+
+    def program(line):
+        return uncompressed_export(["v_mov_b32_e32 v16, s44", "v_mov_b32_e32 v17, s45",
+                                    "v_mov_b32_e32 v18, s46", "v_mov_b32_e32 v19, s47", line])
+
+    for line in ("v_add_f64 v[20:21], s[44:45], v[18:19]",
+                 "v_mul_f64 v[20:21], v[16:17], s[46:47]",
+                 "v_add_f64 v[16:17], v[16:17], v[18:19]",
+                 "v_mul_f64 v[20:21], v[16:17], v[16:17]"):
+        translate_f64_arith(program(line))
+
+    for line, message in (
+        ("v_add_f64 v[20:21], -v[16:17], v[18:19]",
+         "unsupported v_add_f64 source modifier: -v[16:17]"),
+        ("v_mul_f64 v[20:21], |v[16:17]|, v[18:19]",
+         "unsupported v_mul_f64 source modifier: |v[16:17]|"),
+        ("v_add_f64 v[20:21], abs(v[16:17]), v[18:19]",
+         "unsupported v_add_f64 source modifier: abs(v[16:17])"),
+        ("v_mul_f64 v[20:21], v[16:17], neg(v[18:19])",
+         "unsupported v_mul_f64 source modifier: neg(v[18:19])"),
+        ("v_add_f64 v[20:21], 1.0, v[18:19]",
+         "v_add_f64 requires a 64-bit register pair source: 1.0"),
+        ("v_mul_f64 v[20:21], 0x3ff0000000000000, v[18:19]",
+         "v_mul_f64 requires a 64-bit register pair source: 0x3ff0000000000000"),
+        ("v_add_f64 v[20:21], v16, v[18:19]",
+         "v_add_f64 requires a 64-bit register pair source: v16"),
+        ("v_add_f64 v[20:21], v[16:18], v[18:19]",
+         "v_add_f64 requires a 64-bit VGPR source pair: v[16:18]"),
+        ("v_mul_f64 v[20:21], s[45:46], v[18:19]", "Invalid 64-bit scalar register pair: s[45:46]"),
+        ("v_add_f64 v[20:21], v[30:31], v[18:19]",
+         "Untracked binary64 pair source: v[30:31]"),
+        ("v_add_f64 v[20:22], v[16:17], v[18:19]",
+         "v_add_f64 requires a 64-bit VGPR destination pair"),
+        ("v_mul_f64 v[21:20], v[16:17], v[18:19]",
+         "v_mul_f64 requires a 64-bit VGPR destination pair"),
+        ("v_add_f64 v[255:256], v[16:17], v[18:19]",
+         "v_add_f64 requires a 64-bit VGPR destination pair"),
+        ("v_add_f64 v[20:21], v[21:22], v[18:19]",
+         "dangerous overlapping v_add_f64 destination"),
+        ("v_mul_f64 v[20:21], v[16:17], v[19:20]",
+         "dangerous overlapping v_mul_f64 destination"),
+        ("v_mul_f64 v[20:21], v[16:17], v[14:16]",
+         "v_mul_f64 requires a 64-bit VGPR source pair: v[14:16]"),
+        ("v_add_f64 v[20:21], v[16:17], v[18:19], v[20:21]",
+         "unsupported v_add_f64 stage or operand modifiers"),
+        ("v_add_f64 v[20:21], v[16:17], v[18:19] clamp",
+         "unsupported v_add_f64 stage or operand modifiers"),
+        ("v_mul_f64 v[20:21], v[16:17], v[18:19] mul:2",
+         "unsupported v_mul_f64 stage or operand modifiers"),
+        ("v_add_f64 v[20:21], v[16:17], v[18:19] op_sel:[0,1,0]",
+         "unsupported v_add_f64 stage or operand modifiers"),
+        ("v_add_f64_dpp v[20:21], v[16:17], v[18:19] quad_perm:[0,1,2,3] row_mask:0xf bank_mask:0xf",
+         "Unsupported instruction"),
+        ("v_mul_f64_sdwa v[20:21], v[16:17], v[18:19] dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:DWORD",
+         "Unsupported instruction"),
+        ("v_add_f64_e64 v[20:21], v[16:17], v[18:19]", "Unsupported instruction"),
+        ("v_add_f64 v20, v[16:17], v[18:19]", "Unsupported instruction"),
+    ):
+        expect_value_error(translate_f64_arith, program(line), message)
+
+    expect_value_error(translate_int, f64_arith_program(), "binary64 denormal mode not preserved at entry")
+    base = with_constants([])
+    load = next(i for i, line in enumerate(base) if line.startswith("s_buffer_load_dwordx4"))
+    expect_value_error(translate_f64, base[:load + 1] + ["v_add_f64 v[20:21], s[44:45], v[18:19]"]
+                       + base[load + 1:], "Constant read before load completion")
+    sample = assembly(False)
+    wait = sample.index("s_waitcnt vmcnt(0)")
+    expect_value_error(translate_f64, sample[:wait] + ["v_add_f64 v[12:13], v[16:17], v[18:19]"]
+                       + sample[wait:], "Invalid v_add_f64 operation")
+    expect_value_error(translate_f64, sample[:wait] + ["v_mul_f64 v[24:25], v[12:13], v[16:17]"]
+                       + sample[wait:], "Sample used before vmcnt wait")
+    masked = base.index("s_wqm_b64 exec, exec") + 1
+    expect_value_error(translate_f64, base[:masked] + ["v_mul_f64 v[20:21], v[16:17], v[18:19]"]
+                       + base[masked:], "Invalid v_mul_f64 operation")
+    expect_value_error(translate_f64, uncompressed_export([HALF_RTZ, "v_mov_b32_e32 v16, s44",
+                                                           "v_mov_b32_e32 v17, s45",
+                                                           "v_add_f64 v[20:21], v[16:17], v[18:19]"]),
+                       "Unsupported binary16 or binary64 operation under round toward zero: v_add_f64")
+
+
+def check_f64_arith_draw(directory, compiler, renderer, backend):
+    """Draw binary64 add and multiply and read both result words through R32G32B32A32_UINT."""
+    source = directory / "f64_arith.hlsl"
+    shader = directory / "f64_arith.cso"
+
+    def build(text):
+        source.write_text(text, encoding="ascii")
+        compile_shader(compiler, source, shader)
+
+    def words(a, b):
+        return (*f64_round_words(f64_arith_reference("add", a, b)),
+                *f64_round_words(f64_arith_reference("mul", a, b)))
+
+    def write_expected(path, a, b):
+        constants = bytearray(256)
+        struct.pack_into("<4I", constants, 12, *f64_round_words(a), *f64_round_words(b))
+        write_case(path, bytes(constants), tuple(as_float(word) for word in words(a, b)), integer_rt=True)
+
+    build(translate_f64_arith(f64_arith_program()))
+    assert ACCEPTED == {"v_add_f64", "v_mul_f64"}, ACCEPTED
+    cases = []
+    for index, (label, a, b) in enumerate(F64_ARITH_ROWS):
+        path = directory / f"f64-arith-{index}-{label}.case"
+        write_expected(path, a, b)
+        cases.append((path, "pass"))
+    try:
+        run_pixel_batch(renderer, backend, shader, cases)
+    except subprocess.CalledProcessError as error:
+        if error.returncode == 77:
+            return 77
+        raise
+
+    row = {name: (a, b) for name, a, b in F64_ARITH_ROWS}
+
+    def mismatch(label, old, new, pair):
+        text = translate_f64_arith(f64_arith_program())
+        mutated = text.replace(old, new, 1)
+        assert mutated != text, label
+        build(mutated)
+        a, b = row[pair]
+        path = directory / f"f64-arith-mutant-{label}.case"
+        write_expected(path, a, b)
+        try:
+            statuses, _ = run_pixel_batch_statuses(renderer, backend, shader, [path])
+        except subprocess.CalledProcessError as error:
+            if error.returncode == 77:
+                return 77
+            raise
+        if "mismatch" not in statuses:
+            raise AssertionError(f"Mutating {label} escaped detection")
+
+    mismatch("truncated-rounding", "if (guard && (sticky || (lo & 1u) != 0u)) {", "if (false) {",
+             "add-tie-odd-up")
+    mismatch("sign-ignored", "return r64a_round(difference, (int)be, asign, 0u);",
+             "return r64a_round(difference, (int)be, 0u, 0u);", "normal-negative")
+    mismatch("unbiased-exponent",
+             "return uint2(lo, (sign << 31u) | ((uint)exponent << 20u) | (hi & 0x000fffffu));",
+             "return uint2(lo, (sign << 31u) | ((uint)(exponent - 1023) << 20u) | (hi & 0x000fffffu));",
+             "normal-positive")
+    mismatch("lost-significand-carry", "if (hi >= 0x00200000u) {", "if (false) {",
+             "add-significand-carry")
+    mismatch("nan-not-quiet", "return uint2(alo, ahi | 0x00080000u);", "return uint2(alo, ahi);",
+             "nan-signaling")
+    return 0
+
+
+def f64_fma_reference(a, b, c):
+    """Binary64 fused multiply-add in Python, with the fixture's NaN and invalid rules.
+
+    The finite path forms the exact product and sum as rationals and converts once through
+    struct.pack('<d'), so the expectation is the host's correctly rounded binary64 result rather
+    than the HLSL model. The first NaN in a, b, c order keeps its payload and gains the quiet bit;
+    zero times infinity and opposing infinities return the canonical positive quiet NaN.
+    """
+    if f64_arith_is_nan(a):
+        return a | 0x0008000000000000
+    if f64_arith_is_nan(b):
+        return b | 0x0008000000000000
+    if f64_arith_is_nan(c):
+        return c | 0x0008000000000000
+    psign = ((a >> 63) ^ (b >> 63)) & 1
+    if (f64_arith_is_inf(a) and f64_arith_is_zero(b)) or (f64_arith_is_inf(b) and f64_arith_is_zero(a)):
+        return QNAN64
+    if f64_arith_is_inf(a) or f64_arith_is_inf(b):
+        if f64_arith_is_inf(c) and (c >> 63) != psign:
+            return QNAN64
+        return (psign << 63) | 0x7FF0000000000000
+    if f64_arith_is_inf(c):
+        return c
+    if f64_arith_is_zero(a) or f64_arith_is_zero(b):
+        if f64_arith_is_zero(c):
+            return 0x8000000000000000 if (psign and (c >> 63)) else 0
+        return c
+    exact = Fraction(struct.unpack("<d", struct.pack("<Q", a))[0]) * \
+        Fraction(struct.unpack("<d", struct.pack("<Q", b))[0])
+    if not f64_arith_is_zero(c):
+        exact += Fraction(struct.unpack("<d", struct.pack("<Q", c))[0])
+    try:
+        result = float(exact)
+    except OverflowError:
+        return (0x8000000000000000 if exact < 0 else 0) | 0x7FF0000000000000
+    return struct.unpack("<Q", struct.pack("<d", result))[0]
+
+
+# Rows exercise v_fma_f64 alone. They include signed zeros, normals of both signs, subnormal inputs
+# and outputs, exact cancellation, fused-versus-unfused discriminants, a tie whose value is exactly
+# representable plus a tail, both tie directions, significand carry, overflow, infinities and quiet
+# and signaling NaNs in each source.
+F64_FMA_ROWS = (
+    ("zero-pp", 0x0000000000000000, 0x0000000000000000, 0x0000000000000000),
+    ("zero-nn", 0x8000000000000000, 0x8000000000000000, 0x8000000000000000),
+    ("zero-product-plus", 0x0000000000000000, f64_round_bits(3.0), 0x8000000000000000),
+    ("zero-product-c", 0x8000000000000000, f64_round_bits(3.0), f64_round_bits(1.0)),
+    ("zero-c", f64_round_bits(1.5), f64_round_bits(2.0), 0x0000000000000000),
+    ("zero-c-negative", f64_round_bits(-1.5), f64_round_bits(2.0), 0x8000000000000000),
+    ("normal", f64_round_bits(1.5), f64_round_bits(2.0), f64_round_bits(0.25)),
+    ("normal-negative", f64_round_bits(-1.5), f64_round_bits(2.0), f64_round_bits(0.25)),
+    ("normal-mixed", f64_round_bits(-7.25), f64_round_bits(3.5), f64_round_bits(-1.0)),
+    ("subnormal-input", 0x0000000000000001, f64_round_bits(1.5), f64_round_bits(0.5)),
+    ("subnormal-pair", 0x0000000000000001, 0x0000000000000001, 0x0000000000000001),
+    ("subnormal-product-normal-c", 0x0000000000000001, f64_round_bits(1.5), 0x0010000000000000),
+    ("subnormal-output", 0x0010000000000000, f64_round_bits(0.5), 0x8000000000000001),
+    ("subnormal-max", 0x000FFFFFFFFFFFFF, f64_round_bits(2.0), 0x000FFFFFFFFFFFFF),
+    ("cancel", f64_round_bits(1.0), f64_round_bits(1.0), f64_round_bits(-1.0)),
+    ("cancel-product", f64_round_bits(2.0 ** 27 + 1), f64_round_bits(2.0 ** 27 + 1),
+     f64_round_bits(-(2.0 ** 54))),
+    ("cancel-tail", f64_round_bits(1.0 + 2.0 ** -52), f64_round_bits(1.0 + 2.0 ** -52),
+     f64_round_bits(-(1.0 + 2.0 ** -51))),
+    ("unfused-product", f64_round_bits(1.0 + 2.0 ** -52), f64_round_bits(1.0 - 2.0 ** -52),
+     f64_round_bits(-1.0)),
+    ("tail-round-down", f64_round_bits(3.0), f64_round_bits(2.0 ** -54), f64_round_bits(-1.0)),
+    ("tie-even-down", f64_round_bits(1.0), f64_round_bits(1.0), f64_round_bits(2.0 ** -53)),
+    ("tie-odd-up", f64_round_bits(1.0 + 2.0 ** -52), f64_round_bits(1.0), f64_round_bits(2.0 ** -53)),
+    ("tie-tail-above", f64_round_bits(1.0), f64_round_bits(1.0),
+     f64_round_bits(2.0 ** -53 + 2.0 ** -105)),
+    ("carry", f64_round_bits(1.0 - 2.0 ** -52), f64_round_bits(1.0),
+     f64_round_bits(3.0 * 2.0 ** -54)),
+    ("overflow", 0x7FEFFFFFFFFFFFFF, f64_round_bits(2.0), f64_round_bits(1.0)),
+    ("overflow-negative", 0xFFEFFFFFFFFFFFFF, f64_round_bits(2.0), f64_round_bits(-1.0)),
+    ("inf-finite", 0x7FF0000000000000, f64_round_bits(2.0), f64_round_bits(-1.0)),
+    ("inf-opposite-c", 0xFFF0000000000000, f64_round_bits(2.0), 0x7FF0000000000000),
+    ("inf-zero", 0x7FF0000000000000, 0x0000000000000000, f64_round_bits(1.0)),
+    ("nan-a", 0x7FF4000000000001, f64_round_bits(1.0), f64_round_bits(1.0)),
+    ("nan-c", f64_round_bits(1.0), f64_round_bits(1.0), 0xFFF4000000000001),
+    ("nan-two", 0x7FF4000000000002, 0xFFF8000000005678, 0x7FF8000000001234),
+)
+
+
+def f64_fma_program():
+    program = assembly(False)
+    pos = program.index("s_mov_b32 s40, 1")
+    program.insert(pos, "s_load_dwordx4 s[52:55], s[20:21], 0x40")
+    pos = program.index("s_waitcnt vmcnt(0)")
+    program[pos:pos] = [
+        "s_buffer_load_dwordx4 s[44:47], s[52:55], 0xc",
+        "s_buffer_load_dwordx4 s[48:51], s[52:55], 0x1c",
+        "s_waitcnt lgkmcnt(0)",
+    ]
+    pos = program.index("v_cvt_pkrtz_f16_f32_e32 v16, v12, v13")
+    program[pos:] = [
+        "v_mov_b32_e32 v16, s44", "v_mov_b32_e32 v17, s45",
+        "v_mov_b32_e32 v18, s46", "v_mov_b32_e32 v19, s47",
+        "v_mov_b32_e32 v20, s48", "v_mov_b32_e32 v21, s49",
+        "v_fma_f64 v[22:23], v[16:17], v[18:19], v[20:21]",
+        "v_fma_f64 v[16:17], v[16:17], v[18:19], v[20:21]",
+        "v_mov_b32_e32 v12, v22", "v_mov_b32_e32 v13, v23",
+        "v_mov_b32_e32 v14, v16", "v_mov_b32_e32 v15, v17",
+        "exp mrt0 v12, v13, v14, v15 done vm", "s_endpgm",
+    ]
+    return program
+
+
+def translate_f64_fma(instructions):
+    """Translate the fused multiply-add fixture and record exactly the target mnemonics it contains."""
+    source = pixel_aot.lower(instructions, 20, 24, [1, 2, 3, 4], constant_descriptor=64,
+                             integer_export=True, half_denorm="preserve")
+    ACCEPTED.update(word for word in ("v_fma_f64",)
+                    if any(line.split()[0] == word for line in instructions))
+    return source
+
+
+def check_f64_fma_controls():
+    """Lowering, reference, row and refusal controls of the binary64 fused multiply-add."""
+    text = translate_f64_fma(f64_fma_program())
+    for name in ("r64a_fma", "r64a_mul32", "r64a_add128", "r64a_sub128", "r64a_shl128",
+                 "r64a_shr128", "r64a_round", "r64a_gt128"):
+        assert name in text, name
+    assert "double" not in text and "uint64_t" not in text and " i64 " not in text
+    assert re.search(r"uint2 f64f[0-9]+ = r64a_fma\(.*\);\n", text)
+    assert set(ACCEPTED) >= {"v_fma_f64"}
+
+    # Reference pins: signed zeros, cancellation, fused versus unfused, ties, carry, overflow, NaN.
+    assert f64_fma_reference(0, f64_round_bits(3.0), 0x8000000000000000) == 0
+    assert f64_fma_reference(0x8000000000000000, f64_round_bits(3.0), 0x8000000000000000) == \
+        0x8000000000000000
+    assert f64_fma_reference(0x8000000000000000, f64_round_bits(3.0), 0) == 0
+    assert f64_fma_reference(*F64_FMA_ROWS[14][1:]) == 0
+    assert f64_fma_reference(f64_round_bits(2.0 ** 27 + 1), f64_round_bits(2.0 ** 27 + 1),
+                             f64_round_bits(-(2.0 ** 54))) == f64_round_bits(2.0 ** 28 + 1)
+    unfused = f64_arith_reference(
+        "add", f64_arith_reference("mul", f64_round_bits(2.0 ** 27 + 1), f64_round_bits(2.0 ** 27 + 1)),
+        f64_round_bits(-(2.0 ** 54)))
+    assert unfused == f64_round_bits(2.0 ** 28)
+    assert f64_fma_reference(f64_round_bits(1.0), f64_round_bits(1.0),
+                             f64_round_bits(2.0 ** -53)) == f64_round_bits(1.0)
+    assert f64_fma_reference(f64_round_bits(1.0 + 2.0 ** -52), f64_round_bits(1.0),
+                             f64_round_bits(2.0 ** -53)) == f64_round_bits(1.0 + 2.0 ** -51)
+    assert f64_fma_reference(f64_round_bits(1.0 - 2.0 ** -52), f64_round_bits(1.0),
+                             f64_round_bits(3.0 * 2.0 ** -54)) == f64_round_bits(1.0)
+    assert f64_fma_reference(0x7FEFFFFFFFFFFFFF, f64_round_bits(2.0), f64_round_bits(1.0)) == \
+        0x7FF0000000000000
+    assert f64_fma_reference(0x7FF0000000000000, 0, f64_round_bits(1.0)) == QNAN64
+    assert f64_fma_reference(0x7FF0000000000000, f64_round_bits(1.0), 0xFFF0000000000000) == QNAN64
+    assert f64_fma_reference(0x7FF4000000000001, f64_round_bits(1.0), f64_round_bits(1.0)) == \
+        0x7FFC000000000001
+    assert f64_fma_reference(f64_round_bits(1.0), f64_round_bits(1.0), 0xFFF4000000000001) == \
+        0xFFFC000000000001
+    assert len({name for name, _, _, _ in F64_FMA_ROWS}) == len(F64_FMA_ROWS)
+    for _, a, b, c in F64_FMA_ROWS:
+        assert 0 <= f64_fma_reference(a, b, c) <= 0xffffffffffffffff
+
+    def program(line):
+        return uncompressed_export([
+            "v_mov_b32_e32 v16, s44", "v_mov_b32_e32 v17, s45",
+            "v_mov_b32_e32 v18, s46", "v_mov_b32_e32 v19, s47",
+            "v_mov_b32_e32 v20, s46", "v_mov_b32_e32 v21, s47",
+            line])
+
+    for line in ("v_fma_f64 v[22:23], s[44:45], v[18:19], v[18:19]",
+                 "v_fma_f64 v[22:23], v[16:17], s[46:47], s[44:45]",
+                 "v_fma_f64 v[20:21], v[16:17], v[18:19], v[20:21]",
+                 "v_fma_f64 v[16:17], v[16:17], v[18:19], v[18:19]"):
+        translate_f64_fma(program(line))
+
+    for line, message in (
+        ("v_fma_f64 v[22:23], -v[16:17], v[18:19], v[20:21]",
+         "unsupported v_fma_f64 source modifier: -v[16:17]"),
+        ("v_fma_f64 v[22:23], |v[16:17]|, v[18:19], v[20:21]",
+         "unsupported v_fma_f64 source modifier: |v[16:17]|"),
+        ("v_fma_f64 v[22:23], abs(v[16:17]), v[18:19], v[20:21]",
+         "unsupported v_fma_f64 source modifier: abs(v[16:17])"),
+        ("v_fma_f64 v[22:23], v[16:17], neg(v[18:19]), v[20:21]",
+         "unsupported v_fma_f64 source modifier: neg(v[18:19])"),
+        ("v_fma_f64 v[22:23], v[16:17], v[18:19], -v[20:21]",
+         "unsupported v_fma_f64 source modifier: -v[20:21]"),
+        ("v_fma_f64 v[22:23], 1.0, v[18:19], v[20:21]",
+         "v_fma_f64 requires a 64-bit register pair source: 1.0"),
+        ("v_fma_f64 v[22:23], v[16:17], 0x3ff0000000000000, v[20:21]",
+         "v_fma_f64 requires a 64-bit register pair source: 0x3ff0000000000000"),
+        ("v_fma_f64 v[22:23], v[16:17], v[18:19], v20",
+         "v_fma_f64 requires a 64-bit register pair source: v20"),
+        ("v_fma_f64 v[22:23], v[16:17], v[18:19], v[20:22]",
+         "v_fma_f64 requires a 64-bit VGPR source pair: v[20:22]"),
+        ("v_fma_f64 v[22:23], v[16:17], v[18:19], s[45:46]",
+         "Invalid 64-bit scalar register pair: s[45:46]"),
+        ("v_fma_f64 v[22:23], v[16:17], v[18:19], v[30:31]",
+         "Untracked binary64 pair source: v[30:31]"),
+        ("v_fma_f64 v[22:24], v[16:17], v[18:19], v[20:21]",
+         "v_fma_f64 requires a 64-bit VGPR destination pair"),
+        ("v_fma_f64 v[23:22], v[16:17], v[18:19], v[20:21]",
+         "v_fma_f64 requires a 64-bit VGPR destination pair"),
+        ("v_fma_f64 v[255:256], v[16:17], v[18:19], v[20:21]",
+         "v_fma_f64 requires a 64-bit VGPR destination pair"),
+        ("v_fma_f64 v[22:23], v[21:22], v[18:19], v[20:21]",
+         "dangerous overlapping v_fma_f64 destination"),
+        ("v_fma_f64 v[22:23], v[16:17], v[23:24], v[20:21]",
+         "dangerous overlapping v_fma_f64 destination"),
+        ("v_fma_f64 v[22:23], v[16:17], v[18:19], v[22:23], v[24:25]",
+         "unsupported v_fma_f64 stage or operand modifiers"),
+        ("v_fma_f64 v[22:23], v[16:17], v[18:19], v[20:21] clamp",
+         "unsupported v_fma_f64 stage or operand modifiers"),
+        ("v_fma_f64 v[22:23], v[16:17], v[18:19], v[20:21] mul:2",
+         "unsupported v_fma_f64 stage or operand modifiers"),
+        ("v_fma_f64 v[22:23], v[16:17], v[18:19], v[20:21] op_sel:[0,1,0]",
+         "unsupported v_fma_f64 stage or operand modifiers"),
+        ("v_fma_f64_dpp v[22:23], v[16:17], v[18:19], v[20:21] quad_perm:[0,1,2,3] "
+         "row_mask:0xf bank_mask:0xf", "Unsupported instruction"),
+        ("v_fma_f64_sdwa v[22:23], v[16:17], v[18:19], v[20:21] dst_sel:DWORD "
+         "dst_unused:UNUSED_PAD src0_sel:DWORD", "Unsupported instruction"),
+        ("v_fma_f64_e64 v[22:23], v[16:17], v[18:19], v[20:21]", "Unsupported instruction"),
+        ("v_fma_f64 v22, v[16:17], v[18:19], v[20:21]", "Unsupported instruction"),
+    ):
+        expect_value_error(translate_f64_fma, program(line), message)
+
+    expect_value_error(translate_int, f64_fma_program(), "binary64 denormal mode not preserved at entry")
+    base = with_constants([])
+    load = next(i for i, line in enumerate(base) if line.startswith("s_buffer_load_dwordx4"))
+    expect_value_error(translate_f64, base[:load + 1]
+                       + ["v_fma_f64 v[22:23], s[44:45], v[18:19], v[18:19]"]
+                       + base[load + 1:], "Constant read before load completion")
+    sample = assembly(False)
+    wait = sample.index("s_waitcnt vmcnt(0)")
+    expect_value_error(translate_f64, sample[:wait]
+                       + ["v_fma_f64 v[12:13], v[16:17], v[18:19], v[20:21]"]
+                       + sample[wait:], "Invalid v_fma_f64 operation")
+    masked = base.index("s_wqm_b64 exec, exec") + 1
+    expect_value_error(translate_f64, base[:masked]
+                       + ["v_fma_f64 v[22:23], v[16:17], v[18:19], v[20:21]"]
+                       + base[masked:], "Invalid v_fma_f64 operation")
+    expect_value_error(translate_f64, uncompressed_export([HALF_RTZ, "v_mov_b32_e32 v16, s44",
+                                                           "v_mov_b32_e32 v17, s45",
+                                                           "v_fma_f64 v[20:21], v[16:17], v[18:19], "
+                                                           "v[18:19]"]),
+                       "Unsupported binary16 or binary64 operation under round toward zero: v_fma_f64")
+
+
+def check_f64_fma_draw(directory, compiler, renderer, backend):
+    """Draw v_fma_f64 and read both result words through R32G32B32A32_UINT."""
+    source = directory / "f64_fma.hlsl"
+    shader = directory / "f64_fma.cso"
+
+    def build(text):
+        source.write_text(text, encoding="ascii")
+        compile_shader(compiler, source, shader)
+
+    def write_expected(path, a, b, c):
+        constants = bytearray(256)
+        struct.pack_into("<6I", constants, 12, *f64_round_words(a), *f64_round_words(b),
+                         *f64_round_words(c))
+        words = f64_round_words(f64_fma_reference(a, b, c))
+        write_case(path, bytes(constants), tuple(as_float(word) for word in (*words, *words)),
+                   integer_rt=True)
+
+    build(translate_f64_fma(f64_fma_program()))
+    assert ACCEPTED == {"v_fma_f64"}, ACCEPTED
+    cases = []
+    for index, (label, a, b, c) in enumerate(F64_FMA_ROWS):
+        path = directory / f"f64-fma-{index}-{label}.case"
+        write_expected(path, a, b, c)
+        cases.append((path, "pass"))
+    try:
+        run_pixel_batch(renderer, backend, shader, cases)
+    except subprocess.CalledProcessError as error:
+        if error.returncode == 77:
+            return 77
+        raise
+
+    row = {name: (a, b, c) for name, a, b, c in F64_FMA_ROWS}
+
+    def mismatch(label, old, new, pair):
+        text = translate_f64_fma(f64_fma_program())
+        mutated = text.replace(old, new, 1)
+        assert mutated != text, label
+        build(mutated)
+        a, b, c = row[pair]
+        path = directory / f"f64-fma-mutant-{label}.case"
+        write_expected(path, a, b, c)
+        try:
+            statuses, _ = run_pixel_batch_statuses(renderer, backend, shader, [path])
+        except subprocess.CalledProcessError as error:
+            if error.returncode == 77:
+                return 77
+            raise
+        if "mismatch" not in statuses:
+            raise AssertionError(f"Mutating {label} escaped detection")
+
+    product_rounding = "\n".join([
+        "    uint plen = r64a_bitlen(product);",
+        "    uint pdrop = plen > 53u ? plen - 53u : 0u;",
+        "    if (pdrop != 0u) {",
+        "        bool pguard = r64a_bit(product, pdrop - 1u);",
+        "        bool psticky = pdrop > 1u && r64a_any_below(product, pdrop - 1u);",
+        "        uint4 cut = r64a_shr128(product, pdrop);",
+        "        if (pguard && (psticky || (cut.x & 1u) != 0u)) cut = r64a_add128(cut, uint4(1u, 0u, 0u, 0u));",
+        "        product = cut;",
+        "    }",
+        "    int pe = (int)ae + (int)be - 1075 + (int)pdrop;",
+    ])
+    mismatch("product-rounded-before-add", "    int pe = (int)ae + (int)be - 1075;",
+             product_rounding, "unfused-product")
+    mismatch("truncated-rounding", "if (guard && (sticky || (lo & 1u) != 0u)) {", "if (false) {",
+             "tie-odd-up")
+    mismatch("sign-ignored", "return r64a_round(window, biasbig - 128 + (int)drop, sign, tail);",
+             "return r64a_round(window, biasbig - 128 + (int)drop, 0u, tail);", "normal-negative")
+    mismatch("unbiased-exponent",
+             "return uint2(lo, (sign << 31u) | ((uint)exponent << 20u) | (hi & 0x000fffffu));",
+             "return uint2(lo, (sign << 31u) | ((uint)(exponent - 1023) << 20u) | (hi & 0x000fffffu));",
+             "normal")
+    mismatch("lost-significand-carry", "if (hi >= 0x00200000u) {", "if (false) {", "carry")
+    mismatch("nan-not-quiet",
+             "if (cexp == 0x7ffu && (cfrac | clo) != 0u) return uint2(clo, chi | 0x00080000u);",
+             "if (cexp == 0x7ffu && (cfrac | clo) != 0u) return uint2(clo, chi);", "nan-c")
+    return 0
+
+
 def check_carry_in_draws(directory, compiler, renderer, backend):
     """Draw v_add_co_ci_u32, v_sub_co_ci_u32 and v_subrev_co_ci_u32 through the integer readback target.
 
@@ -22625,6 +26833,26 @@ def title_x2_controls():
     assert title_x2_words(TITLE_X2_CASES[2], "first")[:2] == (title_word(0, 0x3ff), pixel_aot.TITLE_MISS)
 
 
+# One 12-byte load per program. Channel 3 holds a word written before the load.
+TITLE_X3_LOADS = {
+    "flat": ("flat_load_dwordx3 v[12:14], v[20:21] offset:2036", 2036),
+    "global": ("global_load_dwordx3 v[12:14], v[20:21], off offset:-2048", -2048),
+    "flat0": ("flat_load_dwordx3 v[12:14], v[20:21]", 0),
+}
+TITLE_X3_FOURTH = 0x13579bdf
+
+
+def title_x3_program(segment):
+    load, _ = TITLE_X3_LOADS[segment]
+    return uncompressed_export([
+        "v_mov_b32_e32 v20, s44",
+        "v_mov_b32_e32 v21, s45",
+        f"v_mov_b32_e32 v15, {TITLE_X3_FOURTH:#x}",
+        load,
+        "s_waitcnt vmcnt(0) lgkmcnt(0)",
+    ])
+
+
 # flat_load_dwordx4 and global_load_dwordx4 look up all 16 bytes: the four words come from one range or all read
 # TITLE_MISS. An access across two adjacent ranges is a miss, as for the QWORD. One program per form; its four
 # channels are the four words of one load, at A + 2032 (flat), B - 2048 (global) or, with no offset, at A (flat0): the
@@ -22776,13 +27004,12 @@ def check_title_load_x2_controls():
         return [line if entry == flat else entry for entry in program]
 
     # Wider and narrower neighbours, cache-policy bits, saddr, LDS and out-of-range offsets stay refused.
-    for neighbour in ("flat_load_dwordx3 v[12:14], v[20:21]",
-                      "flat_load_dwordx2 v[12:13], v[20:21] glc", "flat_load_dwordx2 v[12:13], v[20:21] slc",
+    for neighbour in ("flat_load_dwordx2 v[12:13], v[20:21] glc", "flat_load_dwordx2 v[12:13], v[20:21] slc",
                       "flat_load_dwordx2 v[12:13], v[20:21] offset:8 glc slc dlc",
                       "flat_load_dwordx2 v[12:13], v[20:21] dlc", "global_load_dwordx2 v[12:13], v[20:21], off glc",
                       "global_load_dwordx2 v[12:13], v[20:21], off slc", "global_load_dwordx2 v[12:13], v[20:21], off dlc",
                       "global_load_dwordx2 v[12:13], v20, s[44:45]", "global_load_dwordx2 v[12:13], v20, s[44:45] offset:-8",
-                      "global_load_dwordx2 v[12:13], v[20:21], off lds", "global_load_dwordx3 v[12:14], v[20:21], off",
+                      "global_load_dwordx2 v[12:13], v[20:21], off lds",
                       "flat_load_ubyte v12, v[20:21]", "flat_load_sshort v12, v[20:21]",
                       "flat_load_short_d16 v12, v[20:21]", "global_load_ubyte v12, v[20:21], off",
                       "flat_store_dwordx2 v[20:21], v[12:13]", "global_store_dwordx2 v[20:21], v[12:13], off",
@@ -22830,6 +27057,65 @@ def check_title_load_x2_controls():
     for early in ("v16, v12, v12", "v16, v13, v13"):
         expect_value_error(translate_title, partial + [f"v_add_f32_e32 {early}"] + tail,
                            "Sample used before vmcnt wait")
+
+
+def check_title_load_x3_controls():
+    for segment in ("flat", "global"):
+        load, _ = TITLE_X3_LOADS[segment]
+        program = title_x3_program(segment)
+        source = translate_title(program)
+        assert source.count("uint3 title_load_dwordx3(") == 1 and source.count("title_load_dwordx3(uint2(") == 1
+        helper = source.split("uint3 title_load_dwordx3(", 1)[1].split("\n}", 1)[0]
+        assert helper.count("TitleLookup(") == 1 and "address, 12, slot, byteOffset" in helper
+        assert helper.count(".Load3(byteOffset)") == 1
+        assert "title_load_dwordx2(" not in source and "title_load_dwordx4(" not in source
+        expect_value_error(translate_int, program, "Title memory is not bound")
+
+        def without_flat_binding(instructions):
+            return lower(instructions, 20, 24, [1, 2, 3, 4], constant_descriptor=64,
+                         integer_export=True, title_ranges=len(TITLE_RANGES))
+
+        if segment == "flat":
+            expect_value_error(without_flat_binding, program, "Flat loads require the global-only address profile")
+        else:
+            assert without_flat_binding(program) == source
+
+        start = program.index(load)
+        wait = start + 1
+        tail = program[wait + 1:]
+        no_offset = load.split(" offset:")[0]
+        assert translate_title(program[:start] + [no_offset] + program[wait:]).count("title_load_dwordx3(uint2(") == 1
+        for form in (no_offset.replace("v[12:14]", "v[12:13]"), no_offset.replace("v[12:14]", "v[12:15]")):
+            expect_value_error(translate_title, program[:start] + [form] + program[wait:], "width mismatch")
+        for modifier in ("glc", "slc", "dlc"):
+            expect_value_error(translate_title, program[:start] + [f"{load} {modifier}"] + program[wait:],
+                               "Unsupported instruction")
+        wrong_address = no_offset + ", off" if segment == "flat" else no_offset.removesuffix(", off")
+        low_offset = -1 if segment == "flat" else -2049
+        for form in (wrong_address, f"{no_offset} offset:{low_offset}", f"{no_offset} offset:2048"):
+            expect_value_error(translate_title, program[:start] + [form] + program[wait:], "load form")
+        if segment == "global":
+            for form in (no_offset + " lds", "global_load_dwordx3 v[12:14], v20, s[44:45]"):
+                expect_value_error(translate_title, program[:start] + [form] + program[wait:], "Unsupported instruction")
+
+        # One x3 load is one issue. vmcnt(1) covers the older DWORD and leaves all three x3 words pending.
+        dword = "flat_load_dword v10, v[20:21]"
+        # With vmcnt(2) both loads are still pending, including the older DWORD.
+        pending = program[:start] + [dword, load, "s_waitcnt vmcnt(2)", "v_mov_b32_e32 v16, v10"] + program[wait:]
+        expect_value_error(translate_title, pending, "Sample used before vmcnt wait")
+        partial = program[:start] + [dword, load, "s_waitcnt vmcnt(1)"]
+        assert translate_title(partial + ["v_add_f32_e32 v16, v10, v15", program[wait]] + tail) == translate_title(
+            program[:start] + [dword, load, program[wait], "v_add_f32_e32 v16, v10, v15"] + tail)
+        for register in range(12, 15):
+            expect_value_error(translate_title, partial + [f"v_mov_b32_e32 v16, v{register}", program[wait]] + tail,
+                               "Sample used before vmcnt wait")
+            expect_value_error(translate_title, program[:wait] + [f"flat_load_dword v{register}, v[20:21]"]
+                               + program[wait:], "Invalid title memory load")
+
+    program = title_x3_program("flat")
+    wait = program.index("s_waitcnt vmcnt(0) lgkmcnt(0)")
+    mixed = translate_title(program[:wait] + ["flat_load_dwordx2 v[16:17], v[20:21]"] + program[wait:])
+    assert mixed.count("uint3 title_load_dwordx3(") == mixed.count("uint2 title_load_dwordx2(") == 1
 
 
 def check_title_load_x4_controls():
@@ -22880,10 +27166,8 @@ def check_title_load_x4_controls():
     def replaced(line):
         return [line if entry == flat else entry for entry in flat_program]
 
-    # The x3 width, cache-policy bits, saddr, LDS, other directions and narrower neighbours stay refused.
-    for neighbour in ("flat_load_dwordx3 v[12:14], v[20:21]", "flat_load_dwordx3 v[12:14], v[20:21] offset:16",
-                      "global_load_dwordx3 v[12:14], v[20:21], off", "global_load_dwordx3 v[12:14], v[20:21], off offset:16",
-                      "flat_load_dwordx4 v[12:15], v[20:21] glc", "flat_load_dwordx4 v[12:15], v[20:21] slc",
+    # Cache-policy bits, saddr, LDS, other directions and sub-DWORD loads stay refused.
+    for neighbour in ("flat_load_dwordx4 v[12:15], v[20:21] glc", "flat_load_dwordx4 v[12:15], v[20:21] slc",
                       "flat_load_dwordx4 v[12:15], v[20:21] offset:16 glc slc dlc", "flat_load_dwordx4 v[12:15], v[20:21] dlc",
                       "global_load_dwordx4 v[12:15], v[20:21], off glc", "global_load_dwordx4 v[12:15], v[20:21], off slc",
                       "global_load_dwordx4 v[12:15], v[20:21], off dlc", "global_load_dwordx4 v[12:15], v20, s[44:45]",
@@ -22966,6 +27250,7 @@ def check_title_load_x4_controls():
 
 
 def check_title_load_controls():
+    check_title_load_x3_controls()
     check_title_load_x2_controls()
     check_title_load_x4_controls()
     title_controls()
@@ -22996,13 +27281,13 @@ def check_title_load_controls():
     def replaced(line):
         return [line if entry == flat else entry for entry in program]
 
-    # Neighbours that stay unsupported: other widths, sub-DWORD and D16 loads, stores, atomics, scratch, the
+    # Neighbours that stay unsupported: sub-DWORD and D16 loads, stores, atomics, scratch, the
     # global saddr and LDS forms, cache-policy bits, and offsets outside each segment's assembler range.
-    for neighbour in ("flat_load_dwordx3 v[12:14], v[20:21]", "flat_load_ubyte v12, v[20:21]",
+    for neighbour in ("flat_load_ubyte v12, v[20:21]",
                       "flat_load_sbyte v12, v[20:21]", "flat_load_ushort v12, v[20:21]",
                       "flat_load_sshort v12, v[20:21]", "flat_load_short_d16 v12, v[20:21]",
                       "flat_load_short_d16_hi v12, v[20:21]", "flat_store_dword v[20:21], v12",
-                      "flat_atomic_add v12, v[20:21], v13 glc", "global_load_dwordx3 v[12:14], v[20:21], off",
+                      "flat_atomic_add v12, v[20:21], v13 glc",
                       "global_load_ubyte v12, v[20:21], off", "global_store_dword v[20:21], v12, off",
                       "global_load_dword v12, v20, s[44:45]", "global_load_dword v12, v20, s[44:45] offset:-8",
                       "global_load_dword v[20:21], off lds", "scratch_load_dword v12, v20, off",
@@ -23035,7 +27320,7 @@ def check_title_load_controls():
 
 
 def check_title_load_draws(directory, compiler, renderer, backend):
-    """Draw TITLE_CASES and one wrong reference per mutation through the integer readback: 22 draws, one batch."""
+    """Draw each title-load program and its wrong references through the integer readback."""
     source = directory / "title_loads.hlsl"
     shader = directory / "title_loads.cso"
     source.write_text(translate_title(title_program()), encoding="ascii")
@@ -23071,6 +27356,46 @@ def check_title_load_draws(directory, compiler, renderer, backend):
         addresses = TITLE_X2_CASES[index]
         cases += [(case_x2(mutation, addresses, title_x2_words(addresses, mutation)), "mismatch"), cases[index]]
     run_pixel_batch(renderer, backend, shader, cases)
+    # Expected words come directly from the fixture layout.
+    miss = (pixel_aot.TITLE_MISS,) * 3
+    x3_cases = {
+        "first": (0x2_0000_0000, tuple(title_word(0, k) for k in range(3))),
+        "last": (0x2_0000_1ff4, tuple(title_word(3, k) for k in range(0x3fd, 0x400))),
+        "adjacent_one": (0x2_0000_0ffc, miss),
+        "adjacent_two": (0x2_0000_0ff8, miss),
+        "hole_one": (0x0_0010_00fc, miss),
+        "hole_two": (0x0_0010_00f8, miss),
+        "hole": (0x1_8000_0000, miss),
+        "carry": (0x1_0000_01fc, tuple(title_word(2, k) for k in range(0x27f, 0x282))),
+        "borrow": (0x0_ffff_fffc, tuple(title_word(2, k) for k in range(0x1ff, 0x202))),
+    }
+    for segment, (_, offset) in TITLE_X3_LOADS.items():
+        source = directory / f"title_loads_x3_{segment}.hlsl"
+        shader = directory / f"title_loads_x3_{segment}.cso"
+        source.write_text(translate_title(title_x3_program(segment)), encoding="ascii")
+        compile_shader(compiler, source, shader)
+
+        def case_x3(name, address, words):
+            return case(f"x3_{segment}_{name}", address - offset, 0, words)
+
+        if segment == "flat0":
+            # With no offset, the low word equals the base low word and there is no carry.
+            address, words = x3_cases["first"]
+            run_pixel_batch(renderer, backend, shader, [(case_x3("first", address, words + (TITLE_X3_FOURTH,)), "pass")])
+            continue
+
+        passing = {name: (case_x3(name, address, words + (TITLE_X3_FOURTH,)), "pass")
+                   for name, (address, words) in x3_cases.items()}
+        cases = list(passing.values())
+        # Model reversed lanes, a fourth write, an accepted prefix and three independent lookups.
+        for name, control, words in (
+                ("first", "swap", (title_word(0, 2), title_word(0, 1), title_word(0, 0), TITLE_X3_FOURTH)),
+                ("first", "fourth", tuple(title_word(0, k) for k in range(4))),
+                ("adjacent_two", "prefix", (title_word(0, 0x3fe), title_word(0, 0x3ff), miss[2], TITLE_X3_FOURTH)),
+                ("adjacent_one", "separate", (title_word(0, 0x3ff), title_word(3, 0), title_word(3, 1), TITLE_X3_FOURTH))):
+            address, _ = x3_cases[name]
+            cases += [(case_x3(control, address, words), "mismatch"), passing[name]]
+        run_pixel_batch(renderer, backend, shader, cases)
     # The 16-byte loads: one shader and one batch of 18 draws for each program.
     title_x4_controls()
     for segment, body in TITLE_X4_BODIES.items():
@@ -27635,6 +31960,308 @@ def check_f16_round_draw(directory, compiler, renderer, backend):
     expect_value_error(translate_f16, refused, "Reads the undefined high half of a 16-bit result")
 
 
+def check_f16_rcp_sqrt_draw(directory, compiler, renderer, backend):
+    """v_rcp_f16 and v_sqrt_f16 against the Python reference, through the lossless R32G32B32A32_UINT readback.
+
+    Five baked programs run 20 sources through both ops in a rotation of e32, e64, SGPR and literal forms and pack two
+    results per word; four reader programs and two chains cover the audited readers and both result orders. Two
+    deviations must each mismatch (one batch per mutation; the statuses are printed): rcp and sqrt swapped, and a source
+    read from bits 31:16. A source nothing proves is refused at translation.
+
+    Only the zero-extended low half of each result is observed. Whether hardware keeps or zeroes the destination's
+    high half is not measured here; the source-high mutation is the high-half control for the sources.
+    """
+    check_f16_rcp_sqrt_mutation_coverage()
+    source = directory / "f16_rcp_sqrt.hlsl"
+    shader = directory / "f16_rcp_sqrt.cso"
+    constants = bytes(256)
+
+    def build(text):
+        source.write_text(text, encoding="ascii")
+        compile_shader(compiler, source, shader)
+
+    def case(kind, index, tag):
+        path = directory / f"f16_rcp_sqrt-{tag}-{kind}-{index}.case"
+        write_case(path, constants, tuple(as_float(word) for word in f16_rcp_sqrt_expected(kind, index)), integer_rt=True)
+        return path
+
+    programs = {key: f16_rcp_sqrt_program(*key) for key in F16_RCP_SQRT_PROGRAMS}
+    for key in F16_RCP_SQRT_PROGRAMS:
+        build(translate_f16(programs[key]))
+        run_pixel_batch(renderer, backend, shader, [(case(*key, "ref"), "pass")])
+    for mutation in F16_RCP_SQRT_MUTATIONS:
+        key = f16_rcp_sqrt_detecting_program(mutation)
+        build(f16_rcp_sqrt_mutated(mutation, programs[key]))
+        statuses, _ = run_pixel_batch_statuses(renderer, backend, shader, [case(*key, "mut")])
+        print(f"f16_rcp_sqrt mutation {mutation}: program {key} statuses {statuses}")
+        if "mismatch" not in statuses:
+            raise AssertionError(f"Mutating {mutation} escaped detection")
+    expect_value_error(translate_f16, uncompressed_export(["v_rcp_f16_e64 v24, s44"]),
+                       "binary16 operand lacks a finite proof: s44")
+
+
+def check_f16_dpp_unary_draw(directory, compiler, renderer, backend):
+    """v_rcp_f16_dpp and v_sqrt_f16_dpp in the DPP16 and DPP8 encodings, through the lossless
+    R32G32B32A32_UINT readback.
+
+    Three baked programs run the four forms over exact, inexact, subnormal and special results; the
+    chain program feeds a DPP16 result into the DPP8 encoding and back. Every program also runs under
+    a binary32 -denorm ftz build, which must preserve the binary16 subnormals. Two deviations must
+    each mismatch (one batch per mutation; the statuses are printed): rcp and sqrt swapped, and a
+    source read from bits 31:16. Mixing the DPP8 and DPP16 controls is refused at translation.
+
+    Only the zero-extended low half of each result is observed. Whether hardware keeps or zeroes the
+    destination's high half is not measured here; the source-high mutation is the high-half control
+    for the sources. Under the static finite-proof contract every lane of a source holds the same
+    proven word, so a control-only mutation cannot change a result and lane routing is pinned by the
+    static checks instead.
+    """
+    check_f16_dpp_unary_controls()
+    source = directory / "f16_dpp_unary.hlsl"
+    shader = directory / "f16_dpp_unary.cso"
+    constants = bytes(256)
+
+    def build(text, mode=F32_DENORM_MODE):
+        source.write_text(text, encoding="ascii")
+        compile_shader(compiler, source, shader, mode=mode)
+
+    def case(name, tag):
+        path = directory / f"f16_dpp_unary-{tag}-{name}.case"
+        write_uint_case(path, constants, DPP_F16_UNARY_EXPECTED[name])
+        return path
+
+    programs = {name: uncompressed_export(body) for name, body in DPP_F16_UNARY_PROGRAMS.items()}
+    for name in DPP_F16_UNARY_PROGRAMS:
+        build(translate_f16(programs[name]))
+        run_pixel_batch(renderer, backend, shader, [(case(name, "ref"), "pass")])
+        # Binary32 flushing cannot reach binary16 values: every widened half is a binary32 normal.
+        build(translate_f16(programs[name]), mode="ftz")
+        run_pixel_batch(renderer, backend, shader, [(case(name, "ftz"), "pass")])
+    # The two mnemonics swapped in a program that contains both ops must mismatch.
+    for name in ("unary_dpp16", "chain_dpp_mixed"):
+        swapped = [re.sub(r"v_(rcp|sqrt)_f16_dpp", lambda m: "v_sqrt_f16_dpp" if m[1] == "rcp" else "v_rcp_f16_dpp",
+                          line) for line in programs[name]]
+        assert swapped != programs[name], name
+        build(translate_f16(swapped))
+        statuses, _ = run_pixel_batch_statuses(renderer, backend, shader, [case(name, "mut")])
+        print(f"f16_dpp_unary mutation ops_swapped on {name}: statuses {statuses}")
+        if "mismatch" not in statuses:
+            raise AssertionError(f"Swapping rcp and sqrt escaped detection on {name}")
+    # A source read from bits 31:16 must mismatch every channel.
+    hlsl = translate_f16(programs["unary_dpp16"])
+    mutated = "".join(line.replace("& 0xffffu", ">> 16u", 1) if line.lstrip().startswith("uint hf") else line
+                      for line in hlsl.splitlines(keepends=True))
+    assert mutated != hlsl
+    build(mutated)
+    statuses, _ = run_pixel_batch_statuses(renderer, backend, shader, [case("unary_dpp16", "mut")])
+    print(f"f16_dpp_unary mutation src_high: statuses {statuses}")
+    if "mismatch" not in statuses:
+        raise AssertionError("Reading the source high half escaped detection")
+    # DPP8 and DPP16 controls mixed on one instruction are refused at translation.
+    mixed = [line.replace("dpp8:[1,2,3,0,5,6,7,4]", "dpp8:[1,2,3,0,5,6,7,4] quad_perm:[0,1,2,3] row_mask:0xf bank_mask:0xf")
+             for line in DPP_F16_UNARY_PROGRAMS["unary_dpp8"]]
+    assert mixed != DPP_F16_UNARY_PROGRAMS["unary_dpp8"]
+    expect_value_error(translate_f16, uncompressed_export(mixed),
+                       "Unsupported DPP8 modifier quad_perm:[0,1,2,3]")
+    expect_value_error(translate_f16, uncompressed_export(["v_mov_b32_e32 v20, s44",
+                                                           "v_rcp_f16_dpp v24, v20 quad_perm:[0,1,2,3] row_mask:0xf bank_mask:0xf"]),
+                       "binary16 operand lacks a finite proof: v20")
+
+
+def check_f16_dpp_unary_rest_draw(directory, compiler, renderer, backend):
+    """v_rsq_f16_dpp, v_exp_f16_dpp, v_log_f16_dpp, v_sin_f16_dpp and v_cos_f16_dpp in the DPP16 and
+    DPP8 encodings, through the lossless R32G32B32A32_UINT readback.
+
+    Four baked programs run the ten forms over exact and inexact values, both signed zeros, subnormal
+    sources, the 2^-25 and midpoint rows of exp, a log midpoint row, log of zero and of a negative
+    source, the exact zero turns of sin and cos and the canonical negative-root NaN, and a chain that
+    feeds a DPP16 result into DPP8 and back; every program also runs under a binary32 -denorm ftz build
+    when it holds a subnormal source or result, which must still pass. Two deviations must each mismatch
+    (one batch per mutation; the statuses are printed): the five mnemonics cycled, and a source read from
+    bits 31:16. A source nothing proves, the out-of-scope dot2c form and the SDWA spellings are refused
+    at translation.
+
+    Only the zero-extended low half of each result is observed. Whether hardware keeps or zeroes the
+    destination's high half is not measured here; the source-high mutation is the high-half control for
+    the sources. Under the static finite-proof contract every lane of a source holds the same proven word,
+    so a control-only mutation cannot change a result and lane routing is pinned by the static checks.
+    """
+    check_f16_dpp_unary_rest_controls()
+    source = directory / "f16_dpp_unary_rest.hlsl"
+    shader = directory / "f16_dpp_unary_rest.cso"
+    constants = bytes(256)
+
+    def build(text, mode=F32_DENORM_MODE):
+        source.write_text(text, encoding="ascii")
+        compile_shader(compiler, source, shader, mode=mode)
+
+    def case(name, tag, mutation=None):
+        path = directory / f"f16_dpp_unary_rest-{tag}-{name}.case"
+        write_uint_case(path, constants, f16_dpp_unary_rest_expected(name, mutation=mutation))
+        return path
+
+    programs = {name: uncompressed_export(body) for name, body in DPP_F16_UNARY_REST_PROGRAMS.items()}
+    for name in programs:
+        build(translate_f16(programs[name]))
+        run_pixel_batch(renderer, backend, shader, [(case(name, "ref"), "pass")])
+    # Binary32 flushing cannot reach binary16 values: every widened half is a binary32 normal, and the
+    # SDWA packing is an integer bit move. The rows with subnormal binary16 sources and results must
+    # therefore give the same words under -denorm ftz.
+    for name, body in DPP_F16_UNARY_REST_PROGRAMS.items():
+        halves = [int(line.split(", ")[1], 16) & 0xffff for line in body if "v_mov_b32_e32" in line]
+        if any(half & 0x7c00 == 0 and half & 0x3ff for half in halves):
+            build(translate_f16(programs[name]), mode="ftz")
+            run_pixel_batch(renderer, backend, shader, [(case(name, "ftz"), "pass")])
+    for mutation in F16_DPP_UNARY_REST_MUTATIONS:
+        for name in ("rest_dpp16", "rest_dpp8"):
+            build(f16_dpp_unary_rest_mutated(mutation, programs[name]))
+            statuses, _ = run_pixel_batch_statuses(renderer, backend, shader, [case(name, "mut")])
+            print(f"f16_dpp_unary_rest mutation {mutation} on {name}: statuses {statuses}")
+            if "mismatch" not in statuses:
+                raise AssertionError(f"Mutating {mutation} escaped detection on {name}")
+    identity = "quad_perm:[0,1,2,3] row_mask:0xf bank_mask:0xf"
+    sdwa = "dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:WORD_0"
+    expect_value_error(translate_f16, uncompressed_export(["v_mov_b32_e32 v20, s44",
+                                                           f"v_exp_f16_dpp v24, v20 {identity}"]),
+                       "binary16 operand lacks a finite proof: v20")
+    expect_value_error(translate_f16, uncompressed_export([f"v_dot2c_f32_f16_dpp v24, v20, v21 {identity}"]),
+                       "Unsupported instruction")
+    expect_value_error(translate_f16, uncompressed_export([f"v_rsq_f16_sdwa v24, v20 {sdwa}"]),
+                       "binary16 operand lacks a finite proof: v20")
+
+
+def check_f16_rsq_exp_draw(directory, compiler, renderer, backend):
+    """v_rsq_f16 and v_exp_f16 against the Python reference, through the lossless R32G32B32A32_UINT readback.
+
+    Six baked programs run 24 sources through both ops in a rotation of e32, e64, SGPR and literal forms and pack two
+    results per word; four reader programs and two chains cover the audited readers and both result orders. The values
+    cover exact roots and powers, inexact results, signed zeros, subnormals, the largest finite half, the 2^-25 underflow
+    tie, two exp2 midpoint corrections, an overflowing exp and the canonical negative-root NaN. Two deviations must
+    each mismatch (one batch per mutation; the statuses are printed): rsq and exp swapped, and a source read from bits
+    31:16. A source nothing proves is refused at translation.
+
+    Only the zero-extended low half of each result is observed. Whether hardware keeps or zeroes the destination's
+    high half is not measured here; the source-high mutation is the high-half control for the sources.
+    """
+    check_f16_rsq_exp_mutation_coverage()
+    source = directory / "f16_rsq_exp.hlsl"
+    shader = directory / "f16_rsq_exp.cso"
+    constants = bytes(256)
+
+    def build(text):
+        source.write_text(text, encoding="ascii")
+        compile_shader(compiler, source, shader)
+
+    def case(kind, index, tag):
+        path = directory / f"f16_rsq_exp-{tag}-{kind}-{index}.case"
+        write_case(path, constants, tuple(as_float(word) for word in f16_rsq_exp_expected(kind, index)), integer_rt=True)
+        return path
+
+    programs = {key: f16_rsq_exp_program(*key) for key in F16_RSQ_EXP_PROGRAMS}
+    for key in F16_RSQ_EXP_PROGRAMS:
+        build(translate_f16(programs[key]))
+        run_pixel_batch(renderer, backend, shader, [(case(*key, "ref"), "pass")])
+    for mutation in F16_RSQ_EXP_MUTATIONS:
+        key = f16_rsq_exp_detecting_program(mutation)
+        build(f16_rsq_exp_mutated(mutation, programs[key]))
+        statuses, _ = run_pixel_batch_statuses(renderer, backend, shader, [case(*key, "mut")])
+        print(f"f16_rsq_exp mutation {mutation}: program {key} statuses {statuses}")
+        if "mismatch" not in statuses:
+            raise AssertionError(f"Mutating {mutation} escaped detection")
+    for op in F16_RSQ_EXP_OPS:
+        expect_value_error(translate_f16, uncompressed_export([f"v_{op}_f16_e64 v24, s44"]),
+                           "binary16 operand lacks a finite proof: s44")
+
+
+def check_f16_log_trig_draw(directory, compiler, renderer, backend):
+    """v_log_f16, v_sin_f16 and v_cos_f16 against the Python reference, through the lossless R32G32B32A32_UINT
+    readback.
+
+    Nine baked programs (three per op) run 24 values each in a rotation of e32, e64, SGPR and literal forms and pack
+    two results per word; two chain programs compute log2(log2(x)) for eight values above 1 and cos(sin(x)). The values
+    cover exact powers and whole turns, inexact results, both signed zeros, subnormals, the largest finite half,
+    negative sources, the exact zero turns of sin and cos, and three log midpoint-table rows. Five deviations must each
+    mismatch (one batch per mutation; the statuses are printed): the mnemonic cycled, a source read from bits 31:16,
+    the 1 + ulp midpoint correction off by one encoding, log2 replaced by the natural log, and the exact zero
+    selections dropped. A source nothing proves is refused at translation.
+
+    Only the zero-extended low half of each result is observed. Whether hardware keeps or zeroes the destination's
+    high half is not measured here; the source-high mutation is the high-half control for the sources.
+    """
+    check_f16_log_trig_mutation_coverage()
+    source = directory / "f16_log_trig.hlsl"
+    shader = directory / "f16_log_trig.cso"
+    constants = bytes(256)
+
+    def build(text):
+        source.write_text(text, encoding="ascii")
+        compile_shader(compiler, source, shader)
+
+    def case(kind, index, tag):
+        path = directory / f"f16_log_trig-{tag}-{kind}-{index}.case"
+        write_case(path, constants, tuple(as_float(word) for word in f16_log_trig_expected(kind, index)), integer_rt=True)
+        return path
+
+    programs = {key: f16_log_trig_program(*key) for key in F16_LOG_TRIG_PROGRAMS}
+    for key in F16_LOG_TRIG_PROGRAMS:
+        build(translate_f16(programs[key]))
+        run_pixel_batch(renderer, backend, shader, [(case(*key, "ref"), "pass")])
+    for mutation in F16_LOG_TRIG_MUTATIONS:
+        key = f16_log_trig_detecting_program(mutation)
+        build(f16_log_trig_mutated(mutation, programs[key]))
+        statuses, _ = run_pixel_batch_statuses(renderer, backend, shader, [case(*key, "mut")])
+        print(f"f16_log_trig mutation {mutation}: program {key} statuses {statuses}")
+        if "mismatch" not in statuses:
+            raise AssertionError(f"Mutating {mutation} escaped detection")
+    expect_value_error(translate_f16, uncompressed_export(["v_log_f16_e64 v24, s44"]),
+                       "binary16 operand lacks a finite proof: s44")
+
+
+def check_f16_minmax3_draw(directory, compiler, renderer, backend):
+    """v_min3_f16 and v_max3_f16 against the Python reference, through the lossless R32G32B32A32_UINT readback.
+
+    Two main programs run eight triples through min3 and max3 and pack two results per word in a rotation of the bare
+    and _e64 spellings and VGPR/SGPR operand banks; one clamp program runs four triples with clamp; one inline program
+    proves every source as a binary16 inline constant or 16-bit literal; two median programs run four triples each,
+    unclamped then clamped, and widen one result per word. Two chain programs feed a ternary result into the next op
+    and two reader programs read the results through the four audited readers. Seven deviations must each mismatch
+    (one batch per mutation; the statuses are printed): min3 and max3 swapped, a signed comparison of the raw halves,
+    the full key order reversed, the clamp dropped, a source read from bits 31:16, med3 replaced by min3, and med3
+    replaced by max3. A source nothing proves is refused at translation.
+
+    Only the zero-extended low half of each result is observed. Whether hardware keeps or zeroes the destination's
+    high half is not measured here; the source-high mutation is the high-half control for the sources.
+    """
+    check_f16_minmax3_mutation_coverage()
+    source = directory / "f16_minmax3.hlsl"
+    shader = directory / "f16_minmax3.cso"
+    constants = bytes(256)
+
+    def build(text):
+        source.write_text(text, encoding="ascii")
+        compile_shader(compiler, source, shader)
+
+    def case(kind, index, tag):
+        path = directory / f"f16_minmax3-{tag}-{kind}-{index}.case"
+        write_case(path, constants, tuple(as_float(word) for word in f16_minmax3_expected(kind, index)), integer_rt=True)
+        return path
+
+    programs = {key: f16_minmax3_program(*key) for key in F16_MINMAX3_PROGRAMS}
+    for key in F16_MINMAX3_PROGRAMS:
+        build(translate_f16(programs[key]))
+        run_pixel_batch(renderer, backend, shader, [(case(*key, "ref"), "pass")])
+    for mutation in F16_MINMAX3_MUTATIONS:
+        key = f16_minmax3_detecting_program(mutation)
+        build(f16_minmax3_mutated(mutation, programs[key]))
+        statuses, _ = run_pixel_batch_statuses(renderer, backend, shader, [case(*key, "mut")])
+        print(f"f16_minmax3 mutation {mutation}: program {key} statuses {statuses}")
+        if "mismatch" not in statuses:
+            raise AssertionError(f"Mutating {mutation} escaped detection")
+    for op in F16_MINMAX3_OPS:
+        expect_value_error(translate_f16, uncompressed_export([f"v_{op}_f16 v24, s44, 1.0, 2.0"]),
+                           "binary16 operand lacks a finite proof: s44")
+
+
 def check_f16_fmac_ldexp_draw(directory, compiler, renderer, backend):
     """v_fmac_f16 and v_ldexp_f16 against the independent Python reference: 24 baked fused multiply-accumulate rows
     (cancellation, rows where rounding the product first gives another result, signed zero results, ties into the
@@ -27889,15 +32516,16 @@ def main():
         if mode in ("draw-blend-scalar", "draw-predicate-rounding", "draw-integer-nc",
                     "draw-e64-integer", "draw-bfm", "draw-brev", "draw-align",
                     "draw-sdwa-integer", "draw-sdwa-int-compare", "draw-plain-bitscan", "draw-vop3-ternary-int", "draw-swap",
-                    "draw-mac-legacy", "draw-carry-out", "draw-carry-in", "draw-mad64", "draw-cvt-f64-int", "draw-cvt-f64-f32", "draw-cvt-int-f64", "draw-cvt-f32-f64", "draw-pack-int16", "draw-pack-b32",
+                    "draw-mac-legacy", "draw-carry-out", "draw-carry-in", "draw-mad64", "draw-cvt-f64-int", "draw-cvt-f64-f32", "draw-cvt-int-f64", "draw-cvt-f32-f64", "draw-f64-minmax-ldexp", "draw-pack-int16", "draw-pack-b32",
+                    "draw-mac-legacy", "draw-carry-out", "draw-carry-in", "draw-mad64", "draw-cvt-f64-int", "draw-cvt-f64-f32", "draw-cvt-int-f64", "draw-cvt-f32-f64", "draw-f64-round", "draw-f64-arith", "draw-f64-fma", "draw-pack-int16", "draw-pack-b32",
                     "draw-sad",
                     "draw-int16-vop3", "draw-int16-ternary", "draw-compressed-export", "draw-uncompressed-export",
                     "draw-uncompressed-integer-export",
-                    "draw-title-loads", "draw-ds-swizzle", "draw-exec-regions", "draw-cmpx-regions", "draw-cmpx-e64", "draw-scc-skip", "draw-s-call",
+                    "draw-title-loads", "draw-ds-swizzle", "draw-exec-regions", "draw-cmpx-regions", "draw-cmpx-e64", "draw-cmpx-sdwa", "draw-scc-skip", "draw-s-call",
                     "draw-region-body", "draw-region-waits", "draw-region-scalar-alu", "draw-region-scalar-load", "draw-div-fmas",
                     "draw-cmp64", "draw-cmp-f64", "draw-shift64",
-                    "draw-f16-arith", "draw-f16-round", "draw-f16-fmac-ldexp", "draw-f16-cvt-int16", "draw-f16-to-int16", "draw-flat-scratch", "draw-smem-pointers", "draw-sopk-hwreg", "draw-sopp-round-mode",
-                    "draw-dpp-cvt", "draw-dpp-movrel", "draw-plain-movrel", "draw-swaprel", "draw-sdwa-movrel", "draw-smovrel", "draw-dpp-f16", "draw-sdwa-f16", "draw-sdwa-int-extra", "draw-f16-exact-extra", "draw-f16-cvt-norm", "draw-sdwa-cvt", "draw-dpp-extra", "draw-pk-fmac"):
+                    "draw-f16-arith", "draw-f16-round", "draw-f16-rcp-sqrt", "draw-f16-dpp-unary", "draw-f16-dpp-unary-rest", "draw-f16-rsq-exp", "draw-f16-log-trig", "draw-f16-minmax3", "draw-f16-fmac-ldexp", "draw-f16-cvt-int16", "draw-f16-to-int16", "draw-flat-scratch", "draw-smem-pointers", "draw-sopk-hwreg", "draw-sopp-round-mode", "draw-sopp-terminals",
+                    "draw-interp-mov", "draw-dpp-cvt", "draw-dpp-movrel", "draw-plain-movrel", "draw-swaprel", "draw-sdwa-movrel", "draw-smovrel", "draw-dpp-f16", "draw-sdwa-f16", "draw-f16-sdwa-unary", "draw-sdwa-int-extra", "draw-f16-exact-extra", "draw-f16-cvt-norm", "draw-sdwa-cvt", "draw-dpp-extra", "draw-pk-fmac"):
             try:
                 draw = {"draw-blend-scalar": check_blend_and_scalar_draws,
                         "draw-dpp-cvt": check_dpp_cvt_draw,
@@ -27917,6 +32545,10 @@ def main():
                         "draw-cvt-f64-f32": check_cvt_f64_f32_draws,
                         "draw-cvt-int-f64": check_cvt_int_f64_draws,
                         "draw-cvt-f32-f64": check_cvt_f32_f64_draws,
+                        "draw-f64-minmax-ldexp": check_f64_minmax_ldexp_draw,
+                        "draw-f64-round": check_f64_round_draw,
+                        "draw-f64-arith": check_f64_arith_draw,
+                        "draw-f64-fma": check_f64_fma_draw,
                         "draw-sdwa-integer": check_sdwa_integer_draws,
                         "draw-sdwa-int-compare": check_sdwa_int_compare_draws,
                         "draw-bfm": check_bfm_draw,
@@ -27933,6 +32565,12 @@ def main():
                         "draw-int16-ternary": check_int16_ternary_draw,
                         "draw-f16-arith": check_f16_arith_draw,
                         "draw-f16-round": check_f16_round_draw,
+                        "draw-f16-rcp-sqrt": check_f16_rcp_sqrt_draw,
+                        "draw-f16-dpp-unary": check_f16_dpp_unary_draw,
+                        "draw-f16-dpp-unary-rest": check_f16_dpp_unary_rest_draw,
+                        "draw-f16-rsq-exp": check_f16_rsq_exp_draw,
+                        "draw-f16-log-trig": check_f16_log_trig_draw,
+                        "draw-f16-minmax3": check_f16_minmax3_draw,
                         "draw-f16-fmac-ldexp": check_f16_fmac_ldexp_draw,
                         "draw-f16-cvt-int16": check_f16_cvt_int16_draw,
                         "draw-f16-to-int16": check_f16_to_int16_draw,
@@ -27946,6 +32584,7 @@ def main():
                         "draw-s-call": check_scall_draw,
                         "draw-cmpx-regions": check_cmpx_draw,
                         "draw-cmpx-e64": check_cmpx_e64_draw,
+                        "draw-cmpx-sdwa": check_cmpx_sdwa_draw,
                         "draw-region-body": check_region_body_draw,
                         "draw-region-waits": check_region_wait_draw,
                         "draw-region-scalar-alu": check_region_scalar_alu_draw,
@@ -27958,12 +32597,15 @@ def main():
                         "draw-flat-scratch": check_flat_scratch_draws,
                         "draw-sopk-hwreg": check_sopk_hwreg_draw,
                         "draw-sopp-round-mode": check_sopp_round_mode_draw,
+                        "draw-sopp-terminals": check_sopp_terminals_draw,
                         "draw-smem-pointers": check_smem_pointer_draw,
                         "draw-dpp-f16": check_dpp_f16_draw,
                         "draw-sdwa-f16": check_sdwa_f16_draw,
+                        "draw-f16-sdwa-unary": check_f16_sdwa_unary_draw,
                         "draw-sdwa-int-extra": check_sdwa_int_extra_draw,
                         "draw-f16-exact-extra": check_f16_exact_extra_draw,
                         "draw-f16-cvt-norm": check_f16_cvt_norm_draw,
+                        "draw-interp-mov": check_interp_mov_draw,
                         "draw-sdwa-cvt": check_sdwa_cvt_draw}[mode]
                 return draw(directory, *args)
             except subprocess.CalledProcessError as error:

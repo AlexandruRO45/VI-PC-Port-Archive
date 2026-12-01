@@ -200,7 +200,7 @@ uint64_t x2w::compute_request_key(std::string_view code, std::string_view data, 
 }
 
 uint64_t x2w::mesh57_request_key(std::string_view code, std::string_view ps57, std::string_view root) {
-    constexpr char revision[] = "x2w-startup-mesh-57-3";
+    constexpr char revision[] = "x2w-startup-mesh-57-4";
     uint64_t key = fnv1a_64(std::string_view(revision, sizeof(revision) - 1));
     for (const auto part_view : {code, ps57, root}) {
         const uint64_t size = part_view.size();
@@ -319,9 +319,7 @@ x2w::ComputeRequest x2w::read_compute_request(const fs::path &marker) {
         throw std::runtime_error("compute request key mismatch");
     ComputeRequest request{std::move(code), std::move(data), std::move(root), std::move(desc), std::move(sa), std::move(sb), expected};
     validate_compute_request_shape(request);
-    // Bit 20 of dword 4 (bits 15:0 are Z): set for wave32, clear for wave64. Inferred from captured requests
-    // (docs/experiments/native-slot67-wave-size.md). Read only after the shape check has proved 28 bytes.
-    request.wave32 = (static_cast<unsigned char>(request.sa[18]) & 0x10) != 0;
+    request.wave32 = compute_request_wave32(request.sa);
     return request;
 }
 
@@ -332,6 +330,12 @@ void x2w::validate_compute_request_shape(const ComputeRequest &r) {
         throw std::runtime_error("inconsistent compute request");
     if (r.root.empty() || r.sa.size() != 28 || r.code.empty() || r.data.empty() || r.code.size() % 4)
         throw std::runtime_error(r.sa.size() != 28 ? "compute state block A is not 28 bytes" : "inconsistent compute request");
+}
+
+bool x2w::compute_request_wave32(std::string_view state_a) noexcept {
+    // Bit 20 of dword 4 (bits 15:0 are Z): set for wave32, clear for wave64. Inferred from captured requests
+    // (docs/experiments/native-slot67-wave-size.md). An ill-sized state block is rejected by shape validation.
+    return state_a.size() != 28 || (static_cast<unsigned char>(state_a[18]) & 0x10) != 0;
 }
 
 std::string x2w::read_shader_container_bytes(const fs::path &file) {

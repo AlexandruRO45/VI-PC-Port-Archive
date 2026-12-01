@@ -1,9 +1,11 @@
 #include "direct_compute_cache.h"
+#include "native_shader_revision.h"
 #include "shader_dxil_compiler.h"
 #include <algorithm>
 #include <chrono>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <stdexcept>
 #include <vector>
 
@@ -16,14 +18,62 @@ static double elapsed(Clock::time_point since) {
 static void check(bool ok, const char *reason) {
     if (!ok) throw std::runtime_error(reason);
 }
+static std::vector<fs::path> requests(const fs::path &input) {
+    std::vector<fs::path> markers;
+    for (auto &it : fs::directory_iterator(input))
+        if (it.path().extension() == ".c67") markers.push_back(it.path());
+    std::sort(markers.begin(), markers.end());
+    return markers;
+}
+// --build REQUESTS CACHE LIMIT: the writer with a lowered part limit, so a few requests cross it.
+static int build(const fs::path &input, const fs::path &cache, const char *limit) {
+    auto counts = build_compute_frontend_pack(input, cache, 0, std::stoull(limit));
+    for (const auto &error : counts.errors) std::cerr << "unprepared " << error << '\n';
+    std::cout << "prepared=" << counts.prepared << " unsupported=" << counts.unsupported
+              << " errors=" << counts.errors.size() << '\n';
+    return counts.errors.empty() ? 0 : 1;
+}
+// --same REQUESTS PACK_A PACK_B: every request gets the same lookup result from both packs.
+static int same(const fs::path &input, const fs::path &a_file, const fs::path &b_file) {
+    const auto a = ComputeFrontendPack::load(a_file, 0), b = ComputeFrontendPack::load(b_file, 0);
+    check(a.size() == b.size(), "record counts differ");
+    size_t found = 0;
+    for (const auto &marker : requests(input)) {
+        auto r = read_compute_request(marker);
+        NativeComputeShader pa, pb;
+        std::string da, db;
+        const auto ra = a.lookup(r, 0, pa, da), rb = b.lookup(r, 0, pb, db);
+        check(ra == rb && da == db && pa.dxil_ir == pb.dxil_ir && pa.group == pb.group &&
+              pa.instruction_count == pb.instruction_count &&
+              format_compute_runtime_manifest(pa) == format_compute_runtime_manifest(pb), "lookup results differ");
+        found += ra != ComputePackResult::miss;
+    }
+    check(found == a.size(), "a record has no request");
+    std::cout << "same=" << found << '\n';
+    return 0;
+}
+// --old PACK OUT: the single-part PACK rewritten in the prepared-1 layout ([count][records]) under the
+// prepared-1 version id of this build, as an unchanged revision would have published it before parts.
+static int old_layout(const fs::path &file, const fs::path &out) {
+    std::ifstream in(file, std::ios::binary);
+    std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    check(bytes.size() > 128 + 72 && bytes.compare(128, 4, std::string("\1\0\0\0", 4)) == 0, "not a single-part pack");
+    std::string version = X2W_NATIVE_SHADER_REVISION "/slot67/cs_6_6/prepared-1";
+    version.append(4, '\0');
+    const auto payload = bytes.substr(132, 4) + bytes.substr(128 + 72);
+    std::ofstream o(out, std::ios::binary);
+    o << shader_digest(version) << shader_digest(payload) << payload;
+    return o ? 0 : 1;
+}
 int main(int argc, char **argv) {
     try {
+        const std::string mode = argc > 1 ? argv[1] : "";
+        if (mode == "--build" && argc == 5) return build(argv[2], argv[3], argv[4]);
+        if (mode == "--same" && argc == 5) return same(argv[2], argv[3], argv[4]);
+        if (mode == "--old" && argc == 4) return old_layout(argv[2], argv[3]);
         if (argc < 3 || argc > 4) return 2;
         const fs::path input = argv[1], file = argv[2];
-        std::vector<fs::path> markers;
-        for (auto &it : fs::directory_iterator(input))
-            if (it.path().extension() == ".c67") markers.push_back(it.path());
-        std::sort(markers.begin(), markers.end());
+        const auto markers = requests(input);
         auto start = Clock::now();
         auto pack = ComputeFrontendPack::load(file, 0);
         const auto load_ms = elapsed(start);

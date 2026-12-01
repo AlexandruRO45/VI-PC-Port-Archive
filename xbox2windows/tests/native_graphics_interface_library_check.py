@@ -54,9 +54,19 @@ def main(compiler, sdk):
         other = base/"other"
         publish(other, words(*prefix,0xbf800000,0xbf800000,*branch,0xf800180f,0,end),vs,root)
         batch(other,base/"ambiguous",expected="ambiguous reviewed graphics interfaces")
+        # Workers do not change the catalog, the ambiguous key included.
+        def tree(folder):
+            root = folder / "interfaces" / "library"
+            return {p.relative_to(root): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+        run("--index-graphics-interfaces", library, base / "one")
+        out = run("--index-graphics-interfaces", library, base / "three", "--jobs", "3")
+        assert "indexed_graphics_containers=3" in out, out
+        assert tree(base / "one") == tree(base / "three")
+        run("--index-graphics-interfaces", library, base / "zero", "--jobs", "0", expected="--jobs must be")
         # A failed rebuild must leave the published generation usable.
         (library/"broken.cdxil").write_bytes(b"bad")
         assert subprocess.run([compiler,*install],capture_output=True).returncode
+        assert subprocess.run([compiler,*install,"--jobs","3"],capture_output=True).returncode
         batch(requests,base/"retained")
 
         # Two reflected parameter rows. The fixed PS uses P1/P2 for x

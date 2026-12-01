@@ -32,8 +32,8 @@ from startup_gfx2hlsl_compute_check import (  # noqa: E402
 RSRC2 = CASES['D'][2]  # USER7 | TGID_X | tidig(0)
 LOCAL = (4, 1, 1)
 GROUPS = (2, 1, 1)
-ONE_PATH_LINE = 's25 = uint(max(F((U(2.0 * F((U(float(s20))))))), 0.0));'
-LOOP_LINE = 's24 = uint(max(F((U(2.0 * F((U(float(s22))))))), 0.0));'
+ONE_PATH_LINE = 's25 = uint(max(F((U(2.0f * F((U(float(s20))))))), 0.0f));'
+LOOP_LINE = 's24 = uint(max(F((U(2.0f * F((U(float(s22))))))), 0.0f));'
 POST_LOOP_LINE = 's26 = s22;'
 CONST_SHIFT_LINE = 's29 = (0x0000003cu) >> (0x00000002u & 31);'
 INT_LINE = 's28 = (s27 + (s27)) << (0x00000001u & 31);'

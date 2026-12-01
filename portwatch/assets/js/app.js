@@ -1,8 +1,9 @@
-import { MILESTONES, GROUNDWORK, STABILITY, TRACKS, scoreEffort, overall, countsInHeadline, ladderValue, byStars, isPrivateBuild, trackStep, stabilityKey } from './scoring.js';
+import { MILESTONES, GROUNDWORK, TRACKS, scoreEffort, byStars } from './scoring.js';
+import { LADDER_SHARE, FIDELITY_FULL_FPS, LAB_MIN_TESTERS, LAB_ENOUGH_TESTERS, POINTS, testerPoints, modeTesters, modeMissing, modeCounts, modeToGo, LAB_PART_MARKS, labNotice, labGpus, labSystems, labSystemMark, labRunsOn, LAB_GPU_MIN_REPORTS } from './lab-engine.js';
 import { getLiveViewers, trackView } from './backend.js';
-import { coverHtml, articlePath, newsTime, byNewest } from './news-shared.js';
+import { coverHtml, articlePath, newsTime, byNewest, noticesHtml } from './news-shared.js';
 import { fillPinned } from './pinned.js';
-import { initI18n, t, tr, tn, locale } from './i18n.js';
+import { initI18n, t, tr, tn, locale, getLang } from './i18n.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -14,10 +15,8 @@ const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const repoUrl = (repo, branch) => (REPO_RE.test(repo || '') ? `https://github.com/${repo}${branch && branch !== 'main' && branch !== 'master' ? `/tree/${encodeURIComponent(branch)}` : ''}` : '#');
 const owner = (repo) => (repo || '').split('/')[0];
 const avatar = (repo) => (REPO_RE.test(repo || '') ? `https://github.com/${encodeURIComponent(owner(repo))}.png?size=88` : '');
-// Efforts with no public code have `repo: null`. They may give a local `avatar` image and a `link` to our own article.
-const hasRepo = (e) => REPO_RE.test(e.repo || '');
+// Efforts with no public code have `repo: null`. They may give a local `avatar` image.
 const effortAvatar = (e) => (/^assets\/img\/[\w/.-]+$/.test(e.avatar || '') ? e.avatar : avatar(e.repo));
-const effortUrl = (e) => (hasRepo(e) ? repoUrl(e.repo, e.branch) : /^news\/[a-z0-9-]+\.html$/.test(e.link || '') ? e.link : '');
 const safeHttp = (u) => (/^https:\/\//.test(u || '') ? u : '#');
 const pct = (v) => `${Math.round(v * 10) / 10}`;
 
@@ -26,18 +25,10 @@ const msLabel = (key) => tr(`ms.${key}.label`, MILESTONES.find((m) => m.key === 
 const msDesc = (m) => tr(`ms.${m.key}.desc`, m.desc);
 const gwLabel = (g) => tr(`gw.${g.key}.label`, g.label);
 const gwDesc = (g) => tr(`gw.${g.key}.desc`, g.desc);
-const stabLabel = (key) => tr(`stab.${key}`, (STABILITY[key] || STABILITY.unknown).label);
 const catLabel = (cat) => tr(`cat.${cat}`, cat);
 const trackLabel = (tk) => tr(`track.${tk.key}.label`, tk.label);
 const trackDesc = (tk) => tr(`track.${tk.key}.desc`, tk.desc);
 const stepLabel = (key, step) => tr(`track.${key}.step.${step.v}`, step.label);
-// README claims name a milestone or a track; older ones use the previous scale's keys.
-const OLD_CLAIM = { ingame: 'playable', fps30: 'perf', stable: 'stability' };
-const claimLabel = (key) => {
-  const k = OLD_CLAIM[key] || key;
-  const tk = TRACKS.find((x) => x.key === k);
-  return tk ? trackLabel(tk) : MILESTONES.some((m) => m.key === k) ? msLabel(k) : k;
-};
 
 function ago(iso) {
   const ms = Date.parse(iso);
@@ -52,50 +43,63 @@ function ago(iso) {
   if (d < 30) return t('time.days', { n: Math.round(d) });
   return new Date(ms).toLocaleDateString(locale(), { day: 'numeric', month: 'short' });
 }
-const daysSince = (iso) => (Date.now() - Date.parse(iso)) / 864e5;
 const fmtK = (n) => (n == null ? '-' : n >= 1000 ? `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}k` : `${n}`);
 
 const ICON = {
-  // Radiation trefoil: three 60-degree blades around a dot.
-  nuke: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="2"/><path d="M17.25 21.09A10.5 10.5 0 0 1 6.75 21.09L10.4 14.77A3.2 3.2 0 0 0 13.6 14.77Z"/><path d="M1.5 12A10.5 10.5 0 0 1 6.75 2.91L10.4 9.23A3.2 3.2 0 0 0 8.8 12Z"/><path d="M17.25 2.91A10.5 10.5 0 0 1 22.5 12L15.2 12A3.2 3.2 0 0 0 13.6 9.23Z"/></svg>',
-  star: '<svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 .8l2.2 4.6 5 .7-3.6 3.5.9 5L8 12.2 3.5 14.6l.9-5L.8 6.1l5-.7z"/></svg>',
-  fork: '<svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M5 3.3a1.8 1.8 0 1 0-2.3 1.7v.8A2.5 2.5 0 0 0 5.2 8.3h1.9v2.7a1.8 1.8 0 1 0 1.8 0V8.3h1.9a2.5 2.5 0 0 0 2.5-2.5V5a1.8 1.8 0 1 0-1.5 0v.8a1 1 0 0 1-1 1H5.2a1 1 0 0 1-1-1V5A1.8 1.8 0 0 0 5 3.3Z"/></svg>',
-  issue: '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.2" fill="none" stroke="currentColor" stroke-width="1.6"/><circle cx="8" cy="8" r="1.6" fill="currentColor"/></svg>',
-  commit: '<svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 5a3 3 0 0 1 2.9 2.2H15v1.6h-4.1a3 3 0 0 1-5.8 0H1V7.2h4.1A3 3 0 0 1 8 5Zm0 1.5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3Z"/></svg>',
-  clock: '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M8 4.5V8l2.4 1.6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>',
   gh: '<svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 0a8 8 0 0 0-2.5 15.6c.4 0 .5-.2.5-.4v-1.5c-2.2.5-2.7-1-2.7-1-.4-.9-.9-1.2-.9-1.2-.7-.5.1-.5.1-.5.8.1 1.2.8 1.2.8.7 1.3 1.9.9 2.4.7 0-.5.3-.9.5-1.1-1.8-.2-3.6-.9-3.6-4 0-.9.3-1.6.8-2.1-.1-.2-.4-1 .1-2.1 0 0 .7-.2 2.2.8a7.5 7.5 0 0 1 4 0c1.5-1 2.2-.8 2.2-.8.4 1.1.2 1.9.1 2.1.5.6.8 1.3.8 2.1 0 3.1-1.9 3.8-3.6 4 .3.3.6.8.6 1.5v2.2c0 .2.1.5.6.4A8 8 0 0 0 8 0Z"/></svg>',
 };
 
-const state = { data: null, filter: 'all', sort: 'score' };
+// The race's "Runs on" filter (owner, 2026-12-01): one card brand and one system at most, remembered on this
+// browser so a visitor picks their PC once.
+const RUNS_ON = { gpu: ['AMD', 'NVIDIA'], os: ['Windows', 'Linux'] };
+const RUNS_ON_KEY = 'pw-runs-on';
+const savedRunsOn = (() => {
+  try {
+    const s = JSON.parse(localStorage.getItem(RUNS_ON_KEY)) || {};
+    return { gpu: RUNS_ON.gpu.includes(s.gpu) ? s.gpu : '', os: RUNS_ON.os.includes(s.os) ? s.os : '' };
+  } catch { return { gpu: '', os: '' }; }
+})();
+const state = { data: null, lab: [], sort: 'score', rt: '', ...savedRunsOn };
+
+// The sponsor placements (sponsor.js) load on their own, after the translations: if a blocker or a network error
+// stops the file, or it throws, the rest of the page carries on without them. A static import would take the
+// whole page down with it. The deploy stamps only static imports, so this reuses app.js's own ?v= stamp; that
+// keeps sponsor.js's import of i18n.js on the same URL, and so on the same, already-loaded translations.
+function loadSponsor() {
+  import(`./sponsor.js${new URL(import.meta.url).search}`)
+    .then((m) => m.renderSponsor({ t, getLang, locale }))
+    .catch((err) => console.warn('Sponsor placements skipped:', err));
+}
 
 async function main() {
   // The pinned message is optional: it loads alongside and never holds up or breaks the page.
   const pinned = fetch(`data/pinned.json?ts=${Math.floor(Date.now() / 6e4)}`, { cache: 'no-cache' })
     .then((r) => (r.ok ? r.json() : null)).catch(() => null);
-  // The PortWatch Lab's trial scores, for the small experimental bar. Optional in the same way.
+  // PortWatch Lab's scores (data/community.json, rewritten about every 15 minutes by the Lab's scoring run) drive the main
+  // bar and the race. If the file can't be read, both show "collecting data" and the rest of the page carries on.
   const community = fetch(`data/community.json?ts=${Math.floor(Date.now() / 6e4)}`, { cache: 'no-cache' })
     .then((r) => (r.ok ? r.json() : null)).catch(() => null);
   // Translations load alongside the data; initI18n never throws and falls back to English.
-  const [res] = await Promise.all([
+  const [res, c] = await Promise.all([
     fetch(`data/tracker.json?ts=${Math.floor(Date.now() / 6e4)}`, { cache: 'no-cache' }),
+    community,
     initI18n(),
   ]);
+  loadSponsor();
   const data = await res.json();
   state.data = data;
   for (const e of data.efforts) Object.assign(e, { _s: scoreEffort(e) });
+  state.lab = labBuilds(c);
 
   renderMeta(data);
   renderHeroArt(data.site || {});
   startCountdown(data.exe || {});
   pinned.then((p) => fillPinned($('#pinned'), p, { ago, when: (iso) => new Date(iso).toLocaleString(locale()) }));
-  renderOverall(data);
-  community.then(renderLabBar);
+  renderOverall(c);
   renderTeamBars(data.teamBars || []);
   renderChanges(data.changes || []);
-  renderFilterChips();
   renderRace();
   renderNews(data.news || []);
-  showLabIntro(data.news || []);
   renderWatchlist(data);
   renderTools(data.tools || []);
   renderMethod();
@@ -196,56 +200,135 @@ function startCountdown(exe) {
   setInterval(tick, 1000);
 }
 
+/* ---------- PortWatch Lab: the scores behind the main bar and the race ----------
+   Since 2026-11-30 (owner's call: the Lab's trial is over) the headline and the race come from PortWatch Lab:
+   data/community.json, rewritten about every 15 minutes by the Lab's scoring run from testers' reports at 1440p upscaled to
+   4K with no frame generation. The Lab squeezes the site's ladder into 0-30% (Playable at LADDER_SHARE), then
+   frame rate, graphical fidelity and memory use fill the rest. tracker.json's hand-set scores still drive the
+   watchlist. The private builds' section under the race was taken down on 2026-12-01 (owner's call). */
+const LAB_SCALE = LADDER_SHARE / 50; // the site's ladder puts Playable at 50%
+const labAt = (m) => (m.key === 'complete' ? 100 : Math.round(m.at * LAB_SCALE * 10) / 10);
+const LAB_TRACK_KEYS = ['perf', 'render', 'memory'];
+const LAB_STEPS = ['loads', 'boots', 'menu', 'world', 'playable'];
+
+// modeCounts (lab-engine.js): a ray-tracing mode's score counts once it has LAB_MIN_TESTERS testers and every
+// part of it is measured. Builds with no such mode wait in the list under the race, where a report on a build
+// short of testers earns the most points.
+const LAB_MODES = ['on', 'off'];
+// How a report's points fall as a build's testers rise (testerPoints), for the points badges' tooltips.
+const labCurve = () => ({ max: POINTS.newBuild, min: LAB_MIN_TESTERS, mid: testerPoints(LAB_ENOUGH_TESTERS), enough: LAB_ENOUGH_TESTERS, floor: POINTS.floor, shot: POINTS.screenshot });
+// A known issue staff confirmed with the build's team (LAB_NOTICES), as a yellow note on its card.
+const labNoticeHtml = (b) => {
+  const n = labNotice(b.id, getLang());
+  return n ? `<p class="lab-notice" role="note">${esc(n.text)}</p>` : '';
+};
+
+// Open builds only (a build on hold after two flags drops out). `effort` is the tracker entry for the same
+// project, when there is one, for its avatar.
+function labBuilds(c) {
+  return Object.entries(c?.builds || {})
+    .filter(([, b]) => (b.status ?? 'testing') === 'testing')
+    .map(([id, b]) => ({ ...b, id, name: b.name || id, effort: state.data.efforts.find((e) => e.id === b.effortId) || null }));
+}
+
+// One build in one ray-tracing mode, with `testers` counting that mode only. community.json's main entry is
+// the build's better-scoring mode (`rt`); `modes` has both in full from the 2026-11-30 scoring runs on, and
+// only score, testers, fps and fidelity before that (`short`: the card leaves out what it doesn't know).
+function modeView(b, mode) {
+  const m = b.modes?.[mode];
+  if (b.rt === mode) return { ...b, testers: m?.testers ?? b.testers };
+  if (!(m?.testers > 0)) return null;
+  if (m.lab) return { ...b, ...m, rt: mode };
+  const playable = m.score >= LADDER_SHARE;
+  return {
+    ...b, rt: mode, short: true, testers: m.testers, withEvidence: null, byVendor: {}, burst: false,
+    gta: { fps: m.fps, render: m.render }, lab: { score: m.score, reached: playable ? 'playable' : null, playable },
+  };
+}
+const byLabScore = (a, b) => b.lab.score - a.lab.score || b.testers - a.testers;
+// The race in one mode ('' = each build in its better mode that counts, modeCounts): ranked builds, and the
+// rest waiting, in the Lab page's order: the most points a report earns first, then the best score so far
+// (owner, 2026-12-01: the most promising untested builds get testers first), then closest to counting (fewest
+// reports to go, then most testers).
+function labViews(mode = '') {
+  const ranked = [], waiting = [];
+  for (const b of state.lab) {
+    const views = (mode ? [mode] : LAB_MODES).map((m) => modeView(b, m)).filter((v) => Number.isFinite(v?.lab?.score));
+    const best = views.filter((v) => modeCounts(b, v.rt)).sort(byLabScore)[0];
+    if (best) ranked.push(best);
+    // `entry`: the build as community.json has it, for the per-mode counts (rt and testers are this list's own here).
+    // `topScore`: its best score in the modes shown, -1 with none yet.
+    else waiting.push({ ...b, rt: mode || null, testers: Math.max(0, ...views.map((v) => v.testers)), toGo: modeToGo(b, mode), topScore: Math.max(-1, ...views.map((v) => v.lab.score)), entry: b });
+  }
+  const earn = new Map(waiting.map((w) => [w.id, labWaitingEarn(w).n]));
+  return {
+    ranked: ranked.sort(byLabScore),
+    waiting: waiting.sort((a, b) => earn.get(b.id) - earn.get(a.id) || b.topScore - a.topScore || a.toGo - b.toGo || b.testers - a.testers || a.name.localeCompare(b.name)),
+  };
+}
+const labUrl = (b) => (REPO_RE.test(b.repo || '') ? `https://github.com/${b.repo}` : '');
+const labAvatar = (b) => (b.effort ? effortAvatar(b.effort) : avatar(b.repo));
+const labHash = (b) => encodeURIComponent(b.id);
+const labRt = (b) => (b.rt ? t('lab.rt', { mode: t(b.rt === 'on' ? 'lab.rtOn' : 'lab.rtOff') }) : '');
+// The furthest step most testers confirm, as on the Lab's own cards.
+const labStep = (b) => [...LAB_STEPS].reverse().find((k) => (+b.gta?.[k] || 0) >= 1) || null;
+
 /* ---------- Overall ---------- */
-function renderOverall(data) {
-  const all = data.efforts.filter(countsInHeadline); // nuked efforts are left out, unless their progress is kept
-  const ov = overall(all);
-  const leader = ov.leader?.effort;
-  animateNumber($('#ov-score'), ov.score);
-  $('#ov-leader').innerHTML = leader
-    ? `${esc(t('ov.leader'))} <a href="#effort-${esc(leader.id)}">${esc(leader.name)}</a> ${hasRepo(leader) ? `${esc(t('ov.byOwner', { owner: owner(leader.repo) }))} `
-      : leader.basedOn?.length ? `<span class="ov-private"><span class="pb-lock" aria-hidden="true"></span>${t('ov.privateOn', { names: leader.basedOn.map((id) => `<a href="#effort-${esc(id)}">${esc(effortName(id))}</a>`).join(', ') })}</span> ` : ''}${esc(ov.leader.reached === 'groundwork' ? t('ov.stillGroundwork') : t('ov.reached', { label: msLabel(ov.leader.reached) }))}`
-    : esc(t('ov.none'));
-  $('#ov-stage').textContent = msLabel(ov.furthest.key);
-  $('#ov-top3').textContent = `${pct(ov.top3)}%`;
-  const booted = all.filter((e) => ladderValue(e.gta?.boots) >= 1).length;
-  $('#ov-boot').textContent = `${booted} / ${all.length}`;
-  $('#ov-count').textContent = `${all.length}`;
+function renderOverall(c) {
+  const { ranked } = labViews();
+  const top = ranked[0];
+  const score = top ? top.lab.score : 0;
+  $('#overall').classList.toggle('is-empty', !top);
+  if (top) animateNumber($('#ov-score'), score);
+  else $('#ov-score').textContent = '–';
+  $('#ov-leader').innerHTML = top
+    ? `${esc(t('ov.leader'))} <a href="#lab-${esc(labHash(top))}">${esc(top.name)}</a> ${labUrl(top) ? `${esc(t('ov.byOwner', { owner: owner(top.repo) }))} ` : ''}${top.rt ? `<span class="lab-rt">${esc(labRt(top))}</span> ` : ''}${esc(top.lab.reached === 'groundwork' ? t('ov.stillGroundwork') : t('ov.reached', { label: msLabel(top.lab.reached) }))}`
+    : esc(t('lab.empty'));
+  const reachedIdx = (b) => Math.max(0, MILESTONES.findIndex((m) => m.key === b.lab.reached));
+  const furthestIdx = ranked.length ? Math.max(...ranked.map(reachedIdx)) : -1;
+  const furthest = MILESTONES[furthestIdx];
+  const top3 = ranked.slice(0, 3);
+  $('#ov-stage').textContent = furthest ? msLabel(furthest.key) : '-';
+  $('#ov-top3').textContent = top3.length ? `${pct(top3.reduce((s, b) => s + b.lab.score, 0) / top3.length)}%` : '-';
+  $('#ov-testers').textContent = c?.totals?.testers != null ? c.totals.testers.toLocaleString(locale()) : '-';
+  $('#ov-builds').textContent = `${ranked.length}`;
 
   // "Does GTA VI run on PC yet?": not until someone can play it; mostly once it plays well; yes when it's complete.
-  const answer = ov.furthest.key === 'complete' ? 'yes' : ov.score >= 75 ? 'mostly' : ov.furthest.key === 'playable' ? 'sortOf' : 'notYet';
+  const answer = furthest?.key === 'complete' ? 'yes' : score >= 75 ? 'mostly' : furthest?.key === 'playable' ? 'sortOf' : 'notYet';
   $('#answer').textContent = t(`answer.${answer}`);
 
-  // Ticks + labels
-  const furthestIdx = MILESTONES.findIndex((m) => m.key === ov.furthest.key);
-  $('#mega-ticks').innerHTML = MILESTONES.slice(1, -1).map((m) => `<i style="left:${m.at}%"></i>`).join('');
-  $('#mega-labels').innerHTML = MILESTONES.map((m, i) => {
+  // Ticks + labels. The Lab starts at "Exe runs": it doesn't score groundwork.
+  const steps = MILESTONES.filter((m) => m.key !== 'groundwork');
+  $('#mega-ticks').innerHTML = steps.slice(0, -1).map((m) => `<i style="left:${labAt(m)}%"></i>`).join('');
+  $('#mega-labels').innerHTML = steps.map((m) => {
+    const i = MILESTONES.indexOf(m);
     const cls = i <= furthestIdx ? 'is-reached' : i === furthestIdx + 1 ? 'is-next' : '';
-    return `<div class="mega-label ${cls}" style="left:${m.at}%" data-tip="${esc(msDesc(m))}" data-tip-title="${esc(msLabel(m.key))}"><b>${m.at}%</b><span class="dot"></span>${esc(msLabel(m.key))}</div>`;
+    return `<div class="mega-label ${cls}" style="left:${labAt(m)}%" data-tip="${esc(msDesc(m))}" data-tip-title="${esc(msLabel(m.key))}"><b>${labAt(m)}%</b><span class="dot"></span>${esc(msLabel(m.key))}</div>`;
   }).join('') +
-    // Between Playable and Complete there's no single next step: the four tracks fill it side by side.
-    `<p class="mega-zone" data-tip="${esc(t('method.tracksSub'))}" data-tip-title="${esc(t('method.tracksTitle'))}">${TRACKS.map((tk) => esc(trackLabel(tk))).join(' · ')}</p>`;
-  $('#mega-fill').dataset.width = ov.score;
+    // Between Playable and Complete there's no single next step: the three tracks fill it side by side.
+    `<p class="mega-zone" data-tip="${esc(t('labTrack.zoneTip'))}" data-tip-title="${esc(t('labTrack.zoneTitle'))}">${LAB_TRACK_KEYS.map((k) => esc(t(`labTrack.${k}`))).join(' · ')}</p>`;
+  $('#mega-fill').dataset.width = score;
+  $('#ov-foot').innerHTML = `
+    <span class="lab-rule">${esc(t('lab.rule'))}</span>
+    ${c?.totals?.reports ? `<span class="lab-note">${esc(t('ov.labFoot', { n: c.totals.reports.toLocaleString(locale()) }))}</span>` : ''}
+    <span class="lab-links"><a class="lab-cta" href="lab/">${esc(t('lab.join'))} <span aria-hidden="true">→</span></a></span>`;
 
-  const top = ov.ranked.slice(0, 6);
-  const draw = () => { drawMarkers(top, leader); layoutMegaLabels(); };
+  const draw = () => { drawMarkers(ranked.slice(0, 6), top); layoutMegaLabels(); };
   draw();
   document.fonts?.ready.then(draw); // Inter swaps in after first paint and changes label widths
   let raf;
   window.addEventListener('resize', () => { cancelAnimationFrame(raf); raf = requestAnimationFrame(draw); });
-
-  renderHistory(data.history || []);
 }
 
 // Avatars sit in one row above the bar, spread apart so they never overlap,
-// with a curved leader line down to each effort's true position.
-function drawMarkers(ranked, leader) {
+// with a curved leader line down to each build's true position.
+function drawMarkers(builds, leader) {
   const box = $('#mega-markers');
   const W = box.clientWidth;
   const H = box.clientHeight;
   if (!W) return;
   const GAP = 42;
-  const items = ranked.map((r) => ({ r, x: (r.score / 100) * W })).sort((a, b) => a.x - b.x);
+  const items = builds.map((b) => ({ b, x: (b.lab.score / 100) * W })).sort((a, b) => a.x - b.x);
   items.forEach((it, i) => { it.a = i ? Math.max(it.x, items[i - 1].a + GAP) : it.x; });
   const shift = items.reduce((s, it) => s + (it.x - it.a), 0) / Math.max(1, items.length);
   items.forEach((it, i) => {
@@ -258,25 +341,20 @@ function drawMarkers(ranked, leader) {
   const avatarY = H - 66;
   const lines = items.map((it) => {
     const y0 = avatarY + 32;
-    const priv = isPrivateBuild(it.r.effort);
-    const color = it.r.effort === leader ? '#ff2e7e' : priv ? '#7a5cff' : 'var(--line-2)';
-    return `<path d="M${it.a} ${y0} C ${it.a} ${y0 + 18}, ${it.x} ${H - 18}, ${it.x} ${H}" fill="none" stroke="${color}" stroke-width="1.6"${priv ? ' stroke-dasharray="3 3"' : ''}/>
-            <circle cx="${it.x}" cy="${H - 1}" r="3" fill="${it.r.effort === leader ? '#ff2e7e' : priv ? '#7a5cff' : 'var(--faint)'}"/>`;
+    const lead = it.b === leader;
+    return `<path d="M${it.a} ${y0} C ${it.a} ${y0 + 18}, ${it.x} ${H - 18}, ${it.x} ${H}" fill="none" stroke="${lead ? 'var(--lab-accent)' : 'var(--line-2)'}" stroke-width="1.6"/>
+            <circle cx="${it.x}" cy="${H - 1}" r="3" fill="${lead ? 'var(--lab-accent)' : 'var(--faint)'}"/>`;
   }).join('');
   box.innerHTML = `<svg width="${W}" height="${H}" style="position:absolute;inset:0;overflow:visible" aria-hidden="true">${lines}</svg>` +
     items.map((it, i) => {
-      const e = it.r.effort;
-      const src = effortAvatar(e);
-      const priv = isPrivateBuild(e);
-      const face = src ? `<img src="${esc(src)}" alt="" loading="lazy" data-fallback="${esc(e.name.slice(0, 2))}">` : `<span class="mk-fallback">${esc(e.name.slice(0, 2))}</span>`;
-      // Private builds float, with a lock badge; the tooltip names what they build on.
-      const tip = priv
-        ? `${msLabel(it.r.reached)} · ${t('private.markerTip', { names: (e.basedOn || []).map(effortName).join(', ') || '-' })}`
-        : `${msLabel(it.r.reached)} · ${e.approach || ''}`;
-      return `<a class="marker ${e === leader ? 'is-leader' : ''}${priv ? ' is-private' : ''}" href="#effort-${esc(e.id)}" style="left:${it.a}px;bottom:${H - avatarY - 32}px;--i:${i}"
-                data-tip-title="${esc(e.name)} · ${pct(it.r.score)}%" data-tip="${esc(tip)}">
-                <span class="mk-name">${esc(e.name)} · ${pct(it.r.score)}%</span>
-                ${priv ? `<span class="mk-face">${face}<span class="bp-lock"><span class="pb-lock" aria-hidden="true"></span></span></span>` : face}
+      const b = it.b;
+      const src = labAvatar(b);
+      const face = src ? `<img src="${esc(src)}" alt="" loading="lazy" data-fallback="${esc(b.name.slice(0, 2))}">` : `<span class="mk-fallback">${esc(b.name.slice(0, 2))}</span>`;
+      const tip = [msLabel(b.lab.reached), labRt(b), tn('lab.testers', b.testers)].filter(Boolean).join(' · ');
+      return `<a class="marker ${b === leader ? 'is-leader' : ''}" href="#lab-${esc(labHash(b))}" style="left:${it.a}px;bottom:${H - avatarY - 32}px;--i:${i}"
+                data-tip-title="${esc(b.name)} · ${pct(b.lab.score)}%" data-tip="${esc(tip)}">
+                <span class="mk-name">${esc(b.name)} · ${pct(b.lab.score)}%</span>
+                ${face}
               </a>`;
     }).join('');
 }
@@ -309,24 +387,6 @@ function layoutMegaLabels() {
   box.style.height = `${(rows - 1) * step + h + 14}px`;
 }
 
-function renderHistory(history) {
-  const box = $('#ov-history');
-  const pts = history.filter((h) => Number.isFinite(h.leader));
-  if (pts.length < 2) return;
-  box.hidden = false;
-  const W = 1000, H = 70, max = Math.max(30, ...pts.map((p) => p.leader)) * 1.1;
-  const x = (i) => (i / (pts.length - 1)) * W;
-  const y = (v) => H - (v / max) * (H - 6) - 3;
-  const d = pts.map((p, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)} ${y(p.leader).toFixed(1)}`).join(' ');
-  box.innerHTML = `<p>${esc(t('ov.history'))}</p>
-    <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-label="${esc(t('ov.historyLabel'))}">
-      <defs><linearGradient id="hg" x1="0" x2="1"><stop offset="0" stop-color="#7a5cff"/><stop offset=".55" stop-color="#ff2e7e"/><stop offset="1" stop-color="#ff8a3d"/></linearGradient>
-      <linearGradient id="hf" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ff2e7e" stop-opacity=".18"/><stop offset="1" stop-color="#ff2e7e" stop-opacity="0"/></linearGradient></defs>
-      <path d="${d} L${W} ${H} L0 ${H} Z" fill="url(#hf)"/>
-      <path d="${d}" fill="none" stroke="url(#hg)" stroke-width="3" vector-effect="non-scaling-stroke"/>
-    </svg>`;
-}
-
 /* ---------- Team bars ----------
    A team tracked on its own goals rather than on the race's scale (owner's call, 2026-11-28: Whiplash).
    Its score is its parts' progress, weighted; it isn't ranked and doesn't count in the headline.
@@ -338,96 +398,6 @@ const partValue = (part) => Math.max(0, Math.min(1, hasTarget(part) ? (+part.cur
 function teamScore(parts) {
   const total = parts.reduce((s, p) => s + weightOf(p), 0);
   return total ? (parts.reduce((s, p) => s + partValue(p) * weightOf(p), 0) / total) * 100 : 0;
-}
-
-/* ---------- PortWatch Lab (experimental) ---------- */
-// A smaller bar under the main one: the best community-tested trial score (data/community.json, written by the
-// Lab's scoring run). It's on trial, so it never feeds the main bar or the race. With no scored build yet it
-// shows a "collecting data" track instead of a number.
-const FLASK = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9.5 3h5M10.5 3v6.1L5 18.2A1.9 1.9 0 0 0 6.6 21h10.8a1.9 1.9 0 0 0 1.6-2.8L13.5 9.1V3"/><path d="M7.6 14.5h8.8"/><circle cx="10.4" cy="17.4" r=".9"/><circle cx="13.8" cy="16.6" r=".6"/></svg>';
-
-// A one-time card introducing the PortWatch Lab (owner's request, 2026-11-29). It slides in at the bottom
-// right, once per browser: closing it, pressing Escape or following either link stores LAB_INTRO_KEY in
-// localStorage and it never shows again. Without localStorage it would show on every visit, so it doesn't
-// show at all. "Read the announcement" opens the launch article in the page's reader when it's listed.
-const LAB_INTRO_KEY = 'pw-lab-intro';
-const LAB_INTRO_ARTICLE = '2026-11-29-portwatch-lab';
-function showLabIntro(news) {
-  try { if (localStorage.getItem(LAB_INTRO_KEY)) return; } catch { return; }
-  const seen = () => { try { localStorage.setItem(LAB_INTRO_KEY, '1'); } catch { /* shown once more at worst */ } };
-  const article = news.find((n) => n.id === LAB_INTRO_ARTICLE);
-  const page = article ? articlePath(article) : null;
-  const box = document.createElement('aside');
-  box.className = 'lab-intro';
-  box.setAttribute('aria-labelledby', 'lab-intro-title');
-  box.innerHTML = `
-    <button type="button" class="lab-intro-close" aria-label="${esc(t('labIntro.close'))}" title="${esc(t('labIntro.close'))}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
-    <div class="lab-intro-head">
-      <span class="lab-icon">${FLASK}</span>
-      <p class="lab-intro-kicker"><span class="lab-intro-new">${esc(t('labIntro.new'))}</span>${esc(t('labIntro.kicker'))}</p>
-    </div>
-    <h2 id="lab-intro-title">${esc(t('labIntro.title'))}</h2>
-    <p class="lab-intro-text">${esc(t('labIntro.text'))}</p>
-    <div class="lab-intro-actions">
-      <a class="lab-intro-try" href="lab/">${esc(t('labIntro.try'))} <span aria-hidden="true">→</span></a>
-      ${page ? `<a class="lab-intro-read" href="${esc(page)}">${esc(t('labIntro.read'))}</a>` : ''}
-    </div>`;
-  const onKey = (ev) => { if (ev.key === 'Escape') close(); };
-  const close = () => {
-    seen();
-    document.removeEventListener('keydown', onKey);
-    box.classList.remove('is-in');
-    setTimeout(() => box.remove(), 400);
-  };
-  box.querySelector('.lab-intro-close').addEventListener('click', close);
-  box.querySelector('.lab-intro-try').addEventListener('click', seen);
-  box.querySelector('.lab-intro-read')?.addEventListener('click', (ev) => {
-    const story = document.querySelector(`#news-list [data-story="${LAB_INTRO_ARTICLE}"]`);
-    if (!story || ev.button !== 0 || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) { seen(); return; } // new tab: let the link work
-    ev.preventDefault();
-    close();
-    story.click();
-  });
-  setTimeout(() => {
-    document.body.append(box);
-    document.addEventListener('keydown', onKey);
-    requestAnimationFrame(() => requestAnimationFrame(() => box.classList.add('is-in')));
-  }, 1500);
-}
-
-function renderLabBar(c) {
-  const box = $('#lab-bar');
-  const scored = Object.entries(c?.builds || {})
-    .filter(([, b]) => Number.isFinite(b.lab?.score) && b.testers > 0)
-    .sort(([, a], [, b]) => b.lab.score - a.lab.score || b.testers - a.testers);
-  const [id, top] = scored[0] || [];
-  const score = top ? top.lab.score : null;
-  const testers = c?.totals?.testers ?? scored.reduce((n, [, b]) => Math.max(n, b.testers), 0);
-  // The Lab's ladder is the site's squeezed into 0-30% (lab-engine.js LADDER_SHARE): its ticks sit at 0.6 × the main bar's.
-  const ticks = MILESTONES.slice(1, -1).map((m) => `<i style="left:${m.at * 0.6}%"></i>`).join('');
-  const meta = top
-    ? `${esc(t('lab.leader'))} <a href="lab/#builds">${esc(top.name || id)}</a>${top.rt ? ` <span class="lab-rt">${esc(t('lab.rt', { mode: t(top.rt === 'on' ? 'lab.rtOn' : 'lab.rtOff') }))}</span>` : ''} · ${esc(tn('lab.testers', testers))} · ${esc(tn('lab.builds', scored.length))}`
-    : esc(t('lab.empty'));
-  box.innerHTML = `
-    <div class="lab-head">
-      <span class="lab-icon">${FLASK}</span>
-      <div class="lab-title">
-        <p class="lab-kicker">${esc(t('lab.kicker'))} <span class="lab-chip"><i aria-hidden="true"></i>${esc(t('lab.badge'))}</span></p>
-        <p class="lab-name">${esc(t('lab.title'))}</p>
-      </div>
-      <div class="lab-score${top ? '' : ' is-empty'}">${top ? `${pct(score)}<small>%</small>` : '<span>–</span>'}</div>
-    </div>
-    <div class="bar-track lab-track${top ? '' : ' is-empty'}" role="progressbar" aria-valuemin="0" aria-valuemax="100" ${top ? `aria-valuenow="${Math.round(score)}"` : 'aria-busy="true"'} aria-label="${esc(t('lab.barLabel'))}">
-      ${top ? `<div class="bar-fill" data-width="${score}"></div>` : ''}<div class="bar-ticks">${ticks}</div>
-    </div>
-    <p class="lab-meta">${meta}</p>
-    <p class="lab-foot">
-      <span class="lab-rule">${esc(t('lab.rule'))}</span>
-      <span class="lab-note">${esc(t('lab.note'))}</span>
-      <span class="lab-links"><a class="lab-cta" href="lab/">${esc(t('lab.join'))} <span aria-hidden="true">→</span></a></span>
-    </p>`;
-  box.hidden = false;
-  observeBars();
 }
 
 function renderTeamBars(teams) {
@@ -482,9 +452,7 @@ function renderChanges(changes) {
   list.innerHTML = items.map((c) => `<li><span class="ck ${cls[c.kind] || ''}"></span><time>${esc(new Date(`${c.date}T12:00:00Z`).toLocaleDateString(locale(), { day: 'numeric', month: 'short' }))}</time><span>${esc(c.text)}</span></li>`).join('');
 }
 
-/* ---------- Race ---------- */
-function isGtaSpecific(e) { return /gta/i.test(e.target || ''); }
-
+/* ---------- Graphics-card tags ---------- */
 // The graphics cards a build has been run on (`gpu`: ["AMD"], ["NVIDIA"] or both, main one first),
 // from its README's test machine or the owner's report. Left off when nobody has said.
 // "Mac" means it runs on a Mac (Apple's own graphics).
@@ -493,248 +461,236 @@ const gpuTitle = (v) => (v === 'Mac' ? t('effort.macTitle') : t('effort.gpuTitle
 const gpuTags = (e) => (Array.isArray(e.gpu) ? e.gpu : []).filter((v) => GPU_CLASS[v])
   .map((v) => `<span class="tag ${GPU_CLASS[v]}" title="${esc(gpuTitle(v))}">${esc(v)}</span>`).join('');
 
-// The race's filter chips: "All", then one per brand that at least one build in the race has run on,
-// so Intel or Mac chips only appear once such a build is in the race.
-function renderFilterChips() {
-  const inRace = state.data.efforts.filter((e) => e.tier === 'tracked' && !e.nuked && !isPrivateBuild(e));
-  const brands = Object.keys(GPU_CLASS).filter((v) => inRace.some((e) => Array.isArray(e.gpu) && e.gpu.includes(v)));
-  $('#race-chips').innerHTML = `<button class="chip is-on" data-filter="all">${esc(t('race.all'))}</button>` +
-    brands.map((v) => `<button class="chip" data-filter="${esc(v)}" title="${esc(gpuTitle(v))}">${esc(v)}</button>`).join('');
-}
+/* ---------- Race ----------
+   The builds open for testing in PortWatch Lab, ranked by their community-tested score, as on the Lab's own
+   cards. The ray-tracing chips show each build in its better mode, or only with RT on or off. Builds whose mode
+   doesn't count yet (LAB_MIN_TESTERS testers and every part measured: modeCounts) follow them, unranked, with the
+   points a report on them earns (the owner had them first for an evening on 2026-11-30, then moved them back
+   under the race). Build names and repos come from Lab
+   nominations (untrusted), so they're escaped and their links are nofollow. */
+const LAB_SORTS = {
+  score: byLabScore,
+  testers: (a, b) => b.testers - a.testers || byLabScore(a, b),
+  fps: (a, b) => (b.gta?.fps ?? -1) - (a.gta?.fps ?? -1) || byLabScore(a, b),
+};
 
 function renderRace() {
-  const { data, filter, sort } = state;
-  // Only public code is ranked; private builds get their own unranked list below the race.
-  // Nuked efforts (taken offline) aren't shown (owner's call, 2026-11-25). They stay in tracker.json,
-  // where their repo names keep the scout from listing copies of them as new candidates. One with
-  // `nuked.show` (Belobug, 2026-11-27, owner's call) keeps its card: greyed, unranked, at the bottom.
-  const shownNuked = (e) => e.tier === 'tracked' && e.nuked?.show === true;
-  let list = data.efforts.filter((e) => (e.tier === 'tracked' && !e.nuked && !isPrivateBuild(e)) || shownNuked(e));
-  // The AMD / NVIDIA chips keep the builds that have run on that brand of card (`gpu`).
-  if (GPU_CLASS[filter]) list = list.filter((e) => Array.isArray(e.gpu) && e.gpu.includes(filter));
-  const byScore = (a, b) => Number(!!a.nuked) - Number(!!b.nuked) || b._s.score - a._s.score || byStars(a, b);
-  const sorters = {
-    score: byScore,
-    stars: byStars,
-    active: (a, b) => Date.parse(b.stats?.pushedAt || 0) - Date.parse(a.stats?.pushedAt || 0),
-  };
-  const ranked = [...data.efforts.filter((e) => e.tier === 'tracked' && !e.nuked && !isPrivateBuild(e))].sort(byScore);
-  const rankedInFilter = list.filter((e) => !e.nuked).sort(byScore);
-  const filtered = filter !== 'all';
-  list.sort(sorters[sort] || byScore);
-  $('#race-list').innerHTML = list.map((e, i) => {
-    const overall = e.nuked ? null : ranked.indexOf(e) + 1;
-    const rank = e.nuked ? null : filtered ? rankedInFilter.indexOf(e) + 1 : overall;
-    return effortCard(e, rank, sort === 'score' && !e.nuked ? i < 3 : false, filtered ? overall : null);
-  }).join('') ||
-    `<li class="empty">${esc(t('race.empty'))}</li>`;
-  renderPrivateBuilds();
+  const { ranked, waiting } = labViews(state.rt);
+  // "Runs on": only builds whose labels say they run on the picked brand and system. Ranks stay the race's own.
+  const picked = [state.gpu, state.os].filter(Boolean);
+  const fits = (b) => picked.every((name) => labRunsOn(labEntry(b), b.id, name));
+  const list = ranked.filter(fits).sort(LAB_SORTS[state.sort] || byLabScore);
+  const wait = waiting.filter(fits);
+  const empty = picked.length
+    ? `<li class="empty">${esc(t('race.emptyRunsOn', { what: picked.join(' + '), n: LAB_GPU_MIN_REPORTS }))} <button class="runs-on-clear" type="button" data-runs-on-clear>${esc(t('race.showAll'))}</button></li>`
+    : `<li class="empty">${esc(t('race.emptyMeasured', { n: LAB_MIN_TESTERS }))}</li>`;
+  $('#race-list').innerHTML = (list.map((v) => labCard(v, ranked.indexOf(v) + 1)).join('') || empty) +
+    (wait.length ? labWaiting(wait) : '');
   observeBars();
 }
 
-/* ---------- Private builds ---------- */
-const privateBuilds = () => state.data.efforts
-  .filter((e) => e.tier === 'tracked' && !e.nuked && isPrivateBuild(e))
-  .sort((a, b) => b._s.score - a._s.score);
-const effortName = (id) => state.data.efforts.find((e) => e.id === id)?.name || id;
-
-function renderPrivateBuilds() {
-  const list = privateBuilds();
-  $('#private-builds').hidden = !list.length;
-  $('#private-list').innerHTML = list.map(privateCard).join('');
+// The systems and graphics-card brands a build runs on, from testers' reports (labSystems and labGpus in
+// lab-engine.js): a chip for each one that runs it, struck through where it runs badly; the figures are in the
+// tooltips. Worked out from the whole build (both RT modes), so they're the same whichever RT chip is picked.
+// Until 2026-12-01 the cards listed every brand with its frame rate in the card's mode ("NVIDIA · 9.2 fps"),
+// whether it ran well or not, and only LAB_PLATFORMS' builds had a system label.
+const labEntry = (b) => b.entry || state.lab.find((x) => x.id === b.id) || b;
+function labRunsTags(b) {
+  const entry = labEntry(b);
+  const chip = (c, few, keys, cls, mark = '') => {
+    const note = few.map((v) => t(keys.few, { v })).join(' ');
+    const mode = c.mode ? labRt({ rt: c.mode }) : '';
+    const tip = c.only ? t('labCard.platformOnly', { name: c.name })
+      : c.assumed ? t('labOs.assumed', { v: c.name, n: LAB_GPU_MIN_REPORTS })
+      : c.works ? t(keys.works, { v: c.name, fps: c.fps, mode, n: c.reports })
+      : t(keys.poor, { v: c.name, fps: c.fps, mode, n: c.reports, best: c.best.fps, bestV: c.best.name });
+    return `<span class="tag ${cls}${c.works ? '' : ' is-poor'}" title="${esc(note ? `${tip}. ${note}` : `${tip}.`)}">${mark}${mark ? `<span>${esc(c.name)}</span>` : esc(c.name)}</span>`;
+  };
+  const os = labSystems(entry, b.id), gpu = labGpus(entry);
+  return os.cards.map((c) => chip(c, os.few, { works: 'labOs.works', poor: 'labOs.poor', few: 'labOs.few' }, 'tag-plat', labSystemMark(c.name))).join('')
+    + gpu.cards.map((c) => chip(c, gpu.few, { works: 'labGpu.works', poor: 'labGpu.poor', few: 'labGpu.few' }, GPU_CLASS[c.name])).join('');
 }
 
-// No score or rank: the stage it reports, how we know, and the public projects it builds on.
-function privateCard(e) {
-  const url = effortUrl(e);
-  const src = effortAvatar(e);
-  const bases = (e.basedOn || []).map((id) => `<a href="#effort-${esc(id)}">${esc(effortName(id))}</a>`).join(` ${esc(t('private.and'))} `);
+// One build in one mode (modeView). A `short` view has only score, testers, fps and fidelity, so its card
+// leaves out the steps and the three tracks.
+function labCard(b, rank) {
+  const L = b.lab;
+  const url = labUrl(b);
+  const src = labAvatar(b);
+  const ticks = MILESTONES.slice(1, -1).map((m) => `<i style="left:${labAt(m)}%"></i>`).join('');
+  const tags = [
+    b.rt && `<span class="tag tag-rt" title="${esc(t('labCard.rtTitle'))}">${esc(labRt(b))}</span>`,
+    labRunsTags(b),
+    b.burst && `<span class="tag tag-stale">${esc(t('labCard.burst'))}</span>`,
+  ].filter(Boolean).join('');
+  const step = labStep(b);
+  const facts = b.short
+    ? [
+      esc(tn('lab.testers', b.testers)),
+      b.gta.fps != null && esc(t('labCard.fps', { n: b.gta.fps })),
+      b.gta.render != null && esc(`${t('labTrack.render')} ${Math.round(b.gta.render * 100)}%`),
+    ]
+    : [
+      esc(tn('labCard.testers', b.testers, { e: b.withEvidence ?? 0 })),
+      `${esc(t('labCard.furthest'))} <b>${esc(step ? msLabel(step) : t('labCard.noStep'))}</b>${b.worksShare ? ` ${esc(t('labCard.share', { p: `${Math.round(b.worksShare * 100)}%` }))}` : ''}`,
+      b.crashesPerHour != null && esc(t('labCard.crashes', { n: b.crashesPerHour })),
+    ];
+  // What a report in this card's RT mode earns now, and the other mode's when that pays more (unless a known
+  // issue is about that mode: no sending testers to it for points).
+  const pts = testerPoints(b.testers);
+  const otherMode = b.rt === 'on' ? 'off' : 'on';
+  const otherPts = testerPoints(b.modes?.[otherMode]?.testers || 0);
+  const otherFlagged = labNotice(b.id)?.mode === otherMode;
+  const modeName = (m) => t(m === 'on' ? 'lab.rtOn' : 'lab.rtOff');
+  const ptsTip = [t('labCard.pointsTip', { ...labCurve(), mode: modeName(b.rt) }), otherPts > pts && !otherFlagged && t('labCard.pointsOther', { n: otherPts, mode: modeName(otherMode) })].filter(Boolean).join(' ');
   return `
-  <li class="pb" id="effort-${esc(e.id)}">
-    <div class="pb-top">
-      ${src ? `<img class="e-avatar" src="${esc(src)}" alt="" loading="lazy" data-hide-on-error>` : `<span class="pb-avatar" aria-hidden="true">${esc(e.name.slice(0, 2))}</span>`}
-      <div class="e-title">
-        <h3>${url ? `<a href="${esc(url)}">${esc(e.name)}</a>` : esc(e.name)}</h3>
-        <p class="e-by">${esc(e.byline || '')}</p>
+  <li class="effort lab-effort ${rank <= 3 ? 'is-top' : ''}" id="lab-${esc(b.id)}">
+    <div class="e-rank">${rank}</div>
+    <div class="e-main">
+      <div class="e-top">
+        ${src ? `<img class="e-avatar" src="${esc(src)}" alt="" loading="lazy" data-hide-on-error>` : `<span class="pb-avatar" aria-hidden="true">${esc(b.name.slice(0, 2))}</span>`}
+        <div class="e-title">
+          <h3>${url ? `<a href="${esc(url)}" target="_blank" rel="noopener nofollow">${esc(b.name)}</a>` : esc(b.name)}</h3>
+          ${url ? `<p class="e-by">${esc(b.repo)}</p>` : ''}
+        </div>
+        <div class="e-score"><b>${pct(L.score)}<span>%</span></b>${L.reached ? `<small>${esc(msLabel(L.reached))}</small>` : ''}</div>
       </div>
-      <div class="pb-stage"><b>${pct(e._s.score)}<span>%</span></b><small>${esc(t('private.notRanked', { stage: msLabel(e._s.reached) }))}</small></div>
+      ${tags ? `<div class="tags">${tags}</div>` : ''}
+      ${labNoticeHtml(b)}
+      <p class="lab-facts">${facts.filter(Boolean).join(' · ')}</p>
+      <div class="bar" aria-label="${esc(t('effort.progressLabel', { name: b.name, n: pct(L.score) }))}">
+        <div class="bar-track"><div class="bar-fill" data-width="${L.score}"></div><div class="bar-ticks">${ticks}</div></div>
+        ${b.short ? '' : `${labLadder(b)}${labTracks(b)}`}
+      </div>
+      <div class="e-foot">
+        <a class="lab-btn is-primary" href="lab/#report/${esc(labHash(b))}">${esc(t('labCard.report'))}</a>
+        <a class="lab-btn" href="lab/#stats/${esc(labHash(b))}">${esc(t('labCard.stats'))}</a>
+        <span class="lab-pts" title="${esc(ptsTip)}">${esc(t('labWaiting.bonus', { n: pts }))}</span>
+        <span class="spacer"></span>
+        ${url ? `<a class="gh-link" href="${esc(url)}" target="_blank" rel="noopener nofollow">${ICON.gh}GitHub</a>` : ''}
+      </div>
     </div>
-    <div class="tags">
-      ${bases ? `<span class="tag tag-based">${t('private.basedOn', { names: bases })}</span>` : ''}
-      ${gpuTags(e)}
-      ${e.evidence ? `<span class="tag tag-self" title="${esc(t('private.evidenceTitle'))}">${esc(t('private.evidence', { x: e.evidence }))}</span>` : ''}
-      <span class="tag tag-stale">${esc(t('private.noCode'))}</span>
-      ${e.proof?.url ? `<a class="tag tag-proof" href="${esc(safeHttp(e.proof.url))}" target="_blank" rel="noopener nofollow" title="${esc(e.proof.url)}">${esc(e.proof.label || 'Watch')} ↗</a>` : ''}
-    </div>
-    <p class="e-summary">${esc(e.summary)}</p>
-    <div class="pb-ladder">${ladderCells(e)}</div>
-    ${url ? `<a class="pb-more" href="${esc(url)}">${esc(t('private.article'))} →</a>` : ''}
   </li>`;
 }
 
-// On a public project's card: the private builds that build on its code, best first.
-const privateKids = (e) => privateBuilds().filter((p) => (p.basedOn || []).includes(e.id));
-
-const buildFace = (p) => {
-  const src = effortAvatar(p);
-  return src ? `<img src="${esc(src)}" alt="" loading="lazy" data-fallback="${esc(p.name.slice(0, 2))}">` : esc(p.name.slice(0, 2));
-};
-
-// Floating bubbles over the card's bar, each where that private build would score.
-// Bubbles closer than 6% of the bar would overlap, so each one rises a level above the ones near it.
-function buildPins(kids) {
-  const placed = [];
-  const pins = kids.map((p, i) => {
-    const x = Math.min(97, Math.max(3, p._s.score));
-    const level = placed.filter((q) => Math.abs(q - x) < 6).length;
-    placed.push(x);
-    return { p, i, x, level };
-  });
-  const maxLevel = Math.max(0, ...pins.map((q) => q.level));
-  return { maxLevel, html: `<div class="bp-layer">${pins.map(({ p, i, x, level }) => `
-    <a class="bp" href="#effort-${esc(p.id)}" style="left:${x}%;--i:${i};--lift:${level * 46}px"
-       data-tip-title="${esc(p.name)} · ${pct(p._s.score)}%" data-tip="${esc(t('private.pinTip', { stage: msLabel(p._s.reached) }))}">
-      <span class="bp-bubble">${buildFace(p)}<span class="bp-lock"><span class="pb-lock" aria-hidden="true"></span></span></span>
-      <span class="bp-stem" aria-hidden="true"></span>
-    </a>`).join('')}</div>` };
-}
-
-// A small ranking inside the card: this repo and the private builds on its code, side by side.
-function onThisCode(e, kids) {
-  if (!kids.length) return '';
-  const rows = [...kids, e].sort((a, b) => b._s.score - a._s.score);
-  return `<div class="otc">
-    <p class="otc-title"><span class="pb-lock" aria-hidden="true"></span>${esc(t('effort.onThisCode'))}</p>
-    <ol>${rows.map((r, i) => {
-      const self = r === e;
-      return `<li class="${self ? 'otc-self' : 'otc-private'}">
-        <span class="otc-rank">${i + 1}</span>
-        <span class="otc-av">${self ? (effortAvatar(r) ? `<img src="${esc(effortAvatar(r))}" alt="" loading="lazy" data-hide-on-error>` : '') : buildFace(r)}</span>
-        <span class="otc-name">${self ? esc(r.name) : `<a href="#effort-${esc(r.id)}">${esc(r.name)}</a>`}</span>
-        <span class="otc-badge ${self ? 'is-self' : ''}">${esc(self ? t('effort.thisRepo') : t('effort.privateBadge'))}</span>
-        <span class="otc-stage">${esc(msLabel(r._s.reached))}</span>
-        <b>${pct(r._s.score)}%</b>
-      </li>`;
-    }).join('')}</ol>
-  </div>`;
-}
-
-// The six steps to Playable, then the four tracks (greyed out until Playable, when they start to count).
-function ladderCells(e) {
-  const g = e.gta || {};
-  const gw = e._s.groundwork;
+// The five steps to Playable, as most testers confirm them.
+function labLadder(b) {
   const st = (v) => (v >= 1 ? 'is-reached' : v > 0 ? 'is-partial' : '');
-  // Past "Exe runs" the score no longer depends on groundwork, so that step reads as done.
-  const pastGroundwork = ladderValue(g.loads) >= 1;
-  const steps = ['loads', 'boots', 'menu', 'world', 'playable'].map((k) =>
-    `<span class="${st(ladderValue(g[k]))}" title="${esc(msDesc(MILESTONES.find((m) => m.key === k)))}">${esc(msLabel(k))}</span>`).join('');
-  return `<div class="ladder">
-      <span class="${pastGroundwork ? 'is-reached' : st(gw)}" title="${esc(msDesc(MILESTONES[0]))}">${esc(pastGroundwork ? msLabel('groundwork') : t('effort.groundworkPct', { n: Math.round(gw * 100) }))}</span>
-      ${steps}
-    </div>
-    ${trackRow(e)}`;
+  return `<div class="ladder">${LAB_STEPS.map((k) =>
+    `<span class="${st(+b.gta?.[k] || 0)}" title="${esc(msDesc(MILESTONES.find((m) => m.key === k)))}">${esc(msLabel(k))}</span>`).join('')}</div>`;
 }
 
-// What each track reads as, in words: a written step, a frame rate or a stability label.
-function trackText(key, g, v) {
-  if (key === 'perf') return g.fps ? t('effort.fps', { n: Math.round(g.fps) }) : t('track.unmeasured');
-  if (key === 'stability') return stabLabel(stabilityKey(g.stability));
-  const step = trackStep(key, v);
-  return step ? stepLabel(key, step) : '';
-}
-
-function trackRow(e) {
-  const g = e.gta || {};
-  const on = e._s.playable;
-  return `<div class="tracks${on ? '' : ' is-locked'}" ${on ? '' : `title="${esc(t('track.locked'))}"`}>
-    ${TRACKS.map((tr) => {
-      const v = e._s.tracks[tr.key];
-      return `<div class="trk" title="${esc(trackDesc(tr))}">
-        <span class="trk-label">${esc(trackLabel(tr))}</span>
-        <span class="trk-bar"><i data-width="${on ? v * 100 : 0}"></i></span>
-        <span class="trk-val">${esc(on ? trackText(tr.key, g, v) : '–')}</span>
-      </div>`;
-    }).join('')}
+// Frame rate, graphical fidelity and memory use (greyed out until testers confirm it's Playable). Fidelity's
+// bar shows what counts after the frame-rate rule; its text shows what testers saw.
+function labTracks(b) {
+  const g = b.gta || {};
+  const tk = b.lab.tracks || {};
+  const need = b.need || {};
+  const on = b.lab.playable;
+  const p = (v) => `${Math.round(v * 100)}%`;
+  const over = (atLeast, text) => (atLeast ? t('labCard.over', { x: text }) : text);
+  const text = {
+    perf: g.fps != null ? `${t('labCard.fps', { n: g.fps })}${b.fpsRange ? ` (${b.fpsRange[0]}–${b.fpsRange[1]})` : ''}` : tn('labCard.needs', need.perf || 0),
+    render: g.render != null
+      ? `${p(g.render)}${tk.renderCounted < tk.render - 0.005 ? ` · ${t('labCard.counts', { p: p(tk.renderCounted), fps: FIDELITY_FULL_FPS })}` : ''}`
+      : tn('labCard.needs', need.render || 0),
+    memory: g.vramGb != null || g.ramGb != null
+      ? [g.vramGb != null && over(b.memoryAtLeast?.vram, t('labCard.video', { n: g.vramGb })), g.ramGb != null && over(b.memoryAtLeast?.ram, t('labCard.ram', { n: g.ramGb }))].filter(Boolean).join(' · ')
+      : tn('labCard.needs', need.memory || 0),
+  };
+  const value = { perf: tk.perf, render: tk.renderCounted ?? tk.render, memory: tk.memory };
+  return `<div class="tracks is-lab${on ? '' : ' is-locked'}" ${on ? '' : `title="${esc(t('labCard.locked'))}"`}>
+    ${LAB_TRACK_KEYS.map((k) => `<div class="trk" title="${esc(t(`labTrack.${k}.desc`))}">
+        <span class="trk-label">${esc(t(`labTrack.${k}`))}</span>
+        <span class="trk-bar"><i data-width="${on ? (value[k] || 0) * 100 : 0}"></i></span>
+        <span class="trk-val">${esc(on ? text[k] : '–')}</span>
+      </div>`).join('')}
   </div>`;
 }
 
-function effortCard(e, rank, open, overallRank = null) {
-  const s = e._s;
-  const kids = privateKids(e);
-  const pins = kids.length ? buildPins(kids) : null;
-  const st = e.stats || {};
-  const ticks = MILESTONES.slice(1, -1).map((m) => `<i style="left:${m.at}%"></i>`).join('');
-  const stale = st.pushedAt && daysSince(st.pushedAt) > 3;
-  const tags = [
-    e.approach && `<span class="tag">${esc(e.approach)}</span>`,
-    e.target && `<span class="tag ${isGtaSpecific(e) ? 'tag-gta' : ''}">${esc(e.target)}</span>`,
-    gpuTags(e),
-    e.verification === 'reproduced'
-      ? `<span class="tag tag-ok">${esc(t('effort.reproduced'))}</span>`
-      // The owner has seen the build run (owner's call): stronger than the README alone.
-      : e.verification === 'portwatch'
-        ? `<span class="tag tag-ok" title="${esc(t('effort.verifiedTitle'))}">${esc(t('effort.verified'))}</span>`
-        : `<span class="tag tag-self" title="${esc(t('effort.selfTitle'))}">${esc(t('effort.self'))}</span>`,
-    e.provenOn && ladderValue(e.groundwork?.proven) > 0 && `<span class="tag tag-proven" title="${esc(t('effort.runsTitle'))}">${esc(t('effort.runs', { x: e.provenOn }))}</span>`,
-    stale && `<span class="tag tag-stale">${esc(t('effort.quiet', { n: Math.floor(daysSince(st.pushedAt)) }))}</span>`,
-    st.missing && `<span class="tag tag-stale">${esc(t('effort.gone'))}</span>`,
-    st.dmca && `<a class="tag tag-stale" href="${esc(safeHttp(st.dmca.url))}" target="_blank" rel="noopener" title="${esc(t('effort.dmcaTitle'))}">${esc(t('effort.dmca', { date: st.dmca.date || '' }))}</a>`,
-    // A recording that backs the entry up (owner-added), opened off-site.
-    e.proof?.url && `<a class="tag tag-proof" href="${esc(safeHttp(e.proof.url))}" target="_blank" rel="noopener nofollow" title="${esc(e.proof.url)}">${esc(e.proof.label || 'Watch')} ↗</a>`,
-  ].filter(Boolean).join('');
-  const gwRows = GROUNDWORK.map((g) => {
-    const v = Math.max(0, Math.min(1, +(e.groundwork?.[g.key]) || 0));
-    return `<div class="gw-row" title="${esc(gwDesc(g))}"><span>${esc(gwLabel(g))}</span><b>${Math.round(v * 100)}%</b><div class="gw-bar"><i data-width="${v * 100}"></i></div></div>`;
-  }).join('');
-  const claims = (e.claims || []).slice(0, 2).map((c) => `<div class="claim"><b>${esc(t('effort.claim'))}</b> “${esc(c.text)}”, ${esc(t('effort.mayMean'))} <em>${esc(claimLabel(c.milestone))}</em>. ${esc(t('effort.awaiting'))}</div>`).join('');
-  const src = effortAvatar(e);
-  const url = effortUrl(e);
-  const external = hasRepo(e) ? ' target="_blank" rel="noopener"' : '';
-  return `
-  <li class="effort ${rank && rank <= 3 ? 'is-top' : ''}${e.nuked ? ' is-nuked' : ''}" id="effort-${esc(e.id)}">
-    <div class="e-rank">${e.nuked ? `<span class="nuke-rank" title="${esc(t('effort.nukedTitle', { date: e.nuked.at || '' }))}">${ICON.nuke}</span>` : rank}${overallRank ? `<small class="e-rank-overall" title="${esc(t('race.overallTitle'))}">${esc(t('race.overall', { n: overallRank }))}</small>` : ''}</div>
-    <div class="e-main">
-      ${e.nuked ? `<div class="nuke-banner" title="${esc(t('effort.nukedTitle', { date: e.nuked.at || '' }))}">${ICON.nuke}<b>${esc(t('effort.nuked'))}</b><span>${esc(e.nuked.note || '')}</span></div>` : ''}
-      <div class="e-top">
-        ${src ? `<img class="e-avatar" src="${esc(src)}" alt="" loading="lazy" data-hide-on-error>` : ''}
-        <div class="e-title">
-          <h3>${url ? `<a href="${esc(url)}"${external}>${esc(e.name)}</a>` : esc(e.name)}</h3>
-          <p class="e-by">${hasRepo(e) ? `${esc(e.repo)}${e.branch && !['main', 'master'].includes(e.branch) ? ` · ${esc(t('effort.branch', { b: e.branch }))}` : ''}` : esc(e.byline || '')}</p>
-        </div>
-        <div class="e-score"><b>${pct(s.score)}<span>%</span></b><small>${esc(msLabel(s.reached))}</small></div>
-      </div>
-      <div class="tags">${tags}</div>
-      <p class="e-summary">${esc(e.summary)}</p>
-      ${onThisCode(e, kids)}
-      <div class="bar${pins ? ' has-pins' : ''}"${pins?.maxLevel ? ` style="margin-top:${50 + pins.maxLevel * 46}px"` : ''} aria-label="${esc(t('effort.progressLabel', { name: e.name, n: pct(s.score) }))}">
-        ${pins ? pins.html : ''}
-        <div class="bar-track"><div class="bar-fill" data-width="${s.score}"></div><div class="bar-ticks">${ticks}</div></div>
-        ${ladderCells(e)}
-      </div>
-      ${claims}
-      <div class="e-details" ${open ? '' : 'hidden'}>
-        ${e.groundwork ? `<div class="gw">
-          <h4>${esc(t('effort.gwBreakdown'))}</h4>
-          ${gwRows}
-          ${e.provenOn ? `<p class="gw-proven">${esc(t('effort.provenOn', { x: e.provenOn }))}</p>` : ''}
-        </div>` : ''}
-        <div class="notes">
-          <div class="works"><h4>${esc(t('effort.works'))}</h4><ul>${(e.highlights || []).map((h) => `<li>${esc(h)}</li>`).join('')}</ul></div>
-          <div class="blocks"><h4>${esc(t('effort.blocking'))}</h4><ul>${(e.blockers || []).map((h) => `<li>${esc(h)}</li>`).join('')}</ul></div>
-        </div>
-      </div>
-      <div class="e-foot">
-        ${hasRepo(e) ? `<span class="stat-i" title="${esc(t('effort.stars'))}">${ICON.star}${fmtK(st.stars)}</span>
-        <span class="stat-i" title="${esc(t('effort.forks'))}">${ICON.fork}${fmtK(st.forks)}</span>
-        <span class="stat-i" title="${esc(t('effort.issues'))}">${ICON.issue}${fmtK(st.openIssues)}</span>
-        ${st.commits7d != null ? `<span class="stat-i" title="${esc(t('effort.commitsTitle'))}">${ICON.commit}${esc(t('effort.commits', { n: st.commits7d >= 100 ? '100+' : st.commits7d }))}</span>` : ''}
-        <span class="stat-i" title="${esc(t('effort.lastPush'))}">${ICON.clock}${esc(t('effort.pushed', { ago: ago(st.pushedAt) }))}</span>` : ''}
-        <span class="spacer"></span>
-        <span class="w-muted" title="${esc(t('effort.reviewedTitle'))}">${esc(e.assessedBy === 'claude' ? t('effort.byClaude') : t('effort.reviewed'))} ${esc(e.assessedAt || '')}</span>
-        <button class="toggle" data-toggle aria-expanded="${open}">${esc(open ? t('effort.hideDetails') : t('effort.details'))}</button>
-        ${hasRepo(e) ? `<a class="gh-link" href="${esc(repoUrl(e.repo, e.branch))}" target="_blank" rel="noopener">${ICON.gh}GitHub</a>` : ''}
-      </div>
-    </div>
+// The waiting list's small marks: each part of a score (LAB_PART_MARKS) and a tick for enough testers.
+const partSvg = (d) => `<svg class="lab-part-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${d}</svg>`;
+const PART_ICON = Object.fromEntries(Object.entries(LAB_PART_MARKS).map(([k, d]) => [k, partSvg(d)]));
+const CHECK_ICON = partSvg('<path d="M20 6 9 17l-5-5"/>');
+
+// A waiting build, one row per RT mode (only the chips' mode when one is picked). A mode short of LAB_MIN_TESTERS
+// shows its testers as a meter. A mode with enough testers whose score still lacks a part (modeMissing) shows a
+// tick for its testers and a chip for each missing part with how many more reports measure it, never "n/25".
+// The mode closest to counting (modeToGo) is outlined with how many reports it still needs, unless a known issue
+// is about that mode, so testers who can choose go where a report brings the build onto the bar soonest.
+// Testers split between the modes had left vesper at 20 + 22 and VIctory-xmem at 18 + 14, neither ranked (2026-12-01).
+function labModeMeters(b) {
+  const e = b.entry || b;
+  const modes = b.rt ? [b.rt] : LAB_MODES;
+  const count = (m) => modeTesters(e, m);
+  const noted = labNotice(b.id)?.mode;
+  const next = modes.length > 1
+    ? modes.filter((m) => m !== noted && count(m) > 0).sort((x, y) => modeToGo(e, x) - modeToGo(e, y) || count(y) - count(x))[0]
+    : null;
+  const partName = (p) => t(`labTrack.${p.part}`);
+  return `<span class="lab-modes">${modes.map((m) => {
+    const n = count(m);
+    const missing = modeMissing(e, m);
+    const left = modeToGo(e, m);
+    const mode = labRt({ rt: m });
+    const toGo = m === next ? `<span class="lab-need-next" title="${esc(tn('labWaiting.toGoTip', left))}">${esc(t('labWaiting.toGo', { n: left }))}</span>` : '';
+    if (n >= LAB_MIN_TESTERS) {
+      const chips = missing.map((p) => {
+        const tip = p.cards
+          ? t('labWaiting.partTipCards', { part: partName(p), n: p.need || 1, cards: p.cards })
+          : tn('labWaiting.partTip', p.need || 1, { part: partName(p) });
+        return `<span class="lab-part" title="${esc(tip)}">${PART_ICON[p.part]}<span>${esc(t(`labPart.${p.part}`))}</span>${p.need ? `<b>${p.need}</b>` : ''}</span>`;
+      }).join('');
+      return `<span class="lab-need is-parts${m === next ? ' is-next' : ''}">
+        <span class="lab-need-mode">${esc(mode)}</span>
+        <span class="lab-need-ok" title="${esc(t('labWaiting.testersOk', { mode, n, min: LAB_MIN_TESTERS }))}">${CHECK_ICON}${n}</span>
+        ${chips}${toGo}
+      </span>`;
+    }
+    const tip = missing.length
+      ? t('labWaiting.modeTipParts', { mode, n, min: LAB_MIN_TESTERS, left, parts: missing.map(partName).join(', ') })
+      : t('labWaiting.modeTip', { mode, n, min: LAB_MIN_TESTERS, left });
+    return `<span class="lab-need${m === next ? ' is-next' : ''}" title="${esc(tip)}">
+      <span class="lab-need-mode">${esc(mode)}</span>
+      <span class="lab-need-bar" aria-hidden="true"><i style="width:${Math.round(Math.min(1, n / LAB_MIN_TESTERS) * 100)}%"></i></span>
+      <span>${esc(t('labWaiting.modeCount', { n, min: LAB_MIN_TESTERS }))}</span>
+      ${toGo}
+    </span>`;
+  }).join('')}</span>`;
+}
+
+// What a report on a waiting build earns now (testerPoints, as the API pays it), in its better-paying mode among
+// those shown, leaving out one a known issue is about: the most any build pays in a mode short of testers, less
+// in a mode that has its testers and waits only for a part of its score.
+function labWaitingEarn(b) {
+  const e = b.entry || b;
+  const shown = b.rt ? [b.rt] : LAB_MODES;
+  const noted = labNotice(b.id)?.mode;
+  const modes = shown.filter((m) => m !== noted);
+  return (modes.length ? modes : shown).map((m) => ({ mode: m, n: testerPoints(modeTesters(e, m)) })).sort((x, y) => y.n - x.n)[0];
+}
+
+// Open for testing, but no mode counts yet (or not the mode the chips pick): no score or rank yet, only how close
+// each mode is, and the points a report on it earns.
+function labWaiting(list) {
+  return `<li class="lab-pending">
+    <p class="lab-pending-title">${esc(t('labWaiting.title'))}</p>
+    <p class="lab-pending-sub">${esc(t('labWaiting.subMeasured', { n: LAB_MIN_TESTERS }))} ${esc(t('labWaiting.subPointsUpTo', { n: POINTS.newBuild }))} ${esc(t('labWaiting.subNext'))}</p>
+    <ul>${list.map((b) => {
+      const url = labUrl(b);
+      const earn = labWaitingEarn(b);
+      const tip = earn.n >= POINTS.newBuild
+        ? t('labWaiting.pointsTip', { ...labCurve(), n: earn.n })
+        : t('labCard.pointsTip', { ...labCurve(), mode: t(earn.mode === 'on' ? 'lab.rtOn' : 'lab.rtOff') });
+      return `<li id="lab-${esc(b.id)}">
+        <b>${url ? `<a href="${esc(url)}" target="_blank" rel="noopener nofollow">${esc(b.name)}</a>` : esc(b.name)}</b>
+        ${labRunsTags(b)}
+        ${labModeMeters(b)}
+        <span class="lab-bonus" title="${esc(tip)}">${esc(t('labWaiting.bonus', { n: earn.n }))}</span>
+        <a class="lab-btn is-primary" href="lab/#report/${esc(labHash(b))}">${esc(t('labCard.report'))}</a>
+        ${labNoticeHtml(b)}
+      </li>`;
+    }).join('')}</ul>
   </li>`;
 }
 
@@ -848,7 +804,7 @@ function renderNews(news) {
         <p class="meta">${esc(catLabel(n.category))} · ${whenTag(n)}</p>
         <h2 id="reader-title">${esc(n.title)}</h2>
         <p class="dek">${esc(n.dek)}</p>
-        <div class="article">${(n.body || []).map((p) => `<p>${esc(p)}</p>`).join('')}</div>
+        <div class="article">${(n.body || []).map((p, i) => `<p>${esc(p)}</p>${i === 0 ? noticesHtml(n) : ''}`).join('')}</div>
         <div class="sources">
           <h4>${esc(t(n.by === 'announcement' ? 'news.links' : 'news.sources'))}</h4>
           <ul>${(n.sources || []).map((s) => `<li><a href="${esc(safeLink(s.url))}" ${s.url?.startsWith('#') ? '' : 'target="_blank" rel="noopener"'}>${esc(s.outlet)}: ${esc(s.title)}</a></li>`).join('')}</ul>
@@ -879,21 +835,35 @@ function renderMethod() {
 
 /* ---------- Interaction ---------- */
 function bindControls() {
-  $$('.chip[data-filter]').forEach((b) => b.addEventListener('click', () => {
-    $$('.chip[data-filter]').forEach((x) => x.classList.toggle('is-on', x === b));
-    state.filter = b.dataset.filter;
+  $('#sort').addEventListener('change', (ev) => { state.sort = ev.target.value; renderRace(); });
+  $$('#rt-chips [data-rt]').forEach((btn) => btn.addEventListener('click', () => {
+    state.rt = btn.dataset.rt;
+    $$('#rt-chips [data-rt]').forEach((x) => { x.classList.toggle('is-on', x === btn); x.setAttribute('aria-pressed', String(x === btn)); });
     renderRace();
   }));
-  $('#sort').addEventListener('change', (ev) => { state.sort = ev.target.value; renderRace(); });
-  $('#race-list').addEventListener('click', (ev) => {
-    const btn = ev.target.closest('[data-toggle]');
-    if (!btn) return;
-    const det = btn.closest('.effort').querySelector('.e-details');
-    det.hidden = !det.hidden;
-    btn.setAttribute('aria-expanded', String(!det.hidden));
-    btn.textContent = det.hidden ? t('effort.details') : t('effort.hideDetails');
-    observeBars();
+
+  // "Runs on": a click picks that brand or system, a second click clears it; "Show all" (an empty race) clears both.
+  const runsOnButtons = $$('#runs-on [data-gpu], #runs-on [data-os]');
+  const setRunsOn = (gpu, os, render = true) => {
+    Object.assign(state, { gpu, os });
+    try { localStorage.setItem(RUNS_ON_KEY, JSON.stringify({ gpu, os })); } catch { /* private mode: not remembered */ }
+    runsOnButtons.forEach((btn) => {
+      const on = btn.dataset.gpu ? state.gpu === btn.dataset.gpu : state.os === btn.dataset.os;
+      btn.classList.toggle('is-on', on);
+      btn.setAttribute('aria-pressed', String(on));
+    });
+    if (render) renderRace();
+  };
+  runsOnButtons.forEach((btn) => {
+    const name = btn.dataset.gpu || btn.dataset.os;
+    btn.title = t(btn.dataset.gpu ? 'race.runsOnGpuTip' : name === 'Windows' ? 'race.runsOnWindowsTip' : 'race.runsOnOsTip', { v: name, n: LAB_GPU_MIN_REPORTS });
+    if (btn.dataset.os) btn.insertAdjacentHTML('afterbegin', labSystemMark(name));
+    btn.addEventListener('click', () => (btn.dataset.gpu
+      ? setRunsOn(state.gpu === name ? '' : name, state.os)
+      : setRunsOn(state.gpu, state.os === name ? '' : name)));
   });
+  $('#race-list').addEventListener('click', (ev) => { if (ev.target.closest('[data-runs-on-clear]')) setRunsOn('', ''); });
+  setRunsOn(state.gpu, state.os, false); // the race was drawn with the remembered pick already
 
   // Avatar fallbacks without inline handlers.
   document.addEventListener('error', (ev) => {

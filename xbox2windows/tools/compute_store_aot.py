@@ -203,9 +203,21 @@ CVT_PK_U8 = {
 FLOAT_SOURCE = r"(s\d+|v\d+|-?\d+\.\d+|0x[0-9a-f]+|-?\d+)"
 VCC_HI = 107  # wave32 vcc_hi, tracked as a scalar word (see lower)
 SALU_SOURCE = r"(s\d+|-?\d+|0x[0-9a-f]+)"
+# SMEM cache control. The compute profile maps SMEM to D3D12 resources and models no GL0/GL1 scalar
+# data cache, so the invalidations/writeback and the ATC probes have no state to update. The probe
+# operands are still parsed so a malformed line cannot pass as a no-op: a 7-bit probe immediate, a
+# pair aligned to 2 (s_atc_probe) or quad aligned to 4 (s_atc_probe_buffer) within s0-s105, and a
+# signed 21-bit byte offset or an SGPR plus an optional signed 21-bit offset. glc/dlc are the only
+# modifiers, in the order LLVM prints them.
+SMEM_CACHE_INVALIDATIONS = frozenset(("s_gl1_inv", "s_dcache_inv", "s_dcache_wb"))
+SMEM_CACHE_PROBE_WIDTHS = {"s_atc_probe": 2, "s_atc_probe_buffer": 4}
+SMEM_CACHE_PROBE_LINE = re.compile(
+    r"(?P<op>s_atc_probe_buffer|s_atc_probe) (?P<probe>\S+), "
+    r"s\[(?P<base>\d+):(?P<last>\d+)\], (?P<offset>\S+)(?P<rest>.*)")
+SMEM_CACHE_SIGNED_OFFSET = re.compile(r"-?0x[0-9a-f]+")
 # Instruction prefixes that never write SCC, so a compare result survives them.
-SCC_PRESERVING = ("s_cselect_b32", "s_mov_b32", "s_movk_i32", "s_load", "s_buffer_load", "s_waitcnt",
-                  "s_nop", "s_clause", "v_", "buffer_")
+SCC_PRESERVING = ("s_cselect_b32", "s_mov_b32", "s_movk_i32", "s_load", "s_buffer_load", "s_store",
+                  "s_buffer_store", "s_waitcnt", "s_nop", "s_clause", "v_", "buffer_")
 ALU_SOURCE = r"(s\d+|v\d+|-?\d+|0x[0-9a-f]+)"
 # Results are inline HLSL expressions; a longer one is rejected instead of growing without bound.
 ALU_EXPRESSION_LIMIT = 1024
@@ -250,6 +262,103 @@ LDS_RMW = {
     "ds_min_u32": "min({0}, {1})",
     "ds_max_u32": "max({0}, {1})",
 }
+
+
+def lds_qword_expression(op, left, right):
+    """HLSL low/high words of one 64-bit private-LDS update of left by right."""
+    lo, hi = map(hlsl_word, left)
+    rhs_lo, rhs_hi = map(hlsl_word, right)
+    if op == "inc_u64":
+        reset = f"({hi} > {rhs_hi} || ({hi} == {rhs_hi} && {lo} >= {rhs_lo}))"
+        low = f"({reset} ? 0u : ({lo} + 1u))"
+        high = f"({reset} ? 0u : ({hi} + uint({lo} == 0xffffffffu)))"
+    elif op == "dec_u64":
+        reset = f"(({hi} | {lo}) == 0u || {hi} > {rhs_hi} || ({hi} == {rhs_hi} && {lo} > {rhs_lo}))"
+        low = f"({reset} ? {rhs_lo} : ({lo} - 1u))"
+        high = f"({reset} ? {rhs_hi} : ({hi} - uint({lo} == 0u)))"
+    elif op == "condxchg32_b64":
+        low = f"(({rhs_lo} & 0x80000000u) != 0u ? {rhs_lo} : {lo})"
+        high = f"(({rhs_hi} & 0x80000000u) != 0u ? {rhs_hi} : {hi})"
+    elif op in ("and_b64", "or_b64", "xor_b64"):
+        symbol = {"and_b64": "&", "or_b64": "|", "xor_b64": "^"}[op]
+        low = f"({lo} {symbol} {rhs_lo})"
+        high = f"({hi} {symbol} {rhs_hi})"
+    elif op in ("min_i64", "max_i64", "min_u64", "max_u64"):
+        relation = "<" if op.startswith("min") else ">"
+        if op.endswith("_i64"):
+            first = f"asint({hi}) {relation} asint({rhs_hi})"
+        else:
+            first = f"{hi} {relation} {rhs_hi}"
+        condition = f"(({first}) || (({hi} == {rhs_hi}) && ({lo} {relation} {rhs_lo})))"
+        low = f"({condition} ? {lo} : {rhs_lo})"
+        high = f"({condition} ? {hi} : {rhs_hi})"
+    elif op == "add_u64":
+        low = f"({lo} + {rhs_lo})"
+        high = f"({hi} + {rhs_hi} + uint({low} < {lo}))"
+    else:
+        low = f"({lo} - {rhs_lo})"
+        high = f"({hi} - {rhs_hi} - uint({lo} < {rhs_lo}))"
+    if max(len(low), len(high)) > ALU_EXPRESSION_LIMIT:
+        raise ValueError("LDS expression exceeds the profile limit")
+    return low, high
+
+
+# The DS _src2 forms in the gfx1013 reference. The source is the same lane's dword or
+# qword at A + 4 * signed 15-bit immediate offset; bit 15 selects the address-VGPR
+# offset, which this private profile refuses as a dynamic LDS offset.
+LDS_SRC2_FORMS = {
+    f"ds_{op}_src2_{width}"
+    for op, widths in {
+        "add": ("f32", "u32", "u64"), "sub": ("u32", "u64"), "rsub": ("u32", "u64"),
+        "and": ("b32", "b64"), "or": ("b32", "b64"), "xor": ("b32", "b64"),
+        "inc": ("u32", "u64"), "dec": ("u32", "u64"),
+        "min": ("f32", "f64", "i32", "i64", "u32", "u64"),
+        "max": ("f32", "f64", "i32", "i64", "u32", "u64"),
+        "write": ("b32", "b64"),
+    }.items() for width in widths
+}
+
+
+def lds_float_less(width, source, old):
+    """HLSL predicate for source < old on a binary32 or binary64 dword or pair.
+
+    The predicate is false for a NaN in either operand and for equal values, including
+    -0 against +0. DS min/max keep the old word unless this strict order holds.
+    """
+    if width == "f32":
+        src, prev = hlsl_word(source), hlsl_word(old)
+        src_mag, prev_mag = f"({src} & 0x7fffffffu)", f"({prev} & 0x7fffffffu)"
+        unordered = f"(({src_mag} > 0x7f800000u) || ({prev_mag} > 0x7f800000u))"
+        zero = f"(({src_mag} | {prev_mag}) == 0u)"
+        src_neg, signs = f"({src} & 0x80000000u) != 0u", f"(({src} ^ {prev}) & 0x80000000u) != 0u"
+        below, above = f"({src_mag} < {prev_mag})", f"({src_mag} > {prev_mag})"
+    else:
+        src_lo, src_hi, prev_lo, prev_hi = map(hlsl_word, (*source, *old))
+        src_mag, prev_mag = f"({src_hi} & 0x7fffffffu)", f"({prev_hi} & 0x7fffffffu)"
+        src_exp, prev_exp = f"({src_mag} == 0x7ff00000u)", f"({prev_mag} == 0x7ff00000u)"
+        unordered = (f"(({src_mag} > 0x7ff00000u) || ({src_exp} && {src_lo} != 0u) || "
+                     f"({prev_mag} > 0x7ff00000u) || ({prev_exp} && {prev_lo} != 0u))")
+        zero = f"(({src_mag} | {src_lo} | {prev_mag} | {prev_lo}) == 0u)"
+        src_neg, signs = f"({src_hi} & 0x80000000u) != 0u", f"(({src_hi} ^ {prev_hi}) & 0x80000000u) != 0u"
+        below = f"(({src_mag} < {prev_mag}) || ({src_mag} == {prev_mag} && {src_lo} < {prev_lo}))"
+        above = f"(({src_mag} > {prev_mag}) || ({src_mag} == {prev_mag} && {src_lo} > {prev_lo}))"
+    order = f"({signs} ? {src_neg} : ({src_neg} ? {above} : {below}))"
+    return f"(!({unordered}) && !({zero}) && {order})"
+
+
+def staged_lds_word(value, staged_steps, label):
+    """Materialize a long per-lane operand once, before an `_src2` update consumes it.
+
+    A 16-way cndmask table keeps every lane's edge value in a symbolic tuple. Staging
+    the two LDS words here keeps the update expression short and makes the selected
+    value explicit in the generated HLSL, without changing the private LDS layout.
+    """
+    text = hlsl_word(value)
+    if len(text) <= 128:
+        return text
+    name = f"ds_src2_tmp_{len(staged_steps)}_{label}"
+    staged_steps.append((None, f"    uint {name} = {text};"))
+    return name
 
 # Group-shared LDS on gfx1013 (issue #1541): the D3D12 groupshared limit, the barrier after every DS step, and the
 # non-returning updates as HLSL Interlocked methods on `lds` (all are order-independent within an instruction).
@@ -539,6 +648,46 @@ def labelled(decoded):
             line = f"s_cbranch_execz .L{target}"
         lines.append((pc, line))
     return [item for pc, line in lines for item in ([f".L{pc}:"] if pc in targets else []) + [line]]
+
+
+def check_smem_cache_probe(match, line):
+    """Validate an ATC probe's operands; the instruction itself has no effect in this profile."""
+    width = SMEM_CACHE_PROBE_WIDTHS[match["op"]]
+    probe = match["probe"]
+    if re.fullmatch(r"\d+", probe):
+        probe_value = int(probe)
+    elif re.fullmatch(r"0x[0-9a-f]+", probe):
+        probe_value = int(probe, 16)
+    else:
+        probe_value = -1
+    if not 0 <= probe_value <= 0x7f:
+        raise ValueError(f"Malformed SMEM cache probe: {line}")
+    base, last = int(match["base"]), int(match["last"])
+    if base % (4 if width == 4 else 2) or last != base + width - 1 or last > 105:
+        raise ValueError(f"Malformed SMEM cache probe: {line}")
+    offset, rest = match["offset"], match["rest"]
+    addend = None
+    if rest.startswith(" offset:"):
+        token, _, rest = rest[len(" offset:"):].partition(" ")
+        if not token:
+            raise ValueError(f"Malformed SMEM cache probe: {line}")
+        addend = token
+    if SMEM_CACHE_SIGNED_OFFSET.fullmatch(offset):
+        if addend is not None or not -0x100000 <= int(offset, 16) <= 0xfffff:
+            raise ValueError(f"Malformed SMEM cache probe: {line}")
+    elif offset_match := re.fullmatch(r"s(\d+)", offset):
+        if int(offset_match[1]) > 105:
+            raise ValueError(f"Malformed SMEM cache probe: {line}")
+        if addend is not None and (not SMEM_CACHE_SIGNED_OFFSET.fullmatch(addend)
+                                   or not -0x100000 <= int(addend, 16) <= 0xfffff):
+            raise ValueError(f"Malformed SMEM cache probe: {line}")
+    else:
+        raise ValueError(f"Malformed SMEM cache probe: {line}")
+    seen = []
+    for modifier in rest.split():
+        if modifier not in ("glc", "dlc") or modifier in seen or (seen and modifier == "glc"):
+            raise ValueError(f"Unsupported SMEM cache probe modifier: {modifier}")
+        seen.append(modifier)
 
 
 MUBUF_UINT_FORMATS = tuple(f"BUF_FMT_{'32_' * count}UINT" for count in range(1, 5))
@@ -1278,6 +1427,21 @@ def lower(instructions, group, *, table_reg, descriptor_offset=None, group_reg=N
             if int(m[1], 0) > 0x3f:
                 raise ValueError("Invalid s_clause operand")
             continue
+        if line in SMEM_CACHE_INVALIDATIONS:
+            # RDNA 2 ISA section 12.14: these invalidate or write back the scalar data cache. This profile
+            # maps SMEM to D3D12 resources and models no GL0/GL1 scalar cache, so there is no state to
+            # update and no destination or acknowledgment to emit. This is the SMEM counterpart of the P9
+            # buffer_gl0_inv/buffer_gl1_inv no-ops and pixel_aot.py's s_icache_inv hint.
+            continue
+        if (mnemonic := line.partition(" ")[0]) in SMEM_CACHE_INVALIDATIONS:
+            raise ValueError(f"Malformed SMEM cache invalidation: {line}")
+        if m := SMEM_CACHE_PROBE_LINE.fullmatch(line):
+            # ATC probes only query the address translation cache, which this profile does not model. The
+            # operands are still validated so a malformed probe is refused rather than ignored.
+            check_smem_cache_probe(m, line)
+            continue
+        if line.partition(" ")[0] in SMEM_CACHE_PROBE_WIDTHS:
+            raise ValueError(f"Malformed SMEM cache probe: {line}")
         if not line.startswith(SCC_PRESERVING):
             scc = None
         if not line.startswith("s_waitcnt") and vector_operands(line) & loading.keys():
@@ -1598,8 +1762,8 @@ def lower(instructions, group, *, table_reg, descriptor_offset=None, group_reg=N
                     or shift != dims[axis].bit_length() - 1):
                 raise ValueError("Unverified group base")
             scalar[dst] = ("group_base", axis)
-        elif m := re.fullmatch(r"s_load_dwordx([48]) s\[(\d+):(\d+)\], s\[(\d+):(\d+)\], (null|0x[0-9a-f]+)", line):
-            # x8 loads two descriptors bound at consecutive 16-byte slots of the table.
+        elif m := re.fullmatch(r"s_load_dwordx(4|8|16) s\[(\d+):(\d+)\], s\[(\d+):(\d+)\], (null|0x[0-9a-f]+)", line):
+            # Each 16-byte descriptor slot supplies four words; x8 loads two consecutive slots and x16 four.
             count = int(m[1])
             dest, last, base, high = map(int, m.groups()[1:5])
             offset = 0 if m[6] == "null" else int(m[6], 16)
@@ -1613,7 +1777,7 @@ def lower(instructions, group, *, table_reg, descriptor_offset=None, group_reg=N
             for word, reg in enumerate(regs):
                 scalar[reg] = (descriptor_bindings[slots[word // 4]], word % 4)
             pending.update(regs)
-        elif m := re.fullmatch(r"(?:s_buffer_load_dwordx([24]) s\[(\d+):(\d+)\]|s_buffer_load_dword s(\d+)), "
+        elif m := re.fullmatch(r"(?:s_buffer_load_dwordx(2|4|8|16) s\[(\d+):(\d+)\]|s_buffer_load_dword s(\d+)), "
                                r"s\[(\d+):(\d+)\], (null|0x[0-9a-f]+)", line):
             count = int(m[1] or 1)
             dest, last = (int(m[4]), int(m[4])) if m[4] else (int(m[2]), int(m[3]))
@@ -1629,6 +1793,74 @@ def lower(instructions, group, *, table_reg, descriptor_offset=None, group_reg=N
             for word, reg in enumerate(regs, offset // 4):
                 scalar[reg] = ("constant_word", word)
             pending.update(regs)
+        elif m := re.fullmatch(r"(?:s_store_dwordx(2|4) s\[(\d+):(\d+)\]|s_store_dword s(\d+)), "
+                               r"s\[(\d+):(\d+)\], (null|0x[0-9a-f]+)", line):
+            # s_store_dword* names the bound u0 descriptor by its 64-bit base-address pair and writes
+            # the buffer at the immediate byte offset. The data words are the wave-uniform SGPR source.
+            count = int(m[1] or 1)
+            first, last = (int(m[4]), int(m[4])) if m[4] else (int(m[2]), int(m[3]))
+            base, high = int(m[5]), int(m[6])
+            offset = 0 if m[7] == "null" else int(m[7], 16)
+            regs = range(first, last + 1)
+            if (first % count or last != first + count - 1 or last > 105
+                    or base % 2 or high != base + 1 or high > 105
+                    or offset % 4 or offset > 0xfffff
+                    or pending.intersection((*regs, base, high))
+                    or guard is not None or guard_span is not None):
+                raise ValueError("Unresolved compute SMEM store")
+            pair = (scalar.get(base), scalar.get(high))
+            if pair == (("cbv", 0), ("cbv", 1)):
+                raise ValueError("Constant buffers are read-only")
+            if pair == (("srv", 0), ("srv", 1)):
+                raise ValueError("Source buffers are read-only")
+            if pair != (("uav", 0), ("uav", 1)):
+                raise ValueError("SMEM store requires the bound u0 descriptor")
+            values = [scalar.get(reg) for reg in regs]
+            if not all(is_word(value) for value in values):
+                raise ValueError("SMEM store data is not a known word")
+            span_end = offset + 4 * count
+            if any(lo < span_end and offset < hi for lo, hi in written_spans):
+                raise ValueError("Overlapping raw UAV stores")
+            written_spans.append((offset, span_end))
+            text = ", ".join(map(hlsl_word, values))
+            arg = text if count == 1 else f"uint{count}({text})"
+            stores.append(f"    outputData.Store{count if count > 1 else ''}({offset}u, {arg});")
+        elif m := re.fullmatch(r"(?:s_buffer_store_dwordx(2|4) s\[(\d+):(\d+)\]|s_buffer_store_dword s(\d+)), "
+                               r"s\[(\d+):(\d+)\], (null|0x[0-9a-f]+)", line):
+            # s_buffer_store_dword* takes the full four-word u0 V# descriptor and writes at its
+            # immediate byte offset. Constant and source descriptors are read-only.
+            count = int(m[1] or 1)
+            first, last = (int(m[4]), int(m[4])) if m[4] else (int(m[2]), int(m[3]))
+            base, high = int(m[5]), int(m[6])
+            offset = 0 if m[7] == "null" else int(m[7], 16)
+            regs = range(first, last + 1)
+            if (first % count or last != first + count - 1 or last > 105
+                    or base % 4 or high != base + 3 or high > 105
+                    or offset % 4 or offset > 0xfffff
+                    or pending.intersection((*regs, *range(base, high + 1)))
+                    or guard is not None or guard_span is not None):
+                raise ValueError("Unresolved compute SMEM store")
+            tags = tuple(scalar.get(base + index) for index in range(4))
+            if tags == (("cbv", 0), ("cbv", 1), ("cbv", 2), ("cbv", 3)):
+                raise ValueError("Constant buffers are read-only")
+            if tags == (("srv", 0), ("srv", 1), ("srv", 2), ("srv", 3)):
+                raise ValueError("Source buffers are read-only")
+            if tags != (("uav", 0), ("uav", 1), ("uav", 2), ("uav", 3)):
+                raise ValueError("SMEM store requires the bound u0 descriptor")
+            values = [scalar.get(reg) for reg in regs]
+            if not all(is_word(value) for value in values):
+                raise ValueError("SMEM store data is not a known word")
+            span_end = offset + 4 * count
+            if any(lo < span_end and offset < hi for lo, hi in written_spans):
+                raise ValueError("Overlapping raw UAV stores")
+            written_spans.append((offset, span_end))
+            text = ", ".join(map(hlsl_word, values))
+            arg = text if count == 1 else f"uint{count}({text})"
+            stores.append(f"    outputData.Store{count if count > 1 else ''}({offset}u, {arg});")
+        elif re.fullmatch(r"s_(?:buffer_)?store_dword(?:x[24])? .*", line):
+            raise ValueError("Unsupported SMEM store spelling")
+        elif re.fullmatch(r"s_scratch_store_dword(?:x[24])? .*", line):
+            raise ValueError("Scratch memory is not modelled in the compute store profile")
         elif m := re.fullmatch(r"v_readlane_b32 s(\d+), v(\d+), (s\d+|-?\d+|0x[0-9a-f]+)", line):
             # A wave-wide SGPR read is emulated from logical 1D wave32 groupshared storage. Dynamic lane
             # selectors and incomplete logical waves are refused so every selected source is defined.
@@ -1785,6 +2017,10 @@ def lower(instructions, group, *, table_reg, descriptor_offset=None, group_reg=N
             if dst > 255 or not (isinstance(tag, tuple) and tag[0] == "thread"):
                 raise ValueError("Unverified dispatch byte offset")
             vector[dst] = ("thread_bytes", tag[1], shift)
+        elif line.startswith("ds_gws_") or line == "ds_ordered_count" or line.startswith("ds_ordered_count "):
+            # These forms depend on GDS resource state or execution order, not on the per-group
+            # LDS data model below. Leave them for a separate barrier/order model.
+            raise ValueError("Unsupported DS GWS or ordered-count form")
         elif shared_lds and (line == "s_barrier" or line.startswith("ds_")):
             # Group-shared LDS (issue #1541). Each DS instruction becomes HLSL statements on `lds`, followed by a
             # group barrier, so the group observes DS operations in program order, as one wave does; s_barrier
@@ -2133,6 +2369,105 @@ def lower(instructions, group, *, table_reg, descriptor_offset=None, group_reg=N
                     raise ValueError("Uninitialized private wide LDS word")
                 vector.update(zip(registers, (lds_wide_words[slot] for slot in slots)))
             ds_wait = True
+        elif ((m := re.fullmatch(
+                r"ds_(?P<op>add|sub|rsub|and|or|xor|min|max|inc|dec|write)_src2_"
+                r"(?P<width>[fuib](?:32|64)) v(?P<addr>\d+)(?: offset:(?P<offset>[^ ]+))?", line))
+              and (form := f"ds_{m['op']}_src2_{m['width']}") in LDS_SRC2_FORMS):
+            op, width = m["op"], m["width"]
+            bits = int(width[1:])
+            offset_text = m["offset"]
+            if offset_text is not None and not offset_text.isdigit():
+                raise ValueError("Unverified private LDS src2 dynamic offset")
+            offset = int(offset_text or 0)
+            if offset & 0x8000:
+                raise ValueError("Unverified private LDS src2 dynamic offset")
+            if not 0 <= offset < 4:
+                raise ValueError("Unverified private LDS src2 offset")
+            if bits == 64 and (offset & 1 or offset + 1 >= 4):
+                raise ValueError("Unaligned private LDS src2 qword pair")
+            addr = int(m["addr"])
+            if guard_span is not None:
+                raise ValueError("Private LDS src2 access under a lane guard")
+            if (not lds_enabled or addr > 255 or lds_address_shift != 4 or lds_bytes < 512
+                    or vector.get(addr) != ("lds_wide_address",)):
+                raise ValueError("Unverified private LDS src2 address")
+            previous = tuple(lds_wide_words.get(i) for i in range(bits // 32))
+            source = tuple(lds_wide_words.get(offset + i) for i in range(bits // 32))
+            if not all(map(is_word, source)):
+                raise ValueError("Uninitialized private LDS src2 source")
+            if op != "write" and not all(map(is_word, previous)):
+                raise ValueError("Uninitialized private LDS src2 destination")
+            if width in ("f32", "f64"):
+                if width == "f32" and lds_f32_mode not in ("normal-rne", "ieee-rne"):
+                    raise ValueError("Unverified private LDS floating-point mode")
+                if width == "f64" and lds_f64_mode not in ("normal", "ieee"):
+                    raise ValueError("Unverified private LDS binary64 mode")
+            previous_words = (tuple(staged_lds_word(value, staged_steps, f"a{i}")
+                                    for i, value in enumerate(previous)) if op != "write" else ())
+            source_words = tuple(staged_lds_word(value, staged_steps, f"b{i}")
+                                 for i, value in enumerate(source))
+            previous_tagged = tuple(("alu", word) for word in previous_words)
+            source_tagged = tuple(("alu", word) for word in source_words)
+
+            if bits == 32:
+                if op == "write":
+                    result = source_tagged[0]
+                elif width == "f32":
+                    if op == "add":
+                        if ds_step_count >= 64:
+                            raise ValueError("Too many private LDS floating-point steps")
+                        name = f"ds_src2_f32_{ds_step_count}"
+                        ds_step_count += 1
+                        staged_steps.append((None, f"    precise float {name} = asfloat({source_words[0]}) + asfloat({previous_words[0]});"))
+                        result = ("alu", f"asuint({name})")
+                    else:
+                        less = (lds_float_less('f32', previous_tagged[0], source_tagged[0]) if op == "max"
+                                else lds_float_less('f32', source_tagged[0], previous_tagged[0]))
+                        expression = f"({less} ? {source_words[0]} : {previous_words[0]})"
+                        if len(expression) > ALU_EXPRESSION_LIMIT:
+                            raise ValueError("LDS expression exceeds the profile limit")
+                        result = ("alu", expression)
+                elif op in ("inc", "dec"):
+                    old, limit = previous_words[0], source_words[0]
+                    expression = (f"(({old} >= {limit}) ? 0u : ({old} + 1u))" if op == "inc" else
+                                  f"((({old} == 0u) || ({old} > {limit})) ? {limit} : ({old} - 1u))")
+                    if len(expression) > ALU_EXPRESSION_LIMIT:
+                        raise ValueError("LDS expression exceeds the profile limit")
+                    result = ("alu", expression)
+                else:
+                    expression = LDS_RMW[f"ds_{op}_{width}"].format(previous_words[0], source_words[0])
+                    if len(expression) > ALU_EXPRESSION_LIMIT:
+                        raise ValueError("LDS expression exceeds the profile limit")
+                    result = ("alu", expression)
+                lds_wide_words[0] = result
+            elif op == "write":
+                lds_wide_words[0], lds_wide_words[1] = source_tagged
+            elif width == "f64":
+                if ds_step_count >= 64:
+                    raise ValueError("Too many private LDS floating-point steps")
+                prefix = f"ds_src2_f64_{ds_step_count}"
+                ds_step_count += 1
+                names = tuple(f"{prefix}_{suffix}" for suffix in ("slo", "shi", "olo", "ohi"))
+                values = source_words + previous_words
+                statements = [f"    uint {name} = {value};" for name, value in zip(names, values)]
+                take = f"{prefix}_take"
+                less = (lds_float_less('f64', previous_tagged, source_tagged) if op == "max"
+                        else lds_float_less('f64', source_tagged, previous_tagged))
+                statements.append(f"    bool {take} = {less};")
+                if max(len(statement) for statement in statements) > ALU_EXPRESSION_LIMIT:
+                    raise ValueError("LDS expression exceeds the profile limit")
+                staged_steps.append((None, "\n".join(statements)))
+                lds_wide_words[0] = ("alu", f"({take} ? {names[0]} : {names[2]})")
+                lds_wide_words[1] = ("alu", f"({take} ? {names[1]} : {names[3]})")
+            else:
+                left, right = ((source_tagged, previous_tagged) if op == "rsub"
+                               else (previous_tagged, source_tagged))
+                low, high = lds_qword_expression(f"{op}_{width}", left, right)
+                lds_wide_words[0] = ("alu", low)
+                lds_wide_words[1] = ("alu", high)
+            ds_wait = True
+        elif line.startswith("ds_") and "_src2_" in line:
+            raise ValueError("Unsupported private LDS src2 form")
         elif ((m := re.fullmatch(r"ds_(add|sub|rsub|and|or|xor|min|max|inc|dec|condxchg32)(?P<ret>_rtn)?(_[uib]64) "
                                  r"(?(ret)v\[(?P<dst_first>\d+):(?P<dst_last>\d+)\], )"
                                  r"v(?P<addr>\d+), v\[(?P<src_first>\d+):(?P<src_last>\d+)\]"
@@ -2150,40 +2485,7 @@ def lower(instructions, group, *, table_reg, descriptor_offset=None, group_reg=N
                     or destination and (destination[1] > 255 or destination[1] != destination[0] + 1)):
                 raise ValueError("Unverified private wide LDS update")
             left, right = (source, previous) if op == "rsub_u64" else (previous, source)
-            lo, hi = map(hlsl_word, left)
-            rhs_lo, rhs_hi = map(hlsl_word, right)
-            if op == "inc_u64":
-                reset = f"({hi} > {rhs_hi} || ({hi} == {rhs_hi} && {lo} >= {rhs_lo}))"
-                low = f"({reset} ? 0u : ({lo} + 1u))"
-                high = f"({reset} ? 0u : ({hi} + uint({lo} == 0xffffffffu)))"
-            elif op == "dec_u64":
-                reset = f"(({hi} | {lo}) == 0u || {hi} > {rhs_hi} || ({hi} == {rhs_hi} && {lo} > {rhs_lo}))"
-                low = f"({reset} ? {rhs_lo} : ({lo} - 1u))"
-                high = f"({reset} ? {rhs_hi} : ({hi} - uint({lo} == 0u)))"
-            elif op == "condxchg32_b64":
-                low = f"(({rhs_lo} & 0x80000000u) != 0u ? {rhs_lo} : {lo})"
-                high = f"(({rhs_hi} & 0x80000000u) != 0u ? {rhs_hi} : {hi})"
-            elif op in ("and_b64", "or_b64", "xor_b64"):
-                symbol = {"and_b64": "&", "or_b64": "|", "xor_b64": "^"}[op]
-                low = f"({lo} {symbol} {rhs_lo})"
-                high = f"({hi} {symbol} {rhs_hi})"
-            elif op in ("min_i64", "max_i64", "min_u64", "max_u64"):
-                relation = "<" if op.startswith("min") else ">"
-                if op.endswith("_i64"):
-                    first = f"asint({hi}) {relation} asint({rhs_hi})"
-                else:
-                    first = f"{hi} {relation} {rhs_hi}"
-                condition = f"(({first}) || (({hi} == {rhs_hi}) && ({lo} {relation} {rhs_lo})))"
-                low = f"({condition} ? {lo} : {rhs_lo})"
-                high = f"({condition} ? {hi} : {rhs_hi})"
-            elif op == "add_u64":
-                low = f"({lo} + {rhs_lo})"
-                high = f"({hi} + {rhs_hi} + uint({low} < {lo}))"
-            else:
-                low = f"({lo} - {rhs_lo})"
-                high = f"({hi} - {rhs_hi} - uint({lo} < {rhs_lo}))"
-            if max(len(low), len(high)) > ALU_EXPRESSION_LIMIT:
-                raise ValueError("LDS expression exceeds the profile limit")
+            low, high = lds_qword_expression(op, left, right)
             lds_wide_words[slot] = ("alu", low)
             lds_wide_words[slot + 1] = ("alu", high)
             if destination is not None:
@@ -2587,9 +2889,15 @@ def lower(instructions, group, *, table_reg, descriptor_offset=None, group_reg=N
                     or row_tag[1] == column_tag[1]):
                 raise ValueError("Unverified row pitch byte offset")
             vector[dst] = ("pitch_bytes", row_tag[1], int(pitch, 0), *column_tag[1:])
-        elif cpu == "gfx1030" and line in ("buffer_gl0_inv", "buffer_gl1_inv"):
-            # The desktop profile has no mapping for these cache levels or their acknowledgments.
-            raise ValueError(f"Unsupported MUBUF cache invalidation: {line}")
+        elif line in ("buffer_gl0_inv", "buffer_gl1_inv"):
+            # RDNA 2 ISA section 12.14 defines these as operandless GL0/GL1 cache invalidations. This
+            # profile maps MUBUF accesses directly to D3D12 buffer resources and models no vector cache
+            # (the same reason pixel_aot.py ignores s_icache_inv), so there is no state to invalidate and
+            # no destination to emit. SMEM's s_dcache_inv/s_gl1_inv are accepted earlier by the SMEM
+            # cache-control lowering; a malformed buffer spelling is refused explicitly.
+            continue
+        elif line.startswith(("buffer_gl0_inv", "buffer_gl1_inv")):
+            raise ValueError(f"Malformed MUBUF cache invalidation: {line}")
         elif m := re.fullmatch(r"(?:buffer_load_(?:dword(?:x(?P<raw_count>[234]))?|(?P<subword>[us](?:byte|short))"
                                r"|(?P<d16_kind>[us]byte|short)_d16(?P<hi>_hi)?)"
                                r"|tbuffer_load_format_(?P<channels>(?:d16_)?(?:x|xy|xyz|xyzw))"
@@ -3419,10 +3727,12 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--llvm", required=True)
     parser.add_argument("--cpu", choices=("gfx1013", "gfx1030"), default="gfx1013")
-    parser.add_argument("--lds-f32-mode", choices=("normal-rne",),
-                        help="Private LDS f32 inputs and outputs are normal or +0, with round-to-nearest-even")
-    parser.add_argument("--lds-f64-mode", choices=("normal",),
-                        help="Private LDS f64 comparisons use normal values or positive zero")
+    parser.add_argument("--lds-f32-mode", choices=("normal-rne", "ieee-rne"),
+                        help="Private LDS f32 inputs and outputs: normal-rne means normal or +0, "
+                             "ieee-rne also permits NaNs, infinities and signed zero")
+    parser.add_argument("--lds-f64-mode", choices=("normal", "ieee"),
+                        help="Private LDS f64 comparisons: normal permits normal values or positive zero; "
+                             "ieee also permits NaNs, infinities and signed zero")
     parser.add_argument("--lds-bytes", type=int, default=0, help="Known native group LDS allocation")
     parser.add_argument("--table-reg", type=int, required=True)
     parser.add_argument("--descriptor-offset", type=lambda n: int(n, 0), help="Table byte offset bound to raw u0")

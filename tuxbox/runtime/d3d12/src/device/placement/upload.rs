@@ -1,7 +1,7 @@
 //! Fence a private copy queue against the guest queues that read these textures.
 use super::budget::Meter;
 use super::residency::Held;
-use super::{Digest, Texture, committed, lock};
+use super::{Digest, Texture, committed_in, lock};
 use crate::submit_profile::{Step, Tally};
 use core::mem::ManuallyDrop;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -200,6 +200,11 @@ impl Transfer {
         let mut check_queue = std::mem::take(&mut self.check_queue);
         check_queue.clear();
         for texture in textures {
+            // A deferred texture's pages fault on any access, so the title
+            // cannot have written them since: an access publishes it first.
+            if texture.deferred.load(std::sync::atomic::Ordering::Acquire) {
+                continue;
+            }
             if scanned.is_some() && texture.unwritten(gpu, tally) {
                 continue;
             }
@@ -360,10 +365,20 @@ impl Transfer {
             Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
             ..Default::default()
         };
-        let buffer = committed(
+        // Write-combined system memory, as UPLOAD would be without ReBAR: vkd3d puts UPLOAD heaps in its
+        // fixed ReBAR budget (1/16 of VRAM), and a large staging buffer there makes later UPLOAD heaps fall
+        // back to system memory (#292).
+        let staging = D3D12_HEAP_PROPERTIES {
+            Type: D3D12_HEAP_TYPE_CUSTOM,
+            CPUPageProperty: D3D12_CPU_PAGE_PROPERTY_WRITE_COMBINE,
+            MemoryPoolPreference: D3D12_MEMORY_POOL_L0,
+            CreationNodeMask: 1,
+            VisibleNodeMask: 1,
+        };
+        let buffer = committed_in(
             device,
             crate::device::charges::Category::TextureUpload,
-            D3D12_HEAP_TYPE_UPLOAD,
+            staging,
             &desc,
             D3D12_RESOURCE_STATE_GENERIC_READ,
             None,

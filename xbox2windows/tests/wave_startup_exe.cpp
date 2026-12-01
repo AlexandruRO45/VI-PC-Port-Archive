@@ -16,6 +16,7 @@
 #include <d3d12.h>
 #include <dxgi1_6.h>
 
+#include "adapter_name_filter.h"
 #include "wave_startup_cs.h"  // per-variant DXC output; WAVE_STARTUP_WIDTH matches its attribute
 
 // The Debug preset enables /RTC1. Turn the checks off here and provide the two bookkeeping symbols it
@@ -43,7 +44,6 @@ HANDLE out_handle;
 // Static buffers keep every frame below a page, so no __chkstk from the CRT is needed.
 char text_buffer[1024];
 unsigned char message_storage[4096];
-wchar_t wanted[128];
 
 void write(const char* text)
 {
@@ -167,35 +167,55 @@ UINT drain_messages(ID3D12InfoQueue* queue, const char* stage)
     return errors;
 }
 
-IDXGIAdapter1* select_adapter(IDXGIFactory6* factory, ID3D12Device** device)
+int select_adapter(IDXGIFactory6* factory, IDXGIAdapter1** selected, ID3D12Device** device)
 {
-    IDXGIAdapter1* adapter = nullptr;
 #if WAVE_STARTUP_WARP
-    if (fail("EnumWarpAdapter", factory->EnumWarpAdapter(IID_PPV_ARGS(&adapter)))) return nullptr;
-    if (!fail("D3D12CreateDevice", D3D12CreateDevice(adapter, D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(device))))
-        return adapter;
-    adapter->Release();
-    return nullptr;
-#else
-    const DWORD filter = GetEnvironmentVariableW(L"XBOX2WINDOWS_ADAPTER", wanted, 128);
-    if (filter >= 128) {
-        write("XBOX2WINDOWS_ADAPTER is longer than 127 characters\n");
-        return nullptr;
-    }
-    for (UINT index = 0;
-         factory->EnumAdapterByGpuPreference(index, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IID_PPV_ARGS(&adapter)) !=
-         DXGI_ERROR_NOT_FOUND;
-         ++index) {
-        DXGI_ADAPTER_DESC1 desc{};
-        adapter->GetDesc1(&desc);
-        if (!(desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) && (!filter || contains_ignoring_case(desc.Description, wanted)) &&
-            SUCCEEDED(D3D12CreateDevice(adapter, D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(device))))
-            return adapter;
+    IDXGIAdapter1* adapter = nullptr;
+    if (fail("EnumWarpAdapter", factory->EnumWarpAdapter(IID_PPV_ARGS(&adapter)))) return exit_fail;
+    if (fail("D3D12CreateDevice", D3D12CreateDevice(adapter, D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(device)))) {
         adapter->Release();
-        adapter = nullptr;
+        return exit_fail;
     }
-    write(filter ? "No D3D12 hardware adapter matches XBOX2WINDOWS_ADAPTER\n" : "No D3D12-capable hardware adapter visible\n");
-    return nullptr;
+    *selected = adapter;
+    return exit_pass;
+#else
+    AdapterNameFilter filter;
+    if (!filter.read_name()) {
+        write(AdapterNameFilter::overlong_message);
+        return exit_fail;
+    }
+    const wchar_t* wanted = filter.value();
+    bool name_matched = false;
+    for (UINT index = 0;; ++index) {
+        IDXGIAdapter1* adapter = nullptr;
+        const HRESULT hr = factory->EnumAdapterByGpuPreference(index, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE,
+                                                               IID_PPV_ARGS(&adapter));
+        if (hr == DXGI_ERROR_NOT_FOUND) break;
+        if (fail("EnumAdapterByGpuPreference", hr)) return exit_fail;
+        DXGI_ADAPTER_DESC1 desc{};
+        if (fail("GetDesc1", adapter->GetDesc1(&desc))) {
+            adapter->Release();
+            return exit_fail;
+        }
+        if (!(desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) && (!*wanted || contains_ignoring_case(desc.Description, wanted))) {
+            name_matched = true;
+            if (SUCCEEDED(D3D12CreateDevice(adapter, D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(device)))) {
+                *selected = adapter;
+                return exit_pass;
+            }
+        }
+        adapter->Release();
+    }
+    if (*wanted) {
+        write(name_matched ? "No D3D12-capable hardware adapter matches XBOX2WINDOWS_ADAPTER="
+                           : AdapterNameFilter::no_match_prefix);
+        write_wide(wanted);
+        write("\n");
+        if (!name_matched) return exit_fail;
+    } else {
+        write("No D3D12-capable hardware adapter visible\n");
+    }
+    return exit_skip;
 #endif
 }
 
@@ -320,8 +340,12 @@ int run()
     IDXGIFactory6* factory = nullptr;
     if (fail("CreateDXGIFactory2", CreateDXGIFactory2(0, IID_PPV_ARGS(&factory)))) return exit_fail;
     ID3D12Device* device = nullptr;
-    IDXGIAdapter1* adapter = select_adapter(factory, &device);
-    if (!adapter) return WAVE_STARTUP_WARP ? exit_fail : exit_skip;
+    IDXGIAdapter1* adapter = nullptr;
+    if (const int result = select_adapter(factory, &adapter, &device)) {
+        factory->Release();
+        if (debug) debug->Release();
+        return result;
+    }
     DXGI_ADAPTER_DESC1 desc{};
     adapter->GetDesc1(&desc);
     write("adapter=");

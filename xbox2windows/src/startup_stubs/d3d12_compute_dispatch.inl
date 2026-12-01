@@ -55,12 +55,20 @@ struct ComputeTranslation {
     };
     u64 key = 0;
     int state = 0;                    // 0 not loaded, 1 ready, 2 unavailable
+    bool native_attempted = false, native_in_progress = false;
+    bool published_in_progress = false;
     x2w_startup::ManifestRetry manifest_retry;  // absent and stale manifests can become ready later
+    u64 manifest_mark = 0;                // the cache change mark taken before the last miss's look (cache_change_mark)
+    const char* manifest_miss = nullptr;  // what that miss returned
     std::vector<Slot> uds, srvs, uavs;
     UINT heap_srvs = 0;
+    UINT sampler_heap_bytes = 0;  // `smpidx`: the program reads the title's sampler heap (directly indexed) up to this byte
     x2w_startup::TranslatedSamplers samplers;  // static ones only
     x2w_startup::ComPtr<ID3D12RootSignature> root;
     x2w_startup::ComPtr<ID3D12PipelineState> pipeline;
+    // A recording can still refer to the published PSO and root after the cache switches to native.
+    x2w_startup::ComPtr<ID3D12RootSignature> superseded_root;
+    x2w_startup::ComPtr<ID3D12PipelineState> superseded_pipeline;
     const char* unmodelled = nullptr;      // why a manifest that exists cannot be used
     bool logged_token_output = false, logged_bound_token_output = false;
     u64 dispatches = 0, translated = 0;    // census: Dispatch calls with this key bound, and those recorded
@@ -75,6 +83,8 @@ struct ComputeTranslation {
         if (x2w_startup::d3d12_process_terminating) {
             pipeline.Detach();
             root.Detach();
+            superseded_pipeline.Detach();
+            superseded_root.Detach();
         }
     }
 };
@@ -221,6 +231,7 @@ const char* typed_dword_input_view(Wrapper* self, const std::uint32_t* words, un
     range = indirect_table_buffer(self, words, false, &reason, 16u << 20, 4, true);
     if (reason) return reason;
     const UINT element = channels * 4;
+    // A pending snapshot has offset zero. Its final offset is checked when it is copied.
     if (range.offset % element || range.bytes < element) return "a typed input range does not start at a whole element";
     view = {};
     view.Format = x2w_startup::typed_dword_uint_format(channels);
@@ -232,77 +243,122 @@ const char* typed_dword_input_view(Wrapper* self, const std::uint32_t* words, un
 }
 
 std::unordered_map<u64, ComputeTranslation>& compute_translations() { static std::unordered_map<u64, ComputeTranslation> m; return m; }
+CONDITION_VARIABLE compute_publication_changed = CONDITION_VARIABLE_INIT;
 LONG compute_dispatches_translated, compute_dispatches_refused, compute_dispatches_untranslated, compute_dispatches_unmodelled;
 LONG compute_inputs_gpu_copied, compute_inputs_snapshot, compute_inputs_snapshot_kib;  // inputs by path: this list's GPU copy, a title snapshot
 
 // Whether the adapter runs 32-lane waves: 1 yes, 0 no, -1 the capability query failed.
-int adapter_32_lane_waves()
+int adapter_32_lane_waves(ID3D12Device* device)
 {
     D3D12_FEATURE_DATA_D3D12_OPTIONS1 waves{};
-    if (FAILED(device_of(the_device)->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS1, &waves, sizeof(waves))))
+    if (FAILED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS1, &waves, sizeof(waves))))
         return -1;
     return waves.WaveOps && waves.WaveLaneCountMin <= 32 && waves.WaveLaneCountMax >= 32;
 }
 
-bool adapter_reports_shader_model_below_6_6()
+bool adapter_reports_shader_model_below_6_6(ID3D12Device* device)
 {
     D3D12_FEATURE_DATA_SHADER_MODEL model{D3D_SHADER_MODEL_6_6};
-    return SUCCEEDED(device_of(the_device)->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, &model, sizeof(model))) &&
+    return SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, &model, sizeof(model))) &&
            model.HighestShaderModel < D3D_SHADER_MODEL_6_6;
+}
+
+// The directly indexed sampler heap needs shader model 6.6 and resource binding tier 3 (tests/native_sampler_heap.cpp).
+// A query that fails does not count as lacking: the capability text is only given on a reported shortfall.
+bool adapter_lacks_directly_indexed_sampler_heap(ID3D12Device* device)
+{
+    D3D12_FEATURE_DATA_D3D12_OPTIONS options{};
+    return adapter_reports_shader_model_below_6_6(device) ||
+           (SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, &options, sizeof(options))) &&
+            options.ResourceBindingTier < D3D12_RESOURCE_BINDING_TIER_3);
 }
 
 // The root signature and pipeline of a translation whose entry values and views are filled in. Returns why it is
 // unavailable, or null when it is ready.
-const char* create_compute_pipeline(ComputeTranslation& tr, const void* code, std::size_t bytes)
+const char* create_compute_pipeline(ComputeTranslation& tr, ID3D12Device* device, const void* code, std::size_t bytes)
 {
     // Parameter 0 keeps one constant for a program without entry values: a constants parameter cannot be empty.
     // One 32-bit-constants parameter per indexed atomic UAV follows the view table, in UAV order.
     std::vector<UINT> atomic_registers;
     for (UINT i = 0; i < tr.uavs.size(); ++i)
         if (tr.uavs[i].atomic) atomic_registers.push_back(i);
-    if (FAILED(x2w_startup::create_translated_root(device_of(the_device), static_cast<UINT>(tr.uds.empty() ? 1 : tr.uds.size()),
+    bool serialized = false;
+    if (FAILED(x2w_startup::create_translated_root(device, static_cast<UINT>(tr.uds.empty() ? 1 : tr.uds.size()),
             static_cast<UINT>(tr.srvs.size()), tr.samplers, &tr.root, static_cast<UINT>(tr.uavs.size()), false, tr.heap_srvs,
-            static_cast<UINT>(atomic_registers.size()), atomic_registers.data())))
-        return "root signature creation failed";
+            static_cast<UINT>(atomic_registers.size()), atomic_registers.data(),
+            tr.sampler_heap_bytes ? D3D12_ROOT_SIGNATURE_FLAG_SAMPLER_HEAP_DIRECTLY_INDEXED : D3D12_ROOT_SIGNATURE_FLAG_NONE,
+            &serialized)))
+        return x2w_startup::compute_root_refusal(tr.sampler_heap_bytes != 0, serialized,
+                                                 tr.sampler_heap_bytes != 0 && serialized &&
+                                                     adapter_lacks_directly_indexed_sampler_heap(device));
     D3D12_COMPUTE_PIPELINE_STATE_DESC desc{};
     desc.pRootSignature = tr.root.Get();
     desc.CS = {code, bytes};
-    if (FAILED(device_of(the_device)->CreateComputePipelineState(&desc, IID_PPV_ARGS(&tr.pipeline))))
-        return "pipeline creation failed";
+    if (FAILED(device->CreateComputePipelineState(&desc, IID_PPV_ARGS(&tr.pipeline))))
+        return "pipeline creation failed";  // exact text: the caller adds the adapter capability to it
     tr.state = 1;
     return nullptr;
 }
 
-// draw_lock held. Returns the reason the translation is unavailable, or null when it is ready or still absent.
-const char* load_compute_translation(ComputeTranslation& tr)
+// Startup stream fixtures control the loader and worker with process-local test events.
+HANDLE open_compute_test_event(const wchar_t* variable, DWORD access)
+{
+    wchar_t name[MAX_PATH];
+    const DWORD length = GetEnvironmentVariableW(variable, name, MAX_PATH);
+    return length && length < MAX_PATH ? OpenEventW(access, FALSE, name) : nullptr;
+}
+
+void signal_compute_test_event(const wchar_t* variable)
+{
+    if (HANDLE event = open_compute_test_event(variable, EVENT_MODIFY_STATE)) {
+        SetEvent(event);
+        CloseHandle(event);
+    }
+}
+
+// The candidate and device are private to the caller. Returns the reason the translation is unavailable, or null
+// when it is ready or still absent.
+const char* load_compute_translation(ComputeTranslation& tr, ID3D12Device* device)
 {
     tr.state = 2;
-    if (native_shaders_only()) {
-        tr.manifest_retry.found();
-        return nullptr;
+    if (HANDLE gate = open_compute_test_event(L"X2W_TEST_PUBLISHED_COMPUTE_GATE", SYNCHRONIZE)) {
+        signal_compute_test_event(L"X2W_TEST_PUBLISHED_COMPUTE_ENTERED");
+        const DWORD status = WaitForSingleObject(gate, 30000);
+        CloseHandle(gate);
+        if (status != WAIT_OBJECT_0) return "published compute fixture gate timed out";
     }
+    // A retry while no <key>.* name has a change record since the last miss's mark repeats that miss without I/O.
+    if (tr.manifest_mark && !cache_key_changed(tr.key, tr.manifest_mark)) {
+        tr.manifest_retry.missed(GetTickCount64());
+        return tr.manifest_miss;
+    }
+    // Marked before the first look on disk, so a change that races the looks below sends the next retry to disk.
+    const u64 mark = cache_change_mark(tr.manifest_mark != 0);
+    const auto miss = [&](const char* reason) {
+        tr.manifest_retry.missed(GetTickCount64());
+        tr.manifest_mark = mark;
+        tr.manifest_miss = reason;
+        return reason;
+    };
     wchar_t path[MAX_PATH];
     std::string manifest;
-    if (!cache_path(path, L"", tr.key, L".txt") || !read_text(path, manifest)) {
-        tr.manifest_retry.missed(GetTickCount64());
-        return nullptr;
-    }
+    if (!cache_path(path, L"", tr.key, L".txt") || cache_absent(probe_compute_manifest, L"", tr.key, L".txt", true) ||
+        !read_text(path, manifest))
+        return miss(nullptr);
     // A native manifest from another compiler revision, or an unmarked one without the Python translator's
     // <key>.cs.hlsl, is stale: it is looked for again on the same schedule as an absent one.
     const auto output = x2w::native_compute_output(manifest);
-    if (output == x2w::NativeComputeOutput::incompatible) {
-        tr.manifest_retry.missed(GetTickCount64());
-        return "native translation from another compiler revision; rebuild it";
-    }
+    if (output == x2w::NativeComputeOutput::incompatible)
+        return miss("native translation from another compiler revision; rebuild it");
     if (output == x2w::NativeComputeOutput::unmarked) {
-        const DWORD attributes = cache_path(path, L"", tr.key, L".cs.hlsl")
+        const DWORD attributes = cache_path(path, L"", tr.key, L".cs.hlsl") &&
+            !cache_absent(probe_compute_hlsl, L"", tr.key, L".cs.hlsl", true)
             ? GetFileAttributesW(path) : INVALID_FILE_ATTRIBUTES;
-        if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY)) {
-            tr.manifest_retry.missed(GetTickCount64());
-            return "native translation without a revision; rebuild it";
-        }
+        if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY))
+            return miss("native translation without a revision; rebuild it");
     }
     tr.manifest_retry.found();
+    tr.manifest_mark = 0;
     unsigned declared_uds = 0, line_number = 0;
     for (std::size_t at = 0; at < manifest.size(); ++line_number) {
         std::size_t end = manifest.find('\n', at);
@@ -361,7 +417,7 @@ const char* load_compute_translation(ComputeTranslation& tr)
             tr.srvs.back().requires_identity_dst_sel = true;
         }
         else if (std::sscanf(line.c_str(), "srv %u typed table %d %d bytes %u%n", &i, &a, &b, &x, &used) == 4 && whole() &&
-                 i == tr.srvs.size() && x && x <= 16 && x % 4 == 0) {
+                 i == tr.srvs.size() && x2w::typed_dword_view_bytes(x)) {
             tr.srvs.push_back({a, b});
             tr.srvs.back().typed_bytes = x;
         }
@@ -387,7 +443,7 @@ const char* load_compute_translation(ComputeTranslation& tr)
             tr.uavs.back().atomic = true;
         }
         else if (std::sscanf(line.c_str(), "uav %u typed table %d %d bytes %u%n", &i, &a, &b, &x, &used) == 4 && whole() &&
-                 i == tr.uavs.size() && x && x <= 16 && x % 4 == 0) {
+                 i == tr.uavs.size() && x2w::typed_dword_view_bytes(x)) {
             tr.uavs.push_back({a, b});
             tr.uavs.back().typed_bytes = x;
         }
@@ -425,6 +481,14 @@ const char* load_compute_translation(ComputeTranslation& tr)
                 return "a resource heap range outside the supported layout";
             tr.heap_srvs = x;
         }
+        // The directly indexed sampler heap (#3076): the span in bytes the program reads, whole 16-byte title entries
+        // below the fallback entry (2047) that the translator never reads. Accepted once.
+        else if (std::sscanf(line.c_str(), "smpidx %u%n", &x, &used) == 1 && whole()) {
+            if (tr.sampler_heap_bytes || !x || x % x2w_startup::title_sampler_stride ||
+                x > x2w_startup::title_sampler_stride * x2w_startup::translated_sampler_fallback)
+                return "a sampler heap span that is not 16-byte entries below the fallback";
+            tr.sampler_heap_bytes = x;
+        }
         // A static sampler, decoded as the draw path does: plain (smp), with the descriptor's LOD clamp (smpl) or a
         // comparison one (smpc). Not modelled here: the run-time sampler heap table (smpheap).
         else if (line.rfind("smpheap", 0) == 0) return "a sampler from the sampler heap";
@@ -448,28 +512,42 @@ const char* load_compute_translation(ComputeTranslation& tr)
     }
     x2w_startup::ComPtr<ID3DBlob> code;
     if (!cache_path(path, L"", tr.key, L".cs.cso") || FAILED(D3DReadFileToBlob(path, &code))) return "no compiled program";
-    if (const char* failure = create_compute_pipeline(tr, code->GetBufferPointer(), code->GetBufferSize())) {
+    if (const char* failure = create_compute_pipeline(tr, device, code->GetBufferPointer(), code->GetBufferSize())) {
         // The manifest does not declare a wave size. Report the adapter capability alongside the PSO failure.
         if (!std::strcmp(failure, "pipeline creation failed")) {
-            const int waves = adapter_32_lane_waves();
+            const int waves = adapter_32_lane_waves(device);
             if (waves < 0) return "pipeline creation failed (adapter wave capability query failed)";
             if (!waves) return "pipeline creation failed (adapter has no 32-lane waves)";
-            if (adapter_reports_shader_model_below_6_6())
+            if (adapter_reports_shader_model_below_6_6(device))
                 return "pipeline creation failed (adapter shader model below 6.6)";
         }
         return failure;
     }
-    log("x2w-draw compute pipeline %016llx translated: %zu entry values, %zu inputs, %zu outputs", tr.key, tr.uds.size(),
-        tr.srvs.size(), tr.uavs.size());
     return nullptr;
 }
 
+// draw_lock held. The dispatch census belongs to the entry and survives either publication.
+void install_compute_translation(ComputeTranslation& tr, ComputeTranslation& candidate)
+{
+    tr.uds = std::move(candidate.uds);
+    tr.srvs = std::move(candidate.srvs);
+    tr.uavs = std::move(candidate.uavs);
+    tr.heap_srvs = candidate.heap_srvs;
+    tr.sampler_heap_bytes = candidate.sampler_heap_bytes;
+    tr.samplers = std::move(candidate.samplers);
+    tr.root = std::move(candidate.root);
+    tr.pipeline = std::move(candidate.pipeline);
+    tr.state = candidate.state;
+}
+
 // X2W_NATIVE_SHADERS=<directory of dxcompiler.dll and dxil.dll>: the first Dispatch of a slot 67 request translates
-// it in this process with the C++ compiler (src/gfx1013_compute_native.cpp), before a published <key>.txt is read
-// and with no offline translator running. The dispatch path below binds root constants and supported table views.
+// it in this process with the C++ compiler (src/gfx1013_compute_native.cpp), without an offline translator running.
+// The dispatch path below binds root constants and supported table views.
 // The constant sampler words the compiler resolved become static samplers.
-// A refusal is logged and leaves the key to the published translations. draw_lock held. Returns whether tr is ready.
-bool translate_compute_natively(ComputeTranslation& tr)
+// A refusal is logged and leaves the key to the published translations. Runs on the worker below, without draw_lock:
+// it reads only tr, the frozen requests and the pack (both locked or read-only) and the device, and DXC has its own
+// lock. Returns whether tr is ready.
+bool translate_compute_natively(ComputeTranslation& tr, ID3D12Device* device)
 {
 #ifdef X2W_NATIVE_SHADERS
     wchar_t sdk[MAX_PATH], path[MAX_PATH];
@@ -535,7 +613,11 @@ bool translate_compute_natively(ComputeTranslation& tr)
             const bool texture_input = (view.kind == Kind::texture_srv || view.kind == Kind::comparison_texture_srv) &&
                                        view.image_dimension == 1;
             const bool atomic = view.kind == Kind::indexed_atomic_uav;
-            const bool output = texture_output || view.kind == Kind::raw_buffer_uav || half_typed || atomic;
+            // buffer_load_format_* / buffer_store_format_*: a UINT view of 32-bit components, as `srv/uav <i> typed`.
+            const bool typed = (view.kind == Kind::typed_buffer_srv || view.kind == Kind::typed_buffer_uav) &&
+                               x2w::typed_dword_view_bytes(view.required_bytes);
+            const bool output = texture_output || view.kind == Kind::raw_buffer_uav || half_typed || atomic ||
+                                view.kind == Kind::typed_buffer_uav;
             auto dimension = D3D12_UAV_DIMENSION_UNKNOWN;
             if (texture_output) {
                 switch (view.image_dimension) {
@@ -547,7 +629,7 @@ bool translate_compute_natively(ComputeTranslation& tr)
             }
             auto& slots = output ? tr.uavs : tr.srvs;
             const bool supported = view.kind == Kind::raw_buffer_uav || half_typed || view.kind == Kind::raw_vector_srv ||
-                                   x2w::accepts_cbv_window(view.kind) || texture_input || atomic ||
+                                   x2w::accepts_cbv_window(view.kind) || texture_input || atomic || typed ||
                                    dimension != D3D12_UAV_DIMENSION_UNKNOWN;
             if (!supported || view.array_count != 1 ||
                 view.root_parameter >= 16 || view.shader_register != slots.size())
@@ -561,6 +643,7 @@ bool translate_compute_natively(ComputeTranslation& tr)
             if (channels)
                 slot.channels = channels;
             slot.half_typed_bytes = half_typed ? view.required_bytes : 0;
+            slot.typed_bytes = typed ? view.required_bytes : 0;
             slot.packed_d16_x = packed_x;
             slot.atomic = atomic;
             // An MTBUF byte window needs identity channel order, as on the published route (identity_dst_sel).
@@ -578,16 +661,22 @@ bool translate_compute_natively(ComputeTranslation& tr)
         if (tr.uds.size() > 32 || tr.srvs.size() > 32 || tr.uavs.size() > 8)
             throw std::runtime_error("more entry values, inputs or outputs than the dispatch path binds");
         // Direct modules use shader model 6.6 with WaveSize(32).
-        if (adapter_32_lane_waves() != 1)
+        if (adapter_32_lane_waves(device) != 1)
             throw std::runtime_error("the adapter has no 32-lane waves");
-        if (adapter_reports_shader_model_below_6_6())
+        if (adapter_reports_shader_model_below_6_6(device))
             throw std::runtime_error("the adapter reports shader model below 6.6");
         // Never released: a static destructor would release DXC after its module may have detached.
         static x2w::ShaderDxilCompiler* const compiler =
             new x2w::ShaderDxilCompiler(x2w::ShaderDxilCompiler::runtime_worker(sdk));
-        const auto shader = compile_native_shader(native_compute_totals, *compiler, program.dxil_ir, L"cs_6_6",
-                                                  std::filesystem::path(path).parent_path() / L"native");
-        if (const char* failure = create_compute_pipeline(tr, shader.dxil.data(), shader.dxil.size()))
+        // Callers run without draw_lock, so two keys can be translated at once; the shared DXC instance is not.
+        static SRWLOCK compile_lock = SRWLOCK_INIT;
+        AcquireSRWLockExclusive(&compile_lock);
+        const auto shader = [&] {
+            struct Unlock { ~Unlock() { ReleaseSRWLockExclusive(&compile_lock); } } unlock;
+            return compile_native_shader(native_compute_totals, *compiler, program.dxil_ir, L"cs_6_6",
+                                         std::filesystem::path(path).parent_path() / L"native");
+        }();
+        if (const char* failure = create_compute_pipeline(tr, device, shader.dxil.data(), shader.dxil.size()))
             throw std::runtime_error(failure);
         log("x2w-draw compute pipeline %016llx translated natively: %zu entry values, %zu inputs, %zu outputs (frontend %s)", tr.key,
             tr.uds.size(), tr.srvs.size(), tr.uavs.size(),
@@ -598,8 +687,162 @@ bool translate_compute_natively(ComputeTranslation& tr)
     }
 #else
     (void)tr;
+    (void)device;
     return false;
 #endif
+}
+
+// A thread-pool work item: translates one key in process without draw_lock, so no title thread waits for it, then
+// stores the result in the key's entry under draw_lock. A published translation is usable until a native result
+// replaces it, and stays usable if native compilation is refused.
+// Each queued item holds a reference on this module, released when its callback returns, so a FreeLibrary while
+// items are queued or running unloads the module only after the last one (no wait in DllMain, no unmapped code).
+struct NativeComputeWork {
+    u64 key;
+    x2w_startup::ComPtr<ID3D12Device> device;
+    HMODULE module = nullptr;
+};
+
+void CALLBACK translate_compute_natively_work(PTP_CALLBACK_INSTANCE instance, void* context, PTP_WORK work)
+{
+    const std::unique_ptr<NativeComputeWork> job(static_cast<NativeComputeWork*>(context));
+    const u64 key = job->key;
+    // X2W_TEST_NATIVE_COMPUTE_DELAY_MS=<n>: a slow translation, for the fixture that checks no Dispatch waits for it.
+    static const DWORD delay_ms = [] {
+        char value[16]{};
+        const DWORD length = GetEnvironmentVariableA("X2W_TEST_NATIVE_COMPUTE_DELAY_MS", value, sizeof(value));
+        return length && length < sizeof(value) ? static_cast<DWORD>(std::strtoul(value, nullptr, 10)) : DWORD{0};
+    }();
+    if (delay_ms) Sleep(delay_ms);
+    if (HANDLE gate = open_compute_test_event(L"X2W_TEST_NATIVE_COMPUTE_GATE", SYNCHRONIZE)) {
+        WaitForSingleObject(gate, 30000);
+        CloseHandle(gate);
+    }
+    ComputeTranslation candidate;
+    candidate.key = key;
+    const bool ready = translate_compute_natively(candidate, job->device.Get());
+    AcquireSRWLockExclusive(&draw_lock);
+    auto found = compute_translations().find(key);
+    if (found != compute_translations().end()) {
+        ComputeTranslation& tr = found->second;
+        tr.native_in_progress = false;
+        if (ready) {
+            tr.superseded_root = std::move(tr.root);
+            tr.superseded_pipeline = std::move(tr.pipeline);
+            install_compute_translation(tr, candidate);
+            tr.manifest_retry.found();
+            tr.unmodelled = nullptr;
+            if (tr.published_in_progress) WakeAllConditionVariable(&compute_publication_changed);
+        }
+    }
+    ReleaseSRWLockExclusive(&draw_lock);
+    signal_compute_test_event(L"X2W_TEST_NATIVE_COMPUTE_DONE");
+    FreeLibraryWhenCallbackReturns(instance, job->module);
+    CloseThreadpoolWork(work);
+}
+
+// Whether X2W_NATIVE_SHADERS names a compiler directory (read once).
+bool native_compute_enabled()
+{
+#ifdef X2W_NATIVE_SHADERS
+    static const bool enabled = [] {
+        wchar_t sdk[MAX_PATH];
+        const DWORD length = GetEnvironmentVariableW(L"X2W_NATIVE_SHADERS", sdk, MAX_PATH);
+        return length && length < MAX_PATH;
+    }();
+    return enabled;
+#else
+    return false;
+#endif
+}
+
+// One worker thread: translations queue behind each other instead of taking cores from the title.
+bool submit_native_compute(u64 key, ID3D12Device* device)
+{
+    static TP_CALLBACK_ENVIRON environment;
+    static const bool ready = [] {
+        PTP_POOL pool = CreateThreadpool(nullptr);
+        if (!pool) return false;
+        SetThreadpoolThreadMaximum(pool, 1);
+        if (!SetThreadpoolThreadMinimum(pool, 1)) return false;
+        InitializeThreadpoolEnvironment(&environment);
+        SetThreadpoolCallbackPool(&environment, pool);
+        return true;  // the pool lives as long as the process
+    }();
+    if (!ready) return false;
+    // The callback owns this job and both references once the work is submitted.
+    auto job = std::unique_ptr<NativeComputeWork>(new (std::nothrow) NativeComputeWork{
+        key, x2w_startup::ComPtr<ID3D12Device>{device}});
+    if (!job) return false;
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, reinterpret_cast<LPCWSTR>(&submit_native_compute),
+                            &job->module))
+        return false;
+    PTP_WORK work = CreateThreadpoolWork(translate_compute_natively_work, job.get(), &environment);
+    if (!work) {
+        FreeLibrary(job->module);
+        return false;
+    }
+    job.release();
+    SubmitThreadpoolWork(work);
+    return true;
+}
+
+// Enter and return with draw_lock held. At most one Dispatch loads a published candidate for a key.
+// Cache entries are never erased, so their addresses stay valid when other threads insert keys.
+// draw_lock is released while this Dispatch waits for another one's load and while it loads, so the caller,
+// record_translated_dispatch, gives up the lock between its pre-checks and its recording. That is safe because
+// nothing it computed before the call depends on state another thread can change meanwhile: the list type, group
+// counts and compute root belong to this list, which only the recording thread uses; draw_heap is never replaced
+// once created; tr is a stable reference; and the device is held below. After the lock is reacquired, tr.state is
+// read again, so a native result that arrived meanwhile wins, and the caller reads tr's slots, root and pipeline
+// only after this returns.
+void ensure_published_compute(ComputeTranslation& tr, ID3D12Device* device)
+{
+    while (tr.published_in_progress && tr.state != 1) {
+        if (!SleepConditionVariableSRW(&compute_publication_changed, &draw_lock, INFINITE, 0)) return;
+    }
+    if (tr.state && !tr.manifest_retry.due(GetTickCount64())) return;
+    if (native_shaders_only()) {
+        tr.state = 2;
+        tr.manifest_retry.found();
+        return;
+    }
+
+    tr.published_in_progress = true;
+    {
+        ComputeTranslation candidate;
+        candidate.key = tr.key;
+        candidate.manifest_retry = tr.manifest_retry;
+        const x2w_startup::ComPtr<ID3D12Device> device_hold{device};
+        ReleaseSRWLockExclusive(&draw_lock);
+        try {
+            candidate.unmodelled = load_compute_translation(candidate, device_hold.Get());
+        } catch (...) {
+            // Any exception: the key must not stay marked as loading, or its next Dispatch would wait forever.
+            candidate.state = 2;
+            candidate.manifest_retry.missed(GetTickCount64());
+            candidate.unmodelled = "published compute translation load failed";
+        }
+        const auto entries = candidate.uds.size(), inputs = candidate.srvs.size(), outputs = candidate.uavs.size();
+        AcquireSRWLockExclusive(&draw_lock);
+        const bool publish = tr.state != 1;  // a native result may have arrived while this candidate was loading
+        if (publish) {
+            tr.state = candidate.state;
+            tr.manifest_retry = candidate.manifest_retry;
+            tr.unmodelled = candidate.unmodelled;
+            if (candidate.state == 1) install_compute_translation(tr, candidate);
+        }
+        tr.published_in_progress = false;
+        WakeAllConditionVariable(&compute_publication_changed);
+        ReleaseSRWLockExclusive(&draw_lock);
+        if (publish && candidate.state == 1)
+            log("x2w-draw compute pipeline %016llx translated: %zu entry values, %zu inputs, %zu outputs",
+                candidate.key, entries, inputs, outputs);
+        if (publish && candidate.unmodelled)
+            log("x2w-draw compute pipeline %016llx not translated: %s", candidate.key, candidate.unmodelled);
+        // Release failed or superseded candidates and the device outside draw_lock as well.
+    }
+    AcquireSRWLockExclusive(&draw_lock);
 }
 
 // Resolve a compute root SRV (`srv <i> buf root <param>`) from the guest address recorded by slot 43 for <param>
@@ -800,6 +1043,8 @@ const char* record_translated_dispatch(Wrapper* self, const TranslatedDispatch& 
         // An indexed atomic UAV: the {stride, count} root constants bound at parameter 2 + its UAV index.
         UINT atomic_stride = 0, atomic_count = 0;
         bool atomic = false;
+        int input_source = 0;
+        u64 snapshot_address = 0, input_entry = 0;
     };
     static_assert(sizeof(D3D12_SHADER_RESOURCE_VIEW_DESC) >= ViewRecord::srv_desc_bytes);
     static_assert(sizeof(D3D12_UNORDERED_ACCESS_VIEW_DESC) >= ViewRecord::uav_desc_bytes);
@@ -818,13 +1063,21 @@ const char* record_translated_dispatch(Wrapper* self, const TranslatedDispatch& 
         reason = "the compute root set is not the one the pipeline was created with";
     else if (!ensure_draw_heap(self->own().list_device)) reason = "no descriptor heap on this device";
     else {
-        if (!tr->state || tr->manifest_retry.due(GetTickCount64())) {
-            // The in-process translation is tried once per key, before a published one.
-            if (tr->state || !translate_compute_natively(*tr)) {
-                tr->unmodelled = load_compute_translation(*tr);
-                if (tr->unmodelled) log("x2w-draw compute pipeline %016llx not translated: %s", key, tr->unmodelled);
+        ID3D12Device* const device = device_of(self->own().list_device);
+        if (!tr->native_attempted && native_compute_enabled()) {
+            tr->native_attempted = true;
+            tr->native_in_progress = submit_native_compute(key, device);
+            // A single-dispatch fixture can wait for native compilation before trying the published route.
+            static const bool wait = x2w_local::env_on("X2W_TEST_NATIVE_COMPUTE_WAIT");
+            while (wait && tr->native_in_progress) {
+                ReleaseSRWLockExclusive(&draw_lock);
+                Sleep(1);
+                AcquireSRWLockExclusive(&draw_lock);
             }
         }
+        // This can release and reacquire draw_lock (see ensure_published_compute). The checks above stay valid
+        // across it, and tr's state, slots and pipeline are read only below.
+        ensure_published_compute(*tr, device);
         if (tr->state != 1) {
             // A manifest the runtime cannot bind is the dispatch side's work; an absent one is the translator's.
             reason = tr->unmodelled ? tr->unmodelled : "no translation";
@@ -1032,6 +1285,8 @@ const char* record_translated_dispatch(Wrapper* self, const TranslatedDispatch& 
             views[i] = {range.resource, range.offset, range.bytes, !range.upload, false, true};
             views[i].desc.srv = typed;
             views[i].stride = range.stride;
+            views[i].input_source = range.source;
+            views[i].snapshot_address = range.snapshot_address;
             std::memcpy(views[i].words, words, sizeof(views[i].words));
             continue;
         }
@@ -1054,21 +1309,15 @@ const char* record_translated_dispatch(Wrapper* self, const TranslatedDispatch& 
                 }
             }
             if (view.source == 1) InterlockedIncrement(&compute_inputs_gpu_copied);
-            if (view.source == 2) {
-                InterlockedIncrement(&compute_inputs_snapshot);
-                InterlockedExchangeAdd(&compute_inputs_snapshot_kib, static_cast<LONG>((view.bytes + 1023) / 1024));
-            }
-            if (view.source && !tr->input_path_logged) {
-                tr->input_path_logged = true;
-                log("x2w-draw compute %016llx input %zu (%s %d %d) comes from %s (%llu bytes)", key, i, slot.heap ? "heap" : "table", slot.a, slot.b,
-                    view.source == 1 ? "a GPU copy this list made" : view.source == 3 ? "zeros for a null descriptor" : "a snapshot of title memory", view.bytes);
-            }
             if (view.resource && view.offset % D3D12_RAW_UAV_SRV_BYTE_ALIGNMENT) reason = "an input buffer range is not 16-byte aligned in its resource";
             if (reason && !tr->first_refusal)  // once per key: which input, and where its descriptor was read
                 log("x2w-draw compute %016llx first refused input %zu (%s %d %d), descriptor at 0x%llx", key, i,
                     slot.heap ? "heap" : "table", slot.a, slot.b, entry);
             views[i] = {view.resource, view.offset, view.bytes, !view.upload};
             views[i].stride = view.stride;
+            views[i].input_source = view.source;
+            views[i].snapshot_address = view.snapshot_address;
+            views[i].input_entry = entry;
             std::memcpy(views[i].words, words, sizeof(views[i].words));
             continue;
         }
@@ -1257,6 +1506,46 @@ const char* record_translated_dispatch(Wrapper* self, const TranslatedDispatch& 
     if (dispatch.argument)
         for (std::size_t i = 0; i < count && !reason; ++i)
             if (views[i].resource == dispatch.argument) reason = "the indirect argument buffer is also a bound shader resource";
+    // The pool's private upload buffers cannot be a title UAV or indirect argument. Its snapshots and null
+    // inputs can wait until the output checks (including aliases with heap SRVs) have passed.
+    for (std::size_t i = 0; i < inputs && !reason; ++i) {
+        auto& view = views[i];
+        const auto& slot = tr->srvs[i];
+        if (!view.resource && view.input_source == 2) {
+            const auto bytes = static_cast<std::size_t>(view.bytes);
+            if (readable_window(view.snapshot_address, bytes) < bytes)
+                reason = "an input range in title memory is not readable";
+            else if (!ring_copy(self, view.snapshot_address, bytes, &view.offset, &view.resource, true) || !view.resource)
+                reason = "an input range could not be copied from title memory";
+        } else if (!view.resource && view.input_source == 3) {
+            auto* zeros = reserve_upload_ring(self, 16, &view.offset, &view.resource, true);
+            if (!zeros || !view.resource) reason = "a null input could not get its zero bytes";
+            else std::memset(zeros, 0, 16);
+        } else if (!view.input_source) {
+            continue;
+        }
+        if (!reason && view.described && (view.input_source == 2 || view.input_source == 3)) {
+            // The descriptor's size was checked earlier. Its element offset depends on the actual pool slice.
+            const UINT element = x2w_startup::typed_buffer_format_bytes(view.desc.srv.Format);
+            // Pool slices are 512-byte aligned, so 12-byte elements need an offset divisible by 1536.
+            if (view.offset % element) reason = "a typed input range does not start at a whole element";
+            else view.desc.srv.Buffer.FirstElement = view.offset / element;
+        } else if (!reason && !view.described && view.offset % D3D12_RAW_UAV_SRV_BYTE_ALIGNMENT) {
+            reason = "an input buffer range is not 16-byte aligned in its resource";
+        }
+        if (reason) {
+            std::memcpy(words, view.words, sizeof(words));
+            if (!view.described && !tr->first_refusal)
+                log("x2w-draw compute %016llx first refused input %zu (%s %d %d), descriptor at 0x%llx", key, i,
+                    slot.heap ? "heap" : "table", slot.a, slot.b, view.input_entry);
+        } else if (!view.described && !tr->input_path_logged) {
+            tr->input_path_logged = true;
+            const char* source = view.input_source == 1 ? "a GPU copy this list made"
+                               : view.input_source == 3 ? "zeros for a null descriptor" : "a snapshot of title memory";
+            log("x2w-draw compute %016llx input %zu (%s %d %d) comes from %s (%llu bytes)", key, i,
+                slot.heap ? "heap" : "table", slot.a, slot.b, source, view.bytes);
+        }
+    }
     // An entry value from a descriptor comes from the words its view was bound from in the loop above.
     std::uint32_t values[32] = {};
     for (std::size_t i = 0; !reason && i < tr->uds.size(); ++i) {
@@ -1286,6 +1575,21 @@ const char* record_translated_dispatch(Wrapper* self, const TranslatedDispatch& 
             reason = "an input texture could not be uploaded";
             std::memset(words, 0, sizeof(words));
         }
+    // A program that reads the directly indexed sampler heap (#3076) runs with the sampler heap the title set on the
+    // list, entry n at title byte 16 * n. Each refusal here comes before the view descriptors are taken. The heap is the
+    // draw path's snapshot (an unreadable entry or an unresolvable token is its border sampler, counted in the
+    // "x2w-draw sampler heap" line); entry 2047 is never read by the program, so a snapshot with or without the reserved
+    // fallback serves, and the list's existing one is kept to avoid rebuilding the heap between draws and dispatches.
+    if (!reason && tr->sampler_heap_bytes) {
+        if (!pass.title_samplers.address && !pass.sampler_heap_wrapper)
+            reason = "no sampler heap is set on the list";
+        else if (!prepare_draw_sampler_heap(self, pass, list, pass.sampler_snapshot ? pass.sampler_snapshot->reserved_fallback : true))
+            reason = "the sampler heap could not be created";
+        else if (!pass.sampler_snapshot->count)  // a wrapper without a readable shadow heap gives no entries
+            reason = "the sampler heap has no readable entries";
+        else if (u64{pass.sampler_snapshot->count} * x2w_startup::title_sampler_stride < tr->sampler_heap_bytes)
+            reason = "the sampler heap is smaller than the program reads";
+    }
     if (reason) {
         if (!tr->first_refusal) {
             tr->first_refusal = reason;
@@ -1340,10 +1644,13 @@ const char* record_translated_dispatch(Wrapper* self, const TranslatedDispatch& 
         desc.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
         device_of(the_device)->CreateUnorderedAccessView(view.resource, nullptr, &desc, dest);
     }
-    if (!pass.heap_set) {
-        x2w_startup::bind_translated_heaps(list, draw_heap, nullptr);
+    // A directly indexed root needs its sampler heap set before the root signature; another program keeps whatever
+    // sampler heap is bound.
+    ID3D12DescriptorHeap* const samplers = tr->sampler_heap_bytes ? pass.sampler_heap.Get() : nullptr;
+    if (!pass.heap_set || (samplers && pass.bound_sampler_heap != samplers)) {
+        x2w_startup::bind_translated_heaps(list, draw_heap, samplers);
         pass.heap_set = true;
-        pass.bound_sampler_heap = nullptr;
+        pass.bound_sampler_heap = samplers;
     }
     list->SetPipelineState(tr->pipeline.Get());
     list->SetComputeRootSignature(tr->root.Get());
@@ -1359,11 +1666,21 @@ const char* record_translated_dispatch(Wrapper* self, const TranslatedDispatch& 
     }
     if (dispatch.signature) {
         require_state(self, dispatch.argument, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
+        dred_marker(list, "ei-cs-xlat", key);
         list->ExecuteIndirect(dispatch.signature, 1, dispatch.argument, dispatch.offset, nullptr, 0);
     } else {
+        dred_marker(list, "cs-xlat", key);
         list->Dispatch(x, y, z);
     }
+    for (std::size_t i = 0; i < inputs; ++i) {
+        const auto& view = views[i];
+        if (view.input_source == 2 && !view.described) {
+            InterlockedIncrement(&compute_inputs_snapshot);
+            InterlockedExchangeAdd(&compute_inputs_snapshot_kib, static_cast<LONG>((view.bytes + 1023) / 1024));
+        }
+    }
     for (std::size_t i = inputs; i < count; ++i) {  // a later dispatch on this list reads what this one wrote
+        if (views[i].resource && !views[i].texture) diag_placed_touch(views[i].resource, false);
         D3D12_RESOURCE_BARRIER barrier{};
         barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
         barrier.UAV.pResource = views[i].resource;
@@ -1481,7 +1798,7 @@ void scene_argument_probe(Wrapper* self, unsigned event, void* argument, u64 off
     auto* list=recording(self);
     if (!retain_with_recording(self,x2w_startup::ComPtr<ID3D12Resource>(resource)) || !draw_dumps().record(list,std::move(dump))) return;
     auto state=D3D12_RESOURCE_STATE_COMMON;
-    for (auto& st:pass.states) if (st.first==resource) state=st.second;
+    if (const auto known = pass.states.find(resource); known != pass.states.end()) state = known->second;
     if (!upload) require_state(self,resource,D3D12_RESOURCE_STATE_COPY_SOURCE);
     list->CopyBufferRegion(dst,0,resource,offset,bytes);
     if (!upload) require_state(self,resource,state);

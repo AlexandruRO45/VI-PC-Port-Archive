@@ -1684,6 +1684,50 @@ fn gpu_memory_and_exports() {
     }
 }
 
+/// RDNA2 ISA 7.2.1 discards each S_LOAD address component's low two bits
+/// before addition. Adding first can turn those discarded bits into a dword carry.
+#[test]
+fn gpu_smem_aligns_each_address_component() {
+    if !gpu_ready() {
+        return;
+    }
+    let arena = crate::gpu::uma::Uma::with_windows(2, 1 << 20).unwrap();
+    let (w0, w1) = (arena.window(0).0 as u64, arena.window(1).0 as u64);
+    for w in [w0, w1] {
+        for i in 0..64u64 {
+            unsafe { *((w + 0x100 + 4 * i) as *mut u32) = 0xCAFE_0000 + i as u32; }
+        }
+    }
+    for (windows, base) in [(1, 0x100u64), (2, w1 + 0x100)] {
+        for (name, count) in [("S_LOAD_DWORD", 1), ("S_LOAD_DWORDX2", 2),
+            ("S_LOAD_DWORDX4", 4), ("S_LOAD_DWORDX8", 8), ("S_LOAD_DWORDX16", 16)] {
+            let code = prog(&[
+                (name, "ENC_SMEM", &[("SDATA", 16), ("SBASE", 0), ("OFFSET", 3), ("SOFFSET", 8)], None),
+                (name, "ENC_SMEM", &[("SDATA", 32), ("SBASE", 0), ("OFFSET", 6), ("SOFFSET", 9)], None),
+                (name, "ENC_SMEM", &[("SDATA", 48), ("SBASE", 0), ("OFFSET", 0x1FFFFF), ("SOFFSET", 10)], None), // -1 rounds down to -4
+                (name, "ENC_SMEM", &[("SDATA", 64), ("SBASE", 0), ("OFFSET", 0x1FFFFC), ("SOFFSET", 11)], None), // aligned negative offset
+                (name, "ENC_SMEM", &[("SDATA", 80), ("SBASE", 0), ("OFFSET", 4), ("SOFFSET", 125)], None), // null offset control
+            ]);
+            let t = translate(&code, &on_gpu(Options { mem_windows: windows, ..Default::default() })).unwrap();
+            assert!(t.complete(), "{:?}", t.unsupported_why);
+            let dxil = super::dxc::compile(&t.hlsl, "main", "cs_6_6", &[]).unwrap();
+            for low in 0..4u64 {
+                let mut st = KernelState::default();
+                st.sgpr[0..2].copy_from_slice(&[(base + low) as u32, ((base + low) >> 32) as u32]);
+                st.sgpr[8..12].copy_from_slice(&[3, 2, 11, 8]);
+
+                let r = runner::run_in_arena(&dxil, &st, &arena).unwrap();
+                for (dst, first) in [(16, 0), (32, 1), (48, 1), (64, 1), (80, 1)] {
+                    for i in 0..count {
+                        assert_eq!(r.sgpr[dst + i], 0xCAFE_0000 + first + i as u32,
+                            "{name}, windows {windows}, base low bits {low}, s{}", dst + i);
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Multi-dword loads as the emitter groups them (four dwords per memory access, bounds checks
 /// without branches): an unaligned `s_load`, `s_buffer_load`s that straddle num_records, and
 /// vector buffer loads with lanes past the end and inactive lanes (which keep their registers).
@@ -2890,6 +2934,41 @@ fn wave64_graphics_spill_shadows_cover_native_partial_waves() {
     }
 }
 
+#[test]
+fn wave32_graphics_spill_shadows_and_direct_fallback() {
+    let code = program_of(&[
+        // write lane 5, then read via wrapped selector 37 (37 & 31 = 5)
+        ins("V_WRITELANE_B32", "ENC_VOP3", &[("VDST", 30), ("SRC0", 20), ("SRC1", 128 + 5)], None),
+        ins("V_READLANE_B32", "ENC_VOP3", &[("VDST", 22), ("SRC0", V + 30), ("SRC1", 128 + 37)], None),
+        // overwrite v30: subsequent read must stay native
+        ins("V_MOV_B32", "ENC_VOP1", &[("VDST", 30), ("SRC0", 20)], None),
+        ins("V_READLANE_B32", "ENC_VOP3", &[("VDST", 23), ("SRC0", V + 30), ("SRC1", 128 + 5)], None),
+    ]);
+    for mode in [Mode::Pixel(draw_psi()), Mode::Vertex(draw_vsi())] {
+        let hlsl = translate(&code, &Options { mode, wave64: false, split_wave64: false, ..Default::default() }).unwrap().hlsl;
+        assert!(hlsl.contains("static uint xcl_sh30_5 = 0u;"), "{hlsl}");
+        assert!(hlsl.contains("xcl_sh30_5 = s20;"), "{hlsl}");
+        assert_eq!(hlsl.matches(" = xcl_sh30_5;").count(), 1, "{hlsl}");
+        assert!(!hlsl.contains("xcl_hw32") && !hlsl.contains("xcl_present"), "{hlsl}");
+    }
+    let o = crate::gpu::dxil::kernel::KernelOptions { wave64: false, split: false, mem_windows: 1, sampler_base: 0 };
+    for e in [
+        crate::gpu::dxil::kernel::translate_pixel(&code, o, &draw_psi()).err().expect("direct DXIL accepted wave32 PS spill"),
+        crate::gpu::dxil::kernel::translate_vertex(&code, o, &draw_vsi()).err().expect("direct DXIL accepted wave32 VS spill"),
+    ] {
+        assert!(e.contains("v_writelane spill needs the HLSL path"), "{e}");
+    }
+    // Without an active spill read, wave32 VS/PS stays on direct DXIL.
+    let overwritten = program_of(&[
+        ins("V_WRITELANE_B32", "ENC_VOP3", &[("VDST", 30), ("SRC0", 20), ("SRC1", 128 + 5)], None),
+        ins("V_MOV_B32", "ENC_VOP1", &[("VDST", 30), ("SRC0", 20)], None),
+        ins("V_READLANE_B32", "ENC_VOP3", &[("VDST", 23), ("SRC0", V + 30), ("SRC1", 128 + 5)], None),
+        ins("V_MOV_B32", "ENC_VOP1", &[("VDST", 0), ("SRC0", 242)], None),
+        ins("EXP", "ENC_EXP", &[("TGT", 0), ("EN", 0xF), ("VSRC0", 0), ("VSRC1", 0), ("VSRC2", 0), ("VSRC3", 0), ("DONE", 1), ("VM", 1)], None),
+    ]);
+    crate::gpu::dxil::kernel::translate_pixel(&overwritten, o, &draw_psi()).expect("overwritten VGPR must stay on direct DXIL");
+}
+
 /// The compiler's whole-wave reduction: wave64 adds the upper half through lane 32.
 fn whole_reduction(op: &str, identity: u64, out: u64, wave64: bool, saved_mask: bool, upper_lane: u64, clobber: Option<u64>) -> Vec<u8> {
     let width = if wave64 { "B64" } else { "B32" };
@@ -3139,6 +3218,89 @@ fn gpu_wave64_vs_spill_slots_and_identity() {
         if identity {
             assert_eq!(&p[2..], &want[2..], "pixel {i}: lane 32 identity");
         }
+    }
+}
+
+/// SGPR spill slots in lanes 0..31 of a VGPR in a wave32 PS (6-pixel partial triangle, 3 quads =
+/// 12 launched lanes) and a wave32 VS (3-vertex triangle, 3 launched lanes): without scalar
+/// shadows for wave32 graphics shaders, lanes past the launched ones lose their spilled SGPRs.
+#[test]
+fn gpu_wave32_ps_and_vs_spill_slots_in_partial_waves() {
+    if !gpu_ready() {
+        return;
+    }
+    use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R32G32B32A32_FLOAT, DXGI_FORMAT_R32G32_FLOAT};
+    let slot: fn(u32) -> u32 = |k| k * k + 5 * k + 3;
+    let mut spill32 = Vec::new();
+    for k in 0..32u32 {
+        spill32.extend(ins("S_MOV_B32", "ENC_SOP1", &[("SDST", 20), ("SSRC0", 255)], Some(slot(k))));
+        spill32.extend(ins("V_WRITELANE_B32", "ENC_VOP3", &[("VDST", 30), ("SRC0", 20), ("SRC1", 128 + k as u64)], None));
+    }
+    spill32.extend(ins("S_MOV_B32", "ENC_SOP1", &[("SDST", 44), ("SSRC0", 128)], None));
+    for k in 0..32u64 {
+        // exercise wave32 lane wrap (32 + 5 -> lane 5) on one slot
+        let sel = if k == 5 { 37 } else { k };
+        spill32.extend(ins("V_READLANE_B32", "ENC_VOP3", &[("VDST", 20), ("SRC0", V + 30), ("SRC1", 128 + sel)], None));
+        spill32.extend(ins("S_ADD_U32", "ENC_SOP2", &[("SDST", 44), ("SSRC0", 44), ("SSRC1", 20)], None));
+    }
+    let want = (0..32).map(slot).sum::<u32>() as f32;
+    let compile_w32 = |code: &[u8], mode: Mode, profile: &str| {
+        let t = translate(code, &Options { mode, wave64: false, split_wave64: false, ..Default::default() }).unwrap();
+        assert!(t.complete(), "{:?}", t.unsupported_why);
+        super::dxc::compile(&t.hlsl, "main", profile, &[]).unwrap_or_else(|e| panic!("{e}\n{}", t.hlsl))
+    };
+    let layout = [
+        runner::VertexElement { semantic: "POSITION", index: 0, format: DXGI_FORMAT_R32G32_FLOAT, offset: 0 },
+        runner::VertexElement { semantic: "COLOR", index: 0, format: DXGI_FORMAT_R32G32B32A32_FLOAT, offset: 8 },
+    ];
+    let verts_of = |tris_px: &[[f32; 2]]| -> Vec<f32> {
+        tris_px.iter().flat_map(|p| [p[0] / 8.0 - 1.0, 1.0 - p[1] / 8.0, 0.0, 0.0, 0.0, 0.0]).collect()
+    };
+
+    // 1. Wave32 PS on a 6-pixel partial triangle (3 quads: lanes 12..31 are never launched).
+    let ps_code = program_of(&[
+        spill32.clone(),
+        ins("V_CVT_F32_U32", "ENC_VOP1", &[("VDST", 20), ("SRC0", 44)], None),
+        ins("V_MOV_B32", "ENC_VOP1", &[("VDST", 21), ("SRC0", 242)], None),
+        ins("EXP", "ENC_EXP", &[("TGT", 0), ("EN", 0xF), ("VSRC0", 20), ("VSRC1", 21), ("VSRC2", 21), ("VSRC3", 21), ("DONE", 1), ("VM", 1)], None),
+    ]);
+    let pass_vs = compile_w32(&draw_passthrough_vs(), Mode::Vertex(draw_vsi()), "vs_6_6");
+    let psb = compile_w32(&ps_code, Mode::Pixel(draw_psi()), "ps_6_6");
+    let small = runner::draw_views(&pass_vs, &psb, &layout, &verts_of(&[[0.0, 0.0], [3.2, 0.0], [0.0, 3.2]]), 24, &[], &[], &[], &[], 16, [-1.0; 4]).unwrap();
+    let covered: Vec<(usize, &[f32; 4])> = small.iter().enumerate().filter(|(_, p)| p[3] == 1.0).collect();
+    assert_eq!(covered.len(), 6);
+    for (i, p) in covered {
+        assert_eq!(p[0], want, "wave32 PS pixel {i}, partial wave: slots 0..31");
+    }
+
+    // 2. Wave32 VS on a 3-vertex triangle (only lanes 0..2 launched; lanes 3..31 never launched).
+    let vs_code = program_of(&[
+        ins("V_MOV_B32", "ENC_VOP1", &[("VDST", 0), ("SRC0", V + 4)], None),
+        ins("V_MOV_B32", "ENC_VOP1", &[("VDST", 1), ("SRC0", V + 5)], None),
+        ins("V_MOV_B32", "ENC_VOP1", &[("VDST", 2), ("SRC0", 128)], None),
+        ins("V_MOV_B32", "ENC_VOP1", &[("VDST", 3), ("SRC0", 242)], None),
+        spill32,
+        ins("V_CVT_F32_U32", "ENC_VOP1", &[("VDST", 8), ("SRC0", 44)], None),
+        ins("V_MOV_B32", "ENC_VOP1", &[("VDST", 9), ("SRC0", 242)], None),
+        ins("EXP", "ENC_EXP", &[("TGT", 12), ("EN", 0xF), ("VSRC0", 0), ("VSRC1", 1), ("VSRC2", 2), ("VSRC3", 3), ("DONE", 1)], None),
+        ins("EXP", "ENC_EXP", &[("TGT", 32), ("EN", 0xF), ("VSRC0", 8), ("VSRC1", 9), ("VSRC2", 9), ("VSRC3", 9)], None),
+    ]);
+    let pass_ps = prog(&[
+        ("V_INTERP_P1_F32", "ENC_VINTRP", &[("VDST", 4), ("VSRC", 0), ("ATTR", 0), ("ATTRCHAN", 0)], None),
+        ("V_INTERP_P2_F32", "ENC_VINTRP", &[("VDST", 4), ("VSRC", 1), ("ATTR", 0), ("ATTRCHAN", 0)], None),
+        ("V_INTERP_P1_F32", "ENC_VINTRP", &[("VDST", 5), ("VSRC", 0), ("ATTR", 0), ("ATTRCHAN", 1)], None),
+        ("V_INTERP_P2_F32", "ENC_VINTRP", &[("VDST", 5), ("VSRC", 1), ("ATTR", 0), ("ATTRCHAN", 1)], None),
+        ("V_INTERP_P1_F32", "ENC_VINTRP", &[("VDST", 6), ("VSRC", 0), ("ATTR", 0), ("ATTRCHAN", 2)], None),
+        ("V_INTERP_P2_F32", "ENC_VINTRP", &[("VDST", 6), ("VSRC", 1), ("ATTR", 0), ("ATTRCHAN", 2)], None),
+        ("V_INTERP_P1_F32", "ENC_VINTRP", &[("VDST", 7), ("VSRC", 0), ("ATTR", 0), ("ATTRCHAN", 3)], None),
+        ("V_INTERP_P2_F32", "ENC_VINTRP", &[("VDST", 7), ("VSRC", 1), ("ATTR", 0), ("ATTRCHAN", 3)], None),
+        ("EXP", "ENC_EXP", &[("TGT", 0), ("EN", 0xF), ("VSRC0", 4), ("VSRC1", 5), ("VSRC2", 6), ("VSRC3", 7), ("DONE", 1), ("VM", 1)], None),
+    ]);
+    let vsb = compile_w32(&vs_code, Mode::Vertex(draw_vsi()), "vs_6_6");
+    let pass_psb = compile_w32(&pass_ps, Mode::Pixel(draw_psi()), "ps_6_6");
+    let px = runner::draw_views(&vsb, &pass_psb, &layout, &verts_of(&[[0.0, 0.0], [0.0, 32.0], [32.0, 0.0]]), 24, &[], &[], &[], &[], 16, [-1.0; 4]).unwrap();
+    for (i, p) in px.iter().enumerate() {
+        assert_eq!(p[0], want, "wave32 VS pixel {i}, 3-lane wave: slots 0..31");
     }
 }
 
@@ -11436,6 +11598,42 @@ fn gpu_sdwa_f16_inline_constants() {
         assert_eq!((r.sgpr[20], r.sgpr[21]), (0, 0), "wave{lanes} v_cmp_lt_f16_sdwa 1.0 < 0.5");
         assert_eq!((r.sgpr[22], r.sgpr[23]), all, "wave{lanes} v_cmp_lt_f16_sdwa 0.5 < 1.0");
     }
+}
+
+#[test]
+fn gpu_image_store_d16_sign_extends_sint() {
+    if !gpu_ready() {
+        return;
+    }
+    use runner::{TestTexture, TexDim};
+    use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R16G16B16A16_SINT, DXGI_FORMAT_R16G16B16A16_UINT};
+    let mimg = |name: &'static str, f: &[(&str, u64)]| -> Vec<u8> { encode(name, "ENC_MIMG", f, None).unwrap() };
+    let mut code = Vec::new();
+    // tex0: 1x1 R16G16B16A16_SINT UAV in s[16:23] (SRSRC=4, format 70)
+    // tex1: 1x1 R16G16B16A16_UINT UAV in s[24:31] (SRSRC=6, format 69)
+    code.extend(mimg("IMAGE_STORE", &[("VDATA", 0), ("VADDR", 4), ("SRSRC", 4), ("DMASK", 0xF), ("DIM", 1), ("UNORM", 1), ("D16", 1)]));
+    code.extend(mimg("IMAGE_STORE", &[("VDATA", 0), ("VADDR", 4), ("SRSRC", 6), ("DMASK", 0xF), ("DIM", 1), ("UNORM", 1), ("D16", 1)]));
+    code.extend(encode("S_ENDPGM", "ENC_SOPP", &[], None).unwrap());
+
+    let mut st = KernelState::default();
+    st.sgpr[16..24].copy_from_slice(&tsharp(0, 70, 9));
+    st.sgpr[24..32].copy_from_slice(&tsharp(2, 69, 9));
+    let (h0, h1, h2, h3) = ((-1i16) as u16, (-1234i16) as u16, 42u16, i16::MIN as u16);
+    for r in st.vgpr.iter_mut() {
+        r[0] = (h0 as u32) | ((h1 as u32) << 16);
+        r[1] = (h2 as u32) | ((h3 as u32) << 16);
+        r[4] = 0;
+        r[5] = 0;
+    }
+    let tex = vec![
+        TestTexture { dim: TexDim::D2, format: DXGI_FORMAT_R16G16B16A16_SINT, width: 1, height: 1, depth: 1, texel_bytes: 8, data: vec![0; 8], uav: true },
+        TestTexture { dim: TexDim::D2, format: DXGI_FORMAT_R16G16B16A16_UINT, width: 1, height: 1, depth: 1, texel_bytes: 8, data: vec![0; 8], uav: true },
+    ];
+    let r = runner::run_code_with(&code, &st, &[], &tex, &[]).unwrap();
+    let sint: Vec<i16> = r.textures[0].chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]])).collect();
+    let uint: Vec<u16> = r.textures[1].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+    assert_eq!(sint, vec![-1, -1234, 42, i16::MIN], "D16 IMAGE_STORE to R16G16B16A16_SINT must sign-extend");
+    assert_eq!(uint, vec![h0, h1, h2, h3], "D16 IMAGE_STORE to R16G16B16A16_UINT control");
 }
 
 #[test]

@@ -29,6 +29,8 @@ struct MeshLeaseWriter {
     ComPtr<IUnknown> placed, recording, queue;
     ComPtr<ID3D12CommandAllocator> allocator;
     ComPtr<ID3D12Resource> writer_source;
+    ComPtr<IUnknown> title_source;
+    unsigned char* title_source_memory{};
     ComPtr<ID3D12Fence> gate, completion;
     bool submitted{};
 
@@ -117,6 +119,19 @@ struct MeshLeaseWriter {
                 list->Dispatch(1, 1, 1);
             }
             transition(list.Get(), writer_source.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+        } else if (GetEnvironmentVariableA("X2W_TEST_MESH_TITLE_SNAPSHOT", nullptr, 0)) {
+            title_source_memory = static_cast<unsigned char*>(
+                VirtualAlloc(nullptr, page, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+            check(title_source_memory ? S_OK : E_FAIL, "allocate title snapshot source");
+            std::memcpy(title_source_memory + 256 + sizeof(UINT), &red, sizeof(red));
+            const D3D12_RESOURCE_DESC source_desc{D3D12_RESOURCE_DIMENSION_BUFFER, 0, 256,
+                1, 1, 1, DXGI_FORMAT_UNKNOWN, {1, 0}, D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+                D3D12_RESOURCE_FLAG_NONE};
+            using Place = HRESULT (WINAPI*)(IUnknown*, void*, const D3D12_RESOURCE_DESC*, UINT, const void*, REFIID, void**);
+            check(slot<Place>(guest, 133)(guest, title_source_memory + 256, &source_desc, D3D12_RESOURCE_STATE_COMMON,
+                                         nullptr, __uuidof(ID3D12Resource),
+                                         reinterpret_cast<void**>(title_source.GetAddressOf())),
+                  "create unaliased title snapshot source");
         } else {
             writer_source = make_buffer(device, sizeof(red), D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
             const D3D12_RANGE empty{};
@@ -126,8 +141,9 @@ struct MeshLeaseWriter {
             writer_source->Unmap(0, nullptr);
         }
         using Copy = void (WINAPI*)(IUnknown*, IUnknown*, UINT64, IUnknown*, UINT64, UINT64);
-        const UINT64 source_offset = writer && !mirror_owner ? argument_offset : 0;
-        slot<Copy>(recording.Get(), 15)(recording.Get(), placed.Get(), record_offset, writer_source.Get(),
+        const UINT64 source_offset = title_source ? sizeof(UINT) : writer && !mirror_owner ? argument_offset : 0;
+        IUnknown* source = title_source ? title_source.Get() : writer_source.Get();
+        slot<Copy>(recording.Get(), 15)(recording.Get(), placed.Get(), record_offset, source,
                                         source_offset, record_bytes);
         check(slot<HRESULT (WINAPI*)(IUnknown*)>(recording.Get(), 9)(recording.Get()), "close slot 15 writer");
         queue = create_queue(type);
@@ -141,6 +157,8 @@ struct MeshLeaseWriter {
             gate->Signal(1);
             mesh_fence_reached(completion.Get(), 5000);
         }
+        title_source.Reset();
+        if (title_source_memory) VirtualFree(title_source_memory, 0, MEM_RELEASE);
     }
 
     UINT64 address() const { return mirror + record_offset; }
@@ -272,7 +290,7 @@ bool supports_lease_heap(ID3D12Device* device)
     return SUCCEEDED(check_feature(device, D3D12_FEATURE_EXISTING_HEAPS, &support, sizeof(support))) && support.Supported;
 }
 
-void check_lease_debug(ID3D12InfoQueue* info)
+void check_lease_debug(ID3D12InfoQueue* info, const char* allow = nullptr)
 {
     if (!info) return;
     for (UINT64 i = 0; i < info->GetNumStoredMessages(); ++i) {
@@ -282,6 +300,10 @@ void check_lease_debug(ID3D12InfoQueue* info)
         auto* message = reinterpret_cast<D3D12_MESSAGE*>(storage.data());
         check(info->GetMessage(i, message, &bytes), "read D3D12 debug message");
         if (message->Severity <= D3D12_MESSAGE_SEVERITY_WARNING) {
+            // The slot 57 runtime fixture truncates a published CSO on purpose; the debug layer
+            // reports the resulting CreateMeshShader/CreatePixelShader size mismatch even though
+            // the runtime refuses the pair cleanly.
+            if (allow && std::strstr(message->pDescription, allow)) continue;
             std::fprintf(stderr, "%s\n", message->pDescription);
             check(E_FAIL, "D3D12 debug layer reported a warning or error");
         }

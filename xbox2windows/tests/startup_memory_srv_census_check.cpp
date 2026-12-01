@@ -97,7 +97,8 @@ int main()
         if (w == 4) check("ninth shape is not", !detailed);
     }
     auto report = lines(srv, true);
-    check("report has a summary and a line per kept shape", report.size() == 1 + MemorySrvCensus::max_shapes);
+    check("report has a summary, a line per kept shape and an overflow breakdown",
+          report.size() == 2 + MemorySrvCensus::max_shapes);
     check("summary", !report.empty() && report[0] ==
           "x2w-d3d12 memory SRV refusals (slot 70): total 138; null_destination 1, unreadable_resource 0, unreadable_view 0, "
           "null_address 1, unsupported_description 133, destination_outside_view_heaps 0, gpu_written_resource 0, "
@@ -107,14 +108,28 @@ int main()
     check("first shape line", report.size() > 1 && report[1] ==
           "x2w-d3d12 memory SRV refused shape 1: reason=unsupported_description dim=3 fmt=71 size=64x64x1 mips=7 layout=0x0 "
           "flags=0x0 calls=2");
+    constexpr char overflow_prefix[] = "x2w-d3d12 memory SRV refusals past the shape table (slot 70):";
+    check("first overflow breakdown", !report.empty() &&
+          report.back() == std::string(overflow_prefix) + " unsupported_description=5");
     check("unchanged periodic report is skipped", lines(srv, true).empty());
     srv.note("unsupported_description", &a);
     const auto changed = lines(srv, true);
-    check("periodic report lists only the shapes counted since", changed.size() == 2 && changed[1].find("shape 1:") != std::string::npos);
+    check("periodic report lists only the shapes counted since", changed.size() == 3 && changed[1].find("shape 1:") != std::string::npos);
     check("a forced report lists every shape", lines(srv, false).size() == report.size());
     check("forced report still prints", lines(srv, false).size() == report.size());
     srv.note("null_address", nullptr);
-    check("forced report does not hide the next change", lines(srv, false).size() == report.size() && lines(srv, true).size() == 1);
+    check("forced report does not hide the next change", lines(srv, false).size() == report.size() && lines(srv, true).size() == 2);
+    check("new shape after capacity is not detailed", !srv.note("buffer_unavailable", &c));
+    check("repeating an overflowed shape is not detailed", !srv.note("buffer_unavailable", &c));
+    check("shape-less refusal with a description is not detailed", !srv.note("null_address", &c));
+    const auto overflow = lines(srv, true);
+    check("overflow-only changes are reported by reason", overflow.size() == 2 &&
+          overflow[0].find("total 143;") != std::string::npos &&
+          overflow[0].find("null_address 3,") != std::string::npos &&
+          overflow[0].find("buffer_unavailable 3,") != std::string::npos &&
+          overflow[0].find("calls past the shape table 7)") != std::string::npos &&
+          overflow[1] == std::string(overflow_prefix) + " unsupported_description=5 buffer_unavailable=2");
+    check("unchanged overflow report is skipped", lines(srv, true).empty());
 
     TokenNullCensus tokens;
     check("first pipeline is detailed", tokens.note(0x1000000000000001ull));

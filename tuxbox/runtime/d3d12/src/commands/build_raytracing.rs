@@ -10,10 +10,13 @@ use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::System::{Diagnostics::Debug::ReadProcessMemory, Threading::GetCurrentProcess};
 use windows::core::{GUID, IUnknown, Result};
 
+mod console;
 pub(super) mod guest_addresses;
 mod meshlet_indices;
 mod packed_positions;
+mod packed_structure;
 pub(super) mod rehydrate;
+mod title_geometry;
 
 pub(crate) const LIST6: GUID = GUID::from_u128(0xc3827890_4024_474c_98cf_645b51dc4874);
 
@@ -209,9 +212,20 @@ unsafe fn translate(
     let mut device = None::<ID3D12Device5>;
     // SAFETY: `host` is a live command list; `GetDevice` only writes an interface to `device`.
     unsafe { host.GetDevice(&mut device)? };
+    let device = device.ok_or(E_NOTIMPL)?;
     // SAFETY: `desc.Inputs`' arrays are valid for `NumDescs` (`# Safety`) or point into `geometry`, alive for
     // this call, and `info` is a local.
-    unsafe { device.ok_or(E_NOTIMPL)?.GetRaytracingAccelerationStructurePrebuildInfo(&desc.Inputs, &mut info) };
+    unsafe { device.GetRaytracingAccelerationStructurePrebuildInfo(&desc.Inputs, &mut info) };
+    let mut reserve = 0;
+    if desc.Inputs.Type == D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL {
+        let mut larger = desc.Inputs;
+        larger.NumDescs = blas::reserved_instances(larger.NumDescs);
+        let mut sizes = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO::default();
+        // SAFETY: a top level's `InstanceDescs` is a GPU address, which the call does not read through, and
+        // `sizes` is a local.
+        unsafe { device.GetRaytracingAccelerationStructurePrebuildInfo(&larger, &mut sizes) };
+        reserve = sizes.ResultDataMaxSizeInBytes;
+    }
     // The destination can get new storage below. An update must not read that:
     // take the source's storage first.
     let source = match desc.SourceAccelerationStructureData {
@@ -228,7 +242,13 @@ unsafe fn translate(
     let mut dest_storage = None;
     // SAFETY: `owner` is the recording device (`# Safety`), as `build_destination` requires.
     let relocated = unsafe {
-        blas::build_destination(owner, desc.DestAccelerationStructureData, info.ResultDataMaxSizeInBytes, in_place)
+        blas::build_destination(
+            owner,
+            desc.DestAccelerationStructureData,
+            info.ResultDataMaxSizeInBytes,
+            reserve,
+            in_place,
+        )
     }?;
     if let Some((target, released)) = relocated {
         // SAFETY: the resource is live; the call only reads its description.
@@ -497,6 +517,14 @@ unsafe fn record_builds(
     if entries.is_null() {
         state.error = E_INVALIDARG;
         return;
+    }
+    // SAFETY: the title's array holds `count` entries for the call, and the
+    // list's parent is its controlling guest device.
+    unsafe {
+        let entries = core::slice::from_raw_parts(entries, count as usize);
+        // Bottom-level structures first: a scene of the same call names them.
+        console::built(list.parent.as_ref(), entries);
+        console::scenes(list.parent.as_ref(), entries);
     }
     // Build without any size report TuxBox cannot produce.
     let mut outputs: Vec<_> = outputs

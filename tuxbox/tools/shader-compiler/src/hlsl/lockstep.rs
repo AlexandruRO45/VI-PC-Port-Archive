@@ -12,14 +12,32 @@
 //!
 //! A program whose lane reads sit in a loop that lanes would leave at different
 //! times is translated a second time this way ([`retry`]). The loop is then one
-//! loop for the wave, so a read reaches its lane in every iteration.
+//! loop for the wave, so a read reaches its lane in every iteration. So is one
+//! whose permutes sit behind branches ([`translate_outputs`]).
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{COUNT_LANES, Emitter, Enc, Insn, Opnd, r, ray_resolve};
+use super::{
+    COUNT_LANES, Emitter, Enc, InputInterp, Insn, Opnd, ShaderExtract, Stage, Translated, r, ray_resolve,
+    translate_outputs_before_lockstep, translate_outputs_once,
+};
 
 thread_local!(static LANE_READS: Cell<bool> = const { Cell::new(false) });
+thread_local!(static WHOLE_WAVE_STEPS: Cell<bool> = const { Cell::new(false) });
+
+/// Whether a loop around a shared exchange may hold forward steps that every
+/// invocation takes together (see [`translate_outputs`]).
+pub(super) fn whole_wave_steps() -> bool {
+    WHOLE_WAVE_STEPS.with(Cell::get)
+}
+
+fn stepped(run: impl FnOnce() -> Result<Translated, String>) -> Result<Translated, String> {
+    WHOLE_WAVE_STEPS.with(|c| c.set(true));
+    let result = run();
+    WHOLE_WAVE_STEPS.with(|c| c.set(false));
+    result
+}
 
 /// Whether this translation keeps the wave together for its lane reads.
 pub(super) fn for_lane_reads() -> bool {
@@ -31,6 +49,111 @@ pub(super) fn retry<T>(run: impl FnOnce() -> T) -> T {
     let result = run();
     LANE_READS.with(|c| c.set(false));
     result
+}
+
+thread_local!(static LANE_SWEEP: Cell<bool> = const { Cell::new(false) });
+
+/// Whether this translation numbers its lanes as the host does (see [`translate_outputs`]).
+pub(super) fn lane_sweep() -> bool {
+    LANE_SWEEP.with(Cell::get)
+}
+
+/// The refusal of a lane read by number inside a loop, for a program read one
+/// invocation at a time.
+pub(super) const LANE_READ_IN_LOOP: &str = "compute swizzle inside a loop";
+
+/// The line that gives each invocation the host's lane number as its thread number.
+pub(super) const HOST_LANE_NUMBER: &str = "v0 = WaveGetLaneIndex(); v1 = gtid.y; v2 = gtid.z;";
+
+/// Keep the wave together for a program that walks its lanes: a scalar counter
+/// names a lane, the program reads that lane's registers and writes the lane
+/// back, and goes on to the next. Every branch is then the whole wave's, so all
+/// lanes make each pass together and a read finds what the pass before wrote.
+///
+/// A read by number names a host lane. The program's own number for a lane is
+/// its thread number, and nothing promises that the host puts thread N in lane
+/// N. So such a program takes the host's lane number as its thread number: one
+/// wave of 32 holds each number once, the group's 32 elements still get one
+/// thread each, and the lane the counter names is the lane the read reaches.
+/// That needs a group of 32 threads in a row, and a translation that takes its
+/// thread number from nowhere else.
+/// Whether a translation is one 32-lane wave whose only thread number is the
+/// host's lane number: it holds that line, asks for 32-lane waves, and names no
+/// other source of a thread or lane number.
+fn numbered_by_host_lane(hlsl: &str, wave: Option<u32>) -> bool {
+    let other = ["gtid.x", "tb_lane", "SV_DispatchThreadID", "SV_GroupIndex"];
+    wave == Some(32) && hlsl.contains(HOST_LANE_NUMBER) && !other.iter().any(|name| hlsl.contains(name))
+}
+
+fn sweep(run: impl FnOnce() -> Result<Translated, String>) -> Result<Translated, String> {
+    LANE_READS.with(|c| c.set(true));
+    LANE_SWEEP.with(|c| c.set(true));
+    let result = run();
+    LANE_SWEEP.with(|c| c.set(false));
+    LANE_READS.with(|c| c.set(false));
+    let translated = result?;
+    if !numbered_by_host_lane(&translated.hlsl, translated.required_wave_size) {
+        return Err("lane sweep: the thread number is not the host lane alone".into());
+    }
+    Ok(translated)
+}
+
+/// A permute whose lanes might not reach it together.
+pub(super) const PERMUTE_BEHIND_BRANCH: &str =
+    "backward permute with scalar branches needs verified convergent control flow";
+
+/// Whether a program with a permute has branches its lanes might take apart. Where every
+/// branch is the whole wave's, every lane reaches a permute that reads. One that sends stays
+/// refused: its lowering reads a lane inside a test of its own.
+pub(super) fn permutes_apart(insns: &[Insn]) -> bool {
+    let together = for_lane_reads() && insns.iter().all(|ins| ins.mnemonic != "ds_permute_b32");
+    !together && insns.iter().any(|ins| ins.enc == Enc::Sopp && Emitter::branch_cond(ins.op).is_some())
+}
+
+/// Translate, and keep the wave together where the program was refused for reading other
+/// lanes behind branches that every lane of the wave has to take together.
+pub(super) fn translate_outputs(
+    ex: &ShaderExtract,
+    feeds_ps: Option<&InputInterp>,
+    output_order: &[String],
+    stencil_target: Option<u32>,
+) -> Result<Translated, String> {
+    let first = translate_outputs_before_lockstep(ex, feeds_ps, output_order, stencil_target);
+    if ex.stage == Stage::Compute && stencil_target.is_none() && first.as_ref().is_err_and(|e| e == LANE_READ_IN_LOOP) {
+        // Native lane reads first, where the group is one console wave; the
+        // shared exchange with whole-wave steps in its loop only after them,
+        // so a program either route takes keeps the one it had.
+        let swept = if super::compute_group(ex) == [32, 1, 1] {
+            sweep(|| translate_outputs_once(ex, feeds_ps, output_order, stencil_target))
+        } else {
+            Err(LANE_READ_IN_LOOP.to_string())
+        };
+        return swept
+            .or_else(|e| {
+                if std::env::var_os("TB_DFDEBUG").is_some() {
+                    eprintln!("{e}");
+                }
+                stepped(|| translate_outputs_once(ex, feeds_ps, output_order, stencil_target))
+            })
+            .or_else(|e| {
+                if std::env::var_os("TB_DFDEBUG").is_some() {
+                    eprintln!("{e}");
+                }
+                first
+            });
+    }
+    if ex.stage != Stage::Compute
+        || stencil_target.is_some()
+        || !first.as_ref().is_err_and(|e| e == PERMUTE_BEHIND_BRANCH)
+    {
+        return first;
+    }
+    retry(|| translate_outputs_once(ex, feeds_ps, output_order, stencil_target)).or_else(|e| {
+        if std::env::var_os("TB_DFDEBUG").is_some() {
+            eprintln!("{e}");
+        }
+        first
+    })
 }
 
 /// Make every lane read of a 32-lane program a read by the whole wave. The
@@ -507,6 +630,12 @@ fn step(op: &Insn, state: &mut State, width: u16, ballot: &mut bool) -> Option<O
                         (name == "v_mbcnt_lo_u32_b32" && width == 1).then_some(())?;
                         *ballot = true;
                     }
+                    continue;
+                }
+                // A program asks whether another lane is active by masking the wave's
+                // mask with a bit of its own (`mask & (1 << lane)`).
+                if name == "v_and_b32" && position == 0 && class == Class::Mask && width == 1 {
+                    *ballot = true;
                     continue;
                 }
                 if selects && position == 2 { class.is_mask() } else { class.is_value() }.then_some(())?;

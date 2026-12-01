@@ -247,7 +247,7 @@ def check_binary(llvm_mc):
 
 def mutants(name, hlsl):
     """HLSL variants that must give another LOD: the branch write dropped, or the EXEC guard dropped."""
-    write = re.search(r'\n\s*if \(exec & 1\) v2 = U\((-0\.5|F\(0x3fc00000u\)) \+ F\(v2\)\);', hlsl)
+    write = re.search(r'\n\s*if \(exec & 1\) v2 = U\((-0\.5f?|F\(0x3fc00000u\)) \+ F\(v2\)\);', hlsl)
     if name.startswith('join'):
         return [('without the branch write', hlsl.replace(write.group(0), ''))]
     if name in ('cmpx', 'inside', 'kill'):

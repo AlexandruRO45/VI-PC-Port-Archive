@@ -166,6 +166,34 @@ class RunChecksParallelCliPositiveTests(unittest.TestCase):
             self.assertIn("a custom\n", env_out)
             self.assertIn("b base\n", env_out)
 
+    def test_manifest_argument_variants_have_distinct_labels(self):
+        with tempfile.TemporaryDirectory(prefix="check variants ") as tmp:
+            script = Path(tmp) / "same.py"
+            script.write_text(
+                "import sys\n"
+                "codes = {('green',): 0, ('red with space',): 1, ('skip',): 77}\n"
+                "sys.exit(codes.get(tuple(sys.argv[1:]), 2))\n",
+                encoding="utf-8",
+            )
+            listing = Path(tmp) / "variants.txt"
+            listing.write_text(
+                f'"{script}" green\n"{script}" "red with space"\n"{script}" skip\n',
+                encoding="utf-8",
+            )
+
+            proc = _run_subprocess("-j", "2", "--from-dir", tmp)
+            self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+            self.assertEqual(proc.stderr, "")
+            red_arg = '"red with space"' if os.name == "nt" else "'red with space'"
+            lines = proc.stdout.splitlines()
+            groups = [line.rsplit(", ", 1)[0] for line in lines if line.startswith("::group::")]
+            self.assertEqual(groups, [
+                f"::group::{script} green (ok",
+                f"::group::{script} {red_arg} (exit 1",
+                f"::group::{script} skip (exit 77",
+            ])
+            self.assertEqual(lines[-2:], [f"FAILED: {script} {red_arg}", f"SKIPPED: {script} skip"])
+
     def test_invalid_utf8_child_output_uses_replacement_without_crash(self):
         with tempfile.TemporaryDirectory() as tmp:
             script = Path(tmp) / "emit_bad_bytes.py"

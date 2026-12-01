@@ -582,6 +582,21 @@ def main():
         # Build the same byte range from a root address with stride one.
         unit_stride = [0xbe840300, 0x8805ff01, 0x10000, *built_load(control=0x11014fac)[2:]]
         check("built-root-unit-stride", cs, compute(words(*unit_stride, end), root_descriptor=True))
+        # s_bitset1_b32 s5, 16 (SOP1 0x1d) sets the same stride bit as the s_or_b32 above.
+        bitset_stride = [0xbe840300, 0xbe850301, 0xbe851d90, *built_load(control=0x11014fac)[2:]]
+        check("built-root-unit-stride-bitset1", cs, compute(words(*bitset_stride, end), root_descriptor=True))
+        bit15 = bitset_stride.copy()
+        bit15[2] = 0xbe851d8f  # s_bitset1_b32 s5, 15
+        check("built-root-unit-stride-bitset1-bit15", cs, compute(words(*bit15, end), root_descriptor=True),
+              "unbound numeric SGPR")
+        # s_or_b32 writes SCC; s_bitset1_b32 leaves the SCC of s_cmp_eq_u32 0, 1 for s_cselect_b32 s8, 1, 2.
+        def stride_scc(name, *set_bit):
+            check(name, cs, compute(words(0xbe840300, 0xbf068180, *set_bit, 0x85088281,
+                                          *built_load(control=0x11014fac)[2:], end), root_descriptor=True))
+            return subprocess.check_output([pathlib.Path(sdk)/"dxc.exe", "-dumpbin", folder/f"{name}.cso"], text=True)
+        scc_write = "store i32 1, i32* %r128"
+        assert scc_write in stride_scc("built-root-unit-stride-scc-or", 0x8805ff01, 0x10000)
+        assert scc_write not in stride_scc("built-root-unit-stride-scc-bitset1", 0xbe850301, 0xbe851d90)
         wrong_control = unit_stride.copy()
         wrong_control[-3] = 0x31016fac
         check("built-root-unit-stride-control", cs, compute(words(*wrong_control, end), root_descriptor=True),
@@ -617,6 +632,41 @@ def main():
         position_input = ((b"ISG1", signature(b"SV_Position", 1)),)
         check("pixel-loop", "gfx1013-container-ps",
               patched_pixel(len(loop), loop, input_address=1 << 8, input_signature=position_input))
+        loop_interp=[0xb0000002,0xb780ffff,0xbf078000,0xbf85fffd,0xc8100000,0xc8110001]
+        for name, prefix, expected in (
+            ("interp-after-loop",[],""),
+            ("clobbered-interp-after-loop",[0x7e000280],"uses an entry input operation after a branch"),
+        ):
+            code=prefix+loop_interp
+            check(name,"gfx1013-container-ps",patched_pixel(len(code),code,input_address=2,
+                  attributes=((6,0,1,0,0,0,0,2),),
+                  input_signature=((b"ISG1",signature_rows([(b"TEXCOORD",0,3,0,1)])),),
+                  export=(0xf800180f,0x04040404)),expected)
+        # EXECZ skips a read-only arm and its private scalar scratch. A
+        # pixel's prior value remains visible when that lane skipped the arm.
+        read_only = [0xbe84047e, 0x7d2a0083, 0xbf880002, 0xbe860381, 0x7e000206, 0xbefe0404]
+        for name, prefix in (("pixel-readonly-execz", []), ("pixel-loop-readonly-execz", loop)):
+            code = prefix + read_only
+            check(name, "gfx1013-container-ps",
+                  patched_pixel(len(code), code, input_address=1<<8, input_signature=position_input))
+            ir = subprocess.check_output([pathlib.Path(sdk)/"dxc.exe", "-dumpbin", folder/f"{name}.cso"], text=True)
+            assert "br i1" in ir and "phi i32" in ir and "@dx.op.wave" not in ir, ir
+        escaping = read_only + [0x7e000206]
+        check("pixel-readonly-execz-escaping-scalar", "gfx1013-container-ps",
+              patched_pixel(len(escaping), escaping, input_address=1<<8, input_signature=position_input),
+              "unbound numeric SGPR")
+        clobbered = read_only.copy()
+        clobbered[3] = 0xbe840381
+        check("pixel-readonly-execz-overwrites-save", "gfx1013-container-ps",
+              patched_pixel(len(clobbered), clobbered, input_address=1<<8, input_signature=position_input),
+              "branch on a wave mask")
+        helpers = [0xbe84047e, 0xbefe0a7e,       # Save coverage, expand EXEC to whole quads.
+                   0x8a82047e,                  # s[2:3] = EXEC & ~saved coverage.
+                   0xd5010000, 0x0009e480]      # v0 = helper ? 1.0 : 0.
+        check("pixel-helper-mask", "gfx1013-container-ps", patched_pixel(len(helpers), helpers))
+        ir = subprocess.check_output([pathlib.Path(sdk)/"dxc.exe", "-dumpbin",
+                                      folder/"pixel-helper-mask.cso"], text=True)
+        assert "@dx.op.isHelperLane.i1" in ir, ir
         uninitialized = loop.copy()
         uninitialized[1] = 0xbf800000
         check("pixel-loop-undefined", "gfx1013-container-ps",
@@ -825,6 +875,95 @@ def main():
         waterfall_root.write_text('#define RS "RootFlags(CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED)"\n')
         subprocess.run([pathlib.Path(sdk)/"dxc.exe","-T","rootsig_1_1","-E","RS",waterfall_root,
                         "-Fo",folder/"waterfall.root"],check=True)
+        slot_map_root=folder/"slot-map-root.hlsl"
+        slot_map_root.write_text(
+            '#define RS "RootFlags(CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED | SAMPLER_HEAP_DIRECTLY_INDEXED)"\n')
+        subprocess.run([pathlib.Path(sdk)/"dxc.exe","-T","rootsig_1_1","-E","RS",slot_map_root,
+                        "-Fo",folder/"slot-map.root"],check=True)
+        quad_vote = [0xbe84047e, 0xbefe0a7e, 0x8a82047e,  # Exact entry and whole-quad helper bits.
+                     0xd5010000, 0x00090280,                # v0 = helper ? 1 : 0.
+                     0x7e0202fa, 0xff0cb100,                # v1 = swap_x(v0).
+                     0x4a040300,                            # v2 = v0 + v1.
+                     0x7e0602fa, 0xff0c4e02,                # v3 = swap_y(v2).
+                     0x4c080680, 0x7d8a0902,                # v4 = -v3; VCC = v2 != v4.
+                     0xbf870002, 0x7e0002f2, 0xbf820001, 0x7e0002f4,
+                     0x87fe047e]                            # End WQM before the color export.
+        wrong_shuffle = quad_vote.copy()
+        wrong_shuffle[9] = 0xff0ce402  # No vertical exchange.
+        for name, profile, code, expected in (
+            ("quad-vote-strict", "gfx1013-mesh86-ps", quad_vote, "condition depends on a varying input"),
+            ("quad-vote-opt-in", "gfx1013-mesh86-ps-quad", quad_vote, ""),
+            ("quad-vote-wrong-shuffle", "gfx1013-mesh86-ps-quad", wrong_shuffle, "condition depends on a varying input"),
+        ):
+            (folder/f"{name}.root").write_bytes((folder/"slot-map.root").read_bytes())
+            report = check(name+".ps86", profile, patched_pixel(len(code),code), expected)
+            if not expected:
+                assert "guest_wave_vote=approximated" in report, report
+                ir = subprocess.check_output([pathlib.Path(sdk)/"dxc.exe", "-dumpbin", folder/f"{name}.cso"], text=True)
+                assert "@dx.op.quadOp.i32" in ir and "br i1" in ir and "@dx.op.waveAnyTrue" not in ir, ir
+        coverage_filter = [0xbe84047e, 0xbefe0a7e, 0x7e020280,  # Save coverage; v1 = zero.
+                           0xbe8a047e, 0x7c280300,            # Save expanded EXEC; CMPX v0 > v1.
+                           0x8a847e04, 0xbf840006,            # Filter original coverage; branch if empty.
+                           0xbe8c0a04, 0x87fe0c0a,            # Restore quads containing surviving pixels.
+                           0x87fe047e]                        # Use survivor mask for color exports.
+        (folder/"pixel-filter.root").write_bytes((folder/"slot-map.root").read_bytes())
+        check("pixel-filter.ps86", "gfx1013-mesh86-ps-quad",
+              patched_pixel(len(coverage_filter),coverage_filter,input_address=1<<8,input_signature=position_input,
+                            tail=(0x87fe047e,0xbefe0404,0xf8001890,0,end)))
+        filtered_ir = subprocess.check_output([pathlib.Path(sdk)/"dxc.exe", "-dumpbin", folder/"pixel-filter.cso"], text=True)
+        assert "@dx.op.discard" in filtered_ir and "@dx.op.isHelperLane.i1" in filtered_ir, filtered_ir
+        wrong_quad = coverage_filter.copy()
+        wrong_quad[8] = 0x87fe0c0e
+        (folder/"pixel-filter-wrong-quad.root").write_bytes((folder/"slot-map.root").read_bytes())
+        check("pixel-filter-wrong-quad.ps86", "gfx1013-mesh86-ps-quad",
+              patched_pixel(len(wrong_quad),wrong_quad,input_address=1<<8,input_signature=position_input,
+                            tail=(0x87fe047e,0xbefe0404,0xf8001890,0,end)),
+              "native compute +0x10: graphics wave or control-flow instruction")
+        descriptor_root=folder/"descriptor-root.hlsl"
+        descriptor_root.write_text('#define RS "DescriptorTable(SRV(t0))"\n')
+        subprocess.run([pathlib.Path(sdk)/"dxc.exe","-T","rootsig_1_1","-E","RS",descriptor_root,
+                        "-Fo",folder/"descriptor-word.root"],check=True)
+        for name, word, expected in (("descriptor-word",1,""),("descriptor-base",0,"unbound numeric SGPR")):
+            (folder/f"{name}.root").write_bytes((folder/"descriptor-word.root").read_bytes())
+            code=[0xbe890380,0xf40c0004,0xfa000000,0x90149e00|word,0x7e000214]
+            check(name+".ps86","gfx1013-mesh86-ps",patched_pixel(len(code),code,
+                  root_inputs=((3,0,1,0,8),)),expected)
+            if not expected:
+                ir=subprocess.check_output([pathlib.Path(sdk)/"dxc.exe","-dumpbin",folder/f"{name}.cso"],text=True)
+                assert "t0,space2" in ir and "lshr i32" in ir, ir
+        packed_ps=[0xba800881,3,                  # Write MODE[3:2] = RTZ.
+                   0xd7420002,0x00020080,         # P1 v2, I, attr0.z.
+                   0xd75a0003,0x040a0280,         # P2 low v3, J, attr0.z, v2.
+                   0x7e001703]                    # Widen the defined low half of v3.
+        packed_inputs=((b"ISG1",signature_rows([(b"TEXCOORD",0,6,1,7),(b"COLOR",0,6,2,15)])),)
+        for name, code, expected in (
+            ("packed-rtz",packed_ps,""),
+            ("packed-bad-pair",packed_ps[:5]+[packed_ps[5] | 0x100]+packed_ps[6:],
+             "unmatched packed FP16 interpolation pair"),
+            ("packed-full-read",packed_ps[:-1]+[0x7e000303],"register read includes undefined bits"),
+        ):
+            (folder/f"{name}.root").write_bytes((folder/"slot-map.root").read_bytes())
+            check(name+".ps86","gfx1013-mesh86-ps",patched_pixel(len(code),code,input_address=2,
+                  attributes=((6,1,3,0,0,2,0,0x1a),),input_signature=packed_inputs),expected)
+            if not expected:
+                ir=subprocess.check_output([pathlib.Path(sdk)/"dxc.exe","-dumpbin",folder/f"{name}.cso"],text=True)
+                assert "COLOR" in ir and "fcmp ogt" in ir and "legacyF32ToF16" in ir, ir
+        for name, sampler_offset, expected in (
+            ("slot-map",16,""),
+            ("slot-map-unaligned-sampler",20,"fixed sampler heap slot is outside the binding range"),
+        ):
+            (folder/f"{name}.root").write_bytes((folder/"slot-map.root").read_bytes())
+            code = [0xbe890380,0xbe8b0380,                 # s9/s11 = 0, table address high words
+                    0xf40c0004,0xfa000000,                 # resource heap slot 0 -> s0..s7
+                    0xf4080305,0xfa000000|sampler_offset,  # sampler heap -> s12..s15
+                    0x7e0002f0,0x7e0202f0,               # v0/v1 = .5
+                    0xf09c0108,0x00600000]                # Texture2D sample_lz into v0
+            check(name+".ps86","gfx1013-mesh86-ps",
+                  patched_pixel(len(code),code,root_inputs=((5,0,1,0,8),(6,0,1,0,10))),expected)
+            if not expected:
+                ir=subprocess.check_output([pathlib.Path(sdk)/"dxc.exe","-dumpbin",folder/f"{name}.cso"],text=True)
+                for instruction in ('t1,space1','s0,space1','getDimensions','createHandleFromHeap','sampleLevel'):
+                    assert instruction in ir, ir
         (folder/"waterfall.pslayout").write_text("meshps1 256 256 64 guest_root\n")
         def waterfall_pixel(byte_key=False, modifier=None, *, sample_x=None):
             key = 0x7e2e0300 if modifier == "unbounded" else 0x362e0081
@@ -1001,6 +1140,21 @@ def main():
         for stride, expected in [(16, ""), (4, "outside a verified"), (0, "outside a verified")]:
             check(f"indexed-pixel-record-{stride}", "gfx1013-container-ps",
                   patched_pixel(len(indexed), indexed, table=True, uses=[(0x300, 0, 0, stride, 4)]), expected)
+        # IDXEN and OFFEN: v0 = record 1, v1 = byte 8 inside it, immediate offset 4 (word 0 bits 12 and 13).
+        indexed_offset = [*descriptor, 0x7e000281, 0x7e020288, 0xe0303004, 0x80020000]
+        def indexed_offset_ir(name, stride, expected=""):
+            check(name, "gfx1013-container-ps", patched_pixel(len(indexed_offset), indexed_offset, table=True,
+                                                              uses=[(0x300, 0, 0, stride, 4)]), expected)
+            if not expected:
+                return subprocess.check_output([pathlib.Path(sdk)/"dxc.exe", "-dumpbin", folder/f"{name}.cso"],
+                                               text=True)
+        ir = indexed_offset_ir("indexed-offset-pixel-record-16", 16)
+        # The VGPR offset is dword-aligned, must end inside the 16-byte record (16 - 4 - 4 = 8), and is added.
+        within = re.search(r"(%\w+) = and i32 [%\w]+, -4\b", ir)
+        assert within and re.search(rf"icmp ule i32 {within[1]}, 8\b", ir), ir
+        assert re.search(rf"add i32 %\w+, {within[1]}\b", ir), ir
+        for stride in (4, 0):
+            indexed_offset_ir(f"indexed-offset-pixel-record-{stride}", stride, "outside a verified")
         raw_immediate = [*descriptor, 0xe0300134, 0x80020000]
         check("raw-pixel-immediate-offset", "gfx1013-container-ps",
               patched_pixel(len(raw_immediate), raw_immediate, table=True))
@@ -1069,6 +1223,47 @@ def main():
         check("cube-array-compare", "gfx1013-container-ps", patched_pixel(len(cube_cmp), cube_cmp, True))
         code = comparison_program(sampler=0x1012)  # point without coordinate truncation
         check("comparison-invalid", cs, compute(words(*code, end), table=True), "unsupported comparison sampler fields")
+        # CLAMP_BORDER (6) on U or V is accepted (the run is in startup_compute_dispatch_native_check.py);
+        # MIRROR_ONCE_BORDER (7) and a REGISTER border colour (word 3 type 3) are refused.
+        for label, sampler in (("comparison-border-u", 0x08001016), ("comparison-border-v", 0x08001032),
+                               ("comparison-border-uv", 0x08001036)):
+            check(label, cs, compute(words(*comparison_program(sampler=sampler), end), table=True))
+        code = comparison_program(sampler=0x0800103a)  # V = 7
+        check("comparison-mirror-once-border", cs, compute(words(*code, end), table=True),
+              "unsupported comparison sampler fields")
+        code = comparison_program(sampler=0x08001016)
+        code[code.index(0xbe870380)] = 0xbe8703ff  # s_mov_b32 s7, 0xc0000000 (BORDER_COLOR_TYPE 3)
+        code.insert(code.index(0xbe8703ff) + 1, 0xc0000000)
+        check("comparison-border-register", cs, compute(words(*code, end), table=True),
+              "comparison sampler border colour from the border colour register")
+        code[code.index(0xc0000000)] = 0x80000000  # OPAQUE_WHITE compiles
+        check("comparison-border-white", cs, compute(words(*code, end), table=True))
+        # The border model covers the level-zero sample only: gather4_c_lz (79) and the implicit-LOD image_sample_c
+        # (40, pixel stage) with a BORDER axis are refused; with CLAMP_LAST_TEXEL both compile (above and in
+        # native_gather_compare_check.py).
+        reason = "comparison gather or implicit-LOD sample with a CLAMP_BORDER axis"
+        code = comparison_program(79, sampler=0x08001016)
+        check("comparison-border-gather", cs, compute(words(*code, end), table=True), reason)
+        code = comparison_program(40, sampler=0x08001016)
+        check("comparison-border-implicit", "gfx1013-container-ps", patched_pixel(len(code), code, True), reason)
+
+        def with_word3(code, word3):  # s_mov_b32 s7, <literal> in place of s_mov_b32 s7, 0
+            at = code.index(0xbe870380)
+            return [*code[:at], 0xbe8703ff, word3, *code[at + 1:]]
+        # A V-only border reaches the same refusals, and word 3 bits 29:12 stay refused with a BORDER axis.
+        check("comparison-border-v-register", cs,
+              compute(words(*with_word3(comparison_program(sampler=0x08001032), 0xc0000000), end), table=True),
+              "comparison sampler border colour from the border colour register")
+        check("comparison-border-v-gather", cs, compute(words(*comparison_program(79, sampler=0x08001032), end),
+                                                         table=True), reason)
+        check("comparison-border-word3-bits", cs,
+              compute(words(*with_word3(comparison_program(sampler=0x08001016), 0x80001000), end), table=True),
+              "unsupported comparison sampler fields")
+        # CLAMP_Z is not read for a 2D view: Z = 7 compiles. Wrap (0) and mirror (1) on U stay refused.
+        check("comparison-clamp-z7", cs, compute(words(*comparison_program(sampler=0x080011d2), end), table=True))
+        for label, sampler in (("comparison-wrap-u", 0x08001010), ("comparison-mirror-u", 0x08001011)):
+            check(label, cs, compute(words(*comparison_program(sampler=sampler), end), table=True),
+                  "unsupported comparison sampler fields")
         for op in (32, 39):
             code = [*image_setup, 0xf0000508 | op << 18, 0x40220002]
             check(f"packed-{op}", "gfx1013-container-ps", patched_pixel(len(code), code, True))

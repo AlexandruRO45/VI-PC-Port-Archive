@@ -478,7 +478,8 @@ def refusal_cases():
         (sdwa_instruction(profile("v_floor_f16", 0x5B, True, 0, src0=DWORD | 0x80, dst=WORD_0), reg0=255),
          "literal is unavailable in SDWA"),
         (sdwa_instruction(profile("v_fmac_f32", 0x2B, False, 0, 0)), SDWA_REFUSAL),
-        (sdwa_instruction(profile("v_sin_f16", 0x60, True, 0)), SDWA_REFUSAL),
+        # v_sin_f16/v_cos_f16 are admitted by the SDWA path since #3300; the
+        # separate native_sin_cos_f16 suite pins their positive forms.
     )
 
 

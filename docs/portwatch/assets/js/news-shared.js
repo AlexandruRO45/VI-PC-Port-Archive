@@ -25,3 +25,50 @@ export const COVER_ICON = {
 };
 
 export const coverHtml = (cat) => `<div class="cover cover-${esc(cat)}">${COVER_ICON[cat] || COVER_ICON.Leak}</div>`;
+
+// A wave of DMCA notices drawn instead of listed (takedown articles): figure tiles on top, then one row per
+// notice with a bar sized by how many repositories GitHub applied it to, each row linking the notice itself.
+// n.notices = { highlight: 'VIctory family', other: 'Other projects', items: [{ repo: 'owner/name',
+//   repos: 2700, approx: true (GitHub rounds it, "2.7k"), url, at: ISO time GitHub blocked it,
+//   hi: true (in the highlighted group), board: ['Names on our board'], extra: 37 (more repos listed), note }] }.
+// Returns '' when the article has none, so callers can always drop it in after the lede.
+const httpsUrl = (u) => (/^https:\/\/[^\s"'<>]+$/.test(u || '') ? u : null);
+const kCount = (v) => (v >= 1000 ? `${(Math.round(v / 100) / 10).toString()}k` : String(v));
+const utcHm = (iso) => (Number.isFinite(Date.parse(iso || '')) ? `${iso.slice(11, 16)} UTC` : '');
+const BOARD_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M6 2h4v12H6zM1 7h4v7H1zm10 2h4v5h-4z"/></svg>';
+export function noticesHtml(n) {
+  const w = n?.notices;
+  const items = (w?.items || []).filter((x) => x && /^[\w.-]+\/[\w.-]+$/.test(x.repo || '') && Number(x.repos) > 0);
+  if (!items.length) return '';
+  const max = Math.max(...items.map((x) => +x.repos));
+  const approx = items.some((x) => x.approx);
+  const total = items.reduce((s, x) => s + +x.repos, 0);
+  const hiItems = items.filter((x) => x.hi);
+  const hiTotal = hiItems.reduce((s, x) => s + +x.repos, 0);
+  const board = [...new Set(items.flatMap((x) => x.board || []))];
+  const roundTip = approx ? ' GitHub rounds its biggest counts (for example 3.4k), so the total is approximate.' : '';
+  const tile = (num, label, tip, cls = '') => `<div class="dw-tile ${cls}" title="${esc(tip)}"><b>${esc(num)}</b><span>${esc(label)}</span></div>`;
+  const tiles = [
+    tile(items.length, items.length === 1 ? 'notice' : 'notices', 'DMCA notices in this wave, each one a row below.'),
+    tile(`${approx ? '≈' : ''}${kCount(total)}`, 'repos disabled', `Repositories GitHub applied the notices to, forks included.${roundTip}`),
+    hiItems.length && w.highlight ? tile(`${approx ? '≈' : ''}${kCount(hiTotal)}`, w.highlight, `Of those, the repositories in the ${w.highlight} rows.${roundTip}`, 'is-hi') : '',
+    board.length ? tile(board.length, 'on our board', `Builds we track that went down: ${board.join(', ')}.`, 'is-board') : '',
+  ].join('');
+  const rows = items.map((x) => {
+    const [owner, name] = x.repo.split('/');
+    const url = httpsUrl(x.url);
+    const count = x.approx ? kCount(+x.repos) : String(+x.repos);
+    const tip = `${url ? 'Open the notice. ' : ''}${x.at ? `GitHub blocked ${x.repo} at ${utcHm(x.at)}. ` : ''}It covers ${count} ${+x.repos === 1 ? 'repository' : 'repositories'}${x.approx ? ' (as GitHub rounds it)' : ''}${x.extra ? `, plus ${x.extra} more listed by name` : ''}.`;
+    const inner = `<span class="dw-name"><span class="dw-owner">${esc(owner)}/</span>${esc(name)}</span><span class="dw-bar" aria-hidden="true"><i style="width:${Math.max(0.6, (100 * x.repos) / max).toFixed(1)}%"></i></span><span class="dw-n">${esc(count)}</span>`;
+    const tags = [
+      ...(x.board || []).map((b) => `<span class="dw-tag is-board" title="${esc(`${b} is a build on our board.`)}">${BOARD_ICON}${esc(b)}</span>`),
+      x.extra ? `<span class="dw-tag" title="${esc(`The notice also names ${x.extra} repositories outside this fork network.`)}">+${esc(x.extra)} listed</span>` : '',
+      x.note ? `<span class="dw-tag is-note">${esc(x.note)}</span>` : '',
+    ].join('');
+    return `<li class="dw-row${x.hi ? ' is-hi' : ''}">${url ? `<a class="dw-main" href="${esc(url)}" target="_blank" rel="noopener" title="${esc(tip)}">${inner}</a>` : `<span class="dw-main" title="${esc(tip)}">${inner}</span>`}${tags ? `<span class="dw-tags">${tags}</span>` : ''}</li>`;
+  }).join('');
+  const legend = hiItems.length && w.highlight
+    ? `<div class="dw-legend"><span class="dw-key is-hi">${esc(w.highlight)}</span><span class="dw-key">${esc(w.other || 'Other projects')}</span>${board.length ? `<span class="dw-key is-board">${BOARD_ICON}On our board</span>` : ''}</div>`
+    : '';
+  return `<figure class="dmca-wave"><div class="dw-tiles">${tiles}</div>${legend}<ol class="dw-rows">${rows}</ol><figcaption>One bar per notice, sized by the repositories GitHub disabled. Tap a row to read the notice.</figcaption></figure>`;
+}

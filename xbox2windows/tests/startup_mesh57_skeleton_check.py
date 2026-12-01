@@ -28,7 +28,10 @@ early-exit null export (entered by s_cbranch_execz, and in the demote form by s_
 and compares both with the CPU rasteriser without the killed triangles; the same mesh with the pixel stage that
 does not kill must differ at exactly the killed pixels.
 The exchange mode uses the runtime-published request and the same pixel comparison.
+`execz` runs the refusal attribution controls alone.
 """
+from contextlib import redirect_stdout
+from io import StringIO
 import os
 from pathlib import Path
 import re
@@ -41,6 +44,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / 'tools'))
 sys.path.insert(0, str(HERE.parent / 'tools' / 'startup'))
 import gfx2hlsl as G  # noqa: E402
+from refusal_census import refusal_class  # noqa: E402
 
 MESH = (
     'bfa00003 befe0481 be84047e 8706ff03 0f000000 bf850007 2c0a0a87 7e0c0280 d8340008 00000506'
@@ -55,6 +59,23 @@ MESH = (
 PIXEL_ASM = ('v_interp_mov_f32 v0, p0, attr0.x\nv_interp_mov_f32 v1, p0, attr0.y\nv_interp_mov_f32 v2, p0, attr0.z\n'
              'v_interp_mov_f32 v3, p0, attr0.w\nexp mrt0 v0, v1, v2, v3 done vm\ns_endpgm\n')
 PIXEL = 'c8020002 c8060102 c80a0202 c80e0302 f800180f 03020100 bf810000'.split()
+# The same body with two table descriptors: positions and indices come from descriptor 0,
+# colours from descriptor 1 at byte offset 32. A runtime that aliases both reads to the first
+# record renders the first buffer's colour words instead.
+MESH_TWO_BUFFERS = (
+    'bfa00003 befe0481 be84047e 8706ff03 0f000000 bf850007 2c0a0a87 7e0c0280 d8340008 00000506'
+    ' bfa3ffe3 bf8a0000 bf820004 bf8a0000 7e0c0280 d8d80008 05000006 befe04c1 9386ff03 00040018'
+    ' 8f078606 d7650000 00000ec1 d7660000 000200c1 bf8cc07f 7e180505 f4080405 fa000000 f4080505'
+    ' fa000020 be8d0308 be8e0309 bf8a0000 bf008006 bf840010 befe0404 bf880007 7e02020d 7e040280'
+    ' 7e06020e d8340000 00000102 d8340004 00000302 befe04c1 bfa3ffe3 bf8a0000 8f048c0d 887c0e04'
+    ' bf900009 bf82000d bf8a0000 befe0404 bf880009 7e040280 d8d80000 01000002 d8d80004 03000002'
+    ' bf8cc17f 7e1a0501 bf8cc07f 7e1c0503 befe04c1 7d28000e 3608008f 34080884 e0381000 80041004'
+    ' e03810c0 80051404 bf8c3f70 f80008cf 13121110 f800020f 17161514 befe04c1 7d28000d 3608008f'
+    ' 34080882 e0301180 80041804 bf8c3f70 f8000941 00000018 bf810000').split()
+# Defining v3 before the exchange makes the native R1 proof fail, while the publisher's
+# mesh_skeleton still accepts the shape. This is the fallback case the runtime must handle.
+MESH_R1 = MESH[:1] + ['befe04c1', '7e0a0280'] + MESH[1:]
+MESH_TWO_BUFFERS_R1 = MESH_TWO_BUFFERS[:1] + ['befe04c1', '7e0a0280'] + MESH_TWO_BUFFERS[1:]
 # A depth-only pixel stage: no colour output, only the null-target export (done, vm, no channel). Lanes whose flat
 # attribute 0 red is not above 0.5 leave EXEC, so the vm export kills them and they write no depth.
 DEPTH_PIXEL_ASM = ('v_interp_mov_f32 v0, p0, attr0.x\nv_cmpx_lt_f32_e32 0.5, v0\n'
@@ -344,6 +365,61 @@ def expect(what, got, want):
         print('FAIL %s: got %r, want %r' % (what, got, want))
 
 
+def expect_execz_prefix(what, result):
+    prefix = 'unsupported: ' + WAVE_LOAD_REFUSAL
+    expect(what, result[:len(prefix)], prefix)
+
+
+def execz_diagnostics():
+    os.environ['X2W_FXC'] = ''
+
+    def execz_reason(stage, branch_at, target, failure):
+        return ('%s (proof stage %s, branch offset 0x%x, target offset 0x%x, instruction offset 0x%x)'
+                % (WAVE_LOAD_REFUSAL, stage, 4 * branch_at, 4 * target, 4 * failure))
+
+    branch_at = MESH.index('be8d0308') + len(WAVE_LOAD_PREFIX.split())
+    compare_at = branch_at - 2
+    load_at = branch_at + 1
+    restore_at = load_at + len(WAVE_LOAD_BODY.split())
+    cases = (
+        # The buffer store is the first instruction the wave block cannot replay.
+        ('region effects', wave_load_mesh(body=WAVE_LOAD_BODY + ' f4600a08 520001e0'), restore_at + 2, restore_at),
+        ('reaching EXEC or thread-index', wave_load_mesh(WAVE_LOAD_PREFIX.replace('befe04c1', 'befe0404')),
+         restore_at, compare_at - 1),
+        ('reaching EXEC or thread-index', wave_load_mesh(WAVE_LOAD_PREFIX.replace('7da8002a', '7da80e2a')),
+         restore_at, compare_at),
+        # Replace the reaching assignments to s42 and s41 with s_nop 0, leaving the uses in place.
+        ('uniform bound', wave_load_mesh(WAVE_LOAD_PREFIX.replace('beaa0386', 'bf800000')), restore_at, compare_at),
+        ('load offset', wave_load_mesh(WAVE_LOAD_PREFIX.replace('8f298806', 'bf800000')), restore_at, load_at),
+        ('live scalar incoming value', wave_load_mesh(body=WAVE_LOAD_BODY + ' beab0386', exports='7e280228 7e2a022b'),
+         restore_at + 1, branch_at),
+    )
+    checks = [(mesh, execz_reason(stage, branch_at, target, failure)) for stage, mesh, target, failure in cases]
+    # A scalar load after the count exchange reaches the per-lane skipped-region check.
+    post_count_load = vertex_red(SHIFT_WORDS.replace('8f2881ff 1fc00000', 'f4000a00 fa000000'))
+    post_count_branch = POST_COUNT + SHIFT_WORDS.split().index('bf880002')
+    checks.append((post_count_load, execz_reason('region effects', post_count_branch, post_count_branch + 3,
+                                               post_count_branch + 1)))
+    # Reuse the group-index instruction after the count exchange, where no EXECZ branch guards it.
+    checks.append((mutate('bf8c3f70', '7e180505'),
+                   'slot 57 mesh: v_readfirstlane_b32 outside the group-index read is not covered '
+                   '(proof stage group-index read, instruction offset 0x%x)' % (4 * MESH.index('bf8c3f70'))))
+    for mesh, reason in checks:
+        with tempfile.TemporaryDirectory() as tmp:
+            key, result = request(tmp, mesh)
+            want = 'unsupported: ' + reason
+            expect('request result for ' + reason, result, want)
+            published = (Path(tmp) / ('%016x.fail' % key)).read_text()
+            expect('published refusal for ' + reason, published, reason + '\n')
+            stable = reason.partition(' (proof stage ')[0]
+            for shareable in (False, True):
+                expect('census class for ' + reason, refusal_class(published.rstrip('\n'), shareable),
+                       refusal_class(stable, shareable))
+            with redirect_stdout(StringIO()) as watcher:
+                G.translate_pending(tmp, jobs=1)
+            expect('watcher output for ' + reason, watcher.getvalue(), '%016x: %s\n' % (key, want))
+
+
 REFUSALS = (
     ('formatted load with descriptor word 3 overwritten', REWRITTEN_FORMAT,
      'formatted buffer load through a descriptor whose words were rewritten'),
@@ -460,16 +536,16 @@ REFUSALS = (
     ('a position export after joining different EXEC masks', joined_vertex_masks(),
      'slot 57 mesh: export pos0 is not under exec = -1 narrowed by its output count > thread index'),
     ('EXEC-zero skips a scalar memory load', vertex_red(SHIFT_WORDS.replace('8f2881ff 1fc00000', 'f4000a00 fa000000')),
-     'slot 57 mesh: s_cbranch_execz skips code with effects outside active lanes'),
+     WAVE_LOAD_REFUSAL),
     ('a shift with a mask from an unproven thread register',
      vertex_red(SHIFT_WORDS.replace('7d880086', '7e100300 7d881086')),  # v_mov v8,v0; compare against v8
      'slot 57 mesh: scalar shift needs a proven wave EXEC predicate'),
     ('a path enters the scalar shift without the compare or saveexec',
      vertex_red(SHIFT_WORDS.replace('7d880086', 'bf008080 bf850003 7d880086')),
-     'slot 57 mesh: s_cbranch_execz skips code with effects outside active lanes'),
+     WAVE_LOAD_REFUSAL),
     ('a shift without an immediate full EXEC restore',
      vertex_red(SHIFT_WORDS.replace('befe04c1', 'bf800000 befe04c1')),  # branch to s_nop before the restore
-     'slot 57 mesh: s_cbranch_execz skips code with effects outside active lanes'),
+     WAVE_LOAD_REFUSAL),
     # s_cmp_eq_i32 0, 0; s_cbranch_scc1 .end (over the two-dword primitive export).
     ('a uniform branch that skips the primitive export',
      MESH[:PRIMITIVE_EXPORT] + ['bf008080', 'bf850002'] + MESH[PRIMITIVE_EXPORT:],
@@ -477,7 +553,7 @@ REFUSALS = (
     # .empty: s_mov_b32 s40, 1 replaces the s_nop between the EXEC-zero target and .else.
     ('a branch in an EXEC-zero range that jumps past a scalar write at the target',
      mutate('bf800000', 'bea80381', mesh=masked_vertex_red()),
-     'slot 57 mesh: s_cbranch_execz skips code with effects outside active lanes'),
+     WAVE_LOAD_REFUSAL),
     ('a position export under the primitive count', mutate('7d28000e', '7d28000d'),
      'slot 57 mesh: export pos0 is not under exec = -1 narrowed by its output count > thread index'),
     # v_mov_b32 v7, v1: v1 holds the stored count in wave 0 and the read one elsewhere.
@@ -550,7 +626,12 @@ def depth_only_controls():
     # The mesh shapes the paired path refuses stay refused, with the same message, next to a depth-only pixel stage.
     for what, mesh, reason in REFUSALS:
         with tempfile.TemporaryDirectory() as tmp:
-            expect(what + ' (depth-only pair)', request(tmp, mesh, DEPTH_PIXEL)[1], 'unsupported: ' + reason)
+            what += ' (depth-only pair)'
+            _, result = request(tmp, mesh, DEPTH_PIXEL)
+            if reason == WAVE_LOAD_REFUSAL:
+                expect_execz_prefix(what, result)
+            else:
+                expect(what, result, 'unsupported: ' + reason)
 
 
 def controls():
@@ -606,10 +687,9 @@ def controls():
             expect(what + ' translates', request(tmp, mesh)[1], 'ok')
         # v_mov_b32 v8, s50 after the full EXEC restore reads the scalar the skipped arm wrote.
         live = masked_vertex_red(MASKED_DEAD_SCALAR.replace('befe04c1', 'befe04c1 7e100232'))
-        expect('scalar write in a skipped block read after the join', request(tmp, live)[1],
-               'unsupported: ' + WAVE_LOAD_REFUSAL)
+        expect_execz_prefix('scalar write in a skipped block read after the join', request(tmp, live)[1])
         for what, mesh in WAVE_LOAD_REFUSALS + WAVE_BLOCK_REFUSALS:
-            expect(what, request(tmp, mesh)[1], 'unsupported: ' + WAVE_LOAD_REFUSAL)
+            expect_execz_prefix(what, request(tmp, mesh)[1])
         for what, mesh in WAVE_LOAD_ACCEPTED:
             expect(what + ' translates', request(tmp, mesh)[1], 'ok')
         for what, mesh, reason in WAVE_LOAD_OTHER_REFUSALS:
@@ -629,9 +709,9 @@ def controls():
 
         uniform_source = G.Stage.uniform_source
         with patch.object(G.Stage, 'uniform_source', lambda stage, token: token != 's42' and uniform_source(stage, token)):
-            expect('non-uniform wave load bound', request(tmp, WAVE_LOAD_MESH)[1], 'unsupported: ' + WAVE_LOAD_REFUSAL)
+            expect_execz_prefix('non-uniform wave load bound', request(tmp, WAVE_LOAD_MESH)[1])
         with patch.object(G.Stage, 'uniform_source', lambda stage, token: token != 's41' and uniform_source(stage, token)):
-            expect('unproven wave load address', request(tmp, WAVE_LOAD_MESH)[1], 'unsupported: ' + WAVE_LOAD_REFUSAL)
+            expect_execz_prefix('unproven wave load address', request(tmp, WAVE_LOAD_MESH)[1])
     with tempfile.TemporaryDirectory() as tmp:
         key, result = request(tmp, FORMATTED_MESH)
         expect('formatted mesh translates', result, 'ok')
@@ -639,11 +719,15 @@ def controls():
             manifest = (Path(tmp) / ('%016x.ms57.txt' % key)).read_text().splitlines()
             expect('formatted mesh reads word 3 from its bound SRV',
                    [s.split()[2:] for s in manifest if s.startswith('udsrc ') and 'descword3' in s], [['descword3', '0']])
-            expect('formatted mesh SRV', [s for s in manifest if s.startswith('srv ')], ['srv 0 buf table 1 0'])
+            expect('formatted mesh SRV', [s for s in manifest if s.startswith('srv ')],
+                   ['srv 0 buf table 1 0 bytes 388'])
     for what, mesh, reason in REFUSALS:
         with tempfile.TemporaryDirectory() as tmp:
             key, result = request(tmp, mesh)
-            expect(what, result, 'unsupported: ' + reason)
+            if reason == WAVE_LOAD_REFUSAL:
+                expect_execz_prefix(what, result)
+            else:
+                expect(what, result, 'unsupported: ' + reason)
             expect(what + ': only the refusal is published',
                    sorted(p.name for p in Path(tmp).iterdir() if not p.name.startswith('req_')), ['%016x.fail' % key])
     with tempfile.TemporaryDirectory() as tmp:
@@ -702,6 +786,12 @@ def assemble(mc, text):
 def binary(mc):
     mesh = (HERE / 'startup_mesh57_skeleton.s').read_text()
     expect('mesh words match llvm-mc', assemble(mc, mesh), MESH)
+    two = (HERE / 'startup_mesh57_two_buffers.s').read_text()
+    expect('two-buffer mesh words match llvm-mc', assemble(mc, two), MESH_TWO_BUFFERS)
+    r1 = mesh.replace('s_inst_prefetch 0x3', 's_inst_prefetch 0x3\ns_mov_b64 exec, -1\nv_mov_b32_e32 v5, 0')
+    expect('R1 entry-state mesh words match llvm-mc', assemble(mc, r1), MESH_R1)
+    two_r1 = two.replace('s_inst_prefetch 0x3', 's_inst_prefetch 0x3\ns_mov_b64 exec, -1\nv_mov_b32_e32 v5, 0')
+    expect('two-buffer R1 entry-state words match llvm-mc', assemble(mc, two_r1), MESH_TWO_BUFFERS_R1)
     expect('formatted mesh words match llvm-mc', assemble(mc, mesh.replace(COLOUR_LOAD, COLOUR_LOAD + '\n' + FORMAT_LOAD)),
            FORMATTED_MESH)
     expect('rewritten descriptor words match llvm-mc',
@@ -862,8 +952,8 @@ def reference_per_lane(points, colours, triangles, bound, old, wave_red):
     return rasterise(points, rendered, triangles, 128, len(triangles))
 
 
-def publish_request(directory, publisher, adapter):
-    ms, ps = code(MESH), code(PIXEL)
+def publish_request(directory, publisher, adapter, mesh=MESH, pixel=PIXEL):
+    ms, ps = code(mesh), code(pixel)
     (directory / 'ms.bin').write_bytes(ms)
     (directory / 'ps.bin').write_bytes(ps)
     env = dict(os.environ, X2W_MESH_REQUEST_FIXTURE='1', X2W_TEST_MESH57_EXCHANGE=str(directory))
@@ -1229,8 +1319,11 @@ def main(argv):
         status = draw_shift(*argv[2:])
     elif argv[1:2] == ['exchange'] and len(argv) == 6:
         status = draw(*argv[2:])
+    elif argv[1:] == ['execz']:
+        execz_diagnostics()
     elif len(argv) == 1:
         controls()
+        execz_diagnostics()
     else:
         print(__doc__)
         return 2

@@ -7,36 +7,47 @@
   <meta name="description" content="Community testing for GTA VI PC builds: report how a build runs on your PC at 1440p upscaled to 4K, and the Lab works out a fair score from everyone's reports.">
   <link rel="canonical" href="https://portwatch-vi.xyz/lab/">
   <link rel="icon" href="../assets/img/favicon.svg" type="image/svg+xml">
+  <meta name="theme-color" content="#ffffff">
+  <!-- The site's light / dark / system setting: applies the saved theme before the first paint, then adds the
+       theme menu to the header (.nav-inner). -->
+  <script src="../assets/js/theme.js"></script>
   <link rel="stylesheet" href="../assets/css/lab.css">
 </head>
 <body>
 <div class="wrap">
-  <header class="lab-top">
+  <header class="lab-top nav-inner">
     <a class="brand" href="../">PortWatch <b>Lab</b></a>
     <nav>
       <a href="#builds" data-nav="builds">Builds</a>
       <a href="#report" data-nav="report">Report a test</a>
       <a href="#specs" data-nav="specs">My PC</a>
       <a href="#nominate" data-nav="nominate">Nominate</a>
-      <a href="#me" data-nav="me">Me</a>
+      <!-- Signed in: a chip with the tester's name, level and points (links to #me). Signed out: Log in. -->
+      <span id="who"><a href="#me" data-nav="me">Me</a></span>
     </nav>
   </header>
 
+  <!-- Only for what needs saying: the API is down, a ban, or (on the forms) "log in first". -->
   <div id="signin" class="notice hidden"></div>
   <div id="flash" class="notice hidden" role="status"></div>
 
   <section id="view-builds" class="view">
-    <h1>Builds being tested</h1>
-    <p class="lede">Every number here comes from testers' reports, weighted by evidence and by how reliable each tester has been. These are <b>trial scores</b>: they don't change PortWatch's main progress bar while the Lab collects data.</p>
+    <div class="view-head"><h1>Builds</h1><span id="scored-at"></span></div>
     <div id="builds-list"><p class="muted">Loading…</p></div>
   </section>
 
   <section id="view-report" class="view hidden">
     <h1>Report a test</h1>
-    <div class="notice danger" id="rule-box">
-      <h3 style="margin-top:0">The one rule: 1440p upscaled to 4K, no frame generation</h3>
-      <p id="rule-text"></p>
-      <p class="small muted">Everyone renders at 1440p and outputs 4K, so every report compares like with like. Reports with frame generation are refused, and hidden frame generation or a lower upscaling preset shows up: it makes a card look 1.5 to 3 times faster than every other card like it, and that tester's reports stop counting.</p>
+    <!-- The rule as five tiles (it's SETTINGS_RULE in lab-engine.js, the text testers agree to). -->
+    <div class="rule-card" id="rule-box" aria-label="The rule">
+      <div class="rule-tiles">
+        <div class="rule-tile big"><b>1440p <span aria-hidden="true">→</span> 4K</b><span>Render 2560×1440, output 3840×2160</span></div>
+        <div class="rule-tile yes"><b>Upscaler on Quality</b><span>DLSS, FSR: Quality. XeSS: Ultra Quality. The game's own: 67%.</span></div>
+        <div class="rule-tile yes"><b>DSR or VSR</b><span>Fine, to reach 4K on a smaller screen</span></div>
+        <div class="rule-tile no"><b>No frame generation</b><span>DLSS FG, FSR FG, AFMF, Smooth Motion, Lossless Scaling</span></div>
+        <div class="rule-tile no"><b>No RSR or NIS</b><span>Driver upscaling</span></div>
+      </div>
+      <p class="sr-only" id="rule-text"></p>
       <details id="shot-help" class="shot-help">
         <summary><b>No 4K screen?</b> How to play and take screenshots at 4K on a 1440p or 1080p screen</summary>
         <ol>
@@ -47,77 +58,103 @@
               <li><b>Intel Arc:</b> Intel's Windows driver has no setting like this as far as we know, so Arc cards need a 4K screen there. On Linux, gamescope (below) works with any card.</li>
               <li><b>Linux:</b> run the game in <a href="https://github.com/ValveSoftware/gamescope" target="_blank" rel="noopener">gamescope</a>, which gives the game a 4K output and shrinks it to your screen. On a 1440p screen: <code>gamescope -w 3840 -h 2160 -W 2560 -H 1440 -f -- (command)</code>. On a 1080p screen: <code>gamescope -w 3840 -h 2160 -W 1920 -H 1080 -f -- (command)</code>. In Steam's launch options, use <code>%command%</code> for (command). Take the screenshot with gamescope's own <b>Super+S</b>: it saves a PNG to <code>/tmp/gamescope_*.png</code> that stays 4K.</li>
             </ul></li>
-          <li><b>Set the game to 3840×2160</b> with DLSS or FSR on Quality, or XeSS on Ultra Quality. If the game only offers your screen's size, set Windows to 3840×2160 first (Settings → System → Display → Display resolution) and start the game again.</li>
-          <li><b>Take the screenshot in the world with your fps overlay showing</b>, using Steam (F12), the NVIDIA overlay (Alt+F1), AMD Software (Ctrl+Shift+I) or Xbox Game Bar (Win+Alt+PrtScn). They all save the whole 3840×2160 frame. Check the file is 3840×2160 before you post it.</li>
+          <li><b>Set Windows itself to 3840×2160</b>: Settings → System → Display → Display resolution. It's in the list once step 1 is on. Then start the build, with DLSS or FSR on Quality, or XeSS on Ultra Quality. Most builds have no resolution menu and draw at the desktop's size, so turning on DSR or VSR alone doesn't make them 4K. Set Windows back afterwards: at 3840×2160 the desktop looks small.</li>
+          <li><b>Take the screenshot in the world with your fps overlay showing</b>: <b>Win+PrtScn</b> (it lands in Pictures → Screenshots) or Xbox Game Bar (Win+Alt+PrtScn). With Windows at 3840×2160, these save a 3840×2160 image. The NVIDIA overlay often doesn't count these builds as games, and Steam's F12 saves the window's size. Check the file is 3840×2160 before you post it.</li>
           <li><b>Post it in #evidence</b>: the bot reacts ✅ to a 4K image. Then right-click your message → Copy message link, and paste the link into this form.</li>
         </ol>
-        <p class="small muted" style="margin-bottom:0">Play the whole test like this, not just the screenshot: the frame rate at a 4K output is what the Lab measures.</p>
+        <p class="small muted shot-foot">Play the whole test like this, not just the screenshot: the frame rate at a 4K output is what the Lab measures.</p>
       </details>
     </div>
     <form id="report-form" novalidate>
-      <div class="choices"><label><input type="checkbox" name="native1440" required> <b>I followed the rule above for this whole test.</b> The form unlocks once this is ticked.</label></div>
-      <fieldset id="report-body" disabled>
-        <legend>What you tested</legend>
-        <div class="row">
-          <label>Build <select name="build" required></select></label>
-          <label>PC <select name="rig" required></select><small><a href="#specs">Add or change a PC</a></small></label>
-          <label>Version <input name="version" maxlength="60" placeholder="commit or release, e.g. a1b2c3d"><small>Optional, helps when a build changes fast</small></label>
-        </div>
-        <h3>Upscaler, from 1440p to 4K</h3>
-        <div class="choices" id="upscaler"></div>
-        <h3>Ray tracing</h3>
-        <div class="choices" id="rt"></div>
-        <p class="small muted">Either is fine. On and off are scored separately and never averaged together; a build shows whichever scores higher, labelled. Only ray tracing on can reach full parity with the Series X.</p>
-        <h3>How far did it get on your PC?</h3>
-        <div class="choices" id="reached"></div>
-        <div class="row">
-          <label>Minutes played <input name="minutes" type="number" min="1" max="1440" required></label>
-          <label>Crashes in that time <input name="crashes" type="number" min="0" max="200" value="0" required><small>Shown on the build's card; not scored</small></label>
-        </div>
+      <label class="consent">
+        <input type="checkbox" name="native1440" required>
+        <b>I followed the rule for this whole test</b>
+        <svg class="lock" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path class="shackle" d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>
+      </label>
+      <!-- Numbered steps (CSS counters): the three world-only steps drop out of the count when they're hidden. -->
+      <fieldset id="report-body" class="steps" disabled>
+        <legend class="sr-only">Your report</legend>
+
+        <section class="step">
+          <div class="step-head"><h2>What you tested</h2></div>
+          <div class="row">
+            <label>Build <select name="build" required></select></label>
+            <label>PC <select name="rig" required></select><small><a href="#specs">Add or change a PC</a></small></label>
+            <label><span>Version <em class="opt">optional</em></span><input name="version" maxlength="60" placeholder="commit or release, e.g. a1b2c3d"></label>
+          </div>
+        </section>
+
+        <section class="step">
+          <div class="step-head"><h2>Your settings</h2></div>
+          <h3 class="q">Upscaler</h3>
+          <div class="choices cols" id="upscaler"></div>
+          <h3 class="q">Ray tracing</h3>
+          <p class="lab-notice" id="build-notice" role="note" hidden></p>
+          <!-- Each tile shows what a report in that mode earns once a build is picked. -->
+          <div class="choices cols" id="rt"></div>
+        </section>
+
+        <section class="step">
+          <div class="step-head"><h2>How far it got</h2></div>
+          <div class="choices cols" id="reached"></div>
+          <div class="row">
+            <label>Time played <span class="unit" data-unit="min"><input name="minutes" type="number" min="1" max="1440" inputmode="numeric" required></span></label>
+            <label>Crashes <input name="crashes" type="number" min="0" max="200" value="0" inputmode="numeric" required></label>
+          </div>
+        </section>
 
         <div id="world-only">
-          <h3>Frame rate, in the world</h3>
-          <p class="small muted">Read it from an overlay (MSI Afterburner with RTSS, AMD Adrenalin, the NVIDIA app or Steam's) after a few minutes of normal play, not in a loading screen or a menu.</p>
-          <div class="row">
-            <label>Average fps <input name="fpsAvg" type="number" step="0.1" min="0.1" max="300"></label>
-            <label>Lowest fps <input name="fpsLow" type="number" step="0.1" min="0" max="300"></label>
-            <label>Highest fps <input name="fpsMax" type="number" step="0.1" min="0" max="300"></label>
-          </div>
-          <label>Frame-time log (optional, counts 4×) <input name="log" type="file" accept=".csv,.json,.txt"><small>PresentMon, CapFrameX or OCAT, at least a minute of play. It's read in your browser; only the numbers are sent.</small></label>
-          <p id="log-out" class="small"></p>
+          <section class="step">
+            <div class="step-head"><h2>Frame rate</h2><p>From an overlay, after a few minutes of normal play in the world</p></div>
+            <div class="row">
+              <label>Average <span class="unit" data-unit="fps"><input name="fpsAvg" type="number" step="0.1" min="0.1" max="300" inputmode="decimal"></span></label>
+              <label>Lowest <span class="unit" data-unit="fps"><input name="fpsLow" type="number" step="0.1" min="0" max="300" inputmode="decimal"></span></label>
+              <label>Highest <span class="unit" data-unit="fps"><input name="fpsMax" type="number" step="0.1" min="0" max="300" inputmode="decimal"></span></label>
+            </div>
+            <label class="file-field"><span>Frame-time log <em class="opt">optional</em> <em class="earn-chip" id="log-earn"></em></span><input name="log" type="file" accept=".csv,.json,.txt"><small>PresentMon, CapFrameX or OCAT, a minute or more. Our server checks every frame, and one recording backs one report. MSI Afterburner's Benchmark.txt fills in the boxes above but only has totals, so it isn't a log.</small></label>
+            <p id="log-out" class="small"></p>
+          </section>
 
-          <h3>Memory, at 1440p upscaled to 4K</h3>
-          <div class="row">
-            <label>Video memory used (GB) <input name="vramUsed" type="number" step="0.1" min="0" max="48"></label>
-            <label>RAM used by the game (GB) <input name="ramUsed" type="number" step="0.5" min="0" max="256"></label>
-          </div>
-          <div class="choices">
-            <label><input type="checkbox" name="vramOut"> My card ran out of video memory (heavy stutter, textures vanishing, an out-of-memory warning)</label>
-            <label><input type="checkbox" name="ramOut"> My RAM was full (the PC slowed down, Windows paged to disk)</label>
-          </div>
+          <section class="step">
+            <div class="step-head"><h2>Memory</h2></div>
+            <div class="row">
+              <label>Video memory used <span class="unit" data-unit="GB"><input name="vramUsed" type="number" step="0.1" min="0" max="48" inputmode="decimal"></span></label>
+              <label>RAM used by the game <span class="unit" data-unit="GB"><input name="ramUsed" type="number" step="0.5" min="0" max="256" inputmode="decimal"></span></label>
+            </div>
+            <!-- Most testers had been typing the whole PC's RAM in use (it grew with the RAM installed: about 14 GB
+                 on 16 GB PCs, 25 on 32, 30+ on 64), while the game itself uses about 10 to 12 GB (2026-12-01). -->
+            <p class="hint">RAM: the game's own process, not the whole PC. On Windows, Task Manager → Details → the game's .exe, Memory column (or CapFrameX's game memory). On Linux, MangoHud's procmem or htop's RES.</p>
+            <div class="choices cols">
+              <label><input type="checkbox" name="vramOut"> <span>Ran out of video memory <small>Heavy stutter, missing textures, a warning</small></span></label>
+              <label><input type="checkbox" name="ramOut"> <span>RAM was full <small>The PC slowed down and paged to disk</small></span></label>
+            </div>
+          </section>
 
-          <h3>Graphical fidelity, compared with the Series X version</h3>
-          <div class="choices" id="picture"></div>
-          <p class="small muted">Then each part of the picture. Pick "Not sure" rather than guessing.</p>
-          <div class="feat" id="features"></div>
+          <section class="step">
+            <div class="step-head"><h2>Graphical fidelity</h2><p>Compared with the Series X</p></div>
+            <div class="choices cols" id="picture"></div>
+            <h3 class="q">Each part of the picture</h3>
+            <div class="feat" id="features"></div>
+          </section>
         </div>
 
-        <h3>Evidence (optional, makes your report count more)</h3>
-        <label>Link to your screenshot in #evidence <input name="screenshot" placeholder="right-click your message → Copy message link"><small>A 4K (about 3840×2160; windowed is fine) screenshot in the world with your fps overlay showing. It backs your report up. No 4K screen? Open "No 4K screen?" at the top of this form.</small></label>
-        <label>Anything else <textarea name="note" rows="2" maxlength="500"></textarea></label>
-        <ul class="issues" id="report-issues"></ul>
-        <p><button class="btn primary" type="submit">Send report</button></p>
+        <section class="step">
+          <div class="step-head"><h2>Evidence and notes <em class="opt">optional</em></h2></div>
+          <label><span>Screenshot link from #evidence <em class="earn-chip" id="shot-earn"></em></span><input name="screenshot" placeholder="right-click your message → Copy message link"><small>4K, in the world, fps overlay showing</small></label>
+          <label class="gap-top">Notes <textarea name="note" rows="3" maxlength="500" placeholder="Settings you changed, what broke, what looked right…"></textarea></label>
+          <ul class="issues" id="report-issues"></ul>
+          <div class="submit-row"><button class="btn submit" type="submit">Send report</button></div>
+        </section>
       </fieldset>
     </form>
   </section>
 
   <section id="view-specs" class="view hidden">
-    <h1>My PC</h1>
-    <p class="lede">Your specs are saved once and attached to every report, so the Lab can compare a 4090 with a 3060 fairly. You can add up to 3 PCs. Once a PC has reports, its specs are locked; add an upgraded PC under a new name.</p>
+    <div class="view-head"><h1>My PC</h1><span class="chip" title="Specs lock once a PC has reports: add an upgraded PC under a new name.">Up to 3</span></div>
     <div id="rigs"></div>
     <form id="rig-form" class="card">
       <h3 style="margin-top:0">Add a PC</h3>
-      <label>Fill in from DxDiag (optional) <input type="file" name="dxdiag" accept=".txt"><small>Win+R, type dxdiag, "Save All Information". Read in your browser only; nothing from the file is uploaded.</small></label>
+      <label><span>Fill in from DxDiag <em class="opt">optional</em></span><input type="file" name="dxdiag" accept=".txt"><small>Win+R, dxdiag, Save All Information. Read in your browser only.</small></label>
       <div class="row">
         <label>Name <input name="label" maxlength="30" value="My PC"></label>
         <label>Graphics card <select name="gpu" required></select></label>
@@ -125,19 +162,24 @@
         <label>RAM <select name="ram" required></select></label>
         <label>System <select name="os"><option>Windows 11</option><option>Windows 10</option><option>Linux</option><option>Other</option></select></label>
       </div>
-      <p class="small muted">Card not listed? Pick the closest one and say which in your reports' notes; we add cards as people ask.</p>
+      <p class="small muted">Not listed? Pick the closest and name yours in your notes.</p>
       <button class="btn primary" type="submit">Save PC</button>
     </form>
   </section>
 
   <section id="view-nominate" class="view hidden">
     <h1>Nominate a build</h1>
-    <p class="lede">Trusted Testers (3 builds tested and 50 points: a report earns 10, a screenshot or a frame-time log earns extra) can put a build forward. It opens for testing once Trusted Testers give it 5 endorsement points (Veterans count double). Builds already on PortWatch open straight away.</p>
-    <div class="notice"><b>Public source only.</b> Give the build's GitHub repository. Never post or ask for download links, game files or executables, here or in the server: they get deleted, and copies of builds are a common way to spread malware.</div>
+    <!-- How a nomination opens, as a three-step strip (the squares are filled in by lab-app.js). -->
+    <ol class="flow" id="nom-flow">
+      <li><b>Nominate</b><span>Trusted Testers</span></li>
+      <li><b>Endorse</b><span class="endorse-bar mini" id="flow-bar"></span></li>
+      <li><b>Open for testing</b><span>Already on PortWatch? At once</span></li>
+    </ol>
+    <div class="notice warn-line"><b>GitHub repositories only.</b> Never post download links or game files: they get deleted.</div>
     <form id="nominate-form" class="card">
       <div class="row">
         <label>GitHub repository <input name="repo" required placeholder="owner/name"></label>
-        <label>Game process name <input name="exeName" maxlength="60" placeholder="optional, for frame-time logs"></label>
+        <label><span>Game process name <em class="opt">optional</em></span><input name="exeName" maxlength="60" placeholder="for frame-time logs"></label>
       </div>
       <label>Why should it be tested? <textarea name="reason" rows="3" required minlength="20" maxlength="500"></textarea></label>
       <p><button class="btn primary" type="submit">Nominate</button></p>

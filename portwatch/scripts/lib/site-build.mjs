@@ -3,7 +3,7 @@
 // Pure functions with no Node or DOM APIs, so the same code can be checked in a browser;
 // scripts/build-site.mjs does the file I/O in GitHub Actions.
 
-import { esc, NEWS_ID_RE, articlePath, coverHtml, newsTime, byNewest } from '../../assets/js/news-shared.js';
+import { esc, NEWS_ID_RE, articlePath, coverHtml, newsTime, byNewest, noticesHtml } from '../../assets/js/news-shared.js';
 
 export const SITE_URL = 'https://portwatch-vi.xyz/';
 const SITE_NAME = 'PortWatch VI';
@@ -171,7 +171,7 @@ function articlePage(n, others) {
         <h1>${esc(n.title)}</h1>
         ${n.dek ? `<p class="dek">${esc(n.dek)}</p>` : ''}
         <div class="article">
-          ${(n.body || []).map((p) => `<p>${esc(p)}</p>`).join('\n          ')}
+          ${(n.body || []).map((p, i) => `<p>${esc(p)}</p>${i === 0 ? noticesHtml(n) : ''}`).join('\n          ')}
         </div>
         <div class="sources">
           <h2>${n.by === 'announcement' ? 'Links' : 'Sources'}</h2>

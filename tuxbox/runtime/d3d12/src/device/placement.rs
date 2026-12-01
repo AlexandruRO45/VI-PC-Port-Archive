@@ -9,6 +9,9 @@ mod guarded_copy;
 mod guarded_digest;
 mod guest_read;
 mod heap_writes;
+mod lazy;
+mod read_residency;
+pub(crate) use read_residency::enabled as read_residency_enabled;
 mod mips;
 mod narrowed;
 mod overlap;
@@ -19,6 +22,7 @@ mod readback_stats;
 mod regions;
 mod residency;
 mod spares;
+mod tile_pool;
 mod tracking;
 mod upload;
 mod waits;
@@ -37,7 +41,7 @@ use crate::submit_profile::{Step, Tally};
 use core::{ffi::c_void, ops::Range};
 use std::collections::{BTreeMap, btree_map::Entry};
 use std::sync::atomic::AtomicU64;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use tuxbox_xg_layout::{Desc, Plane};
 use windows::Win32::Foundation::{E_INVALIDARG, E_NOTIMPL, E_OUTOFMEMORY, E_POINTER};
@@ -82,6 +86,17 @@ fn committed(
     clear: Option<&D3D12_CLEAR_VALUE>,
 ) -> Result<ID3D12Resource> {
     let heap = D3D12_HEAP_PROPERTIES { Type: kind, CreationNodeMask: 1, VisibleNodeMask: 1, ..Default::default() };
+    committed_in(device, category, heap, desc, initial, clear)
+}
+
+fn committed_in(
+    device: &ID3D12Device,
+    category: crate::device::charges::Category,
+    heap: D3D12_HEAP_PROPERTIES,
+    desc: &D3D12_RESOURCE_DESC,
+    initial: D3D12_RESOURCE_STATES,
+    clear: Option<&D3D12_CLEAR_VALUE>,
+) -> Result<ID3D12Resource> {
     let mut native = None;
     // SAFETY: D3D12 only borrows the input structures during creation.
     if super::allocation::needs_packed_uav_cast(device, desc.Format, desc.Flags) {
@@ -242,11 +257,35 @@ pub(crate) struct Texture {
     cached_xmem: AtomicBool,
     cached_not_xmem: AtomicBool,
     cached_not_xmem_state: AtomicU64,
+    /// Checks in a row that found every mip as it was, and the frame of the
+    /// last check (`TUXBOX_CHECK_ONCE_PER_FRAME`).
+    stable: AtomicU32,
+    checked_frame: AtomicU64,
+    /// The GPU's newest bytes are not yet in title memory, whose pages are
+    /// inaccessible until something touches them (`lazy`).
+    deferred: AtomicBool,
+    /// The frame plus one when a bindless program last read it (`read_residency`).
+    read_frame: AtomicU64,
+}
+
+/// Frames presented so far.
+pub(crate) static FRAME: AtomicU64 = AtomicU64::new(0);
+
+/// A texture whose last eight checks found no change is checked at most once
+/// per presented frame; `TUXBOX_CHECK_ONCE_PER_FRAME=0` checks it before every
+/// batch. Without a write watch
+/// (section-backed pages, #472) every texture is otherwise digested before
+/// every batch.
+fn once_per_frame() -> bool {
+    static ON: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| std::env::var_os("TUXBOX_CHECK_ONCE_PER_FRAME").is_none_or(|v| v != "0"));
+    *ON
 }
 
 impl Drop for Texture {
     fn drop(&mut self) {
         crate::exports::profiling::mapping_released();
+        lazy::release(self);
         let Some(images) = self.images.upgrade() else {
             return;
         };
@@ -485,6 +524,10 @@ impl Texture {
             noted: AtomicBool::new(true),
             gpu_seen: AtomicU64::new(0),
             cached_xmem: AtomicBool::new(false),
+            stable: AtomicU32::new(0),
+            checked_frame: AtomicU64::new(0),
+            deferred: AtomicBool::new(false),
+            read_frame: AtomicU64::new(0),
             cached_not_xmem: AtomicBool::new(false),
             cached_not_xmem_state: AtomicU64::new(0),
         }
@@ -875,6 +918,7 @@ pub(crate) unsafe fn submit(
     writes: &mut Vec<Arc<Texture>>,
     heaps: &[Range<usize>],
     read_heaps: &[Range<usize>],
+    fed_heaps: &[Range<usize>],
     bitmaps: &[crate::commands::heap_writes::Use],
     holds: Option<held::Waits>,
     tally: &mut Tally,
@@ -886,16 +930,20 @@ pub(crate) unsafe fn submit(
     placements.memory.ledger.report(&device.native, &placements.memory.images);
     let begin = tally.begin();
     let first = writes.len();
-    placements.views.gather(heaps, read_heaps, textures, writes);
+    let narrow: Option<&dyn Fn(&Texture) -> bool> = read_residency::enabled().then_some(&read_residency::keep);
+    placements.views.gather(heaps, read_heaps, fed_heaps, narrow, textures, writes);
     for texture in &writes[first..] {
         texture.note_write(WriteSource::HeapView);
     }
     unique(writes);
     textures.try_reserve(writes.len()).map_err(|_| E_OUTOFMEMORY)?;
     textures.extend(writes.iter().cloned());
+    // Read feedback alone needs the bitmaps read back, but no publication gate.
+    let reads = read_residency::enabled() && bitmaps.iter().any(|used| !used.read_heaps.is_empty());
     // A batch with label waits is tracked even without textures, since this
-    // queue's later work sits behind it.
-    if textures.is_empty() && holds.is_none() {
+    // queue's later work sits behind it. One whose reads are noted is too:
+    // a narrowed batch that gathered nothing still names what it read.
+    if textures.is_empty() && holds.is_none() && !reads {
         tally.add(begin, Step::Gather, 0, 0);
         return execute();
     }
@@ -1009,7 +1057,7 @@ pub(crate) unsafe fn submit(
     }
     tally.add(begin, Step::Waits, waits_issued, 0);
     let tick = transfer.tick()?;
-    let publication = if may_write.is_empty() {
+    let publication = if may_write.is_empty() && !reads {
         None
     } else {
         submission.writes.try_reserve(may_write.len()).map_err(|_| E_OUTOFMEMORY)?;
@@ -1017,16 +1065,32 @@ pub(crate) unsafe fn submit(
         let worker = access.worker(&device.native, &placements.memory.failed)?;
         // SAFETY: `queue` is live; `GetDesc` only reads it.
         let kind = unsafe { queue.GetDesc() }.Type;
-        let readback = if writes.is_empty() {
+        lazy::count(writes);
+        // Textures nothing but the CPU could read wait for an access (see `lazy`).
+        let kept: Vec<Arc<Texture>>;
+        let published: &[Arc<Texture>] = if lazy::mode() == lazy::Mode::On {
+            kept = writes
+                .iter()
+                .filter(|texture| {
+                    !(lazy::reason(texture).is_none() && lazy::defer(texture, &device.native, &worker.spares))
+                })
+                .cloned()
+                .collect();
+            &kept
+        } else {
+            writes
+        };
+        let readback = if published.is_empty() {
             None
         } else {
-            Some(writeback::Readback::record(&device.native, kind, writes, &worker.spares)?)
+            Some(writeback::Readback::record(&device.native, kind, published, &worker.spares)?)
         };
-        let deferred = if candidates.is_empty() {
+        let deferred = if candidates.is_empty() && !reads {
             None
         } else {
             candidates.sort_unstable_by_key(|(handle, _)| *handle);
-            Some(heap_writes::Deferred::record(&device.native, kind, bitmaps, candidates, &worker.bitmaps)?)
+            let views = placements.views.clone();
+            Some(heap_writes::Deferred::record(&device.native, kind, bitmaps, candidates, views, &worker.bitmaps)?)
         };
         tally.add(begin, Step::Readback, writes.len() as u64, writes.iter().map(|t| t.size).sum());
         Some((worker, readback, deferred))
@@ -1086,11 +1150,16 @@ pub(crate) unsafe fn submit(
         }
         return Err(error);
     }
+    let mut gate = None;
     if let Some((worker, readback, deferred)) = publication {
         if let Err(error) = worker.enqueue(readback, deferred, reader, tick) {
             transfer.failed = Some(error.code());
             return Err(error);
         }
+        gate = Some(worker);
+    }
+    // Only read feedback: nothing published for later work to wait on.
+    if let Some(worker) = gate.filter(|_| !may_write.is_empty()) {
         // A guest fence signaled after this operation must include the CPU
         // publication. The submitting CPU thread remains free to signal fences.
         // The next readback of this queue may copy into the same buffer, which

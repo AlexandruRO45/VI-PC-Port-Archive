@@ -51,6 +51,28 @@ extern "C" __declspec(noinline) long XDspActivate(u64 rcx, u64 rdx, u64 r8, u64 
 {
     static LONG calls;
     accept("XDspActivate", 0, rcx, rdx, r8, r9, _ReturnAddress(), calls);
+    static LONG param_logs;
+    if (x2w_local::first_calls(param_logs, 6)) {
+        // Bound the diagnostic read to 64 bytes without assuming a parameter layout.
+        constexpr std::size_t dump_bytes = 64;
+        const auto address = static_cast<std::uintptr_t>(rdx);
+        const auto log_address = static_cast<unsigned long long>(rdx);
+        // Copy under the guard so a page that goes away after the probe is reported, not faulted on (#3468).
+        unsigned char params[dump_bytes]{};
+        if (x2w_local::probe_readable(address, dump_bytes) == dump_bytes &&
+            x2w_local::guarded_memcpy(params, reinterpret_cast<const void*>(address), dump_bytes, false)) {
+            constexpr char digits[] = "0123456789abcdef";
+            char hex[2 * dump_bytes + 1]{};
+            for (std::size_t i = 0; i < dump_bytes; ++i) {
+                const unsigned char byte = params[i];
+                hex[2 * i] = digits[byte >> 4];
+                hex[2 * i + 1] = digits[byte & 0xf];
+            }
+            x2w_local::logf("x2w-audio XDspActivate rdx=0x%llx params=%s", log_address, hex);
+        } else {
+            x2w_local::logf("x2w-audio XDspActivate rdx=0x%llx params=unreadable", log_address);
+        }
+    }
     // XDspActivate(client, params, XDspStatus** status, XDspStreamHandle* stream). No XDSP device exists
     // under this stand-in, so the call fails the way the documented code says instead of returning success
     // with both outputs untouched: validate them, clear them, then report the failure.

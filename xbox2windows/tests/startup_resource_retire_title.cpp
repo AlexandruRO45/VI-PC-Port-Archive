@@ -880,6 +880,9 @@ bool case6_written_generation_preserved(Context& c, void* title_mem)
         std::puts("FAIL: releasing the newer wrapper erased metadata used by the older wrapper's live SRV");
         return false;
     }
+    // The release above signalled a release-time fence on every registered queue, and the drains never wait for the
+    // GPU: let both queues pass before settle(), as the other stages do (#3507).
+    if (!c.sync(c.direct) || !c.sync(c.gated)) return false;
     Tnew.freed = true;
     if (!c.settle("newer wrapper retired with older SRV live", "newer wrapper kept or older SRV retired")) return false;
     if (!x2w_d3d12_written_probe(title_mem, &generation, &bc7_width, nullptr) || generation != 2 || bc7_width != side) {

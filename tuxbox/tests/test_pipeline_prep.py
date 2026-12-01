@@ -2,7 +2,10 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import json
+import shutil
+import struct
 import sys
+import time
 import unittest
 from unittest.mock import patch
 
@@ -291,6 +294,72 @@ class RecordedTranslations(unittest.TestCase):
             self.assertEqual((rebuilt, kept, dropped), (0, 0, 1))
             self.assertFalse((staged / "gfx").exists())
 
+    def test_a_graphics_record_holding_untranslated_console_code_is_dropped(self):
+        # A launch whose translation failed passed the title's console bytecode
+        # through, and the record kept it as "translated". Replaying console code
+        # made vkd3d-proton crash the replay before any record after it ran.
+        def console(stage):
+            program = struct.pack("<II4sIII", stage << 16 | 0x60, 8, b"DXIL", 0, 20, 4) + b"XDAT" + b"NOBC"
+            chunk = b"DXIL" + struct.pack("<I", len(program)) + program
+            return b"DXBC" + bytes(20) + struct.pack("<II", 36 + len(chunk), 1) + struct.pack("<I", 36) + chunk
+
+        with TemporaryDirectory() as temp:
+            directory, work = Path(temp) / "records", Path(temp) / "work"
+            directory.mkdir()
+            folder = self.graphics(directory)
+            (folder / "vs.translated").write_bytes(console(1))
+            (folder / "ps.translated").write_bytes(console(0))
+
+            # Its stages translate again from the title's bytecode, but the stream
+            # around them came from that failed launch, and the rebuilt record
+            # crashed the replay just the same. So it is dropped either way.
+            for rebuilds in (False, True):
+                with self.subTest(rebuilds=rebuilds), \
+                     patch.object(prep, "_rebuild_graphics", return_value=rebuilds), \
+                     patch("project_tuxbox.shader_prep.compiler_tools", return_value=("xshader", "dxc", "dxv")):
+                    shutil.rmtree(work, ignore_errors=True)
+                    staged, rebuilt, reused, kept, dropped = prep._current_translations(directory, work, None)
+                    self.assertEqual((rebuilt, kept, dropped), (0, 0, 1))
+                    self.assertFalse((staged / "gfx").exists())
+
+    def test_a_graphics_record_with_a_stage_its_recipe_does_not_patch_is_dropped(self):
+        # The provider appends a geometry stage to a screen-rectangle stream. A
+        # record that missed it kept the stage's address in the recording run,
+        # and vkd3d-proton read through that address and crashed the replay.
+        def stream(geometry_address):
+            vertex = struct.pack("<I4xQQ", 1, 0x1234, 4)
+            geometry = struct.pack("<I4xQQ", 5, geometry_address, 4020)
+            return vertex + geometry
+
+        def run(directory, work):
+            with patch.object(prep, "_rebuild_graphics", return_value=True), \
+                 patch("project_tuxbox.shader_prep.compiler_tools", return_value=("xshader", "dxc", "dxv")):
+                shutil.rmtree(work, ignore_errors=True)
+                return prep._current_translations(directory, work, None)
+
+        with TemporaryDirectory() as temp:
+            directory, work = Path(temp) / "records", Path(temp) / "work"
+            directory.mkdir()
+            folder = self.graphics(directory)
+            recipe = (folder / "recipe.txt").read_text(encoding="ascii")
+            (folder / "recipe.txt").write_text(recipe.replace("stage VS 96 vs.bin 4", "stage VS 8 vs.bin 4")
+                                               .replace("stage PS 240 ps.bin 4\n", ""), encoding="ascii")
+            (folder / "stream.bin").write_bytes(stream(0x114BA84370))
+            staged, rebuilt, reused, kept, dropped = run(directory, work)
+            self.assertEqual((rebuilt, dropped), (0, 1))
+            self.assertFalse((staged / "gfx").exists())
+            # The same stream with no address in its geometry stage is replayed.
+            (folder / "stream.bin").write_bytes(stream(0))
+            staged, rebuilt, reused, kept, dropped = run(directory, work)
+            self.assertEqual((rebuilt, dropped), (1, 0))
+            # So is one whose recipe patches the geometry stage too.
+            (folder / "stream.bin").write_bytes(stream(0x114BA84370))
+            with (folder / "recipe.txt").open("a", encoding="ascii") as text:
+                text.write("stage GS 32 gs.bin 4\n")
+            (folder / "gs.bin").write_bytes(b"DXBG")
+            staged, rebuilt, reused, kept, dropped = run(directory, work)
+            self.assertEqual((rebuilt, dropped), (1, 0))
+
     def test_an_older_graphics_record_is_dropped(self):
         with TemporaryDirectory() as temp:
             directory, work = Path(temp) / "records", Path(temp) / "work"
@@ -425,6 +494,61 @@ class WarmingTheTitlesCache(unittest.TestCase):
                  patch.object(prep, "_current_translations", return_value=(records, 0, 0, 0, 0)):
                 receipt = prep.warm_recorded_pipelines(Host(), records)
             self.assertTrue(receipt.startswith("d3d12-pso-replay PASS"), receipt)
+
+
+    def test_the_replay_compiles_into_the_driver_cache_the_launch_reads(self):
+        # Without the prefix's NVIDIA cache, the replay's compiles went to the
+        # driver's default folder, which the launch never reads.
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            records = root / "records"
+            records.mkdir()
+            replay = root / "build/d3d12-smoke/d3d12-pso-replay.exe"
+            replay.parent.mkdir(parents=True)
+            replay.write_bytes(b"helper")
+            seen = {}
+
+            class Host:
+                env = {"WINEPREFIX": str(root / "prefix")}
+
+                def run(self, executable, arguments, **options):
+                    seen.update(self.env)
+                    return SimpleNamespace(returncode=0, stdout=b"d3d12-pso-replay PASS records=0\n")
+
+            with patch.object(prep, "ROOT", root), \
+                 patch.object(prep, "_current_translations", return_value=(records, 0, 0, 0, 0)):
+                prep.warm_recorded_pipelines(Host(), records)
+            self.assertEqual(seen.get("__GL_SHADER_DISK_CACHE_PATH"), str(root / "prefix" / "shadercache"))
+            self.assertEqual(seen.get("__GL_SHADER_DISK_CACHE_SKIP_CLEANUP"), "1")
+
+    def test_the_replay_reports_its_progress_while_it_runs(self):
+        # The replay can run for twenty minutes with nothing else on screen, so
+        # the guest writes how far it is and preparation shows it.
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            records = root / "records"
+            records.mkdir()
+            replay = root / "build/d3d12-smoke/d3d12-pso-replay.exe"
+            replay.parent.mkdir(parents=True)
+            replay.write_bytes(b"helper")
+
+            class Host:
+                env = {"WINEPREFIX": str(root / "prefix")}
+
+                def run(self, executable, arguments, **options):
+                    where = Path(self.env["TUXBOX_REPLAY_PROGRESS"])
+                    for done in (0, 40, 100):
+                        where.write_text(f"{done} 100 {done // 4}\n")
+                        time.sleep(0.3)
+                    return SimpleNamespace(returncode=0, stdout=b"d3d12-pso-replay PASS records=100\n")
+
+            seen = []
+            with patch.object(prep, "ROOT", root), patch.object(prep, "PROGRESS_SECONDS", 0.05), \
+                 patch("project_tuxbox.host.configure_pipeline_cache"), \
+                 patch.object(prep, "_current_translations", return_value=(records, 0, 0, 0, 0)):
+                prep.warm_recorded_pipelines(Host(), records, lambda message, done, total: seen.append((done, total)))
+            self.assertIn((40, 100), seen)
+            self.assertIn((100, 100), seen)
 
 
 class PipelineHelper(unittest.TestCase):

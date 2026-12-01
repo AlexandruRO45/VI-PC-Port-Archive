@@ -88,16 +88,18 @@ def check_trace_disabled(cmd, environment):
     return 0
 
 
-def run(dxc, fixture, backend, work, depth_only, lease_xmem=None, mode=None, depth_pixel=None):
+def run(dxc, fixture, backend, work, depth_only, lease_xmem=None, mode=None, depth_pixel=None, constants_wide=False):
     for suffix, stage in (('ms', 13), ('ps', 0)):
         (work / f'source.{suffix}.dxbc').write_bytes(source_envelope(stage))
     environment = dict(os.environ, X2W_MESH86_FIXTURE_DIR=str(work), X2W_SHADER_CACHE=str(work))
-    for flag in ('READY', 'DEPTH', 'DEPTH_PIXEL', 'PADDING', 'SAMPLE_MASK'):
+    for flag in ('READY', 'DEPTH', 'DEPTH_PIXEL', 'PADDING', 'SAMPLE_MASK', 'CONSTANTS_WIDE'):
         environment.pop(f'X2W_MESH86_FIXTURE_{flag}', None)
     if depth_only:
         environment['X2W_MESH86_FIXTURE_DEPTH'] = '1'
     if depth_pixel:
         environment['X2W_MESH86_FIXTURE_DEPTH_PIXEL'] = depth_pixel
+    if constants_wide:
+        environment['X2W_MESH86_FIXTURE_CONSTANTS_WIDE'] = '1'
     has_pixel = not depth_only or depth_pixel is not None
     if lease_xmem:
         environment['X2W_MESH86_FIXTURE_XMEM'] = str(lease_xmem)
@@ -138,11 +140,16 @@ def run(dxc, fixture, backend, work, depth_only, lease_xmem=None, mode=None, dep
         entry = 'depth_only' if depth_pixel else 'main'
         subprocess.run([dxc, '-T', 'ps_6_0', '-E', entry, '-Fo', ps,
                         HERE / 'startup_indirect_mesh_cache.hlsl'], check=True)
-    mesh86_cache.publish(work, key, ms, ps if has_pixel else None, srv_dxc=dxc if lease_xmem else None)
+    mesh86_cache.publish(work, key, ms, ps if has_pixel else None, srv_dxc=dxc if lease_xmem else None,
+                         constants_dxc=dxc if constants_wide else None)
     assert (work / f'{key:016x}.ps.cso').is_file() == has_pixel
     ready = work / f'{key:016x}.mesh86.txt'
     correct = ready.read_bytes()
-    ready.write_bytes(correct.replace(b'mesh86 2' if lease_xmem else b'mesh86 1', b'mesh86 0', 1))
+    if constants_wide:
+        assert correct.startswith(b'x2w-mesh86 4 '), correct
+        ready.write_bytes(correct.replace(b'mesh86 4', b'mesh86 1', 1))
+    else:
+        ready.write_bytes(correct.replace(b'mesh86 2' if lease_xmem else b'mesh86 1', b'mesh86 0', 1))
     stale = subprocess.run(cmd, env=dict(environment, X2W_MESH86_FIXTURE_REJECT_MARKER='1') if lease_xmem else environment)
     if stale.returncode:
         return stale.returncode
@@ -181,8 +188,133 @@ def run(dxc, fixture, backend, work, depth_only, lease_xmem=None, mode=None, dep
     return 0
 
 
+def run_heap(dxc, fixture, backend, work, wide=False):
+    """A root that indexes the resource heap draws only with a published heap-buffer window. wide adds the title's
+    root shape: an SRV table and a root SRV the stages never reference, and sampler-heap indexing."""
+    for suffix, stage in (('ms', 13), ('ps', 0)):
+        (work / f'source.{suffix}.dxbc').write_bytes(source_envelope(stage))
+    environment = dict(os.environ, X2W_MESH86_FIXTURE_DIR=str(work), X2W_SHADER_CACHE=str(work),
+                       X2W_MESH86_FIXTURE_HEAP='1')
+    for flag in ('READY', 'DEPTH', 'DEPTH_PIXEL', 'PADDING', 'SAMPLE_MASK', 'XMEM', 'HEAP_WIDE'):
+        environment.pop(f'X2W_MESH86_FIXTURE_{flag}', None)
+    if wide:
+        environment['X2W_MESH86_FIXTURE_HEAP_WIDE'] = '1'
+    cmd = [fixture, backend, 'mesh']
+    if result := subprocess.run(cmd, env=environment).returncode:
+        return result
+    marker, = work.glob('req_*.m86')
+    key = int(marker.stem.removeprefix('req_'), 16)
+    ms, ps = (work / f'desktop.{suffix}.cso' for suffix in ('ms', 'ps'))
+    subprocess.run([dxc, '-T', 'ms_6_5', '-E', 'mesh', '-Fo', ms, HERE / 'startup_indirect_mesh.hlsl'], check=True)
+    subprocess.run([dxc, '-T', 'ps_6_6', '-E', 'main', '-Fo', ps, HERE / 'startup_indirect_mesh_cache_heap.hlsl'],
+                   check=True)
+    # The pair reads slots 4 and 5: a window that leaves out slot 5 is refused at publication.
+    try:
+        mesh86_cache.publish(work, key, ms, ps, heap_window=(4, 1), heap_dxc=dxc)
+        raise AssertionError('a window without slot 5 was published')
+    except ValueError as error:
+        assert 'leaves the window 4+1' in str(error), error
+    assert not (work / f'{key:016x}.mesh86.txt').exists()
+    if wide:
+        # A pixel stage that also reads through the root's SRV table would leave that table unset at draw time.
+        table_ps = work / 'table.ps.cso'
+        source = (HERE / 'startup_indirect_mesh_cache_heap.hlsl').read_text(encoding='utf-8')
+        source = source.replace('PixelOutput main(', 'Buffer<float4> table_view : register(t0, space1);\n'
+                                'PixelOutput main(', 1).replace('a.z, 1)', 'a.z, table_view[0].w + 1)', 1)
+        (work / 'table.hlsl').write_text(source, encoding='utf-8')
+        subprocess.run([dxc, '-T', 'ps_6_6', '-E', 'main', '-Fo', table_ps, work / 'table.hlsl'], check=True)
+        try:
+            mesh86_cache.publish(work, key, ms, table_ps, heap_window=(4, 2), heap_dxc=dxc)
+            raise AssertionError('a pair that reads the root SRV table was published')
+        except ValueError as error:
+            assert 'binds a resource outside the root constants' in str(error), error
+        assert not (work / f'{key:016x}.mesh86.txt').exists()
+    # The pixel stage reads cb0. Root constants at b0 visible only to the mesh stage leave that read on whatever
+    # pixel-visible parameter shares b0 (a CBV table the runtime would leave unset), so the proof refuses them.
+    dump = subprocess.run([dxc, '-dumpbin', ps], check=True, capture_output=True, text=True, encoding='utf-8').stdout
+    for visibility in (mesh86_cache.VISIBILITY_ALL, mesh86_cache.VISIBILITY_PIXEL):
+        mesh86_cache.prove_constants_only([(mesh86_cache.VISIBILITY_PIXEL, dump)], {(0, 0, visibility)})
+    try:
+        mesh86_cache.prove_constants_only([(mesh86_cache.VISIBILITY_PIXEL, dump)], {(0, 0, mesh86_cache.VISIBILITY_MESH)})
+        raise AssertionError('mesh-only root constants were accepted for a pixel cbuffer read')
+    except ValueError as error:
+        assert 'binds a resource outside the root constants' in str(error), error
+    mesh86_cache.publish(work, key, ms, ps, heap_window=(4, 2), heap_dxc=dxc)
+    ready = work / f'{key:016x}.mesh86.txt'
+    correct = ready.read_bytes()
+    assert correct.startswith(b'x2w-mesh86 3 ') and correct.endswith(b' heap-buffer 4 2 f32 constants-only\n'), correct
+    # A profile-1 marker for the same stages is not a heap window, and a window without its read type is refused.
+    for stale in (correct.replace(b'x2w-mesh86 3', b'x2w-mesh86 1', 1).replace(b' heap-buffer 4 2 f32 constants-only', b''),
+                  correct.replace(b' heap-buffer 4 2 f32', b' heap-buffer 4 2')):
+        ready.write_bytes(stale)
+        if result := subprocess.run(cmd, env=environment).returncode:
+            return result
+    # A marker published before the constants-only proof: a wide root refuses it until it is republished, and a
+    # root of constants only keeps drawing with it.
+    legacy = correct.replace(b' constants-only\n', b'\n')
+    ready.write_bytes(legacy)
+    result = subprocess.run(cmd, env=environment if wide else dict(environment, X2W_MESH86_FIXTURE_READY='1'),
+                            stderr=subprocess.PIPE, encoding='utf-8', errors='replace')
+    sys.stderr.write(result.stderr)
+    if result.returncode:
+        return result.returncode
+    if wide:
+        assert 'wide heap root requires a constants-only heap-buffer window' in result.stderr, 'missing legacy refusal'
+    ready.write_bytes(correct)
+    result = subprocess.run(cmd, env=dict(environment, X2W_MESH86_FIXTURE_READY='1'), stderr=subprocess.PIPE,
+                            encoding='utf-8', errors='replace')
+    sys.stderr.write(result.stderr)
+    if result.returncode:
+        return result.returncode
+    for row in ('slot86 heap window 4+2 bound',
+                'slot86 heap window 4+2: 1 slot(s) bound as null, first: slot lacks a registered view',
+                'slot86 heap window 4+2: 1 slot(s) bound as null, first: slot is not a typed buffer SRV',
+                "slot86 heap window 4+2: 1 slot(s) bound as null, first: slot format does not match the window's read type"):
+        assert row in result.stderr, f'missing log row: {row}'
+    print('heap window: two typed buffers, swapped, empty, raw and uint slots matched; refusals without a window held; '
+          + ('a pre-proof marker was refused' if wide else 'a pre-proof marker still drew'))
+    return 0
+
+
+def run_texture_map(dxc, fixture, backend, work):
+    for suffix, stage in (('ms', 13), ('ps', 0)):
+        (work / f'source.{suffix}.dxbc').write_bytes(source_envelope(stage))
+    environment = dict(os.environ, X2W_MESH86_FIXTURE_DIR=str(work), X2W_SHADER_CACHE=str(work),
+                       X2W_MESH86_FIXTURE_HEAP='1', X2W_MESH86_FIXTURE_TEXTURE_MAP='1')
+    environment.pop('X2W_MESH86_FIXTURE_READY', None)
+    cmd = [fixture, backend, 'mesh']
+    if result := subprocess.run(cmd, env=environment).returncode:
+        return result
+    marker, = work.glob('req_*.m86')
+    key = int(marker.stem.removeprefix('req_'), 16)
+    ms, ps, bad = (work / name for name in ('desktop.ms.cso', 'desktop.ps.cso', 'metadata.ms.cso'))
+    source = HERE / 'startup_indirect_mesh_cache_texture1d.hlsl'
+    subprocess.run([dxc, '-T', 'ms_6_6', '-E', 'texture_mesh', '-Fo', ms, source], check=True)
+    subprocess.run([dxc, '-T', 'ps_6_6', '-E', 'texture_pixel', '-Fo', ps, source], check=True)
+    subprocess.run([dxc, '-T', 'ms_6_6', '-E', 'texture_mesh', '-D', 'X2W_TEST_READ_METADATA=1',
+                    '-Fo', bad, source], check=True)
+    try:
+        mesh86_cache.publish(work, key, bad, ps, texture_map_dxc=dxc)
+    except ValueError as error:
+        assert '16-byte record' in str(error) or 'metadata DWORDs' in str(error), error
+    else:
+        raise AssertionError('a Texture1D stage that reads metadata as a slot was published')
+    mesh86_cache.publish(work, key, ms, ps, texture_map_dxc=dxc)
+    environment['X2W_MESH86_FIXTURE_READY'] = '1'
+    return subprocess.run(cmd, env=environment).returncode
+
+
 if __name__ == '__main__':
     dxc, fixture, backend, *lease = sys.argv[1:]
+    if lease == ['--constants-wide']:
+        with tempfile.TemporaryDirectory(prefix='mesh86-constants-', dir=Path.cwd()) as directory:
+            sys.exit(run(dxc, fixture, backend, Path(directory), False, constants_wide=True))
+    if lease in (['--heap'], ['--heap', 'wide']):
+        with tempfile.TemporaryDirectory(prefix='mesh86-heap-', dir=Path.cwd()) as directory:
+            sys.exit(run_heap(dxc, fixture, backend, Path(directory), wide=len(lease) == 2))
+    if lease == ['--texture-map']:
+        with tempfile.TemporaryDirectory(prefix='mesh86-texture-map-', dir=Path.cwd()) as directory:
+            sys.exit(run_texture_map(dxc, fixture, backend, Path(directory)))
     cases = ((False, None),) if lease else (
         (False, None), (True, None), (True, 'write'), (True, 'no-dsv'), (True, 'read-only'),
     )

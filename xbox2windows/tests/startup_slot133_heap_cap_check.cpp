@@ -20,10 +20,10 @@
 //      offsets in a 64 MiB lazy block leave untouched pages MEM_RESERVE.
 // 2. reserve_upload_ring incremental growth (cap variant):
 //    - First upload (64x64 RGBA8 CopyResource) commits 16 MiB (not 256 MiB) in x2w-budget upload.
-//    - A second small upload (32x32 RGBA8) reuses the same 16 MiB chunk.
-//    - Uploading a 2048x2048 RGBA8 (16 MiB) texture exceeds chunk 0 and appends a 32 MiB chunk
-//      (48 MiB / 2 objects), and another small upload lands in chunk 1; GPU readbacks verify the
-//      uploaded texels from both chunks with zero debug-layer errors.
+//    - A second small upload (64x16 RGBA8) uses the same 16 MiB chunk.
+//    - After completion and reset, a 2048x2048 RGBA8 upload recycles that chunk without growth.
+//      A further small upload in the same recording appends a 32 MiB chunk (48 MiB / 2 objects);
+//      GPU readbacks verify the uploaded texels from both chunks with zero debug-layer errors.
 #include "startup_stubs/resource_budget.h"
 
 #include <d3d12sdklayers.h>
@@ -713,23 +713,23 @@ int run_check(IUnknown* guest, ID3D12Device* device, ID3D12InfoQueue* debug, boo
                             small2_dst_real.Get(), 0, 0, 64, 16, 64, 2, "small2 (chunk 0)"))
         return 5;
 
-    // Next upload: 2048x2048 RGBA8 (16 MiB exact) > remaining space in chunk 0 -> appends 32 MiB chunk (48 MiB / 2).
+    // The completed chunk has insufficient tail space, so this exact 16 MiB upload must recycle it.
     if (!require(invoke(list.Get(), 139, allocator2.Get(), nullptr), "guest list reset 2")) return 4;
     invoke<void>(list.Get(), 17, big_dst.Get(), big_src.Get());
     Snapshot after_big{};
     if (!snap(after_big)) return 4;
-    if (!check(after_big.live[upload].objects == 2 && after_big.live[upload].bytes == 48 * mib,
-               "upload > 16 MiB appends 32 MiB chunk (48 MiB / 2 objects)")) {
+    if (!check(after_big.live[upload].objects == 1 && after_big.live[upload].bytes == 16 * mib,
+               "completed chunk recycled for 16 MiB upload (16 MiB / 1 object)")) {
         std::printf("  got upload=%llu/%llu\n", after_big.live[upload].bytes, after_big.live[upload].objects);
         return 5;
     }
 
-    // Subsequent small upload lands in chunk 1 without adding another chunk.
+    // Chunk 0 is full and held by this recording, so the next upload must grow the pool.
     invoke<void>(list.Get(), 17, small3_dst.Get(), small3_src.Get());
     Snapshot after_small3{};
     if (!snap(after_small3)) return 4;
     if (!check(after_small3.live[upload].objects == 2 && after_small3.live[upload].bytes == 48 * mib,
-               "third small upload reuses chunk 1 (48 MiB / 2 objects)"))
+               "held full chunk forces growth to 48 MiB / 2 objects"))
         return 5;
 
     if (!require(invoke(list.Get(), 9), "list close 2")) return 4;
@@ -746,9 +746,9 @@ int run_check(IUnknown* guest, ID3D12Device* device, ID3D12InfoQueue* debug, boo
     const auto big_dst_real = desktop_object<ID3D12Resource>(guest, device, big_dst.Get());
     const auto small3_dst_real = desktop_object<ID3D12Resource>(guest, device, small3_dst.Get());
     if (!verify_texture_box(device, own_queue.Get(), own_alloc.Get(), own_list.Get(), own_fence.Get(), own_val,
-                            big_dst_real.Get(), 0, 0, 64, 64, 2048, 3, "big top-left (chunk 1)") ||
+                            big_dst_real.Get(), 0, 0, 64, 64, 2048, 3, "big top-left (recycled chunk 0)") ||
         !verify_texture_box(device, own_queue.Get(), own_alloc.Get(), own_list.Get(), own_fence.Get(), own_val,
-                            big_dst_real.Get(), 1984, 1984, 64, 64, 2048, 3, "big bottom-right (chunk 1)") ||
+                            big_dst_real.Get(), 1984, 1984, 64, 64, 2048, 3, "big bottom-right (recycled chunk 0)") ||
         !verify_texture_box(device, own_queue.Get(), own_alloc.Get(), own_list.Get(), own_fence.Get(), own_val,
                             small3_dst_real.Get(), 0, 0, 64, 64, 64, 4, "small3 (chunk 1)"))
         return 5;

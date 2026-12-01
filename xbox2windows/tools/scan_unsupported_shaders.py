@@ -77,10 +77,13 @@ PIXEL_VOP3P_INT16 = pixel_aot.VOP3P_INT16 if pixel_aot is not None else {}
 PIXEL_VOP3_INT16 = pixel_aot.VOP3_INT16 if pixel_aot is not None else {}
 PIXEL_VOP2_F16 = tuple(pixel_aot.VOP2_F16) if pixel_aot is not None else ()
 PIXEL_VOP1_F16_ROUND = tuple(pixel_aot.VOP1_F16_ROUND) if pixel_aot is not None else ()
+PIXEL_VOP1_F16_UNARY = tuple(pixel_aot.VOP1_F16_UNARY) if pixel_aot is not None else ()
+PIXEL_VOP1_F16_DPP_UNARY = tuple(pixel_aot.VOP1_F16_DPP_UNARY) if pixel_aot is not None else ()
 PIXEL_VOP2_F16_FUSED_SCALE = tuple(pixel_aot.VOP2_F16_FUSED_SCALE) if pixel_aot is not None else ()
 PIXEL_INLINE_F16 = tuple(pixel_aot.INLINE_F16) if pixel_aot is not None else ()
 PIXEL_VCC = r"(?:vcc(?:_lo)?)"
 PIXEL_VOP3_INT16_TERNARY = pixel_aot.VOP3_INT16_TERNARY if pixel_aot is not None else {}
+PIXEL_VOP3_F16_TERNARY = tuple(pixel_aot.VOP3_F16_TERNARY) if pixel_aot is not None else ()
 PIXEL_LANE_MASK = pixel_aot.LANE_MASK if pixel_aot is not None else r"(?:vcc(?:_lo)?|s\d+|s\[\d+:\d+\])"
 # Explicit _e32 VOPC writes VCC only; suffix-less and _e64 may name an SGPR destination.
 PIXEL_VOPC_DST = rf"(?:_e32\s+{PIXEL_VCC}|(?:_e64)?\s+{PIXEL_LANE_MASK})"
@@ -99,10 +102,19 @@ F16_ARITH_SOURCE = (
     r"(?:" + "|".join(map(re.escape, PIXEL_INLINE_F16 + ("0",)))
     + r"|0x0*[0-9a-f]{1,4}|v(?:[0-9]|[1-9][0-9]|1[0-9][0-9]|2[0-4][0-9]|25[0-5])|s(?:[0-9]|[1-9][0-9]|10[0-5]))"
 )
+# DPP binary16 sources are VGPRs only; DPP16 also accepts bit-15 abs/neg modifiers.
+DPP_F16_MOD = r"(?:-?(?:\|v\d+\||abs\(v\d+\)|v\d+))"
+# DPP8 repeats the same 2x2 quad selection in lanes 0-3 and 4-7; enumerate the 4^4 selections.
+DPP8_QUAD = "|".join(
+    f"{a},{b},{c},{d},{a + 4},{b + 4},{c + 4},{d + 4}"
+    for a in range(4) for b in range(4) for c in range(4) for d in range(4)
+)
 SCALAR32_SOURCE = r"(?:s\d+|0x[0-9a-f]{1,8}|-?\d+(?:\.\d+)?)"
 SCALAR64_SOURCE = r"(?:s\[\d+:\d+\]|0x[0-9a-f]{1,8}|-?\d+)"
 F16_PLAIN = r"(?:-?(?:\d+\.\d+|\d+)|0x[0-9a-f]{1,4}|[vs]\d+)"
 F16_MOD = rf"-?(?:\|{F16_PLAIN}\||abs\({F16_PLAIN}\)|{F16_PLAIN})"
+F16_REG = r"(?:v(?:[0-9]|[1-9][0-9]|1[0-9][0-9]|2[0-4][0-9]|25[0-5])|s(?:[0-9]|[1-9][0-9]|10[0-5]))"
+F16_SDWA_SOURCE = rf"-?(?:\|{F16_REG}\||abs\({F16_REG}\)|{F16_REG})"
 SDWA_SEL_PATTERN = r"(?:BYTE_[0-3]|WORD_[01]|DWORD)"
 PIXEL_SDWA_DST = r"(?:vcc(?:_lo)?|s\d+)"
 SDWA_CMP_SOURCE = rf"(?:sext\({INTEGER_SOURCE}\)|{INTEGER_SOURCE})"
@@ -188,6 +200,13 @@ SUPPORTED_INSTRUCTIONS_REGEX = [
     r"v_cvt_f32_(?:u32|i32)_e32\s+v\d+,\s+(?:[vs]\d+|0x[0-9a-f]{1,8}|-?\d+)",
     r"v_cvt_f32_(?:u32|i32)_e64\s+v\d+,\s+(?:[vs]\d+|0x[0-9a-f]{1,8}|-?\d+)(?:\s+clamp)?",
     r"v_ldexp_f32(?:_e64)?\s+v\d+,\s+[^,]+,\s+[^,]+?(?:\s+clamp)?",
+    # The binary64 minimum, maximum and ldexp forms of the direct compute path. Only register pairs are
+    # accepted; v_ldexp_f64 additionally needs a statically proven integer exponent, which this syntactic
+    # scan cannot see, and the caller supplies the binary64 denormal entry profile to lower().
+    r"v_(?:min|max)_f64(?:_e64)?\s+v\[\d+:\d+\],\s+-?(?:\|(?:v\[\d+:\d+\]|s\[\d+:\d+\])\||(?:v\[\d+:\d+\]|s\[\d+:\d+\])),\s+"
+    r"-?(?:\|(?:v\[\d+:\d+\]|s\[\d+:\d+\])\||(?:v\[\d+:\d+\]|s\[\d+:\d+\]))",
+    r"v_ldexp_f64(?:_e64)?\s+v\[\d+:\d+\],\s+-?(?:\|(?:v\[\d+:\d+\]|s\[\d+:\d+\])\||(?:v\[\d+:\d+\]|s\[\d+:\d+\])),\s+"
+    r"(?:-?\d+|0x[0-9a-f]{1,8}|[vs]\d+)",
     rf"v_(?:(?:add|sub|subrev)_nc_u32(?:_e32|_e64)?|(?:add|sub)_nc_i32)\s+v\d+,\s+{INTEGER_SOURCE},\s+{INTEGER_SOURCE}",
     rf"v_(?:add|sub|subrev)_co_u32\s+v\d+,\s+{PIXEL_LANE_MASK},\s+{INTEGER_SOURCE},\s+{INTEGER_SOURCE}",
     rf"v_(?:add|sub|subrev)_co_ci_u32_e32\s+v\d+,\s+{PIXEL_VCC},\s+{INTEGER_SOURCE},\s+v\d+,\s+{PIXEL_VCC}",
@@ -208,6 +227,7 @@ SUPPORTED_INSTRUCTIONS_REGEX = [
     r"exp\s+mrt0,?\s+v\d+,\s+v\d+,\s+(?:v\d+|off),\s+(?:v\d+|off)\s+done\s+compr\s+vm",
     r"exp\s+mrt0,?\s+(?:v\d+|off),\s+(?:v\d+|off),\s+(?:v\d+|off),\s+(?:v\d+|off)\s+done\s+vm",
     r"s_endpgm",
+    r"s_wait_idle",
 ]
 
 if PIXEL_ALU_NAMES:
@@ -232,6 +252,18 @@ if PIXEL_COMPARE:
     )
     SUPPORTED_INSTRUCTIONS_REGEX.append(
         rf"v_cmp_(?:{cmp_ops})_f32_sdwa\s+{PIXEL_LANE_MASK},\s+[^,]+,\s+[^,]+\s+src0_sel:DWORD\s+src1_sel:DWORD"
+    )
+    # The exec-writing VOPC SDWA forms print no destination: the predicate writes EXEC.
+    SUPPORTED_INSTRUCTIONS_REGEX.append(
+        rf"v_cmpx_(?:{cmp_ops})_f32_sdwa\s+[^,]+,\s+[^,]+\s+src0_sel:DWORD\s+src1_sel:DWORD"
+    )
+    SUPPORTED_INSTRUCTIONS_REGEX.append(
+        rf"v_cmpx_(?:{cmp_ops})_f16_sdwa\s+{SDWA_CMP_SOURCE},\s+{SDWA_CMP_SOURCE}"
+        rf"\s+src0_sel:{SDWA_SEL_PATTERN}\s+src1_sel:{SDWA_SEL_PATTERN}"
+    )
+    SUPPORTED_INSTRUCTIONS_REGEX.append(
+        rf"v_cmpx_class_(?:f16|f32)_sdwa\s+{SDWA_CMP_SOURCE},\s+{SDWA_CMP_SOURCE}"
+        rf"\s+src0_sel:{SDWA_SEL_PATTERN}\s+src1_sel:{SDWA_SEL_PATTERN}"
     )
     SUPPORTED_INSTRUCTIONS_REGEX.append(
         rf"v_cmp_(?:{cmp_ops})_f16{PIXEL_VOPC_E32_DST},\s+{F16_PLAIN},\s+{F16_PLAIN}"
@@ -258,7 +290,15 @@ if PIXEL_INT_COMPARE:
         rf"\s+src0_sel:{SDWA_SEL_PATTERN}\s+src1_sel:{SDWA_SEL_PATTERN}"
     )
     SUPPORTED_INSTRUCTIONS_REGEX.append(
+        rf"v_cmpx_(?:{icmp_ops})_(?:i32|u32)_sdwa\s+{SDWA_CMP_SOURCE},\s+{SDWA_CMP_SOURCE}"
+        rf"\s+src0_sel:{SDWA_SEL_PATTERN}\s+src1_sel:{SDWA_SEL_PATTERN}"
+    )
+    SUPPORTED_INSTRUCTIONS_REGEX.append(
         rf"v_cmp_(?:eq|ne|lt|le|gt|ge)_(?:i16|u16)_sdwa\s+{PIXEL_SDWA_DST},\s+{SDWA_CMP_SOURCE},\s+{SDWA_CMP_SOURCE}"
+        rf"\s+src0_sel:{SDWA_SEL_PATTERN}\s+src1_sel:{SDWA_SEL_PATTERN}"
+    )
+    SUPPORTED_INSTRUCTIONS_REGEX.append(
+        rf"v_cmpx_(?:eq|ne|lt|le|gt|ge)_(?:i16|u16)_sdwa\s+{SDWA_CMP_SOURCE},\s+{SDWA_CMP_SOURCE}"
         rf"\s+src0_sel:{SDWA_SEL_PATTERN}\s+src1_sel:{SDWA_SEL_PATTERN}"
     )
     # 64-bit comparisons are checked by supports_int64_compare() below: the pair and inline ranges are numeric.
@@ -288,6 +328,29 @@ if PIXEL_VOP1_F16_ROUND:
     SUPPORTED_INSTRUCTIONS_REGEX.append(
         rf"v_(?:{_vop1_f16_round})_f16_(?:e32|e64)\s+{INT16_VGPR},\s+{F16_ARITH_SOURCE}"
     )
+if PIXEL_VOP1_F16_UNARY:
+    _vop1_f16_unary = "|".join(map(re.escape, PIXEL_VOP1_F16_UNARY))
+    SUPPORTED_INSTRUCTIONS_REGEX.append(
+        rf"v_(?:{_vop1_f16_unary})_f16_(?:e32|e64)\s+{INT16_VGPR},\s+{F16_ARITH_SOURCE}"
+    )
+    # The SDWA spellings select WORD_0/WORD_1/DWORD on the source and write WORD_0/WORD_1/DWORD; a literal
+    # source, a BYTE selection, sext(), clamp and omod are refused by pixel_aot and stay unsupported here.
+    SUPPORTED_INSTRUCTIONS_REGEX.append(
+        rf"v_(?:{_vop1_f16_unary})_f16_sdwa\s+{INT16_VGPR},\s+{F16_SDWA_SOURCE}\s+"
+        rf"dst_sel:(?:WORD_[01]|DWORD)\s+dst_unused:(?:UNUSED_PAD|UNUSED_PRESERVE)\s+src0_sel:(?:WORD_[01]|DWORD)"
+    )
+# Quad-local DPP16 and DPP8 binary16 VOP1 reciprocal, square root, reciprocal square root, exponent,
+# logarithm, sine and cosine. The translator additionally requires a statically proven finite source,
+# which this syntactic scan cannot see.
+if PIXEL_VOP1_F16_DPP_UNARY:
+    _vop1_f16_dpp_unary = "|".join(map(re.escape, PIXEL_VOP1_F16_DPP_UNARY))
+    SUPPORTED_INSTRUCTIONS_REGEX.append(
+        rf"v_(?:{_vop1_f16_dpp_unary})_f16_dpp\s+{INT16_VGPR},\s+{DPP_F16_MOD}\s+"
+        rf"quad_perm:\[[0-3],[0-3],[0-3],[0-3]\](?:\s+(?:row_mask:0xf|bank_mask:0xf))*"
+    )
+    SUPPORTED_INSTRUCTIONS_REGEX.append(
+        rf"v_(?:{_vop1_f16_dpp_unary})_f16_dpp\s+{INT16_VGPR},\s+{INT16_VGPR}\s+dpp8:\[(?:{DPP8_QUAD})\]"
+    )
 if pixel_aot is not None:
     SUPPORTED_INSTRUCTIONS_REGEX.append(
         rf"v_cvt_f16_(?:i16|u16)_e32\s+{INT16_VGPR},\s+{INT16_SOURCE}"
@@ -308,6 +371,13 @@ if PIXEL_VOP3_INT16_TERNARY:
     SUPPORTED_INSTRUCTIONS_REGEX.append(
         rf"v_(?:{'|'.join(map(re.escape, PIXEL_VOP3_INT16_TERNARY))})(?:_e64)?\s+{INT16_VGPR},"
         rf"\s+{INT16_SOURCE},\s+{INT16_SOURCE},\s+{INT16_SOURCE}"
+    )
+# Plain VOP3 binary16 minimum, maximum and median of three finite sources; pixel_aot also proves each low half and
+# accepts the optional clamp, while e32, DPP, SDWA, op_sel and omod stay unsupported here.
+if PIXEL_VOP3_F16_TERNARY:
+    SUPPORTED_INSTRUCTIONS_REGEX.append(
+        rf"v_(?:{'|'.join(map(re.escape, PIXEL_VOP3_F16_TERNARY))})_f16(?:_e64)?\s+{INT16_VGPR},"
+        rf"\s+{F16_ARITH_SOURCE},\s+{F16_ARITH_SOURCE},\s+{F16_ARITH_SOURCE}(?: clamp)?"
     )
 # 64-bit VOP3 shifts (issue #928): a VGPR-pair destination, a 32-bit amount (VGPR, SGPR, inline integer or
 # literal) and a 64-bit value (VGPR pair, SGPR pair, inline integer or 32-bit hex literal), with at most one SGPR or literal source.
@@ -440,13 +510,14 @@ KNOWN_RDNA2_BASE_OPCODES |= (
     | {f"v_pk_{name}" for name in PIXEL_VOP3P_INT16}
     | {f"v_{name}" for name in PIXEL_VOP3_INT16}
     | {f"v_{name}" for name in PIXEL_VOP3_INT16_TERNARY}
-    | {f"v_{name}_f16" for name in PIXEL_VOP2_F16 + PIXEL_VOP2_F16_FUSED_SCALE + PIXEL_VOP1_F16_ROUND}
+    | {f"v_{name}_f16" for name in
+       PIXEL_VOP2_F16 + PIXEL_VOP2_F16_FUSED_SCALE + PIXEL_VOP1_F16_ROUND + PIXEL_VOP1_F16_UNARY}
+    | {f"v_{name}_f16" for name in PIXEL_VOP3_F16_TERNARY}
     | {"v_cvt_f16_i16", "v_cvt_f16_u16"}
     | {
-        # Decoding only: no translator lowers these binary16 VOP1/VOP2 forms.
+        # Decoding only: the tables above cover the binary16 VOP1/VOP2 forms a translator lowers.
         "v_cvt_u16_f16", "v_cvt_i16_f16", "v_fract_f16",
         "v_cvt_norm_i16_f16", "v_cvt_norm_u16_f16",
-        "v_rcp_f16", "v_sqrt_f16", "v_rsq_f16", "v_log_f16", "v_exp_f16", "v_sin_f16", "v_cos_f16",
         "v_frexp_mant_f16", "v_frexp_exp_i16_f16",
         "v_fmac_f16", "v_max_f16", "v_min_f16", "v_ldexp_f16", "v_pk_fmac_f16",
     }
@@ -653,12 +724,136 @@ def _sgpr_pair_ok(pair: "re.Match") -> bool:
     return last == first + 1 and first % 2 == 0 and last <= 105
 
 
+F64_ROUND_LINE = re.compile(
+    r"v_(?:ceil|floor|trunc|rndne|fract)_f64(?:_e32|_e64)?\s+v\[(\d+):(\d+)\],\s+(\S+)")
+F64_ARITH_LINE = re.compile(
+    r"v_(?:add|mul)_f64\s+v\[(\d+):(\d+)\],\s+([^,\s]+),\s+([^,\s]+)")
+F64_FMA_LINE = re.compile(
+    r"v_fma_f64\s+v\[(\d+):(\d+)\],\s+([^,\s]+),\s+([^,\s]+),\s+([^,\s]+)")
+
+
+def supports_f64_round(clean: str) -> bool:
+    """Mirror the pair ranges and unmodified-source rule of the binary64 rounding lowerings."""
+    m = F64_ROUND_LINE.fullmatch(clean)
+    if m is None:
+        return False
+    first, last, source = int(m[1]), int(m[2]), m[3]
+    if last != first + 1 or first > 254:
+        return False
+    if (p := re.fullmatch(r"v\[(\d+):(\d+)\]", source)) is not None:
+        return int(p[2]) == int(p[1]) + 1 and int(p[1]) <= 254
+    if (p := re.fullmatch(r"s\[(\d+):(\d+)\]", source)) is not None:
+        return _sgpr_pair_ok(p)
+    return False
+
+
+def supports_f64_arith(clean: str) -> bool:
+    """Mirror the VOP3 add/multiply pair ranges and the rejection of dangerous overlaps."""
+    m = F64_ARITH_LINE.fullmatch(clean)
+    if m is None:
+        return False
+    first, last = int(m[1]), int(m[2])
+    if last != first + 1 or first > 254:
+        return False
+    destination = {first, last}
+    for source in (m[3], m[4]):
+        if (p := re.fullmatch(r"v\[(\d+):(\d+)\]", source)) is not None:
+            source_first, source_last = int(p[1]), int(p[2])
+            if source_last != source_first + 1 or source_first > 254:
+                return False
+            if destination.intersection((source_first, source_last)) and {source_first, source_last} != destination:
+                return False
+        elif (p := re.fullmatch(r"s\[(\d+):(\d+)\]", source)) is not None:
+            if not _sgpr_pair_ok(p):
+                return False
+        else:
+            return False
+    return True
+
+
+def supports_f64_fma(clean: str) -> bool:
+    """Mirror the VOP3 fused multiply-add pair ranges and the rejection of dangerous overlaps."""
+    m = F64_FMA_LINE.fullmatch(clean)
+    if m is None:
+        return False
+    first, last = int(m[1]), int(m[2])
+    if last != first + 1 or first > 254:
+        return False
+    destination = {first, last}
+    for source in (m[3], m[4], m[5]):
+        if (p := re.fullmatch(r"v\[(\d+):(\d+)\]", source)) is not None:
+            source_first, source_last = int(p[1]), int(p[2])
+            if source_last != source_first + 1 or source_first > 254:
+                return False
+            if destination.intersection((source_first, source_last)) and {source_first, source_last} != destination:
+                return False
+        elif (p := re.fullmatch(r"s\[(\d+):(\d+)\]", source)) is not None:
+            if not _sgpr_pair_ok(p):
+                return False
+        else:
+            return False
+    return True
+
+
+F64_MINMAX_LINE = re.compile(
+    r"v_(?:min|max)_f64(?:_e64)?\s+v\[(\d+):(\d+)\],\s+(\S+),\s+(\S+)")
+F64_LDEXP_LINE = re.compile(
+    r"v_ldexp_f64(?:_e64)?\s+v\[(\d+):(\d+)\],\s+(\S+),\s+(\S+)")
+
+
+def _f64_pair_source_ok(token: str) -> bool:
+    """A binary64 min/max/ldexp source is a VGPR pair or an aligned SGPR pair, optionally |.| or -."""
+    raw = token
+    if raw.startswith("-"):
+        raw = raw[1:]
+    if (m := re.fullmatch(r"\|(.+)\|", raw)) is not None:
+        raw = m[1]
+    if (m := re.fullmatch(r"v\[(\d+):(\d+)\]", raw)) is not None:
+        first, last = int(m[1]), int(m[2])
+        return last == first + 1 and first <= 254
+    if (m := re.fullmatch(r"s\[(\d+):(\d+)\]", raw)) is not None:
+        first, last = int(m[1]), int(m[2])
+        return last == first + 1 and first % 2 == 0 and last <= 105
+    return False
+
+
+def supports_f64_minmax_ldexp(clean: str) -> bool:
+    """Mirror the pair ranges and exponent spellings of the binary64 min/max/ldexp lowerings."""
+    if (m := F64_MINMAX_LINE.fullmatch(clean)) is not None:
+        first, last, src0, src1 = int(m[1]), int(m[2]), m[3], m[4]
+        return (last == first + 1 and first <= 254
+                and _f64_pair_source_ok(src0) and _f64_pair_source_ok(src1))
+    if (m := F64_LDEXP_LINE.fullmatch(clean)) is not None:
+        first, last, src0, src1 = int(m[1]), int(m[2]), m[3], m[4]
+        if not (last == first + 1 and first <= 254 and _f64_pair_source_ok(src0)):
+            return False
+        if re.fullmatch(r"-?\d+", src1):
+            return -4096 <= int(src1) <= 4096
+        if re.fullmatch(r"0x[0-9a-f]{1,8}", src1):
+            value = int(src1, 16)
+            if value & 0x80000000:
+                value -= 0x100000000
+            return -4096 <= value <= 4096
+        if (reg := re.fullmatch(r"([vs])(\d+)", src1)) is not None:
+            return int(reg[2]) <= (255 if reg[1] == "v" else 105)
+        return False
+    return False
+
+
 def is_instruction_supported(instruction_line: str) -> bool:
     """Check if instruction is supported by pixel_aot regex patterns."""
     clean = instruction_line.strip()
     clean = re.split(r"//|[;#]", clean)[0].strip()
     if not clean:
         return True
+    if re.match(r"v_(?:ceil|floor|trunc|rndne|fract)_f64(?:_e32|_e64)?\s", clean):
+        return supports_f64_round(clean)
+    if re.match(r"v_fma_f64\s", clean):
+        return supports_f64_fma(clean)
+    if re.match(r"v_(?:add|mul)_f64\s", clean):
+        return supports_f64_arith(clean)
+    if re.match(r"v_(?:min|max|ldexp)_f64\b", clean):
+        return supports_f64_minmax_ldexp(clean)
     if clean.startswith("v_cmp_") and re.search(r"_[iu]64(?:_e32|_e64)?\s", clean):
         return supports_int64_compare(clean)
     if re.match(r"v_cmp_\w+_f32_sdwa\s", clean) and re.search(r"\bneg\(-?\d+\)", clean):
@@ -679,14 +874,15 @@ def is_instruction_supported(instruction_line: str) -> bool:
 
 
 def analyze_shader_instructions(shader_name: str, instructions: list[str], *,
-                                wave_size: int | None = None) -> dict:
+                                wave_size: int | None = None, half_denorm: str | None = None) -> dict:
     """
     Analyze a list of RDNA 2 assembly instructions.
     Distinguishes:
       1. Opcode recognition: whether every instruction opcode is known to the RDNA 2 ISA scanner.
       2. Translator acceptance: whether pixel_aot.lower() actually accepts the shader sequence.
     wave_size names the guest execution width (32 or 64). Low-only execution mask operations
-    require a validated guest wave32 profile (wave_size=32).
+    require a validated guest wave32 profile (wave_size=32). half_denorm names the declared
+    binary64 denormal entry state ("preserve"); without it the binary64 forms are rejected.
     """
     total = 0
     unrecognized_opcodes = Counter()
@@ -726,7 +922,8 @@ def analyze_shader_instructions(shader_name: str, instructions: list[str], *,
     lower_unbound = None
     if pixel_aot is not None:
         try:
-            pixel_aot.lower(instructions=instructions, wave_size=wave_size, **SCAN_BINDINGS)
+            pixel_aot.lower(instructions=instructions, wave_size=wave_size, half_denorm=half_denorm,
+                            **SCAN_BINDINGS)
             lower_status = "passed"
         except Exception as e:
             lower_status = "rejected"
@@ -795,7 +992,8 @@ def parse_assembly_file(path: Path) -> list[str]:
     return lines
 
 
-def scan_directory_or_files(target_paths: list[Path], llvm_lib: str = None) -> list[dict]:
+def scan_directory_or_files(target_paths: list[Path], llvm_lib: str = None,
+                            half_denorm: str = None) -> list[dict]:
     """Scan files, directories, or archives and collect analysis for each shader."""
     results = []
 
@@ -809,14 +1007,14 @@ def scan_directory_or_files(target_paths: list[Path], llvm_lib: str = None) -> l
             if suffix in (".s", ".asm", ".txt", ".isa"):
                 instructions = parse_assembly_file(path)
                 if instructions:
-                    results.append(analyze_shader_instructions(path.name, instructions))
+                    results.append(analyze_shader_instructions(path.name, instructions, half_denorm=half_denorm))
                 else:
                     results.append(make_failed_shader_record(path.name, "No assembly instructions found in file"))
             elif suffix == ".bin":
                 try:
                     data = path.read_bytes()
                     instructions = disassemble_binary_shader(data)
-                    results.append(analyze_shader_instructions(path.name, instructions))
+                    results.append(analyze_shader_instructions(path.name, instructions, half_denorm=half_denorm))
                 except Exception as e:
                     results.append(make_failed_shader_record(path.name, str(e)))
             elif suffix == ".rpf" and pixel_aot is not None:
@@ -827,7 +1025,7 @@ def scan_directory_or_files(target_paths: list[Path], llvm_lib: str = None) -> l
                 try:
                     instructions = parse_assembly_file(path)
                     if instructions and any(" " in line for line in instructions[:5]):
-                        results.append(analyze_shader_instructions(path.name, instructions))
+                        results.append(analyze_shader_instructions(path.name, instructions, half_denorm=half_denorm))
                 except Exception:
                     pass
 
@@ -843,14 +1041,14 @@ def scan_directory_or_files(target_paths: list[Path], llvm_lib: str = None) -> l
                 if suffix in (".s", ".asm", ".txt", ".isa"):
                     instructions = parse_assembly_file(file_path)
                     if instructions:
-                        results.append(analyze_shader_instructions(rel_name, instructions))
+                        results.append(analyze_shader_instructions(rel_name, instructions, half_denorm=half_denorm))
                     else:
                         results.append(make_failed_shader_record(rel_name, "No assembly instructions found in file"))
                 elif suffix == ".bin":
                     try:
                         data = file_path.read_bytes()
                         instructions = disassemble_binary_shader(data)
-                        results.append(analyze_shader_instructions(rel_name, instructions))
+                        results.append(analyze_shader_instructions(rel_name, instructions, half_denorm=half_denorm))
                     except Exception as e:
                         results.append(make_failed_shader_record(rel_name, str(e)))
 
@@ -1225,11 +1423,13 @@ def main():
     parser.add_argument("targets", nargs="+", type=Path, help="Shader files (.s, .asm, .txt, .bin), directories, or .rpf archives")
     parser.add_argument("--llvm", default=None, help="Path to libLLVM with AMDGPU support for disassembling binary shaders")
     parser.add_argument("--output-dir", type=Path, default=Path("out/shader-scan"), help="Directory to save report and logs (default: out/shader-scan)")
+    parser.add_argument("--half-denorm", choices=("preserve",), default=None,
+                        help="Declared binary64 denormal entry state for translator acceptance (default: unknown)")
 
     args = parser.parse_args()
 
     print(f"[*] Scanning {len(args.targets)} target path(s)...")
-    results = scan_directory_or_files(args.targets, args.llvm)
+    results = scan_directory_or_files(args.targets, args.llvm, args.half_denorm)
 
     if not results:
         print("[-] No shader files or instructions were found to analyze.")

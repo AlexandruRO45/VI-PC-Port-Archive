@@ -38,6 +38,27 @@ def classify_hold(exit_code, error=0, signaled=False):
     return FAILED
 
 
+class LateBreakpoints:
+    """Restored hook sites that can still deliver a queued INT3 event."""
+
+    def __init__(self):
+        self._sites = {}  # address -> (allocation base, source)
+
+    def add(self, address, allocation_base, source):
+        self._sites[address] = (allocation_base, source)
+
+    def forget_module(self, base):
+        self._sites = {address: site for address, site in self._sites.items() if site[0] != base}
+
+    def rewind_source(self, address, read):
+        site = self._sites.get(address)
+        if site is not None:
+            byte = read(address, 1)
+            if byte and byte != b"\xcc":
+                return site[1]
+        return None
+
+
 class ReturnBook:
     """Pending hooked calls, keyed by return address; each is traced once, when its call returns.
 

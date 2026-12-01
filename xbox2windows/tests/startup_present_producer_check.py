@@ -8,13 +8,16 @@ RED, GREEN, BLUE, MAGENTA = "255,0,0,255", "0,255,0,255", "0,0,255,255", "255,0,
 BACKEND, EXECUTABLE, *OPTIONS = sys.argv[1:]
 
 
-def run(mode, rgb=""):
+def run(mode, rgb="", every="1"):
     env = dict(os.environ, X2W_D3D12_PERMISSIVE="1", X2W_D3D12_LIST_NOOP="1", X2W_D3D12_RENDER="1",
-               X2W_PRESENT_SIGNATURE_EVERY="1", X2W_RED_PRODUCER_FRAMES="", X2W_RED_PRODUCER_AUTO="",
-               X2W_RED_PRODUCER_RGB=rgb)
+               X2W_RED_PRODUCER_FRAMES="", X2W_RED_PRODUCER_AUTO="", X2W_RED_PRODUCER_RGB=rgb)
+    if every is None:
+        env.pop("X2W_PRESENT_SIGNATURE_EVERY", None)
+    else:
+        env["X2W_PRESENT_SIGNATURE_EVERY"] = every
     if mode.startswith("auto"):
         env["X2W_RED_PRODUCER_AUTO"] = "4,2"
-    else:
+    elif not mode.startswith("colour"):
         env["X2W_RED_PRODUCER_FRAMES"] = "1,12"
     args = [EXECUTABLE, mode or "manual", BACKEND]
     done = subprocess.run(args, env=env, capture_output=True, text=True, timeout=30)
@@ -59,8 +62,27 @@ def check_barriers():
     print(f"slot 26: forwarded global and resource UAV barriers, refused five unsupported records, an unreadable array and a closed list ({adapter})")
 
 
+def check_colour():
+    prefix = "x2w-present sampled colour: "
+    colours = ("0,0,0,0", "0,0,0,255", RED, "0,0,0,0")
+    for mode, every, presents in (("colour", "1", (1, 3, 5, 7)),
+                                  ("colour-readback", None, (60, 180, 300, 420)),
+                                  ("colour-readback", "0", ())):
+        logs, _, adapter = run(mode, every=every)
+        actual = [line for line in logs.splitlines() if line.startswith(prefix)]
+        target_format = 87 if mode == "colour" else 28  # BGRA8 and RGBA8 UNORM
+        expected = [f"{prefix}present={present} rgba={colour} target=16x12 format={target_format}"
+                    for present, colour in zip(presents, colours)]
+        assert actual == expected, (expected, actual, logs)
+        assert ("first sample published" in logs) == (every == "1"), logs
+        assert "x2w-red sample" not in logs, logs
+        print(f"{mode} every={every}: {len(actual)} sampled colour lines ({adapter})")
+
+
 if __name__ == "__main__" and OPTIONS == ["barriers"]:
     check_barriers()
+elif __name__ == "__main__" and OPTIONS == ["colour"]:
+    check_colour()
 elif __name__ == "__main__":
     check(False)
     check(True)

@@ -521,6 +521,26 @@ bool case5_live_control(Context& c, GuestHeap& visible)
     return c.slot_is(visible, 4, false, "case 5: descriptor of a live texture");
 }
 
+// 6: copies into and out of the shader-visible heap (#3558). Desktop D3D12 reads copy sources only from CPU-only
+// heaps, so the shim reads a visible source from its CPU-only mirror. A copy into the visible heap must keep the mirror
+// current: the copied view is read back after a second copy out, and the original slot's later overwrite stays local.
+bool case6_visible_copies(Context& c, GuestHeap& visible, GuestHeap& staging)
+{
+    Res& T = c.make_committed("T6");
+    if (!c.fill_desktop(T.guest.Get(), 6)) return false;
+    const auto srv = texture_view();
+    invoke<void>(c.guest, 18, T.guest.Get(), &srv, visible.cpu + 5 * c.increment);
+    invoke<void>(c.guest, 24, 1u, visible.cpu + 6 * c.increment, visible.cpu + 5 * c.increment,
+                 D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+    overwrite_srv(c, visible, 5);
+    if (!c.slot_is(visible, 5, true, "case 6: overwritten source slot") ||
+        !c.slot_is(visible, 6, false, "case 6: visible copy of the view")) return false;
+    invoke<void>(c.guest, 24, 1u, staging.cpu, visible.cpu + 6 * c.increment, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+    if (!c.slot_is(staging, 0, false, "case 6: copy out of the visible copy")) return false;
+    invoke<void>(c.guest, 24, 1u, staging.cpu, visible.cpu + 5 * c.increment, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+    return c.slot_is(staging, 0, true, "case 6: copy out of the overwritten source slot");
+}
+
 }  // namespace
 
 int main(int argc, char** argv)
@@ -634,6 +654,8 @@ int main(int argc, char** argv)
         std::puts("3/4 overwritten slots preserve list and submission holds, recorded copy reads the original texels");
         if (!case5_live_control(c, visible)) return 5;
         std::puts("5 live texture: descriptor untouched");
+        if (!case6_visible_copies(c, visible, staging)) return 5;
+        std::puts("6 copies into and out of the visible heap read the view last written there");
     } catch (int code) {
         return code;
     }

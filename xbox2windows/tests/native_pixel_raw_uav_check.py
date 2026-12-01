@@ -97,11 +97,12 @@ def main(cli, consumer, sdk, backend, baseline=False):
             check("raw-ok", reason="buffer view (raw uav) is not bound")
             return
         check("raw-ok", 4)
+        check("raw-structured", 4)
         check("raw-short", 4, 8)
         check("raw-last", 16)
         for name, reason in (
             ("raw-typed", "incompatible raw buffer UAV"),
-            ("raw-structured", "incompatible raw buffer UAV"),
+            ("raw-structured-unaligned", "incompatible raw buffer UAV"),
             ("raw-no-ua", "resource lacks ALLOW_UNORDERED_ACCESS"),
             ("raw-missing", "table entry holds no view"),
             ("raw-srv", "table entry is not an unordered-access view"),

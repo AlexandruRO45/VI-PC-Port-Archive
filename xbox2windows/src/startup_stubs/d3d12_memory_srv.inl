@@ -542,19 +542,20 @@ const char* console_address_hold(Wrapper* device, u64 address, const D3D12_RESOU
 
 // Why publish_tiled_texture (or the lookup of a live resource) gave no texture: the causes the census keeps apart
 // (x2w_startup::texture_unavailable_cause).
-const char* texture_unavailable_reason(Wrapper* device, u64 address, const D3D12_RESOURCE_DESC& desc, bool published)
+const char* texture_unavailable_reason(Wrapper* device, const D3D12_RESOURCE_DESC& desc, bool published, bool unreadable)
 {
     const u64 bytes = published ? address_texture_bytes(device, desc) : 0;
-    return x2w_startup::texture_unavailable_cause(published, bytes, [&] {
-        return x2w_local::readable(reinterpret_cast<const void*>(address), bytes);
-    });
+    return x2w_startup::texture_unavailable_cause(published, bytes, [unreadable] { return !unreadable; });
 }
 
-Wrapper* publish_tiled_texture(Wrapper* device, u64 address, const D3D12_RESOURCE_DESC& desc)
+Wrapper* publish_tiled_texture(Wrapper* device, u64 address, const D3D12_RESOURCE_DESC& desc, bool& unreadable)
 {
+    unreadable = false;
     const auto bytes = address_texture_bytes(device, desc);
     // The transient upload ring accepts individual copies up to 64 MiB.
-    if (bytes > x2w_startup::max_published_texture_bytes || !x2w_local::readable(reinterpret_cast<const void*>(address), bytes)) return nullptr;
+    if (bytes > x2w_startup::max_published_texture_bytes) return nullptr;
+    unreadable = !x2w_local::readable(reinterpret_cast<const void*>(address), bytes);
+    if (unreadable) return nullptr;
     std::lock_guard lock(tiled_srv_mutex);
     const auto [first, last] = tiled_srv_addresses.equal_range(address);
     for (auto it = first; it != last; ++it) {
@@ -706,17 +707,18 @@ void __stdcall device_memory_srv(Wrapper* self, const D3D12_RESOURCE_DESC* resou
         refuse_memory_srv(refused, "unsupported memory SRV arguments", reason, resource, input, destination);
         return;
     }
+    bool unreadable = false;
     // A single-element texture is published by address like a tiled view: its texel is read at offset 0.
     if (x2w_startup::supports_single_element_srv(*resource, input->view)) {
         if (gpu_written_overlap(input->address, x2w_startup::single_element_bytes(*resource))) {
             refuse_memory_srv(refused, "GPU-written resource at the supplied address", "gpu_written_resource", resource, input,
                               destination);
-        } else if (Wrapper* texture = publish_tiled_texture(self, input->address, *resource)) {
+        } else if (Wrapper* texture = publish_tiled_texture(self, input->address, *resource, unreadable)) {
             view_slot<18, 2>(self, reinterpret_cast<u64>(texture), reinterpret_cast<u64>(&input->view), destination, 0);
             note_memory_srv_write(resource, input, destination);
         } else {
             refuse_memory_srv(refused, "unavailable texture at the supplied base and layout",
-                              texture_unavailable_reason(self, input->address, *resource, true), resource, input, destination);
+                              texture_unavailable_reason(self, *resource, true, unreadable), resource, input, destination);
         }
         return;
     }
@@ -764,7 +766,8 @@ void __stdcall device_memory_srv(Wrapper* self, const D3D12_RESOURCE_DESC* resou
             held = "partial_tile_beyond_xg_size";
     }
     Wrapper* texture = held ? nullptr
-        : (tiled_bc_srv(*resource) || x2w_startup::bc64::supports(*resource)) ? publish_tiled_texture(self, input->address, *resource)
+        : (tiled_bc_srv(*resource) || x2w_startup::bc64::supports(*resource))
+            ? publish_tiled_texture(self, input->address, *resource, unreadable)
                                               : existing_memory_texture(input->address, *resource);
     if (first) log_partial_tile_view(*resource, input->address, held, texture != nullptr);
     // A new console-layout view reads the address only when there is no matching live resource.
@@ -778,14 +781,15 @@ void __stdcall device_memory_srv(Wrapper* self, const D3D12_RESOURCE_DESC* resou
             held = console_address_hold(self, input->address, *resource);
             if (!held && address_resource_overlap(input->address, address_texture_bytes(self, *resource)))
                 held = "overlapping_resource";
-            texture = held ? nullptr : publish_tiled_texture(self, input->address, *resource);
+            texture = held ? nullptr : publish_tiled_texture(self, input->address, *resource, unreadable);
             outcome = "published console layout";
         }
     }
     // A publication was attempted for a BC / console-layout view; any other view only looks up a live resource.
     const char* unavailable = texture || held ? nullptr
-        : texture_unavailable_reason(self, input->address, *resource,
-                                     tiled_bc_srv(*resource) || x2w_startup::bc64::supports(*resource) || console_layout_srv(*resource));
+        : texture_unavailable_reason(self, *resource,
+                                     tiled_bc_srv(*resource) || x2w_startup::bc64::supports(*resource) || console_layout_srv(*resource),
+                                     unreadable);
     if (!texture) outcome = held ? held : unavailable;
     log_address_kind(outcome, *resource, input->view, input->address);
     if (!texture) {

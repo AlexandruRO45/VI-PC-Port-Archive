@@ -157,24 +157,24 @@ void readback(uint id : SV_GroupIndex) {
 
 # Translations a wrong table entry would produce: (format, label, generated text, replacement).
 MUTATIONS = (
-    ('BUF_FMT_8_8_8_8_UNORM', 'second byte from the third', 'U(((w >> 8) & 255) / 255.0)', 'U(((w >> 16) & 255) / 255.0)'),
-    ('BUF_FMT_8_8_8_8_UNORM', 'fourth byte as 255', 'U((w >> 24) / 255.0)', 'U(1.0)'),
-    ('BUF_FMT_2_10_10_10_UNORM', 'y from the x field', 'v5 = U(((w >> 10) & 1023) / 1023.0);', 'v5 = U((w & 1023) / 1023.0);'),
-    ('BUF_FMT_2_10_10_10_UNORM', 'z from the y field', 'v6 = U(((w >> 20) & 1023) / 1023.0);', 'v6 = U(((w >> 10) & 1023) / 1023.0);'),
-    ('BUF_FMT_2_10_10_10_UNORM', 'w over 4', 'v7 = U((w >> 30) / 3.0);', 'v7 = U((w >> 30) / 4.0);'),
-    ('BUF_FMT_8_8_8_8_UINT', 'normalized green byte', 'v5 = (w >> 8) & 255u;', 'v5 = U(((w >> 8) & 255u) / 255.0);'),
+    ('BUF_FMT_8_8_8_8_UNORM', 'second byte from the third', 'U(((w >> 8) & 255) / 255.0f)', 'U(((w >> 16) & 255) / 255.0f)'),
+    ('BUF_FMT_8_8_8_8_UNORM', 'fourth byte as 255', 'U((w >> 24) / 255.0f)', 'U(1.0f)'),
+    ('BUF_FMT_2_10_10_10_UNORM', 'y from the x field', 'v5 = U(((w >> 10) & 1023) / 1023.0f);', 'v5 = U((w & 1023) / 1023.0f);'),
+    ('BUF_FMT_2_10_10_10_UNORM', 'z from the y field', 'v6 = U(((w >> 20) & 1023) / 1023.0f);', 'v6 = U(((w >> 10) & 1023) / 1023.0f);'),
+    ('BUF_FMT_2_10_10_10_UNORM', 'w over 4', 'v7 = U((w >> 30) / 3.0f);', 'v7 = U((w >> 30) / 4.0f);'),
+    ('BUF_FMT_8_8_8_8_UINT', 'normalized green byte', 'v5 = (w >> 8) & 255u;', 'v5 = U(((w >> 8) & 255u) / 255.0f);'),
     ('BUF_FMT_8_8_8_8_UINT', 'blue byte from green', 'v6 = (w >> 16) & 255u;', 'v6 = (w >> 8) & 255u;'),
     ('BUF_FMT_8_8_8_8_UINT', 'alpha byte from blue', 'v7 = w >> 24;', 'v7 = (w >> 16) & 255u;'),
     ('BUF_FMT_8_8_UNORM', 'aligned load instead of ldu', 'ldu(r0, a)', 'r0.Load(a & ~3u)'),
-    ('BUF_FMT_16_16_UNORM', 'high half over 65536', 'U((w >> 16) / 65535.0)', 'U((w >> 16) / 65536.0)'),
-    ('BUF_FMT_16_16_UINT', 'normalized low half', 'v4 = w & 65535u;', 'v4 = U((w & 65535u) / 65535.0);'),
+    ('BUF_FMT_16_16_UNORM', 'high half over 65536', 'U((w >> 16) / 65535.0f)', 'U((w >> 16) / 65536.0f)'),
+    ('BUF_FMT_16_16_UINT', 'normalized low half', 'v4 = w & 65535u;', 'v4 = U((w & 65535u) / 65535.0f);'),
     ('BUF_FMT_16_16_UINT', 'high half from the low half', 'v5 = w >> 16;', 'v5 = w & 65535u;'),
-    ('BUF_FMT_16_16_UINT', 'missing W as 1.0', 'v7 = 1u;', 'v7 = U(1.0);'),
+    ('BUF_FMT_16_16_UINT', 'missing W as 1.0', 'v7 = 1u;', 'v7 = U(1.0f);'),
     ('BUF_FMT_16_16_SNORM', 'low half read unsigned', 'float(int(w << 16) >> 16)', 'float((w << 16) >> 16)'),
     ('BUF_FMT_16_16_FLOAT', 'low half from the high half', 'v4 = U(f16tof32(w));', 'v4 = U(f16tof32(w >> 16));'),
     ('BUF_FMT_16_16_16_16_FLOAT', 'second dword aligned down',
      'v7 = U(f16tof32(ldu(r0, a + 4) >> 16));', 'v7 = U(f16tof32(r0.Load((a + 4) & ~3u) >> 16));'),
-    ('BUF_FMT_32_32_32_FLOAT', 'missing W as 0', 'U(1.0)', '0u'),
+    ('BUF_FMT_32_32_32_FLOAT', 'missing W as 0', 'U(1.0f)', '0u'),
     ('BUF_FMT_32_32_32_32_FLOAT', 'W from the third word', 'r0.Load(a + 12)', 'r0.Load(a + 8)'),
 )
 # Wrong references; each must fail the readback of every format where it changes a word.
@@ -201,6 +201,7 @@ def to_int(x):
 def snorm_value(expression, word):
     """Evaluate one generated component expression as HLSL would (uint w, int() as a bit cast)."""
     text = expression.replace('U(', 'identity(').replace('int(', 'to_int(')
+    text = re.sub(r'\b(\d+\.\d+)f\b', r'\1', text)
     return eval(text, {'identity': lambda x: x, 'to_int': to_int, 'w': Word(word), 'max': max, 'float': float})
 
 
@@ -263,7 +264,7 @@ DESC_MUTATIONS = (
     ('format field ignored (always 4 half floats)', '(ud5 >> 12) & 127u', '71u'),
     ('format field one bit low', '(ud5 >> 12) & 127u', '(ud5 >> 11) & 127u'),
     ('DST_SEL y from the x field', '((ud5 >> 3) & 7u)', '((ud5 >> 0) & 7u)'),
-    ('DST_SEL constant 1 as 0', 'one = U(1.0)', 'one = 0u'),
+    ('DST_SEL constant 1 as 0', 'one = U(1.0f)', 'one = 0u'),
 )
 # Integer 1 for the constant of an integer format, and the switch cases themselves, are mutated per format below.
 # buffer_load_format_xyzw device cases: (label, format, DST_SEL x, y, z, w). The fourth register is never 0 here.
@@ -301,8 +302,8 @@ def controls():
     components = gfx2hlsl.FETCH_FORMATS['BUF_FMT_16_16_SNORM'][1][:2]
     snorm_boundaries(components)
     wrong_forms = (('read unsigned', lambda c: c.replace('int(w << 16) >> 16', '(w << 16) >> 16').replace('int(w) >> 16', 'w >> 16')),
-                   ('no clamp', lambda c: c.replace('max(', '(').replace(', -1.0)', ')')),
-                   ('divide by 32768', lambda c: c.replace('32767.0', '32768.0')),
+                   ('no clamp', lambda c: c.replace('max(', '(').replace(', -1.0f)', ')')),
+                   ('divide by 32768', lambda c: c.replace('32767.0f', '32768.0f')),
                    ('low half only', lambda c: components[0]))
     for label, edit in wrong_forms:
         try:
@@ -407,13 +408,20 @@ def controls():
         assert 'local table load' in str(error) or 'joined at a branch target' in str(error), error
     else:
         raise AssertionError('formatted load accepted after a possibly clobbered root pointer')
-    # A copy of the table pointer made in a block above the load is proven for compute stages only.
+    # A copy of the table pointer (s_mov_b32 s10, s8; s_mov_b32 s11, 0) made in a block above the load is
+    # proven as in compute.
+    copy, copy_load = 0xbe8a0308, (0xf4080405, 0xfa000000)  # s_load_dwordx4 s[16:19], s[10:11], 0
+    copied = stage((copy, 0xbe8b0380, 0xbf820000, *copy_load, *formatted_tail))
+    assert 'srv 0 buf table 0 0' in copied.manifest().splitlines()
+    assert 'switch ((ud' in copied.hlsl_vs()
+    # One arm writes the pointer again (s_cbranch_scc0 over a second copy): the copy is not the last write on
+    # every path, so the proof refuses even though both writes copy the same register.
     try:
-        stage((0xbe8a0308, 0xbf820000, 0xf4080405, 0xfa000000, *formatted_tail))
+        stage((copy, 0xbf840001, copy, *copy_load, *formatted_tail))
     except gfx2hlsl.Unsupported as error:
         assert 'local table load' in str(error), error
     else:
-        raise AssertionError('graphics formatted load accepted through a pointer copy in another block')
+        raise AssertionError('graphics formatted load accepted when one path writes the pointer copy again')
     source = pipeline_mubuf(0).hlsl_vs()
     for label, old, new in DESC_MUTATIONS:
         assert old in source, label

@@ -5,9 +5,12 @@ output at table byte 32. compile_dxil publishes `uav 0 typed table 1 32 bytes 4n
 typed UAV of the title's 32-bit components. The descriptor has fewer records than lanes, so the stores past its
 last element must leave the sentinel.
 
+With `native`, X2W_NATIVE_SHADERS and X2W_NATIVE_SHADERS_ONLY=1 make the stand-in translate each request in-process
+(translate_compute_natively), as a default run does: nothing is published, and the same cases and refusals apply.
+
 usage:
   startup_compute_typed_buffer_uav_check.py compile <compile_dxil> <sdk>
-  startup_compute_typed_buffer_uav_check.py <compile_dxil> <startup_stream_consumer> <offscreen_check> <sdk> <warp|hardware>
+  startup_compute_typed_buffer_uav_check.py <compile_dxil> <startup_stream_consumer> <offscreen_check> <sdk> <warp|hardware> [native]
 """
 
 from pathlib import Path
@@ -20,6 +23,7 @@ from native_dpp_mirror_check import vop2
 from native_gather_lod_check import render
 from native_scalar_lds_check import scalar, sop1
 from startup_compute_dispatch_check import dispatch, lines, prepare_case
+from startup_compute_dispatch_native_check import CAPABILITY_REFUSALS
 from startup_compute_translate_check import state_a, write_request
 from startup_gfx2hlsl_compute_check import SENTINEL, TGID_X, TGID_Y, TGID_Z, USER7, WORDS, root_blob
 
@@ -104,10 +108,12 @@ def check_compiler(compile_dxil, sdk):
     print('compile_dxil publishes uav typed lines for 1 to 4 components')
 
 
-def check(compile_dxil, consumer, sdk, work, adapter, channels):
+def check(compile_dxil, consumer, sdk, work, adapter, channels, native):
     cache, env = prepare_case(work, adapter)
     env.pop('X2W_NATIVE_SHADERS', None)
     env.pop('X2W_NATIVE_SHADERS_ONLY', None)
+    if native:  # the in-process route a default run takes: X2W_NATIVE_SHADERS_ONLY=1 reads no <key>.txt
+        env.update(X2W_NATIVE_SHADERS=sdk, X2W_NATIVE_SHADERS_ONLY='1')
     (work / 'program').write_bytes(program(channels))
     (work / 'state').write_bytes(STATE)
     fields = work / 'fields.bin'
@@ -123,17 +129,26 @@ def check(compile_dxil, consumer, sdk, work, adapter, channels):
         (work / 'uav').write_bytes(uav)  # the dispatch-uav-token-typed view, replaced
         return dispatch(work, consumer, dict(env, X2W_TEST_DISPATCH_UAV=str(work / 'uav')), mode, probe=probe)
 
-    got, result = run(probe=True)
-    check_words(got, untouched, 'before translation')
-    assert lines(result, 'Dispatch(3, 2, 2) refused: no translation'), result.stderr[-3000:]
-    [request] = cache.glob('req_*.c67')
-    key = request.stem.removeprefix('req_')
-    publish(compile_dxil, sdk, cache, key, channels)
+    if native:
+        got, result = run()
+        if any(lines(result, reason) for reason in CAPABILITY_REFUSALS):
+            check_words(got, untouched, 'capability refusal')
+            print(f'{channels} channels: native translation refused for an adapter capability on {adapter}')
+            raise SystemExit(77)
+    else:
+        got, result = run(probe=True)
+        check_words(got, untouched, 'before translation')
+        assert lines(result, 'Dispatch(3, 2, 2) refused: no translation'), result.stderr[-3000:]
+        [request] = cache.glob('req_*.c67')
+        key = request.stem.removeprefix('req_')
+        publish(compile_dxil, sdk, cache, key, channels)
 
     def translated(label, want, **options):
         got, result = run(**options)
         check_words(got, want, label)
         assert len(lines(result, 'Dispatch(3, 2, 2) translated')) == 1 and not lines(result, 'refused:'), result.stderr[-3000:]
+        native_ok = lines(result, 'translated natively') and not lines(result, 'not translated natively')
+        assert not native or native_ok, result.stderr[-3000:]
         assert not [line for line in lines(result, 'x2w-d3d12-debug ') if ' sev=0 ' in line or ' sev=1 ' in line]
         return result
 
@@ -191,12 +206,13 @@ def check(compile_dxil, consumer, sdk, work, adapter, channels):
     print(f'{channels} channels: {len(refusals)} invalid outputs refused and the output remained untouched')
 
 
-def main(compile_dxil, consumer, renderer, sdk, adapter):
+def main(compile_dxil, consumer, renderer, sdk, adapter, route='manifest'):
+    assert route in ('manifest', 'native'), route
     wave = render(renderer, adapter, '--shader-wave32')
     assert wave.returncode == 0, wave.stdout + wave.stderr
     with TemporaryDirectory() as directory:
         for channels in FLOAT_FORMATS:
-            check(compile_dxil, consumer, sdk, Path(directory) / str(channels), adapter, channels)
+            check(compile_dxil, consumer, sdk, Path(directory) / str(channels), adapter, channels, route == 'native')
 
 
 if __name__ == '__main__':

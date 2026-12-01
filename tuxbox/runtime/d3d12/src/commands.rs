@@ -118,8 +118,11 @@ struct Recording {
     /// Shader-visible ranges whose placed textures are read and never written,
     /// whatever kind of view names them.
     read_heaps: Vec<Range<usize>>,
+    /// Heap reach only programs that note their reads have (`read_residency`).
+    fed_heaps: Vec<Range<usize>>,
     /// The bitmap draws through a heap record their image stores in.
     heap_writes: Option<heap_writes::HeapWrites>,
+    gpu_timer: Option<crate::gpu_timing::ListTimer>,
     phase: ListState,
     error: HRESULT,
     /// `RecordingGuard` has logged the current error.
@@ -313,7 +316,9 @@ unsafe extern "system" fn reset(list: &List, allocator: *mut c_void, initial: *m
         state.scalar_descriptors.clear();
         state.sampled_heaps.clear();
         state.read_heaps.clear();
+        state.fed_heaps.clear();
         heap_writes::HeapWrites::reset(&mut state.heap_writes);
+        state.gpu_timer = None;
         state.error = S_OK;
     }
     hr
@@ -328,12 +333,18 @@ unsafe extern "system" fn close(list: &List) -> HRESULT {
         ListState::Closed => return E_FAIL,
         ListState::Fresh(..) => {} // The initial empty recording is already closed on the host.
         ListState::Open { native_open } => {
-            if native_open
+            if native_open {
+                if state.error.is_ok()
+                    && let Some(timer) = &state.gpu_timer
+                {
+                    timer.resolve(&state.active.native);
+                }
                 // SAFETY: the active list is live and open; closing it is valid.
-                && let Err(error) = unsafe { state.active.native.Close() }
-                && state.error.is_ok()
-            {
-                state.error = error.code();
+                if let Err(error) = unsafe { state.active.native.Close() }
+                    && state.error.is_ok()
+                {
+                    state.error = error.code();
+                }
             }
         }
     }
@@ -892,7 +903,9 @@ pub(crate) unsafe fn wrap_command_list(
             scalar_descriptors: Default::default(),
             sampled_heaps: Vec::new(),
             read_heaps: Vec::new(),
+            fed_heaps: Vec::new(),
             heap_writes: None,
+            gpu_timer: None,
             media: compact.then(|| media::Recording::new(allocator)),
             phase: ListState::Fresh(allocator.native.clone(), initial.map(|(pipeline, _)| pipeline.clone())),
             error: S_OK,

@@ -209,7 +209,8 @@ def refusal_programs():
     programs = []
     for op, (vop1_op, vop3_op, _, to_f16) in OPS.items():
         programs.append(([vop1(vop1_op, 3, 250), 0xFF00B101, 0xBF810000], 'unsupported DPP arithmetic'))
-        programs.append(([vop1(vop1_op, 3, 249), 0x06060601, 0xBF810000], 'unimplemented direct SDWA operand profile'))
+        programs.append(([vop1(vop1_op, 3, 249), 0x06060601, 0xBF810000],
+                        'unsupported SDWA destination modifier'))
         programs.append((vop3_unary(vop3_op, 3, 257, omod=1) + [0xBF810000], f'unsupported {op} clamp or omod'))
         programs.append((vop3_unary(vop3_op, 3, 257, op_sel=1) + [0xBF810000], f'unsupported {op} high-half op_sel'))
         programs.append((vop3_unary(vop3_op, 3, 257, op_sel=8) + [0xBF810000], f'unsupported {op} high-half op_sel'))

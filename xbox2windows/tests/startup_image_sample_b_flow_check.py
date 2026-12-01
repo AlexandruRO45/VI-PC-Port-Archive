@@ -382,7 +382,7 @@ def mutants(name, hlsl):
     """HLSL variants that must read another texel: the branch write dropped, the EXEC guard of the u write dropped,
     the bias dropped."""
     out = []
-    write = re.search(r'\n\s*if \(exec & 1\) v2 = U\(-?0\.5 \+ F\(v2\)\);', hlsl)
+    write = re.search(r'\n\s*if \(exec & 1\) v2 = U\(-?0\.5f? \+ F\(v2\)\);', hlsl)
     if name.startswith('join'):
         out.append(('without the branch write', hlsl.replace(write.group(0), '')))
     if name in ('cmpx', 'inside', 'kill'):

@@ -1,5 +1,10 @@
 // Lower the shared decoded CFG to DXIL operations. A scalar register holds one
 // 32-bit word per wave. Ordinary vector writes retain their old value on inactive lanes.
+inline bool mesh_partial_zero()
+{
+    const char* value=std::getenv("X2W_MESH57_PARTIAL_ZERO");
+    return value && value[0]=='1';
+}
 struct DirectCompute {
     // The nine inline float constants as binary16, which an f16 operand reads instead of the f32 pattern.
     static constexpr Word inline_half_words[]{0x3800, 0xb800, 0x3c00, 0xbc00, 0x4000,
@@ -92,13 +97,34 @@ struct DirectCompute {
     bool pixel_stage = false;
     bool pixel_heap_enabled = false;
     struct PixelHeapIndex { string index; unsigned first, last; bool nonuniform; };
+    bool pixel_heap_slot_map = false;
+    string pixel_slot_address(const string &map,const string &slot) {
+        const auto size=texture_dimensions(map,"undef");
+        const auto length=ir.value("extractvalue %dx.types.Dimensions "+size+", 0");
+        const auto record=ir.binary("add",slot,"1");
+        return select(cmp("ult",record,ir.binary("lshr",length,"3")),ir.binary("shl",record,"3"),"0");
+    }
     bool complete_compute_quads = false;
     bool compute_derivatives = false;
     // Straight-line graphics stages keep exact SSA definitions; a missing
     // entry value is resolved through the container's stage signature.
     std::function<string(unsigned)> graphics_input;
+    std::function<void(unsigned,const string &)> check_graphics_read;
     std::function<void(unsigned)> after_graphics_write;
     std::map<unsigned, string> graphics_registers;
+    bool graphics_half_writes = false;
+    std::map<string,Word> defined_graphics_bits;
+    Word graphics_bits(const string &value) const {
+        const auto known=defined_graphics_bits.find(value);
+        return known==defined_graphics_bits.end() ? ~Word{} : known->second;
+    }
+    void record_graphics_bits(const string &value,Word mask) {
+        if (mask!=~Word{}) defined_graphics_bits.emplace(value,mask);
+    }
+    // Last non-empty value of a VGPR written under a partial EXEC. A mesh
+    // export is observed only on its guard lanes, so it may use this value
+    // after a full-EXEC reset erased the symbol.
+    std::map<unsigned, string> partial_values;
     string graphics_predicate;
     unsigned graphics_pc = 0;
     const State *compute_state = nullptr;
@@ -130,7 +156,7 @@ struct DirectCompute {
             ir.setup << "  " << name << " = alloca i32, align 4\n";
         return name;
     }
-    string read_storage(unsigned r) {
+    string read_storage(unsigned r,Word need=~Word{}) {
         if (graphics_input) {
             auto guarded = guarded_ij.find(r);
             if (guarded != guarded_ij.end())
@@ -139,6 +165,9 @@ struct DirectCompute {
             if (found != graphics_registers.end()) {
                 if (found->second.empty())
                     refuse(graphics_pc, "graphics register undefined on an incoming path: " + to_string(r));
+                if (check_graphics_read) check_graphics_read(r,found->second);
+                if ((graphics_bits(found->second)&need)!=need)
+                    refuse(graphics_pc,"graphics register read includes undefined bits: "+to_string(r));
                 return found->second;
             }
             auto value = graphics_input(r);
@@ -150,6 +179,21 @@ struct DirectCompute {
     string read(unsigned r) {
         if (compute_state && compute_state->has_spill(r))
             refuse(compute_pc, "symbolic VGPR lane read of " + reg(r));
+        if (graphics_input && !graphics_half_writes && mesh_partial_zero()) {
+            const auto found = graphics_registers.find(r);
+            if (found == graphics_registers.end() || found->second.empty()) {
+                const auto partial = partial_values.find(r);
+                if (partial != partial_values.end()) return partial->second;
+            }
+        }
+        return read_storage(r);
+    }
+    string read_export(unsigned r) {
+        if (graphics_half_writes || !mesh_partial_zero()) return read_storage(r);
+        const auto found = graphics_registers.find(r);
+        if (found != graphics_registers.end() && !found->second.empty()) return found->second;
+        const auto partial = partial_values.find(r);
+        if (partial != partial_values.end()) return partial->second;
         return read_storage(r);
     }
     bool lane_write = false;  // v_writelane_b32 updates one lane of a VGPR that may hold symbolic lanes
@@ -764,14 +808,24 @@ struct DirectCompute {
             if (low.type == Symbol::Type::sampler_heap) {
                 if (i.op != 2 || !(s.at(i.src[0] + 1) == Symbol{Symbol::Type::constant, 0}))
                     refuse(i.pc, "sampler heap requires a four-word load with zero high address");
-                if (so == 125 || s.at(so).type == Symbol::Type::constant)
-                    refuse(i.pc, "constant sampler heap offset has no validated sampler-table contract");
-                auto bytes = ir.binary("add", operand32(i, so), to_string(i.b & 0xfffff));
-                // gfx2hlsl.x2w_sampler_entry: slot 2047 is reserved by the runtime.
-                auto aligned = cmp("eq", ir.binary("and", bytes, "15"), "0");
-                auto in_range = cmp("ult", bytes, "32752");
-                auto valid = ir.value("and i1 " + aligned + ", " + in_range);
-                auto index = select(valid, ir.binary("lshr", bytes, "4"), "2047");
+                string index;
+                const auto immediate=constant32(i,so);
+                if (so==125 || immediate || s.at(so).type==Symbol::Type::constant) {
+                    if (!pixel_heap_slot_map)
+                        refuse(i.pc,"constant sampler heap offset has no validated sampler-table contract");
+                    const uint64_t bytes=uint64_t(so==125 ? 0u : immediate.value_or(s.at(so).value))+
+                        (i.b & 0xfffff);
+                    if ((i.b&0x100000) || (bytes&15) || bytes>=32752)
+                        refuse(i.pc,"fixed sampler heap slot is outside the binding range");
+                    index=to_string(bytes/16);
+                } else {
+                    auto bytes=ir.binary("add",operand32(i,so),to_string(i.b & 0xfffff));
+                    // gfx2hlsl.x2w_sampler_entry reserves slot 2047.
+                    auto aligned=cmp("eq",ir.binary("and",bytes,"15"),"0");
+                    auto in_range=cmp("ult",bytes,"32752");
+                    auto valid=ir.value("and i1 "+aligned+", "+in_range);
+                    index=select(valid,ir.binary("lshr",bytes,"4"),"2047");
+                }
                 for (unsigned j = 0; j < 4; ++j)
                     write(i.dst + j, index);
                 return;
@@ -935,6 +989,14 @@ struct DirectCompute {
             auto size = ir.value("extractvalue %dx.types.Dimensions " + dimensions + ", 0");
             auto valid = cmp("ult", index, ir.binary("udiv", size, to_string(stride)));
             auto start = ir.binary("add", ir.binary("mul", index, to_string(stride)), to_string(offset));
+            if (i.a & 0x1000) {
+                // OFFEN adds the next address VGPR as a byte offset inside the record, dword-aligned like the
+                // unindexed raw path. As in a structured-buffer read, an access that does not end inside the
+                // record reads zero.
+                const auto within = ir.binary("and", read(256 + ((i.b + 1) & 255)), "4294967292");
+                valid = ir.value("and i1 " + valid + ", " + cmp("ule", within, to_string(stride - offset - 4*n)));
+                start = ir.binary("add", start, within);
+            }
             auto result = load_buffer(h, start, true, n);
             for (unsigned j=0; j<n; ++j) {
                 auto word = ir.value("extractvalue %dx.types.ResRet.i32 " + result + ", " + to_string(j));
@@ -952,9 +1014,14 @@ struct DirectCompute {
             // also reads exactly the OFFEN byte window of its root SRV.
             const bool byte_bounds=s.at(base+1)==Symbol{Symbol::Type::root_address,low.value,1} &&
                                    s.at(base+3)==Symbol{Symbol::Type::constant,0x31016fac};
-            if (low.offset || (!stride_one && !byte_bounds) ||
+            const bool stride_one_byte=s.at(base+1)==Symbol{Symbol::Type::root_stride_one_high,low.value,1} &&
+                                       s.at(base+3)==Symbol{Symbol::Type::constant,0x31016fac};
+            // OFFEN is mandatory and its 12-bit immediate offset is added to the
+            // address below. IDXEN (bit 13) never reaches this check: the raw
+            // load decoder refuses it, so only OFFEN has to be tested here.
+            if (low.offset || (!stride_one && !byte_bounds && !stride_one_byte) ||
                 !(s.at(base+2) == Symbol{Symbol::Type::constant, 0xffffffff}) ||
-                (i.a & 0x3fff) != 0x1000 || (i.b >> 24) != 128)
+                (i.a & 0x1000) != 0x1000 || (i.b >> 24) != 128)
                 refuse(i.pc, "unsupported raw root buffer descriptor or offset");
             h = root_buffer_handle(low.value, 4*n);
         } else {
@@ -1050,6 +1117,19 @@ struct DirectCompute {
         auto &spans = analysis.result.pixel_heap_spans;
         const auto &key=*selected;
         if (key.first>key.last || key.last>UINT_MAX/32) refuse(i.pc,"invalid pixel texture heap range");
+        if (pixel_heap_slot_map) {
+            if (std::none_of(spans.begin(),spans.end(),[&](const auto &span) {
+                return span.first==key.first && span.last==key.last && span.dimension==dim;
+            })) spans.push_back({key.first,key.last,dim,0});
+            // One entry per logical slot, plus a record of typed nulls at
+            // zero. The two columns describe Texture2D and Texture2DArray.
+            const auto map=ir.handle({0,1,11,0,0,0,1,false,1});
+            const auto indices=load_buffer(map,pixel_slot_address(map,key.index),true,2);
+            const auto physical=ir.value("extractvalue %dx.types.ResRet.i32 "+indices+", "+to_string(dim==1 ? 0 : 1));
+            ir.features|=16 | 0x40000000u;
+            analysis.result.pixel_texture_heap_slot_map=true;
+            return ir.heap_handle(physical,dim==1 ? 2u : 7u,1033,false,key.nonuniform);
+        }
         auto it=std::find_if(spans.begin(),spans.end(),[&](const auto &v){
             return v.first==key.first && v.last==key.last && v.dimension==dim;
         });
@@ -1737,6 +1817,15 @@ struct DirectCompute {
         h = select(nan, ir.binary("or", ir.binary("lshr", frac, "13"), "32256"), h);
         return ir.binary("or", h, sign);
     }
+    string packed_half_rtz(const string &bits) {
+        auto f=ir.value("bitcast i32 "+bits+" to float");
+        auto h=ir.invoke("i32","legacyF32ToF16",130,{{"float",f}},"nounwind readnone");
+        auto mag=ir.binary("and",h,"32767");
+        auto back=ir.invoke("float","legacyF16ToF32",131,{{"i32",mag}},"nounwind readnone");
+        auto abs=ir.value("bitcast i32 "+ir.binary("and",bits,"2147483647")+" to float");
+        auto rounded_up=ir.value("fcmp ogt float "+back+", "+abs);
+        return ir.binary("and",ir.binary("sub",h,ir.value("zext i1 "+rounded_up+" to i32")),"65535");
+    }
     static bool packed_f16_arithmetic(Name n) {
         return n == "v_pk_add_f16" || n == "v_pk_mul_f16" || n == "v_pk_fma_f16" || n == "v_pk_fmac_f16";
     }
@@ -2014,7 +2103,8 @@ struct DirectCompute {
             const bool narrow = n == "v_cvt_f16_f32";
             if (i.scale || (i.clamp && (narrow || !i.subword)) || i.src_sext[0])
                 refuse(i.pc, "unsupported SDWA half conversion modifier");
-            string bits = operand32(i, i.src[0]);
+            string bits = graphics_half_writes && !narrow && !i.subword && i.src[0]>=256 ?
+                read_storage(i.src[0],0xffffu) : operand32(i,i.src[0]);
             if (i.subword) bits = subword(bits, i.src_select[0], false);
             if (i.abs) bits = ir.binary("and", bits, narrow ? "2147483647" : "32767");
             if (i.neg) bits = ir.binary("xor", bits, narrow ? "2147483648" : "32768");
@@ -2089,6 +2179,308 @@ struct DirectCompute {
                                                       ir.binary("and", result, "65535")));
             return true;
         }
+        if (n == "v_ceil_f64" || n == "v_floor_f64" || n == "v_trunc_f64" || n == "v_rndne_f64") {
+            // Exact binary64 rounding (#3518 follow-up) with pure 32-bit integer operations only, following
+            // the v_*_f16 rounding shape above and tools/pixel_aot.py's cmp_f64 pair rules: no DXIL double, no
+            // i64, no fcmp, and neither DoublePrecisionFloatShaderOps nor Int64ShaderOps. |x| >= 2^52, Inf and
+            // NaN pass unchanged; |x| < 1 rounds to a signed zero or one; in between the fractional bits sit
+            // in lo (exp 1044..1074), straddle the word boundary (exp 1043) or split across hi and lo
+            // (exp 1023..1042), and a rounding carry into the high word is plain integer addition, which also
+            // carries a mantissa into the exponent (1.9999... rounds to 2.0). Only under the default MODE for
+            // the shared f16/f64 fields (denormals kept).
+            if (pixel_stage || graphics_input || i.subword || i.dpp_control || permuted || i.clamp || i.scale ||
+                (i.wide && ((i.a & 0x7800) || ((i.abs | i.neg) & 6) || i.src[1] || i.src[2])))
+                refuse(i.pc, "unsupported " + string(n) + " stage or operand modifiers");
+            if (!half_mode_known || ((mode_bits ^ 0xf0u) & 0x8000ccu))
+                refuse(i.pc, "unsupported binary64 rounding or denormal mode");
+            if (i.dst < 256 || i.dst >= 511)
+                refuse(i.pc, string(n) + " requires 64-bit register pairs for S0 and D");
+            const unsigned r = i.src[0];
+            string lo, hi;
+            if ((r >= 256 && r < 511) || (r <= 104 && !(r & 1))) {
+                lo = operand32(i, r);
+                hi = operand32(i, r + 1);
+            } else if (r == 128) {
+                lo = "0";
+                hi = "0";
+            } else if (r >= 240 && r <= 247) {
+                static constexpr unsigned high[]{0x3fe00000u, 0xbfe00000u, 0x3ff00000u, 0xbff00000u,
+                                                 0x40000000u, 0xc0000000u, 0x40100000u, 0xc0100000u};
+                lo = "0";
+                hi = to_string(high[r - 240]);
+            } else {
+                refuse(i.pc, string(n) + " requires 64-bit register pairs for S0 and D");
+            }
+            if (i.abs & 1) hi = ir.binary("and", hi, "2147483647");
+            if (i.neg & 1) hi = ir.binary("xor", hi, "2147483648");
+            auto sign = ir.binary("and", hi, "2147483648");
+            auto neg = cmp("ne", sign, "0");
+            auto pos = cmp("eq", sign, "0");
+            auto mag_hi = ir.binary("and", hi, "2147483647");
+            auto exp = ir.binary("and", ir.binary("lshr", hi, "20"), "2047");
+            // |x| < 1: a nonzero value rounds to a signed zero or one. The nonzero test must look at lo too,
+            // so a tiny subnormal is not mistaken for zero; rndne compares (mag_hi, lo) against (0.5, 0).
+            auto nz = cmp("ne", ir.binary("or", mag_hi, lo), "0");
+            string sub_lo = "0", sub_hi = sign;
+            if (n == "v_floor_f64")
+                sub_hi = select(ir.value("and i1 " + nz + ", " + neg), "3220176896", sign);
+            else if (n == "v_ceil_f64")
+                sub_hi = select(ir.value("and i1 " + nz + ", " + pos), "1072693248", sign);
+            else if (n == "v_rndne_f64") {
+                auto gt_half = ir.value("or i1 " + cmp("ugt", mag_hi, "1071644672") + ", " +
+                                        ir.value("and i1 " + cmp("eq", mag_hi, "1071644672") + ", " + cmp("ne", lo, "0")));
+                sub_hi = select(gt_half, ir.binary("or", sign, "1072693248"), sign);
+            }
+            // Fractional bits inside lo (exp 1044..1074, frac_bits 1..31). The shift amount is clamped to 1
+            // outside the range so every lane shifts by [1, 31]; the result is only selected inside it.
+            auto frac_bits_lo = select(cmp("ult", exp, "1044"), "1",
+                                       select(cmp("ugt", exp, "1074"), "1", ir.binary("sub", "1075", exp)));
+            auto unit_lo = ir.binary("shl", "1", frac_bits_lo);
+            auto mask_lo = ir.binary("sub", unit_lo, "1");
+            auto half_lo = ir.binary("lshr", unit_lo, "1");
+            auto frac_lo = ir.binary("and", lo, mask_lo);
+            auto base_lo = ir.binary("and", lo, ir.binary("xor", mask_lo, "4294967295"));
+            string lo_inc = "false";
+            if (n == "v_floor_f64")
+                lo_inc = ir.value("and i1 " + neg + ", " + cmp("ne", frac_lo, "0"));
+            else if (n == "v_ceil_f64")
+                lo_inc = ir.value("and i1 " + pos + ", " + cmp("ne", frac_lo, "0"));
+            else if (n == "v_rndne_f64")
+                lo_inc = ir.value("or i1 " + cmp("ugt", frac_lo, half_lo) + ", " +
+                                  ir.value("and i1 " + cmp("eq", frac_lo, half_lo) + ", " +
+                                           cmp("ne", ir.binary("and", base_lo, unit_lo), "0")));
+            // Rounding up in lo: base_lo + unit_lo, carrying into hi when the sum wraps.
+            auto up_lo = ir.binary("add", base_lo, unit_lo);
+            auto carry_lo = cmp("ult", up_lo, base_lo);
+            string lo_out_lo = base_lo, lo_out_hi = hi;
+            if (n != "v_trunc_f64") {
+                lo_out_lo = select(lo_inc, up_lo, base_lo);
+                lo_out_hi = select(lo_inc, ir.binary("add", hi, ir.value("zext i1 " + carry_lo + " to i32")), hi);
+            }
+            // The word boundary (exp 1043, frac_bits 32): the fraction is all of lo, the half point is
+            // 0x80000000, the integer LSB is hi bit 0, and a carry adds one to hi with out_lo 0.
+            string mid_inc = "false";
+            if (n == "v_floor_f64")
+                mid_inc = ir.value("and i1 " + neg + ", " + cmp("ne", lo, "0"));
+            else if (n == "v_ceil_f64")
+                mid_inc = ir.value("and i1 " + pos + ", " + cmp("ne", lo, "0"));
+            else if (n == "v_rndne_f64")
+                mid_inc = ir.value("or i1 " + cmp("ugt", lo, "2147483648") + ", " +
+                                   ir.value("and i1 " + cmp("eq", lo, "2147483648") + ", " +
+                                            cmp("ne", ir.binary("and", hi, "1"), "0")));
+            string mid_out_lo = "0", mid_out_hi = hi;
+            if (n != "v_trunc_f64")
+                mid_out_hi = select(mid_inc, ir.binary("add", hi, "1"), hi);
+            // Fractional bits split across hi and lo (exp 1023..1042, frac_bits_hi 1..20). The shift amount is
+            // clamped to 1 outside the range; the result is only selected inside it.
+            auto frac_bits_hi = select(cmp("ult", exp, "1023"), "1",
+                                       select(cmp("ugt", exp, "1042"), "1", ir.binary("sub", "1043", exp)));
+            auto unit_hi = ir.binary("shl", "1", frac_bits_hi);
+            auto mask_hi = ir.binary("sub", unit_hi, "1");
+            auto half_hi = ir.binary("lshr", unit_hi, "1");
+            auto frac_hi = ir.binary("and", hi, mask_hi);
+            auto base_hi = ir.binary("and", hi, ir.binary("xor", mask_hi, "4294967295"));
+            auto frac_hi_nz = ir.value("or i1 " + cmp("ne", frac_hi, "0") + ", " + cmp("ne", lo, "0"));
+            auto frac_hi_gt = ir.value("or i1 " + cmp("ugt", frac_hi, half_hi) + ", " +
+                                       ir.value("and i1 " + cmp("eq", frac_hi, half_hi) + ", " + cmp("ne", lo, "0")));
+            auto frac_hi_eq = ir.value("and i1 " + cmp("eq", frac_hi, half_hi) + ", " + cmp("eq", lo, "0"));
+            string hi_inc = "false";
+            if (n == "v_floor_f64")
+                hi_inc = ir.value("and i1 " + neg + ", " + frac_hi_nz);
+            else if (n == "v_ceil_f64")
+                hi_inc = ir.value("and i1 " + pos + ", " + frac_hi_nz);
+            else if (n == "v_rndne_f64")
+                hi_inc = ir.value("or i1 " + frac_hi_gt + ", " +
+                                  ir.value("and i1 " + frac_hi_eq + ", " +
+                                           cmp("ne", ir.binary("and", base_hi, unit_hi), "0")));
+            string hi_out_lo = "0", hi_out_hi = base_hi;
+            if (n != "v_trunc_f64")
+                hi_out_hi = select(hi_inc, ir.binary("add", base_hi, unit_hi), base_hi);
+            // Select by exponent: passthrough at exp >= 1075, the sub-one result below 1023, then the lo,
+            // word-boundary and hi ranges.
+            auto in_lo = ir.value("and i1 " + cmp("uge", exp, "1044") + ", " + cmp("ule", exp, "1074"));
+            auto is_mid = cmp("eq", exp, "1043");
+            auto out_lo = select(cmp("uge", exp, "1075"), lo,
+                                 select(cmp("ult", exp, "1023"), sub_lo,
+                                        select(in_lo, lo_out_lo, select(is_mid, mid_out_lo, hi_out_lo))));
+            auto out_hi = select(cmp("uge", exp, "1075"), hi,
+                                 select(cmp("ult", exp, "1023"), sub_hi,
+                                        select(in_lo, lo_out_hi, select(is_mid, mid_out_hi, hi_out_hi))));
+            vector_write(i.dst, out_lo);
+            vector_write(i.dst + 1, out_hi);
+            return true;
+        }
+        if (n == "v_fract_f64") {
+            // Exact binary64 fract (#3518 follow-up) with pure 32-bit integer operations only, following
+            // the v_fract_f16 clamp and the v_ldexp_f64 subnormal normalizer: no DXIL double, no i64, no
+            // fcmp, and neither DoublePrecisionFloatShaderOps nor Int64ShaderOps. fract(x) = x - floor(x)
+            // is always in [0, 1): NaN is quieted, +-Inf gives +qNaN, +-0.0 and |x| >= 2^52 give +0.0, a
+            // positive |x| < 1 passes unchanged, and a negative |x| < 1 gives RNE(1 - |x|) clamped
+            // strictly below 1.0 (0x3FEFFFFFFFFFFFFF). In between, the fractional bits are normalized by
+            // the same 6-step shift search as v_ldexp_f64 ({32, 16, 8, 4, 2, 1}); a negative fraction
+            // first takes the exact 64-bit unit-minus-fraction. Only under the default MODE for the
+            // shared f16/f64 fields (denormals kept).
+            if (pixel_stage || graphics_input || i.subword || i.dpp_control || permuted || i.clamp || i.scale ||
+                (i.wide && ((i.a & 0x7800) || ((i.abs | i.neg) & 6) || i.src[1] || i.src[2])))
+                refuse(i.pc, "unsupported v_fract_f64 stage or operand modifiers");
+            if (!half_mode_known || ((mode_bits ^ 0xf0u) & 0x8000ccu))
+                refuse(i.pc, "unsupported binary64 rounding or denormal mode");
+            if (i.dst < 256 || i.dst >= 511)
+                refuse(i.pc, "v_fract_f64 requires 64-bit register pairs for S0 and D");
+            const unsigned r = i.src[0];
+            string lo, hi;
+            if ((r >= 256 && r < 511) || (r <= 104 && !(r & 1))) {
+                lo = operand32(i, r);
+                hi = operand32(i, r + 1);
+            } else if (r == 128) {
+                lo = "0";
+                hi = "0";
+            } else if (r >= 240 && r <= 247) {
+                static constexpr unsigned high[]{0x3fe00000u, 0xbfe00000u, 0x3ff00000u, 0xbff00000u,
+                                                 0x40000000u, 0xc0000000u, 0x40100000u, 0xc0100000u};
+                lo = "0";
+                hi = to_string(high[r - 240]);
+            } else {
+                refuse(i.pc, "v_fract_f64 requires 64-bit register pairs for S0 and D");
+            }
+            if (i.abs & 1) hi = ir.binary("and", hi, "2147483647");
+            if (i.neg & 1) hi = ir.binary("xor", hi, "2147483648");
+            auto sign = ir.binary("and", hi, "2147483648");
+            auto neg = cmp("ne", sign, "0");
+            auto mag_hi = ir.binary("and", hi, "2147483647");
+            auto field_hi = ir.binary("and", hi, "1048575");
+            auto exp = ir.binary("and", ir.binary("lshr", hi, "20"), "2047");
+            auto mant_nz = cmp("ne", ir.binary("or", field_hi, lo), "0");
+            auto mant_zero = cmp("eq", ir.binary("or", field_hi, lo), "0");
+            auto exp_max = cmp("eq", exp, "2047");
+            auto is_nan = ir.value("and i1 " + exp_max + ", " + mant_nz);
+            auto is_inf = ir.value("and i1 " + exp_max + ", " + mant_zero);
+            auto is_zero = cmp("eq", ir.binary("or", mag_hi, lo), "0");
+            auto big = cmp("uge", exp, "1075");
+            auto zero_or_big = ir.value("or i1 " + is_zero + ", " + big);
+            // Shift a 53-bit (hi, lo) pair left until bit 52 is set, counting the steps. Every shift
+            // amount is a constant in [0, 31] and the pair stays below 2^53, so no lane shifts out of
+            // range. The caller supplies the biased exponent the steps are subtracted from.
+            auto normalize53 = [&](const string &n_hi, const string &n_lo) {
+                string mh = n_hi, ml = n_lo, steps = "0";
+                for (unsigned k : {32u, 16u, 8u, 4u, 2u, 1u}) {
+                    auto low = k == 32 ? ir.value("and i1 " + cmp("eq", mh, "0") + ", " + cmp("ult", ml, "2097152"))
+                                       : cmp("ult", mh, to_string(1u << (21 - k)));
+                    auto shifted_hi = k == 32 ? ml : ir.binary("or", ir.binary("shl", mh, to_string(k)),
+                                                               ir.binary("lshr", ml, to_string(32 - k)));
+                    auto shifted_lo = k == 32 ? string("0") : ir.binary("shl", ml, to_string(k));
+                    mh = select(low, shifted_hi, mh);
+                    ml = select(low, shifted_lo, ml);
+                    steps = select(low, ir.binary("add", steps, to_string(k)), steps);
+                }
+                return std::array<string, 3>{mh, ml, steps};
+            };
+            // |x| < 1, negative: RNE(1 - |x|) clamped below 1.0. For |x| <= 2^-54 RNE(1 - |x|)
+            // rounds to 1.0 and clamps to 0x3FEFFFFFFFFFFFFF, and for 2^-54 < |x| < 2^-53
+            // RNE(1 - |x|) is already 0x3FEFFFFFFFFFFFFF, so all exp < 970 return it.
+            auto tiny = cmp("ult", exp, "970");
+            auto mid = ir.value("and i1 " + cmp("uge", exp, "970") + ", " + cmp("ule", exp, "1021"));
+            // 970 <= exp <= 1021: shift the 53-bit significand right by r = 1022 - exp ([1, 52], split
+            // wide = r >= 32 like v_ldexp_f64), round |x| to nearest 2^-53, then subtract from 2^53:
+            // RNE(1 - |x|) == 2^53 - RNE(|x|) because 2^53 is even. The biased exponent is always 1022.
+            auto rr = select(cmp("ult", exp, "970"), "1",
+                             select(cmp("ugt", exp, "1021"), "1", ir.binary("sub", "1022", exp)));
+            auto m_hi = ir.binary("or", "1048576", field_hi);
+            auto m_lo = lo;
+            auto wide = cmp("uge", rr, "32");
+            auto narrow = select(wide, "1", rr);
+            auto high_shift = select(wide, ir.binary("sub", rr, "32"), "0");
+            auto q_lo = select(wide, ir.binary("lshr", m_hi, high_shift),
+                               ir.binary("or", ir.binary("lshr", m_lo, narrow),
+                                         ir.binary("shl", m_hi, ir.binary("sub", "32", narrow))));
+            auto q_hi = select(wide, "0", ir.binary("lshr", m_hi, narrow));
+            auto b = ir.binary("sub", rr, "1");  // the round bit, 0..51
+            auto b_high = cmp("uge", b, "32");
+            auto b_lo = select(b_high, "0", b);
+            auto b_hi = select(b_high, ir.binary("sub", b, "32"), "0");
+            auto round_bit = select(b_high, ir.binary("and", ir.binary("lshr", m_hi, b_hi), "1"),
+                                    ir.binary("and", ir.binary("lshr", m_lo, b_lo), "1"));
+            auto low_mask = select(b_high, "4294967295", ir.binary("sub", ir.binary("shl", "1", b_lo), "1"));
+            auto high_mask = ir.binary("sub", ir.binary("shl", "1", b_hi), "1");
+            auto sticky = ir.value("or i1 " + cmp("ne", ir.binary("and", m_lo, low_mask), "0") + ", " +
+                                   ir.value("and i1 " + b_high + ", " +
+                                            cmp("ne", ir.binary("and", m_hi, high_mask), "0")));
+            auto up = ir.value("and i1 " + cmp("ne", round_bit, "0") + ", " +
+                               ir.value("or i1 " + sticky + ", " + cmp("ne", ir.binary("and", q_lo, "1"), "0")));
+            auto increment = ir.value("zext i1 " + up + " to i32");
+            auto r_lo = ir.binary("add", q_lo, increment);
+            auto r_hi = ir.binary("add", q_hi, ir.value("zext i1 " + ir.value("and i1 " + up + ", " +
+                                                                             cmp("eq", r_lo, "0")) + " to i32"));
+            auto s_lo = ir.binary("sub", "0", r_lo);
+            auto s_borrow = cmp("ne", r_lo, "0");
+            auto s_hi = ir.binary("sub", ir.binary("sub", "2097152", r_hi),
+                                  ir.value("zext i1 " + s_borrow + " to i32"));
+            auto rne_lo = s_lo;
+            auto rne_hi = ir.binary("or", "1071644672", ir.binary("and", s_hi, "1048575"));
+            // exp == 1022: the exact diff (0x00100000, 0) - (field, lo) normalized left; for x = -0.5
+            // the diff is 0x00100000, steps = 0 and the result is 0.5.
+            auto d1022_lo = ir.binary("sub", "0", lo);
+            auto d1022_borrow = cmp("ne", lo, "0");
+            auto d1022_hi = ir.binary("sub", ir.binary("sub", "1048576", field_hi),
+                                      ir.value("zext i1 " + d1022_borrow + " to i32"));
+            auto [n1022_hi, n1022_lo, steps1022] = normalize53(d1022_hi, d1022_lo);
+            auto e1022_hi = ir.binary("or", ir.binary("shl", ir.binary("sub", "1022", steps1022), "20"),
+                                      ir.binary("and", n1022_hi, "1048575"));
+            // exp < 970: the clamped value (0xFFFFFFFF, 0x3FEFFFFF) = 1 - 2^-53.
+            string sub_neg_lo = select(tiny, "4294967295", select(mid, rne_lo, n1022_lo));
+            string sub_neg_hi = select(tiny, "1072693247", select(mid, rne_hi, e1022_hi));
+            string sub_lo = select(neg, sub_neg_lo, lo);
+            string sub_hi = select(neg, sub_neg_hi, hi);
+            // 1023 <= exp <= 1074: the bottom 1075 - exp fractional bits (f_hi, f_lo) sit in hi
+            // (1023..1042), in lo (1043) or in masked lo (1044..1074). The shift amounts are clamped
+            // to 1 outside their range, so every lane shifts by [0, 31]; the result is only selected
+            // inside it.
+            auto fb = select(cmp("ult", exp, "1023"), "1",
+                             select(cmp("ugt", exp, "1074"), "1", ir.binary("sub", "1075", exp)));
+            auto in_hi_range = ir.value("and i1 " + cmp("uge", exp, "1023") + ", " + cmp("ule", exp, "1042"));
+            auto shift_m = select(in_hi_range, ir.binary("sub", fb, "32"), "1");
+            auto mask_hi = ir.binary("sub", ir.binary("shl", "1", shift_m), "1");
+            auto f_hi = select(in_hi_range, ir.binary("and", field_hi, mask_hi), "0");
+            auto in_lo_range = cmp("uge", exp, "1044");
+            auto shift_l = select(in_lo_range, fb, "1");
+            auto mask_lo = ir.binary("sub", ir.binary("shl", "1", shift_l), "1");
+            auto f_lo = select(in_lo_range, ir.binary("and", lo, mask_lo), lo);
+            auto frac_nz = cmp("ne", ir.binary("or", f_hi, f_lo), "0");
+            // The unit 2^(1075 - exp) as a (hi, lo) pair: hi holds it for exp <= 1042, lo for
+            // exp >= 1044, and (1, 0) at exp == 1043. The negative fraction is the exact 64-bit
+            // unit-minus-fraction, then both signs share the normalizer with biased exp = exp - steps.
+            auto u_hi = select(in_hi_range, ir.binary("shl", "1", shift_m),
+                               select(cmp("eq", exp, "1043"), "1", "0"));
+            auto u_lo = select(in_lo_range, ir.binary("shl", "1", shift_l), "0");
+            auto d_lo = ir.binary("sub", u_lo, f_lo);
+            auto d_borrow = cmp("ult", u_lo, f_lo);
+            auto d_hi = ir.binary("sub", ir.binary("sub", u_hi, f_hi),
+                                  ir.value("zext i1 " + d_borrow + " to i32"));
+            auto [pos_n_hi, pos_n_lo, pos_steps] = normalize53(f_hi, f_lo);
+            auto [neg_n_hi, neg_n_lo, neg_steps] = normalize53(d_hi, d_lo);
+            auto range_pos_hi = ir.binary("or", ir.binary("shl", ir.binary("sub", exp, pos_steps), "20"),
+                                          ir.binary("and", pos_n_hi, "1048575"));
+            auto range_neg_hi = ir.binary("or", ir.binary("shl", ir.binary("sub", exp, neg_steps), "20"),
+                                          ir.binary("and", neg_n_hi, "1048575"));
+            string range_lo = select(neg, neg_n_lo, pos_n_lo);
+            string range_hi = select(neg, range_neg_hi, range_pos_hi);
+            range_lo = select(frac_nz, range_lo, "0");
+            range_hi = select(frac_nz, range_hi, "0");
+            // Select by class: NaN/Inf first (exp 2047 also satisfies exp >= 1075), then zero or
+            // |x| >= 2^52, then the sub-one result below 1023, then the fractional range.
+            auto sub_one = cmp("ult", exp, "1023");
+            auto out_lo = select(is_nan, lo,
+                                 select(is_inf, "0",
+                                        select(zero_or_big, "0",
+                                               select(sub_one, sub_lo, range_lo))));
+            auto out_hi = select(is_nan, ir.binary("or", hi, "524288"),
+                                 select(is_inf, "2146959360",
+                                        select(zero_or_big, "0",
+                                               select(sub_one, sub_hi, range_hi))));
+            vector_write(i.dst, out_lo);
+            vector_write(i.dst + 1, out_hi);
+            return true;
+        }
         if (n == "v_pack_b32_f16") {
             // VOP3 only: D[15:0] = S0.f16, D[31:16] = S1.f16. Every step is an
             // integer bit operation so signed zeros and NaN payloads survive.
@@ -2105,8 +2497,10 @@ struct DirectCompute {
                 const unsigned r = i.src[j];
                 if (r >= 128 && r < 256)
                     refuse(i.pc, "unsupported v_pack_b32_f16 constant source");
-                auto bits = operand32(i, r);
-                if ((i.a >> (11 + j)) & 1) bits = ir.binary("lshr", bits, "16");
+                const bool upper=(i.a >> (11 + j)) & 1;
+                auto bits = graphics_half_writes && r>=256 && r<512 ?
+                    read_storage(r,upper ? 0xffff0000u : 0xffffu) : operand32(i,r);
+                if (upper) bits = ir.binary("lshr", bits, "16");
                 bits = ir.binary("and", bits, "65535");
                 // Clear the sign for abs first, then toggle it for neg.
                 if (i.abs & (1u << j)) bits = ir.binary("and", bits, "32767");
@@ -2456,6 +2850,76 @@ struct DirectCompute {
             vector_write(i.dst, i.subword ? place_subword(i, result) : result);
             return true;
         }
+        if (n == "v_frexp_exp_i32_f64" || n == "v_frexp_mant_f64") {
+            // Exact binary64 frexp (#3518 follow-up) with pure 32-bit integer operations only, following
+            // the v_frexp_*_f32 shape above and the v_ldexp_f64 subnormal normalizer: no DXIL double, no
+            // i64, no fcmp, and neither DoublePrecisionFloatShaderOps nor Int64ShaderOps. The exponent op
+            // writes one 32-bit VGPR (v255 allowed); the mantissa op writes a 64-bit VGPR pair. Zero, Inf
+            // and NaN keep the exponent 0 and pass the mantissa unchanged (after abs/neg); a normal input
+            // has exp - 1022 and a mantissa with biased exponent 1022; a subnormal is normalized by the
+            // same 6-step shift search as v_ldexp_f64, giving 1 - steps - 1022. Only under the default
+            // MODE for the shared f16/f64 fields (denormals kept).
+            const bool exp_op = n == "v_frexp_exp_i32_f64";
+            if (pixel_stage || graphics_input || i.subword || i.dpp_control || permuted || i.clamp || i.scale ||
+                (i.wide && ((i.a & 0x7800) || ((i.abs | i.neg) & 6) || i.src[1] || i.src[2])))
+                refuse(i.pc, "unsupported " + string(n) + " stage or operand modifiers");
+            if (!half_mode_known || ((mode_bits ^ 0xf0u) & 0x8000ccu))
+                refuse(i.pc, "unsupported binary64 rounding or denormal mode");
+            if (exp_op ? (i.dst < 256 || i.dst >= 512) : (i.dst < 256 || i.dst >= 511))
+                refuse(i.pc, exp_op ? string(n) + " requires a 32-bit VGPR destination"
+                                    : string(n) + " requires a 64-bit VGPR destination pair");
+            const unsigned r = i.src[0];
+            string lo, hi;
+            if ((r >= 256 && r < 511) || (r <= 104 && !(r & 1))) {
+                lo = operand32(i, r);
+                hi = operand32(i, r + 1);
+            } else if (r == 128) {
+                lo = "0";
+                hi = "0";
+            } else if (r >= 240 && r <= 247) {
+                static constexpr unsigned high[]{0x3fe00000u, 0xbfe00000u, 0x3ff00000u, 0xbff00000u,
+                                                 0x40000000u, 0xc0000000u, 0x40100000u, 0xc0100000u};
+                lo = "0";
+                hi = to_string(high[r - 240]);
+            } else {
+                refuse(i.pc, string(n) + " requires a 64-bit register pair for S0");
+            }
+            if (i.abs & 1) hi = ir.binary("and", hi, "2147483647");
+            if (i.neg & 1) hi = ir.binary("xor", hi, "2147483648");
+            auto exponent = ir.binary("and", ir.binary("lshr", hi, "20"), "2047");
+            auto keep = ir.value("or i1 " + cmp("eq", exponent, "2047") + ", " +
+                                 ir.value("and i1 " + cmp("eq", ir.binary("and", hi, "2147483647"), "0") + ", " +
+                                          cmp("eq", lo, "0")));
+            // Normalize a subnormal 52-bit mantissa: shift it left until bit 52 (bit 20 of the high word) is
+            // set. The same 6-step search as v_ldexp_f64; every shift amount is a constant in [0, 31].
+            string mh = ir.binary("and", hi, "1048575"), ml = lo, steps = "0";
+            for (unsigned k : {32u, 16u, 8u, 4u, 2u, 1u}) {
+                auto low = k == 32 ? ir.value("and i1 " + cmp("eq", mh, "0") + ", " + cmp("ult", ml, "2097152"))
+                                   : cmp("ult", mh, to_string(1u << (21 - k)));
+                auto shifted_hi = k == 32 ? ml : ir.binary("or", ir.binary("shl", mh, to_string(k)),
+                                                           ir.binary("lshr", ml, to_string(32 - k)));
+                auto shifted_lo = k == 32 ? string("0") : ir.binary("shl", ml, to_string(k));
+                mh = select(low, shifted_hi, mh);
+                ml = select(low, shifted_lo, ml);
+                steps = select(low, ir.binary("add", steps, to_string(k)), steps);
+            }
+            auto subnormal = cmp("eq", exponent, "0");
+            if (exp_op) {
+                // Normal: exp - 1022. Subnormal: 1 - steps - 1022 = (53 - steps) - 1074. Zero, Inf and
+                // NaN: 0.
+                auto e = select(subnormal, ir.binary("add", ir.binary("sub", "53", steps), "-1074"),
+                                ir.binary("add", exponent, "-1022"));
+                vector_write(i.dst, select(keep, "0", e));
+            } else {
+                auto sign = ir.binary("and", hi, "2147483648");
+                auto field_hi = select(subnormal, ir.binary("and", mh, "1048575"), ir.binary("and", hi, "1048575"));
+                auto field_lo = select(subnormal, ml, lo);
+                auto out_hi = ir.binary("or", sign, ir.binary("or", "1071644672", field_hi));
+                vector_write(i.dst, select(keep, lo, field_lo));
+                vector_write(i.dst + 1, select(keep, hi, out_hi));
+            }
+            return true;
+        }
         if (n == "v_cvt_pkrtz_f16_f32") {
             if (i.clamp || i.scale || (i.wide && (i.a & 0x7800)))
                 refuse(i.pc, "unsupported packed half conversion modifier");
@@ -2466,13 +2930,7 @@ struct DirectCompute {
                 auto bits = operand32(i, i.src[j]);
                 if (i.abs & (1u << j)) bits = ir.binary("and", bits, "2147483647");
                 if (i.neg & (1u << j)) bits = ir.binary("xor", bits, "2147483648");
-                auto f = ir.value("bitcast i32 " + bits + " to float");
-                auto h = ir.invoke("i32", "legacyF32ToF16", 130, {{"float",f}}, "nounwind readnone");
-                auto mag = ir.binary("and", h, "32767");
-                auto back = ir.invoke("float", "legacyF16ToF32", 131, {{"i32",mag}}, "nounwind readnone");
-                auto abs = ir.value("bitcast i32 " + ir.binary("and", bits, "2147483647") + " to float");
-                auto rounded_up = ir.value("fcmp ogt float " + back + ", " + abs);
-                return ir.binary("and", ir.binary("sub", h, ir.value("zext i1 " + rounded_up + " to i32")), "65535");
+                return packed_half_rtz(bits);
             };
             auto low = pack(0), high = pack(1);
             auto result = ir.binary("or", low, ir.binary("shl", high, "16"));
@@ -2996,9 +3454,11 @@ struct DirectCompute {
             const unsigned half = ((i.b >> 27) & 3) | ((i.a >> 12) & 4);
             std::vector<std::pair<string,string>> args;
             for (unsigned j = 0; j < 3; ++j) {
-                auto bits = source(j);
+                const bool upper=(i.a >> (11 + j)) & 1;
+                auto bits = graphics_half_writes && (half & (1u<<j)) && i.src[j]>=256 && i.src[j]<512 ?
+                    read_storage(i.src[j],upper ? 0xffff0000u : 0xffffu) : source(j);
                 if (half & (1u << j)) {
-                    bits = subword(bits, 4 + ((i.a >> (11 + j)) & 1), false);
+                    bits = subword(bits, 4 + upper, false);
                     const auto value = ir.invoke("float", "legacyF16ToF32", 131, {{"i32", bits}}, "nounwind readnone");
                     bits = ir.value("bitcast float " + value + " to i32");
                 }
@@ -3013,8 +3473,18 @@ struct DirectCompute {
             } else {
                 auto h = ir.invoke("i32", "legacyF32ToF16", 130, {{"float", result}}, "nounwind readnone");
                 const bool high = n == "v_fma_mixhi_f16";
-                auto keep = ir.binary("and", read(i.dst), high ? "65535" : "4294901760");
-                vector_write(i.dst, ir.binary("or", keep, high ? ir.binary("shl", h, "16") : ir.binary("and", h, "65535")));
+                const Word written=high ? 0xffff0000u : 0xffffu;
+                Word keep_mask=~written;
+                string previous;
+                if (graphics_half_writes) {
+                    const auto old=graphics_registers.find(i.dst);
+                    keep_mask &= old==graphics_registers.end() || old->second.empty() ? 0u : graphics_bits(old->second);
+                    previous=keep_mask ? read_storage(i.dst,keep_mask) : "0";
+                } else previous=read(i.dst);
+                const auto keep=ir.binary("and",previous,to_string(keep_mask));
+                const auto packed=ir.binary("or",keep,high ? ir.binary("shl",h,"16") : ir.binary("and",h,"65535"));
+                if (graphics_half_writes) record_graphics_bits(packed,keep_mask|written);
+                vector_write(i.dst,packed);
             }
             return true;
         }
@@ -3300,6 +3770,7 @@ struct DirectCompute {
                 const auto n = inst.name;
                 const bool reads_scc = n == "s_cselect_b32" || n == "s_cselect_b64" ||
                     n == "s_cmov_b32" || n == "s_cmov_b64" || n == "s_cmovk_i32" ||
+                    n == "s_addc_u32" || n == "s_subb_u32" ||
                     std::find(inst.src.begin(), inst.src.end(), 253u) != inst.src.end();
                 // These scalar mask operations set SCC from their entire
                 // result and do not consume the incoming SCC. An explicit
@@ -3316,7 +3787,7 @@ struct DirectCompute {
                 const bool overwrites = mask_scc || n == "s_abs_i32" ||
                     n == "s_bcnt0_i32_b32" || n == "s_bcnt1_i32_b32" ||
                     n == "s_bcnt0_i32_b64" || n == "s_bcnt1_i32_b64" ||
-                    inst.enc == Encoding::Sopc || n == "s_bfe_u32" || n == "s_and_b32" ||
+                    inst.enc == Encoding::Sopc || n == "s_bfe_u32" || n == "s_bfe_i32" || n == "s_and_b32" ||
                     n == "s_or_b32" || n == "s_max_u32" || n == "s_min_u32" || n == "s_min_i32" ||
                     n == "s_max_i32" || n == "s_absdiff_i32" || n == "s_add_u32" || n == "s_sub_u32" ||
                     n == "s_add_i32" || n == "s_sub_i32" || n == "s_and_saveexec_b32" ||
@@ -3329,7 +3800,15 @@ struct DirectCompute {
                     n == "s_lshr_b32" || n == "s_lshl_b32" || n == "s_ashr_i32" ||
                     n == "s_lshl_b64" || n == "s_lshr_b64" || n == "s_ashr_i64" || n == "s_xor_b32" ||
                     n == "s_bfe_u64" || n == "s_bfe_i64" ||
-                    n == "s_lshl1_add_u32" || n == "s_lshl2_add_u32" || n == "s_lshl3_add_u32" || n == "s_lshl4_add_u32";
+                    n == "s_lshl1_add_u32" || n == "s_lshl2_add_u32" || n == "s_lshl3_add_u32" || n == "s_lshl4_add_u32" ||
+                    // SOPK comparisons and the signed add write SCC from the
+                    // comparison result or the signed overflow, respectively,
+                    // and do not consume the incoming SCC (arithmetic()).
+                    n == "s_addk_i32" ||
+                    n == "s_cmpk_eq_i32" || n == "s_cmpk_lg_i32" || n == "s_cmpk_gt_i32" ||
+                    n == "s_cmpk_ge_i32" || n == "s_cmpk_lt_i32" || n == "s_cmpk_le_i32" ||
+                    n == "s_cmpk_eq_u32" || n == "s_cmpk_lg_u32" || n == "s_cmpk_gt_u32" ||
+                    n == "s_cmpk_ge_u32" || n == "s_cmpk_lt_u32" || n == "s_cmpk_le_u32";
                 const bool preserves_pair = n == "s_mul_i32" || n == "s_mul_hi_i32" || n == "s_mul_hi_u32" ||
                     n == "s_bfm_b32" || n == "s_bfm_b64" || n == "s_pack_ll_b32_b16" || n == "s_pack_lh_b32_b16" ||
                     n == "s_pack_hh_b32_b16";
@@ -3342,7 +3821,25 @@ struct DirectCompute {
                     n == "s_sext_i32_i8" || n == "s_sext_i32_i16" ||
                     n == "s_bitset0_b32" || n == "s_bitset0_b64" ||
                     n == "s_bitset1_b32" || n == "s_bitset1_b64" || n == "s_bitreplicate_b64_b32";
-                const bool uncertain_scalar = (inst.enc == Encoding::Sopk && n != "s_movk_i32") ||
+                // SOPK operations that write only their destination (or, for
+                // the counter waits and the accepted mode writes, nothing
+                // at all) and never read or write SCC. s_mulk_i32 and
+                // s_movk_i32 only write the destination in arithmetic();
+                // the waits are handled as no-ops in lower() and the mode
+                // writes as no-ops in consume_half_mode(). A setreg or mode
+                // write that consume_half_mode() does not accept still
+                // refuses at lowering, so classifying it here cannot admit
+                // a translation. SOPP operations are not listed: the
+                // uncertain test below never matches them, so the lowered
+                // ones (s_nop, s_waitcnt, s_waitcnt_depctr, s_clause,
+                // s_inst_prefetch, s_setprio, s_barrier, s_round_mode,
+                // s_denorm_mode and the branches) fall through to the
+                // successor edges and preserve SCC the same way.
+                const bool preserves_sopk = n == "s_movk_i32" || n == "s_mulk_i32" ||
+                    n == "s_setreg_b32" || n == "s_setreg_imm32_b32" ||
+                    n == "s_waitcnt_vscnt" || n == "s_waitcnt_vmcnt" ||
+                    n == "s_waitcnt_expcnt" || n == "s_waitcnt_lgkmcnt";
+                const bool uncertain_scalar = (inst.enc == Encoding::Sopk && !overwrites && !preserves_sopk) ||
                     (inst.enc == Encoding::Sop2 && !overwrites && !preserves_pair) ||
                     (inst.enc == Encoding::Sop1 && !overwrites && !preserves_sop1);
                 if (reads_scc || uncertain_scalar || (inst.branch() && (inst.op == 4 || inst.op == 5))) {
@@ -3577,6 +4074,60 @@ struct DirectCompute {
             vector_write(i.dst, i.clamp ? saturated_add(dot, acc, sign) : ir.binary("add", dot, acc));
             return;
         }
+        if (n == "v_min_f64" || n == "v_max_f64") {
+            // Binary64 minimum and maximum on register pairs (#3518 follow-up) with 32-bit integer operations
+            // only, under the rules the f32 forms are checked against (tests/shader_signed_zero_minmax_check.py):
+            // a NaN operand is ignored in favour of the number, two NaNs give a quiet NaN, and -0 orders below +0.
+            // Only under the default MODE for the shared f16/f64 fields (denormals kept). Constants, literals,
+            // clamp, omod and op_sel are refused.
+            if (pixel_stage || graphics_input || !i.wide || i.subword || i.dpp_control || permuted || i.clamp ||
+                i.scale || (i.a & 0x7800) || ((i.abs | i.neg) & 4) || i.src[2])
+                refuse(i.pc, "unsupported " + string(n) + " stage or operand modifiers");
+            if (!half_mode_known || ((mode_bits ^ 0xf0u) & 0x8000ccu))
+                refuse(i.pc, "unsupported binary64 rounding or denormal mode");
+            if (i.dst < 256 || i.dst >= 511)
+                refuse(i.pc, string(n) + " requires a 64-bit VGPR destination pair");
+            auto pair = [&](unsigned j) {
+                const unsigned r = i.src[j];
+                if (!((r >= 256 && r < 511) || (r <= 104 && !(r & 1))))
+                    refuse(i.pc, string(n) + " requires 64-bit register pair sources");
+                auto lo = operand32(i, r), hi = operand32(i, r + 1);
+                if (i.abs & (1u << j)) hi = ir.binary("and", hi, "2147483647");
+                if (i.neg & (1u << j)) hi = ir.binary("xor", hi, "2147483648");
+                return std::pair<string, string>{lo, hi};
+            };
+            auto [a_lo, a_hi] = pair(0);
+            auto [b_lo, b_hi] = pair(1);
+            auto nan = [&](const string &lo, const string &hi) {
+                auto magnitude = ir.binary("and", hi, "2147483647");
+                return ir.value("or i1 " + cmp("ugt", magnitude, "2146435072") + ", " +
+                                ir.value("and i1 " + cmp("eq", magnitude, "2146435072") + ", " + cmp("ne", lo, "0")));
+            };
+            // Map each value to an unsigned key whose order is the numeric order with -0 below +0: a negative value
+            // has all bits inverted, a positive one gets its sign bit set.
+            auto key_hi = [&](const string &hi) {
+                auto negative = cmp("slt", hi, "0");
+                return select(negative, ir.binary("xor", hi, "4294967295"), ir.binary("or", hi, "2147483648"));
+            };
+            auto key_lo = [&](const string &hi, const string &lo) {
+                return select(cmp("slt", hi, "0"), ir.binary("xor", lo, "4294967295"), lo);
+            };
+            auto ka_hi = key_hi(a_hi), kb_hi = key_hi(b_hi), ka_lo = key_lo(a_hi, a_lo), kb_lo = key_lo(b_hi, b_lo);
+            auto a_below = ir.value("or i1 " + cmp("ult", ka_hi, kb_hi) + ", " +
+                                    ir.value("and i1 " + cmp("eq", ka_hi, kb_hi) + ", " + cmp("ult", ka_lo, kb_lo)));
+            auto take_a = n == "v_min_f64" ? a_below : ir.value("xor i1 " + a_below + ", true");
+            auto a_nan = nan(a_lo, a_hi), b_nan = nan(b_lo, b_hi);
+            // A NaN loses to a number; with two NaNs the first operand is returned quieted.
+            take_a = ir.value("or i1 " + b_nan + ", " + ir.value("and i1 " + take_a + ", " +
+                                                                 ir.value("xor i1 " + a_nan + ", true")));
+            auto out_lo = select(take_a, a_lo, b_lo);
+            auto out_hi = select(take_a, a_hi, b_hi);
+            auto both = ir.value("and i1 " + a_nan + ", " + b_nan);
+            out_hi = select(both, ir.binary("or", a_hi, "524288"), out_hi);
+            vector_write(i.dst, out_lo);
+            vector_write(i.dst + 1, out_hi);
+            return;
+        }
         if (n == "v_cvt_i32_f64" || n == "v_cvt_u32_f64") {
             // Exact saturating truncation of binary64 pair S0 to 32-bit signed/unsigned integer (#3370)
             // using pure 32-bit integer arithmetic (no DoublePrecisionFloatShaderOps, no Int64ShaderOps).
@@ -3675,6 +4226,48 @@ struct DirectCompute {
             vector_write(i.dst, ir.binary("or", lo, ir.binary("shl", hi, "16")));
             return;
         }
+        if (n == "v_mqsad_u32_u8") {
+            // RDNA 2 ISA V_MQSAD_U32_U8 (#3361): 4 uint32 masked SAD lanes over 8-byte S0, 4-byte reference S1,
+            // and 4 uint32 accumulators in VGPR quad S2; skips bytes where ref byte == 0.
+            if (pixel_stage || graphics_input || !i.wide || i.subword || i.dpp_control ||
+                i.abs || i.neg || i.clamp || i.scale || (i.a & 0x7800))
+                refuse(i.pc, "unsupported v_mqsad_u32_u8 stage or operand modifiers");
+            const bool s0_pair = (i.src[0] >= 256 && i.src[0] < 511) || (i.src[0] <= 104 && !(i.src[0] & 1));
+            const bool s2_quad = i.src[2] >= 256 && i.src[2] <= 508;
+            if (i.dst < 256 || i.dst > 508 || !s0_pair || !s2_quad)
+                refuse(i.pc, "v_mqsad_u32_u8 requires 64-bit S0 pair and 128-bit VGPR quad S2/D");
+            if (i.src[1] >= 240 && i.src[1] <= 248)
+                refuse(i.pc, "v_mqsad_u32_u8 with an inline float reference");
+            auto s0_lo = operand32(i, i.src[0]), s0_hi = operand32(i, i.src[0] + 1);
+            auto s1 = operand32(i, i.src[1]);
+            string acc[4];
+            for (unsigned lane_i = 0; lane_i < 4; ++lane_i)
+                acc[lane_i] = operand32(i, i.src[2] + lane_i);
+            auto byte_of = [&](const string &w, unsigned idx) {
+                return ir.binary("and", idx ? ir.binary("lshr", w, to_string(8 * idx)) : w, "255");
+            };
+            auto absdiff = [&](const string &x, const string &y) {
+                return select(cmp("ult", x, y), ir.binary("sub", y, x), ir.binary("sub", x, y));
+            };
+            string src_bytes[8], ref_bytes[4];
+            for (unsigned k = 0; k < 4; ++k) {
+                src_bytes[k] = byte_of(s0_lo, k);
+                src_bytes[k + 4] = byte_of(s0_hi, k);
+                ref_bytes[k] = byte_of(s1, k);
+            }
+            string out[4];
+            for (unsigned lane_i = 0; lane_i < 4; ++lane_i) {
+                string sad;
+                for (unsigned k = 0; k < 4; ++k) {
+                    auto term = select(cmp("eq", ref_bytes[k], "0"), "0", absdiff(src_bytes[lane_i + k], ref_bytes[k]));
+                    sad = sad.empty() ? term : ir.binary("add", sad, term);
+                }
+                out[lane_i] = ir.binary("add", acc[lane_i], sad);
+            }
+            for (unsigned lane_i = 0; lane_i < 4; ++lane_i)
+                vector_write(i.dst + lane_i, out[lane_i]);
+            return;
+        }
         if (n == "v_mad_u64_u32" || n == "v_mad_i64_i32") {
             // D = S0 * S1 + S2 modulo 2^64 with 32-bit factors and a 64-bit S2 (#3000, gfx2hlsl.py mad64). The
             // unsigned form writes the carry-out of the 64-bit add as a lane mask; the signed carry-out is not
@@ -3705,6 +4298,83 @@ struct DirectCompute {
             vector_write(i.dst + 1, ir.value("trunc i64 " + ir.value("lshr i64 " + sum + ", 32") + " to i32"));
             if (!sign)
                 write_ballot(sdst, carry);
+            return;
+        }
+        if (n == "v_ldexp_f64") {
+            // Exact binary64 scaling of the pair S0 by 2^S1 (#3518 follow-up), ldexp32's rules on 64 bits with pure
+            // 32-bit integer operations: zero, Inf and NaN pass unchanged, a subnormal S0 is normalized, a result
+            // below the normal range rounds to nearest even, S1 is a signed integer clamped to [-4096, 4096]
+            // (every larger magnitude already overflows or underflows). Only under the default MODE for the
+            // shared f16/f64 fields (denormals kept). Clamp, omod, op_sel and modifiers on S1 are refused.
+            if (pixel_stage || graphics_input || !i.wide || i.subword || i.dpp_control || permuted || i.clamp ||
+                i.scale || (i.a & 0x7800) || ((i.abs | i.neg) & 6) || i.src[2])
+                refuse(i.pc, "unsupported v_ldexp_f64 stage or operand modifiers");
+            if (!half_mode_known || ((mode_bits ^ 0xf0u) & 0x8000ccu))
+                refuse(i.pc, "unsupported binary64 rounding or denormal mode");
+            const unsigned r = i.src[0];
+            if (i.dst < 256 || i.dst >= 511 || !((r >= 256 && r < 511) || (r <= 104 && !(r & 1))))
+                refuse(i.pc, "v_ldexp_f64 requires 64-bit register pairs for S0 and D");
+            auto lo = operand32(i, r), hi = operand32(i, r + 1);
+            if (i.abs & 1) hi = ir.binary("and", hi, "2147483647");
+            if (i.neg & 1) hi = ir.binary("xor", hi, "2147483648");
+            auto delta = operand32(i, i.src[1]);
+            auto sign = ir.binary("and", hi, "2147483648");
+            auto exponent = ir.binary("and", ir.binary("lshr", hi, "20"), "2047");
+            auto keep = ir.value("or i1 " + cmp("eq", exponent, "2047") + ", " +
+                                 ir.value("and i1 " + cmp("eq", ir.binary("and", hi, "2147483647"), "0") + ", " +
+                                          cmp("eq", lo, "0")));
+            // Normalize a subnormal 52-bit mantissa: shift it left until bit 52 (bit 20 of the high word) is set.
+            string mh = ir.binary("and", hi, "1048575"), ml = lo, steps = "0";
+            for (unsigned k : {32u, 16u, 8u, 4u, 2u, 1u}) {
+                auto low = k == 32 ? ir.value("and i1 " + cmp("eq", mh, "0") + ", " + cmp("ult", ml, "2097152"))
+                                   : cmp("ult", mh, to_string(1u << (21 - k)));
+                auto shifted_hi = k == 32 ? ml : ir.binary("or", ir.binary("shl", mh, to_string(k)),
+                                                           ir.binary("lshr", ml, to_string(32 - k)));
+                auto shifted_lo = k == 32 ? string("0") : ir.binary("shl", ml, to_string(k));
+                mh = select(low, shifted_hi, mh);
+                ml = select(low, shifted_lo, ml);
+                steps = select(low, ir.binary("add", steps, to_string(k)), steps);
+            }
+            auto subnormal = cmp("eq", exponent, "0");
+            auto field_hi = select(subnormal, ir.binary("and", mh, "1048575"), ir.binary("and", hi, "1048575"));
+            auto field_lo = select(subnormal, ml, lo);
+            auto e = select(subnormal, ir.binary("sub", "1", steps), exponent);
+            delta = select(cmp("slt", delta, "-4096"), "-4096", select(cmp("sgt", delta, "4096"), "4096", delta));
+            e = ir.binary("add", e, delta);
+            auto normal_hi = ir.binary("or", sign, ir.binary("or", ir.binary("shl", e, "20"), field_hi));
+            // Below the normal range: shift the 53-bit significand right by 1 - e (1..53) and round to nearest
+            // even from the round bit and the sticky bits. Every shift amount stays in range in every lane.
+            auto full_hi = ir.binary("or", field_hi, "1048576");
+            auto amount = select(cmp("sgt", e, "0"), "1", select(cmp("slt", e, "-52"), "53", ir.binary("sub", "1", e)));
+            auto wide = cmp("uge", amount, "32");
+            auto narrow = select(wide, "1", amount), high_shift = select(wide, ir.binary("sub", amount, "32"), "0");
+            auto q_lo = select(wide, ir.binary("lshr", full_hi, high_shift),
+                               ir.binary("or", ir.binary("lshr", field_lo, narrow),
+                                         ir.binary("shl", full_hi, ir.binary("sub", "32", narrow))));
+            auto q_hi = select(wide, "0", ir.binary("lshr", full_hi, narrow));
+            auto b = ir.binary("sub", amount, "1");  // the round bit, 0..52
+            auto b_high = cmp("uge", b, "32");
+            auto b_lo = select(b_high, "0", b), b_hi = select(b_high, ir.binary("sub", b, "32"), "0");
+            auto round_bit = select(b_high, ir.binary("and", ir.binary("lshr", full_hi, b_hi), "1"),
+                                    ir.binary("and", ir.binary("lshr", field_lo, b_lo), "1"));
+            auto low_mask = select(b_high, "4294967295", ir.binary("sub", ir.binary("shl", "1", b_lo), "1"));
+            auto high_mask = ir.binary("sub", ir.binary("shl", "1", b_hi), "1");
+            auto sticky = ir.value("or i1 " + cmp("ne", ir.binary("and", field_lo, low_mask), "0") + ", " +
+                                   ir.value("and i1 " + b_high + ", " +
+                                            cmp("ne", ir.binary("and", full_hi, high_mask), "0")));
+            auto up = ir.value("and i1 " + cmp("ne", round_bit, "0") + ", " +
+                               ir.value("or i1 " + sticky + ", " + cmp("ne", ir.binary("and", q_lo, "1"), "0")));
+            auto increment = ir.value("zext i1 " + up + " to i32");
+            auto r_lo = ir.binary("add", q_lo, increment);
+            auto r_hi = ir.binary("add", q_hi, ir.value("zext i1 " + ir.value("and i1 " + up + ", " +
+                                                                             cmp("eq", r_lo, "0")) + " to i32"));
+            auto positive = cmp("sgt", e, "0"), vanishes = cmp("slt", e, "-52"), infinite = cmp("sgt", e, "2046");
+            auto out_hi = select(positive, normal_hi, select(vanishes, sign, ir.binary("or", sign, r_hi)));
+            auto out_lo = select(positive, field_lo, select(vanishes, "0", r_lo));
+            out_hi = select(infinite, ir.binary("or", sign, "2146435072"), out_hi);
+            out_lo = select(infinite, "0", out_lo);
+            vector_write(i.dst, select(keep, lo, out_lo));
+            vector_write(i.dst + 1, select(keep, hi, out_hi));
             return;
         }
         if (n == "v_cvt_f64_i32" || n == "v_cvt_f64_u32") {
@@ -3844,7 +4514,9 @@ struct DirectCompute {
             // observe a placeholder for this field or its SCC.
             // The byte-address OOB selector ORs in two nonzero bits.
             // Its SCC is known for every source descriptor.
-            if (field->type == Symbol::Type::byte_oob || field->type == Symbol::Type::root_stride_one_high)
+            if (n == "s_bitset1_b32") {
+                // Sets the stride bit of a root address (byte_descriptor_field); SCC is unchanged.
+            } else if (field->type == Symbol::Type::byte_oob || field->type == Symbol::Type::root_stride_one_high)
                 write(128, "1");
             else if (n != "s_mul_i32" && uses_scc_after(i)) {
                 const auto stride = descriptor_strides.find({field->value,field->offset});
@@ -3865,6 +4537,138 @@ struct DirectCompute {
         }
         if (packed_minmax(i, state) || float_alu(i, permuted))
             return;
+        if (i.enc == Encoding::Vopc && (n.substr(0, 6) == "v_cmp_" || n.substr(0, 7) == "v_cmpx_") &&
+            n.size() >= 4 && n.substr(n.size() - 4) == "_f64") {
+            // Binary64 vector comparisons (#3518 follow-up) with pure 32-bit integer operations only, following
+            // tools/pixel_aot.py's cmp_f64 helpers (num64/key64/lt64/eq64/class64): no DXIL double, no i64, no
+            // fcmp, and neither DoublePrecisionFloatShaderOps nor Int64ShaderOps. -0.0 and +0.0 share one key,
+            // so they compare equal; NaNs are unordered; the class mask keeps -0 distinct from +0.
+            const bool is_class = n.find("class") != Name::npos;
+            if (pixel_stage || graphics_input || i.subword || i.dpp_control || permuted || i.clamp || i.scale ||
+                (i.wide && (i.a & 0x7800)) || ((i.abs | i.neg) & (is_class ? 6u : 4u)))
+                refuse(i.pc, "unsupported " + string(n) + " stage or operand modifiers");
+            if (!half_mode_known || ((mode_bits ^ 0xf0u) & 0x8000ccu))
+                refuse(i.pc, "unsupported binary64 rounding or denormal mode");
+            auto pair = [&](unsigned j) {
+                const unsigned r = i.src[j];
+                if (r >= 256 && r < 511)
+                    return std::pair<string, string>{operand32(i, r), operand32(i, r + 1)};
+                if (r <= 104 && !(r & 1))
+                    return std::pair<string, string>{operand32(i, r), operand32(i, r + 1)};
+                if (r == 128)
+                    return std::pair<string, string>{"0", "0"};
+                if (r >= 240 && r <= 247) {
+                    static constexpr unsigned high[]{0x3fe00000u, 0xbfe00000u, 0x3ff00000u, 0xbff00000u,
+                                                     0x40000000u, 0xc0000000u, 0x40100000u, 0xc0100000u};
+                    return std::pair<string, string>{"0", to_string(high[r - 240])};
+                }
+                refuse(i.pc, string(n) + " requires 64-bit binary64 sources");
+            };
+            auto apply_mods = [&](std::pair<string, string> w, unsigned j) {
+                if (i.abs & (1u << j)) w.second = ir.binary("and", w.second, "2147483647");
+                if (i.neg & (1u << j)) w.second = ir.binary("xor", w.second, "2147483648");
+                return w;
+            };
+            auto [a_lo, a_hi] = apply_mods(pair(0), 0);
+            string condition;
+            if (is_class) {
+                // The ten binary64 classes of LLVM SIInstrFlags::ClassFlags, in the order of class32: sNaN,
+                // qNaN (bit 51 set), -Inf, -normal, -subnormal, -0, +0, +subnormal, +normal, +Inf.
+                auto mask = operand32(i, i.src[1]);
+                auto magnitude = ir.binary("and", a_hi, "2147483647");
+                auto negative = cmp("slt", a_hi, "0");
+                auto empty = cmp("eq", ir.binary("or", magnitude, a_lo), "0");
+                auto quiet = select(cmp("ne", ir.binary("and", a_hi, "524288"), "0"), "2", "1");
+                auto zero_or_tiny = select(empty, select(negative, "32", "64"), select(negative, "16", "128"));
+                auto normal = select(negative, "8", "256");
+                // The exponent is all ones for Inf and for any NaN, including a quiet NaN whose
+                // high-word payload bits make magnitude > 0x7FF00000, so test >=, not ==: an
+                // equality test would misclassify those NaNs as normal.
+                auto is_inf_or_nan = cmp("uge", magnitude, "2146435072");
+                auto is_inf = ir.value("and i1 " + cmp("eq", magnitude, "2146435072") + ", " +
+                                       cmp("eq", a_lo, "0"));
+                auto cls = select(is_inf_or_nan,
+                                  select(is_inf, select(negative, "4", "512"), quiet),
+                                  select(cmp("uge", magnitude, "1048576"), normal, zero_or_tiny));
+                condition = cmp("ne", ir.binary("and", cls, mask), "0");
+            } else {
+                auto [b_lo, b_hi] = apply_mods(pair(1), 1);
+                auto is_nan = [&](const string &lo, const string &hi) {
+                    auto magnitude = ir.binary("and", hi, "2147483647");
+                    return ir.value("or i1 " + cmp("ugt", magnitude, "2146435072") + ", " +
+                                    ir.value("and i1 " + cmp("eq", magnitude, "2146435072") + ", " +
+                                             cmp("ne", lo, "0")));
+                };
+                // Map each value to an unsigned key whose order is the numeric order, with -0 and +0 sharing
+                // the key (0, 0x80000000): a negative value has all bits inverted, a positive one gets its
+                // sign bit set.
+                auto key = [&](const string &lo, const string &hi) {
+                    auto zero = ir.value("and i1 " + cmp("eq", ir.binary("and", hi, "2147483647"), "0") + ", " +
+                                         cmp("eq", lo, "0"));
+                    auto negative = cmp("slt", hi, "0");
+                    auto khi = select(negative, ir.binary("xor", hi, "4294967295"),
+                                      ir.binary("or", hi, "2147483648"));
+                    auto klo = select(negative, ir.binary("xor", lo, "4294967295"), lo);
+                    return std::pair<string, string>{select(zero, "0", klo), select(zero, "2147483648", khi)};
+                };
+                auto lt64 = [&](const std::pair<string, string> &x, const std::pair<string, string> &y) {
+                    return ir.value("or i1 " + cmp("ult", x.second, y.second) + ", " +
+                                    ir.value("and i1 " + cmp("eq", x.second, y.second) + ", " +
+                                             cmp("ult", x.first, y.first)));
+                };
+                auto eq64 = [&](const std::pair<string, string> &x, const std::pair<string, string> &y) {
+                    return ir.value("and i1 " + cmp("eq", x.second, y.second) + ", " +
+                                    cmp("eq", x.first, y.first));
+                };
+                auto ka = key(a_lo, a_hi), kb = key(b_lo, b_hi);
+                auto ordered = ir.value("and i1 " + ir.value("xor i1 " + is_nan(a_lo, a_hi) + ", true") + ", " +
+                                        ir.value("xor i1 " + is_nan(b_lo, b_hi) + ", true"));
+                auto ordered_and = [&](const string &rel) { return ir.value("and i1 " + ordered + ", " + rel); };
+                auto negated = [&](const string &rel) { return ir.value("xor i1 " + ordered_and(rel) + ", true"); };
+                auto not_less = [&](const std::pair<string, string> &x, const std::pair<string, string> &y) {
+                    return ir.value("xor i1 " + lt64(x, y) + ", true");
+                };
+                auto not_equal = ir.value("xor i1 " + eq64(ka, kb) + ", true");
+                const bool cmpx = n.substr(0, 7) == "v_cmpx_";
+                Name op = n.substr(cmpx ? 7 : 6, n.size() - (cmpx ? 7 : 6) - 4);
+                if (op == "f")
+                    condition = "false";
+                else if (op == "tru")
+                    condition = "true";
+                else if (op == "lt")
+                    condition = ordered_and(lt64(ka, kb));
+                else if (op == "eq")
+                    condition = ordered_and(eq64(ka, kb));
+                else if (op == "le")
+                    condition = ordered_and(not_less(kb, ka));
+                else if (op == "gt")
+                    condition = ordered_and(lt64(kb, ka));
+                else if (op == "lg")
+                    condition = ordered_and(not_equal);
+                else if (op == "ge")
+                    condition = ordered_and(not_less(ka, kb));
+                else if (op == "o")
+                    condition = ordered;
+                else if (op == "u")
+                    condition = ir.value("xor i1 " + ordered + ", true");
+                else if (op == "nge")
+                    condition = negated(not_less(ka, kb));
+                else if (op == "ngt")
+                    condition = negated(lt64(kb, ka));
+                else if (op == "nle")
+                    condition = negated(not_less(kb, ka));
+                else if (op == "nlg")
+                    condition = negated(not_equal);
+                else if (op == "nlt")
+                    condition = negated(lt64(ka, kb));
+                else if (op == "neq")
+                    condition = negated(eq64(ka, kb));
+                else
+                    refuse(i.pc, "unknown binary64 comparison predicate");
+            }
+            write_ballot(i.dst, condition);
+            return;
+        }
         if (compute && i.enc == Encoding::Vopc && n.size() >= 10) {
             const auto type = n.substr(n.size() - 4);
             if (type == "_i64" || type == "_u64") {
@@ -5271,6 +6075,52 @@ struct DirectCompute {
     void yield_virtual_wave(const string& next) {
         ir.body << "  store i32 " << next << ", i32* %currentPC\n  br label %yield\n";
     }
+    std::optional<unsigned> execz_join_mask_source(size_t k, unsigned entry, const Inst *skip) const {
+        const auto &p = analysis.program;
+        const auto &i = p.code[k];
+        if (!skip || skip->name != "s_cbranch_execz" || !k || i.pc == entry ||
+            i.name != "s_and_b64" || (i.dst & 1) || (i.dst > 106 && i.dst != 126))
+            return {};
+        const unsigned pair = i.src[0] == 126 ? i.src[1] : i.src[0];
+        if ((i.src[0] != 126 && i.src[1] != 126) || pair > 104 || (pair & 1))
+            return {};
+        const auto &fallthrough = p.code[k - 1];
+        if (fallthrough.branch() || fallthrough.name == "s_endpgm" ||
+            fallthrough.next != i.pc || skip->pc >= fallthrough.pc)
+            return {};
+        const auto &skipped = p.before[p.at.at(skip->pc)];
+        // The only incoming edges are the forward EXECZ skip and the block's
+        // fallthrough. The pair must be unbound on the skip and numeric on
+        // fallthrough. The skip proves both EXEC words zero only if the branch
+        // tests both words or analysis already knows EXEC_HI is zero.
+        // Keep the merged pair unbound for every other instruction.
+        using T = Symbol::Type;
+        if ((!wave64 && !skipped.exec_hi_zero) ||
+            skipped[pair].type != T::unbound || skipped[pair + 1].type != T::unbound)
+            return {};
+        const auto defined = transfer(fallthrough, p.before[k - 1], wave64, false, heap_window, true, narrow_wave64);
+        if (!defined[pair].numeric() || !defined[pair + 1].numeric())
+            return {};
+        return pair;
+    }
+    void lower_execz_join_mask(const Inst &i, unsigned pair) {
+        const auto lo = read(126), hi = read(127);
+        const auto nonempty = cmp("ne", ir.binary("or", lo, hi), "0");
+        const auto tag = to_string(i.pc);
+        const auto masked = "execzMask" + tag, zero = "execzZero" + tag, done = "execzDone" + tag;
+        // The skipping wave has no runtime pair to load. Select a defined
+        // zero result there before writing the destination and SCC.
+        ir.body << "  br i1 " << nonempty << ", label %" << masked << ", label %" << zero << "\n"
+                << masked << ":\n";
+        const auto masked_lo = ir.binary("and", lo, read(pair));
+        const auto masked_hi = ir.binary("and", hi, read(pair + 1));
+        ir.body << "  br label %" << done << "\n" << zero << ":\n  br label %" << done << "\n" << done << ":\n";
+        const auto result_lo = ir.value("phi i32 [ " + masked_lo + ", %" + masked + " ], [ 0, %" + zero + " ]");
+        const auto result_hi = ir.value("phi i32 [ " + masked_hi + ", %" + masked + " ], [ 0, %" + zero + " ]");
+        write(i.dst, result_lo);
+        write(i.dst + 1, result_hi);
+        write(128, ir.value("zext i1 " + cmp("ne", ir.binary("or", result_lo, result_hi), "0") + " to i32"));
+    }
     NativeComputeShader lower(unsigned entry, unsigned user, unsigned flags, unsigned x, unsigned y, unsigned z) {
         const unsigned lds_words = ((flags >> 15) & 511) * 128;
         const bool uses_lds = std::any_of(analysis.program.code.begin(), analysis.program.code.end(),
@@ -5312,11 +6162,19 @@ struct DirectCompute {
             op.name == "v_cvt_pknorm_u16_f16" ||
             op.name == "v_min3_f16" ||
             op.name == "v_max3_f16" ||
-            op.name == "v_med3_f16")
+            op.name == "v_med3_f16" || op.name == "v_ldexp_f64" || op.name == "v_fract_f64")
                 half_binary = true;
             if (op.name == "s_round_mode" || op.name == "s_denorm_mode" || op.name == "s_setreg_b32" ||
                 op.name == "s_setreg_imm32_b32")
                 mode_write = true;
+            if (op.name == "v_min_f64" || op.name == "v_max_f64" ||
+                op.name == "v_frexp_exp_i32_f64" || op.name == "v_frexp_mant_f64" ||
+                op.name == "v_ceil_f64" || op.name == "v_floor_f64" ||
+                op.name == "v_trunc_f64" || op.name == "v_rndne_f64")
+                half_binary = true;
+            if ((op.name.substr(0, 6) == "v_cmp_" || op.name.substr(0, 7) == "v_cmpx_") &&
+                op.name.size() >= 4 && op.name.substr(op.name.size() - 4) == "_f64")
+                half_binary = true;
             if (packed_f16_arithmetic(op.name) || op.name == "v_dot2_f32_f16" || op.name == "v_dot2c_f32_f16")
                 half_binary = true;
             if (op.branch() && op.op != 2)
@@ -5328,9 +6186,13 @@ struct DirectCompute {
                    (i.enc == Encoding::Image && i.op == 8) || is_image_atomic(i);
         });
         std::set<unsigned> labels{entry};
+        std::map<unsigned, const Inst *> branch_predecessors;
         for (auto &i : p.code)
             if (i.branch()) {
                 labels.insert(i.target());
+                const auto [it, unique] = branch_predecessors.emplace(i.target(), &i);
+                if (!unique)
+                    it->second = nullptr;
                 if (i.op != 2)
                     labels.insert(i.next);
             }
@@ -5410,8 +6272,15 @@ struct DirectCompute {
                 refuse(i.pc, "unsupported compute control instruction " + string(i.name));
             else if (i.enc == Encoding::Image)
                 image_io(i, p.before[k]);
-            else
-                arithmetic(i, p.before[k], nullptr, true);
+            else {
+                const auto predecessor = branch_predecessors.find(i.pc);
+                const auto pair = predecessor == branch_predecessors.end() ? std::nullopt
+                    : execz_join_mask_source(k, entry, predecessor->second);
+                if (pair)
+                    lower_execz_join_mask(i, *pair);
+                else
+                    arithmetic(i, p.before[k], nullptr, true);
+            }
         }
         auto &r = analysis.result;
         r.instruction_count = unsigned(p.code.size());

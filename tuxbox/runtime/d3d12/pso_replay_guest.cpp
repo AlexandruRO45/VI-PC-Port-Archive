@@ -16,6 +16,9 @@
 #include <dxgi1_4.h>
 #include <wrl/client.h>
 #include <algorithm>
+#include <atomic>
+#include <exception>
+#include <mutex>
 #include <chrono>
 #include <cstring>
 #include <process.h>
@@ -324,7 +327,28 @@ void trace(const char* stage, const fs::path& record) {
     std::fflush(stderr);
 }
 
+// TUXBOX_REPLAY_TIMES names a file that gets "<ms> <record>" per record, for
+// finding which records the driver compiles rather than finds in its cache.
+struct TimeRecord {
+    const fs::path& directory;
+    std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+    ~TimeRecord() {
+        static FILE* out = [] {
+            wchar_t value[512];
+            const DWORD n = GetEnvironmentVariableW(L"TUXBOX_REPLAY_TIMES", value, static_cast<DWORD>(std::size(value)));
+            FILE* f = nullptr;
+            if (n) _wfopen_s(&f, value, L"a");
+            return f;
+        }();
+        if (!out) return;
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+        std::fprintf(out, "%.0f %s\n", ms, directory.filename().string().c_str());
+        std::fflush(out);
+    }
+};
+
 void replay_one(ID3D12Device2* device, const fs::path& directory, Totals& totals) {
+    TimeRecord timed{directory};
     trace("start", directory);
     const Recipe recipe = parse(read_text(directory / "recipe.txt"));
     if (recipe.compute) {
@@ -338,6 +362,57 @@ void replay_one(ID3D12Device2* device, const fs::path& directory, Totals& totals
         return;
     }
     ++totals.failed;
+}
+
+/// Replay threads: `TUXBOX_REPLAY_THREADS` if set, otherwise half the cores
+/// (two to eight), and never more than there are records. Each compile of a
+/// large program can hold a gigabyte, which is what keeps the default modest.
+/// With `TUXBOX_REPLAY_PROGRESS` naming a file, keep "<done> <total> <failed>"
+/// in it, at most twice a second. A replay can run for twenty minutes, and the
+/// launcher shows this file; the guest's own output doesn't reach it.
+class Progress {
+public:
+    void open(std::size_t total) {
+        wchar_t value[4096];
+        const DWORD length = GetEnvironmentVariableW(L"TUXBOX_REPLAY_PROGRESS", value, static_cast<DWORD>(std::size(value)));
+        if (length == 0 || length >= std::size(value)) return;
+        path_ = fs::path(value);
+        total_ = total;
+        write(0, 0);
+    }
+
+    void update(std::size_t done, std::size_t failed) {
+        if (path_.empty()) return;
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto now = std::chrono::steady_clock::now();
+        if (done != total_ && now - last_ < std::chrono::milliseconds(500)) return;
+        last_ = now;
+        write(done, failed);
+    }
+
+private:
+    void write(std::size_t done, std::size_t failed) {
+        std::ofstream file(path_, std::ios::binary | std::ios::trunc);
+        file << done << ' ' << total_ << ' ' << failed << '\n';
+    }
+
+    fs::path path_;
+    std::size_t total_ = 0;
+    std::mutex mutex_;
+    std::chrono::steady_clock::time_point last_{};
+};
+
+unsigned replay_threads(std::size_t records) {
+    unsigned threads = 0;
+    wchar_t value[16];
+    const DWORD length = GetEnvironmentVariableW(L"TUXBOX_REPLAY_THREADS", value, static_cast<DWORD>(std::size(value)));
+    if (length > 0 && length < std::size(value)) threads = static_cast<unsigned>(std::wcstoul(value, nullptr, 10));
+    if (threads == 0) {
+        SYSTEM_INFO info{};
+        GetSystemInfo(&info);
+        threads = std::clamp<unsigned>(info.dwNumberOfProcessors / 2, 2, 8);
+    }
+    return static_cast<unsigned>(std::max<std::size_t>(1, std::min<std::size_t>(threads, records)));
 }
 
 std::string run(const wchar_t* adapter, bool) {
@@ -364,32 +439,76 @@ std::string run(const wchar_t* adapter, bool) {
             SUCCEEDED(base.As(&card)))
             card->GetDesc1(&selected);
     }
-    Totals totals;
     std::vector<fs::path> records;
     for (const auto& entry : fs::directory_iterator(directory)) {
         if (entry.is_directory() && fs::is_regular_file(entry.path() / "recipe.txt"))
             records.push_back(entry.path());
     }
     std::sort(records.begin(), records.end());
+    // Pipelines are independent and the device is free-threaded, so several
+    // threads replay at once, each with the stack a compile needs. The largest
+    // programs take minutes each in the driver; one thread left the rest of
+    // the machine idle for hours after a translator change.
     struct Work {
-        ID3D12Device2* device;
-        const std::vector<fs::path>* records;
-        Totals* totals;
-    } work{device.Get(), &records, &totals};
-    unsigned id = 0;
-    const uintptr_t thread = _beginthreadex(nullptr, STACK_BYTES, [](void* argument) -> unsigned {
-        auto* work = static_cast<Work*>(argument);
-        for (const auto& record : *work->records) replay_one(work->device, record, *work->totals);
-        return 0;
-    }, &work, 0, &id);
-    if (!thread) throw std::runtime_error("cannot start the replay thread");
-    WaitForSingleObject(reinterpret_cast<HANDLE>(thread), INFINITE);
-    CloseHandle(reinterpret_cast<HANDLE>(thread));
+        ID3D12Device2* device = nullptr;
+        const std::vector<fs::path>* records = nullptr;
+        std::atomic<std::size_t> next{0};
+        std::mutex mutex;
+        Totals totals;
+        std::exception_ptr error;
+        std::atomic<std::size_t> done{0};
+        std::atomic<std::size_t> failed{0};
+        Progress progress;
+    } work;
+    work.device = device.Get();
+    work.records = &records;
+    work.progress.open(records.size());
+    const unsigned threads = replay_threads(records.size());
+    std::vector<HANDLE> handles;
+    for (unsigned i = 0; i < threads; ++i) {
+        unsigned id = 0;
+        const uintptr_t thread = _beginthreadex(nullptr, STACK_BYTES, [](void* argument) -> unsigned {
+            auto* work = static_cast<Work*>(argument);
+            Totals own;
+            try {
+                for (;;) {
+                    {
+                        std::lock_guard<std::mutex> lock(work->mutex);
+                        if (work->error) break;
+                    }
+                    const std::size_t index = work->next.fetch_add(1);
+                    if (index >= work->records->size()) break;
+                    const unsigned failed_before = own.failed;
+                    replay_one(work->device, (*work->records)[index], own);
+                    const std::size_t failed = work->failed += own.failed - failed_before;
+                    work->progress.update(++work->done, failed);
+                }
+            } catch (...) {
+                std::lock_guard<std::mutex> lock(work->mutex);
+                if (!work->error) work->error = std::current_exception();
+            }
+            std::lock_guard<std::mutex> lock(work->mutex);
+            work->totals.compute += own.compute;
+            work->totals.graphics += own.graphics;
+            work->totals.skipped += own.skipped;
+            work->totals.failed += own.failed;
+            work->totals.ms += own.ms;
+            return 0;
+        }, &work, 0, &id);
+        if (thread) handles.push_back(reinterpret_cast<HANDLE>(thread));
+    }
+    if (handles.empty()) throw std::runtime_error("cannot start a replay thread");
+    for (HANDLE handle : handles) {
+        WaitForSingleObject(handle, INFINITE);
+        CloseHandle(handle);
+    }
+    if (work.error) std::rethrow_exception(work.error);
+    const Totals& totals = work.totals;
     char receipt[320];
     std::snprintf(receipt, sizeof(receipt),
-                  "d3d12-pso-replay PASS pci=%04x:%04x records=%zu compute=%u graphics=%u skipped=%u failed=%u "
+                  "d3d12-pso-replay PASS pci=%04x:%04x threads=%u records=%zu compute=%u graphics=%u skipped=%u failed=%u "
                   "driver_ms=%.0f",
-                  selected.VendorId, selected.DeviceId, records.size(), totals.compute, totals.graphics,
+                  selected.VendorId, selected.DeviceId, threads, records.size(), totals.compute, totals.graphics,
                   totals.skipped, totals.failed, totals.ms);
     return receipt;
 }

@@ -115,13 +115,17 @@ impl<'a> Emitter<'a> {
             mixed_lane::WRITE_LANE => {
                 // The selected physical lane is written even when guest EXEC disables it.
                 let value = r(&s[0])?;
-                let lane = r(&s[1])?;
+                let selected = match const_u32(&s[1]) {
+                    Some(k) => format!("WaveGetLaneIndex() == {}u", k & 31),
+                    None => format!("WaveGetLaneIndex() == (({}) & 31u)", r(&s[1])?),
+                };
                 let dst = d.ok_or("missing mixed lane destination")?;
-                self.ws(&dst, &format!("(WaveGetLaneIndex() == (({lane}) & 31u)) ? {value} : {}", r(&dst)?))?;
+                self.ws(&dst, &format!("select({selected}, {value}, {})", r(&dst)?))?;
                 return Ok(());
             }
             indexed_lane::WAVE32_READ_LANE => {
-                if self.dispatched {
+                // Where every branch is the whole wave's, the dispatcher keeps it together.
+                if self.dispatched && self.lockstep.is_none() {
                     return Err("wave32 lane read in a block-dispatched program".into());
                 }
                 let value = r(&s[0])?;

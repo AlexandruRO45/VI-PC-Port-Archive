@@ -283,6 +283,7 @@ void log(const char* format, ...)
     if (n > static_cast<int>(sizeof(line)) - 3) n = sizeof(line) - 3;
     line[n++] = '\r';
     line[n++] = '\n';
+    x2w_local::time_anchor();  // X2W_LOG_TIME=1
     x2w_trap::write_all(GetStdHandle(STD_ERROR_HANDLE), line, static_cast<DWORD>(n));
     x2w_trap::append_log(line, static_cast<DWORD>(n), false);
 }

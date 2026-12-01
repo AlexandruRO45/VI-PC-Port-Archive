@@ -1,4 +1,5 @@
 //! Prepares a program, picks its lowering and emits it.
+use super::exchange_loop::exchange_loop_safe;
 use super::*;
 
 pub(in crate::hlsl) fn compute_group(ex: &ShaderExtract) -> [u32; 3] {
@@ -7,51 +8,6 @@ pub(in crate::hlsl) fn compute_group(ex: &ShaderExtract) -> [u32; 3] {
     }
     let [_, x, y, z] = ex.isa_preamble;
     [x.max(1), y.max(1), z.max(1)]
-}
-
-/// Decide whether the loop closing at the backward branch `index` keeps a shared
-/// exchange safe.
-///
-/// Every invocation in the group must execute the loop the same number of times,
-/// or the group would dead-lock at the exchange's barriers (or observe half-written
-/// shared memory). That holds for a single 32-lane host wave with a uniform
-/// back-edge (unconditional or SCC) and no other branch in the loop body:
-/// SCC is then identical for every thread in the wave, and no per-invocation
-/// exit exists.
-///
-/// Refusals kept for everything else:
-/// - VCC branches (per-lane exit) and EXEC branches (per-thread bit in this emitter),
-/// - inverted conditions (s_cbranch_execz / s_cbranch_vccz): the console takes the
-///   branch only when the whole wave's mask is zero, but a vote over a per-lane
-///   condition repeats while any single lane's bit is clear, so it needs a
-///   uniform condition rather than a vote it cannot keep in step,
-/// - multi-wave groups (independent SCC per host wave),
-/// - any other branch inside the body (forward rejoins, continues, nested loops),
-///   since any of those can skip the exchange or a barrier on a per-invocation basis.
-fn exchange_loop_safe(insns: &[crate::rdna2::Insn], count: u32, branch_index: usize, head: i64) -> bool {
-    if count > 32 {
-        return false;
-    }
-    let branch = &insns[branch_index];
-    // Unconditional (2) and SCC branches (4, 5) are uniform for the wave. Anything
-    // else - per-lane VCC/EXEC, or the inverted (taken-when-zero) polarities - is refused.
-    if !matches!(branch.op, 2 | 4 | 5) {
-        return false;
-    }
-    let back = branch.pc();
-    for (index, ins) in insns.iter().enumerate() {
-        if index == branch_index {
-            continue;
-        }
-        let from = ins.pc();
-        if from < head || from > back {
-            continue;
-        }
-        if ins.enc == Enc::Sopp && (Emitter::branch_cond(ins.op).is_some() || ins.op == 1) {
-            return false;
-        }
-    }
-    true
 }
 
 /// # Errors
@@ -172,10 +128,29 @@ pub(in crate::hlsl) fn translate_outputs(
     // keeps both halves of a console wave and branches once for the whole wave.
     match translated {
         Err(reason) if stencil_target.is_none() && paired_wave64::takes_over(ex, &reason) => {
-            translate_paired_wave64(ex).ok().filter(|paired| paired.hlsl.len() <= MAX_HLSL_BYTES).ok_or(reason)
+            let paired = paired_wave64::translate_taken_over(ex, &reason);
+            if std::env::var_os("TB_DFDEBUG").is_some() {
+                match &paired {
+                    Ok(paired) => eprintln!("paired wave64: {} bytes of HLSL", paired.hlsl.len()),
+                    Err(error) => eprintln!("paired wave64: {error}"),
+                }
+            }
+            match paired {
+                Ok(paired) if paired.hlsl.len() <= MAX_HLSL_BYTES => Ok(paired),
+                Ok(_) => Err(reason),
+                Err(error) => Err(taken_over_refusal(reason, error)),
+            }
         }
         other => other,
     }
+}
+
+/// What a program the two-lane form took over reports when that form refuses
+/// it too. A refusal the runtime answers by translating again with the stride
+/// table in the root names what that retry needs, so it is reported, and the
+/// two-lane form then runs again with the table. Any other keeps the first.
+pub(in crate::hlsl) fn taken_over_refusal(first: String, paired: String) -> String {
+    if paired.contains("needs the console descriptor stride") { paired } else { first }
 }
 
 fn translate_outputs_per_lane(
@@ -205,15 +180,15 @@ fn translate_outputs_before_key_counts(
     output_order: &[String],
     stencil_target: Option<u32>,
 ) -> Result<Translated, String> {
-    let first = translate_outputs_before_wave_sums(ex, feeds_ps, output_order, stencil_target);
+    let first = lockstep::translate_outputs(ex, feeds_ps, output_order, stencil_target);
     if first.is_ok() || ex.stage != Stage::Compute || stencil_target.is_some() {
         return first;
     }
     // Whole-wave 64-bit sums (`wave_sum64`) only for a program refused every other way.
-    with_wave_sums(|| translate_outputs_before_wave_sums(ex, feeds_ps, output_order, stencil_target)).or(first)
+    with_wave_sums(|| lockstep::translate_outputs(ex, feeds_ps, output_order, stencil_target)).or(first)
 }
 
-fn translate_outputs_before_wave_sums(
+pub(in crate::hlsl) fn translate_outputs_before_lockstep(
     ex: &ShaderExtract,
     feeds_ps: Option<&InputInterp>,
     output_order: &[String],
@@ -471,8 +446,8 @@ fn translate_outputs_once_impl(
         required_wave_size
     };
     let uses_bpermute = insns.iter().any(|ins| matches!(ins.mnemonic.as_str(), "ds_bpermute_b32" | "ds_permute_b32"));
-    if uses_bpermute && insns.iter().any(|ins| ins.enc == Enc::Sopp && Emitter::branch_cond(ins.op).is_some()) {
-        return Err("backward permute with scalar branches needs verified convergent control flow".into());
+    if uses_bpermute && lockstep::permutes_apart(&insns) {
+        return Err(lockstep::PERMUTE_BEHIND_BRANCH.into());
     }
     let uses_quad_add = insns.iter().any(is_quad_exchange);
     let scan = if wave_cull { None } else { wave_scan::prepare(ex, &mut insns)? };
@@ -668,10 +643,20 @@ fn translate_outputs_once_impl(
         return Err("conflicting wave widths for ballot and reduction".into());
     }
     let register_wave_size = em.packed.as_ref().and_then(|plan| plan.register_wave_size);
+    em.straight_pixel_quad =
+        (ex.stage == Stage::Pixel && !em.pixel_heap).then(|| pixel_quad::straight_prefix(&em.insns)).flatten();
+    // A prefix the straight-prefix proof rejects still lowers each quad exchange: admit it when
+    // nothing else crosses lanes and each exchange is unguarded or behind a proven-uniform guard.
+    let non_straight = ex.stage == Stage::Pixel && !em.pixel_heap && em.straight_pixel_quad.is_none();
+    let per_quad_only = non_straight && pixel_quad::per_quad_only(&em.insns);
+    let per_quad_guard = per_quad_only.then(|| pixel_quad::quad_guard(&em.insns)).flatten();
+    let per_quad_pixel =
+        per_quad_only && per_quad_guard.is_none() && required_wave_size.is_none() && wave_alloc_width.is_none();
+    em.quad_coverage = per_quad_pixel && pixel_quad::counts_coverage(&em.insns);
     // A pixel is a wave of its own here (see `v_readfirstlane_b32`), so a reduction
     // yields that pixel's value.
     em.pixel_wave = ex.stage == Stage::Pixel
-        && em.pixel_heap
+        && (em.pixel_heap || per_quad_pixel)
         && scan_width.is_none()
         && register_wave_size.is_none()
         && em.insns.iter().all(|i| {
@@ -689,8 +674,6 @@ fn translate_outputs_once_impl(
                         | "v_add_f32"
                 )
         });
-    em.straight_pixel_quad =
-        (ex.stage == Stage::Pixel && !em.pixel_heap).then(|| pixel_quad::straight_prefix(&em.insns)).flatten();
     let required_wave_size = if em.pixel_wave { None } else { required_wave_size };
     let required_wave_size = required_wave_size
         .or(scan_width)
@@ -782,12 +765,20 @@ fn translate_outputs_once_impl(
             .filter(|(_, i)| i.enc == Enc::Sopp && Emitter::branch_cond(i.op).is_some() && i.aux.imm < 0)
         {
             let head = branch.pc() + 4 + 4 * branch.aux.imm;
-            if exchange_loop_safe(&em.insns, count, index, head) {
+            if exchange_loop_safe(&em.insns, count, index, head, |_, _| false) {
                 accepted_swizzle_loops.insert(index);
                 continue;
             }
             if em.insns.iter().any(|i| exchanges(i) && (head..=branch.pc()).contains(&(i.pc()))) {
-                return Err("compute swizzle inside a loop".into());
+                // Only a loop around an exchange may also step over code with a
+                // whole-wave branch; other loops keep the vote they had.
+                let whole_wave = |at: usize, op: u32| {
+                    lockstep::whole_wave_steps() && crate::hlsl::mask_ballots::branch(&em, at, op).is_some()
+                };
+                if !exchange_loop_safe(&em.insns, count, index, head, whole_wave) {
+                    return Err("compute swizzle inside a loop".into());
+                }
+                accepted_swizzle_loops.insert(index);
             }
         }
         em.accepted_swizzle_loops = accepted_swizzle_loops;
@@ -881,7 +872,9 @@ fn translate_outputs_once_impl(
                 .and_then(|n| n.checked_mul(z))
                 .is_some_and(|n| n % width == 0 || partial_election && n > 0 && n < width)
         {
-            return Err(format!("wave operation requires complete {width}-lane compute waves"));
+            // A pixel program refused only because its exchanges are guarded says
+            // which guard blocked the per-quad lowering.
+            return Err(pixel_quad::wave_refusal(width, per_quad_guard.as_deref()));
         }
     }
     em.portable_wave64 = (straight_exchange
@@ -1080,7 +1073,8 @@ fn translate_outputs_once_impl(
             hlsl.insert_str(0, fspx_wave::WAVE32);
         } else {
             let branchless = wave_cull && wave_cull::needs_branchless_ballots(ex);
-            hlsl.insert_str(0, &page_waves::declarations(compute_group(ex), branchless));
+            let lds = groupshared_bytes(&hlsl).map(|n| n + if post_cull { 12 } else { 0 });
+            hlsl.insert_str(0, &page_waves::declarations(compute_group(ex), branchless, lds));
         }
     }
     if scarlett_walk.is_some() || !em.ray_queries.is_empty() {
@@ -1093,21 +1087,12 @@ fn translate_outputs_once_impl(
     }
     if let Some(probe) = probe {
         hlsl.insert_str(0, radiance_probe::DECLARATIONS);
-        if matches!(
-            probe,
-            radiance_probe::Probe::ReflectionFar
-                | radiance_probe::Probe::Reflection
-                | radiance_probe::Probe::ScreenGather
-                | radiance_probe::Probe::ScreenGatherFar
-        ) {
+        hlsl.insert_str(0, &loop_guard::define(ex.stage));
+        use radiance_probe::Probe::{FarField, Reflection, ReflectionFar, ScreenGather, ScreenGatherFar};
+        if matches!(probe, ReflectionFar | Reflection | ScreenGather | ScreenGatherFar) {
             hlsl.insert_str(0, "#define TB_SCREEN_GATHER 1\n");
         }
-        if matches!(
-            probe,
-            radiance_probe::Probe::ReflectionFar
-                | radiance_probe::Probe::FarField
-                | radiance_probe::Probe::ScreenGatherFar
-        ) {
+        if matches!(probe, ReflectionFar | FarField | ScreenGatherFar) {
             hlsl.insert_str(0, "#define TB_PROBE_FAR_FIELD 1\n");
         }
     }
@@ -1153,15 +1138,14 @@ fn translate_outputs_once_impl(
     }
     // ps_5_0 forces UAV slots to start after the render-target outputs (FXC X4509);
     // SM5.1 has no such rule, and D3D12 accepts SM5.1 bytecode.
+    // Every quad lowering emits `QuadReadAcross*`, which needs SM6. Keep `pixel_wave`
+    // here: it is what admits a non-straight pixel prefix to that lowering.
+    let quad_lowering = em.pixel_heap || em.straight_pixel_quad.is_some() || em.pixel_wave;
     let profile = if em.compute_derivatives || em.resolve_wave32 {
         "cs_6_6"
     } else if (em.compute_heap || em.uses_heap_sampler) && !is_ps {
         "cs_6_6"
-    } else if em.uses_heap_sampler
-        || em.resource_heap_base.is_some()
-        || em.pixel_heap
-        || em.straight_pixel_quad.is_some()
-    {
+    } else if em.uses_heap_sampler || em.resource_heap_base.is_some() || quad_lowering {
         "ps_6_6"
     } else if probe_trace || em.mask_ballots.is_some() || !em.ray_queries.is_empty() {
         "cs_6_5"

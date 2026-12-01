@@ -429,7 +429,7 @@ fn the_lane_a_mask_elects_is_read_from_the_wave() {
 }
 
 #[test]
-fn a_guarded_reduction_behind_interleaved_loops_branches_with_the_wave() {
+fn a_guarded_reduction_behind_interleaved_loops_is_structured_and_branches_with_the_wave() {
     // Two loops that share their bodies, a restore of EXEC and an EXECZ guard before the reduction.
     let loops = [
         0xbe8c037e, 0x7d8200ff, 0x000003e8, 0x80148114, 0xbf860001, 0x80158115, 0xbe8a3c6a, 0xbf880001, 0x4a141481,
@@ -437,9 +437,11 @@ fn a_guarded_reduction_behind_interleaved_loops_branches_with_the_wave() {
     ];
     let words = [&loops[..], &[0xbf880011], &REDUCTION[..], &[0xbf810000]].concat();
     let hlsl = translated(&words).unwrap();
-    assert!(hlsl.contains("tb_pc"), "{hlsl}");
-    assert!(hlsl.contains("(!WaveActiveAnyTrue((exec_lo & 1u) != 0u)) ? "), "{hlsl}");
-    assert!(hlsl.contains("(!WaveActiveAnyTrue((vcc_lo & 1u) != 0u)) ? "), "{hlsl}");
+    // Structured loops, not the block dispatcher, with every mask branch the wave's.
+    assert!(!hlsl.contains("tb_pc"), "{hlsl}");
+    assert!(hlsl.contains("WaveActiveAnyTrue((exec_lo & 1u) != 0u)"), "{hlsl}");
+    assert!(hlsl.contains("WaveActiveAnyTrue((vcc_lo & 1u) != 0u)"), "{hlsl}");
+    assert!(!hlsl.contains("(vcc_lo & 1u) == 0u") && !hlsl.contains("(exec_lo & 1u) == 0u"), "{hlsl}");
     // Without the loops every branch on a mask is still the whole wave's.
     let straight = [
         &[0xbe8c037eu32, 0x7d8200ff, 0x000003e8, 0xbf860001, 0x80158115, 0xbf880011][..],
@@ -461,4 +463,139 @@ fn a_prefix_sum_over_the_wave_keeps_its_lanes_together() {
     let mut number = scalar("s_mov_b32", 0, vec![Opnd::Literal(0xffff)]);
     number.dst = vec![Opnd::ExecLo];
     assert_eq!(prove(&program(vec![number, prefix()]), 64), None);
+}
+
+/// A backward permute inside a block that only lanes whose neighbour is active enter:
+/// v_lshlrev_b32 v11, 2, v0; v_cmp_lt_u32 vcc_lo, 1000, v0; s_and_saveexec_b32 s10, vcc_lo;
+/// s_and_b32 s11, vcc_lo, exec_lo; v_lshlrev_b32 v12, v1, 1; v_and_b32 v12, s11, v12;
+/// v_cmpx_ne_u32 0, v12; s_cbranch_execz 2; ds_bpermute_b32 v10, v11, v0; s_mov_b32 exec_lo, s10.
+const PERMUTE: [u32; 14] = [
+    0x34160082, 0x7d8200ff, 0x000003e8, 0xbe8a3c6a, 0x870b7e6a, 0xd51a000c, 0x00010301, 0x3618180b, 0x7daa1880,
+    0xbf880002, 0xdacc0000, 0x0a00000b, 0xbefe030a, 0xbf810000,
+];
+
+#[test]
+fn a_permute_behind_a_branch_keeps_the_wave_together() {
+    let hlsl = translated(&PERMUTE).unwrap();
+    assert!(hlsl.contains("[WaveSize(32)]"), "{hlsl}");
+    // The whole wave takes the branch or none of it, so every source lane runs the permute.
+    assert!(hlsl.contains("!WaveActiveAnyTrue((exec_lo & 1u) != 0u)"), "{hlsl}");
+    assert!(!hlsl.contains("(exec_lo & 1u) == 0u"), "{hlsl}");
+    assert!(hlsl.contains("= WaveReadLaneAt(((exec_lo & 1u) != 0u) ? v0 : 0u, ((v11 + 0u) >> 2) & 31u);"), "{hlsl}");
+    // The mask each lane tests a bit of is the whole wave's.
+    assert!(hlsl.contains("= WaveActiveBallot((s11 & 1u) != 0u).x;"), "{hlsl}");
+    // The same test of a bit stays refused in a 64-lane wave, where a register holds half a mask.
+    let save = || scalar("s_mov_b64", 4, vec![Opnd::ExecLo]);
+    let test = || insn("v_and_b32", Enc::Vop2, 27, vec![Opnd::Vgpr(2)], vec![Opnd::Sgpr(4), Opnd::Vgpr(3)]);
+    assert_eq!(prove(&program(vec![save(), test()]), 64), None);
+    let narrow = program(vec![scalar("s_mov_b32", 4, vec![Opnd::ExecLo]), test()]);
+    assert_eq!(prove(&narrow, 32).unwrap().ballots, BTreeSet::from([1]));
+    // So does a program that names its masks by pairs.
+    let mut wide = PERMUTE;
+    wide[3] = 0xbe8a246a; // s_and_saveexec_b64 s[10:11], vcc
+    assert_eq!(translated(&wide).unwrap_err(), PERMUTE_BEHIND_BRANCH);
+    // A permute that sends to a lane tests each sender where the others don't follow.
+    let mut send = PERMUTE;
+    send[10] = 0xdac80000; // ds_permute_b32 v10, v11, v0
+    assert_eq!(translated(&send).unwrap_err(), PERMUTE_BEHIND_BRANCH);
+}
+
+#[test]
+fn a_permute_behind_interleaved_loops_is_structured_and_reads_its_lane_from_the_wave() {
+    // Two loops that share their bodies (see above), a lane read by number, and the permute.
+    let loops = [
+        0xbe8c037e, 0x7d8200ff, 0x000003e8, 0x80148114, 0xbf860001, 0x80158115, 0xbe8a3c6a, 0xbf880001, 0x4a141481,
+        0xbefe030a, 0x80168116, 0xbf0a8314, 0xbf85fff6, 0xbf0a8616, 0xbf85fff5, 0xbefe030c,
+    ];
+    // v_readlane_b32 s21, v0, s22
+    let hlsl = translated(&[&loops[..], &[0xd7600015, 0x00002d00], &PERMUTE[..]].concat()).unwrap();
+    assert!(!hlsl.contains("tb_pc") && hlsl.contains("s21 = WaveReadLaneAt(v0, (s22 & 31u));"), "{hlsl}");
+}
+
+#[test]
+fn lane_moves_in_a_wave_kept_together_follow_their_controls() {
+    let with = |control: u32, word: u32| translated(&[&PERMUTE[..13], &[word, control, 0xbf810000]].concat());
+    let (mov, add) = (0x7e2c02fa, 0x062c04fa); // v_mov_b32 v22, v10 and v_add_f32 v22, v10, v2
+    // Fetch inactive: the source lane's register whatever its EXEC bit.
+    let hlsl = with(0xff04_b10a, mov).unwrap();
+    assert!(hlsl.contains("src = (t") && hlsl.contains("& ~3u) | ((0xb1u >> (2u * (t"), "{hlsl}");
+    assert!(!hlsl.contains("value = 0u;"), "{hlsl}");
+    // Bound control: an inactive source reads zero.
+    assert!(with(0xff08_b10a, mov).unwrap().contains("value = 0u;"));
+    // An arithmetic instruction takes the moved value as its first source.
+    let hlsl = with(0xff04_b10a, add).unwrap();
+    assert!(hlsl.contains("{ uint tb_s60001 = t") && hlsl.contains("asfloat(tb_s60001)"), "{hlsl}");
+    // Neither modifier keeps the destination, a masked row keeps part of it and a
+    // negated source changes the value: none is verified.
+    for (control, word) in [(0xff00_b10a, mov), (0xfe04_b10a, mov), (0xff14_b10a, add)] {
+        assert!(with(control, word).is_err(), "{control:08x}");
+    }
+}
+
+/// A walk over the lanes of one 32-lane wave: pass n reads lane n by number and,
+/// where its value is odd, reads lane n + 1 and writes their sum back to lane
+/// n + 1 alone. The branch inside the loop keeps the program from being read
+/// one invocation at a time. Assembled from `tools/check_lockstep_gpu.py`'s `SWEEP`.
+const LANE_SWEEP: [u32; 23] = [
+    0xbe8c037e, 0xd765000d, 0x000100c1, 0x7e140300, 0xbe940380, 0x7d841b0d, 0xbe8a3c6a, 0xd7600016, 0x0000290a,
+    0x80158114, 0x87188116, 0xbf840006, 0xd7600017, 0x00002b0a, 0x80161716, 0x7da41a15, 0x7e140216, 0xbefe030a,
+    0x80148114, 0xbf0a9f14, 0xbf85fff2, 0xbefe030c, 0xbf810000,
+];
+
+fn sweep_program(group: [u32; 3]) -> crate::ShaderExtract {
+    let mut ex = fixture::shader(32).0;
+    ex.isa = LANE_SWEEP.iter().flat_map(|word| word.to_le_bytes()).collect();
+    ex.isa_data = ex.isa.clone();
+    ex.isa_preamble = [0, group[0], group[1], group[2]];
+    ex
+}
+
+#[test]
+fn a_walk_over_the_lanes_keeps_the_wave_together_and_numbers_lanes_by_the_host() {
+    let translated = crate::hlsl::translate(&sweep_program([32, 1, 1])).expect("the walk translates");
+    assert_eq!(translated.required_wave_size, Some(32));
+    let hlsl = &translated.hlsl;
+    // The lane a read names is a host lane, so the thread number is the host's too.
+    assert!(hlsl.contains("    v0 = WaveGetLaneIndex(); v1 = gtid.y; v2 = gtid.z;\n"), "{hlsl}");
+    assert!(!hlsl.contains("gtid.x"), "{hlsl}");
+    assert!(hlsl.contains("s22 = WaveReadLaneAt(v10, (s20 & 31u));"), "{hlsl}");
+    assert!(hlsl.contains("s23 = WaveReadLaneAt(v10, (s21 & 31u));"), "{hlsl}");
+    assert!(!hlsl.contains("tb_lane"), "{hlsl}");
+    // The next program is numbered by thread again.
+    assert!(!lane_sweep() && !for_lane_reads());
+}
+
+#[test]
+fn only_the_host_lane_may_number_the_threads_of_a_walk() {
+    let numbered = format!("void main() {{\n    {HOST_LANE_NUMBER}\n}}");
+    assert!(numbered_by_host_lane(&numbered, Some(32)));
+    // Any other wave width, or none asked for, does not hold the group in one wave.
+    assert!(!numbered_by_host_lane(&numbered, None));
+    assert!(!numbered_by_host_lane(&numbered, Some(64)));
+    // Numbered by thread.
+    assert!(!numbered_by_host_lane("void main() {\n    v0 = gtid.x; v1 = gtid.y; v2 = gtid.z;\n}", Some(32)));
+    // Not numbered at all.
+    assert!(!numbered_by_host_lane("void main() {}", Some(32)));
+    // A second source of a thread or lane number beside the host's.
+    for other in ["uint tb_lane = 3u;", "uint t = gtid.x;", "uint i : SV_GroupIndex", "uint3 d : SV_DispatchThreadID"] {
+        assert!(!numbered_by_host_lane(&format!("{numbered}\n{other}"), Some(32)), "{other}");
+    }
+}
+
+#[test]
+fn a_walk_in_a_group_that_is_not_one_row_of_32_stays_refused() {
+    // 8x4 threads: the host's lane number is not a thread number of this group.
+    for group in [[8, 4, 1], [64, 1, 1], [16, 1, 1]] {
+        let Err(reason) = crate::hlsl::translate(&sweep_program(group)) else {
+            panic!("only one row of 32 is numbered by lane: {group:?}")
+        };
+        assert_ne!(reason, "", "{group:?}");
+    }
+}
+
+#[test]
+fn the_walk_is_refused_one_invocation_at_a_time() {
+    // What the walk is refused for before the wave is kept together.
+    let first = super::super::translate_outputs_before_lockstep(&sweep_program([32, 1, 1]), None, &[], None);
+    assert_eq!(first.err().as_deref(), Some(LANE_READ_IN_LOOP));
 }

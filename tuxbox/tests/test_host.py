@@ -495,6 +495,35 @@ class PipelineCache(unittest.TestCase):
             self.assertEqual(env, {"VKD3D_SHADER_CACHE_PATH": value})
 
 
+@unittest.skipUnless(sys.platform == "linux", "The Wine and Proton backends require Linux")
+class KernelStack(unittest.TestCase):
+    """Proton's syscall stack must hold the driver's pipeline compiles."""
+
+    def host(self, backend, environment):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        install = Path(tmp.name) / "proton-dist"
+        install.mkdir()
+        (install / "proton").touch()
+        environ = {key: value for key, value in os.environ.items() if key != "WINE_KERNEL_STACK_SIZE"}
+        with patch("project_tuxbox.host.shutil.which", side_effect=lambda tool: f"/usr/bin/{tool}"), \
+             patch("project_tuxbox.host.subprocess.check_output", return_value="wine-10.0\n"), \
+             patch.dict(os.environ, {**environ, **environment}, clear=True):
+            return Host(backend, str(install) if backend == "proton" else None, Path(tmp.name) / "prefix")
+
+    def test_proton_gets_room_for_a_long_run_of_branches(self):
+        # 1 MiB overflowed in Mesa's SPIR-V front end on a program with 15,521
+        # sequential selection constructs; 16 MiB compiled it.
+        self.assertEqual(self.host("proton", {}).env["WINE_KERNEL_STACK_SIZE"], "16384")
+
+    def test_a_size_the_user_set_is_kept(self):
+        host = self.host("proton", {"WINE_KERNEL_STACK_SIZE": "4096"})
+        self.assertEqual(host.env["WINE_KERNEL_STACK_SIZE"], "4096")
+
+    def test_upstream_wine_is_left_alone(self):
+        self.assertNotIn("WINE_KERNEL_STACK_SIZE", self.host("wine", {}).env)
+
+
 class MallocLimits(unittest.TestCase):
     def test_limits_are_added_and_a_user_value_is_kept(self):
         env = {"MALLOC_ARENA_MAX": "2"}
@@ -764,3 +793,22 @@ class WineServerDiskMount(unittest.TestCase):
                 fallback = wrap_wine_server_dir(cmd, prefix, {}, reports.append, mounts_text=self.MOUNTS_TMPFS)
             self.assertEqual(fallback, cmd)
             self.assertIn("is on tmpfs; bind-mount a mode-0700 directory on disk", reports[0])
+
+    def test_skips_wrapping_when_namespaces_cannot_nest(self):
+        # AppArmor lets bwrap start on some systems but refuses namespaces to what
+        # runs inside it, which the offline launch and Proton's container need.
+        def run(command, **_):
+            inside = command[command.index("--") + 1:]
+            return subprocess.CompletedProcess(command, 0 if inside == ["true"] else 1, stderr="unshare failed")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            prefix = Path(tmp) / "prefix"
+            prefix.mkdir()
+            reports = []
+            cmd = ["/usr/bin/umu-run", "/game/app.exe"]
+            with patch("project_tuxbox.host.os.getuid", return_value=1000), \
+                 patch("project_tuxbox.host.shutil.which", side_effect=lambda name, path=None: f"/usr/bin/{name}"), \
+                 patch("project_tuxbox.host.subprocess.run", side_effect=run):
+                kept = wrap_wine_server_dir(cmd, prefix, {"PATH": "/usr/bin"}, reports.append, mounts_text=self.MOUNTS_TMPFS)
+        self.assertEqual(kept, cmd)
+        self.assertIn("is on tmpfs", reports[-1])

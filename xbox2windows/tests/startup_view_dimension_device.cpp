@@ -14,6 +14,9 @@
 //       SRV of a buffer. The device is not removed and the slot reads zero: the refusal leaves a null SRV, not the
 //       old descriptor. A CopyDescriptorsSimple copy of the slot over another valid view reads zero too.
 //   (d) a refused UAV replacement leaves the prior descriptor and its title token intact.
+//   (e) an out-of-range 3D mip is still refused when the 40-byte title description ends exactly at a readable
+//       page boundary, so the check cannot be sized by the desktop header's 48 bytes.
+//   (f) a valid description at the same boundary is created and leaves the device alive.
 //
 // `off` is the negative control and needs X2W_D3D12_VIEW_DEFAULTS=off: (a) must then fail, printing
 // "FAIL: (a) default view reads 0.000 0.000 0.000 0.000 ... device not removed", and nothing else may fail.
@@ -412,6 +415,90 @@ int main(int argc, char** argv)
     } else {
         std::puts("(d) refused UAV replacement kept the live descriptor token");
     }
+
+    // (e) The title's own D3D12_UNORDERED_ACCESS_VIEW_DESC is 40 bytes. A description that ends exactly where
+    // a readable page ends must still be read as that record: the 3D mip range check then refuses the view. A
+    // read sized by the desktop header instead (48 bytes under the Agility SDK) fails at the edge, the check is
+    // skipped, and the description is forwarded unsized to the desktop.
+    D3D12_RESOURCE_DESC volume3d_desc = uav_desc;
+    volume3d_desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE3D;
+    volume3d_desc.DepthOrArraySize = 1;
+    volume3d_desc.MipLevels = 2;
+    const auto volume3d_texture = c.committed(volume3d_desc, "3D UAV texture");
+    if (!volume3d_texture) return 4;
+    D3D12_UNORDERED_ACCESS_VIEW_DESC volume3d{};
+    volume3d.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    volume3d.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE3D;
+    volume3d.Texture3D = {0, 0, 1};
+    invoke<void>(c.guest, 19, volume3d_texture.Get(), static_cast<IUnknown*>(nullptr), &volume3d, uav_slot);
+    if (!c.device_ok()) return 5;
+    std::memcpy(before.data(), reinterpret_cast<const void*>(uav_slot), sizeof(before));
+    if (!before[0] || before[2] != 19) {
+        std::puts("FAIL: (e) no valid 3D UAV token before the boundary cases");
+        return 4;
+    }
+    volume3d.Texture3D.MipSlice = 2;  // the texture has two mips, 0 and 1
+    // Control: the same description at an ordinary address is refused and leaves the token alone.
+    invoke<void>(c.guest, 19, volume3d_texture.Get(), static_cast<IUnknown*>(nullptr), &volume3d, uav_slot);
+    std::memcpy(after.data(), reinterpret_cast<const void*>(uav_slot), sizeof(after));
+    if (after != before) {
+        std::puts("FAIL: (e) control: an out-of-range 3D mip at an ordinary address changed the live descriptor token");
+        failed = true;
+    } else {
+        std::puts("(e) control: an out-of-range 3D mip at an ordinary address is refused");
+    }
+    // The case: the same 40 bytes end where the readable page ends.
+    SYSTEM_INFO system{};
+    GetSystemInfo(&system);
+    const SIZE_T page = system.dwPageSize;
+    constexpr std::size_t title_uav_bytes = 40;
+    auto* pages = static_cast<unsigned char*>(VirtualAlloc(nullptr, 2 * page, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+    DWORD previous = 0;
+    if (!pages || static_cast<std::size_t>(page) < title_uav_bytes ||
+        !VirtualProtect(pages + page, page, PAGE_NOACCESS, &previous)) {
+        std::puts("FAIL: setup: a two-page region with an unreadable second page");
+        return 4;
+    }
+    unsigned char* const edge = pages + page - title_uav_bytes;
+    std::memcpy(edge, &volume3d, title_uav_bytes);
+    std::printf("(e) out-of-range 3D UAV whose 40-byte description ends at a page boundary\n");
+    invoke<void>(c.guest, 19, volume3d_texture.Get(), static_cast<IUnknown*>(nullptr), edge, uav_slot);
+    std::memcpy(after.data(), reinterpret_cast<const void*>(uav_slot), sizeof(after));
+    if (!c.device_ok()) {
+        std::puts("FAIL: (e) the page-boundary description removed the device");
+        failed = true;
+    } else if (after != before) {
+        std::puts("FAIL: (e) the page-boundary description was created instead of refused");
+        failed = true;
+    } else {
+        std::puts("(e) the page-boundary description is refused like an ordinary one");
+    }
+    VirtualFree(pages, 0, MEM_RELEASE);
+
+    // (f) The same boundary with a valid mip: the description must still be readable, so the view is created
+    // and the device survives. A forwarded 40-byte record that the desktop reads at its own width fails here.
+    auto* valid_pages = static_cast<unsigned char*>(VirtualAlloc(nullptr, 2 * page, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+    DWORD valid_previous = 0;
+    if (!valid_pages || !VirtualProtect(valid_pages + page, page, PAGE_NOACCESS, &valid_previous)) {
+        std::puts("FAIL: setup: a second two-page region with an unreadable second page");
+        return 4;
+    }
+    volume3d.Texture3D.MipSlice = 1;  // valid, and a different view than the slot already holds
+    unsigned char* const valid_edge = valid_pages + page - title_uav_bytes;
+    std::memcpy(valid_edge, &volume3d, title_uav_bytes);
+    std::printf("(f) valid 3D UAV whose 40-byte description ends at a page boundary\n");
+    invoke<void>(c.guest, 19, volume3d_texture.Get(), static_cast<IUnknown*>(nullptr), valid_edge, uav_slot);
+    std::memcpy(after.data(), reinterpret_cast<const void*>(uav_slot), sizeof(after));
+    if (!c.device_ok()) {
+        std::puts("FAIL: (f) a valid description at the page boundary removed the device");
+        failed = true;
+    } else if (after == before) {
+        std::puts("FAIL: (f) a valid description at the page boundary was refused");
+        failed = true;
+    } else {
+        std::puts("(f) a valid description at the page boundary is created");
+    }
+    VirtualFree(valid_pages, 0, MEM_RELEASE);
 
     if (!c.device_ok()) {
         std::puts("FAIL: device removed after the cases");

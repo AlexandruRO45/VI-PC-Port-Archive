@@ -5,7 +5,29 @@
 //   (c) one listing of the top-level files only;                 (d) other directories and subdirectories: unknown;
 //   (e) add() and the contradiction counter;                     (f) an empty directory lists empty, a missing one
 //   is unknown;  (g) concurrent first lookups list once and agree;  (h) the name hash and the sorted set.
+// The change feed (watch() and peek(), which the draw and Dispatch probes use; fresh = a translator-written name):
+//   (i) peek() never lists: unknown until a listing exists;
+//   (j) with the feed reading, the feed thread lists, and a file that another process creates, or renames into
+//       place, after the listing reads absent before and present after (fresh and plain); one written in this
+//       process too;
+//   (k) without the feed, such a file stays absent for plain lookups and fresh lookups are unknown;
+//   (l) a feed started after the listing leaves fresh lookups unknown;
+//   (m) a dropped batch (a batch buffer smaller than one record) ends the feed: fresh lookups are unknown;
+//   (n) a feed on a missing directory fails, and its lookups are unknown; destroying a watching index ends its thread.
+// Change marks (the compute manifest retry, load_compute_translation, repeats an unchanged miss without I/O):
+//   (o) a key whose file another process creates, rewrites in place or renames into place after the mark reads
+//       changed; a change to another key or to a name that is no key leaves a key unchanged; a later mark resets it;
+//   (p) with no feed, or after a dropped batch, the mark is 0 and every key reads changed;
+//   (q) the retry loop: 50 retries of an absent manifest look on disk once; a manifest another process publishes
+//       later is picked up, with one more look on disk.
 // --mutate per-call probes the disk for every name, as the stand-in did before the index; it must fail (a) only.
+// --mutate no-added drops created-file records (j: the created file never reads present); --mutate no-rename drops
+// renamed-to records (j: the renamed file never reads present); --mutate listing-only answers fresh lookups from the
+// listing and own writes alone (k, l and m: absent instead of unknown); --mutate ignore-changes lets a retry trust its
+// mark whatever changed (q: the late manifest is never picked up); --mutate names-only watches names but not writes
+// (o: the file rewritten in place never reads changed). Each must fail only those parts.
+// --child-create <path>, --child-rename <temporary> <path> and --child-rewrite <path> are the other process of (j),
+// (k), (o) and (q).
 // --measure <dir> lists <dir> once and opens one missing name there, timing both; it changes nothing.
 #include "startup_stubs/cache_index.h"
 
@@ -29,7 +51,28 @@ using x2w_startup::CacheLookup;
 using Clock = std::chrono::steady_clock;
 
 bool per_call = false;
+enum class Mutation { none, no_added, no_rename, listing_only, ignore_changes, names_only } mutation = Mutation::none;
 int failures = 0;
+
+// The feed's record filter: cache_feed_adds, or a mutated one that drops created files or renamed-to names.
+bool feed_adds(DWORD action)
+{
+    if (mutation == Mutation::no_added && action == FILE_ACTION_ADDED) return false;
+    if (mutation == Mutation::no_rename && action == FILE_ACTION_RENAMED_NEW_NAME) return false;
+    return x2w_startup::cache_feed_adds(action);
+}
+
+// What the feeds of (o) and (q) watch; --mutate names-only leaves out writes.
+DWORD feed_filter()
+{
+    return mutation == Mutation::names_only ? FILE_NOTIFY_CHANGE_FILE_NAME : x2w_startup::cache_feed_filter;
+}
+
+// A fresh lookup as cache_absent makes it; --mutate listing-only ignores the feed.
+CacheLookup fresh(x2w_startup::CacheDirectoryIndex& index, const fs::path& directory, const std::wstring& name)
+{
+    return index.peek(directory.c_str(), name.c_str(), mutation != Mutation::listing_only);
+}
 
 void fail(const char* part, const std::string& what)
 {
@@ -103,13 +146,311 @@ int measure(const fs::path& directory)
     return 0;
 }
 
+void expect_peek(const char* part, CacheLookup got, const std::wstring& name, const char* how, CacheLookup expected)
+{
+    if (got == expected) return;
+    char narrow[96];
+    std::snprintf(narrow, sizeof(narrow), "%ls", name.c_str());
+    fail(part, std::string(how) + " " + narrow + " is " + text(got) + ", expected " + text(expected));
+}
+
+// Runs this program as another process with arguments, and waits for it.
+bool run_child(const std::wstring& arguments)
+{
+    wchar_t self[MAX_PATH];
+    if (!GetModuleFileNameW(nullptr, self, MAX_PATH)) return false;
+    std::wstring line = L"\"" + std::wstring(self) + L"\" " + arguments;
+    STARTUPINFOW startup{};
+    startup.cb = sizeof(startup);
+    PROCESS_INFORMATION process{};
+    if (!CreateProcessW(nullptr, line.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &startup, &process))
+        return false;
+    WaitForSingleObject(process.hProcess, 30000);
+    DWORD code = 1;
+    GetExitCodeProcess(process.hProcess, &code);
+    CloseHandle(process.hThread);
+    CloseHandle(process.hProcess);
+    return code == 0;
+}
+
+int child_create(const wchar_t* path)
+{
+    const HANDLE file = CreateFileW(path, GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return 3;
+    DWORD done = 0;
+    const bool ok = WriteFile(file, "child", 5, &done, nullptr) && done == 5;
+    CloseHandle(file);
+    return ok ? 0 : 4;
+}
+
+int child_rename(const wchar_t* temporary, const wchar_t* path)
+{
+    if (child_create(temporary)) return 5;
+    return MoveFileExW(temporary, path, 0) ? 0 : 6;
+}
+
+// Writes over the start of an existing file: no name changes, only its last write.
+int child_rewrite(const wchar_t* path)
+{
+    const HANDLE file = CreateFileW(path, GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return 7;
+    DWORD done = 0;
+    const bool ok = WriteFile(file, "REWRITE", 7, &done, nullptr) && done == 7;
+    CloseHandle(file);
+    return ok ? 0 : 8;
+}
+
+// Polls until the lookup answers expected, for up to 5 s (the feed thread reads change records asynchronously).
+CacheLookup settle(x2w_startup::CacheDirectoryIndex& index, const fs::path& directory, const std::wstring& name,
+                   bool fresh_lookup, CacheLookup expected)
+{
+    CacheLookup got = CacheLookup::unknown;
+    for (int i = 0; i < 250; ++i) {
+        got = fresh_lookup ? fresh(index, directory, name) : index.peek(directory.c_str(), name.c_str(), false);
+        if (got == expected) break;
+        Sleep(20);
+    }
+    return got;
+}
+
+bool wait_listing(const x2w_startup::CacheDirectoryIndex& index)
+{
+    for (int i = 0; i < 500 && !index.listing_finished(); ++i) Sleep(20);
+    return index.listing_finished();
+}
+
+std::wstring key_file(unsigned long long key, const wchar_t* extension)
+{
+    wchar_t name[64];
+    std::swprintf(name, 64, L"%016llx%s", key, extension);
+    return name;
+}
+
+// Polls until key reads changed since mark, for up to 5 s.
+bool settle_changed(const x2w_startup::CacheDirectoryIndex& index, unsigned long long key, std::uint64_t mark)
+{
+    for (int i = 0; i < 250; ++i) {
+        if (index.key_changed(key, mark)) return true;
+        Sleep(20);
+    }
+    return false;
+}
+
+// Parts (o) to (q), in their own directory under cache.
+void check_marks(const fs::path& cache)
+{
+    const fs::path dir = cache / L"marks";
+    fs::create_directory(dir);
+    const auto created = key(40000), rewritten = key(40001), renamed = key(40002), untouched = key(40003), other = key(40004);
+    write(dir / key_file(rewritten, L".txt"), "manifest 1");
+    {
+        x2w_startup::CacheDirectoryIndex index(64 * 1024, feed_adds, feed_filter());
+        index.watch(dir.c_str());
+        if (!wait_listing(index)) fail("o", "the feed thread made no listing in 10 s");
+        const auto mark = index.change_mark();
+        if (!mark) fail("o", "no change mark while the feed reads");
+        if (index.key_changed(created, mark)) fail("o", "a key nothing touched reads changed");
+        if (!run_child(L"--child-create \"" + (dir / key_file(created, L".txt")).wstring() + L"\""))
+            fail("o", "the other process could not create its file");
+        else if (!settle_changed(index, created, mark)) fail("o", "a file another process created never read changed");
+        if (!run_child(L"--child-rewrite \"" + (dir / key_file(rewritten, L".txt")).wstring() + L"\""))
+            fail("o", "the other process could not rewrite its file");
+        else if (!settle_changed(index, rewritten, mark)) fail("o", "a file another process rewrote in place never read changed");
+        if (!run_child(L"--child-rename \"" + (dir / L"mark.tmp").wstring() + L"\" \"" + (dir / key_file(renamed, L".cs.hlsl")).wstring() + L"\""))
+            fail("o", "the other process could not rename its file");
+        else if (!settle_changed(index, renamed, mark)) fail("o", "a file another process renamed into place never read changed");
+        write(dir / key_file(other, L".fail"), "other key");
+        write(dir / L"revision.txt", "no key");
+        Sleep(300);
+        if (index.key_changed(untouched, mark)) fail("o", "a change to another key or to a name that is no key flagged a key");
+        const auto later = index.change_mark();
+        if (index.key_changed(created, later)) fail("o", "a mark taken after the change still reads changed");
+        std::printf("(o) marks: %lld records, mark %llu then %llu\n", static_cast<long long>(index.feed_records()),
+                    static_cast<unsigned long long>(mark), static_cast<unsigned long long>(later));
+    }
+    {
+        x2w_startup::CacheDirectoryIndex index;
+        index.lookup(dir.c_str(), L"x");
+        if (index.change_mark() || !index.key_changed(untouched, 1)) fail("p", "without a feed a mark is given or a key reads unchanged");
+        x2w_startup::CacheDirectoryIndex dropping(16, feed_adds, feed_filter());
+        dropping.watch(dir.c_str());
+        wait_listing(dropping);
+        const auto mark = dropping.change_mark();
+        if (!mark || dropping.key_changed(untouched, mark)) fail("p", "no usable mark before the dropped batch");
+        write(dir / key_file(other, L".txt"), "drop");
+        for (int i = 0; i < 250 && dropping.feed_state() == x2w_startup::CacheDirectoryIndex::feed_reading; ++i) Sleep(20);
+        if (dropping.change_mark() || !dropping.key_changed(untouched, mark))
+            fail("p", "after a dropped batch a mark is given or a key reads unchanged");
+    }
+    {
+        x2w_startup::CacheDirectoryIndex index(64 * 1024, feed_adds, feed_filter());
+        index.watch(dir.c_str());
+        wait_listing(index);
+        const auto late = key(40010);
+        unsigned disk = 0, skipped = 0;
+        std::uint64_t manifest_mark = 0;
+        bool found = false;
+        // load_compute_translation's retry: repeat an unchanged miss, else mark, then look on disk.
+        const auto retry = [&] {
+            if (manifest_mark && (mutation == Mutation::ignore_changes || !index.key_changed(late, manifest_mark))) {
+                ++skipped;
+                return;
+            }
+            const auto mark = index.change_mark();
+            ++disk;
+            if (fs::exists(dir / key_file(late, L".txt"))) {
+                found = true;
+                manifest_mark = 0;
+            } else {
+                manifest_mark = mark;
+            }
+        };
+        for (int i = 0; i < 50; ++i) retry();
+        if (disk != 1 || skipped != 49)
+            fail("q", "50 retries of an unchanged absent manifest: " + std::to_string(disk) + " on disk, " +
+                          std::to_string(skipped) + " without I/O");
+        if (!run_child(L"--child-create \"" + (dir / key_file(late, L".txt")).wstring() + L"\""))
+            fail("q", "the other process could not publish its manifest");
+        for (int i = 0; i < 250 && !found; ++i) {
+            retry();
+            Sleep(20);
+        }
+        if (!found) fail("q", "a manifest published after the miss was never picked up");
+        else if (disk != 2) fail("q", "the late manifest took " + std::to_string(disk) + " looks on disk, expected 2");
+        std::printf("(q) retry loop: %u looks on disk, %u retries without I/O, late manifest %s\n", disk, skipped,
+                    found ? "picked up" : "missed");
+    }
+}
+
+// Parts (i) to (n), in their own directory under cache.
+void check_feed(const fs::path& cache)
+{
+    const fs::path dir = cache / L"feed";
+    fs::create_directory(dir);
+    for (unsigned i = 0; i < 64; ++i) write(dir / profile(key(30000 + i)), "x");
+    const auto listed = profile(key(30000)), missing = profile(key(31000));
+
+    {
+        x2w_startup::CacheDirectoryIndex index;
+        expect_peek("i", index.peek(dir.c_str(), listed.c_str(), false), listed, "plain peek before any listing",
+                    CacheLookup::unknown);
+        expect_peek("i", fresh(index, dir, listed), listed, "fresh peek before any listing", CacheLookup::unknown);
+        if (index.listing_finished() || index.ready()) fail("i", "peek() made a listing");
+    }
+
+    {
+        x2w_startup::CacheDirectoryIndex index(64 * 1024, feed_adds);
+        index.watch(dir.c_str());
+        if (!wait_listing(index)) fail("j", "the feed thread made no listing in 10 s");
+        if (index.feed_state() != x2w_startup::CacheDirectoryIndex::feed_reading || !index.listed_while_reading())
+            fail("j", "feed state " + std::to_string(index.feed_state()) + ", listed while reading " +
+                          std::to_string(index.listed_while_reading()) + ", error " + std::to_string(index.feed_error()));
+        if (index.names() != 64) fail("j", std::to_string(index.names()) + " names listed, expected 64");
+        expect_peek("j", fresh(index, dir, listed), listed, "fresh", CacheLookup::present);
+        expect_peek("j", fresh(index, dir, missing), missing, "fresh", CacheLookup::absent);
+
+        const auto created = profile(key(31001)), renamed = profile(key(31002)), own = profile(key(31003));
+        expect_peek("j", fresh(index, dir, created), created, "fresh, before the other process creates it,", CacheLookup::absent);
+        if (!run_child(L"--child-create \"" + (dir / created).wstring() + L"\""))
+            fail("j", "the other process could not create its file");
+        else if (settle(index, dir, created, true, CacheLookup::present) != CacheLookup::present)
+            fail("j", "a file created by another process after the listing never read present (fresh)");
+        else expect_peek("j", index.peek(dir.c_str(), created.c_str(), false), created, "plain", CacheLookup::present);
+
+        expect_peek("j", fresh(index, dir, renamed), renamed, "fresh, before the other process renames it,", CacheLookup::absent);
+        if (!run_child(L"--child-rename \"" + (dir / L"rename.tmp").wstring() + L"\" \"" + (dir / renamed).wstring() + L"\""))
+            fail("j", "the other process could not rename its file");
+        else if (settle(index, dir, renamed, true, CacheLookup::present) != CacheLookup::present)
+            fail("j", "a file renamed into place by another process after the listing never read present (fresh)");
+
+        write(dir / own, "own");
+        if (settle(index, dir, own, true, CacheLookup::present) != CacheLookup::present)
+            fail("j", "a file this process wrote after the listing never read present (fresh)");
+        expect_peek("j", fresh(index, dir, missing), missing, "fresh, after the writes,", CacheLookup::absent);
+        std::printf("(j) feed %ld: %lld records, %lld names added, %lld lookups of names added after the listing\n",
+                    index.feed_state(), static_cast<long long>(index.feed_records()),
+                    static_cast<long long>(index.feed_added()), static_cast<long long>(index.later_present()));
+    }
+
+    {
+        x2w_startup::CacheDirectoryIndex index(64 * 1024, feed_adds);
+        index.lookup(dir.c_str(), listed.c_str());
+        const auto late = profile(key(31004));
+        if (!run_child(L"--child-create \"" + (dir / late).wstring() + L"\"")) fail("k", "the other process could not create its file");
+        Sleep(200);
+        expect_peek("k", index.peek(dir.c_str(), late.c_str(), false), late, "plain, without a feed,", CacheLookup::absent);
+        expect_peek("k", fresh(index, dir, late), late, "fresh, without a feed,", CacheLookup::unknown);
+        expect_peek("k", fresh(index, dir, missing), missing, "fresh, without a feed,", CacheLookup::unknown);
+
+        // (l) The same index, now with a feed: its listing began before the feed read, so fresh stays unknown.
+        index.watch(dir.c_str());
+        if (index.feed_state() != x2w_startup::CacheDirectoryIndex::feed_reading || index.listed_while_reading())
+            fail("l", "feed state " + std::to_string(index.feed_state()) + ", listed while reading " +
+                          std::to_string(index.listed_while_reading()));
+        expect_peek("l", fresh(index, dir, missing), missing, "fresh, feed started after the listing,", CacheLookup::unknown);
+        expect_peek("l", index.peek(dir.c_str(), missing.c_str(), false), missing, "plain", CacheLookup::absent);
+    }
+
+    {
+        // 16 bytes hold no record with a name of more than one character: the system drops the batch.
+        x2w_startup::CacheDirectoryIndex index(16, feed_adds);
+        index.watch(dir.c_str());
+        if (!wait_listing(index)) fail("m", "the feed thread made no listing in 10 s");
+        expect_peek("m", fresh(index, dir, missing), missing, "fresh, before the dropped batch,", CacheLookup::absent);
+        write(dir / profile(key(31005)), "dropped");
+        for (int i = 0; i < 250 && index.feed_state() == x2w_startup::CacheDirectoryIndex::feed_reading; ++i) Sleep(20);
+        if (index.feed_state() != x2w_startup::CacheDirectoryIndex::feed_dropped)
+            fail("m", "feed state " + std::to_string(index.feed_state()) + " after an overflowing batch, error " +
+                          std::to_string(index.feed_error()) + ", expected dropped");
+        expect_peek("m", fresh(index, dir, missing), missing, "fresh, after the dropped batch,", CacheLookup::unknown);
+        expect_peek("m", index.peek(dir.c_str(), missing.c_str(), false), missing, "plain, after the dropped batch,",
+                    CacheLookup::absent);
+        std::printf("(m) feed %ld, error %lu\n", index.feed_state(), static_cast<unsigned long>(index.feed_error()));
+    }
+
+    {
+        const auto gone = cache / L"no-such-directory";
+        const auto start = Clock::now();
+        {
+            x2w_startup::CacheDirectoryIndex index(64 * 1024, feed_adds);
+            index.watch(gone.c_str());
+            wait_listing(index);
+            if (index.feed_state() != x2w_startup::CacheDirectoryIndex::feed_failed || !index.feed_error())
+                fail("n", "a feed on a missing directory is in state " + std::to_string(index.feed_state()));
+            expect_peek("n", fresh(index, gone, missing), missing, "fresh, missing directory,", CacheLookup::unknown);
+            expect_peek("n", index.peek(gone.c_str(), missing.c_str(), false), missing, "plain, missing directory,",
+                        CacheLookup::unknown);
+            x2w_startup::CacheDirectoryIndex reading;
+            reading.watch(dir.c_str());
+            wait_listing(reading);
+        }
+        const double ms = std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+        if (ms > 10000) fail("n", "destroying two watching indexes took " + std::to_string(ms) + " ms");
+        std::printf("(n) missing directory and teardown: %.0f ms\n", ms);
+    }
+}
+
 }  // namespace
 
 int main(int argc, char** argv)
 {
     if (argc == 3 && std::strcmp(argv[1], "--measure") == 0) return measure(argv[2]);
+    if (argc == 3 && std::strcmp(argv[1], "--child-create") == 0) return child_create(fs::path(argv[2]).c_str());
+    if (argc == 3 && std::strcmp(argv[1], "--child-rewrite") == 0) return child_rewrite(fs::path(argv[2]).c_str());
+    if (argc == 4 && std::strcmp(argv[1], "--child-rename") == 0)
+        return child_rename(fs::path(argv[2]).c_str(), fs::path(argv[3]).c_str());
     if (argc == 3 && std::strcmp(argv[1], "--mutate") == 0 && std::strcmp(argv[2], "per-call") == 0) {
         per_call = true;
+    } else if (argc == 3 && std::strcmp(argv[1], "--mutate") == 0 && std::strcmp(argv[2], "no-added") == 0) {
+        mutation = Mutation::no_added;
+    } else if (argc == 3 && std::strcmp(argv[1], "--mutate") == 0 && std::strcmp(argv[2], "no-rename") == 0) {
+        mutation = Mutation::no_rename;
+    } else if (argc == 3 && std::strcmp(argv[1], "--mutate") == 0 && std::strcmp(argv[2], "listing-only") == 0) {
+        mutation = Mutation::listing_only;
+    } else if (argc == 3 && std::strcmp(argv[1], "--mutate") == 0 && std::strcmp(argv[2], "ignore-changes") == 0) {
+        mutation = Mutation::ignore_changes;
+    } else if (argc == 3 && std::strcmp(argv[1], "--mutate") == 0 && std::strcmp(argv[2], "names-only") == 0) {
+        mutation = Mutation::names_only;
     } else if (argc != 1) {
         return 2;
     }
@@ -225,6 +566,9 @@ int main(int argc, char** argv)
     names.seal();
     if (names.size() != 3 || !names.contains(L"a.txt") || !names.contains(L"B.TXT") || names.contains(L"d.txt"))
         fail("h", "sorted name set gives the wrong answers (" + std::to_string(names.size()) + " names)");
+
+    check_feed(cache);
+    check_marks(cache);
 
     std::printf("startup_cache_index_check: %d failed\n", failures);
     if (!failures) fs::remove_all(cache);

@@ -1,5 +1,51 @@
 // Include after d3d12_draw.inl to reuse its cache and title-memory helpers.
 namespace {
+// A desktop Shader4ComponentMapping: the always-set bit, nothing above it, and each of the four 3-bit selectors
+// naming a component (0-3), zero (4) or one (5).
+bool mesh86_component_mapping(UINT mapping)
+{
+    if (mapping >> 13 || !(mapping & D3D12_SHADER_COMPONENT_MAPPING_ALWAYS_SET_BIT_AVOIDING_ZEROMEM_MISTAKES)) return false;
+    for (UINT component = 0; component < 4; ++component)
+        if (((mapping >> (3 * component)) & 7u) > D3D12_SHADER_COMPONENT_MAPPING_FORCE_VALUE_1) return false;
+    return true;
+}
+// How a shader reads a typed buffer view of this format: 'f' as float (FLOAT, UNORM and SNORM), 'u' as uint,
+// 'i' as int; 0 for a format that is not a typed buffer format.
+char mesh86_read_class(DXGI_FORMAT format)
+{
+    switch (format) {
+    case DXGI_FORMAT_R32G32B32A32_FLOAT: case DXGI_FORMAT_R32G32B32_FLOAT: case DXGI_FORMAT_R16G16B16A16_FLOAT:
+    case DXGI_FORMAT_R16G16B16A16_UNORM: case DXGI_FORMAT_R16G16B16A16_SNORM: case DXGI_FORMAT_R32G32_FLOAT:
+    case DXGI_FORMAT_R10G10B10A2_UNORM: case DXGI_FORMAT_R11G11B10_FLOAT: case DXGI_FORMAT_R8G8B8A8_UNORM:
+    case DXGI_FORMAT_R8G8B8A8_SNORM: case DXGI_FORMAT_R16G16_FLOAT: case DXGI_FORMAT_R16G16_UNORM:
+    case DXGI_FORMAT_R16G16_SNORM: case DXGI_FORMAT_R32_FLOAT: case DXGI_FORMAT_R8G8_UNORM: case DXGI_FORMAT_R8G8_SNORM:
+    case DXGI_FORMAT_R16_FLOAT: case DXGI_FORMAT_R16_UNORM: case DXGI_FORMAT_R16_SNORM: case DXGI_FORMAT_R8_UNORM:
+    case DXGI_FORMAT_R8_SNORM:
+        return 'f';
+    case DXGI_FORMAT_R32G32B32A32_UINT: case DXGI_FORMAT_R32G32B32_UINT: case DXGI_FORMAT_R16G16B16A16_UINT:
+    case DXGI_FORMAT_R32G32_UINT: case DXGI_FORMAT_R10G10B10A2_UINT: case DXGI_FORMAT_R8G8B8A8_UINT:
+    case DXGI_FORMAT_R16G16_UINT: case DXGI_FORMAT_R32_UINT: case DXGI_FORMAT_R8G8_UINT: case DXGI_FORMAT_R16_UINT:
+    case DXGI_FORMAT_R8_UINT:
+        return 'u';
+    case DXGI_FORMAT_R32G32B32A32_SINT: case DXGI_FORMAT_R32G32B32_SINT: case DXGI_FORMAT_R16G16B16A16_SINT:
+    case DXGI_FORMAT_R32G32_SINT: case DXGI_FORMAT_R8G8B8A8_SINT: case DXGI_FORMAT_R16G16_SINT: case DXGI_FORMAT_R32_SINT:
+    case DXGI_FORMAT_R8G8_SINT: case DXGI_FORMAT_R16_SINT: case DXGI_FORMAT_R8_SINT:
+        return 'i';
+    default:
+        return 0;
+    }
+}
+// The typed null bound for a slot whose view is unusable, in the window's read type.
+DXGI_FORMAT mesh86_null_format(char read_class)
+{
+    return read_class == 'u' ? DXGI_FORMAT_R32G32B32A32_UINT : read_class == 'i' ? DXGI_FORMAT_R32G32B32A32_SINT
+                                                                                 : DXGI_FORMAT_R32G32B32A32_FLOAT;
+}
+// A published heap-buffer window holds at most this many slots and ends below the slot limit (one private heap of
+// first + count descriptors is created per distinct window and recording).
+constexpr UINT mesh86_heap_window_max = 64;
+constexpr UINT mesh86_heap_slot_limit = 1u << 16;
+
 UINT mesh86_word(const unsigned char* data)
 {
     UINT value;
@@ -156,6 +202,45 @@ bool mesh86_request(const D3D12_PIPELINE_STATE_STREAM_DESC& desc, Mesh86Request&
     return recognized && result.root && result.root->own().kind == root_signature_kind;
 }
 
+x2w_startup::ComPtr<ID3D12RootSignature> mesh86_texture_root(
+    ID3D12Device* device, const std::vector<unsigned char>& blob, UINT& map_parameter)
+{
+    x2w_startup::ComPtr<ID3D12VersionedRootSignatureDeserializer> parser;
+    const D3D12_VERSIONED_ROOT_SIGNATURE_DESC* source = nullptr;
+    if (FAILED(D3D12CreateVersionedRootSignatureDeserializer(blob.data(), blob.size(), IID_PPV_ARGS(&parser))) ||
+        FAILED(parser->GetRootSignatureDescAtVersion(D3D_ROOT_SIGNATURE_VERSION_1_1, &source)))
+        return {};
+    auto layout = source->Desc_1_1;
+    std::vector<D3D12_ROOT_PARAMETER1> parameters;
+    if (layout.NumParameters) parameters.assign(layout.pParameters, layout.pParameters + layout.NumParameters);
+    const D3D12_DESCRIPTOR_RANGE1 range{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 1,
+                                       D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_STATIC_KEEPING_BUFFER_BOUNDS_CHECKS, 0};
+    D3D12_ROOT_PARAMETER1 map{};
+    map.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+    map.DescriptorTable = {1, &range};
+    map.ShaderVisibility = D3D12_SHADER_VISIBILITY_MESH;
+    map_parameter = layout.NumParameters;
+    parameters.push_back(map);
+    layout.NumParameters = static_cast<UINT>(parameters.size());
+    layout.pParameters = parameters.data();
+    D3D12_VERSIONED_ROOT_SIGNATURE_DESC versioned{};
+    versioned.Version = D3D_ROOT_SIGNATURE_VERSION_1_1;
+    versioned.Desc_1_1 = layout;
+    x2w_startup::ComPtr<ID3DBlob> serialized;
+    if (FAILED(D3D12SerializeVersionedRootSignature(&versioned, &serialized, nullptr))) return {};
+    x2w_startup::ComPtr<ID3D12RootSignature> root;
+    if (FAILED(device->CreateRootSignature(0, serialized->GetBufferPointer(), serialized->GetBufferSize(),
+                                           IID_PPV_ARGS(&root)))) return {};
+    return root;
+}
+
+}  // namespace
+
+#ifdef X2W_NATIVE_SHADERS
+#include "startup_stubs/native_mesh86.inl"
+#endif
+
+namespace {
 ID3D12PipelineState* try_cached_mesh86(const D3D12_PIPELINE_STATE_STREAM_DESC& desc, char* why, std::size_t why_size,
                                       IndirectGraphicsPipeline& graphics, bool& recognized, u64& published_key)
 {
@@ -191,32 +276,55 @@ ID3D12PipelineState* try_cached_mesh86(const D3D12_PIPELINE_STATE_STREAM_DESC& d
     }
     published_key = key;
     const auto* params = root_info(request.root);
-    if (const UINT flags = root_heap_flags(request.root)) {
-        std::snprintf(why, why_size, "slot86 mesh request %016llx: root heap indexing (0x%x) has no verified binding", key, flags);
+    // Only the resource heap can be indexed, and only through a published heap-buffer window (bind_mesh86_heap). The
+    // window's publisher proves the stages never read the sampler heap, so a root may also allow sampler indexing.
+    const UINT heap_flags = root_heap_flags(request.root);
+    constexpr UINT resource_heap = D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED;
+    if ((heap_flags & ~(resource_heap | UINT{D3D12_ROOT_SIGNATURE_FLAG_SAMPLER_HEAP_DIRECTLY_INDEXED})) ||
+        (heap_flags && !(heap_flags & resource_heap))) {
+        std::snprintf(why, why_size, "slot86 mesh request %016llx: root heap indexing (0x%x) has no verified binding", key, heap_flags);
         return nullptr;
     }
     if (!params || !request.root->own().real || params->size() > 16) {
         std::snprintf(why, why_size, "slot86 mesh request %016llx: untracked root", key);
         return nullptr;
     }
+#ifdef X2W_NATIVE_SHADERS
+    if (heap_flags && x2w_local::env_on("X2W_NATIVE_MESH86")) {
+        if (auto* native = create_native_mesh86(request, root_blob, *params, path, key, why, why_size, graphics))
+            return native;
+        if (*why) return nullptr;
+    }
+#endif
+    std::string ready;
+    WIN32_FILE_ATTRIBUTE_DATA marker{};
+    if (!cache_path(path, L"", key, L".mesh86.txt") || !GetFileAttributesExW(path, GetFileExInfoStandard, &marker) ||
+        marker.nFileSizeHigh || marker.nFileSizeLow > 128 || !read_text(path, ready)) {
+        std::snprintf(why, why_size, "slot86 mesh request %016llx pending", key);
+        return nullptr;
+    }
+    constexpr std::string_view constants_marker = "x2w-mesh86 4 ";
+    const bool constants_only = !heap_flags && ready.compare(0, constants_marker.size(), constants_marker) == 0;
+    const bool texture_map = heap_flags && ready.rfind("x2w-mesh86 5 ", 0) == 0;
     UINT srv_root = UINT_MAX;
+    // A wide heap root has sampler indexing or parameters other than constants; it needs a constants-only marker.
+    bool wide_heap_root = (heap_flags & D3D12_ROOT_SIGNATURE_FLAG_SAMPLER_HEAP_DIRECTLY_INDEXED) != 0;
     for (UINT i = 0; i < params->size(); ++i) {
         const auto& parameter = (*params)[i];
         if (parameter.type == D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS &&
             parameter.constants_count && parameter.constants_count <= 8) continue;
-        if ((mesh_xmem_handoff() || mesh_xmem_loose_srv()) && srv_root == UINT_MAX && parameter.type == D3D12_ROOT_PARAMETER_TYPE_SRV &&
+        // The proof leaves unused descriptor tables and root descriptors unset.
+        if ((heap_flags || constants_only) && parameter.type != D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS) {
+            wide_heap_root = true;
+            continue;
+        }
+        if (!heap_flags &&(mesh_xmem_handoff() || mesh_xmem_loose_srv()) && srv_root == UINT_MAX &&
+            parameter.type == D3D12_ROOT_PARAMETER_TYPE_SRV &&
             parameter.shader_register == 0 && parameter.space == 0 && !request.ps.empty()) {
             srv_root = i;
             continue;
         }
         std::snprintf(why, why_size, "slot86 mesh request %016llx: root bindings outside supported profile", key);
-        return nullptr;
-    }
-    std::string ready;
-    WIN32_FILE_ATTRIBUTE_DATA marker{};
-    if (!cache_path(path, L"", key, L".mesh86.txt") || !GetFileAttributesExW(path, GetFileExInfoStandard, &marker) ||
-        marker.nFileSizeHigh || marker.nFileSizeLow > 96 || !read_text(path, ready)) {
-        std::snprintf(why, why_size, "slot86 mesh request %016llx pending", key);
         return nullptr;
     }
     x2w_startup::ComPtr<ID3DBlob> ms, ps;
@@ -233,12 +341,37 @@ ID3D12PipelineState* try_cached_mesh86(const D3D12_PIPELINE_STATE_STREAM_DESC& d
     const D3D12_SHADER_BYTECODE mesh{ms->GetBufferPointer(), ms->GetBufferSize()};
     const D3D12_SHADER_BYTECODE pixel = ps ? D3D12_SHADER_BYTECODE{ps->GetBufferPointer(), ps->GetBufferSize()} :
         D3D12_SHADER_BYTECODE{};
-    char expected[96];
+    // Profile 3 names the resource-heap slots [first, first + count) the desktop stages may index and the one type
+    // (f32, u32 or i32) they read every slot as. A wide root needs a completed binding proof.
+    UINT heap_first = 0, heap_count = 0;
+    char heap_type[4] = "";
+    constexpr std::string_view proof_suffix = " constants-only\n";
+    const bool proven = ready.size() >= proof_suffix.size() &&
+        ready.compare(ready.size() - proof_suffix.size(), proof_suffix.size(), proof_suffix) == 0;
+    if (heap_flags && !texture_map && wide_heap_root && !proven) {
+        std::snprintf(why, why_size, "slot86 mesh request %016llx: wide heap root requires a constants-only heap-buffer window", key);
+        return nullptr;
+    }
+    if (heap_flags && !texture_map) {
+        const auto at = ready.find(" heap-buffer ");
+        if (at == std::string::npos ||
+            std::sscanf(ready.c_str() + at, " heap-buffer %u %u %3s", &heap_first, &heap_count, heap_type) != 3 ||
+            (std::strcmp(heap_type, "f32") && std::strcmp(heap_type, "u32") && std::strcmp(heap_type, "i32")) ||
+            !heap_count || heap_count > mesh86_heap_window_max || heap_first > mesh86_heap_slot_limit - heap_count) {
+            std::snprintf(why, why_size, "slot86 mesh request %016llx: heap-indexed root requires a published heap-buffer window", key);
+            return nullptr;
+        }
+    }
+    char suffix[64] = "";
+    if (heap_flags && !texture_map)
+        std::snprintf(suffix, sizeof(suffix), " heap-buffer %u %u %s%s", heap_first, heap_count, heap_type,
+                      proven ? " constants-only" : "");
+    else if (srv_root != UINT_MAX) std::snprintf(suffix, sizeof(suffix), " srv 0 0 4");
+    char expected[128];
     std::snprintf(expected, sizeof(expected), "x2w-mesh86 %u %016llx %016llx %016llx%s\n",
-        srv_root == UINT_MAX ? 1u : 2u, key,
+        texture_map ? 5u : heap_flags ? 3u : constants_only ? 4u : srv_root == UINT_MAX ? 1u : 2u, key,
         fnv_bytes(mesh.pShaderBytecode, mesh.BytecodeLength),
-        ps ? fnv_bytes(pixel.pShaderBytecode, pixel.BytecodeLength) : 0,
-        srv_root == UINT_MAX ? "" : " srv 0 0 4");
+        ps ? fnv_bytes(pixel.pShaderBytecode, pixel.BytecodeLength) : 0, suffix);
     if (ready != expected || desktop_dxil_mesh_stage(mesh) != DxilMeshStage::mesh ||
         (ps && desktop_dxil_mesh_stage(pixel) != DxilMeshStage::pixel)) {
         std::snprintf(why, why_size, "slot86 mesh request %016llx: cache key, stage or bytecode mismatch", key);
@@ -256,13 +389,273 @@ ID3D12PipelineState* try_cached_mesh86(const D3D12_PIPELINE_STATE_STREAM_DESC& d
     const D3D12_PIPELINE_STATE_STREAM_DESC desktop{request.stream.size(), request.stream.data()};
     bool compute = false;
     ID3D12RootSignature* pipeline_root = nullptr;
+    auto* original_root = static_cast<ID3D12RootSignature*>(request.root->own().real);
+    x2w_startup::ComPtr<ID3D12RootSignature> mapped_root;
+    UINT map_parameter = UINT_MAX;
+    if (texture_map) {
+        x2w_startup::ComPtr<ID3D12Device> device;
+        if (FAILED(original_root->GetDevice(IID_PPV_ARGS(&device))) ||
+            !(mapped_root = mesh86_texture_root(device.Get(), root_blob, map_parameter))) {
+            std::snprintf(why, why_size, "slot86 mesh request %016llx: cannot extend root for Texture1D slot map", key);
+            return nullptr;
+        }
+    }
     auto* result = build_stream_pipeline(&desktop, why, why_size, compute, graphics, pipeline_root,
-        static_cast<ID3D12RootSignature*>(request.root->own().real));
-    if (result) graphics.cached_srv_root = srv_root;
+        texture_map ? mapped_root.Get() : original_root);
+    if (result) {
+        graphics.cached_srv_root = srv_root;
+        graphics.cached_heap_first = heap_first;
+        graphics.cached_heap_count = heap_count;
+        graphics.cached_heap_class = heap_type[0];
+        graphics.texture_map_root = std::move(mapped_root);
+        graphics.texture_map_guest_root = texture_map ? original_root : nullptr;
+        graphics.texture_map_parameter = map_parameter;
+    }
     static LONG loaded;
     if (result && first_calls(loaded, 24))
-        log("x2w-render slot86 mesh %016llx: cached pipeline loaded, %u color targets, depth format %u",
-            key, graphics.cached_target_count, static_cast<UINT>(graphics.cached_depth));
+        log("x2w-render slot86 mesh %016llx: cached pipeline loaded, %u color targets, depth format %u, heap window %u+%u",
+            key, graphics.cached_target_count, static_cast<UINT>(graphics.cached_depth), heap_first, heap_count);
     return result;
 }
 }  // namespace
+
+const char* bind_mesh86_texture_map(Wrapper* self, Pass& pass, ID3D12GraphicsCommandList* list) try
+{
+    const auto& pso = pass.indirect_graphics;
+    const UINT slots = pass.mesh_heap_slots;
+    constexpr UINT max_logical_slots = 2u << 20; // Up to 32 MiB of 16-byte records.
+    if (!pso.texture_map_root || pso.texture_map_parameter == UINT_MAX ||
+        !slots || slots > max_logical_slots)
+        return "slot86 Texture1D map needs a bounded shader-visible guest heap";
+    const UINT64 view_bytes = UINT64{slots} * 32;
+    const auto entries = pass.title_view_heap.record(0, view_bytes);
+    if (!entries || !x2w_local::readable(reinterpret_cast<const void*>(entries), view_bytes))
+        return "slot86 Texture1D map cannot read the guest descriptor span";
+    auto* device = device_of(self->own().list_device);
+    std::vector<std::array<UINT, 4>> records(slots + 1);
+    std::vector<Mesh86HeapEntry> physical;
+    std::unordered_set<ID3D12Resource*> address_uploads;
+    for (UINT slot = 0; slot < slots; ++slot) {
+        UINT words[8];
+        std::memcpy(words, reinterpret_cast<const void*>(entries + UINT64{slot} * 32), sizeof(words));
+        if (words[0] != view_token_magic) {
+            if ((words[3] >> 28) == 8) return "slot86 Texture1D map has an unresolved hardware image descriptor";
+            continue;
+        }
+        ViewRecord record{};
+        if (!token_view(words, record) || record.slot != 18 ||
+            record.desc_bytes < sizeof(D3D12_SHADER_RESOURCE_VIEW_DESC))
+            continue;
+        D3D12_SHADER_RESOURCE_VIEW_DESC view{};
+        std::memcpy(&view, record.desc, sizeof(view));
+        if (view.ViewDimension != D3D12_SRV_DIMENSION_TEXTURE1D || !record.resource) continue;
+        auto* owner = as_wrapper(reinterpret_cast<const void*>(record.resource));
+        if (!owner || owner->own().kind != resource_kind ||
+            (!owner->own().tiled_address_srv && !retire_hold(self, owner)))
+            return "slot86 Texture1D map cannot retain a guest texture";
+        auto* texture = sampled_address_texture(owner);
+        if (!texture) return "slot86 Texture1D map cannot resolve the sampled resource";
+        const auto resource = texture->GetDesc();
+        view.Format = desktop_format(view.Format);
+        const auto& mip = view.Texture1D;
+        const bool float_view = mesh86_read_class(view.Format) == 'f' || view.Format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+        if (resource.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE1D || resource.DepthOrArraySize != 1 ||
+            resource.Format != view.Format || (resource.Flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE) ||
+            !float_view || !mesh86_component_mapping(view.Shader4ComponentMapping) ||
+            mip.MostDetailedMip >= resource.MipLevels || !mip.MipLevels ||
+            (mip.MipLevels != UINT_MAX && mip.MipLevels > resource.MipLevels - mip.MostDetailedMip) ||
+            std::find(pass.bound_targets, pass.bound_targets + pass.target_count, texture) != pass.bound_targets + pass.target_count)
+            return "slot86 Texture1D map has an incompatible texture view";
+        constexpr UINT reserved = 2;  // Typed null and the raw slot map.
+        if (physical.size() >= D3D12_MAX_SHADER_VISIBLE_DESCRIPTOR_HEAP_SIZE_TIER_1 - reserved)
+            return "slot86 Texture1D views exceed the physical heap limit";
+        if (!retain_with_recording(self, x2w_startup::ComPtr<ID3D12Resource>(texture)))
+            return "slot86 Texture1D view could not be retained";
+        if (owner->own().tiled_address_srv && address_uploads.insert(texture).second) {
+            x2w_startup::ExclusiveNoteLock guard(draw_lock);
+            if (!upload_texture(self, owner, texture))
+                return "slot86 Texture1D map could not upload the address-backed texture";
+        }
+        records[slot + 1][0] = reserved + static_cast<UINT>(physical.size());
+        physical.push_back({texture, view});
+    }
+    const UINT64 map_bytes = UINT64{records.size()} * sizeof(records.front());
+    const D3D12_HEAP_PROPERTIES upload{D3D12_HEAP_TYPE_UPLOAD};
+    const D3D12_RESOURCE_DESC buffer{D3D12_RESOURCE_DIMENSION_BUFFER, 0, map_bytes, 1, 1, 1, DXGI_FORMAT_UNKNOWN,
+                                    {1, 0}, D3D12_TEXTURE_LAYOUT_ROW_MAJOR, D3D12_RESOURCE_FLAG_NONE};
+    x2w_startup::ComPtr<ID3D12Resource> map;
+    if (FAILED(device->CreateCommittedResource(&upload, D3D12_HEAP_FLAG_NONE, &buffer,
+                                                D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&map))))
+        return "slot86 Texture1D slot map allocation failed";
+    x2w_budget::committed(device, map.Get(), D3D12_HEAP_TYPE_UPLOAD);
+    void* mapped = nullptr;
+    const D3D12_RANGE empty{0, 0};
+    if (FAILED(map->Map(0, &empty, &mapped))) return "slot86 Texture1D slot map upload failed";
+    std::memcpy(mapped, records.data(), static_cast<std::size_t>(map_bytes));
+    map->Unmap(0, nullptr);
+    if (!retain_with_recording(self, map)) return "slot86 Texture1D slot map could not be retained";
+    const D3D12_DESCRIPTOR_HEAP_DESC layout{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+        static_cast<UINT>(physical.size()) + 2, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
+    DrawSamplerHeap heap;
+    if (FAILED(device->CreateDescriptorHeap(&layout, IID_PPV_ARGS(&heap))))
+        return "slot86 Texture1D physical heap allocation failed";
+    {
+        x2w_startup::ExclusiveNoteLock guard(allocator_lock);
+        const auto recording = list_recordings.find(self);
+        if (!self->own().list_open || recording == list_recordings.end() || !recording->second)
+            return "slot86 Texture1D map requires an open recording";
+        recording->second->mesh86_texture_pages.emplace_back(heap, pso.texture_map_root);
+    }
+    auto at = heap->GetCPUDescriptorHandleForHeapStart();
+    const UINT step = device->GetDescriptorHandleIncrementSize(layout.Type);
+    D3D12_SHADER_RESOURCE_VIEW_DESC null_view{DXGI_FORMAT_R8G8B8A8_UNORM, D3D12_SRV_DIMENSION_TEXTURE1D,
+                                             D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING};
+    null_view.Texture1D.MipLevels = 1;
+    device->CreateShaderResourceView(nullptr, &null_view, at);
+    at.ptr += step;
+    D3D12_SHADER_RESOURCE_VIEW_DESC raw{DXGI_FORMAT_R32_TYPELESS, D3D12_SRV_DIMENSION_BUFFER,
+                                       D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING};
+    raw.Buffer.NumElements = static_cast<UINT>(map_bytes / 4);
+    raw.Buffer.Flags = D3D12_BUFFER_SRV_FLAG_RAW;
+    device->CreateShaderResourceView(map.Get(), &raw, at);
+    for (const auto& entry : physical) {
+        at.ptr += step;
+        device->CreateShaderResourceView(entry.resource, &entry.view, at);
+        require_state(self, entry.resource, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    }
+    auto* page = heap.Get();
+    list->SetDescriptorHeaps(1, &page);
+    list->SetGraphicsRootSignature(pso.texture_map_root.Get());
+    auto map_handle = heap->GetGPUDescriptorHandleForHeapStart();
+    map_handle.ptr += step;
+    list->SetGraphicsRootDescriptorTable(pso.texture_map_parameter, map_handle);
+    pass.heap_set = false;
+    return nullptr;
+}
+catch (const std::bad_alloc&) {
+    return "slot86 Texture1D map bookkeeping allocation failed";
+}
+
+// Slot 86 heap-buffer profile. The title's heap is never bound on the desktop list, so the published window is
+// rebuilt in a private shader-visible heap at the same absolute indices. Every slot in the window must hold a
+// registered typed buffer SRV on a complete GPU-backed range whose format the shader reads as the window's type;
+// any other slot (empty, stale, another view kind, a raw or structured buffer, another read type, an incomplete
+// range) gets a null typed buffer view of the window's type, and every slot outside the window is null too, so a shader index inside the heap cannot reach an unrelated view. Indices past the window's end are
+// outside the private heap: the publisher's window must bound them. Sets the heap and the deferred root signature.
+const char* bind_mesh86_heap(Wrapper* self, Pass& pass, ID3D12GraphicsCommandList* list)
+{
+    const auto& pso = pass.indirect_graphics;
+    const UINT first = pso.cached_heap_first, count = pso.cached_heap_count;
+    if (!count || !pso.root) return "slot86 heap window is not published";
+    if (!pass.mesh_heap_slots) return "slot86 heap window requires one bound shader-visible view heap";
+    if (first >= pass.mesh_heap_slots || count > pass.mesh_heap_slots - first)
+        return "slot86 heap window exceeds the bound heap's logical descriptor count";
+    std::vector<Mesh86HeapEntry> entries(count);
+    std::vector<bool> uploads(count);
+    UINT nulled = 0;
+    const char* first_null = nullptr;
+    for (UINT i = 0; i < count; ++i) {
+        auto& entry = entries[i];
+        entry.view.Format = mesh86_null_format(pso.cached_heap_class);
+        entry.view.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+        entry.view.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        const char* why = nullptr;
+        const auto at = pass.title_view_heap.record(UINT64{first + i} * 32, 32);
+        UINT words[8]{};
+        ViewRecord record{};
+        D3D12_SHADER_RESOURCE_VIEW_DESC view{};
+        UINT element = 0;
+        if (!at || !x2w_local::readable(reinterpret_cast<const void*>(at), sizeof(words))) {
+            why = "slot is outside the bound heap";
+        } else if (std::memcpy(words, reinterpret_cast<const void*>(at), sizeof(words)),
+                   words[0] != view_token_magic || !token_view(words, record)) {
+            why = "slot lacks a registered view";
+        } else if (record.slot != 18 || record.desc_bytes < sizeof(view)) {
+            why = "slot is not an SRV";
+        } else if (std::memcpy(&view, record.desc, sizeof(view)),
+                   view.ViewDimension != D3D12_SRV_DIMENSION_BUFFER || view.Buffer.Flags != D3D12_BUFFER_SRV_FLAG_NONE ||
+                   view.Buffer.StructureByteStride || !view.Buffer.NumElements ||
+                   !mesh86_component_mapping(view.Shader4ComponentMapping) ||
+                   !(element = x2w_startup::typed_buffer_format_bytes(view.Format))) {
+            why = "slot is not a typed buffer SRV";
+        } else if (mesh86_read_class(view.Format) != pso.cached_heap_class) {
+            why = "slot format does not match the window's read type";
+        } else {
+            const char* range_why = nullptr;
+            const auto typed = indirect_table_buffer(self, words, false, &range_why,
+                                                     u64{4} << D3D12_REQ_BUFFER_RESOURCE_TEXEL_COUNT_2_TO_EXP, 4);
+            if (!typed.resource || typed.stride != element || typed.offset % element ||
+                typed.bytes != UINT64{view.Buffer.NumElements} * element) {
+                why = range_why ? range_why : "slot lacks its complete GPU-backed range";
+            } else {
+                entry.resource = typed.resource;
+                entry.view = view;
+                entry.view.Buffer.FirstElement = typed.offset / element;
+                uploads[i] = typed.upload;
+            }
+        }
+        if (why) {
+            ++nulled;
+            if (!first_null) first_null = why;
+        }
+    }
+    for (UINT i = 0; i < count; ++i) {
+        if (!entries[i].resource) continue;
+        if (!retain_with_recording(self, x2w_startup::ComPtr<ID3D12Resource>(entries[i].resource)))
+            return "slot86 heap window SRV could not be retained with its recording";
+    }
+    auto* device = device_of(self->own().list_device);
+    const auto increment = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+    DrawSamplerHeap heap;
+    bool fill = false;
+    {
+        x2w_startup::ExclusiveNoteLock guard(allocator_lock);
+        const auto recording = list_recordings.find(self);
+        if (!self->own().list_open || recording == list_recordings.end() || !recording->second)
+            return "slot86 heap window requires an open recording";
+        auto& allocator = *recording->second;
+        // Descriptors a recorded draw reads must not change before it executes, so an identical window reuses the
+        // page and any other window gets a new one, retained until the allocator's last queue fence.
+        if (allocator.mesh86_page && allocator.mesh86_first == first && allocator.mesh86_entries == entries) {
+            heap = allocator.mesh86_page;
+        } else {
+            const D3D12_DESCRIPTOR_HEAP_DESC desc{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, first + count,
+                                                 D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
+            if (FAILED(device->CreateDescriptorHeap(&desc, IID_PPV_ARGS(&heap)))) return "slot86 heap window allocation failed";
+            try {
+                allocator.mesh_view_pages.push_back(heap);
+                allocator.mesh86_entries = entries;
+            } catch (const std::bad_alloc&) {
+                allocator.mesh86_page.Reset();
+                return "slot86 heap window could not be retained with its recording";
+            }
+            allocator.mesh86_page = heap;
+            allocator.mesh86_first = first;
+            fill = true;
+        }
+    }
+    if (fill) {
+        auto handle = heap->GetCPUDescriptorHandleForHeapStart();
+        D3D12_SHADER_RESOURCE_VIEW_DESC null_view{mesh86_null_format(pso.cached_heap_class), D3D12_SRV_DIMENSION_BUFFER,
+                                                  D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING};
+        for (UINT i = 0; i < first; ++i, handle.ptr += increment) device->CreateShaderResourceView(nullptr, &null_view, handle);
+        for (const auto& entry : entries) {
+            device->CreateShaderResourceView(entry.resource, &entry.view, handle);
+            handle.ptr += increment;
+        }
+    }
+    for (UINT i = 0; i < count; ++i)
+        if (entries[i].resource && !uploads[i])
+            require_state(self, entries[i].resource, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
+    static LONG bound, partial;
+    if (nulled && (first_calls(partial, 8)))
+        log("x2w-render slot86 heap window %u+%u: %u slot(s) bound as null, first: %s", first, count, nulled, first_null);
+    else if (!nulled && first_calls(bound, 8))
+        log("x2w-render slot86 heap window %u+%u bound", first, count);
+    auto* page = heap.Get();
+    list->SetDescriptorHeaps(1, &page);
+    list->SetGraphicsRootSignature(pso.root);
+    // The next translated draw binds its own heaps again.
+    pass.heap_set = false;
+    return nullptr;
+}

@@ -4,7 +4,8 @@
 //
 // What it does:
 //  - Welcomes new members by DM with the way in: log in at the Lab, add your PC, test.
-//  - Answers !report, !specs, !nominate, !me, !builds, !rule, !4k and !help (Fluxer has no slash commands yet).
+//  - Answers !report, !specs, !nominate, !me, !top, !builds, !rule, !4k and !help (Fluxer has no slash commands yet).
+//  - Keeps a leaderboard of the top 15 testers as the newest message in #results, checked every 15 minutes.
 //  - Keeps #evidence to screenshots, and reacts ✅ to a 4K (3840×2160) image or ❌ to any other size.
 //  - Automod, because Fluxer has none (new and edited messages, staff exempt): deletes magnet links, torrent
 //    and repack sites, file hosts, invites to other servers, link shorteners, executables, archives and
@@ -18,7 +19,8 @@
 // Optional settings: FLUXER_API (default https://fluxer.com/api/v1, the "api_public" address in
 // https://fluxer.com/.well-known/fluxer), LAB_API (default
 // https://portwatch-vi.xyz/api/lab), LAB_SITE (default https://portwatch-vi.xyz), STAFF_ROLE_IDS (comma
-// separated), TESTER_ROLE_ID, TRUSTED_ROLE_ID, LAB_EVIDENCE_CHANNEL, LAB_MODLOG_CHANNEL, LAB_BOTCMD_CHANNEL
+// separated), TESTER_ROLE_ID, TRUSTED_ROLE_ID, LAB_EVIDENCE_CHANNEL, LAB_MODLOG_CHANNEL, LAB_LEADERBOARD_CHANNEL
+// (default: the channel named "results"), LAB_BOTCMD_CHANNEL
 // (commands are answered only there and in DMs, staff excepted, so busy chat channels stay readable).
 //
 // Fluxer's gateway is documented as Discord-like (docs.fluxer.com/gateway). The op codes below are
@@ -42,6 +44,7 @@ const HELP = [
   `• \`!nominate\`: put a build forward (Trusted Testers) → ${SITE}/lab/#nominate`,
   '• `!builds`: what\'s being tested and the trial scores',
   '• `!me`: your points and level',
+  '• `!top`: the top testers (the full board is in #results)',
   '• `!rule`: the testing rule',
   '• `!4k`: how to play and take screenshots at 4K on a 1440p or 1080p screen',
   'Commands work in #bot-commands and in DMs with the bot.',
@@ -57,8 +60,8 @@ const FOURK = [
   '   • AMD: AMD Software → Gaming → Display → **Virtual Super Resolution** on.',
   '   • Intel Arc on Windows: no such setting as far as we know, so you need a 4K screen.',
   '   • Linux (any card): run the game in gamescope: `gamescope -w 3840 -h 2160 -W 2560 -H 1440 -f -- (command)` on a 1440p screen, or `-W 1920 -H 1080` on a 1080p one (`%command%` in Steam\'s launch options). Screenshot with gamescope\'s **Super+S**: the PNG in /tmp/gamescope_*.png stays 4K.',
-  '2. **Set the game to 3840×2160** with DLSS or FSR on Quality (XeSS on Ultra Quality). If it only offers your screen size, set Windows to 3840×2160 first (Settings → System → Display) and restart the game.',
-  '3. **Screenshot in the world with your fps overlay**: Steam F12, NVIDIA Alt+F1, AMD Ctrl+Shift+I or Xbox Game Bar Win+Alt+PrtScn. Check the file is 3840×2160.',
+  '2. **Set Windows itself to 3840×2160** (Settings → System → Display → Display resolution; it\'s listed once step 1 is on), then start the build with DLSS or FSR on Quality (XeSS on Ultra Quality). Most builds draw at the desktop\'s size, so DSR or VSR alone doesn\'t make them 4K. Set Windows back afterwards.',
+  '3. **Screenshot in the world with your fps overlay**: **Win+PrtScn** (Pictures → Screenshots) or Xbox Game Bar Win+Alt+PrtScn. The NVIDIA overlay often doesn\'t count these builds as games, and Steam F12 saves the window\'s size. Check the file is 3840×2160.',
   '4. **Post it in #evidence** (I react ✅ to 4K), then Copy message link → paste it in your report.',
   'Test the whole run like this, not just the screenshot: the Lab measures your fps at a 4K output.',
 ].join('\n');
@@ -246,6 +249,9 @@ async function command(msg, member) {
         return reply(`**${u.name}**: ${u.level.name}, ${u.points} points, ${u.builds} builds tested (${u.reports} reports). Details: ${SITE}/lab/#me`);
       } catch { return reply(`No Lab profile yet. Start here: ${SITE}/lab/`); }
     }
+    case '!top': case '!leaderboard': {
+      try { return await sendEmbed(msg.channel_id, boardEmbed(await lab('/admin/leaderboard?limit=10'), { title: '🏆 Top 10 testers', footer: 'The full board is in #results' })); } catch (e) { return reply(`Couldn't reach the Lab (${e.message}).`); }
+    }
     case '!builds': {
       try {
         const [{ builds }, community] = await Promise.all([lab('/builds'), fetch(`${SITE}/data/community.json`).then((r) => r.json()).catch(() => ({}))]);
@@ -365,7 +371,7 @@ async function onMemberAdd(m) {
     `1. Log in with Fluxer at ${SITE}/lab/ and add your PC's specs. That gives you the **Tester** role.`,
     '2. Pick a build in #now-testing, play it, and send a report from the Lab page.',
     `3. ${RULE}`,
-    'Reports earn points; levels unlock images, private channels and more, but only if your reports hold up against everyone else\'s on similar PCs. Type `!help` in the server for commands.',
+    'Reports earn points, a 4K screenshot or a frame-time log earns more, and levels unlock images, private channels and more. Report what your own PC did: matching other testers\' numbers earns nothing. Type `!help` in the server for commands.',
   ].join('\n'));
 }
 
@@ -397,7 +403,7 @@ async function connect() {
       default: log('unknown op', p.op); return;
     }
     try {
-      if (p.t === 'READY') { sessionId = p.d.session_id; resumeUrl = p.d.resume_gateway_url || null; backoff = 1000; log('ready as', p.d.user?.username); }
+      if (p.t === 'READY') { sessionId = p.d.session_id; resumeUrl = p.d.resume_gateway_url || null; backoff = 1000; botId = p.d.user?.id || botId; log('ready as', p.d.user?.username); }
       else if (p.t === 'RESUMED') { backoff = 1000; log('resumed'); }
       else if (p.t === 'MESSAGE_CREATE') await onMessage(p.d);
       else if (p.t === 'MESSAGE_UPDATE') await onEdit(p.d);
@@ -440,6 +446,94 @@ function reconnectLater() {
   setTimeout(() => connect().catch((e) => { log('reconnect failed', e.cause?.code || e.message); reconnectLater(); }), backoff);
   backoff = Math.min(backoff * 2, 60_000);
 }
+
+// ---------- leaderboard ----------
+// The top testers by points, kept as the newest message in #results (owner's ask, 2026-11-30), as an embed in the
+// Lab's violet: the top three side by side, ranks 4-15 as a list, the Lab's totals, and the time of the last
+// change in the footer. Only the bot and the scoring run's webhook post there: when the numbers change the board
+// is edited in place, and when a scoring post lands under it, it's posted again and the old one deleted.
+// Checked every 15 minutes. LAB_LEADERBOARD_CHANNEL picks another channel.
+const BOARD_TITLE = '🏆 Top testers';
+const OLD_BOARD_TITLE = '🏆 **PortWatch Lab · Top testers**'; // the first, text-only board (d0c3224)
+const BOARD_EVERY = 15 * 60e3;
+const LAB_VIOLET = 0x7a5cff;
+const MEDALS = ['🥇', '🥈', '🥉'];
+// Display names are the testers' own: cut to 32 characters, then escape Markdown so a name can't restyle the
+// board (cutting after escaping could leave a lone backslash).
+const plain = (s) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, 32).trim().replace(/[\\*_~`|<>[\]]/g, '\\$&') || '?';
+const num = (n) => Number(n || 0).toLocaleString('en');
+const plural = (n, one) => `${num(n)} ${one}${n === 1 ? '' : 's'}`;
+// Ranked lines as embed fields of at most 1,024 characters each, named by the ranks they hold.
+function rankFields(lines, first) {
+  const out = [];
+  let chunk = [], from = first;
+  const flush = (to) => { if (chunk.length) out.push({ name: from === to ? `#${from}` : `#${from}–${to}`, value: chunk.join('\n') }); };
+  lines.forEach((line, i) => {
+    if (chunk.length && [...chunk, line].join('\n').length > 1024) { flush(first + i - 1); chunk = []; from = first + i; }
+    chunk.push(line);
+  });
+  flush(first + lines.length - 1);
+  return out;
+}
+function boardEmbed(lb, { title = BOARD_TITLE, footer = 'Your points: !me in #bot-commands · Updated', at = new Date() } = {}) {
+  const testers = lb.testers || [];
+  const podium = testers.slice(0, 3).map((u, i) => ({
+    name: `${MEDALS[i]} ${plain(u.name)}`,
+    value: [`**${plural(u.points, 'point')}**`, u.level, `${plural(u.builds, 'build')} · ${plural(u.reports, 'report')}`, u.evidence ? `${num(u.evidence)} with evidence` : ''].filter(Boolean).join('\n'),
+    inline: true,
+  }));
+  const ranks = rankFields(testers.slice(3).map((u, i) => `\`${String(i + 4).padStart(2, ' ')}\` **${plain(u.name)}** · **${num(u.points)}** pts · ${u.level} · ${plural(u.builds, 'build')}`), 4);
+  return {
+    color: LAB_VIOLET,
+    author: { name: 'PortWatch Lab', url: `${SITE}/lab/`, icon_url: `${SITE}/assets/img/lab-icon.png` },
+    title,
+    url: `${SITE}/lab/`,
+    description: 'Points for every report, more with a 4K screenshot or a frame-time log. Builds that still need testers pay the most.',
+    fields: [
+      ...(testers.length ? podium : [{ name: 'No one yet', value: 'Test a build and take first place.' }]),
+      ...ranks,
+      { name: 'Testers', value: num(lb.totals?.testers), inline: true },
+      { name: 'Reports', value: num(lb.totals?.reports), inline: true },
+      { name: 'Climb the board', value: `[Report a test](${SITE}/lab/#report)`, inline: true },
+    ],
+    footer: { text: footer },
+    timestamp: at.toISOString(),
+  };
+}
+const sendEmbed = (channelId, embed) => rest(`/channels/${channelId}/messages`, { method: 'POST', body: JSON.stringify({ embeds: [embed], allowed_mentions: { parse: [] } }) });
+const newestFirst = (a, b) => (BigInt(b.id) > BigInt(a.id) ? 1 : -1);
+let boardChannel = env.LAB_LEADERBOARD_CHANNEL || null;
+let botId = null;
+let boardBusy = false;
+let boardKey = null; // the numbers last shown, so the board (and its "Updated" time) changes only when they do
+async function refreshBoard() {
+  if (!env.LAB_ADMIN_TOKEN || boardBusy) return;
+  boardBusy = true;
+  try {
+    botId ||= (await rest('/users/@me'))?.id;
+    if (!boardChannel) {
+      boardChannel = ((await rest(`/guilds/${GUILD}/channels`)) || []).find((c) => c.name === 'results')?.id || null;
+      if (!boardChannel) { log('leaderboard: no #results channel; set LAB_LEADERBOARD_CHANNEL'); return; }
+    }
+    const lb = await lab('/admin/leaderboard?limit=15');
+    const key = JSON.stringify([lb.testers, lb.totals]);
+    const recent = ((await rest(`/channels/${boardChannel}/messages?limit=50`)) || []).sort(newestFirst);
+    const isBoard = (m) => m.author?.id === botId && (m.embeds?.[0]?.title === BOARD_TITLE || String(m.content || '').startsWith(OLD_BOARD_TITLE));
+    const mine = recent.filter(isBoard);
+    const top = mine[0];
+    if (top && recent[0]?.id === top.id && top.embeds?.length) {
+      if (key !== boardKey) await rest(`/channels/${boardChannel}/messages/${top.id}`, { method: 'PATCH', body: JSON.stringify({ embeds: [boardEmbed(lb)], allowed_mentions: { parse: [] } }) });
+      for (const m of mine.slice(1)) await rest(`/channels/${boardChannel}/messages/${m.id}`, { method: 'DELETE' }).catch(() => {});
+    } else {
+      await sendEmbed(boardChannel, boardEmbed(lb));
+      for (const m of mine) await rest(`/channels/${boardChannel}/messages/${m.id}`, { method: 'DELETE' }).catch(() => {});
+      log('leaderboard posted');
+    }
+    boardKey = key;
+  } catch (e) { log('leaderboard failed', e.message); } finally { boardBusy = false; }
+}
+setTimeout(refreshBoard, 20_000);
+setInterval(refreshBoard, BOARD_EVERY);
 
 // Role changes queued by the Lab API (levels → roles), sent a few at a time.
 setInterval(() => { if (env.LAB_ADMIN_TOKEN) lab('/admin/roles', { method: 'POST', body: '{}' }).then((r) => r.done && log('roles synced', r.done)).catch((e) => log('role sync failed', e.message)); }, 120_000);

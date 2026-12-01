@@ -58,7 +58,34 @@ int main() {
         {"view above root parameter 15", [](auto &p) { p.bindings[1].root_parameter = 16; }},
         {"SRV registers not contiguous", [](auto &p) { p.bindings[0].shader_register = 1; }},
         {"UAV registers not contiguous", [](auto &p) { p.bindings[1].shader_register = 1; }},
-        {"SRV kind root_buffer_srv", [](auto &p) { p.bindings[0].kind = K::root_buffer_srv; }},
+        {"SRV kind root_buffer_srv", [](auto &p) {  // non-zero byte offset (base binding has offset 64)
+             p.bindings[0].kind = K::root_buffer_srv;
+         }},
+        {"SRV kind root_buffer_srv array", [](auto &p) {
+             p.bindings[0].kind = K::root_buffer_srv;
+             p.bindings[0].byte_offset = 0;
+             p.bindings[0].array_count = 2;
+         }},
+        {"SRV kind root_buffer_srv", [](auto &p) {  // identity_dst_sel has no root-descriptor line
+             p.bindings[0].kind = K::root_buffer_srv;
+             p.bindings[0].byte_offset = 0;
+             p.bindings[0].requires_identity_dst_sel = true;
+         }},
+        {"SRV kind root_buffer_srv", [](auto &p) {  // a root CBV has no line (declared in the root signature)
+             p.bindings[0].kind = K::root_buffer_srv;
+             p.bindings[0].byte_offset = 0;
+             p.bindings[0].scalar_table = ComputeViewBinding::ScalarTable::declared_cbv;
+         }},
+        {"SRV kind root_buffer_srv", [](auto &p) {  // a root CBV has no line (reflected from the guest stage)
+             p.bindings[0].kind = K::root_buffer_srv;
+             p.bindings[0].byte_offset = 0;
+             p.bindings[0].scalar_table = ComputeViewBinding::ScalarTable::reflected_cbv;
+         }},
+        {"stride words from a view that is not one raw vector SRV", [](auto &p) {
+             p.bindings[0].kind = K::root_buffer_srv;
+             p.bindings[0].byte_offset = 0;
+             p.stride_srvs = {0};
+         }},
         {"SRV kind texture_srv cube", [](auto &p) {
              p.bindings[0].kind = K::texture_srv;
              p.bindings[0].image_dimension = 3;
@@ -75,10 +102,6 @@ int main() {
              p.bindings[0].kind = K::d16_sample_srv;
              p.bindings[0].array_count = 4;
          }},
-        {"comparison sampler", [](auto &p) {
-             p.bindings[0].kind = K::d16_sample_srv;
-             p.samplers.push_back({{0, 0, 0, 0}, true, true});
-         }},
         {"SRV kind typed_buffer_srv", [](auto &p) {  // wider than four 32-bit components
              p.bindings[0].kind = K::typed_buffer_srv;
              p.bindings[0].required_bytes = 20;
@@ -90,6 +113,25 @@ int main() {
         {"SRV kind cube_comparison_srv cube", [](auto &p) {
              p.bindings[0].kind = K::cube_comparison_srv;
              p.bindings[0].image_dimension = 3;
+         }},
+        {"SRV kind comparison_texture_srv cube", [](auto &p) {
+             p.bindings[0].kind = K::comparison_texture_srv;
+             p.bindings[0].image_dimension = 3;
+         }},
+        {"SRV kind comparison_texture_srv 1d", [](auto &p) {
+             // The translator refuses a compare op unless the dimension is 1, 3 or 5, and 3 is the
+             // cube kind, so a 1D comparison never reaches the publisher.
+             p.bindings[0].kind = K::comparison_texture_srv;
+             p.bindings[0].image_dimension = 0;
+         }},
+        {"SRV kind comparison_texture_srv 3d", [](auto &p) {
+             // Likewise a 3D comparison: only 2D and 2D-array comparisons are published.
+             p.bindings[0].kind = K::comparison_texture_srv;
+             p.bindings[0].image_dimension = 2;
+         }},
+        {"SRV kind comparison_texture_srv 2d array", [](auto &p) {
+             p.bindings[0].kind = K::comparison_texture_srv;
+             p.bindings[0].array_count = 4;
          }},
         {"SRV kind cube_sample_srv cube array", [](auto &p) {
              p.bindings[0].kind = K::cube_sample_srv;
@@ -128,7 +170,6 @@ int main() {
              for (unsigned r = 1; r < 9; ++r)
                  p.bindings.push_back(view(K::raw_buffer_uav, r, 2, 32 * r));
          }},
-        {"comparison sampler", [](auto &p) { p.samplers.push_back({{0, 0, 0, 0}, true, true}); }},
         {"stride words from a view that is not one raw vector SRV", [](auto &p) { p.stride_srvs = {0}; }},
     };
     for (const auto &c : cases) {
@@ -143,6 +184,9 @@ int main() {
     }
     // Texture bindings are published under the dimension names the runtime's reader takes. A cube sample names
     // `texcubearr`: the program declares a TextureCubeArray (`texcube` stays the draw route's TextureCube).
+    // A comparison texture shares the plain texture's 2D/2D-array line: the sampler line below carries the
+    // comparison. A 1D or 3D comparison never reaches the publisher (the translator refuses compare ops
+    // outside dimensions 1, 3 and 5, and 3 is the cube kind), so those stay refused above.
     // A D16 sample SRV publishes the same line as a texture SRV: the runtime binds the view the same way, and the
     // translator packs the sampled f32 channels into f16 halves.
     const struct {
@@ -155,6 +199,8 @@ int main() {
         {0, K::texture_srv, 1, "srv 0 tex2d table 1 64\n"},
         {0, K::texture_srv, 2, "srv 0 tex3d table 1 64\n"},
         {0, K::texture_srv, 5, "srv 0 tex2da table 1 64\n"},
+        {0, K::comparison_texture_srv, 1, "srv 0 tex2d table 1 64\n"},
+        {0, K::comparison_texture_srv, 5, "srv 0 tex2da table 1 64\n"},
         {0, K::cube_sample_srv, 3, "srv 0 texcubearr table 1 64\n"},
         {1, K::texture_uav, 0, "uav 0 tex1d float table 1 32 channels 4\n"},
         {1, K::texture_uav, 1, "uav 0 tex2d float table 1 32 channels 4\n"},
@@ -212,6 +258,92 @@ int main() {
             std::printf(" | got: %s\n", manifest ? manifest->c_str() : reason.c_str());
         failures += !ok;
     }
-    std::printf("%d of %zu manifest reasons wrong\n", failures, std::size(cases) + std::size(published) + 3);
+    // A root buffer SRV is published only at byte offset 0, as one view, without identity_dst_sel, and only
+    // for a root SRV: `scalar_table` `unknown` (no root signature seen) and `srv` both publish, while a root
+    // CBV (`declared_cbv`/`reflected_cbv`) stays refused.
+    {
+        auto program = base();
+        program.bindings[0].kind = K::root_buffer_srv;
+        program.bindings[0].byte_offset = 0;
+        reason = "unset";
+        const auto manifest = format_compute_runtime_manifest(program, &reason);
+        const char *line = "srv 0 buf root 1\n";
+        std::string wanted = expected;
+        wanted.replace(wanted.find("srv 0 buf table 1 64\n"), std::strlen("srv 0 buf table 1 64\n"), line);
+        const bool ok = manifest && *manifest == wanted && reason == "unset";
+        std::printf("%s publishes %s", ok ? "ok  " : "FAIL", line);
+        if (!ok)
+            std::printf(" | got: %s\n", manifest ? manifest->c_str() : reason.c_str());
+        failures += !ok;
+    }
+    // Samplers are published in register order. A comparison sampler is smpc even when it also carries
+    // LOD limits, never smpl and never smp.
+    {
+        auto program = base();
+        program.samplers.push_back({{0x10, 0xfff000, 0x4000000, 0}, false, false});
+        program.samplers.push_back({{0x11, 0, 0x4000000, 0}, true, false});
+        program.samplers.push_back({{0x8001012, 0, 0, 0}, true, true});
+        reason = "unset";
+        const auto manifest = format_compute_runtime_manifest(program, &reason);
+        std::string wanted = expected;
+        wanted.replace(wanted.find("native "), 0,
+                       "smp 0 00000010 00fff000 04000000 00000000\n"
+                       "smpl 1 00000011 00000000 04000000 00000000\n"
+                       "smpc 2 08001012 00000000 00000000 00000000\n");
+        const bool ok = manifest && *manifest == wanted && reason == "unset";
+        std::printf("%s publishes smp 0, smpl 1, smpc 2 in order\n", ok ? "ok  " : "FAIL");
+        if (!ok)
+            std::printf(" | got: %s\n", manifest ? manifest->c_str() : reason.c_str());
+        failures += !ok;
+    }
+    {
+        auto program = base();
+        program.bindings[0].kind = K::root_buffer_srv;
+        program.bindings[0].byte_offset = 0;
+        program.bindings[0].scalar_table = ComputeViewBinding::ScalarTable::srv;
+        reason = "unset";
+        const auto manifest = format_compute_runtime_manifest(program, &reason);
+        const char *line = "srv 0 buf root 1\n";
+        std::string wanted = expected;
+        wanted.replace(wanted.find("srv 0 buf table 1 64\n"), std::strlen("srv 0 buf table 1 64\n"), line);
+        const bool ok = manifest && *manifest == wanted && reason == "unset";
+        std::printf("%s publishes root SRV %s", ok ? "ok  " : "FAIL", line);
+        if (!ok)
+            std::printf(" | got: %s\n", manifest ? manifest->c_str() : reason.c_str());
+        failures += !ok;
+    }
+    {
+        auto program = base();
+        program.samplers.push_back({{0x8001012, 0, 0, 0}, false, true});
+        reason = "unset";
+        const auto manifest = format_compute_runtime_manifest(program, &reason);
+        std::string wanted = expected;
+        wanted.replace(wanted.find("native "), 0, "smpc 0 08001012 00000000 00000000 00000000\n");
+        const bool ok = manifest && *manifest == wanted && reason == "unset";
+        std::printf("%s publishes smpc 0\n", ok ? "ok  " : "FAIL");
+        if (!ok)
+            std::printf(" | got: %s\n", manifest ? manifest->c_str() : reason.c_str());
+        failures += !ok;
+    }
+    // A D16 sample SRV and a comparison sampler publish together: the view line is the plain texture's
+    // 2D line and the sampler line is smpc, with neither refusing the other.
+    {
+        auto program = base();
+        program.bindings[0].kind = K::d16_sample_srv;
+        program.bindings[0].image_dimension = 1;
+        program.samplers.push_back({{0x8001012, 0, 0, 0}, false, true});
+        reason = "unset";
+        const auto manifest = format_compute_runtime_manifest(program, &reason);
+        std::string wanted = expected;
+        wanted.replace(wanted.find("srv 0 buf table 1 64\n"), std::strlen("srv 0 buf table 1 64\n"),
+                       "srv 0 tex2d table 1 64\n");
+        wanted.replace(wanted.find("native "), 0, "smpc 0 08001012 00000000 00000000 00000000\n");
+        const bool ok = manifest && *manifest == wanted && reason == "unset";
+        std::printf("%s publishes d16 srv 0 tex2d with smpc 0\n", ok ? "ok  " : "FAIL");
+        if (!ok)
+            std::printf(" | got: %s\n", manifest ? manifest->c_str() : reason.c_str());
+        failures += !ok;
+    }
+    std::printf("%d of %zu manifest reasons wrong\n", failures, std::size(cases) + std::size(published) + 8);
     return failures ? 1 : 0;
 }

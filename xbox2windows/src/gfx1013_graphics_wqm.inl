@@ -14,12 +14,88 @@ struct PixelWqm {
     std::map<unsigned, MaskSource> vote_masks;
     unsigned vote_wqm = UINT_MAX, vote_skip = UINT_MAX;
     string vote_lane;
+    unsigned kill_save = UINT_MAX, kill_compare = UINT_MAX, kill_filter = UINT_MAX;
+    unsigned kill_expand = UINT_MAX, kill_apply = UINT_MAX, kill_restore = UINT_MAX;
+    unsigned kill_coverage = UINT_MAX;
 
     static bool local(const Inst &i) {
         return GraphicsMaskRegions::local_alu(i) || i.name == "s_waitcnt" || i.name == "s_nop" ||
                (i.dpp_control && !i.mirror_mask() && i.dst >= 256);
     }
     static bool is_wqm(const Inst &i, bool narrow) { return i.name == (narrow ? "s_wqm_b32" : "s_wqm_b64"); }
+    // A CMPX rejects covered lanes, then the shader continues with full
+    // quads until the terminal coverage restore. A quad with no survivors
+    // can execute the read-only body because all its exports are discarded.
+    void raster_kill_guard(Program &p) {
+        auto &ops = p.code;
+        if (ops.size() < 12) return;
+        const size_t end = ops.size() - 4;
+        const auto &empty = ops[end], &restore = ops[end + 1], &output = ops[end + 2];
+        const unsigned coverage = restore.src[0];
+        auto exact = [&](const Inst &op) {
+            return op.name == "s_and_b64" && op.dst == 126 && op.src[0] == 126 && op.src[1] == coverage;
+        };
+        if (coverage > 104 || (coverage & 1) || !exact(empty) ||
+            restore.name != "s_mov_b64" || restore.dst != 126 ||
+            output.enc != Encoding::Export || (output.a & 0x1fff) != 0x1890 ||
+            ops[end - 1].name != "s_endpgm" || ops.back().name != "s_endpgm") return;
+        for (size_t n = 1; n + 5 < end; ++n) {
+            const auto &cmp = ops[n], &filter = ops[n + 1], &expand_op = ops[n + 3], &apply = ops[n + 4];
+            auto &skip = ops[n + 2];
+            const unsigned quad = apply.src[0];
+            if (cmp.enc != Encoding::Vopc || cmp.dst != 126 || cmp.name.substr(0,7) != "v_cmpx_" || cmp.dpp_control ||
+                filter.name != "s_andn2_b64" || filter.dst != coverage || filter.src[0] != coverage ||
+                filter.src[1] != 126 || !skip.branch() || skip.op != 4 || skip.target() != empty.pc ||
+                !is_wqm(expand_op,false) || expand_op.src[0] != coverage || expand_op.dst > 104 ||
+                (expand_op.dst & 1) || expand_op.dst == coverage ||
+                apply.name != "s_and_b64" || apply.dst != 126 || apply.src[1] != expand_op.dst ||
+                quad > 104 || (quad & 1) || quad == coverage || quad == expand_op.dst) continue;
+            size_t saved = n;
+            while (saved) {
+                const auto &op = ops[--saved];
+                const unsigned width = GraphicsMaskRegions::scalar_width(op);
+                if (op.branch() || (width && ((op.dst <= quad + 1 && quad < op.dst + width) ||
+                                              (op.dst <= 127 && 126 < op.dst + width))) ||
+                    carry_destination(op) ||
+                    std::any_of(op.src.begin(),op.src.end(),[&](unsigned r) { return r == quad || r == quad + 1; }))
+                    break;
+            }
+            const auto &save = ops[saved];
+            if (save.name != "s_mov_b64" || save.dst != quad || save.src[0] != 126) continue;
+            const auto first_export = std::find_if(ops.begin()+n+5,ops.begin()+end,
+                [](const auto &op) { return op.enc == Encoding::Export; });
+            const auto final = std::find_if(ops.begin()+n+5,first_export,exact);
+            if (final == first_export) continue;
+            const bool closed = std::none_of(ops.begin(),ops.end(),[&](const auto &op) {
+                if (&op == &skip || !op.branch()) return false;
+                const unsigned to = op.target();
+                if ((to > save.pc && to <= apply.pc) || to > final->pc) return true;
+                return (op.pc < save.pc && to > save.pc) || (op.pc > apply.pc && to <= apply.pc);
+            });
+            if (!closed) continue;
+            const bool read_only = std::all_of(ops.begin()+n+5,ops.begin()+end-1,[&](const auto &op) {
+                const unsigned width = GraphicsMaskRegions::scalar_width(op);
+                if (width && op.dst <= coverage + 1 && coverage < op.dst + width) return false;
+                if (auto carry = carry_destination(op); carry && *carry == coverage) return false;
+                return (op.enc != Encoding::Lds || op.quad_ds_swizzle()) && op.name != "s_endpgm" &&
+                       op.name.find("barrier") == Name::npos && op.name.find("sendmsg") == Name::npos &&
+                       op.name.find("store") == Name::npos && op.name.find("atomic") == Name::npos &&
+                       (op.enc != Encoding::Export || (&op > &*final && ((op.a >> 4) & 63) < 8));
+            });
+            if (!read_only) continue;
+            kill_save = save.pc;
+            kill_compare = cmp.pc;
+            kill_filter = filter.pc;
+            kill_expand = expand_op.pc;
+            kill_apply = apply.pc;
+            kill_restore = final->pc;
+            kill_coverage = coverage;
+            GraphicsMaskRegions::skip_proven(skip);
+            for (size_t k = end; k < ops.size(); ++k) p.at.erase(ops[k].pc);
+            ops.resize(end);
+            return;
+        }
+    }
     // Within a scalar-only diamond the lane bits can be inspected without
     // assigning any desktop pixel a guest lane index. The original EXEC must
     // be restored before committing vector results.

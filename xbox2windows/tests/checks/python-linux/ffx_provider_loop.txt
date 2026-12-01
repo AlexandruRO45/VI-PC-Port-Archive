@@ -1,0 +1,3 @@
+# Synthetic AMD64 PE32+ unit, boundary, error/refusal and mutation
+# tests for tools/ffx_provider_loop.py.
+tests/ffx_provider_loop_meta_check.py

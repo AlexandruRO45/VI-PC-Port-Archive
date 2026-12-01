@@ -48,10 +48,10 @@ struct SdwaProfile {
     bool src0_16 = false, src1_16 = false, dst_16 = false;
 };
 
-[[noreturn]] void refuse(unsigned pc, const string &reason) {
+[[noreturn]] void refuse(unsigned pc, const string &reason, const char* code = nullptr) {
     std::ostringstream out;
     out << "native compute +0x" << std::hex << pc << ": " << reason;
-    throw UnsupportedComputeShader(out.str());
+    throw UnsupportedComputeShader(out.str(), code);
 }
 Word word(const string &bytes, unsigned at) {
     if (at > bytes.size() || bytes.size() - at < 4)
@@ -82,6 +82,10 @@ struct Inst {
     std::optional<Word> dpp8_selectors;
     bool dpp_fetch_inactive = false;
     bool dpp_bound_zero = false;
+    bool quad_ds_swizzle() const {
+        return enc == Encoding::Lds && ((a >> 18) & 255) == 0x35 &&
+            (a & 0x3ff00) == 0x8000 && (b & 0x00ffff00) == 0;
+    }
     unsigned mirror_mask() const { return dpp_control == 0x141 ? 7 : dpp_control == 0x140 ? 15 : 0; }
     enum class DppRowOp { None, Shl, Shr, Ror };
     struct DppRow {
@@ -275,7 +279,7 @@ Inst decode(const string &bytes, unsigned pc,bool direct=false, bool graphics=fa
                 const unsigned soffset = i.b >> 24;
                 if ((a & 0x02032000u) || (i.b & 0x00a00000u) || (soffset > 105 && soffset != 128))
                     refuse(pc, "raw graphics load requires linear addressing without LDS or TFE");
-            } else if (!(direct && (a & 0x0203f000u) == 0x2000u &&
+            } else if (!(direct && ((a & 0x0203f000u) == 0x2000u || (a & 0x0203f000u) == 0x3000u) &&
                         (i.b & 0xffe00000u) == 0x80000000u) &&
                        ((a & 0x0203f000u) != 0x1000u || (i.b & 0xffe00000u) != 0x80000000u)) {
                 refuse(pc, "raw buffer load needs offen with zero scalar offset and no modifiers");
@@ -584,9 +588,11 @@ struct Symbol {
                       heap_offset, heap_carry, unbound } type{};
     Word value = 0, offset = 0;
     unsigned index_mask = 0, definition = 0;
-    bool numeric() const { return type == Type::unknown || type == Type::constant || type == Type::masked || type == Type::uniform_mask; }
+    bool projected_numeric = false;
+    bool numeric() const { return type == Type::unknown || type == Type::constant || type == Type::masked ||
+        type == Type::uniform_mask || (type == Type::indexed_descriptor && projected_numeric); }
     bool operator==(const Symbol &r) const { return type == r.type && value == r.value && offset == r.offset &&
-        index_mask == r.index_mask && definition == r.definition; }
+        index_mask == r.index_mask && definition == r.definition && projected_numeric == r.projected_numeric; }
 };
 struct State {
     std::array<Symbol, 128> scalar{};
@@ -595,6 +601,8 @@ struct State {
     std::map<std::pair<unsigned, unsigned>, std::optional<Symbol>> lane_spills;
     // SCC, tracked only as the carry of a heap offset add (see heap_offset_add).
     Symbol scc{};
+    // Used by the EXECZ join proof when the branch tests EXEC_LO alone.
+    bool exec_hi_zero = false;
     Symbol &operator[](unsigned n) { return scalar[n]; }
     const Symbol &operator[](unsigned n) const { return scalar[n]; }
     const Symbol &at(unsigned n) const { return scalar.at(n); }
@@ -638,10 +646,14 @@ static void clear_vector_spills(const Inst &i, State &s) {
     case Encoding::Vop1: case Encoding::Vop2: case Encoding::Vop3: case Encoding::Mix:
         if (i.dst >= 256 && i.name != "v_nop") {
             const bool pair = i.name == "v_cvt_f64_i32" || i.name == "v_cvt_f64_u32" || i.name == "v_cvt_f64_f32" ||
-                              i.name == "v_mad_u64_u32" || i.name == "v_mad_i64_i32" || i.name == "v_lshlrev_b64" ||
+                              i.name == "v_frexp_mant_f64" ||
+                              i.name == "v_mad_u64_u32" || i.name == "v_mad_i64_i32" || i.name == "v_fract_f64" ||
+                              i.name == "v_lshlrev_b64" ||
                               i.name == "v_lshrrev_b64" || i.name == "v_ashrrev_i64" ||
+                              i.name == "v_ceil_f64" || i.name == "v_floor_f64" || i.name == "v_trunc_f64" ||
+                              i.name == "v_rndne_f64" ||
                               i.name == "v_qsad_pk_u16_u8" || i.name == "v_mqsad_pk_u16_u8";
-            s.clear_spills(i.dst, pair ? 2 : 1);
+            s.clear_spills(i.dst, i.name == "v_mqsad_u32_u8" ? 4 : pair ? 2 : 1);
             if (i.name == "v_swap_b32") s.clear_spills(i.src[0]);
         }
         break;
@@ -721,6 +733,14 @@ static bool heap_offset_address(const State &s, unsigned base) {
 // descriptor loaded from the GPU-selected heap slot (its words keep the load pc).
 static std::optional<Symbol> byte_descriptor_field(const Inst &i, const State &s, bool heap_window = false) {
     using T = Symbol::Type;
+    // s_bitset1_b32 <high>, 16 sets the same bit as s_or_b32 <high>, 0x10000 below. Unlike s_or, it leaves SCC alone.
+    if (i.name == "s_bitset1_b32" && i.dst <= 105) {
+        auto high = s[i.dst];
+        const auto bit = source(i, i.src[0], s);
+        if (high.type != T::root_address || high.offset != 1 || bit.type != T::constant || bit.value != 16) return {};
+        high.type = T::root_stride_one_high;
+        return high;
+    }
     if (i.enc != Encoding::Sop2 || i.dst > 105) return {};
     auto a = source(i, i.src[0], s), b = source(i, i.src[1], s);
     auto component = [heap_window](const Symbol &v, unsigned ch) {
@@ -759,6 +779,8 @@ State transfer(const Inst &i, State s, bool wave64, bool graphics, bool heap_win
         if (n >= s.size())
             refuse(i.pc, "invalid SGPR");
         s[n] = v;
+        if (n == 127)
+            s.exec_hi_zero = v.type == Symbol::Type::constant && v.value == 0;
     };
     const Symbol carry = s.scc;
     if (i.enc == Encoding::Sop1 || i.enc == Encoding::Sop2 || i.enc == Encoding::Sopc || i.enc == Encoding::Sopk)
@@ -886,6 +908,21 @@ State transfer(const Inst &i, State s, bool wave64, bool graphics, bool heap_win
         set(i.dst, v);
     } else if (i.name == "s_movk_i32") {
         set(i.dst, {Symbol::Type::constant, Word(int16_t(i.a))});
+    } else if (i.name == "s_brev_b32" && source(i, i.src[0], s).type == Symbol::Type::constant) {
+        // A compiler idiom for a constant with only high bits set: s_brev_b32 sN, 1 is 0x80000000 (for example word 3
+        // of a static sampler, border colour OPAQUE_WHITE).
+        const Word value = source(i, i.src[0], s).value;
+        Word reversed = 0;
+        for (unsigned bit = 0; bit < 32; ++bit)
+            reversed |= ((value >> bit) & 1u) << (31 - bit);
+        set(i.dst, {Symbol::Type::constant, reversed});
+    } else if (i.name == "s_bfe_u32" && source(i, i.src[0], s).type == Symbol::Type::constant &&
+               source(i, i.src[1], s).type == Symbol::Type::constant &&
+               ((source(i, i.src[1], s).value >> 16) & 127) < 32) {
+        // (S0 >> S1[4:0]) & ((1 << S1[22:16]) - 1). A width of 32 or more is left unknown.
+        const Word value = source(i, i.src[0], s).value, field = source(i, i.src[1], s).value;
+        const Word width = (field >> 16) & 127;
+        set(i.dst, {Symbol::Type::constant, (value >> (field & 31)) & ((1u << width) - 1u)});
     } else if (i.enc == Encoding::Sop1 || i.enc == Encoding::Sop2 || i.enc == Encoding::Vopc || i.enc == Encoding::QuadCompare ||
                i.name == "s_mulk_i32" || i.name == "s_addk_i32" || i.name == "s_cmovk_i32" ||
                i.name == "v_readfirstlane_b32" || i.name == "v_readlane_b32")
@@ -899,6 +936,8 @@ State transfer(const Inst &i, State s, bool wave64, bool graphics, bool heap_win
              i.name.substr(i.name.size() - 4) == "_u64") &&
             i.name.find("_i32_") == Name::npos) || i.name == "s_bitreplicate_b64_b32")
             set(i.dst + 1, {});
+        if (narrow_wave64 && i.enc == Encoding::Vopc && i.dst == 126)
+            s.exec_hi_zero = true; // write_ballot() clears the absent upper half.
     }
     return s;
 }
@@ -1054,6 +1093,10 @@ Program parse(const string &code, unsigned entry, const State &initial, bool gra
                     }
                 if (!(in.scc == after.scc) && !(in.scc == Symbol{})) {
                     in.scc = {};
+                    changed = true;
+                }
+                if (in.exec_hi_zero && !after.exec_hi_zero) {
+                    in.exec_hi_zero = false;
                     changed = true;
                 }
                 for (auto &[key, value] : in.lane_spills) {
@@ -1235,14 +1278,28 @@ struct Emit {
             return {true, entry};
         }
         if (comparison) {
-            // Field constraints from pixel_aot.comparison_sampler_state. The
-            // native static sampler also preserves the mip filter and LOD limits.
+            // Field constraints from pixel_aot.comparison_sampler_state with allow_border: decode_sampler binds the
+            // address mode per axis and the static border colour. The native static sampler also preserves the mip
+            // filter and LOD limits.
             auto &[address, limits, filter, border] = sampler.words;
             const unsigned mag = (filter >> 20) & 3, min = (filter >> 22) & 3, mip = (filter >> 26) & 3;
-            if ((address & 63) != 0x12 || (address & ((7u << 9) | (1u << 15) | (3u << 19) | (3u << 29))) ||
+            // CLAMP_X and CLAMP_Y: CLAMP_LAST_TEXEL (2) or CLAMP_BORDER (6).
+            const auto clamp_or_border = [](unsigned mode) { return mode == 2 || mode == 6; };
+            const unsigned u = address & 7, v = (address >> 3) & 7;
+            if (!clamp_or_border(u) || !clamp_or_border(v) ||
+                (address & ((7u << 9) | (1u << 15) | (3u << 19) | (3u << 29))) ||
                 mag != min || mag > 1 || mip == 3 || ((address >> 27) & 1) != (mag == 0) ||
                 (filter & 0xfffff) || (filter >> 28 & (implicit_sample ? 15 : 8)) || (border & 0x3ffff000))
                 refuse(i.pc, "unsupported comparison sampler fields");
+            if (u == 6 || v == 6) {
+                // The border model is that of a level-zero sample (pixel_aot.comparison_sampler_state); the gather
+                // model (check_gather_sampler) and implicit-LOD comparisons have only CLAMP_LAST_TEXEL.
+                if (gather_base_level || implicit_sample)
+                    refuse(i.pc, "comparison gather or implicit-LOD sample with a CLAMP_BORDER axis");
+                // BORDER_COLOR_TYPE 3 (REGISTER, indexed by BORDER_COLOR_PTR) has no static border colour.
+                if ((border >> 30) == 3)
+                    refuse(i.pc, "comparison sampler border colour from the border colour register");
+            }
             if (limits & 0xfff)
                 refuse(i.pc, "comparison sampler requires minimum LOD zero");
             if (!mip)
@@ -1936,6 +1993,7 @@ static NativeComputeShader translate_program(const ComputeRequest &request, unsi
                               word(request.sa,4)==0x6c090102;
     const bool wave64 = stage ? !stage->wave32 : direct_dxil && !request.wave32 && threads > 32;
     const bool narrow_wave64 = !stage && direct_dxil && !request.wave32 && !wave64;
+    initial.exec_hi_zero = direct_dxil && !wave64; // initialize() seeds EXEC_HI.
     // The byte-address rewrite of a GPU-selected heap descriptor is read only under the raw_buffer or raw_and_typed_dword
     // contract.
     const bool heap_window = direct_dxil && (heap_view == HeapViewContract::raw_buffer ||
@@ -2012,6 +2070,15 @@ static NativeComputeShader translate_program(const ComputeRequest &request, unsi
                                                  param.ParameterType == D3D12_ROOT_PARAMETER_TYPE_SRV);
                 if (!type_ok || param.ShaderVisibility != D3D12_SHADER_VISIBILITY_ALL)
                     refuse(entry, "compute root descriptor type or visibility");
+                // The manifest publisher needs the parameter type: a root CBV has no `srv <i> buf root <param>`
+                // line (Dispatch refuses non-SRV root parameters), so record it here while the root signature
+                // is in hand. `scalar_table` is still `unknown` for this kind: the reflected and declared
+                // table layouts only classify `buffer_srv`/`byte_window_srv` windows. Only a root SRV
+                // records it: a root UAV leaves `scalar_table` `unknown`.
+                if (binding.kind == ComputeViewKind::root_buffer_srv)
+                    binding.scalar_table = param.ParameterType == D3D12_ROOT_PARAMETER_TYPE_CBV
+                        ? ComputeViewBinding::ScalarTable::declared_cbv
+                        : ComputeViewBinding::ScalarTable::srv;
             }
         }
         translated.group = {x, y, z};
@@ -2176,7 +2243,9 @@ x2w::NativeComputeShader x2w::translate_compute_container(ComputeContainer conta
     return translate_program(request, 0, true, compute, heap_view);
 }
 
-x2w::NativeComputeShader x2w::translate_graphics_container(const std::string &bytes,bool pixel) {
+x2w::NativeComputeShader x2w::translate_graphics_container(const std::string &bytes,bool pixel,
+                                                         const D3D12_ROOT_SIGNATURE_DESC1 *root,
+                                                         bool quad_coverage_branch) {
     auto stages=read_guest_shader_container(bytes);
     GuestShaderStage *selected=nullptr;
     for(auto &stage:stages)if(stage.stage==(pixel?GpuStage::ps:GpuStage::vs)){
@@ -2184,7 +2253,8 @@ x2w::NativeComputeShader x2w::translate_graphics_container(const std::string &by
         selected=&stage;
     }
     if(!selected)refuse(0,"missing native graphics stage");
-    return lower_graphics(*selected);
+    return root ? lower_graphics(*selected,0,0,nullptr,*root,0,pixel,pixel,quad_coverage_branch) :
+        lower_graphics(*selected);
 }
 
 x2w::NativeComputeShader x2w::translate_mesh_program(const std::string &code, const MeshStageLayout &layout) {
@@ -2196,7 +2266,8 @@ x2w::NativeComputeShader x2w::translate_mesh_program(const std::string &code, co
     return lower_mesh(code,layout,nullptr,root);
 }
 
-x2w::NativeComputeShader x2w::translate_mesh_container(const std::string &bytes, bool validate_uint_heap_reads) {
+x2w::NativeComputeShader x2w::translate_mesh_container(const std::string &bytes, bool validate_uint_heap_reads,
+                                                       bool texture_heap_slot_map) {
     const auto stages=read_guest_shader_container(bytes);
     const GuestShaderStage *mesh=nullptr;
     for (const auto &s : stages) if (s.stage==GpuStage::ms) {
@@ -2207,6 +2278,7 @@ x2w::NativeComputeShader x2w::translate_mesh_container(const std::string &bytes,
     MeshStageLayout layout{mesh->threads[0],mesh->max_vertices,mesh->max_primitives,
                            mesh->topology,mesh->mesh_group_stride,mesh->wave32};
     layout.validate_uint_heap_reads=validate_uint_heap_reads;
+    layout.texture_heap_slot_map=texture_heap_slot_map;
     return lower_mesh(mesh->code,layout,mesh);
 }
 
@@ -2269,7 +2341,7 @@ static GuestShaderStage read_raw_graphics(std::string_view bytes, const D3D12_RO
         throw UnsupportedComputeShader("invalid raw graphics extent");
     GuestShaderStage stage{};
     unsigned extent = 0;
-    bool position = false, color = false, ended = false;
+    bool position = false, color = false, depth = false, ended = false;
     struct Parameter { unsigned exported = 0, smooth = 0, flat = 0; };
     std::vector<Parameter> params(mesh_pixel ? 31 : 7);
     const bool has_params = raw_center_inputs(enable_mask) || mesh_pixel;
@@ -2303,6 +2375,8 @@ static GuestShaderStage read_raw_graphics(std::string_view bytes, const D3D12_RO
             const unsigned target = (w >> 4) & 63;
             if (target == 12) position = true;
             else if (target < 8) color = true;
+            // MRTZ with depth alone, uncompressed. Stencil and coverage have no raw signature row.
+            else if (target == 8 && (w & 0x40f) == 1 && !mesh_pixel) depth = true;
             else if (target == 9 && !(w & 15)) {} // Null export on a pixel kill path.
             else if (has_params && target >= 32 && target - 32 < params.size() &&
                      !params[target - 32].exported && !(w & 0x400)) params[target - 32].exported = w & 15;
@@ -2319,6 +2393,9 @@ static GuestShaderStage read_raw_graphics(std::string_view bytes, const D3D12_RO
         }
         if (op.name != "s_branch") pending.push_back(pc + op.size);
     }
+    // A raw color target is typed without a signature, so it cannot share a stage with the depth row below.
+    if (color && depth) refuse(extent, "raw depth export next to a color export requires a stage interface");
+    color |= depth;  // from here on: this is the pixel stage
     if (!ended || position == color) refuse(extent, "ambiguous raw graphics stage");
     stage.stage = position ? GpuStage::vs : GpuStage::ps;
     stage.fixed_vertex_abi = position && has_params;
@@ -2329,6 +2406,7 @@ static GuestShaderStage read_raw_graphics(std::string_view bytes, const D3D12_RO
     }
     if ((color && (enable_mask & 0x8f00)) || (position && has_params))
         (color ? stage.input_signature : stage.output_signature).push_back({"SV_Position",0,1,3,0,15,15});
+    if (depth) stage.output_signature.push_back({"SV_Depth",0,D3D_NAME_DEPTH,3,UINT_MAX,1,1});
     for (uint8_t attr = 0; attr < params.size(); ++attr) {
         const auto &p = params[attr];
         if ((position && (p.smooth || p.flat)) || (color && p.exported) || (p.smooth & p.flat))

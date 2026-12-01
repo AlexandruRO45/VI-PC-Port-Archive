@@ -15,6 +15,68 @@ cmake --build --preset dev --target startup_indirect_draw_indexed
 ctest --preset dev --no-tests=error --output-on-failure -R '^(native_fixed_mesh57(_mask|_mrt)?|startup_indirect_mesh_(request|cache))_(warp|hardware)$'
 ```
 
+## Published pair for the R1 group-index exchange
+
+The native mesh frontend still refuses one R1 group-index exchange shape
+(`0xbefe0481`, `native compute +0x...: mesh group-index exchange shape or entry
+state is not covered`). For a buffer-view profile (`X2WM574`), native
+translation is attempted first. The publisher's `.ms57.cso` / `.ps57.cso` pair
+is legacy input, so it is disabled by default. Set
+`X2W_ALLOW_PUBLISHED_MESH57_PAIR=1` to permit the fallback; native translation
+still wins whenever it succeeds. Only the exact `mesh57_group_index` refusal
+may fall back. A different native refusal is rethrown, as are profiles that
+need pixel spans or a directly indexed resource heap. Without the opt-in, the
+exact native refusal is rethrown before the manifest or either CSO is opened,
+including in the launchers' default `X2W_NATIVE_SHADERS_ONLY=1` mode. With the
+opt-in and no published pair, the pipeline is refused.
+
+The fallback reads `<key>.ms57.txt`, a version 4 mesh manifest:
+
+```text
+x2w-manifest 4
+stage ms
+srv 0 buf table 1 0 bytes 388
+```
+
+The `srv` lines supply the reads in translated register order. Each carries
+the table byte offset or `root` parameter and the accessed byte span computed
+from the translated mesh stage's buffer loads. A descriptor whose usable range
+is shorter than that span is refused, and each table offset resolves its own
+record rather than aliasing the first descriptor. The profile's view entries
+are checked for the root parameter and direct/table kind, but their order is not
+used. The request-key revision is `x2w-startup-mesh-57-4`; an older pair or a
+version 1 manifest is not loaded.
+
+The `startup_mesh57_runtime_{warp,hardware}` fixture creates the guest root
+from the exact serialized root the request publisher compiled against. The
+request key, profile key and CSO names therefore agree. A GPU compute pass
+writes the `DispatchMesh(1,1,1)` record, the direct queue waits on its fence,
+and the readback is compared with the CPU rasteriser. The gate control runs the
+same on-disk pair twice in native-only mode. Without
+`X2W_ALLOW_PUBLISHED_MESH57_PAIR`, the target must stay cleared, the indirect
+census must report no forwarded mesh call, and stderr must carry the native
+`mesh group-index exchange shape or entry state is not covered` refusal. With
+the opt-in, the same bytes must load, report `dispatchmesh 1` and match all
+1,024 pixels. The control also checks that the pair bytes did not change between
+the two runs; each subprocess gets an explicit environment with inherited
+switches removed. The fixture expects `dispatchmesh 1` and 1,024 matching pixels
+for the opted-in compiled pair and for a two-descriptor table whose second
+record supplies the colours. A four-byte view against the 388-byte accessed
+span and a version 1 manifest must each leave the target cleared and forward no
+mesh call. Missing or truncated MS/PS bytecode does the same, and a restored
+pair must draw again. The `native_fixed_mesh57_published_pair_{warp,hardware}`
+control places an unusable pair beside a native-translatable profile with the
+opt-in set: the native translation must still win. The
+`native_fixed_mesh57_published_pair_refusal_{warp,hardware}` control places the
+same pair beside a profile whose native refusal is not the R1 shape, also with
+the opt-in set; that refusal must stay a refusal instead of falling back. Run
+`ctest --preset dev --no-tests=error -R '^startup_mesh57_runtime_(warp|hardware)$' -V`
+to reproduce the gate control.
+
+Mesh pipelines no longer receive the vertex rectangle-list selector at the
+start of their `cbuffer`. That word shifted the two mesh root constants by one
+and made the shader read a zero vertex count, which rendered a black target.
+
 The three fixture variants use one color target, six color targets with depth/stencil, and the same six with a red-only target-zero write mask. The six-target formats are 29, 28, 28, 28, 34 and 28, with depth/stencil format 20. Back-face culling, counterclockwise front faces, greater-or-equal depth, depth writes and stencil replacement are enabled. The four-by-two GPU readback has a single covered texel at (2,0). It is white with all channels enabled or red with the narrower write mask. Depth/stencil at that texel changes from 0.25/3 to 0.5/7. The other color attachments retain their clear values. Changing a fixed descriptor word or removing a color attachment produces no color or depth/stencil change.
 
 The ten tests above passed on the working tree based on `671b9ac`, Windows build 26200, with the debug layer enabled on WARP and an NVIDIA GeForce RTX 4060 Laptop GPU (driver 32.0.16.1656).
@@ -35,7 +97,38 @@ Keep the three request companions beside the archive. The
 `check_profile_writer` fixture in `tests/native_direct_mesh_check.py` shows a
 complete version 2 record. The tool verifies capture keys and spans, then
 atomically publishes `<variant>.mesh57-state` in the existing output directory,
-replacing a same-named profile. Captures without a pixel shader are refused.
+replacing a same-named profile. A record is refused while any required field
+is null, while `review_required`, `provenance` or `capture` remains, or when a
+reviewed value disagrees with a value the capture decoded. The refusal names
+every field, not only the first. An empty `.ps57` is a depth-only profile: it
+must have no RTV formats or blend targets, enabled depth writes and a typed
+DSV format; versions 2–5 carry a zeroed pixel entry and version 6 is refused.
+
+To draft the review record instead of writing it by hand, run
+`python -B tools/startup/mesh57_profile.py --draft ARCHIVE DRAFT.json`.
+The draft decodes the mesh-layout depth-stencil words at `A+0x10C` and the
+eight blend words at `A+0x124`, using the same rules as
+`pipeline_state_decode.h`, `cb_blend.h` and `state_block_blend.h`. When the
+adjacent `.t57` sidecar holds exactly one distinct attachment tuple, the draft
+also fills `rt_formats`, `depth_format`, `samples.count` and `samples.quality`.
+One line per tuple is
+`targets <count> <formats...> dsv <format> writable <0-or-1> samples <count> <quality>`;
+an `overflow <observations>` line or more than one distinct tuple is refused.
+Without a tuple those fields and `blend` stay null. The draft records the
+capture's pixel export shape (`mrt0..mrt7`, `mrtz`, `null` or none) and the
+attachment counts, and classifies a stage with a color export as `color`.
+Mesh entry dimensions, rasterizer state, the pixel entry, root mappings and
+the version remain reviewer-supplied: a register block alone does not assign
+those offsets. `--check ARCHIVE REVIEWED.json` prints the complete unresolved
+list and any capture disagreement without writing a profile. A review that
+leaves attachments unverified (no `.t57`) is accepted only because a reviewer
+supplied those values; the capture check then covers depth-stencil alone.
+`--census DIRECTORY` prints the capture, stage, sidecar and consistency counts
+without retaining shader or descriptor bytes.
+The decoded depth-stencil and blend values are treated as measured facts: a
+reviewed record that changes them is refused. A previously hand-authored
+profile that chose a different canonical depth state therefore cannot be
+recreated unchanged through this writer; keep the existing file instead.
 
 For the recognized 0x300-byte fixed layout, the variant key ignores relocation
 of the two shader record blocks and retains their relative offsets.
@@ -72,6 +165,29 @@ element yields (0,62,0,0) when reading element 1. A float SRV, absent slot
 and out-of-range selector preserve the clear color. The guest source heap
 and resource are released after recording and before submission.
 
+Offline, a `.mslayout` can also name `heap_tokens` next to
+`validate_uint_heap_reads`. The heap descriptor load may then use a byte
+offset that GPU data chooses, such as a dword read from a buffer SRV in a root
+descriptor table. The offset must be a value shifted left by 5 or more, so it
+is a multiple of the 32-byte descriptor size. The translator does not trust
+the title's value. It reads the view token at that byte address: word 0 the
+magic `0x56573258` and word 1 the view id. The id's entry in a per-id kind
+table must have bit 16 set (one-channel 32-bit typed buffer); other kind bits
+on the same id, such as the raw-buffer bit 0x20, are allowed. When the magic, `id < count` and
+the kind hold, the read uses `ResourceDescriptorHeap[base + id]` as a typed U32
+buffer. Otherwise it uses the null slot, and the first lane of the wave adds
+one to a miss counter. The runtime provides the token memory and the kind
+table as raw SRVs, the miss counter as a raw UAV, and `base`, `count` and
+`null` as words 0 to 2 of cbuffer `b1`. `compile_dxil` prints
+`requires_heap_tokens srv=<token SRV> kinds_srv=<kind table SRV>
+miss_uav=<UAV> words=b1 reads=<count>`. Native preparation does not set the
+option yet and refuses such a program ("MS heap token reads are not bound
+yet"). `tests/native_direct_mesh_check.py` checks the guard in the module, two
+reads sharing one set of views, a wave32 entry and the unchanged root-constant
+route. It also covers six refusals: no option, the option without validated
+heap reads, a shift by 4, an offset without a shift, a raw read and an
+overwritten descriptor word.
+
 The version 6 mesh profile also binds pixel texture reads from the directly
 indexed guest resource heap. An eight-DWORD descriptor load must select a
 32-byte-aligned slot within a proven interval. At recording time, each slot
@@ -96,3 +212,89 @@ pixel entry. A creation archive alone preserves the two register blocks but
 does not assign hardware register meanings to their offsets. Reproduce the
 source-built positive and altered-stage controls with
 `ctest --preset dev --no-tests=error -R '^native_direct_mesh$'`.
+
+## Real-shape v6 group-index exchange
+
+The native mesh frontend now reads the zero-address VGPR from the first
+`v_mov_b32_e32` of the group-index exchange instead of requiring v0. The
+source-built 85-word fixture also has a formatted heap read through
+`v_readfirstlane_b32`, three DS writes and reads, five barriers,
+`GS_ALLOC_REQ` and pos0/prim exports. `compile_dxil gfx1013-raw-ms` produces
+a 4,876-byte MS and `gfx1013-raw-mesh-ps` a 2,386-byte PS. Changing the zero
+VGPR to v5 while the DS fields still name v6 must be refused.
+
+An output count without a proven upper bound is clamped to the layout's
+declared maximum vertices or primitives. This moves the real title request
+past the count exchange; it stops later on an undefined incoming VGPR.
+
+## Partial-EXEC VGPRs (opt-in)
+
+A VGPR defined under a partial EXEC mask and read after an LDS branch is
+refused by default because the merge cannot prove which lanes observed the
+write. `X2W_MESH57_PARTIAL_ZERO=1` keeps the last partial value for mesh reads
+and exports and materializes a missing merge edge as zero. This lets the first
+captured title request compile (MS 12,680 bytes, PS 2,310 bytes), while the
+default still refuses it. The mode is a heuristic for lanes the shader has not
+proven defined; it is not the reviewed semantic replacement for per-VGPR EXEC
+tracking.
+
+The source-built test adds a scalar join before the count exchange whose
+pos0.w source (`v9`) exists on the fall-through edge only. It is refused by
+default at `+0x148` with `graphics register undefined on an incoming path:
+265` and accepted with the switch, where the IR selects `0` on the edge that
+did not write the VGPR. This covers the general `reg>=256` merge rule, not
+only registers already marked partial. The wrong-zero-VGPR control asserts
+the exact `+0x4` `mesh group-index exchange shape or entry state is not
+covered` refusal in both modes. No GPU draw exercises the opt-in yet: the
+existing `native_fixed_mesh57_*` fixtures submit different MS bytes.
+
+For profile authoring, `X2W_MESH_DUMP_LAYOUT=1` on a `guest_root` raw mesh
+request prints the derived SGPR, root parameter and constant count for every
+root input, plus the resource-heap SGPR. One captured title request yields
+`s16/s17/s18` tables, `s19` root SRV, `s21` root-4 constants of two words
+and heap `s23`; that is the mapping used by the first generated
+`Mesh57Profile`.
+
+The mesh scalar/vector subset also accepts the ordinary integer forms
+`v_sub_nc_u32`, `v_subrev_nc_u32`, `v_add_co_ci_u32`, `s_cmpk_lg_i32` and
+`s_lshl2_add_u32`. On twelve captured live requests this moved every
+remaining multi-byte request past its first ALU refusal: three now stop at
+heap-slot provenance, two at `v_readfirstlane_b32`, two at a raw root buffer
+descriptor and one at an unmapped export target. Four depth-only requests
+already compile.
+
+The source-built test compiles each of the five forms. `v_add_co_ci_u32`
+needs a reaching VCC carry word; the mesh entry defines none, so the same
+instruction without a preceding `s_mov_b64 vcc, 0` is refused with
+`unproven mesh entry register 106`. `v_sub_co_ci_u32` stays outside the
+subset.
+
+The raw root-buffer V# path accepts `root_stride_one_high` with the
+`0x31016fac` byte-count format, and OFFEN may carry a nonzero immediate
+offset. This moves the live request `314407020a96f733` from
+`unsupported raw root buffer descriptor or offset` at `+0x330` to its next
+refusal at `+0x614` (a resource-heap descriptor load).
+
+The source-built compute check compiles an OFFEN load with offset 16 for both
+the stride-one and the zero-stride byte-count V#; the emitted address adds the
+offset. IDXEN never reaches this check: the raw-load decoder refuses it first
+with `raw buffer load needs a linear byte offset and no modifiers`. The
+relaxed `(i.a & 0x1000)` mask therefore only admits the immediate offset; a
+missing OFFEN still refuses with `unsupported raw root buffer descriptor or
+offset`.
+
+`X2W_DUMP_SHADER_IR=<path>` on `compile_dxil` writes the DXIL text (or the
+HLSL source for profiles that still emit HLSL) before `dxc`; the tests use it
+to assert the clamp selects, the partial-edge phi and the OFFEN address. The
+source-built mesh test is part of the Windows `pr` test filter.
+
+Reproduce with `ctest --preset dev --no-tests=error -R '^startup_mesh57_real_shape$' -V`.
+This tranche covers the compiler shape only; the direct-heap runtime profile
+and the draw/readback are still to be added.
+
+The mesh vector subset also accepts `v_cvt_i32_f32` and `v_mad_f32` through the shared ALU: a saturating
+conversion with NaN mapped to zero, and an unfused multiply and add (`fmul`, then `fadd`). The VOP3 clamp form of
+`v_cvt_i32_f32` keeps `integer conversion output modifier`. The source-built mesh test compiles both and the clamp
+form. On 24 captured slot 86 requests, with the root stride-one change of #3702 applied, the three requests that
+stopped at `v_mad_f32` now stop at an `idxen offen` raw load, and the 18 requests behind a scalar loop no longer
+stop at `v_cvt_i32_f32` once past it (#3703).

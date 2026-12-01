@@ -1,0 +1,2 @@
+# Unit, error-path and mutation tests for tools/standin_exports.py.
+tests/standin_exports_check.py

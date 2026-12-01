@@ -121,11 +121,16 @@ inline UINT sampler_root_parameter(UINT views) { return views ? 2u : 1u; }
 // `atomic` names the UAV registers (one per indexed atomic UAV, in UAV order) that each get a 32-bit-constants
 // parameter after the view table: the translated program reads the view's {stride, count} from b(register + 1),
 // as NativeComputePipeline binds it. The sampler-heap table, when present, follows those parameters.
+// extra_flags are root signature flags added to the root's own (a compute program that reads the directly indexed sampler
+// heap takes SAMPLER_HEAP_DIRECTLY_INDEXED).
 inline HRESULT create_translated_root(ID3D12Device* device, UINT constants, UINT srvs,
                                       const TranslatedSamplers& samplers, ID3D12RootSignature** out, UINT uavs = 0,
                                       bool input_assembler = false, UINT heap_srvs = 0, UINT atomic = 0,
-                                      const UINT *atomic_registers = nullptr)
+                                      const UINT *atomic_registers = nullptr,
+                                      D3D12_ROOT_SIGNATURE_FLAGS extra_flags = D3D12_ROOT_SIGNATURE_FLAG_NONE,
+                                      bool* serialized = nullptr)
 {
+    if (serialized) *serialized = false;
     D3D12_ROOT_PARAMETER parameters[11]{};
     parameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
     parameters[0].Constants.Num32BitValues = constants;
@@ -157,12 +162,29 @@ inline HRESULT create_translated_root(ID3D12Device* device, UINT constants, UINT
     }
     const auto statics = decode_statics(samplers);
     const D3D12_ROOT_SIGNATURE_DESC desc{count, parameters, static_cast<UINT>(statics.size()), statics.data(),
-                                         input_assembler ? D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT
-                                                         : D3D12_ROOT_SIGNATURE_FLAG_NONE};
+                                         static_cast<D3D12_ROOT_SIGNATURE_FLAGS>(
+                                             (input_assembler ? D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT
+                                                              : D3D12_ROOT_SIGNATURE_FLAG_NONE) | extra_flags)};
     ComPtr<ID3DBlob> blob;
     HRESULT hr = D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1_0, &blob, nullptr);
-    if (SUCCEEDED(hr)) hr = device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(out));
+    if (SUCCEEDED(hr)) {
+        if (serialized) *serialized = true;  // from here on a failure is the device's, not the root's description
+        hr = device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(out));
+    }
     return hr;
+}
+
+// Why a compute root that failed to create is unavailable. A serialization failure (parameter count, static samplers,
+// the root's own description) is always "root signature creation failed". The capability text is given only when the
+// device refused a root that serialized and takes SAMPLER_HEAP_DIRECTLY_INDEXED, on an adapter that lacks what the
+// flag needs (shader model 6.6 and resource binding tier 3, as tests/native_sampler_heap.cpp requires). That is an
+// inference from the adapter's reported capabilities, not proof of the driver's reason: CreateRootSignature gives no
+// finer cause. Both texts are fixed triage reasons.
+inline const char* compute_root_refusal(bool directly_indexed_sampler_heap, bool serialized, bool adapter_lacks_capability)
+{
+    return directly_indexed_sampler_heap && serialized && adapter_lacks_capability
+               ? "the device does not take a directly indexed sampler heap"
+               : "root signature creation failed";
 }
 
 struct SamplerSource {

@@ -16,6 +16,10 @@
 //      buffer and a copy out of a readback buffer
 //   7. a title-backed texture copied to a texture: the destination holds its texels; one whose memory cannot
 //      be read is refused and the destination stays empty
+//  7b. CopyBufferRegion from a title-backed buffer placed off a 64 KiB boundary (no desktop alias): refused by
+//      default; with X2W_D3D12_TITLE_COPY_SNAPSHOT=1 the destination holds the title bytes of record time. A source
+//      whose pages are gone, or a range over 64 KiB, is refused either way; with the switch on exactly
+//      64 KiB is still copied
 //   8. after Close, the same calls change no counter
 //   9. a copy into a title-backed texture, discarded by Close and Reset unsubmitted: a later copy out of that
 //      texture still reads its own memory
@@ -338,8 +342,55 @@ int main(int argc, char** argv)
     invoke(list, 17, arg(dest_gone.Get()), arg(title_gone));
     if (!step("8b CopyResource from an unreadable title-backed texture", {0, 0, 0, 1}, seen)) return 34;
 
+    // A title buffer that does not alias title memory has no desktop copy of its bytes.
+    char snapshot_value[4]{};
+    const bool snapshot_on = GetEnvironmentVariableA("X2W_D3D12_TITLE_COPY_SNAPSHOT", snapshot_value, sizeof(snapshot_value)) &&
+                             snapshot_value[0] == '1';
+    constexpr std::size_t block_bytes = 0x40000;
+    auto* const buffer_memory = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, block_bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+    auto* const lost_memory = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, title_bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+    if (!buffer_memory || !lost_memory) return 50;
+    std::memcpy(buffer_memory + 256, pattern.data(), pattern.size());
+    const D3D12_RESOURCE_DESC large_desc = buffer(0x20000), small_desc = buffer(256);
+    void *title_buffer = nullptr, *title_lost = nullptr;
+    ComPtr<ID3D12Resource> from_title, from_lost, large_out;
+    heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+    if (!create(small_desc, D3D12_RESOURCE_STATE_COMMON, nullptr, from_title) ||
+        !create(small_desc, D3D12_RESOURCE_STATE_COMMON, nullptr, from_lost) ||
+        !create(large_desc, D3D12_RESOURCE_STATE_COMMON, nullptr, large_out) ||
+        !ok(invoke(device, 133, arg(buffer_memory + 256), arg(&large_desc), D3D12_RESOURCE_STATE_COMMON, 0,
+                   arg(&__uuidof(ID3D12Resource)), arg(&title_buffer))) || !title_buffer ||
+        !ok(invoke(device, 133, arg(lost_memory + 256), arg(&small_desc), D3D12_RESOURCE_STATE_COMMON, 0,
+                   arg(&__uuidof(ID3D12Resource)), arg(&title_lost))) || !title_lost)
+        return 51;
+    VirtualFree(lost_memory, title_bytes, MEM_DECOMMIT);
+    const Counts copied_or_refused = snapshot_on ? Counts{1, 0, 0, 0} : Counts{0, 0, 0, 1};
+    invoke(list, 15, arg(from_title.Get()), 0, arg(title_buffer), 0, 256);
+    if (!step("8c CopyBufferRegion from an unaliased title buffer", copied_or_refused, seen)) return 52;
+    std::memset(buffer_memory + 256, 0xee, 256);  // the snapshot holds the bytes of record time
+    invoke(list, 15, arg(from_lost.Get()), 0, arg(title_lost), 0, 256);
+    if (!step("8d CopyBufferRegion from an unreadable title buffer", {0, 0, 0, 1}, seen)) return 53;
+    invoke(list, 15, arg(large_out.Get()), 0, arg(title_buffer), 0, 0x10000);
+    if (!step("8e CopyBufferRegion of 64 KiB from a title buffer", copied_or_refused, seen)) return 57;
+    std::memcpy(buffer_memory + 256 + 12, pattern.data(), 256);
+    invoke(list, 15, arg(large_out.Get()), 0, arg(title_buffer), 12, 256);
+    if (!step("8g CopyBufferRegion from a title buffer with a source offset", copied_or_refused, seen)) return 58;
+    invoke(list, 15, arg(large_out.Get()), 0, arg(title_buffer), 0, 0x10004);
+    if (!step("8f CopyBufferRegion over 64 KiB from a title buffer", {0, 0, 0, 1}, seen)) return 54;
+
     invoke(list, 9);
     if (!probe.submit(list)) return 19;
+    std::vector<std::uint8_t> title_out;
+    if (!probe.bytes(from_title.Get(), 256, title_out)) return 55;
+    const std::vector<std::uint8_t> wanted = snapshot_on ? std::vector<std::uint8_t>(pattern.begin(), pattern.end())
+                                                         : std::vector<std::uint8_t>(256, 0);
+    std::printf("title buffer copy (snapshot %s): %s\n", snapshot_on ? "on" : "off", title_out == wanted ? "exact" : "differs");
+    if (title_out != wanted) return 56;
+    std::vector<std::uint8_t> offset_out;
+    if (!probe.bytes(large_out.Get(), 256, offset_out)) return 59;
+    const std::vector<std::uint8_t> offset_wanted = snapshot_on ? std::vector<std::uint8_t>(pattern.begin(), pattern.begin() + 256)
+                                                                : std::vector<std::uint8_t>(256, 0);
+    if (offset_out != offset_wanted) return 60;
     invoke(list, 17, arg(copy_b.Get()), arg(empty_d.Get()));
     invoke(list, 19, arg(resolved_r.Get()), 0, arg(msaa_m.Get()), 0, DXGI_FORMAT_R8G8B8A8_UNORM);
     invoke(list, 15, arg(buffer_y.Get()), 0, arg(buffer_x.Get()), 0, 16);

@@ -75,8 +75,9 @@ def prepare(directory):
     (directory / "vertex").write_bytes(container(1))
     (directory / "pixel").write_bytes(container(0))
     # The truncated stream that prepares the device publishes nothing, so the cache holds only compute files.
+    # X2W_TEST_NATIVE_COMPUTE_WAIT: these fixtures record one Dispatch, so it waits for the native worker (#3451).
     env = dict(os.environ, X2W_D3D12_PERMISSIVE="1", X2W_D3D12_RENDER="1", X2W_SHADER_CACHE=str(cache),
-               X2W_TEST_TRUNCATED_ONLY="1")
+               X2W_TEST_TRUNCATED_ONLY="1", X2W_TEST_NATIVE_COMPUTE_WAIT="1")
     return cache, env
 
 

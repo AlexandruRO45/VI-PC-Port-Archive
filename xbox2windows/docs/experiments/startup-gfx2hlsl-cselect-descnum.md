@@ -29,7 +29,9 @@ Nothing reads that symbol as a value:
   refuses with `descriptor operand s[N:M]: sK holds a word joined at a branch target` (`Stage.joined_word`). A join
   of different symbols leaves only that mark, so a select that reaches a descriptor word on one path, or through a
   loop back edge, would otherwise be dropped. This also refuses compute joins that bring two different non-select
-  words there. Main translates those, ignoring the difference, as in #2901.
+  words there. Main translates those, ignoring the difference, as in #2901. A join where every path brings the
+  same word of the structured-to-raw conversion (stride cleared, byte count, OOB_SELECT 3) keeps it
+  (`raw_conversion_word`); `tests/startup_gfx2hlsl_load_desc_check.py` has the kept and refused joins.
 - The select still refuses with `scc from descriptor data in s_cselect_b32` when its SCC came from an ALU
   instruction on descriptor data, because that SCC is not emitted.
 

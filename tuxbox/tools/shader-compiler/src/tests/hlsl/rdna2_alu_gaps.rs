@@ -47,9 +47,28 @@ fn packed_dot_products_translate_across_all_types_and_clamp() {
     let hlsl = translate(&compute(&[0xcc13_4003, 0x1c12_0501])).unwrap().hlsl;
     assert!(hlsl.contains("tb_dot2_f16(v1, v2, v4)"), "{hlsl}");
 
-    // v_dot2_f32_f16 v3, v1, v2, v4 neg_lo:[1,0,1] neg_hi:[0,1,0] clamp
+    // v_dot2_f32_f16 v3, v1, v2, v4 neg_lo:[1,0,1] neg_hi:[0,1,0] clamp. Native RDNA2
+    // execution (tools/native_rdna2/check_translated.py) found that clamp changes nothing.
     let hlsl = translate(&compute(&[0xcc13_c203, 0xbc12_0501])).unwrap().hlsl;
-    assert!(hlsl.contains("saturate(") && hlsl.contains("(-f16tof32"), "{hlsl}");
+    assert!(
+        hlsl.contains(
+            "tb_dot2_f16(((((v1) & 0xffffu) ^ 0x8000u) | (((v1) >> 16) << 16)), \
+             (((v2) & 0xffffu) | ((((v2) >> 16) ^ 0x8000u) << 16)), (v4 ^ 0x80000000u))"
+        ),
+        "{hlsl}"
+    );
+    assert!(!hlsl.contains("saturate("), "{hlsl}");
+
+    // op_sel:[1,0,0] op_sel_hi:[0,1,1] neg_lo:[0,0,1] neg_hi:[0,0,1]: S0's high half in the
+    // first product, its low half in the second, and -|S2|.
+    let hlsl = translate(&compute(&[0xcc13_4c03, 0x9412_0501])).unwrap().hlsl;
+    assert!(
+        hlsl.contains(
+            "tb_dot2_f16((((v1) >> 16) | (((v1) & 0xffffu) << 16)), (((v2) & 0xffffu) | (((v2) >> 16) << 16)), \
+             ((v4 & 0x7fffffffu) ^ 0x80000000u))"
+        ),
+        "{hlsl}"
+    );
 
     // v_dot2_i32_i16 v3, v1, v2, v4; v_dot2_u32_u16 v3, v1, v2, v4 clamp
     let hlsl = translate(&compute(&[0xcc14_4003, 0x1c12_0501])).unwrap().hlsl;
@@ -137,4 +156,14 @@ fn tier1_noop_cache_hint_call_and_subvector_loop_translate() {
     assert!(hlsl.contains("s4 = exec_hi;"), "{hlsl}");
     assert!(hlsl.contains("exec_hi = 0u;"), "{hlsl}");
     assert!(hlsl.contains("if (exec_hi != 0u) exec_lo = s4;"), "{hlsl}");
+}
+
+#[test]
+fn mac_legacy_keeps_the_dx9_multiply() {
+    // gfx1013: v_mac_legacy_f32 v4, v1, v2, in both encodings. As a plain `a * b + v4`,
+    // inf * 2^-127 + v4 came out as NaN where the console's zero product gives v4.
+    for words in [&[0x0c08_0501][..], &[0xd506_0004, 0x0202_0501]] {
+        let hlsl = translate(&compute(words)).unwrap().hlsl;
+        assert!(hlsl.contains("tb_mull(asfloat(v1), asfloat(v2)) + asfloat(v4)"), "{hlsl}");
+    }
 }

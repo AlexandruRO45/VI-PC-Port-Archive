@@ -1,10 +1,12 @@
 """Explicit-LOD 2D image_gather4_l in tools/startup/gfx2hlsl.py (pixel and compute stages).
 
-  (no arguments)                                   translation and refusal controls, pure Python
+  (no arguments)                                   translation, refusal and failure-label controls, pure Python
   --llvm-mc <llvm-mc>                                reassemble every fixture source and compare bytes
   --dispatch <dxc> <offscreen_check> <adapter> [fxc] translate, compile and verify GPU readback
 """
 import argparse
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
+import io
 import math
 from pathlib import Path
 import struct
@@ -209,6 +211,7 @@ def check_image_provenance(llvm_mc):
 
 
 def controls(llvm_mc):
+    check_failure_labels()
     if llvm_mc:
         assert dynamic_lod_shader() == assemble(llvm_mc, DYNAMIC_LOD_SOURCE)
     for component, name in enumerate(CHANNELS):
@@ -311,7 +314,72 @@ def reference(level, channel, uv=(0.5, 0.5), *, order=ORDER):
     return taps + [SENTINEL] * (WORDS - len(taps))
 
 
+# run_case prints every mutant mismatch, including ignored_max_lod, before the pixel half.
+# This note follows those lines so a later pixel failure is not read as that mismatch.
+COMPUTE_HALF_NOTE = 'compute half passed; mutant mismatch lines above are required controls'
+IGNORED_MAX_LOD_MISMATCH = 'word=0 expected=3f1020e2 actual=3f201062'
+_LABELS_CHECKED = False
+
+
+def half_failure(label, detail, *, echo=False):
+    message = f'{label} failed:\n{detail}'
+    if echo:
+        print(message, file=sys.stderr, flush=True)
+    raise AssertionError(message)
+
+
+def finish_positive_case(name, result, *, echo=False, allow_skip=False):
+    """A named compute case. Return 77 for a capability skip; any other miss is that case."""
+    if result.returncode == 77 and allow_skip:
+        return 77
+    marker = f'compared_words={WORDS} mismatches=0'
+    if result.returncode != 0 or marker not in result.stdout:
+        half_failure(f'compute positive {name}', f'{result.stdout}{result.stderr}', echo=echo)
+    return 0
+
+
+def require_compute_mutant(name, result, mismatch_line, count_line, *, echo=False):
+    """A mutant must mismatch. The expected mismatch text stays part of the assertion."""
+    if result.returncode == 1 and mismatch_line in result.stderr and count_line in result.stdout:
+        return 0
+    half_failure(
+        f'compute mutant {name}',
+        f'expected return code 1, {mismatch_line!r} on stderr, and {count_line!r} on stdout\n'
+        f'{result.stdout}{result.stderr}',
+        echo=echo,
+    )
+
+
+def require_pixel(result, output, *, mismatch=False, detail='', echo=False):
+    """Label a pixel-half failure. The message names the pixel half, not a compute readback."""
+    label = 'pixel half' if not detail else f'pixel half ({detail})'
+    if mismatch:
+        if result.returncode == 1 and 'pixel_mismatch x=0 y=0' in output:
+            return 0
+        half_failure(label, 'expected a pixel mismatch\n' + output, echo=echo)
+    if result.returncode == 77:
+        return 77
+    marker = 'pixels=64 channels=256 max_absolute_error=0'
+    if result.returncode == 0 and marker in output:
+        return 0
+    half_failure(label, output, echo=echo)
+
+
+def call_pixel(fn, *, echo=False):
+    """Any failure while drawing the pixel half is reported as the pixel half."""
+    try:
+        return fn()
+    except AssertionError:
+        raise
+    except Exception as exc:
+        half_failure('pixel half', f'{type(exc).__name__}: {exc}', echo=echo)
+
+
 def dispatch_ps(directory, compiler, renderer, adapter, fxc=None):
+    return call_pixel(lambda: run_pixel_half(directory, compiler, renderer, adapter, fxc), echo=True)
+
+
+def run_pixel_half(directory, compiler, renderer, adapter, fxc=None):
     hlsl = directory / 'ps_gather_l.hlsl'
     cso = directory / 'ps_gather_l.cso'
     fxc_cso = directory / 'ps_gather_l_51.cso'
@@ -332,9 +400,8 @@ def dispatch_ps(directory, compiler, renderer, adapter, fxc=None):
         proc = subprocess.run([renderer, adapter, '--check-pixel-gather', str(cso), str(case)],
                               capture_output=True, text=True)
         out = proc.stdout + proc.stderr
-        if proc.returncode == 77:
+        if require_pixel(proc, out, detail=f'channel {channel} view mip {view_mip}', echo=True) == 77:
             return 77
-        assert proc.returncode == 0 and 'pixels=64 channels=256 max_absolute_error=0' in out, out
     # Pixel sensitivity mutant: replacing F(v2) with 0.0f selects view mip 0 instead of mip 1.
     bad_ps = ps_pipe(pixel_shader(4, u='0.5', v='0x3e800000', lod='1.0')).hlsl_ps().replace(
         'struct PSIn {', 'struct PSIn {\n    float4 uv : TEXCOORD0;', 1).replace('F(v2), 2,', '0.0f, 2,')
@@ -346,7 +413,7 @@ def dispatch_ps(directory, compiler, renderer, adapter, fxc=None):
     write_ps_case(case, 3, 0, [want] * (PS_SIDE ** 2))
     proc = subprocess.run([renderer, adapter, '--check-pixel-gather', str(cso), str(case)], capture_output=True, text=True)
     out = proc.stdout + proc.stderr
-    assert proc.returncode == 1 and 'pixel_mismatch x=0 y=0' in out, out
+    require_pixel(proc, out, mismatch=True, detail='sensitivity mutant', echo=True)
     return 0
 
 
@@ -370,16 +437,15 @@ def dispatch(directory, compiler, renderer, adapter, fxc=None):
         source = cs_pipe(compute_shader(1 << channel, w1=w1, u=u, v=v, lod=lod)).hlsl_cs()
         want = reference(first + view_mip, channel, uv)
         result = run_case(directory, compiler, renderer, adapter, name, source, want, first)
-        if result.returncode == 77:
+        if finish_positive_case(name, result, echo=True, allow_skip=True) == 77:
             return 77
-        assert result.returncode == 0 and f'compared_words={WORDS} mismatches=0' in result.stdout, (name, result.stdout, result.stderr)
 
     # Non-finite coordinate or LOD returns zero without corrupting surrounding output words.
     for name, u, lod in (('nan_u', '0x7fc00000', '1.0'), ('nan_lod', '0.5', '0x7fc00000')):
         source = cs_pipe(compute_shader(2, u=u, lod=lod)).hlsl_cs()
         want = [0, 0, 0, 0] + [SENTINEL] * (WORDS - 4)
         result = run_case(directory, compiler, renderer, adapter, name, source, want, 0)
-        assert result.returncode == 0 and f'compared_words={WORDS} mismatches=0' in result.stdout, (name, result.stdout, result.stderr)
+        finish_positive_case(name, result, echo=True)
 
     # Multi-thread runtime LOD across 4 lanes: tid.x = 0, 1, 2, 3 -> mips 0, 1, 2, 2.
     dyn_source = cs_pipe(dynamic_lod_shader(), group=(4, 1, 1)).hlsl_cs()
@@ -388,7 +454,7 @@ def dispatch(directory, compiler, renderer, adapter, fxc=None):
         dyn_want.extend(expected_taps_at(min(lane, 2), 1, (0.5, 0.5)))
     dyn_want.extend([SENTINEL] * (WORDS - len(dyn_want)))
     result = run_case(directory, compiler, renderer, adapter, 'dynamic_lod_4lanes', dyn_source, dyn_want, 0)
-    assert result.returncode == 0 and f'compared_words={WORDS} mismatches=0' in result.stdout, (result.stdout, result.stderr)
+    finish_positive_case('dynamic_lod_4lanes', result, echo=True)
 
     # Negative controls: each mutation must produce the predicted mismatch count and first failing word.
     base_source = cs_pipe(compute_shader(2, u='0.5', v='0.5', lod='1.0', w1=0xfff000)).hlsl_cs()
@@ -412,12 +478,156 @@ def dispatch(directory, compiler, renderer, adapter, fxc=None):
     for name, text, first, expected, actual in mutants:
         res = run_case(directory, compiler, renderer, adapter, name, text, expected, first)
         mismatches = sum(a != b for a, b in zip(expected, actual))
-        assert res.returncode == 1 and first_mismatch(expected, actual) in res.stderr, (name, res.stderr)
-        assert f'compared_words={WORDS} mismatches={mismatches}' in res.stdout, (name, res.stdout)
+        require_compute_mutant(name, res, first_mismatch(expected, actual),
+                               f'compared_words={WORDS} mismatches={mismatches}', echo=True)
 
+    print(COMPUTE_HALF_NOTE, flush=True)
     if dispatch_ps(directory, compiler, renderer, adapter, fxc) == 77:
         return 77
     return 0
+
+
+class _Result:
+    def __init__(self, returncode, stdout='', stderr=''):
+        self.returncode = returncode
+        self.stdout = stdout
+        self.stderr = stderr
+
+
+@contextmanager
+def _swap_globals(**replacements):
+    saved = {name: globals()[name] for name in replacements}
+    globals().update(replacements)
+    try:
+        yield
+    finally:
+        globals().update(saved)
+
+
+def _labelled(prefix, fn):
+    try:
+        fn()
+    except AssertionError as exc:
+        text = str(exc)
+        assert text.startswith(prefix), f'expected {prefix!r}\ngot {text!r}'
+        return text
+    raise AssertionError('expected ' + prefix)
+
+
+def check_failure_labels():
+    """Name a compute case, a mutant control, or the pixel half. No GPU and no --dispatch."""
+    global _LABELS_CHECKED
+    if _LABELS_CHECKED:
+        return
+    _LABELS_CHECKED = True
+    clean = f'compared_words={WORDS} mismatches=0\n'
+    count = f'compared_words={WORDS} mismatches=4'
+    mutant_stderr = IGNORED_MAX_LOD_MISMATCH + '\nCompute readback differs from CPU reference\n'
+    pixel_out = 'Translated pixel pipeline failed (HRESULT 0x80070057)\n'
+
+    assert finish_positive_case('mip1_green', _Result(0, stdout=clean)) == 0
+    assert finish_positive_case('mip0_red', _Result(77, stderr='adapter unavailable\n'), allow_skip=True) == 77
+    text = _labelled('compute positive mip1_green failed:\n', lambda: finish_positive_case(
+        'mip1_green', _Result(1, stdout=f'compared_words={WORDS} mismatches=1\n', stderr=mutant_stderr)))
+    assert text.startswith('compute positive mip1_green failed:')
+    assert 'pixel half' not in text and IGNORED_MAX_LOD_MISMATCH in text
+    text = _labelled('compute positive nan_u failed:\n', lambda: finish_positive_case('nan_u', _Result(77)))
+    assert 'pixel half' not in text
+    text = _labelled('compute positive edge_clamped failed:\n', lambda: finish_positive_case(
+        'edge_clamped', _Result(0, stdout=f'compared_words={WORDS} mismatches=1\n')))
+    assert 'mismatches=1' in text
+
+    assert first_mismatch(reference(1, 1), reference(2, 1)) == IGNORED_MAX_LOD_MISMATCH
+    assert require_compute_mutant(
+        'ignored_max_lod', _Result(1, stdout=count + '\n', stderr=mutant_stderr),
+        IGNORED_MAX_LOD_MISMATCH, count) == 0
+    text = _labelled('compute mutant ignored_max_lod failed:\n', lambda: require_compute_mutant(
+        'ignored_max_lod', _Result(0, stdout=clean), IGNORED_MAX_LOD_MISMATCH, count))
+    assert text.startswith('compute mutant ignored_max_lod failed:')
+    assert IGNORED_MAX_LOD_MISMATCH in text and 'pixel half' not in text
+    text = _labelled('compute mutant ignored_max_lod failed:\n', lambda: require_compute_mutant(
+        'ignored_max_lod', _Result(1, stdout=clean, stderr=mutant_stderr), IGNORED_MAX_LOD_MISMATCH, count))
+    assert count in text
+
+    text = _labelled('pixel half failed:\n', lambda: require_pixel(_Result(1, stderr=pixel_out), pixel_out))
+    assert text.startswith('pixel half failed:')
+    assert 'HRESULT 0x80070057' in text and IGNORED_MAX_LOD_MISMATCH not in text
+    assert 'compute mutant' not in text and 'compute positive' not in text
+    after = (mutant_stderr + COMPUTE_HALF_NOTE + '\n' + text).split(COMPUTE_HALF_NOTE, 1)[1]
+    assert after.lstrip().startswith('pixel half failed:')
+    assert 'Compute readback differs from CPU reference' not in after
+    text = _labelled('pixel half (channel 2 view mip 1) failed:\n', lambda: require_pixel(
+        _Result(1, stderr=pixel_out), pixel_out, detail='channel 2 view mip 1'))
+    assert text.startswith('pixel half (channel 2 view mip 1) failed:')
+    assert require_pixel(_Result(0, stdout='pixels=64 channels=256 max_absolute_error=0\n'),
+                         'pixels=64 channels=256 max_absolute_error=0\n') == 0
+    assert require_pixel(_Result(77), '') == 77
+    mismatch = 'pixel_mismatch x=0 y=0\n'
+    assert require_pixel(_Result(1, stderr=mismatch), mismatch, mismatch=True, detail='sensitivity mutant') == 0
+    text = _labelled('pixel half (sensitivity mutant) failed:\n', lambda: require_pixel(
+        _Result(0, stdout='pixels=64 channels=256 max_absolute_error=0\n'),
+        'pixels=64 channels=256 max_absolute_error=0\n', mismatch=True, detail='sensitivity mutant'))
+    assert 'expected a pixel mismatch' in text
+
+    def compiler_failed():
+        raise RuntimeError('dxc failed')
+
+    text = _labelled('pixel half failed:\n', lambda: call_pixel(compiler_failed))
+    assert 'RuntimeError: dxc failed' in text
+    text = _labelled('pixel half failed:\n', lambda: call_pixel(
+        lambda: require_pixel(_Result(1, stderr=pixel_out), pixel_out)))
+    assert text.count('pixel half failed:') == 1 and 'RuntimeError' not in text
+
+    def fake_positive(*args, **kwargs):
+        name = args[4]
+        assert name == 'mip0_red', name
+        stderr = 'word=0 expected=11111111 actual=22222222\nCompute readback differs from CPU reference\n'
+        print(f'{name}:\n{stderr}', end='')
+        return _Result(1, stdout=f'compared_words={WORDS} mismatches=1\n', stderr=stderr)
+
+    out, err = io.StringIO(), io.StringIO()
+    with _swap_globals(run_case=fake_positive), redirect_stdout(out), redirect_stderr(err):
+        text = _labelled('compute positive mip0_red failed:\n',
+                         lambda: dispatch(Path('.'), 'dxc', 'renderer', 'warp'))
+    assert text.startswith('compute positive mip0_red failed:') and 'pixel half' not in text
+    assert COMPUTE_HALF_NOTE not in out.getvalue()
+    assert err.getvalue().startswith('compute positive mip0_red failed:')
+
+    recorded = []
+    original_mutant = require_compute_mutant
+
+    def fake_run(*args, **kwargs):
+        if args[4] == 'ignored_max_lod':
+            print('ignored_max_lod:\n' + mutant_stderr, end='')
+        return _Result(0, stdout=clean)
+
+    def fake_mutant(name, result, mismatch_line, count_line, *, echo=False):
+        recorded.append((name, mismatch_line, count_line))
+        failing = _Result(1, stdout=count_line + '\n',
+                          stderr=mismatch_line + '\nCompute readback differs from CPU reference\n')
+        return original_mutant(name, failing, mismatch_line, count_line, echo=False)
+
+    def fake_ps(*args, **kwargs):
+        require_pixel(_Result(1, stderr=pixel_out), pixel_out, echo=True)
+
+    out, err = io.StringIO(), io.StringIO()
+    with _swap_globals(run_case=fake_run, require_compute_mutant=fake_mutant, dispatch_ps=fake_ps), \
+            redirect_stdout(out), redirect_stderr(err):
+        text = _labelled('pixel half failed:\n', lambda: dispatch(Path('.'), 'dxc', 'renderer', 'warp'))
+    assert [name for name, _line, _count in recorded] == [
+        'dropped_gather', 'wrong_component', 'forced_mip_zero', 'wrong_first_mip',
+        'wrong_tap_order', 'ignored_max_lod']
+    assert recorded[-1][1] == IGNORED_MAX_LOD_MISMATCH
+    stdout, stderr = out.getvalue(), err.getvalue()
+    assert stdout.rstrip().endswith(COMPUTE_HALF_NOTE)
+    assert IGNORED_MAX_LOD_MISMATCH in stdout
+    assert text.startswith('pixel half failed:') and 'HRESULT 0x80070057' in text
+    assert stderr.startswith('pixel half failed:') and 'Compute readback differs from CPU reference' not in stderr
+    combined = stdout + stderr
+    assert combined.index(IGNORED_MAX_LOD_MISMATCH) < combined.index(COMPUTE_HALF_NOTE) < combined.index('pixel half failed:')
+    assert run_case.__name__ == 'run_case'
+    assert dispatch_ps.__name__ == 'dispatch_ps'
+    assert require_compute_mutant.__name__ == 'require_compute_mutant'
 
 
 if __name__ == '__main__':
@@ -426,6 +636,7 @@ if __name__ == '__main__':
     mode.add_argument('--llvm-mc')
     mode.add_argument('--dispatch', nargs='+', metavar='ARG')
     args = parser.parse_args()
+    check_failure_labels()
     if args.dispatch:
         if len(args.dispatch) not in (3, 4):
             parser.error('--dispatch expects DXC RENDERER ADAPTER [FXC]')

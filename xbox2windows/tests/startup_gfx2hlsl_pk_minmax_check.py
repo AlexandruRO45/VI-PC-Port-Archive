@@ -61,8 +61,7 @@ def controls():
         refuses(f'{mnemonic} v3, v0, s20', 'numeric use of s20 holding root', sym={20: ('root',)})
         refuses(f'{mnemonic} v3, v0, s20', 'is a lane mask', masks=(20,))
 
-    for op, tail in (('add', ''), ('mul', ''), ('fma', ', v2')):
-        refuses(f'v_pk_{op}_f16 v3, v0, 0x4000{tail}', 'is not a single VGPR')
+    # v_pk_add/mul/fma_f16 accept the same 32-bit hex literal sources as min/max (startup_gfx2hlsl_f16_alu_check).
 
 
 def refuses(asm, reason, **kwargs):

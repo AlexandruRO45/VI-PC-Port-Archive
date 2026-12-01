@@ -230,7 +230,9 @@ pub(super) fn translate(
     }
     let mut h = em.resource_decls()?;
     if wave_control {
-        h.push_str(&super::page_waves::declarations([128, 1, 1], false));
+        let lds = super::groupshared_bytes(&h)
+            .map(|n| n + 8 + if em.group_votes { 4 } else { 0 } + if swizzles { 512 } else { 0 });
+        h.push_str(&super::page_waves::declarations([128, 1, 1], false, lds));
     }
     if em.group_votes {
         h.push_str(super::group_loops::GROUP_ANY);
@@ -251,7 +253,7 @@ pub(super) fn translate(
     );
     h.push_str("MeshLane evaluate(uint lane, uint group) {\n");
     if wave_control {
-        h.push_str("    uint tb_wave_tid = lane;\n");
+        h.push_str("    uint tb_wave_tid = lane;\n    tb_page_init(tb_wave_tid);\n");
     }
     if swizzles {
         h.push_str("    uint tb_lane = lane;\n");
@@ -309,6 +311,8 @@ groupshared uint2 counts;
         r#"
     SetMeshOutputCounts(sizes.x, sizes.y);
     if (lane < sizes.y) {
+        // Output counts are group-wide, while evaluate can use wave-local counts.
+        first.dropPrimitive = first.dropPrimitive || any(first.indices >= sizes.x);
         triangles[lane] = first.dropPrimitive ? uint3(0,0,0) : first.indices;
         //PRIMITIVE
     }
@@ -724,7 +728,7 @@ pub(super) fn loops(body: &[Insn]) -> Vec<(usize, usize)> {
 }
 
 /// Loops that sample with a sampler picked per lane among sampler-heap entries:
-/// four first-lane reads of the descriptor words, two 64-bit comparisons joined into EXEC,
+/// after any moves to the null register, which do nothing: four first-lane reads of the descriptor words, two 64-bit comparisons joined into EXEC,
 /// the sample, and a loop over the lanes left. Returns the reads and the sample.
 fn sampler_waterfalls(body: &[Insn], base: u8) -> Vec<([usize; 4], usize)> {
     use Opnd::{ExecLo, Sgpr as S, Vgpr as V};
@@ -740,6 +744,13 @@ fn sampler_waterfalls(body: &[Insn], base: u8) -> Vec<([usize; 4], usize)> {
     loops(body)
         .into_iter()
         .filter_map(|(head, back)| {
+            // Moves to the null register do nothing.
+            let head = head
+                + body
+                    .get(head..back)?
+                    .iter()
+                    .take_while(|op| op.mnemonic == "s_mov_b32" && op.dst == [Opnd::Null])
+                    .count();
             let code = body.get(head..back)?;
             let kind = |op: &Insn, name: &str| op.mnemonic == name && op.aux.sdwa.is_none();
             let (S(k), V(n)) = (*code.first()?.dst.first()?, *code[0].src.first()?) else { return None };

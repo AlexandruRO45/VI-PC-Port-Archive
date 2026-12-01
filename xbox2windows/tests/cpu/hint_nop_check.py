@@ -18,13 +18,16 @@ What is checked, all on exact byte patterns:
 The memory-form cases include a ModRM whose address would fault if evaluated (a non-canonical pointer in
 RAX) and a RIP-relative displacement: identical lifted bodies mean neither can be touched.
 """
+import os
 import re
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
-from iced_x86 import Decoder
+from iced_x86 import Decoder, Mnemonic
 from ffx_version_query import lower
+
+MNEMONIC_NAMES = {value: name for name, value in vars(Mnemonic).items() if isinstance(value, int)}
 
 # Exact accepted encodings. ModRM 00 = [rax]; 08 = [rax+8]; C0 = register form; 1F 40 00 = [rax+0] dword.
 ACCEPTED = {
@@ -65,6 +68,26 @@ def body(hex_bytes: str) -> str:
     return LABEL.sub("block_#", lower(list(Decoder(64, bytes.fromhex(hex_bytes + "c3"))), [], {}, {}, {}))
 
 
+def record_accepted() -> None:
+    """Write the mnemonics iced decodes for the accepted encodings, one per line."""
+    destination = os.environ.get("FORM_COVERAGE_RECORD")
+    if not destination:
+        return
+    mnemonics = set()
+    for encoding in ACCEPTED:
+        data = bytes.fromhex(encoding)
+        instruction = Decoder(64, data).decode()
+        assert instruction.len == len(data), encoding
+        mnemonic = MNEMONIC_NAMES[instruction.mnemonic].lower()
+        # CET is outside the Zen 2 reference groups; keep the record limited
+        # to forms that reference can actually match.
+        if mnemonic not in ("endbr32", "endbr64"):
+            mnemonics.add(mnemonic)
+    path = Path(destination)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(f"{mnemonic}\n" for mnemonic in sorted(mnemonics)), encoding="utf-8")
+
+
 def main() -> int:
     failures = []
 
@@ -94,6 +117,7 @@ def main() -> int:
     if failures:
         print(f"FAIL: {len(failures)} case(s)")
         return 1
+    record_accepted()
     print(f"PASS: {len(ACCEPTED)} accepted forms lowered to a no-op, {len(REFUSED)} neighbours still refused")
     return 0
 

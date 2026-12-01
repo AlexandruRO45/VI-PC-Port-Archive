@@ -13,3 +13,12 @@ if(TARGET compile_dxil AND EXISTS "${DXC_BIN_DIR}/dxcompiler.dll" AND EXISTS "${
         set_tests_properties(native_sampler_heap_${adapter} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 180)
     endforeach()
 endif()
+
+# The runtime manifest of such a program (#3076 stage 2a): the heap binding becomes one `smpidx <bytes>` line. CPU only.
+if(TARGET x2w_shader_compiler)
+    add_executable(native_compute_manifest_check tests/native_compute_manifest_check.cpp)
+    target_include_directories(native_compute_manifest_check PRIVATE src)
+    target_link_libraries(native_compute_manifest_check PRIVATE x2w_shader_compiler)
+    set_property(TARGET native_compute_manifest_check PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+    add_test(NAME native_compute_manifest_sampler_heap COMMAND native_compute_manifest_check)
+endif()

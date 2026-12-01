@@ -78,7 +78,7 @@ DRAW.update({'v_cvt_f32_ubyte%d' % n: BYTES for n in range(4)})
 MUTATIONS = {
     'v_cvt_f32_u32': (r'U\(float\((v\d+)\)\)', r'U(float(int(\1)))', lambda a: f32(float(signed(a)))),
     'v_cvt_f32_i32': (r'U\(float\(int\((v\d+)\)\)\)', r'U(float(\1))', lambda a: f32(float(a))),
-    'v_cvt_u32_f32': (r'uint\(max\(F\((v\d+)\), 0\.0\)\)', r'uint(round(max(F(\1), 0.0)))',
+    'v_cvt_u32_f32': (r'uint\(max\(F\((v\d+)\), 0\.0f\)\)', r'uint(round(max(F(\1), 0.0f)))',
                       lambda a: 0 if value(a) != value(a) or value(a) <= 0 else round(value(a))),
     'v_cvt_f32_ubyte0': (r'& 255\)\)', r'& 127))', lambda a: f32(float(a & 127))),
     'v_cvt_f32_ubyte1': (r'>> 8\)', r'>> 16)', lambda a: f32(float(a >> 16 & 255))),

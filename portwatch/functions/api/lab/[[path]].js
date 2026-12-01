@@ -16,12 +16,15 @@
 //   LAB_ADMIN_TOKEN                          another long random string, shared with the bot and the GitHub Action
 //   optional: FLUXER_API (default https://fluxer.com/api/v1), FLUXER_AUTHORIZE_URL, LAB_INVITE_URL,
 //             LAB_WEBHOOK_NOMINATIONS, LAB_WEBHOOK_TESTING, LAB_WEBHOOK_STAFF (webhook URLs for those channels)
-import { checkReport, reportPoints, levelFor, nextLevelGap, evidenceSizeOk, LEVELS, POINTS, SETTINGS_RULE, LADDER, PICTURE_STEPS, FEATURES } from '../../../assets/js/lab-engine.js';
-import { findGpu, findCpu } from '../../../assets/js/lab-hardware.js';
+import { checkReport, reportPoints, evidencePoints, testerPoints, modeTesters, levelFor, nextLevelGap, evidenceSizeOk, LEVELS, POINTS, SETTINGS_RULE, LADDER, PICTURE_STEPS, FEATURES } from '../../../assets/js/lab-engine.js';
+import { findGpu, findCpu, frameStats, framePrints, LOG_RULE } from '../../../assets/js/lab-hardware.js';
 
 const DAY = 864e5;
 const ENDORSEMENTS_NEEDED = 5; // Trusted Testers count 1, Veterans and Lab Leads 2
-const LIMITS = { report: [20, DAY], nominate: [3, DAY], endorse: [30, DAY], rig: [10, DAY], flag: [10, DAY] };
+// report: saved reports in 24 hours, counted from the reports table in submitReport (a resend that replaces a
+// report doesn't add one). reportTry: every press of Send, a looser cap against hammering. Until 2026-11-30 the
+// 20 counted every attempt, and tester kc01 was stopped after 4 saved reports.
+const LIMITS = { report: [20, DAY], reportTry: [60, DAY], nominate: [3, DAY], endorse: [30, DAY], rig: [10, DAY], flag: [10, DAY] };
 
 // ---------- small helpers ----------
 
@@ -92,13 +95,37 @@ const isAdmin = (req, env) => Boolean(env.LAB_ADMIN_TOKEN) && sameText(req.heade
 
 // ---------- users, stats and roles ----------
 
+// Levels no longer need reliability (2026-12-01, see LEVELS in lab-engine.js); this divisor is kept for the
+// dashboard's Lab tab (admin/stats), which shows reliability next to it. From 2026-11-30 to then:
+// Levels judged reliability against the typical active tester (owner's call, 2026-11-30). The scoring run's
+// reliability is about 1 ÷ a tester's mean squared distance from everyone else, and real reports spread more than
+// the model assumes (fidelity is a judgement call; fps depends on more than the card), so the typical regular sat
+// at 0.42: 62% of testers with 3+ reports failed Trusted Tester's 0.6 and lost the role on the next hourly run.
+// For levels, reliability is divided by the median of non-untrusted testers with 3+ reports in the last 30 days,
+// so 1.0 is a typical tester and 0.6 means clearly less accurate than most. The scores keep the raw value.
+// Flagged reports count towards the 3: the scoring run flags the reports that don't hold up, so leaving them out
+// dropped the least accurate testers from the group and lifted the median to 0.74 (first version, cc53986).
+// The divisor stays between 0.2 and 1 (never stricter than the raw scale), and is 1 until 10 testers qualify.
+const REL_REF_TTL = 10 * 60e3;
+let relRef = { at: 0, value: 1 };
+async function reliabilityReference(env) {
+  if (Date.now() - relRef.at < REL_REF_TTL) return relRef.value;
+  const rows = await env.LAB_DB.prepare(`SELECT u.reliability AS r FROM users u
+      JOIN (SELECT user_id FROM reports WHERE at > ? GROUP BY user_id HAVING COUNT(*) >= 3) a ON a.user_id = u.id
+    WHERE u.untrusted = 0 ORDER BY u.reliability`).bind(Date.now() - 30 * DAY).all();
+  const rs = (rows.results || []).map((x) => Number(x.r)).filter(Number.isFinite);
+  const median = rs.length >= 10 ? rs[Math.floor(rs.length / 2)] : 1;
+  relRef = { at: Date.now(), value: Math.min(1, Math.max(0.2, median)) };
+  return relRef.value;
+}
+
 async function statsFor(env, user) {
   const r = await env.LAB_DB.prepare(`SELECT COUNT(*) AS reports, COUNT(DISTINCT build_id) AS builds, SUM(CASE WHEN evidence >= 1 THEN 1 ELSE 0 END) AS evidence
     FROM reports WHERE user_id = ? AND flagged = 0`).bind(user.id).first();
   const rigs = await env.LAB_DB.prepare('SELECT COUNT(*) AS n FROM rigs WHERE user_id = ?').bind(user.id).first();
   return {
     specs: (rigs?.n || 0) > 0, builds: r?.builds || 0, reports: r?.reports || 0, evidence: r?.evidence || 0,
-    days: user.joined_at ? (Date.now() - user.joined_at) / DAY : 0, reliability: user.reliability ?? 1, points: user.points || 0,
+    days: user.joined_at ? (Date.now() - user.joined_at) / DAY : 0, points: user.points || 0,
   };
 }
 
@@ -107,6 +134,8 @@ async function relevel(env, userId, ctx) {
   const user = await env.LAB_DB.prepare('SELECT * FROM users WHERE id = ?').bind(userId).first();
   if (!user) return null;
   const stats = await statsFor(env, user);
+  // Levels come from the stats alone since reliability left them (2026-12-01). Before, reliability couldn't take
+  // a level away (owner, same day) but had to be met to go up.
   const earned = levelFor(stats).level;
   // Floors that the stats can't take away: staff are Trusted Testers at least, and a level staff granted by
   // hand (!grant, or the 2026-11-30 restore for testers who had Trusted before it needed evidence) stays.
@@ -234,7 +263,7 @@ async function me(req, env) {
   const user = await currentUser(req, env);
   if (!user) return json({ signedIn: false });
   const rigs = await env.LAB_DB.prepare('SELECT id, label, gpu, gpu_vram, cpu, ram, os FROM rigs WHERE user_id = ? ORDER BY id').bind(user.id).all();
-  const reports = await env.LAB_DB.prepare(`SELECT r.id, r.build_id, b.name AS build_name, r.at, r.evidence, r.points, r.bonus, r.flagged FROM reports r JOIN builds b ON b.id = r.build_id
+  const reports = await env.LAB_DB.prepare(`SELECT r.id, r.build_id, b.name AS build_name, r.at, r.evidence, r.points, r.bonus FROM reports r JOIN builds b ON b.id = r.build_id
     WHERE r.user_id = ? ORDER BY r.at DESC LIMIT 50`).bind(user.id).all();
   const stats = await statsFor(env, user);
   // What they've endorsed and flagged, so the builds list shows "Take back" and "Flagged" on those.
@@ -248,7 +277,7 @@ async function me(req, env) {
     banned: await banReason(env, user.id), // null, or the reason ('' if none): the page says they can't send
     endorsed: (endorsed.results || []).map((r) => r.build_id), flagged: (flagged.results || []).map((r) => r.build_id),
     user: { id: user.id, name: user.name, points: user.points, level: LEVELS[user.level], joinedAt: user.joined_at },
-    next: nextLevelGap(stats, user.level), stats: { ...stats, reliability: undefined },
+    next: nextLevelGap(stats, user.level), stats,
     rigs: rigs.results || [], reports: reports.results || [], rule: SETTINGS_RULE,
   });
 }
@@ -284,9 +313,22 @@ async function saveRig(req, env, user, ctx) {
   return json({ ok: true, level: (await relevel(env, user.id, ctx))?.level });
 }
 
+// Where testers get a build that has no public repository (2026-11-30: Whiplash's builds are torrents in
+// the team's own Fluxer server). Free text set by the admin "build" action; the column is added on first use.
+let sourceReady = null;
+function ensureSource(env) {
+  sourceReady ||= env.LAB_DB.prepare('ALTER TABLE builds ADD COLUMN source TEXT').run()
+    .catch((e) => { if (!/duplicate column/i.test(String(e?.message || e))) { sourceReady = null; throw e; } });
+  return sourceReady;
+}
+
+// endorse_points is what opens a build (endorse()): Veterans and up count 2, untrusted testers nothing. The Lab
+// page fills one square per point; endorsements is the plain head count.
 async function builds(req, env) {
-  const rows = await env.LAB_DB.prepare(`SELECT b.id, b.name, b.repo, b.effort_id, b.status, b.created_at, b.testing_at,
+  await ensureSource(env);
+  const rows = await env.LAB_DB.prepare(`SELECT b.id, b.name, b.repo, b.source, b.effort_id, b.status, b.created_at, b.testing_at,
       (SELECT COUNT(*) FROM endorsements e WHERE e.build_id = b.id) AS endorsements,
+      (SELECT COALESCE(SUM(CASE WHEN u.level >= 3 THEN 2 ELSE 1 END), 0) FROM endorsements e JOIN users u ON u.id = e.user_id WHERE e.build_id = b.id AND u.untrusted = 0) AS endorse_points,
       (SELECT COUNT(DISTINCT r.user_id) FROM reports r WHERE r.build_id = b.id) AS testers
     FROM builds b WHERE b.status IN ('nominated', 'testing', 'held') ORDER BY b.status = 'testing' DESC, b.created_at DESC LIMIT 200`).all();
   return json({ builds: rows.results || [], endorsementsNeeded: ENDORSEMENTS_NEEDED }, 200, { 'Cache-Control': 'public, max-age=60' });
@@ -308,11 +350,47 @@ async function checkScreenshot(env, link, user, build, key) {
   const img = (msg.body?.attachments || []).find((a) => /^image\//.test(a.content_type || '') || /\.(png|jpe?g|webp)$/i.test(a.filename || ''));
   if (!img) return { ok: false, why: 'That message has no screenshot attached.' };
   const size = img.width && img.height ? `${img.width}x${img.height}` : null;
-  if (img.width && img.height && !evidenceSizeOk(img.width, img.height)) return { ok: false, size, why: `The screenshot is ${img.width}×${img.height}, so the game wasn't outputting 4K (that's usually your screen's size). On a 1440p or 1080p screen, turn on DSR (NVIDIA) or VSR (AMD) and play at 3840×2160: see "No 4K screen?" at the top of the report form.` };
+  if (img.width && img.height && !evidenceSizeOk(img.width, img.height)) return { ok: false, size, why: `The screenshot is ${img.width}×${img.height}, so the game wasn't outputting 4K (that's usually your screen's size). On a 1440p or 1080p screen, turn on DSR (NVIDIA) or VSR (AMD), set Windows itself to 3840×2160 (Settings → System → Display), and take the screenshot with Win+PrtScn: see "No 4K screen?" at the top of the report form.` };
   const at = Date.parse(msg.body?.timestamp || '') || 0;
   if (build.testing_at && at && at < build.testing_at - DAY) return { ok: false, size, why: 'That screenshot is older than this build\'s testing round.' };
   return { ok: true, size, messageId };
 }
+
+// Frame-time logs are checked here, from their frames (owner's call, 2026-12-01, after a tester pointed out that
+// the Lab paid for matching the public stats). The page sends each frame's time; this works the average, 1% low,
+// length and generated-frame share out again (frameStats) and keeps fingerprints of the frames (framePrints, table
+// log_prints), so one recording backs one report: not a second build, PC or RT mode, and not another account's.
+// Until then the page sent its own summary and this took it on trust. Returns { log, times } for a log that
+// counts, or { log: null, why } for one that doesn't (the report is still saved, with its typed numbers).
+function readLog(raw, build) {
+  if (!raw || typeof raw !== 'object') return { log: null };
+  if (!Array.isArray(raw.times)) return { log: null, why: 'this page is from before logs were checked on our server, so the frames weren\'t sent. Reload the page (Ctrl+F5) and send the report again with the log.' };
+  const kindsIn = typeof raw.kinds === 'string' ? raw.kinds : '';
+  const times = [];
+  let kinds = '';
+  for (let i = 0; i < raw.times.length && times.length < LOG_RULE.maxFrames; i++) {
+    const v = Number(raw.times[i]);
+    if (Number.isFinite(v) && v > 0 && v < 5000) { times.push(Math.round(v * 100) / 100); kinds += /^[ag]$/.test(kindsIn[i] || '') ? kindsIn[i] : '?'; }
+  }
+  const st = frameStats(times, kinds);
+  if (!st || st.frames < LOG_RULE.minFrames || st.seconds < LOG_RULE.minSeconds) {
+    return { log: null, why: `it has ${(st?.frames || 0).toLocaleString('en')} frames over ${st?.seconds || 0} seconds, and a log needs ${LOG_RULE.minFrames} frames and ${LOG_RULE.minSeconds} seconds of play.` };
+  }
+  const app = String(raw.app || '').slice(0, 80);
+  if (build.exe_name && !app.toLowerCase().includes(String(build.exe_name).toLowerCase())) {
+    return { log: null, why: `it was recorded from "${app || 'an unnamed program'}", not from this build's game process (${build.exe_name}).` };
+  }
+  return { log: { ...st, app, checked: true }, times };
+}
+let printsReady = null;
+function ensureLogPrints(env) {
+  printsReady ||= env.LAB_DB.prepare('CREATE TABLE IF NOT EXISTS log_prints (print TEXT PRIMARY KEY, report_key TEXT NOT NULL, at INTEGER NOT NULL)').run()
+    .then(() => env.LAB_DB.prepare('CREATE INDEX IF NOT EXISTS log_prints_report ON log_prints (report_key)').run())
+    .catch((e) => { printsReady = null; throw e; });
+  return printsReady;
+}
+// A report's key in log_prints: one per tester, build, PC and RT mode, like the reports table's own.
+const logKey = (userId, buildId, rigId, rt) => `${userId}|${buildId}|${rigId}|${rt}`;
 
 async function submitReport(req, env, user, ctx) {
   const b = await req.json().catch(() => null);
@@ -321,42 +399,80 @@ async function submitReport(req, env, user, ctx) {
   if (!build) return fail(400, 'That build is not open for testing.');
   const rig = await env.LAB_DB.prepare('SELECT * FROM rigs WHERE id = ? AND user_id = ?').bind(Number(b.rig), user.id).first();
   if (!rig) return fail(400, 'Pick one of your PCs, or add your specs first.');
-  if (await limited(env, 'report', user.id)) return fail(429, 'That\'s 20 reports today. Come back tomorrow.');
+  if (await limited(env, 'reportTry', user.id)) return fail(429, `That's ${LIMITS.reportTry[0]} tries at sending a report in a day. Wait a while and try again.`);
   const n = (v) => (v === '' || v == null ? null : Number(v));
+  const sentLog = readLog(b.log, build);
   const report = {
     user: user.id, build: build.id, at: Date.now(), buildCreatedAt: build.created_at, exeName: build.exe_name,
-    rig: { gpu: rig.gpu, gpuVram: rig.gpu_vram, cpu: rig.cpu, ram: rig.ram },
+    // `os` since 2026-12-01, for the Windows / Linux labels (labSystems in lab-engine.js).
+    rig: { gpu: rig.gpu, gpuVram: rig.gpu_vram, cpu: rig.cpu, ram: rig.ram, os: rig.os || null },
     native1440: b.native1440 === true, upscaler: b.upscaler || 'none', frameGen: b.frameGen || 'none', rt: b.rt === 'on' || b.rt === 'off' ? b.rt : null,
     reached: String(b.reached || ''), minutes: n(b.minutes), crashes: n(b.crashes),
     fps: { avg: n(b.fps?.avg), low: n(b.fps?.low), max: n(b.fps?.max) },
     vramUsed: n(b.vramUsed), vramOut: b.vramOut === true, ramUsed: n(b.ramUsed), ramOut: b.ramOut === true,
     picture: n(b.picture), features: Object.fromEntries(Object.entries(b.features || {}).filter(([, v]) => [0, 0.5, 1].includes(v)).slice(0, 20)),
     version: String(b.version || '').slice(0, 60), note: String(b.note || '').slice(0, 500),
-    log: b.log && typeof b.log === 'object' ? { avg: n(b.log.avg), low1: n(b.log.low1), frames: n(b.log.frames), seconds: n(b.log.seconds), cov: n(b.log.cov), generated: n(b.log.generated), app: String(b.log.app || '').slice(0, 80) } : null,
+    log: sentLog.log,
   };
-  const check = checkReport(report);
+  let check = checkReport(report);
   if (!check.ok) return fail(400, 'This report can\'t be accepted.', { issues: check.issues });
-  // Evidence: a frame-time log (read in the browser) and/or a screenshot in #evidence the API checks itself.
-  let evidence = 0, shot = null, warnings = check.issues.filter((i) => !i.hard).map((i) => i.t);
-  if (report.log && report.log.frames >= 300 && report.log.seconds >= 60) evidence = 2;
+  // A recording that already backs another report (anyone's) doesn't count again: the report keeps its typed numbers.
+  await ensureLogPrints(env);
+  const key = logKey(user.id, build.id, rig.id, report.rt);
+  let prints = [], logWhy = sentLog.why || null;
+  if (report.log) {
+    prints = await framePrints(sentLog.times);
+    const other = prints.length && await env.LAB_DB.prepare(`SELECT report_key FROM log_prints WHERE print IN (${prints.map(() => '?').join(',')}) AND report_key != ? LIMIT 1`).bind(...prints, key).first();
+    if (other) logWhy = 'that recording, or part of it, already backs another report. One log backs one report: record a new one for this build, PC and RT mode.';
+    else if (!prints.length) logWhy = 'its frame times barely change, so it can\'t be told apart from a made-up log.';
+    if (logWhy) { report.log = null; prints = []; check = checkReport(report); }
+  }
+  if (logWhy) report.logRefused = logWhy;
+  // The daily limit counts saved reports: the tester's reports sent in the last 24 hours, leaving out the one this
+  // send would replace (same build, PC and RT mode), so correcting a report never uses up another.
+  const [maxReports, reportWindow] = LIMITS.report;
+  const recent = await env.LAB_DB.prepare('SELECT COUNT(*) AS n FROM reports WHERE user_id = ? AND at > ? AND NOT (build_id = ? AND rig_id = ? AND rt = ?)')
+    .bind(user.id, Date.now() - reportWindow, build.id, rig.id, report.rt).first();
+  if ((recent?.n || 0) >= maxReports) return fail(429, `That's ${maxReports} reports in the last 24 hours. Come back tomorrow; you can still correct one you've sent.`);
+  // Evidence: a frame-time log checked above and/or a screenshot in #evidence the API checks itself.
+  let evidence = report.log ? 2 : 0, shot = null;
+  const warnings = check.issues.filter((i) => !i.hard).map((i) => i.t);
+  if (logWhy) warnings.push(`Frame-time log not counted: ${logWhy}`);
   if (b.screenshot) {
     shot = await checkScreenshot(env, b.screenshot, user, build, `${user.id}|${build.id}|${report.rt}`);
     if (shot.ok) evidence = Math.max(evidence, 1); else warnings.push(`Screenshot not counted: ${shot.why}`);
     // Kept with the report so staff can see why screenshots fail (testers said they "struggle to register").
     report.shot = { ok: shot.ok, why: shot.ok ? null : shot.why, size: shot.size || null };
   }
-  const before = await env.LAB_DB.prepare('SELECT COUNT(*) AS n FROM reports WHERE build_id = ?').bind(build.id).first();
-  const pioneer = (before?.n || 0) < 10;
-  const points = reportPoints({ evidence, pioneer });
-  const old = await env.LAB_DB.prepare('SELECT id, points, bonus, at FROM reports WHERE user_id = ? AND build_id = ? AND rig_id = ? AND rt = ?').bind(user.id, build.id, rig.id, report.rt).first();
+  // A plain report's points fall as the build's testers in this RT mode rise (testerPoints: 20 while it needs
+  // testers, 5 at 100, never under 2), counted as the site counts them (community.json, from the last scoring
+  // run), so the points shown on the build's card are what testers get. If that can't be read, the testers in
+  // this mode on record. A report that replaces one keeps the plain points the first one earned: correcting a
+  // report after the build got busy mustn't cost points, and re-sending never earned more.
+  const old = await env.LAB_DB.prepare('SELECT id, points, bonus, at, evidence, flagged FROM reports WHERE user_id = ? AND build_id = ? AND rig_id = ? AND rt = ?').bind(user.id, build.id, rig.id, report.rt).first();
+  let base;
+  // A report flagged before 2026-12-01 may still have its points zeroed until the next scoring run gives them back: those take the curve.
+  if (old && old.points > 0) base = Math.max(POINTS.floor, old.points - evidencePoints(old.evidence));
+  else {
+    const community = await env.ASSETS.fetch(new Request(new URL('/data/community.json', req.url))).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+    let testers;
+    if (community?.builds) testers = modeTesters(community.builds[build.id], report.rt);
+    else testers = (await env.LAB_DB.prepare('SELECT COUNT(DISTINCT user_id) AS n FROM reports WHERE build_id = ? AND rt = ?').bind(build.id, report.rt).first())?.n || 0;
+    base = testerPoints(testers);
+  }
+  const points = reportPoints({ evidence, base });
   const stmts = [
     env.LAB_DB.prepare(`INSERT INTO reports (user_id, build_id, rig_id, rt, version, at, data, evidence, points) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(user_id, build_id, rig_id, rt) DO UPDATE SET version = excluded.version, at = excluded.at, data = excluded.data, evidence = excluded.evidence, points = excluded.points, bonus = 0, flagged = 0`)
       .bind(user.id, build.id, rig.id, report.rt, report.version, report.at, JSON.stringify(report), evidence, points),
-    // A replaced report gives back its old points first, so resubmitting doesn't farm points.
-    env.LAB_DB.prepare('UPDATE users SET points = points - ? + ?, updated_at = ? WHERE id = ?').bind(old ? old.points + old.bonus : 0, points, Date.now(), user.id),
+    // A replaced report gives back its old points first, so resubmitting doesn't farm points (a flagged one's are
+    // already off the total until the next scoring run gives them back). The new one starts unflagged.
+    env.LAB_DB.prepare('UPDATE users SET points = points - ? + ?, updated_at = ? WHERE id = ?').bind(old && !old.flagged ? old.points + old.bonus : 0, points, Date.now(), user.id),
   ];
   if (shot?.ok) stmts.push(env.LAB_DB.prepare('INSERT OR REPLACE INTO evidence_used (message_id, report_key) VALUES (?, ?)').bind(shot.messageId, `${user.id}|${build.id}|${report.rt}`));
+  // The report's fingerprints are replaced: a resend without the log frees the recording again.
+  stmts.push(env.LAB_DB.prepare('DELETE FROM log_prints WHERE report_key = ?').bind(key));
+  for (const p of prints) stmts.push(env.LAB_DB.prepare('INSERT OR IGNORE INTO log_prints (print, report_key, at) VALUES (?, ?, ?)').bind(p, key, report.at));
   await env.LAB_DB.batch(stmts);
   const lv = await relevel(env, user.id, ctx);
   return json({ ok: true, points, evidence, warnings, level: LEVELS[lv?.level ?? 0], replaced: Boolean(old) });
@@ -394,7 +510,11 @@ async function nominate(req, env, user, ctx) {
   try { tracker = await env.ASSETS.fetch(new Request(new URL('/data/tracker.json', req.url))).then((r) => r.json()); } catch { /* checked again by the owner */ }
   const lower = repo.toLowerCase();
   const effort = tracker?.efforts?.find((e) => typeof e.repo === 'string' && e.repo.toLowerCase() === lower && !e.nuked);
-  const banned = tracker && ((tracker.ignored || []).some((i) => String(i.repo).toLowerCase() === lower)
+  // The scout's automatic "off-topic" skip only means the README never names the game or the console, which
+  // some real builds avoid on purpose (VIctory-xmem, VKtory, 2026-12-01), so it doesn't block a nomination.
+  // Copies, thin repositories and everything ruled out by hand still do.
+  const autoOffTopic = (i) => i.auto && /^off-topic/i.test(String(i.reason || ''));
+  const banned = tracker && ((tracker.ignored || []).some((i) => String(i.repo).toLowerCase() === lower && !autoOffTopic(i))
     || (tracker.flagged || []).some((g) => (g.members || []).some((m) => String(m).toLowerCase() === lower)));
   if (banned) return fail(400, 'PortWatch has already ruled this repository out (a copy, spam or a download lure).');
   const gh = await githubRepo(env, repo);
@@ -507,6 +627,26 @@ async function flagBuild(req, env, user, ctx) {
   return json({ ok: true, points: pts, held });
 }
 
+// Top testers by points, for the bot's leaderboard in #results (owner's ask, 2026-11-30). Admin only, so the
+// list of names stays inside the Fluxer server. Untrusted and banned testers are left out; ties go to more builds
+// tested, then to whoever came first.
+async function adminLeaderboard(req, env) {
+  const limit = Math.min(25, Math.max(1, Number(new URL(req.url).searchParams.get('limit')) || 15));
+  await ensureBans(env);
+  const rows = await env.LAB_DB.prepare(`SELECT u.id, u.name, u.points, u.level,
+      (SELECT COUNT(DISTINCT r.build_id) FROM reports r WHERE r.user_id = u.id AND r.flagged = 0) AS builds,
+      (SELECT COUNT(*) FROM reports r WHERE r.user_id = u.id AND r.flagged = 0) AS reports,
+      (SELECT COUNT(*) FROM reports r WHERE r.user_id = u.id AND r.flagged = 0 AND r.evidence > 0) AS evidence
+    FROM users u
+    WHERE u.untrusted = 0 AND u.points > 0 AND NOT EXISTS (SELECT 1 FROM bans b WHERE b.user_id = u.id)
+    ORDER BY u.points DESC, builds DESC, u.first_seen ASC LIMIT ?`).bind(limit).all();
+  const totals = await env.LAB_DB.prepare('SELECT COUNT(DISTINCT user_id) AS testers, COUNT(*) AS reports FROM reports WHERE flagged = 0').first();
+  return json({
+    testers: (rows.results || []).map((u) => ({ id: u.id, name: u.name, points: u.points, level: LEVELS[u.level]?.name || 'Visitor', builds: u.builds, reports: u.reports, evidence: u.evidence })),
+    totals: { testers: totals?.testers || 0, reports: totals?.reports || 0 },
+  });
+}
+
 async function publicUser(env, id) {
   const u = await env.LAB_DB.prepare('SELECT id, name, points, level FROM users WHERE id = ?').bind(id).first();
   if (!u) return fail(404, 'No Lab profile yet.');
@@ -553,6 +693,19 @@ function summariseMode(list) {
   const width = [1, 2, 5, 10, 20, 50].find((w) => Math.floor(top / w) + 1 <= 16) || 50;
   const bins = Array(Math.floor(top / width) + 1).fill(0);
   for (const r of fpsRows) bins[Math.floor(r.fps / width)] += 1;
+  // The same frame rates in groups that start at the slowest report instead of 0, as narrow as fits 16 bars,
+  // and end at 3 × the median: anything faster goes in the last bar, marked open (`openTop`, shown as "30+").
+  // 2026-12-01: VIctory-NVIDIA's RT-on chart had 139 of 143 reports in one 50-fps bar, stretched by a few
+  // reports at 50 to 500 fps. A new field, so a browser still running the old chart keeps reading `hist`.
+  const low = fpsRows.length ? Math.min(...fpsRows.map((r) => r.fps)) : 0;
+  const mid = quantile(fpsRows.map((r) => r.fps).sort((a, b) => a - b), 0.5) || 0;
+  const cap = Math.max(low, Math.min(top, 3 * mid));
+  const span = (w) => Math.floor(cap / w) - Math.floor(low / w) + 1;
+  const binWidth = [1, 2, 5, 10, 20, 50].find((w) => span(w) <= 16) || 50;
+  const first = Math.floor(low / binWidth);
+  const groups = Array(span(binWidth)).fill(0);
+  for (const r of fpsRows) groups[Math.min(groups.length - 1, Math.floor(r.fps / binWidth) - first)] += 1;
+  const openTop = top >= (first + groups.length) * binWidth;
   const played = list.filter((x) => finite(x.d.minutes) > 0);
   const hours = played.reduce((s, x) => s + finite(x.d.minutes) / 60, 0);
   const crashes = played.reduce((s, x) => s + (finite(x.d.crashes) || 0), 0);
@@ -578,6 +731,7 @@ function summariseMode(list) {
       ...spread(fpsRows.map((r) => r.fps)),
       low: spread(world.map((x) => lowOf(x.d))).median,
       hist: { width, counts: bins },
+      groups: { width: binWidth, start: first * binWidth, counts: groups, openTop },
       byCard: [...groupBy(fpsRows, (r) => r.x.d.rig?.gpu || null).entries()]
         .map(([card, rs]) => ({ card, n: rs.length, median: spread(rs.map((r) => r.fps)).median }))
         .sort((a, b) => b.n - a.n || b.median - a.median).slice(0, 12),
@@ -595,6 +749,18 @@ function summariseMode(list) {
   };
 }
 
+// Graphics cards with frame rates in both RT modes, most reports in the thinner mode first. The two modes are
+// mostly tested on different PCs (budget cards tend to leave RT off), so their own medians aren't like for like:
+// on 2026-12-01 Whiplash-NVIDIA's RT-off median was 8 fps to RT on's 15 because most RT-off testers had 8-10 GB
+// cards that ran out of video memory, while RTX 5070s and 5070 Tis ran both modes at the same speed.
+function sameCards(list) {
+  const byCard = (on) => groupBy(list.filter((x) => (x.rt === 'on') === on && inWorld(x)).map((x) => ({ card: x.d.rig?.gpu || null, fps: fpsOf(x.d) })).filter((r) => r.fps > 0), (r) => r.card);
+  const off = byCard(false), on = byCard(true);
+  const side = (rs) => ({ n: rs.length, median: spread(rs.map((r) => r.fps)).median });
+  return [...off.keys()].filter((c) => on.has(c)).map((card) => ({ card, off: side(off.get(card)), on: side(on.get(card)) }))
+    .sort((a, b) => Math.min(b.off.n, b.on.n) - Math.min(a.off.n, a.on.n) || b.off.n + b.on.n - (a.off.n + a.on.n)).slice(0, 8);
+}
+
 function summariseBuild(build, rows, at) {
   const list = rows.map((r) => {
     let d = {};
@@ -607,6 +773,7 @@ function summariseBuild(build, rows, at) {
     build: { id: build.id, name: build.name, status: build.status }, at, days: STATS_DAYS,
     totals: { testers: new Set(list.map((x) => x.user)).size, reports: list.length },
     modes: { off: summariseMode(list.filter((x) => x.rt !== 'on')), on: summariseMode(list.filter((x) => x.rt === 'on')) },
+    sameCards: sameCards(list),
     // The latest reports, without who sent them; times are rounded down to the hour.
     recent: list.slice(0, 15).map((x) => ({
       at: Math.floor(x.at / 36e5) * 36e5, gpu: x.d.rig?.gpu || null, cpu: x.d.rig?.cpu || null, rt: x.rt,
@@ -643,9 +810,12 @@ async function buildStats(req, env, ctx, id) {
   let result;
   if (!build) result = { body: JSON.stringify({ error: 'No stats for that build.', at }), at, status: 404 };
   else {
-    // Flagged reports, and reports from testers staff marked untrusted, are left out, as in the scores.
+    // The same reports the score uses: every report (none are flagged since 2026-12-01), but not those from testers
+    // staff marked untrusted (they count 0 there). Until 2026-12-01 flagged reports were left out, so this
+    // view showed far fewer testers and frame rates than the build's card (GTA6-Engine: 25 testers to 35, and
+    // 1 RT-off frame rate where 8 testers had reached the game world).
     const rows = await env.LAB_DB.prepare(`SELECT r.user_id, r.rt, r.at, r.evidence, r.version, r.data FROM reports r JOIN users u ON u.id = r.user_id
-      WHERE r.build_id = ? AND r.at >= ? AND r.flagged = 0 AND u.untrusted = 0 ORDER BY r.at DESC LIMIT 5000`).bind(id, at - STATS_DAYS * DAY).all();
+      WHERE r.build_id = ? AND r.at >= ? AND u.untrusted = 0 ORDER BY r.at DESC LIMIT 5000`).bind(id, at - STATS_DAYS * DAY).all();
     result = { body: JSON.stringify(summariseBuild(build, rows.results || [], at)), at, status: 200 };
   }
   if (statsMemo.size > 200) statsMemo.clear();
@@ -660,8 +830,14 @@ async function adminExport(req, env) {
   const url = new URL(req.url);
   const since = Date.now() - 30 * DAY;
   const after = Number(url.searchParams.get('after') || 0);
-  const page = await env.LAB_DB.prepare('SELECT id, user_id, build_id, at, data, evidence FROM reports WHERE at >= ? AND id > ? ORDER BY id LIMIT 2000').bind(since, after).all();
-  const reports = (page.results || []).map((r) => ({ ...JSON.parse(r.data), id: r.id, user: r.user_id, build: r.build_id, at: r.at, evidence: r.evidence }));
+  // Reports from before 2026-12-01 don't keep their PC's system (Windows / Linux) themselves; it comes from the
+  // PC they were sent from (null once that PC is deleted).
+  const page = await env.LAB_DB.prepare(`SELECT r.id, r.user_id, r.build_id, r.at, r.data, r.evidence, g.os AS rig_os
+    FROM reports r LEFT JOIN rigs g ON g.id = r.rig_id WHERE r.at >= ? AND r.id > ? ORDER BY r.id LIMIT 2000`).bind(since, after).all();
+  const reports = (page.results || []).map((r) => {
+    const d = JSON.parse(r.data);
+    return { ...d, rig: { ...(d.rig || {}), os: d.rig?.os ?? r.rig_os ?? null }, id: r.id, user: r.user_id, build: r.build_id, at: r.at, evidence: r.evidence };
+  });
   const out = { reports, next: reports.length === 2000 ? reports[reports.length - 1].id : null };
   if (!after) {
     const users = await env.LAB_DB.prepare('SELECT id, joined_at, reliability, untrusted, staff FROM users WHERE id IN (SELECT DISTINCT user_id FROM reports WHERE at >= ?)').bind(since).all();
@@ -678,6 +854,8 @@ const PROXY_OK = [
   ['GET', /^\/gateway\/bot$/], ['GET', /^\/channels\/\d+\/messages\/\d+$/], ['POST', /^\/channels\/\d+\/messages$/],
   ['DELETE', /^\/channels\/\d+\/messages\/\d+$/], ['PUT', /^\/channels\/\d+\/messages\/\d+\/reactions\/[^/]+\/@me$/],
   ['POST', /^\/users\/@me\/channels$/], ['GET', /^\/guilds\/\d+\/members\/\d+$/], ['PATCH', /^\/guilds\/\d+\/members\/\d+$/],
+  // The leaderboard in #results: find the channel and the bot's own last board, then edit or repost it.
+  ['GET', /^\/users\/@me$/], ['GET', /^\/guilds\/\d+\/channels$/], ['GET', /^\/channels\/\d+\/messages\?limit=\d+$/], ['PATCH', /^\/channels\/\d+\/messages\/\d+$/],
 ];
 async function adminFluxer(req, env) {
   const b = await req.json().catch(() => ({}));
@@ -708,19 +886,39 @@ async function adminEvidence(env) {
   return json({ messages, shotResults: refused.results || [] });
 }
 
-// Takes one chunk of the aggregation run's results (at most 40 testers, to stay inside D1's per-request query limit).
+// Reports are no longer flagged (owner, 2026-12-01: genuine testers mustn't lose their reports' points; a wild
+// report just counts for less in the score). Until then the scoring run flagged reports far from the rest and
+// took their points: zeroed them at first, then held them on the row. liftAllFlags gives every flagged report its
+// points back: the row's own, or, for a zeroed one, the plain-report points of that time (POINTS.report) plus
+// its evidence bonus. Inside the subquery the bare column names are the report's (SQLite looks inward first).
+const RESTORE = 'CASE WHEN points > 0 THEN points ELSE ? + CASE WHEN evidence >= 2 THEN ? WHEN evidence >= 1 THEN ? ELSE 0 END END';
+async function liftAllFlags(env) {
+  const n = (await env.LAB_DB.prepare('SELECT COUNT(*) AS n FROM reports WHERE flagged = 1').first())?.n || 0;
+  if (!n) return 0;
+  const binds = [POINTS.report, POINTS.log, POINTS.screenshot];
+  await env.LAB_DB.batch([
+    env.LAB_DB.prepare(`UPDATE users SET points = points + COALESCE((SELECT SUM((${RESTORE}) + bonus) FROM reports WHERE reports.user_id = users.id AND flagged = 1), 0), updated_at = ?
+      WHERE id IN (SELECT user_id FROM reports WHERE flagged = 1)`).bind(...binds, Date.now()),
+    env.LAB_DB.prepare(`UPDATE reports SET flagged = 0, points = ${RESTORE}, data = json_remove(data, '$.flagWhy') WHERE flagged = 1`).bind(...binds),
+  ]);
+  return n;
+}
+
+// Takes one chunk of the aggregation run's results (at most 40 testers, to stay inside D1's per-request query limit):
+// reliability, then each tester's level. liftAll (the run's first call) lifts any flag still standing (liftAllFlags).
+// The accuracy bonus (+POINTS.accurate for a report close to everyone else's) is no longer paid since 2026-12-01,
+// even if a run from an older copy of the engine still sends `accurate`; bonuses already paid stay.
 async function adminApply(req, env) {
   const b = await req.json().catch(() => ({}));
   const entries = Object.entries(b.users || {}).slice(0, 40);
+  const lifted = b.liftAll ? await liftAllFlags(env) : 0;
   const stmts = [];
   for (const [id, u] of entries) {
     stmts.push(env.LAB_DB.prepare('UPDATE users SET reliability = ?, updated_at = ? WHERE id = ?').bind(Math.max(0.05, Math.min(1.5, Number(u.reliability) || 1)), Date.now(), id));
-    for (const rid of (u.accurate || []).slice(0, 50)) stmts.push(env.LAB_DB.prepare('UPDATE users SET points = points + ? WHERE id = ? AND EXISTS (SELECT 1 FROM reports WHERE id = ? AND user_id = ? AND bonus = 0 AND flagged = 0)').bind(POINTS.accurate, id, rid, id), env.LAB_DB.prepare('UPDATE reports SET bonus = ? WHERE id = ? AND user_id = ? AND bonus = 0 AND flagged = 0').bind(POINTS.accurate, rid, id));
-    for (const rid of (u.flagged || []).slice(0, 50)) stmts.push(env.LAB_DB.prepare('UPDATE users SET points = points - (SELECT points + bonus FROM reports WHERE id = ? AND user_id = ? AND flagged = 0) WHERE id = ? AND EXISTS (SELECT 1 FROM reports WHERE id = ? AND user_id = ? AND flagged = 0)').bind(rid, id, id, rid, id), env.LAB_DB.prepare('UPDATE reports SET flagged = 1, points = 0, bonus = 0 WHERE id = ? AND user_id = ?').bind(rid, id));
   }
   for (let i = 0; i < stmts.length; i += 90) await env.LAB_DB.batch(stmts.slice(i, i + 90));
   for (const [id] of entries) await relevel(env, id);
-  return json({ ok: true, users: entries.length });
+  return json({ ok: true, users: entries.length, lifted });
 }
 
 // The owner's switches: open, hold, reject or retire a build, add one by hand, mark a tester untrusted
@@ -730,10 +928,12 @@ async function adminAction(req, env) {
   const now = Date.now();
   if (b.action === 'build') {
     if (!/^[a-z0-9-]{1,40}$/.test(b.id || '')) return fail(400, 'id must be a slug');
-    await env.LAB_DB.prepare(`INSERT INTO builds (id, name, repo, effort_id, exe_name, status, created_at, testing_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(id) DO UPDATE SET name = CASE WHEN excluded.name = excluded.id THEN builds.name ELSE excluded.name END, repo = COALESCE(excluded.repo, builds.repo), effort_id = COALESCE(excluded.effort_id, builds.effort_id),
+    await ensureSource(env);
+    // source: left out keeps the old text, "" clears it.
+    await env.LAB_DB.prepare(`INSERT INTO builds (id, name, repo, source, effort_id, exe_name, status, created_at, testing_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET name = CASE WHEN excluded.name = excluded.id THEN builds.name ELSE excluded.name END, repo = COALESCE(excluded.repo, builds.repo), source = COALESCE(excluded.source, builds.source), effort_id = COALESCE(excluded.effort_id, builds.effort_id),
         exe_name = COALESCE(excluded.exe_name, builds.exe_name), status = excluded.status, testing_at = CASE WHEN excluded.status = 'testing' THEN COALESCE(builds.testing_at, excluded.testing_at) ELSE builds.testing_at END`)
-      .bind(b.id, b.name || b.id, b.repo || null, b.effortId || null, b.exeName || null, b.status || 'testing', now, now).run();
+      .bind(b.id, b.name || b.id, b.repo || null, b.source == null ? null : String(b.source).trim().slice(0, 200), b.effortId || null, b.exeName || null, b.status || 'testing', now, now).run();
     // Who nominated it, so staff can deal with a joke nomination they've just rejected.
     const by = await env.LAB_DB.prepare('SELECT b.nominated_by AS id, u.name FROM builds b LEFT JOIN users u ON u.id = b.nominated_by WHERE b.id = ?').bind(b.id).first();
     return json({ ok: true, nominatedBy: by?.id ? { id: by.id, name: by.name } : null });
@@ -779,15 +979,39 @@ async function adminAction(req, env) {
   // Removing a report (a tester filed it under the wrong build, say): its points go back, its screenshot is
   // free to back another report, and the tester's level is worked out again.
   if (b.action === 'deletereport') {
-    const r = await env.LAB_DB.prepare('SELECT id, user_id, build_id, rt, points, bonus, flagged FROM reports WHERE id = ?').bind(Number(b.report)).first();
+    const r = await env.LAB_DB.prepare('SELECT id, user_id, build_id, rig_id, rt, points, bonus, flagged FROM reports WHERE id = ?').bind(Number(b.report)).first();
     if (!r) return fail(404, 'No report with that number.');
     const back = r.flagged ? 0 : (r.points || 0) + (r.bonus || 0);
+    await ensureLogPrints(env);
     await env.LAB_DB.batch([
       env.LAB_DB.prepare('DELETE FROM reports WHERE id = ?').bind(r.id),
       env.LAB_DB.prepare('DELETE FROM evidence_used WHERE report_key = ?').bind(`${r.user_id}|${r.build_id}|${r.rt}`),
+      env.LAB_DB.prepare('DELETE FROM log_prints WHERE report_key = ?').bind(logKey(r.user_id, r.build_id, r.rig_id, r.rt)),
       env.LAB_DB.prepare('UPDATE users SET points = MAX(0, points - ?), updated_at = ? WHERE id = ?').bind(back, now, r.user_id),
     ]);
     return json({ ok: true, report: r.id, build: r.build_id, user: r.user_id, pointsRemoved: back, level: (await relevel(env, r.user_id))?.level });
+  }
+  // Moving a report to another build, points and evidence kept: { report, to }. First used 2026-11-30 when
+  // Whiplash split into Whiplash-AMD and Whiplash-NVIDIA. The report's saved buildCreatedAt stays as it was,
+  // so a report made before the new build existed still passes checkReport.
+  if (b.action === 'movereport') {
+    const r = await env.LAB_DB.prepare('SELECT id, user_id, build_id, rig_id, rt FROM reports WHERE id = ?').bind(Number(b.report)).first();
+    if (!r) return fail(404, 'No report with that number.');
+    const to = await env.LAB_DB.prepare("SELECT id FROM builds WHERE id = ? AND status IN ('testing', 'held')").bind(String(b.to || '')).first();
+    if (!to) return fail(400, 'Move it to a build that is being tested or on hold.');
+    if (to.id === r.build_id) return fail(400, 'It\'s already under that build.');
+    const clash = await env.LAB_DB.prepare('SELECT id FROM reports WHERE user_id = ? AND build_id = ? AND rig_id = ? AND rt = ?').bind(r.user_id, to.id, r.rig_id, r.rt).first();
+    if (clash) return fail(409, `That tester already has report ${clash.id} for ${to.id} from the same PC and RT mode.`);
+    const oldKey = `${r.user_id}|${r.build_id}|${r.rt}`;
+    await ensureLogPrints(env);
+    await env.LAB_DB.batch([
+      env.LAB_DB.prepare('UPDATE log_prints SET report_key = ? WHERE report_key = ?').bind(logKey(r.user_id, to.id, r.rig_id, r.rt), logKey(r.user_id, r.build_id, r.rig_id, r.rt)),
+      env.LAB_DB.prepare("UPDATE reports SET build_id = ?, data = json_set(data, '$.build', ?) WHERE id = ?").bind(to.id, to.id, r.id),
+      // Screenshot keys have no PC in them, so one still backing another report on the old build stays put.
+      env.LAB_DB.prepare('UPDATE evidence_used SET report_key = ? WHERE report_key = ? AND NOT EXISTS (SELECT 1 FROM reports WHERE user_id = ? AND build_id = ? AND rt = ?)')
+        .bind(`${r.user_id}|${to.id}|${r.rt}`, oldKey, r.user_id, r.build_id, r.rt),
+    ]);
+    return json({ ok: true, report: r.id, from: r.build_id, to: to.id });
   }
   // The bot's warnings: { action: warn, user, reason, by } → { count } in the last WARN_DAYS days;
   // warnings → the list; clearwarns → removes them all.
@@ -852,8 +1076,10 @@ async function adminStats(req, env) {
   try { community = await env.ASSETS.fetch(new Request(new URL('/data/community.json', req.url))).then((r) => (r.ok ? r.json() : null)); } catch { /* shown as unknown */ }
   const t = totals.results?.[0] || {};
   const byLevel = LEVELS.map((L) => (levels.results || []).find((r) => r.level === L.level) || { n: 0, untrusted: 0, staff: 0 });
+  relRef.at = 0; // read it fresh for the dashboard
   return {
     at: now,
+    reliabilityReference: await reliabilityReference(env), // the typical active tester's reliability (levels used it until 2026-12-01)
     levels: LEVELS.map((L) => L.name),
     testers: {
       total: t.users || 0, reporters: t.reporters || 0, byLevel: byLevel.map((r) => r.n || 0),
@@ -914,6 +1140,7 @@ export async function onRequest(context) {
       if (path === 'admin/apply' && method === 'POST') return adminApply(req, env);
       if (path === 'admin/roles' && method === 'POST') return json(await syncRoles(env, 8));
       if (path === 'admin/evidence' && method === 'GET') return adminEvidence(env);
+      if (path === 'admin/leaderboard' && method === 'GET') return adminLeaderboard(req, env);
       if (path === 'admin/fluxer' && method === 'POST') return adminFluxer(req, env);
       if (path === 'admin/action' && method === 'POST') return adminAction(req, env);
       return fail(404, 'Not found');

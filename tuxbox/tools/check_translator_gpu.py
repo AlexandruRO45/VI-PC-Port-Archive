@@ -56,6 +56,7 @@ CHECKS = {
     "rdna2-gaps": assembled("check_rdna2_gaps_gpu"),
     "swizzle": Check("check_compute_swizzle", emitter="compute_swizzle"),
     "swizzle-loop": Check("check_compute_swizzle_loop", emitter="compute_swizzle_loop"),
+    "swizzle-loop-step": Check("check_compute_swizzle_loop_step", emitter="compute_swizzle_loop_step"),
     "derivative-lanes": Check("check_derivative_lanes_gpu", emitter="derivative_lanes", dxc=True),
     "readlane": Check("check_readlane_gpu", emitter="readlane_probe", dxc=True),
     **{f"wave-extrema-{width}": Check("check_wave_extrema", emitter="wave_extrema", dxc=True,
@@ -86,7 +87,9 @@ CHECKS = {
                                         extra=("--layout", layout, "--multiwave"))
        for layout in ("linear", "2d", "3d")},
     "pixel-heap-offsets": Check("check_pixel_heap_offsets", emitter="pixel_heap_offsets", dxc=True),
+    "heap-lod": Check("check_heap_lod_gpu", emitter="heap_lod", dxc=True),
     "straight-pixel-quads": Check("check_straight_pixel_quads", emitter="straight_pixel_quads", dxc=True),
+    "quad-guard": Check("check_quad_guard_gpu", emitter="quad_guard", dxc=True),
     "pixel-interp": Check("check_pixel_interp", emitter="pixel_interp", dxc=True),
     "translated-mesh": Check("check_translated_mesh_gpu", emitter="xshader", llvm=True, dxc=True),
     "bvh64-query": Check("check_bvh64_query", dxc=True,
@@ -119,6 +122,9 @@ CHECKS = {
     "wide-atomic-nsa": Check("check_wide_atomic",
                              capture=("verified_nsa_atomic_uses_the_encoded_second_coordinate", "--body"),
                              extra=("--non-sequential",)),
+    "wide-read": Check("check_wide_atomic",
+                       capture=("a_two_word_read_beside_the_atomics_reads_the_wide_texel", "--body"),
+                       extra=("--read",)),
 }
 CARGO = ["--release", "--locked", "--target", TARGET, "--manifest-path", str(MANIFEST),
          "--target-dir", str(ROOT / "build/shader-compiler")]

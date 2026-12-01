@@ -66,6 +66,17 @@ through slot 67, slot 33, slot 43, slot 37/39, slot 35, and slot 14 in
   `srv 1 buf root 3` in the manifest, or dropping the `+ 128u` offset in the
   translated HLSL changes all 288 active output words as predicted.
 
+The native publisher (`format_compute_runtime_manifest` in
+`src/direct_compute_cache.cpp`) now emits the same record for a
+`root_buffer_srv` binding at byte offset 0, as one view, without
+`identity_dst_sel`; other shapes stay refused by name.
+`tests/startup_compute_root_srv_native_check.py` publishes the single-root-SRV
+program (output UAV descriptor at table byte 32, `dispatch-root-srv-records32`)
+through `compile_dxil --requests` and dispatches it (plus the root-CBV
+wrong-kind control, which compiles to DXIL with no manifest, so Dispatch stays
+refused with `no translation`) on WARP and hardware: see
+[root buffer SRVs in the compute runtime manifest](compute-root-buffer-srv-manifest.md).
+
 Reproduce on Windows:
 
 ```powershell

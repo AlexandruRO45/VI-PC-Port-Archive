@@ -1,6 +1,6 @@
 // Checks src/startup_stubs/local_log.h without a GPU device: GetLastError-preserving env_on
 // gating, the atomic saturating first_calls gate (also on a counter at the 32-bit wrap point),
-// logf formatting/truncation/X2W_TRAP_LOG append,
+// logf formatting/truncation/X2W_TRAP_LOG append, the X2W_LOG_TIME=1 x2w-time lines (--phase log-time),
 // one X2W_TRAP_LOG open per module under 8 concurrent writers (in a child process), recovery
 // after a first open into a missing directory or of a locked file fails (in child processes),
 // probe_readable page truncation and PAGE_GUARD re-arming, readable/writable boundary checks, and that an
@@ -12,6 +12,7 @@
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <thread>
@@ -762,6 +763,102 @@ int precheck_off_child(bool simulate_debugger)
     return failures ? 1 : 0;
 }
 
+// --phase log-time, run with X2W_LOG_TIME=1 (the control runs it with X2W_LOG_TIME=0 and must fail): logf writes an
+// "x2w-time <seconds> s" line before a line when this module wrote none in the last 100 ms, and leaves every other
+// line as it is.
+int log_time_child()
+{
+    wchar_t temp_dir[MAX_PATH]{};
+    const DWORD dir_len = GetTempPathW(MAX_PATH, temp_dir);
+    if (!dir_len || dir_len >= MAX_PATH) return 2;
+    const auto log_path =
+        std::wstring(temp_dir) + L"x2w_local_log_time_" + std::to_wstring(GetCurrentProcessId()) + L".log";
+    if (log_path.size() >= MAX_PATH) return 2;
+    DeleteFileW(log_path.c_str());
+    SetEnvironmentVariableW(L"X2W_TRAP_LOG", log_path.c_str());
+    // logf reads GetStdHandle(STD_ERROR_HANDLE) for every line, so stderr goes to a file until the last line.
+    const auto err_path =
+        std::wstring(temp_dir) + L"x2w_local_log_time_" + std::to_wstring(GetCurrentProcessId()) + L".err";
+    if (err_path.size() >= MAX_PATH) return 2;
+    const HANDLE saved_stderr = GetStdHandle(STD_ERROR_HANDLE);
+    const HANDLE stderr_file = CreateFileW(err_path.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS,
+                                           FILE_ATTRIBUTE_NORMAL, nullptr);
+    const bool captured =
+        stderr_file != INVALID_HANDLE_VALUE && SetStdHandle(STD_ERROR_HANDLE, stderr_file) != FALSE;
+    check(captured, "capture the stderr stream");
+
+    constexpr int kBurst = 50;
+    std::vector<std::string> expected{"first"};
+    SetLastError(0x13572468u);
+    x2w_local::logf("first");
+    check(GetLastError() == 0x13572468u, "logf preserves GetLastError with X2W_LOG_TIME");
+    for (int i = 0; i < kBurst; ++i) {
+        char label[32];
+        std::snprintf(label, sizeof(label), "burst-%03d", i);
+        expected.emplace_back(label);
+        x2w_local::logf("%s", label);
+    }
+    Sleep(250);
+    x2w_local::logf("late");
+    expected.emplace_back("late");
+    if (captured) SetStdHandle(STD_ERROR_HANDLE, saved_stderr);
+    if (stderr_file != INVALID_HANDLE_VALUE) CloseHandle(stderr_file);
+    const std::string stderr_text = read_file_bytes(err_path.c_str());
+    DeleteFileW(err_path.c_str());
+
+    const std::string text = read_file_bytes(log_path.c_str());
+    DeleteFileW(log_path.c_str());  // the kept handle shares delete access
+    const std::string anchor = "x2w-time ";
+    std::vector<std::string> plain;
+    std::vector<double> times;
+    bool shaped = true, ordered = true, first_is_anchor = false, late_follows_anchor = false, previous_is_anchor = false;
+    std::size_t at = 0, count = 0;
+    while (at < text.size()) {
+        const std::size_t end = text.find("\r\n", at);
+        if (end == std::string::npos) {
+            shaped = false;  // every line ends in CRLF
+            break;
+        }
+        const std::string line = text.substr(at, end - at);
+        at = end + 2;
+        const bool is_anchor = line.compare(0, anchor.size(), anchor) == 0;
+        if (is_anchor) {
+            const char* const begin = line.c_str() + anchor.size();
+            char* stop = nullptr;
+            const double seconds = std::strtod(begin, &stop);
+            // Seconds since this process started: a few at most here, never hours.
+            if (stop == begin || std::strcmp(stop, " s") != 0 || seconds < 0 || seconds > 600) shaped = false;
+            // Three decimals: the value ends in a point and exactly three digits.
+            const auto digit = [](char c) { return c >= '0' && c <= '9'; };
+            if (stop - begin < 5 || stop[-4] != '.' || !digit(stop[-3]) || !digit(stop[-2]) || !digit(stop[-1]))
+                shaped = false;
+            if (!times.empty() && seconds < times.back()) ordered = false;
+            times.push_back(seconds);
+        } else {
+            plain.push_back(line);
+            if (line == "late") late_follows_anchor = previous_is_anchor;
+        }
+        if (count++ == 0) first_is_anchor = is_anchor;
+        previous_is_anchor = is_anchor;
+    }
+    check(first_is_anchor, "the first logged line follows an x2w-time line");
+    check(shaped, "every x2w-time line reads x2w-time <seconds> s with three decimals");
+    check(ordered, "x2w-time seconds never go back");
+    check(plain == expected, "every logged line is present and unchanged");
+    check(stderr_text == text, "stderr carries the same lines");
+    // 50 lines in a burst take far less than 100 ms each, so they share x2w-time lines.
+    check(times.size() >= 2 && times.size() <= static_cast<std::size_t>(kBurst / 2),
+          "x2w-time lines are limited to one per 100 ms");
+    check(late_follows_anchor, "a line logged 250 ms later follows a new x2w-time line");
+    check(times.size() >= 2 && times.back() - times.front() >= 0.2, "the later x2w-time line is at least 0.2 s later");
+    if (failures) {
+        std::printf("startup_local_log log-time: %d of %d FAILED\n", failures, cases);
+        return 1;
+    }
+    std::printf("startup_local_log log-time: PASS (%d cases, %zu x2w-time lines)\n", cases, times.size());
+    return 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv)
@@ -775,6 +872,7 @@ int main(int argc, char** argv)
         if (std::strcmp(argv[2], "recovery-missing") == 0) return recovery_child(Recovery::missing);
         if (std::strcmp(argv[2], "recovery-locked") == 0) return recovery_child(Recovery::locked);
         if (std::strcmp(argv[2], "recovery-trap") == 0) return recovery_child(Recovery::trap);
+        if (std::strcmp(argv[2], "log-time") == 0) return log_time_child();
     }
     // --mutate guard-drop: negative control expecting PAGE_GUARD to be dropped rather than re-armed.
     const bool guard_drop_mutate =

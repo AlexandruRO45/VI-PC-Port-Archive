@@ -876,6 +876,129 @@ static bool bind_fixed_mesh_buffers(ID3D12Device* device, ID3D12Device* guest, I
     return true;
 }
 
+// Slot 86 heap-buffer window (tests/startup_indirect_mesh_cache_heap.hlsl reads slots 4 and 5 of the bound
+// resource heap). One GPU buffer holds A = (1,0,0,0) in element 0 and B = (0,1,1,0) in element 1; the PS writes
+// (slot4.x, slot5.y, slot4.z, 1): yellow when both slots hold their views, blue when they are swapped, red when
+// slot 5 is bound as null. None of them is the opaque black background. The window reads f32: a uint view in slot 5
+// over the same bytes is bound as null too.
+enum class Mesh86Heap { views, swapped, empty_second, raw_second, uint_second, texture1d, texture1d_address, texture1d_empty };
+struct Mesh86HeapDraw {
+    Mesh86Heap variant;
+    std::uint32_t expected;  // RGBA8 of the left half
+};
+static bool bind_mesh86_heap_views(ID3D12Device* device, ID3D12Device* guest, IUnknown* list, Mesh86Heap variant,
+                                   ComPtr<ID3D12Resource>& buffer, ComPtr<ID3D12DescriptorHeap>& heap)
+{
+    using Heaps = void (WINAPI*)(IUnknown*, UINT, ID3D12DescriptorHeap* const*);
+    using View = void (WINAPI*)(IUnknown*, IUnknown*, const D3D12_SHADER_RESOURCE_VIEW_DESC*, UINT64);
+    using Handle = UINT64 (WINAPI*)(IUnknown*);
+    constexpr UINT bytes = 4096;
+    alignas(64) static UINT table[bytes / 4];
+    std::fill_n(table, bytes / 4, 0u);
+    const UINT step = guest->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+    if (!step || bytes % step || bytes / step < 8) return false;
+    struct { D3D12_DESCRIPTOR_HEAP_DESC desc; UINT64 address, bytes; } desc{
+        {D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, bytes / step, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE},
+        reinterpret_cast<UINT64>(table), bytes};
+    if (FAILED(guest->CreateDescriptorHeap(&desc.desc, IID_PPV_ARGS(&heap))) ||
+        slot<Handle>(heap.Get(), 9)(heap.Get()) != desc.address) return false;
+    if (variant == Mesh86Heap::texture1d || variant == Mesh86Heap::texture1d_address || variant == Mesh86Heap::texture1d_empty) {
+        const UINT scratch = (bytes / step - 1) * step;
+        if (variant == Mesh86Heap::texture1d) {
+            const D3D12_HEAP_PROPERTIES properties{D3D12_HEAP_TYPE_DEFAULT};
+            const D3D12_RESOURCE_DESC texture{D3D12_RESOURCE_DIMENSION_TEXTURE1D, 0, 1, 1, 1, 1,
+                DXGI_FORMAT_R8G8B8A8_UNORM, {1, 0}, D3D12_TEXTURE_LAYOUT_UNKNOWN, D3D12_RESOURCE_FLAG_NONE};
+            using Create = HRESULT (WINAPI*)(IUnknown*, const D3D12_HEAP_PROPERTIES*, UINT, const D3D12_RESOURCE_DESC*,
+                UINT, const void*, void*, UINT, const void*, REFIID, void**);
+            check(slot<Create>(guest, 127)(guest, &properties, 0, &texture, D3D12_RESOURCE_STATE_COMMON, nullptr,
+                nullptr, 0, nullptr, __uuidof(ID3D12Resource), reinterpret_cast<void**>(buffer.GetAddressOf())),
+                "create Texture1D fixture resource");
+            auto resident = native_object<ID3D12Resource>(device, guest, buffer.Get());
+            auto upload = make_buffer(device, 256, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
+            void* pixels = nullptr;
+            D3D12_RANGE empty{};
+            check(upload->Map(0, &empty, &pixels), "map Texture1D fixture upload");
+            std::memcpy(pixels, &red, sizeof(red));
+            upload->Unmap(0, nullptr);
+            D3D12_TEXTURE_COPY_LOCATION from{upload.Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, {}};
+            from.PlacedFootprint.Footprint = {texture.Format, 1, 1, 1, 256};
+            D3D12_TEXTURE_COPY_LOCATION to{resident.Get(), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, {}};
+            ComputeCommands seed(device, nullptr, D3D12_COMMAND_LIST_TYPE_DIRECT);
+            D3D12_RESOURCE_BARRIER barrier{};
+            barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+            barrier.Transition = {resident.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
+                                  D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST};
+            seed.list->ResourceBarrier(1, &barrier);
+            seed.list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
+            std::swap(barrier.Transition.StateBefore, barrier.Transition.StateAfter);
+            seed.list->ResourceBarrier(1, &barrier);
+            seed.submit_and_wait(device);
+            D3D12_SHADER_RESOURCE_VIEW_DESC view{texture.Format, D3D12_SRV_DIMENSION_TEXTURE1D,
+                                                  D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING};
+            view.Texture1D.MipLevels = 1;
+            slot<View>(guest, 18)(guest, buffer.Get(), &view, desc.address + scratch);
+        } else if (variant == Mesh86Heap::texture1d_address) {
+            alignas(256) static std::array<std::uint32_t, 192> row{};
+            row[0] = red;
+            const D3D12_RESOURCE_DESC texture{D3D12_RESOURCE_DIMENSION_TEXTURE1D, 0, 133, 1, 1, 1,
+                DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, {1, 0}, static_cast<D3D12_TEXTURE_LAYOUT>(0x100), D3D12_RESOURCE_FLAG_NONE};
+            struct MemoryView {
+                D3D12_SHADER_RESOURCE_VIEW_DESC view;
+                UINT64 address;
+            } input{{texture.Format, D3D12_SRV_DIMENSION_TEXTURE1D, D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING},
+                    reinterpret_cast<UINT64>(row.data())};
+            input.view.Texture1D.MipLevels = 1;
+            using Publish = void (WINAPI*)(IUnknown*, const D3D12_RESOURCE_DESC*, const MemoryView*, UINT64);
+            slot<Publish>(guest, 70)(guest, &texture, &input, desc.address + scratch);
+        }
+        if (variant != Mesh86Heap::texture1d_empty) {
+            std::memcpy(table + 4 * 8, reinterpret_cast<const char*>(table) + scratch, 32);
+            std::memset(reinterpret_cast<char*>(table) + scratch, 0, 32);
+        }
+        auto* bound = heap.Get();
+        slot<Heaps>(list, 32)(list, 1, &bound);
+        return true;
+    }
+    buffer = make_gpu_table_buffer(guest, 64);
+    auto native = native_object<ID3D12Resource>(device, guest, buffer.Get());
+    auto upload = make_buffer(device, 64, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
+    void* mapped = nullptr;
+    D3D12_RANGE none{};
+    check(upload->Map(0, &none, &mapped), "map slot 86 heap buffer input");
+    constexpr float values[16]{1, 0, 0, 0, 0, 1, 1, 0};
+    std::memcpy(mapped, values, sizeof(values));
+    upload->Unmap(0, nullptr);
+    ComputeCommands seed(device, nullptr, D3D12_COMMAND_LIST_TYPE_DIRECT);
+    seed.list->CopyBufferRegion(native.Get(), 0, upload.Get(), 0, 64);
+    seed.submit_and_wait(device);
+    // Create each view on a guest API descriptor boundary at the end of the heap, then copy its recorded bytes
+    // to the 32-byte slot the shader indexes.
+    const auto write = [&](UINT index, const D3D12_SHADER_RESOURCE_VIEW_DESC& view, UINT scratch) {
+        const UINT at = (bytes / step - 1 - scratch) * step;
+        slot<View>(guest, 18)(guest, buffer.Get(), &view, desc.address + at);
+        std::memcpy(table + index * 8, reinterpret_cast<char*>(table) + at, 32);
+    };
+    D3D12_SHADER_RESOURCE_VIEW_DESC typed{DXGI_FORMAT_R32G32B32A32_FLOAT, D3D12_SRV_DIMENSION_BUFFER,
+                                          D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING};
+    typed.Buffer.NumElements = 1;
+    auto a = typed, b = typed;
+    b.Buffer.FirstElement = 1;
+    if (variant == Mesh86Heap::swapped) std::swap(a, b);
+    if (variant == Mesh86Heap::uint_second) b.Format = DXGI_FORMAT_R32G32B32A32_UINT;
+    write(4, a, 0);
+    if (variant == Mesh86Heap::raw_second) {
+        D3D12_SHADER_RESOURCE_VIEW_DESC raw{DXGI_FORMAT_R32_TYPELESS, D3D12_SRV_DIMENSION_BUFFER,
+                                            D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING};
+        raw.Buffer = {4, 4, 0, D3D12_BUFFER_SRV_FLAG_RAW};
+        write(5, raw, 1);
+    } else if (variant != Mesh86Heap::empty_second) {
+        write(5, b, 1);
+    }
+    auto* bound = heap.Get();
+    slot<Heaps>(list, 32)(list, 1, &bound);
+    return true;
+}
+
 bool run(ID3D12Device* device, ID3D12Device* guest, ID3D12RootSignature* writer_root, ID3D12PipelineState* writer,
          ID3D12RootSignature* graphics_root, IUnknown* graphics, ID3D12CommandSignature* signature,
          DrawKind kind, bool draw_right, Refusal refusal, const char* label,
@@ -883,7 +1006,8 @@ bool run(ID3D12Device* device, ID3D12Device* guest, ID3D12RootSignature* writer_
          bool upload_index = false, bool alias_index = false,
          UINT cached_mesh_targets = 0, bool cached_depth_only = false, bool restore_compute = false,
          const MeshLeaseDraw* leased = nullptr, Gate* gate = nullptr, bool cached_depth_pixel = false,
-         int fixed_mesh_pixels = 0, const x2w_startup::Mesh57Profile* fixed_profile = nullptr)
+         int fixed_mesh_pixels = 0, const x2w_startup::Mesh57Profile* fixed_profile = nullptr,
+         const Mesh86HeapDraw* heap86 = nullptr)
 {
     std::unique_lock<std::mutex> recording;
     if (gate) recording = std::unique_lock<std::mutex>(gate->state);
@@ -1112,6 +1236,9 @@ bool run(ID3D12Device* device, ID3D12Device* guest, ID3D12RootSignature* writer_
     std::vector<ComPtr<ID3D12Resource>> fixed_textures;
     ComPtr<ID3D12Resource> fixed_heap_resource;
     ComPtr<ID3D12DescriptorHeap> fixed_source_heap;
+    ComPtr<ID3D12Resource> heap86_buffer;
+    ComPtr<ID3D12DescriptorHeap> heap86_heap;
+    if (heap86 && !bind_mesh86_heap_views(device, guest, wrapped, heap86->variant, heap86_buffer, heap86_heap)) return false;
     slot<Bind>(wrapped, 25)(wrapped, graphics);
     slot<Bind>(wrapped, 34)(wrapped, refusal == Refusal::wrong_root ? translated->wrong_root.Get() : graphics_root);
     if (leased) {
@@ -1416,6 +1543,7 @@ bool run(ID3D12Device* device, ID3D12Device* guest, ID3D12RootSignature* writer_
                     }
                 }
                 if (leased) wanted = right_half ? leased->expected_right.value_or(leased->expected) : leased->expected;
+                if (heap86 && drawn) wanted = heap86->expected;
                 if (rect) {
                     // NDC pixel centers are x=(-.75,-.25,.25,.75), y=(.5,-.5).
                     // UV follows the clipped original rectangle, not the viewport/scissor.
@@ -1497,7 +1625,7 @@ void refuse_each_reason(ID3D12Device* guest, ID3D12CommandSignature* draw_indexe
 }
 
 // 300 empty console presents (queue slot 32) reach the render-totals heartbeat; nothing is shown.
-std::string indirect_line(ID3D12Device* guest, const std::wstring& log_path)
+std::string render_totals_line(ID3D12Device* guest, const std::wstring& log_path, const char* prefix)
 {
     const D3D12_COMMAND_QUEUE_DESC desc{};
     ComPtr<IUnknown> queue;
@@ -1510,7 +1638,7 @@ std::string indirect_line(ID3D12Device* guest, const std::wstring& log_path)
     std::ifstream file(log_path, std::ios::binary);
     std::string line, found;
     while (std::getline(file, line))
-        if (line.rfind("x2w-render indirect:", 0) == 0) found = line;
+        if (line.rfind(prefix, 0) == 0) found = line;
     while (!found.empty() && (found.back() == '\r' || found.back() == '\n')) found.pop_back();
     return found;
 }
@@ -2381,16 +2509,27 @@ bool fixed_mesh_create_contract(ID3D12Device* guest)
     return true;
 }
 #include "startup_indirect_mesh_lease.inl"
+#include "startup_mesh57_runtime.inl"
 }  // namespace
 
 static int native_fixed_mesh_fixture(ID3D12Device* device, ID3D12Device* guest, ID3D12RootSignature* writer,
                                      const std::wstring& log_path)
 {
+    const bool outcomes = GetEnvironmentVariableA("X2W_TEST_NATIVE_MESH57_OUTCOMES", nullptr, 0) != 0;
     const bool mrt = GetEnvironmentVariableA("X2W_TEST_NATIVE_MESH57_MRT", nullptr, 0) != 0;
+    char allocation_mode[16]{};
+    const bool guarded_allocation = GetEnvironmentVariableA("X2W_TEST_NATIVE_MESH57_GUARDED_ALLOC",
+                                                            allocation_mode, sizeof(allocation_mode)) != 0;
+    const bool empty_allocation = std::strcmp(allocation_mode, "empty") == 0;
+    const bool missing_position = std::strcmp(allocation_mode, "missing-pos") == 0;
     const bool waterfall=GetEnvironmentVariableA("X2W_TEST_NATIVE_MESH57_WATERFALL",nullptr,0)!=0;
     const bool pixel_heap=waterfall || GetEnvironmentVariableA("X2W_TEST_NATIVE_MESH57_PIXEL_HEAP",nullptr,0)!=0;
     const bool heap = pixel_heap || GetEnvironmentVariableA("X2W_TEST_NATIVE_MESH57_UINT_HEAP",nullptr,0) != 0;
-    const bool buffers = heap || GetEnvironmentVariableA("X2W_TEST_NATIVE_MESH57_BUFFERS", nullptr, 0) != 0;
+    // The CBV variants keep the buffers shape: the same MS reads the same dword through a table slot
+    // that the root signature declares as a constant buffer (positive) or a UAV (negative control).
+    const bool cbv_slot = GetEnvironmentVariableA("X2W_TEST_NATIVE_MESH57_CBV", nullptr, 0) != 0;
+    const bool cbv_uav = GetEnvironmentVariableA("X2W_TEST_NATIVE_MESH57_CBV_UAV", nullptr, 0) != 0;
+    const bool buffers = heap || cbv_slot || cbv_uav || GetEnvironmentVariableA("X2W_TEST_NATIVE_MESH57_BUFFERS", nullptr, 0) != 0;
     const bool constants = buffers || GetEnvironmentVariableA("X2W_TEST_NATIVE_MESH57_CONSTANT", nullptr, 0) != 0;
     const bool compare_vcc = GetEnvironmentVariableA("X2W_TEST_NATIVE_MESH57_COMPARE_VCC", nullptr, 0) != 0;
     const bool varying = compare_vcc || constants || GetEnvironmentVariableA("X2W_TEST_NATIVE_MESH57_VARYING", nullptr, 0) != 0;
@@ -2426,6 +2565,10 @@ static int native_fixed_mesh_fixture(ID3D12Device* device, ID3D12Device* guest, 
                 params[i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
                 params[i].DescriptorTable = {1, &ranges[i]};
             }
+            // Slot 3 of table 1 holds the dword the MS reads at +4. A CBV range is read as its
+            // memory; a UAV range stays refused.
+            if (cbv_slot || cbv_uav)
+                ranges[1] = {cbv_uav ? D3D12_DESCRIPTOR_RANGE_TYPE_UAV : D3D12_DESCRIPTOR_RANGE_TYPE_CBV, 4, 0, 1, 0};
             params[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
             params[3].Descriptor = {0, 3};
         }
@@ -2439,6 +2582,28 @@ static int native_fixed_mesh_fixture(ID3D12Device* device, ID3D12Device* guest, 
     std::vector<UINT> ms{0xbefc03ff, 0x1003,     0xbf900009, 0xd7650000, 0x100c1,    0x36020081,
                     0x2c040081, 0x7e020d01, 0x7e040d02, 0x7e0602f0, 0x7e0802f2, 0xf80008cf,
                     0x04030201, 0x7e0a02ff, 0x200400,   0xf8000941, 0x80808005, 0xbf810000};
+    if (guarded_allocation) {
+        const UINT counts[]{
+            0x9396ff03, 0x40018, 0xd7650000, 0x100c1, 0xd7660000, 0x200c1,
+            0xd7460000, 22 | (134 << 9) | (256 << 18), // flat thread index
+            0xbe860383, 0xbe870381, 0xbe8c047e,
+            empty_allocation ? 0xbf068016u : 0xbf068116u, 0x858e807e, // fallback from a wave comparison
+            0xd5010018, 6 | (129 << 9) | (14 << 18), 0xd5010019, 7 | (129 << 9) | (14 << 18),
+            0x7e0c0518, 0x7e0e0519, // both counts become one on the discarded path
+            0x7da40080, 0xbf88000d, 0x8f078c07, 0x8aea0e7e, 0x88060607, 0xbefc0306,
+            0xbf900009, 0xbf8c0000, 0xbf870006, 0xbf8a0000,
+            0x7e147081, 0xf80008c0, 0, 0xf8000941, 10, // null position and culled primitive
+            0xbf8cff0f, 0xbefe040c, 0xbf8a0000,
+        };
+        ms.erase(ms.begin(), ms.begin() + 5);
+        const UINT output_range[]{
+            missing_position ? 0xb0140002u : 0xb0140003u,
+            0x7d880014, 0xbe8e246a, // flat thread < s20
+            0xbf880000u | static_cast<UINT>(ms.size() - 1), // skip to ENDPGM
+        };
+        ms.insert(ms.begin(), std::begin(output_range), std::end(output_range));
+        ms.insert(ms.begin(), std::begin(counts), std::end(counts));
+    }
     std::vector<UINT> ps{0x7e0002f2, 0xf800180f, 0, 0xbf810000};
     if (varying) {
         // Export PARAM12.xy = (1,0). The PS reads p0.x and p0.y back as (x,y,x,x).
@@ -2502,13 +2667,25 @@ static int native_fixed_mesh_fixture(ID3D12Device* device, ID3D12Device* guest, 
             key = (key ^ p[i]) * 1099511628211ull;
         return key;
     };
-    const char revision[] = "x2w-startup-mesh-57-3";
+    const char revision[] = "x2w-startup-mesh-57-4";
     auto key = fold(1469598103934665603ull, revision, sizeof(revision) - 1);
     const auto extend = [&](UINT64 base, const void* data, UINT64 n) { return fold(fold(base, &n, sizeof(n)), data, n); };
     const auto part = [&](const void* data, UINT64 n) { key = extend(key,data,n); };
     part(ms.data(), ms_size);
     part(ps.data(), ps_size);
     part(blob->GetBufferPointer(), blob->GetBufferSize());
+    // A native-translatable profile with a published pair beside it must still translate
+    // natively. The pair is deliberately unusable, so choosing it fails the pipeline create.
+    if (GetEnvironmentVariableA("X2W_TEST_NATIVE_MESH57_PUBLISHED_PAIR", nullptr, 0)) {
+        char pair[64];
+        for (const char* extension : {".ms57.cso", ".ps57.cso", ".ms57.txt"}) {
+            std::snprintf(pair, sizeof(pair), "%016llx%s", key, extension);
+            std::ofstream file(cache / pair, std::ios::binary);
+            const char* contents = std::strcmp(extension, ".ms57.txt") ? "not a shader" : "x2w-manifest 1\nstage ms\n";
+            file.write(contents, static_cast<std::streamsize>(std::strlen(contents)));
+            if (!file) return 1;
+        }
+    }
     char name[64];
     const auto variant = [&] {
         return extend(extend(extend(key,fields,sizeof(fields)),state_a.data(),sizeof(state_a)),state_b.data(),sizeof(state_b));
@@ -2522,11 +2699,11 @@ static int native_fixed_mesh_fixture(ID3D12Device* device, ID3D12Device* guest, 
     profile.lengths[2] = sizeof(state_b);
     profile.lengths[4] = static_cast<UINT>(ms_size);
     profile.lengths[5] = static_cast<UINT>(ps_size);
-    profile.threads = 64;
+    profile.threads = guarded_allocation ? 128 : 64;
     profile.vertices = 3;
     profile.primitives = 1;
     profile.topology = 2;
-    profile.group_stride = 64;
+    profile.group_stride = profile.threads;
     profile.wave_size = 64;
     profile.targets.NumRenderTargets = 1;
     profile.targets.RTFormats[0] = format;
@@ -2608,13 +2785,47 @@ static int native_fixed_mesh_fixture(ID3D12Device* device, ID3D12Device* guest, 
               "create native fixed mesh");
         return pso;
     };
+    if (outcomes) {
+        fields[5] = fields[6] = 0;
+        create();
+        fields[5] = reinterpret_cast<UINT64>(ps.data());
+        fields[6] = ps_size;
+    }
     const auto pso = create();
+    const auto expect_log_line = [&](const char* text) {
+        std::ifstream log{std::filesystem::path(log_path)};
+        std::string line;
+        while (std::getline(log, line) && line != text) {}
+        if (!log) std::fprintf(stderr, "missing log line '%s'\n", text);
+        return static_cast<bool>(log);
+    };
+    if (guarded_allocation) {
+        char expected[128];
+        std::snprintf(expected, sizeof(expected), "x2w-render native slot57 mesh %016llx ready", key);
+        if (!expect_log_line(expected)) return 1;
+    }
+    if (cbv_slot || cbv_uav) {
+        char expected[192];
+        std::snprintf(expected, sizeof(expected),
+                      cbv_slot ? "x2w-render native slot57 mesh %016llx ready"
+                               : "x2w-render native slot57 mesh %016llx refused: MS buffer slot outside a verified SRV range",
+                      key);
+        if (!expect_log_line(expected)) return 1;
+        if (cbv_uav) {
+            // A slot inside a declared UAV range is not a buffer window; the creation must refuse it
+            // before the draw path, unlike the CBV slot above that resolves to the same memory.
+            std::printf("native fixed mesh CBV control: UAV table slot refused as a buffer window\n");
+            DeleteFileW(log_path.c_str());
+            std::filesystem::remove_all(cache);
+            return 0;
+        }
+        std::printf("native fixed mesh CBV table slot: PSO created and read as a byte window\n");
+    }
     if (compare_vcc)
         std::printf("native fixed mesh compare mask: reviewed stage pair linked and created a color PSO\n");
     fields[15] = 1; // Same stages and root, unreviewed fixed pipeline state.
     const auto mismatched = create();
     {
-        // native_mesh57.inl: throw std::runtime_error(std::string("profile input bytes differ: ") + name + " content");
         char expected[128];
         std::snprintf(expected, sizeof(expected),
                       "x2w-render native slot57 mesh %016llx refused: profile input bytes differ: normalized descriptor content",
@@ -2631,6 +2842,22 @@ static int native_fixed_mesh_fixture(ID3D12Device* device, ID3D12Device* guest, 
     for (UINT64 extra = 2; extra < 66; ++extra) {
         fields[15] = extra;
         create();
+    }
+    if (outcomes) {
+        const char* prefix = "x2w-render native slot57 preparation:";
+        const auto line = render_totals_line(guest, log_path, prefix);
+        const auto expected = std::string(prefix) +
+            " disabled 0 ps_absent 1 unsupported_stage_or_descriptor 0 missing_creation_root_or_state 0"
+            " profile_absent 64 profile_open_failed 0 profile_rejected_header 0 profile_rejected_pixel_entry 0"
+            " profile_rejected_version 0 profile_rejected_constants 0 profile_rejected_root_mapping 0"
+            " profile_rejected_view_count 0 profile_rejected_view_entries 0 profile_rejected_view_mapping 0"
+            " profile_rejected_heap_mapping 0 profile_rejected_input_length 0 profile_rejected_input_content 1"
+            " profile_rejected_trailing_bytes 0 profile_rejected_attachment_state 0 profile_rejected_creation_root 0"
+            " profile_rejected_exception 0 lowering_reached 1 lowering_refused 0 pipeline_refused 0 ready 1";
+        if (line != expected) {
+            std::fprintf(stderr, "expected preparation totals:\n%s\nreceived:\n%s\n", expected.c_str(), line.c_str());
+            return 1;
+        }
     }
     fields[15] = 1;
     LONG lookups = -1, opens = -1;
@@ -2759,10 +2986,13 @@ static int native_fixed_mesh_fixture(ID3D12Device* device, ID3D12Device* guest, 
     ComPtr<ID3D12CommandSignature> signature;
     check(guest->CreateCommandSignature(&desc, nullptr, IID_PPV_ARGS(&signature)), "mesh signature");
     const auto work = writer_pipeline(device, writer, "write_one_mesh_group");
-    const char *reviewed = compare_vcc ? "native fixed mesh compare mask" : "native fixed mesh triangle";
+    const char *reviewed = empty_allocation ? "native fixed mesh empty allocation" :
+        missing_position ? "native fixed mesh missing vertex output" :
+        guarded_allocation ? "native fixed mesh lane-zero allocation" :
+        compare_vcc ? "native fixed mesh compare mask" : "native fixed mesh triangle";
     const bool ok = run(device, guest, writer, work.Get(), root.Get(), pso.Get(), signature.Get(), DrawKind::mesh, false,
                         Refusal::none, reviewed, nullptr, false, nullptr, false, false, 0, false, false,
-                        nullptr, nullptr, false, 1, &profile) &&
+                        nullptr, nullptr, false, empty_allocation || missing_position ? 2 : 1, &profile) &&
                     run(device, guest, writer, work.Get(), root.Get(), mismatched.Get(), signature.Get(), DrawKind::mesh,
                         false, Refusal::none, "unreviewed fixed mesh state", nullptr, false, nullptr, false, false, 0, false,
                         false, nullptr, nullptr, false, 2, &profile);
@@ -2837,6 +3067,7 @@ int main(int argc, char** argv) try
 {
     DrawKind kind = DrawKind::indexed;
     const bool lease_writer = argc == 3 && std::strcmp(argv[2], "mesh-lease-writer") == 0;
+    const bool committed_root_probe = argc == 3 && std::strcmp(argv[2], "mesh86-committed-root-probe") == 0;
     const bool skip_argument_wait = argc == 3 && std::strcmp(argv[2], "mesh-xmem-arguments-skip-wait") == 0;
     const bool lease_arguments = skip_argument_wait || (argc == 3 && std::strcmp(argv[2], "mesh-xmem-arguments") == 0);
     if (lease_arguments) {
@@ -2855,6 +3086,7 @@ int main(int argc, char** argv) try
     else if (lease_fixture && !lease_arguments)
         check(SetEnvironmentVariableA("X2W_MESH86_XMEM_SRV", "1") ? S_OK : E_FAIL, "enable mesh XMem handoff");
     const bool console_mesh = argc == 3 && std::strcmp(argv[2], "mesh-console") == 0;
+    const bool runtime_mesh57 = argc == 3 && std::strcmp(argv[2], "mesh57-runtime") == 0;
     const bool desktop_as = argc == 3 && std::strcmp(argv[2], "mesh-amplified") == 0;
     const bool copy_on = argc == 3 && std::strcmp(argv[2], "copy-provenance") == 0;
     const bool copy_off = argc == 3 && std::strcmp(argv[2], "copy-provenance-off") == 0;
@@ -2894,10 +3126,11 @@ int main(int argc, char** argv) try
     const bool count_control = argc == 3 && std::strcmp(argv[2], "count-control") == 0;
     if ((translated && !translated_indexed) || (argc == 3 && std::strcmp(argv[2], "draw") == 0)) kind = DrawKind::vertices;
     else if (argc == 3 && std::strcmp(argv[2], "rect") == 0) kind = DrawKind::rect;
-    else if (lease_arguments || console_mesh || desktop_as || (argc == 3 && std::strcmp(argv[2], "mesh") == 0))
+    else if (lease_arguments || console_mesh || desktop_as || runtime_mesh57 || (argc == 3 && std::strcmp(argv[2], "mesh") == 0))
         kind = DrawKind::mesh;
     else if (rect) kind = DrawKind::indexed_rect;
-    else if (argc != 2 && !count_control && !translated_indexed && !lease_writer && !bucket_case && !stream_key_case)
+    else if (argc != 2 && !count_control && !translated_indexed && !lease_writer && !bucket_case && !stream_key_case &&
+             !committed_root_probe)
         return 2;
     const bool indexed = kind == DrawKind::indexed || kind == DrawKind::indexed_rect;
     const bool mesh = kind == DrawKind::mesh;
@@ -2933,7 +3166,7 @@ int main(int argc, char** argv) try
     wchar_t directory[MAX_PATH];
     if (!GetTempPathW(MAX_PATH, directory)) return 4;
     const std::wstring log_path = std::wstring(directory) + L"x2w_indirect_counts_" + std::to_wstring(GetCurrentProcessId()) + L".log";
-    if (indexed || lease_arguments || dual_lease || loose_root || refusal_census || other_refusal_census) {
+    if (indexed || lease_arguments || dual_lease || loose_root || refusal_census || other_refusal_census || runtime_mesh57) {
         DeleteFileW(log_path.c_str());
         SetEnvironmentVariableW(L"X2W_TRAP_LOG", log_path.c_str());
         SetEnvironmentVariableA("X2W_PRESENT_SIGNATURE_EVERY", "0");
@@ -2960,6 +3193,33 @@ int main(int argc, char** argv) try
     if (bucket_case) return run_bucket_refusal_case(device.Get(), guest.Get(), bucket_name, bucket_control);
     if (stream_key_case) return run_mesh57_stream_key(device.Get(), guest.Get());
     if (fixed_create_fixture) return fixed_mesh_create_contract(guest.Get()) ? 0 : 1;
+    if (committed_root_probe) {
+        ComPtr<ID3D12CommandAllocator> allocator;
+        check(guest->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator)),
+              "create committed root probe allocator");
+        ComPtr<IUnknown> list = begin_guest_list(guest.Get(), allocator.Get());
+        PlacedBuffer buffer(device.Get(), guest.Get(), 256, D3D12_RESOURCE_FLAG_NONE);
+        const UINT64 address = reinterpret_cast<UINT64>(buffer.address);
+        using Probe = int (WINAPI*)(void*, unsigned long long, unsigned, void**, unsigned long long*);
+        const auto probe = reinterpret_cast<Probe>(GetProcAddress(GetModuleHandleW(L"d3d12_xs.dll"),
+                                                                  "x2w_mesh86_committed_root_probe"));
+        check(probe ? S_OK : E_FAIL, "load committed root probe");
+        void* resource = nullptr;
+        unsigned long long offset = 0;
+        check(probe(list.Get(), address, sizeof(UINT), &resource, &offset) == 1 ? S_OK : E_FAIL,
+              "resolve committed root SRV");
+        check(resource == buffer.native.Get() && offset == 0 ? S_OK : E_FAIL,
+              "committed root SRV maps to its backing");
+        check(probe(list.Get(), address + 2, sizeof(UINT), &resource, &offset) == 0 ? S_OK : E_FAIL,
+              "reject misaligned committed root SRV");
+        check(probe(list.Get(), address + 256, sizeof(UINT), &resource, &offset) == 0 ? S_OK : E_FAIL,
+              "reject out-of-range committed root SRV");
+        const std::unique_ptr<void, FreeMemory> unrelated(
+            VirtualAlloc(nullptr, 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+        check(unrelated && probe(list.Get(), reinterpret_cast<UINT64>(unrelated.get()), sizeof(UINT), &resource, &offset) == 0
+              ? S_OK : E_FAIL, "reject untracked committed root SRV");
+        return 0;
+    }
     ComPtr<ID3D12InfoQueue> info;
     if (debug) check(device.As(&info), "get debug message queue");
     if ((lease_fixture || lease_arguments) && !supports_lease_heap(device.Get())) {
@@ -2981,6 +3241,14 @@ int main(int argc, char** argv) try
     const auto root_flags = mesh ? D3D12_ROOT_SIGNATURE_FLAG_NONE : D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT;
     const D3D12_ROOT_SIGNATURE_DESC graphics_desc{0, nullptr, 0, nullptr, root_flags};
     const auto writer = create_root(device.Get(), writer_desc);
+    if (runtime_mesh57) {
+        wchar_t directory[MAX_PATH]{};
+        const DWORD size = GetEnvironmentVariableW(L"X2W_TEST_MESH57_EXCHANGE", directory, MAX_PATH);
+        check(size && size < MAX_PATH ? S_OK : E_FAIL, "get slot 57 fixture directory");
+        const bool ok = run_mesh57_runtime(device.Get(), guest.Get(), writer.Get(), directory, log_path);
+        check_lease_debug(info.Get(), "size doesn't match specified size");
+        return ok ? 0 : 1;
+    }
     if (mesh && GetEnvironmentVariableA("X2W_TEST_NATIVE_MESH57", nullptr, 0))
         return native_fixed_mesh_fixture(device.Get(), guest.Get(), writer.Get(), log_path);
     wchar_t mesh86_dir[MAX_PATH]{};
@@ -3003,7 +3271,23 @@ int main(int argc, char** argv) try
         parameter.ParameterType = lease_fixture ? D3D12_ROOT_PARAMETER_TYPE_SRV : D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
         parameter.ShaderVisibility = lease_fixture ? D3D12_SHADER_VISIBILITY_MESH : D3D12_SHADER_VISIBILITY_ALL;
         if (!lease_fixture) parameter.Constants = {0, 0, 2};
-        const D3D12_ROOT_SIGNATURE_DESC root_desc{1, &parameter, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE};
+        const bool heap_window = !lease_fixture && GetEnvironmentVariableA("X2W_MESH86_FIXTURE_HEAP", nullptr, 0) != 0;
+        const bool texture_map = heap_window && GetEnvironmentVariableA("X2W_MESH86_FIXTURE_TEXTURE_MAP", nullptr, 0) != 0;
+        // Extend the root with an SRV table and a root SRV that the published stages never reference.
+        const bool heap_wide = heap_window && GetEnvironmentVariableA("X2W_MESH86_FIXTURE_HEAP_WIDE", nullptr, 0) != 0;
+        const bool extra_parameters = heap_wide || (!lease_fixture &&
+            GetEnvironmentVariableA("X2W_MESH86_FIXTURE_CONSTANTS_WIDE", nullptr, 0) != 0);
+        const D3D12_DESCRIPTOR_RANGE unused_range{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 4, 0, 1, 0};
+        D3D12_ROOT_PARAMETER parameters[3]{parameter};
+        parameters[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+        parameters[1].DescriptorTable = {1, &unused_range};
+        parameters[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+        parameters[2].Descriptor = {4, 3};
+        const auto heap_flags = heap_wide ? D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED |
+                                                D3D12_ROOT_SIGNATURE_FLAG_SAMPLER_HEAP_DIRECTLY_INDEXED
+                                          : D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED;
+        const D3D12_ROOT_SIGNATURE_DESC root_desc{extra_parameters ? 3u : 1u, parameters, 0, nullptr,
+            heap_window ? heap_flags : D3D12_ROOT_SIGNATURE_FLAG_NONE};
         const auto root = create_root(guest.Get(), root_desc);
         D3D12_INDIRECT_ARGUMENT_DESC argument{};
         argument.Type = D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH_MESH;
@@ -3146,6 +3430,33 @@ int main(int argc, char** argv) try
                        depth_only ? 0 : 3, depth_only, false, nullptr, nullptr, depth_pixel);
         };
         const bool ready = GetEnvironmentVariableA("X2W_MESH86_FIXTURE_READY", nullptr, 0) != 0;
+        if (heap_window) {
+            // Without a published heap-buffer marker the heap-indexed root keeps its creation refusal.
+            if (!ready) return verify(Refusal::mesh_pending, "heap-indexed mesh without a heap-buffer window") ? 0 : 1;
+            const auto draw = [&](Mesh86Heap variant, std::uint32_t expected, const char* label) {
+                const Mesh86HeapDraw heap{variant, expected};
+                return run(device.Get(), guest.Get(), writer.Get(), work.Get(), root.Get(), pso.Get(), signature.Get(),
+                           DrawKind::mesh, false, Refusal::none, label, nullptr, false, nullptr, false, false, 3, false,
+                           false, nullptr, nullptr, false, 0, nullptr, &heap);
+            };
+            if (texture_map) {
+                if (!native_object<ID3D12PipelineState>(device.Get(), guest.Get(), pso.Get(), true)) {
+                    std::fprintf(stderr, "Texture1D map did not create a desktop PSO\n");
+                    return 1;
+                }
+                return draw(Mesh86Heap::texture1d, red, "Mesh86 Texture1D map reads the recorded SRV") &&
+                    draw(Mesh86Heap::texture1d_address, red, "Mesh86 Texture1D map reads the address-backed SRV") &&
+                    draw(Mesh86Heap::texture1d_empty, green, "Mesh86 Texture1D map reads typed null for an empty slot") ? 0 : 1;
+            }
+            constexpr std::uint32_t yellow = 0xff00ffff, blue = 0xffff0000;
+            // startup_indirect_mesh_cache_check.py also checks the bound and null slot log rows.
+            const bool ok = draw(Mesh86Heap::views, yellow, "heap window reads two GPU-selected typed buffers") &&
+                draw(Mesh86Heap::swapped, blue, "heap window follows swapped descriptors") &&
+                draw(Mesh86Heap::empty_second, red, "heap window binds an empty slot as null") &&
+                draw(Mesh86Heap::raw_second, red, "heap window binds a raw buffer slot as null") &&
+                draw(Mesh86Heap::uint_second, red, "heap window binds a uint view as null for an f32 window");
+            return ok ? 0 : 1;
+        }
         const bool invalid_depth_pixel = depth_pixel && depth != StreamDepth::writable;
         if (depth_pixel) {
             const bool native = bool(native_object<ID3D12PipelineState>(device.Get(), guest.Get(), pso.Get(), true));
@@ -3177,7 +3488,8 @@ int main(int argc, char** argv) try
         params[0].Constants = {0, 0, 2};
         params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
         params[1].DescriptorTable = {1, &srv};
-        const D3D12_ROOT_SIGNATURE_DESC source_root{2, params, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE};
+        const D3D12_ROOT_SIGNATURE_DESC source_root{2, params, 0, nullptr,
+            D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED};
         const auto& desc = exchange_size ? source_root : graphics_desc;
         ComPtr<ID3DBlob> root_blob;
         const auto root = create_root(guest.Get(), desc, &root_blob);
@@ -3572,7 +3884,7 @@ int main(int argc, char** argv) try
     if (indexed) {
         // Forwarded: the three unrefused runs. Other reasons: the short argument range, the invalid index range and two commands.
         refuse_each_reason(guest.Get(), signature.Get());
-        const std::string line = indirect_line(guest.Get(), log_path);
+        const std::string line = render_totals_line(guest.Get(), log_path, "x2w-render indirect:");
         DeleteFileW(log_path.c_str());
         const std::string expected = std::string("x2w-render indirect: forwarded: drawindexed ") + (count_control ? "4" : "3") +
             "; refused graphics-pipeline: drawindexed 1; compute-pipeline: dispatch 1; placeholder-signature: other 1; "

@@ -35,6 +35,82 @@ PREP_JOBS_LIMIT = 32
 # RSS in DXC; reserve 1.5 GiB per worker when sizing the default pool.
 PREP_JOB_MEMORY = 3 << 29
 PREP_MANIFEST = ".prep-verified.json"
+# What the last complete preparation of a prefix was built for.
+PREP_STAMP = ".prep-stamp.json"
+
+
+def _preparation_inputs(executable):
+    """The translator and provider a preparation's output belongs to.
+
+    A new translator emits new programs and a new provider can ask for others,
+    and either leaves the driver to compile them during play, where a cold run
+    has run out of memory. New requests the title records are not counted: the
+    runtime translates them, and replaying every record again would cost every
+    launch minutes.
+    """
+    from . import shader_prep
+
+    return {"translator": digest(shader_prep.shader_compiler()),
+            "provider": digest(executable.with_name("d3d12_xs.dll"))}
+
+
+def _stamp_path(host):
+    return Path(host.env["WINEPREFIX"]) / SOURCE_CACHE.parent / PREP_STAMP
+
+
+def driver_cache_bytes(host):
+    """How much the graphics driver and vkd3d-proton keep in the prefix's cache."""
+    total = 0
+    for root, _, files in os.walk(Path(host.env["WINEPREFIX"]) / "shadercache"):
+        for name in files:
+            try:
+                total += os.stat(os.path.join(root, name)).st_size
+            except OSError:
+                pass
+    return total
+
+
+def needs_preparation(executable, host):
+    """Whether a launch should prepare first.
+
+    It should when the prefix was never prepared, was prepared for another
+    translator or provider, or its driver cache has since lost most of what it
+    held (cleared, or dropped by the driver), which takes the replayed pipelines
+    with it.
+    """
+    try:
+        saved = json.loads(_stamp_path(host).read_text())
+        inputs = _preparation_inputs(executable)
+        if any(saved.get(key) != value for key, value in inputs.items()):
+            return True
+        return driver_cache_bytes(host) < saved.get("driver_cache_bytes", 0) // 2
+    except (OSError, ValueError, KeyError, AttributeError):
+        return True
+
+
+def record_preparation(executable, host):
+    """Remember what this complete preparation was built for, and what it left in the cache."""
+    path = _stamp_path(host)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    stamp = {**_preparation_inputs(executable), "driver_cache_bytes": driver_cache_bytes(host)}
+    path.write_text(json.dumps(stamp, sort_keys=True))
+
+
+# A replay that spent this long in the driver compiled something.
+REPLAY_COMPILE_MS = 60_000
+REPLAY_CACHE_GROWTH = 1 << 20
+
+
+def replay_reached_cache(receipt, before, after):
+    """Whether a replay's compiles landed in the prefix's cache.
+
+    A replay that spent minutes in the driver while the prefix's cache stayed the
+    same size compiled into a cache the launch doesn't read: today's replays
+    went to the driver's default folder that way. A warm replay compiles
+    little and adds nothing, which is fine.
+    """
+    match = re.search(r"\bdriver_ms=(\d+)", receipt or "")
+    return not match or int(match[1]) < REPLAY_COMPILE_MS or after - before >= REPLAY_CACHE_GROWTH
 
 
 def _available_memory():
@@ -79,9 +155,10 @@ def prep_jobs(env, report=report_progress):
 
 
 def seed_from_pack(executable, archive, env):
-    """With TUXBOX_SCARLETT_SEED_PACK=1, add every shader in shaders.rpf to the
-    request archive so the first launch prepares more than earlier runs saw."""
-    if env.get("TUXBOX_SCARLETT_SEED_PACK") != "1":
+    """Add every shader in shaders.rpf to the request archive, so preparation
+    covers the whole pack and not only the scenes earlier runs reached.
+    TUXBOX_SCARLETT_SEED_PACK=0 leaves the archive as the game recorded it."""
+    if env.get("TUXBOX_SCARLETT_SEED_PACK") == "0":
         return
     report_progress(None, "Reading ProjectScarlett's shader pack")
     started = monotonic()
@@ -369,15 +446,24 @@ def prepare_scarlett(executable, host):
         # own the provider writes them to the guest's temp directory, so that is
         # where preparation looks unless TUXBOX_PIPELINE_RECIPES says otherwise.
         recorded = host.env.get("TUXBOX_PIPELINE_RECIPES")
+        complete = True
         if not recorded:
             prefix = host.env.get("WINEPREFIX")
             if prefix:
                 recorded = str(Path(prefix) / GUEST_TEMP / "tuxbox_pipeline_recipes")
         if recorded and Path(recorded).is_dir():
             from .pipeline_prep import warm_recorded_pipelines
+            cached = driver_cache_bytes(host)
             warmed = warm_recorded_pipelines(host, Path(recorded), progress, executable)
-            if warmed:
+            if warmed and not replay_reached_cache(warmed, cached, driver_cache_bytes(host)):
+                report_progress(None, "ProjectScarlett pipelines were compiled, but the prefix's driver cache did "
+                                "not grow: the compiles went to a cache this launch doesn't read.")
+                complete = False
+            elif warmed:
                 report_progress(None, f"ProjectScarlett pipelines: {warmed}")
+            else:
+                # Not stamped, so the next launch tries the replay again.
+                complete = False
     if unsupported:
         unknown = refusal_counts['cached_reason_unavailable']
         expected = {bucket: count for bucket, count in refusal_counts.items()
@@ -395,4 +481,9 @@ def prepare_scarlett(executable, host):
         report_progress(None, header + f"{unknown} cached before reasons were kept.")
         for reason, count in sorted(actionable_reasons.items(), key=lambda item: (-item[1], item[0]))[:10]:
             report_progress(None, f"  {count} x {reason}")
+    if complete:
+        try:
+            record_preparation(executable, host)
+        except (OSError, ValueError) as exc:
+            report_progress(None, f"ProjectScarlett preparation stamp not saved: {exc}")
     return True

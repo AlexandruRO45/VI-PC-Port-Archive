@@ -176,6 +176,91 @@ for _key in PK_KEYS:
     DRAW[_key] = pk_lanes(_key)
 
 
+# v_pk_{add,mul,fma}_f16 with non-VGPR sources, drawn as one group of four lanes per key (default selectors; the
+# exhaustive selector and value coverage lives in startup_gfx2hlsl_f16_alu_check.py). Each lane replaces one source
+# position: s20 holds a fixed word loaded by s_mov_b32, the literal is a 32-bit VOP3P literal, and 0 is inline zero.
+# The SGPR word is (high +4, low -2); the literal is (high max f16, low smallest normal). All lane words are finite,
+# so no lane generates a NaN whose sign could differ between adapters.
+SRC_SGPR = 0x4400c000
+SRC_LIT = 0x7bff0400
+SRC_LANES = {
+    2: ({0: 'sgpr'}, {1: 'lit'}, {0: 'zero'}, {0: 'sgpr', 1: 'lit'}),
+    3: ({0: 'sgpr'}, {1: 'lit'}, {2: 'lit'}, {0: 'zero', 1: 'sgpr', 2: 'lit'}),
+}
+SRC_KEYS = ['%s:src:%s' % (n, h) for n in PK_OPS for h in ('lo', 'hi')]
+
+
+def src_body_source(key):
+    name, half = key.split(':')[0], key.split(':')[2]
+    kind, arity = PK_OPS[name]
+    lines = ['s_mov_b32 s20, 0x%x\n' % SRC_SGPR]
+    for lane, repl in enumerate(SRC_LANES[arity]):
+        dst = 12 + lane
+        srcs = []
+        for pos in range(arity):
+            form = repl.get(pos)
+            srcs.append({'sgpr': 's20', 'lit': '0x%x' % SRC_LIT, 'zero': '0'}.get(form, 'v%d' % (lane + 4 * pos)))
+        lines.append('%s v%d, %s\n' % (name, dst, ', '.join(srcs)))
+        lines.append('v_and_b32 v%d, 0xffff, v%d\n' % (dst, dst) if half == 'lo' else 'v_lshrrev_b32 v%d, 16, v%d\n' % (dst, dst))
+    return ''.join(lines)
+
+
+def src_reference(key, x, lane):
+    name = key.split(':')[0]
+    kind, arity = PK_OPS[name]
+    repl = SRC_LANES[arity][lane % 4]
+    eff = list(x[:arity])
+    for pos, form in repl.items():
+        eff[pos] = {'sgpr': SRC_SGPR, 'lit': SRC_LIT, 'zero': 0}[form]
+    word = M.packed(kind, eff, [0] * arity, [1] * arity)
+    return word >> 16 if key.endswith(':hi') else word & 0xffff
+
+
+def _fma16o(a, b, c):
+    """Exact single-rounding binary16 fma over float operands, as in the f16 alu check."""
+    if not all(math.isfinite(v) for v in (a, b, c)):
+        with_nan = a * b + c if not (math.isinf(a * b) and math.isinf(c) and (a * b > 0) != (c > 0)) else math.nan
+        return with_nan
+    exact = Fraction(a) * Fraction(b) + Fraction(c)
+    if exact == 0:
+        both_neg = math.copysign(1, a) * math.copysign(1, b) < 0 and math.copysign(1, c) < 0 and a * b == 0 and c == 0
+        return -0.0 if both_neg else 0.0
+    return h2f(M.round_exact(exact))
+
+
+def eval_src_draw(key, chunk):
+    """Evaluate the translated pixel program's v12..v15 statements over one four-lane chunk."""
+    text = translate(key)
+    env = {}
+    for i, (a, b, c) in enumerate(chunk):
+        env['v%d' % i] = a
+        env['v%d' % (4 + i)] = b
+        env['v%d' % (8 + i)] = c
+    env.update(
+        mul16=lambda a, b: a * b, f16tof32=lambda x: h2f(x), fma16o=_fma16o,
+        f16rn=lambda x: 0x7e00 if math.isnan(x) else (f2h(x) if abs(x) < 65520.0 else (0xfc00 if x < 0 else 0x7c00)),
+        asuint=lambda x: x, min=min, max=max, abs=abs)
+    for line in text.splitlines():
+        m = re.fullmatch(r'\s*(v\d+|s\d+) = (.*);', line)
+        if not m or 'fparam' in m.group(2):
+            continue
+        name, expr = m.groups()
+        py = expr.replace('0u', '0')
+        py = re.sub(r'(0x[0-9a-f]+)u', r'\1', py)
+        py = re.sub(r'\b(\d+)u\b', r'\1', py)
+        env[name] = eval(py, {}, env)
+    return [env['v%d' % r] & 0xffffffff for r in range(12, 16)]
+
+
+def src_lanes(key):
+    name = key.split(':')[0]
+    return sets(ARITH[:4], ACC[:4] if name == 'v_pk_fma_f16' else None)
+
+
+for _key in SRC_KEYS:
+    DRAW[_key] = src_lanes(_key)
+
+
 def pk_reference(key, x, lane):
     name, kind, arity, half, pairs = pk_parse(key)
     sel, hi = pairs[lane % 4]
@@ -195,6 +280,8 @@ def pk_body_source(key):
 
 
 def body_source(op):
+    if op in SRC_KEYS:
+        return src_body_source(op)
     if op in PK_KEYS:
         return pk_body_source(op)
     arity, vop1, _ = OPS[op]
@@ -295,6 +382,26 @@ BODY_WORDS.update({
         '0c680ecc00092204ff181836ffff00000d400ecc010b260cff1a1a36ffff00000e580ecc020d2a14ff1c1c36ffff00000f700ecc030f2e1cff1e1e36ffff0000'),
     'v_pk_fma_f16:hi:3': bytes.fromhex(
         '0c680ecc000922049018182c0d400ecc010b260c901a1a2c0e580ecc020d2a14901c1c2c0f700ecc030f2e1c901e1e2c'),
+})
+
+
+# Recorded encodings of src_body_source (see the decode round-trip in controls()): s_mov_b32 s20, SRC_SGPR,
+# then one VOP3P op per lane with the SGPR, literal or inline-zero source, then the half isolation.
+# The VOP3P words are built from the same field layout as the pk_minmax draw (opcode in w0[22:16], the literal in
+# the word after a 255 source field, inline 0 as source id 128, op_sel_hi default 1 in w1[28:27] and w0[14]).
+BODY_WORDS.update({
+    'v_pk_add_f16:src:lo': bytes.fromhex(
+        'ff0394be00c000440c400fcc14080218ff181836ffff00000d400fcc01ff01180004ff7bff1a1a36ffff00000e400fcc800c0218ff1c1c36ffff00000f400fcc14fe01180004ff7bff1e1e36ffff0000'),
+    'v_pk_add_f16:src:hi': bytes.fromhex(
+        'ff0394be00c000440c400fcc140802189018182c0d400fcc01ff01180004ff7b901a1a2c0e400fcc800c0218901c1c2c0f400fcc14fe01180004ff7b901e1e2c'),
+    'v_pk_mul_f16:src:lo': bytes.fromhex(
+        'ff0394be00c000440c4010cc14080218ff181836ffff00000d4010cc01ff01180004ff7bff1a1a36ffff00000e4010cc800c0218ff1c1c36ffff00000f4010cc14fe01180004ff7bff1e1e36ffff0000'),
+    'v_pk_mul_f16:src:hi': bytes.fromhex(
+        'ff0394be00c000440c4010cc140802189018182c0d4010cc01ff01180004ff7b901a1a2c0e4010cc800c0218901c1c2c0f4010cc14fe01180004ff7b901e1e2c'),
+    'v_pk_fma_f16:src:lo': bytes.fromhex(
+        'ff0394be00c000440c400ecc1408221cff181836ffff00000d400ecc01ff251c0004ff7bff1a1a36ffff00000e400ecc020dfe1b0004ff7bff1c1c36ffff00000f400ecc8028fc1b0004ff7bff1e1e36ffff0000'),
+    'v_pk_fma_f16:src:hi': bytes.fromhex(
+        'ff0394be00c000440c400ecc1408221c9018182c0d400ecc01ff251c0004ff7b901a1a2c0e400ecc020dfe1b0004ff7b901c1c2c0f400ecc8028fc1b0004ff7b901e1e2c'),
 })
 
 
@@ -532,6 +639,8 @@ def sdwa_controls(check):
 def reference(op, x, lane=0):
     if op in PK_KEYS:
         return pk_reference(op, x, lane)
+    if op in SRC_KEYS:
+        return src_reference(op, x, lane)
     return OPS[op][2](*x) & 0xffffffff
 
 
@@ -542,7 +651,7 @@ def translate(op):
 # The target is R32G32B32A32_FLOAT, so a small integer result is a binary32 denormal and FXC drops it when it comes
 # from a float to integer conversion. The integer-result operations therefore set bit 30 on the way out of the pixel
 # stage and in the expected word; the translated statements themselves are unchanged.
-INTEGER_RESULT = ('v_cvt_i16_f16', 'v_cvt_u16_f16', *PK_KEYS)
+INTEGER_RESULT = ('v_cvt_i16_f16', 'v_cvt_u16_f16', *PK_KEYS, *SRC_KEYS)
 TAG = 0x40000000
 
 
@@ -587,6 +696,26 @@ def controls():
         check('%s: no lane is a generated NaN' % key,
               all(pk_lane_ok(pk_parse(key)[1], x[:pk_parse(key)[2]], *pk_parse(key)[4][i % 4], pk_parse(key)[3])
                   for i, x in enumerate(DRAW[key])))
+    for key in SRC_KEYS:
+        check('%s: every draw reference has a zero upper half' % key,
+              all(reference(key, x, i) >> 16 == 0 for i, x in enumerate(DRAW[key])))
+        check('%s: draw sets cover one draw of four lanes' % key, len(DRAW[key]) == 4)
+        check('%s: no lane generates a NaN' % key,
+              all(not M.is_nan(reference(key, x, i)) for i, x in enumerate(DRAW[key])))
+        # The recorded words decode to exactly the fixture source (the s_mov, each packed op, the isolation).
+        decoded = []
+        off = 0
+        while off < len(BODY_WORDS[key]):
+            n, _, asm, _ = G.D.decode_instruction(BODY_WORDS[key], off)
+            decoded.append(asm.replace('_e32', ''))
+            off += n
+        check('%s: the recorded words decode to the fixture source' % key,
+              decoded == src_body_source(key).splitlines())
+        # The translated pixel program evaluates to the model reference over the lane words.
+        chunk = DRAW[key]
+        got = eval_src_draw(key, chunk)
+        want = [reference(key, x, n) for n, x in enumerate(chunk)]
+        check('%s: the translated pixel program evaluates to the model reference' % key, got == want)
     if BODY_WORDS:
         # Non-precise multiplication can lose -0 on RDNA 4 while giving the expected word elsewhere.
         # Check the qualifier and its use even when this host's driver preserves both forms.
@@ -596,7 +725,7 @@ def controls():
         for form, text, count in products:
             check('%s binary16 multiply preserves its zero sign' % form,
                   'precise float product = a * b; return product;' in text and text.count('f16rn(mul16(') == count)
-        for op in (*OPS, *PK_KEYS):
+        for op in (*OPS, *PK_KEYS, *SRC_KEYS):
             try:
                 text = translate(op)
             except G.Unsupported as e:
@@ -620,7 +749,7 @@ def controls():
 
 
 def check_binary(llvm_mc):
-    for op in (*OPS, *PK_KEYS):
+    for op in (*OPS, *PK_KEYS, *SRC_KEYS):
         built = assemble(llvm_mc, body_source(op))
         if built != BODY_WORDS[op]:
             raise AssertionError('%s: assembled %s, recorded %s' % (op, built.hex(), BODY_WORDS[op].hex()))

@@ -36,17 +36,17 @@ def check_translations():
     # 1. Preamble contains ldexp32
     hlsl_base = translate_cs(vop3a(0x362, 5, 240, 130))
     assert 'float ldexp32(float value, int delta) {' in hlsl_base, 'preamble missing ldexp32'
-    assert 'v5 = U(ldexp32(0.5, asint(0x00000002u)));' in hlsl_base, f'unexpected hlsl: {hlsl_base}'
+    assert 'v5 = U(ldexp32(0.5f, asint(0x00000002u)));' in hlsl_base, f'unexpected hlsl: {hlsl_base}'
 
     # 2. Float input modifiers on src0:
     # Negation on inline float
     hlsl_neg = translate_cs(vop3a(0x362, 5, 240, 130, neg=1))
-    assert 'v5 = U(ldexp32(-0.5, asint(0x00000002u)));' in hlsl_neg, f'unexpected neg: {hlsl_neg}'
+    assert 'v5 = U(ldexp32(-0.5f, asint(0x00000002u)));' in hlsl_neg, f'unexpected neg: {hlsl_neg}'
 
     # Negation on negative inline float -0.5 (encoding 241):
     # Must format as (-(-0.5)) to avoid HLSL pre-decrement syntax (--0.5)
     hlsl_neg_minus_half = translate_cs(vop3a(0x362, 5, 241, 130, neg=1))
-    assert 'v5 = U(ldexp32((-(-0.5)), asint(0x00000002u)));' in hlsl_neg_minus_half, f'unexpected neg -0.5: {hlsl_neg_minus_half}'
+    assert 'v5 = U(ldexp32((-(-0.5f)), asint(0x00000002u)));' in hlsl_neg_minus_half, f'unexpected neg -0.5f: {hlsl_neg_minus_half}'
     assert '--0.5' not in hlsl_neg_minus_half, f'decrement operator found in hlsl: {hlsl_neg_minus_half}'
 
     # Negation on VGPR src0
@@ -64,24 +64,24 @@ def check_translations():
     # 3. Exponent operand types:
     # Negative inline integer constant -2 (encoding 194)
     hlsl_neg_exp = translate_cs(vop3a(0x362, 5, 240, 194))
-    assert 'v5 = U(ldexp32(0.5, asint(0xfffffffeu)));' in hlsl_neg_exp, f'unexpected neg exp: {hlsl_neg_exp}'
+    assert 'v5 = U(ldexp32(0.5f, asint(0xfffffffeu)));' in hlsl_neg_exp, f'unexpected neg exp: {hlsl_neg_exp}'
 
     # Exponent from SGPR s4 (user data ud0, encoding 4)
     hlsl_sreg = translate_cs(vop3a(0x362, 5, 240, 4))
-    assert 'v5 = U(ldexp32(0.5, asint(ud0)));' in hlsl_sreg, f'unexpected sreg: {hlsl_sreg}'
+    assert 'v5 = U(ldexp32(0.5f, asint(ud0)));' in hlsl_sreg, f'unexpected sreg: {hlsl_sreg}'
 
     # Exponent from VGPR v2 (encoding 258)
     hlsl_vreg = translate_cs(vop3a(0x362, 5, 240, 258))
-    assert 'v5 = U(ldexp32(0.5, asint(v2)));' in hlsl_vreg, f'unexpected vreg: {hlsl_vreg}'
+    assert 'v5 = U(ldexp32(0.5f, asint(v2)));' in hlsl_vreg, f'unexpected vreg: {hlsl_vreg}'
 
     # 4. Output modifiers:
     # clamp (generates saturate)
     hlsl_clamp = translate_cs(vop3a(0x362, 5, 240, 130, clamp=1))
-    assert 'v5 = U(saturate(ldexp32(0.5, asint(0x00000002u))));' in hlsl_clamp, f'unexpected clamp: {hlsl_clamp}'
+    assert 'v5 = U(saturate(ldexp32(0.5f, asint(0x00000002u))));' in hlsl_clamp, f'unexpected clamp: {hlsl_clamp}'
 
     # omod mul:2
     hlsl_mul2 = translate_cs(vop3a(0x362, 5, 240, 130, omod=1))
-    assert 'v5 = U((ldexp32(0.5, asint(0x00000002u))) * 2.0);' in hlsl_mul2, f'unexpected mul2: {hlsl_mul2}'
+    assert 'v5 = U((ldexp32(0.5f, asint(0x00000002u))) * 2.0f);' in hlsl_mul2, f'unexpected mul2: {hlsl_mul2}'
 
 
 def make_stage(kind='cs'):

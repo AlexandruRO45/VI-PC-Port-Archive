@@ -1,0 +1,4 @@
+add_executable(indexed_resource_list_check tests/indexed_resource_list_check.cpp)
+target_include_directories(indexed_resource_list_check PRIVATE src)
+target_compile_features(indexed_resource_list_check PRIVATE cxx_std_17)
+add_test(NAME indexed_resource_list COMMAND indexed_resource_list_check)

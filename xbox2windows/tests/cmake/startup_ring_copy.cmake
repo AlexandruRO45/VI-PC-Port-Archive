@@ -1,0 +1,8 @@
+if(TARGET offscreen_check)
+    if(TARGET d3d12_xs_device_obj)
+        target_compile_definitions(d3d12_xs_device_obj PRIVATE X2W_RING_COPY_TEST)
+    else()
+        target_compile_definitions(offscreen_check PRIVATE X2W_RING_COPY_TEST)
+    endif()
+    add_test(NAME startup_ring_copy_fault COMMAND offscreen_check --ring-copy-fault)
+endif()

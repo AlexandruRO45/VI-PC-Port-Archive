@@ -26,12 +26,26 @@ ownership, budget, eviction and malformed-description controls.
 
 `compile_dxil --prepare-compute-pack REQUEST_DIRECTORY CACHE_DIRECTORY 0` validates
 the six capture parts and prepares the same entry-zero frontend used at first dispatch.
-It writes `CACHE_DIRECTORY/compute-0.pack` atomically. Each record contains either
+It writes `CACHE_DIRECTORY/compute-0.pack`, publishing each file atomically. Every pack file holds at most
+256 MiB, the cache read limit: when the next record would cross it, the records continue
+in `compute-0.1.pack`, `compute-0.2.pack` and so on, in the sorted request order. Part 0
+records the part count, and each part names the next part's identity, so a missing,
+stale or swapped part, a key repeated across parts, or a part left past the count
+refuses the whole pack. The later parts are written first and part 0 last; parts left
+from an earlier, larger pack are removed. Only a single record over the limit is
+reported as `invalid compute pack size`. Each record contains either
 DXIL IR with its binding layout or the exact typed frontend refusal. Other errors
 are printed per request, omitted from the pack, and cause a nonzero command status.
 If every input fails with an ordinary error, an existing pack is preserved.
+The requests are prepared on every hardware thread (at most 64); `--jobs N` after the
+entry offset sets the count, and `--jobs 1` prepares them one at a time. The records
+follow the sorted request names, so the pack is the same for every count
+(`native_compute_pack` builds 11 requests with 1, 4 and the default count and compares
+the bytes); the threads only translate, and the records are split into parts afterwards
+in that order. In a debug build the CRT debug heap takes one
+lock for every allocation, so the threads mostly wait for each other there: use `--jobs 1`.
 
-Set `X2W_NATIVE_COMPUTE_PACK` to the absolute pack path before startup. The runtime
+Set `X2W_NATIVE_COMPUTE_PACK` to the absolute path of part 0 before startup. The runtime
 loads the index once when native compute requests are published. At first use it
 checks the frontend revision, entry offset and SHA-256 of all six frozen parts.
 A miss takes the ordinary translation path. A matched refusal proceeds to the
@@ -41,7 +55,7 @@ The heartbeat reports prepared hits, matched refusals and pack misses.
 
 ```powershell
 cmake --build --preset release --target compile_dxil native_compute_pack_check startup_stream_consumer d3d12_xs_shim
-ctest --preset release --no-tests=error -R '^native_compute_pack(_hardware)?$'
+ctest --preset release --no-tests=error -R '^native_compute_pack(_parts|_hardware)?$'
 ```
 
 ## Alignment between `compile_dxil --requests` and the startup cache

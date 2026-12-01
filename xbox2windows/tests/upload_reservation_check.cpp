@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <map>
 #include <memory>
 #include <vector>
@@ -64,6 +65,24 @@ void check_ring_reuse()
     check(!reuse_upload_chunk(chunk, 0, bytes, queues).mapped, "untracked submit prevents reuse");
 }
 
+void check_existing_before_growth()
+{
+    unsigned char storage[2][kAlign];
+    std::vector<UploadRingChunk> chunks{{nullptr, storage[0], kAlign, kAlign},
+                                        {nullptr, storage[1], kAlign, kAlign}};
+    TestFence fence;
+    std::map<unsigned, UploadQueue<TestFence>> queues{{0, {&fence, 1}}};
+    queues[0].submitted(UploadChunkMask{1}, true);
+    chunks[1].recordings = 1;
+    unsigned index = 0;
+    check(!reserve_existing_upload_chunk(chunks, 0, kAlign, queues, index).mapped,
+          "held and in-flight chunks cannot be reused");
+    fence.value = 1;
+    const auto recycled = reserve_existing_upload_chunk(chunks, 0, kAlign, queues, index);
+    check(recycled.mapped == storage[0] && index == 0 && recycled.generation == 1,
+          "retired chunk is selected before growth");
+}
+
 void check_snapshot_pool()
 {
     // The snapshot pool's chunks are numbered after the ring's in the same recording mask and the same per-queue table.
@@ -89,6 +108,38 @@ void check_snapshot_pool()
     check(recording == 0 && ring[1].recordings == 0 && snap[0].recordings == 0 && snap[1].recordings == 0, "discard releases both pools");
     const auto again = reuse_upload_chunk(chunk, snapshot_chunk_base + 1, kAlign, queues);
     check(again.mapped == storage && again.generation == 1, "a finished, unheld snapshot chunk is reused");
+}
+
+void check_snapshot_pool_totals()
+{
+    unsigned char storage[2][4 * kAlign];
+    UploadRingChunk chunks[] = {{nullptr, storage[0], sizeof(storage[0])}, {nullptr, storage[1], sizeof(storage[1])}};
+    SnapshotPoolTotals totals;
+    check(reserve_upload_chunk(chunks[0], kAlign, &totals).mapped == storage[0], "first chunk");
+    check(reserve_upload_chunk(chunks[0], 3 * kAlign, &totals).mapped == storage[0] + kAlign, "same chunk tail");
+    check(reserve_upload_chunk(chunks[1], 2 * kAlign, &totals).mapped == storage[1], "second chunk");
+    check(!reserve_upload_chunk(chunks[0], kAlign, &totals).mapped, "full chunk has no tail");
+    TestFence fence;
+    std::map<unsigned, UploadQueue<TestFence>> queues{{0, {&fence, 1}}};
+    queues.at(0).submitted(UploadChunkMask{1} << snapshot_chunk_base, true);
+    check(!reuse_upload_chunk(chunks[0], snapshot_chunk_base, kAlign, queues, &totals).mapped, "in-flight chunk");
+    fence.value = 1;
+    check(reuse_upload_chunk(chunks[0], snapshot_chunk_base, kAlign, queues, &totals).mapped == storage[0], "recycle first chunk");
+
+    check(!totals.note_refusal(SnapshotRefusal::invalid_size), "invalid size stays silent");
+    for (int i = 0; i < 10; ++i)
+        check(totals.note_refusal(SnapshotRefusal::no_unused_capacity) == (i < 8), "first eight capacity details");
+    check(!totals.note_refusal(SnapshotRefusal::no_device), "detail cap shared across causes");
+    check(!totals.note_refusal(SnapshotRefusal::create_failed), "create failure after cap");
+    check(!totals.note_refusal(SnapshotRefusal::map_failed), "map failure after cap");
+    check(!totals.note_refusal(SnapshotRefusal::map_failed), "repeat map failure after cap");
+    check(!totals.note_refusal(SnapshotRefusal::bookkeeping_failed), "bookkeeping failure after cap");
+
+    char line[512];
+    totals.report(line, sizeof(line), 2);
+    check(!std::strcmp(line, "snapshot pool: used 1536 bytes, high-water 3072 bytes, chunks 2, reserved 3584 bytes in 4 reservations, "
+                            "refusals (invalid_size 1, no_unused_capacity 10, no_device 1, create_failed 1, map_failed 2, bookkeeping_failed 1)"),
+          "summary retains the peak and every refusal, and subtracts the recycled bytes");
 }
 
 // X2W_D3D12_RING_RELEASE_AT_SUBMIT=1 bookkeeping: a closed list stops holding its chunks once its submit is fenced,
@@ -182,8 +233,12 @@ void check_snapshot_release_at_submit()
 
 }  // namespace
 
-int main()
+int main(int argc, char** argv)
 {
+    if (argc == 2 && !std::strcmp(argv[1], "--snapshot-pool-totals")) {
+        check_snapshot_pool_totals();
+        return 0;
+    }
     unsigned char storage_a[4 * kAlign];
     unsigned char storage_b[8 * kAlign];
     std::vector<UploadRingChunk> chunks;
@@ -227,6 +282,7 @@ int main()
           "existing reservations survive exhaustion");
 
     check_ring_reuse();
+    check_existing_before_growth();
     check_snapshot_pool();
     check_release_at_submit();
     check_snapshot_release_at_submit();

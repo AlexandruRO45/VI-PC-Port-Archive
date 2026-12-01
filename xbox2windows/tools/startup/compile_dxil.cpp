@@ -129,6 +129,14 @@ static RawMeshLayout read_mesh_layout(const fs::path& path) {
             layout.validate_uint_heap_reads=true;
             continue;
         }
+        if (extra=="texture_heap_slot_map") {
+            layout.texture_heap_slot_map=true;
+            continue;
+        }
+        if (extra=="heap_tokens") {
+            layout.heap_tokens=true;
+            continue;
+        }
         if (extra=="guest_root") {
             if (raw.guest_root)
                 throw std::runtime_error("duplicate guest_root");
@@ -170,7 +178,34 @@ static x2w::NativeComputeShader translate_raw_mesh(const std::string& source,
         layout.root_inputs = std::move(mapping.inputs);
         layout.resource_heap_sgpr = mapping.resource_heap_sgpr;
     }
+    if (std::getenv("X2W_MESH_DUMP_LAYOUT")) {
+        const unsigned heap = layout.resource_heap_sgpr ? *layout.resource_heap_sgpr : 0;
+        std::fprintf(stderr, "mesh layout heap_sgpr=%u inputs=%zu\n", heap, layout.root_inputs.size());
+        for (const auto& input : layout.root_inputs)
+            std::fprintf(stderr, "  sgpr=%u root=%u count=%u root_address=%u\n",
+                         input.sgpr, input.root_parameter, input.constant_count, input.root_address ? 1u : 0u);
+    }
     return x2w::translate_mesh_program(source,layout,desc->Desc_1_1);
+}
+
+static void report_mesh86_bindings(const x2w::NativeComputeShader& shader, std::ostream& report) {
+    unsigned word = 0;
+    for (const auto& block : shader.constants) {
+        report << "requires_root_constants b0 word=" << word << " root=" << block.root_parameter
+               << " count=" << block.count << '\n';
+        word += block.count;
+    }
+    for (const auto& binding : shader.bindings) {
+        if (binding.kind == x2w::ComputeViewKind::heap_sampler) continue;
+        report << "requires_srv t" << binding.shader_register << " root=" << binding.root_parameter
+               << " offset=" << binding.byte_offset << " size=" << binding.required_bytes
+               << " kind=" << static_cast<unsigned>(binding.kind) << " dim=" << binding.image_dimension;
+        if (binding.array_count > 1)
+            report << " array_count=" << binding.array_count << " array_position=" << binding.array_position;
+        report << '\n';
+    }
+    for (const auto srv : shader.stride_srvs)
+        report << "requires_srv_stride b0 word=" << word++ << " t" << srv << '\n';
 }
 
 static std::optional<std::string> compile_one(x2w::ShaderDxilCompiler& compiler, std::wstring profile,
@@ -184,9 +219,13 @@ static std::optional<std::string> compile_one(x2w::ShaderDxilCompiler& compiler,
     const std::wstring clear_prefix=L"gfx1013-group-clear@";
     const std::wstring direct_prefix=L"gfx1013-direct-cs@";
     const bool container=profile==L"gfx1013-container-cs";
-    const bool graphics=profile==L"gfx1013-container-vs" || profile==L"gfx1013-container-ps";
+    const bool quad_coverage_branch=profile==L"gfx1013-mesh86-ps-quad";
+    const bool mesh86_pixel=profile==L"gfx1013-mesh86-ps" || quad_coverage_branch;
+    const bool graphics=profile==L"gfx1013-container-vs" || profile==L"gfx1013-container-ps" || mesh86_pixel;
     const bool mesh_pixel=profile==L"gfx1013-raw-mesh-ps";
-    const bool mesh=profile==L"gfx1013-container-ms-uint-heap" || profile==L"gfx1013-container-ms" || profile==L"gfx1013-raw-ms";
+    const bool mesh_texture_heap=profile==L"gfx1013-container-ms-texture-heap";
+    const bool mesh=mesh_texture_heap || profile==L"gfx1013-container-ms-uint-heap" ||
+                    profile==L"gfx1013-container-ms" || profile==L"gfx1013-raw-ms";
     const bool direct=container || graphics || mesh || mesh_pixel || profile==L"gfx1013-direct-constant-ps" || profile.compare(0,direct_prefix.size(),direct_prefix)==0;
     const std::wstring compute_prefix=direct?direct_prefix:L"gfx1013-compute-wave32@";
     if(container || profile.compare(0,compute_prefix.size(),compute_prefix)==0){
@@ -250,11 +289,19 @@ static std::optional<std::string> compile_one(x2w::ShaderDxilCompiler& compiler,
     }
     if(mesh){
         auto mesh_ir=[&](x2w::NativeComputeShader shader) {
+            if (mesh_texture_heap) report_mesh86_bindings(shader,report);
             for (const auto &read : shader.mesh_heap_reads)
                 report<<"requires_heap_r32_uint root="<<read.root_parameter<<" dword="<<read.dword<<" mask="<<read.mask<<'\n';
+            if (shader.mesh_texture_heap_slot_map)
+                report<<"requires_mesh_texture1d_heap_slot_map t0,space1 stride=16 null=record0 slot_n=record_n_plus_1\n";
+            if (const auto &tokens=shader.mesh_heap_tokens)
+                report<<"requires_heap_tokens srv="<<tokens->token_srv<<" kinds_srv="<<tokens->kinds_srv
+                      <<" miss_uav="<<tokens->miss_uav<<" words=b1 reads="<<tokens->reads<<'\n';
             return std::move(shader.dxil_ir);
         };
-        if(profile!=L"gfx1013-raw-ms") source=mesh_ir(x2w::translate_mesh_container(source,profile==L"gfx1013-container-ms-uint-heap"));
+        if(profile!=L"gfx1013-raw-ms")
+            source=mesh_ir(x2w::translate_mesh_container(source,mesh_texture_heap || profile==L"gfx1013-container-ms-uint-heap",
+                                                         mesh_texture_heap));
         else {
             auto layout=read_mesh_layout(fs::path(input_path).replace_extension(L".mslayout"));
             const auto root=layout.needs_root() ?
@@ -294,9 +341,30 @@ static std::optional<std::string> compile_one(x2w::ShaderDxilCompiler& compiler,
         source=x2w::translate_mesh_pixel_program(source,enable,address,wave,desc ? &desc->Desc_1_1 : nullptr).dxil_ir;
         profile=L"ps_6_6";
     } else if(graphics){
-        bool pixel=profile==L"gfx1013-container-ps";
+        const bool pixel=profile==L"gfx1013-container-ps" || mesh86_pixel;
+        Microsoft::WRL::ComPtr<ID3D12VersionedRootSignatureDeserializer> signature;
+        const D3D12_VERSIONED_ROOT_SIGNATURE_DESC* root=nullptr;
+        if (mesh86_pixel) {
+            auto bytes=x2w::read_shader_container_bytes(fs::path(input_path).replace_extension(L".root"));
+            if (FAILED(D3D12CreateVersionedRootSignatureDeserializer(bytes.data(),bytes.size(),IID_PPV_ARGS(&signature))) ||
+                FAILED(signature->GetRootSignatureDescAtVersion(D3D_ROOT_SIGNATURE_VERSION_1_1,&root)))
+                throw std::runtime_error("invalid slot 86 pixel root signature");
+        }
         if(linked)source=linked->dxil_ir;
-        else source=x2w::translate_graphics_container(source,pixel).dxil_ir;
+        else {
+            auto shader=x2w::translate_graphics_container(source,pixel,root ? &root->Desc_1_1 : nullptr,
+                                                          quad_coverage_branch);
+            if (mesh86_pixel) report_mesh86_bindings(shader,report);
+            if (shader.pixel_quad_coverage_branch)
+                report<<"pixel_coverage_branch=quad_local guest_wave_vote=approximated\n";
+            if (shader.pixel_texture_heap_slot_map)
+                report<<"requires_pixel_texture_heap_slot_map t1,space1 stride=8 null=record0 slot_n=record_n_plus_1\n";
+            if (mesh86_pixel && shader.sampler_heap)
+                report<<"requires_pixel_sampler_heap s0,space1 count=2048\n";
+            for (const auto param:shader.pixel_descriptor_word_tables)
+                report<<"requires_pixel_guest_descriptor_words root="<<param<<" t"<<param<<",space2\n";
+            source=std::move(shader.dxil_ir);
+        }
         profile=pixel?L"ps_6_6":L"vs_6_6";
     } else if (profile == L"gfx1013-direct-constant-ps") {
         source=x2w::direct_gfx1013_constant_pixel(source);
@@ -323,6 +391,13 @@ static std::optional<std::string> compile_one(x2w::ShaderDxilCompiler& compiler,
         report << "translation_ms=" << elapsed_ms(start) << '\n' << program.bindings;
         source=std::move(program.hlsl);
         profile=L"ps_6_0";
+    }
+    // Test-only observation point: the DXIL text (or the HLSL source for the
+    // profiles that still emit HLSL) exactly as it reaches the compiler.
+    if (const char *dump=std::getenv("X2W_DUMP_SHADER_IR")) {
+        std::ofstream file(dump,std::ios::binary);
+        file << source;
+        if (!file) throw std::runtime_error("could not write the shader IR dump");
     }
     compile_source(compiler,source,profile,destination,cache,direct,report);
     return manifest;
@@ -1528,13 +1603,18 @@ int wmain(int argc, wchar_t** argv) {
         return run_watch(argc, argv);
     if (argc >= 2 && std::wstring_view(argv[1]) == L"--refusals")
         return run_refusals(argc, argv);
-    if (argc == 5 && std::wstring_view(argv[1]) == L"--prepare-compute-pack") {
+    if ((argc == 5 || (argc == 7 && std::wstring_view(argv[5]) == L"--jobs")) &&
+        std::wstring_view(argv[1]) == L"--prepare-compute-pack") {
         try {
             std::wstring number(argv[4]);
             if (number.empty() || number.size() > 7 || number.find_first_not_of(L"0123456789") != number.npos)
                 throw std::runtime_error("invalid compute entry byte offset");
+            // Each request is translated on its own; by default on every hardware thread, as --rekey does.
+            const unsigned jobs = argc == 7 ? static_cast<unsigned>(parse_jobs_count(argv[6]))
+                                            : (std::min)(64u, (std::max)(1u, std::thread::hardware_concurrency()));
             auto start = Clock::now();
-            auto counts = x2w::build_compute_frontend_pack(argv[2], argv[3], static_cast<unsigned>(std::stoul(number)));
+            auto counts = x2w::build_compute_frontend_pack(argv[2], argv[3], static_cast<unsigned>(std::stoul(number)),
+                                                           x2w::compute_pack_part_limit, jobs);
             for (const auto &error : counts.errors) std::cerr << "unprepared " << error << "\n";
             std::cout << "prepared=" << counts.prepared << " unsupported=" << counts.unsupported
                       << " errors=" << counts.errors.size() << " elapsed_ms=" << std::chrono::duration<double,std::milli>(Clock::now()-start).count() << "\n";
@@ -1544,9 +1624,14 @@ int wmain(int argc, wchar_t** argv) {
             return 1;
         }
     }
-    if (argc == 4 && std::wstring_view(argv[1]) == L"--index-graphics-interfaces") {
+    if (argc > 1 && std::wstring_view(argv[1]) == L"--index-graphics-interfaces") {
+        if (argc != 4 && !(argc == 6 && std::wstring_view(argv[4]) == L"--jobs")) {
+            std::cerr << "usage: compile_dxil --index-graphics-interfaces REVIEWED_DIRECTORY CACHE_DIRECTORY [--jobs N]\n";
+            return 2;
+        }
         try {
-            const auto stages = x2w::index_graphics_interfaces(argv[2],argv[3]);
+            const unsigned jobs = argc == 6 ? static_cast<unsigned>(parse_jobs_count(argv[5])) : 1u;
+            const auto stages = x2w::index_graphics_interfaces(argv[2],argv[3],jobs);
             std::cout << "indexed_graphics_containers=" << stages << "\n";
             return 0;
         } catch (const std::exception &error) {
@@ -1566,6 +1651,9 @@ int wmain(int argc, wchar_t** argv) {
                      "gfx1013-group-clear@BYTE_OFFSET and gfx1013-compute-wave32@BYTE_OFFSET take a req_<key>.c67.\n"
                      "Direct DXIL profiles: gfx1013-direct-cs@BYTE_OFFSET, gfx1013-container-cs, gfx1013-container-vs, gfx1013-container-ps, gfx1013-container-ms.\n"
                      "gfx1013-raw-ms reads guest mesh bytes and an explicit .mslayout sidecar.\n"
+                     "gfx1013-container-ms-texture-heap also emits a Texture1D slot-map binding contract.\n"
+                     "gfx1013-mesh86-ps reads a reflected pixel stage and its matching .root sidecar.\n"
+                     "gfx1013-mesh86-ps-quad permits quad-local coverage branches for offline comparison.\n"
                      "gfx1013-raw-mesh-ps uses a reviewed .pslayout sidecar (meshps1 or meshps2).\n"
                      "gfx1013-container-cs reads an optional req_<key>.views next to the .cdx (GPU-selected heap slot view types).\n"
                      "gfx1013-container-pair accepts two containers and emits VS then PS using the runtime register allocation.\n"
@@ -1574,9 +1662,10 @@ int wmain(int argc, wchar_t** argv) {
                      "gfx1013-container-rect also emits the rectangle geometry stage.\n"
                      "Use --refusals REQUEST_DIRECTORY [--jobs N] [--json] [--mesh-layout FILE] for a read-only refusal summary.\n"
                      "Use --watch SDK_DIRECTORY CACHE_DIRECTORY REQUEST_DIRECTORY [--jobs N] [--interval MS] [--once] to translate pending requests.\n"
+                     "Set X2W_DUMP_SHADER_IR=FILE to write the HLSL or DXIL text handed to the compiler.\n"
                      "Use --rekey OLD_CACHE_DIR NEW_REQUEST_DIR [--jobs N] to copy requests under the current cache revision keys.\n"
-                     "Use --index-graphics-interfaces REVIEWED_DIRECTORY CACHE_DIRECTORY to index native graphics interfaces.\n"
-                     "Use --prepare-compute-pack REQUEST_DIRECTORY CACHE_DIRECTORY ENTRY_BYTE_OFFSET for captured compute.\n";
+                     "Use --index-graphics-interfaces REVIEWED_DIRECTORY CACHE_DIRECTORY [--jobs N] to index native graphics interfaces.\n"
+                     "Use --prepare-compute-pack REQUEST_DIRECTORY CACHE_DIRECTORY ENTRY_BYTE_OFFSET [--jobs N] for captured compute.\n";
         return 2;
     }
     try {

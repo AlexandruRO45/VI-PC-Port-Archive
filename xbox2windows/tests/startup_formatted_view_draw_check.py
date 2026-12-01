@@ -60,7 +60,7 @@ CASES = (
      (F(0.0625), 0, F(1.5), ONE)),
     ('R8G8B8A8_UNORM as (z, 1, 0, w)', 28, mapping(2, 5, 4, 3), 0, data(4, bytes(4)), (0, ONE, 0, 0)),
     ('R32_UINT', 42, IDENTITY, 0, data(4, b'\x2a\0\0\0'), 'view format has no decoded buffer FORMAT'),
-    ('raw view', 39, IDENTITY, 1, data(16, struct.pack('<4f', *SENTINELS)), 'not a typed buffer view'),
+    ('raw view', 39, IDENTITY, 1, data(4, struct.pack('<f', SENTINELS[0])), (F(1.5), 0, 0, ONE)),
 )
 
 
@@ -97,10 +97,12 @@ def check(work, consumer, backend, fxc):
     for case in CASES:
         label, expected = case[0], case[5]
         words, log = draw(case)
-        refusals = re.findall(r'srv 0: formatted buffer refused \((.+) 0\)', log)
+        refusals = re.findall(r'srv 0: formatted buffer refused \((.*?) (?:DXGI format \d+ mapping 0x[0-9a-fA-F]+ dimension \d+ flags 0x[0-9a-fA-F]+ stride \d+|\d+)\)', log)
         if isinstance(expected, str):
             assert '-> drawn;' not in log and refusals == [expected], (label, refusals)
             assert words == CLEAR, (label, [hex(w) for w in words])
+            if label == 'R32_UINT':
+                assert 'srv 0: formatted buffer refused (view format has no decoded buffer FORMAT DXGI format 42 mapping 0x1688 dimension 1 flags 0x0 stride 0)' in log, log
         else:
             assert '-> drawn;' in log and not refusals, (label, refusals, log[-2000:])
             assert words == expected, (label, [hex(w) for w in words], [hex(w) for w in expected])

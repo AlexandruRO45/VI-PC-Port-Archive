@@ -149,20 +149,20 @@ expect('abs then neg after widening a high half, scalar source, clamp',
 expect('inline 0 as a binary16 addend',
        encode(MIX_F32, 1, (v2, v3, ZERO), op_sel_hi=(1, 1, 1)),
        'v_fma_mix_f32 v1, v2, v3, 0 op_sel_hi:[1,1,1]',
-       'v1 = U(mix32(f16tof32(v2), f16tof32(v3), 0.0));')
+       'v1 = U(mix32(f16tof32(v2), f16tof32(v3), 0.0f));')
 expect('negated inline 0 addend keeps a -0 product',
        encode(MIX_F32, 1, (v2, v3, ZERO), op_sel=(0, 1, 0), op_sel_hi=(0, 1, 0), neg=(0, 0, 1)),
        'v_fma_mix_f32 v1, v2, v3, -0 op_sel:[0,1,0] op_sel_hi:[0,1,0]',
-       'v1 = U(mix32(F(v2), f16tof32(v3 >> 16), (-0.0)));')
+       'v1 = U(mix32(F(v2), f16tof32(v3 >> 16), (-0.0f)));')
 expect('inline float on a binary32 source',
        encode(MIX_F32, 1, (v2, ONE_F, v4), op_sel_hi=(1, 0, 0)),
        'v_fma_mix_f32 v1, v2, 1.0, v4 op_sel_hi:[1,0,0]',
-       'v1 = U(mix32(f16tof32(v2), 1.0, F(v4)));')
+       'v1 = U(mix32(f16tof32(v2), 1.0f, F(v4)));')
 # neg on inline -0.5 prints as `--0.5`; `(--0.5)` would be an HLSL decrement (review on #2055).
 expect('negated negative inline float',
        encode(MIX_F32, 1, (MINUS_HALF_F, v3, v4), neg=(1, 0, 0)),
        'v_fma_mix_f32 v1, --0.5, v3, v4',
-       'v1 = U(mix32((-(-0.5)), F(v3), F(v4)));')
+       'v1 = U(mix32((-(-0.5f)), F(v3), F(v4)));')
 expect('control: an unnegated literal on a binary32 source still translates',
        encode(MIX_F32, 1, (LITERAL, v3, v4), literal=0x3f800000),
        'v_fma_mix_f32 v1, 0x3f800000, v3, v4',
@@ -176,7 +176,7 @@ expect('mixlo writes the low half',
 expect('mixlo with a negated inline 0 on a binary16 source',
        encode(MIXLO_F16, 1, (v2, v3, ZERO), op_sel_hi=(1, 1, 1), neg=(0, 0, 1)),
        'v_fma_mixlo_f16 v1, v2, v3, -0 op_sel_hi:[1,1,1]',
-       'v1 = (v1 & 0xffff0000u) | f32tof16(mix32(f16tof32(v2), f16tof32(v3), (-0.0)));')
+       'v1 = (v1 & 0xffff0000u) | f32tof16(mix32(f16tof32(v2), f16tof32(v3), (-0.0f)));')
 expect('mixhi writes the high half from a high-half source',
        encode(MIXHI_F16, 1, (v2, v3, v4), op_sel=(0, 0, 1), op_sel_hi=(0, 0, 1)),
        'v_fma_mixhi_f16 v1, v2, v3, v4 op_sel:[0,0,1] op_sel_hi:[0,0,1]',

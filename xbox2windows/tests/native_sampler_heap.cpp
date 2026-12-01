@@ -9,6 +9,7 @@
 //            two      one s_load_dwordx8 at 0x430, two samples with entries 67 and 68
 //            lod      image_sample_l at LOD 1 of a two-mip texture; MaxLOD of the entry decides the mip
 //            mixed    one literal static sampler and heap entry 67 in one program
+//            mixed_border  as mixed, the literal sampler built with s_bfe_u32 and s_brev_b32 (white border)
 //            unbound  bind() without a sampler heap throws
 // The sampler heap has 128 entries, every one but the entries under test a decoy; each decoy is dispatched in place of
 // the entry under test and must change the result. Entries are made with dynamic_sampler(), as the runtime does.
@@ -59,8 +60,9 @@ Texel model(const SamplerWords &words, unsigned requested_lod) {
     const int n = 4 >> level;
     int index[2]{int(std::floor(u_coordinate * n)), int(std::floor(v_coordinate * n))};
     bool outside = false;
-    for (int &i : index) {
-        switch (words[0] & 7u) {
+    for (unsigned axis = 0; axis < 2; ++axis) {
+        int &i = index[axis];
+        switch ((words[0] >> (3 * axis)) & 7u) { // CLAMP_X, CLAMP_Y
         case wrap: i = ((i % n) + n) % n; break;
         case mirror: {
             const int m = ((i % (2 * n)) + 2 * n) % (2 * n);
@@ -114,6 +116,14 @@ Mode make_mode(const std::wstring &name) {
         mode.probes = {{67, 1, wrap_point, 0}};
         mode.decoys = {clamp_point, mirror_point, border_clear};
         mode.fixed[0] = model(SamplerWords{0x92u, 0, 0, 0}, 0); // the literal static sampler: clamp, point
+    } else if (name == L"mixed_border") {
+        // As mixed, with the literal sampler's word 0 from s_bfe_u32 (CLAMP on x, BORDER on y) and word 3 from
+        // s_brev_b32 s43, 1 (0x80000000, OPAQUE_WHITE): the coordinate outside [0, 1] reads the white border.
+        mode.results = 2;
+        mode.statics = 1;
+        mode.probes = {{67, 1, wrap_point, 0}};
+        mode.decoys = {clamp_point, mirror_point, border_clear};
+        mode.fixed[0] = model(SamplerWords{0x32u, 0, 0, 0x80000000u}, 0);
     }
     for (const auto &probe : mode.probes) mode.highest_entry = (std::max)(mode.highest_entry, probe.entry);
     return mode;
@@ -465,7 +475,7 @@ int run_mode(const std::wstring &sdk, const std::wstring &cache, const std::file
 
 int wmain(int argc, wchar_t **argv) {
     if (argc != 6) {
-        std::fputs("usage: native_sampler_heap SDK CACHE REQ.c67 ADAPTER sample|two|lod|mixed|unbound\n", stderr);
+        std::fputs("usage: native_sampler_heap SDK CACHE REQ.c67 ADAPTER sample|two|lod|mixed|mixed_border|unbound\n", stderr);
         return 2;
     }
     Gpu gpu;

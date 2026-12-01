@@ -304,8 +304,9 @@ int draw_raw_uavs(ID3D12Device* desktop, void* guest, void* list, const std::str
     if (mode == "raw-short") view.Buffer.NumElements = 8;
     if (mode == "raw-last") view.Buffer.FirstElement = 16;
     if (mode == "raw-typed") { view.Format = DXGI_FORMAT_R32_UINT; view.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_NONE; }
-    if (mode == "raw-structured") {
+    if (mode == "raw-structured" || mode == "raw-structured-unaligned") {
         view.Format = DXGI_FORMAT_UNKNOWN; view.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_NONE; view.Buffer.StructureByteStride = 4;
+        if (mode == "raw-structured-unaligned") view.Buffer.FirstElement = 1;
     }
     if (mode == "raw-srv") {
         D3D12_SHADER_RESOURCE_VIEW_DESC srv{DXGI_FORMAT_R32_TYPELESS, D3D12_SRV_DIMENSION_BUFFER, D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING};

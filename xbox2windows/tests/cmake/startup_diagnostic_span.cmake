@@ -1,0 +1,4 @@
+add_executable(startup_diagnostic_span_check tests/startup_diagnostic_span_check.cpp)
+target_compile_features(startup_diagnostic_span_check PRIVATE cxx_std_17)
+target_include_directories(startup_diagnostic_span_check PRIVATE src)
+add_test(NAME startup_diagnostic_span COMMAND startup_diagnostic_span_check)

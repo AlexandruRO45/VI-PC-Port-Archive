@@ -227,7 +227,8 @@ HLSL_ENV = {
 
 
 def eval_hlsl_expr(expr, regs):
-    py_expr = re.sub(r'\b(0x[0-9a-fA-F]+|\d+)u\b', r'U32(\1)', expr)
+    py_expr = re.sub(r'(?<=\d)f\b', '', expr)
+    py_expr = re.sub(r'\b(0x[0-9a-fA-F]+|\d+)u\b', r'U32(\1)', py_expr)
     return int(eval(py_expr, {'__builtins__': {}}, {**HLSL_ENV, **{k: U32(v) for k, v in regs.items()}}))
 
 
@@ -297,6 +298,7 @@ def is_refused_asm(asm, expected_substr=''):
     stage.lines, stage.sym = [], {}
     stage.used_s, stage.used_v, stage.uniform_v = set(), set(), set()
     stage.exec_known = True
+    stage.masks = []
     try:
         stage.one(asm.split(' ', 1)[0], asm)
     except G.Unsupported as err:
@@ -707,8 +709,8 @@ def mutate_plain_5bit(text):
 
 def mutate_mod_early_clamp(text):
     # Swap saturate((...) * 4.0) into (saturate(...)) * 4.0 on lane 2 (v14)
-    pattern = r'saturate\(\(\(float\(int\(v2 << 28\) >> 28\) \* 0\.0625\)\) \* 4\.0\)'
-    replacement = r'(saturate((float(int(v2 << 28) >> 28) * 0.0625))) * 4.0'
+    pattern = r'saturate\(\(\(float\(int\(v2 << 28\) >> 28\) \* 0\.0625(f?)\)\) \* 4\.0\1\)'
+    replacement = r'(saturate((float(int(v2 << 28) >> 28) * 0.0625\1))) * 4.0\1'
     mutated, count = re.subn(pattern, replacement, text)
     assert count == 1 and mutated != text, (count, text)
     return mutated
