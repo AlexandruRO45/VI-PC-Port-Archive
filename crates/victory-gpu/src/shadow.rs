@@ -3661,6 +3661,16 @@ pub(crate) fn let_go_idle() {
     }
 }
 
+/// For the release line of the PC's memory: host copies of title memory alive and the bytes of
+/// title memory they copy, and the snapshot buffers kept for reuse with the bytes they reserve.
+pub(crate) fn copies_alive() -> [u64; 4] {
+    let (kept, kept_bytes) = {
+        let pool = POOL.lock().unwrap_or_else(|e| e.into_inner());
+        (pool.len() as u64, pool.iter().map(|v| v.capacity() as u64).sum::<u64>())
+    };
+    [LIVE[0].load(Ordering::Relaxed), LIVE[1].load(Ordering::Relaxed), kept, kept_bytes]
+}
+
 /// For the memory line: host copies alive and their bytes, of them the
 /// windows of memory outside buffers and their bytes, and the snapshot
 /// buffers kept for reuse and the bytes they reserve.
