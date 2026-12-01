@@ -9523,6 +9523,23 @@ fn split_line(frames: f64) {
 /// spread over the threads kept for the snapshots (`crate::shadow::wide`).
 /// The write-watch journal and the guards are behind their own locks, as
 /// they are for the title's threads.
+/// `VICTORY_JOURNAL_SHORT=1` (local tuning): the checks of copies known to copy nothing take the
+/// write watch's journal one copy at a time, not for a whole batch (32 on a helper, up to 256 on
+/// the submitting thread). A batch held it while a writer (a landing, a refresh that asked the
+/// kernel) waited, and every other reader waited behind that writer: in the timeline of
+/// 2026-12-01 the helpers of a refresh stood 2.5-4.8 ms at once on that lock.
+fn journal_short() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_JOURNAL_SHORT").is_some_and(|v| v == "1"))
+}
+
+/// [`crate::shadow::Shadow::nothing_new_in`] with `j`, or taking the journal for this one check.
+fn nothing_new_with(shadow: &crate::shadow::Shadow, j: Option<&crate::watch::JournalRead>, from: usize, len: usize) -> bool {
+    match j {
+        Some(j) => shadow.nothing_new_in(j, from, len),
+        None => shadow.nothing_new(from, len),
+    }
+}
 fn wide_refresh() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
@@ -10041,8 +10058,8 @@ impl Batch {
         if !many {
             let all = spans.len();
             {
-                let j = crate::watch::read_journal();
-                spans.retain(|(shadow, from, to)| !shadow.nothing_new_in(&j, *from, *to - *from));
+                let j = (!journal_short()).then(crate::watch::read_journal);
+                spans.retain(|(shadow, from, to)| !nothing_new_with(shadow, j.as_ref(), *from, *to - *from));
             }
             FLUSHES[2].fetch_add((all - spans.len()) as u64, Ordering::Relaxed);
         }
@@ -10062,9 +10079,9 @@ impl Batch {
                 let mut need_len = 0usize;
                 let mut skipped = 0u64;
                 if many {
-                    let j = crate::watch::read_journal();
+                    let j = (!journal_short()).then(crate::watch::read_journal);
                     for (offset, (shadow, from, to)) in spans[start..end].iter().enumerate() {
-                        if shadow.nothing_new_in(&j, *from, *to - *from) {
+                        if nothing_new_with(shadow, j.as_ref(), *from, *to - *from) {
                             skipped += 1;
                         } else {
                             need[need_len] = start + offset;
@@ -10208,8 +10225,8 @@ impl Batch {
             let started = std::time::Instant::now();
             let all = self.refreshes.len();
             {
-                let j = crate::watch::read_journal();
-                self.refreshes.retain(|(shadow, from, to)| !shadow.nothing_new_in(&j, *from, *to - *from));
+                let j = (!journal_short()).then(crate::watch::read_journal);
+                self.refreshes.retain(|(shadow, from, to)| !nothing_new_with(shadow, j.as_ref(), *from, *to - *from));
             }
             PREPARING[0].fetch_add(started.elapsed().as_micros() as u64, Ordering::Relaxed);
             FLUSHES[2].fetch_add((all - self.refreshes.len()) as u64, Ordering::Relaxed);
@@ -10248,9 +10265,9 @@ impl Batch {
                         let mut need_len = 0usize;
                         let mut skipped = 0u64;
                         if many {
-                            let j = crate::watch::read_journal();
+                            let j = (!journal_short()).then(crate::watch::read_journal);
                             for (offset, (shadow, from, to)) in refreshes[start..end].iter().enumerate() {
-                                if shadow.nothing_new_in(&j, *from, *to - *from) {
+                                if nothing_new_with(shadow, j.as_ref(), *from, *to - *from) {
                                     skipped += 1;
                                 } else {
                                     need[need_len] = start + offset;
