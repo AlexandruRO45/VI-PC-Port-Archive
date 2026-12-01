@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T00:05:19Z",
+  "generated_at": "2026-12-01T00:06:50Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 538,
-    "needing_tests": 209,
-    "ready_to_merge": 32,
-    "llm_cached": 209,
-    "llm_calls_this_run": 0
+    "gate_passing_candidates": 539,
+    "needing_tests": 210,
+    "ready_to_merge": 33,
+    "llm_cached": 210,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -3866,6 +3866,37 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3094,
+      "title": "D3D12.X: a sampled texture in the memory of a written one of another format is copied from it (XCL_ALIAS_COPY=1)",
+      "url": "https://github.com/xcl-dev/xcl/pull/3094",
+      "author": "imnicho",
+      "base": "main",
+      "head_sha": "ee7196a76222f4a4c08d8219f75202bc17f967cd",
+      "updated_at": "2026-11-30T23:55:02Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "With XCL_ALIAS_COPY unset, confirm no alias-copy logs or copies and unchanged output. With it set, confirm pair logs appear, copies are recorded at written-texture barriers, and rendering shows no corruption, hangs, or d",
+      "red_flags": [
+        "Diff is truncated; the copy, state-tracking and buffer-lifetime paths cannot be fully reviewed from it",
+        "GPU copies inserted at barrier time depend on tracked states and submission order, which the PR says are not fully distinguished",
+        "No test coverage is evident in the changed-file list for the new alias_copy module"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3089,
       "title": "D3D12.X: the depth plane of an R24G8 buffer has a twin, drawn into the plane before its DSV is bound",
       "url": "https://github.com/xcl-dev/xcl/pull/3089",
@@ -6359,6 +6390,16 @@
       "checked_by": [
         "BBareth",
         "tiagonleal"
+      ]
+    },
+    {
+      "number": 854,
+      "title": "PE loader: refuse IAT and TLS-index writes inside the headers (#836)",
+      "url": "https://github.com/xcl-dev/xcl/pull/854",
+      "head_sha": "6ce1240498cd787448963da24cd8f5e892feb0da",
+      "checked_by": [
+        "Elytes",
+        "relativespace2K"
       ]
     },
     {

@@ -1272,6 +1272,20 @@
       "test_tier": 3,
       "testing_hint": "With XCL_DEPTH_UAV_TWIN_R24=1, verify a title's compute-written R24G8 depth plane is read correctly by EQUAL depth tests after a DSV bind, and that the default (switch off) still yields null UAV views."
     },
+    "3094:ee7196a76222f4a4c08d8219f75202bc17f967cd": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated; the copy, state-tracking and buffer-lifetime paths cannot be fully reviewed from it",
+        "GPU copies inserted at barrier time depend on tracked states and submission order, which the PR says are not fully distinguished",
+        "No test coverage is evident in the changed-file list for the new alias_copy module"
+      ],
+      "test_tier": 3,
+      "testing_hint": "With XCL_ALIAS_COPY unset, confirm no alias-copy logs or copies and unchanged output. With it set, confirm pair logs appear, copies are recorded at written-texture barriers, and rendering shows no corruption, hangs, or d"
+    },
     "3101:01c2a85a834169218466f27acf3477c365f1b0f2": {
       "gpu_targets": [
         "nvidia",
