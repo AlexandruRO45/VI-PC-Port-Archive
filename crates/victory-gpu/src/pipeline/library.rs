@@ -853,6 +853,20 @@ pub(crate) fn slow(key: &str) -> bool {
     slow_ones().as_ref().is_some_and(|s| s.contains_key(key))
 }
 
+/// Pipelines that hung or ended `victory warm`'s worker process (`warm-bad.txt`).
+const BAD_FILE: &str = "warm-bad.txt";
+
+/// Whether `key` is listed in `warm-bad.txt` as having hung or crashed during
+/// pre-warming.
+pub(crate) fn bad(key: &str) -> bool {
+    static BAD: OnceLock<std::collections::HashSet<String>> = OnceLock::new();
+    BAD.get_or_init(|| {
+        let listed = DIR.get().and_then(|d| std::fs::read_to_string(d.join(BAD_FILE)).ok()).unwrap_or_default();
+        listed.lines().filter_map(|l| l.split(' ').next()).filter(|k| !k.is_empty()).map(str::to_owned).collect()
+    })
+    .contains(key)
+}
+
 /// The title pipeline with `key` took `ms` to make.
 pub(crate) fn note_time(key: &str, ms: u64) {
     if ms < SLOW_MS {
