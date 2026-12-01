@@ -1982,8 +1982,9 @@ fn open_one_view() -> bool {
 }
 
 /// How long a block the title has just opened by a write is left open by
-/// those that take it (`VICTORY_GUARD_REST=<microseconds>`, 3,000 unless
-/// given; `0`: not at all, as before).
+/// those that take it (`VICTORY_GUARD_REST=<microseconds>`, 500 unless
+/// given; `0`: not at all, as before; `VICTORY_GUARD_REST_AB=<a>:<b>`: a and
+/// b by turns every 20 seconds, said in the log).
 ///
 /// 220 of a frame's 586 faults came within 3 ms after a refresh had taken the
 /// block and made it read-only, while the title was still writing it, and
@@ -1992,6 +1993,13 @@ fn open_one_view() -> bool {
 /// frame. A block that rests counts as written at each asking, so nothing is
 /// missed; it is read-only at the first asking after its rest, which the
 /// title's later writes are seen by.
+///
+/// 500 since 2026-11-30 (was 3,000): a block that rests is copied at every
+/// asking that takes it, some 17 a frame in the world, and at 3 ms that was
+/// ~10 MB a frame more of copies than at 0.5 ms; frame median 1.0 ms less
+/// (31 of 41 neighbouring 20 s windows; RTX 4070, Ryzen 5 5600X, Series S).
+/// No rest at all copies a little less again but faults more: no better
+/// than 500 (14 of 40 faster).
 fn rest() -> std::time::Duration {
     #[cfg(test)]
     {
@@ -1999,12 +2007,30 @@ fn rest() -> std::time::Duration {
     }
     #[cfg(not(test))]
     {
+        // `VICTORY_GUARD_REST_AB=<a>:<b>` (microseconds): a and b by turns every 20 seconds, said in the log
+        // (on: b).
+        static TURNS: std::sync::OnceLock<Option<(u64, u64)>> = std::sync::OnceLock::new();
+        if let Some((a, b)) = *TURNS.get_or_init(|| {
+            let v = std::env::var("VICTORY_GUARD_REST_AB").ok()?;
+            let mut it = v.trim().split(':').map(|x| x.trim().parse::<u64>().ok());
+            let (a, b) = (it.next()??, it.next()??);
+            tracing::info!(a, b, "the rest of blocks just written by turns (VICTORY_GUARD_REST_AB)");
+            Some((a, b))
+        }) {
+            static STATE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(2);
+            let unix_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+            let on = (unix_ms / 20_000).is_multiple_of(2);
+            if STATE.swap(u8::from(on), std::sync::atomic::Ordering::Relaxed) != u8::from(on) {
+                tracing::info!("guard-rest switch {unix_ms} {}", if on { "on" } else { "off" });
+            }
+            return std::time::Duration::from_micros(if on { b } else { a });
+        }
         static US: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
         if !crate::toggled!("VICTORY_GUARD_REST") {
             return std::time::Duration::ZERO;
         }
         let us = *US.get_or_init(|| {
-            std::env::var("VICTORY_GUARD_REST").ok().and_then(|v| v.trim().parse().ok()).filter(|us| *us > 1).unwrap_or(3000)
+            std::env::var("VICTORY_GUARD_REST").ok().and_then(|v| v.trim().parse().ok()).filter(|us| *us > 1).unwrap_or(500)
         });
         std::time::Duration::from_micros(us)
     }
