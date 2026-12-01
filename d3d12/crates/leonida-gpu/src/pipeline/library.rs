@@ -73,6 +73,12 @@ pub(super) fn folder() -> Option<PathBuf> {
 /// started at creation, since the start.
 pub(crate) static MADE: AtomicU64 = AtomicU64::new(0);
 pub(crate) static LOADED: AtomicU64 = AtomicU64::new(0);
+
+/// Leonida: pipelines loaded from the library and stored in it since the start (or the last save), for
+/// `leonida warm`'s store ([`super::known::store`]): whether a pipeline just made is in the library now.
+pub(crate) fn in_library_counts() -> (u64, u64) {
+    (LOADED.load(Ordering::Relaxed), library().map_or(0, |l| l.added.load(Ordering::Relaxed)))
+}
 pub(crate) static EARLY: AtomicU64 = AtomicU64::new(0);
 /// For the memory lines: the bytes of the library's file, kept in memory
 /// while the library lives, and the bytes the last save wrote (a buffer of

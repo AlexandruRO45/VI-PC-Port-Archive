@@ -218,6 +218,39 @@ pub fn use_translations(dir: PathBuf) {
     crate::shader_cache::use_shader_cache(dir);
 }
 
+/// Leonida: the pipeline library in `dir` is used as the game uses it ([`store`]). Before anything
+/// makes the host device: the static samplers' places are then the game's, from the list beside it.
+pub fn use_library(dir: PathBuf) {
+    super::library::use_pipeline_cache(dir);
+}
+
+/// Leonida: writes the pipeline library if anything was stored in it ([`store`]).
+pub fn save_library() {
+    super::library::save(true);
+}
+
+/// Leonida: as [`make`], with the pipeline library in use ([`use_library`]), as the game makes
+/// pipelines: each is loaded from the library by the name the game looks it up by, or made (from
+/// the driver's cache, which [`make`]'s processes filled) and stored there. `each` is told the number
+/// before, and after it the milliseconds and whether the pipeline is in the library now.
+///
+/// The precompile's pipelines were left to the driver's own cache on disk, which the game's runs
+/// did not take them from (no file of it written in the four minutes a run compiled 1,700
+/// pipelines, run d287, 2026-12-01); the game loads from the library, saved at the end of a run.
+pub fn store(dir: &Path, which: &[usize], mut each: impl FnMut(usize, Option<(f64, bool)>)) {
+    let mut before = (0, 0);
+    make(dir, which, |n, came| match came {
+        None => {
+            before = super::library::in_library_counts();
+            each(n, None);
+        }
+        Some((ms, made)) => {
+            let after = super::library::in_library_counts();
+            each(n, Some((ms, made && (after.0 > before.0 || after.1 > before.1))));
+        }
+    });
+}
+
 /// Makes the host pipelines of those of `which` (numbers in the file) and
 /// lets each go again: the driver's cache on disk keeps them. `each` is told
 /// the number before, and what came of it after: milliseconds and whether
