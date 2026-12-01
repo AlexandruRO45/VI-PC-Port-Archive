@@ -529,9 +529,11 @@ What to expect:
   its render-target pool (1277 MiB, 2199 on the other consoles) and a heap of
   64 KiB pages (297 MiB, 710 on the others). At 1080p the first allocation that
   does not fit stops the title at its own breakpoint as soon as it starts, on a
-  12 GB card too: it is not video memory. With a render scale above 2/3 on
-  Series S, held (`-Resolution`) or the dynamic resolution's lowest
-  (`-Lowest`), the loader gives both the other consoles' sizes, both or neither
+  12 GB card too: it is not video memory. Whenever Series S can render above
+  2/3 (a held scale above it with `-Resolution`, or the title's own upscaler
+  without a held scale, as `-Lowest` uses it, since that one rises up to 1.0
+  on Series S whatever the lowest), the loader gives both the other consoles'
+  sizes, both or neither
   (`leonida-loader/src/hooks.rs`, `SERIES_S_LARGER`), and 1080p runs (RTX 3060,
   2026-12-01: five minutes into the world, 1920x1080 rendered, 11-22 fps).
 - Series S cannot go above 1080p: its output is 1080p, and the script says so
