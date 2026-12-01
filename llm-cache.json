@@ -1427,6 +1427,20 @@
       "test_tier": 2,
       "testing_hint": "Verify console-list buffer and texture copies on shifted UMA buffers land at the correct offsets, and that null-pointer recordings are skipped without crashing. Then run the D3D12.X smoke test."
     },
+    "3317:d848cc4c66905558fa33d017b93d393a1b920d94": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Test is sequential and nested, not a real multi-thread race, despite the summary's framing",
+        "Cache miss races now compile and create duplicate compute PSOs, with the losing pair dropped",
+        "Test builds real GPU pipelines and skips silently without a device or DXC, so it may not run in CI"
+      ],
+      "test_tier": 2,
+      "testing_hint": "Confirm concurrent first use of two-pass ExecuteIndirect scaling returns one shared pipeline pair to all callers. Run gpu_scale_indirect_pipeline_keeps_first_pair, noting whether it skipped for missing device or DXC."
+    },
     "3349:5dc64ea70b240d48ee0da31b1deff64ae1260710": {
       "gpu_targets": [
         "nvidia",
@@ -1808,6 +1822,20 @@
       ],
       "test_tier": 2,
       "testing_hint": "Verify that the new unit tests pass and that a console wait straddling an 8-byte boundary is rewritten without #UD faults. Run a short smoke test on a non-monitorx CPU to confirm the spin loop no longer traps."
+    },
+    "3550:443ad6381509f78a63bffadf049c151e39c8cedd": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Base alignment change applies to every format, so uncompressed multi-mip downloads change behavior beyond block-compressed mip tails.",
+        "Long unformatted line in reverse_layout_subresource; the test module also gains a stray double blank line.",
+        "validate_download_layout's doc contract changed; callers relying on the old 'never enlarge the work' guarantee need review."
+      ],
+      "test_tier": 2,
+      "testing_hint": "Verify the new BC3 (12 mips) and RGBA8 (8 mips) GPU download tests pass, and that a GPU-written texture's small mips copy back byte-exact after the title fence. Check the uncompressed path too, since base alignment appli"
     },
     "3551:950b183aae7ddbbf18f7c1fe3cbd18faa0a340e3": {
       "gpu_targets": [],
