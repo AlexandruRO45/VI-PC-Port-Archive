@@ -1,6 +1,8 @@
 """d3d12/scripts/play-nvidia.ps1: the F1 menu's saved settings and the command line, the user's last choice winning
-one setting at a time (D3D12-MENU-LAST-CHOICE-WINS). The launcher's block is run alone in Windows PowerShell with
-the settings a command line made, against a menu file and a last-start file in a temporary folder."""
+one setting at a time (D3D12-MENU-LAST-CHOICE-WINS): a typed switch wins over the menu's value of what it sets, the
+menu file drops that value, every other setting keeps the menu's, and the menu's SAVE AND RESTART (-MenuRestart)
+keeps the menu's. The launcher's block is run alone in Windows PowerShell with the settings a command line made,
+against a menu file in a temporary folder."""
 
 import json
 import os
@@ -25,19 +27,23 @@ class MenuChoiceTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
         self.menu = self.root / "leonida-settings.txt"
-        self.last = self.root / "leonida-launch.txt"
 
     def tearDown(self):
         self.tmp.cleanup()
 
-    def start(self, line: dict, console: str = "series-s", dry: bool = False) -> dict:
-        """One start: `line` is what the command line made; returns what the start runs with."""
-        pairs = "; ".join(f"'{k}' = '{v}'" for k, v in line.items())
+    def start(self, made: dict, typed=None, console="series-s", more=None, restart=False, dry=False,
+              direct=None) -> dict:
+        """One start: `made` is what the command line made, `typed` the switches typed (play-d3d12.ps1's -Typed),
+        `direct` the switches given when play-nvidia.ps1 is started by hand (no -Typed)."""
+        pairs = "; ".join(f"'{k}' = '{v}'" for k, v in made.items())
+        more_pairs = "; ".join(f"'{k}' = '{v}'" for k, v in (more or {}).items())
         driver = self.root / "driver.ps1"
         driver.write_text(
+            "param([string[]]$Typed, [switch]$MenuRestart, [string]$Resolution, [switch]$Fullscreen)\n"
             "$ErrorActionPreference = 'Stop'\n"
             f"$root = '{self.root}'\n"
             f"$settings = @{{ {pairs} }}\n"
+            f"$More = @{{ {more_pairs} }}\n"
             f"$console = '{console}'\n"
             "$NoSmoothMotion = $true\n"
             f"$DryRun = ${'true' if dry else 'false'}\n"
@@ -45,8 +51,15 @@ class MenuChoiceTests(unittest.TestCase):
             + "\n[pscustomobject]@{ settings = $settings; console = $console; smooth = $smooth } | ConvertTo-Json -Compress\n",
             encoding="utf-8-sig",
         )
+        args = []
+        if typed is not None:
+            args += ["-Typed", ",".join(typed) if typed else "''"]
+        if restart:
+            args.append("-MenuRestart")
+        args += direct or []
+        command = f"& '{driver}' {' '.join(args)}"
         res = subprocess.run(
-            ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(driver)],
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", command],
             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60,
         )
         self.assertEqual(res.returncode, 0, res.stderr)
@@ -55,69 +68,84 @@ class MenuChoiceTests(unittest.TestCase):
         ran["said"] = "\n".join(out[:-1])
         return ran
 
-    def saved(self, path: Path) -> dict:
-        lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+    def saved(self) -> dict:
+        lines = self.menu.read_text(encoding="utf-8").splitlines() if self.menu.exists() else []
         return dict(l.split("=", 1) for l in lines if l.startswith("LEONIDA_"))
 
-    def test_the_first_start_keeps_the_menu_values_and_notes_the_command_line(self):
-        self.menu.write_text("LEONIDA_RENDER_SCALE=0.6\r\n", encoding="utf-8")
-        ran = self.start({"LEONIDA_RENDER_SCALE": "1"})
-        self.assertEqual(ran["settings"]["LEONIDA_RENDER_SCALE"], "0.6")
-        self.assertEqual(self.saved(self.last)["LEONIDA_RENDER_SCALE"], "1")
-        self.assertIn("F1 menu settings", ran["said"])
-
-    def test_a_menu_choice_after_the_same_command_line_wins(self):
-        self.start({"LEONIDA_RENDER_SCALE": "1"})
-        self.menu.write_text("LEONIDA_RENDER_SCALE=0.6\r\n", encoding="utf-8")
-        ran = self.start({"LEONIDA_RENDER_SCALE": "1"})
-        self.assertEqual(ran["settings"]["LEONIDA_RENDER_SCALE"], "0.6")
-        self.assertEqual(self.saved(self.menu), {"LEONIDA_RENDER_SCALE": "0.6"})
-
-    def test_a_command_line_changed_after_the_menu_wins_and_the_menu_file_follows(self):
-        self.start({"LEONIDA_RENDER_SCALE": "1"})
+    def test_a_typed_switch_wins_over_the_menu_and_the_menu_file_follows(self):
         self.menu.write_text("LEONIDA_RENDER_SCALE=0.6\r\nLEONIDA_FPS_LINE=0\r\n", encoding="utf-8")
-        ran = self.start({"LEONIDA_RENDER_SCALE": "0.5"})
-        self.assertEqual(ran["settings"]["LEONIDA_RENDER_SCALE"], "0.5")
-        self.assertEqual(ran["settings"]["LEONIDA_FPS_LINE"], "0", "a setting the command line left alone keeps F1's")
-        self.assertEqual(self.saved(self.menu), {"LEONIDA_FPS_LINE": "0"})
-        self.assertIn("LEONIDA_RENDER_SCALE 0.6 -> 0.5", ran["said"])
-        # And the start after it, with the same command line, has nothing left to replace.
-        again = self.start({"LEONIDA_RENDER_SCALE": "0.5"})
-        self.assertEqual(again["settings"]["LEONIDA_RENDER_SCALE"], "0.5")
-        self.assertNotIn("Command line over", again["said"])
+        ran = self.start({"LEONIDA_RENDER_SCALE": "1", "LEONIDA_OWN_UPSCALER": "1"}, typed=["Resolution"])
+        self.assertEqual(ran["settings"]["LEONIDA_RENDER_SCALE"], "1")
+        self.assertEqual(ran["settings"]["LEONIDA_FPS_LINE"], "0", "a setting no switch made keeps F1's")
+        self.assertEqual(self.saved(), {"LEONIDA_FPS_LINE": "0"})
+        self.assertIn("LEONIDA_RENDER_SCALE 0.6 -> 1 (-Resolution)", ran["said"])
 
-    def test_a_setting_the_command_line_drops_wins_over_the_menu_value(self):
-        self.start({"LEONIDA_RENDER_SCALE": "1", "LEONIDA_OWN_UPSCALER": "1"})
+    def test_the_same_switch_typed_again_after_a_menu_save_wins_again(self):
+        self.start({"LEONIDA_RENDER_SCALE": "1"}, typed=["Resolution"])
         self.menu.write_text("LEONIDA_RENDER_SCALE=0.6\r\n", encoding="utf-8")
-        ran = self.start({"LEONIDA_UPSCALE": "dlss"})
-        self.assertNotIn("LEONIDA_RENDER_SCALE", ran["settings"])
-        self.assertIn("LEONIDA_RENDER_SCALE 0.6 -> (unset)", ran["said"])
+        ran = self.start({"LEONIDA_RENDER_SCALE": "1"}, typed=["Resolution"])
+        self.assertEqual(ran["settings"]["LEONIDA_RENDER_SCALE"], "1")
+        self.assertEqual(self.saved(), {})
 
-    def test_the_console_follows_the_last_choice(self):
-        self.start({}, console="series-s")
+    def test_a_default_nobody_typed_keeps_the_menu_value(self):
+        # play-d3d12.ps1's Series X default with its -Lowest 1080: nothing typed.
+        self.menu.write_text("LEONIDA_MENU_CONSOLE=series-s\r\nLEONIDA_RENDER_SCALE_MIN=0.6667\r\n", encoding="utf-8")
+        ran = self.start({"LEONIDA_RENDER_SCALE_MIN": "0.75"}, typed=[], console="series-x")
+        self.assertEqual(ran["console"], "series-s")
+        self.assertEqual(ran["settings"]["LEONIDA_RENDER_SCALE_MIN"], "0.6667")
+        self.assertIn("F1 menu settings", ran["said"])
+        # -SeriesS typed (passed on as SeriesX, the console's switch) wins over a menu's Series X.
         self.menu.write_text("LEONIDA_MENU_CONSOLE=series-x\r\n", encoding="utf-8")
-        self.assertEqual(self.start({}, console="series-s")["console"], "series-x", "F1 chose after that command line")
-        ran = self.start({}, console="series-x")
-        self.assertEqual(ran["console"], "series-x")
-        ran = self.start({}, console="series-s")
-        self.assertEqual(ran["console"], "series-s", "-SeriesS given after F1's choice")
-        self.assertNotIn("LEONIDA_MENU_CONSOLE", self.saved(self.menu))
+        self.assertEqual(self.start({}, typed=["SeriesX"], console="series-s")["console"], "series-s")
+        self.assertEqual(self.saved(), {})
+
+    def test_a_setting_no_switch_makes_is_never_taken_from_the_menu(self):
+        self.menu.write_text("LEONIDA_CARD_AWAKE=1\r\n", encoding="utf-8")
+        ran = self.start({"LEONIDA_CARD_AWAKE": "0", "LEONIDA_RENDER_SCALE": "1"}, typed=["Resolution", "Log"])
+        self.assertEqual(ran["settings"]["LEONIDA_CARD_AWAKE"], "1")
+        self.assertEqual(self.saved(), {"LEONIDA_CARD_AWAKE": "1"})
+        self.assertNotIn("Command line over", ran["said"])
+
+    def test_the_menus_restart_keeps_the_values_it_saved(self):
+        self.menu.write_text("LEONIDA_RENDER_SCALE=0.6\r\n", encoding="utf-8")
+        before = self.menu.read_bytes()
+        ran = self.start({"LEONIDA_RENDER_SCALE": "1"}, restart=True, direct=["-Resolution", "1080"])
+        self.assertEqual(ran["settings"]["LEONIDA_RENDER_SCALE"], "0.6")
+        self.assertEqual(self.menu.read_bytes(), before)
+
+    def test_a_start_by_hand_counts_its_own_switches(self):
+        self.menu.write_text("LEONIDA_RENDER_SCALE=0.6\r\nLEONIDA_FULLSCREEN=\r\n", encoding="utf-8")
+        ran = self.start({"LEONIDA_RENDER_SCALE": "1", "LEONIDA_FULLSCREEN": "1"},
+                         direct=["-Resolution", "1080", "-Fullscreen"])
+        self.assertEqual(ran["settings"]["LEONIDA_RENDER_SCALE"], "1")
+        self.assertEqual(ran["settings"]["LEONIDA_FULLSCREEN"], "1")
+        self.assertEqual(self.saved(), {})
+
+    def test_more_wins_over_the_menu_like_a_typed_switch(self):
+        self.menu.write_text("LEONIDA_PROMPTS=playstation\r\nLEONIDA_PANEL=1\r\n", encoding="utf-8")
+        ran = self.start({}, typed=["More"], more={"LEONIDA_PROMPTS": "xbox"})
+        self.assertEqual(self.saved(), {"LEONIDA_PANEL": "1"})
+        self.assertIn("(-More)", ran["said"])
 
     def test_an_empty_menu_value_still_unsets(self):
-        self.start({"LEONIDA_PANEL": "1"})
         self.menu.write_text("LEONIDA_PANEL=\r\n", encoding="utf-8")
-        self.assertNotIn("LEONIDA_PANEL", self.start({"LEONIDA_PANEL": "1"})["settings"])
+        self.assertNotIn("LEONIDA_PANEL", self.start({"LEONIDA_PANEL": "1"}, typed=[])["settings"])
 
-    def test_a_dry_run_writes_neither_file(self):
+    def test_a_dry_run_writes_nothing(self):
         self.menu.write_text("LEONIDA_RENDER_SCALE=0.6\r\n", encoding="utf-8")
-        self.start({"LEONIDA_RENDER_SCALE": "1"}, dry=True)
-        self.assertFalse(self.last.exists())
-        self.start({"LEONIDA_RENDER_SCALE": "1"})
         before = self.menu.read_bytes()
-        ran = self.start({"LEONIDA_RENDER_SCALE": "0.5"}, dry=True)
-        self.assertEqual(ran["settings"]["LEONIDA_RENDER_SCALE"], "0.5")
+        ran = self.start({"LEONIDA_RENDER_SCALE": "1"}, typed=["Resolution"], dry=True)
+        self.assertEqual(ran["settings"]["LEONIDA_RENDER_SCALE"], "1")
         self.assertEqual(self.menu.read_bytes(), before)
-        self.assertEqual(self.saved(self.last)["LEONIDA_RENDER_SCALE"], "1")
+
+    def test_a_menu_file_that_cannot_be_written_keeps_every_saved_value(self):
+        self.menu.write_text("LEONIDA_RENDER_SCALE_MIN=0.6667\r\nLEONIDA_PANEL=1\r\n", encoding="utf-8")
+        before = self.menu.read_bytes()
+        (self.root / "leonida-settings.txt.tmp").mkdir()  # the new file cannot be written beside it
+        ran = self.start({"LEONIDA_RENDER_SCALE_MIN": "0.5"}, typed=["Lowest"])
+        self.assertEqual(ran["settings"]["LEONIDA_RENDER_SCALE_MIN"], "0.5", "the start still runs with the switch")
+        self.assertEqual(self.menu.read_bytes(), before)
+        self.assertIn("was not updated", ran["said"])
 
 
 if __name__ == "__main__":

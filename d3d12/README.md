@@ -331,10 +331,13 @@ still reaches.
   speed switches. Lines marked LIVE change at once; the others are saved to
   `leonida-settings.txt` and apply at the next start, which "SAVE AND RESTART
   NOW" does for you. F3 shows the numbers panel. The last choice wins, one
-  setting at a time: a setting you change on the command line after saving it
-  in the menu takes the command line's value, the menu file drops its own, and
-  the menu shows the new one; settings the command line leaves as they were
-  keep the menu's. Each start says which came from the menu.
+  setting at a time: a switch you type (`-Resolution`, `-SeriesS`,
+  `-Fullscreen` ...) wins over what the menu saved for the same setting, the
+  menu file drops that value, and the menu shows the command line's; every
+  setting you did not type keeps the menu's. "SAVE AND RESTART NOW" keeps the
+  menu's values, since they were chosen after the switches it starts with
+  again. Each start says which values came from the menu and which the command
+  line replaced.
 - **DLSS frame generation** (NVIDIA Streamline), 2x to 6x, from the menu. The
   amount changes while playing. Frames are only generated while the game's
   window has the focus.
