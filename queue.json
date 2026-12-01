@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T01:07:43Z",
+  "generated_at": "2026-12-01T01:11:05Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 539,
-    "needing_tests": 212,
-    "ready_to_merge": 32,
-    "llm_cached": 212,
+    "needing_tests": 211,
+    "ready_to_merge": 33,
+    "llm_cached": 211,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -1041,35 +1041,6 @@
       "red_flags": [
         "The page_owners log output is not asserted by any test; only held_pages is checked directly.",
         "Pages in group_tiles and used/used_extra are summed without deduplication, so overlap between them would inflate the count; the PR does not "
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3193,
-      "title": "Tests: verify the finest timer request without timing Sleep",
-      "url": "https://github.com/xcl-dev/xcl/pull/3193",
-      "author": "gefydev",
-      "base": "main",
-      "head_sha": "4070c4efb91cb985ca83419ad1a19bb6792ca708",
-      "updated_at": "2026-12-01T01:05:18Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "BBareth"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the kernelx unit tests and confirm fine_timer_requests_the_finest_supported_period passes. Check that request_finest_timer returns None on query failure or zero finest period, and passes the finest value to set.",
-      "red_flags": [
-        "The Sleep-based runtime timing check is removed, so nothing verifies the resolution change takes effect on a real system",
-        "On set failure the helper returns now=0, so the info log reports 0.00 ms for the new resolution"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -6737,6 +6708,16 @@
       "checked_by": [
         "BBareth",
         "coolpersonnn"
+      ]
+    },
+    {
+      "number": 3193,
+      "title": "Tests: verify the finest timer request without timing Sleep",
+      "url": "https://github.com/xcl-dev/xcl/pull/3193",
+      "head_sha": "4070c4efb91cb985ca83419ad1a19bb6792ca708",
+      "checked_by": [
+        "BBareth",
+        "brainhay5"
       ]
     },
     {
