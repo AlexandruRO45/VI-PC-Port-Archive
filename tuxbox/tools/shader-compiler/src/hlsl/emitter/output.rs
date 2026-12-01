@@ -68,6 +68,9 @@ uint tb_quad_extrema(uint a, uint b, bool maximum, uint mode) {
         if needs_f64_div {
             h.push_str(float64_div::HELPERS);
         }
+        if self.insns.iter().any(|i| matches!(i.mnemonic.as_str(), "v_dot2_f32_f16" | "v_dot2c_f32_f16")) {
+            h.push_str(DOT_F16_HELPERS);
+        }
         if self.insns.iter().any(|i| i.mnemonic.starts_with("v_dot")) {
             h.push_str(DOT_HELPERS);
         }
@@ -248,20 +251,19 @@ uint tb_fmac_half(uint a, uint b, uint c) {
         if let Some(ref packed) = self.packed {
             packed.declarations(&mut h);
         }
-        let root_constants = sampler_heap::constants(ex).or_else(|| {
-            // A packed plan already reads its arguments by name.
-            if self.packed.is_some() {
-                return None;
+        let root_constants = sampler_heap::resolved_constants(ex, self.packed.is_some());
+        if root_constants.is_none() && self.packed.is_none() {
+            // A register of an unresolved root constant would silently be zero.
+            let (checked, kind) = match ex.root_sig {
+                Some(_) => (matches!(ex.stage, Stage::Vertex | Stage::Pixel), "rooted"),
+                None => (self.pixel_heap || (self.compute_heap && ex.stage == Stage::Vertex), "root-less"),
+            };
+            if checked && let Some(reg) = sampler_heap::constant_sgprs(ex).iter().find(|r| self.live.contains(r)) {
+                return Err(format!("root constant {reg} of a {kind} program is not resolved"));
             }
-            sampler_heap::rootless_constants(ex)
-        });
-        if root_constants.is_none()
-            && self.packed.is_none()
-            && (self.pixel_heap || (self.compute_heap && ex.stage == Stage::Vertex))
-        {
-            // A heap index taken from an unresolved root constant would silently be zero.
-            if let Some(reg) = sampler_heap::rootless_constant_sgprs(ex).iter().find(|r| self.live.contains(r)) {
-                return Err(format!("root constant {reg} of a root-less program is not resolved"));
+            // The live registers miss some reads, such as the high half of a 64-bit source.
+            if checked && ex.root_sig.is_some() && sampler_heap::reads_constants(ex) {
+                return Err(format!("the root constants of a {kind} program are not resolved"));
             }
         }
         if let Some((_, key)) = root_constants {
@@ -954,7 +956,10 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID) {{"
                 });
                 if let Some(ei) = ex.input_sig.iter().position(|e| e.sysval == 1) {
                     let p = format!("i.i{ei}");
-                    let positions = crate::meta::position_vgprs(&ex.fssm, ex.input_sig[ei].rw_mask);
+                    // A component the input enable leaves out reaches no register,
+                    // whatever the signature says the program reads.
+                    let positions = crate::meta::position_vgprs(&ex.fssm, ex.input_sig[ei].rw_mask)
+                        .or_else(|| crate::meta::enabled_position_vgprs(&ex.fssm));
                     // POS_W_FLOAT is the interpolated clip W, matching D3D SV_Position.w.
                     // Native shaders issue a reciprocal themselves when they need 1/W.
                     let w = if positions.is_some() { format!("{p}.w") } else { format!("1.0 / {p}.w") };

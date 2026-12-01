@@ -711,8 +711,9 @@ impl<'a> Emitter<'a> {
     }
 
     /// `live_in` without the operands the hardware does not read: VADDR of a
-    /// buffer access with neither OFFEN nor IDXEN, and the NSA address bytes
-    /// past an image access's coordinates, which the encoding pads with v0.
+    /// buffer access with neither OFFEN nor IDXEN, the NSA address bytes past
+    /// an image access's coordinates, which the encoding pads with v0, and the
+    /// data field of a flat load.
     pub(in crate::hlsl) fn read_live_in(&self) -> Vec<String> {
         self.live_in_from(true)
     }
@@ -735,7 +736,8 @@ impl<'a> Emitter<'a> {
             .then(|| ins.dst.first())
             .flatten();
             let sources = ins.src.iter().enumerate().filter(|&(at, _)| !(skip_unread && unread_source(ins, at)));
-            for o in sources.map(|(_, o)| o).chain(old_dst) {
+            let destination = live_reads::destination_reads(ins);
+            for o in sources.map(|(_, o)| o).chain(old_dst).chain(&destination) {
                 if let Opnd::Sgpr(n) | Opnd::Vgpr(n) = o {
                     let nm = name(o).unwrap_or_default();
                     if !written.contains(&nm) {
@@ -792,7 +794,20 @@ impl<'a> Emitter<'a> {
                 | Enc::Exp
                 | Enc::Unknown => 0,
             };
-            for o in &ins.dst {
+            let named = match live_reads::written_instead(ins) {
+                Some(register) => register.into_iter().collect(),
+                None => ins.dst.clone(),
+            };
+            // Every register of a scalar result: the high register of a wave64
+            // comparison mask and the carry pair of a VOP3B form, as the reads
+            // of 64-bit sources count both registers.
+            let wave32_mask = self.one_word_vector_mask() && ins.mnemonic.starts_with("v_cmp");
+            if live_reads::written_instead(ins).is_none() && !wave32_mask {
+                for register in (0..106u8).filter(|&r| crate::rdna2::clobbers_scalar(ins, r)) {
+                    written.insert(format!("s{register}"));
+                }
+            }
+            for o in &named {
                 if let Ok(nm) = name(o) {
                     written.insert(nm);
                 }
@@ -840,6 +855,10 @@ fn unread_source(ins: &Insn, at: usize) -> bool {
                 _ => false,
             }
         }
+        // A flat, global or scratch access lists its address, its data and its
+        // scalar base. Only a store reads the data field; a load leaves it zero,
+        // which decodes as v0.
+        Enc::Flat if ins.mnemonic.contains("_load_") => at == 1,
         Enc::Sop2
         | Enc::Sopk
         | Enc::Sop1
@@ -858,3 +877,7 @@ fn unread_source(ins: &Insn, at: usize) -> bool {
         | Enc::Unknown => false,
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/hlsl/unread_sources.rs"]
+mod tests;

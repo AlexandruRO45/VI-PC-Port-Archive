@@ -46,6 +46,7 @@ function ago(iso) {
 const fmtK = (n) => (n == null ? '-' : n >= 1000 ? `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}k` : `${n}`);
 
 const ICON = {
+  nuke: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="2"/><path d="M17.25 21.09A10.5 10.5 0 0 1 6.75 21.09L10.4 14.77A3.2 3.2 0 0 0 13.6 14.77Z"/><path d="M1.5 12A10.5 10.5 0 0 1 6.75 2.91L10.4 9.23A3.2 3.2 0 0 0 8.8 12Z"/><path d="M17.25 2.91A10.5 10.5 0 0 1 22.5 12L15.2 12A3.2 3.2 0 0 0 13.6 9.23Z"/></svg>',
   gh: '<svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 0a8 8 0 0 0-2.5 15.6c.4 0 .5-.2.5-.4v-1.5c-2.2.5-2.7-1-2.7-1-.4-.9-.9-1.2-.9-1.2-.7-.5.1-.5.1-.5.8.1 1.2.8 1.2.8.7 1.3 1.9.9 2.4.7 0-.5.3-.9.5-1.1-1.8-.2-3.6-.9-3.6-4 0-.9.3-1.6.8-2.1-.1-.2-.4-1 .1-2.1 0 0 .7-.2 2.2.8a7.5 7.5 0 0 1 4 0c1.5-1 2.2-.8 2.2-.8.4 1.1.2 1.9.1 2.1.5.6.8 1.3.8 2.1 0 3.1-1.9 3.8-3.6 4 .3.3.6.8.6 1.5v2.2c0 .2.1.5.6.4A8 8 0 0 0 8 0Z"/></svg>',
 };
 
@@ -226,8 +227,11 @@ const labNoticeHtml = (b) => {
 // Open builds only (a build on hold after two flags drops out). `effort` is the tracker entry for the same
 // project, when there is one, for its avatar.
 function labBuilds(c) {
+  // Builds taken off GitHub (tracker.json `nukedBuilds`) leave the race and the bar at once, before the Lab's
+  // next scoring run drops them from community.json; renderRace shows them at the bottom instead.
+  const nuked = new Set((state.data.nukedBuilds || []).map((n) => n.lab).filter(Boolean));
   return Object.entries(c?.builds || {})
-    .filter(([, b]) => (b.status ?? 'testing') === 'testing')
+    .filter(([id, b]) => (b.status ?? 'testing') === 'testing' && !nuked.has(id))
     .map(([id, b]) => ({ ...b, id, name: b.name || id, effort: state.data.efforts.find((e) => e.id === b.effortId) || null }));
 }
 
@@ -485,8 +489,45 @@ function renderRace() {
     ? `<li class="empty">${esc(t('race.emptyRunsOn', { what: picked.join(' + '), n: LAB_GPU_MIN_REPORTS }))} <button class="runs-on-clear" type="button" data-runs-on-clear>${esc(t('race.showAll'))}</button></li>`
     : `<li class="empty">${esc(t('race.emptyMeasured', { n: LAB_MIN_TESTERS }))}</li>`;
   $('#race-list').innerHTML = (list.map((v) => labCard(v, ranked.indexOf(v) + 1)).join('') || empty) +
-    (wait.length ? labWaiting(wait) : '');
+    (wait.length ? labWaiting(wait) : '') + labNuked(state.data.nukedBuilds || []);
   observeBars();
+}
+
+// Builds taken off GitHub (tracker.json `nukedBuilds`, owner's call 2026-12-01), greyed at the bottom of the race
+// for the record: no rank, no reports. `last` is the Lab result when the build was taken down, and its score
+// shows only if the build was on the bar then (a waiting build's score is missing parts). Each one links the
+// DMCA notice or the article about its removal. Before the race switched to Lab scores (2026-11-30) this was
+// the `nuked.show` card on tracker efforts (Belobug, AvatarManz), which `nukedBuilds` carries on.
+function labNuked(list) {
+  const rows = list.filter((n) => n && n.name);
+  if (!rows.length) return '';
+  const day = (d) => (/^\d{4}-\d{2}-\d{2}$/.test(d || '') ? new Date(`${d}T12:00:00Z`).toLocaleDateString(locale(), { day: 'numeric', month: 'short', timeZone: 'UTC' }) : '');
+  return `<li class="lab-nuked">
+    <p class="lab-nuked-title">${ICON.nuke}<span>${esc(t('nuked.title'))}</span></p>
+    <p class="lab-nuked-sub">${esc(t('nuked.sub'))}</p>
+    <ul>${rows.map((n) => {
+      const effort = n.effort ? state.data.efforts.find((e) => e.id === n.effort) : null;
+      const src = effort?.avatar ? effortAvatar(effort) : avatar(n.repo);
+      const when = day(n.at);
+      const cause = n.cause === 'tos' ? 'tos' : 'dmca';
+      const causeTip = t(cause === 'tos' ? 'nuked.tosTip' : 'nuked.dmcaTip', { date: when });
+      const link = /^https:\/\/[^\s"'<>]+$/.test(n.url || '') ? n.url : '';
+      const L = n.last || {};
+      const scored = Number.isFinite(L.score);
+      const mode = L.rt ? t(L.rt === 'on' ? 'lab.rtOn' : 'lab.rtOff') : '';
+      return `<li id="nuked-${esc(n.lab || n.effort || '')}">
+        <span class="ln-mark" title="${esc(causeTip)}">${ICON.nuke}</span>
+        ${src ? `<img class="e-avatar" src="${esc(src)}" alt="" loading="lazy" data-hide-on-error>` : `<span class="pb-avatar" aria-hidden="true">${esc(n.name.slice(0, 2))}</span>`}
+        <span class="ln-name"><b>${esc(n.name)}</b>${REPO_RE.test(n.repo || '') ? `<small>${esc(n.repo)}</small>` : ''}</span>
+        ${scored ? `<span class="ln-score" title="${esc(t('nuked.lastTip', { mode, n: L.testers ?? 0 }))}"><b>${pct(L.score)}<span>%</span></b><small>${esc(t('nuked.last'))}</small></span>` : ''}
+        <span class="ln-tags">
+          ${L.testers ? `<span class="tag" title="${esc(t('nuked.testersTip'))}">${esc(tn('lab.testers', L.testers))}</span>` : ''}
+          ${link ? `<a class="tag ln-cause" href="${esc(link)}" target="_blank" rel="noopener" title="${esc(causeTip)}">${esc(t(cause === 'tos' ? 'nuked.tos' : 'nuked.dmca'))}</a>` : `<span class="tag ln-cause" title="${esc(causeTip)}">${esc(t(cause === 'tos' ? 'nuked.tos' : 'nuked.dmca'))}</span>`}
+          ${when ? `<time class="ln-when" datetime="${esc(n.at)}">${esc(when)}</time>` : ''}
+        </span>
+      </li>`;
+    }).join('')}</ul>
+  </li>`;
 }
 
 // The systems and graphics-card brands a build runs on, from testers' reports (labSystems and labGpus in
@@ -696,7 +737,7 @@ function labWaiting(list) {
 
 /* ---------- Watchlist ---------- */
 function renderWatchlist(data) {
-  const rows = data.efforts.filter((e) => e.tier === 'watchlist').sort((a, b) => b._s.score - a._s.score || byStars(a, b));
+  const rows = data.efforts.filter((e) => e.tier === 'watchlist' && !e.nuked).sort((a, b) => b._s.score - a._s.score || byStars(a, b));
   if (!rows.length) { $('#watchlist').hidden = true; return; }
   foldLabel($('#watch-toggle'), t('fold.projects', { n: rows.length }));
   const head =['watch.project', 'watch.approach', 'watch.progress', 'watch.stars', 'watch.lastPush'].map((k) => `<span>${esc(t(k))}</span>`).join('');
