@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T18:06:59Z",
+  "generated_at": "2026-12-01T18:08:32Z",
   "counts": {
     "total_open_scanned": 939,
-    "gate_passing_candidates": 503,
-    "needing_tests": 174,
+    "gate_passing_candidates": 502,
+    "needing_tests": 173,
     "ready_to_merge": 45,
-    "llm_cached": 174,
-    "llm_calls_this_run": 3
+    "llm_cached": 173,
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -1129,6 +1129,36 @@
         "Lod_min references {tw1}, which is not defined in the shown block; it appears to be an unbound variable that will fail to compile or read th",
         "The S# word indices (w[1], w[2]) and the T# MIN_LOD bit ranges are hardcoded and rely on the layout described in comments; a mismatch would ",
         "The test diff is cut off mid-function (the helper ends at a doc comment), so the new test coverage cannot be fully verified from the provide"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3588,
+      "title": "PE loader: patch a CLWB with one atomic jump under the rewrite lock",
+      "url": "https://github.com/xcl-dev/xcl/pull/3588",
+      "author": "BBareth",
+      "base": "main",
+      "head_sha": "9ac69984280edd2d47b7606bef5cc1d1f1fc7ffe",
+      "updated_at": "2026-12-01T17:59:34Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "fromthemoonx"
+      ],
+      "disagrees": false,
+      "testing_hint": "Verify a CLWB is rewritten to EB, len-2 with its trailing bytes intact, that a stale fault is retried at the jump, that TF visits leave code alone, and that the page is RX again after concurrent patching.",
+      "red_flags": [
+        "In the Clwb arm, `&code[..2]` references a `code` binding that is no longer defined in that scope; this may not compile.",
+        "The concurrent test accepts either Rip outcome for every thread, so it does not check that the patching thread and the stale-fault thread go",
+        "Patch range is limited to 2..=129 bytes; sites outside it silently keep the fault-and-emulate path, and only the 2-byte boundary case is tes"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -2706,34 +2736,6 @@
       "red_flags": [
         "Per-component to_lowercase uses full Unicode lowercasing (e.g. \u0130 expands to two code points), which may not match NTFS simple case-folding; ",
         "Case-insensitive matching splits root_lc on '\\' without handling empty components, so roots with repeated separators may behave unexpectedly"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3588,
-      "title": "PE loader: patch a CLWB with one atomic jump under the rewrite lock",
-      "url": "https://github.com/xcl-dev/xcl/pull/3588",
-      "author": "BBareth",
-      "base": "main",
-      "head_sha": "9ac69984280edd2d47b7606bef5cc1d1f1fc7ffe",
-      "updated_at": "2026-12-01T17:59:34Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify a CLWB is rewritten to EB, len-2 with its trailing bytes intact, that a stale fault is retried at the jump, that TF visits leave code alone, and that the page is RX again after concurrent patching.",
-      "red_flags": [
-        "In the Clwb arm, `&code[..2]` references a `code` binding that is no longer defined in that scope; this may not compile.",
-        "The concurrent test accepts either Rip outcome for every thread, so it does not check that the patching thread and the stale-fault thread go",
-        "Patch range is limited to 2..=129 bytes; sites outside it silently keep the fault-and-emulate path, and only the 2-byte boundary case is tes"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -4613,38 +4615,6 @@
         "Test duration depends on the OnceLock timeout from XCL_GPU_WAIT_TIMEOUT_MS; a large override makes it wait up to timeout+15 s.",
         "Relies on process-wide state (SYNC_GRAPH, present::QUEUES, fence_x test hooks) that other tests can touch, so parallel runs may interfere.",
         "The 300 ms hold check and the 'at least one' submission comment are timing-sensitive and may be flaky on loaded machines."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2417,
-      "title": "D3D12.X: retain resolved async pipelines until reset and retirement",
-      "url": "https://github.com/xcl-dev/xcl/pull/2417",
-      "author": "fixgep",
-      "base": "main",
-      "head_sha": "1a51cb95ebd73348679073a39eaab7f185e6fce6",
-      "updated_at": "2026-12-01T08:00:22Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12",
-        "area:shaders"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify async PSO fallback, command-list reset, and pso_release lifetimes with XCL_LATE_RELEASE both enabled and disabled, including no use-after-release and no stale bound resolution. Confirm unavailable pipelines still ",
-      "red_flags": [
-        "Diff is truncated; late_release.rs and the pso_async/list_x changes cannot be fully reviewed from the provided text",
-        "native_pipeline_choice now poisons recordings under different conditions and record_generation was removed, so poisoning and submission-reje",
-        "Unconditional one-shot pinning removes the rebuild_recipes gate, which may increase retained pipeline memory"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
