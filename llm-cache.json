@@ -1908,15 +1908,6 @@
       "test_tier": 2,
       "testing_hint": "Verify the new BC3 (12 mips) and RGBA8 (8 mips) GPU download tests pass, and that a GPU-written texture's small mips copy back byte-exact after the title fence. Check the uncompressed path too, since base alignment appli"
     },
-    "3551:950b183aae7ddbbf18f7c1fe3cbd18faa0a340e3": {
-      "gpu_targets": [],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "The lock covers only the two named tests. Any other test that submits XMA buffers or moves the shared counters could still race with the cou"
-      ],
-      "test_tier": 0,
-      "testing_hint": "Run the whole xcl test suite repeatedly and confirm `xma2_source_voice_decodes_and_manages_lifetime` and `xma_voice_keeps_the_decoders_ten_channels` pass consistently, with no deadlocks or hangs."
-    },
     "3553:ee13d5ada0b55f7348f4da27cd514936c9839e2f": {
       "gpu_targets": [
         "amd"

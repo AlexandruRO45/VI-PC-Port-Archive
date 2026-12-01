@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T16:52:35Z",
+  "generated_at": "2026-12-01T16:54:02Z",
   "counts": {
     "total_open_scanned": 936,
     "gate_passing_candidates": 499,
-    "needing_tests": 170,
-    "ready_to_merge": 42,
-    "llm_cached": 170,
-    "llm_calls_this_run": 1
+    "needing_tests": 169,
+    "ready_to_merge": 43,
+    "llm_cached": 169,
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -1091,34 +1091,6 @@
         "Diff is truncated mid-function (vulkan_vendor raw vtable call), so the full GetVulkanHandles path and its lifetime handling cannot be fully ",
         "before_execute now returns bool and new error/stop paths (MappingUnmarked) were added across submit, probe, and wait code; these need direct",
         "Summary says it is stacked on #3566 (commit 69700342), so the diff may not apply or be reviewable standalone"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3551,
-      "title": "Tests: XMA voice tests no longer race on the shared decode counters",
-      "url": "https://github.com/xcl-dev/xcl/pull/3551",
-      "author": "BBareth",
-      "base": "main",
-      "head_sha": "950b183aae7ddbbf18f7c1fe3cbd18faa0a340e3",
-      "updated_at": "2026-12-01T16:40:04Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 0,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "Foniass"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the whole xcl test suite repeatedly and confirm `xma2_source_voice_decodes_and_manages_lifetime` and `xma_voice_keeps_the_decoders_ten_channels` pass consistently, with no deadlocks or hangs.",
-      "red_flags": [
-        "The lock covers only the two named tests. Any other test that submits XMA buffers or moves the shared counters could still race with the cou"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5671,6 +5643,16 @@
       "checked_by": [
         "Foniass",
         "brainhay5"
+      ]
+    },
+    {
+      "number": 3551,
+      "title": "Tests: XMA voice tests no longer race on the shared decode counters",
+      "url": "https://github.com/xcl-dev/xcl/pull/3551",
+      "head_sha": "950b183aae7ddbbf18f7c1fe3cbd18faa0a340e3",
+      "checked_by": [
+        "Foniass",
+        "fromthemoonx"
       ]
     }
   ]
