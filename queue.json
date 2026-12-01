@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T21:09:15Z",
+  "generated_at": "2026-12-01T21:11:48Z",
   "counts": {
     "total_open_scanned": 939,
-    "gate_passing_candidates": 508,
-    "needing_tests": 173,
+    "gate_passing_candidates": 509,
+    "needing_tests": 174,
     "ready_to_merge": 54,
-    "llm_cached": 173,
-    "llm_calls_this_run": 0
+    "llm_cached": 174,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -386,7 +386,7 @@
       "author": "Pipodi",
       "base": "main",
       "head_sha": "30aaa283a1a60cf0b8ffead18b160c02eb4149fd",
-      "updated_at": "2026-12-01T19:17:38Z",
+      "updated_at": "2026-12-01T21:09:53Z",
       "goal": true,
       "gpu_targets": [
         "nvidia",
@@ -420,7 +420,7 @@
       "author": "Pipodi",
       "base": "main",
       "head_sha": "f141b9d51d721161184bff58ac93567a76296518",
-      "updated_at": "2026-12-01T20:13:27Z",
+      "updated_at": "2026-12-01T21:09:37Z",
       "goal": true,
       "gpu_targets": [
         "nvidia",
@@ -484,7 +484,7 @@
       "author": "Pipodi",
       "base": "main",
       "head_sha": "5d9d3209825e80f8b9f1000e0b9db71d47f4b7c0",
-      "updated_at": "2026-12-01T20:07:32Z",
+      "updated_at": "2026-12-01T21:09:21Z",
       "goal": true,
       "gpu_targets": [
         "nvidia",
@@ -2701,6 +2701,37 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3614,
+      "title": "D3D12.X: spill overflow two-pass UAV buffers to L0 system memory",
+      "url": "https://github.com/xcl-dev/xcl/pull/3614",
+      "author": "saintwolf",
+      "base": "main",
+      "head_sha": "19fc7dd396d5cf9c1a066fa642fba9b9d27ab4eb",
+      "updated_at": "2026-12-01T21:10:09Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Compare two-pass stats with XCL_TWO_PASS_L0_MB=0 and default under VRAM pressure: confirm skipped draws drop, L0 alive stays under cap, and the refusal path still works when L0 UAV creation fails.",
+      "red_flags": [
+        "FREE_L0_RES is hardcoded to 256 MiB and put_free_bufs clamps to 256 MiB, which conflicts with the 512 MiB default cap",
+        "Setting local_wait to zero whenever L0 is enabled changes the wait behavior for all local allocations, not just overflow",
+        "System-memory UAV buffers may add PCIe traffic and latency to mesh draws; no performance validation is described"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3610,
       "title": "Tests: the Discord mirror tests pass on Windows",
       "url": "https://github.com/xcl-dev/xcl/pull/3610",
@@ -2861,7 +2892,7 @@
       "author": "Pipodi",
       "base": "main",
       "head_sha": "006d650e8742bfcf06e51dd82449262e3b0bca6b",
-      "updated_at": "2026-12-01T20:54:20Z",
+      "updated_at": "2026-12-01T21:08:14Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
