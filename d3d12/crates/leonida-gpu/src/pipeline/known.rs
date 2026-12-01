@@ -209,8 +209,12 @@ pub fn fingerprint() -> String {
 }
 
 /// The translations of earlier runs are in `dir` (the pipeline library is
-/// not used: what is made here is the driver's to keep).
+/// not used: what is made here is the driver's to keep). The static
+/// samplers the game has listed beside the library are made at their places
+/// first, as the game makes them, so that the driver keeps what is made here
+/// for the game's pipelines (`super::places::use_list`).
 pub fn use_translations(dir: PathBuf) {
+    super::places::use_list(dir.with_file_name("pipelines"));
     crate::shader_cache::use_shader_cache(dir);
 }
 
