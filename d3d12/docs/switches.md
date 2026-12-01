@@ -471,7 +471,7 @@ and [how to measure frame rates](../../docs/measuring_fps.md) before trying one.
 | `LEONIDA_SAMPLERS_AGAIN` | on, `0` turns it off | yes |  |  | `leonida-gpu/descriptor.rs` | Leonida: a sampler heap is looked through whole every so often, for a record the calls and the written pages both missed (`HostHeap::samplers_again`; `LEONIDA_SAMPLERS_AGAIN=0`: not). |
 | `LEONIDA_SAMPLE_MASK` | see the code |  |  |  | `leonida-gpu/list.rs` +1 | `LEONIDA_SAMPLE_MASK=0`: ignored, as before. |
 | `LEONIDA_SCISSOR_TEST` | see the code |  |  |  | `leonida-gpu/draw.rs` | An experiment on the title's scissor rectangles (`LEONIDA_SCISSOR_TEST=full`): they are all widened to the whole target. |
-| `LEONIDA_SCRATCH_CARD` | see the code | yes |  | yes | `leonida-gpu/host.rs` | ... card's memory, at most [`SPARE_CARD_MOST`] of them idle), `LEONIDA_SCRATCH_CARD=1` or `0` either way, `LEONIDA_AB` by turns.... |
+| `LEONIDA_SCRATCH_CARD` | see the code | yes |  | yes | `leonida-gpu/host.rs` | `LEONIDA_SCRATCH_CARD=1` (it holds some hundreds of MB more of the card's memory, at most [`SPARE_CARD_MOST`] of them idle), `0` or unset not, `LEONIDA_AB` by turns. |
 | `LEONIDA_SCRATCH_POOL` | see the code |  |  |  | `leonida-gpu/host.rs` +1 | `LEONIDA_SCRATCH_POOL=0`: chunks of 4 MiB kept by their list, as before. |
 | `LEONIDA_SCREEN_WAIT_MS` | see the code |  |  |  | `leonida-gpu/pipeline/make.rs` | As [`wait_budget`], for passes over the screen (`LEONIDA_SCREEN_WAIT_MS`, 10 s; 0: like the others). |
 | `LEONIDA_SECTION_MB` | see the code |  | yes | yes | `leonida-gpu/inplace.rs` +2 | `LEONIDA_SECTION_MB=&lt;MiB&gt;` makes an allocation of sections of that many MiB at most (unset, 0 or not a number: all its pages in one section, as before). |
