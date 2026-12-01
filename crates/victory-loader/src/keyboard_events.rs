@@ -860,13 +860,15 @@ unsafe fn translate(me: &Relay, e: &Event) {
             }
             let wheel_override = if IN_WHEEL.load(Ordering::Relaxed) {
                 match key {
-                    0x52 => Some([
+                    0x52 => Some(vec![
                         joaat("INPUT_FRONTEND_X"),
                         joaat("INPUT_FRONTEND_RLEFT"),
                         joaat("INPUT_SCRIPT_RLEFT"),
                         joaat("INPUT_CONTEXT_X"),
+                        joaat("INPUT_GAME_MENU_OPTION"),
+                        joaat("INPUT_MAP_MENU_OPTION"),
                     ]),
-                    0x46 => Some([
+                    0x46 => Some(vec![
                         joaat("INPUT_FRONTEND_Y"),
                         joaat("INPUT_FRONTEND_RUP"),
                         joaat("INPUT_SCRIPT_RUP"),
@@ -878,7 +880,7 @@ unsafe fn translate(me: &Relay, e: &Event) {
                 None
             };
             let resolved = wheel_override
-                .as_ref()
+                .as_deref()
                 .and_then(|ids| resolve_active_sources(base, ids))
                 .or_else(|| resolve_active_sources(base, &actions));
             if let Some((id, sources)) = resolved {
