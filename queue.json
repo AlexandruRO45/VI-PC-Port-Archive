@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T08:28:54Z",
+  "generated_at": "2026-12-01T08:30:33Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 531,
-    "needing_tests": 167,
+    "gate_passing_candidates": 527,
+    "needing_tests": 165,
     "ready_to_merge": 35,
-    "llm_cached": 166,
-    "llm_calls_this_run": 2
+    "llm_cached": 165,
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -629,35 +629,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 2041,
-      "title": "hle/acphal: track cumulative XApu enqueued and dequeued totals",
-      "url": "https://github.com/xcl-dev/xcl/pull/2041",
-      "author": "Decodere",
-      "base": "main",
-      "head_sha": "b591ccc73547b072cdf854ebf8e56dfdb0d58b1d",
-      "updated_at": "2026-12-01T07:14:36Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 2,
-      "checked_by": [
-        "brainhay5"
-      ],
-      "disagrees": true,
-      "testing_hint": "Run the xcl unit tests, including the new cumulative-totals and wrap-at-u32::MAX tests. Confirm XApuEnqueueCommand's count is cumulative and XApuGetResultCount's total reports dequeued results, with pending as the return",
-      "red_flags": [
-        "XApuGetResultCount's return value and total out-parameter semantics changed; verify no existing caller relies on the old meaning",
-        "The wrap test writes internal counters directly through the lock, so it depends on the private XApuResults layout"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 1601,
       "title": "D3D12.X: guard disk_stores removal on ShaderCacheSession SetDeleteOnDestroy",
       "url": "https://github.com/xcl-dev/xcl/pull/1601",
@@ -1043,7 +1014,7 @@
       "author": "BBareth",
       "base": "main",
       "head_sha": "069739d3b730cbc493329432c2dea3b76038cf2c",
-      "updated_at": "2026-12-01T08:14:40Z",
+      "updated_at": "2026-12-01T08:27:51Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -3070,34 +3041,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 3083,
-      "title": "Launcher: resolve relative XCL_DATA_ROOT before starting the host",
-      "url": "https://github.com/xcl-dev/xcl/pull/3083",
-      "author": "Gevroska",
-      "base": "main",
-      "head_sha": "36c542ad28609c694381b0fb0d2e332281f63efb",
-      "updated_at": "2026-11-28T02:08:03Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:docs-ci",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the launcher with a relative XCL_DATA_ROOT from a directory other than the game folder. Confirm boot.json stores an absolute data_dir and the host starts past configuration loading.",
-      "red_flags": [
-        "std::path::absolute requires Rust 1.79 or later; confirm the crate's MSRV allows it.",
-        "The e2e test's expected data path depends on the working directory and on how `root` and `data` are defined; confirm they resolve as the tes"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 3076,
       "title": "D3D12.X: command list #142 applies the quad sample mask (XCL_SAMPLE_MASK=1)",
       "url": "https://github.com/xcl-dev/xcl/pull/3076",
@@ -3541,7 +3484,7 @@
       "author": "luckyteagirl",
       "base": "main",
       "head_sha": "f2644f0a7ca3c2341e76a3ef34cfd17143d930e6",
-      "updated_at": "2026-12-01T02:33:15Z",
+      "updated_at": "2026-12-01T08:28:57Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
