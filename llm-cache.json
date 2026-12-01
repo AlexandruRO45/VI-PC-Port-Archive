@@ -1770,19 +1770,6 @@
       "test_tier": 2,
       "testing_hint": "Confirm the 1024-submit upload log line appears with counts and MB for each category. Check that textures remapped or written by the CPU still display correctly with XCL_TEXTURE_REMAP_COMPARE both unset and set to 0."
     },
-    "3493:20de2414af449d71436628c07f4d4cc6c7f58a3f": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Masks the orphan-release path: the test no longer exercises a non-null pipeline being released by a build-ahead worker, so the underlying ra",
-        "Fix is test-only; production code that Releases a stand-in pointer on orphaned builds is unchanged."
-      ],
-      "test_tier": 1,
-      "testing_hint": "Run the graphics_first_use_carries_the_exact_serialized_recipe_identity test repeatedly under the hle::d3d12x subset to confirm no abort on xcl-pso-ahead workers, and that the recipe identity assertion passes."
-    },
     "3504:dac937862be3b5083765e05cef5719607e02bdcf": {
       "gpu_targets": [
         "nvidia",
@@ -2023,34 +2010,6 @@
       ],
       "test_tier": 1,
       "testing_hint": "Run the recompiler unit tests and confirm the new clamped-VOP3-pkrtz test passes in both HLSL and direct DXIL backends. Check that an unclamped pkrtz is still patched while a clamped one keeps its conversion."
-    },
-    "3607:fb986aecec94a839d72cf5bcaf2d5f26fabf6edc": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Test expectation for the window-zero case was changed in a test-only commit to match observed output, so the expected values need independen",
-        "xcl_gload_u32 is emitted whenever any rodata block exists, not per load, so unrelated sub-dword loads in such shaders change codegen.",
-        "PR description is truncated mid-sentence and the test body is cut off in the diff, so the full test cannot be reviewed."
-      ],
-      "test_tier": 3,
-      "testing_hint": "Verify that sub-dword global/flat loads (ubyte, sbyte, ushort, short_d16) read a byte/16-bit rodata table after the program in both HLSL and Direct DXIL, including unaligned boundary crossings. Confirm non-rodata address"
-    },
-    "3608:95b00f6f54b635f86453e58e3fac7b67056c26a2": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Rebase onto main combines mirrors::page_freed, lazy unmark and source_going in FreeTitlePhysicalPages; the ordering and repeat-free interact",
-        "Lock order (AWAY then PHYS_BLOCKS) changed in FreeTitlePhysicalPages; check for deadlock against map and read paths.",
-        "Test code depends on UMA availability and helpers (write_physical_pages, read_physical_pages); the diff is truncated mid-test, so coverage c"
-      ],
-      "test_tier": 2,
-      "testing_hint": "Verify that repeated frees of one physical page return 1 without affecting live siblings, that freed pages stop resolving to their home, and that the block home is released only after its last page is freed. Run the UMA "
     },
     "3610:4a4ef436ef5fb987ed91728c64eea8fc1168da6f": {
       "gpu_targets": [],

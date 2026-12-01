@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T21:01:06Z",
+  "generated_at": "2026-12-01T21:04:05Z",
   "counts": {
     "total_open_scanned": 938,
     "gate_passing_candidates": 508,
-    "needing_tests": 177,
-    "ready_to_merge": 50,
-    "llm_cached": 177,
+    "needing_tests": 174,
+    "ready_to_merge": 53,
+    "llm_cached": 174,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -1234,73 +1234,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 3608,
-      "title": "kernelx: keep physical page release local to the page ID",
-      "url": "https://github.com/xcl-dev/xcl/pull/3608",
-      "author": "Foniass",
-      "base": "main",
-      "head_sha": "95b00f6f54b635f86453e58e3fac7b67056c26a2",
-      "updated_at": "2026-12-01T20:28:34Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "fromthemoonx"
-      ],
-      "disagrees": false,
-      "testing_hint": "Verify that repeated frees of one physical page return 1 without affecting live siblings, that freed pages stop resolving to their home, and that the block home is released only after its last page is freed. Run the UMA ",
-      "red_flags": [
-        "Rebase onto main combines mirrors::page_freed, lazy unmark and source_going in FreeTitlePhysicalPages; the ordering and repeat-free interact",
-        "Lock order (AWAY then PHYS_BLOCKS) changed in FreeTitlePhysicalPages; check for deadlock against map and read paths.",
-        "Test code depends on UMA availability and helpers (write_physical_pages, read_physical_pages); the diff is truncated mid-test, so coverage c"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3607,
-      "title": "Recompiler: read shader rodata on sub-dword global/flat loads in HLSL and Direct DXIL",
-      "url": "https://github.com/xcl-dev/xcl/pull/3607",
-      "author": "Foniass",
-      "base": "main",
-      "head_sha": "fb986aecec94a839d72cf5bcaf2d5f26fabf6edc",
-      "updated_at": "2026-12-01T20:20:29Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "fromthemoonx"
-      ],
-      "disagrees": false,
-      "testing_hint": "Verify that sub-dword global/flat loads (ubyte, sbyte, ushort, short_d16) read a byte/16-bit rodata table after the program in both HLSL and Direct DXIL, including unaligned boundary crossings. Confirm non-rodata address",
-      "red_flags": [
-        "Test expectation for the window-zero case was changed in a test-only commit to match observed output, so the expected values need independen",
-        "xcl_gload_u32 is emitted whenever any rodata block exists, not per load, so unrelated sub-dword loads in such shaders change codegen.",
-        "PR description is truncated mid-sentence and the test body is cut off in the diff, so the full test cannot be reviewed."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 3600,
       "title": "Recompiler: keep clamped VOP3 pkrtz when patching 32-bit PS exports",
       "url": "https://github.com/xcl-dev/xcl/pull/3600",
@@ -1593,39 +1526,6 @@
       "red_flags": [
         "Root signature blob is hand-encoded as a fixed 30-word array; a layout or count error would fail silently or mislead.",
         "Fixed fake list and root-signature pointers (0x7100_0F31-0x7100_0F37) could collide with other tests if the address scheme changes."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3493,
-      "title": "Tests: pso_async first-use test submits a job that builds nothing",
-      "url": "https://github.com/xcl-dev/xcl/pull/3493",
-      "author": "Pipodi",
-      "base": "main",
-      "head_sha": "20de2414af449d71436628c07f4d4cc6c7f58a3f",
-      "updated_at": "2026-12-01T19:26:18Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:d3d12",
-        "area:shaders"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "Foniass"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the graphics_first_use_carries_the_exact_serialized_recipe_identity test repeatedly under the hle::d3d12x subset to confirm no abort on xcl-pso-ahead workers, and that the recipe identity assertion passes.",
-      "red_flags": [
-        "Masks the orphan-release path: the test no longer exercises a non-null pipeline being released by a build-ahead worker, so the underlying ra",
-        "Fix is test-only; production code that Releases a stand-in pointer on orphaned builds is unchanged."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5949,6 +5849,16 @@
       ]
     },
     {
+      "number": 3493,
+      "title": "Tests: pso_async first-use test submits a job that builds nothing",
+      "url": "https://github.com/xcl-dev/xcl/pull/3493",
+      "head_sha": "20de2414af449d71436628c07f4d4cc6c7f58a3f",
+      "checked_by": [
+        "Foniass",
+        "throny"
+      ]
+    },
+    {
       "number": 3516,
       "title": "Recompiler: programs whose compact table needs more than 12,288 words take the plain form again",
       "url": "https://github.com/xcl-dev/xcl/pull/3516",
@@ -5986,6 +5896,26 @@
       "checked_by": [
         "Foniass",
         "fromthemoonx"
+      ]
+    },
+    {
+      "number": 3607,
+      "title": "Recompiler: read shader rodata on sub-dword global/flat loads in HLSL and Direct DXIL",
+      "url": "https://github.com/xcl-dev/xcl/pull/3607",
+      "head_sha": "fb986aecec94a839d72cf5bcaf2d5f26fabf6edc",
+      "checked_by": [
+        "fromthemoonx",
+        "throny"
+      ]
+    },
+    {
+      "number": 3608,
+      "title": "kernelx: keep physical page release local to the page ID",
+      "url": "https://github.com/xcl-dev/xcl/pull/3608",
+      "head_sha": "95b00f6f54b635f86453e58e3fac7b67056c26a2",
+      "checked_by": [
+        "fromthemoonx",
+        "throny"
       ]
     }
   ]
