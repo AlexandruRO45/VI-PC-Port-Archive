@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T12:17:16Z",
+  "generated_at": "2026-12-01T12:22:14Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 534,
     "needing_tests": 158,
     "ready_to_merge": 45,
     "llm_cached": 158,
-    "llm_calls_this_run": 1
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -1784,7 +1784,7 @@
       "author": "tiagonleal",
       "base": "main",
       "head_sha": "dd6ea9199a0568ea9e5be9afeb7495e272183fda",
-      "updated_at": "2026-12-01T12:15:39Z",
+      "updated_at": "2026-12-01T12:15:50Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
