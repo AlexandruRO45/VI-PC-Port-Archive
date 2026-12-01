@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T04:10:06Z",
+  "generated_at": "2026-12-01T04:18:34Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 537,
-    "needing_tests": 204,
-    "ready_to_merge": 35,
-    "llm_cached": 204,
+    "gate_passing_candidates": 534,
+    "needing_tests": 202,
+    "ready_to_merge": 36,
+    "llm_cached": 202,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -718,7 +718,7 @@
       "author": "mastrr9",
       "base": "main",
       "head_sha": "66d892164d14eb091f175c2763574d02e348fd2e",
-      "updated_at": "2026-12-01T00:13:53Z",
+      "updated_at": "2026-12-01T04:12:45Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -752,7 +752,7 @@
       "author": "upipibi",
       "base": "main",
       "head_sha": "4db1a2a4a3d03b3f5eb559670c1f584fbbdd055c",
-      "updated_at": "2026-12-01T00:14:08Z",
+      "updated_at": "2026-12-01T04:09:47Z",
       "goal": false,
       "gpu_targets": [
         "amd"
@@ -1080,7 +1080,7 @@
       "author": "ArtuArtaza",
       "base": "main",
       "head_sha": "4dd1796fb2d15d7cf1163326327e696e6662ce08",
-      "updated_at": "2026-12-01T04:08:32Z",
+      "updated_at": "2026-12-01T04:08:43Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -1746,7 +1746,7 @@
       "author": "Chrysana",
       "base": "main",
       "head_sha": "cf7d80d2fa9f7a460d55527dfb83bfadf08059ca",
-      "updated_at": "2026-12-01T04:00:26Z",
+      "updated_at": "2026-12-01T04:10:15Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -2296,38 +2296,6 @@
         "Test returns early without failing when XCL_WATCH_HOT=0, so it can pass without checking anything",
         "Test calls a vtable slot by hardcoded index (+8) via transmute; a layout change would fail silently or crash",
         "Global HOT state is shared and mutated by the test; parallel tests touching the same blocks could interfere"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3408,
-      "title": "DXIL: forward min_lod_clamp on cubemap sample, sample_bias, and sample_cmp",
-      "url": "https://github.com/xcl-dev/xcl/pull/3408",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "8868613ffb76bfeb10c6b65f08983b35f3508751",
-      "updated_at": "2026-11-29T15:31:11Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Confirm the cubemap sample_cl, sample_b_cl, and sample_c_cl pixel shader outputs read mip 1 (0.25, 0.25, 1.0) while the unclamped sample stays at mip 0 (1.0), and that DXC validation passes.",
-      "red_flags": [
-        "GPU test returns early when draw_ready() is false or skip_test is hit, so it may not run on CI and pass silently",
-        "Validation test uses wave64: true while GPU test uses wave64: false, so the two paths don't cover the same wave mode",
-        "Diff is truncated, so the full lower_image.rs change cannot be fully reviewed from the provided text"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5996,45 +5964,13 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 842,
-      "title": "Recompiler: f16 results round to nearest even in the default mode (#111)",
-      "url": "https://github.com/xcl-dev/xcl/pull/842",
-      "author": "joeypercia",
-      "base": "main",
-      "head_sha": "86c32c314c0dfff72500893ed776357ab414e8ed",
-      "updated_at": "2026-11-29T01:42:55Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify f16 add, sqrt, rcp, rsq, exp, log and ldexp round to nearest even on both the direct DXIL and XCL_DIRECT_DXIL=0 paths, and that v_fract_f16 never returns 1.0 (0x3C00).",
-      "red_flags": [
-        "Changes f16 rounding for shipped shaders by default, including v_interp_p2_f16 and v_fma_mix*_f16, which alters existing rendered output",
-        "Census test asserts only exact ops (add, ldexp, mul); sqrt, rcp, rsq, exp and log are counted but not checked",
-        "Default-path behavior depends on the DXIL translator and recompiler both being updated; a divergence between them would reintroduce the fail"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 814,
       "title": "Recompiler: translate s_quadmask_b32/b64 and s_bitreplicate_b64_b32",
       "url": "https://github.com/xcl-dev/xcl/pull/814",
       "author": "mastrr9",
       "base": "main",
       "head_sha": "343bd2f37c7c30f138372fbc58c637062f55a269",
-      "updated_at": "2026-11-29T20:41:16Z",
+      "updated_at": "2026-12-01T04:11:25Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -6469,6 +6405,16 @@
       "checked_by": [
         "moombathepilot",
         "tiagonleal"
+      ]
+    },
+    {
+      "number": 2623,
+      "title": "XGameRuntime: forward every IID of a forwarding class through its own clone (#2399)",
+      "url": "https://github.com/xcl-dev/xcl/pull/2623",
+      "head_sha": "41e715e5d39fc51ecd0c2227efbf232b67686294",
+      "checked_by": [
+        "coolpersonnn",
+        "saintwolf"
       ]
     },
     {
