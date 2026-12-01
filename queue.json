@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T06:13:16Z",
+  "generated_at": "2026-12-01T06:15:19Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 534,
-    "needing_tests": 191,
+    "needing_tests": 190,
     "ready_to_merge": 40,
-    "llm_cached": 191,
+    "llm_cached": 190,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -411,7 +411,7 @@
       "author": "ChalanaGimhanaX",
       "base": "main",
       "head_sha": "ba93ea4418e3b8440fc563ad3b270e4f328cd166",
-      "updated_at": "2026-12-01T05:54:35Z",
+      "updated_at": "2026-12-01T06:12:41Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -473,7 +473,7 @@
       "author": "b3IKK",
       "base": "main",
       "head_sha": "0003178b8c8bd642a8916b4687e8698a5afe99cc",
-      "updated_at": "2026-12-01T00:12:32Z",
+      "updated_at": "2026-12-01T06:14:22Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -2655,37 +2655,6 @@
         "Group layouts for swizzle modes 1-4 are derived from mode names and unverified against a real title or console output.",
         "execute() slices unpacked[..n] without a bounds check; a zlib-only stage shorter than n would panic.",
         "The swizzle path adds a destination-size check at request time, but the swizzled end-to-end test is truncated in the diff and its coverage i"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3298,
-      "title": "Direct DXIL: emulate explicit-LOD comparison sampling for image_sample_c_l(_o)",
-      "url": "https://github.com/xcl-dev/xcl/pull/3298",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "4270faa28b06ea7b6c9ad2d8e463051a16899173",
-      "updated_at": "2026-11-29T14:59:05Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:recompiler"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify that 2D and 2DArray image_sample_c_l and image_sample_c_l_o shaders validate as SM 6.6 DXIL and produce correct shadow-comparison results across explicit LOD values, mip filter modes, and pixel versus non-pixel st",
-      "red_flags": [
-        "Diff is truncated, so the full lowering logic and the test body could not be fully reviewed",
-        "Large new emulation path (per-tap textureLoad, PCF, address modes) changes pixel shader output and needs rendering validation",
-        "Functions take 15+ arguments and rely on clippy allow attributes, which raises maintenance and miscompile risk"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
