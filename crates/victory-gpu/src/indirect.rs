@@ -127,6 +127,7 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
         cost = g.x * g.y * g.z * 64u;
         groups = g;
     } else if (active) {
+#if ONE_DIM
         // Mesh dispatches: the console supplies only X.
         uint x = src_args.Load(src_at);
         // An unfilled slot has X above 65,535: leave it empty and uncharged.
@@ -135,6 +136,18 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
             cost = x * 128u;
             groups = uint3(x, 1u, 1u);
         }
+#else
+        // As before (`VICTORY_MESH_ONE_DIM=0`): Y and Z as the record gives them, at most 1,
+        // so a record of (n, 0, 0) runs nothing.
+        uint3 g = src_args.Load3(src_at);
+        if (g.x > 65535u) {
+            g = uint3(0, 0, 0);
+        }
+        asked = g.x;
+        g = uint3(min(g.x, 65535u), min(g.y, 1u), min(g.z, 1u));
+        cost = g.x * g.y * g.z * 128u;
+        groups = g;
+#endif
     }
     costs[gi] = cost;
     GroupMemoryBarrierWithGroupSync();
@@ -305,8 +318,23 @@ fn rest() -> u32 {
 
 /// The clamp compiled from `source` (ours, or in the benchmark the one it
 /// replaced).
+/// Whether a mesh record runs (X, 1, 1) groups whatever its Y and Z words hold (on by default;
+/// `VICTORY_MESH_ONE_DIM=0`: Y and Z as the record gives them, at most 1, as before). The title's
+/// mesh records give only X, and some hold (n, 0, 0): multiplied out they ran nothing. Read once,
+/// when the clamp programs are made. The switch's name follows victory-amd, which has the same fix
+/// from ReVIctory f165475.
+fn mesh_one_dim() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_MESH_ONE_DIM").is_none_or(|v| v != "0"))
+}
+
 fn make_from(device: &ID3D12Device, source: &str) -> windows::core::Result<Clamp> {
-    let source = &format!("#define WIDEST {}u\n#define REST {}\n{source}", widest(amd(device)), rest());
+    let source = &format!(
+        "#define WIDEST {}u\n#define REST {}\n#define ONE_DIM {}\n{source}",
+        widest(amd(device)),
+        rest(),
+        u32::from(mesh_one_dim())
+    );
     let mut code: Option<ID3DBlob> = None;
     let mut errors: Option<ID3DBlob> = None;
     // SAFETY: the source and names live through the call; out pointers ours.

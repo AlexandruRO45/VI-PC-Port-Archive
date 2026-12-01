@@ -94,6 +94,7 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
             record[1] = g.y;
             record[2] = g.z;
         } else {
+#if ONE_DIM
             // The console supplies only X for mesh dispatches.
             if (record[0] > 65535u) {
                 record[0] = 0;
@@ -105,6 +106,18 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
             }
             asked = record[0];
             cost = record[0] * 128u;
+#else
+            // As before (`VICTORY_MESH_ONE_DIM=0`, `super::mesh_one_dim`).
+            if (record[0] > 65535u) {
+                record[0] = 0;
+                record[1] = 0;
+                record[2] = 0;
+            }
+            asked = record[0];
+            record[1] = min(record[1], 1u);
+            record[2] = min(record[2], 1u);
+            cost = record[0] * record[1] * record[2] * 128u;
+#endif
         }
         cost *= job.x >> 16;
     }
