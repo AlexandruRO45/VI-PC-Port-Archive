@@ -69,7 +69,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use victory_shader::emit::{MEMORY_FAULTS, MEMORY_PAGES, MEMORY_READ_ONLY};
+use victory_shader::emit::{MEMORY_ADDRESS_LIMIT, MEMORY_FAULTS, MEMORY_PAGES, MEMORY_READ_ONLY};
 use windows::Win32::Graphics::Direct3D12::*;
 
 use crate::descriptor::host::HostHeap;
@@ -715,7 +715,11 @@ impl Memory {
         let words = unsafe { std::slice::from_raw_parts(from as *const u64, len / 8) };
         let mut seen = std::collections::HashSet::new();
         for &word in words {
-            if word & 0xFF == 0 && (1 << 32..1 << 37).contains(&word) && seen.insert(word / PAGE) && self.map(word / PAGE) {
+            if word & 0xFF == 0
+                && (1 << 32..MEMORY_ADDRESS_LIMIT).contains(&word)
+                && seen.insert(word / PAGE)
+                && self.map(word / PAGE)
+            {
                 let page = word / PAGE;
                 self.bring(page, page + 1);
             }

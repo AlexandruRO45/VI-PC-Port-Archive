@@ -61,8 +61,11 @@ pub const SLOT_STRIDES_COUNT: u32 = 1 << 21;
 pub const SLOT_MEMORY: u8 = 254;
 /// See [`SLOT_MEMORY`].
 pub const SLOT_FAULTS: u8 = 253;
-/// Entries of the [`SLOT_MEMORY`] directory: title addresses below 128 GiB.
-pub const MEMORY_PAGES: u32 = 1 << 21;
+/// Entries of the [`SLOT_MEMORY`] directory: title addresses below 256 GiB.
+pub const MEMORY_PAGES: u32 = 1 << 22;
+/// First byte outside the mapped range. The last directory entry is a
+/// sentinel for accesses outside the range and must stay empty.
+pub const MEMORY_ADDRESS_LIMIT: u64 = ((MEMORY_PAGES - 1) as u64) << 16;
 /// In a directory entry's first dword: shaders do not store there by address
 /// (a title buffer the structure builder has not been given to write).
 pub const MEMORY_READ_ONLY: u32 = 1 << 31;

@@ -47,8 +47,26 @@ own upscaling and our plain present run as before.
      upscalings with a present after each through Streamline's proxy of our
      swap chain (no "presentCommon() was not observed" may follow).
 
-Windows 10 2004 or later, a GeForce RTX GPU (frame generation: RTX 40 or
+Windows 10 2004 or later, a GeForce RTX GPU (native frame generation: RTX 40 or
 later), hardware-accelerated GPU scheduling on (frame generation needs it).
+
+### Optional frame generation with DLSSG for SM86 0.4.1
+
+On an RTX 3080 Ti, Streamline 2.14.16 ran 2x frame generation with the
+third-party [DLSSG for SM86 0.4.1](https://github.com/sdli1995/dlssg_for_sm86/tree/0.4.1)
+package. Install it separately as described in its guide, next to
+`victory.exe`, with a single proxy. The test used `version.dll`, the
+bundled runtime, and NVIDIA driver 610.88. Keep DLSS super resolution
+enabled in FoxHound and select the regular frame generation option.
+
+For an experimental 4x run, set `FRAMEGEN_FRAMES=4` in the launcher's **Further
+switches** box (or set `VICTORY_FRAMEGEN_FRAMES=4` for a direct launch) and
+keep `MaxGeneratedFrames=3` under `[FrameGeneration]` in the mod's INI.
+FoxHound requests up to the limit the loaded runtime reports. In the game
+log, `generated=3` on the frame generation options line means three
+generated frames were requested per rendered frame. Check the subsequent
+`frames shown by it` and present counts to see the rate actually delivered.
+4x on this setup still needs a gameplay test.
 
 ## Switches
 

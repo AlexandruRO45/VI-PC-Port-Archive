@@ -6,8 +6,7 @@
 //! reads by address has no more (`victory_shader`'s `Lower::memory`): memory
 //! from the process heap lies above 2^40 and was read at another address, as
 //! zeros. So this memory is taken in blocks of 64 KiB out of arenas in
-//! [4 GiB, 2^37), as upstream VIctory 0f637570 and 6d021fe3 place it (there
-//! an allocation of its own each). An arena is a title buffer to the host
+//! the address directory's range starting at 4 GiB. An arena is a title buffer to the host
 //! copies ([`crate::shadow`]) and lives as long as the process: the directory
 //! of memory by address ([`crate::memory`]) keeps the copy it found at an
 //! address for good, so the same addresses must stay the same copy.
@@ -15,9 +14,11 @@
 
 use std::sync::{Mutex, OnceLock};
 
+use victory_shader::emit::MEMORY_ADDRESS_LIMIT;
+
 /// What blocks are cut on: a page of the directory of memory by address.
 const BLOCK: usize = 64 << 10;
-/// An arena's size, if one request does not need more.
+/// Preferred size of a new arena.
 const ARENA: usize = 4 << 20;
 
 struct Arena {
@@ -54,9 +55,8 @@ fn gap(taken: &[bool], n: usize) -> Option<usize> {
     None
 }
 
-/// Fresh zeroed memory in [4 GiB, 2^37) (where the directory of memory by
-/// address reaches, `MEMORY_PAGES`), write-watched as the title's own
-/// pools are (copies then take only written pages).
+/// Fresh zeroed memory in the directory's mapped range, write-watched as
+/// the title's own pools are (copies then take only written pages).
 pub(crate) fn reserve(len: usize) -> Option<usize> {
     use windows_sys::Win32::System::Memory::{
         MEM_ADDRESS_REQUIREMENTS, MEM_COMMIT, MEM_EXTENDED_PARAMETER, MEM_RESERVE, MemExtendedParameterAddressRequirements,
@@ -65,7 +65,7 @@ pub(crate) fn reserve(len: usize) -> Option<usize> {
     const MEM_WRITE_WATCH: u32 = 0x20_0000;
     let mut requirements = MEM_ADDRESS_REQUIREMENTS {
         LowestStartingAddress: (1usize << 32) as *mut _,
-        HighestEndingAddress: ((1usize << 37) - 1) as *mut _,
+        HighestEndingAddress: (MEMORY_ADDRESS_LIMIT as usize - 1) as *mut _,
         Alignment: 0,
     };
     let mut parameter = MEM_EXTENDED_PARAMETER::default();
@@ -87,6 +87,22 @@ pub(crate) fn reserve(len: usize) -> Option<usize> {
     (at != 0).then_some(at)
 }
 
+/// Try smaller arenas when the title's address space has only small gaps.
+/// Keep each arena large enough for the whole request.
+fn reserve_arena(n: usize, mut reserve: impl FnMut(usize) -> Option<usize>) -> Option<(usize, usize)> {
+    let mut blocks = n.max(ARENA / BLOCK);
+    loop {
+        let bytes = blocks.checked_mul(BLOCK)?;
+        if let Some(at) = reserve(bytes) {
+            return Some((at, blocks));
+        }
+        if blocks == n {
+            return None;
+        }
+        blocks = (blocks / 2).max(n);
+    }
+}
+
 impl Upload {
     pub(crate) fn new(len: usize) -> Option<Upload> {
         if !low() {
@@ -98,8 +114,15 @@ impl Upload {
         let (a, first) = match found {
             Some(place) => place,
             None => {
-                let blocks = n.max(ARENA / BLOCK);
-                let at = reserve(blocks * BLOCK)?;
+                let Some((at, blocks)) = reserve_arena(n, reserve) else {
+                    tracing::warn!(
+                        requested_bytes = len,
+                        minimum_arena_bytes = n.saturating_mul(BLOCK),
+                        error = %std::io::Error::last_os_error(),
+                        "could not reserve low-address memory for list uploads"
+                    );
+                    return None;
+                };
                 crate::shadow::register(at, at as u64, (blocks * BLOCK) as u64);
                 tracing::info!(at = format_args!("{at:#x}"), bytes = blocks * BLOCK, "memory for lists' uploads, where shaders reach it by address");
                 arenas.push(Arena { at, taken: vec![false; blocks] });
@@ -148,11 +171,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn blocks_lie_below_40_bits_and_are_used_again_zeroed() {
+    fn blocks_lie_in_directory_range_and_are_used_again_zeroed() {
         let mut a = Upload::new(100).unwrap();
         let mut b = Upload::new(BLOCK + 1).unwrap();
         let (pa, pb) = (a.start(), b.start());
-        assert!((pa as usize) >= 1 << 32 && (pb as usize) + 2 * BLOCK <= 1 << 40);
+        assert!((pa as usize) >= 1 << 32 && pa as u64 + BLOCK as u64 <= MEMORY_ADDRESS_LIMIT);
+        assert!((pb as usize) >= 1 << 32 && pb as u64 + 2 * BLOCK as u64 <= MEMORY_ADDRESS_LIMIT);
         assert!((pa as usize).is_multiple_of(BLOCK) && pa != pb);
         // SAFETY: 100 bytes were handed out.
         unsafe { pa.write_bytes(0xab, 100) };
@@ -174,5 +198,35 @@ mod tests {
         assert_eq!(gap(&[true, false, true, false, false, true], 1), Some(1));
         assert_eq!(gap(&[true, false, true, false, false, true], 2), Some(3));
         assert_eq!(gap(&[true, false, true, false, false, true], 3), None);
+    }
+
+    #[test]
+    fn a_smaller_gap_can_hold_an_upload_arena() {
+        let mut attempts = Vec::new();
+        let allocated = reserve_arena(3, |bytes| {
+            attempts.push(bytes);
+            (bytes <= 2 << 20).then_some(0x1_ffe0_0000)
+        });
+        assert_eq!(allocated, Some((0x1_ffe0_0000, (2 << 20) / BLOCK)));
+        assert_eq!(attempts, [4 << 20, 2 << 20]);
+    }
+
+    #[test]
+    fn an_arena_never_shrinks_below_the_request() {
+        let mut attempts = Vec::new();
+        let allocated = reserve_arena(33, |bytes| {
+            attempts.push(bytes);
+            None
+        });
+        assert_eq!(allocated, None);
+        assert_eq!(attempts, [ARENA, 33 * BLOCK]);
+
+        attempts.clear();
+        let allocated = reserve_arena(65, |bytes| {
+            attempts.push(bytes);
+            None
+        });
+        assert_eq!(allocated, None);
+        assert_eq!(attempts, [65 * BLOCK]);
     }
 }
