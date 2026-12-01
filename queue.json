@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T11:50:40Z",
+  "generated_at": "2026-12-01T11:54:00Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 533,
-    "needing_tests": 158,
-    "ready_to_merge": 43,
-    "llm_cached": 158,
+    "needing_tests": 157,
+    "ready_to_merge": 44,
+    "llm_cached": 157,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -394,40 +394,6 @@
         "uma_bytes signature changed from borrowed slice to Vec<u8>; callers outside this diff may not compile or may gain a per-call copy",
         "Every texture read now allocates and copies via ReadProcessMemory, which may add significant overhead on hot paths",
         "Test relies on a fixed sparse offset (base + 1<<32) assumed to be unmapped, which may depend on reservation layout"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3536,
-      "title": "D3D12.X: compile the indirect guard with DXC, and guard split chains",
-      "url": "https://github.com/xcl-dev/xcl/pull/3536",
-      "author": "lucsoft",
-      "base": "main",
-      "head_sha": "373e22e122523403027f05ccba7ad27506d3dec5",
-      "updated_at": "2026-12-01T11:44:19Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12",
-        "area:recompiler"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 1,
-      "checked_by": [
-        "throny"
-      ],
-      "disagrees": true,
-      "testing_hint": "Under Wine, confirm the indirect guard compiles via DXC (no 'its program does not compile' log) and that split-chain ExecuteIndirect runs without device loss on RADV and NVIDIA at world load.",
-      "red_flags": [
-        "Barrier change drops VERTEX_AND_CONSTANT_BUFFER from the slicer and restore transitions; the vkd3d-proton hoisting rationale is asserted, no",
-        "Ordering dependency on draft #3018: both PRs add DXC fallback, so merge order must be coordinated to avoid duplicate compile paths.",
-        "The diff is truncated, so the full make() body and the pso_of error path could not be fully reviewed."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -1139,6 +1105,39 @@
         "Base alignment change applies to every format, so uncompressed multi-mip downloads change behavior beyond block-compressed mip tails.",
         "Long unformatted line in reverse_layout_subresource; the test module also gains a stray double blank line.",
         "validate_download_layout's doc contract changed; callers relying on the old 'never enlarge the work' guarantee need review."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3549,
+      "title": "D3D12.X: leave uncommitted pages out when publishing a texture download",
+      "url": "https://github.com/xcl-dev/xcl/pull/3549",
+      "author": "BBareth",
+      "base": "main",
+      "head_sha": "c3a91393d380d1f6b1741b6f740a02e1b2a53f36",
+      "updated_at": "2026-12-01T11:52:36Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Foniass"
+      ],
+      "disagrees": false,
+      "testing_hint": "Verify texture download publish into reserved, free, and lazily-committed pages completes without hanging the fence, and that mapped-page downloads write only changed bytes to current homes. Confirm read-only or guarded ",
+      "red_flags": [
+        "Diff is truncated; write_changed_mapped_pages body and remaining changes could not be fully reviewed",
+        "Calls kernelx::lazy::ensure inside a loop while holding TEXTURES lock; commit side effects under lock need checking",
+        "Mapped-page path relies on home snapshot taken at prepare time; race with remapping between prepare and publish needs verification"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -2439,37 +2438,6 @@
         "Diff is truncated mid-function (vulkan_vendor raw vtable call), so the full GetVulkanHandles path and its lifetime handling cannot be fully ",
         "before_execute now returns bool and new error/stop paths (MappingUnmarked) were added across submit, probe, and wait code; these need direct",
         "Summary says it is stacked on #3566 (commit 69700342), so the diff may not apply or be reviewable standalone"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3549,
-      "title": "D3D12.X: leave uncommitted pages out when publishing a texture download",
-      "url": "https://github.com/xcl-dev/xcl/pull/3549",
-      "author": "BBareth",
-      "base": "main",
-      "head_sha": "c3a91393d380d1f6b1741b6f740a02e1b2a53f36",
-      "updated_at": "2026-12-01T10:44:58Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify texture download publish into reserved, free, and lazily-committed pages completes without hanging the fence, and that mapped-page downloads write only changed bytes to current homes. Confirm read-only or guarded ",
-      "red_flags": [
-        "Diff is truncated; write_changed_mapped_pages body and remaining changes could not be fully reviewed",
-        "Calls kernelx::lazy::ensure inside a loop while holding TEXTURES lock; commit side effects under lock need checking",
-        "Mapped-page path relies on home snapshot taken at prepare time; race with remapping between prepare and publish needs verification"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5275,6 +5243,16 @@
       "checked_by": [
         "Foniass",
         "brainhay5"
+      ]
+    },
+    {
+      "number": 3536,
+      "title": "D3D12.X: compile the indirect guard with DXC, and guard split chains",
+      "url": "https://github.com/xcl-dev/xcl/pull/3536",
+      "head_sha": "373e22e122523403027f05ccba7ad27506d3dec5",
+      "checked_by": [
+        "Foniass",
+        "throny"
       ]
     },
     {
