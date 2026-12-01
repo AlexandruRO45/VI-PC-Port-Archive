@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T03:06:58Z",
+  "generated_at": "2026-12-01T03:09:37Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 538,
-    "needing_tests": 209,
+    "gate_passing_candidates": 536,
+    "needing_tests": 207,
     "ready_to_merge": 34,
-    "llm_cached": 208,
+    "llm_cached": 207,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -1260,35 +1260,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 1397,
-      "title": "PE loader: saturate TlsDir::total_len and bound rva_to_offset in Layout::File",
-      "url": "https://github.com/xcl-dev/xcl/pull/1397",
-      "author": "b3IKK",
-      "base": "main",
-      "head_sha": "1e920a01147c135577d1e6dae3b185f5d72de5c6",
-      "updated_at": "2026-11-30T23:38:21Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "BBareth"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the xcl pe.rs unit tests and confirm TlsDir::total_len saturates at u64::MAX and Layout::File rva_to_offset returns None at and past data.len(), including the header and section boundaries.",
-      "red_flags": [
-        "Test rva_to_offset_in_file_layout_rejects_offsets_past_eof depends on a system kernel32.dll being present and having a suitable section, so ",
-        "Test truncates data then reuses offsets from a parse of the untruncated image, so the boundary assertions rely on the section layout of that"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 1362,
       "title": "VFS: preserve whiteouts when CreateFile fails on a deleted game file",
       "url": "https://github.com/xcl-dev/xcl/pull/1362",
@@ -1502,7 +1473,7 @@
       "author": "Michael-Glaser",
       "base": "main",
       "head_sha": "a9ce85eaf70e082b55b3b0180755e39c5a79418c",
-      "updated_at": "2026-11-30T10:01:56Z",
+      "updated_at": "2026-12-01T03:07:34Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -6315,34 +6286,6 @@
         "install() builds a slice with std::slice::from_raw_parts from the image template pointer; the diff shows no validity or lifetime check for t",
         "The diff ends mid-test (carrier_holds_the_template). The two concurrency tests named in the description are not visible, so the thread-exit ",
         "Removing fill_existing_threads relies on ntdll copying the carrier template into already-running threads' blocks. That behavior is asserted "
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 346,
-      "title": "Docs: measured compile-time effects of memory windows and DXC version",
-      "url": "https://github.com/xcl-dev/xcl/pull/346",
-      "author": "heretic1321",
-      "base": "main",
-      "head_sha": "19ea0078abea3bd95356156601a8cdd2b51cd2c3",
-      "updated_at": "2026-11-29T20:42:04Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 0,
-      "areas": [
-        "area:docs-ci"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Confirm the diff only adds docs/compile-time-notes.md, then spot-check several cited figures (E2 tables, DXC versions, XCL_* names) against the linked #156/#187/#214 comments and confirm the page's 'not on main' statemen",
-      "red_flags": [
-        "Two E2 table rows cite an unstated DXC version (#187 RTX 3090), so the 12.5x ratio is not fully attributable",
-        "Page cites a closed bench (#187) and open-PR env vars (XCL_BIG_PSO_KB, XCL_TRACE_PSO_TIME) that are not on main; the page says so, but the r",
-        "Cold-compile guidance relies on median-of-three cache-state reasoning from third-party comments; the numbers are not independently reproduce"
       ],
       "triaged_by": "claude-haiku-5-5"
     }

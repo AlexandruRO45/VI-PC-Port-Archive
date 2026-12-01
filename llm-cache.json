@@ -2059,17 +2059,6 @@
       "test_tier": 3,
       "testing_hint": "Verify that a rejected prepared pipeline library keeps the real renderer active with runtime PSO creation on normal launch, and that XCL_PREPARE_CACHE_ONLY=1 exits with 0x7C1_0003 before guest entry."
     },
-    "346:19ea0078abea3bd95356156601a8cdd2b51cd2c3": {
-      "gpu_targets": [],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Two E2 table rows cite an unstated DXC version (#187 RTX 3090), so the 12.5x ratio is not fully attributable",
-        "Page cites a closed bench (#187) and open-PR env vars (XCL_BIG_PSO_KB, XCL_TRACE_PSO_TIME) that are not on main; the page says so, but the r",
-        "Cold-compile guidance relies on median-of-three cache-state reasoning from third-party comments; the numbers are not independently reproduce"
-      ],
-      "test_tier": 0,
-      "testing_hint": "Confirm the diff only adds docs/compile-time-notes.md, then spot-check several cited figures (E2 tables, DXC versions, XCL_* names) against the linked #156/#187/#214 comments and confirm the page's 'not on main' statemen"
-    },
     "3472:be8bce2d03a0d5ec485ed28ac236601f0d25f7fa": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
