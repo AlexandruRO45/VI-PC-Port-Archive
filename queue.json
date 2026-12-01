@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T16:47:09Z",
+  "generated_at": "2026-12-01T16:52:35Z",
   "counts": {
     "total_open_scanned": 936,
-    "gate_passing_candidates": 498,
-    "needing_tests": 169,
+    "gate_passing_candidates": 499,
+    "needing_tests": 170,
     "ready_to_merge": 42,
-    "llm_cached": 169,
-    "llm_calls_this_run": 0
+    "llm_cached": 170,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -409,6 +409,38 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 1852,
+      "title": "Direct DXIL: make compute_deps and is_const_global_ptr iterative (#1805)",
+      "url": "https://github.com/xcl-dev/xcl/pull/1852",
+      "author": "fixgep",
+      "base": "main",
+      "head_sha": "1fbdea91a556b73e503baab65aa24235193115d2",
+      "updated_at": "2026-12-01T16:47:06Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify compute_deps output (input dependency sets for outputs, prims, and phi/loop cases) matches the pre-change recursive results on existing graphics tests, and that the new deep-chain tests pass on a bounded stack.",
+      "red_flags": [
+        "Diff is truncated, so the full iterative eval_dep logic and Sets open/close fixpoint behavior cannot be fully verified from the visible port",
+        "Adds compute_deps_with_peak wrapper and peak_children tracking that appear to exist mainly for tests, extending the change's surface.",
+        "Iterative rewrite of a recursive fixpoint with lazy DepChildren::Writes cursors risks subtle ordering or cycle-handling differences from the"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 1831,
       "title": "xcl run: add opt-in XCL_TITLE_COMMIT_CAP_MB job memory limit (#1566)",
       "url": "https://github.com/xcl-dev/xcl/pull/1831",
@@ -449,7 +481,7 @@
       "author": "CharlyRien",
       "base": "main",
       "head_sha": "0b4283d147b7bd5f93a9cc3d83433cdcdef9762f",
-      "updated_at": "2026-12-01T16:45:48Z",
+      "updated_at": "2026-12-01T16:46:03Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -1599,7 +1631,7 @@
       "author": "Pipodi",
       "base": "main",
       "head_sha": "12a5bb2df9dab3c4ba45201fcfa0dd1ecf22d63e",
-      "updated_at": "2026-12-01T16:12:07Z",
+      "updated_at": "2026-12-01T16:48:54Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
