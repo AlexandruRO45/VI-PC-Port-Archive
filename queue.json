@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T10:14:20Z",
+  "generated_at": "2026-12-01T10:16:28Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 526,
-    "needing_tests": 162,
+    "gate_passing_candidates": 527,
+    "needing_tests": 163,
     "ready_to_merge": 37,
-    "llm_cached": 162,
+    "llm_cached": 163,
     "llm_calls_this_run": 1
   },
   "items": [
@@ -3029,7 +3029,7 @@
       "author": "imnicho",
       "base": "main",
       "head_sha": "a9aa32db588abd94983482346bc2d06b44d46acf",
-      "updated_at": "2026-12-01T09:47:21Z",
+      "updated_at": "2026-12-01T10:15:09Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -4764,6 +4764,37 @@
       "red_flags": [
         "Known keys come from serializing Config::default(); any Option field that is None there is omitted and would be flagged as unknown when the ",
         "unknown_keys uses unwrap_or_default on the Config serialization, so a failure would make every key appear unknown with no error."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1165,
+      "title": "D3D12.X: format_bytes returns 2 for 16-bit packed formats 133-136 (#1161)",
+      "url": "https://github.com/xcl-dev/xcl/pull/1165",
+      "author": "mahfuzinam0045-spec",
+      "base": "main",
+      "head_sha": "c2bdbf51f2e62df1ab2e0fbfacdf4a0336f5ee0b",
+      "updated_at": "2026-12-01T04:57:48Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run format_bytes_covers_packed_16bit_and_32bit_formats, then confirm typed buffer stride is 2 bytes and texture_memory uses 16 bits per texel for B5G6R5, B5G5R5A1, and B4G4R4A4 views.",
+      "red_flags": [
+        "Formats 130 and 132 are remapped to 4 with no stated reason; the prior fallback already returned 4 for them, so this is a no-op that should ",
+        "Unrecognized formats still fall back silently to 4 bytes, which can mask future gaps in the mapping.",
+        "Test depends on gfx10_format and DXGI constants; confirm those mappings match the hardware format numbers."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
