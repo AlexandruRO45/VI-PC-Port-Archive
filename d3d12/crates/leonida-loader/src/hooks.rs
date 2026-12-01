@@ -521,11 +521,11 @@ unsafe fn apply_levers(base: usize, levers: &Levers) -> usize {
             None => tracing::warn!(text, "{RENDER_SCALE_ENV} wants a number in 0.2..=1.0"),
         }
     }
-    let mut lowest = None;
+    let mut dynamic = false;
     if let Some(text) = min.as_ref().filter(|_| !pinned) {
         match parse_scale(text) {
             Some(min) => {
-                lowest = Some(min);
+                dynamic = true;
                 // The minimum alone (the first of the render-scale patches); the title's own choice stays above it.
                 if let Some(p) = render_scale_patches(base, min, false).into_iter().next() {
                     // SAFETY: forwarded from this function's contract.
@@ -538,11 +538,11 @@ unsafe fn apply_levers(base: usize, levers: &Levers) -> usize {
         }
     }
     // Series S' budgets, for the highest scale the title can render at. A pinned scale is that scale. Otherwise the
-    // title's own upscaler rises up to its maximum, max(minimum, 1.0) on Series S (the minimum stored at 0x28f1e78,
-    // the maximum's `vmaxss` at 0x28f1e87, 1.0 from 0x1fb4300 there and 2/3 elsewhere), so with it forced the
-    // ceiling is 1.0 whatever the lowest; without it, the lowest asked for. Only Series S' budgets change: the
-    // other consoles' hold any of these already.
-    let ceiling = pinned_scale.or_else(|| own.then_some(1.0)).or(lowest);
+    // title's own dynamic resolution rises up to its maximum, max(minimum, 1.0) on Series S (the minimum stored at
+    // 0x28f1e78, the maximum's `vmaxss` at 0x28f1e87, 1.0 from 0x1fb4300 there and 2/3 elsewhere), so with its
+    // upscaler forced or a lowest scale asked for the ceiling is 1.0 whatever the lowest. Only Series S' budgets
+    // change: the other consoles' hold any of these already.
+    let ceiling = pinned_scale.or_else(|| (own || dynamic).then_some(1.0));
     if let Some(top) = ceiling {
         // SAFETY: forwarded from this function's contract.
         applied += unsafe { series_s_budgets(base, top) };
@@ -837,12 +837,75 @@ mod tests {
         assert!(written(Levers { min: s("0.6667"), own: true, ..Default::default() }));
         // The own upscaler alone (the F1 menu's OWN UPSCALER).
         assert!(written(Levers { own: true, ..Default::default() }));
+        // A lowest scale alone (the F1 menu's LOWEST SCALE without OWN UPSCALER): the maximum is still
+        // max(lowest, 1.0) there. One the levers refuse asks for nothing.
+        assert!(written(Levers { min: s("0.6667"), ..Default::default() }));
+        assert!(written(Levers { min: s("0.6667"), fsr: true, ..Default::default() }));
+        assert!(!written(Levers { min: s("half"), ..Default::default() }));
         // A pinned scale at Series S' own 2/3 or below is the most the title renders at; a pinned scale wins over a
         // lowest one.
         assert!(!written(Levers { scale: s("0.6667"), own: true, ..Default::default() }));
         assert!(!written(Levers { scale: s("0.5"), min: s("1"), own: true, ..Default::default() }));
         // Neither the own upscaler nor a scale.
         assert!(!written(Levers { fsr: true, ..Default::default() }));
+    }
+
+    /// `resolution_levers`, as the loader calls it: it reads the levers from the environment and patches only the
+    /// 1.0.2.1 executable (a hash that starts as that build's). The environment is set under a lock and put back.
+    #[test]
+    fn the_loader_entry_reads_the_environment_and_patches_only_that_build() {
+        static ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _held = ENV.lock().unwrap_or_else(|e| e.into_inner());
+        let vars = [
+            RENDER_SCALE_ENV,
+            RENDER_SCALE_MIN_ENV,
+            OWN_UPSCALER_ENV,
+            FSR_UPSCALER_ENV,
+            OUTPUT_ENV,
+            OUTPUT_1440_ENV,
+        ];
+        let saved: Vec<_> = vars.iter().map(std::env::var_os).collect();
+        let set = |pairs: &[(&str, &str)]| {
+            for v in vars {
+                // SAFETY: the only test that changes these, under `ENV`; nothing else in this process sets them.
+                unsafe { std::env::remove_var(v) };
+            }
+            for (v, value) in pairs {
+                // SAFETY: as above.
+                unsafe { std::env::set_var(v, value) };
+            }
+        };
+        let mut prefix = [0u8; 32];
+        prefix[..8].copy_from_slice(&[0xb9, 0x9f, 0x87, 0x6b, 0x74, 0xd4, 0xa7, 0x7f]);
+        let build = blake3::Hash::from(prefix);
+        let other = blake3::Hash::from([0u8; 32]);
+        let written = |hash: &blake3::Hash| -> bool {
+            let mut bytes = vec![0u8; 0x640_0000];
+            for p in SERIES_S_LARGER {
+                bytes[p.rva..p.rva + p.expect.len()].copy_from_slice(p.expect);
+            }
+            // SAFETY: the buffer holds every place the levers read or write; only its bytes change.
+            unsafe { resolution_levers(bytes.as_mut_ptr() as usize, hash) };
+            SERIES_S_LARGER.iter().all(|p| bytes[p.rva..p.rva + p.new.len()] == *p.new)
+        };
+        // -Resolution 1080 on Series S, as the launcher sets it.
+        set(&[(RENDER_SCALE_ENV, "1"), (OWN_UPSCALER_ENV, "1")]);
+        let (at_build, at_other) = (written(&build), written(&other));
+        // Nothing asked for.
+        set(&[]);
+        let unasked = written(&build);
+        for (v, value) in vars.iter().zip(saved) {
+            // SAFETY: as above.
+            unsafe {
+                match value {
+                    Some(value) => std::env::set_var(v, value),
+                    None => std::env::remove_var(v),
+                }
+            }
+        }
+        assert!(at_build, "the 1.0.2.1 executable with -Resolution 1080");
+        assert!(!at_other, "another image");
+        assert!(!unasked, "no lever set");
     }
 
     /// The game step's loads are pointed from the title's 1/15 s at the constant asked for, the displacement

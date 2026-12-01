@@ -531,9 +531,10 @@ What to expect:
   does not fit stops the title at its own breakpoint as soon as it starts, on a
   12 GB card too: it is not video memory. Whenever Series S can render above
   its own 2/3 by more than a thousandth, so that 2/3 itself (0.6667) keeps the
-  console's budgets (a held scale above it with `-Resolution`, or the title's own upscaler
-  without a held scale, as `-Lowest` uses it, since that one rises up to 1.0
-  on Series S whatever the lowest), the loader gives both the other consoles'
+  console's budgets (a held scale above it with `-Resolution`, or the title's own
+  dynamic resolution without a held scale, that is its own upscaler as `-Lowest`
+  uses it or a lowest scale from F1, since that one rises up to 1.0 on Series S
+  whatever the lowest), the loader gives both the other consoles'
   sizes, both or neither
   (`leonida-loader/src/hooks.rs`, `SERIES_S_LARGER`), and 1080p runs (RTX 3060,
   2026-12-01: five minutes into the world, 1920x1080 rendered, 11-22 fps).
