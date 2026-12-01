@@ -70,7 +70,7 @@ source_of() {
 
 step_tools() {
   local missing=()
-  for t in git curl unzip tar xz python3 ninja glslangValidator clang-cl lld-link llvm-lib x86_64-w64-mingw32-gcc x86_64-w64-mingw32-strip widl cargo rustup make flex bison systemd-run unshare; do
+  for t in git curl unzip tar xz python3 ninja glslangValidator clang-cl lld-link llvm-lib x86_64-w64-mingw32-gcc x86_64-w64-mingw32-strip widl cargo rustup make flex bison unshare; do
     command -v "$t" >/dev/null || missing+=("$t")
   done
   if [ -z "${PROTON_DIR:-}" ]; then
