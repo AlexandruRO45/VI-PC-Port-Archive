@@ -196,6 +196,12 @@ fn main() -> Result<()> {
     // Before anything uses Direct3D 12: the Agility SDK version it reads (agility.rs).
     #[cfg(windows)]
     agility::match_d3d12_core();
+    // Before anything else can take the address space it needs: the title's ray tracing asks for
+    // upload memory below 2^37, and on RTX 4090/5080/5090 PCs that range was full by the first
+    // ray-traced frame ("D3D12 XDXR Error: Failed to allocate upload buffer"). Port of
+    // VIctory-NVIDIA e69e39c5 and the upload.rs fixes after it.
+    #[cfg(windows)]
+    victory_hle::reserve_upload_space();
     victory_core::logging::init("info");
     // The audio recorder `run` starts for `VICTORY_AUDIO_CAPTURE`.
     #[cfg(all(windows, feature = "diagnostics"))]
