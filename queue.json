@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T03:52:37Z",
+  "generated_at": "2026-12-01T03:57:21Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 538,
-    "needing_tests": 206,
+    "gate_passing_candidates": 537,
+    "needing_tests": 205,
     "ready_to_merge": 35,
-    "llm_cached": 206,
+    "llm_cached": 205,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -2294,37 +2294,6 @@
         "Test returns early without failing when XCL_WATCH_HOT=0, so it can pass without checking anything",
         "Test calls a vtable slot by hardcoded index (+8) via transmute; a layout change would fail silently or crash",
         "Global HOT state is shared and mutated by the test; parallel tests touching the same blocks could interfere"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3426,
-      "title": "D3D12.X: restore coexisting committed aliases and re-queue uncovered CPU-backed textures in title_textures::Table::remove",
-      "url": "https://github.com/xcl-dev/xcl/pull/3426",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "b243d81ceebef6e784e086e2981ad975d53725af",
-      "updated_at": "2026-11-29T15:41:34Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify that all coexisting committed same-range format aliases reactivate when their covering texture is released, and that uncovered CPU-backed textures re-upload on the next submit. Run the new unit test plus a D3D12.X",
-      "red_flags": [
-        "Pending is now set for every uncovered cpu_backed && !gpu_written entry, not only unmapped ones, which may increase re-upload volume.",
-        "The 'Why' section of the description is truncated mid-sentence.",
-        "Unit test covers only the table bookkeeping; no runtime validation of uploads or aliased-texture contents is included."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -6183,7 +6152,7 @@
       "author": "fladit123",
       "base": "main",
       "head_sha": "9c1eb168cd93b59126baea688bb966eb8c92522d",
-      "updated_at": "2026-11-30T13:28:03Z",
+      "updated_at": "2026-12-01T03:52:22Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
