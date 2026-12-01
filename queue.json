@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T12:31:59Z",
+  "generated_at": "2026-12-01T12:35:42Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 534,
@@ -1743,6 +1743,42 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3038,
+      "title": "Recompiler: watertight ray/triangle test for BVH triangle nodes, behind XCL_BVH_WATERTIGHT",
+      "url": "https://github.com/xcl-dev/xcl/pull/3038",
+      "author": "tiagonleal",
+      "base": "main",
+      "head_sha": "5b45711dde12f3877d669bea5200a24c0c2b800e",
+      "updated_at": "2026-12-01T12:33:55Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci",
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Foniass"
+      ],
+      "disagrees": false,
+      "testing_hint": "With XCL_BVH_WATERTIGHT=1, trace a ray through a shared triangle edge in a bvh_intersect shader and confirm at least one triangle hits. With the switch unset, confirm the emitted HLSL and DXC cache keys match main.",
+      "red_flags": [
+        "Diff is truncated mid-test ('fn t'), so the test coverage claimed in the summary cannot be verified from this text.",
+        "DXIL lowering off-branch byte equality with main is explicitly not covered by a test.",
+        "Ported code from a GPL-3.0-or-later source is added to the codebase; license compatibility needs review."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3032,
       "title": "D3D12.X: forget a released resource in the console heap's resource map",
       "url": "https://github.com/xcl-dev/xcl/pull/3032",
@@ -2935,40 +2971,6 @@
         "Reads a guest pointer from a hardcoded handle offset (0xB0) when no registration is tracked; the offset's validity depends on the Bink build",
         "Non-Windows range_writable only checks non-null and non-overflow, so the writable check is weaker off Windows.",
         "Diff is truncated; the hook bodies and BinkClose cleanup could not be fully reviewed."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3038,
-      "title": "Recompiler: watertight ray/triangle test for BVH triangle nodes, behind XCL_BVH_WATERTIGHT",
-      "url": "https://github.com/xcl-dev/xcl/pull/3038",
-      "author": "tiagonleal",
-      "base": "main",
-      "head_sha": "5b45711dde12f3877d669bea5200a24c0c2b800e",
-      "updated_at": "2026-12-01T09:23:55Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12",
-        "area:docs-ci",
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "With XCL_BVH_WATERTIGHT=1, trace a ray through a shared triangle edge in a bvh_intersect shader and confirm at least one triangle hits. With the switch unset, confirm the emitted HLSL and DXC cache keys match main.",
-      "red_flags": [
-        "Diff is truncated mid-test ('fn t'), so the test coverage claimed in the summary cannot be verified from this text.",
-        "DXIL lowering off-branch byte equality with main is explicitly not covered by a test.",
-        "Ported code from a GPL-3.0-or-later source is added to the codebase; license compatibility needs review."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
