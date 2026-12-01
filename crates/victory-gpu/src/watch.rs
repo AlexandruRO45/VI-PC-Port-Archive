@@ -474,6 +474,10 @@ const AHEAD_MAX: usize = (1 << 30) / PAGE;
 /// 456 ms, in run 14). Ranges that are not write-watched, or lie alone, are
 /// left to `writes`.
 pub(crate) fn ask_ahead(ranges: &[(usize, usize)]) {
+    ask_ahead_with_gap(ranges, AHEAD_GAP);
+}
+
+fn ask_ahead_with_gap(ranges: &[(usize, usize)], max_gap: usize) {
     if kept() {
         return;
     }
@@ -502,7 +506,7 @@ pub(crate) fn ask_ahead(ranges: &[(usize, usize)]) {
         let mut last = pieces[i].1;
         let mut k = i + 1;
         while k < pieces.len()
-            && pieces[k].0 <= last + AHEAD_GAP
+            && pieces[k].0 <= last + max_gap
             && last.max(pieces[k].1) - first <= AHEAD_MAX
         {
             last = last.max(pieces[k].1);
@@ -707,7 +711,15 @@ pub(crate) fn ask_once(ranges: &[(usize, usize)]) {
         return;
     }
     ask_once_end();
-    ask_ahead(ranges);
+    static GAP: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    let gap = GAP.get_or_init(|| {
+        if std::env::var_os("VICTORY_SMALL_SUBMIT_GAP").is_some_and(|v| v == "1") {
+            (512 << 10) / PAGE
+        } else {
+            AHEAD_GAP
+        }
+    });
+    ask_ahead_with_gap(ranges, *gap);
     ask_rest(ranges);
 }
 
@@ -3802,6 +3814,27 @@ mod tests {
         MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree,
     };
     const MEM_WRITE_WATCH: u32 = 0x20_0000;
+
+    #[test]
+    fn omitted_submission_gap_remains_queryable() {
+        let p = unsafe {
+            VirtualAlloc(std::ptr::null(), 32 * PAGE, MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH, PAGE_READWRITE)
+        } as usize;
+        assert_ne!(p, 0);
+        let ranges = [(p, p + PAGE), (p + PAGE, p + 2 * PAGE),
+            (p + 30 * PAGE, p + 31 * PAGE), (p + 31 * PAGE, p + 32 * PAGE)];
+        let middle = p + 16 * PAGE;
+        unsafe { (middle as *mut u8).write_volatile(1) };
+        ask_once_end();
+        ask_ahead_with_gap(&ranges, (512 << 10) / PAGE);
+        ask_rest(&ranges);
+        assert!(asked(p, p + PAGE).is_some());
+        assert!(asked(middle, middle + PAGE).is_none());
+        let (_, written) = writes(middle, middle + PAGE, false).expect("write-watched gap");
+        assert!(written.iter().any(|&(page, _)| page == middle / PAGE));
+        ask_once_end();
+        unsafe { VirtualFree(p as *mut _, 0, MEM_RELEASE) };
+    }
 
     #[test]
     fn written_pages_are_reported_to_every_asker() {
