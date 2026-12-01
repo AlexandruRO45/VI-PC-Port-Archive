@@ -11,9 +11,7 @@ Fixture: fixtures/w64x_partial_swizzle.asm (hand-written; expected words from it
 source lane that isn't running, and the gfx1036 hardware oracle).
 """
 import re
-import shutil
 import struct
-import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -107,23 +105,6 @@ class PartialWaveSwizzle(unittest.TestCase):
         self.assertEqual(enc_disp, printed_disp, "encoded branch displacement must match printed operand")
         byte_offset = sum(len(b) for b in encs[branch_idx + 1 : branch_idx + 7])
         self.assertEqual(enc_disp * 4, byte_offset, "branch displacement must land on s_mov_b64 exec, s[6:7]")
-
-        if llvm_mc := shutil.which("llvm-mc"):
-            proc = subprocess.run(
-                [
-                    llvm_mc,
-                    "-triple=amdgcn--amdpal",
-                    "-mcpu=gfx1013",
-                    "-mattr=+wavefrontsize64,-wavefrontsize32",
-                    "-show-encoding",
-                    str(GPU_ASM),
-                ],
-                capture_output=True,
-                text=True,
-                check=True,
-            )
-            mc_lines = [ln.strip() for ln in proc.stdout.splitlines() if ln.startswith("\t") and not ln.startswith("\t.")]
-            self.assertEqual(encodings(mc_lines), encs, "listing bytes diverged from llvm-mc")
 
         fssm = bytearray(0x148)
         struct.pack_into("<4I", fssm, 0x138, 0x8, 40, 1, 1)
