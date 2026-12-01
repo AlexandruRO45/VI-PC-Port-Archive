@@ -76,6 +76,7 @@ You can override settings directly when calling `./play-best.sh` or `./run.sh`:
 | `VICTORY_POOL_MOVE=1` | Move textures in use out of blocks being emptied (reduces VRAM fragmentation and pop-in) |
 | `VICTORY_FIDELITYFX_FRAMEGEN=1` | AMD frame generation (FSR 3.1) on top of `VICTORY_FSR_4K`. An interface the title presents on a plane of its own stays sharp; otherwise it is interpolated with the scene |
 | `VICTORY_SKIP_BINK=1` | Skip the title's movies that play once (logos, intro); `all` skips the looping menu backgrounds too (they stay dark). Off by default |
+| `VICTORY_PLACED_COPIED=1` | A GPU copy into a texture also goes into the views the title placed over it before (baked prints, tattoos, make-up). Off by default |
 | `GAMESCOPE=0` | Run without `gamescope` |
 | `SAFE=1` (`./run.sh play SAFE=1`) | Without the newer, faster paths |
 | `MUTE=1` (`./run.sh play MUTE=1`) | No sound |
