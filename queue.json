@@ -1,11 +1,11 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T08:15:56Z",
+  "generated_at": "2026-12-01T08:19:09Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 529,
-    "needing_tests": 166,
+    "gate_passing_candidates": 526,
+    "needing_tests": 165,
     "ready_to_merge": 35,
     "llm_cached": 165,
     "llm_calls_this_run": 0
@@ -267,36 +267,6 @@
         "When report.json is absent, 'refused pipelines' prints 0 instead of n/a, contrary to the stated behavior.",
         "Video memory line prints 'n/a MB local, n/a MB non-local' when the log has no match, because the unit suffix is appended unconditionally.",
         "The draws regex matches an 'activity (2 s)' log format that the diff does not show being emitted; verify it matches the actual log line."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1752,
-      "title": "D3D12.X: a new kind of translation error is logged after the first 40",
-      "url": "https://github.com/xcl-dev/xcl/pull/1752",
-      "author": "tippythetaidum",
-      "base": "main",
-      "head_sha": "cf84f9b37db1a0cd4aa0c4e9a7a4b46fd27d5373",
-      "updated_at": "2026-12-01T06:39:48Z",
-      "goal": true,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the translation_error_tests unit tests. In a D3D12.X run, confirm that a new error kind after 40 same-kind refusals appears in the log and in report.json, and that the list stops at 120.",
-      "red_flags": [
-        "Numbers and 16-hex-digit words are both stripped from the kind, so distinct failures that differ only by a size or count may be merged.",
-        "Test strings include a non-ASCII en dash, and some test lines are long, which may trip rustfmt."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -1009,7 +979,7 @@
       "author": "BBareth",
       "base": "main",
       "head_sha": "069739d3b730cbc493329432c2dea3b76038cf2c",
-      "updated_at": "2026-12-01T08:14:28Z",
+      "updated_at": "2026-12-01T08:14:40Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
