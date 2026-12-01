@@ -95,7 +95,7 @@ class GameRunSummaryTest(unittest.TestCase):
     def test_memory_peak_is_printed_in_gib_and_absent_is_no_line(self):
         run = self.run_folder(exit_code=0, memory_peak=25316786176)
         self.assertEqual(summary.summarize(run)["memory_peak_bytes"], 25316786176)
-        self.assertIn("cgroup memory peak: 23.6 GiB (the run's scope, else the caller's cgroup)",
+        self.assertIn("cgroup memory peak: 23.6 GiB (the run's scope, else the caller cgroup's lifetime peak)",
                       self.printed(run))
         run = self.run_folder(exit_code=0)
         self.assertIsNone(summary.summarize(run)["memory_peak_bytes"])

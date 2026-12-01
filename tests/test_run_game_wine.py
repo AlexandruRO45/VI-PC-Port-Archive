@@ -204,7 +204,7 @@ class RunGameWineTest(unittest.TestCase):
                             LEONIDA_SELF_CGROUP_PATH=str(proc), LEONIDA_CGROUP_ROOT=str(root))
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertEqual((self.out / "memory_peak").read_text(encoding="utf-8").strip(), "25316786176")
-        self.assertIn("cgroup memory peak: 23.6 GiB (the run's scope, else the caller's cgroup)", p.stdout)
+        self.assertIn("cgroup memory peak: 23.6 GiB (the run's scope, else the caller cgroup's lifetime peak)", p.stdout)
 
     def test_no_cgroup_v2_peak_is_not_an_error(self):
         proc = self.tmp / "cgroup"
