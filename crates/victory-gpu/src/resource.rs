@@ -1865,13 +1865,13 @@ pub(crate) fn host_made<'a>(
 }
 
 /// Unconditional host-texture floor for a given local VRAM budget (`None` when
-/// the adapter does not report one): up to 2 GiB, capped at a quarter of the
-/// reported budget so 4–6 GiB cards do not bypass the budget check early.
+/// the adapter does not report one): up to 2 GiB, capped at an eighth of the
+/// reported budget so 4–8 GiB cards do not bypass the budget check early.
 #[cfg(any(windows, test))]
 fn texture_floor_bytes(vram_budget: Option<u64>) -> u64 {
     const MAX_FLOOR: u64 = 2 << 30;
     match vram_budget {
-        Some(budget) => MAX_FLOOR.min(budget / 4),
+        Some(budget) => MAX_FLOOR.min(budget / 8),
         None => MAX_FLOOR,
     }
 }
@@ -2039,7 +2039,7 @@ fn targets_seen(last: u64, since: u64, targets: u64, now: u64) -> (u64, u64) {
 /// grown for `settle` ms (`still_ms`; `settle` 0: always kept).
 #[cfg(any(windows, test))]
 fn targets_kept(most: u64, targets: u64, still_ms: u64, settle: u64) -> u64 {
-    if settle > 0 && targets >= most / 2 && still_ms >= settle {
+    if settle > 0 && targets >= most / 4 && still_ms >= settle {
         0
     } else {
         most.saturating_sub(targets)
@@ -5339,10 +5339,10 @@ float4 lit() : SV_Target { return 1.0; }
     fn texture_floor_scales_with_vram_budget() {
         const GIB: u64 = 1 << 30;
         assert_eq!(texture_floor_bytes(None), 2 * GIB);
-        assert_eq!(texture_floor_bytes(Some(4 * GIB)), GIB);
-        assert_eq!(texture_floor_bytes(Some(6 * GIB)), 6 * GIB / 4);
-        assert_eq!(texture_floor_bytes(Some(8 * GIB)), 2 * GIB);
-        assert_eq!(texture_floor_bytes(Some(12 * GIB)), 2 * GIB);
+        assert_eq!(texture_floor_bytes(Some(4 * GIB)), GIB / 2);
+        assert_eq!(texture_floor_bytes(Some(6 * GIB)), 6 * GIB / 8);
+        assert_eq!(texture_floor_bytes(Some(8 * GIB)), GIB);
+        assert_eq!(texture_floor_bytes(Some(12 * GIB)), 12 * GIB / 8);
         assert_eq!(texture_floor_bytes(Some(24 * GIB)), 2 * GIB);
         assert_eq!(texture_floor_bytes(Some(32 * GIB)), 2 * GIB);
     }
@@ -5402,9 +5402,10 @@ float4 lit() : SV_Target { return 1.0; }
         assert_eq!(targets_seen(last, since, 2400 * MIB, 30_000), (2400 * MIB, 30_000));
 
         // Series S (1,536 MB): its targets settle at 1,325 MB and the room is
-        // given up; with 3,072 it was kept for good.
+        // given up. With 3,072 the old `most / 2` gate kept it for good
+        // (1,747 MB); at `most / 4` (768 MB) 1,325 clears it, so it is released.
         assert_eq!(targets_kept(1536 * MIB, 1325 * MIB, 20_000, 20_000), 0);
-        assert_eq!(targets_kept(most, 1325 * MIB, 600_000, 20_000), 1747 * MIB);
+        assert_eq!(targets_kept(most, 1325 * MIB, 600_000, 20_000), 0);
     }
 
     /// A placed texture viewed from a later level has a host copy of that

@@ -106,7 +106,11 @@ pub(crate) fn room(memory: Option<[u64; 4]>) {
 
 fn spares(memory: Option<[u64; 4]>, keep: bool) -> usize {
     match memory {
-        Some([budget, used, ..]) if keep && u128::from(used) * 100 < u128::from(budget) * 85 => SPARE_KEPT,
+        Some([budget, used, ..]) if keep && u128::from(used) * 100 < u128::from(budget) * 85 => {
+            // 8 GiB card: SPARE_KEPT (4 GiB of empty blocks) is tuned for 12 GiB+;
+            // cap the hoard at a quarter of the budget so a small card keeps the rest.
+            SPARE_KEPT.min(((budget / 4) / texture_block()) as usize)
+        }
         _ => SPARE,
     }
 }
@@ -1051,9 +1055,12 @@ mod tests {
 
     #[test]
     fn empty_blocks_stay_while_the_card_has_room() {
-        assert_eq!(spares(Some([100, 84, 0, 0]), true), SPARE_KEPT);
-        assert_eq!(spares(Some([100, 85, 0, 0]), true), SPARE);
-        assert_eq!(spares(Some([100, 10, 0, 0]), false), SPARE);
+        let big = (SPARE_KEPT as u64 * 4) * texture_block(); // a 12 GiB+ card
+        assert_eq!(spares(Some([big, big / 2, 0, 0]), true), SPARE_KEPT);
+        let small = 8u64 << 30; // an 8 GiB card caps the hoard at a quarter
+        assert_eq!(spares(Some([small, small / 2, 0, 0]), true), ((small / 4) / texture_block()) as usize);
+        assert_eq!(spares(Some([big, big, 0, 0]), true), SPARE); // 100 % used
+        assert_eq!(spares(Some([big, big / 10, 0, 0]), false), SPARE); // not kept
         assert_eq!(spares(None, true), SPARE);
     }
 
