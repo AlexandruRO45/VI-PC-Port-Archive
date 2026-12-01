@@ -600,6 +600,19 @@
       "test_tier": 1,
       "testing_hint": "Run the recompiler unit tests and suite, focusing on image_sample_b/d/cd/c_o offset tests with a two-mip texture and point mip filter. Check that the texel read matches the mip actually sampled in PS and non-PS paths."
     },
+    "2488:ffede12270d9d5ce31bac0bda8fac26246bbb95e": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated, so the full assertions (old-value histories, GLC=0 non-clobbering, EXEC=0 preservation) could not be verified in review.",
+        "Skip gating depends on both OPTIONS9 and OPTIONS11 atomic flags; confirm the skip path is exercised on adapters lacking one of them."
+      ],
+      "test_tier": 3,
+      "testing_hint": "On a GPU with 64-bit typed and heap atomic support, run the three gpu_image_atomic64 tests in wave32 and wave64 (split) modes. Confirm the 64-bit results and inactive-lane preservation match expectations, and that the te"
+    },
     "2506:98566154f02cef5038cf104778100cf4f23afc51": {
       "gpu_targets": [
         "nvidia",

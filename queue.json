@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T08:10:20Z",
+  "generated_at": "2026-12-01T08:12:44Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 529,
-    "needing_tests": 164,
+    "needing_tests": 165,
     "ready_to_merge": 36,
-    "llm_cached": 164,
-    "llm_calls_this_run": 0
+    "llm_cached": 165,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -1537,7 +1537,7 @@
       "author": "treybertram06",
       "base": "main",
       "head_sha": "15b74314fd7545504f2cf22ea057ff29f4f804cc",
-      "updated_at": "2026-12-01T08:08:50Z",
+      "updated_at": "2026-12-01T08:11:08Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -4154,6 +4154,36 @@
         "own_write_meets returns true when no value is recorded, so writes of 3+ words or past MAX_WRITTEN_VALUES drop waits that should be kept",
         "Write64 fallback path (SplitAfterWrite64) has no dedicated test",
         "Diff is truncated in the provided text, so the full test coverage cannot be confirmed"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2488,
+      "title": "Tests: verify 64-bit typed IMAGE_ATOMIC_* direct DXIL ops on the GPU",
+      "url": "https://github.com/xcl-dev/xcl/pull/2488",
+      "author": "microwave805",
+      "base": "main",
+      "head_sha": "ffede12270d9d5ce31bac0bda8fac26246bbb95e",
+      "updated_at": "2026-12-01T08:10:32Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "On a GPU with 64-bit typed and heap atomic support, run the three gpu_image_atomic64 tests in wave32 and wave64 (split) modes. Confirm the 64-bit results and inactive-lane preservation match expectations, and that the te",
+      "red_flags": [
+        "Diff is truncated, so the full assertions (old-value histories, GLC=0 non-clobbering, EXEC=0 preservation) could not be verified in review.",
+        "Skip gating depends on both OPTIONS9 and OPTIONS11 atomic flags; confirm the skip path is exercised on adapters lacking one of them."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
