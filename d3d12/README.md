@@ -262,7 +262,7 @@ below.
 Known faults left: the common room by its sunlit windows still goes beige and
 hazy (sky light in the fog); smearing when the camera moves fast at half scale
 (the title's own temporal upscaler); two orange glows on some corridor walls.
-Render scale 1.0 on Series S has not been tested.
+Render scale 1.0 on Series S runs since the loader gives two of its budgets the other consoles' sizes (below).
 
 Also in, off by default:
 
@@ -498,7 +498,7 @@ subtitles stay sharp either way. Series S outputs 1920x1080 and Series X
 
 | Script | Console | World drawn at | Render scale | Tested on the RTX 5070 |
 |---|---|---|---|---|
-| `play-S-1080p.ps1` | Series S | 1920x1080 | 1.0 | **crashes at start** (the title stops at a breakpoint; also reported on an RTX 2080) |
+| `play-S-1080p.ps1` | Series S | 1920x1080 | 1.0 | not yet; it crashed at start until the loader gave Series S larger budgets (below), and runs since on an RTX 3060 (11-22 fps in the world) |
 | `play-S-720p.ps1` | Series S | 1280x720 | 0.667 | not yet |
 | `play-S-540p.ps1` | Series S | 960x540 | 0.5 | yes: the default, about 18-22 fps |
 | `play-S-480p.ps1` | Series S | 853x480 | 0.444 | not yet |
@@ -524,9 +524,15 @@ What to expect:
 - **Lower is softer and smears more.** The title's temporal upscaler rebuilds
   detail from earlier frames. At low resolutions and low frame rates, fast
   camera moves (driving, turning quickly) leave visible trails.
-- **Series S at 1080p (render scale 1.0) does not work yet.** The title stops
-  at a breakpoint as soon as it starts, on a 12 GB card too, so it is not video
-  memory. Use 720p or lower on Series S.
+- **Series S above 720p (render scale above 2/3) needs larger budgets.** The
+  title sizes two of its memory budgets per console, for Series S' own 720p:
+  its render-target pool (1277 MiB, 2199 on the other consoles) and a heap of
+  64 KiB pages (297 MiB, 710 on the others). At 1080p the first allocation that
+  does not fit stops the title at its own breakpoint as soon as it starts, on a
+  12 GB card too: it is not video memory. With a render scale above 2/3 on
+  Series S the loader gives both the other consoles' sizes
+  (`leonida-loader/src/hooks.rs`, `SERIES_S_LARGER`), and 1080p runs (RTX 3060,
+  2026-12-01: five minutes into the world, 1920x1080 rendered, 11-22 fps).
 - Series S cannot go above 1080p: its output is 1080p, and the script says so
   and stops if asked for more.
 - **16 GB PCs: turned on for you, best with resizable BAR enabled.**
