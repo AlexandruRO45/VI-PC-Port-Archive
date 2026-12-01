@@ -2076,6 +2076,20 @@
       "test_tier": 1,
       "testing_hint": "Confirm the existing recompiler outputs are unchanged with fold unset and bank 0. Unit-test folded_numthreads and the thread mapping for full and partial 64-thread waves, including 2-D groups."
     },
+    "3535:44eeb0c75acb0b1d55961fbee4c7f6f14e4cf028": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated, so the full ps_masks.rs and x64_masks.rs changes cannot be fully reviewed.",
+        "The PR states the FPS regression may also involve Form::Local on EXEC branches/loops, which this change does not address.",
+        "Wave64 behavior is changed by threading wave64 through all helpers and needs regression coverage, not only the wave32 test."
+      ],
+      "test_tier": 3,
+      "testing_hint": "Verify the new wave32 unit test passes and that wave32 and wave64 pixel shaders still compile with the expected Form classification. Re-test wave32 pixel-shader rendering and frame rate on an RTX 4090 to check whether th"
+    },
     "3540:3ef4593deff1d8484c763040b75416143d70cb59": {
       "gpu_targets": [
         "nvidia"

@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T06:41:27Z",
+  "generated_at": "2026-12-01T06:43:49Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 530,
     "needing_tests": 188,
-    "ready_to_merge": 41,
-    "llm_cached": 187,
+    "ready_to_merge": 40,
+    "llm_cached": 188,
     "llm_calls_this_run": 1
   },
   "items": [
@@ -876,6 +876,39 @@
         "Lod_min references {tw1}, which is not defined in the shown block; it appears to be an unbound variable that will fail to compile or read th",
         "The S# word indices (w[1], w[2]) and the T# MIN_LOD bit ranges are hardcoded and rely on the layout described in comments; a mismatch would ",
         "The test diff is cut off mid-function (the helper ends at a doc comment), so the new test coverage cannot be fully verified from the provide"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3535,
+      "title": "Recompiler: use wave32 register width in direct PS mask analysis",
+      "url": "https://github.com/xcl-dev/xcl/pull/3535",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "44eeb0c75acb0b1d55961fbee4c7f6f14e4cf028",
+      "updated_at": "2026-12-01T06:40:17Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Foniass"
+      ],
+      "disagrees": false,
+      "testing_hint": "Verify the new wave32 unit test passes and that wave32 and wave64 pixel shaders still compile with the expected Form classification. Re-test wave32 pixel-shader rendering and frame rate on an RTX 4090 to check whether th",
+      "red_flags": [
+        "Diff is truncated, so the full ps_masks.rs and x64_masks.rs changes cannot be fully reviewed.",
+        "The PR states the FPS regression may also involve Form::Local on EXEC branches/loops, which this change does not address.",
+        "Wave64 behavior is changed by threading wave64 through all helpers and needs regression coverage, not only the wave32 test."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -4422,33 +4455,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 2644,
-      "title": "Scripts: match smoke report headers on their own lines",
-      "url": "https://github.com/xcl-dev/xcl/pull/2644",
-      "author": "luckyteagirl",
-      "base": "main",
-      "head_sha": "61920f94b93ff6cdcf4a1620999a4b6c79757eb2",
-      "updated_at": "2026-12-01T02:32:04Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 0,
-      "areas": [
-        "area:docs-ci",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run scripts/test_pr_check.py and confirm a title containing 'xcl-smoke v1' no longer ends the block, while two reports in one fence still parse as separate blocks.",
-      "red_flags": [
-        "New test asserts only that no problems are reported; it does not check that the block's fields were parsed."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 2634,
       "title": "xcl run: report log write failures once",
       "url": "https://github.com/xcl-dev/xcl/pull/2634",
@@ -5064,7 +5070,7 @@
       "author": "fixgep",
       "base": "main",
       "head_sha": "f5a93c3696aa6075f67a516fb989e3c8a9f8183d",
-      "updated_at": "2026-11-30T16:37:03Z",
+      "updated_at": "2026-12-01T06:42:31Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -5797,16 +5803,6 @@
       "title": "PE loader: a broken delay-import table fails the load",
       "url": "https://github.com/xcl-dev/xcl/pull/1208",
       "head_sha": "959e7a829f2108ebf93c10e5f924f476df4c5549",
-      "checked_by": [
-        "coolpersonnn",
-        "saintwolf"
-      ]
-    },
-    {
-      "number": 1303,
-      "title": "PE loader: decode the AVX masked stores a Rosetta 2 fault cannot resume",
-      "url": "https://github.com/xcl-dev/xcl/pull/1303",
-      "head_sha": "b558ec333047102add1ba3c5ec38c594cd25c087",
       "checked_by": [
         "coolpersonnn",
         "saintwolf"
