@@ -1524,11 +1524,13 @@ fn hudless_for(shown: &ID3D12Resource) -> Option<ID3D12Resource> {
 }
 
 /// The planes a present shows (Series S: the scene and the interface over
-/// it), the host states they are in, and the back buffer's size.
+/// it), the host states they are in, the back buffer's size, and the source
+/// texture dimensions (which differ when the presenter adds bars).
 pub(crate) struct Planes<'a> {
     pub base: (&'a ID3D12Resource, u32),
     pub overlay: Option<(&'a ID3D12Resource, u32)>,
     pub size: [u32; 2],
+    pub source_size: [u32; 2],
 }
 
 /// What [`present_begins`] began, for [`present_ends`].
@@ -1612,14 +1614,14 @@ pub(crate) fn present_begins(frame: u64, planes: Planes<'_>) -> Option<Presentin
         // interface plane its colour and alpha (premultiplied, as `compose`
         // blends it).
         if let Some((over, over_state)) = planes.overlay {
-            resources.push((abi::Resource::texture(planes.base.0.as_raw(), planes.base.1), abi::BUFFER_HUDLESS_COLOR, planes.size));
-            resources.push((abi::Resource::texture(over.as_raw(), over_state), abi::BUFFER_UI_COLOR_AND_ALPHA, planes.size));
+            resources.push((abi::Resource::texture(planes.base.0.as_raw(), planes.base.1), abi::BUFFER_HUDLESS_COLOR, planes.source_size));
+            resources.push((abi::Resource::texture(over.as_raw(), over_state), abi::BUFFER_UI_COLOR_AND_ALPHA, planes.source_size));
         } else if let Some(copy) = &hudless {
             // One plane with the interface drawn into it: the copy taken in
             // front of the interface composite (ours, always a copy's
             // destination; Streamline holds it until the tags of the frame
             // go).
-            resources.push((abi::Resource::texture(copy.as_raw(), COPY_DEST), abi::BUFFER_HUDLESS_COLOR, planes.size));
+            resources.push((abi::Resource::texture(copy.as_raw(), COPY_DEST), abi::BUFFER_HUDLESS_COLOR, planes.source_size));
             HUD_COUNTS[HUD_TAGGED].fetch_add(1, Relaxed);
         } else if hudless_wanted() {
             HUD_COUNTS[HUD_MISSING].fetch_add(1, Relaxed);

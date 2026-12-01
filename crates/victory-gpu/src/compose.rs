@@ -11,10 +11,11 @@ use windows::core::{PCSTR, s};
 use crate::host::Host;
 
 const SOURCE: &str = r#"
-#define RS "DescriptorTable(SRV(t0, numDescriptors=2), visibility=SHADER_VISIBILITY_PIXEL), StaticSampler(s0, filter=FILTER_MIN_MAG_MIP_LINEAR, addressU=TEXTURE_ADDRESS_CLAMP, addressV=TEXTURE_ADDRESS_CLAMP)"
+#define RS "DescriptorTable(SRV(t0, numDescriptors=2), visibility=SHADER_VISIBILITY_PIXEL), RootConstants(num32BitConstants=3, b0), StaticSampler(s0, filter=FILTER_MIN_MAG_MIP_LINEAR, addressU=TEXTURE_ADDRESS_CLAMP, addressV=TEXTURE_ADDRESS_CLAMP)"
 Texture2D<float4> scene : register(t0);
 Texture2D<float4> over : register(t1);
 SamplerState smooth_ : register(s0);
+cbuffer Fit : register(b0) { float2 span; uint fitted; };
 struct V { float4 at : SV_Position; float2 uv : TEXCOORD0; };
 [RootSignature(RS)]
 V vs(uint id : SV_VertexID) {
@@ -25,11 +26,29 @@ V vs(uint id : SV_VertexID) {
 }
 [RootSignature(RS)]
 float4 ps(V v) : SV_Target {
-    float4 s = scene.SampleLevel(smooth_, v.uv, 0);
-    float4 o = over.SampleLevel(smooth_, v.uv, 0);
+    float2 uv = v.uv;
+    if (fitted != 0) {
+        float2 offset = (1 - span) * 0.5;
+        if (any(uv < offset) || any(uv > offset + span)) return float4(0, 0, 0, 1);
+        uv = (uv - offset) / span;
+    }
+    float4 s = scene.SampleLevel(smooth_, uv, 0);
+    float4 o = over.SampleLevel(smooth_, uv, 0);
     return float4(saturate(o.rgb + s.rgb * (1 - saturate(o.a))), 1);
 }
 "#;
+
+pub(crate) fn fit_span(source: (u32, u32), output: (u32, u32)) -> [f32; 2] {
+    let (source_width, source_height) = (source.0 as f32, source.1 as f32);
+    let (output_width, output_height) = (output.0 as f32, output.1 as f32);
+    let source_aspect = source_width / source_height;
+    let output_aspect = output_width / output_height;
+    if source_aspect > output_aspect {
+        [1.0, output_aspect / source_aspect]
+    } else {
+        [source_aspect / output_aspect, 1.0]
+    }
+}
 
 pub(crate) struct Composer {
     root: ID3D12RootSignature,
@@ -124,6 +143,7 @@ impl Composer {
         planes: [(&ID3D12Resource, DXGI_FORMAT); 2],
         back: &ID3D12Resource,
         (width, height): (u32, u32),
+        span: [f32; 2],
     ) -> windows::core::Result<()> {
         while self.views.len() <= slot {
             let heap = unsafe {
@@ -169,6 +189,12 @@ impl Composer {
             list.SetGraphicsRootSignature(&self.root);
             list.SetPipelineState(&self.pso);
             list.SetGraphicsRootDescriptorTable(0, gpu);
+            let fit = [
+                span[0].to_bits(),
+                span[1].to_bits(),
+                u32::from(span != [1.0, 1.0]),
+            ];
+            list.SetGraphicsRoot32BitConstants(1, fit.len() as u32, fit.as_ptr().cast(), 0);
             list.IASetPrimitiveTopology(
                 windows::Win32::Graphics::Direct3D::D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST,
             );
@@ -187,6 +213,30 @@ impl Composer {
             list.DrawInstanced(3, 1, 0, 0);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod fit_tests {
+    use super::{compile, fit_span};
+    use windows::core::s;
+
+    #[test]
+    fn fits_content_inside_the_output_without_distortion() {
+        let close = |actual: [f32; 2], expected: [f32; 2]| {
+            assert!((actual[0] - expected[0]).abs() < 1e-6);
+            assert!((actual[1] - expected[1]).abs() < 1e-6);
+        };
+        close(fit_span((3840, 2160), (3440, 1440)), [2560.0 / 3440.0, 1.0]);
+        close(fit_span((3840, 2160), (2560, 1600)), [1.0, 0.9]);
+        close(fit_span((3440, 1440), (3840, 2160)), [1.0, 32.0 / 43.0]);
+        assert_eq!(fit_span((3840, 2160), (2560, 1440)), [1.0, 1.0]);
+    }
+
+    #[test]
+    fn presentation_shaders_compile() {
+        compile(s!("vs"), s!("vs_5_1")).unwrap();
+        compile(s!("ps"), s!("ps_5_1")).unwrap();
     }
 }
 
@@ -293,6 +343,7 @@ mod tests {
                     [(&base, format), (&overlay, format)],
                     &output,
                     (3, 1),
+                    [1.0, 1.0],
                 )
                 .unwrap();
             cmds.ResourceBarrier(&[crate::host::transition(

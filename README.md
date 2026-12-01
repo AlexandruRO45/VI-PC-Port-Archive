@@ -30,13 +30,15 @@ No tools, no build, no AI assistant. You need your own copy of the title and abo
    | Resolution | 1080p class (Series S profile: lightest), 1440p (Series X profile, the tested one), 3440x1440 ultrawide (Series X profile, one display), 4K (Series X profile) |
    | DLSS | Off, DLAA, Quality, Balanced, Performance (NVIDIA; needs the Streamline folder, see *Set up*) |
    | Frame Generation | Off / On (RTX 40 or later, with DLSS) |
-   | Display | Fullscreen (borderless), borderless window, window with a title bar |
+   | Display | Fullscreen (borderless; fits the picture with black bars when needed), borderless window, window with a title bar |
    | VRAM limit | Auto (what Windows reports for your card), 6 to 24 GB |
    | Texture loading | Auto, all detail loaded (12 GB or more), detail on demand (less VRAM, can blur) |
    | Dark areas | how much of the indirect-light estimate is used (ray tracing is off) |
    | Frame rate | 30 fps (the title's own), 40, 60 (see *What frame rate will I get?*) |
    | Process priority, Log, further switches | as named |
    | Layer build | Release, or Diagnostics if you built `victory-diag.exe` and put it beside the launcher: F2 then saves the frame being drawn for a bug hunt |
+
+   The explicit **3440x1440 ultrawide** resolution keeps its wide output; other fullscreen resolutions keep their aspect ratio with black bars when the monitor differs.
 
    **DLSS and Frame Generation are greyed out** until the launcher knows where NVIDIA's Streamline SDK is.
    NVIDIA's licence does not let us ship it, so you download it once: `streamline-sdk-v2.14.16.zip` from

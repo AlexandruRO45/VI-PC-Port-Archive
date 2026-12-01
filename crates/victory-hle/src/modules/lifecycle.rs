@@ -261,12 +261,13 @@ fn keep_awake() {
 /// `VICTORY_DISPLAY` (the launcher's "Display"): `fullscreen`, a window
 /// without a frame that fills its monitor; `borderless`, without a frame at
 /// the picture's size (smaller where the monitor is), centred; anything else,
-/// the window as the title made it. Applied to the title's first top-level
-/// window it brings to the front (the first it makes is not that one: run
-/// soak1 kept its title bar), 3 s after that and again at 10 s: the title
-/// gives it its size in its first seconds. (The launcher did this from its own process before,
-/// changing another program's window: one of the things antivirus programs
-/// count against an unsigned program.)
+/// the window as the title made it. Fullscreen presentation fits the picture
+/// inside the monitor when their aspect ratios differ. Applied to the title's
+/// first top-level window it brings to the front (the first it makes is not
+/// that one: run soak1 kept its title bar), 3 s after that and again at 10 s:
+/// the title gives it its size in its first seconds. (The launcher did this
+/// from its own process before, changing another program's window: one of the
+/// things antivirus programs count against an unsigned program.)
 fn display_later(hwnd: HWND) {
     static FIRST: AtomicBool = AtomicBool::new(true);
     let Ok(mode) = std::env::var("VICTORY_DISPLAY") else { return };

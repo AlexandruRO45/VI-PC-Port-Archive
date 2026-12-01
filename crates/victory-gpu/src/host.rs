@@ -11407,7 +11407,30 @@ impl Host {
                 crate::compose::view(&over_desc)?,
             ))
         });
-        let format = if planes.is_some() {
+        // The title's 16:9 output is scaled to the monitor by DXGI. On a
+        // differently shaped fullscreen display that would stretch it, so
+        // compose into a monitor-sized buffer with black bars instead.
+        let source_size = (desc.Width as u32, desc.Height);
+        let target_size = fullscreen_output_size(source_size);
+        let fit = target_size.map_or([1.0, 1.0], |output| {
+            crate::compose::fit_span(source_size, output)
+        });
+        let letterbox = target_size.is_some();
+        let composite = if let Some(planes) = planes {
+            Some(planes)
+        } else if letterbox {
+            let Some(view) = crate::compose::view(&desc) else {
+                tracing::warn!(
+                    format = desc.Format.0,
+                    "cannot letterbox this display format"
+                );
+                return None;
+            };
+            Some((texture, D3D12_RESOURCE_STATES(state as i32), view, view))
+        } else {
+            None
+        };
+        let format = if composite.is_some() {
             DXGI_FORMAT_R8G8B8A8_UNORM
         } else {
             let Some(format) = swap_format(desc.Format) else {
@@ -11416,7 +11439,7 @@ impl Host {
             };
             format
         };
-        let (width, height) = (desc.Width as u32, desc.Height);
+        let (width, height) = target_size.unwrap_or(source_size);
         let mut presenter = self.presenter.lock().unwrap_or_else(|e| e.into_inner());
         if presenter.is_none() {
             *presenter = match self.presenter(width, height, format) {
@@ -11429,8 +11452,22 @@ impl Host {
         }
         let state_u32 = state;
         let p = presenter.as_mut()?;
-        if planes.is_some() && p.composer.is_none() {
+        if letterbox {
+            static NOTED: std::sync::Once = std::sync::Once::new();
+            NOTED.call_once(|| {
+                tracing::info!(
+                    source = ?source_size,
+                    output = ?(width, height),
+                    "fullscreen output fitted to the monitor with black bars"
+                )
+            });
+        }
+        if composite.is_some() && p.composer.is_none() {
             let Some(made) = composer_for(self, format) else {
+                if letterbox {
+                    drop(presenter);
+                    return None;
+                }
                 // Being made aside: the first plane alone meanwhile.
                 drop(presenter);
                 return self.present_planes(texture, state_u32, None, frame);
@@ -11438,7 +11475,10 @@ impl Host {
             match made {
                 Ok(c) => p.composer = Some(c),
                 Err(e) => {
-                    tracing::warn!(error = %e, "two-plane composer not made; showing base plane only");
+                    tracing::warn!(error = %e, "display composer not made");
+                    if letterbox {
+                        return None;
+                    }
                     drop(presenter);
                     return self.present_planes(texture, state_u32, None, frame);
                 }
@@ -11475,15 +11515,22 @@ impl Host {
                 }
             }
         }
-        if planes.is_some() && p.composer.is_none() {
+        if composite.is_some() && p.composer.is_none() {
             let Some(made) = composer_for(self, format) else {
+                if letterbox {
+                    drop(presenter);
+                    return None;
+                }
                 drop(presenter);
                 return self.present_planes(texture, state_u32, None, frame);
             };
             match made {
                 Ok(c) => p.composer = Some(c),
                 Err(e) => {
-                    tracing::warn!(error = %e, "two-plane composer not made after resize; showing base plane only");
+                    tracing::warn!(error = %e, "display composer not made after resize");
+                    if letterbox {
+                        return None;
+                    }
                     drop(presenter);
                     return self.present_planes(texture, state_u32, None, frame);
                 }
@@ -11521,17 +11568,31 @@ impl Host {
             copy.reset();
             copy.keep(texture);
             let list = &copy.list;
-            let composed = if let Some((over, over_state, base_fmt, over_fmt)) = planes {
+            let composed = if let Some((over, over_state, base_fmt, over_fmt)) = composite {
                 copy.keep(over);
                 if let Some(composer) = p.composer.as_mut() {
                     let mut pre = Vec::with_capacity(3);
                     if state != D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE {
-                        pre.push(transition(texture, state, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE));
+                        pre.push(transition(
+                            texture,
+                            state,
+                            D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+                        ));
                     }
-                    if over_state != D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE {
-                        pre.push(transition(over, over_state, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE));
+                    if !std::ptr::eq(over, texture)
+                        && over_state != D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE
+                    {
+                        pre.push(transition(
+                            over,
+                            over_state,
+                            D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+                        ));
                     }
-                    pre.push(transition(&back, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET));
+                    pre.push(transition(
+                        &back,
+                        D3D12_RESOURCE_STATE_PRESENT,
+                        D3D12_RESOURCE_STATE_RENDER_TARGET,
+                    ));
                     list.ResourceBarrier(&pre);
                     let compose_slot = slot.map_or(0, |i| i + 1);
                     if let Err(err) = composer.record(
@@ -11541,10 +11602,15 @@ impl Host {
                         [(texture, base_fmt), (over, over_fmt)],
                         &back,
                         (width, height),
+                        fit,
                     ) {
                         copy.close();
                         drop(back);
                         drop(presenter);
+                        if letterbox {
+                            tracing::warn!(%err, "could not record fullscreen aspect-ratio fit");
+                            return None;
+                        }
                         tracing::warn!(%err, "could not record display composite; presenting the base plane");
                         return self.present_planes(texture, state_u32, None, frame);
                     }
@@ -11561,10 +11627,20 @@ impl Host {
                     }
                     let mut post = Vec::with_capacity(3);
                     if state != D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE {
-                        post.push(transition(texture, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, state));
+                        post.push(transition(
+                            texture,
+                            D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+                            state,
+                        ));
                     }
-                    if over_state != D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE {
-                        post.push(transition(over, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, over_state));
+                    if !std::ptr::eq(over, texture)
+                        && over_state != D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE
+                    {
+                        post.push(transition(
+                            over,
+                            D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+                            over_state,
+                        ));
                     }
                     post.push(transition(
                         &back,
@@ -11693,6 +11769,7 @@ impl Host {
                         base: (texture, state_u32),
                         overlay: overlay.filter(|_| composed),
                         size: [width, height],
+                        source_size: [source_size.0, source_size.1],
                     },
                 );
                 let called = crate::streamline::present_called(&presenting);
@@ -11837,6 +11914,50 @@ fn title_window() -> Option<HWND> {
     // SAFETY: the callback only writes `found`, which outlives the call.
     let _ = unsafe { EnumWindows(Some(visit), LPARAM(&raw mut found as isize)) };
     found
+}
+
+/// A monitor-sized target only when the fullscreen picture needs bars. The
+/// explicitly selected ultrawide profile keeps its existing fill behavior.
+fn fullscreen_output_size(source: (u32, u32)) -> Option<(u32, u32)> {
+    static MONITOR: OnceLock<(u32, u32)> = OnceLock::new();
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    if !*ENABLED.get_or_init(|| {
+        std::env::var("VICTORY_DISPLAY").as_deref() == Ok("fullscreen")
+            && std::env::var("VICTORY_NATIVE_ULTRAWIDE").as_deref() != Ok("1")
+    }) {
+        return None;
+    }
+    let monitor = if let Some(&size) = MONITOR.get() {
+        size
+    } else {
+        let hwnd = title_window()?;
+        use windows::Win32::Graphics::Gdi::{
+            GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+        };
+        // SAFETY: the monitor query fills a correctly sized structure for a
+        // live window handle returned by `title_window`.
+        let size = unsafe {
+            let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            let mut info: MONITORINFO = std::mem::zeroed();
+            info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+            if !GetMonitorInfoW(monitor, &mut info).as_bool() {
+                return None;
+            }
+            let width = info.rcMonitor.right - info.rcMonitor.left;
+            let height = info.rcMonitor.bottom - info.rcMonitor.top;
+            (width > 0 && height > 0).then_some((width as u32, height as u32))?
+        };
+        let _ = MONITOR.set(size);
+        size
+    };
+    let (source_width, source_height) = source;
+    if u64::from(source_width) * u64::from(monitor.1)
+        == u64::from(source_height) * u64::from(monitor.0)
+    {
+        None
+    } else {
+        Some(monitor)
+    }
 }
 
 /// `state` without the bits the host texture's flags forbid: the console
@@ -13411,4 +13532,3 @@ mod batch {   // Batch::texture_due lives here; `mod tests` is already taken at 
         assert_eq!(ram_idle_ms(None), 10_000);
     }
 }
-

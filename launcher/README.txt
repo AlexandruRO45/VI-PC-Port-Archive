@@ -66,7 +66,9 @@ Resolution       1080p class = Series S profile (lightest, no DLSS);
 DLSS             Off / DLAA / Quality / Balanced / Performance. NVIDIA only,
                  needs the Streamline folder.
 Frame Generation RTX 40 or later, with DLSS. Experimental.
-Display          Fullscreen (borderless) / borderless window / window.
+Display          Fullscreen (borderless; black bars keep the picture's aspect
+                 ratio when the monitor differs) / borderless window / window.
+                 The explicit 3440x1440 ultrawide resolution keeps its wide output.
 VRAM limit       The most video memory the layer plans with. Auto = what
                  Windows reports for your card.
 Texture loading  All detail loaded (12 GB or more) / detail on demand.
