@@ -13468,6 +13468,17 @@ impl Host {
             // Leonida: with `LEONIDA_CAPTURE_SHOWN=1`, what the swap chain shows is saved too (generated frames).
             #[cfg(feature = "diagnostics")]
             crate::shown::install(&swap_chain, &self.device, &self.queue);
+            // Leonida: Alt+Enter is the window's (borderless fullscreen, leonida-hle's lifecycle.rs), not DXGI's: its
+            // exclusive fullscreen left the picture frozen, as nothing here makes the buffers again for it. Asked of
+            // the factory that made the swap chain, as DXGI wants.
+            match swap_chain.GetParent::<IDXGIFactory1>() {
+                Ok(parent) => {
+                    if let Err(e) = parent.MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER) {
+                        tracing::warn!(error = %e, "DXGI's own Alt+Enter could not be turned off");
+                    }
+                }
+                Err(e) => tracing::warn!(error = %e, "no factory of the swap chain: DXGI's own Alt+Enter stays"),
+            }
             let copy = self.new_list()?;
             copy.close();
             tracing::info!(width, height, format = format.0, "presenting to a window");
