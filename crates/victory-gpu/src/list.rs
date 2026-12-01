@@ -991,6 +991,8 @@ extern "system" fn copy_resource(this: This, dst: This, src: This) {
             list.note_op(|| format!("copy resource {src:?} to {dst:?}"));
             // SAFETY: an open list and live textures.
             unsafe { list.list.CopyResource(to, from) };
+            // As for a region copy: every level.
+            twin_copies(list, dst, None);
             #[cfg(feature = "diagnostics")]
             crate::capture::trace(list, &[dst as usize], &[], "after-copy");
         } else if let (Some((to, a)), Some((from, b))) = (
@@ -1216,11 +1218,46 @@ extern "system" fn copy_texture_region(
                 host_box,
             )
         };
+        // The views placed over the destination have textures of their own:
+        // they take the level too (`VICTORY_PLACED_COPIED`; else nothing).
+        twin_copies(list, dst.resource, Some(dst.footprint.offset as u32));
         #[cfg(feature = "diagnostics")]
         crate::capture::trace(list, &[dst.resource as usize], &[], "after-copy");
     }
     #[cfg(not(windows))]
     let _ = (this, dst, x, y, z, src, source_box);
+}
+
+/// After `list` copied into title texture `dst` (subresource `sub` of its
+/// host copy, or every one): the same goes into the textures of the views
+/// placed over it ([`crate::resource::placed_twins`],
+/// `VICTORY_PLACED_COPIED`; nothing without the switch). The first ones are
+/// said.
+#[cfg(windows)]
+fn twin_copies(list: &crate::host::HostList, dst: This, sub: Option<u32>) {
+    // (As a draw's read of the view leaves it: `crate::draw` `readable`.)
+    const SHADER_RESOURCE: u32 = 0x40 | 0x80;
+    for (twin, levels) in crate::resource::placed_twins(dst) {
+        let copied = crate::texture::twin_copy(list, twin.this(), levels, dst, sub);
+        if copied {
+            ensure_state(list, twin.this(), SHADER_RESOURCE);
+        }
+        static SAID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = SAID.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        if n <= 16 || n.is_power_of_two() {
+            let shape = crate::resource::texture_memory(dst).map(|(_, d)| d.shape());
+            tracing::info!(
+                texture = ?dst,
+                view = ?twin.this(),
+                subresource = ?sub,
+                shape = ?shape,
+                view_levels = levels,
+                copied,
+                copies = n,
+                "a copy into a title texture goes into the view placed over it too (VICTORY_PLACED_COPIED)"
+            );
+        }
+    }
 }
 
 /// Records a texture to buffer copy (a read back) of [`copy_texture_region`]
