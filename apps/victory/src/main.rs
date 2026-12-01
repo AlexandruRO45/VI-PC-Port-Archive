@@ -203,6 +203,9 @@ fn main() -> Result<()> {
     #[cfg(windows)]
     victory_hle::reserve_upload_space();
     victory_core::logging::init("info");
+    // Address space for the title's large heaps, before others take it.
+    #[cfg(windows)]
+    victory_hle::modules::xmem::reserve_title_spare();
     // The audio recorder `run` starts for `VICTORY_AUDIO_CAPTURE`.
     #[cfg(all(windows, feature = "diagnostics"))]
     if victory_hle::modules::audio::capture::child() {
