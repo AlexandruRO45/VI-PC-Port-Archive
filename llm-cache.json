@@ -2063,19 +2063,6 @@
       "test_tier": 3,
       "testing_hint": "With XCL_SPARSE_LAZY=1, confirm a ray-tracing build's destination and scratch ranges get video memory and that BVH results read back non-zero. Confirm behavior is unchanged with the switch off."
     },
-    "3530:91bc77189fad61c85d09436efd0706c88b645162": {
-      "gpu_targets": [
-        "nvidia"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Diff is truncated mid-function: mbcnt_folded and the rest of read_lane_folded are not visible for review",
-        "Lane recipes are said to follow GPL-3.0-or-later VIctory-NVIDIA code; confirm the 'written anew' provenance claim and the THIRD_PARTY entry ",
-        "No test coverage is described for the folded primitives, which are unreachable until a later step selects the form"
-      ],
-      "test_tier": 1,
-      "testing_hint": "Confirm the existing recompiler outputs are unchanged with fold unset and bank 0. Unit-test folded_numthreads and the thread mapping for full and partial 64-thread waves, including 2-D groups."
-    },
     "3535:44eeb0c75acb0b1d55961fbee4c7f6f14e4cf028": {
       "gpu_targets": [
         "nvidia",
