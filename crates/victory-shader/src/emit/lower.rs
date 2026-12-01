@@ -305,6 +305,9 @@ struct Lower<'a> {
     root_copy: Option<V>,
     /// Whether the page [`Lower::memory`] last looked for has a copy.
     page_there: Option<V>,
+    /// Each thread's last look in title memory's directory: the page, and
+    /// the entry's two dwords ([`page_cache`]).
+    page_cache: Option<(V, V, V)>,
     mask_phis: HashMap<Value, V>,
     pending_masks: Vec<(V, usize, usize)>,
     data_phis: Vec<(V, usize, usize)>,
@@ -1618,6 +1621,15 @@ pub(super) fn with_mask_ops_on_numbers<R>(translate: impl FnOnce() -> R) -> R {
     result
 }
 
+/// Whether each thread keeps its last look in title memory's directory
+/// ([`Lower::memory_after_entry`]): a load in the page the thread looked for
+/// last does not wait for the directory again. Part of the translation (the
+/// shader cache keys on `VICTORY_PAGE_CACHE`). `VICTORY_PAGE_CACHE=1`.
+pub(super) fn page_cache() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_PAGE_CACHE").is_some_and(|v| v == "1"))
+}
+
 pub(super) fn host_max_wave() -> u32 {
     THREAD_MAX_WAVE
         .get()
@@ -2096,6 +2108,7 @@ impl<'a> Lower<'a> {
             coherent: HashSet::new(),
             root_copy: None,
             page_there: None,
+            page_cache: None,
             ordered: if x.native.stage == HwStage::Ps {
                 ordered_section(p)
             } else {
@@ -3038,6 +3051,25 @@ impl<'a> Lower<'a> {
             Input::FrontFace => (13, 0),
             Input::ThreadIdInGroup(c) => return self.thread_id(c),
             Input::GroupId(c) => return self.compute_id("groupId.i32", 94, c),
+            // (Precompiled pipelines:) the waves in the group in bits 0-5,
+            // this wave's index in it in bits 6-11 (as Mesa reads it:
+            // `num_subgroups`, `subgroup_id`), of console waves.
+            Input::GroupInfo if crate::native::precompiled() => {
+                let Some(threads) = self.s.threads else {
+                    return Val::Missing("the thread-group info SGPR");
+                };
+                let wave = if self.x.native.wave64 { 64 } else { 32 };
+                let waves = threads.iter().product::<u32>().div_ceil(wave);
+                let e = self.s.entry;
+                let i32t = self.s.t.i32;
+                let flat = self.s.op(e, "flattenedThreadIdInGroup.i32", Attr::ReadNone, i32t, 96, &[]);
+                let w = self.s.m.i32(wave);
+                let id = self.s.m.bin(e, Bin::UDiv, flat, w);
+                let k6 = self.s.m.i32(6);
+                let id = self.s.m.bin(e, Bin::Shl, id, k6);
+                let n = self.s.m.i32(waves & 0x3F);
+                return Val::I32(self.s.m.bin(e, Bin::Or, id, n));
+            }
             Input::GroupInfo => return Val::Missing("the thread-group info SGPR"),
             Input::MeshGroup => {
                 let Val::I32(g) = self.compute_id("groupId.i32", 94, 0) else {
@@ -3646,7 +3678,7 @@ impl<'a> Lower<'a> {
     /// With `store`, a page that is not to be written ([`super::shader::MEMORY_READ_ONLY`])
     /// is the null view.
     fn memory(&mut self, lo: V, hi: V, guard: Option<V>, store: bool) -> (V, V) {
-        use super::shader::{MEMORY_FAULTS, MEMORY_PAGES, MEMORY_READ_ONLY, SLOT_FAULTS, SLOT_MEMORY, USER_MEMORY_BASE};
+        use super::shader::{MEMORY_PAGES, SLOT_MEMORY};
         let c = self.cur;
         let (i32t, res) = (self.s.t.i32, self.s.t.res_ret);
         let k = |l: &mut Self, v: u32| l.s.m.i32(v);
@@ -3666,7 +3698,10 @@ impl<'a> Lower<'a> {
         let at = self.s.m.bin(c, Bin::Shl, page, k3);
         let directory = self.s.root_srv_handle(SLOT_MEMORY);
         let (iu, both, align) = (self.s.m.undef(i32t), self.s.m.i8(3), k(self, 4));
-        let entry = self.s.op(
+        if page_cache() {
+            return self.memory_after_entry(lo, page, guard, store, Some(at));
+        }
+        let mut entry = self.s.op(
             c,
             "rawBufferLoad.f32",
             Attr::ReadOnly,
@@ -3674,8 +3709,79 @@ impl<'a> Lower<'a> {
             139,
             &[directory, at, iu, both, align],
         );
+        // `VICTORY_BVH_COST=dir` (diagnostics): the look in the directory
+        // twice, the second at an address made from the first's answer
+        // (and a zero the compiler cannot see), so a load waits for two.
+        if super::bvh_cost() == 3 {
+            let z = self.opaque_zero_word();
+            let c = self.cur;
+            let first = self.s.m.extract(c, entry, 0);
+            let first = self.as_int(first);
+            let dep = self.s.m.bin(c, Bin::And, first, z);
+            let at2 = self.s.m.bin(c, Bin::Add, at, dep);
+            entry = self.s.op(c, "rawBufferLoad.f32", Attr::ReadOnly, res, 139, &[directory, at2, iu, both, align]);
+        }
+        let c = self.cur;
         let (copy, start) = (self.s.m.extract(c, entry, 0), self.s.m.extract(c, entry, 1));
         let (number, start) = (self.as_int(copy), self.as_int(start));
+        self.memory_from_entry(lo, page, number, start, guard, store)
+    }
+
+    /// [`Lower::memory`] with each thread's last look in the directory kept
+    /// ([`page_cache`]): a page the thread looked for last is not looked for
+    /// again. The directory does not change while a dispatch runs (the host
+    /// fills it between submissions), so the entry is the one the directory
+    /// holds; a page without a copy is noted for the host again, as without.
+    fn memory_after_entry(&mut self, lo: V, page: V, guard: Option<V>, store: bool, at: Option<V>) -> (V, V) {
+        use super::shader::SLOT_MEMORY;
+        let at = at.expect("the entry's byte");
+        let (i32t, res) = (self.s.t.i32, self.s.t.res_ret);
+        let (gp, gn, gs) = match self.page_cache {
+            Some(g) => g,
+            None => {
+                let none = self.s.m.i32(u32::MAX);
+                let zero = self.s.m.i32(0);
+                let g = (
+                    self.s.m.private_global("page_cache_page", none),
+                    self.s.m.private_global("page_cache_number", zero),
+                    self.s.m.private_global("page_cache_start", zero),
+                );
+                self.page_cache = Some(g);
+                g
+            }
+        };
+        let c = self.cur;
+        let (last, last_number, last_start) = (self.s.m.load(c, gp), self.s.m.load(c, gn), self.s.m.load(c, gs));
+        let same = self.s.m.cmp(c, pred::EQ, page, last);
+        let (look, join) = (self.s.m.new_block(), self.s.m.new_block());
+        self.s.m.terminate(c, Term::CondBr(same, join, look));
+        let directory = self.s.root_srv_handle(SLOT_MEMORY);
+        let (iu, both, align) = (self.s.m.undef(i32t), self.s.m.i8(3), self.s.m.i32(4));
+        let entry = self.s.op(look, "rawBufferLoad.f32", Attr::ReadOnly, res, 139, &[directory, at, iu, both, align]);
+        let (number, start) = (self.s.m.extract(look, entry, 0), self.s.m.extract(look, entry, 1));
+        self.cur = look;
+        let (number, start) = (self.as_int(number), self.as_int(start));
+        let look = self.cur;
+        self.s.m.store(look, gp, page);
+        self.s.m.store(look, gn, number);
+        self.s.m.store(look, gs, start);
+        self.s.m.terminate(look, Term::Br(join));
+        self.cur = join;
+        let n = self.s.m.phi(join, i32t);
+        self.s.m.set_phi(n, vec![(last_number, c), (number, look)]);
+        let st = self.s.m.phi(join, i32t);
+        self.s.m.set_phi(st, vec![(last_start, c), (start, look)]);
+        self.memory_from_entry(lo, page, n, st, guard, store)
+    }
+
+    /// The rest of [`Lower::memory`] from the directory's entry for `page`.
+    fn memory_from_entry(&mut self, lo: V, page: V, number: V, start: V, guard: Option<V>, store: bool) -> (V, V) {
+        use super::shader::{MEMORY_FAULTS, MEMORY_READ_ONLY, SLOT_FAULTS, USER_MEMORY_BASE};
+        let c = self.cur;
+        let i32t = self.s.t.i32;
+        let iu = self.s.m.undef(i32t);
+        let k = |l: &mut Self, v: u32| l.s.m.i32(v);
+        let align = k(self, 4);
         let mask = k(self, !MEMORY_READ_ONLY);
         let copy = self.s.m.bin(c, Bin::And, number, mask);
         // A page without a copy: its number, at a place by the number. In a
@@ -3724,6 +3830,19 @@ impl<'a> Lower<'a> {
         let within = self.s.m.bin(c, Bin::And, lo, k64k);
         let byte = self.s.m.bin(c, Bin::Add, start, within);
         (h, byte)
+    }
+
+    /// A zero the compiler cannot see is one (diagnostics): a dword read
+    /// through the null view at the first slot of title memory's run.
+    fn opaque_zero_word(&mut self) -> V {
+        use super::shader::USER_MEMORY_BASE;
+        let c = self.cur;
+        let base = self.host_word(RootType::Other(USER_MEMORY_BASE), 0, 0);
+        let h = self.s.heap_handle(c, base, false, true, (11 | 0x1000, 0));
+        let (iu, zero, one, align) = (self.s.m.undef(self.s.t.i32), self.s.m.i32(0), self.s.m.i8(1), self.s.m.i32(4));
+        let r = self.s.op(c, "rawBufferLoad.f32", Attr::ReadOnly, self.s.t.res_ret, 139, &[h, zero, iu, one, align]);
+        let f = self.s.m.extract(c, r, 0);
+        self.as_int(f)
     }
 
     /// The title address in the root view `src` is built around, in a program
@@ -6406,6 +6525,29 @@ impl<'a> Lower<'a> {
                     self.set(scc, Val::Bit(s));
                     Ok(())
                 }
+                // A mask of S0 bits from bit S1 (an immediate sampler's or a
+                // ray-tracing structure's descriptor words). No SCC.
+                "s_bfm_b64" if crate::native::precompiled() => {
+                    let (w, at) = (src32(self, 0)?, src32(self, 1)?);
+                    let i64t = self.s.m.int(64);
+                    self.s.flags |= flags::INT64;
+                    let k63 = self.s.m.i32(63);
+                    let w = self.s.m.bin(c, Bin::And, w, k63);
+                    let at = self.s.m.bin(c, Bin::And, at, k63);
+                    let w = self.s.m.cast(c, Cast::ZExt, w, i64t);
+                    let at = self.s.m.cast(c, Cast::ZExt, at, i64t);
+                    let one = self.s.m.int_const(i64t, 1);
+                    let m = self.s.m.bin(c, Bin::Shl, one, w);
+                    let m = self.s.m.bin(c, Bin::Sub, m, one);
+                    let r = self.s.m.bin(c, Bin::Shl, m, at);
+                    let k32 = self.s.m.int_const(i64t, 32);
+                    let rl = self.s.m.cast(c, Cast::Trunc, r, self.s.t.i32);
+                    let rh = self.s.m.bin(c, Bin::LShr, r, k32);
+                    let rh = self.s.m.cast(c, Cast::Trunc, rh, self.s.t.i32);
+                    self.set(lo, Val::I32(rl));
+                    self.set(hi, Val::I32(rh));
+                    Ok(())
+                }
                 "s_lshl_b64" | "s_lshr_b64" | "s_ashr_i64" => {
                     let (a, b) = (half(self, 0, 0)?, half(self, 0, 1)?);
                     let n = src32(self, 1)?;
@@ -6604,6 +6746,15 @@ impl<'a> Lower<'a> {
                 let n = self.s.m.bin(c, Bin::Sub, z, a);
                 (self.s.m.select(c, neg, n, a), None)
             }
+            // |S0 - S1| as signed numbers; SCC: the result is not 0.
+            "s_absdiff_i32" if crate::native::precompiled() => {
+                let (a, b) = (src32(self, 0)?, src32(self, 1)?);
+                let z = self.s.m.i32(0);
+                let d = self.s.m.bin(c, Bin::Sub, a, b);
+                let neg = self.s.m.cmp(c, pred::SLT, d, z);
+                let n = self.s.m.bin(c, Bin::Sub, z, d);
+                (self.s.m.select(c, neg, n, d), None)
+            }
             "s_bitset0_b32" | "s_bitset1_b32" => {
                 // Sets (clears) bit src[4:0] of the destination it reads.
                 let old = self.operand(inst, dst.as_ref().ok_or("a missing operand")?)?;
@@ -6618,6 +6769,24 @@ impl<'a> Lower<'a> {
                     let nb = self.s.m.bin(c, Bin::Xor, bit, ones);
                     (self.s.m.bin(c, Bin::And, old, nb), None)
                 }
+            }
+            // Two 16-bit halves into one dword: S0's in the low half, S1's in
+            // the high (ll: both low halves, lh: S1's high, hh: both high).
+            "s_pack_ll_b32_b16" | "s_pack_lh_b32_b16" | "s_pack_hh_b32_b16" if crate::native::precompiled() => {
+                let (a, b) = (src32(self, 0)?, src32(self, 1)?);
+                let (k16, low) = (self.s.m.i32(16), self.s.m.i32(0xffff));
+                let high = self.s.m.i32(0xffff_0000);
+                let a = if name == "s_pack_hh_b32_b16" {
+                    self.s.m.bin(c, Bin::LShr, a, k16)
+                } else {
+                    self.s.m.bin(c, Bin::And, a, low)
+                };
+                let b = if name == "s_pack_ll_b32_b16" {
+                    self.s.m.bin(c, Bin::Shl, b, k16)
+                } else {
+                    self.s.m.bin(c, Bin::And, b, high)
+                };
+                (self.s.m.bin(c, Bin::Or, a, b), None)
             }
             "s_bfm_b32" => {
                 let (a, b) = (src32(self, 0)?, src32(self, 1)?);
@@ -7197,6 +7366,11 @@ impl<'a> Lower<'a> {
                     2 => 4,
                     4 => 6,
                     5 => 7,
+                    // (Precompiled pipelines:) a cube, a 2D multisampled
+                    // texture and an array of them, as DXIL's kinds.
+                    3 if crate::native::precompiled() => 5,
+                    6 if crate::native::precompiled() => 3,
+                    7 if crate::native::precompiled() => 8,
                     _ => return Err("an image dimension (cube or MSAA)"),
                 };
                 ((kind | u, 0x409), Some(kind))
@@ -7263,11 +7437,14 @@ impl<'a> Lower<'a> {
                 let w = field(self, 0);
                 let (height, depth) = match kind {
                     1 => (one, one),
-                    2 => (field(self, 1), one),
+                    2 | 3 => (field(self, 1), one),
+                    // A cube's six faces (dword 4: layers - 1).
+                    5 => (field(self, 1), self.s.m.i32(6)),
                     6 => (one, field(self, 1)),
                     _ => (field(self, 1), field(self, 2)),
                 };
-                let levels = if uav { one } else { field(self, 3) };
+                // A multisampled texture has one level.
+                let levels = if uav || matches!(kind, 3 | 8) { one } else { field(self, 3) };
                 let less = |l: &mut Self, x: V| l.s.m.bin(c, Bin::Sub, x, one);
                 let (w, height, depth, levels) = (
                     less(self, w),
@@ -7288,7 +7465,7 @@ impl<'a> Lower<'a> {
                 let hi = self.s.m.bin(c, Bin::And, hi, mask);
                 let ht = self.s.m.bin(c, Bin::Shl, height, k14);
                 let d2 = self.s.m.bin(c, Bin::Or, hi, ht);
-                let ty = [0, 8, 9, 0, 10, 0, 12, 13][kind as usize];
+                let ty = [0, 8, 9, 14, 10, 11, 12, 13, 15][kind as usize];
                 let base = k(self, 0xFAC | ty << 28);
                 let last = self.s.m.bin(c, Bin::Shl, levels, k16);
                 let d3 = self.s.m.bin(c, Bin::Or, base, last);
@@ -7320,6 +7497,36 @@ impl<'a> Lower<'a> {
                     n
                 };
                 let mut words = vec![(2, n)];
+                // Dword 1's stride (bits 16-29) and dword 3 as a raw view's
+                // (identity swizzle, 32-bit float format, raw bounds): the
+                // console compiler reads them to turn a structured view into
+                // a raw one (stride cleared, count times stride, bounds mode
+                // set). Dword 1's address bits are 0 unless the host tells
+                // the address below.
+                // (Only where the code reads them: reading the host's word
+                // emits code, which changed 22,000 of the title's shaders.)
+                let read = |l: &Self, k: u32| {
+                    inst.write(Reg::S(code + first + k as u8)).is_some_and(|v| l.read_as_number(v))
+                };
+                let pre = crate::native::precompiled();
+                let stride_now = if !pre || !read(self, 1) {
+                    None
+                } else if stride > 0 {
+                    Some(self.s.m.i32(stride))
+                } else {
+                    self.slot_word(&src, true)?.map(|word| {
+                        let bits = self.s.m.i32(super::shader::VIEW_STRIDE_BITS);
+                        self.s.m.bin(c, Bin::And, word, bits)
+                    })
+                };
+                if let Some(st) = stride_now {
+                    let (k16, k14) = (self.s.m.i32(16), self.s.m.i32(0x3FFF));
+                    let st = self.s.m.bin(c, Bin::And, st, k14);
+                    words.push((1, self.s.m.bin(c, Bin::Shl, st, k16)));
+                }
+                if pre && read(self, 3) {
+                    words.push((3, self.s.m.i32(0x3101_6FAC)));
+                }
                 // Its address too, where the code computes with it and the
                 // host can tell it.
                 let computed = (0..2u8).any(|k| {
@@ -7332,6 +7539,16 @@ impl<'a> Lower<'a> {
                     && (computed || unused.is_some())
                     && let Some((lo, hi)) = self.view_address(site)
                 {
+                    let hi = match words.iter().position(|w| w.0 == 1) {
+                        // The stride bits with the address's high half.
+                        Some(at) => {
+                            let k = self.s.m.i32(0xFFFF);
+                            let hi = self.s.m.bin(c, Bin::And, hi, k);
+                            let st = words.remove(at).1;
+                            self.s.m.bin(c, Bin::Or, hi, st)
+                        }
+                        None => hi,
+                    };
                     words.extend([(0, lo), (1, hi)]);
                 }
                 words
@@ -7342,7 +7559,36 @@ impl<'a> Lower<'a> {
             match words.iter().find(|w| w.0 == rel) {
                 Some(&(_, x)) => self.write(inst, Reg::S(code + k as u8), x, None),
                 None => {
+                    if std::env::var_os("VICTORY_SHADER_DEBUG").is_some()
+                        && let Some(v) = inst.write(Reg::S(code + k as u8))
+                        && self.read_as_number(v)
+                    {
+                        eprintln!("DATA-WORD {:#x} {} image={image:?} dword={rel}", inst.machine.offset, inst.name());
+                    }
                     if let Some(v) = inst.write(Reg::S(code + k as u8)) {
+                        // The address word read as a number, with no address the
+                        // host can tell: the view's heap slot plus one, which is
+                        // not 0 and is the same for the same view (the console
+                        // compiler tests a descriptor for null, and compares a
+                        // descriptor per lane with the first lane's in waterfall
+                        // loops, every dword). An image's dwords 5-7 (array
+                        // pitch, metadata address) as 0: no metadata.
+                        let known = if !crate::native::precompiled() || !self.read_as_number(v) {
+                            None
+                        } else if rel == 0 {
+                            self.heap_index(site, first, false).ok().map(|slot| {
+                                let one = self.s.m.i32(1);
+                                self.s.m.bin(c, Bin::Add, slot, one)
+                            })
+                        } else if image.is_some() && (5..=7).contains(&rel) {
+                            Some(self.s.m.i32(0))
+                        } else {
+                            None
+                        };
+                        if let Some(x) = known {
+                            self.write(inst, Reg::S(code + k as u8), x, None);
+                            continue;
+                        }
                         self.vals.insert(v, Val::Missing(OTHER));
                         self.stale.insert(v);
                     }
@@ -8555,6 +8801,19 @@ impl<'a> Lower<'a> {
             let bits = self.s.m.i32(super::shader::VIEW_STRIDE_BITS);
             self.s.m.bin(self.cur, Bin::And, word, bits)
         }))
+    }
+
+    /// `index` times the stride the host keeps for the view `src` names in
+    /// its heap slot (read as the code runs), plus `off`: the byte of a
+    /// structured buffer whose stride the program's metadata does not give
+    /// (the console's precompiled pipelines give none).
+    fn runtime_structured_byte(&mut self, src: &Source, index: V, off: V) -> Result<V, Why> {
+        let word = self.slot_word(src, true)?.ok_or("a structured buffer of unknown stride")?;
+        let c = self.cur;
+        let bits = self.s.m.i32(super::shader::VIEW_STRIDE_BITS);
+        let stride = self.s.m.bin(c, Bin::And, word, bits);
+        let m = self.s.m.bin(c, Bin::Mul, index, stride);
+        Ok(self.s.m.bin(c, Bin::Add, m, off))
     }
 
     /// Whether the typed buffer view `src` names is one of an integer format,
@@ -10984,6 +11243,15 @@ impl<'a> Lower<'a> {
                     .op(c, "unaryBits.i32", Attr::ReadNone, self.s.t.i32, 31, &[a]);
                 self.s.m.bin(c, Bin::Add, n, b)
             }
+            // The low 16 bits of S0 and S1 multiplied, plus S2.
+            "v_mad_u32_u16" if crate::native::precompiled() => {
+                let (a, b, d) = (s(self, 0)?, s(self, 1)?, s(self, 2)?);
+                let low = self.s.m.i32(0xffff);
+                let a = self.s.m.bin(c, Bin::And, a, low);
+                let b = self.s.m.bin(c, Bin::And, b, low);
+                let m = self.s.m.bin(c, Bin::Mul, a, b);
+                self.s.m.bin(c, Bin::Add, m, d)
+            }
             "v_mad_u32_u24" | "v_mad_i32_i24" => {
                 let (a, b, d) = (s(self, 0)?, s(self, 1)?, s(self, 2)?);
                 let (sh, op) = (
@@ -11961,8 +12229,8 @@ impl<'a> Lower<'a> {
             // float format (the console converts by the view's format).
             // One channel goes into a view the program also counts in.
             let counter = *dmask == 1 && self.is_counter(src);
-            if *dmask != 0xF && !counter {
-                return Err("an image store of some channels");
+            if *dmask & 0xF == 0 && !counter {
+                return Err("an image store of no channel");
             }
             let iu = self.s.m.undef(self.s.t.i32);
             let mut cs = vec![iu; 3];
@@ -12001,9 +12269,22 @@ impl<'a> Lower<'a> {
                 return Ok(());
             }
             let mut vals = Vec::new();
+            // The data holds the channels dmask names, in order: a channel it
+            // leaves out is written as 0 (alpha 1), which a view without
+            // that channel (R11G11B10, RG, R: what such stores write to)
+            // drops. (Every channel was refused before: 520 precompiled
+            // compute pipelines.)
+            let mut next = 0u8;
             for k in 0..4u8 {
+                if *dmask & (1 << k) == 0 {
+                    vals.push(self.s.m.f32(if k == 3 { 1.0f32.to_bits() } else { 0 }));
+                    continue;
+                }
+                let n = next;
+                next += 1;
                 // d16: two f16 channels per VGPR, low half first.
-                let r = if *d16 { k / 2 } else { k };
+                let r = if *d16 { n / 2 } else { n };
+                let k = n;
                 let v = inst.read(Reg::V(reg + r)).ok_or("image store data")?;
                 vals.push(if *d16 {
                     let mut x = self.i32_of(v)?;
@@ -12944,10 +13225,12 @@ impl<'a> Lower<'a> {
                 Some(index) => {
                     let stride = used.map_or(0, |u| u.stride);
                     if stride < 4 || !stride.is_multiple_of(4) {
-                        return Err("a structured buffer of unknown stride");
+                        let byte = self.runtime_structured_byte(src, index, off)?;
+                        (self.handle(site, src, false, (11 | u, 0))?, [byte, iu, iu])
+                    } else {
+                        let h = self.handle(site, src, false, (12 | u, stride))?;
+                        (h, [index, off, iu])
                     }
-                    let h = self.handle(site, src, false, (12 | u, stride))?;
-                    (h, [index, off, iu])
                 }
                 None => (self.handle(site, src, false, (11 | u, 0))?, [off, iu, iu]),
             };
@@ -13062,10 +13345,16 @@ impl<'a> Lower<'a> {
                     Some(index) => {
                         let stride = used.map_or(0, |u| u.stride);
                         if stride < 4 || !stride.is_multiple_of(4) {
-                            return Err("a structured buffer of unknown stride");
+                            let byte = self.runtime_structured_byte(src, index, off)?;
+                            let h = self.handle(site, src, false, (11 | u, 0))?;
+                            told = Some(byte);
+                            let byte = self.at(h, byte, 4 * count);
+                            args.push(h);
+                            args.extend([byte, iu]);
+                        } else {
+                            args.push(self.handle(site, src, false, (12 | u, stride))?);
+                            args.extend([index, off]);
                         }
-                        args.push(self.handle(site, src, false, (12 | u, stride))?);
-                        args.extend([index, off]);
                     }
                     None => {
                         let h = self.handle(site, src, false, (11 | u, 0))?;
@@ -13197,8 +13486,20 @@ impl<'a> Lower<'a> {
                 Some(index) => {
                     let stride = used.map_or(0, |u| u.stride);
                     if stride < 4 || !stride.is_multiple_of(4) {
-                        return Err("a structured buffer of unknown stride");
-                    }
+                        // The stride the host keeps for the view's heap slot,
+                        // read as the code runs: the byte of a raw view.
+                        let byte = self.runtime_structured_byte(src, index, off)?;
+                        let h = self.handle(site, src, false, (11 | u, 0))?;
+                        let byte = self.at(h, byte, 4 * count);
+                        self.s.op(
+                            c,
+                            "rawBufferLoad.f32",
+                            Attr::ReadOnly,
+                            self.s.t.res_ret,
+                            139,
+                            &[h, byte, iu, mask, align],
+                        )
+                    } else {
                     let h = self.handle(site, src, false, (12 | u, stride))?;
                     self.s.op(
                         c,
@@ -13208,6 +13509,7 @@ impl<'a> Lower<'a> {
                         139,
                         &[h, index, off, mask, align],
                     )
+                    }
                 }
                 None => {
                     let h = self.handle(site, src, false, (11 | u, 0))?;

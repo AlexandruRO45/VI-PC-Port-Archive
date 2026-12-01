@@ -288,6 +288,16 @@ fn process_private_bytes() -> u64 {
     c.PagefileUsage as u64
 }
 
+/// A CPU or card name in the HUD's letters: without "(R)", "(TM)" or a
+/// trailing "(...)" (the driver's name), spaces made single.
+fn tidy_name(s: &str) -> String {
+    let mut s = s.replace("(R)", "").replace("(r)", "").replace("(TM)", "").replace("(tm)", "");
+    if let Some(at) = s.find('(') {
+        s.truncate(at);
+    }
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// CPU brand name from CPUID (`0x80000002..=0x80000004`), trimmed.
 fn cpu_name() -> &'static str {
     static NAME: OnceLock<String> = OnceLock::new();
@@ -310,7 +320,7 @@ fn cpu_name() -> &'static str {
                 .replace("12-Core Processor", "")
                 .replace("6-Core Processor", "")
                 .replace("Processor", "");
-            clean.split_whitespace().collect::<Vec<_>>().join(" ")
+            tidy_name(&clean)
         }
         #[cfg(not(target_arch = "x86_64"))]
         {
@@ -331,7 +341,7 @@ fn gpu_info(host: &Host) -> &'static (String, u64) {
             return ("GPU".to_owned(), 0);
         };
         let end = desc.Description.iter().position(|&c| c == 0).unwrap_or(desc.Description.len());
-        let name = String::from_utf16_lossy(&desc.Description[..end]).trim().to_owned();
+        let name = tidy_name(&String::from_utf16_lossy(&desc.Description[..end]));
         (if name.is_empty() { "GPU".to_owned() } else { name }, desc.DedicatedVideoMemory as u64)
     })
 }
@@ -944,6 +954,12 @@ mod tests {
                 assert_ne!(glyph(*a), glyph(*b), "{} {}", *a as char, *b as char);
             }
         }
+    }
+
+    #[test]
+    fn names_lose_marks_and_the_driver() {
+        assert_eq!(tidy_name("Intel(R) Core(TM) i7-14700F"), "Intel Core i7-14700F");
+        assert_eq!(tidy_name("AMD Radeon RX 9070 XT (RADV GFX1201)"), "AMD Radeon RX 9070 XT");
     }
 
     #[test]

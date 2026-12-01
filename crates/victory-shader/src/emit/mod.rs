@@ -188,6 +188,21 @@ pub fn group_sync() -> u8 {
     })
 }
 
+/// `VICTORY_BVH_COST` (diagnostics, part of the translation: the shader cache
+/// keys on it): each ray node test done twice, `math` its arithmetic alone,
+/// `all` with its look in the directory and its reads; the result is the
+/// same. 0 off, 1 math, 2 all; `dir`, 3: every look in title memory's
+/// directory waits for two loads in a row.
+pub fn bvh_cost() -> u8 {
+    static ON: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| match std::env::var("VICTORY_BVH_COST").as_deref() {
+        Ok("math") => 1,
+        Ok("all") => 2,
+        Ok("dir") => 3,
+        _ => 0,
+    })
+}
+
 /// Whether buffer atomics of the ray-tracing structure builder stand between
 /// two fences (`VICTORY_BVH_FENCES=0`: they do not). Part of the
 /// translation: the shader cache keys on it.
@@ -423,6 +438,7 @@ fn translate_plain(container: &[u8]) -> Result<HostShader, ShaderError> {
         .part(FourCC::DXIL)
         .or(c.part(FourCC::ACCC))
         .ok_or(ShaderError::Malformed("no DXIL part"))?;
+    crate::native::mark_precompiled(dxil.data);
     let native = crate::native_programs(dxil.data)?
         .into_iter()
         .find(|p| {

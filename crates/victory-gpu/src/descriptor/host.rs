@@ -860,6 +860,19 @@ pub(crate) static PAGE_WRITES: [std::sync::atomic::AtomicU64; 4] =
 /// two frames on takes those of the next frame with it.
 const PAGE_WRITE_AFTER: u64 = 2;
 
+/// Slots of [`PAGE_WRITES`]' last count that lost the page watch's trust
+/// (`TextureQueue::distrust`), and those out of the queue made due again,
+/// since the start (`VICTORY_PAGE_WRITES` bit 2 off).
+pub(crate) static PAGE_DISTRUST: [std::sync::atomic::AtomicU64; 2] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+
+/// Whether writes behind the guards take the page watch's trust from the
+/// slots they hit (`VICTORY_PAGE_DISTRUST=0`: no, as before).
+fn page_distrust() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_PAGE_DISTRUST").is_none_or(|v| v != "0"))
+}
+
 /// The bytes of a write the guards do not see are in title memory `[at,
 /// at + len)`: the placed textures there changed with no descriptor
 /// written and nothing mapped. Kept for the next texture pass
@@ -1341,6 +1354,21 @@ impl TextureQueue {
     /// waiting for such a look.
     fn checked(&self, index: u32) -> Option<(u64, u64, u64, u8, u64, Option<u64>)> {
         self.slots.get(&index).map(|w| w.checked).filter(|c| c.2 != 0)
+    }
+
+    /// Slot `index`, uploaded whole and waiting for a look, had its memory
+    /// written behind the guards: its next look, from frame `due` at the
+    /// latest, compares the memory with the upload's fingerprint instead of
+    /// trusting the page watch, and the looks start over.
+    fn distrust(&mut self, index: u32, due: u64) {
+        if let Some(w) = self.slots.get(&index).copied().filter(|w| w.checked.2 != 0) {
+            let mut w = w;
+            w.due = w.due.min(due);
+            w.checked.3 = 0;
+            w.checked.5 = None;
+            // (Through `insert`, which keeps the calendar of due slots.)
+            self.insert(index, w);
+        }
     }
 
     /// The memory slot `index`'s texture lies in was mapped, unmapped or
@@ -2370,7 +2398,39 @@ impl HostHeap {
         slots.retain(|slot| textures.slots.get(slot).is_none_or(|w| w.mapped > 0 || w.checked.2 != 0));
         PAGE_WRITES[2].fetch_add(held as u64, Relaxed);
         PAGE_WRITES[3].fetch_add(slots.len() as u64, Relaxed);
-        let Some(due) = due else { return [held, slots.len(), 0] };
+        let Some(due) = due else {
+            // Writes behind the guards with `VICTORY_PAGE_WRITES` bit 2 off
+            // (the default): a slot uploaded whole and waiting for its next
+            // look had that look trusted to the page watch, which such a
+            // write does not bump, so its host copy kept the bytes from
+            // before the write for the rest of the run (another texture's:
+            // noise on faces streamed in after their view was written, run
+            // F90b). It loses that trust: its next look, PAGE_WRITE_AFTER
+            // frames on, compares the memory with the upload's fingerprint
+            // and uploads only if it changed. A slot out of the queue has no
+            // look to come: made due as one written now. Others (uploaded
+            // in part) are left as before. `VICTORY_PAGE_DISTRUST=0`: off.
+            if !page_distrust() {
+                return [held, slots.len(), 0];
+            }
+            let due = frame + PAGE_WRITE_AFTER;
+            let mut made = 0;
+            for &slot in &slots {
+                match textures.slots.get(&slot) {
+                    Some(w) if w.checked.2 != 0 => {
+                        textures.distrust(slot, due);
+                        PAGE_DISTRUST[0].fetch_add(1, Relaxed);
+                    }
+                    Some(_) => continue,
+                    None => {
+                        textures.changed(slot, frame, due);
+                        PAGE_DISTRUST[1].fetch_add(1, Relaxed);
+                    }
+                }
+                made += 1;
+            }
+            return [held, slots.len(), made];
+        };
         for &slot in &slots {
             textures.changed(slot, frame, due);
         }

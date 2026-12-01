@@ -493,6 +493,8 @@ impl<'a> Tracer<'a> {
             o[v.0 as usize] = Some(Term::Value(v));
         }
         let order = crate::ir::reverse_postorder(&self.p.blocks);
+        // The operands' origins of each `s_xor` result, for swaps by xor.
+        let mut xors: std::collections::HashMap<u32, (Term, Term)> = Default::default();
         for _ in 0..MAX_ROUNDS {
             let mut changed = false;
             for &b in &order {
@@ -514,10 +516,10 @@ impl<'a> Tracer<'a> {
                 }
                 for inst in &block.insts {
                     for (k, &(_, v)) in inst.writes.iter().enumerate() {
-                        let new = match copy_source(inst, k).or_else(|| self.restored(inst)) {
+                        let new = match copy_source(inst, k).or_else(|| self.restored_by_origin(inst, &o)) {
                             Some(Moved::Const(c)) => Some(Term::Const(c)),
                             Some(Moved::Value(s)) => o[s.0 as usize],
-                            None => Some(Term::Value(v)),
+                            None => Some(xor_swap(inst, k, v, &o, &mut xors)),
                         };
                         if new.is_some() && new != o[v.0 as usize] {
                             o[v.0 as usize] = new;
@@ -1000,6 +1002,26 @@ impl<'a> Tracer<'a> {
             || matches!(hi, Term::Value(v) if self.sop2(v, &["s_addc_u32"]).is_some_and(
                 |(_, [a, b])| a == want && b == Term::Const(0) || b == want && a == Term::Const(0)
             ))
+            || matches!(hi, Term::Value(v) if self.plus_scc(v) == Some(want))
+    }
+
+    /// `x` if `v` is `s_add_u32 x, src_scc` (either order): the carry of the
+    /// low half's `s_add_u32` added as an operand, as the console compiler
+    /// writes a heap address's high half in a waterfall loop.
+    fn plus_scc(&self, v: Value) -> Option<Term> {
+        let inst = self.def(v)?;
+        if inst.name() != "s_add_u32" || inst.writes.first()?.1 != v {
+            return None;
+        }
+        let Fields::Sop { src, .. } = &inst.fields else {
+            return None;
+        };
+        const SRC_SCC: Operand = Operand::Const(253);
+        match src.get(..2)? {
+            [a, b] if *b == SRC_SCC => self.term(inst, a),
+            [a, b] if *a == SRC_SCC => self.term(inst, b),
+            _ => None,
+        }
     }
 
     /// `hi` adds something (with carry) to `high`: `s_addc_u32` or
@@ -1178,6 +1200,9 @@ impl<'a> Tracer<'a> {
         if let Some(source) = self.loaded(words) {
             return Ok(source);
         }
+        if let Some(source) = self.raw_of_loaded(words) {
+            return Ok(source);
+        }
         if let [lo, hi, Term::Const(w2), Term::Const(w3)] = *words {
             let (mut hi, mut bits) = (hi, 0);
             while let Term::Value(v) = hi
@@ -1204,6 +1229,17 @@ impl<'a> Tracer<'a> {
             matches!(*w, Term::Value(v)
                 if self.def(v).is_some_and(|i| i.name().starts_with("s_load_")))
         };
+        // `VICTORY_SHADER_DEBUG`: where each word of a refused descriptor
+        // comes from (for teaching the tracker new shapes).
+        if std::env::var_os("VICTORY_SHADER_DEBUG").is_some() {
+            for (k, w) in words.iter().enumerate() {
+                let def = match *w {
+                    Term::Value(v) => self.def(v).map(|i| format!("{} @{:#x} {:?}", i.name(), i.machine.offset, i.fields)),
+                    Term::Const(c) => Some(format!("const {c:#x}")),
+                };
+                eprintln!("descriptor word {k}: {w:?} <- {def:?}");
+            }
+        }
         Err(if words.iter().any(loaded) {
             "a descriptor changed after loading"
         } else {
@@ -2113,6 +2149,16 @@ impl<'a> Tracer<'a> {
         Ok(out)
     }
 
+    /// A buffer descriptor made raw from a loaded one ([`Self::made_raw`])
+    /// that a format access reads (`tbuffer_load_format` at a byte offset:
+    /// 900+ of the console's precompiled compute pipelines), where
+    /// [`Self::descriptor`] applies `made_raw` to byte accesses alone: it
+    /// stands for the loaded one, whose view reads the same bytes by offset.
+    fn raw_of_loaded(&self, words: &[Term]) -> Option<Source> {
+        let raw = self.made_raw(words)?;
+        self.loaded(&raw)
+    }
+
     /// Consecutive dwords of one scalar load.
     fn loaded(&self, words: &[Term]) -> Option<Source> {
         let Term::Value(v0) = words[0] else {
@@ -2316,21 +2362,60 @@ impl Tracer<'_> {
             .flatten()
     }
 
+    /// [`Self::restored`] during copy propagation, where the paths into a
+    /// join may spill different copies of one value to a lane (the console
+    /// compiler moves a descriptor's dwords between SGPRs between spills):
+    /// they agree if their origins (`o`) do. Precompiled pipelines alone.
+    fn restored_by_origin(&self, inst: &Inst, o: &[Option<Term>]) -> Option<Moved> {
+        if !crate::native::precompiled() {
+            return self.restored(inst);
+        }
+        let Fields::Valu(v) = &inst.fields else {
+            return None;
+        };
+        if inst.name() != "v_readlane_b32" {
+            return None;
+        }
+        let [Operand::Vector { reg, .. }, lane] = v.src[..] else {
+            return None;
+        };
+        self.spilled_as(inst.read(Reg::V(reg))?, lane_of(lane)?, &mut Vec::new(), Some(o))
+            .ok()
+            .flatten()
+    }
+
     /// What lane `lane` of VGPR value `v` holds: `Ok(None)` for a phi in
     /// `seen` (already being resolved), `Err` if not a spilled SGPR.
     fn spilled(&self, v: Value, lane: u32, seen: &mut Vec<Value>) -> Result<Option<Moved>, ()> {
+        self.spilled_as(v, lane, seen, None)
+    }
+
+    /// [`Self::spilled`], the paths of a join compared by their values'
+    /// origins in `o` where given.
+    fn spilled_as(
+        &self,
+        v: Value,
+        lane: u32,
+        seen: &mut Vec<Value>,
+        o: Option<&[Option<Term>]>,
+    ) -> Result<Option<Moved>, ()> {
         if let Some((b, i)) = self.phis[v.0 as usize] {
             if seen.contains(&v) {
                 return Ok(None);
             }
             seen.push(v);
-            let mut found = None;
+            let key = |m: Moved| match (m, o) {
+                (Moved::Value(x), Some(o)) => o[x.0 as usize].unwrap_or(Term::Value(x)),
+                (Moved::Value(x), None) => Term::Value(x),
+                (Moved::Const(c), _) => Term::Const(c),
+            };
+            let mut found: Option<Moved> = None;
             for &a in &self.p.blocks[b].phis[i].args {
-                if let Some(m) = self.spilled(a, lane, seen)? {
-                    if found.is_some_and(|f| f != m) {
+                if let Some(m) = self.spilled_as(a, lane, seen, o)? {
+                    if found.is_some_and(|f| key(f) != key(m)) {
                         return Err(());
                     }
-                    found = Some(m);
+                    found = found.or(Some(m));
                 }
             }
             return Ok(found);
@@ -2346,7 +2431,7 @@ impl Tracer<'_> {
             return Err(());
         }
         if lane_of(*at).ok_or(())? != lane {
-            return self.spilled(inst.read(Reg::V(reg)).ok_or(())?, lane, seen);
+            return self.spilled_as(inst.read(Reg::V(reg)).ok_or(())?, lane, seen, o);
         }
         match *value {
             Operand::Scalar { code, .. } if code != NULL => {
@@ -2370,6 +2455,46 @@ fn lane_of(op: Operand) -> Option<u32> {
     }
 }
 
+/// The origin of dword `k` (value `v`) of an instruction that is no move:
+/// for `s_xor_b32`/`s_xor_b64` whose operand is itself such an xor of the
+/// other operand and something, that something (`a ^ (a ^ b)` is `b`: the
+/// console compiler swaps SGPRs with three xors, descriptors among them);
+/// otherwise `v` itself.
+fn xor_swap(
+    inst: &Inst,
+    k: usize,
+    v: Value,
+    o: &[Option<Term>],
+    xors: &mut std::collections::HashMap<u32, (Term, Term)>,
+) -> Term {
+    let own = Term::Value(v);
+    if !crate::native::precompiled() || !matches!(inst.name(), "s_xor_b32" | "s_xor_b64") {
+        return own;
+    }
+    let Fields::Sop { src, .. } = &inst.fields else { return own };
+    let word = |op: Option<&Operand>| -> Option<Term> {
+        match *op? {
+            Operand::Scalar { code, .. } if code != NULL => {
+                o[inst.read(Reg::S(code + k as u8))?.0 as usize]
+            }
+            Operand::Scalar { .. } => Some(Term::Const(0)),
+            Operand::Literal(x) if k == 0 => Some(Term::Const(x)),
+            _ => None,
+        }
+    };
+    let (Some(a), Some(b)) = (word(src.first()), word(src.get(1))) else { return own };
+    let undo = |x: Term, y: Term| -> Option<Term> {
+        let Term::Value(yv) = y else { return None };
+        let &(p, q) = xors.get(&yv.0)?;
+        if x == p { Some(q) } else if x == q { Some(p) } else { None }
+    };
+    if let Some(t) = undo(a, b).or_else(|| undo(b, a)) {
+        return t;
+    }
+    xors.insert(v.0, (a, b));
+    own
+}
+
 /// What dword `k` of a move's result copies.
 fn copy_source(inst: &Inst, k: usize) -> Option<Moved> {
     let Fields::Sop { src, imm, .. } = &inst.fields else {
@@ -2383,6 +2508,13 @@ fn copy_source(inst: &Inst, k: usize) -> Option<Moved> {
     if let ("s_bfm_b32", 0, [Operand::Const(w), Operand::Const(at)]) = (inst.name(), k, &src[..]) {
         let (w, at) = (inline(*w)? & 31, inline(*at)? & 31);
         return Some(Moved::Const(((1u32 << w) - 1) << at));
+    }
+    if crate::native::precompiled()
+        && let ("s_bfm_b64", [Operand::Const(w), Operand::Const(at)]) = (inst.name(), &src[..])
+    {
+        let (w, at) = (inline(*w)? & 63, inline(*at)? & 63);
+        let mask = (1u64 << w).wrapping_sub(1) << at;
+        return Some(Moved::Const(if k == 0 { mask as u32 } else { (mask >> 32) as u32 }));
     }
     let src = src.first()?;
     match (inst.name(), *src) {

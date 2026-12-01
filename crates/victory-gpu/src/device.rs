@@ -365,6 +365,19 @@ extern "system" fn unknown_pipeline<const SLOT: usize>(
     use std::sync::atomic::{AtomicU32, Ordering};
     static CALLS: [AtomicU32; 2] = [const { AtomicU32::new(0) }; 2];
     let calls = CALLS[usize::from(SLOT == 0x218)].fetch_add(1, Ordering::Relaxed) + 1;
+    #[cfg(windows)]
+    dump_precompiled::<SLOT>(desc);
+    #[cfg(windows)]
+    if SLOT == 0x218 && precompiled() {
+        match precompiled_compute(desc, _iid, out) {
+            Ok(hr) => return hr,
+            Err(why) => {
+                if calls <= 8 || calls.is_power_of_two() {
+                    tracing::warn!(calls, why, "a precompiled compute pipeline not made");
+                }
+            }
+        }
+    }
     if !out.is_null() {
         // SAFETY: the title's out pointer (a local of its own).
         unsafe { *out = std::ptr::null() };
@@ -397,6 +410,196 @@ extern "system" fn unknown_pipeline<const SLOT: usize>(
         );
     }
     E_NOTIMPL
+}
+
+/// `VICTORY_PIPELINE_DUMP=<folder>`: every distinct pipeline of the two
+/// precompiled methods is written once, as `<slot>-<hash>.pipe`: "PIPE", u32
+/// slot, the description's first 16 words, then for each (address, bytes)
+/// pair among them: u32 word index, u32 bytes, the bytes. For decoding and
+/// translating them away from the title.
+#[cfg(windows)]
+fn dump_precompiled<const SLOT: usize>(desc: *const u8) {
+    static DIR: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+    static SEEN: std::sync::Mutex<Option<std::collections::HashSet<[u8; 32]>>> = std::sync::Mutex::new(None);
+    let Some(dir) = DIR.get_or_init(|| {
+        let dir = std::path::PathBuf::from(std::env::var_os("VICTORY_PIPELINE_DUMP")?);
+        let _ = std::fs::create_dir_all(&dir);
+        Some(dir)
+    }) else { return };
+    let mut head = [0u8; 16 * 8];
+    if desc.is_null() || !crate::host::read_into(desc, &mut head) {
+        return;
+    }
+    let words: Vec<u64> = head.as_chunks::<8>().0.iter().map(|c| u64::from_le_bytes(*c)).collect();
+    // 0x218 describes one pipeline in 12 words (the next ones follow it).
+    let last = if SLOT == 0x218 { 12 } else { 16 };
+    let mut body = Vec::new();
+    // Record 0: the root signature's serialized form (word 0 names it).
+    if let Some(root) = crate::root::blob_of(words[0] as This) {
+        body.extend(0u32.to_le_bytes());
+        body.extend((root.len() as u32).to_le_bytes());
+        body.extend(&root);
+    }
+    let mut i = 1;
+    while i + 1 < last {
+        let (at, len) = (words[i], words[i + 1]);
+        if at > 0x10000 && (1..0x100000).contains(&len) {
+            let mut bytes = vec![0u8; len as usize];
+            if crate::host::read_into(at as *const u8, &mut bytes) {
+                body.extend((i as u32).to_le_bytes());
+                body.extend((len as u32).to_le_bytes());
+                body.extend(&bytes);
+            }
+            i += 2;
+        } else {
+            i += 1;
+        }
+    }
+    let hash = *blake3::hash(&body).as_bytes();
+    {
+        let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+        if !seen.get_or_insert_with(Default::default).insert(hash) {
+            return;
+        }
+    }
+    let mut out = b"PIPE".to_vec();
+    out.extend((SLOT as u32).to_le_bytes());
+    out.extend(&head);
+    out.extend(&body);
+    let name = format!("{SLOT:x}-{}.pipe", &blake3::Hash::from(hash).to_hex()[..16]);
+    // Written by a thread of its own: tens of thousands of files while the
+    // title loads kept its title screen black (run Y2).
+    static WRITER: std::sync::OnceLock<std::sync::Mutex<std::sync::mpsc::Sender<(std::path::PathBuf, Vec<u8>)>>> =
+        std::sync::OnceLock::new();
+    let writer = WRITER.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<(std::path::PathBuf, Vec<u8>)>();
+        std::thread::spawn(move || {
+            for (path, bytes) in rx {
+                let _ = std::fs::write(path, bytes);
+            }
+        });
+        std::sync::Mutex::new(tx)
+    });
+    let _ = writer.lock().unwrap_or_else(|e| e.into_inner()).send((dir.join(name), out));
+}
+
+/// Precompiled pipelines made, and refused because their code does not
+/// translate, since the start.
+#[cfg(windows)]
+pub(crate) static PRECOMPILED: [std::sync::atomic::AtomicU64; 2] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+
+/// Whether the console's precompiled pipelines are made
+/// (`VICTORY_PRECOMPILED=1`; else they fail as before).
+#[cfg(windows)]
+fn precompiled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_PRECOMPILED").is_some_and(|v| v != "0"))
+}
+
+/// Device method 0x218: a compute pipeline the console compiled ahead.
+/// Its description, 12 words: the root signature, then (address, bytes)
+/// of the pipeline registers (0x1c B), of the pipeline hash (0x14 B), of
+/// the GFX10 code and of the program metadata, then two pointers and a
+/// 64-bit hash. The four blocks are the entries 0, 1, 6 and 7 of an
+/// `FSPX` blob, as an `ACCC` part carries for another compiler's code
+/// (`victory_shader::native::fspx_program`): they are put in one, in a
+/// container of their own, and the pipeline is made from that as from any
+/// compute container. Runs of 2026-11-30: 2000+ such pipelines a session,
+/// all of them missing before.
+#[cfg(windows)]
+fn precompiled_compute(desc: *const u8, iid: *const Iid, out: *mut This) -> Result<HRESULT, &'static str> {
+    if desc.is_null() {
+        return Err("no description");
+    }
+    let mut head = [0u8; 12 * 8];
+    if !crate::host::read_into(desc, &mut head) {
+        return Err("description not readable");
+    }
+    let w: Vec<u64> = head.as_chunks::<8>().0.iter().map(|c| u64::from_le_bytes(*c)).collect();
+    let block = |at: u64, len: u64, most: u64| -> Result<Vec<u8>, &'static str> {
+        if at == 0 || len == 0 || len > most {
+            return Err("a block of implausible size");
+        }
+        let mut bytes = vec![0u8; len as usize];
+        if crate::host::read_into(at as *const u8, &mut bytes) { Ok(bytes) } else { Err("a block not readable") }
+    };
+    let packet = block(w[1], w[2], 0x100)?;
+    let hash = block(w[3], w[4], 0x100)?;
+    let code = block(w[5], w[6], 0x100000)?;
+    let meta = block(w[7], w[8], 0x10000)?;
+    if packet.len() < 0x1c || meta.len() < 0x18 || u32::from_le_bytes(meta[0..4].try_into().unwrap()) != 0x403 {
+        return Err("not the FSPX layout");
+    }
+    // Entry 0x7f00, ours: the root signature, for the user SGPRs of the
+    // parameters the metadata does not list.
+    let root = crate::root::blob_of(w[0] as This).unwrap_or_default();
+    let fspx = fspx_blob(&[(0, &packet), (1, &hash), (6, &code), (7, &meta), (0x7f00, &root)]);
+    let container = accc_container(&fspx, &hash);
+    // Only one that translates: the title goes without the others, as it
+    // did without all of them (a pipeline made of one that does not would
+    // end the session where pipelines are prepared ahead, `prepared.rs`).
+    // (A translator panic is a refusal too, not the end of the session.)
+    let tried = std::panic::catch_unwind(|| victory_shader::emit::translate(&container).map(|_| ()))
+        .unwrap_or(Err(victory_shader::ShaderError::Malformed("the translator panicked")));
+    if let Err(e) = tried {
+        PRECOMPILED[1].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        tracing::debug!(error = %e, "a precompiled compute pipeline does not translate");
+        return Err("its code does not translate");
+    }
+    PRECOMPILED[0].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    Ok(crate::pipeline::create_compute_from(&container, iid, out))
+}
+
+/// An `FSPX` blob of `entries` (kind, bytes), each 4-byte aligned.
+#[cfg(windows)]
+fn fspx_blob(entries: &[(u32, &[u8])]) -> Vec<u8> {
+    let header = 0x10 + 16 * entries.len();
+    let mut data = Vec::new();
+    let mut table = Vec::new();
+    for &(kind, bytes) in entries {
+        let offset = header + data.len();
+        table.extend_from_slice(&kind.to_le_bytes());
+        table.extend_from_slice(&(offset as u32).to_le_bytes());
+        table.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+        table.extend_from_slice(&0u32.to_le_bytes());
+        data.extend_from_slice(bytes);
+        while data.len() % 4 != 0 {
+            data.push(0);
+        }
+    }
+    let mut out = Vec::with_capacity(header + data.len());
+    out.extend_from_slice(b"FSPX");
+    out.extend_from_slice(&1u32.to_le_bytes());
+    out.extend_from_slice(&(entries.len() as u32).to_le_bytes());
+    out.extend_from_slice(&((header + data.len()) as u32).to_le_bytes());
+    out.extend_from_slice(&table);
+    out.extend_from_slice(&data);
+    out
+}
+
+/// A shader container with one `ACCC` part holding `part`; its digest the
+/// first 16 bytes of `hash`.
+#[cfg(windows)]
+fn accc_container(part: &[u8], hash: &[u8]) -> Vec<u8> {
+    let at = 0x20 + 4;
+    let total = at + 8 + part.len();
+    let mut digest = [0u8; 16];
+    for (d, h) in digest.iter_mut().zip(hash) {
+        *d = *h;
+    }
+    let mut out = Vec::with_capacity(total);
+    out.extend_from_slice(b"DXBC");
+    out.extend_from_slice(&digest);
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&(total as u32).to_le_bytes());
+    out.extend_from_slice(&1u32.to_le_bytes());
+    out.extend_from_slice(&(at as u32).to_le_bytes());
+    out.extend_from_slice(b"ACCC");
+    out.extend_from_slice(&(part.len() as u32).to_le_bytes());
+    out.extend_from_slice(part);
+    out
 }
 
 /// The host device's state: the console's device is removed when the host's is

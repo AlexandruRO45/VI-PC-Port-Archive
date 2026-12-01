@@ -198,6 +198,22 @@ pub(crate) extern "system" fn create(
     object::hand_out(ROOT_SIGNATURE, root, iid, &ROOT_SIGNATURE_IIDS, out)
 }
 
+/// The serialized root signature `this` was made from, if it is one of
+/// ours (the console's precompiled pipelines name theirs).
+pub(crate) fn blob_of(this: This) -> Option<Vec<u8>> {
+    if this.is_null() {
+        return None;
+    }
+    // SAFETY: an object pointer the title passed; only its table is read
+    // before it is known to be a root signature of ours.
+    let object = unsafe { &*this };
+    if object.functions() != FUNCTIONS.0.as_ptr() {
+        return None;
+    }
+    // SAFETY: a root signature of ours starts with its `Object`.
+    Some(unsafe { &*this.cast::<RootSignature>() }.blob.clone())
+}
+
 extern "system" fn query(this: This, iid: *const Iid, out: *mut This) -> HRESULT {
     let found = object::is(iid, &ROOT_SIGNATURE_IIDS).then_some(this);
     object::answer(ROOT_SIGNATURE, iid, found, out)

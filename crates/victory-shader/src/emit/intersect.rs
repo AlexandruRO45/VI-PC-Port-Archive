@@ -177,6 +177,50 @@ impl<'a> Lower<'a> {
         let zero = self.s.m.i32(0);
         let gate = self.begin_guarded(guard);
         if self.ray_probe { self.ray_probe_increment(0, None); }
+        let mut test = self.bvh_test(at, pointer, pointer_high, &ray, sort);
+        // `VICTORY_BVH_COST` (diagnostics): the test once more, its result
+        // joined through a zero the compiler cannot know, to measure what
+        // the arithmetic (`math`) or the whole test with its look in the
+        // directory and its reads (`all`) cost the card.
+        let cost = super::super::bvh_cost();
+        if cost == 1 || cost == 2 {
+            let z = self.bvh_opaque_zero();
+            let c = self.cur;
+            let zf = self.as_float(z);
+            let shift = |l: &mut Self, v: V| l.s.m.bin(c, Bin::Add, v, zf);
+            let ray2 = Ray {
+                extent: shift(self, ray.extent),
+                origin: ray.origin.map(|v| shift(self, v)),
+                direction: ray.direction,
+                inverse: ray.inverse,
+            };
+            let at2 = match at {
+                NodeAt::Memory { high, low, .. } if cost == 2 => {
+                    let low2 = self.s.m.bin(c, Bin::Xor, low, z);
+                    let (handle, byte, mapped) = self.bvh_memory(low2, high, None);
+                    NodeAt::Memory { handle, byte, low: low2, high, mapped }
+                }
+                other => other,
+            };
+            let again = self.bvh_test(at2, pointer, pointer_high, &ray2, sort);
+            let c = self.cur;
+            for k in 0..4 {
+                let t = self.s.m.bin(c, Bin::And, again[k], z);
+                test[k] = self.s.m.bin(c, Bin::Or, test[k], t);
+            }
+        }
+        let results: Vec<(V, V)> = test.into_iter().map(|v| (v, zero)).collect();
+        let results = self.end_guarded(gate, &results);
+        for (k, &r) in results.iter().enumerate() {
+            self.write(inst, Reg::V(dst + k as u8), r, guard);
+        }
+        Ok(())
+    }
+
+    /// The node test from the current block: the four result dwords, at
+    /// the block it ends in.
+    fn bvh_test(&mut self, at: NodeAt, pointer: V, pointer_high: Option<V>, ray: &Ray, sort: bool) -> Vec<V> {
+        let zero = self.s.m.i32(0);
         let head = self.cur;
         let (k4, k6, k7) = (self.s.m.i32(4), self.s.m.i32(6), self.s.m.i32(7));
         let kind = self.s.m.bin(head, Bin::And, pointer, k7);
@@ -216,13 +260,22 @@ impl<'a> Lower<'a> {
                     (other[k], leaf_block),
                 ],
             );
-            results.push((phi, zero));
+            results.push(phi);
         }
-        let results = self.end_guarded(gate, &results);
-        for (k, &r) in results.iter().enumerate() {
-            self.write(inst, Reg::V(dst + k as u8), r, guard);
-        }
-        Ok(())
+        results
+    }
+
+    /// A zero the compiler cannot see is one: a dword read through the null
+    /// view at the first slot of title memory's run ([`Lower::memory`]).
+    fn bvh_opaque_zero(&mut self) -> V {
+        use super::super::shader::USER_MEMORY_BASE;
+        let c = self.cur;
+        let base = self.host_word(crate::RootType::Other(USER_MEMORY_BASE), 0, 0);
+        let h = self.s.heap_handle(c, base, false, true, (11 | 0x1000, 0));
+        let (iu, zero, one, align) = (self.s.m.undef(self.s.t.i32), self.s.m.i32(0), self.s.m.i8(1), self.s.m.i32(4));
+        let r = self.s.op(c, "rawBufferLoad.f32", Attr::ReadOnly, self.s.t.res_ret, 139, &[h, zero, iu, one, align]);
+        let f = self.s.m.extract(c, r, 0);
+        self.as_int(f)
     }
 
     fn ray_probe_increment(&mut self, word: u32, sample: Option<[V; 6]>) {

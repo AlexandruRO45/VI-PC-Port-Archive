@@ -1261,6 +1261,10 @@ struct Hosted {
     wanted: std::sync::atomic::AtomicU32,
     /// The next host copy takes the place of one with fewer levels.
     grown: std::sync::atomic::AtomicBool,
+    /// The host copy starts at this level because the larger ones' title
+    /// memory was not mapped when it was made ([`mapped_levels`];
+    /// `u32::MAX`: not so).
+    mapped_from: std::sync::atomic::AtomicU32,
 }
 
 /// Whether a texture the title places in memory is read, kept and uploaded
@@ -1347,6 +1351,53 @@ fn over_cap(desc: &ResourceDesc) -> u32 {
         skip += 1;
     }
     skip
+}
+
+/// Whether a placed texture whose larger levels' title memory is not mapped
+/// yet (streaming in) gets a host copy of the levels that are there only,
+/// grown when the rest arrives (on by default; `VICTORY_MAPPED_LEVELS=0`:
+/// every level at once, as before). Before, 1.5 GB of the card held levels
+/// whose memory was not mapped (run B0's card accounting).
+#[cfg(windows)]
+pub(crate) fn mapped_levels() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_MAPPED_LEVELS").is_none_or(|v| v != "0"))
+}
+
+/// Since the start: host copies made from a later level for lack of mapped
+/// memory ([`mapped_levels`]), and such copies grown since.
+#[cfg(windows)]
+pub(crate) static MAPPED_LEVELS: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+
+/// The first level of placed texture `r` all of whose title memory, and the
+/// smaller levels', is mapped: the smaller a level, the nearer the start it
+/// lies ([`victory_formats::texture::Layout::bytes_from`]). 0 for a texture
+/// mapped whole, of another shape, or with no level mapped whole.
+#[cfg(windows)]
+fn mapped_first_level(r: &Resource) -> u32 {
+    const TEXTURE_2D: u32 = 3;
+    if !fills(&r.desc)
+        || r.desc.dimension != TEXTURE_2D
+        || r.desc.depth_or_array_size != 1
+        || r.desc.mip_levels <= 1
+        || r.desc.sample_count > 1
+    {
+        return 0;
+    }
+    let Some(t) = texture_layout(&r.desc).filter(|t| t.planes.len() == 1) else {
+        return 0;
+    };
+    let layout = &t.planes[0].layout;
+    if layout.slices != 1 || layout.mips.is_empty() || layout.desc.swizzle.xor() {
+        return 0;
+    }
+    let start = r.data().cast_const();
+    let whole = |len: u64| len > 0 && crate::texture::mapped_bytes(start, len as usize) >= len;
+    if whole(layout.size) {
+        return 0;
+    }
+    let last = (layout.mips.len() as u32 - 1).min(layout.first_tail_mip);
+    (1..=last).find(|&b| whole(layout.bytes_from(b))).unwrap_or(0)
 }
 
 /// The level a host copy begins at for views that start at `first`: one the
@@ -1721,6 +1772,36 @@ fn hosted_for(this: This, make: bool, fit: Option<(u32, &std::cell::Cell<bool>)>
             r.host.wanted.fetch_min(first, Relaxed);
         }
     }
+    // Made without its larger levels because their memory was not mapped
+    // ([`mapped_levels`]): once more of it is, a copy with them takes its
+    // place, as for a view that asks for a larger level ([`want_level`]).
+    if make
+        && fit.is_none()
+        && let Some((host, _)) = made.as_ref()
+        && host.tiled.is_none()
+        && let from = r.host.mapped_from.load(Relaxed)
+        && from != u32::MAX
+    {
+        let now = mapped_first_level(r);
+        if now < from {
+            let wanted = r.host.wanted.load(Relaxed);
+            let asked = if wanted == u32::MAX { 0 } else { wanted };
+            if base_level(&r.desc, now.max(asked)) < host.base {
+                crate::texture::unstage(this);
+                r.host.grown.store(true, Relaxed);
+                HELD[2].fetch_add(1, Relaxed);
+                MAPPED_LEVELS[1].fetch_add(1, Relaxed);
+                if let Some(old) = made.take() {
+                    if resident_sweep() && old.0.filled {
+                        sweep_members().remove(&(this as usize));
+                    }
+                    REPLACED.lock().unwrap_or_else(|e| e.into_inner()).push((crate::host::moment(), old));
+                }
+            } else {
+                r.host.mapped_from.store(now, Relaxed);
+            }
+        }
+    }
     if made.is_none() {
         if !make || r.host.refused.load(Relaxed) {
             return None;
@@ -1777,7 +1858,14 @@ fn hosted_for(this: This, make: bool, fit: Option<(u32, &std::cell::Cell<bool>)>
             let wanted = r.host.wanted.load(Relaxed);
             let viewed = crate::descriptor::host::first_viewed(r.data() as u64).unwrap_or(u32::MAX);
             let first = wanted.min(viewed);
-            base = base_level(&r.desc, if first == u32::MAX { 0 } else { first });
+            let asked = if first == u32::MAX { 0 } else { first };
+            let mapped = if mapped_levels() { mapped_first_level(r) } else { 0 };
+            base = base_level(&r.desc, asked.max(mapped));
+            let by_mapping = mapped > asked && base > base_level(&r.desc, asked);
+            r.host.mapped_from.store(if by_mapping { mapped } else { u32::MAX }, Relaxed);
+            if by_mapping {
+                MAPPED_LEVELS[0].fetch_add(1, Relaxed);
+            }
             // The store has its larger levels: made whole at once.
             if over_cap(&r.desc) == 0
                 && base > 0
@@ -1970,6 +2058,45 @@ pub(crate) fn room_lately() -> bool {
     let room = room(crate::host::host().and_then(|h| h.video_memory()));
     LAST.store((tenth << 1) | u64::from(room), Relaxed);
     room
+}
+
+/// Whether the sweep trims to the texture queue's own line
+/// ([`keep_under_line`]; on by default, `VICTORY_TEXTURE_KEEP_LINE=0`: the
+/// fixed 85 % / 80 % of [`crate::host::vram_keep`], as before).
+///
+/// Before, the queue closed at [`room_percent`] of the budget (counting what
+/// is kept for buffers and targets) while the sweep only began at 85 % and
+/// came down to 80 %, whatever that line was. With the line at 85 the card
+/// sat right on it: the queue stayed shut for minutes (26,224 textures
+/// waiting, 55 s on average, run B0) while idle host copies stayed alive.
+#[cfg(windows)]
+fn keep_by_line() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_TEXTURE_KEEP_LINE").is_none_or(|v| v != "0"))
+}
+
+/// How long a host copy must have been idle to go, and how many bytes may
+/// go, for the card at `used` (as [`room`] counts it) of `budget`, the
+/// queue's line at `percent`: nothing below the line less 4 % of the
+/// budget; between that and the line copies idle 5 s, enough to come back
+/// down to it, so the queue need not close; at or over the line copies idle
+/// 2 s (not less: a handle not yet recorded into a list or a slot is
+/// protected by its idle time alone).
+#[cfg(windows)]
+pub(crate) fn keep_under_line(budget: u64, used: u64, percent: u64) -> (u64, u64) {
+    const KEPT_MS: u64 = 600_000;
+    if budget == 0 {
+        return (5_000, u64::MAX);
+    }
+    let line = budget / 100 * percent;
+    let low = line.saturating_sub(budget / 100 * 4);
+    if used < low {
+        (KEPT_MS, u64::MAX)
+    } else if used < line {
+        (5_000, used - low)
+    } else {
+        (2_000, used - low)
+    }
 }
 
 /// The share of the card's budget, in percent, up to which host copies of
@@ -2268,7 +2395,7 @@ pub(crate) fn let_go_idle() {
             let used = used.saturating_sub(crate::pool::texture_room())
                 + crate::shadow::card_room_kept()
                 + targets_room_kept();
-            crate::host::vram_keep(budget, used)
+            if keep_by_line() { keep_under_line(budget, used, room_percent()) } else { crate::host::vram_keep(budget, used) }
         }
         _ => (crate::host::vram_idle_ms(memory), u64::MAX),
     };
@@ -3006,6 +3133,7 @@ fn hand_out_resource(
             placed: std::sync::atomic::AtomicBool::new(false),
             wanted: std::sync::atomic::AtomicU32::new(u32::MAX),
             grown: std::sync::atomic::AtomicBool::new(false),
+            mapped_from: std::sync::atomic::AtomicU32::new(u32::MAX),
         },
     });
     // The host copy waits for the texture's first use ([`Hosted`]).
@@ -3641,6 +3769,19 @@ pub(crate) fn test_buffer(width: u64) -> This {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(windows)]
+    #[test]
+    fn the_sweep_keeps_the_card_under_the_queue_line() {
+        let gib = 1u64 << 30;
+        // Line at 90 of 100 GiB: nothing below 86, trimming to 86 above it.
+        assert_eq!(super::keep_under_line(100 * gib, 80 * gib, 90).0, 600_000);
+        assert_eq!(super::keep_under_line(100 * gib, 88 * gib, 90), (5_000, 2 * gib));
+        assert_eq!(super::keep_under_line(100 * gib, 92 * gib, 90), (2_000, 6 * gib));
+        // At 85 the line itself trims (B0 sat right on it).
+        assert_eq!(super::keep_under_line(100 * gib, 85 * gib, 85), (2_000, 4 * gib));
+        assert_eq!(super::keep_under_line(0, 7, 85).0, 5_000);
+    }
+
     use super::*;
     use crate::object::slot;
 

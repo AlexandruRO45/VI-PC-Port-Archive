@@ -546,6 +546,11 @@ pub fn fspx_program(part: &[u8]) -> Result<NativeProgram, ShaderError> {
             RootType::Descriptor => 2,
             // The code holds its words; no user data.
             RootType::ImmediateSampler => 0,
+            // Root constants (a CBV the console's precompiled pipelines
+            // keep in user SGPRs): their count is not in the record (its
+            // descriptor dwords say 4 whatever it is); set below, from the
+            // user SGPRs up to the next parameter's or the last.
+            RootType::Constants => 1,
             _ => return Err(Malformed("an FSPX resource of an unknown root type")),
         };
         if sgprs > 0 && !layout.iter().any(|p| p.slot == u.slot) {
@@ -560,6 +565,27 @@ pub fn fspx_program(part: &[u8]) -> Result<NativeProgram, ShaderError> {
         }
         used.push(u);
     }
+    let user_sgprs = (u32_at(packet, PACKET_RSRC2)? >> 1) & 0x1f;
+    // The root signature, where the host put it (entry 0x7f00, ours): the
+    // user SGPRs of every parameter, in the console's order (each after the
+    // one before it: a table 1, root constants their count, a root view 2),
+    // placed where the listed ones say. The metadata lists only what the
+    // code reads at addresses the compiler knew; a table the code indexes
+    // at run time (bindless) is not listed, and its SGPR read as nothing.
+    let root = entry(ROOT_ENTRY).ok().and_then(root_parameters);
+    match root {
+        Some((params, flags)) => fill_layout(&mut layout, &params, flags, user_sgprs),
+        None => {
+            // Without it: root constants reach from their first user SGPR
+            // to the next parameter's, or to the last user SGPR.
+            let starts: Vec<u32> = layout.iter().map(|p| u32::from(p.user_data)).collect();
+            for p in layout.iter_mut().filter(|p| p.root == RootType::Constants) {
+                let first = u32::from(p.user_data);
+                let end = starts.iter().copied().filter(|&s| s > first).min().unwrap_or(user_sgprs);
+                p.sgprs = end.saturating_sub(first).max(1);
+            }
+        }
+    }
     Ok(NativeProgram {
         stage: HwStage::Cs,
         wave64,
@@ -572,6 +598,148 @@ pub fn fspx_program(part: &[u8]) -> Result<NativeProgram, ShaderError> {
         }),
         code: code.to_vec(),
     })
+}
+
+thread_local! {
+    static PRECOMPILED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether the program being translated on this thread is one of the
+/// console's precompiled pipelines (an `FSPX` part with the host's root
+/// entry): what the translator learned for those alone applies (the
+/// title's own shaders translate as before, byte for byte).
+pub fn precompiled() -> bool {
+    PRECOMPILED.with(|p| p.get())
+}
+
+/// Marks the translation on this thread as of a precompiled pipeline's
+/// program (or not) from its `DXIL`/`ACCC` part.
+pub fn mark_precompiled(part: &[u8]) {
+    let yes = part.starts_with(b"FSPX") && {
+        let count = u32_at(part, 8).unwrap_or(0) as usize;
+        (0..count.min(MAX_XDAT_ENTRIES)).any(|i| u32_at(part, FSPX_HEADER + 16 * i).ok() == Some(ROOT_ENTRY))
+    };
+    PRECOMPILED.with(|p| p.set(yes));
+}
+
+/// The FSPX entry the host adds with the root signature's serialized form
+/// (a container with an `RTS0` part): not the console's.
+const ROOT_ENTRY: u32 = 0x7f00;
+
+/// A root signature parameter: its type and the user SGPRs it takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RootSlot {
+    pub root: RootType,
+    pub sgprs: u32,
+    /// Shader register (constants and root views).
+    pub register: u32,
+}
+
+/// The parameters of a serialized root signature (a container whose `RTS0`
+/// part is laid out as D3D12 serializes it): per parameter u32 type (0
+/// table, 1 constants, 2-4 a CBV, SRV or UAV root view), u32 visibility,
+/// u32 offset of its data (constants: register, space, count).
+pub fn root_parameters(blob: &[u8]) -> Option<(Vec<RootSlot>, u32)> {
+    let c = crate::dxbc::Container::parse(blob).ok()?;
+    let rts = c.part(crate::dxbc::FourCC(*b"RTS0"))?.data;
+    let count = u32_at(rts, 4).ok()? as usize;
+    let at = u32_at(rts, 8).ok()? as usize;
+    let flags = u32_at(rts, 0x14).ok()?;
+    if count > 64 {
+        return None;
+    }
+    let params: Option<Vec<RootSlot>> = (0..count)
+        .map(|i| {
+            let p = at + 12 * i;
+            let kind = u32_at(rts, p).ok()?;
+            let data = u32_at(rts, p + 8).ok()? as usize;
+            Some(match kind {
+                0 => RootSlot { root: RootType::Table, sgprs: 1, register: 0 },
+                1 => RootSlot {
+                    root: RootType::Constants,
+                    sgprs: u32_at(rts, data + 8).ok()?,
+                    register: u32_at(rts, data).ok()?,
+                },
+                2..=4 => RootSlot { root: RootType::Descriptor, sgprs: 2, register: u32_at(rts, data).ok()? },
+                _ => return None,
+            })
+        })
+        .collect();
+    Some((params?, flags))
+}
+
+/// Root signature flags: the view and the sampler heap are indexed by the
+/// code itself (SM 6.6); the console passes each heap's address in the user
+/// SGPR after the parameters' (resource heap first).
+const VIEW_HEAP_INDEXED: u32 = 0x400;
+const SAMPLER_HEAP_INDEXED: u32 = 0x800;
+/// The user SGPR of the first root parameter when nothing says otherwise.
+const FIRST_ROOT_SGPR: i64 = 4;
+
+/// Adds to `layout` the root parameters it lacks, at the user SGPRs the
+/// console gives them (each after the one before, from where the listed
+/// ones put the first), within the program's `user_sgprs`; gives root
+/// constants their count.
+pub fn fill_layout(layout: &mut Vec<RootParam>, params: &[RootSlot], flags: u32, user_sgprs: u32) {
+    let mut pos = Vec::with_capacity(params.len());
+    let mut next = 0u32;
+    for p in params {
+        pos.push(next);
+        next += p.sgprs;
+    }
+    // Where the first parameter's SGPRs start: the listed ones agree on it.
+    let mut votes: std::collections::BTreeMap<i64, u32> = Default::default();
+    for l in layout.iter() {
+        if let Some(&at) = pos.get(usize::from(l.slot)) {
+            *votes.entry(i64::from(l.user_data) - i64::from(at)).or_default() += 1;
+        }
+    }
+    let base = votes.iter().max_by_key(|(_, n)| **n).map_or(FIRST_ROOT_SGPR, |(&b, _)| b);
+    for l in layout.iter_mut() {
+        if let Some(p) = params.get(usize::from(l.slot)).filter(|p| p.root == RootType::Constants) {
+            l.sgprs = p.sgprs.min(user_sgprs.saturating_sub(u32::from(l.user_data))).max(1);
+        }
+    }
+    for (slot, p) in params.iter().enumerate() {
+        if layout.iter().any(|l| usize::from(l.slot) == slot) {
+            continue;
+        }
+        let first = base + i64::from(pos[slot]);
+        if first < 0 || first >= i64::from(user_sgprs) {
+            continue;
+        }
+        let sgprs = p.sgprs.min(user_sgprs - first as u32);
+        if sgprs == 0 || (p.root == RootType::Descriptor && sgprs < 2) {
+            continue;
+        }
+        layout.push(RootParam {
+            root: p.root,
+            table_offset_dwords: 0,
+            sgprs,
+            base_register: p.register,
+            user_data: first as u8,
+            slot: slot as u8,
+        });
+    }
+    // The heaps' addresses after the parameters (runs Y3: user SGPRs = 4 +
+    // the parameters' + one per heap the flags index, in every pipeline).
+    let mut at = base + i64::from(next);
+    for (flag, root) in [(VIEW_HEAP_INDEXED, RootType::ResourceHeap), (SAMPLER_HEAP_INDEXED, RootType::SamplerHeap)] {
+        if flags & flag == 0 {
+            continue;
+        }
+        if at >= 0 && at < i64::from(user_sgprs) && !layout.iter().any(|l| l.root == root) {
+            layout.push(RootParam {
+                root,
+                table_offset_dwords: 0,
+                sgprs: 1,
+                base_register: 0,
+                user_data: at as u8,
+                slot: (params.len() + usize::from(root == RootType::SamplerHeap)) as u8,
+            });
+        }
+        at += 1;
+    }
 }
 
 fn u16_at(data: &[u8], at: usize) -> Result<u16, ShaderError> {

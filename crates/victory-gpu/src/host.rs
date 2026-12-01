@@ -9893,6 +9893,13 @@ impl Meter {
                 if let Some(line) = crate::texstore::line() {
                     tracing::info!("{line}");
                 }
+                if crate::resource::mapped_levels() {
+                    let [from_later, grown] = [0, 1].map(|i| crate::resource::MAPPED_LEVELS[i].load(Ordering::Relaxed));
+                    tracing::info!(
+                        "textures from the levels mapped (VICTORY_MAPPED_LEVELS=0: every level), since the start: {from_later} host copies \
+                         made without their larger levels, {grown} grown since as more was mapped"
+                    );
+                }
                 if crate::resource::held_only() {
                     let [copies, bytes, grown, whole] = [0, 1, 2, 3].map(|i| crate::resource::HELD[i].load(Ordering::Relaxed));
                     let [flipped, missed] = [0, 1].map(|i| crate::descriptor::host::FLIPPED[i].load(Ordering::Relaxed));
@@ -9924,6 +9931,17 @@ impl Meter {
                         if mode & 1 != 0 { "opened, taken again" } else { "left as they were" },
                         if mode & 4 != 0 { "told as well" } else { "counted only" },
                         if mode & 2 != 0 { "made due again" } else { "left as they were" }
+                    );
+                    let [distrusted, redone] =
+                        [0, 1].map(|i| crate::descriptor::host::PAGE_DISTRUST[i].load(Ordering::Relaxed));
+                    tracing::info!(
+                        "writes behind the guards over uploaded textures, since the start: {distrusted} looked at again by \
+                         their fingerprint, {redone} out of the queue made due again (VICTORY_PAGE_DISTRUST=0: neither)"
+                    );
+                    let [made, refused] =
+                        [0, 1].map(|i| crate::device::PRECOMPILED[i].load(Ordering::Relaxed));
+                    tracing::info!(
+                        "precompiled compute pipelines (VICTORY_PRECOMPILED), since the start: {made} made, {refused} not (code that does not translate)"
                     );
                 }
                 #[cfg(feature = "diagnostics")]
