@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T14:45:00Z",
+  "generated_at": "2026-12-01T14:46:58Z",
   "counts": {
     "total_open_scanned": 948,
-    "gate_passing_candidates": 502,
-    "needing_tests": 166,
+    "gate_passing_candidates": 503,
+    "needing_tests": 167,
     "ready_to_merge": 43,
-    "llm_cached": 166,
-    "llm_calls_this_run": 0
+    "llm_cached": 167,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -152,7 +152,7 @@
       "author": "Pipodi",
       "base": "main",
       "head_sha": "5c14a4aa1c4d6ffc4581f29d5f73bd0bc78d669e",
-      "updated_at": "2026-12-01T14:37:07Z",
+      "updated_at": "2026-12-01T14:43:54Z",
       "goal": true,
       "gpu_targets": [
         "nvidia",
@@ -3137,6 +3137,36 @@
         "Fallback through console_remap changes resolution for existing NEWER_LIST_SLOTS entries, not only the new #126/#127 entries; regression risk",
         "Unit test uses a hardcoded fake PC table (size 80) rather than the real vtable, so it does not prove the live slot-to-handler mapping.",
         "Hardcoded array length (23 to 25) must stay in sync with the entries; a mismatch would only surface at compile time."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3169,
+      "title": "D3D12.X: no disk driver blob for a graphics pipeline with static samplers on NVIDIA",
+      "url": "https://github.com/xcl-dev/xcl/pull/3169",
+      "author": "KDenKC",
+      "base": "main",
+      "head_sha": "656ede245a743aab5c91941cef821966c364b21f",
+      "updated_at": "2026-12-01T14:44:38Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "On NVIDIA, a translated graphics pipeline with static samplers made by another process should not load from a disk blob or the pipeline library, so its linear sampling holds. Confirm AMD still uses both caches and in-pro",
+      "red_flags": [
+        "Diff is truncated, so the translated_graphics_stream_once hunk cannot be verified.",
+        "adapter_vendor creates a DXGI factory on each uncached LUID lookup, and unknown vendors fail closed, which may slow shader loads on NVIDIA."
       ],
       "triaged_by": "claude-haiku-5-5"
     },

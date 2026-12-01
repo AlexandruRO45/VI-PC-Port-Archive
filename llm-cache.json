@@ -1287,6 +1287,19 @@
       "test_tier": 2,
       "testing_hint": "With XCL_FRAME_PERIOD=1, confirm SetFrameIntervalX periodicity 0 or above 4 returns E_INVALIDARG and that a GPU-bound title's frames in flight stay within the periodicity. Also confirm default behaviour is unchanged with"
     },
+    "3169:656ede245a743aab5c91941cef821966c364b21f": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated, so the translated_graphics_stream_once hunk cannot be verified.",
+        "adapter_vendor creates a DXGI factory on each uncached LUID lookup, and unknown vendors fail closed, which may slow shader loads on NVIDIA."
+      ],
+      "test_tier": 3,
+      "testing_hint": "On NVIDIA, a translated graphics pipeline with static samplers made by another process should not load from a disk blob or the pipeline library, so its linear sampling holds. Confirm AMD still uses both caches and in-pro"
+    },
     "316:a9ce85eaf70e082b55b3b0180755e39c5a79418c": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
