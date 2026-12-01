@@ -171,6 +171,37 @@ Reported by others: [#1608, comment 7184700506](https://github.com/ubiquitariani
   The black stretch before it is graphics pipelines of 1-2.6 MB SPIR-V compiling one at a time, 5-10 s each.
 - **Known problems:** nothing ray-traced is in the picture.
 
+## Linux, Wine, NVIDIA (GeForce RTX 3060 12 GB)
+
+Reported by others: [#2464, comment 7299367912](https://github.com/ProjectLeonida/mandy/issues/2464#issuecomment-7299367912)
+and [comment 7300173397](https://github.com/ProjectLeonida/mandy/issues/2464#issuecomment-7300173397) (desktop, 31 GB
+of RAM, no swap, 12 threads; NVIDIA 620.70.10; Debian 13, kernel 6.12.118; Wine 11.22 staging). Not run by us.
+
+- **Build:** clang-cl + xwin cross-build of `main` `d8ca18240`, RelWithDebInfo.
+- **Shaders:** `make_game.py --stages check,shaders,runtime --wave64-emulate on`: 26,503 main, 2,684 library,
+  2,713 FSPX, 52 BVH and 12 executable sets, `spirv-val` clean.
+- **Pipeline pre-compile:** none. The runs filled a 1.7 GB journal themselves; the opening sequence's carnival scene
+  alone built 763 graphics and 619 compute pipelines (2,296 modules, 732 MiB of SPIR-V, 45 minutes in
+  `vkCreate*Pipeline` across the run), and the scene's picture came up as those builds finished.
+- **Driver and OS:** no GPU timeout change. The runs sat in a systemd cgroup with `MemoryMax=24G` and no swap; with
+  the defaults the kernel killed two of them at 22.2-22.3 GB before a world frame.
+- **Environment:** `LEONIDA_DEVICE_TYPE=6`, `LEONIDA_MAP_READBACK=1`, `LEONIDA_COMPUTE_WARMUP=0`,
+  `LEONIDA_SERIAL_BIG_COMPILES=0`, `LEONIDA_FRAME_PACING=1`, `LEONIDA_PRESENT_NO_TEAR=1`, `LEONIDA_SUBMIT_ASYNC=4`,
+  `LEONIDA_KEYBOARD_PAD=always`, `LEONIDA_ARENA_MB=1024`, `LEONIDA_GEOMETRY_MB=2048`,
+  `LEONIDA_TITLE_WINDOWS_MB=4096`, `LEONIDA_SKIP_COMPUTE=<the 723 programs>`, and the title's watchdog off with its
+  KICK values set. `LEONIDA_STRAY_RO_HEAL=1` is needed on this build and driver: without it a run ended at 47 s
+  (exit 5) writing to a title page the runtime had marked read-only.
+- **Command:** `scripts/run_game_wine.sh` with the environment above (`--visible` for a window).
+- **What to expect:** the first-run UI at 30 frames/s, the account picker, then the story load; with a warm journal
+  the first world frame is 20-34 minutes in. The opening sequence's scenes (the prison yard by day, the city street
+  at night with its credits, the night carnival scene) draw at 1-3 frames per 10-16 s, 0.06-0.30 frames/s, one to
+  three submissions a frame, with host memory at 19-20 GB and up to 23.6 GB later in the sequence: 12 GB of VRAM
+  does not hold the scene, so the runtime spills to host memory (logged once).
+- **Known problems:** the carnival scene ends a run in one of two ways. With the list values on, one console value
+  wait stayed held for 101 minutes with no presents and no queue calls, and the stalled release did not fire; with
+  `LEONIDA_LIST_VALUES=0` the scene draws further and then the device is lost (five compute queues in flight, and
+  `VK_EXT_device_fault` gave no address on this driver). What the picture lacks there is not measured.
+
 ## Windows, NVIDIA
 
 Reported by others: [#2019](https://github.com/ubiquitarianism/leonida/issues/2019) (RTX 5090 32 GB, driver 616.92,
