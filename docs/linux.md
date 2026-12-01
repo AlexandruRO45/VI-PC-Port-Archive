@@ -11,8 +11,8 @@ names; the build lists anything it can't find before it starts.
 
 | Piece | On Linux | How it is checked |
 |---|---|---|
-| `make_game.py`: check, shaders, assets, pipelines | Native | CI (`stdlib-tests-linux`, `translator-tests`, `semantic-tests`) |
-| `Build.sh`, `Mods.sh` | Native (`/bin/sh`) | `tests/test_shell_launchers.py`, in the standard-library loop of `stdlib-tests-linux` |
+| `make_game.py`: check, shaders, assets, pipelines | Native | CI (`linux-python-and-viewer`, `semantic-tests`) |
+| `Build.sh`, `Mods.sh` | Native (`/bin/sh`) | `tests/test_shell_launchers.py`, in the standard-library loop of `linux-python-and-viewer` |
 | Shader translator, its tests and the GPU test tools (`vk_harness`, `vk_pipeline_check`, ...) | Native, GCC or Clang | CI (`linux-gpu-tools`: GCC, tests on llvmpipe); Clang builds them too, but no CI job uses it yet |
 | `rpf9dump` (asset export) | Native, .NET 8 or newer | CI builds it on Windows only (the `check` job) |
 | `gta6rt`, its shims and their tests | Windows program, under Wine or Proton | Cross-built with clang-cl and xwin; CI runs the Windows build under Wine on pushes to `main` |
@@ -40,8 +40,8 @@ sudo apt install git python3 \
 Then, with your own copy of the game already readable on disk:
 
 ```sh
-git clone --recursive https://github.com/ubiquitarianism/leonida
-cd leonida
+git clone --recursive https://github.com/ProjectLeonida/mandy
+cd mandy
 ./Build.sh --find        # list the copies found: the home folder, Downloads, Documents, /mnt, /media/<user>, ...
 ./Build.sh --check       # check your copy, build nothing
 ./Build.sh               # build into ~/Documents/Leonida
@@ -53,9 +53,12 @@ default stages leave `runtime` out (`check,shaders,assets,pipelines`).
 
 Notes:
 
-- **llvm-mc**: Debian and Ubuntu's `llvm-21` installs it only as `llvm-mc-21` and `/usr/lib/llvm-21/bin/llvm-mc`.
+- **llvm-mc**: the `shaders` stage needs LLVM 23 or newer, so install `llvm-23` where the distribution has it. Debian and Ubuntu's `llvm-21` installs `llvm-mc` only as `llvm-mc-21` and `/usr/lib/llvm-21/bin/llvm-mc`.
   With `LLVM_MC` unset the tools use the plain `llvm-mc` when it is on `PATH` and otherwise the newest of those
-  versioned names (`tools/mc_command.py`). Set `LLVM_MC` to choose another one.
+  versioned names (`tools/mc_command.py`). Set `LLVM_MC` to choose another one. The `shaders` stage needs LLVM 23+
+  for its pipeline library: 21.1.8's listings of 840 of its 2,684 compute programs carry 79,490 undecodable words and
+  the translator refuses them, while 23.1.5 leaves none in those 840 and the stage translates 2,683 of 2,684
+  ([design.md](design.md#disassembling-shaders)).
 - **File names are case-sensitive.** The build opens the package's files by their exact names
   (`MicrosoftGame.Config`, `Catalog000.bin`, ...). A copy whose names changed case on the way is reported with the
   name it found and the one it needs; nothing is renamed for you.
@@ -83,6 +86,16 @@ Runtime workflow. The stage writes `<out>/gta6rt.sh`, which starts `gta6rt.exe` 
 (for Proton, its `files/bin/wine`); README, *Running the loader on Linux*, has the commands.
 [testing.md](testing.md#the-windows-runtime-on-linux-under-wine-or-proton) has the test runs under Wine and Proton
 and what fails there.
+
+On Apple Silicon, set `LEONIDA_CX_BOTTLE` to the name of an existing CrossOver bottle to use the same launcher:
+
+```sh
+LEONIDA_CX_BOTTLE=Leonida ./gta6rt.sh --dry-run
+```
+
+Run this from the packaged output directory. The launcher uses CrossOver in `/Applications` by default. Set `WINE`
+to the CrossOver `bin/wine` path if the app is installed elsewhere. It enables Rosetta's AVX advertisement by default
+for this mode and honours an explicit `ROSETTA_ADVERTISE_AVX` value.
 
 For XMA2 audio, `runtime/CMakeLists.txt` builds `runtime/xma_decoder` for `x86_64-pc-windows-msvc` when `cargo` is on
 `PATH`. Distribution Rust packages typically omit the Windows MSVC standard library, which leaves XMA voices silent
