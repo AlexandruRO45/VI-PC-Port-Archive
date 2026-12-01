@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T22:36:02Z",
+  "generated_at": "2026-12-01T22:37:37Z",
   "counts": {
     "total_open_scanned": 934,
-    "gate_passing_candidates": 506,
-    "needing_tests": 177,
+    "gate_passing_candidates": 505,
+    "needing_tests": 176,
     "ready_to_merge": 50,
-    "llm_cached": 177,
+    "llm_cached": 176,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -1343,7 +1343,7 @@
       "author": "lucsoft",
       "base": "main",
       "head_sha": "5800b721b3c7ae0e1fe80afa5bb4b86777c8a959",
-      "updated_at": "2026-12-01T22:34:37Z",
+      "updated_at": "2026-12-01T22:34:50Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -2801,38 +2801,6 @@
       "red_flags": [
         "Per-component to_lowercase uses full Unicode lowercasing (e.g. \u0130 expands to two code points), which may not match NTFS simple case-folding; ",
         "Case-insensitive matching splits root_lc on '\\' without handling empty components, so roots with repeated separators may behave unexpectedly"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3620,
-      "title": "D3D12.X: opt-in XCL_L0_VRAM_MARGIN_MB spills sparse and sampled texture pools to L0",
-      "url": "https://github.com/xcl-dev/xcl/pull/3620",
-      "author": "saintwolf",
-      "base": "main",
-      "head_sha": "c42d20ccdc6324963d0e48c233cf951bef7588b4",
-      "updated_at": "2026-12-01T22:26:18Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:memory"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "With the default (unset or 0), confirm pool allocation is unchanged. With XCL_L0_VRAM_MARGIN_MB set high enough to trigger spill, confirm L0 pool log lines appear, rendering stays correct, and a 60s smoke run completes w",
-      "red_flags": [
-        "Diff is truncated mid-expression in texture_pool_heap_desc; the vram.rs changes cannot be fully verified from the submitted text.",
-        "L0_SPARSE_HEAP_UNSUPPORTED and L0_TEX_HEAP_UNSUPPORTED are process-global one-way flags; a single non-OOM error disables L0 spill for the wh",
-        "should_spill_l0_for_vram uses try_lock with a 250 ms cache and a silent fallback, so spill decisions may be stale or inconsistent under cont"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
