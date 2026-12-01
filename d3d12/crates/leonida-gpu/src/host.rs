@@ -1538,8 +1538,6 @@ fn create() -> windows::core::Result<Host> {
             // Leonida: on NVIDIA's cards the float forms checked there (`leonida_shader::emit::host_float`,
             // after KyleS98/VIctory-Neo e23accf from readmet3xt-lab/foxhound 9b11fac5).
             leonida_shader::emit::set_host_nvidia(crate::pipeline::places::nvidia(&device));
-            // Hardware ray tracing (`LEONIDA_HW_RT=1`) lifts loops to `RayQuery` only on a card that runs it.
-            leonida_shader::emit::set_host_inline_rt(crate::hwrt::supported(&device));
         }
         let messages = debug
             .then(|| device.cast::<ID3D12InfoQueue>().ok())

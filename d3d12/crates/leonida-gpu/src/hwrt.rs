@@ -102,11 +102,26 @@ pub(crate) fn raytracing_tier(device: &ID3D12Device) -> D3D12_RAYTRACING_TIER {
     }
 }
 
-/// Whether the host GPU supports DXR 1.1 (`RayQuery` + `ID3D12Device5` +
-/// `ID3D12GraphicsCommandList4`).
+/// The highest shader model the host device takes.
+fn shader_model(device: &ID3D12Device) -> D3D_SHADER_MODEL {
+    let mut sm = D3D12_FEATURE_DATA_SHADER_MODEL { HighestShaderModel: D3D_SHADER_MODEL_6_6 };
+    // SAFETY: plain CheckFeatureSupport query; the device lowers the model asked for to its own.
+    let ok = unsafe {
+        device.CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, (&raw mut sm).cast(), size_of_val(&sm) as u32)
+    }
+    .is_ok();
+    if ok { sm.HighestShaderModel } else { D3D_SHADER_MODEL(0) }
+}
+
+/// Whether the host GPU can run the hardware path: DXR tier 1.1 (`RayQuery`),
+/// `ID3D12Device5`, and shader model 6.6 (the translator's programs). The
+/// command lists are `ID3D12GraphicsCommandList4` where it is used; a list
+/// without it records no structure work (`execute_op`). Whether the path runs
+/// is [`active`], which also needs the manager made.
 pub(crate) fn supported(device: &ID3D12Device) -> bool {
     raytracing_tier(device).0 >= D3D12_RAYTRACING_TIER_1_1.0
         && device.cast::<ID3D12Device5>().is_ok()
+        && shader_model(device).0 >= D3D_SHADER_MODEL_6_6.0
 }
 
 /// Whether hardware ray tracing runs: asked for ([`requested`]), and the host
@@ -3261,10 +3276,11 @@ impl HwRtManager {
         start_address: u64,
         stride: u64,
     ) -> Option<D3D12_RAYTRACING_GEOMETRY_DESC> {
-        if start_address == 0 || count == 0 || stride < 24 {
+        if start_address == 0 || count == 0 || !aabb_stride_ok(stride) {
             return None;
         }
-        let bytes = count.saturating_mul(stride);
+        // (stride 0: the boxes lie packed, 24 bytes each)
+        let bytes = count.saturating_mul(stride.max(24));
         let sh = crate::shadow::find(start_address, bytes)?;
         sh.refresh(list, start_address, bytes);
         list.keep(&sh.buffer);
@@ -4004,10 +4020,14 @@ impl HwRtManager {
             return;
         }
         let mut is_blas = false;
+        let mut tlas = None;
         {
             let mut map = self.as_map.write().unwrap_or_else(|e| e.into_inner());
             if let Some(existing) = map.get(&src).cloned() {
                 is_blas = existing.kind == AsKind::Blas;
+                if !is_blas {
+                    tlas = Some(existing.clone());
+                }
                 // Zero-overhead Arc copy; `alloc_or_reuse_as` checks `Arc::strong_count`
                 // so a future build/update at `src` allocates a fresh buffer without
                 // mutating `dest`!
@@ -4021,6 +4041,9 @@ impl HwRtManager {
         if is_blas {
             self.lru.lock().unwrap_or_else(|e| e.into_inner()).copied(dest, src, crate::frame::current());
         }
+        if let Some(t) = tlas {
+            crate::descriptor::refresh_tlas_views(dest, t.gpu_va, &t.buffer);
+        }
     }
 }
 
@@ -4031,7 +4054,8 @@ fn manager() -> Option<&'static HwRtManager> {
         if !supported(&host.device) {
             tracing::warn!(
                 tier = raytracing_tier(&host.device).0,
-                "LEONIDA_HW_RT=1 asked for, but the host GPU lacks DXR 1.1: the title's own builder and the software walk stay"
+                shader_model = format_args!("{:#x}", shader_model(&host.device).0),
+                "LEONIDA_HW_RT=1 asked for, but the host GPU lacks DXR 1.1 or shader model 6.6: the title's own builder and the software walk stay"
             );
             return None;
         }
@@ -4040,6 +4064,9 @@ fn manager() -> Option<&'static HwRtManager> {
             .ok();
         if made.is_some() {
             note_switches();
+            // The one gate for both halves: the translator lifts loops to
+            // `RayQuery` only from here on (`leonida_shader::emit::hw_rt`).
+            leonida_shader::emit::set_host_inline_rt(true);
         }
         made
     })
@@ -4183,6 +4210,20 @@ pub fn prebuild_info(
     out.update_scratch_data_size = 256;
 }
 
+/// Whether DXR takes `stride` for an AABB geometry: 0 (packed 24-byte boxes),
+/// or a multiple of 8 that holds a box.
+fn aabb_stride_ok(stride: u64) -> bool {
+    stride == 0 || (stride >= 24 && stride.is_multiple_of(8))
+}
+
+/// A `D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE` this path does: clone
+/// (0) and compact (1), both of which it does by sharing the source's
+/// structure. Visualization decode (2), serialize (3) and deserialize (4) are
+/// not done (`copy_as` says so once and leaves the destination as it was).
+fn copy_mode_done(mode: u32) -> bool {
+    matches!(mode, 0 | 1)
+}
+
 /// The bytes a structure of `size` (the host's prebuild answer) needs, and
 /// the bytes its buffer is made with: both at least 256 and a multiple of 256
 /// (D3D12's alignment of structures); a TLAS's buffer a power of two of 4 KiB
@@ -4238,6 +4279,15 @@ pub fn build_batched2(list: This, num_descs: u32, descs: *const XboxBatchedBuild
         // SAFETY: title passed `num_descs` descriptors.
         let d = unsafe { descs.add(i).read_unaligned() };
         let is_tlas = d.desc.inputs.kind == 0;
+        if is_tlas && d.desc.inputs.descs_layout != 0 {
+            // ARRAY_OF_POINTERS: the remap reads 64-byte instances in a row;
+            // pointers read as instances would be garbage transforms.
+            static SAID: std::sync::Once = std::sync::Once::new();
+            SAID.call_once(|| {
+                tracing::warn!("hardware RT: a TLAS of instances by pointer (ARRAY_OF_POINTERS) is not built")
+            });
+            continue;
+        }
         // SAFETY: valid geometry array when BLAS.
         let geometries = unsafe { read_geometries(&d.desc.inputs) };
         let mut postbuild = Vec::new();
@@ -4324,6 +4374,11 @@ pub fn rehydrate_batched2(
 /// `XboxBvhBuilder::CopyRaytracingAccelerationStructure`.
 pub fn copy_as(list: This, dest_va: u64, src_va: u64, mode: u32) {
     if list.is_null() || dest_va == 0 || src_va == 0 {
+        return;
+    }
+    if !copy_mode_done(mode) {
+        static SAID: std::sync::Once = std::sync::Once::new();
+        SAID.call_once(|| tracing::warn!(mode, "hardware RT: a structure copy of a mode not done (only clone and compact)"));
         return;
     }
     crate::list::record_hwrt(
@@ -4448,6 +4503,17 @@ pub(crate) fn title_memory_freed(at: usize, len: usize) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn aabb_strides_and_copy_modes_are_dxrs() {
+        use super::{aabb_stride_ok, copy_mode_done};
+        assert!(aabb_stride_ok(0), "packed boxes");
+        assert!(aabb_stride_ok(24) && aabb_stride_ok(32) && aabb_stride_ok(64));
+        assert!(!aabb_stride_ok(8) && !aabb_stride_ok(16), "smaller than a box");
+        assert!(!aabb_stride_ok(28) && !aabb_stride_ok(36), "not a multiple of 8");
+        assert!(copy_mode_done(0) && copy_mode_done(1), "clone, compact");
+        assert!(!copy_mode_done(2) && !copy_mode_done(3) && !copy_mode_done(4), "decode, serialize, deserialize");
+    }
+
     #[test]
     fn a_structures_buffer_holds_its_prebuild_size_on_256_byte_steps() {
         use super::{AsKind, as_sizes};
