@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T23:25:02Z",
+  "generated_at": "2026-12-01T23:28:04Z",
   "counts": {
     "total_open_scanned": 936,
-    "gate_passing_candidates": 501,
-    "needing_tests": 170,
+    "gate_passing_candidates": 502,
+    "needing_tests": 171,
     "ready_to_merge": 51,
-    "llm_cached": 170,
+    "llm_cached": 171,
     "llm_calls_this_run": 1
   },
   "items": [
@@ -2878,6 +2878,39 @@
         "In the visible diff, emulate_console_only reads `code[..2]` and `code[i]` but no binding for `code` appears in the hunk; the removed line th",
         "The diff is truncated, so the full test set and the remaining changes to rewrite_code and remember_rewritten_wait cannot be fully checked.",
         "The NOP fallback scans for the first 0F AE byte pair in the instruction, which could match inside prefix or operand bytes if the scan logic "
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3584,
+      "title": "Recompiler: float16 params reach the PS as the floats of their halves",
+      "url": "https://github.com/xcl-dev/xcl/pull/3584",
+      "author": "CharlyRien",
+      "base": "main",
+      "head_sha": "7de960d31e2c0b101db6d675d124c5c385e19196",
+      "updated_at": "2026-12-01T23:17:54Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify float16 PS inputs interpolate per half for both flag-1 (one half per dword) and flag-3 (packed) params across direct and HLSL VS/PS pairings, with DXC present. Confirm unset halves read 0.",
+      "red_flags": [
+        "Ports GPL-3.0-or-later code from a fork; confirm license compatibility and attribution before merge.",
+        "Stacked PR with three conflict resolutions against main; the diff is truncated, so the full change cannot be fully reviewed here.",
+        "Commit 44b3dcd0 description is cut off mid-sentence, leaving the zero-read behavior for undeclared halves underspecified."
       ],
       "triaged_by": "claude-haiku-5-5"
     },

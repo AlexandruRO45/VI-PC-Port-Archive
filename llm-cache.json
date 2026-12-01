@@ -1919,6 +1919,20 @@
       "test_tier": 2,
       "testing_hint": "Run the half/small_float/census unit tests, then a dump with XCL_DUMP_TARGETS set. Check that float targets log the NaN/infinity/range/mean line and non-float targets log nothing extra."
     },
+    "3584:7de960d31e2c0b101db6d675d124c5c385e19196": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Ports GPL-3.0-or-later code from a fork; confirm license compatibility and attribution before merge.",
+        "Stacked PR with three conflict resolutions against main; the diff is truncated, so the full change cannot be fully reviewed here.",
+        "Commit 44b3dcd0 description is cut off mid-sentence, leaving the zero-read behavior for undeclared halves underspecified."
+      ],
+      "test_tier": 3,
+      "testing_hint": "Verify float16 PS inputs interpolate per half for both flag-1 (one half per dword) and flag-3 (packed) params across direct and HLSL VS/PS pairings, with DXC present. Confirm unset halves read 0."
+    },
     "3588:81ad460d7f5eb2f9d662c7a056fd8cfb5da4ab28": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
