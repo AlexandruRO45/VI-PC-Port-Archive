@@ -2441,6 +2441,8 @@ const SCRATCH_FIRST: u64 = 256 << 10;
 const SPARE_MOST: u64 = 128 << 20;
 /// The same with [`keep_freed`].
 const SPARE_KEPT: u64 = 1 << 30;
+/// The same on a PC of 32 GB or less of memory ([`scratch_keep`]).
+const SPARE_LIMITED: u64 = 512 << 20;
 
 /// Whether lists share their scratch chunks: a list takes a chunk when it
 /// first needs one, a small one first, and gives all of them back when it
@@ -2500,6 +2502,44 @@ fn scratch_wb() -> bool {
     *ON.get_or_init(|| std::env::var_os("VICTORY_SCRATCH_WB").is_none_or(|v| v != "0"))
 }
 
+/// The most bytes of scratch chunks kept for the next lists (`VICTORY_SCRATCH_KEEP_MB=<MiB>`; not given: 1 GiB,
+/// [`SPARE_LIMITED`] on a PC of 32 GB or less of memory, [`crate::residency::limited_host_ram`]; `ab:<a>:<b>`: a and
+/// b by turns every 20 seconds, said in the log, on: b).
+///
+/// On such a PC the lists in the air held more than the 128 MiB kept before: what came back past that was let go,
+/// and made again for the next lists, ~3 chunks a frame, each a kernel allocation that waits for the card
+/// (writeback upload memory made resident), ~4 % of the list threads' busy time. Kept up to 512 MiB (`ab`, 40
+/// neighbouring 20 s windows; RTX 4070, Ryzen 5 5600X, 32 GB, Series X 1440p DLSS Quality, 2026-11-30): 3.2 -> 0.1
+/// chunks made a frame (36 of 36), the list threads' translating 2.9 ms a frame less in all (32 of 44), frame
+/// median 0.4 ms less (25 of 40). Spare chunks are still let go when the PC's memory runs short
+/// ([`trim_spare_chunks`]).
+fn scratch_keep() -> Option<u64> {
+    static MODE: OnceLock<Option<(u64, u64, bool)>> = OnceLock::new();
+    let (a, b, turns) = (*MODE.get_or_init(|| {
+        let v = std::env::var("VICTORY_SCRATCH_KEEP_MB").ok()?;
+        let mb = |x: &str| x.trim().parse::<u64>().ok().map(|m| m << 20);
+        if let Some(rest) = v.trim().strip_prefix("ab:") {
+            let mut it = rest.split(':');
+            let (a, b) = (it.next().and_then(mb)?, it.next().and_then(mb)?);
+            tracing::info!(a, b, "bytes of scratch chunks kept by turns (VICTORY_SCRATCH_KEEP_MB)");
+            Some((a, b, true))
+        } else {
+            let k = mb(&v)?;
+            Some((k, k, false))
+        }
+    }))?;
+    if !turns {
+        return Some(a);
+    }
+    static STATE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(2);
+    let unix_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+    let on = (unix_ms / 20_000).is_multiple_of(2);
+    if STATE.swap(u8::from(on), Ordering::Relaxed) != u8::from(on) {
+        tracing::info!("scratch-keep switch {unix_ms} {}", if on { "on" } else { "off" });
+    }
+    Some(if on { b } else { a })
+}
+
 /// A scratch chunk of `size` bytes: one kept ([`SPARE`]) or a new one.
 fn take_chunk(host: &Host, size: u64) -> Option<Chunk> {
     if scratch_pool()
@@ -2539,11 +2579,13 @@ fn give_chunks(chunks: Vec<(Chunk, u64)>) {
         let mut spare = SPARE.lock().unwrap_or_else(|e| e.into_inner());
         for (chunk, size) in chunks {
             let back = if scratch_pool() {
-                let limit = if keep_freed() && !crate::residency::limited_host_ram() {
-                    SPARE_KEPT
-                } else {
+                let limit = scratch_keep().unwrap_or(if !keep_freed() {
                     SPARE_MOST
-                };
+                } else if crate::residency::limited_host_ram() {
+                    SPARE_LIMITED
+                } else {
+                    SPARE_KEPT
+                });
                 spare.give(chunk, size, limit)
             } else {
                 Some(chunk)
