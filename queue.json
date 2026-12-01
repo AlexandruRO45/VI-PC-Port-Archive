@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T01:04:40Z",
+  "generated_at": "2026-12-01T01:07:43Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 539,
@@ -1051,7 +1051,7 @@
       "author": "gefydev",
       "base": "main",
       "head_sha": "4070c4efb91cb985ca83419ad1a19bb6792ca708",
-      "updated_at": "2026-12-01T01:03:00Z",
+      "updated_at": "2026-12-01T01:05:18Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
