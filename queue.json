@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T03:18:00Z",
+  "generated_at": "2026-12-01T03:23:34Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 537,
     "needing_tests": 207,
     "ready_to_merge": 35,
     "llm_cached": 207,
-    "llm_calls_this_run": 0
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -846,40 +846,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 3543,
-      "title": "Recompiler: folded wave64 instruction driver and kernel entry (tests only)",
-      "url": "https://github.com/xcl-dev/xcl/pull/3543",
-      "author": "throny",
-      "base": "main",
-      "head_sha": "6597afd4e076419018f4b29d5756c1d64eae00f6",
-      "updated_at": "2026-12-01T03:16:11Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:docs-ci",
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "Foniass"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the new fold_tests against the split-form translator and split HLSL reference for the copied wave64 kernels, and confirm the runtime path is unchanged since translate_folded is cfg(test).",
-      "red_flags": [
-        "Title says 'tests only', but the diff adds non-test code in lower_fold.rs, kernel.rs, lower.rs and lanes.rs.",
-        "THIRD_PARTY.md attributes lane primitives to a GPL-3.0-or-later project's fold.rs at a pinned commit while stating the code was written anew",
-        "Diff is truncated, so the full lower_fold.rs refusal paths and the 2N+16 register-limit check could not be fully reviewed."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 3535,
       "title": "Recompiler: use wave32 register width in direct PS mask analysis",
       "url": "https://github.com/xcl-dev/xcl/pull/3535",
@@ -941,6 +907,39 @@
         "The copy branch in present_now is an empty no-op for conversion formats and relies on the earlier can_draw check; a future reordering would ",
         "Uses Option::is_none_or, which needs a recent Rust toolchain; verify the crate's MSRV.",
         "The diff is truncated mid-test, so the new unit test's remaining assertions and upload path are not reviewable."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3530,
+      "title": "Recompiler: folded wave64 lane primitives (thread hand-out, two-ballot masks, lane reads, v_mbcnt)",
+      "url": "https://github.com/xcl-dev/xcl/pull/3530",
+      "author": "throny",
+      "base": "main",
+      "head_sha": "91bc77189fad61c85d09436efd0706c88b645162",
+      "updated_at": "2026-12-01T03:16:48Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:docs-ci",
+        "area:recompiler"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Foniass"
+      ],
+      "disagrees": false,
+      "testing_hint": "Confirm the existing recompiler outputs are unchanged with fold unset and bank 0. Unit-test folded_numthreads and the thread mapping for full and partial 64-thread waves, including 2-D groups.",
+      "red_flags": [
+        "Diff is truncated mid-function: mbcnt_folded and the rest of read_lane_folded are not visible for review",
+        "Lane recipes are said to follow GPL-3.0-or-later VIctory-NVIDIA code; confirm the 'written anew' provenance claim and the THIRD_PARTY entry ",
+        "No test coverage is described for the folded primitives, which are unreachable until a later step selects the form"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -6623,16 +6622,6 @@
       ]
     },
     {
-      "number": 3281,
-      "title": "D3D12.X: XCL_PAIR_PAGES=1 caps a texture in a live one's memory to its pages",
-      "url": "https://github.com/xcl-dev/xcl/pull/3281",
-      "head_sha": "ddd5c6ca38d13495dfbe80d49f9f410edd35ad69",
-      "checked_by": [
-        "BBareth",
-        "saintwolf"
-      ]
-    },
-    {
       "number": 3505,
       "title": "D3D12.X: pipelines not built yet share the copies of equal shaders",
       "url": "https://github.com/xcl-dev/xcl/pull/3505",
@@ -6640,6 +6629,16 @@
       "checked_by": [
         "saintwolf",
         "tiagonleal"
+      ]
+    },
+    {
+      "number": 3543,
+      "title": "Recompiler: folded wave64 instruction driver and kernel entry (tests only)",
+      "url": "https://github.com/xcl-dev/xcl/pull/3543",
+      "head_sha": "6597afd4e076419018f4b29d5756c1d64eae00f6",
+      "checked_by": [
+        "Foniass",
+        "brainhay5"
       ]
     }
   ]
