@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T03:11:24Z",
+  "generated_at": "2026-12-01T03:14:15Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 538,
-    "needing_tests": 209,
+    "gate_passing_candidates": 537,
+    "needing_tests": 208,
     "ready_to_merge": 34,
     "llm_cached": 208,
-    "llm_calls_this_run": 1
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -852,7 +852,7 @@
       "author": "throny",
       "base": "main",
       "head_sha": "6597afd4e076419018f4b29d5756c1d64eae00f6",
-      "updated_at": "2026-12-01T02:57:20Z",
+      "updated_at": "2026-12-01T03:09:58Z",
       "goal": false,
       "gpu_targets": [
         "nvidia"
@@ -941,6 +941,37 @@
         "The copy branch in present_now is an empty no-op for conversion formats and relies on the earlier can_draw check; a future reordering would ",
         "Uses Option::is_none_or, which needs a recent Rust toolchain; verify the crate's MSRV.",
         "The diff is truncated mid-test, so the new unit test's remaining assertions and upload path are not reviewable."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3529,
+      "title": "Recompiler: half context and second VGPR bank for folded wave64 (no behaviour change)",
+      "url": "https://github.com/xcl-dev/xcl/pull/3529",
+      "author": "throny",
+      "base": "main",
+      "head_sha": "cc606cc1254765ec08fc2a89a09ac7e7bea42cd2",
+      "updated_at": "2026-12-01T03:12:30Z",
+      "goal": false,
+      "gpu_targets": [
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Foniass"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the half_tests suite and confirm wave32 and wave64 containers stay byte-identical with set_half(0). Check that VAR_VGPR_HI (512..768) doesn't collide with lower_mem::VAR_TMP or other variable ranges.",
+      "red_flags": [
+        "Diff is truncated; the half_0 test body and remaining hunks could not be fully reviewed.",
+        "VAR_VGPR_HI range (512..768) is asserted to be free below VAR_TMP; the collision check is not visible in the diff."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -1705,35 +1736,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 3529,
-      "title": "Recompiler: half context and second VGPR bank for folded wave64 (no behaviour change)",
-      "url": "https://github.com/xcl-dev/xcl/pull/3529",
-      "author": "throny",
-      "base": "main",
-      "head_sha": "cc606cc1254765ec08fc2a89a09ac7e7bea42cd2",
-      "updated_at": "2026-11-30T17:03:48Z",
-      "goal": false,
-      "gpu_targets": [
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:recompiler"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the half_tests suite and confirm wave32 and wave64 containers stay byte-identical with set_half(0). Check that VAR_VGPR_HI (512..768) doesn't collide with lower_mem::VAR_TMP or other variable ranges.",
-      "red_flags": [
-        "Diff is truncated; the half_0 test body and remaining hunks could not be fully reviewed.",
-        "VAR_VGPR_HI range (512..768) is asserted to be free below VAR_TMP; the collision check is not visible in the diff."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 3522,
       "title": "D3D12.X: a ray-tracing build's scratch gets window tiles of its own",
       "url": "https://github.com/xcl-dev/xcl/pull/3522",
@@ -1763,41 +1765,6 @@
         "Prebuild query is called with a null XDXR stream desc, which may give wrong sizes for builds that use stream descriptors.",
         "SIZES is a global HashMap that is never pruned; a copy may use a stale size after the destination address is reused.",
         "Scratch and destination ranges are given video memory on every build, which may raise VRAM use; the diff is truncated, so the test coverage "
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3517,
-      "title": "Memory: the 16-window layout keeps 4 runtime sparse windows",
-      "url": "https://github.com/xcl-dev/xcl/pull/3517",
-      "author": "CharlyRien",
-      "base": "main",
-      "head_sha": "0b4283d147b7bd5f93a9cc3d83433cdcdef9762f",
-      "updated_at": "2026-12-01T00:15:05Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:docs-ci",
-        "area:memory",
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "With XCL_UMA_WINDOWS=16, confirm windows 0..3 are sparse and the coherent window is 4. Check XCL_SPARSE_WINDOWS=3 and =8 apply, and that 4- and 8-window layouts still use 3.",
-      "red_flags": [
-        "Diff is truncated mid-sentence in the runtime_sparse_windows description, so the full change cannot be verified",
-        "New test returns via skip_test when the coherent window is not 3, which can hide a regression as a skip",
-        "Comment says 3.5 GB reservation while the summary cites 3.39 GB; XCL_SPARSE_WINDOWS=8 on small layouts may leave no room for coherent or vie"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
