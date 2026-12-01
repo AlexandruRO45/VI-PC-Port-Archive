@@ -1155,17 +1155,6 @@
       "test_tier": 3,
       "testing_hint": "With XCL_RT_LEAVE_OUT set to a 6+ byte fragment, confirm matching compute programs get the dummy and dispatches are skipped. Short fragments should be ignored, and the root-node warning should fire once."
     },
-    "3027:dd6ea9199a0568ea9e5be9afeb7495e272183fda": {
-      "gpu_targets": [],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Diff is truncated mid-statement inside fault_dump::log (the lock and recursion guard are cut off), so the final logging path cannot be revie",
-        "Memory reads via ReadProcessMemory run inside the unhandled exception filter on possibly corrupted state; the reentrancy guard that handles ",
-        "The 'fault under upper half' candidate rule and 256-byte window are only covered by pure-function unit tests; no end-to-end test of the filt"
-      ],
-      "test_tier": 1,
-      "testing_hint": "With XCL_FAULT_DUMP=1, force an unhandled access fault and confirm 'fault dump:' lines follow the page lines, with the '<==' marker on the pointer's line. Confirm nothing is logged when the variable is unset and that onl"
-    },
     "3038:5b45711dde12f3877d669bea5200a24c0c2b800e": {
       "gpu_targets": [
         "nvidia",
@@ -1644,17 +1633,6 @@
       ],
       "test_tier": 0,
       "testing_hint": "Confirm the page renders and that every cited issue, commit, and tool name (e2_window_compile_time, XCL_TRACE_PSO_TIME, XCL_BIG_PSO_KB) matches its source. Spot-check a few table values against the linked comments."
-    },
-    "3472:be8bce2d03a0d5ec485ed28ac236601f0d25f7fa": {
-      "gpu_targets": [],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "drop_synthetic_for_test removes backings without releasing them, which could hide real leaks rather than fix the cleanup path",
-        "bind.rs change adds a helper call outside the scope described in the summary",
-        "PR description is truncated mid-sentence at the alloc_pool.rs item"
-      ],
-      "test_tier": 0,
-      "testing_hint": "Run the xcl lib tests for list_x, alloc_pool, and bind, including the recording-memory and reset tests, and confirm no misaligned-pointer abort (0xc0000409) occurs when a later test reuses the stack address."
     },
     "3473:4afd8a55bd63e82cee8ac1d33a1941d78d50e456": {
       "gpu_targets": [
