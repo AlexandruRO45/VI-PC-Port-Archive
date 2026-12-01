@@ -1,5 +1,7 @@
 param(
     [switch]$FourK,
+    [switch]$Hud,
+    [switch]$PerfLog,
     [string]$Exe = (Join-Path $PSScriptRoot '..\..\Game\game_scarlett_master.exe')
 )
 
@@ -21,12 +23,15 @@ if (Test-Path -LiteralPath $gdk) {
     }
 }
 
+if ($Hud) { $gdk_more.VICTORY_PANEL = '1' }
+if ($PerfLog) {
+    $gdk_more.VICTORY_PANEL_LOG = '1'
+    $gdk_more.VICTORY_LOG = 'warn,victory_gpu::perf=info'
+}
+
 if ($FourK) {
     $more = @{
         VICTORY_PORT_CONSTANTS = '0'
-        VICTORY_PANEL = '1'
-        VICTORY_PANEL_LOG = '1'
-        VICTORY_LOG = 'warn,victory_gpu::perf=info'
     }
     foreach ($k in $gdk_more.Keys) { $more[$k] = $gdk_more[$k] }
     & $play -Build diag -Log -Exe $Exe -More $more
@@ -37,9 +42,6 @@ $settings = @{
     VICTORY_OUTPUT = '1920x1080'
     VICTORY_D3D12_ADAPTER = 'Radeon RX 9070'
     VICTORY_FRAME_INTERVAL_MS = '16.667'
-    VICTORY_PANEL = '1'
-    VICTORY_PANEL_LOG = '1'
-    VICTORY_LOG = 'warn,victory_gpu::perf=info'
     VICTORY_UPLOAD_AHEAD = '0'
     VICTORY_TEXTURE_ONCE = '0'
     VICTORY_PORT_DESCRIPTORS = '1'
