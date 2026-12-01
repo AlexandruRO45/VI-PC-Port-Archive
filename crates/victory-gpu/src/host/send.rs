@@ -105,12 +105,24 @@ fn pass(host: &Host) -> Option<&'static Pass> {
     .as_ref()
 }
 
+/// Maximum submission send size routed through the opt-in parallel ReBAR fast ring.
+const REBAR_FAST_MAX_BYTES: u64 = 16 << 20;
+
+/// Whether hot submissions up to [`REBAR_FAST_MAX_BYTES`] use mapped card
+/// memory written in parallel with AVX2 non-temporal streaming stores
+/// (`VICTORY_SEND_REBAR_FAST=1`, opt-in experimental; on in `max-fps`).
+fn rebar_fast() -> bool {
+    crate::perf::tuning().send_rebar_fast
+}
+
 /// Memory a submission's sends come from, mapped.
 pub(super) struct Memory {
     buffer: ID3D12Resource,
     data: usize,
     gpu: u64,
     size: u64,
+    on_bar: bool,
+    returned_at: Option<std::time::Instant>,
 }
 
 // SAFETY: a D3D12 object (free-threaded) and its mapping, with one owner.
@@ -146,23 +158,37 @@ fn writeback() -> bool {
 }
 
 fn memory(host: &Host, size: u64) -> Option<Memory> {
+    let want_bar = on_card() || (rebar_fast() && size <= REBAR_FAST_MAX_BYTES);
     {
         let mut spare = SPARE.lock().unwrap_or_else(|e| e.into_inner());
-        let fit = spare.iter().enumerate().filter(|(_, m)| m.size >= size).min_by_key(|(_, m)| m.size).map(|(i, _)| i);
+        let fit = spare
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| m.size >= size && m.on_bar == want_bar)
+            .min_by_key(|(_, m)| m.size)
+            .map(|(i, _)| i);
         if let Some(i) = fit {
-            return Some(spare.swap_remove(i));
+            let mut m = spare.swap_remove(i);
+            m.returned_at = None;
+            return Some(m);
         }
     }
     // By doubles, so that the next of about this size finds it: what
     // submissions send differs from frame to frame.
     let size = size.max(8 << 20).next_power_of_two();
-    let mapped = if on_card() { host.mapped_card_buffer(size, false) } else { None };
-    let (buffer, data) = match mapped {
-        Some(made) => made,
-        None if writeback() => host.writeback_upload_buffer(size).or_else(|| host.upload_buffer(size))?,
-        None => host.upload_buffer(size)?,
+    let mapped = if want_bar { host.mapped_card_buffer(size, false) } else { None };
+    let (buffer, data, on_bar) = match mapped {
+        Some((b, d)) => (b, d, true),
+        None if writeback() => {
+            let (b, d) = host.writeback_upload_buffer(size).or_else(|| host.upload_buffer(size))?;
+            (b, d, false)
+        }
+        None => {
+            let (b, d) = host.upload_buffer(size)?;
+            (b, d, false)
+        }
     };
-    name(&buffer, || "bytes a submission sends up".into());
+    name(&buffer, || if on_bar { "bytes a submission sends up (ReBAR)" } else { "bytes a submission sends up" }.into());
     // SAFETY: a live upload/card buffer.
     let gpu = unsafe { buffer.GetGPUVirtualAddress() };
     Some(Memory {
@@ -170,13 +196,31 @@ fn memory(host: &Host, size: u64) -> Option<Memory> {
         data: data as usize,
         gpu,
         size,
+        on_bar,
+        returned_at: None,
     })
 }
 
 /// The submission has run.
-pub(super) fn give_back(memory: Memory) {
+pub(super) fn give_back(mut memory: Memory) {
+    let now = std::time::Instant::now();
+    memory.returned_at = Some(now);
+    let trim_s = crate::perf::tuning().allocator_trim_s;
     let mut spare = SPARE.lock().unwrap_or_else(|e| e.into_inner());
     spare.push(memory);
+    if trim_s > 0 && spare.len() > 2 {
+        let max_age = std::time::Duration::from_secs(trim_s);
+        let mut kept_warm = 0usize;
+        spare.retain(|m| {
+            let expired = m.returned_at.is_some_and(|t| now.saturating_duration_since(t) >= max_age);
+            if !expired || kept_warm < 2 {
+                kept_warm += 1;
+                true
+            } else {
+                false
+            }
+        });
+    }
     spare.sort_by_key(|m| std::cmp::Reverse(m.size));
     while spare.iter().map(|m| m.size).sum::<u64>() > kept() {
         spare.remove(0);
@@ -384,8 +428,8 @@ pub(super) fn take(host: &Host, dirty: &[(std::sync::Arc<Shadow>, Vec<(usize, us
             }
         }
     };
-    let stream = writeback() && !on_card();
-    let parallelize_copies = !moves.is_empty() && (!work.is_empty() || total_run_bytes >= PARALLEL_COPY_MIN_BYTES);
+    let stream = (writeback() && !memory.on_bar) || (memory.on_bar && rebar_fast());
+    let parallelize_copies = !moves.is_empty() && (!work.is_empty() || total_run_bytes >= PARALLEL_COPY_MIN_BYTES || memory.on_bar);
     if parallelize_copies {
         let (copy_pieces, copy_tasks) = pack_copy_tasks(&moves);
         let n_scatter = work.len();

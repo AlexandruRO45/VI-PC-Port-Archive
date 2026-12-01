@@ -487,6 +487,27 @@ namespace Foxhound
                     new string[] { "title", "40", "60" },
                     new string[] { "30 fps (the title's own)", "40 fps (experimental)", "60 fps (up to 60; uneven in busy scenes)" },
                     "The rate the title is told to run at (its own setting is 30; its frame time, its limiter and its simulation step follow, so the game is not faster, only smoother). The layer needs about 26 ms a frame in gameplay on the tested PC, so 40 is near what it reaches and 60 is not reached yet; frames then come as fast as they are made. Frame Generation doubles what is shown. Experimental: with 60 fps and DLSS two runs stopped where the world first loads (\"Failed to allocate upload buffer\", issue #9); at 30 fps one PC did too, with its memory for programs (RAM and page file) nearly used up."),
+                new Opt("perf_profile", "Performance profile", false, "auto",
+                    new string[] { "auto", "balanced", "low-vram", "high-vram", "amd-rdna", "nvidia-rtx", "max-fps", "safe" },
+                    new string[] {
+                        "Auto (detect GPU, VRAM & CPU)",
+                        "Balanced (proven defaults)",
+                        "Low VRAM (6-12 GB cards, 32 MiB pools)",
+                        "High VRAM (16-24+ GB cards)",
+                        "AMD RDNA (RDNA2/RDNA3 wave64)",
+                        "NVIDIA RTX (wave32, wide shader loads)",
+                        "Max FPS (includes experimental switches)",
+                        "Safe (conservative baseline)"
+                    },
+                    "Universal hardware-adaptive tuning preset (VICTORY_PERF_PROFILE). Auto inspects your GPU vendor, VRAM budget, RAM, and hybrid P/E-core CPU topology to configure segregated VRAM texture pools, fullest-block packing, sharded guard locks, lock-free write-watch journals, fast BCPack decompression, and E-core worker isolation. Max FPS also turns on experimental speedups."),
+                new Opt("experimental", "Experimental speedups", false, "off",
+                    new string[] { "off", "low-risk", "all" },
+                    new string[] {
+                        "Off (proven defaults only)",
+                        "Hot rings + placed reads (lower CPU stalls)",
+                        "All (async queue, ReBAR fast ring, placed reads, hot rings)"
+                    },
+                    "Opt-in experimental optimizations gated off by default for stability. Hot rings + placed reads eliminate repeated guard page faults and placed-copy waits. All additionally enables the async compute queue infrastructure, parallel ReBAR fast uploads, and submit pipelining. Individual overrides in Extra switches always take precedence."),
                 new Opt("profile", "Profile", false, "1",
                     new string[] { "1", "2", "3", "4" },
                     new string[] { "Profile 1 (the saves so far)", "Profile 2", "Profile 3", "Profile 4" },
@@ -540,6 +561,7 @@ namespace Foxhound
             "VICTORY_FRAME_INTERVAL_MS", "VICTORY_RECORD", "VICTORY_LOG", "VICTORY_GAME_DIR", "VICTORY_LEVELS_ON_DEMAND", "VICTORY_RIPE_BLOCKS",
             "VICTORY_AMBIENT", "VICTORY_AMBIENT_AIR", "VICTORY_AMBIENT_SPECULAR", "VICTORY_BVH_BUILDER", "VICTORY_DISPLAY", "VICTORY_LAUNCHER_KEYS", "VICTORY_CONTROLS_FILE",
             "VICTORY_PLACED_ORDER", "VICTORY_FRAMEGEN_FRAMES", "VICTORY_DATA_DIR", "VICTORY_GAMERTAG", "VICTORY_TEARING", "VICTORY_FSR_FRAMEGEN", "VICTORY_LEAVE_OUT", "VICTORY_HELPER_PRIORITY", "VICTORY_FG_RECT", "VICTORY_FG_BARS_CLEAR", "VICTORY_BCPACK_SAMPLES",
+            "VICTORY_PERF_PROFILE", "VICTORY_POOL_PACK", "VICTORY_POOL_SEGREGATED", "VICTORY_TEXTURE_BLOCK_MB", "VICTORY_VRAM_HEADROOM_MB", "VICTORY_ALLOCATOR_TRIM_S", "VICTORY_HOT_RING_PROMOTE", "VICTORY_WATCH_COALESCE_KB", "VICTORY_WIDE_SPIN_US", "VICTORY_GUARD_SHARDS", "VICTORY_SUBMIT_PIPELINE", "VICTORY_BCPACK_FAST", "VICTORY_DSTORAGE_PIN_ECORES", "VICTORY_DSTORAGE_YIELD_MS", "VICTORY_ASYNC_QUEUE", "VICTORY_PLACED_READS", "VICTORY_SEND_REBAR_FAST", "VICTORY_SCATTER_MEGA",
         };
 
         public static bool SeriesS(Store s) { return s.Get("resolution", "1440") == "1080"; }
@@ -635,6 +657,21 @@ namespace Foxhound
             {
                 env["VICTORY_DATA_DIR"] = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "victory", "data-profile" + profile);
                 env["VICTORY_GAMERTAG"] = "Player " + profile;
+            }
+            env["VICTORY_PERF_PROFILE"] = s.Get("perf_profile", "auto");
+            string experimental = s.Get("experimental", "off");
+            if (experimental == "low-risk")
+            {
+                env["VICTORY_HOT_RING_PROMOTE"] = "1";
+                env["VICTORY_PLACED_READS"] = "1";
+            }
+            else if (experimental == "all")
+            {
+                env["VICTORY_HOT_RING_PROMOTE"] = "1";
+                env["VICTORY_PLACED_READS"] = "1";
+                env["VICTORY_ASYNC_QUEUE"] = "1";
+                env["VICTORY_SEND_REBAR_FAST"] = "1";
+                env["VICTORY_SUBMIT_PIPELINE"] = "1";
             }
             env["VICTORY_LOG"] = s.Get("log", "full") == "warn" ? "warn" : "info";
             if (Diag(s)) env["VICTORY_RECORD"] = CaptureDir;

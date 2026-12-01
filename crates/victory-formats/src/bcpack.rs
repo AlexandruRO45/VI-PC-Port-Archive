@@ -14,8 +14,9 @@
 //! models are Microsoft's, from its MIT-licensed rANS reference decoder
 //! (silicon-rans; see `THIRD_PARTY_NOTICES.md`).
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::fmt;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 /// Block references decoded since the last [`take_references`]: none, to one
@@ -23,9 +24,22 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 /// the dictionaries matter to a title's textures.
 static REFERENCES: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
 
+/// Max retained thread-local scratch buffer capacity (16 MiB).
+const MAX_SCRATCH_CAP: usize = 16 << 20;
+
+/// Whether the specialized const-generic direct-slice rANS decoder is enabled
+/// (`VICTORY_BCPACK_FAST=0` falls back to the reference closure-based decoder).
+fn fast_lanes_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_BCPACK_FAST").is_none_or(|v| v != "0"))
+}
+
 thread_local! {
     /// This thread's counts in the decode running on it.
     static COUNTED: Cell<[u64; 3]> = const { Cell::new([0; 3]) };
+    /// Reusable per-worker scratch buffer for decoded lane records, avoiding
+    /// multi-MB heap allocations on every DirectStorage BCPack request.
+    static SCRATCH_RECORDS: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
 }
 
 /// The references counted since the last call: `[none, history, dictionary]`.
@@ -293,28 +307,65 @@ pub fn decode(bc: u8, src: &[u8], dst: &mut [u8], tables: &Tables) -> Result<(),
     result
 }
 
+fn bc_layout(bc: u8) -> Result<(usize, &'static [u8], usize), Error> {
+    match bc {
+        1 => Ok((8, &[7, 7, 4, 5, 4, 4, 5, 4, 7, 7, 7, 7], 1)),
+        3 => Ok((16, &[3, 3, 7, 5, 5, 5, 5, 4, 5, 4, 7, 7], 2)),
+        4 => Ok((8, &[7, 7, 7, 7, 5, 5, 5, 5, 5, 5, 5, 5], 1)),
+        5 => Ok((16, &[3, 3, 7, 7, 5, 5, 5, 5, 5, 5, 5, 5], 2)),
+        6 => Ok((16, &[3, 3, 7, 7, 7, 4, 4, 4, 5, 5, 5, 7, 7, 7, 7, 4], 2)),
+        7 => Ok((16, &[3, 3, 7, 7, 7, 7, 7, 6, 6, 4, 5, 7, 7, 7, 7, 4], 2)),
+        _ => Err(Error("unsupported BC format")),
+    }
+}
+
 fn decode_counted(bc: u8, src: &[u8], dst: &mut [u8], tables: &Tables) -> Result<(), Error> {
-    let block = match bc {
-        1 | 4 => 8,
-        3 | 5 | 6 | 7 => 16,
-        _ => return Err(Error("unsupported BC format")),
-    };
+    let (block, widths, per) = bc_layout(bc)?;
     if dst.is_empty() || !dst.len().is_multiple_of(block) {
         return Err(Error("destination is not a whole number of blocks"));
     }
     let blocks = dst.len() / block;
-    let (widths, per): (&[u8], usize) = match bc {
-        1 => (&[7, 7, 4, 5, 4, 4, 5, 4, 7, 7, 7, 7], 1),
-        3 => (&[3, 3, 7, 5, 5, 5, 5, 4, 5, 4, 7, 7], 2),
-        4 => (&[7, 7, 7, 7, 5, 5, 5, 5, 5, 5, 5, 5], 1),
-        5 => (&[3, 3, 7, 7, 5, 5, 5, 5, 5, 5, 5, 5], 2),
-        6 => (&[3, 3, 7, 7, 7, 4, 4, 4, 5, 5, 5, 7, 7, 7, 7, 4], 2),
-        _ => (&[3, 3, 7, 7, 7, 7, 7, 6, 6, 4, 5, 7, 7, 7, 7, 4], 2),
-    };
     let stride = widths.len() * per;
-    let mut records = vec![0u8; blocks * stride];
-    let mut next = src.iter().copied();
-    lanes(tables, widths, per, blocks, |_| next.next(), &mut records)?;
+    let needed = blocks * stride;
+    let use_fast = fast_lanes_on();
+    SCRATCH_RECORDS.with(|cell| {
+        if let Ok(mut buf) = cell.try_borrow_mut() {
+            if buf.len() < needed {
+                buf.resize(needed, 0);
+            }
+            let result = decode_into_records(bc, src, dst, tables, block, widths, per, blocks, stride, use_fast, &mut buf[..needed]);
+            if buf.capacity() > MAX_SCRATCH_CAP {
+                buf.truncate(MAX_SCRATCH_CAP);
+                buf.shrink_to(MAX_SCRATCH_CAP);
+            }
+            result
+        } else {
+            let mut buf = vec![0u8; needed];
+            decode_into_records(bc, src, dst, tables, block, widths, per, blocks, stride, use_fast, &mut buf)
+        }
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn decode_into_records(
+    bc: u8,
+    src: &[u8],
+    dst: &mut [u8],
+    tables: &Tables,
+    block: usize,
+    widths: &[u8],
+    per: usize,
+    blocks: usize,
+    stride: usize,
+    use_fast: bool,
+    records: &mut [u8],
+) -> Result<(), Error> {
+    if use_fast {
+        lanes_fast(tables, widths, per, blocks, src, records)?;
+    } else {
+        let mut next = src.iter().copied();
+        lanes(tables, widths, per, blocks, |_| next.next(), records)?;
+    }
     let records = records.chunks_exact(stride);
     let out = dst.chunks_exact_mut(block);
     let t = tables;
@@ -326,6 +377,35 @@ fn decode_counted(bc: u8, src: &[u8], dst: &mut [u8], tables: &Tables) -> Result
         6 => bc6(records, out, &t.bc6),
         _ => bc7(records, out, t),
     }
+}
+
+/// Splits an interleaved BCPack stream into per-lane byte buffers by running
+/// the hardware lane schedule, laying the groundwork for GPU-compute or
+/// multi-lane parallel rANS decompression.
+pub fn split_lanes(bc: u8, src: &[u8], blocks: usize, tables: &Tables) -> Result<Vec<Vec<u8>>, Error> {
+    let (_, widths, per) = bc_layout(bc)?;
+    if blocks == 0 {
+        return Err(Error("destination is not a whole number of blocks"));
+    }
+    let mut per_lane: Vec<Vec<u8>> = (0..widths.len())
+        .map(|_| Vec::with_capacity(src.len() / widths.len() + 64))
+        .collect();
+    let mut records = vec![0u8; blocks * widths.len() * per];
+    let mut cursor = 0usize;
+    lanes(
+        tables,
+        widths,
+        per,
+        blocks,
+        |j| {
+            let b = *src.get(cursor)?;
+            cursor += 1;
+            per_lane[j].push(b);
+            Some(b)
+        },
+        &mut records,
+    )?;
+    Ok(per_lane)
 }
 
 // Lanes.
@@ -499,6 +579,196 @@ fn lanes(
             moved = true;
         }
         // Nothing read and nothing delivered for a few rounds: no lane can go on.
+        idle = if taken > 0 || moved { 0 } else { idle + 1 };
+        if idle > 3 {
+            return Err(Error("the stream ends early or is corrupt"));
+        }
+    }
+    Ok(())
+}
+
+/// Compact lane state for the specialized direct-slice fast decoder (`lanes_fast`).
+#[derive(Clone, Copy)]
+struct FastLane {
+    width: u8,
+    phase: u8,
+    long: bool,
+    reset: bool,
+    model: u8,
+    need: bool,
+    stalled: bool,
+    /// Latched input byte (`-1` = empty).
+    latch: i16,
+    /// Decoded symbol waiting for delivery (`-1` = empty).
+    out: i16,
+    x: u32,
+    left: u32,
+}
+
+impl Default for FastLane {
+    fn default() -> Self {
+        Self {
+            width: 0,
+            phase: 0,
+            long: false,
+            reset: false,
+            model: 0,
+            need: false,
+            stalled: false,
+            latch: -1,
+            out: -1,
+            x: 0,
+            left: 0,
+        }
+    }
+}
+
+impl FastLane {
+    #[inline(always)]
+    fn step(&mut self, t: &Tables) {
+        if self.phase == 3 {
+            let mut x = self.x;
+            if x < LOW && self.latch >= 0 {
+                let b = self.latch as u8;
+                self.latch = -1;
+                self.left = self.left.wrapping_sub(1);
+                x = (x << 8) | u32::from(b);
+            }
+            self.need = self.left != 0 && self.latch < 0;
+            if x > LOW {
+                let m = usize::from(self.model);
+                let freq = &t.freq[m];
+                let start = &t.start[m];
+                let slot = x & 0xffff;
+                let mut b = usize::from(t.bucket[m][(slot >> 8) as usize]);
+                while start[b + 1] <= slot {
+                    b += 1;
+                }
+                let (sym, f, rem) = if b == 0 {
+                    (0u32, freq[0] - 1, slot.wrapping_sub(1))
+                } else {
+                    let offset = slot - start[b];
+                    let q = ((u64::from(offset) * t.recip[m][b]) >> 32) as u32;
+                    ((1u32 << (b - 1)) + q, freq[b], offset - q * freq[b])
+                };
+                self.x = (x >> 16).wrapping_mul(f).wrapping_add(rem);
+                self.out = sym as i16;
+            } else if self.left != 0 {
+                self.x = x;
+            } else {
+                self.phase = 0;
+                self.need = self.latch < 0;
+                if self.reset {
+                    self.x = 0;
+                }
+            }
+            return;
+        }
+        if self.latch < 0 {
+            return;
+        }
+        let b = self.latch as u8;
+        self.latch = -1;
+        self.need = true;
+        match self.phase {
+            0 => {
+                let group = self.width - (b >> 6);
+                self.model = group * 16 + (b & 15);
+                self.reset = b & 0x10 != 0;
+                self.long = b & 0x20 != 0;
+                self.left = 0;
+                self.phase = 1;
+            }
+            1 if self.long => {
+                self.left = u32::from(b);
+                self.phase = 2;
+            }
+            1 => {
+                self.left = u32::from(b) + 1;
+                self.phase = 3;
+            }
+            _ => {
+                self.left = (u32::from(b) << 8 | self.left) + 257;
+                self.phase = 3;
+            }
+        }
+    }
+}
+
+/// Direct-slice, const-generic fast rANS lane decoder. Produces bit-identical
+/// records to [`lanes`] while eliminating per-byte closure overhead and dynamic
+/// lane-count bounds checks for the 12-lane (BC1/3/4/5) and 16-lane (BC6/7) layouts.
+fn lanes_fast(
+    t: &Tables,
+    widths: &[u8],
+    per: usize,
+    blocks: usize,
+    src: &[u8],
+    records: &mut [u8],
+) -> Result<(), Error> {
+    match widths.len() {
+        12 => lanes_fast_n::<12>(t, widths, per, blocks, src, records),
+        16 => lanes_fast_n::<16>(t, widths, per, blocks, src, records),
+        _ => {
+            let mut next = src.iter().copied();
+            lanes(t, widths, per, blocks, |_| next.next(), records)
+        }
+    }
+}
+
+fn lanes_fast_n<const N: usize>(
+    t: &Tables,
+    widths: &[u8],
+    per: usize,
+    blocks: usize,
+    src: &[u8],
+    records: &mut [u8],
+) -> Result<(), Error> {
+    let mut lane_arr = [FastLane::default(); N];
+    for j in 0..N {
+        lane_arr[j].width = widths[j];
+        lane_arr[j].need = true;
+    }
+    let stride = N * per;
+    let full = (1u32 << N) - 1;
+    let total_pos = blocks * per;
+    let src_len = src.len();
+    let mut src_pos = 0usize;
+    let (mut pos, mut done, mut idle) = (0usize, 0u32, 0u32);
+    let mut at = 0usize;
+    while pos < total_pos {
+        let mut taken = 0usize;
+        let mut moved = false;
+        for (j, lane) in lane_arr.iter_mut().enumerate() {
+            let bit = 1u32 << j;
+            let before = taken;
+            if !lane.stalled {
+                lane.step(t);
+            }
+            let waiting = lane.out >= 0 && (done & bit) != 0;
+            if lane.need && !waiting && taken < ROUND_BYTES && src_pos < src_len {
+                lane.latch = i16::from(src[src_pos]);
+                src_pos += 1;
+                taken += 1;
+            }
+            lane.stalled = (lane.need && before >= ROUND_BYTES) || waiting;
+            if !lane.stalled && lane.out >= 0 {
+                records[at + j * per] = lane.out as u8;
+                lane.out = -1;
+                done |= bit;
+                moved = true;
+            }
+        }
+        if done == full {
+            pos += 1;
+            at += if pos.is_multiple_of(per) {
+                stride - per + 1
+            } else {
+                1
+            };
+            done = 0;
+            moved = true;
+        }
         idle = if taken > 0 || moved { 0 } else { idle + 1 };
         if idle > 3 {
             return Err(Error("the stream ends early or is corrupt"));
@@ -1756,5 +2026,44 @@ mod tests {
             let ok = (ix.bits[1] != 0 || ix.ix[1] == [0; 16]) && anchor.contains(&ix.ix[0][0]);
             assert!(ok, "entry {k}: {:?}", ix.ix);
         }
+    }
+
+    #[test]
+    fn fast_lanes_match_reference_lanes_bit_for_bit() {
+        let t = Tables::parse(&tables()).unwrap();
+        let layouts: [(&[u8], usize); 6] = [
+            (&[7, 7, 4, 5, 4, 4, 5, 4, 7, 7, 7, 7], 1),
+            (&[3, 3, 7, 5, 5, 5, 5, 4, 5, 4, 7, 7], 2),
+            (&BC4_LANES, 1),
+            (&[3, 3, 7, 7, 5, 5, 5, 5, 5, 5, 5, 5], 2),
+            (&[3, 3, 7, 7, 7, 4, 4, 4, 5, 5, 5, 7, 7, 7, 7, 4], 2),
+            (&[3, 3, 7, 7, 7, 7, 7, 6, 6, 4, 5, 7, 7, 7, 7, 4], 2),
+        ];
+        for (widths, per) in layouts {
+            for blocks in [1, 7, 64, 300] {
+                let records = random_records(widths, per, blocks, false);
+                let src = stream(&t, widths, per, &records);
+                let expected = records.concat();
+                let mut ref_out = vec![0u8; expected.len()];
+                let mut fast_out = vec![0u8; expected.len()];
+                let mut next = src.iter().copied();
+                lanes(&t, widths, per, blocks, |_| next.next(), &mut ref_out).unwrap();
+                lanes_fast(&t, widths, per, blocks, &src, &mut fast_out).unwrap();
+                assert_eq!(fast_out, ref_out, "{widths:?} x{per}, {blocks} blocks");
+                assert_eq!(fast_out, expected);
+            }
+        }
+    }
+
+    #[test]
+    fn split_lanes_partitions_stream_bytes_across_all_lanes() {
+        let t = Tables::parse(&tables()).unwrap();
+        let records = random_records(&BC4_LANES, 1, 64, false);
+        let src = stream(&t, &BC4_LANES, 1, &records);
+        let lanes_bytes = split_lanes(4, &src, 64, &t).unwrap();
+        assert_eq!(lanes_bytes.len(), 12);
+        assert!(lanes_bytes.iter().all(|b| !b.is_empty()));
+        let total: usize = lanes_bytes.iter().map(Vec::len).sum();
+        assert!(total <= src.len());
     }
 }

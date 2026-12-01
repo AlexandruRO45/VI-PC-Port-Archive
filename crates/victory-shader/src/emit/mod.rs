@@ -299,10 +299,30 @@ pub fn builder_bounds() -> bool {
 ///   (not on unless asked: `127` is every pass with it).
 ///
 /// Part of the translation: the shader cache keys on it (`victory-gpu`'s
-/// does).
+/// does). Supports `VICTORY_SHADER_OPT=auto` (enables [`bitcode::opt::WIDE`] on
+/// non-RDNA wave32 hosts such as NVIDIA/Intel while keeping `DEFAULT` on RDNA).
 pub fn shader_opt() -> u32 {
     static PASSES: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
-    *PASSES.get_or_init(|| parse_shader_opt(std::env::var("VICTORY_SHADER_OPT").ok().as_deref()))
+    *PASSES.get_or_init(|| {
+        let raw = std::env::var("VICTORY_SHADER_OPT").ok();
+        if raw.as_deref().map(str::trim).is_some_and(|v| v.eq_ignore_ascii_case("auto")) {
+            if lower::host_rdna() != 0 {
+                bitcode::opt::DEFAULT
+            } else {
+                bitcode::opt::ALL
+            }
+        } else {
+            parse_shader_opt(raw.as_deref())
+        }
+    })
+}
+
+/// Opt-in experimental fast-math lowering (`VICTORY_SHADER_FAST_MATH=1`, off by
+/// default). Folded into [`translation_fingerprint`] so fast-math translations
+/// never collide with exact shader cache entries.
+pub fn fast_math() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_SHADER_FAST_MATH").is_some_and(|v| v == "1"))
 }
 
 /// On a host whose shaders run on the console's own kind of hardware (AMD
@@ -426,6 +446,7 @@ pub fn translation_fingerprint() -> Vec<u8> {
     out.extend_from_slice(&loop_limit().to_le_bytes());
     out.push(group_sync());
     out.extend_from_slice(&shader_opt().to_le_bytes());
+    out.push(u8::from(fast_math()));
     out
 }
 

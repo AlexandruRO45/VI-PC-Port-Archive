@@ -1923,7 +1923,7 @@ pub(crate) fn room(memory: Option<[u64; 4]>) -> bool {
             // foxhound #27 and #29 end in device hangs and "out of VRAM" with
             // the card 99-100 % of its budget and "room" still said. On the
             // bench (RTX 4070 SUPER, 12 GB) frame times stayed as they were.
-            if credited && used + REAL_MARGIN > budget {
+            if credited && used + crate::residency::vram_headroom_bytes() > budget {
                 let n = ROOM_REAL[0].fetch_add(1, Relaxed) + 1;
                 let on = crate::toggled!("VICTORY_ROOM_REAL");
                 if n == 1 || n.is_multiple_of(20_000) {
@@ -1931,6 +1931,7 @@ pub(crate) fn room(memory: Option<[u64; 4]>) -> bool {
                         times = n,
                         in_use_mb = used >> 20,
                         budget_mb = budget >> 20,
+                        headroom_mb = crate::residency::vram_headroom_bytes() >> 20,
                         free_in_blocks_mb = crate::pool::texture_room() >> 20,
                         refused = on,
                         "room for textures by what lies free in texture blocks alone: the card's memory in use is at its budget (VICTORY_ROOM_REAL, on unless =0, says no room then)"
@@ -1946,10 +1947,6 @@ pub(crate) fn room(memory: Option<[u64; 4]>) -> bool {
     }
 }
 
-/// How near its budget the card's memory in use may come before
-/// `VICTORY_ROOM_REAL` says there is no room ([`room`]).
-#[cfg(windows)]
-const REAL_MARGIN: u64 = 256 << 20;
 /// Since the start: askings of [`room`] that found room by the free space in
 /// texture blocks alone, with the card's memory in use at its budget.
 #[cfg(windows)]
@@ -2544,6 +2541,12 @@ fn back_to_card(all: &std::collections::BTreeSet<usize>, memory: Option<[u64; 4]
     if list.is_empty() {
         return;
     }
+    // Promote hottest actively sampled PC textures back into VRAM first.
+    list.sort_unstable_by(|&a, &b| {
+        crate::perf::PC_TEXTURE_HEAT
+            .score(b)
+            .cmp(&crate::perf::PC_TEXTURE_HEAT.score(a))
+    });
     let (mut went, mut bytes) = (0u64, 0u64);
     list.retain(|&at| {
         // Freed: out of the list.

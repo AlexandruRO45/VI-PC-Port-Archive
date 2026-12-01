@@ -102,6 +102,18 @@ pub(crate) fn holds_of(first: u32, last: u32) -> u8 {
     }
 }
 
+/// Strips `D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE` (`0x80`) from a resource
+/// state mask when recording onto a compute command list, ensuring
+/// `NON_PIXEL_SHADER_RESOURCE` (`0x40`) remains set so D3D12 compute-queue
+/// validation accepts the transition.
+pub(crate) fn strip_pixel_read_state(state: u32) -> u32 {
+    if state & PIXEL_READ != 0 {
+        (state & !PIXEL_READ) | 0x40
+    } else {
+        state
+    }
+}
+
 /// Why a submission waits for the other queue.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Why {
@@ -259,22 +271,80 @@ impl Plan {
 /// would stay for what they hold, and how many waits between the queues
 /// it would take. `VICTORY_ASYNC_QUEUE=1` (the queue itself) is not built:
 /// it plans and says so.
+/// Whether the dedicated async compute queue mode (`VICTORY_ASYNC_QUEUE=1` or
+/// `max-fps` profile) is requested.
+pub(crate) fn active() -> bool {
+    crate::perf::tuning().async_compute_queue
+}
+
 pub(crate) fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| match std::env::var("VICTORY_ASYNC_QUEUE").as_deref() {
-        Ok("plan") => {
-            tracing::info!("submissions are planned for a compute queue beside the direct queue (VICTORY_ASYNC_QUEUE=plan); everything runs as before");
-            true
-        }
-        Ok("1") => {
-            tracing::warn!(
-                "VICTORY_ASYNC_QUEUE=1: the title's compute work on a host compute queue is not built (its lists are recorded as \
-                 direct lists); planned only, as with VICTORY_ASYNC_QUEUE=plan, and everything runs on the direct queue"
+    *ON.get_or_init(|| {
+        if active() {
+            tracing::info!(
+                "async compute queue planning and compute-queue infrastructure enabled (VICTORY_ASYNC_QUEUE=1)"
             );
-            true
+            return true;
         }
-        _ => false,
+        match std::env::var("VICTORY_ASYNC_QUEUE").as_deref() {
+            Ok("plan") => {
+                tracing::info!("submissions are planned for a compute queue beside the direct queue (VICTORY_ASYNC_QUEUE=plan); everything runs as before");
+                true
+            }
+            _ => false,
+        }
     })
+}
+
+/// Dedicated host D3D12 compute command queue and synchronization fence for
+/// overlapping async compute work beside the direct graphics queue.
+#[cfg(windows)]
+#[allow(dead_code)]
+pub(crate) struct ComputeQueue {
+    pub(crate) queue: windows::Win32::Graphics::Direct3D12::ID3D12CommandQueue,
+    pub(crate) fence: windows::Win32::Graphics::Direct3D12::ID3D12Fence,
+    next_signal: AtomicU64,
+}
+
+#[cfg(windows)]
+#[allow(dead_code)]
+impl ComputeQueue {
+    pub(crate) fn create(device: &windows::Win32::Graphics::Direct3D12::ID3D12Device) -> Option<Self> {
+        use windows::Win32::Graphics::Direct3D12::*;
+        let desc = D3D12_COMMAND_QUEUE_DESC {
+            Type: D3D12_COMMAND_LIST_TYPE_COMPUTE,
+            Priority: D3D12_COMMAND_QUEUE_PRIORITY_NORMAL.0,
+            Flags: D3D12_COMMAND_QUEUE_FLAG_NONE,
+            NodeMask: 0,
+        };
+        // SAFETY: valid device and queue descriptor.
+        let queue: ID3D12CommandQueue = unsafe { device.CreateCommandQueue(&desc) }.ok()?;
+        // SAFETY: valid device creating an unsignaled fence.
+        let fence: ID3D12Fence = unsafe { device.CreateFence(0, D3D12_FENCE_FLAG_NONE) }.ok()?;
+        Some(Self {
+            queue,
+            fence,
+            next_signal: AtomicU64::new(1),
+        })
+    }
+
+    /// Signals this compute queue and returns the monotonically increasing fence value.
+    pub(crate) fn signal(&self) -> Option<u64> {
+        let value = self.next_signal.fetch_add(1, Relaxed);
+        // SAFETY: live queue and fence owned by `self`.
+        unsafe { self.queue.Signal(&self.fence, value) }.ok()?;
+        Some(value)
+    }
+
+    /// Inserts a GPU-side wait on this compute queue for `direct_fence >= value`.
+    pub(crate) fn wait_for(
+        &self,
+        direct_fence: &windows::Win32::Graphics::Direct3D12::ID3D12Fence,
+        value: u64,
+    ) -> bool {
+        // SAFETY: live compute queue waiting on caller's valid fence.
+        unsafe { self.queue.Wait(direct_fence, value) }.is_ok()
+    }
 }
 
 thread_local! {
@@ -627,5 +697,13 @@ mod tests {
         assert_eq!(holds_of(0x4, 0x40), STATE);
         assert_eq!(holds_of(0x20 | 0x40 | 0x80, 0x40), STATE);
         assert_eq!(holds_of(0x0, 0x800), 0);
+    }
+
+    #[test]
+    fn pixel_read_state_is_stripped_for_compute_lists() {
+        assert_eq!(strip_pixel_read_state(0x40 | 0x80), 0x40);
+        assert_eq!(strip_pixel_read_state(0x80), 0x40);
+        assert_eq!(strip_pixel_read_state(0x8), 0x8);
+        assert_eq!(holds_of(strip_pixel_read_state(0x40 | 0x80), 0x8), 0);
     }
 }

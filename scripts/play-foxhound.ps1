@@ -1,4 +1,4 @@
-﻿# Starts your own copy of the title on foxhound with the settings tested on an RTX 4070 SUPER (Series X profile,
+# Starts your own copy of the title on foxhound with the settings tested on an RTX 4070 SUPER (Series X profile,
 # 2560x1440 output, DLSS Quality when NVIDIA Streamline is set up).
 #
 #   .\scripts\play-foxhound.ps1 -Exe 'D:\Games\MyCopy'
@@ -30,6 +30,14 @@ param(
     [switch]$FrameGen,
     # Frames begin every 1/Fps s whatever the title asks (it asks 1/30); the frame time is the layer's limit.
     [ValidateRange(1, 1000)][int]$Fps = 0,
+    # Universal hardware performance preset (auto detects GPU vendor, VRAM, RAM, and hybrid CPU topology).
+    [ValidateSet('auto', 'balanced', 'low-vram', 'high-vram', 'amd-rdna', 'nvidia-rtx', 'max-fps', 'safe')][string]$PerfProfile = 'auto',
+    # Opt-in experimental switches (disabled by default unless -PerfProfile max-fps is chosen).
+    [switch]$AsyncQueue,
+    [switch]$PlacedReads,
+    [switch]$HotRing,
+    [switch]$RebarFast,
+    [switch]$FastMath,
     [switch]$PrepareOnly,
     [switch]$NoPrepare,
     [hashtable]$More = @{}
@@ -87,6 +95,12 @@ if ($Dlss -ne 'off') {
     }
 }
 if ($Fps -gt 0) { $settings.VICTORY_FRAME_INTERVAL_US = [string][int][math]::Round(1000000 / $Fps) }
+$settings.VICTORY_PERF_PROFILE = $PerfProfile
+if ($AsyncQueue) { $settings.VICTORY_ASYNC_QUEUE = '1' }
+if ($PlacedReads) { $settings.VICTORY_PLACED_READS = '1' }
+if ($HotRing) { $settings.VICTORY_HOT_RING_PROMOTE = '1' }
+if ($RebarFast) { $settings.VICTORY_SEND_REBAR_FAST = '1' }
+if ($FastMath) { $settings.VICTORY_SHADER_FAST_MATH = '1' }
 foreach ($k in $More.Keys) { $settings[$k] = $More[$k] }
 $console = if ($SeriesS) { 'series-s' } else { 'series-x' }
 

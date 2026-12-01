@@ -17,3 +17,8 @@ game_dir = 'D:\victory-data\game'
 # Other Xbox Series titles used to test platform-level code.
 # env: VICTORY_TEST_TITLES (separated by ';')
 test_titles = []
+
+[performance]
+# Hardware-adaptive optimization preset.   env: VICTORY_PERF_PROFILE
+# Choices: auto, balanced, low-vram, high-vram, amd-rdna, nvidia-rtx, max-fps, safe
+profile = 'auto'

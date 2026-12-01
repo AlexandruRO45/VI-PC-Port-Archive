@@ -56,6 +56,7 @@ mod port;
 mod land;
 pub mod list;
 pub mod object;
+pub mod perf;
 pub mod pipeline;
 #[cfg(windows)]
 mod picked;
@@ -105,6 +106,8 @@ mod watch;
 #[cfg(windows)]
 mod texback;
 
+#[cfg(windows)]
+pub use cores::keep_on_slow_cores;
 #[cfg(windows)]
 pub use host::on_failure;
 

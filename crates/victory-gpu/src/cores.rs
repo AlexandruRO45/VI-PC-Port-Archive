@@ -38,6 +38,30 @@ fn fast_of(sets: &[(u32, u8)]) -> Vec<u32> {
     if fast.len() == sets.len() { Vec::new() } else { fast }
 }
 
+/// The sets below the fastest efficiency class (e.g. Intel E-cores), if any.
+fn slow_of(sets: &[(u32, u8)]) -> Vec<u32> {
+    let best = sets.iter().map(|c| c.1).max().unwrap_or(0);
+    sets.iter().filter(|c| c.1 < best).map(|c| c.0).collect()
+}
+
+/// Returns `(logical_cpus, fast_cpus, is_hybrid)` for hardware profile detection.
+pub(crate) fn topology() -> (usize, usize, bool) {
+    static TOPO: std::sync::OnceLock<(usize, usize, bool)> = std::sync::OnceLock::new();
+    *TOPO.get_or_init(|| {
+        let sets = cpu_sets();
+        if sets.is_empty() {
+            let n = std::thread::available_parallelism().map_or(8, |n| n.get());
+            return (n, n, false);
+        }
+        let fast = fast_of(&sets);
+        if fast.is_empty() {
+            (sets.len(), sets.len(), false)
+        } else {
+            (sets.len(), fast.len(), true)
+        }
+    })
+}
+
 /// `VICTORY_FAST_CORES`: 0: no thread asks; 1: the threads a frame waits for
 /// one by one; 2 (the default): the threads they share their work with too;
 /// 3: those that work beside the rest as well (lists translated, descriptors
@@ -67,6 +91,32 @@ pub(crate) fn keep_helper_on_fast_cores(what: &str) {
 /// a frame waits for.
 pub(crate) fn keep_many_on_fast_cores(what: &str) {
     ask(what, 3);
+}
+
+/// Pins background decompression/streaming threads (such as DirectStorage
+/// workers) to efficiency cores on hybrid CPUs (`VICTORY_DSTORAGE_PIN_ECORES`)
+/// so asset-unpack bursts during scene cuts never preempt the submitting thread
+/// or title render threads on performance cores.
+pub fn keep_on_slow_cores(what: &str) {
+    if !crate::perf::tuning().dstorage_pin_ecores {
+        return;
+    }
+    use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadSelectedCpuSets};
+    static SLOW: std::sync::OnceLock<(Vec<u32>, usize)> = std::sync::OnceLock::new();
+    let (slow, of) = SLOW.get_or_init(|| {
+        let sets = cpu_sets();
+        (slow_of(&sets), sets.len())
+    });
+    if slow.is_empty() {
+        return;
+    }
+    // SAFETY: our own thread and a list of the system's own CPU set IDs.
+    let ok = unsafe { SetThreadSelectedCpuSets(GetCurrentThread(), slow.as_ptr(), slow.len() as u32) };
+    if ok == 0 {
+        tracing::warn!(what, error = %std::io::Error::last_os_error(), "could not pin background worker to efficiency cores");
+    } else {
+        tracing::info!(what, slow = slow.len(), of, "background worker pinned to efficiency cores (VICTORY_DSTORAGE_PIN_ECORES)");
+    }
 }
 
 /// The priority our own threads that a frame waits for, and those they share
@@ -118,7 +168,9 @@ mod tests {
     #[test]
     fn the_fast_cores_are_those_of_the_best_class_if_there_is_a_worse_one() {
         assert_eq!(fast_of(&[(256, 1), (257, 1), (258, 0)]), [256, 257]);
+        assert_eq!(slow_of(&[(256, 1), (257, 1), (258, 0)]), [258]);
         assert!(fast_of(&[(256, 0), (257, 0)]).is_empty());
+        assert!(slow_of(&[(256, 0), (257, 0)]).is_empty());
         assert!(fast_of(&[]).is_empty());
         assert!(!cpu_sets().is_empty());
         std::thread::spawn(|| keep_on_fast_cores("test")).join().unwrap();

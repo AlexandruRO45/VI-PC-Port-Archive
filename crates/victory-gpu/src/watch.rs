@@ -60,6 +60,9 @@ impl Journal {
     fn note(&mut self, page: usize, parts: u16, now: u64) -> u64 {
         let before = self.written.insert(page, now).unwrap_or(0);
         self.written_fast.insert(page, now);
+        if crate::perf::tuning().watch_fast_journal {
+            crate::perf::ATOMIC_JOURNAL.note(page, parts, now);
+        }
         if parts == WHOLE || !parts_on() {
             self.parts.remove(&page);
             return before;
@@ -165,7 +168,15 @@ impl Journal {
 
     fn written_in_into(&self, first: usize, last: usize, out: &mut Vec<(usize, u64)>) {
         out.clear();
-        if last.saturating_sub(first) <= 4 {
+        let span = last.saturating_sub(first);
+        if span <= 16 && crate::perf::tuning().watch_fast_journal {
+            for page in first..last {
+                let w = crate::perf::ATOMIC_JOURNAL.last_written(page);
+                if w != 0 {
+                    out.push((page, w));
+                }
+            }
+        } else if span <= 4 {
             for page in first..last {
                 if let Some(&w) = self.written_fast.get(&page) {
                     out.push((page, w));
@@ -178,21 +189,8 @@ impl Journal {
 }
 
 fn merge_ahead(ahead: &mut Vec<(usize, usize)>) {
-    if ahead.len() < 2 {
-        return;
-    }
-    ahead.sort_unstable();
-    let mut out = 0usize;
-    for i in 1..ahead.len() {
-        let (a, b) = ahead[i];
-        if a <= ahead[out].1 {
-            ahead[out].1 = ahead[out].1.max(b);
-        } else {
-            out += 1;
-            ahead[out] = (a, b);
-        }
-    }
-    ahead.truncate(out + 1);
+    let gap_pages = crate::perf::tuning().watch_coalesce_kb / (PAGE >> 10);
+    crate::perf::coalesce_watch_ranges(ahead, gap_pages);
 }
 
 /// Read by many threads at once (a submission's refreshes run on several),
@@ -2090,8 +2088,13 @@ impl Guards {
         self.kernel.iter().chain(&self.changing).any(|&(first, last)| (first..last).contains(&block))
     }
 
-    /// Whether `block` is left open for now: the title has just written it.
+    /// Whether `block` is left open for now: the title has just written it,
+    /// or temporal hot-ring promotion (`VICTORY_HOT_RING_PROMOTE`) keeps it
+    /// writable without `VirtualProtect` TLB shootdowns.
     fn rests(&self, block: usize, rest: std::time::Duration) -> bool {
+        if crate::perf::tuning().hot_ring_promote && crate::perf::HOT_RINGS.is_hot(block, crate::frame::current()) {
+            return true;
+        }
         self.opened.get(&block).is_some_and(|&(at, hot)| at.elapsed() < rest.max(hot))
     }
 
@@ -2103,6 +2106,13 @@ impl Guards {
     /// A write fault opened `block` at `at`; `hot`, as the faulting thread
     /// found [`hot`].
     fn opened_at(&mut self, block: usize, at: std::time::Instant, hot: Option<std::time::Duration>) {
+        let tuning = crate::perf::tuning();
+        if tuning.guard_shards {
+            crate::perf::GUARD_EPOCHS.bump(block);
+        }
+        if tuning.hot_ring_promote {
+            crate::perf::HOT_RINGS.record_fault(block, crate::frame::current());
+        }
         const MANY: usize = 1 << 13;
         if self.opened.len() >= MANY {
             self.opened.retain(|_, (at, hot)| at.elapsed() < (*hot).max(std::time::Duration::from_millis(50)));

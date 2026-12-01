@@ -291,6 +291,13 @@ fn show_config() -> Result<()> {
     println!("game_dir    : {}", status(&cfg.game_dir));
     println!("cache_dir   : {}", cfg.cache_dir.display());
     println!("data_dir    : {}", cfg.data_dir.display());
+    let tuning = victory_core::PerfTuning::resolve_with_env(
+        cfg.perf_profile,
+        &victory_core::HardwareSpec::default(),
+        |k| std::env::var_os(k),
+    );
+    println!("perf_profile: {}", cfg.perf_profile);
+    println!("perf_tuning : {}", tuning.summary());
     for t in &cfg.test_titles {
         println!("test_title  : {}", status(&Some(t.clone())));
     }

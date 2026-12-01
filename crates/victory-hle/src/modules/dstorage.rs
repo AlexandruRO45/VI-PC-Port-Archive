@@ -644,23 +644,34 @@ fn scheduler() -> Option<&'static Scheduler> {
             _ => std::thread::available_parallelism().map_or(4, |n| n.get()),
         };
         let priority = number("VICTORY_DSTORAGE_PRIORITY").map_or(-1, |p| p.clamp(-2, 2));
+        let pin_ecores = victory_gpu::perf::tuning().dstorage_pin_ecores;
         let started = (0..workers)
             .filter(|i| {
                 std::thread::Builder::new()
                     .name(format!("dstorage {i}"))
                     .spawn(move || {
                         #[cfg(windows)]
-                        if priority != 0 {
-                            use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority};
-                            // SAFETY: this thread's own priority.
-                            unsafe { SetThreadPriority(GetCurrentThread(), priority) };
+                        {
+                            if pin_ecores {
+                                victory_gpu::keep_on_slow_cores("victory-dstorage");
+                            }
+                            if priority != 0 {
+                                use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority};
+                                // SAFETY: this thread's own priority.
+                                unsafe { SetThreadPriority(GetCurrentThread(), priority) };
+                            }
                         }
                         work(scheduler)
                     })
                     .is_ok()
             })
             .count();
-        tracing::info!(workers = started, priority, "dstorage: workers (VICTORY_DSTORAGE_WORKERS, VICTORY_DSTORAGE_PRIORITY)");
+        tracing::info!(
+            workers = started,
+            priority,
+            pin_ecores,
+            "dstorage: workers (VICTORY_DSTORAGE_WORKERS, VICTORY_DSTORAGE_PRIORITY, VICTORY_DSTORAGE_PIN_ECORES)"
+        );
     });
     Some(scheduler)
 }
@@ -813,6 +824,8 @@ fn work(scheduler: &'static Scheduler) {
         if let Some(traced) = traced {
             traced.end(&job, &result);
         }
+        let elapsed_ms = started.elapsed().as_millis() as u64;
+        let was_compressed = job.request.options & (ZLIB | BCPACK) != 0;
         lanes = scheduler.lock();
         lanes.finish(&job, result);
         lanes.count(&job, started);
@@ -820,6 +833,14 @@ fn work(scheduler: &'static Scheduler) {
             scheduler.work.notify_all();
         }
         scheduler.finished.notify_all();
+        // Yield briefly after heavy decompression bursts so frame-critical
+        // submission threads aren't starved during scene cuts.
+        let yield_ms = u64::from(victory_gpu::perf::tuning().dstorage_yield_ms);
+        if was_compressed && yield_ms > 0 && elapsed_ms >= yield_ms {
+            drop(lanes);
+            std::thread::yield_now();
+            lanes = scheduler.lock();
+        }
     }
 }
 

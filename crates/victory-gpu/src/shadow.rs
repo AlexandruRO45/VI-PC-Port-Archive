@@ -1943,12 +1943,17 @@ fn stay_awake(workers: &Workers) -> bool {
         && now_us().saturating_sub(workers.busy_at.load(Ordering::Relaxed)) < most
 }
 
-/// Waits awake until `there` says so, `VICTORY_WIDE_SPIN` microseconds at
-/// most (0, the default: not at all): asleep, a thread is woken in 50 us and
-/// more, 95 times a frame.
+/// Waits awake until `there` says so, `VICTORY_WIDE_SPIN` / `VICTORY_WIDE_SPIN_US`
+/// microseconds at most (hardware-adaptive default: 50 us on >=6 threads, 0 on <=4):
+/// asleep, a thread is woken in 50 us and more, 95 times a frame.
 fn spin(there: impl Fn() -> bool) {
     static MOST: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-    let most = *MOST.get_or_init(|| std::env::var("VICTORY_WIDE_SPIN").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0));
+    let most = *MOST.get_or_init(|| {
+        std::env::var("VICTORY_WIDE_SPIN")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or_else(|| u64::from(crate::perf::tuning().wide_spin_us))
+    });
     if most == 0 {
         return;
     }
@@ -2049,24 +2054,21 @@ fn wide(jobs: Vec<Job>) {
     }
     let workers = workers();
     let _wide = crate::timeline::span("work spread over threads");
-    // Helpers woken: one for each job beyond the one this thread takes
-    // first, at most all of them. All were woken for every call (4 for 2
-    // jobs), and those that found nothing went back to sleep; a helper busy
-    // meanwhile looks at the queue before it sleeps again, and this thread
-    // takes what nobody took.
+    // Lock-free atomic completion counter: workers decrement with `fetch_sub`
+    // and only acquire the condvar mutex when transitioning 1 -> 0, avoiding N
+    // mutex acquisitions per `wide()` call and enabling lock-free spin checks.
     let wake = (jobs.len() - 1).min(wide_threads());
-    let left = Arc::new((Mutex::new(jobs.len()), std::sync::Condvar::new()));
+    let done = Arc::new((AtomicUsize::new(jobs.len()), Mutex::new(()), std::sync::Condvar::new()));
     {
         let mut queue = workers.jobs.lock().unwrap_or_else(|e| e.into_inner());
         for job in jobs {
-            let left = left.clone();
+            let done = done.clone();
             workers.there.fetch_add(1, Ordering::AcqRel);
             queue.push_back(Box::new(move || {
                 job();
-                let mut n = left.0.lock().unwrap_or_else(|e| e.into_inner());
-                *n -= 1;
-                if *n == 0 {
-                    left.1.notify_all();
+                if done.0.fetch_sub(1, Ordering::AcqRel) == 1 {
+                    let _guard = done.1.lock().unwrap_or_else(|e| e.into_inner());
+                    done.2.notify_all();
                 }
             }));
         }
@@ -2086,10 +2088,12 @@ fn wide(jobs: Vec<Job>) {
             None => break,
         }
     }
-    spin(|| left.0.try_lock().is_ok_and(|n| *n == 0));
-    let mut n = left.0.lock().unwrap_or_else(|e| e.into_inner());
-    while *n > 0 {
-        n = left.1.wait(n).unwrap_or_else(|e| e.into_inner());
+    spin(|| done.0.load(Ordering::Acquire) == 0);
+    if done.0.load(Ordering::Acquire) > 0 {
+        let mut guard = done.1.lock().unwrap_or_else(|e| e.into_inner());
+        while done.0.load(Ordering::Acquire) > 0 {
+            guard = done.2.wait(guard).unwrap_or_else(|e| e.into_inner());
+        }
     }
 }
 

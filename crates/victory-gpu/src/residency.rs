@@ -1,4 +1,4 @@
-﻿//! Host-memory admission for speculative texture work and reusable upload storage.
+//! Host-memory admission for speculative texture work and reusable upload storage.
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
@@ -159,6 +159,12 @@ pub(crate) fn pressured() -> bool {
 pub(crate) fn critical_commit() -> bool {
     let now = crate::host::coarse_ms();
     now < RETRY_UPLOAD_AT.load(Ordering::Relaxed) || sample_commit(now) < 1536 * MIB
+}
+
+/// Adaptive VRAM safety headroom kept free below DXGI budget before spilling
+/// new textures to PC memory (`VICTORY_VRAM_HEADROOM_MB` or profile preset).
+pub(crate) fn vram_headroom_bytes() -> u64 {
+    crate::perf::tuning().vram_headroom_mb << 20
 }
 
 /// A soft per-frame admission limit. A single texture can cross it. The
