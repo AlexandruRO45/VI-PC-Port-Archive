@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T03:27:54Z",
+  "generated_at": "2026-12-01T03:34:46Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 536,
-    "needing_tests": 207,
+    "needing_tests": 206,
     "ready_to_merge": 35,
-    "llm_cached": 207,
+    "llm_cached": 206,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -2118,38 +2118,6 @@
         "The AMD driver miscompile diagnosis is unverified; the fix is a workaround that changes shared DXIL emission for all GPUs.",
         "The new test asserts an exact count of disassembly lines matching a text pattern, which is brittle to disassembler output changes.",
         "The PR description is truncated mid-sentence in the test file summary."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3467,
-      "title": "Shaders: keep cache activation failures off the null renderer",
-      "url": "https://github.com/xcl-dev/xcl/pull/3467",
-      "author": "bmjask",
-      "base": "main",
-      "head_sha": "a26adcd7fbf91fa969cb2d81812709c2ff0d126e",
-      "updated_at": "2026-11-29T22:42:28Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12",
-        "area:shaders"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify that a rejected prepared pipeline library keeps the real renderer active with runtime PSO creation on normal launch, and that XCL_PREPARE_CACHE_ONLY=1 exits with 0x7C1_0003 before guest entry.",
-      "red_flags": [
-        "Strict-mode wiring (env var read in activate, startup_error, host.rs early return) is not covered by tests; only the activation_failure help",
-        "Corrupt-library test asserts on the substring \"graphics activation failed\", which couples it to error text.",
-        "Migration receipt write happens inside open_ready before activation is confirmed; a later failure in the same path could leave state inconsi"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
