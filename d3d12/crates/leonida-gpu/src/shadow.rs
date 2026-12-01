@@ -1011,6 +1011,17 @@ fn window_mapped_most() -> u64 {
 /// Bytes alive of windows in card memory the CPU maps.
 static WINDOW_MAPPED_BYTES: AtomicU64 = AtomicU64::new(0);
 
+/// The hundredths of the card's budget up to which windows go to card memory the CPU maps
+/// ([`window_mapped_for`]): `LEONIDA_WINDOWS_BAR_LINE`, 80 unless set (to 50 to 97). On a PC whose
+/// other programs held 4.4 GB of a 16 GB card, the line stopped them at 3.3 GB with 1.7 GB of
+/// windows left in the PC's memory, read over the bus (`docs/findings.md`, run d314).
+fn window_mapped_line() -> u64 {
+    static LINE: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *LINE.get_or_init(|| {
+        std::env::var("LEONIDA_WINDOWS_BAR_LINE").ok().and_then(|v| v.trim().parse::<u64>().ok()).map_or(80, |v| v.clamp(50, 97))
+    })
+}
+
 /// What [`window_mapped_for`] may do with a cap of `most` bytes; `supported`
 /// says whether the card has memory the CPU maps (GPU upload heaps: resizable
 /// BAR, and a Windows and driver that offer it), asked only for a cap.
@@ -1058,7 +1069,7 @@ fn window_mapped_for(size: u64) -> Option<(ID3D12Resource, *mut u8)> {
         MappedWindows::Try => {}
     }
     if let Some([budget, used, ..]) = host.video_memory()
-        && used + size > budget / 10 * 8
+        && used + size > budget / 100 * window_mapped_line()
     {
         return None;
     }
