@@ -1,12 +1,12 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T06:17:36Z",
+  "generated_at": "2026-12-01T06:24:15Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 535,
+    "gate_passing_candidates": 531,
     "needing_tests": 190,
-    "ready_to_merge": 40,
+    "ready_to_merge": 39,
     "llm_cached": 190,
     "llm_calls_this_run": 0
   },
@@ -5999,16 +5999,6 @@
       "checked_by": [
         "BBareth",
         "Elytes"
-      ]
-    },
-    {
-      "number": 1647,
-      "title": "Recompiler: simplify typed buffer component decoding",
-      "url": "https://github.com/xcl-dev/xcl/pull/1647",
-      "head_sha": "f860750d5221a591ed87af431e60ae4c4206a611",
-      "checked_by": [
-        "Pipodi",
-        "saintwolf"
       ]
     },
     {
