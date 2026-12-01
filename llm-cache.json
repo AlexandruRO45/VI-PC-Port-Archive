@@ -577,6 +577,20 @@
       "test_tier": 1,
       "testing_hint": "Run the 7 new sections.rs unit tests on Windows 10 1803+ and confirm a page mapped at two addresses shows one value. Check that placeholder cleanup leaves no leaked address space."
     },
+    "2302:b1d353e4464987c0bc7f4f0eda36f8d1da0ee393": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Folds main's bvh_grow_lo/bvh_grow_hi ULP expansion and valid-before-grow change into a refactor, mixing behavior changes with a no-functiona",
+        "The DXIL test returns early without failing when dxc is unavailable, so it can pass vacuously.",
+        "Test doc comment says -O0 and default only, but the loop also covers -O1; the test also checks only for absence of allocas, not hit-result e"
+      ],
+      "test_tier": 3,
+      "testing_hint": "Verify BVH ray-box and triangle intersection results match the previous implementation for box16 and box32 nodes, with and without sorting and grow. Check that DXIL compiles and validates at -O0, -O1, and default."
+    },
     "2316:a4b2c195bf3fd7c5f13baec79c06fa489b8eb342": {
       "gpu_targets": [
         "nvidia",

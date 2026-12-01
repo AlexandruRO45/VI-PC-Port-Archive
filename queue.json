@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T17:39:13Z",
+  "generated_at": "2026-12-01T17:41:01Z",
   "counts": {
     "total_open_scanned": 936,
-    "gate_passing_candidates": 499,
-    "needing_tests": 169,
+    "gate_passing_candidates": 500,
+    "needing_tests": 170,
     "ready_to_merge": 45,
-    "llm_cached": 169,
-    "llm_calls_this_run": 0
+    "llm_cached": 170,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -4575,6 +4575,38 @@
         "GPU parity test skips without a wave32 GPU or DXC, so the wave64 path gets only IR-level checks",
         "Diff is truncated; the remainder of gpu_ps_direct_quad_swizzle_and_dpp_match_hlsl is unverified",
         "Changes DCE-sensitive lowering across both wave modes; the quadOp/QuadReadLaneAt call-count assertions depend on exact disassembly text"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2302,
+      "title": "Recompiler: replace tn[4]/id[4] local arrays in bvh_intersect with scalars",
+      "url": "https://github.com/xcl-dev/xcl/pull/2302",
+      "author": "fixgep",
+      "base": "main",
+      "head_sha": "b1d353e4464987c0bc7f4f0eda36f8d1da0ee393",
+      "updated_at": "2026-12-01T17:29:27Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify BVH ray-box and triangle intersection results match the previous implementation for box16 and box32 nodes, with and without sorting and grow. Check that DXIL compiles and validates at -O0, -O1, and default.",
+      "red_flags": [
+        "Folds main's bvh_grow_lo/bvh_grow_hi ULP expansion and valid-before-grow change into a refactor, mixing behavior changes with a no-functiona",
+        "The DXIL test returns early without failing when dxc is unavailable, so it can pass vacuously.",
+        "Test doc comment says -O0 and default only, but the loop also covers -O1; the test also checks only for absence of allocas, not hit-result e"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
