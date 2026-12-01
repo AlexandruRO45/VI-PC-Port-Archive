@@ -82,6 +82,27 @@ fn append_to_log(text: &str) {
     }
 }
 
+/// File names of the mod DLLs this run loaded, kept for crash reports.
+static MODS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Records which mods the run loaded, so that every crash report names them.
+pub fn note_mods(names: Vec<String>) {
+    *MODS.lock().unwrap_or_else(|e| e.into_inner()) = names;
+}
+
+/// One report line naming the mods; nothing if another thread holds them
+/// (it may be the one that faulted).
+fn mods_line() -> String {
+    let Ok(mods) = MODS.try_lock() else {
+        return String::new();
+    };
+    if mods.is_empty() {
+        "  mods loaded: none\n".to_owned()
+    } else {
+        format!("  mods loaded: {}\n", mods.join(", "))
+    }
+}
+
 /// The title's last lines of debug output, kept for crash reports.
 static SAID: std::sync::Mutex<std::collections::VecDeque<String>> =
     std::sync::Mutex::new(std::collections::VecDeque::new());
@@ -99,13 +120,16 @@ pub fn note_title_output(line: &str) {
     said.push_back(line.to_owned());
 }
 
-/// The kept lines, one per report line; nothing if another thread holds
-/// them (it may be the one that faulted).
+/// The mods line, then the kept lines of the title's output, one per report
+/// line; the output is left out if another thread holds it (it may be the one
+/// that faulted).
 fn title_output() -> String {
+    let mods = mods_line();
     let Ok(said) = SAID.try_lock() else {
-        return String::new();
+        return mods;
     };
-    said.iter().map(|l| format!("  title said: {l}\n")).collect()
+    let lines: String = said.iter().map(|l| format!("  title said: {l}\n")).collect();
+    mods + &lines
 }
 
 /// Installs the handlers; call once before running title code.

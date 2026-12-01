@@ -592,10 +592,14 @@ before it is in the projects named here, whose authors wrote most of this code.
 ## Mods
 
 Every `.dll` in `%LOCALAPPDATA%\victory\mods` is loaded, in name order, just before the title starts (PR #37, by
-openragee). Each is named in the log, loaded or not. A mod runs inside the game's process with full access: only
-put DLLs there that you trust, and say so when you report a crash.
+openragee). Each is named in the log, loaded or not. The first lines of the log say `Mods: none` or list the mods
+the run loaded, and every crash report has a `mods loaded:` line. A mod runs inside the game's process with full
+access: only put DLLs there that you trust, and say so when you report a crash.
 
 ### Mod callback: `victory_on_title_mapped`
+
+**Experimental.** The callback and the struct below may change between releases; do not build on them as a
+stable interface yet.
 
 A mod DLL may export `int __cdecl victory_on_title_mapped(const TitleInfo *info)`.
 
@@ -604,6 +608,7 @@ A mod DLL may export `int __cdecl victory_on_title_mapped(const TitleInfo *info)
 - **Return value:** 0 means the mod took the notification. Nonzero means the mod declined (for example an unsupported build): the value is logged, the mod stays loaded and the title runs on. Nothing else changes.
 - **Growth:** new fields are only appended after `exe_path`, and only together with a higher `version`; existing fields keep their meaning. A mod should check `version` and `struct_size` before reading past `exe_path`.
 - A mod runs with full access to the process and the layer does not catch its crashes.
+
 ## What is and is not here
 
 - **No part of the title is in this repository or its releases**: no files, code, shaders, textures, audio,

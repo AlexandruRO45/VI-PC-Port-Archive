@@ -387,13 +387,15 @@ pub fn run(
     Ok(())
 }
 
-/// Calls `victory_on_title_mapped(&TitleInfo)` in every DLL of `%LOCALAPPDATA%\victory\mods` that
+/// Experimental, may change between releases. Calls `victory_on_title_mapped(&TitleInfo)` in every DLL of `%LOCALAPPDATA%\victory\mods` that
 /// exports it (the DLLs are already loaded by `load_mods`). A mod without the export, or one that
 /// returns nonzero, is logged and skipped; the title runs on.
 #[cfg(windows)]
 fn notify_mods_title_mapped(base: usize, size: u64, exe: &Path) {
     use std::os::windows::ffi::OsStrExt;
 
+    /// Experimental: this struct and the callback may change between releases (see the README's Mods
+    /// section), so nothing should build on them as a stable interface yet.
     #[repr(C)]
     struct TitleInfo {
         struct_size: u32,
