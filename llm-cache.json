@@ -960,16 +960,6 @@
       "test_tier": 0,
       "testing_hint": "Run scripts/test_gdk_table_comments.py and confirm commented line and block rows are absent from the generated table while active rows, including the one after the quoted slash sequence, remain."
     },
-    "2684:a9d11d6c6f85367c10c77e3b5275987405b50904": {
-      "gpu_targets": [],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Title comparison can pass when no title line is produced: if both blocks lack a 'title:' line, the null-to-null comparison does not throw.",
-        "The rooted-path regex treats rooted paths like '\\foo' or 'C:foo' inconsistently, and the change does not verify the resolved game folder exi"
-      ],
-      "test_tier": 0,
-      "testing_hint": "Run the new fixture test and confirm that absolute, relative (.\\Game With Spaces), and '.' game paths yield the same title hash and that the stand-in launcher receives the resolved path."
-    },
     "2685:9915c8b37119f85c370fc25dd02f331b5a743c09": {
       "gpu_targets": [
         "amd"
@@ -1185,34 +1175,6 @@
       ],
       "test_tier": 1,
       "testing_hint": "Run the launcher with a relative XCL_DATA_ROOT from a directory other than the game folder. Confirm boot.json stores an absolute data_dir and the host starts past configuration loading."
-    },
-    "3089:8de5808d8e4f251e84893341a25c6bc47233f116": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Pass drawn via SV_Depth before DSV bind depends on state tracking (STATE_UNKNOWN fallbacks); stale or missed passes could silently corrupt d",
-        "New Dsv and Object fields added with lock-protected passes/drawn_at; lifetime and release ordering of pass heaps needs review",
-        "Diff truncated; remaining changes to list_x.rs and real.rs not fully reviewable"
-      ],
-      "test_tier": 3,
-      "testing_hint": "With XCL_DEPTH_UAV_TWIN_R24=1, verify a title's compute-written R24G8 depth plane is read correctly by EQUAL depth tests after a DSV bind, and that the default (switch off) still yields null UAV views."
-    },
-    "3094:ee7196a76222f4a4c08d8219f75202bc17f967cd": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Diff is truncated; the copy, state-tracking and buffer-lifetime paths cannot be fully reviewed from it",
-        "GPU copies inserted at barrier time depend on tracked states and submission order, which the PR says are not fully distinguished",
-        "No test coverage is evident in the changed-file list for the new alias_copy module"
-      ],
-      "test_tier": 3,
-      "testing_hint": "With XCL_ALIAS_COPY unset, confirm no alias-copy logs or copies and unchanged output. With it set, confirm pair logs appear, copies are recorded at written-texture barriers, and rendering shows no corruption, hangs, or d"
     },
     "3101:01c2a85a834169218466f27acf3477c365f1b0f2": {
       "gpu_targets": [
