@@ -15,7 +15,8 @@ const MAX_FILE_SIZE: usize = 640 * 1024;
 const MAX_ENCODED_RUN: usize = 512;
 
 const ALLOWED_EXTENSIONS: &[&str] = &[
-    "rs", "toml", "md", "txt", "lock", "yml", "yaml", "json", "hlsl", "hlsli", "ps1", "cmd", "sh", "py", "cs",
+    "rs", "toml", "md", "txt", "lock", "yml", "yaml", "json", "hlsl", "hlsli", "ps1", "cmd", "sh",
+    "py", "cs",
 ];
 const ALLOWED_NAMES: &[&str] = &[
     ".gitignore",
@@ -148,7 +149,21 @@ pub fn check(path: &str, content: &[u8]) -> Vec<String> {
     let mut problems = Vec::new();
     let name = path.rsplit('/').next().unwrap_or(path);
     let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
-    let allowed = ALLOWED_NAMES.contains(&name)
+    // The optional native crate adds these source formats. Keep its files
+    // subject to the same size, binary, and embedded-data checks.
+    let experimental_source = path
+        .strip_prefix("crates/experimental-memory/")
+        .is_some_and(|relative| {
+            relative == "license"
+                || relative == "tests/reference_fixtures.inc"
+                || ((relative.starts_with("native/") || relative.starts_with("archive/"))
+                    && matches!(
+                        ext.as_deref(),
+                        Some("c" | "cpp" | "h" | "asm" | "f90" | "pas")
+                    ))
+        });
+    let allowed = experimental_source
+        || ALLOWED_NAMES.contains(&name)
         || ext
             .as_deref()
             .is_some_and(|e| ALLOWED_EXTENSIONS.contains(&e));

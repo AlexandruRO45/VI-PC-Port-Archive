@@ -8,3 +8,24 @@
 pub mod bcpack;
 pub mod texture;
 pub mod xma;
+/// Experimental admission policy shared by the existing upload and storage workers.
+pub mod preload {
+    #[cfg(all(windows, feature = "hybrid-preload"))]
+    pub use experimental_memory::preload::{cache_read, cache_write};
+    pub fn enabled() -> bool {
+        #[cfg(all(windows, feature = "hybrid-preload"))]
+        return experimental_memory::preload::requested();
+        #[cfg(not(all(windows, feature = "hybrid-preload")))]
+        false
+    }
+
+    pub fn upload_limit(depth: u32, pressure: bool, room: bool, urgent: bool) -> u64 {
+        #[cfg(all(windows, feature = "hybrid-preload"))]
+        return experimental_memory::preload::upload_limit(depth, pressure, room, urgent);
+        #[cfg(not(all(windows, feature = "hybrid-preload")))]
+        {
+            let _ = (depth, pressure, room, urgent);
+            0
+        }
+    }
+}

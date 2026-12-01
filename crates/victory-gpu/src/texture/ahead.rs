@@ -51,6 +51,7 @@ pub(crate) struct Job {
     staging: Arc<Staging>,
     copy: Arc<HostTexture>,
     asked: std::time::Instant,
+    charge: u64,
     /// What to do when it has run; `None`: it has.
     then: Mutex<Option<Vec<Box<dyn FnOnce() + Send>>>>,
 }
@@ -83,6 +84,9 @@ static ON_THEIR_WAY: Mutex<Vec<(u64, Arc<Job>)>> = Mutex::new(Vec::new());
 static IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
 static LANDED: Condvar = Condvar::new();
 static BYTES: AtomicU64 = AtomicU64::new(0);
+static COPY_FENCE_US: AtomicU64 = AtomicU64::new(0);
+static LIST_WAIT_US: AtomicU64 = AtomicU64::new(0);
+static GPU_REJECTED: AtomicU64 = AtomicU64::new(0);
 /// Since the start: uploads, bytes, microseconds from the asking until the
 /// copy had run, the longest; askings turned down; waits of lists.
 static STATS: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
@@ -104,7 +108,16 @@ fn claim(resource: This, first: u32, there: u64) -> Option<Taken> {
         let way = ON_THEIR_WAY.lock().unwrap_or_else(|e| e.into_inner());
         return way.iter().find(|(serial, _)| *serial == copy.serial).map(|(_, job)| Taken::Known(job.clone()));
     }
-    let most = if crate::residency::limited_host_ram() { 32 << 20 } else { MOST };
+    let mut most = if crate::residency::limited_host_ram() { 32 << 20 } else { MOST };
+    let hybrid = victory_formats::preload::enabled();
+    if hybrid {
+        most = most.min(victory_formats::preload::upload_limit(
+            IN_FLIGHT.load(Relaxed).min(u32::MAX as usize) as u32,
+            crate::residency::pressured(),
+            crate::resource::room_lately(),
+            first == 0,
+        ));
+    }
     if !crate::residency::allow_staging_growth(false)
         || BYTES.load(Relaxed) >= most
         || copy.flags() & 0x7 != 0
@@ -133,8 +146,18 @@ fn claim(resource: This, first: u32, there: u64) -> Option<Taken> {
     if super::no_wait() && super::fill_unlocked() {
         staging.expected.store(if there == u64::MAX { super::mapped_bytes(staging.memory, staging.read) } else { there }, Relaxed);
     }
-    let job = Arc::new(Job { staging, copy, asked: std::time::Instant::now(), then: Mutex::new(Some(Vec::new())) });
-    BYTES.fetch_add(job.staging.read as u64, Relaxed);
+    // A minimum charge also bounds queue length for tiny textures.
+    let charge = if hybrid { (staging.read as u64).max(256 << 10) } else { staging.read as u64 };
+    if hybrid {
+        if BYTES.fetch_update(Relaxed, Relaxed, |used| used.checked_add(charge).filter(|&n| n <= most)).is_err() {
+            GPU_REJECTED.fetch_add(1, Relaxed);
+            copy.ahead.store(LISTED, Relaxed);
+            return turned_down();
+        }
+    } else {
+        BYTES.fetch_add(charge, Relaxed);
+    }
+    let job = Arc::new(Job { staging, copy, asked: std::time::Instant::now(), charge, then: Mutex::new(Some(Vec::new())) });
     {
         let mut way = ON_THEIR_WAY.lock().unwrap_or_else(|e| e.into_inner());
         way.push((job.copy.serial, job.clone()));
@@ -179,6 +202,9 @@ pub(crate) fn listed(copy: &HostTexture) {
     let started = std::time::Instant::now();
     while way.iter().any(|(serial, _)| *serial == copy.serial) && started.elapsed().as_millis() < 1000 {
         way = LANDED.wait_timeout(way, std::time::Duration::from_millis(50)).unwrap_or_else(|e| e.into_inner()).0;
+    }
+    if victory_formats::preload::enabled() {
+        LIST_WAIT_US.fetch_add(started.elapsed().as_micros() as u64, Relaxed);
     }
 }
 
@@ -273,10 +299,14 @@ impl Worker {
                 job.record(&self.list);
             }
             self.list.Close()?;
+            let copy_started = std::time::Instant::now();
             self.queue.ExecuteCommandLists(&[Some(self.list.cast()?)]);
             self.queue.Signal(&self.fence, value)?;
             // (Without an event: this waits.)
             self.fence.SetEventOnCompletion(value, windows::Win32::Foundation::HANDLE::default())?;
+            if victory_formats::preload::enabled() {
+                COPY_FENCE_US.fetch_add(copy_started.elapsed().as_micros() as u64, Relaxed);
+            }
         }
         Ok(())
     }
@@ -315,7 +345,7 @@ fn finish(jobs: Vec<Arc<Job>>) {
         job.staging.dirty.store(false, Relaxed);
         job.staging.note_held();
         job.copy.ahead.store(DONE, Relaxed);
-        BYTES.fetch_sub(job.staging.read as u64, Relaxed);
+        BYTES.fetch_sub(job.charge, Relaxed);
     }
     for job in &jobs {
         let us = job.asked.elapsed().as_micros() as u64;
@@ -324,6 +354,16 @@ fn finish(jobs: Vec<Arc<Job>>) {
         let all = STATS[2].fetch_add(us, Relaxed) + us;
         let most = STATS[3].fetch_max(us, Relaxed).max(us);
         if n == 1 || n.is_multiple_of(5000) {
+            if victory_formats::preload::enabled() {
+                tracing::info!(
+                    in_flight = IN_FLIGHT.load(Relaxed),
+                    reserved_bytes = BYTES.load(Relaxed),
+                    copy_fence_wall_us = COPY_FENCE_US.load(Relaxed),
+                    list_wait_us = LIST_WAIT_US.load(Relaxed),
+                    rejected = GPU_REJECTED.load(Relaxed),
+                    "hybrid preload GPU totals"
+                );
+            }
             tracing::info!(
                 "textures uploaded ahead of the lists (VICTORY_UPLOAD_AHEAD=1), since the start: {n}, {} MB, {:.1} ms from the asking until they were there, the longest {:.0}; {} turned down, {} waited for by lists",
                 bytes >> 20,

@@ -186,6 +186,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "experimental-memory"
+version = "0.1.0"
+
+[[package]]
 name = "fastrand"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -679,6 +683,10 @@ dependencies = [
 [[package]]
 name = "victory-formats"
 version = "0.1.0"
+dependencies = [
+ "experimental-memory",
+ "tracing",
+]
 
 [[package]]
 name = "victory-game"
@@ -709,6 +717,7 @@ dependencies = [
 name = "victory-hle"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "opus-pure",
  "tempfile",
  "tracing",

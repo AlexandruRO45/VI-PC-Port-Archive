@@ -21,7 +21,6 @@
 #![allow(non_snake_case)]
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
-use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::ffi::{CStr, c_char, c_void};
 use std::os::windows::fs::FileExt;
@@ -30,6 +29,10 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, OnceLock};
 
 use victory_formats::bcpack::{self, Tables};
+
+#[cfg(feature = "hybrid-preload")]
+#[path = "dstorage_preload_cache.rs"]
+mod preload_cache;
 
 use super::xasync::{E_INVALIDARG, E_NOTIMPL, E_PENDING};
 use super::xgameruntime::{Guid, HRESULT, Methods, Object, S_OK, add_ref, missing, put};
@@ -839,11 +842,26 @@ fn log_references(now: std::time::Instant) {
         return;
     }
     let [none, history, dictionary] = sum.0;
+    let [bc7_native_total, bc7_fallback_total] = bcpack::bc7_native_counts();
+    if victory_formats::preload::enabled() {
+        tracing::info!(
+            cpu_decode_destination_us = DECODE_US.load(Ordering::Relaxed),
+            scratch_reuses = REUSED.load(Ordering::Relaxed),
+            idle_scratch_bytes = SCRATCH_BYTES.load(Ordering::Relaxed),
+            "hybrid preload DirectStorage totals"
+        );
+    }
+    #[cfg(feature = "hybrid-preload")]
+    preload_cache::log();
+    let bc7_native = if bcpack::bc7_native_enabled() { "TILL" } else { "FRAN" };
     let all = (none + history + dictionary).max(1);
     tracing::info!(
         none,
         history,
         dictionary,
+        bc7_native,
+        bc7_native_total,
+        bc7_fallback_total,
         "dstorage: BCPack references in the last {:.0} s, {:.3} % from the dictionaries",
         since.elapsed().as_secs_f64(),
         dictionary as f64 * 100.0 / all as f64
@@ -1020,11 +1038,17 @@ impl Lane {
 /// destination, memory sources need none (as on the console).
 fn staging_bytes(request: &Request) -> u64 {
     let buffered = request.options & (ZLIB | BCPACK | PAGE_DESTINATION) != 0;
-    if buffered && request.options & MEMORY_SOURCE == 0 {
+    let source = if buffered && request.options & MEMORY_SOURCE == 0 {
         u64::from(request.source_size)
     } else {
         0
-    }
+    };
+    let intermediate = if victory_formats::preload::enabled() && request.options & ZLIB != 0 && request.options & BCPACK != 0 {
+        u64::from(request.intermediate_size)
+    } else {
+        0
+    };
+    source + intermediate
 }
 
 /// Ends a queue: what was not started is dropped, and this waits for the
@@ -1458,25 +1482,35 @@ fn execute(request: &Request) -> Result<(), HRESULT> {
             .map_err(|hr| fail(hr, "copying"));
     }
     let tables = if bc != 0 { Some(bcpack_tables()?) } else { None };
-    let source = read_source(request).map_err(|hr| fail(hr, "reading the source"))?;
+    let mut source_buffer = Scratch::take(&READ_SCRATCH);
+    let mut inflate_buffer = Scratch::take(&INFLATE_SCRATCH);
+    let source = read_source(request, &mut source_buffer.bytes).map_err(|hr| fail(hr, "reading the source"))?;
+    let decode_started = victory_formats::preload::enabled().then(std::time::Instant::now);
     // The console's order: zlib first, then BCPack.
     let source = if bc != 0 && options & ZLIB != 0 {
-        let mut packed = vec![0; request.intermediate_size as usize];
-        let n = inflate(&source, &mut packed).map_err(|hr| fail(hr, "zlib"))?;
-        packed.truncate(n);
-        Cow::Owned(packed)
+        inflate_buffer.bytes.resize(request.intermediate_size as usize, 0);
+        let n = inflate(source, &mut inflate_buffer.bytes).map_err(|hr| fail(hr, "zlib"))?;
+        &inflate_buffer.bytes[..n]
     } else {
         source
     };
     if bc != 0 {
-        sample(bc, size, &source);
+        sample(bc, size, source);
     }
     into_destination(request, size, |out| match tables {
-        Some(tables) => bcpack::decode(bc, &source, out, tables)
-            .map(|()| out.len())
-            .map_err(|e| fail(INVALID_DATA, &e.to_string())),
-        None => inflate(&source, out).map_err(|hr| fail(hr, "zlib")),
+        Some(tables) => {
+            let decode = |out: &mut [u8]| bcpack::decode(bc, source, out, tables);
+            #[cfg(feature = "hybrid-preload")]
+            let result = if bc == 7 && !bcpack::bc7_compare_enabled() { preload_cache::decode(source, out, decode) } else { decode(out) };
+            #[cfg(not(feature = "hybrid-preload"))]
+            let result = decode(out);
+            result.map(|()| out.len()).map_err(|e| fail(INVALID_DATA, &e.to_string()))
+        }
+        None => inflate(source, out).map_err(|hr| fail(hr, "zlib")),
     })?;
+    if let Some(started) = decode_started {
+        DECODE_US.fetch_add(started.elapsed().as_micros() as u64, Ordering::Relaxed);
+    }
     tracing::trace!(
         options = format_args!("{options:#x}"),
         offset = request.offset,
@@ -1609,16 +1643,62 @@ fn load_bcpack_tables() -> Result<Tables, String> {
 
 /// A compressed request's source: borrowed from memory, or read from the
 /// file.
-fn read_source(request: &Request) -> Result<Cow<'static, [u8]>, HRESULT> {
+fn read_source<'a>(request: &'a Request, buffer: &'a mut Vec<u8>) -> Result<&'a [u8], HRESULT> {
     let size = request.source_size as usize;
     if request.options & MEMORY_SOURCE != 0 {
         // SAFETY: the title's source holds `size` bytes until completion.
         let bytes = unsafe { std::slice::from_raw_parts(request.source.cast(), size) };
-        return Ok(Cow::Borrowed(bytes));
+        return Ok(bytes);
     }
-    let mut bytes = vec![0; size];
-    read_into(request, &mut bytes)?;
-    Ok(Cow::Owned(bytes))
+    buffer.resize(size, 0);
+    read_into(request, buffer)?;
+    Ok(buffer)
+}
+
+thread_local! {
+    static READ_SCRATCH: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+    static INFLATE_SCRATCH: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+static DECODE_US: AtomicU64 = AtomicU64::new(0);
+static REUSED: AtomicU64 = AtomicU64::new(0);
+static SCRATCH_BYTES: AtomicU64 = AtomicU64::new(0);
+const SCRATCH_LIMIT: u64 = 64 << 20;
+
+struct Scratch {
+    bytes: Vec<u8>,
+    slot: Option<&'static std::thread::LocalKey<std::cell::RefCell<Vec<u8>>>>,
+}
+
+impl Scratch {
+    fn take(slot: &'static std::thread::LocalKey<std::cell::RefCell<Vec<u8>>>) -> Self {
+        if !victory_formats::preload::enabled() {
+            return Self { bytes: Vec::new(), slot: None };
+        }
+        let bytes = slot.with_borrow_mut(std::mem::take);
+        if bytes.capacity() != 0 {
+            SCRATCH_BYTES.fetch_sub(bytes.capacity() as u64, Ordering::Relaxed);
+            REUSED.fetch_add(1, Ordering::Relaxed);
+        }
+        Self { bytes, slot: Some(slot) }
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let Some(slot) = self.slot else { return };
+        let size = self.bytes.capacity() as u64;
+        if size > 4 << 20 {
+            return;
+        }
+        slot.with_borrow_mut(|idle| {
+            if idle.capacity() == 0 && SCRATCH_BYTES.fetch_update(Ordering::Relaxed, Ordering::Relaxed,
+                |used| used.checked_add(size).filter(|&n| n <= SCRATCH_LIMIT)).is_ok()
+            {
+                *idle = std::mem::take(&mut self.bytes);
+            }
+        });
+    }
 }
 
 /// Nanoseconds workers spent reading files, for the debug summary.
@@ -2425,11 +2505,51 @@ mod tests {
             }
             t.extend([0; 256 + 64 + 256]);
             t.extend((0..64u8).map(|v| (v & 7) | (v >> 3) << 4));
+            t.extend([0; 64]); // BC5 rank table
+            t.extend(0x46u16.to_le_bytes()); // BC7 control code 0 -> mode 6
             t.resize(bcpack::TABLES_SIZE, 0);
             let dir = tempfile::tempdir().unwrap().keep();
             std::fs::write(dir.join("tables.bin"), t).unwrap();
             use_bcpack_tables(dir);
         });
+    }
+
+    // One mode-6 block from victory-formats' bc7_mode6_block fixture.
+    const BC7_STREAM: &[u8] = &[
+        0, 0, 0, 0, 0, 0, 0, 0, 4, 4, 5, 5, 5, 5, 5, 4, 1, 1, 1, 1,
+        1, 1, 1, 64, 0, 0, 0, 1, 2, 1, 2, 64, 2, 2, 170, 6, 0, 126, 0, 0,
+        1, 1, 1, 0, 3, 0, 3, 65, 2, 2, 0, 2, 2, 2, 2, 65, 0, 0, 0, 0,
+        0, 0, 0, 0, 4, 4, 4, 5, 5, 5, 5, 4, 64, 4, 16, 1, 1, 1, 1, 4,
+        64, 1, 8, 2, 2, 2, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 65, 2, 9, 3,
+        3, 3, 3, 2, 65, 5, 17, 2, 2, 2, 2, 5, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0, 0,
+    ];
+
+    #[test]
+    fn bc7_queue_uses_selected_backend_for_raw_and_zlib() {
+        with_test_tables();
+        let [native_before, _] = bcpack::bc7_native_counts();
+        let [checked_before, different_before, _] = bcpack::bc7_compare_counts();
+        for zlib in [false, true] {
+            let source = if zlib { compress_zlib(BC7_STREAM) } else { BC7_STREAM.to_vec() };
+            let (_dir, file) = file_with(&source);
+            let (queue, array) = (new_queue(0), status_array(1));
+            let mut output = [0u8; 16];
+            let options = (7 << 1) | if zlib { ZLIB } else { 0 };
+            let mut req = request(options, output.as_mut_ptr().cast(), 16, file, 0, source.len());
+            req.intermediate_size = BC7_STREAM.len() as u32;
+            enqueue(queue, &req);
+            enqueue_status(queue, array, 0);
+            void(queue, 0x30);
+            assert_eq!(wait(array, 0), S_OK);
+            assert_eq!(output, [64, 213, 127, 0, 0, 0, 126, 128, 1, 0, 0, 0, 0, 0, 0, 0]);
+        }
+        let [native_after, _] = bcpack::bc7_native_counts();
+        assert_eq!(native_after - native_before, if bcpack::bc7_native_enabled() { 2 } else { 0 });
+        let [checked_after, different_after, _] = bcpack::bc7_compare_counts();
+        assert_eq!(checked_after - checked_before, if bcpack::bc7_compare_enabled() { 2 } else { 0 });
+        assert_eq!(different_after, different_before);
     }
 
     /// Two BC4 blocks from the format's test encoder: endpoints 10, -3 with

@@ -127,6 +127,8 @@ pub struct Tables {
     bc5: Vec<Plain>,
     bc6: Vec<(Bc6Ep, Bc6Ix)>,
     bc7: Vec<(Bc7Ep, Bc7Ix)>,
+    #[cfg(all(windows, feature = "native-bc7"))]
+    native: native::Tables,
 }
 
 struct Reader<'a>(&'a [u8]);
@@ -275,6 +277,8 @@ impl Tables {
             bc5,
             bc6,
             bc7,
+            #[cfg(all(windows, feature = "native-bc7"))]
+            native: native::Tables::from_bytes(bytes),
         })
     }
 }
@@ -283,6 +287,15 @@ impl Tables {
 /// the block count. The stream carries no size: bytes after the last one the
 /// lanes need are ignored, a stream that runs out is an error.
 pub fn decode(bc: u8, src: &[u8], dst: &mut [u8], tables: &Tables) -> Result<(), Error> {
+    #[cfg(all(windows, feature = "native-bc7"))]
+    let result = if bc == 7 && native::compare_enabled() {
+        native::compare(src, dst, tables)
+    } else if bc == 7 && native::requested() {
+        native::decode(src, dst, tables)
+    } else {
+        decode_counted(bc, src, dst, tables)
+    };
+    #[cfg(not(all(windows, feature = "native-bc7")))]
     let result = decode_counted(bc, src, dst, tables);
     let counted = COUNTED.with(|c| c.replace([0; 3]));
     for (total, n) in REFERENCES.iter().zip(counted) {
@@ -291,6 +304,42 @@ pub fn decode(bc: u8, src: &[u8], dst: &mut [u8], tables: &Tables) -> Result<(),
         }
     }
     result
+}
+
+#[cfg(all(windows, feature = "native-bc7"))]
+#[path = "bcpack_native.rs"]
+mod native;
+
+/// Returns whether this process requests native BC7 decoding.
+pub fn bc7_native_enabled() -> bool {
+    #[cfg(all(windows, feature = "native-bc7"))]
+    return native::requested() && !native::compare_enabled();
+    #[cfg(not(all(windows, feature = "native-bc7")))]
+    false
+}
+
+/// Process totals for successful native BC7 decodes and native-to-Rust fallbacks.
+pub fn bc7_native_counts() -> [u64; 2] {
+    #[cfg(all(windows, feature = "native-bc7"))]
+    return native::counts();
+    #[cfg(not(all(windows, feature = "native-bc7")))]
+    [0; 2]
+}
+
+/// Whether BC7 requests are compared using Rust output.
+pub fn bc7_compare_enabled() -> bool {
+    #[cfg(all(windows, feature = "native-bc7"))]
+    return native::compare_enabled();
+    #[cfg(not(all(windows, feature = "native-bc7")))]
+    false
+}
+
+/// Totals for compared requests, differing outputs, and native rejections.
+pub fn bc7_compare_counts() -> [u64; 3] {
+    #[cfg(all(windows, feature = "native-bc7"))]
+    return native::compare_counts();
+    #[cfg(not(all(windows, feature = "native-bc7")))]
+    [0; 3]
 }
 
 fn decode_counted(bc: u8, src: &[u8], dst: &mut [u8], tables: &Tables) -> Result<(), Error> {
