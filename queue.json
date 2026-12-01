@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T17:25:41Z",
+  "generated_at": "2026-12-01T17:27:30Z",
   "counts": {
     "total_open_scanned": 937,
     "gate_passing_candidates": 498,
-    "needing_tests": 170,
+    "needing_tests": 169,
     "ready_to_merge": 43,
-    "llm_cached": 170,
+    "llm_cached": 169,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -410,35 +410,6 @@
         "uma_bytes signature changed from borrowed slice to Vec<u8>; callers outside this diff may not compile or may gain a per-call copy",
         "Every texture read now allocates and copies via ReadProcessMemory, which may add significant overhead on hot paths",
         "Test relies on a fixed sparse offset (base + 1<<32) assumed to be unmapped, which may depend on reservation layout"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2010,
-      "title": "Scripts: smoke block v2 adds draws, video memory and pipeline counters",
-      "url": "https://github.com/xcl-dev/xcl/pull/2010",
-      "author": "brandostrong",
-      "base": "main",
-      "head_sha": "d30e9a969c20e39a57ba03dbeab176a3ad5718c4",
-      "updated_at": "2026-12-01T17:24:06Z",
-      "goal": true,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 0,
-      "areas": [
-        "area:docs-ci",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run smoke.ps1 on a real build and confirm the v2 block has the draws, video memory, and pipeline lines, with n/a where the log or report.json lacks them. Confirm pr_check.py still parses pasted v1 blocks.",
-      "red_flags": [
-        "When report.json is absent, 'refused pipelines' prints 0 instead of n/a, contrary to the stated behavior.",
-        "Video memory line prints 'n/a MB local, n/a MB non-local' when the log has no match, because the unit suffix is appended unconditionally.",
-        "The draws regex matches an 'activity (2 s)' log format that the diff does not show being emitted; verify it matches the actual log line."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -1806,7 +1777,7 @@
       "author": "Gevroska",
       "base": "main",
       "head_sha": "36c542ad28609c694381b0fb0d2e332281f63efb",
-      "updated_at": "2026-12-01T12:24:54Z",
+      "updated_at": "2026-12-01T17:25:38Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,

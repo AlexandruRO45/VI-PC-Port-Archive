@@ -454,17 +454,6 @@
       "test_tier": 2,
       "testing_hint": "Verify that console RSSetShadingRate (#124/#126) is a no-op without host VRS and forwards sanitized rates and combiners with VRS present, and that state is restored after KickoffX and mid-list splits."
     },
-    "2010:d30e9a969c20e39a57ba03dbeab176a3ad5718c4": {
-      "gpu_targets": [],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "When report.json is absent, 'refused pipelines' prints 0 instead of n/a, contrary to the stated behavior.",
-        "Video memory line prints 'n/a MB local, n/a MB non-local' when the log has no match, because the unit suffix is appended unconditionally.",
-        "The draws regex matches an 'activity (2 s)' log format that the diff does not show being emitted; verify it matches the actual log line."
-      ],
-      "test_tier": 0,
-      "testing_hint": "Run smoke.ps1 on a real build and confirm the v2 block has the draws, video memory, and pipeline lines, with n/a where the log or report.json lacks them. Confirm pr_check.py still parses pasted v1 blocks."
-    },
     "2018:5c14a4aa1c4d6ffc4581f29d5f73bd0bc78d669e": {
       "gpu_targets": [
         "nvidia",
