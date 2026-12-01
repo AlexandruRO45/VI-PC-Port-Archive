@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T10:57:51Z",
+  "generated_at": "2026-12-01T11:00:59Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 531,
-    "needing_tests": 160,
-    "ready_to_merge": 42,
-    "llm_cached": 160,
-    "llm_calls_this_run": 1
+    "needing_tests": 159,
+    "ready_to_merge": 43,
+    "llm_cached": 159,
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -1206,40 +1206,6 @@
         "Diff is truncated mid-sentence in the runtime_sparse_windows description, so the full change cannot be verified",
         "New test returns via skip_test when the coherent window is not 3, which can hide a regression as a skip",
         "Comment says 3.5 GB reservation while the summary cites 3.39 GB; XCL_SPARSE_WINDOWS=8 on small layouts may leave no room for coherent or vie"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3486,
-      "title": "Recompiler: flat heap reads outside the windows take the null view",
-      "url": "https://github.com/xcl-dev/xcl/pull/3486",
-      "author": "KDenKC",
-      "base": "main",
-      "head_sha": "2d3e3fe111598096165b7ec2a41e1fcc788cc91d",
-      "updated_at": "2026-12-01T10:46:17Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "Foniass"
-      ],
-      "disagrees": false,
-      "testing_hint": "Confirm the flat-heap raw load tests pass and that out-of-range or guarded-off lanes load zero from MEM_NULL_LOAD, not window 0. Run a 60s D3D12 smoke with XCL_HEAP_FLAT=1 to check for compute dispatch faults.",
-      "red_flags": [
-        "Depends on unmerged #3349: on main the null view is a Texture2D SRV, so raw-UAV loads through it may be invalid",
-        "New core_tests assertion returns early when disassemble fails (if let Ok), so it can pass without checking the null-view select",
-        "Removing the window-index clamp means out-of-range addresses are now computed unclamped and rely entirely on the null view"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5314,6 +5280,16 @@
       "checked_by": [
         "AAsobu",
         "Foniass"
+      ]
+    },
+    {
+      "number": 3486,
+      "title": "Recompiler: flat heap reads outside the windows take the null view",
+      "url": "https://github.com/xcl-dev/xcl/pull/3486",
+      "head_sha": "2d3e3fe111598096165b7ec2a41e1fcc788cc91d",
+      "checked_by": [
+        "Foniass",
+        "brainhay5"
       ]
     },
     {

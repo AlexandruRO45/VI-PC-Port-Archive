@@ -1642,20 +1642,6 @@
       "test_tier": 2,
       "testing_hint": "Confirm the 1024-submit upload log line appears with counts and MB for each category. Check that textures remapped or written by the CPU still display correctly with XCL_TEXTURE_REMAP_COMPARE both unset and set to 0."
     },
-    "3486:2d3e3fe111598096165b7ec2a41e1fcc788cc91d": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Depends on unmerged #3349: on main the null view is a Texture2D SRV, so raw-UAV loads through it may be invalid",
-        "New core_tests assertion returns early when disassemble fails (if let Ok), so it can pass without checking the null-view select",
-        "Removing the window-index clamp means out-of-range addresses are now computed unclamped and rely entirely on the null view"
-      ],
-      "test_tier": 2,
-      "testing_hint": "Confirm the flat-heap raw load tests pass and that out-of-range or guarded-off lanes load zero from MEM_NULL_LOAD, not window 0. Run a 60s D3D12 smoke with XCL_HEAP_FLAT=1 to check for compute dispatch faults."
-    },
     "3504:dac937862be3b5083765e05cef5719607e02bdcf": {
       "gpu_targets": [
         "nvidia",
