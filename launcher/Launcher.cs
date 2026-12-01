@@ -781,11 +781,13 @@ namespace Foxhound
             // The PC's memory decides too: on the tested PC (32 GB, 2026-12-01) the game held 27 to 28 GB with the
             // Series X profile within two minutes, which a PC of the 16 GB class can only page (foxhound#285, #297).
             // Under 20 GB (Windows reports a little less than is installed, and 24 GB PCs are left alone): Series S,
-            // whatever the card.
+            // whatever the card. Series S is lighter, not light: measured the same day it held 22 to 25 GB within
+            // two minutes (card budgets of 6, 8 and 12 GB) and 27.5 GB after five minutes of play, so a 16 GB PC
+            // pages with either profile; the note says so.
             else if (ram > 0 && ram < 20)
             {
                 res = "1080";
-                notes.Add(string.Format("{0:0} GB of RAM: the Series S profile (1080p inside), the smaller of the two on the PC's memory; the Series X profile held about 28 GB on the tested PC. Expect paging and stutter even so, and close other programs.", Math.Ceiling(ram)));
+                notes.Add(string.Format("{0:0} GB of RAM: the Series S profile (1080p inside), the lighter of the two on the PC's memory. It still holds 22 to 25 GB (the Series X profile about 28 GB), so expect paging and stutter; close other programs and keep the page file on a fast drive.", Math.Ceiling(ram)));
             }
             else if (card.Gb >= 15.5 && height >= 2160)
             {
