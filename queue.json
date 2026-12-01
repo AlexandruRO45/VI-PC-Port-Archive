@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T18:04:26Z",
+  "generated_at": "2026-12-01T18:06:59Z",
   "counts": {
     "total_open_scanned": 939,
-    "gate_passing_candidates": 501,
-    "needing_tests": 171,
+    "gate_passing_candidates": 503,
+    "needing_tests": 174,
     "ready_to_merge": 45,
-    "llm_cached": 171,
-    "llm_calls_this_run": 1
+    "llm_cached": 174,
+    "llm_calls_this_run": 3
   },
   "items": [
     {
@@ -2898,6 +2898,67 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3511,
+      "title": "Tests: a root constants write past the last parameter keeps the part that fits",
+      "url": "https://github.com/xcl-dev/xcl/pull/3511",
+      "author": "Pipodi",
+      "base": "main",
+      "head_sha": "ecac034d692345fdf7e13c24103f9cb1239a95ba",
+      "updated_at": "2026-12-01T18:04:43Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 0,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the new bind.rs tests (a_write_past_the_last_parameter..., four_constants_at_the_last_of_three_views...). Confirm that only the 3 dwords that fit are kept, that the three root views are unchanged, and that compute an",
+      "red_flags": [
+        "Root signature blob is hand-encoded as a fixed 30-word array; a layout or count error would fail silently or mislead.",
+        "Fixed fake list and root-signature pointers (0x7100_0F31-0x7100_0F37) could collide with other tests if the address scheme changes."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3493,
+      "title": "Tests: pso_async first-use test submits a job that builds nothing",
+      "url": "https://github.com/xcl-dev/xcl/pull/3493",
+      "author": "Pipodi",
+      "base": "main",
+      "head_sha": "20de2414af449d71436628c07f4d4cc6c7f58a3f",
+      "updated_at": "2026-12-01T18:04:46Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:d3d12",
+        "area:shaders"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the graphics_first_use_carries_the_exact_serialized_recipe_identity test repeatedly under the hle::d3d12x subset to confirm no abort on xcl-pso-ahead workers, and that the recipe identity assertion passes.",
+      "red_flags": [
+        "Masks the orphan-release path: the test no longer exercises a non-null pipeline being released by a build-ahead worker, so the underlying ra",
+        "Fix is test-only; production code that Releases a stand-in pointer on orphaned builds is unchanged."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3483,
       "title": "D3D12.X: log what title texture uploads were for every 1024 submits",
       "url": "https://github.com/xcl-dev/xcl/pull/3483",
@@ -4552,6 +4613,38 @@
         "Test duration depends on the OnceLock timeout from XCL_GPU_WAIT_TIMEOUT_MS; a large override makes it wait up to timeout+15 s.",
         "Relies on process-wide state (SYNC_GRAPH, present::QUEUES, fence_x test hooks) that other tests can touch, so parallel runs may interfere.",
         "The 300 ms hold check and the 'at least one' submission comment are timing-sensitive and may be flaky on loaded machines."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2417,
+      "title": "D3D12.X: retain resolved async pipelines until reset and retirement",
+      "url": "https://github.com/xcl-dev/xcl/pull/2417",
+      "author": "fixgep",
+      "base": "main",
+      "head_sha": "1a51cb95ebd73348679073a39eaab7f185e6fce6",
+      "updated_at": "2026-12-01T08:00:22Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:shaders"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify async PSO fallback, command-list reset, and pso_release lifetimes with XCL_LATE_RELEASE both enabled and disabled, including no use-after-release and no stale bound resolution. Confirm unavailable pipelines still ",
+      "red_flags": [
+        "Diff is truncated; late_release.rs and the pso_async/list_x changes cannot be fully reviewed from the provided text",
+        "native_pipeline_choice now poisons recordings under different conditions and record_generation was removed, so poisoning and submission-reje",
+        "Unconditional one-shot pinning removes the rebuild_recipes gate, which may increase retained pipeline memory"
       ],
       "triaged_by": "claude-haiku-5-5"
     },

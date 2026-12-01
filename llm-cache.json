@@ -629,6 +629,20 @@
       "test_tier": 1,
       "testing_hint": "Run the xcl xaudio2 unit tests, especially get_state_context_survives_buffer_end and ended_token_is_not_reused_by_a_later_buffer. Confirm GetState returns the title's context for a buffer that has just ended."
     },
+    "2417:1a51cb95ebd73348679073a39eaab7f185e6fce6": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated; late_release.rs and the pso_async/list_x changes cannot be fully reviewed from the provided text",
+        "native_pipeline_choice now poisons recordings under different conditions and record_generation was removed, so poisoning and submission-reje",
+        "Unconditional one-shot pinning removes the rebuild_recipes gate, which may increase retained pipeline memory"
+      ],
+      "test_tier": 3,
+      "testing_hint": "Verify async PSO fallback, command-list reset, and pso_release lifetimes with XCL_LATE_RELEASE both enabled and disabled, including no use-after-release and no stale bound resolution. Confirm unavailable pipelines still "
+    },
     "2426:f607b7803f5b1c28a89a8192ff5347a1f03ba956": {
       "gpu_targets": [
         "nvidia",
@@ -1766,6 +1780,19 @@
       "test_tier": 2,
       "testing_hint": "Confirm the 1024-submit upload log line appears with counts and MB for each category. Check that textures remapped or written by the CPU still display correctly with XCL_TEXTURE_REMAP_COMPARE both unset and set to 0."
     },
+    "3493:20de2414af449d71436628c07f4d4cc6c7f58a3f": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Masks the orphan-release path: the test no longer exercises a non-null pipeline being released by a build-ahead worker, so the underlying ra",
+        "Fix is test-only; production code that Releases a stand-in pointer on orphaned builds is unchanged."
+      ],
+      "test_tier": 1,
+      "testing_hint": "Run the graphics_first_use_carries_the_exact_serialized_recipe_identity test repeatedly under the hle::d3d12x subset to confirm no abort on xcl-pso-ahead workers, and that the recipe identity assertion passes."
+    },
     "3504:dac937862be3b5083765e05cef5719607e02bdcf": {
       "gpu_targets": [
         "nvidia",
@@ -1807,6 +1834,19 @@
       ],
       "test_tier": 3,
       "testing_hint": "Run the new gradient comparison tests on the GPU runner and confirm each draw selects the expected mip, including infinite and NaN gradient cases. Confirm draw_on_multi and the shared-queue path still pass."
+    },
+    "3511:ecac034d692345fdf7e13c24103f9cb1239a95ba": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Root signature blob is hand-encoded as a fixed 30-word array; a layout or count error would fail silently or mislead.",
+        "Fixed fake list and root-signature pointers (0x7100_0F31-0x7100_0F37) could collide with other tests if the address scheme changes."
+      ],
+      "test_tier": 0,
+      "testing_hint": "Run the new bind.rs tests (a_write_past_the_last_parameter..., four_constants_at_the_last_of_three_views...). Confirm that only the 3 dwords that fit are kept, that the three root views are unchanged, and that compute an"
     },
     "3516:868dd97145253113e0a903058df1bb3846f64890": {
       "gpu_targets": [
