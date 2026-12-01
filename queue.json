@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T14:09:35Z",
+  "generated_at": "2026-12-01T14:12:02Z",
   "counts": {
     "total_open_scanned": 952,
     "gate_passing_candidates": 505,
     "needing_tests": 166,
     "ready_to_merge": 43,
     "llm_cached": 166,
-    "llm_calls_this_run": 1
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -242,6 +242,39 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 1400,
+      "title": "Textures: copy readable UMA bytes into owned memory",
+      "url": "https://github.com/xcl-dev/xcl/pull/1400",
+      "author": "hajduzsolt",
+      "base": "main",
+      "head_sha": "23da9be703ba710c5a6be61e3d40f9c62e43df83",
+      "updated_at": "2026-12-01T14:10:13Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "fromthemoonx"
+      ],
+      "disagrees": false,
+      "testing_hint": "Verify that texture reads return owned copies that stay valid after UMA changes, and that uncommitted, sparse, and cross-window spans are rejected. Run the D3D12 texture upload/readback path plus a 60s smoke test.",
+      "red_flags": [
+        "uma_bytes signature changed from borrowed slice to Vec<u8>; callers outside this diff may not compile or may gain a per-call copy",
+        "Every texture read now allocates and copies via ReadProcessMemory, which may add significant overhead on hot paths",
+        "Test relies on a fixed sparse offset (base + 1<<32) assumed to be unmapped, which may depend on reservation layout"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 2018,
       "title": "Recompiler: XCL_COMPACT_NEST=auto nests programs of 512 cases or more",
       "url": "https://github.com/xcl-dev/xcl/pull/2018",
@@ -366,37 +399,6 @@
         "Stacked on unmerged #1316 with rebased commits; the diff against main is over 800 lines and hard to review in isolation",
         "Compact table size limit (8192 words) is justified by one driver's observed E_OUTOFMEMORY, so it may not generalize across GPUs",
         "Description is truncated mid-sentence and the diff is cut off, so the full translate_as and backend changes could not be reviewed"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1400,
-      "title": "Textures: copy readable UMA bytes into owned memory",
-      "url": "https://github.com/xcl-dev/xcl/pull/1400",
-      "author": "hajduzsolt",
-      "base": "main",
-      "head_sha": "23da9be703ba710c5a6be61e3d40f9c62e43df83",
-      "updated_at": "2026-12-01T14:00:34Z",
-      "goal": true,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify that texture reads return owned copies that stay valid after UMA changes, and that uncommitted, sparse, and cross-window spans are rejected. Run the D3D12 texture upload/readback path plus a 60s smoke test.",
-      "red_flags": [
-        "uma_bytes signature changed from borrowed slice to Vec<u8>; callers outside this diff may not compile or may gain a per-call copy",
-        "Every texture read now allocates and copies via ReadProcessMemory, which may add significant overhead on hot paths",
-        "Test relies on a fixed sparse offset (base + 1<<32) assumed to be unmapped, which may depend on reservation layout"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
