@@ -157,6 +157,19 @@ class GameRunSummaryTest(unittest.TestCase):
                     {"kind": "exception", "code": "0xc0000005", "at": "game.exe+0x1234"}])
                 self.assertEqual(summary.summarize(run)["end"], "title breakpoint (process exit 3)")
 
+    def test_a_later_breakpoint_survives_an_earlier_skipped_one(self):
+        a = {"kind": "exception", "code": "0x80000003", "at": "game.exe+0x1111"}
+        b = {"kind": "exception", "code": "0x80000003", "at": "game.exe+0x2222"}
+        skip_a = {"kind": "int3_skipped", "at": "game.exe+0x1111", "skip": 1}
+        for events, want in (
+                ([a, skip_a], "process exit 3"),
+                ([a, skip_a, b], "title breakpoint"),
+                ([a, skip_a, a], "title breakpoint")):
+            with self.subTest(want=want, count=len(events)):
+                run = self.run_folder(exit_code=3,
+                                      startup=[{"kind": "trace_open"}] + events)
+                self.assertIn(want, summary.summarize(run)["end"])
+
     def test_a_truncated_trace_line_is_counted_not_fatal(self):
         s = summary.summarize(self.run_folder(tail='{"kind": "excep'))
         self.assertEqual(s["startup_bad_lines"], 1)
