@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T09:13:11Z",
+  "generated_at": "2026-12-01T09:17:40Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 537,
+    "gate_passing_candidates": 534,
     "needing_tests": 168,
-    "ready_to_merge": 34,
-    "llm_cached": 168,
+    "ready_to_merge": 35,
+    "llm_cached": 167,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -1248,7 +1248,7 @@
       "author": "KDenKC",
       "base": "main",
       "head_sha": "2d3e3fe111598096165b7ec2a41e1fcc788cc91d",
-      "updated_at": "2026-12-01T09:11:22Z",
+      "updated_at": "2026-12-01T09:11:38Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -2673,37 +2673,6 @@
       "red_flags": [
         "The changed-files list includes vram.rs, but the shown diff omits it, so pair_capped_bytes and the place_on_pages cap cannot be reviewed.",
         "current() takes the REGISTRY lock and must not run while vram's PAGES lock is held; this ordering is stated in comments, not enforced."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3249,
-      "title": "D3D12.X: ignore console DCC-only ClearRenderTargetView sentinel",
-      "url": "https://github.com/xcl-dev/xcl/pull/3249",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "6e0a36afda5cdca079b97c01d7a625f31ff497d2",
-      "updated_at": "2026-11-29T14:57:05Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify that ClearRenderTargetView with NumRects==u32::MAX and null pRects is skipped without crashing, and that the render target keeps its prior colour. Run the WARP child test and a short D3D12.X smoke run.",
-      "red_flags": [
-        "Early return sits before the existing trace, stall, and API-cost instrumentation, so sentinel calls are no longer counted or traced",
-        "Test uses transmute_copy on COM pointers for barriers and copies, which risks refcount or lifetime errors",
-        "The claim that the unfixed path crashes is asserted in the PR text but not shown in the diff"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5018,6 +4987,33 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 864,
+      "title": "kernelx: implement XMemIsToolsMemAvailable answering false on retail",
+      "url": "https://github.com/xcl-dev/xcl/pull/864",
+      "author": "n-romanovich",
+      "base": "main",
+      "head_sha": "c371d6ec529be7423c8c0c5769655bc99e3fb674",
+      "updated_at": "2026-12-01T04:21:16Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the xcl unit tests and confirm xmem_tools_mem_unavailable_on_retail passes. Check that XMemIsToolsMemAvailable is registered in KERNELX_EXPORTS and resolves when xmem.dll imports it.",
+      "red_flags": [
+        "Diff shows only the unit test; the claimed function implementation and KERNELX_EXPORTS registration are not visible in the hunks",
+        "Test only asserts the return value of 0; it does not verify import resolution through the export table"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 842,
       "title": "Recompiler: f16 results round to nearest even in the default mode (#111)",
       "url": "https://github.com/xcl-dev/xcl/pull/842",
@@ -5467,6 +5463,16 @@
       "checked_by": [
         "Foniass",
         "brainhay5"
+      ]
+    },
+    {
+      "number": 3472,
+      "title": "Tests: recording-memory tests leave no fake allocator backing behind",
+      "url": "https://github.com/xcl-dev/xcl/pull/3472",
+      "head_sha": "be8bce2d03a0d5ec485ed28ac236601f0d25f7fa",
+      "checked_by": [
+        "AAsobu",
+        "Foniass"
       ]
     },
     {
