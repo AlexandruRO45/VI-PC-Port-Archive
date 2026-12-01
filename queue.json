@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T06:02:44Z",
+  "generated_at": "2026-12-01T06:05:33Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 537,
-    "needing_tests": 194,
+    "gate_passing_candidates": 535,
+    "needing_tests": 191,
     "ready_to_merge": 40,
-    "llm_cached": 193,
+    "llm_cached": 191,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -2659,39 +2659,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 3305,
-      "title": "D3D12.X: a long PC call pauses the GPU wait watchdog only up to a cap",
-      "url": "https://github.com/xcl-dev/xcl/pull/3305",
-      "author": "grahamster2",
-      "base": "main",
-      "head_sha": "a0519dfdc862c79d6921cb71dffa76a81c72f9b7",
-      "updated_at": "2026-11-30T16:03:13Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:docs-ci",
-        "area:shaders"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Confirm a GPU wait held only by a long PC call expires about 25 s after the cap (default 20 s), that XCL_HELD_WAIT_CAP_MS=0 disables the cap, and that a pipeline-build hold still pauses the watchdog indefinitely.",
-      "red_flags": [
-        "The 20 s default cap is untuned by the PR's own admission; a long driver-side compile in a submission could still expire a legitimate wait.",
-        "Diff is truncated; the test updates and any new tests for wait_expired_at are not fully visible to verify.",
-        "Expiry after the cap stops the title unless XCL_WAIT_TIMEOUT_CONTINUE=1, so a false expiry is user-visible."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 3298,
       "title": "Direct DXIL: emulate explicit-LOD comparison sampling for image_sample_c_l(_o)",
       "url": "https://github.com/xcl-dev/xcl/pull/3298",
@@ -4610,37 +4577,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 2620,
-      "title": "Tests: f32 VOP1 math and bit scans against the CPU on random inputs",
-      "url": "https://github.com/xcl-dev/xcl/pull/2620",
-      "author": "joeypercia",
-      "base": "main",
-      "head_sha": "6acae83ad18727740cfbf2602ce0a10fbc3d8d73",
-      "updated_at": "2026-11-26T08:29:22Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run gpu_f32_math_and_bit_scans_random for wave64 and wave32, on both the HLSL and XCL_DIRECT_DXIL=1 routes. Confirm no distinct failures and that the printed checked-lane count is non-zero.",
-      "red_flags": [
-        "sin/cos use a loose absolute tolerance (4e-3), so small precision or formula regressions in those ops may not be caught",
-        "Lanes with denormal inputs or expected results are skipped, so denormal handling is not covered by this test"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 2566,
       "title": "Diagnostics: label translated pipelines in PIX captures",
       "url": "https://github.com/xcl-dev/xcl/pull/2566",
@@ -5218,37 +5154,6 @@
         "graphics_bound returns None on skip before trace_ui_draw; check that callers and pending state stay consistent when a draw is dropped",
         "Per-draw pso_async::resolve and pso_shaders lookups run whenever the variable is set; no test covers the skip path, only the hash parser",
         "Malformed or 0x-prefixed hash entries are silently dropped with no warning, so a typo can look like a no-op bisect step"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1764,
-      "title": "D3D12.X: respect compute lists and retain root signature in execute_i\u2026",
-      "url": "https://github.com/xcl-dev/xcl/pull/1764",
-      "author": "fixgep",
-      "base": "main",
-      "head_sha": "f5a93c3696aa6075f67a516fb989e3c8a9f8183d",
-      "updated_at": "2026-11-30T16:37:03Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify that ExecuteIndirect on COMPUTE lists binds only the compute root signature, and that DIRECT/BUNDLE lists bind both. Confirm root signatures stay valid after the title releases its reference.",
-      "red_flags": [
-        "Diff is truncated mid-function in set_graphics_root_signature, so the full bind logic and the list_type call sites cannot be fully reviewed.",
-        "retain_root_signature probes raw pointers and vtable entries for readability and non-null slots, a heuristic that is fragile and unsafe.",
-        "list_type calls orig_fn slot 8 and transmutes it without a visible check that 'this' is a valid adopted command list."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
