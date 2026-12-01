@@ -363,6 +363,15 @@ reject, so `Main`'s initialiser ran in four copies and its slots are raw doubles
 four, but `prompts made 0, pictures switched 0` for minutes with prompts on screen: the `SpriteAsset` hook never
 ran (above).
 
+### Device switches in the title (2026-11-30)
+
+The live movie started in the PlayStation family. At 10:06:42.427 UTC the runtime changed
+to keyboard and mouse, then to Xbox at 10:06:47.652. Each change wrote to four live family
+slots. Both reads and a follow-up at 10:06:53.870 counted five prompts made and zero pictures
+switched. The constructor hook ran and the runtime wrote the family values. The probe did
+not verify that a prompt stayed on screen across either change, so a visible switch still
+needs a test with a prompt on stage.
+
 ### Not proven until it runs in the title
 
 Whether Scaleform runs the added code at all (its verifier), whether a symbol's frame children exist when
