@@ -22,7 +22,7 @@ use tuxbox_xshader::{ShaderExtract, Stage, extract};
 
 // Used only for deterministic refusals by the HLSL emitter.
 const UNSUPPORTED_HLSL: u8 = 65;
-use tuxbox_xshader::hlsl::MAX_HLSL_BYTES;
+use tuxbox_xshader::hlsl::hlsl_budget;
 
 /// SHA-256 (FIPS 180-4) for printing the variant digest the host records.
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -262,6 +262,7 @@ fn run() -> Result<(), Error> {
     let mut stride_hints = None;
     let mut stencil_target = None;
     let mut wave32_host = false;
+    let mut f64_host = false;
     let mut stride_table = false;
     let mut root_override: Option<PathBuf> = None;
     while let Some(argument) = args.next() {
@@ -274,6 +275,12 @@ fn run() -> Result<(), Error> {
         if argument == "--wave32-host" {
             if std::mem::replace(&mut wave32_host, true) {
                 return Err("duplicate --wave32-host".into());
+            }
+            continue;
+        }
+        if argument == "--f64-host" {
+            if std::mem::replace(&mut f64_host, true) {
+                return Err("duplicate --f64-host".into());
             }
             continue;
         }
@@ -351,14 +358,16 @@ fn run() -> Result<(), Error> {
         let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
         tuxbox_xshader::hlsl::set_stride_hints(parse_stride_hints(&text)?);
     }
-    let translate_shader =
-        || translate(&shader, consumer.as_deref(), pixel_order.as_deref(), stencil_target, wave32_host);
+    let translate_shader = || {
+        let run = || translate(&shader, consumer.as_deref(), pixel_order.as_deref(), stencil_target, wave32_host);
+        // The host runs IEEE-754 doubles (D3D12 DoublePrecisionFloatShaderOps).
+        if f64_host { tuxbox_xshader::hlsl::with_host_f64(run) } else { run() }
+    };
     let (mut hlsl, mut model) = translate_shader()?;
     let mut guesses = tuxbox_xshader::hlsl::take_stride_report();
-    // Structured control flow clones short tails, which can grow a program
-    // that is already near the budget past it. The block dispatcher form of
-    // the same program is then the one to keep.
-    if hlsl.len() > MAX_HLSL_BYTES
+    // Structured control flow can grow a program past the budget. The block
+    // dispatcher form of the same program is then the one to keep, if smaller.
+    if hlsl.len() > hlsl_budget(&hlsl)
         && let Ok((flat, flat_model)) = tuxbox_xshader::hlsl::structured_cfg::without(translate_shader)
     {
         let flat_guesses = tuxbox_xshader::hlsl::take_stride_report();
@@ -371,14 +380,15 @@ fn run() -> Result<(), Error> {
         fs::write(path, format_stride_report(&guesses)).map_err(|e| format!("{}: {e}", path.display()))?;
     }
     let hlsl = if group_base { tuxbox_xshader::group_base::offset(&hlsl).map_err(Error::Unsupported)? } else { hlsl };
-    // DXC needs about 1.1 GB of memory per MB of generated HLSL at -O0: two
+    // DXC needed about 1.1 GB of memory per MB of unstructured HLSL at -O0: two
     // 10 MB programs took 11 GB each and starved the running title. Refuse such
     // a translation rather than hand it to the compiler.
-    if hlsl.len() > MAX_HLSL_BYTES {
+    let budget = hlsl_budget(&hlsl);
+    if hlsl.len() > budget {
         return Err(Error::Unsupported(format!(
             "translated HLSL of {} MiB exceeds the {} MiB compiler budget",
             hlsl.len() >> 20,
-            MAX_HLSL_BYTES >> 20
+            budget >> 20
         )));
     }
     if let Some(path) = profile_output {
@@ -429,7 +439,7 @@ fn main() -> std::process::ExitCode {
 }
 
 fn capabilities_json() -> &'static str {
-    r#"{"options":["--hlsl-out","--profile-out","--link-pixel","--pixel-order","--stencil-target","--wave32-host","--stride-table","--root","--stride-report","--stride-hints"]}"#
+    r#"{"options":["--hlsl-out","--profile-out","--link-pixel","--pixel-order","--stencil-target","--wave32-host","--f64-host","--stride-table","--root","--stride-report","--stride-hints"]}"#
 }
 
 fn format_stride_report(guesses: &[tuxbox_xshader::hlsl::StrideGuess]) -> String {

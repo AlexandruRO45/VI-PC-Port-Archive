@@ -95,6 +95,7 @@ mod exec_group;
 mod exec_snapshot;
 mod float64;
 mod float64_arith;
+pub use float64_arith::with_host_f64;
 mod float64_div;
 mod fssm_bindings;
 mod group_extrema;
@@ -184,6 +185,7 @@ mod lockstep;
 mod lone_lane;
 mod mask_ballots;
 mod page_waves;
+mod paired_runs;
 mod paired_wave64;
 mod ray_resolve;
 mod singleton_wave;
@@ -193,6 +195,21 @@ mod wave_sum;
 pub use paired_wave64::translate_paired_wave64;
 /// Generated HLSL above this size would need more than about 9 GB of DXC memory.
 pub const MAX_HLSL_BYTES: usize = 8 << 20;
+/// The budget for a program in structured form. DXC needs far less memory for it:
+/// six 13 MB ProjectScarlett programs took 1.2 GB at `-O1` and 1.0 GB at `-O0`,
+/// where their 7.9 MB skip-chain forms took 1.8 and 2.6 GB.
+pub const MAX_STRUCTURED_HLSL_BYTES: usize = 16 << 20;
+
+/// The compiler budget for `hlsl`: larger for a program in structured form, one
+/// that neither skips through a chain of guards nor dispatches on a block counter.
+#[must_use]
+pub fn hlsl_budget(hlsl: &str) -> usize {
+    if hlsl.contains("uint tb_skip = 0u;") || hlsl.contains("uint tb_pc") {
+        MAX_HLSL_BYTES
+    } else {
+        MAX_STRUCTURED_HLSL_BYTES
+    }
+}
 mod bvh_node;
 mod descriptor_address;
 mod descriptor_broadcast;
@@ -530,6 +547,13 @@ struct Emitter<'a> {
     /// the console reads lane 0 and then touches nothing; here the result still
     /// indexes the heap, so it must not be whatever lane 0 holds.
     heap_index_reads: BTreeSet<usize>,
+    /// First-lane reads of descriptor waterfalls run once (`descriptor_waterfall`):
+    /// each lane keeps its own value.
+    waterfall_lane_reads: BTreeSet<usize>,
+    /// Those waterfalls' descriptor loads, and the registers holding what they loaded:
+    /// a heap index that differs per lane.
+    nonuniform_heap_loads: BTreeSet<usize>,
+    nonuniform_heap_sgprs: BTreeSet<u16>,
     /// Nesting stack of whether each open loop is an accepted swizzle loop.
     in_accepted_swizzle_loop_stack: Vec<bool>,
     fspx_wave: Option<u32>,

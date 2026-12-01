@@ -601,6 +601,9 @@ fn translate_outputs_once_impl(
         }
         em.resolve_resources()?;
     }
+    if resolve_wave32 && ex.stage == Stage::Compute {
+        run_descriptor_waterfalls_once(&mut em);
+    }
     counters_are_private(&em, &key_counts)?;
     if allocation_wave64 {
         // Both following stores write list data to the same typed view: the light
@@ -804,7 +807,9 @@ fn translate_outputs_once_impl(
         if required_wave_size != Some(32) || em.compute_swizzle || em.indexed_lane {
             return Err("whole-wave lane reads conflict with another wave lowering".into());
         }
-        em.lockstep = Some(lockstep::prove(&em.insns, 32).ok_or("whole-wave lane reads: masks and numbers mix")?);
+        let bound = lockstep::fixed_descriptors(&em);
+        let proof = lockstep::prove_bound(&em.insns, 32, &bound, true);
+        em.lockstep = Some(proof.ok_or("whole-wave lane reads: masks and numbers mix")?);
     }
     if let Some(width) = required_wave_size.filter(|_| !lockstep::for_lane_reads()) {
         // A guard's vote does not survive the block dispatcher (see `translate_outputs`).
