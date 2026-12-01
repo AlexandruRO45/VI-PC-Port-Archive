@@ -1929,6 +1929,17 @@
       "test_tier": 0,
       "testing_hint": "Run the whole xcl test suite repeatedly and confirm `xma2_source_voice_decodes_and_manages_lifetime` and `xma_voice_keeps_the_decoders_ten_channels` pass consistently, with no deadlocks or hangs."
     },
+    "431:940f7cb7341c80a4bf493163962d1c0c2a0ee506": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "install() calls from_raw_parts on the template pointer with no visible null or validity check before the template_len > 0 branch.",
+        "The carrier_holds_the_template test is cut off in the diff, so its remaining assertions are unverified.",
+        "Removing fill_existing_threads means existing threads depend on ntdll behaviour that is not exercised beyond the new tests."
+      ],
+      "test_tier": 1,
+      "testing_hint": "Run `cargo test -p xcl --lib` repeatedly with multiple test threads and confirm no 0xC0000005. Check that a thread started before install sees the image template in its TLS block, and that install_while_threads_exit pass"
+    },
     "570:ddcf5394727050919e53aecbc0860be30e9eb2f6": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",

@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T07:41:24Z",
+  "generated_at": "2026-12-01T07:45:14Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 527,
-    "needing_tests": 169,
+    "gate_passing_candidates": 530,
+    "needing_tests": 170,
     "ready_to_merge": 36,
-    "llm_cached": 169,
+    "llm_cached": 170,
     "llm_calls_this_run": 1
   },
   "items": [
@@ -1661,6 +1661,36 @@
         "Diff ends mid-way through the IPv6 test, which is truncated and incomplete",
         "Dual-stack sockets bound to :: lose IPv4 loopback acceptance, a behavior change for affected titles",
         "The original doc comment for the O_* statics now attaches only to O_BIND, so the other statics lose it"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 431,
+      "title": "TLS: installing an image leaves other threads' blocks to the loader",
+      "url": "https://github.com/xcl-dev/xcl/pull/431",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "940f7cb7341c80a4bf493163962d1c0c2a0ee506",
+      "updated_at": "2026-12-01T07:40:17Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Foniass"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run `cargo test -p xcl --lib` repeatedly with multiple test threads and confirm no 0xC0000005. Check that a thread started before install sees the image template in its TLS block, and that install_while_threads_exit pass",
+      "red_flags": [
+        "install() calls from_raw_parts on the template pointer with no visible null or validity check before the template_len > 0 branch.",
+        "The carrier_holds_the_template test is cut off in the diff, so its remaining assertions are unverified.",
+        "Removing fill_existing_threads means existing threads depend on ntdll behaviour that is not exercised beyond the new tests."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
