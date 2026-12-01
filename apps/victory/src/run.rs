@@ -6,6 +6,9 @@ use crate::{Console, Unimplemented};
 
 #[path = "native_1440p.rs"]
 mod native_1440p;
+#[cfg(windows)]
+#[path = "superwide_memory.rs"]
+mod superwide_memory;
 
 #[cfg(any(windows, test))]
 const SKIP_CPU_CHECK_ENV: &str = "VICTORY_SKIP_CPU_CHECK";
@@ -154,52 +157,54 @@ pub fn run(
         None => println!("build          unknown ({hash})"),
     }
 
-    // A 1440p-tall output instead of the Series X's 4K one (`native_1440p`):
-    // 2560x1440 (`VICTORY_NATIVE_1440P=1`, or `VICTORY_RENDER_1080P=1` for a
-    // 1920x1080 scene scaled to 1440p) or 3440x1440 (`VICTORY_NATIVE_ULTRAWIDE=1`).
-    // The patched image goes to a folder of its own, beside the stock one.
     let render_1080p = std::env::var("VICTORY_RENDER_1080P").as_deref() == Ok("1");
-    let ultrawide = std::env::var("VICTORY_NATIVE_ULTRAWIDE").as_deref() == Ok("1");
-    let native_1440p =
-        render_1080p || ultrawide || std::env::var("VICTORY_NATIVE_1440P").as_deref() == Ok("1");
-    let images = if native_1440p {
-        anyhow::ensure!(matches!(console, Console::SeriesX), "1440p output needs the Series X profile");
-        let width = if ultrawide { native_1440p::ULTRAWIDE_WIDTH } else { native_1440p::WIDTH };
-        if upscaler.is_some() && render_1080p && !ultrawide {
+    let requested = std::env::var("VICTORY_NATIVE_ULTRAWIDE").ok();
+    let ultrawide = native_1440p::ultrawide_output(requested.as_deref());
+    let native = render_1080p
+        || ultrawide.is_some()
+        || std::env::var("VICTORY_NATIVE_1440P").as_deref() == Ok("1");
+    let images = if native {
+        anyhow::ensure!(matches!(console, Console::SeriesX), "native SDR output needs the Series X profile");
+        let ((width, height), profile) = ultrawide.unwrap_or(((native_1440p::WIDTH, native_1440p::HEIGHT), "1440p"));
+        let output = (width, height);
+        if upscaler.is_some() && render_1080p && ultrawide.is_none() {
             println!("display        VICTORY_RENDER_1080P is left out: VICTORY_DLSS_MODE sets the scene's size");
         }
-        let (w, h) = native_1440p::prepare(&mut prepared, render_1080p && upscaler.is_none() && !ultrawide, width)
+        let (w, h) = native_1440p::prepare(&mut prepared, render_1080p && upscaler.is_none() && ultrawide.is_none(), output)
             .map_err(|e| if victory_game::identify(&hash).is_some() { e } else { e.context(changed_copy(exe)) })?;
-        // SAFETY: nothing else runs yet; the title and the display mode list
-        // read these later.
+        let image_profile = if width > 4096 {
+            superwide_memory::prepare(&mut prepared, execute)?;
+            format!("images/native-{profile}/wide-memory")
+        } else {
+            format!("images/native-{profile}")
+        };
+        // SAFETY: the title and its workers have yet to start.
         unsafe {
-            std::env::set_var("VICTORY_DISPLAY_MODE", format!("{width}x{}", native_1440p::HEIGHT));
-            std::env::set_var("VICTORY_OUTPUT_SIZE", format!("{width}x{}", native_1440p::HEIGHT));
+            std::env::set_var("VICTORY_DISPLAY_MODE", format!("{width}x{height}"));
+            std::env::set_var("VICTORY_OUTPUT_SIZE", format!("{width}x{height}"));
             std::env::set_var("VICTORY_NATIVE_1440P", "1");
         }
         match upscaler.map(|mode| (mode, native_1440p::prepare_upscaler(&mut prepared, mode))) {
             Some((mode, Ok(()))) => {
-                let [rw, rh] = mode.render_size([width, native_1440p::HEIGHT]);
+                let [rw, rh] = mode.render_size([width, height]);
+                anyhow::ensure!(rw <= 4096, "the {rw}x{rh} scene needs wider shadow tiles; choose DLSS Quality or a smaller output");
                 println!(
-                    "display        {width}x{} SDR, scene {rw}x{rh} through the title's FidelityFX path ({})",
-                    native_1440p::HEIGHT,
+                    "display        {width}x{height} SDR, scene {rw}x{rh} through the title's FidelityFX path ({})",
                     mode.name()
                 );
-                let profile = if ultrawide { "ultrawide" } else { "1440p" };
-                cfg.cache_subdir(&format!("images/native-{profile}-upscaler-{}-sdr", mode.name()))?
+                cfg.cache_subdir(&format!("{image_profile}-upscaler-{}-sdr", mode.name()))?
             }
             other => {
                 if let Some((_, Err(e))) = other {
                     println!("upscaling      the title's FidelityFX path was not patched in: {e:#}");
                 }
-                println!("display        {width}x{} SDR, scene {w}x{h}", native_1440p::HEIGHT);
-                cfg.cache_subdir(if ultrawide {
-                    "images/native-ultrawide-sdr"
-                } else if render_1080p {
-                    "images/1080p-to-1440p-sdr"
+                anyhow::ensure!(w <= 4096, "the {w}x{h} scene needs wider shadow tiles; choose DLSS Quality or a smaller output");
+                println!("display        {width}x{height} SDR, scene {w}x{h}");
+                if render_1080p && ultrawide.is_none() {
+                    cfg.cache_subdir("images/1080p-to-1440p-sdr")?
                 } else {
-                    "images/native-1440p-sdr"
-                })?
+                    cfg.cache_subdir(&format!("{image_profile}-sdr"))?
+                }
             }
         }
     } else if let Some(mode) = upscaler {
