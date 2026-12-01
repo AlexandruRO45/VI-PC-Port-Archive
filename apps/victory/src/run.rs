@@ -68,22 +68,31 @@ pub fn run(
 
     let images = cfg.cache_subdir("images")?;
     victory_hle::modules::d3d12x::use_shader_cache(cfg.cache_subdir("shaders")?);
-    if execute {
+    // VICTORY_WARM=0 starts at once and builds pipelines at first use instead.
+    if execute && std::env::var("VICTORY_WARM").map_or(true, |v| v != "0") {
         victory_hle::known_pipelines::prepare_start()?;
     }
     let image = if let Some(preset) = fsr {
         anyhow::ensure!(
             matches!(console, Console::SeriesX),
-            "FSR 4K requires Series X mode"
+            "FSR requires Series X mode"
         );
-        fsr_4k::prepare_fsr_4k(&mut prepared, preset)?;
+        let output = fsr_4k::requested_output()?;
+        fsr_4k::prepare_fsr(&mut prepared, preset, output)?;
         let dir = cfg.fidelityfx_dir.as_deref().context(
-            "FSR 4K requires amd_fidelityfx_upscaler_dx12.dll. Set VICTORY_FIDELITYFX_DIR or [paths].fidelityfx_dir to its folder.",
+            "FSR requires amd_fidelityfx_upscaler_dx12.dll. Set VICTORY_FIDELITYFX_DIR or [paths].fidelityfx_dir to its folder.",
         )?;
         // Select the provider before the first lookup builds the import registry.
         victory_hle::modules::fidelityfx::use_host_dir(dir)
             .map_err(anyhow::Error::msg)
             .with_context(|| format!("loading FSR 4.1 from {}", dir.display()))?;
+        let [width, height] = output;
+        let display_mode = format!("{width}x{height}");
+        let cache_mode = if output == fsr_4k::STOCK_OUTPUT {
+            "4k"
+        } else {
+            &display_mode
+        };
         if std::env::var_os("VICTORY_FIDELITYFX_FRAMEGEN").is_some_and(|v| v == "1") {
             match victory_hle::modules::fidelityfx::use_frame_generation(dir) {
                 Ok(dll) => println!("frame gen      {dll}"),
@@ -92,13 +101,22 @@ pub fn run(
         }
         // SAFETY: Windows supports setting the environment across threads.
         // No title code has run or queried DXGI yet.
-        // With VICTORY_OUTPUT the FSR output is that size instead of 4K
-        // (the render size follows: output times the preset's scale).
-        let (w, h) = victory_loader::resolution::asked_output().unwrap_or((3840, 2160));
-        unsafe { std::env::set_var("VICTORY_DISPLAY_MODE", format!("{w}x{h}")) };
-        let cache = cfg.cache_subdir(&format!("images/fsr-{}-4k-sdr", preset.name()))?;
+        unsafe { std::env::set_var("VICTORY_DISPLAY_MODE", &display_mode) };
+        let cache = cfg.cache_subdir(&format!("images/fsr-{}-{cache_mode}-sdr", preset.name()))?;
         victory_loader::load(&prepared, &cache)?
     } else {
+        // `VICTORY_FSR_HOST=1` (off by default): AMD's PC FidelityFX serves
+        // the title's own upscaling at its own sizes, on any console
+        // profile; on Series S that is the title's 720p -> 1080p FSR, whose
+        // console programs are translated otherwise.
+        if std::env::var("VICTORY_FSR_HOST").is_ok_and(|v| v.trim() == "1") {
+            let dir = cfg.fidelityfx_dir.as_deref().context(
+                "VICTORY_FSR_HOST requires amd_fidelityfx_upscaler_dx12.dll. Set VICTORY_FIDELITYFX_DIR or [paths].fidelityfx_dir to its folder.",
+            )?;
+            victory_hle::modules::fidelityfx::use_host_dir(dir)
+                .map_err(anyhow::Error::msg)
+                .with_context(|| format!("loading FSR 4.1 from {}", dir.display()))?;
+        }
         victory_loader::load(&prepared, &images)?
     };
     // The program is mapped from the copy `load` wrote: the file's bytes
@@ -275,9 +293,8 @@ pub fn run(
             }
         }
     }
-    // The output size, render scale and interface plane (VICTORY_OUTPUT,
-    // VICTORY_RENDER_SCALE, VICTORY_UPSCALER, VICTORY_UI_PLANE; each off
-    // without it).
+    // The output size and render scale (VICTORY_OUTPUT, VICTORY_RENDER_SCALE,
+    // VICTORY_UPSCALER; each off without it).
     #[cfg(windows)]
     if execute {
         let size = image.info().size_of_image as usize;
@@ -286,10 +303,7 @@ pub fn run(
             if fsr.is_none() {
                 victory_loader::resolution::apply_asked(image.base(), size)
             } else {
-                // FSR sets the upscaler and its scale; only the output size
-                // and interface plane come from here (the other switches would
-                // fight its patch).
-                victory_loader::resolution::apply_output_only(image.base(), size)
+                victory_loader::resolution::apply_ui_plane(image.base(), size, (3840, 2160))
             }
         };
     }

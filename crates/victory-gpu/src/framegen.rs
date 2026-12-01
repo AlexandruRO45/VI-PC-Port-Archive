@@ -16,6 +16,7 @@ use std::path::Path;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct3D12::ID3D12Resource;
@@ -323,10 +324,15 @@ pub(crate) fn load(dir: &Path) -> Result<String, String> {
 }
 
 pub(crate) fn enabled() -> bool {
-    API.get().is_some()
+    API.get().is_some() && !proxy_failed()
 }
 
 static ARMED: AtomicBool = AtomicBool::new(false);
+static PROXY_FAILED: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn proxy_failed() -> bool {
+    PROXY_FAILED.load(Ordering::Acquire)
+}
 
 pub(crate) fn hud_tag() -> &'static str {
     match (enabled(), ARMED.load(Ordering::Relaxed)) {
@@ -433,10 +439,22 @@ struct Generator {
     error: AtomicU32,
 }
 
+impl Generator {
+    fn fail(&self, code: u32) {
+        let _ = self
+            .error
+            .compare_exchange(OK, code, Ordering::AcqRel, Ordering::Acquire);
+    }
+}
+
 unsafe extern "C" fn generate(desc: *mut Generate, user: *mut c_void) -> u32 {
     // SAFETY: `user` is the boxed generator we configured; `desc` is the
     // SDK's live description.
     let g = unsafe { &*user.cast::<Generator>() };
+    let failed = g.error.load(Ordering::Acquire);
+    if failed != OK {
+        return failed;
+    }
     // SAFETY: as above.
     let code = unsafe { (g.context.api.dispatch)(&mut { g.context.handle }, desc.cast()) };
     if code == OK {
@@ -444,7 +462,7 @@ unsafe extern "C" fn generate(desc: *mut Generate, user: *mut c_void) -> u32 {
         let count = unsafe { std::ptr::addr_of!((*desc).count).read() };
         g.generated.fetch_add(u64::from(count), Ordering::Relaxed);
     } else {
-        g.error.store(code, Ordering::Relaxed);
+        g.fail(code);
     }
     code
 }
@@ -465,6 +483,7 @@ pub(crate) struct Presentation {
     held: Option<Inputs>,
     ui_registered: bool,
     ui_texture: Option<ID3D12Resource>,
+    retry_after: Option<Instant>,
 }
 
 impl Presentation {
@@ -476,6 +495,9 @@ impl Presentation {
         hwnd: HWND,
         desc: &DXGI_SWAP_CHAIN_DESC1,
     ) -> Option<(IDXGISwapChain3, Self)> {
+        if proxy_failed() {
+            return None;
+        }
         let api = API.get()?;
         if desc.Format != DXGI_FORMAT_R8G8B8A8_UNORM {
             tracing::warn!(
@@ -541,6 +563,7 @@ impl Presentation {
                 held: None,
                 ui_registered: false,
                 ui_texture: None,
+                retry_after: None,
             },
         ))
     }
@@ -586,10 +609,21 @@ impl Presentation {
         if let Some(g) = &self.generator {
             let code = g.context.configure(&mut self.config(chain, false, [0; 2]));
             if code != OK {
-                tracing::warn!(code, "FidelityFX frame generation: not switched off");
+                PROXY_FAILED.store(true, Ordering::Release);
+                tracing::warn!(
+                    code,
+                    "FidelityFX frame generation: replacing the proxy after disable failed"
+                );
             }
         }
-        let _ = self.proxy.dispatch(&mut header(SWAPCHAIN_WAIT));
+        let code = self.proxy.dispatch(&mut header(SWAPCHAIN_WAIT));
+        if code != OK {
+            PROXY_FAILED.store(true, Ordering::Release);
+            tracing::warn!(
+                code,
+                "FidelityFX frame generation: replacing the proxy after wait failed"
+            );
+        }
         self.armed = false;
         ARMED.store(false, Ordering::Relaxed);
     }
@@ -644,12 +678,25 @@ impl Presentation {
             input.frame.render,
             input.frame.flags & MOTION_DEPTH_FLAGS,
         );
+        if self.retry_after.is_some_and(|after| Instant::now() < after) {
+            return false;
+        }
         if self.key != Some(key) {
             self.renew(chain, device, key);
+            if proxy_failed() {
+                return false;
+            }
         }
         let Some(g) = &self.generator else {
             return false;
         };
+        if g.error.load(Ordering::Acquire) != OK {
+            if self.retry_after.is_none() {
+                self.failed(chain);
+            }
+            // Only a new generator (a changed key or a new presenter) may arm again.
+            return false;
+        }
         let reset = input.frame.reset || !self.armed || self.last_frame + 1 != frame;
         let mut barriers = Vec::new();
         let depth = read(list, &input.depth, input.frame.depth_desc, &mut barriers);
@@ -661,7 +708,9 @@ impl Presentation {
         let code = g.context.configure(&mut self.config(chain, true, display));
         if code != OK {
             tracing::warn!(code, "FidelityFX frame generation: configure failed");
-            self.disable(chain);
+            g.fail(code);
+            self.armed = true;
+            self.failed(chain);
             return false;
         }
         let mut prepare = Prepare {
@@ -686,8 +735,9 @@ impl Presentation {
         self.held = Some(input);
         if code != OK {
             tracing::warn!(code, "FidelityFX frame generation: prepare failed");
+            g.fail(code);
             self.armed = true;
-            self.disable(chain);
+            self.failed(chain);
             return false;
         }
         self.armed = true;
@@ -720,15 +770,19 @@ impl Presentation {
         key: ([u32; 2], [u32; 2], u32),
     ) {
         self.disable(chain);
-        let _ = self.proxy.dispatch(&mut header(SWAPCHAIN_WAIT));
+        if proxy_failed() {
+            return;
+        }
         if self.generator.is_some() {
             // Presents sent ahead may still run the old generator's prepare.
             crate::host::settle_for_present();
         }
         self.generator = None;
         self.key = Some(key);
+        self.retry_after = None;
         self.next_id = 0;
         self.continuous = 0;
+        self.logged = false;
         // SAFETY: a live proxy swap chain; the presenter serializes us.
         self.base_presents = unsafe { chain.GetLastPresentCount() }.unwrap_or(0);
         let (screen, render, flags) = key;
@@ -775,6 +829,7 @@ impl Presentation {
                 }));
             }
             Err(code) => {
+                self.failed(chain);
                 tracing::warn!(
                     code,
                     ?screen,
@@ -791,10 +846,10 @@ impl Presentation {
         let Some(g) = &self.generator else {
             return;
         };
-        let error = g.error.load(Ordering::Relaxed);
+        let error = g.error.load(Ordering::Acquire);
         if error != OK {
             tracing::warn!(error, "FidelityFX frame generation: generating failed; off");
-            self.disable(chain);
+            self.failed(chain);
         } else if !self.logged && self.continuous >= 2 && g.generated.load(Ordering::Relaxed) >= 3 {
             // SAFETY: a live proxy swap chain.
             let presents = unsafe { chain.GetLastPresentCount() }
@@ -809,6 +864,93 @@ impl Presentation {
             );
             self.logged = true;
         }
+    }
+
+    pub(crate) fn present_failed(&mut self, chain: &IDXGISwapChain3, code: u32) {
+        if let Some(g) = &self.generator {
+            g.fail(code);
+        }
+        self.failed(chain);
+    }
+
+    fn failed(&mut self, chain: &IDXGISwapChain3) {
+        self.retry_after = Some(Instant::now() + Duration::from_secs(2));
+        self.disable(chain);
+    }
+
+    pub(crate) fn generated_count(&self) -> u64 {
+        self.generator
+            .as_ref()
+            .map_or(0, |g| g.generated.load(Ordering::Relaxed))
+    }
+}
+
+/// Timing of render-thread presents. DXGI timestamps refer to the displayed
+/// present reported by the swap chain, when the platform exposes them.
+#[derive(Default)]
+pub(crate) struct PresentTiming {
+    last: Option<Instant>,
+    displayed: Option<(u32, i64)>,
+    rendered: u64,
+}
+
+impl PresentTiming {
+    pub(crate) fn enabled() -> bool {
+        static ON: OnceLock<bool> = OnceLock::new();
+        *ON.get_or_init(|| crate::switch::on("VICTORY_PRESENT_TIMING"))
+    }
+
+    pub(crate) fn record(
+        &mut self,
+        chain: &IDXGISwapChain3,
+        frame: u64,
+        start: Instant,
+        status: windows::core::HRESULT,
+        generated: u64,
+        generation_armed: bool,
+    ) {
+        let done = Instant::now();
+        let interval_us = self
+            .last
+            .map(|last| done.duration_since(last).as_micros() as u64);
+        if status == windows::Win32::Foundation::S_OK {
+            self.last = Some(done);
+            self.rendered += 1;
+        } else {
+            self.last = None;
+        }
+        let mut stats = windows::Win32::Graphics::Dxgi::DXGI_FRAME_STATISTICS::default();
+        // SAFETY: a live swap chain and a writable statistics structure.
+        let have_stats = unsafe { chain.GetFrameStatistics(&mut stats) }.is_ok();
+        let mut displayed = None;
+        let mut display_interval_qpc = None;
+        if have_stats {
+            let now = (stats.PresentCount, stats.SyncQPCTime);
+            if self.displayed != Some(now) {
+                if let Some((count, qpc)) = self.displayed
+                    && now.0 > count
+                    && now.1 > qpc
+                {
+                    displayed = Some(now.0 - count);
+                    display_interval_qpc = Some(now.1 - qpc);
+                }
+                self.displayed = Some(now);
+            }
+        } else {
+            self.displayed = None;
+        }
+        tracing::info!(
+            frame,
+            rendered = self.rendered,
+            status = status.0,
+            blocked_us = done.duration_since(start).as_micros() as u64,
+            ?interval_us,
+            generated,
+            generation_armed,
+            ?displayed,
+            ?display_interval_qpc,
+            "present timing"
+        );
     }
 }
 
@@ -980,6 +1122,64 @@ fn read(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn callback_failure_stays_latched_until_the_generator_is_recreated() {
+        unsafe extern "C" fn create(_: *mut *mut c_void, _: *mut Header, _: *const c_void) -> u32 {
+            OK
+        }
+        unsafe extern "C" fn destroy(_: *mut *mut c_void, _: *const c_void) -> u32 {
+            OK
+        }
+        unsafe extern "C" fn dispatch(_: *mut *mut c_void, desc: *mut Header) -> u32 {
+            // SAFETY: this test calls generate with a live Generate.
+            if unsafe { (*desc.cast::<Generate>()).count } == 0 {
+                19
+            } else {
+                OK
+            }
+        }
+        static SDK: Api = Api {
+            create,
+            destroy,
+            configure: dispatch,
+            query: dispatch,
+            dispatch,
+            generator: 0,
+            swapchain: 0,
+        };
+        let make = || Generator {
+            context: Context {
+                api: &SDK,
+                handle: null_mut(),
+            },
+            generated: AtomicU64::new(0),
+            error: AtomicU32::new(OK),
+        };
+        let empty = Resource {
+            resource: null_mut(),
+            description: [0; 8],
+            state: 0,
+        };
+        let mut desc = Generate {
+            header: header(0),
+            list: null_mut(),
+            color: empty,
+            output: [empty; 4],
+            count: 0,
+        };
+        let mut first = make();
+        let mut replacement = make();
+        let call = |g: &mut Generator, d: &mut Generate| unsafe {
+            generate(d, std::ptr::from_mut(g).cast())
+        };
+        assert_eq!(call(&mut first, &mut desc), 19);
+        desc.count = 1;
+        assert_eq!(call(&mut first, &mut desc), 19);
+        assert_eq!(first.generated.load(Ordering::Relaxed), 0);
+        assert_eq!(call(&mut replacement, &mut desc), OK);
+        assert_eq!(replacement.generated.load(Ordering::Relaxed), 1);
+    }
 
     #[test]
     fn without_the_dll_frame_generation_stays_off() {

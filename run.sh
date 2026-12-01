@@ -59,6 +59,15 @@ if [ ! -f /proc/self/fd/1 ]; then
   exec > >(tee "$log") 2>&1
 fi
 echo "Runtime: ${PROTON_DIR:-$WINE_BIN} | Binary: $exe"
+# Play in a world runs at 10 GiB and more of its own (besides the title's
+# graphics memory, which is the driver's): under a cap below that it swaps,
+# and frames take seconds (both sessions play-1201: an 8.2 GiB cap, reached,
+# and all 2 GiB of swap used).
+if [ "$mode" = play ] && (( cap < ${WANT_RAM:-12288} )); then
+  echo "warning: the game may use $cap MiB of RAM ($avail MiB available, ${KEEP_FREE:-8192} kept free); below ${WANT_RAM:-12288} it swaps and stutters."
+  echo "         Close what holds memory (largest now below), or set KEEP_FREE lower in run.conf."
+  ps -eo rss=,comm= --sort=-rss | head -5 | awk '{printf "         %6d MiB  %s\n", $1/1024, $2}'
+fi
 cd "$root"
 case "$mode" in
   shaders) args=(shaders "$(win "$GAME/shaders.rpf")");;

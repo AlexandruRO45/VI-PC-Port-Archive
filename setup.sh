@@ -70,16 +70,34 @@ source_of() {
 }
 
 step_tools() {
-  local missing=()
-  for t in git curl unzip tar xz python3 ninja glslangValidator clang-cl lld-link llvm-lib x86_64-w64-mingw32-gcc x86_64-w64-mingw32-strip widl cargo rustup make flex bison systemd-run unshare; do
+  local missing=() pc=() need_mesa_deps=0 step
+  for t in git curl unzip tar xz python3 pkg-config ninja glslangValidator clang-cl lld-link llvm-lib x86_64-w64-mingw32-gcc x86_64-w64-mingw32-g++ x86_64-w64-mingw32-strip widl cargo rustup make flex bison systemd-run unshare; do
     command -v "$t" >/dev/null || missing+=("$t")
   done
   if [ -z "${PROTON_DIR:-}" ]; then
     command -v wine >/dev/null || missing+=(wine)
   fi
   if (( ${#missing[@]} )); then echo "install first: ${missing[*]}"; exit 1; fi
-  if ! "$deps/venv/bin/python3" -c "import mesonbuild, mako, yaml, packaging" 2>/dev/null; then
-    python3 -m venv "$deps/venv"
+  for step in "$@"; do
+    if [ "$step" = mesa ]; then need_mesa_deps=1; fi
+  done
+  if (( need_mesa_deps )); then
+    for p in "libdrm >= 2.4.133" "libdrm_amdgpu >= 2.4.133" xcb xcb-randr x11-xcb \
+             "xcb-dri3 >= 1.13" "xcb-present >= 1.13" xcb-shm xcb-sync "xshmfence >= 1.1" xcb-xfixes \
+             "xrandr >= 1.3" "wayland-client >= 1.18" "wayland-server >= 1.18" \
+             "wayland-protocols >= 1.49"; do
+      pkg-config --exists "$p" 2>/dev/null || pc+=("$p")
+    done
+    if (( ${#pc[@]} )); then
+      echo "install first: ${pc[*]}"
+      echo "  Fedora/Nobara:   libdrm-devel libxcb-devel libX11-devel libXrandr-devel libxshmfence-devel wayland-devel wayland-protocols-devel"
+      echo "  Debian/Ubuntu:   libdrm-dev libxcb1-dev libx11-dev libx11-xcb-dev libxrandr-dev libxshmfence-dev libwayland-dev wayland-protocols"
+      echo "  Arch/CachyOS:    libdrm libxcb libx11 libxrandr libxshmfence wayland wayland-protocols"
+      exit 1
+    fi
+  fi
+  if ! "$deps/venv/bin/meson" --version >/dev/null 2>&1; then
+    python3 -m venv --clear "$deps/venv"
     "$deps/venv/bin/pip" install -q --disable-pip-version-check meson mako pyyaml packaging
   fi
 }
@@ -89,7 +107,7 @@ step_sdk() {
   fetch "${XWIN[@]}" "$deps/xwin.tar.gz"
   tar -xzf "$deps/xwin.tar.gz" -C "$deps" --strip-components 1 --wildcards '*/xwin'
   echo "fetching the windows sdk"
-  "$deps/xwin" --cache-dir "$deps/xwin-cache" splat --use-winsysroot-style --preserve-ms-arch-notation --output "$deps/msvc"
+  "$deps/xwin" --accept-license --cache-dir "$deps/xwin-cache" splat --use-winsysroot-style --preserve-ms-arch-notation --output "$deps/msvc"
   rm -rf "$deps/xwin-cache" "$deps/xwin.tar.gz" "$deps/xwin"
 }
 
@@ -210,8 +228,8 @@ step_fsr4() {
 
 mkdir -p "$deps"
 export PATH=$deps/venv/bin:$PATH
-step_tools
 if (( $# == 0 )); then set -- sdk dlls mesa vkd3d wine prefix victory; fi
+step_tools "$@"
 for step in "$@"; do
   case "$step" in
     sdk|dlls|mesa|vkd3d|wine|prefix|victory|fsr4) "step_$step";;
