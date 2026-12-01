@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T23:40:03Z",
+  "generated_at": "2026-12-01T23:53:58Z",
   "counts": {
     "total_open_scanned": 936,
     "gate_passing_candidates": 503,
-    "needing_tests": 172,
-    "ready_to_merge": 51,
-    "llm_cached": 172,
+    "needing_tests": 171,
+    "ready_to_merge": 52,
+    "llm_cached": 171,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -2495,39 +2495,6 @@
       "disagrees": false,
       "testing_hint": "Run the xcl unit tests, especially decodes_the_console_only_instructions, and confirm CLWB and RDPID still decode for valid encodings while the conflicting-prefix #UD cases return None.",
       "red_flags": [],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1410,
-      "title": "D3D12.X: log once which form wave64 programs get, and why (#1407)",
-      "url": "https://github.com/xcl-dev/xcl/pull/1410",
-      "author": "tiagonogueiraa-bit",
-      "base": "main",
-      "head_sha": "b63a67b175d83cc9f9b28cf0ed59555635ec7b14",
-      "updated_at": "2026-12-01T23:38:26Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:recompiler"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "BBareth"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the unit test wave_mode_line_names_the_form_and_why. On a device, confirm the '[SHADER] wave mode' line appears exactly once per process and that its wording matches the device wave range or XCL_SPLIT_WAVE64 setting.",
-      "red_flags": [
-        "wave_mode_line re-derives the split decision separately from the real wave32_only/graphics_wave32 call sites, so the log can drift from the ",
-        "Forced and unknown-range cases are hardcoded as (true, true) in the log, not taken from the decision logic that actually runs",
-        "Only the logging path is changed; no runtime check confirms the logged form matches what the shader compiler actually emits"
-      ],
       "triaged_by": "claude-haiku-5-5"
     },
     {
@@ -5476,6 +5443,16 @@
       "checked_by": [
         "BBareth",
         "tiagonleal"
+      ]
+    },
+    {
+      "number": 1410,
+      "title": "D3D12.X: log once which form wave64 programs get, and why (#1407)",
+      "url": "https://github.com/xcl-dev/xcl/pull/1410",
+      "head_sha": "b63a67b175d83cc9f9b28cf0ed59555635ec7b14",
+      "checked_by": [
+        "BBareth",
+        "skypinglost"
       ]
     },
     {
