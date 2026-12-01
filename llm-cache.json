@@ -1846,6 +1846,20 @@
       "test_tier": 2,
       "testing_hint": "Force a tile-mapping Signal failure, then confirm later queue submits proceed once a Signal succeeds and that retired textures stay out of the reserved pool until a mark is queued. Check both NVIDIA and AMD."
     },
+    "3569:66acb9c27d9065811fa2a7942083e8ffa5d5010f": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Fabricated output on a foreign-owned display contradicts the DXGI adapter-output contract; the PR itself calls it non-contractual.",
+        "Hard-coded [usize;19] vtable and raw transmute of vtable slots (e.g. slot 6, 7) are fragile against binding or layout changes.",
+        "Diff is truncated mid-line in raw_call_enum_outputs and dxgi_device.rs description is cut off, so the full change cannot be reviewed."
+      ],
+      "test_tier": 2,
+      "testing_hint": "On a hybrid laptop, confirm EnumOutputs(0) on the render-only adapter returns a virtual output and startup completes. Confirm adapters with real outputs behave unchanged and that unsupported IIDs return E_NOINTERFACE."
+    },
     "431:940f7cb7341c80a4bf493163962d1c0c2a0ee506": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
