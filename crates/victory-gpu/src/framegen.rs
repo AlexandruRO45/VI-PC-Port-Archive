@@ -483,6 +483,9 @@ pub(crate) struct Presentation {
     held: Option<Inputs>,
     ui_registered: bool,
     ui_texture: Option<ID3D12Resource>,
+    /// Draws an interface plane of another size than the screen's into
+    /// `ui_texture` (made on first need).
+    ui_scaler: Option<crate::compose::Scaler>,
     retry_after: Option<Instant>,
 }
 
@@ -563,6 +566,7 @@ impl Presentation {
                 held: None,
                 ui_registered: false,
                 ui_texture: None,
+                ui_scaler: None,
                 retry_after: None,
             },
         ))
@@ -1006,8 +1010,12 @@ impl Presentation {
         };
         // SAFETY: a live resource.
         let desc = unsafe { plane.GetDesc() };
-        let fits =
-            [desc.Width as u32, desc.Height] == display && rgba8(desc.Format) && rgba8(scene);
+        // A plane of another size than the screen's (the title's 3840x2160
+        // interface over a smaller output) is drawn to the screen's size
+        // first; the proxy composes only one of that size.
+        let scaled = [desc.Width as u32, desc.Height] != display;
+        let view = crate::compose::view(&desc);
+        let fits = rgba8(desc.Format) && rgba8(scene) && (!scaled || view.is_some());
         if !fits {
             static ONCE: std::sync::Once = std::sync::Once::new();
             let screen = display;
@@ -1018,10 +1026,27 @@ impl Presentation {
             });
             return None;
         }
+        if scaled && self.ui_scaler.is_none() {
+            match crate::compose::Scaler::new(device, DXGI_FORMAT_R8G8B8A8_UNORM) {
+                Ok(scaler) => {
+                    let screen = display;
+                    tracing::info!(
+                        plane = ?[desc.Width as u32, desc.Height],
+                        ?screen,
+                        "FidelityFX frame generation: the interface plane is drawn to the screen's size"
+                    );
+                    self.ui_scaler = Some(scaler);
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, "FidelityFX frame generation: no scaler for the interface plane; it is interpolated with the scene");
+                    return None;
+                }
+            }
+        }
         let fresh = self.ui_texture.as_ref().is_none_or(|t| {
             // SAFETY: a live resource.
             let have = unsafe { t.GetDesc() };
-            (have.Width, have.Height) != (desc.Width, desc.Height)
+            (have.Width, have.Height) != (u64::from(display[0]), display[1])
         });
         if fresh {
             let own = D3D12_RESOURCE_DESC {
@@ -1035,6 +1060,8 @@ impl Presentation {
                     Count: 1,
                     Quality: 0,
                 },
+                Width: u64::from(display[0]),
+                Height: display[1],
                 ..desc
             };
             let mut texture: Option<ID3D12Resource> = None;
@@ -1060,6 +1087,44 @@ impl Presentation {
         }
         let own = self.ui_texture.clone()?;
         list.keep(&own);
+        if scaled {
+            let (scaler, view) = (self.ui_scaler.as_mut()?, view?);
+            let readable = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+            let mut before = vec![crate::host::transition(
+                &own,
+                D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE,
+                D3D12_RESOURCE_STATE_RENDER_TARGET,
+            )];
+            let mut after = vec![crate::host::transition(
+                &own,
+                D3D12_RESOURCE_STATE_RENDER_TARGET,
+                D3D12_RESOURCE_STATE_COPY_DEST,
+            )];
+            if state != readable {
+                before.push(crate::host::transition(plane, state, readable));
+                after.push(crate::host::transition(plane, readable, state));
+            }
+            // SAFETY: an open list; both textures live through it.
+            unsafe { list.list.ResourceBarrier(&before) };
+            scaler.record(
+                device,
+                &list.list,
+                (plane, view),
+                &own,
+                (display[0], display[1]),
+            );
+            // SAFETY: as above.
+            unsafe { list.list.ResourceBarrier(&after) };
+            let resource = Resource {
+                resource: own.as_raw(),
+                description: [TEXTURE_2D, RGBA8_UNORM, display[0], display[1], 1, 1, 0, 0],
+                state: FFX_COMPUTE_READ | FFX_PIXEL_READ,
+            };
+            return Some(UiPlane {
+                texture: own,
+                resource,
+            });
+        }
         let mut before = vec![crate::host::transition(
             &own,
             D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE,
