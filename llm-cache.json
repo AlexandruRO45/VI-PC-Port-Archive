@@ -1962,20 +1962,6 @@
       "test_tier": 2,
       "testing_hint": "Confirm the default dump wait stays 2000 ms and that XCL_DUMP_WAIT_MS=<ms> lengthens it, so a dumped frame that takes over 2 s still writes its frame or target dump. Check that invalid values fall back to 2000."
     },
-    "3572:196c24cb131637d4fd69682fac86d03c17c69c2b": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Diff ends mid-test (the final assert_eq! is incomplete), so the test module may not compile as submitted",
-        "PR description example log line is cut off mid-mean-list and does not match the Display format exactly",
-        "float_census returns None for the whole target if any texel fails float_texel, so a mixed or unexpected format yields no line at all"
-      ],
-      "test_tier": 2,
-      "testing_hint": "With XCL_DUMP_TARGETS set, confirm float targets log the extra census line (NaN/inf counts, finite range, means, first texels) and non-float targets log nothing extra. Run the new half/small_float and float_census unit t"
-    },
     "3584:44b3dcd0e170f9a3921cc1e6eaa3a3218ba84aaf": {
       "gpu_targets": [
         "nvidia",
