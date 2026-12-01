@@ -16,22 +16,18 @@ import file_mode  # noqa: E402
 
 
 class TestFileModeExtra(unittest.TestCase):
-    def test_new_file_mode_retries_on_file_exists_then_succeeds(self) -> None:
+    def test_new_file_mode_retries_with_a_fresh_probe_name_after_a_collision(self) -> None:
         with TemporaryDirectory() as tmp:
-            real_open = file_mode.os.open
-            calls = 0
-
-            def flaky_open(path, flags, mode):
-                nonlocal calls
-                calls += 1
-                if calls < 3:
-                    raise FileExistsError("probe collision")
-                return real_open(path, flags, mode)
-
-            with mock.patch.object(file_mode.os, "open", side_effect=flaky_open):
+            taken = Path(tmp) / ".mode-aaaa.probe"
+            taken.write_bytes(b"sentinel")
+            # A real collision: the first name exists, the second does not. A retry that reused the
+            # first name would exhaust its attempts on the same file and raise.
+            with mock.patch.object(file_mode.secrets, "token_hex", side_effect=["aaaa", "bbbb"]) as names:
                 mode = file_mode.new_file_mode(tmp)
-            self.assertEqual(calls, 3)
+            self.assertEqual(names.call_count, 2)
             self.assertEqual(mode & ~0o777, 0)
+            self.assertEqual(taken.read_bytes(), b"sentinel")
+            self.assertEqual([p.name for p in Path(tmp).iterdir()], [".mode-aaaa.probe"])
 
     def test_new_file_mode_raises_after_exhausting_retries(self) -> None:
         with TemporaryDirectory() as tmp:
