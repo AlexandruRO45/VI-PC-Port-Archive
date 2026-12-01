@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T18:45:56Z",
+  "generated_at": "2026-12-01T18:47:38Z",
   "counts": {
     "total_open_scanned": 940,
     "gate_passing_candidates": 504,
@@ -1442,7 +1442,7 @@
       "author": "Pipodi",
       "base": "main",
       "head_sha": "20de2414af449d71436628c07f4d4cc6c7f58a3f",
-      "updated_at": "2026-12-01T18:44:31Z",
+      "updated_at": "2026-12-01T18:44:46Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -1996,6 +1996,40 @@
         "PR states the periodicity semantics are an unverified guess with no title or documentation confirmation",
         "Clock thread now takes ISSUED and FLIPPED mutex locks per origin; check for contention and lock ordering against the flip and wait paths",
         "Held origins are force-released after MAX_HELD_ORIGINS, so the bound is not strict; latency and memory effects are unmeasured"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3119,
+      "title": "D3D12.X: DRED's VA 0 output follows the device state it comes with",
+      "url": "https://github.com/xcl-dev/xcl/pull/3119",
+      "author": "Raul-Paiva",
+      "base": "main",
+      "head_sha": "efb879063f590a6c8725486bda8264d45a09c577",
+      "updated_at": "2026-12-01T18:41:34Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "fromthemoonx"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the new dred_tests unit tests, then force a device removal with XCL_DRED set to 1 and to pagefault. Check that the VA 0 log line and the breadcrumb and page-fault status lines match the DRED device state.",
+      "red_flags": [
+        "Diff and summary are truncated mid-sentence (the last log line and the HRESULT note are cut off), so the final log_device_removed body canno",
+        "Summary says 'wording only, no behaviour change', but VA 0 lines are now suppressed for state 7 and split by device state, which changes log",
+        "Tests assert exact log strings, so any future wording change will break them"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -3480,38 +3514,6 @@
         "README says the copy happens once, but an empty Series S file is re-copied on every launch, and the test asserts this.",
         "Copy failures are silently ignored, and the copy runs from read paths such as earlier_used_shaders.",
         "The split decision depends on file mtime, which copies, restores, or archive extraction can change; the hardcoded epoch is also a fragile co"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3119,
-      "title": "D3D12.X: DRED's VA 0 output follows the device state it comes with",
-      "url": "https://github.com/xcl-dev/xcl/pull/3119",
-      "author": "Raul-Paiva",
-      "base": "main",
-      "head_sha": "efb879063f590a6c8725486bda8264d45a09c577",
-      "updated_at": "2026-12-01T18:41:34Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the new dred_tests unit tests, then force a device removal with XCL_DRED set to 1 and to pagefault. Check that the VA 0 log line and the breadcrumb and page-fault status lines match the DRED device state.",
-      "red_flags": [
-        "Diff and summary are truncated mid-sentence (the last log line and the HRESULT note are cut off), so the final log_device_removed body canno",
-        "Summary says 'wording only, no behaviour change', but VA 0 lines are now suppressed for state 7 and split by device state, which changes log",
-        "Tests assert exact log strings, so any future wording change will break them"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
