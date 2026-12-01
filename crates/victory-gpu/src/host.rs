@@ -438,7 +438,12 @@ pub(crate) fn references(object: &impl Interface) -> u32 {
 /// names any more (copies of windows of title memory, staging buffers,
 /// host copies of textures the title fills).
 /// `VICTORY_SWEEP=0` keeps everything, as before.
-fn sweep() {
+///
+/// `settle`: how long the submitting thread waited for the card to make a
+/// moment with nothing in the air for it (`None`: it did not), told with
+/// the parts' times when the two come to [`SWEEP_SLOW`] or more.
+fn sweep(settle: Option<std::time::Duration>) {
+    let began = std::time::Instant::now();
     // The in-place probe and census, if asked for (`VICTORY_INPLACE_PROBE`).
     crate::inplace::tick();
     static ON: OnceLock<bool> = OnceLock::new();
@@ -455,17 +460,113 @@ fn sweep() {
     {
         return;
     }
+    let mut times = SweepTimes::new(began);
     #[cfg(feature = "diagnostics")]
     crate::book::check();
     crate::residency::refresh();
-    if crate::residency::pressured() {
+    times.part("residency refresh");
+    let pressured = crate::residency::pressured();
+    if pressured {
         trim_spare_chunks();
+        times.part("trims under pressure");
     }
     crate::pool::room(host().and_then(|h| h.video_memory()));
+    times.part("card memory and room");
     crate::pipeline::trim_library();
+    times.part("pipeline library trim");
     crate::shadow::let_go_idle();
+    times.part("idle copies of title memory");
     crate::texture::let_go_idle();
+    times.part("idle textures");
     crate::resource::let_go_idle();
+    times.part("idle resources");
+    times.tell(settle, pressured);
+}
+
+/// (Ported from VIctory-NVIDIA e90c7c88.) A sweep and its settle together
+/// this long or longer are told in the log (at most one line in five
+/// seconds: the slowest since the last line).
+const SWEEP_SLOW: std::time::Duration = std::time::Duration::from_millis(25);
+
+/// The parts of one [`sweep`] and how long each took.
+struct SweepTimes {
+    began: std::time::Instant,
+    at: std::time::Instant,
+    parts: Vec<(&'static str, std::time::Duration)>,
+}
+
+impl SweepTimes {
+    fn new(began: std::time::Instant) -> Self {
+        SweepTimes { began, at: std::time::Instant::now(), parts: Vec::with_capacity(8) }
+    }
+
+    fn part(&mut self, what: &'static str) {
+        let now = std::time::Instant::now();
+        self.parts.push((what, now - self.at));
+        self.at = now;
+    }
+
+    /// Says in the log how long the sweep stood the submitting thread, if
+    /// [`SWEEP_SLOW`] or more: at once when no line came in five seconds,
+    /// else the slowest is kept for the next line.
+    fn tell(self, settle: Option<std::time::Duration>, pressured: bool) {
+        use std::time::Duration;
+        static LINE: Mutex<SlowSweeps> = Mutex::new(SlowSweeps { at: None, held: None, count: 0 });
+        let total = self.began.elapsed() + settle.unwrap_or_default();
+        if total < SWEEP_SLOW {
+            return;
+        }
+        let ms = |d: Duration| d.as_secs_f64() * 1e3;
+        let parts: Vec<String> = self
+            .parts
+            .iter()
+            .filter(|(_, d)| *d >= Duration::from_millis(1))
+            .map(|(what, d)| format!("{what} {:.1}", ms(*d)))
+            .collect();
+        let this = SlowSweep {
+            total,
+            settle: settle.unwrap_or_default(),
+            sweep: self.began.elapsed(),
+            pressured,
+            parts: parts.join(", "),
+        };
+        let mut line = LINE.lock().unwrap_or_else(|e| e.into_inner());
+        line.count += 1;
+        let slowest = match line.held.take() {
+            Some(held) if held.total > this.total => held,
+            _ => this,
+        };
+        if line.at.is_some_and(|at| at.elapsed() < Duration::from_secs(5)) {
+            line.held = Some(slowest);
+            return;
+        }
+        tracing::info!(
+            total_ms = format_args!("{:.1}", ms(slowest.total)),
+            settle_ms = format_args!("{:.1}", ms(slowest.settle)),
+            sweep_ms = format_args!("{:.1}", ms(slowest.sweep)),
+            pressured = slowest.pressured,
+            slow_sweeps = line.count,
+            parts = %slowest.parts,
+            "a slow sweep: the submitting thread stood this long for it (the slowest since the last line; parts of 1 ms or more)"
+        );
+        line.at = Some(std::time::Instant::now());
+        line.count = 0;
+    }
+}
+
+/// See [`SweepTimes::tell`].
+struct SlowSweeps {
+    at: Option<std::time::Instant>,
+    held: Option<SlowSweep>,
+    count: u64,
+}
+
+struct SlowSweep {
+    total: std::time::Duration,
+    settle: std::time::Duration,
+    sweep: std::time::Duration,
+    pressured: bool,
+    parts: String,
 }
 
 /// The number of the newest submission begun, and of the newest of which all
@@ -3094,11 +3195,33 @@ fn late_exact() -> bool {
 ///
 /// What is left out with it: the look whether the presented frame is black
 /// (diagnostics; it reads the frame back at once). A frame that is saved
-/// or listed is presented the old way. Once every second and a half a
-/// submission settles the flights all the same, for the sweep that lets
-/// idle host objects go (it needs nothing in the air).
+/// or listed is presented the old way. The sweep that lets idle host
+/// objects go runs behind the flights ([`sweep_ahead`]); with
+/// `VICTORY_SWEEP_AHEAD=0`, once every second and a half a submission
+/// settles the flights all the same for it.
 pub(crate) fn late_free_present() -> bool {
     late_stage() > 2
+}
+
+/// The sweep of [`late_free_present`] goes on with flights in the air
+/// (on by default; `VICTORY_SWEEP_AHEAD=0`: off, as before): no settle every
+/// second and a half to make a moment with nothing in the air for it.
+/// (From upstream VIctory c202260d, on by default as VIctory-NVIDIA
+/// e90c7c88 has it.)
+///
+/// That settle stood the submitting thread until the card had run all it
+/// was given. While the card's memory or the textures' room was short the
+/// sweep came every 1.5 s, and in play each one was a hard stutter (a
+/// Series S session at 5 to 17 frames a second).
+///
+/// Why it holds: each part of the sweep lets go only of what no list holds
+/// (a list in the air keeps what it names until it is settled and reset)
+/// and drops it by [`retire`], which waits for the submissions running.
+/// With `VICTORY_UPCOPY_CHECK=1` the settle stays: its look needs the card
+/// at rest.
+fn sweep_ahead() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_SWEEP_AHEAD").is_none_or(|v| v != "0"))
 }
 
 /// The relay's first stage (`VICTORY_RELAY=1`; off by default; it turns
@@ -6949,17 +7072,26 @@ impl Host {
             if upcheck::on() {
                 upcheck::at_rest(self);
             }
-            sweep();
+            sweep(None);
+            SWEPT.store(now_ms(), Ordering::Relaxed);
+        } else if late_free_present()
+            && now_ms() > SWEPT.load(Ordering::Relaxed) + 1500
+            && sweep_ahead()
+            && !upcheck::on()
+        {
+            sweep(None);
             SWEPT.store(now_ms(), Ordering::Relaxed);
         } else if late_free_present() && now_ms() > SWEPT.load(Ordering::Relaxed) + 1500 {
             // With the present sent ahead nothing else brings a moment
             // with nothing in the air: one is made for the sweep.
+            let settling = std::time::Instant::now();
             self.settle(&mut submitted, WHY_SYNC);
+            let settled = settling.elapsed();
             settled_for_sweep = true;
             if upcheck::on() {
                 upcheck::at_rest(self);
             }
-            sweep();
+            sweep(Some(settled));
             SWEPT.store(now_ms(), Ordering::Relaxed);
         }
         let behind = late && flying();
