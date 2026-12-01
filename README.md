@@ -11,6 +11,19 @@ No game files in here. Bring your own dump.
 About 44 fps at 1080p (Series X profile, ray tracing off) on the one machine
 tested: Ryzen 9 5950X, 32 GB, RX 9070 XT, Arch, Wine 11.22.
 
+## Platform support
+
+This checkout currently targets Linux x86-64 with an AMD GPU using its patched
+RADV driver. It is not currently supported on native Windows or NVIDIA GPUs:
+the setup builds Mesa's AMD Vulkan driver, the runtime selects the Radeon
+Vulkan ICD and sets RADV-specific options, and the run scripts use Linux
+interfaces such as `/proc`, `/sys` and `systemd-run`.
+
+The Windows SDK fetched by `setup.sh` is used to cross-compile the game
+executable; it does not make the runtime a native Windows build. A Windows or
+NVIDIA performance report alone does not establish compatibility with this
+setup.
+
 ## Run
 
 ```sh
