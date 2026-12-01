@@ -255,7 +255,7 @@ uint tb_fmac_half(uint a, uint b, uint c) {
         if root_constants.is_none() && self.packed.is_none() {
             // A register of an unresolved root constant would silently be zero.
             let (checked, kind) = match ex.root_sig {
-                Some(_) => (matches!(ex.stage, Stage::Vertex | Stage::Pixel), "rooted"),
+                Some(_) => (matches!(ex.stage, Stage::Vertex | Stage::Pixel | Stage::Compute), "rooted"),
                 None => (self.pixel_heap || (self.compute_heap && ex.stage == Stage::Vertex), "root-less"),
             };
             if checked && let Some(reg) = sampler_heap::constant_sgprs(ex).iter().find(|r| self.live.contains(r)) {
@@ -479,7 +479,12 @@ uint tb_fmac_half(uint a, uint b, uint c) {
         let lds_words = if self.micropoly_vote.is_some() {
             Some(784)
         } else if self.group_lds() && self.uses_lds {
-            Some(self.reflected_lds_words.or_else(|| wave_cull::lds_words(self)).unwrap_or(8192))
+            Some(
+                self.reflected_lds_words
+                    .or_else(|| wave_cull::lds_words(self))
+                    .or_else(|| self.guest_lds_words())
+                    .unwrap_or(8192),
+            )
         } else {
             None
         };
@@ -565,6 +570,7 @@ uint tb_fmac_half(uint a, uint b, uint c) {
                     plan.init_args(&mut h);
                 }
                 h.push_str(&self.heap_handle_decls());
+                self.note_unsupplied(&h);
                 h.push_str(&self.body);
                 h.push_str("}\n");
                 return Ok(h);
@@ -659,6 +665,7 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID) {{"
                 plan.init_args(&mut h);
             }
             h.push_str(&self.heap_handle_decls());
+            self.note_unsupplied(&h);
             h.push_str(&self.body);
             h.push_str(
                 "}
@@ -998,6 +1005,7 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID) {{"
         }
         h.push_str(&init);
         h.push_str(&self.heap_handle_decls());
+        self.note_unsupplied(&h);
         h.push_str(&self.body);
         // Native stencil reference export stores the low byte. An R8_UINT
         // render target instead saturates a 32-bit shader result at 255.

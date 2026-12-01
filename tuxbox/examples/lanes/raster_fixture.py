@@ -199,6 +199,39 @@ MESH_HEAP_READ_CODE = (
 )
 assert MESH_HEAP_READ_CODE[10] == 0xB01E0000 | MESH_HEAP_READ_INDEX  # s_movk_i32 s30
 
+# The `mesh-heap-stride` mesh program: the same three-vertex program, which
+# takes the descriptor of a structured buffer from the resource heap and reads
+# each vertex's position at its vertex number, an indexed raw load whose byte
+# address needs the buffer's stride. The buffer is the `raster-heap-stride` one.
+#   s_movk_i32 s30, the buffer's heap index
+#   s_lshl_b32 s31, s30, 5
+#   s_load_dwordx4 s[12:15], s[8:9], s31
+#   s_waitcnt lgkmcnt(0)
+#   buffer_load_dwordx4 v[30:33], v1, s[12:15], 0 idxen
+#   s_waitcnt vmcnt(0)
+#   ...
+#   exp pos0 v30, v31, v23, v24 done
+MESH_HEAP_STRIDE_CODE = (
+    0xd7650000, 0x000100c1, 0x7e000505, 0x9381ff03, 0x00040018, 0xd7660000,
+    0x000200c1, 0x900a8700, 0xd7460001, 0x04010c01, 0xb01e0064, 0x8f1f851e,
+    0xf4080304, 0x3e000000, 0xbf8cc07f, 0xe0382000, 0x80031e01, 0xbf8c3f70,
+    0xbe940383, 0x7e2802ff, 0x80000000, 0x7e3602ff, 0x00200400, 0x7d840280,
+    0x02283714, 0x7d840282, 0xd5010015, 0x01a9fef3, 0x40400000, 0x7d840281,
+    0xd5010016, 0x01a9fef3, 0x40400000, 0x7e2e02f0, 0x7e3002f2, 0xbf068014,
+    0x8580807e, 0xb5940080, 0x8582807e, 0x88800000, 0x88820202, 0x88800002,
+    0xd501000a, 0x00010280, 0x7e00050a, 0x87000081, 0xbf068100, 0xbe80047e,
+    0x8582807e, 0xd501000b, 0x00090214, 0x8984c102, 0x7e0c050b, 0x7da40280,
+    0xbf88000d, 0x8f078c06, 0x8aea027e, 0x88060607, 0xbefc0306, 0xbf900009,
+    0xbf8c0000, 0xbf870006, 0xbf8a0000, 0x7e147081, 0xf80008c0, 0x00000000,
+    0xf8000941, 0x0000000a, 0xbf8cff0f, 0xbefe0400, 0xbf8a0000, 0x7d880214,
+    0x8780046a, 0xbe862400, 0xbf880012, 0xd548000c, 0x02291514, 0xd548000d,
+    0x02292914, 0x361c28ff, 0x000003ff, 0x7d861814, 0xd4c30002, 0x00021a14,
+    0xd4c30000, 0x00021c14, 0x8882026a, 0x88800200, 0xd501000f, 0x0001ff14,
+    0x80000000, 0xf8000941, 0x0000000f, 0xbf8cff0f, 0xbefe0406, 0x7d880214,
+    0x8780046a, 0xbe802400, 0xbf880002, 0xf80008cf, 0x18171f1e, 0xbf810000,
+)
+assert MESH_HEAP_STRIDE_CODE[10] == 0xB01E0000 | MESH_HEAP_READ_INDEX  # s_movk_i32 s30
+
 # The `raster-heap-stride` programs, checked the same way. The vertex program
 # takes the descriptor of a structured buffer from the resource heap (its base in
 # s8, the one FSSM class-5 user record) and reads its position at its vertex
@@ -286,6 +319,31 @@ WATERFALL_USER = ([5, 0, 1, 0, 8], [6, 0, 1, 0, 10])
 # zero floats. A load with any other stride reads a different triangle.
 HEAP_STRIDE_BYTES = 32
 HEAP_STRIDE_POSITIONS = ((-1.0, -1.0), (-1.0, 3.0), (3.0, -1.0))
+
+# The `raster-depth-only` vertex program, checked the same way. It draws the
+# fullscreen triangle with no pixel program and takes its depth from one float it
+# reads through table 1, like the `raster-tables` pixel program: FSSM records
+# and PSV name that descriptor `t3, space2`, which the title's root declares as
+# `t2, space1` at slot 2. Only a translation against the root the program was
+# compiled for reads view 10; the others read a decoy or are refused.
+DEPTH_VERTEX_CODE = (
+    0x7E1202FF, 0x40400000,  # v_mov_b32 v9, 3.0
+    0x7D840082,              # v_cmp_eq_u32 vcc, 2, v0
+    0x020C12F3,              # v_cndmask_b32 v6, -1.0, v9, vcc
+    0x7D840081,              # v_cmp_eq_u32 vcc, 1, v0
+    0x020E12F3,              # v_cndmask_b32 v7, -1.0, v9, vcc
+    0xBE800309,              # s_mov_b32 s0, s9          table 1 pointer
+    0xBE810380,              # s_mov_b32 s1, 0
+    0xF4080100, 0xFA000040,  # s_load_dwordx4 s[4:7], s[0:1], 0x40   slot 2
+    0xBF8CC07F,              # s_waitcnt lgkmcnt(0)
+    0xE0300000, 0x80010800,  # buffer_load_dword v8, off, s[4:7], 0
+    0xBF8C3F70,              # s_waitcnt vmcnt(0)
+    0x7E1402F2,              # v_mov_b32 v10, 1.0
+    0xF80008CF, 0x0A080706,  # exp pos0 v6, v7, v8, v10 done
+    0xBF810000,              # s_endpgm
+)
+# The depth view 10 holds, what the other views hold, and the depth the target is cleared to.
+DEPTH_EXPECTED, DEPTH_DECOY, DEPTH_CLEAR = 0.25, 0.75, 1.0
 
 ABSENT = 0xDEADBEEFDEADBEEF
 ROWS_AT, CODE_AT = 0x240, 0x280
@@ -426,6 +484,14 @@ def rootless_sampler_pixel():
     ])
 
 
+def depth_vertex():
+    return container(0x10060, image(7, DEPTH_VERTEX_CODE, PIXEL_USER, PIXEL_USED), [
+        (b"ISGN", signature([("SV_VertexID", 0, 6, 1, 0, 1, 1)])),
+        (b"OSGN", signature([("SV_Position", 0, 1, 3, 0, 15, 0)])),
+        (b"PSV0", validation(1, PIXEL_RESOURCES)),
+    ])
+
+
 def heap_stride_vertex():
     return container(0x10060, image(7, HEAP_STRIDE_VERTEX_CODE, HEAP_STRIDE_USER), [
         (b"SFI0", struct.pack("<Q", 1 << 25)),
@@ -467,17 +533,22 @@ def mesh(table=False):
     ])
 
 
-def mesh_heap_read():
+def mesh_heap_read(code=MESH_HEAP_READ_CODE):
     """The mesh program that reads its triangle's far corner from the resource heap (stage 13)."""
     info = bytearray(validation(13))
     info[31] = 2
     struct.pack_into("<HH", info, 16, 128, 128)
     struct.pack_into("<3I", info, 40, 128, 1, 1)
-    return container(0xD0065, image(2, MESH_HEAP_READ_CODE, MESH_HEAP_READ_USER), [
+    return container(0xD0065, image(2, code, MESH_HEAP_READ_USER), [
         (b"SFI0", struct.pack("<Q", 1 << 25)),
         (b"OSGN", signature([("SV_Position", 0, 1, 3, 0, 15, 0)])),
         (b"PSV0", info),
     ])
+
+
+def mesh_heap_stride():
+    """The mesh program that reads its vertices from a structured buffer in the resource heap."""
+    return mesh_heap_read(MESH_HEAP_STRIDE_CODE)
 
 
 def header(vertex_data, pixel_data, sampler_data=None):
@@ -505,9 +576,13 @@ def header(vertex_data, pixel_data, sampler_data=None):
               f"heap_stride_expected = {HEAP_STRIDE_EXPECTED:#x};\n"
             + f"constexpr float heap_stride_records[] = {{{records}}};\n"
             + array("mesh_heap_read_mesh", mesh_heap_read())
+            + array("mesh_heap_stride_mesh", mesh_heap_stride())
             + f"constexpr UINT mesh_heap_read_index = {MESH_HEAP_READ_INDEX};\n"
             + f"constexpr float mesh_heap_read_corner = {MESH_HEAP_READ_CORNER!r}f, "
               f"mesh_heap_read_decoy = {MESH_HEAP_READ_DECOY!r}f;\n"
+            + array("depth_vertex", depth_vertex())
+            + f"constexpr float depth_expected = {DEPTH_EXPECTED!r}f, depth_decoy = {DEPTH_DECOY!r}f, "
+              f"depth_clear = {DEPTH_CLEAR!r}f;\n"
             + array("waterfall_vertex", sampler_waterfall_vertex())
             + f"constexpr UINT waterfall_texture_index = {WATERFALL_TEXTURE_INDEX}, "
               f"waterfall_sampler_index = {WATERFALL_SAMPLER_INDEX};\n")

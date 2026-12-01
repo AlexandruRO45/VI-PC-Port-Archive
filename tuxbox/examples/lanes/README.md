@@ -77,6 +77,7 @@ Scenarios that run console shaders, such as `wave64-shader`, `mixed-lane` and th
 | `xbox-shader` | A console shader's pipeline and dispatch ([shader cache](#shader-cache)) |
 | `bindless-raw-copy` | A view the title copies into the heap with ordinary stores, from a CPU heap, replaces the one a direct-indexed program stores through ([compute roots](#compute-roots)); not part of `all` |
 | `bindless-raw-copy-reused` | The same when the title writes another view into the CPU heap slot it copied from before it submits: the copy keeps the view it was given; not part of `all` |
+| `bindless-unwritten` | A direct-indexed store at an index nobody wrote must be dropped, and must not reach the view another index holds; not part of `all` |
 | `bindless-compute`, `bindless-sampler` | Direct-indexed console compute programs through the paged resource index map ([compute roots](#compute-roots)); not part of `all` |
 | `bindless-sampler-only` | A table texture/UAV with an independent sampler heap: linear slot 66 against point-filtered decoys, with 63 output guards; not part of `all` |
 | `bindless-table-store` | A program under a direct-indexed root that stores through one descriptor table slot: that texture is published, and another UAV texture elsewhere in the heap keeps the title's memory ([compute roots](#compute-roots)); not part of `all` |
@@ -97,8 +98,10 @@ Scenarios that run console shaders, such as `wave64-shader`, `mixed-lane` and th
 | `raster-heap-stride` | A console vertex program reading its positions by index from a structured buffer in the resource heap ([raster tables](#raster-tables)); not part of `all` |
 | `large-dispatch` | A console compute program that stores its group ID, dispatched with 70,000 groups across and then 70,000 down ([large dispatches](#large-dispatches)); not part of `all` |
 | `raster-sampler-waterfall` | A console vertex program sampling with a sampler from the sampler heap, read back through a waterfall loop after an if/else copied it ([raster tables](#raster-tables)); not part of `all` |
+| `raster-depth-only` | A stream with a console vertex program and no pixel program, whose vertex program reads its depth through the second of two root tables ([raster tables](#raster-tables)); not part of `all` |
 | `compute-root` | Two root-less console compute programs under a root with three descriptor tables that the provider cannot reflect ([compute roots](#compute-roots)) |
 | `compute-root-srv` | A console compute program under three tables and a root SRV stores through a table slot that the title's root declares an SRV ([compute roots](#a-compute-root-with-a-root-srv-after-its-tables)) |
+| `compute-root-constants` | The same program and root with three root constants after the root SRV, XORed into the stored word ([compute roots](#a-compute-root-with-a-root-srv-after-its-tables)) |
 | `descriptor-tail`, `descriptor-tail-original`, `descriptor-tail-stream` | Exact compute descriptor spans at the heap tail, including unchanged roots, pipeline switches without rebinding and native-list replay. An invalid consumer must be skipped without losing subsequent labels or a smaller valid consumer. Run through `verify --only lanes-descriptor-tail`, not `all` |
 | `descriptor-tail-raster`, `descriptor-tail-raster-original` | A raster shader consumes three of four declared slots at the heap tail, under rewritten and already-matching roots; every pixel is compared with its reference. Included in `lanes-descriptor-tail` |
 | `mesh-descriptor-empty`, `mesh-descriptor-sparse` | Final portable pixel-stage footprints for mesh-rewritten table mirrors: no resources, or a sparse slot between deliberately poisoned records. Run through `lanes-raster-tables`, not `all` |
@@ -107,6 +110,7 @@ Scenarios that run console shaders, such as `wave64-shader`, `mixed-lane` and th
 | `mesh-sampler-rootless` | The literal sampler programs in mesh pipelines whose root has no static samplers ([raster tables](#raster-tables)); not part of `all` |
 | `mesh-direct-indexed` | The same mesh pipeline under a root that indexes the resource heap directly, with the guest-to-host index map appended to the mesh root ([raster tables](#raster-tables)); not part of `all` |
 | `mesh-heap-read` | A mesh program reads a buffer from the resource heap by index, under a root that indexes the heap directly and a paged heap, through the index map of the mesh root ([raster tables](#raster-tables)); not part of `all` |
+| `mesh-heap-stride` | A mesh program reads its vertices from a structured buffer in the resource heap by vertex number, through the index map and the stride table of the mesh root ([raster tables](#raster-tables)); not part of `all` |
 
 ```sh
 python tuxbox.py verify --only lanes-selftest --output build/lanes-selftest.json
@@ -191,9 +195,13 @@ The `mesh-direct-indexed` scenario draws the same mesh pipeline as the sampler s
 
 The `mesh-heap-read` scenario draws with a mesh program of its own under a root that indexes the resource heap directly (its one parameter is a root constant no program reads), and a paged resource heap (resident limit 64). The mesh program takes the descriptor of a raw buffer from heap slot 100 and reads the far corner of its triangle from it; that buffer holds 3.0, which covers the target, and the buffers in the other filled slots hold -1.0, which draws nothing. A paged heap keeps a descriptor in another slot than the title's, so the provider has to translate the mesh stage on the root that holds the index map and bind the map for the draw. A mesh stage translated on the title's root reads another slot and leaves the target at its clear value. `verify` requires the mesh pipeline, the paged index map bind and a translation made against the pipeline's root.
 
+The `mesh-heap-stride` scenario draws under the same root and paged heap with a mesh program that takes the `raster-heap-stride` buffer from heap slot 100 and reads each vertex's position at its vertex number. The program carries no stride, so the translator refuses it on the root with the index map alone; the provider has to translate it on that root with the heap's stride table appended and bind the map and the table for the draw. `verify` requires both binds.
+
 The `raster-heap-stride` scenario draws with its own vertex and pixel pair under a root with no parameters and a paged resource heap (resident limit 64). The vertex program takes the descriptor of a structured buffer with 32-byte records from heap slot 100 and reads its position at its vertex number. The program carries no stride, so the provider has to retry the translation against a root with its stride table and bind that table for the draw; every texel must then hold the pixel program's constant. A refused pipeline, a skipped draw or another stride leaves the target at its clear value. `verify` requires the paged stride table bind and a translation made against the pipeline's root.
 
 The `raster-sampler-waterfall` scenario draws with its own vertex program and the same pixel program under a root with no parameters that indexes both heaps directly. The vertex program samples the 2x1 texture at resource heap slot 100 with the sampler at sampler heap slot 5, which it loads at a constant offset. As RAGE's VfxVBuffer programs do, both arms of an if/else copy that sampler into vector registers and a waterfall loop reads it back for the sample. The sampled value is the position's w: slot 5 holds a point sampler, which keeps the triangle over the whole target, and every other slot a linear one, which shrinks it. A program the translator refuses becomes a stand-in pipeline and leaves the target at its clear value.
+
+The `raster-depth-only` scenario draws a stream with a vertex program and no pixel program into a depth target cleared to 1.0, under the same two-table root as `raster-tables`. Its vertex program reads one float through table 1 at slot 2, which its records name `t3, space2` and the root declares as `t2, space1`, and draws the fullscreen triangle at that depth: 0.25 from view 10, 0.75 from any other view. The vertex stage must be translated against the root its tables are reflected into, as a vertex and pixel pair is. Without that the pipeline is refused or becomes a stand-in and the depth stays 1.0. Needs the live shader compiler, so it is not part of `all`.
 
 ## Compute roots
 
@@ -276,6 +284,15 @@ Stand-ins are disabled.
 
 ```sh
 python tuxbox.py verify --only lanes-compute-root-srv --output build/lanes-compute-root-srv.json
+```
+
+`compute-root-constants` adds three root constants at `b502` after the root
+SRV. The program XORs them into the word it stores, so view 10 holds that
+word only if each constant arrives; with constants that read 0 it holds the
+plain word.
+
+```sh
+python tuxbox.py verify --only lanes-compute-root-constants --output build/lanes-compute-root-constants.json
 ```
 
 ### A root-less compute program through the heap stride table

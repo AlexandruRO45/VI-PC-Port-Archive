@@ -24,7 +24,7 @@ from .inspect import digest, export_table, image, launch_target
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / "build"
-BASE_SUITES = ("cpu", "xmem", "xapu", "xgameruntime", "xcrdapi", "graphics", "graphics-abi", "guest-frame", "present", "lanes", "lanes-selftest", "lanes-shader-cache", "lanes-raster-tables", "lanes-compute-root", "lanes-compute-root-recovery", "lanes-compute-root-srv", "lanes-large-dispatch", "lanes-late-pipeline", "lanes-bindless-compute", "lanes-compute-heap-stride", "lanes-benchmark",
+BASE_SUITES = ("cpu", "xmem", "xapu", "xgameruntime", "xcrdapi", "graphics", "graphics-abi", "guest-frame", "present", "lanes", "lanes-selftest", "lanes-shader-cache", "lanes-raster-tables", "lanes-compute-root", "lanes-compute-root-recovery", "lanes-compute-root-srv", "lanes-compute-root-constants", "lanes-large-dispatch", "lanes-late-pipeline", "lanes-bindless-compute", "lanes-compute-heap-stride", "lanes-benchmark",
                "cpu-benchmark", "d3d12-exports", "d3d12-features", "d3d12-indirect", "d3d12-queries", "d3d12-queues", "d3d12-tables",
                "d3d12-heaps", "d3d12-placement", "d3d12-copy-resource", "d3d12-draw", "d3d12-stream", "d3d12-frame-events",
                "d3d12-guids", "d3d12-signatures", "xg-provider", "lanes-descriptor-tail")
@@ -586,7 +586,8 @@ def lanes_bindless_compute(host, check, gpu_args, pci, memory_symbols):
                                           ("bindless-table-select", partial(bindless_table_store_shader, select=True)),
                                           ("bindless-table-compute", partial(bindless_compute_shader, table=True)),
                                           ("bindless-raw-copy", bindless_compute_shader),
-                                          ("bindless-raw-copy-reused", bindless_compute_shader))
+                                          ("bindless-raw-copy-reused", bindless_compute_shader),
+                                          ("bindless-unwritten", bindless_compute_shader))
                   for kind, limit in (("wide", "1000000"), ("constrained", "64"))]
         for scenario, original, kind, limit in trials:
             messages = []
@@ -735,6 +736,13 @@ def lanes_compute_root_srv(host, check, gpu_args, pci, memory_symbols):
     from examples.lanes.shader_fixture import root_srv_shader
     lanes_reflected_compute_root(host, check, gpu_args, pci, memory_symbols, "compute-root-srv",
                                  root_srv_shader(), slots=3)
+
+
+def lanes_compute_root_constants(host, check, gpu_args, pci, memory_symbols):
+    """Run the root SRV program with three root constants after the root SRV, read into its stored word."""
+    from examples.lanes.shader_fixture import root_constants_shader
+    lanes_reflected_compute_root(host, check, gpu_args, pci, memory_symbols, "compute-root-constants",
+                                 root_constants_shader(), slots=3)
 
 
 def lanes_descriptor_tail(host, check, gpu_args, pci, memory_symbols):
@@ -922,6 +930,8 @@ def lanes_raster_tables(host, check, gpu_args, pci, memory_symbols):
     `mesh-heap-read`: a mesh program that reads a heap buffer by index under a
     heap-indexed root and a paged resource heap, so the provider must
     translate it on the root with the index map and bind the map.
+    `mesh-heap-stride`: a mesh program that reads its vertices from a structured
+    heap buffer by vertex number, so its root needs the stride table as well.
     `raster-heap-stride`: the vertex program reads a heap buffer by index under
     a root with no parameters, so the provider must translate it against a root
     with its stride table and bind that table, with a paged resource heap.
@@ -930,8 +940,12 @@ def lanes_raster_tables(host, check, gpu_args, pci, memory_symbols):
     vector registers; the sampled value is its position's w.
     `raster-vertex-constants`: both programs read root constants that follow the
     two tables; the vertex program's decide which texels pass its depth test.
+    `raster-depth-only`: a stream with a vertex program and no pixel program,
+    whose vertex program reads its depth through table 1 as `raster-tables`'
+    pixel program reads its word: the vertex stage alone must be translated
+    against the reflected root.
     """
-    from examples.lanes.raster_fixture import (constants_pixel, constants_vertex, descriptor_gap_pixel, heap_stride_pixel, heap_stride_vertex, mesh, mesh_heap_read, mesh_sampler_pixel, pixel,
+    from examples.lanes.raster_fixture import (constants_pixel, constants_vertex, depth_vertex, descriptor_gap_pixel, heap_stride_pixel, heap_stride_vertex, mesh, mesh_heap_read, mesh_heap_stride, mesh_sampler_pixel, pixel,
                                                rootless_sampler_pixel, sampler_pixel, sampler_waterfall_vertex,
                                                tables_constants_pixel, vertex)
     from functools import partial
@@ -940,7 +954,7 @@ def lanes_raster_tables(host, check, gpu_args, pci, memory_symbols):
     rootless = {hashlib.sha256(data).hexdigest()
                 for data in (vertex(), pixel(), constants_pixel(), sampler_pixel(), mesh_sampler_pixel(), rootless_sampler_pixel(),
                              spill_pixel(), heap_stride_vertex(), heap_stride_pixel(), sampler_waterfall_vertex(),
-                             mesh(table=True), descriptor_gap_pixel(), mesh_heap_read(), constants_vertex(), tables_constants_pixel())}
+                             mesh(table=True), descriptor_gap_pixel(), mesh_heap_read(), mesh_heap_stride(), constants_vertex(), tables_constants_pixel(), depth_vertex())}
     mesh_key = hashlib.sha256(mesh()).hexdigest()
 
     def compiled(messages):
@@ -992,8 +1006,8 @@ def lanes_raster_tables(host, check, gpu_args, pci, memory_symbols):
             return f"the worker translated a program without its root: {messages}"
         return None
 
-    def expect_index_map(messages, output):
-        problem = expect_translated(messages, output)
+    def expect_index_map(strides, messages, output):
+        problem = expect_strides(messages, output) if strides else expect_translated(messages, output)
         if problem:
             return problem
         if "created Xbox mesh pipeline" not in output:
@@ -1015,10 +1029,10 @@ def lanes_raster_tables(host, check, gpu_args, pci, memory_symbols):
     try:
         for scenario, slots in (("raster-tables", 3), ("raster-table-constants", 3), ("raster-vertex-constants", 3), ("lane-spill-interp", None), ("raster-samplers", RASTER_SAMPLER_SLOTS),
                                 ("mesh-samplers", MESH_SAMPLER_SLOTS), ("mesh-sampler-single", MESH_SAMPLER_SLOTS),
-                                ("mesh-sampler-rootless", MESH_SAMPLER_SLOTS), ("mesh-direct-indexed", MESH_SAMPLER_SLOTS), ("mesh-heap-read", None), ("mesh-descriptor-empty", 1),
+                                ("mesh-sampler-rootless", MESH_SAMPLER_SLOTS), ("mesh-direct-indexed", MESH_SAMPLER_SLOTS), ("mesh-heap-read", None), ("mesh-heap-stride", None), ("mesh-descriptor-empty", 1),
                                 ("mesh-descriptor-sparse", 4), ("raster-heap-stride", None),
-                                ("raster-sampler-waterfall", None)):
-            if scenario in ("raster-heap-stride", "raster-table-constants", "mesh-heap-read"):
+                                ("raster-sampler-waterfall", None), ("raster-depth-only", None)):
+            if scenario in ("raster-heap-stride", "raster-table-constants", "mesh-heap-read", "mesh-heap-stride"):
                 # Exercise stride-table and reflected-table binding with a paged heap.
                 host.env["TUXBOX_DESCRIPTOR_HEAP_LIMIT"] = "64"
             elif saved["TUXBOX_DESCRIPTOR_HEAP_LIMIT"] is None:
@@ -1032,7 +1046,7 @@ def lanes_raster_tables(host, check, gpu_args, pci, memory_symbols):
                              "lanes/d3d12_xs.dll": ("D3D12XboxCreateDevice",)},
                   config="lanes/MicrosoftGame.config", device_factory="xbox",
                   log_check=partial(expect_strides, messages) if scenario == "raster-heap-stride"
-                  else partial(expect_index_map, messages) if scenario == "mesh-heap-read"
+                  else partial(expect_index_map, scenario == "mesh-heap-stride", messages) if scenario.startswith("mesh-heap-")
                   else partial(expect_translated, messages) if slots is None
                   else expect_reflected(messages, slots, scenario.startswith("mesh-"), scenario != "raster-table-constants"),
                   around=lambda runner, messages=messages: worker_session(
@@ -1544,6 +1558,8 @@ def verify(host, output, adapter, selected=None, samples=1):
             lanes_compute_root_recovery(host, check, gpu_args, pci, memory_symbols)
         if "lanes-compute-root-srv" in selected and host.backend == "proton":
             lanes_compute_root_srv(host, check, gpu_args, pci, memory_symbols)
+        if "lanes-compute-root-constants" in selected and host.backend == "proton":
+            lanes_compute_root_constants(host, check, gpu_args, pci, memory_symbols)
         if "lanes-descriptor-tail" in selected and host.backend == "proton":
             lanes_descriptor_tail(host, check, gpu_args, pci, memory_symbols)
         if "lanes-large-dispatch" in selected and host.backend == "proton":
@@ -1695,11 +1711,13 @@ GATE_LABELS = {
     "lanes-raster-samplers": "A console pixel program's literal linear sampler, which the title's root names in another state",
     "lanes-raster-heap-stride": "A console vertex program's indexed read of a heap buffer, through the paged stride table",
     "lanes-raster-sampler-waterfall": "A console vertex program's heap sampler, read back through a waterfall loop after an if/else",
+    "lanes-raster-depth-only": "A depth-only stream whose console vertex program reads its depth through the second root table",
     "lanes-compute-root": "Root-less console compute programs translated only against a three-table root",
     "lanes-mesh-samplers": "The same literal sampler in a mesh pipeline, added to the mesh root the provider builds",
     "lanes-mesh-sampler-rootless": "Literal samplers in mesh pipelines whose root has no static samplers",
     "lanes-compute-root-recovery": "Partially reflected compute root with an appended descriptor range and paging",
     "lanes-compute-root-srv": "A console compute program under three tables and a root SRV that stores where the title's root declares an SRV",
+    "lanes-compute-root-constants": "The same program and root with three root constants after the root SRV, read into the stored word",
     "lanes-descriptor-tail": "Exact rewritten compute-table spans, heap tails, pipeline changes and replay; invalid consumers preserve queue labels and later valid work",
     "lanes-descriptor-tail-original": "The same under an unchanged root, including an unconsumed poisoned descriptor and a truly invalid consumer",
     "lanes-descriptor-tail-stream": "The same through compute pipeline streams",
@@ -1708,6 +1726,7 @@ GATE_LABELS = {
     "lanes-mesh-descriptor-empty": "A mesh-rewritten table's resource-free final pixel stage does not materialize poisoned mirror records",
     "lanes-mesh-descriptor-sparse": "A mesh-rewritten table's final pixel stage materializes only its actual sparse mirror accesses",
     "lanes-mesh-direct-indexed": "A mesh pipeline under a heap-indexed root, with the guest-to-host index map appended to the mesh root",
+    "lanes-mesh-heap-stride": "A mesh program reads its vertices from a structured heap buffer, through the paged stride table of its root",
     "lanes-mesh-heap-read": "A mesh program reads a heap buffer by index under a paged heap, through the index map of its root",
     "lanes-large-dispatch": "A console compute program dispatched with more than 65,535 groups in a dimension, split with its group IDs intact",
     "lanes-late-pipeline": "A console compute program whose driver compile misses the pipeline deadline runs once the finished compile replaces its stand-in",
@@ -1740,6 +1759,8 @@ GATE_LABELS = {
     "lanes-bindless-raw-copy-constrained": "The same with fewer resident descriptors than the index it uses",
     "lanes-bindless-raw-copy-reused-wide": "The same after the title writes another view into the CPU heap slot it copied from",
     "lanes-bindless-raw-copy-reused-constrained": "The same with fewer resident descriptors than the index it uses",
+    "lanes-bindless-unwritten-wide": "A direct-indexed store at a heap index nobody wrote, which must not reach another index's view",
+    "lanes-bindless-unwritten-constrained": "The same with fewer resident descriptors than the index it uses",
     "lanes-package-replay": "Lanes gameplay replay (earlier guest with desktop graphics)", "cpu-replay": "8,388,608-move CPU replay",
 }
 

@@ -1,0 +1,64 @@
+name: Deal prices
+
+# Refreshes data/deals.json, the prices on the sponsor placements (assets/js/sponsor.js), from instant-gaming.com.
+# sponsor.js hides any price older than 24 hours, so a few late or failed runs only hide prices, never show stale ones.
+on:
+  schedule:
+    - cron: '41 */3 * * *' # every 3 hours, at 00:41, 03:41, 06:41 … UTC
+  push:
+    branches: [main]
+    paths: [scripts/update-deals.mjs, .github/workflows/deals.yml]
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: deals
+  cancel-in-progress: false
+
+jobs:
+  prices:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      pushed: ${{ steps.commit.outputs.pushed }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Read the prices
+        run: node scripts/update-deals.mjs
+
+      # The Lab's scoring run pushes to main often, so a push can lose the race: rebase and try again.
+      - name: Commit updated prices
+        id: commit
+        run: |
+          git config user.name "portwatch-deals[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/deals.json
+          if git diff --cached --quiet; then
+            echo "No changes."
+            exit 0
+          fi
+          git commit -m "deals: prices $(date -u '+%F %H:%M') UTC"
+          for attempt in 1 2 3; do
+            if git pull --rebase origin "${GITHUB_REF_NAME}" && git push; then
+              echo "pushed=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            sleep $((attempt * 15))
+          done
+          exit 1
+
+  # A push made with the workflow's own token doesn't start "Deploy site", so deploy here, as the scout does.
+  deploy:
+    needs: prices
+    if: needs.prices.outputs.pushed == 'true'
+    uses: ./.github/workflows/pages.yml
+    secrets: inherit # the deploy's Cloudflare mirror step needs the Cloudflare secrets

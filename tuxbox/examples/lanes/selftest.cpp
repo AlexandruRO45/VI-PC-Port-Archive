@@ -79,6 +79,8 @@ using SetConstants = void (WINAPI*)(ID3D12GraphicsCommandList*, UINT, UINT, cons
 using SetUav = void (WINAPI*)(ID3D12GraphicsCommandList*, UINT, D3D12_GPU_VIRTUAL_ADDRESS);
 using BindHeaps = void (WINAPI*)(ID3D12GraphicsCommandList*, UINT, ID3D12DescriptorHeap* const*);
 using SetTable = void (WINAPI*)(ID3D12GraphicsCommandList*, UINT, D3D12_GPU_DESCRIPTOR_HANDLE);
+using ClearDepth = void (WINAPI*)(ID3D12GraphicsCommandList*, D3D12_CPU_DESCRIPTOR_HANDLE, D3D12_CLEAR_FLAGS, FLOAT,
+                                  UINT8, UINT, const D3D12_RECT*);
 using SetTargets = void (WINAPI*)(ID3D12GraphicsCommandList*, UINT, const D3D12_CPU_DESCRIPTOR_HANDLE*, BOOL,
                                   const D3D12_CPU_DESCRIPTOR_HANDLE*);
 using ClearDepth = void (WINAPI*)(ID3D12GraphicsCommandList*, D3D12_CPU_DESCRIPTOR_HANDLE, D3D12_CLEAR_FLAGS, float,
@@ -1049,6 +1051,133 @@ void raster_tables_with(ID3D12Device* device, bool tail = false, bool original =
     }
 }
 
+// A depth-only raster stream: the console vertex program draws the fullscreen
+// triangle at the depth it reads through table 1 at slot 2, and there is no
+// pixel program (`raster_fixture.py`). Its records name that descriptor t3,
+// space2, which the title's root declares as t2, space1, so the vertex stage
+// must be translated against the root its tables are reflected into, as a
+// vertex and pixel pair is. Translated without it, the pipeline is refused or
+// becomes a stand-in, and the depth keeps its clear value, or a decoy's depth
+// is read from another slot.
+void raster_depth_only(ID3D12Device* device) {
+    auto root = two_table_root(device, nullptr, 1);
+
+    // Sixteen raw views. Table 0 starts at view 0 and table 1 at view 8, so the
+    // program's descriptor is view 10. Every other view holds a decoy depth.
+    constexpr UINT views = 16, view_bytes = 256, side = 16, pitch = 256;
+    std::vector<float> words(views * view_bytes / 4);
+    for (UINT i = 0; i < views; ++i) words[i * view_bytes / 4] = i == 10 ? depth_expected : depth_decoy;
+    auto data = buffer(device, D3D12_HEAP_TYPE_UPLOAD, words.size() * 4, D3D12_RESOURCE_STATE_GENERIC_READ);
+    compute_fixture::upload(data.Get(), words.data(), words.size() * 4);
+    D3D12_DESCRIPTOR_HEAP_DESC view_desc{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, views,
+                                         D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 1};
+    ComPtr<ID3D12DescriptorHeap> view_heap;
+    check(device->CreateDescriptorHeap(&view_desc, IID_PPV_ARGS(&view_heap)), "create depth-only view heap");
+    const UINT stride = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+    const SIZE_T cpu_base = method<frame_abi::CpuHandle>(view_heap.Get(), 9)(view_heap.Get());
+    for (UINT i = 0; i < views; ++i) {
+        D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
+        srv.Format = DXGI_FORMAT_R32_TYPELESS;
+        srv.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+        srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        srv.Buffer = {UINT64(i) * view_bytes / 4, view_bytes / 4, 0, D3D12_BUFFER_SRV_FLAG_RAW};
+        device->CreateShaderResourceView(data.Get(), &srv, {cpu_base + SIZE_T(i) * stride});
+    }
+
+    // A vertex stage and a depth target only.
+    frame_abi::RasterPipelineStream parts;
+    parts.root.payload = root.Get();
+    parts.vs.payload = {depth_vertex, sizeof(depth_vertex)};
+    parts.raster.payload.FillMode = D3D12_FILL_MODE_SOLID;
+    parts.raster.payload.CullMode = D3D12_CULL_MODE_NONE;
+    parts.raster.payload.DepthClipEnable = TRUE;
+    parts.depth.payload.DepthEnable = TRUE;
+    parts.depth.payload.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
+    parts.depth.payload.DepthFunc = D3D12_COMPARISON_FUNC_ALWAYS;
+    parts.dsv.payload = DXGI_FORMAT_D32_FLOAT;
+    parts.formats.payload.NumRenderTargets = 0;
+    D3D12_PIPELINE_STATE_STREAM_DESC stream{sizeof(parts), &parts};
+    ComPtr<ID3D12PipelineState> pipeline;
+    check(method<CreateStreamPipeline>(device, device_create_stream)(device, &stream, IID_PPV_ARGS(&pipeline)),
+          "create depth-only pipeline from a console vertex program");
+
+    D3D12_HEAP_PROPERTIES heap{};
+    heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+    heap.CreationNodeMask = heap.VisibleNodeMask = 1;
+    D3D12_RESOURCE_DESC depth_desc{};
+    depth_desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    depth_desc.Width = depth_desc.Height = side;
+    depth_desc.DepthOrArraySize = depth_desc.MipLevels = 1;
+    depth_desc.SampleDesc.Count = 1;
+    depth_desc.Format = DXGI_FORMAT_D32_FLOAT;
+    depth_desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
+    D3D12_CLEAR_VALUE clear_value{};
+    clear_value.Format = DXGI_FORMAT_D32_FLOAT;
+    clear_value.DepthStencil.Depth = depth_clear;
+    ComPtr<ID3D12Resource> depth;
+    check(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &depth_desc, D3D12_RESOURCE_STATE_DEPTH_WRITE,
+                                          &clear_value, IID_PPV_ARGS(&depth)), "create depth target");
+    auto readback = buffer(device, D3D12_HEAP_TYPE_READBACK, side * pitch, D3D12_RESOURCE_STATE_COPY_DEST);
+    D3D12_DESCRIPTOR_HEAP_DESC dsv_heap_desc{D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 1, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0};
+    ComPtr<ID3D12DescriptorHeap> dsv_heap;
+    check(device->CreateDescriptorHeap(&dsv_heap_desc, IID_PPV_ARGS(&dsv_heap)), "create depth view heap");
+    const D3D12_CPU_DESCRIPTOR_HANDLE dsv{method<frame_abi::CpuHandle>(dsv_heap.Get(), 9)(dsv_heap.Get())};
+    device->CreateDepthStencilView(depth.Get(), nullptr, dsv);
+
+    Queue direct(device, D3D12_COMMAND_LIST_TYPE_DIRECT);
+    auto* list = direct.list.Get();
+    method<ClearDepth>(list, slot_clear_depth)(list, dsv, D3D12_CLEAR_FLAG_DEPTH, depth_clear, 0, 0, nullptr);
+    method<SetRoot>(list, slot_graphics_root)(list, root.Get());
+    ID3D12DescriptorHeap* bound[]{view_heap.Get()};
+    method<BindHeaps>(list, slot_bind_heaps)(list, 1, bound);
+    const UINT64 gpu_base = method<GpuHandle>(view_heap.Get(), 10)(view_heap.Get());
+    method<SetTable>(list, slot_graphics_table)(list, 0, {gpu_base});
+    method<SetTable>(list, slot_graphics_table)(list, 1, {gpu_base + 8ull * stride});
+    method<SetTargets>(list, slot_targets)(list, 0, nullptr, FALSE, &dsv);
+    const D3D12_VIEWPORT viewport{0, 0, float(side), float(side), 0, 1};
+    const D3D12_RECT scissor{0, 0, LONG(side), LONG(side)};
+    list->RSSetViewports(1, &viewport);
+    list->RSSetScissorRects(1, &scissor);
+    list->SetPipelineState(pipeline.Get());
+    list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    list->DrawInstanced(3, 1, 0, 0);
+    compute_fixture::transition(list, depth.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    D3D12_TEXTURE_COPY_LOCATION from{}, to{};
+    from.pResource = depth.Get();
+    from.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    to.pResource = readback.Get();
+    to.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+    to.PlacedFootprint = {0, {DXGI_FORMAT_D32_FLOAT, side, side, 1, pitch}};
+    method<frame_abi::Copy>(list, slot_copy_texture)(list, &to, 0, 0, 0, &from, nullptr, 0);
+    direct.submit();
+    direct.finish("console depth-only draw");
+
+    std::vector<float> rows(side * pitch / 4);
+    D3D12_RANGE range{0, side * pitch}, empty{};
+    void* mapped{};
+    check(readback->Map(0, &range, &mapped), "map depth readback");
+    std::memcpy(rows.data(), mapped, side * pitch);
+    readback->Unmap(0, &empty);
+    for (UINT y = 0; y < side; ++y) {
+        for (UINT x = 0; x < side; ++x) {
+            const float found = rows[y * pitch / 4 + x];
+            if (found == depth_expected) continue;
+            char message[200];
+            if (found == depth_clear)
+                std::snprintf(message, sizeof(message),
+                              "texel %u,%u kept the clear depth: a stand-in pipeline or a skipped draw", x, y);
+            else if (found == depth_decoy)
+                std::snprintf(message, sizeof(message),
+                              "texel %u,%u has a decoy's depth: the vertex stage read another slot than table 1 slot 2",
+                              x, y);
+            else
+                std::snprintf(message, sizeof(message), "texel %u,%u: expected depth %g, found %g", x, y,
+                              double(depth_expected), double(found));
+            throw std::runtime_error(message);
+        }
+    }
+}
+
 void raster_tables(ID3D12Device* device) { raster_tables_with(device); }
 void descriptor_tail_raster(ID3D12Device* device) { raster_tables_with(device, true); }
 void descriptor_tail_raster_original(ID3D12Device* device) { raster_tables_with(device, true, true); }
@@ -1578,6 +1707,60 @@ void mesh_heap_read(ID3D12Device* device) {
     }
 }
 
+// A mesh program that reads its vertices from a structured buffer in the
+// resource heap, under the same root and a paged heap. It takes the buffer at
+// heap index 100, whose records are 32 bytes, and reads each vertex's position
+// at its vertex number. The program carries no stride, so the provider has to
+// translate the mesh stage on a root with the index map and the heap's stride
+// table and bind both for the draw. A refused mesh stage, a skipped draw or
+// another stride leaves the target at its clear value.
+void mesh_heap_stride(ID3D12Device* device) {
+    D3D12_VERSIONED_ROOT_SIGNATURE_DESC signature{};
+    signature.Version = D3D_ROOT_SIGNATURE_VERSION_1_1;
+    // One root constant no program reads, so that the root has a parameter.
+    D3D12_ROOT_PARAMETER1 param{};
+    param.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+    param.Constants = {500, 0, 1};
+    signature.Desc_1_1 = {1, &param, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED};
+    ComPtr<ID3DBlob> serialized;
+    check(D3D12SerializeVersionedRootSignature(&signature, &serialized, nullptr), "serialize mesh heap stride root");
+    ComPtr<ID3D12RootSignature> root;
+    check(device->CreateRootSignature(0, serialized->GetBufferPointer(), serialized->GetBufferSize(),
+                                      IID_PPV_ARGS(&root)), "create mesh heap stride root");
+
+    auto data = buffer(device, D3D12_HEAP_TYPE_UPLOAD, sizeof(heap_stride_records),
+                       D3D12_RESOURCE_STATE_GENERIC_READ);
+    compute_fixture::upload(data.Get(), heap_stride_records, sizeof(heap_stride_records));
+    D3D12_DESCRIPTOR_HEAP_DESC view_desc{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 128,
+                                         D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
+    ComPtr<ID3D12DescriptorHeap> view_heap;
+    check(device->CreateDescriptorHeap(&view_desc, IID_PPV_ARGS(&view_heap)), "create mesh heap stride view heap");
+    const UINT stride = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+    const SIZE_T cpu_base = method<frame_abi::CpuHandle>(view_heap.Get(), 9)(view_heap.Get());
+    D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
+    srv.Format = DXGI_FORMAT_UNKNOWN;
+    srv.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+    srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    srv.Buffer = {0, UINT(sizeof(heap_stride_records)) / heap_stride_bytes, heap_stride_bytes,
+                  D3D12_BUFFER_SRV_FLAG_NONE};
+    device->CreateShaderResourceView(data.Get(), &srv, {cpu_base + SIZE_T(mesh_heap_read_index) * stride});
+
+    const auto texels = draw_console_raster(device, root.Get(), {heap_stride_pixel, sizeof(heap_stride_pixel)},
+                                            DXGI_FORMAT_R32_UINT, view_heap.Get(), {},
+                                            {mesh_heap_stride_mesh, sizeof(mesh_heap_stride_mesh)});
+    for (UINT i = 0; i < texels.size(); ++i) {
+        if (texels[i] == heap_stride_expected) continue;
+        char message[200];
+        if (!texels[i])
+            std::snprintf(message, sizeof(message),
+                          "texel %u,%u is 0: a stand-in pipeline, a skipped draw or a wrong buffer stride", i % 16, i / 16);
+        else
+            std::snprintf(message, sizeof(message), "texel %u,%u: expected %#x, found %#x", i % 16, i / 16,
+                          heap_stride_expected, texels[i]);
+        throw std::runtime_error(message);
+    }
+}
+
 // A console shader whose wave32 masked DPP exclusive prefix the translator must
 // lower to `WavePrefixSum`. The old translator rejects it with "unrecognized
 // masked DPP prologue", so this scenario fails without the wave-alloc lowering.
@@ -1865,12 +2048,19 @@ void compute_root_recovery(ID3D12Device* device) {
 // the title's declaration the store has no UAV, so nothing translates the
 // program and view 10 keeps its decoy (or, with stand-ins disabled, the
 // pipeline is not created).
-void compute_root_srv(ID3D12Device* device) {
+// The same root with three root constants after the root SRV, at b502
+// (`compute-root-constants`). The program XORs them into the word it stores, so
+// constants the translation loses leave another value in view 10.
+void compute_root_srv_impl(ID3D12Device* device, bool constants);
+void compute_root_srv(ID3D12Device* device) { compute_root_srv_impl(device, false); }
+void compute_root_constants(ID3D12Device* device) { compute_root_srv_impl(device, true); }
+
+void compute_root_srv_impl(ID3D12Device* device, bool constants) {
     D3D12_DESCRIPTOR_RANGE1 ranges[]{
         {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 0, 0, D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE, 0},
         {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 4, 0, 1, D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE, 0},
         {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 0, 3, D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE, 0}};
-    D3D12_ROOT_PARAMETER1 params[4]{};
+    D3D12_ROOT_PARAMETER1 params[5]{};
     for (UINT i = 0; i < 3; ++i) {
         params[i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
         params[i].DescriptorTable = {1, &ranges[i]};
@@ -1878,9 +2068,11 @@ void compute_root_srv(ID3D12Device* device) {
     // The program's record names this parameter t5, space7.
     params[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
     params[3].Descriptor = {1, 3, D3D12_ROOT_DESCRIPTOR_FLAG_NONE};
+    params[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+    params[4].Constants = {502, 0, UINT(std::size(root_constants))};
     D3D12_VERSIONED_ROOT_SIGNATURE_DESC signature{};
     signature.Version = D3D_ROOT_SIGNATURE_VERSION_1_1;
-    signature.Desc_1_1 = {4, params, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE};
+    signature.Desc_1_1 = {constants ? 5u : 4u, params, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE};
     ComPtr<ID3DBlob> serialized;
     check(D3D12SerializeVersionedRootSignature(&signature, &serialized, nullptr), "serialize root with a root SRV");
     ComPtr<ID3D12RootSignature> root;
@@ -1888,7 +2080,8 @@ void compute_root_srv(ID3D12Device* device) {
                                       IID_PPV_ARGS(&root)), "create root signature with a root SRV");
     D3D12_COMPUTE_PIPELINE_STATE_DESC shader{};
     shader.pRootSignature = root.Get();
-    shader.CS = {root_srv_shader, sizeof(root_srv_shader)};
+    shader.CS = constants ? D3D12_SHADER_BYTECODE{root_constants_shader, sizeof(root_constants_shader)}
+                          : D3D12_SHADER_BYTECODE{root_srv_shader, sizeof(root_srv_shader)};
     ComPtr<ID3D12PipelineState> pipeline;
     check(method<CreateComputePipeline>(device, device_create_compute)(device, &shader, 0, nullptr,
                                                                        IID_PPV_ARGS(&pipeline)),
@@ -1935,6 +2128,8 @@ void compute_root_srv(ID3D12Device* device) {
     constexpr UINT first_view[]{0, 8, 12};
     for (UINT i = 0; i < 3; ++i)
         method<SetTable>(list, slot_compute_table)(list, i, {gpu_base + UINT64(first_view[i]) * stride});
+    if (constants)
+        method<SetConstants>(list, slot_root_constants)(list, 4, UINT(std::size(root_constants)), root_constants, 0);
     list->SetPipelineState(pipeline.Get());
     list->Dispatch(1, 1, 1);
     compute_fixture::transition(list, output.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
@@ -1952,13 +2147,18 @@ void compute_root_srv(ID3D12Device* device) {
     for (UINT i = 0; i < views; ++i) {
         for (UINT j = 1; j < view_words; ++j)
             if (got[i * view_words + j] != 0) throw std::runtime_error("the root SRV program modified a guard word");
-        const UINT expected = i == written_view ? root_shader_expected : decoy | i;
+        UINT stored = root_shader_expected;
+        if (constants)
+            for (UINT word : root_constants) stored ^= word;
+        const UINT expected = i == written_view ? stored : decoy | i;
         const UINT found = got[i * view_words];
         if (found == expected) continue;
         char message[160];
         if (i == written_view && found == (decoy | i))
             std::snprintf(message, sizeof(message), "view 10 kept its decoy: a stand-in pipeline or a skipped dispatch");
-        else if (found == root_shader_expected)
+        else if (i == written_view && found == root_shader_expected)
+            std::snprintf(message, sizeof(message), "view 10 holds %#x: the root constants read 0", found);
+        else if (found == stored)
             std::snprintf(message, sizeof(message), "view %u was written, not table 1 slot 2 (view 10)", i);
         else
             std::snprintf(message, sizeof(message), "view %u: expected %#x, found %#x", i, expected, found);
@@ -5217,8 +5417,11 @@ void bindless_table_compute(ID3D12Device* device) { bindless_compute_with(device
 // through the API. The direct-indexed program must store through the copy.
 // With `reuse`, the title then writes another view into the CPU heap slot it
 // copied from before submitting, as ProjectScarlett reuses its CPU heap: the
-// copy still holds the view it was given.
-void bindless_raw_copy_with(ID3D12Device* device, bool reuse) {
+// copy still holds the view it was given. With `empty`, nobody
+// writes the slot: only the next one has the other window. The slot holds no
+// descriptor, and the store must not reach the view another slot holds.
+enum class RawCopy { over, reuse, empty };
+void bindless_raw_copy_with(ID3D12Device* device, RawCopy kind) {
     D3D12_VERSIONED_ROOT_SIGNATURE_DESC signature{};
     signature.Version = D3D_ROOT_SIGNATURE_VERSION_1_1;
     signature.Desc_1_1 = {0, nullptr, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED};
@@ -5260,10 +5463,12 @@ void bindless_raw_copy_with(ID3D12Device* device, bool reuse) {
         view.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
         device->CreateUnorderedAccessView(output.Get(), nullptr, &view, {handle});
     };
-    window_view(stale, slot);
+    const bool written = kind != RawCopy::empty;
+    window_view(stale, written ? slot : slot + stride);
     window_view(0, source);
-    std::memcpy(reinterpret_cast<void*>(slot), reinterpret_cast<const void*>(source), stride);
-    if (reuse) window_view(later, source);
+    if (kind != RawCopy::empty)
+        std::memcpy(reinterpret_cast<void*>(slot), reinterpret_cast<const void*>(source), stride);
+    if (kind == RawCopy::reuse) window_view(later, source);
     Queue direct(device, D3D12_COMMAND_LIST_TYPE_DIRECT);
     auto list = direct.list.Get();
     list->CopyBufferRegion(output.Get(), 0, seed.Get(), 0, bytes);
@@ -5285,17 +5490,21 @@ void bindless_raw_copy_with(ID3D12Device* device, bool reuse) {
     std::vector<UINT> got(words.size());
     std::memcpy(got.data(), mapped, size_t(bytes));
     readback->Unmap(0, &empty);
-    words[0] = bindless_expected;
+    if (kind != RawCopy::empty) words[0] = bindless_expected;
     if (got == words) return;
     if (got[stale * window_words] == bindless_expected)
-        throw std::runtime_error("the program stored through the view the slot held before the copy");
+        throw std::runtime_error(written ? "the program stored through the view the slot held before the copy"
+                                         : "the program stored through another slot's view");
+    if (kind != RawCopy::empty && got[0] == (decoy | 0))
+        throw std::runtime_error("the program did not store through the copied view");
     if (got[later * window_words] == bindless_expected)
         throw std::runtime_error("the program stored through the view written to the CPU heap after the copy");
     throw std::runtime_error("raw-copy output or guard words differ");
 }
 
-void bindless_raw_copy(ID3D12Device* device) { bindless_raw_copy_with(device, false); }
-void bindless_raw_copy_reused(ID3D12Device* device) { bindless_raw_copy_with(device, true); }
+void bindless_raw_copy(ID3D12Device* device) { bindless_raw_copy_with(device, RawCopy::over); }
+void bindless_raw_copy_reused(ID3D12Device* device) { bindless_raw_copy_with(device, RawCopy::reuse); }
+void bindless_unwritten(ID3D12Device* device) { bindless_raw_copy_with(device, RawCopy::empty); }
 
 // A direct-indexed compute program samples the heap texture with a linear clamp
 // sampler it builds from literal words, which the zero-parameter root does not
@@ -6085,8 +6294,10 @@ constexpr Scenario scenarios[] = {
     {L"mesh-sampler-rootless", mesh_sampler_rootless},
     {L"mesh-direct-indexed", mesh_direct_indexed},
     {L"mesh-heap-read", mesh_heap_read},
+    {L"mesh-heap-stride", mesh_heap_stride},
     {L"compute-root-recovery", compute_root_recovery},
     {L"compute-root-srv", compute_root_srv},
+    {L"compute-root-constants", compute_root_constants},
     {L"descriptor-tail", descriptor_tail},
     {L"descriptor-tail-original", descriptor_tail_original},
     {L"descriptor-tail-stream", descriptor_tail_stream},
@@ -6108,11 +6319,13 @@ constexpr Scenario scenarios[] = {
     {L"bindless-table-compute", bindless_table_compute},
     {L"bindless-raw-copy", bindless_raw_copy},
     {L"bindless-raw-copy-reused", bindless_raw_copy_reused},
+    {L"bindless-unwritten", bindless_unwritten},
     {L"raster-heap-stride", raster_heap_stride},
     {L"large-dispatch", large_dispatch},
     {L"late-pipeline", late_pipeline},
     {L"compute-heap-stride", compute_heap_stride},
     {L"raster-sampler-waterfall", raster_sampler_waterfall},
+    {L"raster-depth-only", raster_depth_only},
 };
 
 // A fresh Scarlett device on the requested adapter. The factory is reached
@@ -6169,18 +6382,19 @@ const wchar_t* const selftest_scenarios[] = {L"labels",            L"cross-queue
                                              L"thread-dimensions", L"descriptor-reclaim", L"unwritten-descriptors",
                                              L"xbox-shader", L"wave64-shader", L"mixed-lane",
                                              L"raster-tables", L"raster-table-constants", L"raster-vertex-constants", L"lane-spill-interp", L"wave-alloc", L"raster-samplers", L"compute-root",
-                                              L"mesh-samplers", L"mesh-sampler-single", L"mesh-sampler-rootless", L"mesh-direct-indexed", L"mesh-heap-read",
+                                              L"mesh-samplers", L"mesh-sampler-single", L"mesh-sampler-rootless", L"mesh-direct-indexed", L"mesh-heap-read", L"mesh-heap-stride",
                                               L"mesh-descriptor-empty", L"mesh-descriptor-sparse",
-                                              L"compute-root-recovery", L"compute-root-srv", L"descriptor-tail", L"descriptor-tail-original", L"descriptor-tail-stream", L"descriptor-tail-raster", L"descriptor-tail-raster-original", L"bindless-compute",
+                                              L"compute-root-recovery", L"compute-root-srv", L"compute-root-constants", L"descriptor-tail", L"descriptor-tail-original", L"descriptor-tail-stream", L"descriptor-tail-raster", L"descriptor-tail-raster-original", L"bindless-compute",
                                              L"bindless-sampler", L"bindless-sampler-only", L"bindless-heap-read", L"bindless-read-residency",
                                              L"bindless-texture-store",
                                              L"bindless-table-store", L"bindless-heap-slot", L"bindless-table-heap-store",
                                              L"bindless-table-compare",
                                              L"bindless-table-select", L"bindless-table-compute",
                                              L"bindless-raw-copy", L"bindless-raw-copy-reused",
+                                             L"bindless-unwritten",
                                              L"raster-heap-stride", L"large-dispatch",
                                              L"compute-heap-stride", L"late-pipeline",
-                                             L"raster-sampler-waterfall"};
+                                             L"raster-sampler-waterfall", L"raster-depth-only"};
 const unsigned selftest_scenario_count = static_cast<unsigned>(std::size(selftest_scenarios));
 static_assert(std::size(selftest_scenarios) == std::size(scenarios));
 
@@ -6192,11 +6406,12 @@ std::string run_selftest(const wchar_t* requested, const wchar_t* adapter) {
         if (!all && std::wcscmp(requested, scenario.name)) continue;
         // This one writes nothing until the launcher's compiler has translated it,
         // and mesh-samplers needs its root-aware runtime shader worker.
-        // mixed-lane, raster-heap-stride, large-dispatch, compute-heap-stride, late-pipeline and raster-sampler-waterfall
+        // mixed-lane, raster-heap-stride, large-dispatch, compute-heap-stride, late-pipeline, raster-sampler-waterfall
+        // and raster-depth-only
         // also need the live compiler.
         // mesh-signature-none needs a host profile without mesh shaders.
         // branch-chain's compile can outlast the default pipeline deadline.
-        if (all && (!std::wcscmp(scenario.name, L"mesh-signature-none") || !std::wcscmp(scenario.name, L"branch-chain") || !std::wcscmp(scenario.name, L"wave64-shader") || !std::wcscmp(scenario.name, L"mixed-lane") || !std::wcscmp(scenario.name, L"raster-heap-stride") || !std::wcscmp(scenario.name, L"large-dispatch") || !std::wcscmp(scenario.name, L"compute-heap-stride") || !std::wcscmp(scenario.name, L"late-pipeline") || !std::wcscmp(scenario.name, L"raster-sampler-waterfall") || !std::wcsncmp(scenario.name, L"mesh-sampler", 12) || !std::wcsncmp(scenario.name, L"mesh-direct-indexed", 20) || !std::wcscmp(scenario.name, L"mesh-heap-read") || !std::wcsncmp(scenario.name, L"bindless-", 9)))
+        if (all && (!std::wcscmp(scenario.name, L"mesh-signature-none") || !std::wcscmp(scenario.name, L"branch-chain") || !std::wcscmp(scenario.name, L"wave64-shader") || !std::wcscmp(scenario.name, L"mixed-lane") || !std::wcscmp(scenario.name, L"raster-heap-stride") || !std::wcscmp(scenario.name, L"large-dispatch") || !std::wcscmp(scenario.name, L"compute-heap-stride") || !std::wcscmp(scenario.name, L"late-pipeline") || !std::wcscmp(scenario.name, L"raster-sampler-waterfall") || !std::wcscmp(scenario.name, L"raster-depth-only") || !std::wcsncmp(scenario.name, L"mesh-sampler", 12) || !std::wcsncmp(scenario.name, L"mesh-direct-indexed", 20) || !std::wcsncmp(scenario.name, L"mesh-heap-", 10) || !std::wcsncmp(scenario.name, L"bindless-", 9)))
             continue;
         if (all && (!std::wcscmp(scenario.name, L"raster-table-constants") || !std::wcscmp(scenario.name, L"raster-vertex-constants") || !std::wcsncmp(scenario.name, L"descriptor-tail", 15) || !std::wcsncmp(scenario.name, L"mesh-descriptor-", 16))) continue;
         const auto name = narrow(scenario.name);
