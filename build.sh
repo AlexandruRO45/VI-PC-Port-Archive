@@ -18,5 +18,5 @@ else
   profile_args=(--release)
 fi
 cd "$root"
-exec systemd-run --user --scope --collect -q -p "MemoryHigh=${MEM_HIGH:-$((ram*2/5))M}" -p "MemoryMax=${MEM_MAX:-$((ram*9/20))M}" -p MemorySwapMax=4G -- \
+run_scoped --mem-high "${MEM_HIGH:-$((ram*2/5))M}" --mem-max "${MEM_MAX:-$((ram*9/20))M}" --swap-max 4G -- \
   nice -n 12 timeout -k 8s "${BUILD_TIMEOUT:-1800}s" cargo "${@:-build}" --locked "${profile_args[@]}" -j "${JOBS:-$(nproc)}" -p "${PKG:-victory}"
