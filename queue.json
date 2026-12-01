@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T18:41:31Z",
+  "generated_at": "2026-12-01T18:42:58Z",
   "counts": {
     "total_open_scanned": 940,
     "gate_passing_candidates": 504,
@@ -1902,6 +1902,38 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3236,
+      "title": "D3D12.X: clear illegal PC split-barrier flags on UAV and aliasing barriers",
+      "url": "https://github.com/xcl-dev/xcl/pull/3236",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "0dffe8a003611c70f96726e287d7ca18d0d3e075",
+      "updated_at": "2026-12-01T18:41:19Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "fromthemoonx"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the resource_barrier_console_flags unit tests, then a smoke run with the D3D12 debug layer enabled to confirm no flag-validation errors appear for UAV or aliasing barriers.",
+      "red_flags": [
+        "Dropping split-barrier flags on UAV barriers removes Xbox-side ordering hints; sync behavior change is not verified against a real PC runtim",
+        "Unit tests check only captured barrier output, not D3D12 validation results or rendering correctness"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3146,
       "title": "Frame clock: XCL_FRAME_PERIOD=1 holds an origin while the period's frames are unflipped",
       "url": "https://github.com/xcl-dev/xcl/pull/3146",
@@ -3325,36 +3357,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 3236,
-      "title": "D3D12.X: clear illegal PC split-barrier flags on UAV and aliasing barriers",
-      "url": "https://github.com/xcl-dev/xcl/pull/3236",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "0dffe8a003611c70f96726e287d7ca18d0d3e075",
-      "updated_at": "2026-12-01T18:36:12Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the resource_barrier_console_flags unit tests, then a smoke run with the D3D12 debug layer enabled to confirm no flag-validation errors appear for UAV or aliasing barriers.",
-      "red_flags": [
-        "Dropping split-barrier flags on UAV barriers removes Xbox-side ordering hints; sync behavior change is not verified against a real PC runtim",
-        "Unit tests check only captured barrier output, not D3D12 validation results or rendering correctness"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 3234,
       "title": "D3D12.X: map newer-layout RSSetShadingRate/Image (#126/#127) and stop #127 misrouting to DispatchMesh",
       "url": "https://github.com/xcl-dev/xcl/pull/3234",
@@ -3486,7 +3488,7 @@
       "author": "Raul-Paiva",
       "base": "main",
       "head_sha": "efb879063f590a6c8725486bda8264d45a09c577",
-      "updated_at": "2026-12-01T13:58:39Z",
+      "updated_at": "2026-12-01T18:41:34Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
