@@ -1144,7 +1144,7 @@ pub(crate) struct State {
     /// The root arguments and the vertex and index buffers the host list
     /// has, so that equal ones are not recorded again (`crate::rootcache`).
     cache: crate::rootcache::Cache,
-    /// Tables made afresh in this list: (table, slot count, contents) → first
+    /// Tables made afresh in this list: (table, slot count, contents) â†’ first
     /// dynamic slot.
     fresh_tables: std::collections::HashMap<(u64, u32, u64), FreshTable, std::hash::BuildHasherDefault<crate::host::AddressHash>>,
     /// The views of tables read in place that this list brought up to date for a shader that reads them, by a hash
@@ -1156,7 +1156,7 @@ pub(crate) struct State {
     /// first, count; given back when the list has run, is reset or released.
     dynamic: Vec<(usize, u64, u32, u32)>,
     /// Root SRVs bound as one-view tables in this list: (title heap, title
-    /// address; 0 for none) → dynamic slot, and the host copy the slot
+    /// address; 0 for none) â†’ dynamic slot, and the host copy the slot
     /// shows: later draws of the list bring that one up to date, whatever
     /// copy the address would find by then (`shadow.rs` `tails`).
     root_srv_slots: std::collections::HashMap<(usize, u64), RootSlot, std::hash::BuildHasherDefault<crate::host::AddressHash>>,
@@ -2286,7 +2286,7 @@ fn heap_buffer_pass(heap: &crate::descriptor::Heap, host: &crate::descriptor::ho
         kept.ranges.change_backend(indexed_sweep_allowed(indexed, sweep_spans_in_ab, sweep_spans));
     }
     let changed = host.buffer_changes();
-    let all = kept.passes == 0 || (kept.passes % HEAP_ROUND == 0 && !heap_spread());
+    let all = kept.passes == 0 || (kept.passes.is_multiple_of(HEAP_ROUND) && !heap_spread());
     let slots = if all {
         kept.ranges.clear();
         host.buffer_slots()
@@ -2490,7 +2490,7 @@ impl State {
 
     /// The host pipeline for a graphics draw: the one for the bound formats
     /// (`crate::pipeline::host_pipeline_for`), or under a sample mask that leaves pixels out its
-    /// masked twin once that is made (the title's pipeline draws every pixel meanwhile).
+    /// masked twin, including on the first draw that needs it.
     fn graphics_pipeline<'a>(&self) -> Option<&'a HostPipeline> {
         let p = crate::pipeline::host_pipeline_for(self.pipeline as This, &self.target_formats)?;
         if self.pixel_mask.is_none() {
@@ -3202,7 +3202,7 @@ impl State {
                 } else {
                     crate::memory::Use::Reads
                 };
-                let Some(ready) = self.memory_ready(list, &t, compute, use_) else {
+                let Some(ready) = self.memory_ready(list, t, compute, use_) else {
                     once!("a shader that reads title memory by address without a view heap to hold its views: the draw is dropped");
                     return false;
                 };
@@ -5344,7 +5344,7 @@ impl State {
             let draws: u32 = census.1.values().sum();
             if draws > 0 {
                 let mut rects: Vec<([i32; 4], u32)> = census.1.iter().map(|(r, n)| (*r, *n)).collect();
-                rects.sort_unstable_by(|a, b| b.1.cmp(&a.1));
+                rects.sort_unstable_by_key(|a| std::cmp::Reverse(a.1));
                 let scissors: Vec<String> = rects
                     .iter()
                     .take(5)
@@ -5911,12 +5911,12 @@ impl State {
                                 None => crate::port_cbv::copied(true),
                             }
                         }
-                        let Some((buffer, gpu, to)) = list.scratch_held(u64::from(size)) else {
+                        let slot = (std::ptr::from_ref(heap) as usize, index);
+                        let src = address as *const u8;
+                        let Some((buffer, gpu)) = list.constants(src, size as usize, slot) else {
                             host.make_null(index);
                             continue;
                         };
-                        let slot = (std::ptr::from_ref(heap) as usize, index);
-                        list.defer_constants(to, address as *const u8, size as usize, slot);
                         host.constant_at(index, &buffer, gpu, size);
                     }
                     Some(view) => {
@@ -6262,12 +6262,11 @@ impl State {
     /// `LEONIDA_BATCH_TEXTURE_DISPATCHES=0`: every dispatch ends the batch, as
     /// before (an A/B switch, `LEONIDA_AB`).
     fn dispatched(&mut self, p: &HostPipeline) {
-        if !crate::toggled!("LEONIDA_BATCH_TEXTURE_DISPATCHES")
-            || p.stages.iter().any(|stage| stage.translated().stores)
+        if (!crate::toggled!("LEONIDA_BATCH_TEXTURE_DISPATCHES")
+            || p.stages.iter().any(|stage| stage.translated().stores))
+            && !self.stores_told(p)
         {
-            if !self.stores_told(p) {
-                self.buffers_written();
-            }
+            self.buffers_written();
         }
     }
 
