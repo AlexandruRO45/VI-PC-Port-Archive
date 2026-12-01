@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T04:07:40Z",
+  "generated_at": "2026-12-01T04:10:06Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 537,
@@ -1070,6 +1070,39 @@
         "drop_synthetic_for_test removes backings without releasing them, which could hide real leaks rather than fix the cleanup path",
         "bind.rs change adds a helper call outside the scope described in the summary",
         "PR description is truncated mid-sentence at the alloc_pool.rs item"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3455,
+      "title": "Recompiler: a pixel shader's carry ballot reads its quad lane by lane, not through quadOp",
+      "url": "https://github.com/xcl-dev/xcl/pull/3455",
+      "author": "ArtuArtaza",
+      "base": "main",
+      "head_sha": "4dd1796fb2d15d7cf1163326327e696e6662ce08",
+      "updated_at": "2026-12-01T04:08:32Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": false,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Chrysana"
+      ],
+      "disagrees": false,
+      "testing_hint": "Build pixel shader 7381166e806847c9 on RDNA2 without the amdxc64 null read, and confirm the GPU test output matches the quadOp form (16-pixel helper-lane diff) on both vendors. Toggle XCL_PS_BALLOT_QUADOP=1 to compare.",
+      "red_flags": [
+        "Translation cache keyed without the new XCL_PS_BALLOT_QUADOP setting; stale on-disk translations may keep the old form unless XCL_TRANSLATED",
+        "Test-only thread_local override is threaded into the production translation thread spawn, adding cfg(test) plumbing to kernel.rs.",
+        "Lane-by-lane form changes helper-lane results versus quadOp; the 16-pixel discrepancy was fixed but needs confirmation on both GPU vendors."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -2176,37 +2209,6 @@
       "disagrees": false,
       "testing_hint": "Confirm the new bullet in CONTRIBUTING.md and the line in AGENTS.md match the wording from #3174 and render correctly in Markdown. No code or runtime behavior changes.",
       "red_flags": [],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3455,
-      "title": "Recompiler: a pixel shader's carry ballot reads its quad lane by lane, not through quadOp",
-      "url": "https://github.com/xcl-dev/xcl/pull/3455",
-      "author": "ArtuArtaza",
-      "base": "main",
-      "head_sha": "4dd1796fb2d15d7cf1163326327e696e6662ce08",
-      "updated_at": "2026-11-30T16:31:44Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:recompiler"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Build pixel shader 7381166e806847c9 on RDNA2 without the amdxc64 null read, and confirm the GPU test output matches the quadOp form (16-pixel helper-lane diff) on both vendors. Toggle XCL_PS_BALLOT_QUADOP=1 to compare.",
-      "red_flags": [
-        "Translation cache keyed without the new XCL_PS_BALLOT_QUADOP setting; stale on-disk translations may keep the old form unless XCL_TRANSLATED",
-        "Test-only thread_local override is threaded into the production translation thread spawn, adding cfg(test) plumbing to kernel.rs.",
-        "Lane-by-lane form changes helper-lane results versus quadOp; the 16-pixel discrepancy was fixed but needs confirmation on both GPU vendors."
-      ],
       "triaged_by": "claude-haiku-5-5"
     },
     {
