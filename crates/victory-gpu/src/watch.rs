@@ -752,7 +752,10 @@ impl AskedFirst {
 
 /// The priority of the thread kept for [`ask_first`] (`VICTORY_ASK_PRIORITY=<n>`, -2 to 2; 2 by
 /// default, the highest; `ab`: 2 and as made by turns every 20 seconds, said in the log). Set at
-/// each asking, on that thread, when it changes.
+/// each asking, on that thread, when it changes. Not given, and with the helpers asked to run at normal
+/// priority or lower (`VICTORY_HELPER_PRIORITY=<n>`, n <= 0): that priority, as the other helpers have it.
+/// The launcher asks for 0 where another program draws over the game's window and froze the PC with our
+/// helpers above it; a thread at the highest priority would undo that.
 ///
 /// Why: the submitting thread waits for that asking, and the thread was woken some 150 us after its
 /// job was sent: 2.6-3.0 ms a frame, beside 5.2 ms of asking (17.6 askings a frame; RTX 4070, Ryzen 5
@@ -774,7 +777,12 @@ fn ask_thread_priority() {
             None
         }
         Some(v) => Some(v.parse::<i32>().map_or(2, |p| p.clamp(-2, 2))),
-        None => Some(2),
+        None => Some(
+            match std::env::var("VICTORY_HELPER_PRIORITY").ok().and_then(|v| v.trim().parse::<i32>().ok()) {
+                Some(p) if p <= 0 => p.clamp(-2, 0),
+                _ => 2,
+            },
+        ),
     });
     thread_local! {
         static SET: Cell<Option<i32>> = const { Cell::new(None) };
