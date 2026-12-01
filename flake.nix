@@ -168,7 +168,8 @@
           lib.concatMapStringsSep " " (p: "-L${lib.getLib p}/lib") mesaLibs
         } ''${NIX_LDFLAGS_${pkgs.binutils.suffixSalt}:-}"
         # Only the MinGW wrapper reads these (suffixed with its target triple).
-        export NIX_CFLAGS_COMPILE_${mingwCC.suffixSalt}="-isystem ${lib.getDev winpthreads}/include ''${NIX_CFLAGS_COMPILE_${mingwCC.suffixSalt}:-}"
+        # libstdc++'s gthr-default.h includes mcfgthread/gthr.h (mcf thread model).
+        export NIX_CFLAGS_COMPILE_${mingwCC.suffixSalt}="-isystem ${lib.getDev winpthreads}/include -isystem ${lib.getDev mcfgthreads}/include ''${NIX_CFLAGS_COMPILE_${mingwCC.suffixSalt}:-}"
         export NIX_LDFLAGS_${mingwBintools.suffixSalt}="-L${lib.getLib winpthreads}/lib -L${lib.getLib mcfgthreads}/lib ''${NIX_LDFLAGS_${mingwBintools.suffixSalt}:-}"
         # Proton from a Steam library does not run outside steam-run on NixOS:
         # default to the flake's Wine unless PROTON is set explicitly.
