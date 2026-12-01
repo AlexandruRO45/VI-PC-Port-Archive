@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T14:28:11Z",
+  "generated_at": "2026-12-01T14:32:38Z",
   "counts": {
     "total_open_scanned": 948,
     "gate_passing_candidates": 503,
@@ -1248,6 +1248,43 @@
         "Diff is truncated mid-sentence in the runtime_sparse_windows description, so the full change cannot be verified",
         "New test returns via skip_test when the coherent window is not 3, which can hide a regression as a skip",
         "Comment says 3.5 GB reservation while the summary cites 3.39 GB; XCL_SPARSE_WINDOWS=8 on small layouts may leave no room for coherent or vie"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3516,
+      "title": "Recompiler: programs whose compact table needs more than 12,288 words take the plain form again",
+      "url": "https://github.com/xcl-dev/xcl/pull/3516",
+      "author": "KDenKC",
+      "base": "main",
+      "head_sha": "868dd97145253113e0a903058df1bb3846f64890",
+      "updated_at": "2026-12-01T10:39:04Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci",
+        "area:recompiler",
+        "area:shaders",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "AAsobu"
+      ],
+      "disagrees": false,
+      "testing_hint": "On an NVIDIA adapter, confirm the 16,121-word program takes the plain form and the device survives the first world frame. On AMD, confirm the compact form is still chosen, and that XCL_COMPACT_TABLE_WORDS changes the lim",
+      "red_flags": [
+        "Translated cache identity may depend on whether the main vendor is noted before translation; the vendor is read lazily and falls back to 32,",
+        "Diff is truncated, so the kernel.rs and shaders.rs changes that feed the cache tag and vendor noting were not reviewed.",
+        "The new test returns early when XCL_COMPACT_TABLE_WORDS or compact mode is set, so it can silently skip in some environments."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -2679,41 +2716,6 @@
         "Diff is truncated; the batched and single build hooks and the postbuild path are not fully reviewable",
         "Calls the builder's prebuild function via transmute of a module-resolved address per build; a wrong RVA would be undefined behavior",
         "Postbuild write sizes use the local struct sizes, not the builder's real output sizes, so the covered range may be too small"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3516,
-      "title": "Recompiler: programs whose compact table needs more than 12,288 words take the plain form again",
-      "url": "https://github.com/xcl-dev/xcl/pull/3516",
-      "author": "KDenKC",
-      "base": "main",
-      "head_sha": "868dd97145253113e0a903058df1bb3846f64890",
-      "updated_at": "2026-12-01T10:39:04Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12",
-        "area:docs-ci",
-        "area:recompiler",
-        "area:shaders",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "On an NVIDIA adapter, confirm the 16,121-word program takes the plain form and the device survives the first world frame. On AMD, confirm the compact form is still chosen, and that XCL_COMPACT_TABLE_WORDS changes the lim",
-      "red_flags": [
-        "Translated cache identity may depend on whether the main vendor is noted before translation; the vendor is read lazily and falls back to 32,",
-        "Diff is truncated, so the kernel.rs and shaders.rs changes that feed the cache tag and vendor noting were not reviewed.",
-        "The new test returns early when XCL_COMPACT_TABLE_WORDS or compact mode is set, so it can silently skip in some environments."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
