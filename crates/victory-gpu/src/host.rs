@@ -461,7 +461,30 @@ fn sweep() {
     if crate::residency::pressured() {
         trim_spare_chunks();
     }
-    crate::pool::room(host().and_then(|h| h.video_memory()));
+    let video = host().and_then(|h| h.video_memory());
+    crate::residency::refresh_video(video);
+    if crate::switch::on("VICTORY_BENCHMARK")
+        && let Some([local_budget, local_use, shared_budget, shared_use]) = video
+    {
+        let game_textures = crate::resource::KINDS[1].load(Ordering::Relaxed);
+        let host_textures = crate::resource::HOST_TEXTURES[1].load(Ordering::Relaxed);
+        let [ahead_shared, ahead_local] = crate::ahead::spare_bytes();
+        tracing::info!(target: "victory_gpu::benchmark",
+            frame = crate::frame::current(),
+            local_budget_mib = local_budget >> 20, local_use_mib = local_use >> 20,
+            shared_budget_mib = shared_budget >> 20, shared_use_mib = shared_use >> 20,
+            game_textures_mib = game_textures >> 20,
+            render_textures_mib = host_textures.saturating_sub(game_textures) >> 20,
+            mapped_tiles_mib = crate::tiles::given_total() >> 20,
+            texture_staging_mib = crate::texture::live_staging_bytes() >> 20,
+            buffer_mirrors_mib = crate::shadow::live_span_bytes() >> 20,
+            scratch_mib = ALIVE[4].load(Ordering::Relaxed) >> 20,
+            ahead_shared_mib = ahead_shared >> 20,
+            ahead_local_mib = ahead_local >> 20,
+            pool_free_mib = crate::pool::texture_room() >> 20,
+            "video memory sample");
+    }
+    crate::pool::room(video);
     crate::pipeline::trim_library();
     crate::shadow::let_go_idle();
     crate::texture::let_go_idle();
@@ -929,9 +952,8 @@ pub(crate) static ALIVE: [std::sync::atomic::AtomicU64; 8] = [const { std::sync:
 /// makes at its start).
 pub(crate) static LISTS: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
 
-/// The process's private bytes (diagnostics: around the making of lists).
-#[cfg(feature = "diagnostics")]
-fn private_bytes() -> u64 {
+/// The process's private commit, for benchmark samples and list diagnostics.
+pub(crate) fn private_bytes() -> u64 {
     use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
     let mut c = PROCESS_MEMORY_COUNTERS {
@@ -10864,6 +10886,11 @@ fn frame_times_line(intervals: &mut Vec<f32>) {
     if intervals.is_empty() {
         return;
     }
+    if crate::switch::on("VICTORY_BENCHMARK") {
+        let micros = intervals.iter().map(|ms| format!("{:.0}", ms * 1000.0)).collect::<Vec<_>>().join(",");
+        tracing::info!(target: "victory_gpu::benchmark", frame = crate::frame::current(), intervals_us = %micros,
+            "rendered frame intervals");
+    }
     intervals.sort_unstable_by(f32::total_cmp);
     let at = |q: f32| intervals[((intervals.len() - 1) as f32 * q).round() as usize];
     let over = |ms: f32| intervals.iter().filter(|&&t| t > ms).count();
@@ -10957,6 +10984,13 @@ impl Meter {
         let dropped = crate::draw::take_dropped() as f64 / frames;
         let indirect = crate::list::take_indirect() as f64 / frames;
         let left_out = crate::pipeline::take_left_out() as f64 / frames;
+        if crate::switch::on("VICTORY_BENCHMARK") {
+            tracing::info!(target: "victory_gpu::benchmark", frame = crate::frame::current(), frames,
+                fps, draws_per_frame = draws, submit_cpu_ms_per_frame = cpu,
+                gpu_wait_ms_per_frame = gpu, copy_ms_per_frame = copy_ms,
+                copy_mb_per_frame = copy_mb, texture_ms_per_frame = texture_ms, texture_mb_per_frame = texture_mb,
+                dropped_per_frame = dropped, skipped_passes_per_frame = left_out, "submission sample");
+        }
         let mesh_largest = MESH_GROUPS[0].swap(0, Ordering::Relaxed);
         let mesh_groups = MESH_GROUPS[1].swap(0, Ordering::Relaxed) as f64 / frames;
         let refused = BUDGET_NOTES[0].swap(0, Ordering::Relaxed) as f64 / frames;
@@ -11293,9 +11327,9 @@ impl Meter {
                 "{fps:.1} fps, {ms:.1} ms/frame ({cpu:.1} preparing: copies {copy_ms:.1} ms \
                  {copy_mb:.1} MB, textures {texture_ms:.1} ms {texture_mb:.1} MB; {gpu:.1} on the \
                  GPU; {back_ms:.1} copying back {back_mb:.1} MB), {draws:.0} draws/frame, \
-                 dropped {dropped:.0} without a host pipeline ({making} being made) and \
-                 {indirect:.0} indirect ({left_out:.0} of all these left out on purpose: \
-                 ray-tracing passes without the structure builder); heap buffers {picked:.1} passes {picked_ms:.1} ms;                  texture slots written so far: {placed} placed, {objects} of objects; \
+                 {dropped:.0} direct and {indirect:.0} indirect operations dropped per frame \
+                 ({making} pipelines being made, {left_out:.0} requests per frame for intentionally omitted pipelines); \
+                 heap buffers {picked:.1} passes {picked_ms:.1} ms; texture slots written so far: {placed} placed, {objects} of objects; \
                  textures picked by index: {picked_textures} uploaded so far ({picked_mb} MB), \
                  {picked_waiting} waiting, {picked_away} passed over unmapped; depth textures with                  unordered access: {du0} made, bound as depth {du1}x, cleared as depth {du2}x,                  unordered views refused {du3}x; buffer views left null as the host would refuse them: {refused}; \
                  raw view clamp (past end, shortened, sub-dword, unaligned) since start: SRV {raw_srv:?}, UAV {raw_uav:?}",
@@ -11395,19 +11429,36 @@ impl Host {
         overlay: Option<(&ID3D12Resource, u32)>,
         frame: u64,
     ) -> Option<bool> {
+        static OUTPUT: OnceLock<Option<(u32, u32)>> = OnceLock::new();
+        let output = *OUTPUT.get_or_init(|| match std::env::var("VICTORY_PRESENT_HEIGHT").as_deref() {
+            Ok("1080") => Some((1920, 1080)),
+            Ok("1440") => Some((2560, 1440)),
+            Ok("2160") => Some((3840, 2160)),
+            _ => None,
+        });
+        self.present_planes_at(texture, state, overlay, frame, output)
+    }
+
+    fn present_planes_at(
+        &self,
+        texture: &ID3D12Resource,
+        state: u32,
+        overlay: Option<(&ID3D12Resource, u32)>,
+        frame: u64,
+        output: Option<(u32, u32)>,
+    ) -> Option<bool> {
         // SAFETY: a live resource.
         let desc = unsafe { texture.GetDesc() };
-        let planes = overlay.and_then(|(over, over_state)| {
+        let input = (desc.Width as u32, desc.Height);
+        let base_view = crate::compose::view(&desc);
+        let output = output.filter(|&output| output != input && base_view.is_some());
+        let overlay = overlay.and_then(|(over, over_state)| {
             // SAFETY: a live overlay resource.
             let over_desc = unsafe { over.GetDesc() };
-            Some((
-                over,
-                D3D12_RESOURCE_STATES(over_state as i32),
-                crate::compose::view(&desc)?,
-                crate::compose::view(&over_desc)?,
-            ))
+            Some((over, D3D12_RESOURCE_STATES(over_state as i32), crate::compose::view(&over_desc)?))
         });
-        let format = if planes.is_some() {
+        let compose = base_view.filter(|_| overlay.is_some() || output.is_some());
+        let format = if compose.is_some() {
             DXGI_FORMAT_R8G8B8A8_UNORM
         } else {
             let Some(format) = swap_format(desc.Format) else {
@@ -11416,7 +11467,7 @@ impl Host {
             };
             format
         };
-        let (width, height) = (desc.Width as u32, desc.Height);
+        let (width, height) = output.unwrap_or(input);
         let mut presenter = self.presenter.lock().unwrap_or_else(|e| e.into_inner());
         if presenter.is_none() {
             *presenter = match self.presenter(width, height, format) {
@@ -11429,18 +11480,18 @@ impl Host {
         }
         let state_u32 = state;
         let p = presenter.as_mut()?;
-        if planes.is_some() && p.composer.is_none() {
+        if compose.is_some() && p.composer.is_none() {
             let Some(made) = composer_for(self, format) else {
                 // Being made aside: the first plane alone meanwhile.
                 drop(presenter);
-                return self.present_planes(texture, state_u32, None, frame);
+                return self.present_planes_at(texture, state_u32, None, frame, None);
             };
             match made {
                 Ok(c) => p.composer = Some(c),
                 Err(e) => {
-                    tracing::warn!(error = %e, "two-plane composer not made; showing base plane only");
+                    tracing::warn!(error = %e, "display composer not made; showing the unscaled base plane");
                     drop(presenter);
-                    return self.present_planes(texture, state_u32, None, frame);
+                    return self.present_planes_at(texture, state_u32, None, frame, None);
                 }
             }
         }
@@ -11475,17 +11526,17 @@ impl Host {
                 }
             }
         }
-        if planes.is_some() && p.composer.is_none() {
+        if compose.is_some() && p.composer.is_none() {
             let Some(made) = composer_for(self, format) else {
                 drop(presenter);
-                return self.present_planes(texture, state_u32, None, frame);
+                return self.present_planes_at(texture, state_u32, None, frame, None);
             };
             match made {
                 Ok(c) => p.composer = Some(c),
                 Err(e) => {
-                    tracing::warn!(error = %e, "two-plane composer not made after resize; showing base plane only");
+                    tracing::warn!(error = %e, "display composer not made after resize; showing the unscaled base plane");
                     drop(presenter);
-                    return self.present_planes(texture, state_u32, None, frame);
+                    return self.present_planes_at(texture, state_u32, None, frame, None);
                 }
             }
         }
@@ -11521,61 +11572,62 @@ impl Host {
             copy.reset();
             copy.keep(texture);
             let list = &copy.list;
-            let composed = if let Some((over, over_state, base_fmt, over_fmt)) = planes {
-                copy.keep(over);
-                if let Some(composer) = p.composer.as_mut() {
-                    let mut pre = Vec::with_capacity(3);
-                    if state != D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE {
-                        pre.push(transition(texture, state, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE));
-                    }
+            let composed = if let (Some(base_fmt), Some(composer)) = (compose, p.composer.as_mut()) {
+                let mut pre = Vec::with_capacity(3);
+                if state != D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE {
+                    pre.push(transition(texture, state, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE));
+                }
+                if let Some((over, over_state, _)) = overlay {
+                    copy.keep(over);
                     if over_state != D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE {
                         pre.push(transition(over, over_state, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE));
                     }
-                    pre.push(transition(&back, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET));
-                    list.ResourceBarrier(&pre);
-                    let compose_slot = slot.map_or(0, |i| i + 1);
-                    if let Err(err) = composer.record(
-                        self,
-                        compose_slot,
-                        list,
-                        [(texture, base_fmt), (over, over_fmt)],
-                        &back,
-                        (width, height),
-                    ) {
-                        copy.close();
-                        drop(back);
-                        drop(presenter);
-                        tracing::warn!(%err, "could not record display composite; presenting the base plane");
-                        return self.present_planes(texture, state_u32, None, frame);
-                    }
-                    static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-                    if !ONCE.swap(true, Ordering::Relaxed) {
-                        tracing::info!(
-                            frame,
-                            width,
-                            height,
-                            base_format = base_fmt.0,
-                            overlay_format = over_fmt.0,
-                            "display output: compositing two planes (overlay active)"
-                        );
-                    }
-                    let mut post = Vec::with_capacity(3);
-                    if state != D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE {
-                        post.push(transition(texture, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, state));
-                    }
-                    if over_state != D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE {
-                        post.push(transition(over, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, over_state));
-                    }
-                    post.push(transition(
-                        &back,
-                        D3D12_RESOURCE_STATE_RENDER_TARGET,
-                        D3D12_RESOURCE_STATE_COPY_DEST,
-                    ));
-                    list.ResourceBarrier(&post);
-                    true
-                } else {
-                    false
                 }
+                pre.push(transition(&back, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET));
+                list.ResourceBarrier(&pre);
+                let compose_slot = slot.map_or(0, |i| i + 1);
+                if let Err(err) = composer.record(
+                    self,
+                    compose_slot,
+                    list,
+                    [Some((texture, base_fmt)), overlay.map(|(over, _, format)| (over, format))],
+                    &back,
+                    (width, height),
+                ) {
+                    copy.close();
+                    drop(back);
+                    drop(presenter);
+                    tracing::warn!(%err, "could not record display composite; presenting the unscaled base plane");
+                    return self.present_planes_at(texture, state_u32, None, frame, None);
+                }
+                static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+                if !ONCE.swap(true, Ordering::Relaxed) {
+                    tracing::info!(
+                        frame,
+                        width,
+                        height,
+                        base_format = base_fmt.0,
+                        overlay = overlay.is_some(),
+                        input_width = input.0, input_height = input.1,
+                        "display output: using the display compositor"
+                    );
+                }
+                let mut post = Vec::with_capacity(3);
+                if state != D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE {
+                    post.push(transition(texture, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, state));
+                }
+                if let Some((over, over_state, _)) = overlay
+                    && over_state != D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE
+                {
+                    post.push(transition(over, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, over_state));
+                }
+                post.push(transition(
+                    &back,
+                    D3D12_RESOURCE_STATE_RENDER_TARGET,
+                    D3D12_RESOURCE_STATE_COPY_DEST,
+                ));
+                list.ResourceBarrier(&post);
+                true
             } else {
                 false
             };
@@ -11691,7 +11743,7 @@ impl Host {
                     frame,
                     crate::streamline::Planes {
                         base: (texture, state_u32),
-                        overlay: overlay.filter(|_| composed),
+                        overlay: overlay.filter(|_| composed).map(|(over, state, _)| (over, state.0 as u32)),
                         size: [width, height],
                     },
                 );

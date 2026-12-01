@@ -26,35 +26,40 @@ fn folder() -> Result<PathBuf> {
     Ok(cfg.cache_subdir("shaders")?.with_file_name("pipelines"))
 }
 
-pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, these: Option<String>) -> Result<()> {
+pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, these: Option<String>, strict: bool) -> Result<()> {
     let dir = folder()?;
     if let Some(these) = these {
         return make(&dir, &these);
     }
     let began = Instant::now();
     victory_hle::known_pipelines::use_translations(dir.with_file_name("shaders"));
-    let fingerprint = known::fingerprint();
+    let fingerprint = known::fingerprint().context("cannot identify the host pipeline cache")?;
     let done_file = dir.join("warm-done.txt");
-    let bad_file = dir.join("warm-bad.txt");
+    let bad_file = dir.join(format!("warm-bad-{fingerprint}.txt"));
     let keys = known::keys(&dir);
     let listed = std::fs::read_to_string(&done_file).unwrap_or_default();
-    let mut done: HashSet<&str> = HashSet::new();
-    for line in listed.lines() {
-        if let Some((of, key)) = line.split_once(' ')
-            && of == fingerprint
-        {
-            done.insert(key);
-        }
-    }
+    let done = receipts(&listed, &fingerprint);
     let bad = std::fs::read_to_string(&bad_file).unwrap_or_default();
     let bad: HashSet<&str> = bad.lines().filter_map(|l| l.split(' ').next()).collect();
     let early = std::fs::read_to_string(dir.join("early-pipelines.txt")).unwrap_or_default();
-    let early: HashSet<&str> = early.lines().collect();
+    let mut early: HashSet<&str> = early.lines().collect();
+    let mut skipped = 0;
+    if strict {
+        anyhow::ensure!(!keys.is_empty() && !early.is_empty(),
+            "the pipeline catalog is empty or has no recorded draws; launch coverage is unknown");
+        let known: HashSet<&str> = keys.iter().map(String::as_str).collect();
+        let missing = early.difference(&known).count();
+        anyhow::ensure!(missing == 0, "{missing} pipelines for recorded draws have no catalog recipe");
+        let excluded = known::explicitly_left_out(&dir, &keys, &early);
+        skipped = excluded.len();
+        early.retain(|key| !excluded.contains(*key));
+        anyhow::ensure!(!early.is_empty(), "the selected settings disabled every recorded pipeline");
+    }
     // Those earlier runs drew with first, the others in no order (by key).
     let mut all: Vec<usize> = (0..keys.len())
         .filter(|&n| {
             let key = keys[n].as_str();
-            (again || !done.contains(key)) && !bad.contains(key) && (!used || early.contains(key))
+            (again || (!done.contains(key) && !bad.contains(key))) && (!(used || strict) || early.contains(key))
         })
         .collect();
     all.sort_by_key(|&n| (!early.contains(keys[n].as_str()), &keys[n]));
@@ -64,14 +69,15 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
     println!(
         "{} pipelines known, {} made before ({fingerprint}), {} bad; {} to make, {jobs} processes",
         keys.len(),
-        done.len(),
-        bad.len(),
+        keys.iter().filter(|key| done.contains(key.as_str())).count(),
+        keys.iter().filter(|key| bad.contains(key.as_str()) && !done.contains(key.as_str())).count(),
         all.len()
     );
     let chunks: Vec<&[usize]> = all.chunks(AT_ONCE).collect();
     let next = AtomicUsize::new(0);
     let state = Mutex::new((Vec::<f64>::new(), 0usize, 0usize));
     let done_out = Mutex::new(std::fs::OpenOptions::new().create(true).append(true).open(&done_file)?);
+    let write_error = Mutex::new(None);
     // (Read back by the runs: these are made beside the others, not before.)
     let slow_out = Mutex::new(std::fs::OpenOptions::new().create(true).append(true).open(dir.join("slow-pipelines.txt"))?);
     let bad_out = Mutex::new(std::fs::OpenOptions::new().create(true).append(true).open(&bad_file)?);
@@ -79,9 +85,10 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
         for _ in 0..jobs.min(chunks.len()) {
             s.spawn(|| {
                 while let Some(&chunk) = chunks.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    if lock(&write_error).is_some() { break; }
                     let mut rest = chunk;
                     while !rest.is_empty() {
-                        let (made, ended) = child(rest, |n, ms, there| {
+                        let outcome = child(rest, |n, ms, there| {
                             if ms >= SLOW_MS {
                                 let _ = writeln!(lock(&slow_out), "\n{} {ms:.0}", keys[n]);
                             }
@@ -93,14 +100,30 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
                                 println!("{count} of {}, {:.0} s", all.len(), began.elapsed().as_secs_f64());
                             }
                             drop(state);
-                            let _ = writeln!(lock(&done_out), "{fingerprint} {}", keys[n]);
+                            let written = if there {
+                                writeln!(lock(&done_out), "{fingerprint} {}", keys[n])
+                            } else {
+                                writeln!(lock(&bad_out), "{} no host pipeline", keys[n])
+                            };
+                            if let Err(e) = written {
+                                lock(&write_error).get_or_insert(e);
+                            }
                         });
+                        let (made, ended) = match outcome {
+                            Ok(result) => result,
+                            Err(error) => {
+                                lock(&write_error).get_or_insert(error);
+                                return;
+                            }
+                        };
                         rest = &rest[made.min(rest.len())..];
                         match (ended, rest.split_first()) {
                             (Some(why), Some((&n, after))) => {
                                 // The one it was at.
                                 println!("pipeline {n} {}: {why}", keys[n]);
-                                let _ = writeln!(lock(&bad_out), "{} {why}", keys[n]);
+                                if let Err(e) = writeln!(lock(&bad_out), "{} {why}", keys[n]) {
+                                    lock(&write_error).get_or_insert(e);
+                                }
                                 lock(&state).2 += 1;
                                 rest = after;
                             }
@@ -111,6 +134,9 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
             });
         }
     });
+    if let Some(error) = lock(&write_error).take() {
+        return Err(error).context("writing pipeline preparation results");
+    }
     let (mut times, refused, crashed) = state.into_inner().unwrap_or_else(|e| e.into_inner());
     times.sort_by(f64::total_cmp);
     let at = |q: f64| times.get((times.len() as f64 * q) as usize).copied().unwrap_or(0.0);
@@ -124,7 +150,27 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
         times.last().copied().unwrap_or(0.0),
         times.iter().sum::<f64>() / 1e3
     );
+    if strict {
+        let listed = std::fs::read_to_string(&done_file)?;
+        let ready = receipts(&listed, &fingerprint);
+        let restored = early.intersection(&done).count();
+        let prepared = early.intersection(&ready).count();
+        let required_missing: Vec<_> = early.difference(&ready).copied().collect();
+        println!("prepare pipeline-summary known={} restored={restored} compiled={} excluded={skipped} required={} required-missing={}",
+            keys.len(), prepared.saturating_sub(restored), early.len(), required_missing.len());
+        if !required_missing.is_empty() {
+            anyhow::bail!("{} pipelines for recorded draws are not ready (for example {}); see the warm log",
+                required_missing.len(), required_missing[0]);
+        }
+    }
     Ok(())
+}
+
+fn receipts<'a>(listed: &'a str, fingerprint: &str) -> HashSet<&'a str> {
+    listed.lines().filter_map(|line| {
+        let (of, key) = line.split_once(' ')?;
+        (of == fingerprint).then_some(key)
+    }).collect()
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -132,7 +178,7 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 /// Has a process make `these`; how many it made, and how it ended if not well.
-fn child(these: &[usize], mut each: impl FnMut(usize, f64, bool)) -> (usize, Option<String>) {
+fn child(these: &[usize], mut each: impl FnMut(usize, f64, bool)) -> std::io::Result<(usize, Option<String>)> {
     let list: Vec<String> = these.iter().map(usize::to_string).collect();
     let spawned = std::env::current_exe().and_then(|exe| {
         use std::os::windows::process::CommandExt;
@@ -145,8 +191,8 @@ fn child(these: &[usize], mut each: impl FnMut(usize, f64, bool)) -> (usize, Opt
             .creation_flags(IDLE_PRIORITY_CLASS)
             .spawn()
     });
-    let Ok(mut process) = spawned else { return (these.len(), None) };
-    let Some(out) = process.stdout.take() else { return (these.len(), None) };
+    let mut process = spawned?;
+    let out = process.stdout.take().ok_or_else(|| std::io::Error::other("no compiler progress stream"))?;
     let process = Mutex::new(process);
     let (heard, over) = (Mutex::new(Instant::now()), AtomicBool::new(false));
     let hung = AtomicBool::new(false);
@@ -170,7 +216,8 @@ fn child(these: &[usize], mut each: impl FnMut(usize, f64, bool)) -> (usize, Opt
             let mut words = line.split(' ');
             if words.next() == Some("made")
                 && let (Some(n), Some(ms), Some(there)) = (words.next(), words.next(), words.next())
-                && let (Ok(n), Ok(ms)) = (n.parse(), ms.parse())
+                && let (Ok(n), Ok(ms)) = (n.parse::<usize>(), ms.parse())
+                && these.get(made) == Some(&n)
             {
                 made += 1;
                 each(n, ms, there == "1");
@@ -181,15 +228,17 @@ fn child(these: &[usize], mut each: impl FnMut(usize, f64, bool)) -> (usize, Opt
     });
     let status = lock(&process).wait();
     let well = status.as_ref().is_ok_and(|s| s.success());
-    if well {
-        return (these.len(), None);
+    if well && made == these.len() {
+        return Ok((these.len(), None));
     }
     let why = if hung.load(Ordering::Relaxed) {
         format!("hung for {} s", LONGEST.as_secs())
+    } else if well {
+        "compiler ended without reporting this pipeline".to_owned()
     } else {
         status.map_or_else(|e| e.to_string(), |s| format!("{s}"))
     };
-    (made, Some(why))
+    Ok((made, Some(why)))
 }
 
 /// What such a process does.

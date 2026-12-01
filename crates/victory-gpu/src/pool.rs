@@ -74,7 +74,10 @@ static SPARES: AtomicUsize = AtomicUsize::new(SPARE);
 /// Asked once a second.
 pub(crate) fn room(memory: Option<[u64; 4]>) {
     let pressure = crate::residency::pressured();
-    let limit = spares(memory, crate::host::keep_freed() && !pressure);
+    let mut limit = spares(memory, crate::host::keep_freed() && !pressure);
+    if crate::residency::low_vram() {
+        limit = if crate::residency::video_pressured() { 0 } else { limit.min(4) };
+    }
     SPARES.store(limit, Ordering::Relaxed);
     let tick = now();
     // A full pool can become idle while another subsystem needs the VRAM.

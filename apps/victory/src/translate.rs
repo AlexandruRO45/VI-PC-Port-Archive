@@ -394,7 +394,7 @@ pub fn run(
 }
 
 /// Every shader found into the cache runs translate from.
-pub fn precompile(paths: Vec<PathBuf>, jobs: Option<usize>) -> Result<()> {
+pub fn precompile(paths: Vec<PathBuf>, jobs: Option<usize>) -> Result<(usize, usize)> {
     let cfg = victory_core::Config::load()?;
     victory_hle::modules::d3d12x::use_shader_cache(cfg.cache_subdir("shaders")?);
     let paths = crate::default_paths(paths)?;
@@ -442,16 +442,13 @@ pub fn precompile(paths: Vec<PathBuf>, jobs: Option<usize>) -> Result<()> {
         }
     }
     let failed = failed.into_inner().unwrap_or_else(|e| e.into_inner());
-    println!(
-        "{} shaders in the cache, {} do not translate, {:.0} s",
-        done.load(Ordering::Relaxed),
-        failed.values().map(|f| f.0).sum::<usize>(),
-        started.elapsed().as_secs_f64()
-    );
+    let done = done.load(Ordering::Relaxed);
+    let refused = failed.values().map(|f| f.0).sum::<usize>();
+    println!("{done} shaders in the cache, {refused} do not translate, {:.0} s", started.elapsed().as_secs_f64());
     for (why, (n, hash)) in failed {
         println!("  {n:>5}  {why}  (e.g. {hash})");
     }
-    Ok(())
+    Ok((done, refused))
 }
 
 fn translate(

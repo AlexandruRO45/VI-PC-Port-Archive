@@ -5,10 +5,11 @@
 #   .\scripts\play-foxhound.ps1 -Exe ... -Dlss off            the title's own upscaling, no DLSS
 #   .\scripts\play-foxhound.ps1 -Exe ... -Dlss balanced -FrameGen
 #   .\scripts\play-foxhound.ps1 -Exe ... -SeriesS             Series S profile (1280x720 inside, faster, softer)
+#   .\scripts\play-foxhound.ps1 -Exe ... -SeriesS -Res 1440   Series S scene with a 1440p output
+#   .\scripts\play-foxhound.ps1 -Exe ... -LowVram             RTX 3070 Ti 8 GB residency policy
 #   .\scripts\play-foxhound.ps1 -Exe ... -Build diag          diagnostics build (slower; captures, timelines)
 #   .\scripts\play-foxhound.ps1 -Exe ... -More @{VICTORY_AMBIENT_SPECULAR='0'}   add or override switches
 #   .\scripts\play-foxhound.ps1 -Exe ... -PrepareOnly         translate shaders and compile pipelines, do not start
-#   .\scripts\play-foxhound.ps1 -Exe ... -NoPrepare           start at once (the run compiles what is missing: stutter)
 #
 # Before the title starts, the launcher translates the title's shaders (a few minutes, once per build of foxhound
 # and per set of switches) and compiles every pipeline earlier runs asked for (minutes after a new build or driver,
@@ -23,7 +24,8 @@ param(
     [switch]$SeriesS,
     # 1440: output and scene 2560x1440 (Series X, the image is patched); 1080to1440: scene 1920x1080 upscaled by
     # the title; 4k: the stock Series X output (3840x2160).
-    [ValidateSet('1440', '1080to1440', '4k')][string]$Res = '1440',
+    [ValidateSet('1080', '1440', '1080to1440', '4k')][string]$Res = '1440',
+    [switch]$LowVram,
     # DLSS Super Resolution in place of the title's upscaling; needs NVIDIA Streamline (README).
     [ValidateSet('off', 'dlaa', 'quality', 'balanced', 'performance')][string]$Dlss = 'balanced',
     # DLSS Frame Generation (RTX 40 or later, hardware-accelerated GPU scheduling on); needs DLSS.
@@ -31,7 +33,6 @@ param(
     # Frames begin every 1/Fps s whatever the title asks (it asks 1/30); the frame time is the layer's limit.
     [ValidateRange(1, 1000)][int]$Fps = 0,
     [switch]$PrepareOnly,
-    [switch]$NoPrepare,
     [hashtable]$More = @{}
 )
 $repo = Split-Path $PSScriptRoot -Parent
@@ -75,7 +76,16 @@ $settings = @{
 }
 if (-not $SeriesS) {
     if ($Res -eq '1440') { $settings.VICTORY_NATIVE_1440P = '1' }
-    elseif ($Res -eq '1080to1440') { $settings.VICTORY_RENDER_1080P = '1' }
+    elseif ($Res -eq '1080to1440' -or $Res -eq '1080') {
+        $settings.VICTORY_RENDER_1080P = '1'
+        if ($Res -eq '1080') { $settings.VICTORY_PRESENT_HEIGHT = '1080' }
+    }
+} elseif ($PSBoundParameters.ContainsKey('Res') -and $Res -ne '1080') {
+    $settings.VICTORY_PRESENT_HEIGHT = if ($Res -eq '4k') { '2160' } else { '1440' }
+}
+if ($LowVram) {
+    $settings.VICTORY_LOW_VRAM = '1'
+    $settings.VICTORY_LEAVE_OUT += ',6b82bc7d22016cb5'
 }
 if ($Dlss -ne 'off') {
     $sl = if ($env:VICTORY_STREAMLINE_DIR) { $env:VICTORY_STREAMLINE_DIR } else { 'C:\dev\sdk\streamline-sdk-v2.14.16\bin\x64' }
@@ -106,32 +116,27 @@ Get-ChildItem Env:VICTORY_* -ErrorAction SilentlyContinue | Where-Object { $_.Na
 foreach ($k in $settings.Keys) { Set-Item "Env:$k" $settings[$k] }
 
 $logs = Join-Path $env:LOCALAPPDATA 'victory\logs'; New-Item -ItemType Directory -Force $logs | Out-Null
-if (-not $NoPrepare) {
-    # The tools cannot ask the card as a run does: NVIDIA and Intel cards run waves of 32 lanes, AMD cards the
-    # console's 64 (no setting). With several cards the run uses the fast one, which an NVIDIA card is taken to be.
-    $cards = @(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | ForEach-Object Name)
-    if ($cards -match 'NVIDIA' -or -not ($cards -match 'AMD|Radeon')) { $env:VICTORY_HOST_WAVE = '32' }
+$required = $env:VICTORY_REQUIRE_PREPARED
+if ($null -eq $required) { $required = $env:VICTORY_LOW_VRAM }
+$preparation = @()
+if ($required -ne '1' -and !$PrepareOnly) { $preparation += '--best-effort' }
+if ($PrepareOnly) {
     Push-Location $repo
     try {
-        # Shaders: once per build and per set of switches (some change a translation; what is translated
-        # already is found again, so a needless pass costs half a minute).
-        $exeInfo = Get-Item $victory
-        $stamp = "$($exeInfo.Length) $($exeInfo.LastWriteTimeUtc.Ticks) $env:VICTORY_HOST_WAVE " + (($settings.GetEnumerator() | Sort-Object Name | ForEach-Object { "$($_.Name)=$($_.Value)" }) -join ' ')
-        $stampFile = Join-Path $env:LOCALAPPDATA "victory\prepared-$Build.txt"
-        if ((Get-Content $stampFile -Raw -ErrorAction SilentlyContinue) -ne $stamp) {
-            Write-Host 'Translating the title''s shaders (once per build: a few minutes, up to 15 on a first install; it uses the processor, not the card)...'
-            & $victory shaders (Split-Path -Parent $Exe) 2>&1 | ForEach-Object { $l = "$_"; if ($l -match '^\d+ shaders in the cache') { Write-Host "  $l" } elseif ($l -notmatch '^\d{4}-\d\d-\d\dT') { $l } } | Select-Object -Last 3
-            if ($LASTEXITCODE -eq 0) { [IO.File]::WriteAllText($stampFile, $stamp) }
-        }
-        Write-Host 'Compiling the pipelines earlier runs asked for (seconds, or minutes after a new build or driver)...'
-        & $victory warm 2>&1 | ForEach-Object { $l = "$_"; if ($l -match '^\d+ of \d+') { Write-Host "  $l" } elseif ($l -notmatch '^\d{4}-\d\d-\d\dT') { $l } } | Select-Object -Last 2
-    } finally { Pop-Location; Remove-Item Env:VICTORY_HOST_WAVE -ErrorAction SilentlyContinue }
+        & $victory prepare $Exe --console $console
+        if ($LASTEXITCODE -ne 0) { throw "Preparation failed (exit $LASTEXITCODE)." }
+    } finally { Pop-Location }
+    return
 }
-if ($PrepareOnly) { return }
 $log = Join-Path $logs ('foxhound-{0:yyyyMMdd-HHmmss}.log' -f (Get-Date))
 $writer = [IO.StreamWriter]::new($log, $false, [Text.UTF8Encoding]::new($false)); $writer.AutoFlush = $true
 $writer.WriteLine("# console=$console build=$Build switches: " + (($settings.GetEnumerator() | Sort-Object Name | ForEach-Object { "$($_.Name)=$($_.Value)" }) -join ' '))
 Write-Host "Log: $log"
 Push-Location $repo   # victory.toml is read from here
-try { & $victory run $Exe --console $console --execute 2>&1 | ForEach-Object { $line = "$_"; $writer.WriteLine($line); $line } }
+try {
+    & $victory prepare $Exe --console $console @preparation 2>&1 | ForEach-Object { $line = "$_"; $writer.WriteLine($line); $line }
+    if ($LASTEXITCODE -ne 0) { throw "Preparation failed (exit $LASTEXITCODE). See $log." }
+    & $victory run $Exe --console $console --execute 2>&1 | ForEach-Object { $line = "$_"; $writer.WriteLine($line); $line }
+    if ($LASTEXITCODE -ne 0) { throw "The title exited with $LASTEXITCODE. See $log." }
+}
 finally { Pop-Location; $writer.Dispose() }

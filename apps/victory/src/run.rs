@@ -75,7 +75,7 @@ fn changed_copy(exe: &Path) -> String {
     }
 }
 
-fn title_executable(given: &Path) -> Result<std::path::PathBuf> {
+pub(crate) fn title_executable(given: &Path) -> Result<std::path::PathBuf> {
     if !given.is_dir() {
         anyhow::ensure!(given.exists(), "{} does not exist: give the title's executable, or the folder it is in", given.display());
         return Ok(given.to_path_buf());
@@ -120,6 +120,9 @@ pub fn run(
     // A title that relaunched itself: the old process must be gone first.
     victory_hle::modules::lifecycle::wait_for_previous();
     let cfg = victory_core::Config::load()?;
+    if execute && std::env::var_os("VICTORY_FILE_BACKED_PAGES").is_some_and(|v| v == "1") {
+        victory_hle::modules::xmem::use_file_backed_pages(cfg.cache_subdir("page-backing")?);
+    }
     // DLSS and frame generation (`VICTORY_DLSS`, `VICTORY_FRAMEGEN`): Streamline
     // is loaded before anything of the title or the host GPU, and fails soft;
     // only if it offers one of them does the title render through its

@@ -433,7 +433,7 @@ fn card_room_for(size: u64) -> Option<ID3D12Resource> {
     if !host.card_ready() {
         return None;
     }
-    crate::ahead::want_card();
+    crate::ahead::want_card(size);
     // Only while the card has room: with this copy on it, a fifth of the
     // budget the system gives us must still be free. Copies are made when
     // the world loads, before the textures fill the card; the texture
@@ -1645,25 +1645,50 @@ mod relay_tests {
 }
 
 /// Snapshot memory kept for reuse (already touched, so no page faults).
-static POOL: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
+static POOL: Mutex<SnapshotPool> = Mutex::new(SnapshotPool { buffers: Vec::new(), bytes: 0 });
+
+struct SnapshotPool {
+    /// Ordered by decreasing capacity so the tightest eligible fit is at
+    /// the end of the range of buffers large enough for a request.
+    buffers: Vec<Vec<u8>>,
+    bytes: usize,
+}
+
+impl SnapshotPool {
+    fn take(&mut self, n: usize) -> Option<Vec<u8>> {
+        let after = self.buffers.partition_point(|v| v.capacity() >= n);
+        let index = after.checked_sub(1)?;
+        let most = n.saturating_mul(4).max(1 << 20);
+        if self.buffers[index].capacity() > most {
+            return None;
+        }
+        let buffer = self.buffers.remove(index);
+        self.bytes -= buffer.capacity();
+        Some(buffer)
+    }
+
+    fn put(&mut self, buffer: Vec<u8>, count_limit: usize, byte_limit: usize) -> Vec<Vec<u8>> {
+        let capacity = buffer.capacity();
+        let index = self.buffers.partition_point(|v| v.capacity() >= capacity);
+        self.buffers.insert(index, buffer);
+        self.bytes += capacity;
+
+        let mut kept = self.buffers.len();
+        while kept > count_limit || (kept > 1 && self.bytes > byte_limit) {
+            kept -= 1;
+            self.bytes -= self.buffers[kept].capacity();
+        }
+        self.buffers.split_off(kept)
+    }
+}
 
 /// An empty buffer with room for `n` bytes, from the pool if it has one
 /// of about that size: a small copy's snapshot took the 174 MB buffer kept
 /// for the big heap's, which then got another, until eight of them were
 /// reserved (1.4 GB in run 24).
 fn pooled(n: usize) -> Vec<u8> {
-    let mut pool = POOL.lock().unwrap_or_else(|e| e.into_inner());
-    let most = n.saturating_mul(4).max(1 << 20);
-    let fit = pool
-        .iter()
-        .enumerate()
-        .filter(|(_, v)| v.capacity() >= n && v.capacity() <= most)
-        .min_by_key(|(_, v)| v.capacity())
-        .map(|(i, _)| i);
-    let mut v = match fit {
-        Some(i) => pool.swap_remove(i),
-        None => Vec::with_capacity(n),
-    };
+    let fit = POOL.lock().unwrap_or_else(|e| e.into_inner()).take(n);
+    let mut v = fit.unwrap_or_else(|| Vec::with_capacity(n));
     v.clear();
     v
 }
@@ -1682,26 +1707,42 @@ fn snapshots_kept() -> usize {
     *MOST.get_or_init(|| std::env::var("VICTORY_SNAPSHOT_POOL").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(1024))
 }
 
-/// Returns a snapshot buffer to the pool: at most [`snapshots_kept`] kept,
-/// the largest, and of those the largest one and the next ones up to `KEPT`
-/// bytes in all.
+/// Returns a snapshot buffer for reuse. Spare CPU storage on the 8 GiB
+/// profile must leave commit for render targets and buffer mirrors when
+/// the first scene appears.
 fn give_back(v: Vec<u8>) {
-    const KEPT: usize = 512 << 20;
-    let mut pool = POOL.lock().unwrap_or_else(|e| e.into_inner());
-    pool.push(v);
-    pool.sort_by_key(|v| std::cmp::Reverse(v.capacity()));
-    let (mut kept, mut total) = (0, 0usize);
-    for v in pool.iter().take(snapshots_kept()) {
-        total = total.saturating_add(v.capacity());
-        if kept > 0 && total > KEPT {
-            break;
-        }
-        kept += 1;
+    let count = snapshots_kept();
+    let limited = crate::residency::low_vram();
+    let bytes = if limited { 128 << 20 } else { 512 << 20 };
+    if count == 0 || (limited && v.capacity() > bytes) {
+        return;
     }
-    // (Given back to the kernel without the lock: milliseconds.)
-    let gone = pool.split_off(kept);
-    drop(pool);
+    // Drop surplus allocations outside the lock: returning them to the
+    // kernel can take milliseconds.
+    let gone = POOL.lock().unwrap_or_else(|e| e.into_inner()).put(v, count, bytes);
     drop(gone);
+}
+
+pub(crate) fn spare_snapshot_bytes() -> usize {
+    POOL.lock().unwrap_or_else(|e| e.into_inner()).bytes
+}
+
+#[cfg(test)]
+#[test]
+fn snapshot_pool_reuses_the_smallest_fit_and_accounts_for_evictions() {
+    let mut pool = SnapshotPool { buffers: Vec::new(), bytes: 0 };
+    for size in [2, 8, 4] {
+        assert!(pool.put(Vec::with_capacity(size << 20), 8, 14 << 20).is_empty());
+    }
+    assert_eq!(pool.take(3 << 20).unwrap().capacity(), 4 << 20);
+    assert!(pool.take(64 << 10).is_none());
+    assert_eq!(pool.bytes, 10 << 20);
+
+    let gone = pool.put(Vec::with_capacity(3 << 20), 2, 10 << 20);
+    assert_eq!(gone.iter().map(Vec::capacity).collect::<Vec<_>>(), [3 << 20, 2 << 20]);
+    assert_eq!(pool.bytes, 8 << 20);
+    assert_eq!(pool.take(8 << 20).unwrap().capacity(), 8 << 20);
+    assert_eq!(pool.bytes, 0);
 }
 
 const NOT_WATCHED: u8 = 2;
@@ -3670,7 +3711,7 @@ pub(crate) fn memory() -> [u64; 6] {
     };
     let (kept, kept_bytes) = {
         let pool = POOL.lock().unwrap_or_else(|e| e.into_inner());
-        (pool.len() as u64, pool.iter().map(|v| v.capacity() as u64).sum::<u64>())
+        (pool.buffers.len() as u64, pool.bytes as u64)
     };
     [
         LIVE[0].load(Ordering::Relaxed),

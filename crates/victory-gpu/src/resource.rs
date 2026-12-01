@@ -1801,7 +1801,9 @@ fn hosted(this: This, make: bool) -> Option<Made> {
             IN_PC_LIST.lock().unwrap_or_else(|e| e.into_inner()).push(this as usize);
         }
         let Some(texture) = texture else {
-            r.host.refused.store(true, Relaxed);
+            if !waiting_for_texture_room() {
+                r.host.refused.store(true, Relaxed);
+            }
             return None;
         };
         let twin = twin_texture(&r.desc, &texture);
@@ -1895,6 +1897,12 @@ pub(crate) fn room(memory: Option<[u64; 4]>) -> bool {
     // (With the tiles of the copies made level by level, whose own bytes
     // count as none: `crate::tiles`.)
     let filled = KINDS[1].load(Relaxed) + crate::tiles::given_total();
+    if crate::residency::low_vram()
+        && let Some([budget, used, ..]) = memory
+        && used >= crate::residency::speculative_video_limit(budget)
+    {
+        return false;
+    }
     if let Some(limit) = limit {
         return filled < limit;
     }
@@ -1973,7 +1981,8 @@ static ROOM_REAL: [std::sync::atomic::AtomicU64; 1] = [const { std::sync::atomic
 /// their room kept, the queue stops that much earlier while the world
 /// loads and gets it back as the targets are made.
 ///
-/// Once the world's targets are made (half of the reserve or more) and
+/// Once the world's targets are made (half of the reserve or more, capped
+/// at 1,280 MiB for the low-VRAM profile) and
 /// have not grown by 64 MiB for `VICTORY_CARD_ROOM_FOR_TARGETS_SETTLE_MS`
 /// (20,000; 0: kept for the run, as before), nothing is kept: at 1440p the
 /// targets level off at 2.1-2.9 GB, and the rest of the 3,072 MB (990 MB
@@ -2015,7 +2024,7 @@ pub(crate) fn targets_room_kept() -> u64 {
     let (last, since) = targets_seen(last, since, targets, now);
     GREW[0].store(last, Relaxed);
     GREW[1].store(since, Relaxed);
-    targets_kept(most, targets, now.saturating_sub(since), settle)
+    targets_kept(most, targets, now.saturating_sub(since), settle, crate::residency::low_vram())
 }
 
 /// [`targets_room_kept`]'s record of the targets' bytes (`last`) and of
@@ -2035,11 +2044,13 @@ fn targets_seen(last: u64, since: u64, targets: u64, now: u64) -> (u64, u64) {
 }
 
 /// What [`targets_room_kept`] keeps of `most`: what the targets do not
-/// hold yet, or nothing once they hold half of it or more and have not
-/// grown for `settle` ms (`still_ms`; `settle` 0: always kept).
+/// hold yet, or nothing once they hold enough and have not grown for `settle`
+/// ms (`still_ms`; `settle` 0: always kept). Series X at 1440p with low VRAM
+/// can settle at 1,410–1,484 MiB, below half of its initial 3 GiB reserve.
 #[cfg(any(windows, test))]
-fn targets_kept(most: u64, targets: u64, still_ms: u64, settle: u64) -> u64 {
-    if settle > 0 && targets >= most / 2 && still_ms >= settle {
+fn targets_kept(most: u64, targets: u64, still_ms: u64, settle: u64, low_vram: bool) -> u64 {
+    let minimum = if low_vram { (most / 2).min(1280 << 20) } else { most / 2 };
+    if settle > 0 && targets >= minimum && still_ms >= settle {
         0
     } else {
         most.saturating_sub(targets)
@@ -2398,7 +2409,8 @@ pub(crate) fn let_go_idle() {
         .get_or_init(|| !matches!(std::env::var("VICTORY_TEXTURE_KEEP").as_deref(), Ok("0") | Ok("1")));
     let (idle_ms, most) = match memory {
         Some([budget, used, ..]) if keep => {
-            let used = used.saturating_sub(crate::pool::texture_room())
+            let free_in_pool = if crate::residency::video_pressured() { 0 } else { crate::pool::texture_room() };
+            let used = used.saturating_sub(free_in_pool)
                 + crate::shadow::card_room_kept()
                 + targets_room_kept();
             crate::host::vram_keep_below(budget, used, room_line(budget))
@@ -2907,6 +2919,7 @@ pub(crate) fn pc_room(memory: Option<[u64; 4]>) -> bool {
 #[cfg(windows)]
 thread_local! {
     static IN_PC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static WAITING_FOR_TEXTURE_ROOM: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// The last host texture this thread made went into the PC's memory
     /// (set by [`host_texture_as`], taken by [`hosted`]).
     static MADE_IN_PC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -2942,12 +2955,12 @@ pub(crate) static IN_PC_MADE: [std::sync::atomic::AtomicU64; 2] = [const { std::
 /// While it lives, the host textures this thread makes for textures the title
 /// fills go into the PC's memory ([`textures_in_pc`]).
 #[cfg(windows)]
-pub(crate) struct InPc(bool);
+pub(crate) struct InPc(bool, bool);
 
 #[cfg(windows)]
 impl InPc {
     pub(crate) fn new() -> Self {
-        Self(IN_PC.replace(true))
+        Self(IN_PC.replace(true), WAITING_FOR_TEXTURE_ROOM.replace(false))
     }
 }
 
@@ -2955,7 +2968,13 @@ impl InPc {
 impl Drop for InPc {
     fn drop(&mut self) {
         IN_PC.set(self.0);
+        WAITING_FOR_TEXTURE_ROOM.set(self.1);
     }
+}
+
+#[cfg(windows)]
+pub(crate) fn waiting_for_texture_room() -> bool {
+    WAITING_FOR_TEXTURE_ROOM.get()
 }
 
 /// A host texture like the title's: same description, in GPU memory,
@@ -3030,6 +3049,7 @@ fn host_texture_as(
     // In the PC's memory ([`in_pc`]): a texture the title fills that only
     // shaders read, with no memory given level by level.
     let pc = IN_PC.get() && !reserved && fills(desc) && clear_value.is_none() && d.flags & PC_FLAGS == 0;
+    let pc_growth = pc && crate::residency::admit_new_pc_texture();
     let heap = if pc {
         D3D12_HEAP_PROPERTIES {
             Type: D3D12_HEAP_TYPE_CUSTOM,
@@ -3062,7 +3082,8 @@ fn host_texture_as(
             };
             match in_holes {
                 Some(t) => Some((t, false)),
-                None if pc => crate::pool::texture_pc(&host.device, (&raw const d).cast(), state).map(|t| (t, true)),
+                None if pc_growth => crate::pool::texture_pc(&host.device, (&raw const d).cast(), state).map(|t| (t, true)),
+                None if pc => None,
                 None => crate::pool::texture(&host.device, (&raw const d).cast(), state).map(|t| (t, false)),
             }
         }
@@ -3082,6 +3103,10 @@ fn host_texture_as(
             )
         });
         return Some(t);
+    }
+    if pc && !pc_growth {
+        WAITING_FOR_TEXTURE_ROOM.set(true);
+        return None;
     }
     let mut texture: Option<ID3D12Resource> = None;
     let made = if reserved {
@@ -5384,13 +5409,16 @@ float4 lit() : SV_Target { return 1.0; }
         const MIB: u64 = 1 << 20;
         let most = 3072 * MIB;
         // Before the world: kept, however long.
-        assert_eq!(targets_kept(most, 652 * MIB, 60_000, 20_000), 2420 * MIB);
+        assert_eq!(targets_kept(most, 652 * MIB, 60_000, 20_000, false), 2420 * MIB);
+        assert_eq!(targets_kept(most, 652 * MIB, 60_000, 20_000, true), 2420 * MIB);
         // The world's first frames: still growing.
-        assert_eq!(targets_kept(most, 2083 * MIB, 5_000, 20_000), 989 * MIB);
+        assert_eq!(targets_kept(most, 2083 * MIB, 5_000, 20_000, false), 989 * MIB);
+        assert_eq!(targets_kept(most, 1410 * MIB, 4_999, 5_000, true), 1662 * MIB);
         // Settled: nothing kept.
-        assert_eq!(targets_kept(most, 2432 * MIB, 20_000, 20_000), 0);
+        assert_eq!(targets_kept(most, 2432 * MIB, 20_000, 20_000, false), 0);
+        assert_eq!(targets_kept(most, 1410 * MIB, 5_000, 5_000, true), 0);
         // `VICTORY_CARD_ROOM_FOR_TARGETS_SETTLE_MS=0`: kept as before.
-        assert_eq!(targets_kept(most, 2432 * MIB, 600_000, 0), 640 * MIB);
+        assert_eq!(targets_kept(most, 2432 * MIB, 600_000, 0, true), 640 * MIB);
 
         // Growth of 64 MiB restarts the clock; less does not.
         assert_eq!(targets_seen(2000 * MIB, 1_000, 2050 * MIB, 9_000), (2000 * MIB, 1_000));
@@ -5403,8 +5431,8 @@ float4 lit() : SV_Target { return 1.0; }
 
         // Series S (1,536 MB): its targets settle at 1,325 MB and the room is
         // given up; with 3,072 it was kept for good.
-        assert_eq!(targets_kept(1536 * MIB, 1325 * MIB, 20_000, 20_000), 0);
-        assert_eq!(targets_kept(most, 1325 * MIB, 600_000, 20_000), 1747 * MIB);
+        assert_eq!(targets_kept(1536 * MIB, 1325 * MIB, 20_000, 20_000, true), 0);
+        assert_eq!(targets_kept(most, 1325 * MIB, 600_000, 20_000, false), 1747 * MIB);
     }
 
     /// A placed texture viewed from a later level has a host copy of that

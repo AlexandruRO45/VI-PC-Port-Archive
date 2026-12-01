@@ -13,6 +13,8 @@
 //! afterwards; default 4096; `0`: none, every buffer is made when it is asked for, as before).
 //! A buffer taken from here is what [`crate::host::Host::shared_buffer`] or
 //! [`crate::host::Host::uav_buffer`] would have made then: new, zeroed, its memory there.
+//! The 8 GiB profile prewarms card buffers only after a request of the matching size and
+//! releases unused reserves while commit or VRAM is under pressure.
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -72,10 +74,13 @@ pub(crate) fn start() {
     });
 }
 
-/// Says that the title's buffers get a side in the card's memory, so such buffers are made
-/// ahead from now on.
-pub(crate) fn want_card() {
-    CARD_WANTED.store(true, Ordering::Relaxed);
+/// Start making the CPU buffers when a title buffer gets a card side. On
+/// the 8 GiB profile a large card buffer does not imply a demand for 64 KiB
+/// card buffers.
+pub(crate) fn want_card(size: u64) {
+    if size == SIZE || !crate::residency::low_vram() {
+        CARD_WANTED.store(true, Ordering::Relaxed);
+    }
     start();
 }
 
@@ -101,6 +106,23 @@ pub(crate) fn card() -> Option<ID3D12Resource> {
     Some(made.0)
 }
 
+pub(crate) fn spare_bytes() -> [u64; 2] {
+    let shared = SHARED.lock().unwrap_or_else(|e| e.into_inner()).len();
+    let card = CARD.lock().unwrap_or_else(|e| e.into_inner()).len();
+    [shared as u64 * SIZE, card as u64 * SIZE]
+}
+
+/// Every entry still in a store is unused. Transfer surplus entries out
+/// while holding the lock and release their resources after unlocking.
+fn trim<T>(store: &Mutex<Vec<T>>, keep: usize) {
+    let gone = {
+        let mut store = store.lock().unwrap_or_else(|e| e.into_inner());
+        let retained = keep.min(store.len());
+        store.split_off(retained)
+    };
+    drop(gone);
+}
+
 fn fill() {
     #[cfg(windows)]
     {
@@ -123,17 +145,29 @@ fn fill() {
     let began = std::time::Instant::now();
     let mut want = first();
     let mut said = false;
+    let limited = crate::residency::low_vram();
     loop {
+        const PRESSURE_SPARES: usize = 128;
+        let low_host_memory = limited && crate::residency::headroom().is_some_and(|bytes| bytes < (6 << 30));
+        let low_vram = limited && crate::residency::video_pressured();
+        if low_host_memory {
+            want = want.min(KEPT);
+            trim(&SHARED, want.min(PRESSURE_SPARES));
+        }
+        if low_host_memory || low_vram {
+            trim(&CARD, 0);
+        }
         let shared = SHARED.lock().unwrap_or_else(|e| e.into_inner()).len();
         let card = CARD.lock().unwrap_or_else(|e| e.into_inner()).len();
         let card_wanted = CARD_WANTED.load(Ordering::Relaxed);
         // On the card only while it has room to spare: a store there must not take what
         // textures need (seven tenths of the budget; the title's own copies stop at eight).
-        let card_room = card_wanted
+        let card_room = card_wanted && !low_host_memory && !low_vram
             && host.video_memory().is_none_or(|[budget, used, ..]| used + SIZE <= budget / 100 * 70);
-        let (more_shared, more_card) = (shared < want, card < want && card_room);
+        let shared_limit = if low_host_memory { want.min(PRESSURE_SPARES) } else { want };
+        let (more_shared, more_card) = (shared < shared_limit, card < want && card_room);
         if !more_shared && !more_card {
-            if !said && shared >= want && (card >= want || !card_room) && card_wanted {
+            if !said && (card_wanted || limited) {
                 said = true;
                 tracing::info!(
                     "buffers of 64 KiB made ahead (VICTORY_BUFFERS_AHEAD={}): {} the CPU maps, {} on the card, in store {:.1} s after \
@@ -151,15 +185,21 @@ fn fill() {
             std::thread::sleep(std::time::Duration::from_millis(if said { 20 } else { 50 }));
             continue;
         }
+        let mut filled = false;
         if more_shared
             && let Some((buffer, data)) = host.shared_buffer_now(SIZE)
         {
             SHARED.lock().unwrap_or_else(|e| e.into_inner()).push(Shared(buffer, data as usize));
+            filled = true;
         }
         if more_card
             && let Some(buffer) = host.uav_buffer(SIZE)
         {
             CARD.lock().unwrap_or_else(|e| e.into_inner()).push(Card(buffer));
+            filled = true;
+        }
+        if !filled {
+            std::thread::sleep(std::time::Duration::from_millis(50));
         }
     }
 }

@@ -121,7 +121,7 @@ impl Composer {
         host: &Host,
         slot: usize,
         list: &ID3D12GraphicsCommandList,
-        planes: [(&ID3D12Resource, DXGI_FORMAT); 2],
+        planes: [Option<(&ID3D12Resource, DXGI_FORMAT)>; 2],
         back: &ID3D12Resource,
         (width, height): (u32, u32),
     ) -> windows::core::Result<()> {
@@ -149,8 +149,14 @@ impl Composer {
                 let at = D3D12_CPU_DESCRIPTOR_HANDLE {
                     ptr: cpu.ptr + (i * self.step as usize),
                 };
+                // A missing overlay reads transparent black, so the same
+                // compositor can scale a single SDR plane.
+                let (resource, format) = match *plane {
+                    Some((resource, format)) => (Some(resource), format),
+                    None => (None, DXGI_FORMAT_R8G8B8A8_UNORM),
+                };
                 let desc = D3D12_SHADER_RESOURCE_VIEW_DESC {
-                    Format: plane.1,
+                    Format: format,
                     ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,
                     Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
                     Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
@@ -161,7 +167,7 @@ impl Composer {
                     },
                 };
                 host.device
-                    .CreateShaderResourceView(Some(plane.0), Some(&desc), at);
+                    .CreateShaderResourceView(resource, Some(&desc), at);
             }
             let rtv = host.rtv(Some(back), None);
             list.OMSetRenderTargets(1, Some(&rtv), false, None);
@@ -261,6 +267,7 @@ mod tests {
         let base = texture(1);
         let overlay = texture(3);
         let output = texture(3);
+        let scaled_base = texture(3);
         let target = D3D12_RESOURCE_STATE_RENDER_TARGET;
         let read = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
         let cmds = &list.list;
@@ -290,18 +297,16 @@ mod tests {
                     host,
                     0,
                     cmds,
-                    [(&base, format), (&overlay, format)],
+                    [Some((&base, format)), Some((&overlay, format))],
                     &output,
                     (3, 1),
                 )
                 .unwrap();
-            cmds.ResourceBarrier(&[crate::host::transition(
-                &output,
-                target,
-                D3D12_RESOURCE_STATE_COPY_SOURCE,
-            )]);
+            compositor.record(host, 1, cmds, [Some((&base, format)), None], &scaled_base, (3, 1)).unwrap();
+            cmds.ResourceBarrier(&[&output, &scaled_base].map(|res| crate::host::transition(res, target, D3D12_RESOURCE_STATE_COPY_SOURCE)));
             let (buffer, footprint) =
                 crate::capture::read_back(&host.device, cmds, &output).unwrap();
+            let (scaled_buffer, scaled_footprint) = crate::capture::read_back(&host.device, cmds, &scaled_base).unwrap();
             list.close();
             host.execute(&[&list]);
             host.device.GetDeviceRemovedReason().unwrap();
@@ -320,6 +325,14 @@ mod tests {
                 );
             }
             eprintln!("D3D12 display-plane readback RGBA: {pixels:?}");
+            scaled_buffer.Map(0, None, Some(&mut mapped)).unwrap();
+            let start = mapped.cast::<u8>().add(scaled_footprint.Offset as usize);
+            let pixels: [u8; 12] = std::slice::from_raw_parts(start, 12).try_into().unwrap();
+            scaled_buffer.Unmap(0, None);
+            for rgba in pixels.chunks_exact(4) {
+                assert!(rgba[0].abs_diff(128) <= 1 && rgba[1..] == [0, 0, 255], "unexpected scaled base {pixels:?}");
+            }
+            eprintln!("D3D12 single-plane scaling readback RGBA: {pixels:?}");
         }
     }
 }

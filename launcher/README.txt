@@ -30,21 +30,19 @@ Start
    asked once. A shortcut "Foxhound" is put on the desktop.
    "Cache folder" (optional): where the translated shaders and compiled
    pipelines are kept (several GB). The default is on drive C:; choose a
-   folder on another drive if C: is short of room. They are made again
-   there on the next start.
+   folder on another drive if C: is short of room. A custom cache can seed
+   its pipeline catalog from the default local cache.
 4. Choose your settings and press Play.
    "Recommended settings" (top right) checks this PC: graphics card and
    its memory, monitor resolution and refresh rate, RAM, processor threads
    and Windows' GPU scheduling. It shows what it found and what it would
    set, and sets it only if you agree. Measured on one PC (RTX 4070 SUPER
    12 GB, 1440p); for other hardware its choices are rules, not tests.
-   - First time, and after an update of Foxhound: the title's shaders are
-     translated behind a loading screen (2 to 5 minutes).
-   - Every time: the pipelines earlier runs asked for are compiled (seconds;
-     minutes after an update of Foxhound or of the graphics driver).
-   - The first time you reach a scene, its pipelines are compiled while you
-     play (short hitches). They are remembered; the next start compiles them
-     ahead.
+   - Preparation translates shaders as needed and checks that every pipeline
+     used by recorded draws is ready. In strict mode, an empty catalog or
+     a missing required pipeline stops Play and is reported in prepare.log.
+     Ordinary launches can collect an initial catalog on the first run.
+   - Scenes outside the recorded catalog can request additional pipelines.
 5. While playing, F1 opens the settings. Each one says whether it takes
    effect "at once" or "after restart". "Controls", "Restart the game" and
    "Quit the game" are there too.
@@ -61,8 +59,8 @@ stick press, arrow keys = d-pad.
 
 Settings
 --------
-Resolution       1080p class = Series S profile (lightest, no DLSS);
-                 1440p or 4K = Series X profile.
+Console profile  Series S / Series X / Auto.
+Resolution       1080p / 1440p / 4K output. DLSS controls the scene size.
 DLSS             Off / DLAA / Quality / Balanced / Performance. NVIDIA only,
                  needs the Streamline folder.
 Frame Generation RTX 40 or later, with DLSS. Experimental.
@@ -77,8 +75,8 @@ Further switches One NAME=value a line; see the repository's README.
 Where things are
 ----------------
 Settings   %LOCALAPPDATA%\foxhound\launcher.ini
-Logs       %LOCALAPPDATA%\foxhound\logs   (attach the newest to a bug report)
-Caches     %LOCALAPPDATA%\victory\cache   (shaders and pipelines; safe to delete)
+Logs       %LOCALAPPDATA%\foxhound\logs
+Caches     %LOCALAPPDATA%\victory\cache-3070ti
 Saves      %LOCALAPPDATA%\victory\data
 Controls   %LOCALAPPDATA%\foxhound\controls.txt
 

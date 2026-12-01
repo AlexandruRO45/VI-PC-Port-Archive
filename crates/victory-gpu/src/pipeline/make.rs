@@ -42,6 +42,8 @@ pub(crate) struct Pending {
     /// whether a draw or dispatch has requested it yet.
     key: String,
     used: AtomicBool,
+    /// First missed use while queued and first missed use after failure.
+    reported_misses: AtomicU8,
     /// A pass over the screen ([`GraphicsState::screen_pass`]) or a confirmed
     /// opening-scene / bake producer that must never sit behind cold RT shaders.
     screen: bool,
@@ -66,7 +68,7 @@ const ACTIVATE_RAYS: crate::ambient::Name = crate::ambient::Name { len: 28, fnv:
 /// the decal heap's defragmentation (02384a60fda6f2d0), translatable for
 /// 32-lane hosts through host waves that meet by spinning, took 11.85 ms of
 /// the card a frame in the first gameplay area (timing run, 2026-11-26).
-fn leave_out() -> &'static [String] {
+pub(super) fn leave_out() -> &'static [String] {
     static HASHES: OnceLock<Vec<String>> = OnceLock::new();
     HASHES.get_or_init(|| {
         std::env::var("VICTORY_LEAVE_OUT")
@@ -157,6 +159,7 @@ impl Pending {
             completion: Completion::default(),
             key: key.finalize().to_hex()[..32].to_owned(),
             used: AtomicBool::new(false),
+            reported_misses: AtomicU8::new(0),
         }
     }
 
@@ -179,12 +182,11 @@ impl Pending {
     }
 }
 
-/// Why a pipeline has no host pipeline (diagnostics): left out on purpose
+/// Why a pipeline has no host pipeline: left out on purpose
 /// ([`left_out`]), its shaders that do not translate, else "refused" or
 /// "being made"; `None` if it has one. (A pipeline left out is never made:
 /// it was counted as "being made" in every frame, some 630 indirect
 /// ray-tracing resolves a frame in gameplay, while no pipeline was queued.)
-#[cfg(feature = "diagnostics")]
 pub(crate) fn missing(p: &Pending) -> Option<String> {
     if let Some(why) = p.left_out {
         return Some(format!("left out on purpose: {why}"));
@@ -307,7 +309,18 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
         start(p, REQUESTED);
         wait(p, crate::frame::current());
     }
-    p.made.get()?.as_ref()
+    let made = p.made.get();
+    let host = made.and_then(Option::as_ref);
+    if host.is_none() && crate::switch::on("VICTORY_BENCHMARK") {
+        let miss = if made.is_some() { 2 } else { 1 };
+        if p.reported_misses.fetch_or(miss, Ordering::Relaxed) & miss == 0
+            && let Some(reason) = missing(p)
+        {
+            tracing::info!(target: "victory_gpu::benchmark", frame = crate::frame::current(),
+                pipeline = p.key(), %reason, "requested draw or dispatch lacked a host pipeline");
+        }
+    }
+    host
 }
 
 /// Makes `p` on this thread if it is not made yet (waiting for a worker

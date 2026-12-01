@@ -3605,20 +3605,34 @@ impl State {
                 break;
             }
             let resource = match placed.as_ref().or(view.as_ref()) {
-                Some(&View::Shader(resource, _)) => resource as This,
-                _ => {
-                    at_once(true);
-                    outcome(slot_outcome::NOTHING);
-                    HEAP_TEXTURE_NOTHING[1].fetch_add(1, Ordering::Relaxed);
-                    tells.tell(index, write, Told::Done(None));
-                    continue;
-                }
+                Some(&View::Shader(resource, _)) => Some(resource as This),
+                _ => None,
             };
-            let texture = timed(5, || crate::resource::host_resource(resource));
+            let texture = if crate::resource::waiting_for_texture_room() {
+                None
+            } else {
+                resource.and_then(|resource| timed(5, || crate::resource::host_resource(resource)))
+            };
             if crate::residency::upload_refused() {
                 served = false;
                 break;
             }
+            if crate::resource::waiting_for_texture_room() {
+                refused += 1;
+                outcome(slot_outcome::HELD);
+                tells.tell(index, write, Told::Held(frame + most.min(16)));
+                if refused > 1024 {
+                    break;
+                }
+                continue;
+            }
+            let Some(resource) = resource else {
+                at_once(true);
+                outcome(slot_outcome::NOTHING);
+                HEAP_TEXTURE_NOTHING[1].fetch_add(1, Ordering::Relaxed);
+                tells.tell(index, write, Told::Done(None));
+                continue;
+            };
             let title_fills = rest(6, || texture.is_some_and(crate::texture::title_written));
             if !title_fills {
                 at_once(true);
