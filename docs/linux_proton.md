@@ -101,8 +101,10 @@ What it does:
   folder. Every other `LEONIDA_*` variable reaches the runtime unchanged, so `LEONIDA_INPUT_SCRIPT=a@210,a@240`
   presses A as above. Arguments after `--` go to `gta6rt`.
 - **Summary:** `tools/game_run_summary.py` prints the run time, how it ended, exceptions by code, D3D12 calls by
-  outcome, presents, the most frequent failing calls and the `[rt]` lines by category with numbers masked. It never
-  prints a log line. `--screenshot-every S` captures the game window into the run folder (ImageMagick's `import` and
+  outcome, presents, the most frequent failing calls, the cgroup's peak memory and the `[rt]` lines by category
+  with numbers masked. The peak is `memory.peak` (cgroup v2, kernel 5.19+): the run's own systemd scope when it is
+  started in one (`systemd-run --user --scope`), else the caller's cgroup since it was created. It never prints a
+  log line. `--screenshot-every S` captures the game window into the run folder (ImageMagick's `import` and
   `xprop`).
 
 The run folder's `stderr.log`, `boot.jsonl` and screenshots can show or quote what the title prints, so they stay on

@@ -85,8 +85,8 @@ class RunGameWineTest(unittest.TestCase):
                 flat += [flag, str(value)]
         return flat
 
-    def run_script(self, *args, display=":99"):
-        env = {"PATH": str(self.bin), "HOME": str(self.tmp), "STUB_LOG": str(self.log)}
+    def run_script(self, *args, display=":99", env=None):
+        env = {"PATH": str(self.bin), "HOME": str(self.tmp), "STUB_LOG": str(self.log), **(env or {})}
         if display:
             env["DISPLAY"] = display
         return subprocess.run([str(self.bin / "bash"), str(SCRIPT), *args], cwd=self.tmp, env=env, capture_output=True, text=True,
@@ -192,6 +192,27 @@ class RunGameWineTest(unittest.TestCase):
         p = self.run_script(*self.inputs(), "--visible")
         self.assertEqual(p.returncode, 2)
         self.assertIn("already holds a run", p.stderr)
+
+    def test_records_the_cgroup_memory_peak(self):
+        proc = self.tmp / "cgroup"
+        proc.write_text("0::/test.scope\n", encoding="utf-8", newline="\n")
+        root = self.tmp / "sys_cgroup"
+        (root / "test.scope").mkdir(parents=True)
+        (root / "test.scope" / "memory.peak").write_text("25316786176\n", encoding="utf-8", newline="\n")
+        p = self.run_script(*self.inputs(), "--visible", "--seconds", "30",
+                            env={"LEONIDA_SELF_CGROUP_PATH": str(proc), "LEONIDA_CGROUP_ROOT": str(root)})
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual((self.out / "memory_peak").read_text(encoding="utf-8").strip(), "25316786176")
+        self.assertIn("cgroup memory peak: 23.6 GiB", p.stdout)
+
+    def test_no_cgroup_v2_peak_is_not_an_error(self):
+        proc = self.tmp / "cgroup"
+        proc.write_text("12:memory:/test.scope\n", encoding="utf-8", newline="\n")
+        p = self.run_script(*self.inputs(), "--visible", "--seconds", "30",
+                            env={"LEONIDA_SELF_CGROUP_PATH": str(proc), "LEONIDA_CGROUP_ROOT": str(self.tmp)})
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertFalse((self.out / "memory_peak").exists())
+        self.assertNotIn("memory peak", p.stdout)
 
     def test_without_a_device_it_warns(self):
         p = self.run_script(*self.inputs(), "--visible", "--seconds", "30")

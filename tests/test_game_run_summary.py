@@ -53,7 +53,8 @@ STARTUP = [
 
 
 class GameRunSummaryTest(unittest.TestCase):
-    def run_folder(self, stderr=STDERR, startup=STARTUP, exit_code=None, seconds=None, tail=""):
+    def run_folder(self, stderr=STDERR, startup=STARTUP, exit_code=None, seconds=None, memory_peak=None,
+                   tail=""):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         run = tmp.name
@@ -61,7 +62,7 @@ class GameRunSummaryTest(unittest.TestCase):
             f.write("\n".join(stderr) + "\n")
         with open(os.path.join(run, "boot.jsonl"), "w", encoding="utf-8", newline="\n") as f:
             f.write("".join(json.dumps(e) + "\n" for e in startup) + tail)
-        for name, value in (("exit_code", exit_code), ("seconds", seconds)):
+        for name, value in (("exit_code", exit_code), ("seconds", seconds), ("memory_peak", memory_peak)):
             if value is not None:
                 with open(os.path.join(run, name), "w", encoding="utf-8", newline="\n") as f:
                     f.write(f"{value}\n")
@@ -90,6 +91,14 @@ class GameRunSummaryTest(unittest.TestCase):
         self.assertEqual(s["last_exception"], {"code": "0x406d1388", "at": None})
         self.assertEqual(s["startup_events"], {"exception": 2, "trace_open": 1, "debug_string": 1,
                                                "file_open_failed": 1})
+
+    def test_memory_peak_is_printed_in_gib_and_absent_is_no_line(self):
+        run = self.run_folder(exit_code=0, memory_peak=25316786176)
+        self.assertEqual(summary.summarize(run)["memory_peak_bytes"], 25316786176)
+        self.assertIn("cgroup memory peak: 23.6 GiB", self.printed(run))
+        run = self.run_folder(exit_code=0)
+        self.assertIsNone(summary.summarize(run)["memory_peak_bytes"])
+        self.assertNotIn("memory peak", self.printed(run))
 
     def test_categories_mask_numbers_and_hide_free_text(self):
         s = summary.summarize(self.run_folder())
