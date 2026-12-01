@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T07:37:37Z",
+  "generated_at": "2026-12-01T07:39:31Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 528,
+    "gate_passing_candidates": 527,
     "needing_tests": 169,
     "ready_to_merge": 36,
-    "llm_cached": 168,
+    "llm_cached": 169,
     "llm_calls_this_run": 1
   },
   "items": [
@@ -1752,6 +1752,33 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3548,
+      "title": "PE loader: rewrite console waits that cross an 8-byte word",
+      "url": "https://github.com/xcl-dev/xcl/pull/3548",
+      "author": "BBareth",
+      "base": "main",
+      "head_sha": "3c29d4bcb7baea22aae59b5893e8aa03b00d276f",
+      "updated_at": "2026-12-01T07:28:54Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 2,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify that the new unit tests pass and that a console wait straddling an 8-byte boundary is rewritten without #UD faults. Run a short smoke test on a non-monitorx CPU to confirm the spin loop no longer traps.",
+      "red_flags": [
+        "Comment asserts every x64 CPU Windows 10 runs has cmpxchg16b; early x64 CPUs lacked it, so the claim and the unconditional use need checking",
+        "Rewrite now runs on live code pages that can be executing on other threads; the 16-byte path relies on a non-atomic read_volatile for the fi"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3546,
       "title": "Memory: plan the coherent GPU heaps on the commit the page files can grow to",
       "url": "https://github.com/xcl-dev/xcl/pull/3546",
@@ -3397,32 +3424,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 2679,
-      "title": "Use an effective trace import exclusion example",
-      "url": "https://github.com/xcl-dev/xcl/pull/2679",
-      "author": "luckyteagirl",
-      "base": "main",
-      "head_sha": "5d994c1aad53e6997bd1f77256471f0b871b6db5",
-      "updated_at": "2026-11-30T08:42:57Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 0,
-      "areas": [
-        "area:docs-ci"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Confirm the README example string parses as documented: a '-' prefixed kernelx.dll!VirtualAlloc exclusion alongside the gameinput inclusion, and that the described prefix-match behavior matches the implementation.",
-      "red_flags": [
-        "Docs-only change; verify the described prefix-match semantics against the actual XCL_TRACE_IMPORTS parser before merging"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 2677,
       "title": "Clarify Bink skip environment values",
       "url": "https://github.com/xcl-dev/xcl/pull/2677",
@@ -4292,7 +4293,7 @@
       "author": "NWProgramming00",
       "base": "main",
       "head_sha": "f3f292295195d96f3e245733562145cf4a7b2475",
-      "updated_at": "2026-11-29T18:57:59Z",
+      "updated_at": "2026-12-01T07:37:37Z",
       "goal": false,
       "gpu_targets": [
         "amd"
