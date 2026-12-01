@@ -75,8 +75,8 @@ output independently:
 
 ## Pull requests
 
-- **Never push directly to `main`.** Always create a separate branch and open a pull request so every change goes
-  through CI and review.
+- **Never push directly to `main`.** Nobody (human or agent) pushes directly to `main` — always create a separate
+  branch and open a pull request so every change goes through CI and review.
 - One topic per pull request, based on current `main`. Follow-up work goes in a new pull request, not into an open
   one.
 - Fill in the [template](.github/pull_request_template.md): the claim, `Depends on:`, `Fixes: #N` for an issue it
