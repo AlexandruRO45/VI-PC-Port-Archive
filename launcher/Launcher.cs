@@ -1755,6 +1755,16 @@ namespace Foxhound
             Ui(delegate { if (loading != null) loading.Show_(stage, detail, done, total); });
         }
 
+        // An unattended preparation has no launcher window to return to on failure.
+        void PrepareFailed(string message, int code)
+        {
+            Ui(delegate
+            {
+                if (prepareOnly) { Environment.ExitCode = code; Application.Exit(); }
+                else BackToLauncher(message);
+            });
+        }
+
         // (Worker thread.) Shaders, pipelines, then the title.
         void Prepare(string exe, string console, Dictionary<string, string> env, bool fetchD3d12)
         {
@@ -1765,8 +1775,8 @@ namespace Foxhound
                 {
                     Stage("Fetching Microsoft's Direct3D 12 runtime", "Windows 10 needs it: about 20 MB from nuget.org, once.", -1, 0);
                     int got = RunTool("get-d3d12", env, Path.Combine(Store.LogDir, "get-d3d12.log"), delegate(string line) { });
-                    if (cancelled) { Ui(delegate { BackToLauncher("Cancelled."); }); return; }
-                    if (got != 0 || D3d12Check.Missing(here)) { Ui(delegate { BackToLauncher("Microsoft's Direct3D 12 runtime could not be fetched (see get-d3d12.log under Logs)."); }); return; }
+                    if (cancelled) { PrepareFailed("Cancelled.", 1); return; }
+                    if (got != 0 || D3d12Check.Missing(here)) { PrepareFailed("Microsoft's Direct3D 12 runtime could not be fetched (see get-d3d12.log under Logs).", got == 0 ? 1 : got); return; }
                 }
                 Dictionary<string, string> toolEnv = new Dictionary<string, string>(env, StringComparer.OrdinalIgnoreCase);
                 // The tools cannot ask the card as a run does: NVIDIA and Intel cards run waves of
@@ -1798,8 +1808,8 @@ namespace Foxhound
                         last = int.Parse(m.Groups[1].Value);
                         Stage("Translating the title's shaders", string.Format("{0:N0} shaders done, {1:0} s. Once per version of Foxhound and set of switches.", last, (DateTime.Now - began).TotalSeconds), last, total);
                     });
-                    if (cancelled) { Ui(delegate { BackToLauncher("Cancelled."); }); return; }
-                    if (code != 0) { Ui(delegate { BackToLauncher("The shaders could not be translated (see prepare.log under Logs). Is the game folder right?"); }); return; }
+                    if (cancelled) { PrepareFailed("Cancelled.", 1); return; }
+                    if (code != 0) { PrepareFailed("The shaders could not be translated (see prepare.log under Logs). Is the game folder right?", code); return; }
                     File.WriteAllText(stampFile, stamp);
                     if (last > 0) { int t = last; Ui(delegate { store.Set("shader_total", t.ToString()); store.Save(); }); }
                 }
@@ -1807,7 +1817,7 @@ namespace Foxhound
                 Stage("Compiling pipelines", "Those earlier runs asked for. Seconds; much longer after an update of Foxhound or of the graphics driver.", -1, 0);
                 int known = -1;
                 Ui(delegate { if (loading != null) loading.CanSkip(true); });
-                RunTool("warm", toolEnv, prepLog, delegate(string line)
+                int warmCode = RunTool("warm", toolEnv, prepLog, delegate(string line)
                 {
                     Match k = Regex.Match(line, @"^(\d+) pipelines known");
                     if (k.Success) known = int.Parse(k.Groups[1].Value);
@@ -1821,9 +1831,10 @@ namespace Foxhound
                     Stage("Compiling pipelines", string.Format("{0:N0} of {1:N0}, {2}.", done, all, rest) + slow, done, all);
                 });
                 Ui(delegate { if (loading != null) loading.CanSkip(false); });
-                if (cancelled) { Ui(delegate { BackToLauncher("Cancelled."); }); return; }
+                if (cancelled) { PrepareFailed("Cancelled.", 1); return; }
                 if (prepareOnly)
                 {
+                    if (warmCode != 0) { PrepareFailed("Pipeline preparation did not finish (see prepare.log under Logs).", warmCode); return; }
                     Ui(delegate { if (loading != null) { loading.Close(); loading = null; } Application.Exit(); });
                     return;
                 }
@@ -1835,7 +1846,7 @@ namespace Foxhound
             catch (Exception e)
             {
                 string text = e.Message;
-                Ui(delegate { BackToLauncher("Could not prepare: " + text); });
+                PrepareFailed("Could not prepare: " + text, 1);
             }
         }
 
@@ -1877,7 +1888,9 @@ namespace Foxhound
                 p.BeginOutputReadLine(); p.BeginErrorReadLine();
                 p.WaitForExit();
                 tool = null;
-                return p.ExitCode;
+                int code = p.ExitCode;
+                if (code != 0) w.WriteLine("victory.exe exited with code " + code);
+                return code;
             }
         }
 
