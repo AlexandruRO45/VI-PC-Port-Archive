@@ -727,6 +727,17 @@ fn load(path: &Path) -> Result<Sl, String> {
     })
 }
 
+/// Whether a window of this process is the one in front now (for the frame
+/// generation line: a second with one frame shown a present is then told
+/// from one in which another program's window was in front).
+fn window_in_front() -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    let mut process = 0;
+    // SAFETY: plain queries; room for the answer.
+    unsafe { GetWindowThreadProcessId(GetForegroundWindow(), &mut process) };
+    process == std::process::id()
+}
+
 /// Whether frame generation runs on the presents (DLSS's, or FSR 3's): it
 /// takes card memory of its own, which the budget leaves free
 /// (`crate::host`'s `framegen_reserve`).
@@ -2131,12 +2142,15 @@ pub(crate) fn line(frames: f64) {
         let (missed, all) = (TITLE_MARKERS_MISSED.swap(0, Relaxed), TITLE_MARKERS_ALL.swap(0, Relaxed));
         tracing::info!(
             "DLSS Frame Generation: {on} presents with it on, {off} off, {shown} frames shown by it (status {:#x}, {} generated \
-             a frame asked); latency markers set where the title does it: {} of {all} (VICTORY_FRAMEGEN_MARKERS={}){}",
+             a frame asked); latency markers set where the title does it: {} of {all} (VICTORY_FRAMEGEN_MARKERS={}){}{}",
             FG_STATUS.load(Relaxed),
             FG_FRAMES_ASKED.load(Relaxed),
             all - missed.min(all),
             u8::from(title_markers()),
-            if FG_READY.load(Relaxed) && SWAP_CHAIN_PROXIED.load(Relaxed) { "" } else { "; not running (see above)" }
+            if FG_READY.load(Relaxed) && SWAP_CHAIN_PROXIED.load(Relaxed) { "" } else { "; not running (see above)" },
+            // A second in which one frame is shown for each present is read against this: with another
+            // program's window in front the generation is not shown.
+            if window_in_front() { "; our window in front" } else { "; another window in front" }
         );
         // Where the time of a frame goes in Streamline's calls.
         let t: Vec<u64> = TIMES.iter().map(|t| t.swap(0, Relaxed)).collect();
