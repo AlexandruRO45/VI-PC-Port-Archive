@@ -3605,6 +3605,18 @@ pub(crate) fn relay() -> bool {
     *ON.get_or_init(|| late_stage() > 0 && crate::shadow::relay())
 }
 
+/// Leonida: whether the relay lands at a time only up to and with the first signal the title
+/// waits for, of the flights the card has run (`LEONIDA_RELAY_EACH=1`; off by default;
+/// `LEONIDA_AB` can name it): the title learns of its signal before the flights behind it land.
+fn relay_each() -> bool {
+    #[cfg(feature = "diagnostics")]
+    if let Some(on) = crate::ab::pick("LEONIDA_RELAY_EACH") {
+        return on;
+    }
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("LEONIDA_RELAY_EACH"))
+}
+
 /// The relay's second stage (`LEONIDA_RELAY=2`): a submission that reads
 /// title memory a flight's shaders may write (a title buffer copy, a fill
 /// of upload memory, a texture) waits only until the flights that declared
@@ -5048,10 +5060,21 @@ fn relay_worker() {
                     drop(line);
                     fail(format_args!("relay: the fence reports the device removed"));
                 }
-                let n = landable(&fences, completed);
+                let mut n = landable(&fences, completed);
                 if n == 0 {
                     // The first thing is a flight the card has not run.
                     break Err(fences[0].unwrap_or(0));
+                }
+                // Leonida: up to and with the first signal the title waits for, not all the card
+                // has run (`LEONIDA_RELAY_EACH`): the title is told when the flights ahead of its
+                // signal have landed, not after those behind it too. After ImTaneax's
+                // VIctory-RTX3050-4gb bd79bb1 (`VICTORY_RELAY_EACH`, GPL-3.0): there the title
+                // polled 32 to 81 ms a frame for the card on a walk, and two A/B walks on a 4 GB
+                // laptop card had 5 of 6 comparable pairs faster, -8 ms on average.
+                if relay_each()
+                    && let Some(at) = line.line.iter().take(n).position(|l| matches!(l, Late::Signal(..)))
+                {
+                    n = at + 1;
                 }
                 line.settling = true;
                 let items: Vec<Late> = line.line.drain(..n).collect();
