@@ -183,7 +183,8 @@ def render(s: dict, top: int = 12) -> str:
     secs = "unknown" if s["seconds"] is None else f"{s['seconds']} s"
     out = [f"run time: {secs}; end: {s['end']}"]
     if s["memory_peak_bytes"] is not None:
-        out.append(f"cgroup memory peak: {s['memory_peak_bytes'] / 2**30:.1f} GiB")
+        out.append(f"cgroup memory peak: {s['memory_peak_bytes'] / 2**30:.1f} GiB "
+                   f"(the run's scope, else the caller's cgroup)")
     exc = f"exceptions traced: {s['exceptions']}"
     if s["exception_codes"]:
         exc += f" (by code: {_pairs(s['exception_codes'])})"
