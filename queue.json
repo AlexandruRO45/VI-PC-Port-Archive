@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T14:20:40Z",
+  "generated_at": "2026-12-01T14:22:26Z",
   "counts": {
     "total_open_scanned": 952,
     "gate_passing_candidates": 505,
@@ -210,6 +210,41 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 1448,
+      "title": "Recompiler: compact cases share code whose branch targets differ",
+      "url": "https://github.com/xcl-dev/xcl/pull/1448",
+      "author": "Pipodi",
+      "base": "main",
+      "head_sha": "51f9a05ab846e2a0888295aa58c0b35c2a719ae0",
+      "updated_at": "2026-12-01T14:11:39Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:recompiler",
+        "area:shaders"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "fromthemoonx"
+      ],
+      "disagrees": false,
+      "testing_hint": "Verify that compact and normal recompiler outputs render identically on large (20k+ instruction) shaders, and that PSO creation succeeds on both NVIDIA and AMD. Confirm XCL_COMPACT_CS and XCL_COMPACT_NEST change the warm",
+      "red_flags": [
+        "Stacked on unmerged #1316 with rebased commits; the diff against main is over 800 lines and hard to review in isolation",
+        "Compact table size limit (8192 words) is justified by one driver's observed E_OUTOFMEMORY, so it may not generalize across GPUs",
+        "Description is truncated mid-sentence and the diff is cut off, so the full translate_as and backend changes could not be reviewed"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 1421,
       "title": "D3D12.X: replace busy copy scratch within budget",
       "url": "https://github.com/xcl-dev/xcl/pull/1421",
@@ -366,39 +401,6 @@
         "Stacked PR that carries rebased and edited commits from another PR; the scope of the diff against main is hard to isolate",
         "The provided diff is truncated mid-function in compact.rs, so the full translation and dispatch logic cannot be reviewed",
         "Driver limit claim (12,288 words OK, 15,360 fails with E_OUTOFMEMORY on one GPU) is asserted in a comment without a reproducible test"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1448,
-      "title": "Recompiler: compact cases share code whose branch targets differ",
-      "url": "https://github.com/xcl-dev/xcl/pull/1448",
-      "author": "Pipodi",
-      "base": "main",
-      "head_sha": "51f9a05ab846e2a0888295aa58c0b35c2a719ae0",
-      "updated_at": "2026-12-01T14:11:39Z",
-      "goal": true,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12",
-        "area:recompiler",
-        "area:shaders"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify that compact and normal recompiler outputs render identically on large (20k+ instruction) shaders, and that PSO creation succeeds on both NVIDIA and AMD. Confirm XCL_COMPACT_CS and XCL_COMPACT_NEST change the warm",
-      "red_flags": [
-        "Stacked on unmerged #1316 with rebased commits; the diff against main is over 800 lines and hard to review in isolation",
-        "Compact table size limit (8192 words) is justified by one driver's observed E_OUTOFMEMORY, so it may not generalize across GPUs",
-        "Description is truncated mid-sentence and the diff is cut off, so the full translate_as and backend changes could not be reviewed"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
