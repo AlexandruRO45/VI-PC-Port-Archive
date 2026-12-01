@@ -1,12 +1,12 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T10:52:08Z",
+  "generated_at": "2026-12-01T10:56:15Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 530,
     "needing_tests": 159,
-    "ready_to_merge": 43,
+    "ready_to_merge": 42,
     "llm_cached": 159,
     "llm_calls_this_run": 0
   },
@@ -4912,16 +4912,6 @@
       "checked_by": [
         "BBareth",
         "brainhay5"
-      ]
-    },
-    {
-      "number": 854,
-      "title": "PE loader: refuse IAT and TLS-index writes inside the headers (#836)",
-      "url": "https://github.com/xcl-dev/xcl/pull/854",
-      "head_sha": "6ce1240498cd787448963da24cd8f5e892feb0da",
-      "checked_by": [
-        "Elytes",
-        "relativespace2K"
       ]
     },
     {
