@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T09:42:57Z",
+  "generated_at": "2026-12-01T09:46:24Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 524,
-    "needing_tests": 161,
+    "gate_passing_candidates": 526,
+    "needing_tests": 162,
     "ready_to_merge": 35,
-    "llm_cached": 161,
-    "llm_calls_this_run": 0
+    "llm_cached": 162,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -1680,7 +1680,7 @@
       "author": "tiagonleal",
       "base": "main",
       "head_sha": "353546c6bb26a05d777600fa1ce21b516379db0f",
-      "updated_at": "2026-11-30T23:19:54Z",
+      "updated_at": "2026-12-01T09:42:28Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -2579,6 +2579,37 @@
         "Suspends and resumes every thread of a live title; check for hangs, deadlocks, or crashes during sampling.",
         "Diff is truncated mid-file in thread_sample.rs, so the unwind and sampling loop cannot be fully reviewed.",
         "eh.rs changes thread_name visibility to pub(crate) and lib.rs exports the module as pub; scope is broader than the diagnostic needs."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3206,
+      "title": "D3D12.X: keep descriptor heap binding lists inline",
+      "url": "https://github.com/xcl-dev/xcl/pull/3206",
+      "author": "mokkamokacaffe",
+      "base": "main",
+      "head_sha": "53c5db79986b4f56f96fc4340da1666f79cc36c2",
+      "updated_at": "2026-12-01T09:43:32Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify descriptor heap binding order, default view/sampler heap supplementation, and COM refcounts on both vendors via the new storage/order/ownership tests and a 60s smoke run. Confirm the paired NVIDIA smoke result rep",
+      "red_flags": [
+        "Draft PR; workspace failures and incomplete e2e tests are acknowledged as unresolved",
+        "Overflow path (len>2) is only lightly covered; no e2e test exercises SetDescriptorHeaps with more than two heaps",
+        "Provenance text cites specific external commits while claiming independent implementation; attribution should be verified"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -4874,7 +4905,7 @@
       "author": "towiice",
       "base": "main",
       "head_sha": "95aab05e915c17e3076b7fa329a3f1e4c9cf1721",
-      "updated_at": "2026-12-01T09:39:01Z",
+      "updated_at": "2026-12-01T09:44:46Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
