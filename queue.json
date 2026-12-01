@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T09:48:23Z",
+  "generated_at": "2026-12-01T09:50:10Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 525,
+    "gate_passing_candidates": 524,
     "needing_tests": 162,
     "ready_to_merge": 35,
     "llm_cached": 162,
@@ -2219,6 +2219,38 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3566,
+      "title": "D3D12.X: cover tile mappings whose Signal failed",
+      "url": "https://github.com/xcl-dev/xcl/pull/3566",
+      "author": "lucsoft",
+      "base": "main",
+      "head_sha": "69700342ee0b67429a4dbdb771cffa5d708bfde6",
+      "updated_at": "2026-12-01T09:48:09Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:memory"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Force a tile-mapping Signal failure, then confirm later queue submits proceed once a Signal succeeds and that retired textures stay out of the reserved pool until a mark is queued. Check both NVIDIA and AMD.",
+      "red_flags": [
+        "The vram.rs diff is truncated mid-statement at the unmap_range Signal call (`let _ = `), so the final logic cannot be reviewed.",
+        "FAIL_SIGNALS, used by signal_now under cfg(test), is not defined in the shown diff, and no test cases are included.",
+        "Failed-Signal paths now return errors or stop the title (MappingUnmarked, stop_for_unresolved_wait), which changes runtime behavior and need"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3483,
       "title": "D3D12.X: log what title texture uploads were for every 1024 submits",
       "url": "https://github.com/xcl-dev/xcl/pull/3483",
@@ -2496,7 +2528,7 @@
       "author": "Pipodi",
       "base": "main",
       "head_sha": "12a5bb2df9dab3c4ba45201fcfa0dd1ecf22d63e",
-      "updated_at": "2026-12-01T08:15:03Z",
+      "updated_at": "2026-12-01T09:48:06Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -2529,7 +2561,7 @@
       "author": "Pipodi",
       "base": "main",
       "head_sha": "b0192a8546b3e5e26d7372ffa296c18cca9c8fd7",
-      "updated_at": "2026-12-01T09:38:52Z",
+      "updated_at": "2026-12-01T09:47:49Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -2763,37 +2795,6 @@
         "The warm_replay.rs hunk is cut off mid-function (capture_for_test, checkpoint, discard_since), so the receipt logic cannot be fully reviewed",
         "The switch-form test depends on thread-local capture state and fixed temp-dir file names; it may be flaky under parallel test execution.",
         "Legacy VS+GS two-pass classification relies on is_console heuristics; misclassification would either block or wrongly defer valid recipes."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3089,
-      "title": "D3D12.X: the depth plane of an R24G8 buffer has a twin, drawn into the plane before its DSV is bound",
-      "url": "https://github.com/xcl-dev/xcl/pull/3089",
-      "author": "imnicho",
-      "base": "main",
-      "head_sha": "e228ed5da75ca7ef661149cee358985a5b263cc6",
-      "updated_at": "2026-12-01T09:29:00Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "With XCL_DEPTH_UAV_TWIN_R24=1, confirm a UAV of an R24G8 depth plane is no longer null and a depth EQUAL test sees compute-written values. With the switch off, confirm the null-view fallback.",
-      "red_flags": [
-        "Diff is truncated, so the pass implementation and the before_dsv_bind path cannot be fully reviewed from this excerpt",
-        "Draws and clears do not reach the R24 twin, so output can diverge from the native depth plane for mixed write patterns",
-        "New SV_Depth pass runs before DSV binds, adding ordering and state-tracking risk (STATE_UNKNOWN fallback path)"
       ],
       "triaged_by": "claude-haiku-5-5"
     },

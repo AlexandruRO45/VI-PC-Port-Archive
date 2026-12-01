@@ -1207,20 +1207,6 @@
       "test_tier": 1,
       "testing_hint": "Launch the launcher from a directory other than the data root with a relative XCL_DATA_ROOT, then confirm boot.json stores an absolute data_dir and the host reaches guest start."
     },
-    "3089:e228ed5da75ca7ef661149cee358985a5b263cc6": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Diff is truncated, so the pass implementation and the before_dsv_bind path cannot be fully reviewed from this excerpt",
-        "Draws and clears do not reach the R24 twin, so output can diverge from the native depth plane for mixed write patterns",
-        "New SV_Depth pass runs before DSV binds, adding ordering and state-tracking risk (STATE_UNKNOWN fallback path)"
-      ],
-      "test_tier": 3,
-      "testing_hint": "With XCL_DEPTH_UAV_TWIN_R24=1, confirm a UAV of an R24G8 depth plane is no longer null and a depth EQUAL test sees compute-written values. With the switch off, confirm the null-view fallback."
-    },
     "3101:01c2a85a834169218466f27acf3477c365f1b0f2": {
       "gpu_targets": [
         "nvidia",
@@ -1831,6 +1817,20 @@
       ],
       "test_tier": 0,
       "testing_hint": "Run the whole xcl test suite repeatedly and confirm `xma2_source_voice_decodes_and_manages_lifetime` and `xma_voice_keeps_the_decoders_ten_channels` pass consistently, with no deadlocks or hangs."
+    },
+    "3566:69700342ee0b67429a4dbdb771cffa5d708bfde6": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "The vram.rs diff is truncated mid-statement at the unmap_range Signal call (`let _ = `), so the final logic cannot be reviewed.",
+        "FAIL_SIGNALS, used by signal_now under cfg(test), is not defined in the shown diff, and no test cases are included.",
+        "Failed-Signal paths now return errors or stop the title (MappingUnmarked, stop_for_unresolved_wait), which changes runtime behavior and need"
+      ],
+      "test_tier": 2,
+      "testing_hint": "Force a tile-mapping Signal failure, then confirm later queue submits proceed once a Signal succeeds and that retired textures stay out of the reserved pool until a mark is queued. Check both NVIDIA and AMD."
     },
     "431:940f7cb7341c80a4bf493163962d1c0c2a0ee506": {
       "gpu_targets": [],
