@@ -442,6 +442,19 @@ namespace Foxhound
 
     static class Settings
     {
+        static Opt AspectOption()
+        {
+            bool wide, superwide;
+            Recommended.Widescreen(out wide, out superwide);
+            List<string> values = new List<string> { "auto", "16:9" };
+            if (wide) values.Add("21:9");
+            if (superwide) values.Add("32:9");
+            string[] names = values.ToArray();
+            names[0] = "Auto (standard 2560 x 1440)";
+            return new Opt("aspect", "Aspect Ratio", false, "auto", values.ToArray(), names,
+                "Series X 1440p profile only. The list includes the ultrawide presets supported by the primary display.");
+        }
+
         public static Opt[] Options(Card card)
         {
             string cardText = card.Gb > 0 ? string.Format("{0}, {1:0.#} GB", card.Name, card.Gb) : "not found";
@@ -450,6 +463,10 @@ namespace Foxhound
                     new string[] { "1080", "1440", "4k" },
                     new string[] { "1080p class: Series S profile (lightest)", "1440p: Series X profile (tested)", "4K: Series X profile" },
                     "The console profile the title is told it runs on, and its output size. Series S: the title's own low-resolution scene (1080p output), the lightest on the card's memory; for cards under 12 GB, with DLSS and Frame Generation as on Series X. 1440p on the Series X profile is the tested choice. 4K is the profile's stock output (scene 1440p unless DLSS sets it)."),
+                AspectOption(),
+                new Opt("hud_position", "HUD Position", false, "centered",
+                    new string[] { "centered", "edges" }, new string[] { "Centered", "Screen edges" },
+                    "On an ultrawide display, keep gameplay HUD groups inside a centered 16:9 area or use the edges of the screen."),
                 new Opt("dlss", "DLSS", false, "balanced",
                     new string[] { "off", "dlaa", "quality", "balanced", "performance" },
                     new string[] { "Off (the title's own upscaling)", "DLAA (scene at full size)", "Quality (scene at 67%)", "Balanced (scene at 58%)", "Performance (scene at 50%)" },
@@ -536,7 +553,7 @@ namespace Foxhound
         // Switches that do not change a shader's translation: left out of the stamp that decides
         // whether the shaders are gone through again.
         public static readonly string[] NotOfShaders = {
-            "VICTORY_DLSS", "VICTORY_DLSS_MODE", "VICTORY_DLSS_PRESET", "VICTORY_FRAMEGEN", "VICTORY_STREAMLINE_DIR", "VICTORY_VRAM_BUDGET_MB",
+            "VICTORY_DLSS_PRESET", "VICTORY_STREAMLINE_DIR", "VICTORY_VRAM_BUDGET_MB", "VICTORY_HUD_POSITION",
             "VICTORY_FRAME_INTERVAL_MS", "VICTORY_RECORD", "VICTORY_LOG", "VICTORY_GAME_DIR", "VICTORY_LEVELS_ON_DEMAND", "VICTORY_RIPE_BLOCKS",
             "VICTORY_AMBIENT", "VICTORY_AMBIENT_AIR", "VICTORY_AMBIENT_SPECULAR", "VICTORY_BVH_BUILDER", "VICTORY_DISPLAY", "VICTORY_LAUNCHER_KEYS", "VICTORY_CONTROLS_FILE",
             "VICTORY_PLACED_ORDER", "VICTORY_FRAMEGEN_FRAMES", "VICTORY_DATA_DIR", "VICTORY_GAMERTAG", "VICTORY_TEARING", "VICTORY_FSR_FRAMEGEN", "VICTORY_LEAVE_OUT", "VICTORY_HELPER_PRIORITY", "VICTORY_FG_RECT", "VICTORY_FG_BARS_CLEAR", "VICTORY_BCPACK_SAMPLES",
@@ -576,7 +593,14 @@ namespace Foxhound
             Dictionary<string, string> env = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             foreach (string kv in Base) { int eq = kv.IndexOf('='); env[kv.Substring(0, eq)] = kv.Substring(eq + 1); }
             string res = s.Get("resolution", "1440");
-            if (res == "1440") env["VICTORY_NATIVE_1440P"] = "1";
+            if (res == "1440")
+            {
+                env["VICTORY_NATIVE_1440P"] = "1";
+                string aspect = s.Get("aspect", "auto");
+                if (Array.IndexOf(AspectOption().Values, aspect) >= 0)
+                    env["VICTORY_ASPECT"] = aspect;
+                env["VICTORY_HUD_POSITION"] = s.Get("hud_position", "centered");
+            }
             string dlss = s.Get("dlss", "balanced");
             if (dlss != "off" && DlssUsable(s, card))
             {
@@ -702,7 +726,7 @@ namespace Foxhound
             public int ICMMethod, ICMIntent, MediaType, DitherType, Reserved1, Reserved2, PanningWidth, PanningHeight;
         }
 
-        [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool EnumDisplaySettingsW(string device, int mode, ref DevMode dm);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)] static extern bool EnumDisplaySettingsW(string device, int mode, ref DevMode dm);
 
         // The primary monitor's mode in real pixels (whatever Windows' scaling is) and its refresh rate; zeros: not known.
         public static void Monitor(out int width, out int height, out int hz)
@@ -715,6 +739,24 @@ namespace Foxhound
                 if (EnumDisplaySettingsW(null, -1, ref dm)) { width = dm.PelsWidth; height = dm.PelsHeight; hz = dm.DisplayFrequency; }
             }
             catch (Exception) { }
+        }
+
+        public static void Widescreen(out bool wide, out bool superwide)
+        {
+            wide = superwide = false;
+            for (int mode = -1; ; mode++)
+            {
+                DevMode dm = new DevMode();
+                dm.Size = (short)Marshal.SizeOf(typeof(DevMode));
+                if (!EnumDisplaySettingsW(null, mode, ref dm))
+                {
+                    if (mode == -1) continue;
+                    break;
+                }
+                long w = dm.PelsWidth, h = dm.PelsHeight;
+                wide |= w >= 3440 && h >= 1440 && Math.Abs(w * 27 - h * 64) * 100 <= h * 64;
+                superwide |= h >= 1080 && w * 9 == h * 32;
+            }
         }
 
         // 20, 30, 40, 50 for a GeForce RTX card of that series; 0: another card.
@@ -1018,6 +1060,11 @@ namespace Foxhound
             }
             bool dlss = Settings.DlssUsable(store, card);
             boxes["dlss"].Enabled = dlss;
+            bool native1440 = store.Get("resolution", "1440") == "1440";
+            boxes["aspect"].Enabled = native1440;
+            Opt aspect = (Opt)boxes["aspect"].Tag;
+            string selectedAspect = aspect.Values[boxes["aspect"].SelectedIndex];
+            boxes["hud_position"].Enabled = native1440 && (selectedAspect == "21:9" || selectedAspect == "32:9");
             // (Lossless Scaling needs no DLSS: the choice stays open on every card.)
             boxes["framegen"].Enabled = true;
             boxes["build"].Enabled = Settings.DiagThere();

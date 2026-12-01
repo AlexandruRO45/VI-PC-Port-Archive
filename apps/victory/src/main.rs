@@ -148,6 +148,9 @@ enum Command {
         /// line; a title that relaunches itself passes some).
         #[arg(last = true)]
         title_args: Vec<String>,
+        /// Series X native SDR aspect (auto, 16:9, 21:9 or 32:9).
+        #[arg(long, value_enum)]
+        aspect: Option<run::Aspect>,
     },
     /// Run a captured frame's GPU work again (diagnostics builds; see
     /// docs/replay.md).
@@ -241,9 +244,23 @@ fn main() -> Result<()> {
             }
             translate::run(paths, validate, pipelines, list, jobs)
         }
-        Command::Shaders { paths, jobs } => translate::precompile(paths, jobs),
+        Command::Shaders { paths, jobs } => {
+            #[cfg(windows)]
+            run::prepare_shader_profile()?;
+            translate::precompile(paths, jobs)
+        }
         #[cfg(windows)]
-        Command::Warm { jobs, limit, again, used, these } => warm::run(jobs, limit, again, used, these),
+        Command::Warm {
+            jobs,
+            limit,
+            again,
+            used,
+            these,
+        } => {
+            #[cfg(windows)]
+            run::prepare_shader_profile()?;
+            warm::run(jobs, limit, again, used, these)
+        }
         Command::Run {
             exe,
             unimplemented,
@@ -251,10 +268,11 @@ fn main() -> Result<()> {
             execute,
             console,
             title_args,
+            aspect,
         } => {
             victory_hle::runtime::set_title_args(title_args);
             load_mods();
-            run::run(&exe, unimplemented, strict, execute, console)
+            run::run(&exe, unimplemented, strict, execute, console, aspect)
         }
         #[cfg(all(windows, feature = "diagnostics"))]
         Command::Replay(options) => replay::run(*options),

@@ -24,6 +24,8 @@ param(
     # 1440: output and scene 2560x1440 (Series X, the image is patched); 1080to1440: scene 1920x1080 upscaled by
     # the title; 4k: the stock Series X output (3840x2160).
     [ValidateSet('1440', '1080to1440', '4k')][string]$Res = '1440',
+    [ValidateSet('auto', '16:9', '21:9', '32:9')][string]$Aspect = 'auto',
+    [ValidateSet('centered', 'edges')][string]$HudPosition = 'centered',
     # DLSS Super Resolution in place of the title's upscaling; needs NVIDIA Streamline (README).
     [ValidateSet('off', 'dlaa', 'quality', 'balanced', 'performance')][string]$Dlss = 'balanced',
     # DLSS Frame Generation (RTX 40 or later, hardware-accelerated GPU scheduling on); needs DLSS.
@@ -34,6 +36,9 @@ param(
     [switch]$NoPrepare,
     [hashtable]$More = @{}
 )
+if (($SeriesS -or $Res -ne '1440') -and ($Aspect -ne 'auto' -or $HudPosition -ne 'centered')) {
+    throw 'Aspect and HUD position require the Series X 1440p profile.'
+}
 $repo = Split-Path $PSScriptRoot -Parent
 $settings = @{
     # Submission and copy machinery
@@ -74,7 +79,11 @@ $settings = @{
     VICTORY_PIPELINE_BOOK = '1'
 }
 if (-not $SeriesS) {
-    if ($Res -eq '1440') { $settings.VICTORY_NATIVE_1440P = '1' }
+    if ($Res -eq '1440') {
+        $settings.VICTORY_NATIVE_1440P = '1'
+        $settings.VICTORY_ASPECT = $Aspect
+        $settings.VICTORY_HUD_POSITION = $HudPosition
+    }
     elseif ($Res -eq '1080to1440') { $settings.VICTORY_RENDER_1080P = '1' }
 }
 if ($Dlss -ne 'off') {

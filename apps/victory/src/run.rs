@@ -4,8 +4,12 @@ use anyhow::{Context, Result};
 
 use crate::{Console, Unimplemented};
 
+#[cfg(any(windows, test))]
+#[path = "heap_budget.rs"]
+mod heap_budget;
 #[path = "native_1440p.rs"]
 mod native_1440p;
+pub(crate) use native_1440p::Aspect;
 
 #[cfg(any(windows, test))]
 const SKIP_CPU_CHECK_ENV: &str = "VICTORY_SKIP_CPU_CHECK";
@@ -102,6 +106,59 @@ fn title_executable(given: &Path) -> Result<std::path::PathBuf> {
     }
 }
 
+#[cfg(any(windows, test))]
+fn wide_shadow_scene((width, height): (u32, u32)) -> Result<bool> {
+    if width <= 4096 {
+        return Ok(false);
+    }
+    anyhow::ensure!(
+        width <= 8192 && (1..=2048).contains(&height),
+        "the {width}x{height} scene exceeds the wide directional-shadow tile layout (8192x2048). Lower the render scale or select a smaller output"
+    );
+    Ok(true)
+}
+
+#[cfg(test)]
+#[test]
+fn wide_shadow_scene_requires_a_render_size_the_tile_layout_can_hold() {
+    assert!(!wide_shadow_scene((4096, 1440)).unwrap());
+    assert!(wide_shadow_scene((5120, 1440)).unwrap());
+    assert!(wide_shadow_scene((8192, 2048)).unwrap());
+    assert!(wide_shadow_scene((8193, 2048)).is_err());
+    assert!(wide_shadow_scene((5120, 2049)).is_err());
+}
+
+#[cfg(windows)]
+pub(crate) fn prepare_shader_profile() -> Result<()> {
+    if std::env::var_os("VICTORY_WIDE_SHADOW_TILES").is_some()
+        || !std::env::var_os("VICTORY_NATIVE_1440P").is_some_and(|v| v == "1")
+    {
+        return Ok(());
+    }
+    let output = Aspect::from_env()?.output()?;
+    let asked = victory_hle::streamline::Asked::from_env().map_err(anyhow::Error::msg)?;
+    let [width, height] =
+        if asked.any() || std::env::var_os("VICTORY_FSR_PATH").is_some_and(|v| v == "1") {
+            asked.mode.render_size([output.0, output.1])
+        } else {
+            [output.0, output.1]
+        };
+    set_wide_shadow_tiles(wide_shadow_scene((width, height))?);
+    Ok(())
+}
+
+#[cfg(windows)]
+fn set_wide_shadow_tiles(wide: bool) {
+    // SAFETY: this is called before the shader workers start.
+    unsafe {
+        if wide {
+            std::env::set_var("VICTORY_WIDE_SHADOW_TILES", "1");
+        } else {
+            std::env::remove_var("VICTORY_WIDE_SHADOW_TILES");
+        }
+    }
+}
+
 #[cfg(windows)]
 pub fn run(
     exe: &Path,
@@ -109,6 +166,7 @@ pub fn run(
     strict: bool,
     execute: bool,
     console: Console,
+    aspect: Option<Aspect>,
 ) -> Result<()> {
     use std::sync::Arc;
     use victory_hle::{HleResolver, HostPolicy};
@@ -154,56 +212,109 @@ pub fn run(
         None => println!("build          unknown ({hash})"),
     }
 
-    // A 1440p output instead of the Series X's 4K one (`native_1440p`): the
-    // patched image goes to a folder of its own, beside the stock one.
-    let render_1080p = std::env::var("VICTORY_RENDER_1080P").as_deref() == Ok("1");
-    let native_1440p = render_1080p || std::env::var("VICTORY_NATIVE_1440P").as_deref() == Ok("1");
-    let images = if native_1440p {
-        anyhow::ensure!(matches!(console, Console::SeriesX), "1440p output needs the Series X profile");
-        if upscaler.is_some() && render_1080p {
-            println!("display        VICTORY_RENDER_1080P is left out: VICTORY_DLSS_MODE sets the scene's size");
-        }
-        let (w, h) = native_1440p::prepare(&mut prepared, render_1080p && upscaler.is_none())
-            .map_err(|e| if victory_game::identify(&hash).is_some() { e } else { e.context(changed_copy(exe)) })?;
-        // SAFETY: nothing else runs yet; the title and the display mode list
-        // read these later.
+    let render_1080p = std::env::var_os("VICTORY_RENDER_1080P").is_some_and(|v| v == "1");
+    let aspect = aspect.map_or_else(Aspect::from_env, Ok)?;
+    let native_1440p = render_1080p
+        || aspect != Aspect::Auto
+        || (matches!(console, Console::SeriesX)
+            && std::env::var_os("VICTORY_NATIVE_SIZE").is_some())
+        || std::env::var_os("VICTORY_NATIVE_1440P").is_some_and(|v| v == "1");
+    let mut native_scene = None;
+    let mut image_profile = if native_1440p {
+        anyhow::ensure!(
+            matches!(console, Console::SeriesX),
+            "native SDR output needs the Series X profile"
+        );
+        let output = aspect.output()?;
+        let (width, height) = output;
+        let (w, h) =
+            native_1440p::prepare(&mut prepared, render_1080p && upscaler.is_none(), output)
+                .map_err(|e| {
+                    if victory_game::identify(&hash).is_some() {
+                        e
+                    } else {
+                        e.context(changed_copy(exe))
+                    }
+                })?;
+        // SAFETY: the title and its workers have yet to start.
         unsafe {
-            std::env::set_var("VICTORY_DISPLAY_MODE", format!("{}x{}", native_1440p::WIDTH, native_1440p::HEIGHT));
+            std::env::set_var("VICTORY_DISPLAY_MODE", format!("{width}x{height}"));
             std::env::set_var("VICTORY_NATIVE_1440P", "1");
         }
-        match upscaler.map(|mode| (mode, native_1440p::prepare_upscaler(&mut prepared, mode))) {
+        let (scene, profile) = match upscaler
+            .map(|mode| (mode, native_1440p::prepare_upscaler(&mut prepared, mode)))
+        {
             Some((mode, Ok(()))) => {
-                let [rw, rh] = mode.render_size([native_1440p::WIDTH, native_1440p::HEIGHT]);
+                let [rw, rh] = mode.render_size([width, height]);
                 println!(
-                    "display        {}x{} SDR, scene {rw}x{rh} through the title's FidelityFX path ({})",
-                    native_1440p::WIDTH,
-                    native_1440p::HEIGHT,
+                    "display        {width}x{height} SDR, scene {rw}x{rh} through the title's FidelityFX path ({})",
                     mode.name()
                 );
-                cfg.cache_subdir(&format!("images/native-1440p-upscaler-{}-sdr", mode.name()))?
+                (
+                    (rw, rh),
+                    format!("native-{width}x{height}-upscaler-{}-sdr", mode.name()),
+                )
             }
             other => {
                 if let Some((_, Err(e))) = other {
                     println!("upscaling      the title's FidelityFX path was not patched in: {e:#}");
                 }
-                println!("display        {}x{} SDR, scene {w}x{h}", native_1440p::WIDTH, native_1440p::HEIGHT);
-                cfg.cache_subdir(if render_1080p { "images/1080p-to-1440p-sdr" } else { "images/native-1440p-sdr" })?
+                println!("display        {width}x{height} SDR, scene {w}x{h}");
+                let prefix = if render_1080p && upscaler.is_none() {
+                    "1080p-to"
+                } else {
+                    "native"
+                };
+                ((w, h), format!("{prefix}-{width}x{height}-sdr"))
             }
-        }
+        };
+        native_scene = Some((output, scene));
+        format!("images/{profile}")
     } else if let Some(mode) = upscaler {
         match native_1440p::prepare_upscaler(&mut prepared, mode) {
             Ok(()) => {
-                println!("display        the title's output, scene at {} of it through its FidelityFX path ({})", mode.scale(), mode.name());
-                cfg.cache_subdir(&format!("images/upscaler-{}", mode.name()))?
+                println!(
+                    "display        the title's output, scene at {} of it through its FidelityFX path ({})",
+                    mode.scale(),
+                    mode.name()
+                );
+                format!("images/upscaler-{}", mode.name())
             }
             Err(e) => {
                 println!("upscaling      the title's FidelityFX path was not patched in: {e:#}");
-                cfg.cache_subdir("images")?
+                "images".to_owned()
             }
         }
     } else {
-        cfg.cache_subdir("images")?
+        "images".to_owned()
     };
+    let wide_shadow_tiles = native_scene.map_or(Ok(false), |(_, scene)| wide_shadow_scene(scene))?;
+    set_wide_shadow_tiles(wide_shadow_tiles);
+    if wide_shadow_tiles {
+        println!("display        wider tile coordinates for directional shadows");
+    }
+    if matches!(console, Console::SeriesX) {
+        let preset =
+            native_scene.and_then(|(output, scene)| heap_budget::ultrawide_preset(output, scene));
+        let budgets = heap_budget::Budgets::requested(preset)?;
+        if execute
+            && budgets.automatic
+            && let Some(available) = heap_budget::available_commit()
+        {
+            budgets.check_available_commit(available)?;
+        }
+        if let Some(bytes) = budgets.rt_bytes {
+            heap_budget::prepare_rt_heap(&mut prepared, bytes)?;
+            println!("memory         render-target heap {} MiB", bytes >> 20);
+            image_profile.push_str(&format!("/rtheap{}", bytes >> 20));
+        }
+        if let Some(units) = budgets.scene_units {
+            heap_budget::prepare_scene_pool(&mut prepared, units)?;
+            println!("memory         scene pool {} MiB", units / 16);
+            image_profile.push_str(&format!("/scenepool{}", units / 16));
+        }
+    }
+    let images = cfg.cache_subdir(&image_profile)?;
     victory_hle::modules::d3d12x::use_shader_cache(cfg.cache_subdir("shaders")?);
     let image = victory_loader::load(&prepared, &images)?;
     // The program is mapped from the copy `load` wrote: the file's bytes
@@ -339,6 +450,18 @@ pub fn run(
             }
             None => println!("frame rate: our clock {ms} ms; the title's own rate (30) left as it is"),
         }
+    }
+    if let Some((output, _)) = native_scene.filter(|(output, _)| *output != native_1440p::DEFAULT) {
+        // SAFETY: the verified retail image is mapped and its title thread has yet to start.
+        unsafe {
+            victory_hle::ultrawide::install(
+                image.base(),
+                output,
+                native_1440p::ui_layout_size(output),
+            )
+        }
+        .map_err(anyhow::Error::msg)
+        .context("installing the ultrawide map and loading viewport adjustments")?;
     }
     if !execute {
         println!("not executing (pass --execute to start the title)");
@@ -819,6 +942,13 @@ mod cpu_check_tests {
 }
 
 #[cfg(not(windows))]
-pub fn run(_: &Path, _: Unimplemented, _: bool, _: bool, _: Console) -> Result<()> {
+pub fn run(
+    _: &Path,
+    _: Unimplemented,
+    _: bool,
+    _: bool,
+    _: Console,
+    _: Option<Aspect>,
+) -> Result<()> {
     anyhow::bail!("running titles requires Windows")
 }

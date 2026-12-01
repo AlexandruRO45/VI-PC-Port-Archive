@@ -28,6 +28,8 @@ No tools, no build, no AI assistant. You need your own copy of the title and abo
    | Setting | Choices |
    |---|---|
    | Resolution | 1080p class (Series S profile: lightest), 1440p (Series X profile, the tested one), 4K (Series X profile) |
+   | Aspect Ratio | 2560?1440 by default. Choose 21:9 or 32:9 when the primary display supports it. |
+   | HUD Position | Centered or Screen edges on the ultrawide profiles. |
    | DLSS | Off, DLAA, Quality, Balanced, Performance (NVIDIA; needs the Streamline folder, see *Set up*) |
    | Frame Generation | Off / On (RTX 40 or later, with DLSS) |
    | Display | Fullscreen (borderless), borderless window, window with a title bar |
@@ -84,6 +86,16 @@ You need about 30 minutes and 10 GB of free disk space.
 
 Without the launcher: `cargo build --release --locked -p victory`, then `scripts\play-foxhound.ps1 -Exe <your
 copy's folder or .exe>` (see *Run*).
+
+For Series X retail 1.0.2.1, the ultrawide profiles keep the pause map at full width and the loading artwork at 16:9.
+World markers keep their projected positions with either HUD setting.
+The launcher applies the aspect and HUD settings on restart. In PowerShell, use
+`.\scripts\play-foxhound.ps1 -Exe <title> -Aspect 32:9 -HudPosition edges`. When launching
+`victory run` directly, use `--aspect 21:9` or `--aspect 32:9`.
+
+The three ultrawide presets automatically enlarge the scene budgets above 2560?1440 rendered pixels and check
+available Windows commit before starting. DLSS modes that stay below that threshold keep the stock budgets.
+Wide scenes over 4096 pixels use a separate directional-shadow shader variant.
 
 ## Where it stands
 
@@ -492,6 +504,10 @@ Every `VICTORY_...` switch is described in a comment where the code reads it. Th
 | `VICTORY_DLSS`, `VICTORY_DLSS_MODE` | `quality` | DLSS Super Resolution through the title's FidelityFX dispatch |
 | `VICTORY_FRAMEGEN` | off (`-FrameGen`) | DLSS Frame Generation, with the picture before the HUD tagged |
 | `VICTORY_NATIVE_1440P` | on | Series X renders and outputs 2560x1440 (image patched) |
+| VICTORY_ASPECT | auto | Series X native SDR aspect. Use 21:9 for 3440?1440 or 32:9 for 5120?1440 or 3840?1080. |
+| VICTORY_NATIVE_SIZE | unset | Exact wide native SDR size, overriding the aspect selector. |
+| VICTORY_HUD_POSITION | centered | Use edges to keep the gameplay HUD at the edges of an ultrawide display. |
+| VICTORY_RT_HEAP_MB, VICTORY_SCENE_POOL_MB | automatic | Override the retail Series X scene budgets independently. Use 0 to keep a stock budget. |
 | `VICTORY_SOFT_VIEWS` | `copies` | the title's tiled-heap page mappings kept without Windows views: no freezes at scene cuts |
 | `VICTORY_WC_NO_BACK`, `_MIN_KB` | `1`, `1024` | shader writes into big write-combined copies are not copied back |
 | `VICTORY_AMBIENT`, `VICTORY_AMBIENT_SPECULAR` | `0.8`, `1` | estimates of indirect light and of reflections (no ray tracing) |
