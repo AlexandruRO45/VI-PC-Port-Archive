@@ -1,6 +1,10 @@
 {
- "closed": {},
- "closed_etag": "\"faf3098c834d4df92ad9d4a78f29c9780679dc5360e9beeae52edecadfd1b2f3\"",
+ "closed": {
+  "3493": "2026-12-01T22:07:04Z",
+  "3600": "2026-12-01T22:06:59Z",
+  "3608": "2026-12-01T22:07:11Z"
+ },
+ "closed_etag": "\"565539a8df635fcd58b813f975748fd84f6ce096806b2b4a57e88fbb2f6a5c6d\"",
  "posts": {
   "1013/amd-prs": {
    "hash": "5993246db95410f2",
@@ -1352,12 +1356,6 @@
    "missing_runs": 0,
    "posted_at": "2026-12-01T11:01:15Z"
   },
-  "3493/ready-to-merge": {
-   "hash": "89f3d187ce7bfc8c",
-   "id": "1577430201296486502",
-   "missing_runs": 0,
-   "posted_at": "2026-12-01T21:04:27Z"
-  },
   "350/amd-prs": {
    "hash": "b42b974354422d3e",
    "id": "1577066275933261895",
@@ -1508,21 +1506,9 @@
    "missing_runs": 0,
    "posted_at": "2026-12-01T22:03:01Z"
   },
-  "3600/ready-to-merge": {
-   "hash": "8d91d91c351183fc",
-   "id": "1577431078048759810",
-   "missing_runs": 0,
-   "posted_at": "2026-12-01T21:07:56Z"
-  },
   "3607/ready-to-merge": {
    "hash": "1dd195e3c268934d",
    "id": "1577430202701713513",
-   "missing_runs": 0,
-   "posted_at": "2026-12-01T21:04:27Z"
-  },
-  "3608/ready-to-merge": {
-   "hash": "183bfef5ac52bd6b",
-   "id": "1577430203779522685",
    "missing_runs": 0,
    "posted_at": "2026-12-01T21:04:27Z"
   },
