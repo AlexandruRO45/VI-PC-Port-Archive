@@ -150,8 +150,11 @@ python -I scripts/red_green.py <pull request number>
   target dir takes several GB; delete the folder (and run `git worktree prune`) when done.
 - It prints the tests that go from red to green, those that pass on red and fail on green, those that fail on both
   (failing on `main` too), and those found on one side only. The verdict is one of: `red then green` (exit 0),
-  `no red`, `red does not build`, `green fails`, `red not constructible`, `green not constructible`, `no tests ran`
-  (exit 1). `--json` prints all of it.
+  `no red`, `red does not build`, `green fails`, `red not constructible`, `green not constructible`, `no tests ran`,
+  `compiler crashed` (exit 1). `--json` prints all of it.
+- A crashed compiler is not a build error: rustc or a build script ending with a Windows crash status (such as
+  0xC0000005, an access violation), an internal compiler error, or a failed allocation. That side builds again once,
+  and the report says so; a second crash gives `compiler crashed`. Run it again later, or on another machine.
 - `red does not build` is the case the fork-CI steps above call "does not build without the pull request's new
   file": the test needs the new code, which does not show that it catches the bug.
 - `--crate <name>` adds a crate, `--no-cargo` or `--no-python` leaves one kind out, `--base <ref>` tests on another
