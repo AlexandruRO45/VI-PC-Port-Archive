@@ -196,6 +196,13 @@ fn volume_space(root: &str) -> Option<(u64, u64)> {
     ok.then_some((total, free))
 }
 
+/// The PC's memory in bytes: physical memory in all and free, what all programs may commit
+/// (physical memory and page file) and what of that is left.
+pub(crate) fn system_memory() -> Option<[u64; 4]> {
+    let m = memory_status()?;
+    Some([m.ullTotalPhys, m.ullAvailPhys, m.ullTotalPageFile, m.ullAvailPageFile])
+}
+
 // The texture sweep may run for seconds inside a single submitted frame.
 static NEXT_COMMIT_SAMPLE: AtomicU64 = AtomicU64::new(0);
 static AVAILABLE_COMMIT: AtomicU64 = AtomicU64::new(u64::MAX);

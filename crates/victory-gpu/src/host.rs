@@ -11673,6 +11673,36 @@ impl Meter {
                     crate::pipeline::made(),
                     mb(used.saturating_sub(ours))
                 );
+                // The PC's memory beside it: PCs of 32 GB sat at their limit (#222, #159, #111)
+                // and no release line said what of the process's memory is the layer's.
+                // What is left over is the title's own memory, the driver's and the
+                // runtime's.
+                if let Some([physical, free, limit, left]) = crate::residency::system_memory() {
+                    let (in_memory, committed) = panel::process_memory();
+                    let alive = ALIVE.each_ref().map(|n| n.load(Ordering::Relaxed));
+                    let mirrors = crate::shadow::live_span_bytes();
+                    let staging = crate::texture::live_staging_bytes();
+                    let in_pc = crate::resource::IN_PC_MADE[1].load(Ordering::Relaxed);
+                    tracing::info!(
+                        "the PC's memory: this process has {} MB committed, {} MB of it in physical memory; \
+                         the PC has {} MB of {} MB physical memory free and {} MB of {} MB left to commit; \
+                         of the layer's: copies of title buffers and windows {} MB, texture staging {} MB, \
+                         the lists' scratch chunks {} MB ({} MB of them kept spare), their other upload \
+                         buffers {} MB, textures made in the PC's memory since the start {} MB",
+                        mb(committed),
+                        mb(in_memory),
+                        mb(free),
+                        mb(physical),
+                        mb(left),
+                        mb(limit),
+                        mb(mirrors),
+                        mb(staging),
+                        mb(alive[2]),
+                        mb(alive[4]),
+                        mb(alive[7]),
+                        mb(in_pc)
+                    );
+                }
             }
         }
         if self.caption.is_none() {
