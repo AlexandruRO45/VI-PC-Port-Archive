@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T05:05:36Z",
+  "generated_at": "2026-12-01T05:11:44Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 535,
@@ -603,7 +603,7 @@
       "author": "Longno242",
       "base": "main",
       "head_sha": "b0a128c7503de9c7f2283e6e315a9ead9045f7a1",
-      "updated_at": "2026-11-30T23:02:31Z",
+      "updated_at": "2026-12-01T05:08:43Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -631,7 +631,7 @@
       "author": "Longno242",
       "base": "main",
       "head_sha": "54ae876d011117193aaf4046a50315439df78ea5",
-      "updated_at": "2026-11-30T19:00:20Z",
+      "updated_at": "2026-12-01T05:08:11Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -1212,7 +1212,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "2e09e72ff5b8f91736fdfaa46a5b1242e6edecbe",
-      "updated_at": "2026-12-01T04:51:44Z",
+      "updated_at": "2026-12-01T05:08:55Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -1310,7 +1310,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "3ba7da0f6d5991b6193e4c4203a10e6ba9b2e8e9",
-      "updated_at": "2026-11-29T12:35:54Z",
+      "updated_at": "2026-12-01T05:05:08Z",
       "goal": false,
       "gpu_targets": [
         "nvidia"
@@ -1333,6 +1333,39 @@
         "Wave32 VS/PS now get spill shadows even without split mode, changing emitted shaders for a previously untouched path",
         "xcl_hw32 emission gating changed for wave64 shaders; confirm no remaining references when only shadow reads exist",
         "Real-GPU partial-wave test is described but the diff cannot confirm its results or hardware coverage"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3371,
+      "title": "D3D12.X: sanitize PATCH without HS and console topology types in graphics PSO fallbacks",
+      "url": "https://github.com/xcl-dev/xcl/pull/3371",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "8a21a4be2f31f37bc37401f8e3cb17ec7fa438d6",
+      "updated_at": "2026-12-01T05:10:11Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Foniass"
+      ],
+      "disagrees": false,
+      "testing_hint": "Verify PATCH topology is kept only when a hull shader is present and rewritten to TRIANGLE otherwise, and that RECT_LIST (19) and UNDEFINED (0) map to TRIANGLE across standin_graphics, graphics_pso fallback, and rewrite ",
+      "red_flags": [
+        "has_hs in fallback path relies on HS pointer/length; verify stripped HS/DS state is consistent with the stream used for topology decision",
+        "WARP test depends on adapter availability and may skip silently in CI",
+        "Diff is truncated; full WARP test body and skip_test behavior not visible for review"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -1711,7 +1744,7 @@
       "author": "b3IKK",
       "base": "main",
       "head_sha": "859e6ae0aaa7ceec963f8c0f7d50978558c52ce4",
-      "updated_at": "2026-11-30T23:28:37Z",
+      "updated_at": "2026-12-01T05:05:32Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -2523,37 +2556,6 @@
       "red_flags": [
         "Test diff is truncated, so the WARP child-process assertions could not be fully reviewed",
         "WARP tests return early via skip_test when no adapter exists, which can hide coverage gaps on CI machines"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3371,
-      "title": "D3D12.X: sanitize PATCH without HS and console topology types in graphics PSO fallbacks",
-      "url": "https://github.com/xcl-dev/xcl/pull/3371",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "8a21a4be2f31f37bc37401f8e3cb17ec7fa438d6",
-      "updated_at": "2026-11-29T15:31:01Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify PATCH topology is kept only when a hull shader is present and rewritten to TRIANGLE otherwise, and that RECT_LIST (19) and UNDEFINED (0) map to TRIANGLE across standin_graphics, graphics_pso fallback, and rewrite ",
-      "red_flags": [
-        "has_hs in fallback path relies on HS pointer/length; verify stripped HS/DS state is consistent with the stream used for topology decision",
-        "WARP test depends on adapter availability and may skip silently in CI",
-        "Diff is truncated; full WARP test body and skip_test behavior not visible for review"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5607,7 +5609,7 @@
       "author": "emirduran707",
       "base": "main",
       "head_sha": "8200da864e6576b8a63d6b33effc2ec441666ff7",
-      "updated_at": "2026-11-30T08:42:37Z",
+      "updated_at": "2026-12-01T05:09:14Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -5635,7 +5637,7 @@
       "author": "Longno242",
       "base": "main",
       "head_sha": "c3aa9bdf81c584411922271b58a6db7e8786de37",
-      "updated_at": "2026-11-29T20:44:05Z",
+      "updated_at": "2026-12-01T05:07:07Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -5663,7 +5665,7 @@
       "author": "Longno242",
       "base": "main",
       "head_sha": "c97bd9f98c2f136301658f5532709b5e313339f2",
-      "updated_at": "2026-11-29T20:44:03Z",
+      "updated_at": "2026-12-01T05:05:48Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -5691,7 +5693,7 @@
       "author": "Longno242",
       "base": "main",
       "head_sha": "8b57a0daf1f78cd20c7478db53c65336191de540",
-      "updated_at": "2026-11-29T20:44:02Z",
+      "updated_at": "2026-12-01T05:05:16Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
