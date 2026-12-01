@@ -54,3 +54,99 @@ submodule_of() {
   name=${name#*.}
   git -C "$1" submodule -q foreach --recursive 'echo "$displaypath"' | awk -F/ -v name="${name%.patch}" '$NF == name && !found { print; found = 1 }'
 }
+
+_mem_bytes() {
+  local v=$1 n mult=1
+  case "$v" in
+    infinity|max) printf 'max'; return ;;
+    *[Kk]|*[Kk][Bb]|*[Kk][Ii][Bb]) n=${v%%[Kk]*}; mult=1024 ;;
+    *[Mm]|*[Mm][Bb]|*[Mm][Ii][Bb]) n=${v%%[Mm]*}; mult=$((1024*1024)) ;;
+    *[Gg]|*[Gg][Bb]|*[Gg][Ii][Bb]) n=${v%%[Gg]*}; mult=$((1024*1024*1024)) ;;
+    *[Tt]|*[Tt][Bb]|*[Tt][Ii][Bb]) n=${v%%[Tt]*}; mult=$((1024*1024*1024*1024)) ;;
+    *) printf '%s' "$v"; return ;;
+  esac
+  if [[ "$n" =~ ^[0-9]+$ ]]; then
+    printf '%d' $(( n * mult ))
+  else
+    printf '%s' "$v"
+  fi
+}
+
+run_scoped() {
+  local unit="" mem_high="" mem_max="" swap_max=""
+  while (( $# )); do
+    case "$1" in
+      --unit) unit=$2; shift 2 ;;
+      --mem-high) mem_high=$2; shift 2 ;;
+      --mem-max) mem_max=$2; shift 2 ;;
+      --swap-max) swap_max=$2; shift 2 ;;
+      --) shift; break ;;
+      *) break ;;
+    esac
+  done
+
+  if [ -d /run/systemd/system ] && command -v systemd-run >/dev/null 2>&1 &&
+     systemd-run --user --scope --collect -q -- true 2>/dev/null; then
+    local sd=(systemd-run --user --scope --collect -q)
+    if [ -n "$unit" ]; then sd+=(--unit "$unit"); fi
+    if [ -n "$mem_high" ]; then sd+=(-p "MemoryHigh=$mem_high"); fi
+    if [ -n "$mem_max" ]; then sd+=(-p "MemoryMax=$mem_max"); fi
+    if [ -n "$swap_max" ]; then sd+=(-p "MemorySwapMax=$swap_max"); fi
+    exec "${sd[@]}" -- "$@"
+  fi
+
+  local cg_parent=${VICTORY_CGROUP_DIR:-}
+  if [ -z "$cg_parent" ] && [ -r /proc/self/cgroup ]; then
+    local rel
+    rel=$(awk -F: '$1 == "0" { print $3; exit }' /proc/self/cgroup)
+    if [ -n "$rel" ] && [ "$rel" != "/" ]; then
+      local cand="/sys/fs/cgroup${rel%/*}"
+      if [ -d "$cand" ] && [ -w "$cand" ] && [ -w "$cand/cgroup.procs" ] &&
+         grep -qw memory "$cand/cgroup.subtree_control" 2>/dev/null; then
+        cg_parent=$cand
+      fi
+    fi
+  fi
+
+  if [ -n "$cg_parent" ] && [ -d "$cg_parent" ] && [ -w "$cg_parent" ] &&
+     grep -qw memory "$cg_parent/cgroup.subtree_control" 2>/dev/null; then
+    local cg_dir="$cg_parent/${unit:-victory-$$}"
+    if mkdir "$cg_dir" 2>/dev/null; then
+      if [ -w "$cg_dir/cgroup.procs" ] &&
+         ( echo "$BASHPID" > "$cg_dir/cgroup.procs" ) 2>/dev/null; then
+        if [ -n "$mem_high" ] && [ -w "$cg_dir/memory.high" ]; then
+          _mem_bytes "$mem_high" > "$cg_dir/memory.high" 2>/dev/null || true
+        fi
+        if [ -n "$mem_max" ] && [ -w "$cg_dir/memory.max" ]; then
+          _mem_bytes "$mem_max" > "$cg_dir/memory.max" 2>/dev/null || true
+        fi
+        if [ -n "$swap_max" ] && [ -w "$cg_dir/memory.swap.max" ]; then
+          _mem_bytes "$swap_max" > "$cg_dir/memory.swap.max" 2>/dev/null || true
+        fi
+        local rc=0 child
+        (
+          echo "$BASHPID" > "$cg_dir/cgroup.procs"
+          exec "$@"
+        ) <&0 &
+        child=$!
+        trap 'kill -TERM "$child" 2>/dev/null || true' TERM
+        trap 'kill -INT "$child" 2>/dev/null || true' INT
+        while :; do
+          if wait "$child"; then
+            rc=0
+            break
+          else
+            rc=$?
+          fi
+          kill -0 "$child" 2>/dev/null || break
+        done
+        rmdir "$cg_dir" 2>/dev/null || true
+        exit "$rc"
+      fi
+      rmdir "$cg_dir" 2>/dev/null || true
+    fi
+  fi
+
+  echo "note: systemd-run unavailable; running without cgroup memory cap" >&2
+  exec "$@"
+}
