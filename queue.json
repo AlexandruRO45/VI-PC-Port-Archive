@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T10:10:55Z",
+  "generated_at": "2026-12-01T10:12:46Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 526,
     "needing_tests": 163,
     "ready_to_merge": 37,
-    "llm_cached": 163,
+    "llm_cached": 162,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -608,7 +608,7 @@
       "author": "KOLESNiii",
       "base": "main",
       "head_sha": "5f3fdbe49bf008823ad2c648c480705e1d63f69a",
-      "updated_at": "2026-12-01T09:46:29Z",
+      "updated_at": "2026-12-01T10:09:58Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -1207,38 +1207,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 3540,
-      "title": "D3D12.X: GPU profilers time only direct lists unless asked for compute",
-      "url": "https://github.com/xcl-dev/xcl/pull/3540",
-      "author": "KOLESNiii",
-      "base": "main",
-      "head_sha": "3ef4593deff1d8484c763040b75416143d70cb59",
-      "updated_at": "2026-12-01T08:24:10Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:docs-ci"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "Foniass"
-      ],
-      "disagrees": false,
-      "testing_hint": "Confirm direct-list GPU profiling still emits timings by default, and that compute lists are untimed unless XCL_GPU_PROFILE_COMPUTE=1 is set. Run the timed_list unit test and a 60s smoke run on NVIDIA.",
-      "red_flags": [
-        "Default behavior change: compute-list timings disappear from XCL_GPU_PROFILE and XCL_GPU_TIMES output unless the new env var is set.",
-        "The fix is justified by a single NVIDIA driver version and GPU; no reproduction or regression check is included for other vendors or driver "
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 3517,
       "title": "Memory: the 16-window layout keeps 4 runtime sparse windows",
       "url": "https://github.com/xcl-dev/xcl/pull/3517",
@@ -1614,7 +1582,7 @@
       "author": "Pipodi",
       "base": "main",
       "head_sha": "12a5bb2df9dab3c4ba45201fcfa0dd1ecf22d63e",
-      "updated_at": "2026-12-01T10:09:25Z",
+      "updated_at": "2026-12-01T10:09:36Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -3441,6 +3409,34 @@
         "Absolute-path regex does not cover drive-relative (C:foo) or extended (\\\\?\\) paths, which may be resolved incorrectly.",
         "Test finally block calls Resolve-Path on $fixture, which throws if setup failed before the directory was created.",
         "Stand-in launcher checks %~2 for the game path; this must match the argument order smoke.ps1 actually passes."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2681,
+      "title": "Ignore commented GDK table rows",
+      "url": "https://github.com/xcl-dev/xcl/pull/2681",
+      "author": "luckyteagirl",
+      "base": "main",
+      "head_sha": "499738640791d2c65e6822fe04d100271f8547b0",
+      "updated_at": "2026-12-01T08:42:08Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:docs-ci",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run scripts/test_gdk_table_comments.py and confirm commented and block-commented API rows are excluded while active rows and the quoted-slash row remain in the generated table.",
+      "red_flags": [
+        "Comment stripping uses a single regex; an unterminated quote in active code could change how later comment markers are matched, and the test",
+        "The Source URL is read from the raw input before stripping, so a commented-out Source line would still be picked up; worth confirming this i"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
