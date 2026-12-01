@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T10:27:31Z",
+  "generated_at": "2026-12-01T10:31:54Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 526,
-    "needing_tests": 158,
+    "needing_tests": 157,
     "ready_to_merge": 41,
-    "llm_cached": 158,
+    "llm_cached": 157,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -394,39 +394,6 @@
         "uma_bytes signature changed from borrowed slice to Vec<u8>; callers outside this diff may not compile or may gain a per-call copy",
         "Every texture read now allocates and copies via ReadProcessMemory, which may add significant overhead on hot paths",
         "Test relies on a fixed sparse offset (base + 1<<32) assumed to be unmapped, which may depend on reservation layout"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3514,
-      "title": "D3D12.X: reuse the command objects and readback buffers of texture downloads",
-      "url": "https://github.com/xcl-dev/xcl/pull/3514",
-      "author": "BBareth",
-      "base": "main",
-      "head_sha": "58815f7c3f3c0e17df5cb70f80b33c9ac9a6a319",
-      "updated_at": "2026-12-01T10:24:34Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 1,
-      "checked_by": [
-        "AAsobu"
-      ],
-      "disagrees": true,
-      "testing_hint": "Verify repeated texture downloads return correct data across pooled fences and readback buffers, and that the E_OUTOFMEMORY reclaim-and-retry path works. Check for leaks at device teardown.",
-      "red_flags": [
-        "Diff is truncated; the is_complete helper and the rest of prepare_texture_download are not visible, so the full change cannot be verified.",
-        "Idle pool entries hold device references up to 1 GiB of readback buffers and 1024 command sets, which may delay device release.",
-        "A stale comment about rejected entries sits above a doc comment on drain_buffers, and the wording does not match the code."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -2382,7 +2349,7 @@
       "author": "BBareth",
       "base": "main",
       "head_sha": "443ad6381509f78a63bffadf049c151e39c8cedd",
-      "updated_at": "2026-12-01T10:12:42Z",
+      "updated_at": "2026-12-01T10:26:47Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -2661,7 +2628,7 @@
       "author": "rafaelfalcao11",
       "base": "main",
       "head_sha": "c55e582919bfeda195dcf3137771da39b01c9051",
-      "updated_at": "2026-12-01T09:55:19Z",
+      "updated_at": "2026-12-01T10:26:37Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,

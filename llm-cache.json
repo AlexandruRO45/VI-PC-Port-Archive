@@ -1698,20 +1698,6 @@
       "test_tier": 3,
       "testing_hint": "Run the new gradient comparison tests on the GPU runner and confirm each draw selects the expected mip, including infinite and NaN gradient cases. Confirm draw_on_multi and the shared-queue path still pass."
     },
-    "3514:58815f7c3f3c0e17df5cb70f80b33c9ac9a6a319": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Diff is truncated; the is_complete helper and the rest of prepare_texture_download are not visible, so the full change cannot be verified.",
-        "Idle pool entries hold device references up to 1 GiB of readback buffers and 1024 command sets, which may delay device release.",
-        "A stale comment about rejected entries sits above a doc comment on drain_buffers, and the wording does not match the code."
-      ],
-      "test_tier": 2,
-      "testing_hint": "Verify repeated texture downloads return correct data across pooled fences and readback buffers, and that the E_OUTOFMEMORY reclaim-and-retry path works. Check for leaks at device teardown."
-    },
     "3517:0b4283d147b7bd5f93a9cc3d83433cdcdef9762f": {
       "gpu_targets": [
         "nvidia",
