@@ -1154,6 +1154,17 @@
       "test_tier": 3,
       "testing_hint": "With XCL_RT_LEAVE_OUT set to a 6+ byte fragment, confirm matching compute programs get the dummy and dispatches are skipped. Short fragments should be ignored, and the root-node warning should fire once."
     },
+    "3027:dd6ea9199a0568ea9e5be9afeb7495e272183fda": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated mid-function in fault_dump::log(); the reentrancy lock and the report-writing path cannot be reviewed from this text",
+        "Per-register dumps read arbitrary process memory from inside an exception filter; a crash inside the filter is possible and needs a recursio",
+        "Tests are described only through the pure reader-closure functions; no test for the ReadProcessMemory path or the fault-in-filter case is sh"
+      ],
+      "test_tier": 1,
+      "testing_hint": "With XCL_FAULT_DUMP=1, force an unhandled access violation and confirm the per-register 32-byte word dumps appear after the page lines, capped at 2 faults. Confirm nothing is logged when the variable is unset."
+    },
     "3032:1bebee092551be87a0df87d9d79e000e5934d82a": {
       "gpu_targets": [
         "nvidia",

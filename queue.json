@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T12:13:48Z",
+  "generated_at": "2026-12-01T12:17:16Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 534,
-    "needing_tests": 157,
+    "needing_tests": 158,
     "ready_to_merge": 45,
-    "llm_cached": 157,
-    "llm_calls_this_run": 0
+    "llm_cached": 158,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -1750,7 +1750,7 @@
       "author": "Pipodi",
       "base": "main",
       "head_sha": "1bebee092551be87a0df87d9d79e000e5934d82a",
-      "updated_at": "2026-12-01T12:12:16Z",
+      "updated_at": "2026-12-01T12:12:27Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -1774,6 +1774,37 @@
         "forget_resource takes the RES lock and scans the whole map on every resource release, even when diagnostics are off",
         "Rebase conflict in res_release: call ordering relative to park_recyclable and late_release::hold must be confirmed on the rebased main",
         "Test uses synthetic addresses only; no coverage of concurrent release and lookup or address reuse after release"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3027,
+      "title": "xcl run: dump the memory around an unhandled exception's pointers (XCL_FAULT_DUMP)",
+      "url": "https://github.com/xcl-dev/xcl/pull/3027",
+      "author": "tiagonleal",
+      "base": "main",
+      "head_sha": "dd6ea9199a0568ea9e5be9afeb7495e272183fda",
+      "updated_at": "2026-12-01T12:15:39Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:docs-ci",
+        "area:hle"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Foniass"
+      ],
+      "disagrees": false,
+      "testing_hint": "With XCL_FAULT_DUMP=1, force an unhandled access violation and confirm the per-register 32-byte word dumps appear after the page lines, capped at 2 faults. Confirm nothing is logged when the variable is unset.",
+      "red_flags": [
+        "Diff is truncated mid-function in fault_dump::log(); the reentrancy lock and the report-writing path cannot be reviewed from this text",
+        "Per-register dumps read arbitrary process memory from inside an exception filter; a crash inside the filter is possible and needs a recursio",
+        "Tests are described only through the pure reader-closure functions; no test for the ReadProcessMemory path or the fault-in-filter case is sh"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
