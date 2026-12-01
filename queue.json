@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T16:30:48Z",
+  "generated_at": "2026-12-01T16:35:57Z",
   "counts": {
     "total_open_scanned": 936,
     "gate_passing_candidates": 499,
     "needing_tests": 169,
     "ready_to_merge": 42,
     "llm_cached": 169,
-    "llm_calls_this_run": 1
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -1927,6 +1927,39 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3016,
+      "title": "Tests: list_x GPU fixtures use the XCL_ADAPTER adapter",
+      "url": "https://github.com/xcl-dev/xcl/pull/3016",
+      "author": "KDenKC",
+      "base": "main",
+      "head_sha": "4a9158b8914b0f3e7cc0845c276b7f4c20b41a7d",
+      "updated_at": "2026-12-01T16:34:19Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 0,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "fromthemoonx"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the list_x tests with XCL_ADAPTER set to each present adapter and confirm the printed 'list_x fixture adapter' line matches it. Confirm a named but absent adapter skips rather than fails.",
+      "red_flags": [
+        "The diff is truncated, so not every changed fixture call site could be verified.",
+        "A named adapter that is absent produces a skip, which could hide missing GPU coverage in CI.",
+        "The PR relies on the test-only label to skip the smoke pair even though list_x.rs is counted as a runtime file."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 2987,
       "title": "D3D12.X: sparse tiles outside the GPU heaps can live in system memory",
       "url": "https://github.com/xcl-dev/xcl/pull/2987",
@@ -3297,37 +3330,6 @@
         "Diff and summary are truncated mid-sentence (the last log line and the HRESULT note are cut off), so the final log_device_removed body canno",
         "Summary says 'wording only, no behaviour change', but VA 0 lines are now suppressed for state 7 and split by device state, which changes log",
         "Tests assert exact log strings, so any future wording change will break them"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3016,
-      "title": "Tests: list_x GPU fixtures use the XCL_ADAPTER adapter",
-      "url": "https://github.com/xcl-dev/xcl/pull/3016",
-      "author": "KDenKC",
-      "base": "main",
-      "head_sha": "4a9158b8914b0f3e7cc0845c276b7f4c20b41a7d",
-      "updated_at": "2026-12-01T16:28:05Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 0,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the list_x tests with XCL_ADAPTER set to each present adapter and confirm the printed 'list_x fixture adapter' line matches it. Confirm a named but absent adapter skips rather than fails.",
-      "red_flags": [
-        "The diff is truncated, so not every changed fixture call site could be verified.",
-        "A named adapter that is absent produces a skip, which could hide missing GPU coverage in CI.",
-        "The PR relies on the test-only label to skip the smoke pair even though list_x.rs is counted as a runtime file."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
