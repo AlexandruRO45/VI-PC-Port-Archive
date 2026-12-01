@@ -24,6 +24,9 @@ use windows::Win32::Graphics::Direct3D12::ID3D12Resource;
 use crate::host::{HostList, host};
 use crate::watch::PAGE;
 
+mod unwatched;
+pub(crate) use unwatched::{enabled as unwatched_diff_enabled, line as unwatched_diff_line};
+
 struct Copied {
     pages: Vec<u64>,
     /// Two ranges of title memory taken whole, the last one and the longest,
@@ -53,6 +56,8 @@ pub(crate) struct Shadow {
     copied: Mutex<Copied>,
     /// Whether the memory is write-watched: unknown, yes, no.
     watched: AtomicU8,
+    /// Whether a full, immutable upload has established the GPU copy.
+    unwatched_baseline: unwatched::Baseline,
     /// Ranges shaders of a submission not yet copied back may be writing:
     /// title memory there is older than the copy.
     pending: Mutex<Vec<(usize, usize)>>,
@@ -3794,6 +3799,7 @@ impl Shadow {
             len,
             copied: Mutex::new(Copied { pages: vec![0; pages as usize], ranged: [(0, 0, 0); 2] }),
             watched: AtomicU8::new(0),
+            unwatched_baseline: Default::default(),
             pending: Mutex::default(),
             has_pending: std::sync::atomic::AtomicBool::new(false),
             flights: Mutex::default(),
@@ -3891,6 +3897,9 @@ impl Shadow {
     pub(crate) fn writing(&self, address: usize, len: usize) {
         if self.place.is_some() {
             return;
+        }
+        if unwatched::candidate_size(self.len) && unwatched::enabled() {
+            self.unwatched_baseline.exclude();
         }
         let range = (address, address + len);
         let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
@@ -4732,6 +4741,9 @@ impl Shadow {
             }
             self.watched.store(NOT_WATCHED, Ordering::Relaxed);
         }
+        if let Some(copied) = self.refresh_unwatched_diff(from, to) {
+            return copied;
+        }
         #[cfg(feature = "diagnostics")]
         crate::copystat::add(crate::copystat::C::WholeBytes, (to - from) as u64);
         #[cfg(feature = "diagnostics")]
@@ -5136,6 +5148,9 @@ impl Shadow {
         let (from, to) = self.inside(address, bytes.len());
         if from >= to || self.place.is_some() {
             return;
+        }
+        if unwatched::candidate_size(self.len) && unwatched::enabled() {
+            self.unwatched_baseline.exclude();
         }
         let bytes = &bytes[self.start as usize + from - address..][..to - from];
         let _merging = self.merging.write().unwrap_or_else(|e| e.into_inner());
