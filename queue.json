@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T08:12:44Z",
+  "generated_at": "2026-12-01T08:15:56Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 529,
-    "needing_tests": 165,
-    "ready_to_merge": 36,
+    "needing_tests": 166,
+    "ready_to_merge": 35,
     "llm_cached": 165,
-    "llm_calls_this_run": 1
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -301,6 +301,36 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 1752,
+      "title": "D3D12.X: a new kind of translation error is logged after the first 40",
+      "url": "https://github.com/xcl-dev/xcl/pull/1752",
+      "author": "tippythetaidum",
+      "base": "main",
+      "head_sha": "cf84f9b37db1a0cd4aa0c4e9a7a4b46fd27d5373",
+      "updated_at": "2026-12-01T06:39:48Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the translation_error_tests unit tests. In a D3D12.X run, confirm that a new error kind after 40 same-kind refusals appears in the log and in report.json, and that the list stops at 120.",
+      "red_flags": [
+        "Numbers and 16-hex-digit words are both stripped from the kind, so distinct failures that differ only by a size or count may be merged.",
+        "Test strings include a non-ASCII en dash, and some test lines are long, which may trip rustfmt."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 1692,
       "title": "Recompiler: compact dispatch can switch in two levels (XCL_COMPACT_NEST)",
       "url": "https://github.com/xcl-dev/xcl/pull/1692",
@@ -538,7 +568,7 @@
       "author": "ChalanaGimhanaX",
       "base": "main",
       "head_sha": "ba93ea4418e3b8440fc563ad3b270e4f328cd166",
-      "updated_at": "2026-12-01T06:14:32Z",
+      "updated_at": "2026-12-01T08:13:29Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -969,6 +999,39 @@
       "testing_hint": "Run the whole xcl test suite repeatedly and confirm `xma2_source_voice_decodes_and_manages_lifetime` and `xma_voice_keeps_the_decoders_ten_channels` pass consistently, with no deadlocks or hangs.",
       "red_flags": [
         "The lock covers only the two named tests. Any other test that submits XMA buffers or moves the shared counters could still race with the cou"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3549,
+      "title": "D3D12.X: leave uncommitted pages out when publishing a texture download",
+      "url": "https://github.com/xcl-dev/xcl/pull/3549",
+      "author": "BBareth",
+      "base": "main",
+      "head_sha": "069739d3b730cbc493329432c2dea3b76038cf2c",
+      "updated_at": "2026-12-01T08:14:28Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Foniass"
+      ],
+      "disagrees": false,
+      "testing_hint": "Verify a download into reserved or free pages now publishes its fence instead of retrying. Verify mapped-texture downloads write to each page's home, and that read-only or guarded committed pages still fail and retry.",
+      "red_flags": [
+        "Reserved and free pages are now silently skipped, so GPU output for those pages is dropped rather than retried; confirm this is intended.",
+        "The mapped-page path recomputes homes with unwrap_or_default(); an empty result silently skips every page instead of failing.",
+        "The diff is truncated before the new unit test body, so its assertions and coverage cannot be checked."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -2015,37 +2078,6 @@
       "red_flags": [
         "Per-component to_lowercase uses full Unicode lowercasing (e.g. \u0130 expands to two code points), which may not match NTFS simple case-folding; ",
         "Case-insensitive matching splits root_lc on '\\' without handling empty components, so roots with repeated separators may behave unexpectedly"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3549,
-      "title": "D3D12.X: leave uncommitted pages out when publishing a texture download",
-      "url": "https://github.com/xcl-dev/xcl/pull/3549",
-      "author": "BBareth",
-      "base": "main",
-      "head_sha": "069739d3b730cbc493329432c2dea3b76038cf2c",
-      "updated_at": "2026-12-01T07:28:55Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify a download into reserved or free pages now publishes its fence instead of retrying. Verify mapped-texture downloads write to each page's home, and that read-only or guarded committed pages still fail and retry.",
-      "red_flags": [
-        "Reserved and free pages are now silently skipped, so GPU output for those pages is dropped rather than retried; confirm this is intended.",
-        "The mapped-page path recomputes homes with unwrap_or_default(); an empty result silently skips every page instead of failing.",
-        "The diff is truncated before the new unit test body, so its assertions and coverage cannot be checked."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -4133,7 +4165,7 @@
       "author": "tiagonleal",
       "base": "main",
       "head_sha": "98566154f02cef5038cf104778100cf4f23afc51",
-      "updated_at": "2026-11-29T11:33:03Z",
+      "updated_at": "2026-12-01T08:12:57Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -5334,16 +5366,6 @@
         "BBareth",
         "Foniass",
         "brainhay5"
-      ]
-    },
-    {
-      "number": 3281,
-      "title": "D3D12.X: XCL_PAIR_PAGES=1 caps a texture in a live one's memory to its pages",
-      "url": "https://github.com/xcl-dev/xcl/pull/3281",
-      "head_sha": "ddd5c6ca38d13495dfbe80d49f9f410edd35ad69",
-      "checked_by": [
-        "BBareth",
-        "saintwolf"
       ]
     },
     {
