@@ -2441,8 +2441,6 @@ const SCRATCH_FIRST: u64 = 256 << 10;
 const SPARE_MOST: u64 = 128 << 20;
 /// The same with [`keep_freed`].
 const SPARE_KEPT: u64 = 1 << 30;
-/// The same on a PC of 32 GB or less of memory ([`scratch_keep`]).
-const SPARE_LIMITED: u64 = 512 << 20;
 
 /// Whether lists share their scratch chunks: a list takes a chunk when it
 /// first needs one, a small one first, and gives all of them back when it
@@ -2503,8 +2501,11 @@ fn scratch_wb() -> bool {
 }
 
 /// The most bytes of scratch chunks kept for the next lists (`VICTORY_SCRATCH_KEEP_MB=<MiB>`; not given: 1 GiB,
-/// [`SPARE_LIMITED`] on a PC of 32 GB or less of memory, [`crate::residency::limited_host_ram`]; `ab:<a>:<b>`: a and
+/// [`SPARE_MOST`] on a PC of 32 GB or less of memory, [`crate::residency::limited_host_ram`]; `ab:<a>:<b>`: a and
 /// b by turns every 20 seconds, said in the log, on: b).
+///
+/// The 512 MiB measured below is not the default on such a PC: its memory is what players of 32 GB PCs run
+/// short of, so there the larger keep is asked for by the switch (`VICTORY_SCRATCH_KEEP_MB=512`).
 ///
 /// On such a PC the lists in the air held more than the 128 MiB kept before: what came back past that was let go,
 /// and made again for the next lists, ~3 chunks a frame, each a kernel allocation that waits for the card
@@ -2579,12 +2580,10 @@ fn give_chunks(chunks: Vec<(Chunk, u64)>) {
         let mut spare = SPARE.lock().unwrap_or_else(|e| e.into_inner());
         for (chunk, size) in chunks {
             let back = if scratch_pool() {
-                let limit = scratch_keep().unwrap_or(if !keep_freed() {
-                    SPARE_MOST
-                } else if crate::residency::limited_host_ram() {
-                    SPARE_LIMITED
-                } else {
+                let limit = scratch_keep().unwrap_or(if keep_freed() && !crate::residency::limited_host_ram() {
                     SPARE_KEPT
+                } else {
+                    SPARE_MOST
                 });
                 spare.give(chunk, size, limit)
             } else {
