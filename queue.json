@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T19:22:51Z",
+  "generated_at": "2026-12-01T19:24:25Z",
   "counts": {
     "total_open_scanned": 938,
     "gate_passing_candidates": 499,
-    "needing_tests": 171,
-    "ready_to_merge": 47,
-    "llm_cached": 171,
-    "llm_calls_this_run": 2
+    "needing_tests": 170,
+    "ready_to_merge": 48,
+    "llm_cached": 170,
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -1598,6 +1598,34 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3456,
+      "title": "Docs: keep the original author when carrying someone's commits",
+      "url": "https://github.com/xcl-dev/xcl/pull/3456",
+      "author": "rafaelfalcao11",
+      "base": "main",
+      "head_sha": "bc5f7dac73dcd4366e575bbe21995d89578b9c0b",
+      "updated_at": "2026-12-01T19:22:57Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:docs-ci"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "fromthemoonx"
+      ],
+      "disagrees": false,
+      "testing_hint": "Confirm the new bullets render under the Commits sections of both files and that the AGENTS.md and CONTRIBUTING.md wording matches the rule in #3174. No build or runtime tests apply.",
+      "red_flags": [
+        "AGENTS.md says to link the originating PR, while CONTRIBUTING.md says to name it; the two files should use the same wording."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3437,
       "title": "D3D12.X: CopyIntoSubresource makes the blocks it wrote hot at once",
       "url": "https://github.com/xcl-dev/xcl/pull/3437",
@@ -1826,40 +1854,6 @@
         "Diff ends mid-test (gpu_console_list_copies_apply_buffer_delta is cut off), so the test may not compile",
         "Doc comment for close() now sits above clear_uav_slot_usable, leaving close() undocumented",
         "pc_copy_location uses ptr::read to reinterpret raw u64 words as D3D12_TEXTURE_COPY_LOCATION, relying on an unverified layout"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3252,
-      "title": "Recompiler: export SV_Coverage from exp mrtz in direct DXIL pixel shaders",
-      "url": "https://github.com/xcl-dev/xcl/pull/3252",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "638368431945303a576a8eea067f21767aa630f3",
-      "updated_at": "2026-12-01T19:17:42Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "Foniass"
-      ],
-      "disagrees": false,
-      "testing_hint": "Confirm SV_Coverage appears in OSG1 only when a direct PS writes mrtz channel 2 (uncompressed and compressed), and that a GPU draw with mask 0 and 0xFFFFFFFF matches the HLSL path.",
-      "red_flags": [
-        "Removes the dummy SV_Target7 fallback, changing output signatures for pixel shaders with no color or depth exports",
-        "GPU draw and DXC checks return early when draw is not ready or DXC is missing, so the rendering path may not run in CI",
-        "Diff is truncated, so the mrtz channel-2 export and mask default-init lowering could not be fully reviewed"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -3056,32 +3050,6 @@
         "MAX_TABLE_WORDS raised 12288 to 32768 on all GPUs; build memory for a 16121-word plan is unmeasured on AMD",
         "Split threshold changed from >=4 to >=2 occurrences, a codegen behavior change despite being described as a comment fix",
         "Plan selection now depends on the new words() count and a changed literal condition, which can flip the chosen form for existing programs"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3456,
-      "title": "Docs: keep the original author when carrying someone's commits",
-      "url": "https://github.com/xcl-dev/xcl/pull/3456",
-      "author": "rafaelfalcao11",
-      "base": "main",
-      "head_sha": "bc5f7dac73dcd4366e575bbe21995d89578b9c0b",
-      "updated_at": "2026-12-01T09:56:55Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 0,
-      "areas": [
-        "area:docs-ci"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Confirm the new bullets render under the Commits sections of both files and that the AGENTS.md and CONTRIBUTING.md wording matches the rule in #3174. No build or runtime tests apply.",
-      "red_flags": [
-        "AGENTS.md says to link the originating PR, while CONTRIBUTING.md says to name it; the two files should use the same wording."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5688,6 +5656,16 @@
       "checked_by": [
         "BBareth",
         "Foniass"
+      ]
+    },
+    {
+      "number": 3252,
+      "title": "Recompiler: export SV_Coverage from exp mrtz in direct DXIL pixel shaders",
+      "url": "https://github.com/xcl-dev/xcl/pull/3252",
+      "head_sha": "638368431945303a576a8eea067f21767aa630f3",
+      "checked_by": [
+        "Foniass",
+        "cj-tomlin"
       ]
     },
     {
