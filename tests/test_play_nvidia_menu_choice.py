@@ -125,7 +125,24 @@ class MenuChoiceTests(unittest.TestCase):
         self.menu.write_text("LEONIDA_PROMPTS=playstation\r\nLEONIDA_PANEL=1\r\n", encoding="utf-8")
         ran = self.start({}, typed=["More"], more={"LEONIDA_PROMPTS": "xbox"})
         self.assertEqual(self.saved(), {"LEONIDA_PANEL": "1"})
-        self.assertIn("(-More)", ran["said"])
+        self.assertIn("LEONIDA_PROMPTS playstation -> xbox (-More)", ran["said"])
+        # The same value from -More replaces nothing worth reporting; an empty menu value set by -More is reported.
+        self.menu.write_text("LEONIDA_PANEL=1\r\nLEONIDA_FPS_LINE=\r\n", encoding="utf-8")
+        ran = self.start({}, typed=["More"], more={"LEONIDA_PANEL": "1", "LEONIDA_FPS_LINE": "0"})
+        self.assertNotIn("LEONIDA_PANEL", ran["said"])
+        self.assertIn("LEONIDA_FPS_LINE (unset) -> 0 (-More)", ran["said"])
+        self.assertEqual(self.saved(), {})
+
+    def test_a_typed_dlss_mode_replaces_the_menus_lowest_scale(self):
+        self.menu.write_text("LEONIDA_RENDER_SCALE_MIN=0.5\r\n", encoding="utf-8")
+        ran = self.start({"LEONIDA_UPSCALE": "dlss"}, typed=["Dlss"])
+        self.assertNotIn("LEONIDA_RENDER_SCALE_MIN", ran["settings"])
+        self.assertEqual(self.saved(), {})
+
+    def test_smooth_motion_typed_in_play_d3d12_is_named_as_typed(self):
+        self.menu.write_text("LEONIDA_MENU_SMOOTH_MOTION=1\r\n", encoding="utf-8")
+        ran = self.start({}, typed=["NoSmoothMotion"])
+        self.assertIn("(-SmoothMotion/-NoSmoothMotion)", ran["said"])
 
     def test_an_empty_menu_value_still_unsets(self):
         self.menu.write_text("LEONIDA_PANEL=\r\n", encoding="utf-8")
@@ -141,11 +158,13 @@ class MenuChoiceTests(unittest.TestCase):
     def test_a_menu_file_that_cannot_be_written_keeps_every_saved_value(self):
         self.menu.write_text("LEONIDA_RENDER_SCALE_MIN=0.6667\r\nLEONIDA_PANEL=1\r\n", encoding="utf-8")
         before = self.menu.read_bytes()
-        (self.root / "leonida-settings.txt.tmp").mkdir()  # the new file cannot be written beside it
+        blocker = self.root / "leonida-settings.txt.tmp"
+        blocker.mkdir()  # the new file cannot be written beside it
         ran = self.start({"LEONIDA_RENDER_SCALE_MIN": "0.5"}, typed=["Lowest"])
         self.assertEqual(ran["settings"]["LEONIDA_RENDER_SCALE_MIN"], "0.5", "the start still runs with the switch")
         self.assertEqual(self.menu.read_bytes(), before)
         self.assertIn("was not updated", ran["said"])
+        self.assertTrue(blocker.is_dir(), "what stood at the temporary name is not the launcher's to remove")
 
 
     def test_a_typed_frame_generation_replaces_the_menus_other_one(self):

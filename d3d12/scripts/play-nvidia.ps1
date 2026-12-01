@@ -535,7 +535,7 @@ $switchSettings = @{
     NoSmoothMotion = 'LEONIDA_MENU_SMOOTH_MOTION'
     Resolution = 'LEONIDA_RENDER_SCALE', 'LEONIDA_RENDER_SCALE_MIN', 'LEONIDA_OWN_UPSCALER', 'LEONIDA_UPSCALE', 'LEONIDA_FSR_UPSCALER', 'LEONIDA_OUTPUT'
     Lowest = 'LEONIDA_RENDER_SCALE', 'LEONIDA_RENDER_SCALE_MIN', 'LEONIDA_OWN_UPSCALER', 'LEONIDA_UPSCALE', 'LEONIDA_FSR_UPSCALER', 'LEONIDA_OUTPUT'
-    Dlss = 'LEONIDA_RENDER_SCALE', 'LEONIDA_UPSCALE', 'LEONIDA_OWN_UPSCALER', 'LEONIDA_FSR_UPSCALER'
+    Dlss = 'LEONIDA_RENDER_SCALE', 'LEONIDA_RENDER_SCALE_MIN', 'LEONIDA_UPSCALE', 'LEONIDA_OWN_UPSCALER', 'LEONIDA_FSR_UPSCALER', 'LEONIDA_OUTPUT'
     NoDlss = 'LEONIDA_UPSCALE'
     # DLSS's and FSR 3's frame generation are one choice (never both, below): a typed one replaces the menu's other.
     FrameGen = 'LEONIDA_FRAME_GEN', 'LEONIDA_FSR_FRAMEGEN'
@@ -553,7 +553,12 @@ $chosenNow = @{}
 if (-not $MenuRestart) {
     foreach ($name in $typedNames) {
         # -SeriesS reaches this script as the console's switch, SeriesX.
-        $said = if ($name -eq 'SeriesX') { '-SeriesS/-SeriesX' } else { "-$name" }
+        # play-d3d12.ps1's -SeriesS and -SmoothMotion reach this script as SeriesX and NoSmoothMotion.
+        $said = switch ($name) {
+            'SeriesX' { '-SeriesS/-SeriesX' }
+            'NoSmoothMotion' { '-SmoothMotion/-NoSmoothMotion' }
+            default { "-$name" }
+        }
         foreach ($k in @($switchSettings[$name])) { if ($k) { $chosenNow[$k] = $said } }
     }
     foreach ($k in $More.Keys) { $chosenNow[$k] = '-More' }
@@ -564,7 +569,10 @@ $smooth = -not $NoSmoothMotion
 $fromLine = @{} + $settings
 $fromLine.LEONIDA_MENU_CONSOLE = $console
 $fromLine.LEONIDA_MENU_SMOOTH_MOTION = if ($smooth) { '1' } else { '0' }
+# -More is applied over the settings below; its values are what replaces the menu's.
+foreach ($k in $More.Keys) { $fromLine[$k] = "$($More[$k])" }
 $menu = Read-SettingsFile $menuFile
+$menuRead = $menu.Count
 $fromMenu = @(); $replaced = @()
 foreach ($k in @($menu.Keys)) {
     $v = $menu[$k]
@@ -583,16 +591,19 @@ if ($fromMenu) { Write-Host "F1 menu settings (leonida-settings.txt, for what th
 if ($replaced) { Write-Host "Command line over the F1 menu's saved values: $($replaced -join ', ')" }
 # The menu file keeps the rest as it was; a value the command line set leaves it. If the file cannot be written, this
 # start still runs with the command line's values and the file stays whole, so nothing saved is lost.
-if (-not $DryRun -and $menu.Count -ne (Read-SettingsFile $menuFile).Count) {
+if (-not $DryRun -and $menu.Count -ne $menuRead) {
+    $tmp = "$menuFile.tmp"
+    $wrote = $false
     try {
         # CRLF, as the menu writes the file (host/menu.rs).
         $text = "# Saved by the F1 menu; play.ps1 applies these after its own settings (an empty value: unset).`r`n" +
             (($menu.Keys | ForEach-Object { "$_=$($menu[$_])`r`n" }) -join '')
-        $tmp = "$menuFile.tmp"
         [IO.File]::WriteAllText($tmp, $text, [Text.UTF8Encoding]::new($false))
+        $wrote = $true
         Move-Item -LiteralPath $tmp -Destination $menuFile -Force -ErrorAction Stop
     } catch {
-        Remove-Item -LiteralPath "$menuFile.tmp" -ErrorAction SilentlyContinue
+        # Only the file this start wrote goes: whatever stood at that name before is left alone.
+        if ($wrote) { Remove-Item -LiteralPath $tmp -ErrorAction SilentlyContinue }
         Write-Host "The F1 menu file was not updated ($($_.Exception.Message)): this start runs with the command line's values, and the file keeps the menu's."
     }
 }
