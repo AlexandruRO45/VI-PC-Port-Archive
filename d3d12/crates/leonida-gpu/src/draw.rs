@@ -2490,7 +2490,7 @@ impl State {
 
     /// The host pipeline for a graphics draw: the one for the bound formats
     /// (`crate::pipeline::host_pipeline_for`), or under a sample mask that leaves pixels out its
-    /// masked twin once that is made (the title's pipeline draws every pixel meanwhile).
+    /// masked twin, including on the first draw that needs it.
     fn graphics_pipeline<'a>(&self) -> Option<&'a HostPipeline> {
         let p = crate::pipeline::host_pipeline_for(self.pipeline as This, &self.target_formats)?;
         if self.pixel_mask.is_none() {
