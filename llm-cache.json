@@ -1230,6 +1230,20 @@
       "test_tier": 3,
       "testing_hint": "Verify that warm-replay defers a two-pass recipe only when both mesh and compute passes are accepted and their cache files still match. Confirm v2 indexes revalidate and receipts from failed heap-window attempts are disc"
     },
+    "3119:efb879063f590a6c8725486bda8264d45a09c577": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff and summary are truncated mid-sentence (the last log line and the HRESULT note are cut off), so the final log_device_removed body canno",
+        "Summary says 'wording only, no behaviour change', but VA 0 lines are now suppressed for state 7 and split by device state, which changes log",
+        "Tests assert exact log strings, so any future wording change will break them"
+      ],
+      "test_tier": 2,
+      "testing_hint": "Run the new dred_tests unit tests, then force a device removal with XCL_DRED set to 1 and to pagefault. Check that the VA 0 log line and the breadcrumb and page-fault status lines match the DRED device state."
+    },
     "3120:e5fac00fa06b24e4b789a1e41865a87b558e481a": {
       "gpu_targets": [
         "nvidia",

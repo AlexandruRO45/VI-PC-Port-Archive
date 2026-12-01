@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T13:56:51Z",
+  "generated_at": "2026-12-01T13:59:23Z",
   "counts": {
     "total_open_scanned": 952,
-    "gate_passing_candidates": 503,
-    "needing_tests": 164,
+    "gate_passing_candidates": 504,
+    "needing_tests": 165,
     "ready_to_merge": 43,
-    "llm_cached": 164,
-    "llm_calls_this_run": 0
+    "llm_cached": 165,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -3189,6 +3189,38 @@
         "seeded_used_path re-copies whenever the Series S file is empty and the shared one has entries, so 'starts once' may not hold; the test asser",
         "std::fs::copy overwrites the Series S file with no lock, and seeding runs from several call sites, so a concurrent writer could race with it",
         "The gfx test uses read, shader_entry, Added and Writer, and the diff is truncated before that test ends, so its body could not be checked."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3119,
+      "title": "D3D12.X: DRED's VA 0 output follows the device state it comes with",
+      "url": "https://github.com/xcl-dev/xcl/pull/3119",
+      "author": "Raul-Paiva",
+      "base": "main",
+      "head_sha": "efb879063f590a6c8725486bda8264d45a09c577",
+      "updated_at": "2026-12-01T13:53:02Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the new dred_tests unit tests, then force a device removal with XCL_DRED set to 1 and to pagefault. Check that the VA 0 log line and the breadcrumb and page-fault status lines match the DRED device state.",
+      "red_flags": [
+        "Diff and summary are truncated mid-sentence (the last log line and the HRESULT note are cut off), so the final log_device_removed body canno",
+        "Summary says 'wording only, no behaviour change', but VA 0 lines are now suppressed for state 7 and split by device state, which changes log",
+        "Tests assert exact log strings, so any future wording change will break them"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
