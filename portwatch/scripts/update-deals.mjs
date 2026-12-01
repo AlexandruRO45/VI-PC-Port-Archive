@@ -6,8 +6,8 @@
 // A product whose page can't be read keeps its last entry, and sponsor.js stops showing any price older than its
 // 24-hour window.
 //
-// The file is rewritten only when a price changed or the newest check is REWRITE_AFTER_MS old, so unchanged prices
-// cost two commits a day instead of one per run. Exits with an error when no product could be read at all.
+// The file is rewritten only when a price this run read changed or was last checked REWRITE_AFTER_MS ago, so unchanged
+// prices cost about two commits a day instead of one per run. Exits with an error when no product could be read.
 import { readFile, writeFile } from 'node:fs/promises';
 
 const ROOT = new URL('../', import.meta.url);
@@ -62,7 +62,7 @@ for (const path of paths) {
       : !new URL(res.url).pathname.includes(`/${id}-`) ? `redirected to ${res.url}`
       : readPage(await res.text());
     if (typeof got === 'string') say('warning', `${id}: skipped, ${got}`);
-    else { read[id] = got; console.log(`${id}: €${got.price} -${got.off}%`); }
+    else { read[id] = got; console.log(`${id}: ${got.price} EUR -${got.off}%`); } // plain ASCII: logs on Windows mangle €
   } catch (err) {
     say('warning', `${id}: skipped, ${err.cause?.code || err.message}`);
   }
@@ -72,9 +72,11 @@ if (!Object.keys(read).length) {
   process.exit(1);
 }
 
+// Only the products read in this run count: GitHub's US runners can't see the EU PlayStation key, so that entry is
+// refreshed only by runs that can (tools/update-deals.ps1 on a European PC), and its age must trigger those runs.
 const changed = Object.entries(read).some(([id, p]) => oldPrices[id]?.price !== p.price || oldPrices[id]?.off !== p.off);
-const newest = Math.max(0, ...Object.values(oldPrices).map((p) => Date.parse(p.checked) || 0));
-if (!changed && now - newest < REWRITE_AFTER_MS) {
+const aging = Object.keys(read).some((id) => !(now - Date.parse(oldPrices[id]?.checked) < REWRITE_AFTER_MS));
+if (!changed && !aging) {
   console.log('Prices unchanged and checked recently; data/deals.json left as it was.');
   process.exit(0);
 }
