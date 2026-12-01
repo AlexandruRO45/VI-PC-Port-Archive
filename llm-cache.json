@@ -1494,20 +1494,6 @@
       "test_tier": 2,
       "testing_hint": "Verify console-list buffer and texture copies on shifted UMA buffers land at the correct offsets, and that null-pointer recordings are skipped without crashing. Then run the D3D12.X smoke test."
     },
-    "3317:d848cc4c66905558fa33d017b93d393a1b920d94": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "The test's last-wins check runs against a local map, not the production cache path, so it does not exercise the real race.",
-        "The test is single-threaded and simulates the race via a nested call; it does not prove behavior under true concurrent misses.",
-        "The PR description is truncated mid-sentence in the test summary."
-      ],
-      "test_tier": 3,
-      "testing_hint": "Verify that concurrent first-time calls to scale_indirect_pipeline on one device return the same pipeline pair, and that ExecuteIndirect two-pass scaling dispatches correctly on both vendors."
-    },
     "3349:5dc64ea70b240d48ee0da31b1deff64ae1260710": {
       "gpu_targets": [
         "nvidia",

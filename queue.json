@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T09:05:06Z",
+  "generated_at": "2026-12-01T09:11:28Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 538,
-    "needing_tests": 171,
+    "gate_passing_candidates": 537,
+    "needing_tests": 170,
     "ready_to_merge": 34,
-    "llm_cached": 171,
-    "llm_calls_this_run": 1
+    "llm_cached": 170,
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -1242,6 +1242,40 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3486,
+      "title": "Recompiler: flat heap reads outside the windows take the null view",
+      "url": "https://github.com/xcl-dev/xcl/pull/3486",
+      "author": "KDenKC",
+      "base": "main",
+      "head_sha": "2d3e3fe111598096165b7ec2a41e1fcc788cc91d",
+      "updated_at": "2026-12-01T02:40:41Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Foniass"
+      ],
+      "disagrees": false,
+      "testing_hint": "Confirm the flat-heap raw load tests pass and that out-of-range or guarded-off lanes load zero from MEM_NULL_LOAD, not window 0. Run a 60s D3D12 smoke with XCL_HEAP_FLAT=1 to check for compute dispatch faults.",
+      "red_flags": [
+        "Depends on unmerged #3349: on main the null view is a Texture2D SRV, so raw-UAV loads through it may be invalid",
+        "New core_tests assertion returns early when disassemble fails (if let Ok), so it can pass without checking the null-view select",
+        "Removing the window-index clamp means out-of-range addresses are now computed unclamped and rely entirely on the null view"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3473,
       "title": "Recompiler: compact literal indices are read from one table word on AMD",
       "url": "https://github.com/xcl-dev/xcl/pull/3473",
@@ -1773,7 +1807,7 @@
       "author": "Luislariosss",
       "base": "main",
       "head_sha": "c6c14a157cc683bd2b8c64d15f83c2eb2f3273b9",
-      "updated_at": "2026-12-01T07:48:28Z",
+      "updated_at": "2026-12-01T09:08:38Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -1805,7 +1839,7 @@
       "author": "andrewDoing",
       "base": "main",
       "head_sha": "7876a7f6994fb3a9d613dc8e8004decfd3229af8",
-      "updated_at": "2026-12-01T07:47:22Z",
+      "updated_at": "2026-12-01T09:06:13Z",
       "goal": false,
       "gpu_targets": [
         "nvidia"
@@ -2247,38 +2281,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 3486,
-      "title": "Recompiler: flat heap reads outside the windows take the null view",
-      "url": "https://github.com/xcl-dev/xcl/pull/3486",
-      "author": "KDenKC",
-      "base": "main",
-      "head_sha": "2d3e3fe111598096165b7ec2a41e1fcc788cc91d",
-      "updated_at": "2026-12-01T02:40:41Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Confirm the flat-heap raw load tests pass and that out-of-range or guarded-off lanes load zero from MEM_NULL_LOAD, not window 0. Run a 60s D3D12 smoke with XCL_HEAP_FLAT=1 to check for compute dispatch faults.",
-      "red_flags": [
-        "Depends on unmerged #3349: on main the null view is a Texture2D SRV, so raw-UAV loads through it may be invalid",
-        "New core_tests assertion returns early when disassemble fails (if let Ok), so it can pass without checking the null-view select",
-        "Removing the window-index clamp means out-of-range addresses are now computed unclamped and rely entirely on the null view"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 3483,
       "title": "D3D12.X: log what title texture uploads were for every 1024 submits",
       "url": "https://github.com/xcl-dev/xcl/pull/3483",
@@ -2610,37 +2612,6 @@
         "Test returns early without failing when XCL_WATCH_HOT=0, so it can pass without checking anything",
         "Test calls a vtable slot by hardcoded index (+8) via transmute; a layout change would fail silently or crash",
         "Global HOT state is shared and mutated by the test; parallel tests touching the same blocks could interfere"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3317,
-      "title": "D3D12.X: keep the first indirect scaling pipeline per device",
-      "url": "https://github.com/xcl-dev/xcl/pull/3317",
-      "author": "KDenKC",
-      "base": "main",
-      "head_sha": "d848cc4c66905558fa33d017b93d393a1b920d94",
-      "updated_at": "2026-11-29T11:10:35Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify that concurrent first-time calls to scale_indirect_pipeline on one device return the same pipeline pair, and that ExecuteIndirect two-pass scaling dispatches correctly on both vendors.",
-      "red_flags": [
-        "The test's last-wins check runs against a local map, not the production cache path, so it does not exercise the real race.",
-        "The test is single-threaded and simulates the race via a nested call; it does not prove behavior under true concurrent misses.",
-        "The PR description is truncated mid-sentence in the test summary."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -3240,7 +3211,7 @@
       "author": "andrewDoing",
       "base": "main",
       "head_sha": "2c50cc71bcaacd0e08b154b3f5ed965b329407d9",
-      "updated_at": "2026-11-29T15:59:46Z",
+      "updated_at": "2026-12-01T09:07:17Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -3271,7 +3242,7 @@
       "author": "ozimchuk",
       "base": "main",
       "head_sha": "eaddb65729dd4aab1dd08ff6ada655fcb2b4ef89",
-      "updated_at": "2026-11-30T07:56:51Z",
+      "updated_at": "2026-12-01T09:05:24Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -3300,7 +3271,7 @@
       "author": "tiagonleal",
       "base": "main",
       "head_sha": "c3467c18e0cccebd224e0ee3c260d3fa3bead52f",
-      "updated_at": "2026-11-29T20:51:45Z",
+      "updated_at": "2026-12-01T09:04:20Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
