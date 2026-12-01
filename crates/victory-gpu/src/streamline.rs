@@ -432,10 +432,20 @@ static FG_STATUS: AtomicU32 = AtomicU32::new(0);
 /// Presents with frame generation on, and frames it showed, in all.
 static FG_ON_ALL: AtomicU64 = AtomicU64::new(0);
 static FG_SHOWN_ALL: AtomicU64 = AtomicU64::new(0);
+static FG_ACTIVE: AtomicBool = AtomicBool::new(false);
 /// Upscalings noted so far (their ids).
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 /// [`check`] presents from its one thread, with nothing else submitting.
 static CHECKING: AtomicBool = AtomicBool::new(false);
+
+/// Cumulative generated frames while a frame-generation feature is active.
+pub(crate) fn generated_frames() -> Option<u64> {
+    if FG_ACTIVE.load(Acquire) && FG_READY.load(Acquire) && SWAP_CHAIN_PROXIED.load(Acquire) {
+        Some(FG_SHOWN_ALL.load(Relaxed))
+    } else {
+        fsr::generated_frames()
+    }
+}
 
 /// Loads Streamline from `asked.dir` and asks for what `asked` names; call
 /// once, before the host device is made (`crate::host::host`) and before the
@@ -1716,6 +1726,7 @@ pub(crate) fn present_begins(frame: u64, planes: Planes<'_>) -> Option<Presentin
     } else {
         FG_OFF.fetch_add(1, Relaxed);
     }
+    FG_ACTIVE.store(calls.framegen_on, Release);
     drop(calls);
     mark(abi::PRESENT_START);
     spent(T_BEFORE, began);
@@ -1825,6 +1836,7 @@ pub(crate) fn resizing() {
         // SAFETY: filled options.
         unsafe { set_options(&viewport, &options) };
         calls.framegen_on = false;
+        FG_ACTIVE.store(false, Release);
     }
 }
 

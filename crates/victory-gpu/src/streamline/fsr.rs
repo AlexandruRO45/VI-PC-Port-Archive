@@ -276,6 +276,7 @@ static ON: AtomicBool = AtomicBool::new(false);
 // and prepare dispatches that failed.
 static PRESENTS_ON: AtomicU64 = AtomicU64::new(0);
 static PRESENTS_OFF: AtomicU64 = AtomicU64::new(0);
+static GENERATED_ALL: AtomicU64 = AtomicU64::new(0);
 static FAILED: AtomicU64 = AtomicU64::new(0);
 /// Presents with frame generation on given the colour without the interface.
 static HUDLESS_GIVEN: AtomicU64 = AtomicU64::new(0);
@@ -403,6 +404,10 @@ pub(crate) fn live_swap_chain() -> bool {
 #[allow(dead_code)] // no caller yet (FSR 3 frame generation port)
 pub(crate) fn shown_per_frame() -> Option<u32> {
     (SWAP_CHAIN.load(Relaxed) && ON.load(Relaxed)).then_some(2)
+}
+
+pub(super) fn generated_frames() -> Option<u64> {
+    (SWAP_CHAIN.load(Relaxed) && ON.load(Relaxed)).then(|| GENERATED_ALL.load(Relaxed))
 }
 
 /// Our swap chain, made by FidelityFX for `hwnd` on `queue` (the frame
@@ -714,6 +719,7 @@ pub(crate) fn before_present(
     }
     if on {
         PRESENTS_ON.fetch_add(1, Relaxed);
+        GENERATED_ALL.fetch_add(1, Relaxed);
         if hudless.is_some() {
             HUDLESS_GIVEN.fetch_add(1, Relaxed);
             once!(info, two_planes, "FSR 3 frame generation: first frame with the colour without the interface");

@@ -4658,6 +4658,7 @@ pub(crate) mod awake;
 mod card_steps;
 #[cfg(feature = "diagnostics")]
 pub(crate) mod indirects;
+mod fps;
 #[cfg(feature = "diagnostics")]
 mod panel;
 mod place;
@@ -10820,6 +10821,7 @@ struct Presenter {
     ahead: Vec<(HostList, u64)>,
     hwnd: HWND,
     meter: Meter,
+    fps: fps::Overlay,
     composer: Option<crate::compose::Composer>,
     /// The swap chain lets a frame be shown at once ([`tearing`]): its flags, kept for
     /// resizes; and whether presents still ask for it (a refused one turns it off).
@@ -11627,6 +11629,8 @@ impl Host {
             };
             #[cfg(feature = "diagnostics")]
             p.panel.draw(self, copy, &back, (width, height), format);
+            p.fps.frame(crate::streamline::generated_frames());
+            p.fps.draw(self, copy, &back, (width, height), format);
             #[cfg(not(feature = "diagnostics"))]
             let _ = frame;
             if composed {
@@ -11806,6 +11810,7 @@ impl Host {
                 ahead: Vec::new(),
                 hwnd,
                 meter: Meter::new(),
+                fps: fps::Overlay::new(),
                 composer: None,
                 tearing,
                 presents_tearing: tearing,

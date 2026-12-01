@@ -50,6 +50,7 @@ No tools, no build, no AI assistant. You need your own copy of the title and abo
    of the graphics driver). Then the game starts.
 6. While playing, **F1** opens the settings. Each one says whether it takes effect "at once" or "after restart";
    "Restart the game" and "Quit the game" are in the same menu.
+   The top-left overlay shows native FPS and, when frame generation is running, output FPS with generated frames included.
 
 **The very first run is slow, once.** A scene shown for the first time on your PC compiles its pipelines while
 you play: for about a minute each the picture runs at a few frames a second and objects (faces too) are missing.
