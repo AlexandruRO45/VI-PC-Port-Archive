@@ -410,9 +410,9 @@ Past the world load, the opening sequence's night scene has two ends: one run wi
 console value wait stayed unmet for 101 minutes, with no presents and no queue calls and no gate released unmet.
 With `LEONIDA_LIST_VALUES=0` one run (run24) drew further, then `vkWaitSemaphores` returned `VK_ERROR_DEVICE_LOST`
 and the title's device-removed handler raised `0x80000003`; the next run (run25) lost the device 8 s after the same
-kind of frame, with `vkQueueSubmit` returning it first. Only run25 carried the fault-report switch, which is why the report named
-five compute queues in flight and gave no address on this driver (620.70.10). Cgroup memory was 19-20 GB in the
-stalled run and peaked at 18.9 and 23.6 GB in the two device-loss runs, of 24 GB. The runs are
+kind of frame, with `vkQueueSubmit` returning it first. Only run25 carried the fault-report switch, which is why
+the report named five compute queues in flight and gave no address on this driver (620.70.10). Cgroup memory was
+19-20 GB in the stalled run and peaked at 18.9 and 23.6 GB in the two device-loss runs, of 24 GB. The runs are
 [#2464, comment 7299367912](https://github.com/ProjectLeonida/mandy/issues/2464#issuecomment-7299367912) and
 [comment 7300173397](https://github.com/ProjectLeonida/mandy/issues/2464#issuecomment-7300173397).
 
