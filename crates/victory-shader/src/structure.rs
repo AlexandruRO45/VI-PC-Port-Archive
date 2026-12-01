@@ -880,7 +880,11 @@ impl<'a> Lanes<'a> {
                 .filter(|(lo, hi)| lo != hi)
                 .map(|&(lo, hi)| (hi, lo))
                 .collect(),
-            paired_masks: if self.p.wave64 { self.masks } else { Map::default() },
+            paired_masks: if self.p.wave64 {
+                self.masks
+            } else {
+                Map::default()
+            },
             active: self.active,
             restored: self.restored.into_iter().collect(),
             discards: self
@@ -1065,7 +1069,17 @@ impl<'a> Lanes<'a> {
             return None;
         };
         let width = if self.p.wave64 { "_b64" } else { "_b32" };
-        let op = inst.name().strip_prefix("s_")?.strip_suffix(width)?;
+        let name = inst.name().strip_prefix("s_")?;
+        // Wave32 pixel prologues save, widen to whole quads and restore EXEC
+        // with 64-bit scalar moves even though only EXEC's low dword holds
+        // lanes. The low dword of a 64-bit bitwise operation is the same
+        // operation on the low dwords, so those are lane-mask operations too;
+        // their high dword has no lanes in wave32.
+        let op = name.strip_suffix(width).or_else(|| {
+            (!self.p.wave64)
+                .then(|| name.strip_suffix("_b64"))
+                .flatten()
+        })?;
         let dst = match dst {
             Some(Operand::Scalar { code, .. }) if *code != NULL => {
                 self.key(|r| inst.write(r), *code)
@@ -1576,6 +1590,44 @@ mod tests {
             s.bools.node(when),
             Some((Atom::Lane(cmp), Bool::TRUE, Bool::FALSE))
         );
+    }
+
+    /// Wave32 pixel prologues handle EXEC with 64-bit scalar moves (and
+    /// whole-quad it with `s_wqm_b64`): only the low dword has lanes, but the
+    /// move still copies the mask. Leaving these out made every guarded vector
+    /// instruction depend on an opaque mask.
+    #[test]
+    fn wave32_b64_exec_copies_carry_the_mask() {
+        let p = build(
+            &[
+                0x7DA4_0080, // v_cmpx_eq_u32 exec, 0, v0
+                0xBE8E_047E, // s_mov_b64 s[14:15], exec
+                0xBEFE_0A7E, // s_wqm_b64 exec, exec
+                0xBEFE_040E, // s_mov_b64 exec, s[14:15]
+                0x7E02_0280, // v_mov_b32 v1, 0
+                S_ENDPGM,
+            ],
+            false,
+        );
+        let s = structure(&p).unwrap();
+        let guard = s.guards[0][4].expect("the vector move keeps EXEC's guard");
+        assert!(
+            matches!(s.bools.support(guard)[..], [Atom::Lane(_)]),
+            "{:?}",
+            s.bools.support(guard)
+        );
+        for guards in &s.guards {
+            for guard in guards.iter().flatten() {
+                assert!(
+                    !s.bools
+                        .support(*guard)
+                        .iter()
+                        .any(|a| matches!(a, Atom::Opaque(_))),
+                    "{:?}",
+                    s.bools.support(*guard)
+                );
+            }
+        }
     }
 
     #[test]
