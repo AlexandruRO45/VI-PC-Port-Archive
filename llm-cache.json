@@ -1665,20 +1665,6 @@
       "test_tier": 3,
       "testing_hint": "With XCL_SHADER_MEM_STATS=1, XCL_HEAP_WINDOWS=1 and XCL_WINDOW_STATS set, confirm programs still compile and run, the per-line writer lists appear, and output matches a run without the switch."
     },
-    "3633:034e7146aa0962051035c9e1bbe2c258123b75f1": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Diff is truncated mid-test; the remaining test changes and the pipeline_library/pipeline_stats implementations are not visible for review.",
-        "Runtime library bytes are held in RAM and each flush writes a full temporary copy, so memory and commit overhead can reach 1-2x file size up",
-        "Name-based reuse depends on the hash covering every input that affects the driver blob; a missed input could load a mismatched pipeline with"
-      ],
-      "test_tier": 3,
-      "testing_hint": "Verify a second launch loads prepared and runtime libraries instead of rebuilding, and that a changed setting or corpus keeps unchanged entries. Check the Pipelines log line and runtime.plib flush at shutdown."
-    },
     "3635:6c6c73b0d847c91dfb66fbf3a23c902012a86931": {
       "gpu_targets": [
         "nvidia",
