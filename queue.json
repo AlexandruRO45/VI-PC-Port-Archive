@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T15:07:50Z",
+  "generated_at": "2026-12-02T15:09:37Z",
   "counts": {
     "total_open_scanned": 956,
-    "gate_passing_candidates": 517,
-    "needing_tests": 156,
+    "gate_passing_candidates": 516,
+    "needing_tests": 157,
     "ready_to_merge": 83,
-    "llm_cached": 156,
-    "llm_calls_this_run": 0
+    "llm_cached": 157,
+    "llm_calls_this_run": 2
   },
   "items": [
     {
@@ -519,40 +519,6 @@
         "has_hs in fallback path relies on HS pointer/length; verify stripped HS/DS state is consistent with the stream used for topology decision",
         "WARP test depends on adapter availability and may skip silently in CI",
         "Diff is truncated; full WARP test body and skip_test behavior not visible for review"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3242,
-      "title": "D3D12.X: port @Saksukella's write-watch changes #2754 and #2891 to main",
-      "url": "https://github.com/xcl-dev/xcl/pull/3242",
-      "author": "KOLESNiii",
-      "base": "main",
-      "head_sha": "5f3fdbe49bf008823ad2c648c480705e1d63f69a",
-      "updated_at": "2026-12-01T10:42:38Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:memory"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 1,
-      "checked_by": [
-        "brainhay5"
-      ],
-      "disagrees": true,
-      "testing_hint": "Verify that tiles with no CPU pages stay unwatched until their first commit, that the first commit updates the watched runs, and that GPU-written texture sources leave and rejoin write-watch. Run the sparse and title_tex",
-      "red_flags": [
-        "Tiles with no CPU page are no longer write-watched. Any CPU write that bypasses commit_range would go unnoticed; this needs a check.",
-        "The diff is truncated before the title_textures rewatch logic, so that part could not be reviewed in full.",
-        "The new lazy_state tests skip when no tiled-resources tier 2 GPU is available, so coverage on the test machine is uncertain."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -2733,6 +2699,69 @@
         "The synchronous path now uses a kernel write for non-sparse destinations where it previously used a plain copy, which may change performance",
         "Parallel retirement no longer calls in_sparse_memory or writable directly; confirm the shared deliver_virtual check covers the same cases.",
         "The diff is truncated, so the full test set and the #[cfg(test)] hook wiring could not be fully reviewed."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3652,
+      "title": "Recompiler: signal Partner::Spin exit bit (0x4000_0000) in @xcl.spin.wait",
+      "url": "https://github.com/xcl-dev/xcl/pull/3652",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "4b77d6a701e41eb56aaf9391a49755c6c21e4ffb",
+      "updated_at": "2026-12-02T15:04:03Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "On a wave32 GPU, confirm a split compute dispatch with one half exiting early releases its partner within the 2 ms bound, and that convergent exchanges still rendezvous correctly with the 1<<20 poll cap unchanged.",
+      "red_flags": [
+        "New GPU timing assertion (<2 ms median over 256 groups) may be flaky across adapters and drivers",
+        "Bit-30 exit signaling is guarded only by spin_entered; the divergent-lane interaction under Independent Thread Scheduling needs careful revi",
+        "Test count expectation changed from total-2 to total-3, coupling the test to the exact number of emitted atomics"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3651,
+      "title": "D3D12.X: GPU compute detiling for swizzled 2D textures",
+      "url": "https://github.com/xcl-dev/xcl/pull/3651",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "5d0b81e4a90c1c354af3a890767a5ea359feb98e",
+      "updated_at": "2026-12-02T14:57:02Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify GPU-detiled output is byte-identical to CPU detiling for R8, R16, RG8, RGBA8, BC1, and BC7, including partial-width rows and mip tails, with XCL_GPU_DETILE_DIRECT both 0 and 1.",
+      "red_flags": [
+        "XCL_GPU_DETILE_DIRECT=1 reads live UMA memory at GPU execution time; CPU overwrites before upload completion can race and yield stale or tor",
+        "gpu_detile_tables returns &'static slices borrowed from &self; confirm the backing tables are truly static or the signature is unsound.",
+        "Diff and description are truncated mid-file, so the dispatch and submit() integration cannot be fully reviewed."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
