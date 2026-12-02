@@ -2240,6 +2240,20 @@
       "test_tier": 2,
       "testing_hint": "Verify that replacing an existing dispatch chain entry (same PSO key) does not deadlock and that tail PSO release still works in a D3D12.X smoke run. Confirm the new unit test passes."
     },
+    "3650:4f39cd191811eace5ebd31f3adb8f613b7a9cd9d": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated mid-function in for_store_words, so the full store loop and its control flow cannot be fully reviewed.",
+        "Depends on #2289, which is conflicting on main; the claimed byte savings are not verifiable from the diff alone.",
+        "Store-path rewrite changes formatted and partial buffer writes, which needs runtime checks beyond the unit tests."
+      ],
+      "test_tier": 1,
+      "testing_hint": "Run the new core_tests cases and the recompiler suite, then check that half conversions, unsigned conversion NaN handling, and partial-dword buffer stores at all byte offsets still validate and match prior output."
+    },
     "3651:d2a7bdba3b81396bae98df5d25f797bf8fab66db": {
       "gpu_targets": [
         "nvidia",
@@ -2253,6 +2267,20 @@
       ],
       "test_tier": 3,
       "testing_hint": "Compare GPU-detiled output byte-for-byte with the CPU path for each element size, including mip tails. Confirm XCL_GPU_DETILE=0 and XCL_GPU_DETILE_DIRECT=0 fall back correctly."
+    },
+    "3652:032557e79bcc68a45846b55c8dac91f216dff8f6": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Spin budget cut from 1<<20 to 1<<12 and barrier budget to 1<<16 may cause false timeouts for valid exchanges under heavy load",
+        "Existing unit test expectations changed (atomic counts 2 to 3) and the new GPU test description is truncated in the diff, so coverage is unv",
+        "Exit signal relies on emission order (has_spin_exchange, spin_entered) and ITS-dependent guard logic, which is subtle and needs review for r"
+      ],
+      "test_tier": 3,
+      "testing_hint": "Run the split wave64 compute and mesh shader suite on a wave32-capable GPU, checking that divergent early-exit kernels finish without TDR and that normal spin exchanges still complete. Confirm the new gpu_spin_exchange_e"
     },
     "3653:a74a58b9836b304315c7168b562f58d960406da0": {
       "gpu_targets": [

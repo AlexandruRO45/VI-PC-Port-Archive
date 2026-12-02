@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T04:06:45Z",
+  "generated_at": "2026-12-02T04:08:37Z",
   "counts": {
     "total_open_scanned": 957,
-    "gate_passing_candidates": 532,
-    "needing_tests": 191,
+    "gate_passing_candidates": 534,
+    "needing_tests": 193,
     "ready_to_merge": 63,
-    "llm_cached": 191,
-    "llm_calls_this_run": 0
+    "llm_cached": 193,
+    "llm_calls_this_run": 2
   },
   "items": [
     {
@@ -2641,6 +2641,38 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3652,
+      "title": "Recompiler: signal Partner::Spin exit bit (0x4000_0000) and cap spin/barrier timeouts",
+      "url": "https://github.com/xcl-dev/xcl/pull/3652",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "032557e79bcc68a45846b55c8dac91f216dff8f6",
+      "updated_at": "2026-12-02T03:58:29Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the split wave64 compute and mesh shader suite on a wave32-capable GPU, checking that divergent early-exit kernels finish without TDR and that normal spin exchanges still complete. Confirm the new gpu_spin_exchange_e",
+      "red_flags": [
+        "Spin budget cut from 1<<20 to 1<<12 and barrier budget to 1<<16 may cause false timeouts for valid exchanges under heavy load",
+        "Existing unit test expectations changed (atomic counts 2 to 3) and the new GPU test description is truncated in the diff, so coverage is unv",
+        "Exit signal relies on emission order (has_spin_exchange, spin_entered) and ITS-dependent guard logic, which is subtle and needs review for r"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3651,
       "title": "D3D12.X: GPU compute detiling directly from coherent UMA windows",
       "url": "https://github.com/xcl-dev/xcl/pull/3651",
@@ -2668,6 +2700,38 @@
         "Diff is truncated: real.rs, texture_upload.rs, and mod.rs changes, including the direct_va device guard, are not visible for review.",
         "Packed 1/2-byte path loads source dwords at s & ~3u with no visible bounds check against the source buffer end.",
         "Direct UMA reads skip the copy and hash path; no visible synchronization against concurrent CPU writes to the window."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3650,
+      "title": "Recompiler: simplify direct DXIL binary16, D16, and buffer store lowering",
+      "url": "https://github.com/xcl-dev/xcl/pull/3650",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "4f39cd191811eace5ebd31f3adb8f613b7a9cd9d",
+      "updated_at": "2026-12-02T03:54:36Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the new core_tests cases and the recompiler suite, then check that half conversions, unsigned conversion NaN handling, and partial-dword buffer stores at all byte offsets still validate and match prior output.",
+      "red_flags": [
+        "Diff is truncated mid-function in for_store_words, so the full store loop and its control flow cannot be fully reviewed.",
+        "Depends on #2289, which is conflicting on main; the claimed byte savings are not verifiable from the diff alone.",
+        "Store-path rewrite changes formatted and partial buffer writes, which needs runtime checks beyond the unit tests."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
