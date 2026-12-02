@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T15:15:24Z",
+  "generated_at": "2026-12-02T15:17:21Z",
   "counts": {
-    "total_open_scanned": 957,
-    "gate_passing_candidates": 517,
-    "needing_tests": 158,
+    "total_open_scanned": 959,
+    "gate_passing_candidates": 520,
+    "needing_tests": 161,
     "ready_to_merge": 83,
-    "llm_cached": 158,
-    "llm_calls_this_run": 0
+    "llm_cached": 161,
+    "llm_calls_this_run": 3
   },
   "items": [
     {
@@ -970,6 +970,40 @@
         "Lod_min references {tw1}, which is not defined in the shown block; it appears to be an unbound variable that will fail to compile or read th",
         "The S# word indices (w[1], w[2]) and the T# MIN_LOD bit ranges are hardcoded and rely on the layout described in comments; a mismatch would ",
         "The test diff is cut off mid-function (the helper ends at a doc comment), so the new test coverage cannot be fully verified from the provide"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3652,
+      "title": "Recompiler: signal Partner::Spin exit bit (0x4000_0000) in @xcl.spin.wait",
+      "url": "https://github.com/xcl-dev/xcl/pull/3652",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "4b77d6a701e41eb56aaf9391a49755c6c21e4ffb",
+      "updated_at": "2026-12-02T15:15:28Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "vasanex"
+      ],
+      "disagrees": false,
+      "testing_hint": "On a wave32 GPU, confirm a split compute dispatch with one half exiting early releases its partner within the 2 ms bound, and that convergent exchanges still rendezvous correctly with the 1<<20 poll cap unchanged.",
+      "red_flags": [
+        "New GPU timing assertion (<2 ms median over 256 groups) may be flaky across adapters and drivers",
+        "Bit-30 exit signaling is guarded only by spin_entered; the divergent-lane interaction under Independent Thread Scheduling needs careful revi",
+        "Test count expectation changed from total-2 to total-3, coupling the test to the exact number of emitted atomics"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -2770,38 +2804,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 3652,
-      "title": "Recompiler: signal Partner::Spin exit bit (0x4000_0000) in @xcl.spin.wait",
-      "url": "https://github.com/xcl-dev/xcl/pull/3652",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "4b77d6a701e41eb56aaf9391a49755c6c21e4ffb",
-      "updated_at": "2026-12-02T15:04:03Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "On a wave32 GPU, confirm a split compute dispatch with one half exiting early releases its partner within the 2 ms bound, and that convergent exchanges still rendezvous correctly with the 1<<20 poll cap unchanged.",
-      "red_flags": [
-        "New GPU timing assertion (<2 ms median over 256 groups) may be flaky across adapters and drivers",
-        "Bit-30 exit signaling is guarded only by spin_entered; the divergent-lane interaction under Independent Thread Scheduling needs careful revi",
-        "Test count expectation changed from total-2 to total-3, coupling the test to the exact number of emitted atomics"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 3651,
       "title": "D3D12.X: GPU compute detiling for swizzled 2D textures",
       "url": "https://github.com/xcl-dev/xcl/pull/3651",
@@ -2891,6 +2893,44 @@
         "Diff is truncated, so the waterfall.rs collapse logic and the full mask_exchange changes could not be reviewed.",
         "Changes the mask-exchange and EXEC demand analysis for V_READFIRSTLANE_B32, which could alter cross-half synchronization.",
         "Summary contains a truncated sentence ('Preserves pre-collaps') and the change touches shared lowering paths for all image sampling."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3642,
+      "title": "D3D12.X: XCL_SHADER_MEM_STATS writes a placement table per allocation",
+      "url": "https://github.com/xcl-dev/xcl/pull/3642",
+      "author": "Royalflamejlh",
+      "base": "main",
+      "head_sha": "f0fdb029d23ca8d16d90a0b20b0209ce7fcad756",
+      "updated_at": "2026-12-02T15:13:43Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:directstorage",
+        "area:docs-ci",
+        "area:hle",
+        "area:memory",
+        "area:recompiler",
+        "area:shaders",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "With XCL_SHADER_MEM_STATS=1 and XCL_HEAP_WINDOWS=1, confirm placement_<n>.tsv is written per window and at exit, and that a rejected VirtualFree keeps its row. Confirm output is unchanged with the flag off.",
+      "red_flags": [
+        "Changes every DXIL translation when enabled, adding a 16 MB buffer and an atomic exchange per counted store, so shader compile time and runt",
+        "Stacked on five unmerged PRs and depends on #3627, #3630 and #3631; cannot be verified in isolation",
+        "Description is truncated mid-sentence and the diff is cut off, so the full change set could not be reviewed"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -3052,6 +3092,82 @@
         "Diff is truncated mid-test; the remaining test changes and the pipeline_library/pipeline_stats implementations are not visible for review.",
         "Runtime library bytes are held in RAM and each flush writes a full temporary copy, so memory and commit overhead can reach 1-2x file size up",
         "Name-based reuse depends on the hash covering every input that affects the driver blob; a missed input could load a mismatched pipeline with"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3631,
+      "title": "D3D12.X: XCL_SHADER_MEM_STATS keeps each page's last storing programs",
+      "url": "https://github.com/xcl-dev/xcl/pull/3631",
+      "author": "Royalflamejlh",
+      "base": "main",
+      "head_sha": "757086799551c770b5952ffcbe69ca8b47b072bf",
+      "updated_at": "2026-12-02T15:13:41Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:directstorage",
+        "area:docs-ci",
+        "area:hle",
+        "area:memory",
+        "area:recompiler",
+        "area:shaders",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "With XCL_SHADER_MEM_STATS=1, XCL_HEAP_WINDOWS=1 and XCL_WINDOW_STATS set, confirm programs still compile and run, the per-line writer lists appear, and output matches a run without the switch.",
+      "red_flags": [
+        "Enabling the switch re-translates every pipeline and adds a 16 MB buffer plus an atomic exchange per counted store, which may affect timing ",
+        "The crash filter now calls writers_of and register_lines during exception handling; a fault or lock in that path could hide the original cra",
+        "The diff is truncated, so the lower.rs, lower_window.rs and shader_mem.rs changes could not be fully reviewed."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3630,
+      "title": "D3D12.X: XCL_SHADER_MEM_STATS counts shader accesses through the windows",
+      "url": "https://github.com/xcl-dev/xcl/pull/3630",
+      "author": "Royalflamejlh",
+      "base": "main",
+      "head_sha": "2ef753d95fab97e16c86671de8c9b95c3cab80f4",
+      "updated_at": "2026-12-02T15:13:38Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:directstorage",
+        "area:docs-ci",
+        "area:hle",
+        "area:memory",
+        "area:recompiler",
+        "area:shaders",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "With XCL_SHADER_MEM_STATS=1, XCL_HEAP_WINDOWS=1 and XCL_WINDOW_STATS set, confirm window lines show GPU reads/writes and the outside line lists out-of-window pages. With the flag off, confirm no extra output and unchange",
+      "red_flags": [
+        "Fault-slot scheme is said to follow an external GPL-3.0 project; attribution and license compatibility need review before merge",
+        "Changes every translated shader's key and codegen, forcing full re-translation and longer compiles; cache invalidation needs verification",
+        "Diff is truncated and the description is cut off mid-sentence, so the full lowering and crash-report changes could not be fully reviewed"
       ],
       "triaged_by": "claude-haiku-5-5"
     },

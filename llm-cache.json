@@ -1642,6 +1642,34 @@
       "test_tier": 2,
       "testing_hint": "Force an unhandled exception with a register pointing into title memory and confirm the crash log lists recent XCL writes to that 64 KiB page, newest first. Run a 60s smoke test with and without XCL_WINDOW_STATS to check"
     },
+    "3630:2ef753d95fab97e16c86671de8c9b95c3cab80f4": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Fault-slot scheme is said to follow an external GPL-3.0 project; attribution and license compatibility need review before merge",
+        "Changes every translated shader's key and codegen, forcing full re-translation and longer compiles; cache invalidation needs verification",
+        "Diff is truncated and the description is cut off mid-sentence, so the full lowering and crash-report changes could not be fully reviewed"
+      ],
+      "test_tier": 3,
+      "testing_hint": "With XCL_SHADER_MEM_STATS=1, XCL_HEAP_WINDOWS=1 and XCL_WINDOW_STATS set, confirm window lines show GPU reads/writes and the outside line lists out-of-window pages. With the flag off, confirm no extra output and unchange"
+    },
+    "3631:757086799551c770b5952ffcbe69ca8b47b072bf": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Enabling the switch re-translates every pipeline and adds a 16 MB buffer plus an atomic exchange per counted store, which may affect timing ",
+        "The crash filter now calls writers_of and register_lines during exception handling; a fault or lock in that path could hide the original cra",
+        "The diff is truncated, so the lower.rs, lower_window.rs and shader_mem.rs changes could not be fully reviewed."
+      ],
+      "test_tier": 3,
+      "testing_hint": "With XCL_SHADER_MEM_STATS=1, XCL_HEAP_WINDOWS=1 and XCL_WINDOW_STATS set, confirm programs still compile and run, the per-line writer lists appear, and output matches a run without the switch."
+    },
     "3633:034e7146aa0962051035c9e1bbe2c258123b75f1": {
       "gpu_targets": [
         "nvidia",
@@ -1723,6 +1751,20 @@
       ],
       "test_tier": 3,
       "testing_hint": "With XCL_PIXEL_HISTORY and XCL_MESH_RECORDS set, confirm mesh record lines appear for matching draws. With both unset, confirm no extra readback and unchanged draw output."
+    },
+    "3642:f0fdb029d23ca8d16d90a0b20b0209ce7fcad756": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Changes every DXIL translation when enabled, adding a 16 MB buffer and an atomic exchange per counted store, so shader compile time and runt",
+        "Stacked on five unmerged PRs and depends on #3627, #3630 and #3631; cannot be verified in isolation",
+        "Description is truncated mid-sentence and the diff is cut off, so the full change set could not be reviewed"
+      ],
+      "test_tier": 3,
+      "testing_hint": "With XCL_SHADER_MEM_STATS=1 and XCL_HEAP_WINDOWS=1, confirm placement_<n>.tsv is written per window and at exit, and that a rejected VirtualFree keeps its row. Confirm output is unchanged with the flag off."
     },
     "3643:9c903a2e76bf840145d55f784f97c182076a7906": {
       "gpu_targets": [
