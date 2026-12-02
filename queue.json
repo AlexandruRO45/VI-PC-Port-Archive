@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T15:40:43Z",
+  "generated_at": "2026-12-02T15:44:09Z",
   "counts": {
     "total_open_scanned": 961,
     "gate_passing_candidates": 528,
@@ -938,6 +938,40 @@
         "Lod_min references {tw1}, which is not defined in the shown block; it appears to be an unbound variable that will fail to compile or read th",
         "The S# word indices (w[1], w[2]) and the T# MIN_LOD bit ranges are hardcoded and rely on the layout described in comments; a mismatch would ",
         "The test diff is cut off mid-function (the helper ends at a doc comment), so the new test coverage cannot be fully verified from the provide"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3697,
+      "title": "D3D12.X: hw_rt registry and DXR geometry translation",
+      "url": "https://github.com/xcl-dev/xcl/pull/3697",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "b1bd0a4426bd3906ef38eb1ec4718ef11b1965d4",
+      "updated_at": "2026-12-02T15:42:23Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:hle"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "saintwolf"
+      ],
+      "disagrees": false,
+      "testing_hint": "Verify that the default 4-window memory layout is unchanged and that XboxBvhBuilder exports are only wrapped when view windows exist. Check that BLAS relocation marks referencing TLASes stale and that index format sizing",
+      "red_flags": [
+        "Summary says nothing calls the module yet, but bvh_builder.rs adds live export hooks gated on view windows, which changes runtime behavior.",
+        "Stated ~970 lines conflicts with the 1126-line bvh_builder.rs in the changed files; diff is truncated, so the full scope is unverified.",
+        "Typeless-to-UINT index canonicalization and XCL_RAYTRACING gating are claimed but not visible in the shown diff; index_elem_bytes only compu"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -2635,38 +2669,6 @@
         "Span now also feeds watch::note and gpu_times in production; the new IndirectDispatch kind may change watch ring or timing output.",
         "Test hard-codes the COM vtable slot 9 and a fake pso value 0x1000, which is fragile.",
         "Test asserts an exact sequence of span calls, so unrelated profiler changes could break it."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3697,
-      "title": "D3D12.X: hw_rt registry and DXR geometry translation",
-      "url": "https://github.com/xcl-dev/xcl/pull/3697",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "b1bd0a4426bd3906ef38eb1ec4718ef11b1965d4",
-      "updated_at": "2026-12-02T15:38:18Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:hle"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify that the default 4-window memory layout is unchanged and that XboxBvhBuilder exports are only wrapped when view windows exist. Check that BLAS relocation marks referencing TLASes stale and that index format sizing",
-      "red_flags": [
-        "Summary says nothing calls the module yet, but bvh_builder.rs adds live export hooks gated on view windows, which changes runtime behavior.",
-        "Stated ~970 lines conflicts with the 1126-line bvh_builder.rs in the changed files; diff is truncated, so the full scope is unverified.",
-        "Typeless-to-UINT index canonicalization and XCL_RAYTRACING gating are claimed but not visible in the shown diff; index_elem_bytes only compu"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
