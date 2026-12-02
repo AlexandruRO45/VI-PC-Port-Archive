@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T00:57:03Z",
+  "generated_at": "2026-12-02T01:01:30Z",
   "counts": {
     "total_open_scanned": 936,
     "gate_passing_candidates": 503,
-    "needing_tests": 170,
-    "ready_to_merge": 55,
-    "llm_cached": 170,
-    "llm_calls_this_run": 1
+    "needing_tests": 169,
+    "ready_to_merge": 56,
+    "llm_cached": 169,
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -244,38 +244,6 @@
         "Installs an inline hook on std::alloc::handle_alloc_error; the hook path and the emergency writers may still allocate, which contradicts the",
         "Diff is truncated mid-test, so the Wine probe, child-process test, and report writer cannot be fully reviewed.",
         "Changes to vram.rs, real.rs, and sparse.rs touch D3D12 heap OOM paths, which needs regression checks beyond the new cap-off path."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1752,
-      "title": "D3D12.X: a new kind of translation error is logged after the first 40",
-      "url": "https://github.com/xcl-dev/xcl/pull/1752",
-      "author": "tippythetaidum",
-      "base": "main",
-      "head_sha": "cf84f9b37db1a0cd4aa0c4e9a7a4b46fd27d5373",
-      "updated_at": "2026-12-02T00:53:57Z",
-      "goal": true,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "fromthemoonx"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the translation_error_tests unit tests. In a D3D12.X run, confirm that a new error kind after 40 same-kind refusals appears in the log and in report.json, and that the list stops at 120.",
-      "red_flags": [
-        "Numbers and 16-hex-digit words are both stripped from the kind, so distinct failures that differ only by a size or count may be merged.",
-        "Test strings include a non-ASCII en dash, and some test lines are long, which may trip rustfmt."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5526,6 +5494,16 @@
       "checked_by": [
         "BBareth",
         "coolpersonnn"
+      ]
+    },
+    {
+      "number": 1752,
+      "title": "D3D12.X: a new kind of translation error is logged after the first 40",
+      "url": "https://github.com/xcl-dev/xcl/pull/1752",
+      "head_sha": "cf84f9b37db1a0cd4aa0c4e9a7a4b46fd27d5373",
+      "checked_by": [
+        "fromthemoonx",
+        "vasanex"
       ]
     },
     {

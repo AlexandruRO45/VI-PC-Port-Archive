@@ -336,19 +336,6 @@
       "test_tier": 3,
       "testing_hint": "Verify that compact and normal translations of large RDNA2 programs (20k+ instructions) produce matching shader behavior, and that PSO creation succeeds with XCL_COMPACT_NEST unset and at power-of-two values. Confirm war"
     },
-    "1752:cf84f9b37db1a0cd4aa0c4e9a7a4b46fd27d5373": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Numbers and 16-hex-digit words are both stripped from the kind, so distinct failures that differ only by a size or count may be merged.",
-        "Test strings include a non-ASCII en dash, and some test lines are long, which may trip rustfmt."
-      ],
-      "test_tier": 2,
-      "testing_hint": "Run the translation_error_tests unit tests. In a D3D12.X run, confirm that a new error kind after 40 same-kind refusals appears in the log and in report.json, and that the list stops at 120."
-    },
     "1764:d767c52379225c99e8dbbd6188410c8a39c93c4a": {
       "gpu_targets": [
         "nvidia",
