@@ -645,11 +645,11 @@ def check_launch_files(args: argparse.Namespace) -> None:
         raise ModsError(f"{game}: no version manifest in game/ matches its MicrosoftGame.Config, so "
                         f"{EXPECTED_EXE} and its DLLs can't be checked; pass --image to run a stand-in executable")
     files = [(os.path.join(game, rel), info["size"], info["sha256"]) for rel, info in version["files"].items()
-             if rel.lower().endswith(".dll") and os.path.isfile(os.path.join(game, rel))]
+             if rel.lower().endswith(".dll")]  # a declared DLL the package lacks is a mismatch too
     if not args.image:
-        exe = version.get("expected_exe", EXPECTED_EXE)
         if "expected_exe_sha256" in version:
-            files.append((os.path.join(game, exe), version["expected_exe_size"], version["expected_exe_sha256"]))
+            # the file runtime_command starts, so the check cannot pass on a different one
+            files.append((os.path.join(game, EXPECTED_EXE), version["expected_exe_size"], version["expected_exe_sha256"]))
     try:
         check_files(files, os.path.join(port, LAUNCH_CACHE))
     except ManifestError as exc:

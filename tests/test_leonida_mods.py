@@ -334,6 +334,7 @@ class LaunchCheckTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.port, self.game, versions = (Path(tmp.name, n) for n in ("port", "game", "versions"))
+        self.versions = versions
         for folder in (self.port, self.game, versions):
             folder.mkdir()
         launcher = "gta6rt.exe" if os.name == "nt" else "gta6rt.sh"
@@ -396,6 +397,23 @@ class LaunchCheckTests(unittest.TestCase):
         self.assertEqual((code, started), (2, False))
         self.assertIn("no version manifest", err)
         self.assertEqual(self.run_cli("--image", str(self.game / leonida_mods.EXPECTED_EXE)), (0, "", True))
+
+    def test_declared_dll_missing_from_the_package_refuses_to_start(self):
+        self.game.joinpath("Fake.dll").unlink()
+        code, err, started = self.run_cli()
+        self.assertEqual((code, started), (2, False))
+        self.assertIn("Fake.dll: cannot read it", err)
+        self.assertEqual(len(err.strip().splitlines()), 1)
+
+    def test_checks_the_executable_that_is_started_not_the_manifest_name(self):
+        manifest = self.versions / "xbox-9.9.json"
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+        data["expected_exe"] = "other_name.exe"
+        write_json(manifest, data)
+        self.game.joinpath(leonida_mods.EXPECTED_EXE).write_bytes(self.exe + b"!")
+        code, err, started = self.run_cli()
+        self.assertEqual((code, started), (2, False))
+        self.assertIn(f"{leonida_mods.EXPECTED_EXE}: size is ", err)
 
     def test_print_reads_nothing(self):
         self.game.joinpath("Fake.dll").write_bytes(b"MZ")
