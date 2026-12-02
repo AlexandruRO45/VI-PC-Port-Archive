@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T15:44:09Z",
+  "generated_at": "2026-12-02T15:47:14Z",
   "counts": {
-    "total_open_scanned": 961,
+    "total_open_scanned": 962,
     "gate_passing_candidates": 528,
-    "needing_tests": 171,
+    "needing_tests": 170,
     "ready_to_merge": 83,
-    "llm_cached": 171,
+    "llm_cached": 170,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -948,7 +948,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "b1bd0a4426bd3906ef38eb1ec4718ef11b1965d4",
-      "updated_at": "2026-12-02T15:42:23Z",
+      "updated_at": "2026-12-02T15:42:39Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -3694,7 +3694,7 @@
       "author": "afpruivo",
       "base": "main",
       "head_sha": "7c10aff751f42c451947639bc427562d53138494",
-      "updated_at": "2026-12-02T15:28:14Z",
+      "updated_at": "2026-12-02T15:45:26Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -3872,34 +3872,6 @@
         "Diff is truncated, so the body of build_feed_search_query and the paging logic in cmd_build_feed could not be fully reviewed.",
         "Test annotations use `list[dict]` and `int | None`, which require Python 3.10+; the CI step's Python version is not pinned in the diff.",
         "The PR summary is cut off mid-sentence, so the end-to-end test's full expectations are not fully stated."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3245,
-      "title": "HLE/Bink: neutralize skipped movie frame buffers to YUV black",
-      "url": "https://github.com/xcl-dev/xcl/pull/3245",
-      "author": "Saksukella",
-      "base": "main",
-      "head_sha": "ae474ad1d7b2736fcea85bce04db3369e29c8c10",
-      "updated_at": "2026-12-02T15:11:06Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the new unit tests (bink_frame_buffers_abi_offsets, neutralize_frame_buffers_fills_yuv_black_and_skips_null_planes). With XCL_SKIP_BINK set, confirm a skipped Bink movie shows black rather than green, and that normal",
-      "red_flags": [
-        "Reads a guest pointer from a hardcoded handle offset (0xB0) when no registration is tracked; the offset's validity depends on the Bink build",
-        "Non-Windows range_writable only checks non-null and non-overflow, so the writable check is weaker off Windows.",
-        "Diff is truncated; the hook bodies and BinkClose cleanup could not be fully reviewed."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
