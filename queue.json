@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T07:49:01Z",
+  "generated_at": "2026-12-02T07:50:35Z",
   "counts": {
-    "total_open_scanned": 975,
-    "gate_passing_candidates": 543,
+    "total_open_scanned": 973,
+    "gate_passing_candidates": 540,
     "needing_tests": 202,
     "ready_to_merge": 63,
     "llm_cached": 202,
@@ -1170,6 +1170,39 @@
         "Lod_min references {tw1}, which is not defined in the shown block; it appears to be an unbound variable that will fail to compile or read th",
         "The S# word indices (w[1], w[2]) and the T# MIN_LOD bit ranges are hardcoded and rely on the layout described in comments; a mismatch would ",
         "The test diff is cut off mid-function (the helper ends at a doc comment), so the new test coverage cannot be fully verified from the provide"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3648,
+      "title": "D3D12.X: drop replaced dispatch chain outside CHAINS mutex",
+      "url": "https://github.com/xcl-dev/xcl/pull/3648",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "0e5223e618ee902090440bba046f114dd15a7a13",
+      "updated_at": "2026-12-02T07:44:13Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "vasanex"
+      ],
+      "disagrees": false,
+      "testing_hint": "Verify that replacing an existing dispatch chain entry (same PSO key) does not deadlock and that tail PSO release still works in a D3D12.X smoke run. Confirm the new unit test passes.",
+      "red_flags": [
+        "Unit test uses a local map rather than the static CHAINS, so the real build() insertion path is not directly exercised",
+        "Test's ReenterOnDrop holds an Arc to its own map, creating a reference cycle that leaks in the test",
+        "Assertion inside Drop can panic during drop; failure mode depends on test harness handling"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -3008,37 +3041,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 3648,
-      "title": "D3D12.X: drop replaced dispatch chain outside CHAINS mutex",
-      "url": "https://github.com/xcl-dev/xcl/pull/3648",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "0e5223e618ee902090440bba046f114dd15a7a13",
-      "updated_at": "2026-12-02T07:44:13Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify that replacing an existing dispatch chain entry (same PSO key) does not deadlock and that tail PSO release still works in a D3D12.X smoke run. Confirm the new unit test passes.",
-      "red_flags": [
-        "Unit test uses a local map rather than the static CHAINS, so the real build() insertion path is not directly exercised",
-        "Test's ReenterOnDrop holds an Arc to its own map, creating a reference cycle that leaks in the test",
-        "Assertion inside Drop can panic during drop; failure mode depends on test harness handling"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 3646,
       "title": "Recompiler: speed up DXIL optimization, value numbering, and signature tracing",
       "url": "https://github.com/xcl-dev/xcl/pull/3646",
@@ -3983,7 +3985,7 @@
       "author": "Foniass",
       "base": "main",
       "head_sha": "39f4df5416a4bb108ac1fb1fe708b292f590ac4d",
-      "updated_at": "2026-12-01T06:49:53Z",
+      "updated_at": "2026-12-02T07:48:24Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
