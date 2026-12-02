@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T00:10:14Z",
+  "generated_at": "2026-12-02T00:15:30Z",
   "counts": {
     "total_open_scanned": 936,
     "gate_passing_candidates": 503,
@@ -1501,6 +1501,41 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3521,
+      "title": "D3D12.X: XboxBvhBuilder builds give their destinations video memory",
+      "url": "https://github.com/xcl-dev/xcl/pull/3521",
+      "author": "Lakanya",
+      "base": "main",
+      "head_sha": "2e2d9320ae0d72e2e635eebfacb6a8913c0107a9",
+      "updated_at": "2026-12-02T00:13:55Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:hle",
+        "area:memory"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "fromthemoonx"
+      ],
+      "disagrees": false,
+      "testing_hint": "With XCL_SPARSE_LAZY=1, verify that XboxBvhBuilder build and compaction-copy destinations get video memory and that the built structures are non-zero and trace correctly. Confirm no crash or hang in a 60s smoke run.",
+      "red_flags": [
+        "Diff is truncated; the batched and single build hooks and the postbuild path are not fully reviewable",
+        "Calls the builder's prebuild function via transmute of a module-resolved address per build; a wrong RVA would be undefined behavior",
+        "Postbuild write sizes use the local struct sizes, not the builder's real output sizes, so the covered range may be too small"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3512,
       "title": "D3D12.X: warn when a root argument write runs past its parameter",
       "url": "https://github.com/xcl-dev/xcl/pull/3512",
@@ -2970,39 +3005,6 @@
         "Fabricated output on a foreign-owned display contradicts the DXGI adapter-output contract; the PR itself calls it non-contractual.",
         "Hard-coded [usize;19] vtable and raw transmute of vtable slots (e.g. slot 6, 7) are fragile against binding or layout changes.",
         "Diff is truncated mid-line in raw_call_enum_outputs and dxgi_device.rs description is cut off, so the full change cannot be reviewed."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3521,
-      "title": "D3D12.X: XboxBvhBuilder builds give their destinations video memory",
-      "url": "https://github.com/xcl-dev/xcl/pull/3521",
-      "author": "Lakanya",
-      "base": "main",
-      "head_sha": "2e2d9320ae0d72e2e635eebfacb6a8913c0107a9",
-      "updated_at": "2026-12-02T00:07:23Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:hle",
-        "area:memory"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "With XCL_SPARSE_LAZY=1, verify that XboxBvhBuilder build and compaction-copy destinations get video memory and that the built structures are non-zero and trace correctly. Confirm no crash or hang in a 60s smoke run.",
-      "red_flags": [
-        "Diff is truncated; the batched and single build hooks and the postbuild path are not fully reviewable",
-        "Calls the builder's prebuild function via transmute of a module-resolved address per build; a wrong RVA would be undefined behavior",
-        "Postbuild write sizes use the local struct sizes, not the builder's real output sizes, so the covered range may be too small"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
