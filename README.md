@@ -259,7 +259,7 @@ Every `VICTORY_...` switch is described in a comment where the code reads it. Th
 | `VICTORY_NATIVE_ULTRAWIDE` | off (launcher: Resolution 3440) | Series X outputs 3440x1440 (same 1440p-tall output, wider; without an upscaler the scene is drawn at 0.7 of it, 2408x1008, and the program's own temporal pass scales it up; a title profile's patch group; without a profile, the program's own output) |
 | `VICTORY_NATIVE_OUTPUT` | off | `1920x1200`: experimental and not working yet (the program keeps its 1440p window, and the start stalls); not offered in the launcher |
 | `VICTORY_SOFT_VIEWS` | `copies` | the program's tiled-heap page mappings kept without Windows views: no freezes at scene cuts |
-| `VICTORY_WC_NO_BACK`, `_MIN_KB` | `1`, `1024` | shader writes into big write-combined copies are not copied back |
+| `VICTORY_WC_NO_BACK`, `_MIN_KB` | `1`, `64` | shader writes into write-combined copies of 64 KB and up are not copied back |
 | `VICTORY_GPU_RO_SKIP`, `_GUARD`, `_CHECK` | skip and guard on (`0` turns each off), check off (`1` turns it on) | shader writes leave out memory the program asked for with a read-only GPU protection (`PAGE_GRAPHICS_*`); the guard keeps one such range in 64 whole and turns the skip off for the run if the compare finds read-only memory changed; `_CHECK=1` keeps all ranges whole (no skip) and warns for each change |
 | `VICTORY_CARD_WORDS_KEPT` | off (`1` turns it on) | copies whose shader writes stay on the card get only the dwords the program changed, so those writes are not overwritten (`0`: whole pages; `2`: copies of 128 MiB and more too) |
 | `VICTORY_AMBIENT`, `VICTORY_AMBIENT_SPECULAR` | `0.8`, `1` | estimates of indirect light and of reflections (no ray tracing) |
