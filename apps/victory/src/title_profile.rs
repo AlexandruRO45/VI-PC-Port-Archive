@@ -89,6 +89,8 @@ pub(crate) fn command(action: crate::ProfileAction) -> anyhow::Result<()> {
             let (exe, hash) = hashed(&exe)?;
             match victory_profile::status(exe.parent(), &hash) {
                 victory_profile::Status::Loaded(dir) => println!("loaded {}", dir.display()),
+                // (Loaded, and what of its table files is not as it says: the launcher shows it.)
+                victory_profile::Status::Incomplete(dir, why) => println!("loaded {}: {why}", dir.display()),
                 victory_profile::Status::OtherVersion(dir) => println!("other-version {}", dir.display()),
                 victory_profile::Status::Refused(dir, why) => println!("refused {}: {why}", dir.display()),
                 victory_profile::Status::NotLoaded => println!("not-loaded"),

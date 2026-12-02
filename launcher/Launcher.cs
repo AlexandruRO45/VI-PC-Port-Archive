@@ -2011,7 +2011,13 @@ namespace Foxhound
             profileKnown = true;
             Settings.ProfileState = answer;
             string state = Settings.ProfileState;
-            if (state.StartsWith("loaded ")) profileBox.Text = "loaded";
+            if (state.StartsWith("loaded "))
+            {
+                // A profile whose table files are not as it says is loaded all the same (the
+                // options it enables stay enabled), and the row says what is missing.
+                int why = state.IndexOf(": ", StringComparison.Ordinal);
+                profileBox.Text = why < 0 ? "loaded" : "loaded: " + state.Substring(why + 2);
+            }
             else if (state.StartsWith("other-version ")) profileBox.Text = "for another version of the game: not loaded (" + Settings.NeedsProfile + ": 1440p, DLSS, FSR, 40/60 fps)";
             else if (state.StartsWith("refused ")) profileBox.Text = "not loaded: " + state.Substring(8);
             else profileBox.Text = "not loaded (" + Settings.NeedsProfile + ": 1440p and ultrawide output, DLSS, FSR, 40/60 fps)";

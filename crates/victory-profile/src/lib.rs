@@ -651,6 +651,23 @@ impl Profile {
         }
         Ok(bytes)
     }
+
+    /// Why the table files this profile names cannot be used, in name order
+    /// (each read and checked as [`table`](Self::table) does): a profile placed
+    /// beside its tables by hand says which of them is not there. The profile
+    /// is still used; only what needs that table is not.
+    pub fn table_problems(&self) -> Vec<String> {
+        let mut names: Vec<&String> = self.tables.keys().collect();
+        names.sort();
+        names
+            .into_iter()
+            .filter_map(|name| match self.table(name) {
+                Ok(_) => None,
+                Err(Refused::Table(why)) => Some(why),
+                Err(e) => Some(e.to_string()),
+            })
+            .collect()
+    }
 }
 
 /// Where a profile for the executable hashing to `executable` is looked for,
@@ -713,6 +730,10 @@ pub fn install(profile: Option<Profile>) {
 pub enum Status {
     /// One for it, in this folder.
     Loaded(PathBuf),
+    /// One for it, in this folder, but a table file it names is not there as
+    /// it says: where, and which (the profile is still used, with its patches
+    /// and shaders and any table that is there; what needs that one is not).
+    Incomplete(PathBuf, String),
     /// Only one for another version of the executable (another hash), in this folder.
     OtherVersion(PathBuf),
     /// One there that could not be read or was refused otherwise: where, and why.
@@ -730,7 +751,14 @@ pub fn status(exe_dir: Option<&Path>, executable: &[u8; 32]) -> Status {
             continue;
         };
         match Profile::parse(&text, &dir, executable) {
-            Ok(_) => return Status::Loaded(dir),
+            Ok(profile) => {
+                let problems = profile.table_problems();
+                return if problems.is_empty() {
+                    Status::Loaded(dir)
+                } else {
+                    Status::Incomplete(dir, problems.join("; "))
+                };
+            }
             Err(Refused::Image { .. }) => {
                 other.get_or_insert(Status::OtherVersion(dir));
             }
@@ -742,13 +770,15 @@ pub fn status(exe_dir: Option<&Path>, executable: &[u8; 32]) -> Status {
     other.unwrap_or(Status::NotLoaded)
 }
 
-/// Installs the profile at `chosen` (a `profile.toml`) for `executable`: it
-/// is read and checked against the executable first (another version, or a
-/// malformed profile, is refused and nothing is copied), then it and its
-/// table files are copied into `into` (the third of [`places`]). The folder
-/// it went to.
+/// Installs the profile at `chosen` (a `profile.toml`, or the folder that
+/// holds it) for `executable`: it is read and checked against the executable
+/// first (another version, or a malformed profile, is refused and nothing is
+/// copied), then it and its table files are copied into `into` (the third of
+/// [`places`]). A profile installed again from where it was installed is
+/// left as it is, table files included. The folder it went to.
 pub fn install_file(chosen: &Path, executable: &[u8; 32], into: &Path) -> Result<PathBuf, Refused> {
-    let text = std::fs::read_to_string(chosen).map_err(|e| Refused::Unreadable(format!("{}: {e}", chosen.display())))?;
+    let chosen = if chosen.is_dir() { chosen.join(FILE) } else { chosen.to_path_buf() };
+    let text = std::fs::read_to_string(&chosen).map_err(|e| Refused::Unreadable(format!("{}: {e}", chosen.display())))?;
     let from = chosen.parent().unwrap_or(Path::new("."));
     let profile = Profile::parse(&text, from, executable)?;
     for name in profile.tables.keys() {
@@ -757,10 +787,23 @@ pub fn install_file(chosen: &Path, executable: &[u8; 32], into: &Path) -> Result
     std::fs::create_dir_all(into).map_err(|e| Refused::Unreadable(format!("{}: {e}", into.display())))?;
     for (path, _) in profile.tables.values() {
         let name = path.file_name().ok_or_else(|| Refused::Table(path.display().to_string()))?;
-        std::fs::copy(path, into.join(name)).map_err(|e| Refused::Table(format!("{}: {e}", path.display())))?;
+        let to = into.join(name);
+        // The folder it was installed to, given again: the table is already
+        // there, and a file copied onto itself fails.
+        if !same_file(path, &to) {
+            std::fs::copy(path, &to).map_err(|e| Refused::Table(format!("{}: {e}", path.display())))?;
+        }
     }
     std::fs::write(into.join(FILE), text).map_err(|e| Refused::Unreadable(format!("{}: {e}", into.display())))?;
     Ok(into.to_path_buf())
+}
+
+/// Whether two paths name one file (both are there).
+fn same_file(a: &Path, b: &Path) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
 }
 
 /// The run's profile, if one was found.
@@ -1029,5 +1072,52 @@ blake3 = "{}"
         // (The environment's place is not used here: only the folder given.)
         assert!(find(Some(other.path()), &hash).is_none() || std::env::var_os("VICTORY_TITLE_PROFILE_DIR").is_some());
         assert!(find(Some(dir.path()), &hash).is_some());
+    }
+
+    #[test]
+    fn a_profile_whose_table_is_not_beside_it_is_loaded_and_incomplete() {
+        let (dir, _, hash, text) = setup();
+        std::fs::write(dir.path().join(FILE), &text).unwrap();
+        assert_eq!(status(Some(dir.path()), &hash), Status::Loaded(dir.path().to_path_buf()));
+        // The profile is still used; the table it names is what is missing.
+        std::fs::remove_file(dir.path().join("blocks.bin")).unwrap();
+        match status(Some(dir.path()), &hash) {
+            Status::Incomplete(folder, why) => {
+                assert_eq!(folder, dir.path());
+                assert!(why.contains("blocks.bin"), "{why}");
+            }
+            other => panic!("{other:?}"),
+        }
+        // Another file of that name is said as such.
+        std::fs::write(dir.path().join("blocks.bin"), b"other bytes").unwrap();
+        match status(Some(dir.path()), &hash) {
+            Status::Incomplete(_, why) => assert!(why.contains("does not hash as the profile says"), "{why}"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_profile_installed_again_from_where_it_was_installed_goes_through() {
+        let (dir, _, hash, text) = setup();
+        let chosen = dir.path().join(FILE);
+        std::fs::write(&chosen, &text).unwrap();
+        let into = tempfile::tempdir().unwrap();
+        let target = into.path().join("profiles");
+        assert_eq!(install_file(&chosen, &hash, &target).unwrap(), target);
+        // The launcher's dialog opens where it was last time; the table file
+        // is already in place, and copying it onto itself would fail.
+        assert_eq!(install_file(&target.join(FILE), &hash, &target).unwrap(), target);
+        assert_eq!(status(Some(&target), &hash), Status::Loaded(target.clone()));
+    }
+
+    #[test]
+    fn a_folder_stands_for_the_profile_file_in_it() {
+        let (dir, _, hash, text) = setup();
+        std::fs::write(dir.path().join(FILE), &text).unwrap();
+        let into = tempfile::tempdir().unwrap();
+        let target = into.path().join("profiles");
+        assert_eq!(install_file(dir.path(), &hash, &target).unwrap(), target);
+        assert!(target.join(FILE).exists() && target.join("blocks.bin").exists());
+        assert_eq!(status(Some(&target), &hash), Status::Loaded(target.clone()));
     }
 }
