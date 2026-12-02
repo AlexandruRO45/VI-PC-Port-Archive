@@ -110,6 +110,49 @@ class DsPermuteProbeTests(unittest.TestCase):
             self.assertNotIn(b"\r\n", raw)
             self.assertEqual(json.loads(raw.decode("utf-8")), payload)
 
+    @staticmethod
+    def _held_open(winerror):
+        # PermissionError as Windows raises it while another handle holds the file without share-delete.
+        e = PermissionError(13, "Access is denied")
+        e.winerror = winerror
+        return e
+
+    def test_write_json_report_rides_out_a_short_windows_hold(self):
+        import replace_retry
+        with tempfile.TemporaryDirectory() as tmp:
+            out_path = os.path.join(tmp, "out.json")
+            with open(out_path, "w", encoding="utf-8") as f:
+                f.write("{}")
+            real_replace = os.replace
+            calls = []
+
+            def held_once(src, dst):
+                calls.append(dst)
+                if len(calls) == 1:
+                    raise self._held_open(32)
+                return real_replace(src, dst)
+
+            with mock.patch.object(replace_retry.os, "replace", side_effect=held_once):
+                err = ds_permute_probe.write_json_report(out_path, {"ok": True})
+            self.assertIsNone(err)
+            self.assertEqual(len(calls), 2)
+            with open(out_path, encoding="utf-8") as f:
+                self.assertEqual(json.load(f), {"ok": True})
+            self.assertEqual(os.listdir(tmp), ["out.json"])
+
+    def test_write_json_report_names_a_report_held_open(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out_path = os.path.join(tmp, "out.json")
+            with open(out_path, "w", encoding="utf-8") as f:
+                f.write('{"old": true}')
+            with mock.patch.object(ds_permute_probe, "replace_retry", side_effect=self._held_open(5)):
+                err = ds_permute_probe.write_json_report(out_path, {"ok": True})
+            self.assertIn("cannot write --json", err)
+            self.assertIn("open in another program", err)
+            with open(out_path, encoding="utf-8") as f:
+                self.assertEqual(json.load(f), {"old": True})
+            self.assertEqual(os.listdir(tmp), ["out.json"])
+
     def test_write_json_report_and_main_catch_oserror_cleanly(self):
         with tempfile.TemporaryDirectory() as tmp:
             out_path = os.path.join(tmp, "out.json")

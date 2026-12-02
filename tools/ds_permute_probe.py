@@ -23,6 +23,8 @@ sys.dont_write_bytecode = True
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
+from replace_retry import replace as replace_retry  # noqa: E402
+
 SENTINEL = 0xCAFE0000
 PAYLOAD_BASE = 0x1000
 
@@ -209,8 +211,13 @@ def write_json_report(path, data):
         ) as f:
             tmp_path = f.name
             json.dump(data, f, indent=2)
-        os.replace(tmp_path, path)
+        # Windows refuses the rename while another program holds the report open without share-delete (a viewer,
+        # an editor, a virus scanner); replace_retry rides out a short hold, and a long one is reported as such.
+        replace_retry(tmp_path, path)
         tmp_path = None
+    except PermissionError as e:
+        hint = " (is the report open in another program? close it and run again)" if getattr(e, "winerror", None) else ""
+        return f"cannot write --json {path}: {e.strerror or e}{hint}"
     except OSError as e:
         return f"cannot write --json {path}: {e.strerror or e}"
     finally:
