@@ -141,6 +141,16 @@ class Runs(unittest.TestCase):
             self.assertEqual(ab.main(["check", self.summary_run("cli", warm=None), "--exe", "1" * 16]), 0)
         self.assertEqual(json.loads(out.getvalue()), {"excluded": "the pipeline cache was never warm", "exe": "1" * 16})
 
+    def test_an_unreadable_summary_leaves_the_run_out(self):
+        # A gate stopped while writing it: the runner retries the slot, and `abba` reads past the run.
+        for name, text in {"cut": '{"run": {"exe_sha16": ', "list": "[]", "empty": ""}.items():
+            d = os.path.join(self.dir, name)
+            os.makedirs(d)
+            with open(os.path.join(d, "summary.json"), "w", encoding="utf-8", newline="\n") as f:
+                f.write(text)
+            self.assertEqual(ab.check_run(d, exe="1" * 16), ("unreadable summary", None), name)
+            self.assertEqual(ab.run_value(d), (None, None, "unreadable summary"), name)
+
     def test_a_run_the_runner_left_out_is_left_out(self):
         d = self.gate("excluded", 25.0)
         with open(os.path.join(d, ab.EXCLUDED), "w", encoding="utf-8") as f:

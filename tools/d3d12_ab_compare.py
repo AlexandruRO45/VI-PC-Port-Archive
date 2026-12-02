@@ -28,8 +28,9 @@ pair whose draws a frame differ by more than a tenth is a change of scene, not o
 
 `check` tells scripts/game-abba.ps1 whether a gate run counts, as JSON: its gate passed, the pipeline cache was
 warm before the measured window (60 s in the world), the exe is its arm's (--exe), and each --setting shows in the
-runtime's settings line when the run has one (a value it hid counts as shown). A run folder with an
-ab-excluded.txt (written by the runner) is left out of `abba`, its first line being why.
+runtime's settings line when the run has one (a value it hid counts as shown). A summary.json that cannot be read
+(cut short, not JSON) leaves the run out, in `check` and in `abba`. A run folder with an ab-excluded.txt (written by
+the runner) is left out of `abba`, its first line being why.
 
 Standard library only; reads files, never runs them; prints no log line, path or argument text.
 """
@@ -120,6 +121,16 @@ def trend_fit(runs):
             "agree": len(runs), "trend_per_run": beta[2], "df": df}
 
 
+def read_summary(path):
+    """A gate run's summary.json, or None when it cannot be read: cut short, not JSON, or not an object."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            s = json.load(f)
+    except (OSError, ValueError):
+        return None
+    return s if isinstance(s, dict) else None
+
+
 def run_value(path):
     """(frame ms, draws a frame, why left out or None) of one run."""
     summary = os.path.join(path, "summary.json") if os.path.isdir(path) else None
@@ -129,8 +140,9 @@ def run_value(path):
     if summary:
         if not os.path.exists(summary):
             return None, None, "no summary"
-        with open(summary, encoding="utf-8") as f:
-            s = json.load(f)
+        s = read_summary(summary)
+        if s is None:
+            return None, None, "unreadable summary"
         fps = (s.get("fps") or {}).get("median")
         result = (s.get("verdict") or {}).get("result")
         if result != "PASS":
@@ -240,8 +252,9 @@ def check_run(path, exe=None, settings=()):
     summary = os.path.join(path, "summary.json")
     if not os.path.exists(summary):
         return "no summary", None
-    with open(summary, encoding="utf-8") as f:
-        s = json.load(f)
+    s = read_summary(summary)
+    if s is None:
+        return "unreadable summary", None
     run_exe = (s.get("run") or {}).get("exe_sha16")
     result = (s.get("verdict") or {}).get("result")
     if result != "PASS":
