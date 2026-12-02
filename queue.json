@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T09:09:10Z",
+  "generated_at": "2026-12-02T09:11:14Z",
   "counts": {
     "total_open_scanned": 972,
     "gate_passing_candidates": 537,
-    "needing_tests": 193,
+    "needing_tests": 191,
     "ready_to_merge": 70,
-    "llm_cached": 193,
+    "llm_cached": 190,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -1081,7 +1081,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "0e5223e618ee902090440bba046f114dd15a7a13",
-      "updated_at": "2026-12-02T07:49:58Z",
+      "updated_at": "2026-12-02T09:08:25Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -1468,6 +1468,38 @@
         "Diff is truncated; the batched and single build hooks and the postbuild path are not fully reviewable",
         "Calls the builder's prebuild function via transmute of a module-resolved address per build; a wrong RVA would be undefined behavior",
         "Postbuild write sizes use the local struct sizes, not the builder's real output sizes, so the covered range may be too small"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3512,
+      "title": "D3D12.X: warn when a root argument write runs past its parameter",
+      "url": "https://github.com/xcl-dev/xcl/pull/3512",
+      "author": "Pipodi",
+      "base": "main",
+      "head_sha": "006d650e8742bfcf06e51dd82449262e3b0bca6b",
+      "updated_at": "2026-12-01T21:13:28Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "fromthemoonx"
+      ],
+      "disagrees": false,
+      "testing_hint": "Trigger a root argument write that extends past its parameter's table and confirm one warning per distinct shape, capped at 8, with the expected offset and dword counts. Confirm the bytes written to the root arguments ar",
+      "red_flags": [
+        "The 'dwords written' field logs the full write length (bytes.len()/4), not the portion actually copied (write_end - at), so the message can ",
+        "The warning is unconditional with no env switch, so an overrunning title will always emit up to 8 warning lines per process."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -2214,6 +2246,36 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 2685,
+      "title": "Accept spaced tiling table terminators",
+      "url": "https://github.com/xcl-dev/xcl/pull/2685",
+      "author": "luckyteagirl",
+      "base": "main",
+      "head_sha": "9915c8b37119f85c370fc25dd02f331b5a743c09",
+      "updated_at": "2026-12-02T09:09:55Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:docs-ci",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Decodere"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run scripts/test_tiling_table_spacing.py and confirm generated tiling_tables.rs stays byte-identical across the indented, inline, all-inline, and comment-containing table endings.",
+      "red_flags": [
+        "Comment stripping runs as a global regex pre-pass over the whole source, so it could alter non-table content the tests do not cover.",
+        "Table matching relies on a regex with one level of nested braces; deeper nesting or unusual initializers may not match or may match the wron"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 2681,
       "title": "Ignore commented GDK table rows",
       "url": "https://github.com/xcl-dev/xcl/pull/2681",
@@ -2415,6 +2477,36 @@
       "red_flags": [
         "Leading-zero tokens like '08' or '09' are not valid octal; int(part, 8) will raise a raw ValueError instead of a clear parse error",
         "Test asserts only one generated row via substring match, so other rows and table layout are not verified"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2660,
+      "title": "Scripts: follow reachable record-writer fallback calls",
+      "url": "https://github.com/xcl-dev/xcl/pull/2660",
+      "author": "luckyteagirl",
+      "base": "main",
+      "head_sha": "1070cc57ff5d194e75c0b22f4819526735e6d8cd",
+      "updated_at": "2026-12-02T09:09:29Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:docs-ci",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Decodere"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run scripts/test_record_writers.py and confirm each synthetic case reports the expected fallback slot, especially decoys after ret/ud2/jmp and branch-to-call cases. Confirm prefixed forms are handled.",
+      "red_flags": [
+        "Diff does not show a 'import collections' in record_writers.py; confirm it exists or the deque use will raise NameError.",
+        "The 12-entry bound now counts visited instructions rather than a contiguous listing window, which changes which slots are found on long list"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -3078,7 +3170,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "9c33b8cc57491183f5cec44ac34e0e9359caf45f",
-      "updated_at": "2026-12-02T05:47:27Z",
+      "updated_at": "2026-12-02T09:08:07Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -3209,7 +3301,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "a74a58b9836b304315c7168b562f58d960406da0",
-      "updated_at": "2026-12-02T08:43:08Z",
+      "updated_at": "2026-12-02T09:07:48Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -4686,34 +4778,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 2685,
-      "title": "Accept spaced tiling table terminators",
-      "url": "https://github.com/xcl-dev/xcl/pull/2685",
-      "author": "luckyteagirl",
-      "base": "main",
-      "head_sha": "9915c8b37119f85c370fc25dd02f331b5a743c09",
-      "updated_at": "2026-12-01T08:42:56Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 0,
-      "areas": [
-        "area:docs-ci",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run scripts/test_tiling_table_spacing.py and confirm generated tiling_tables.rs stays byte-identical across the indented, inline, all-inline, and comment-containing table endings.",
-      "red_flags": [
-        "Comment stripping runs as a global regex pre-pass over the whole source, so it could alter non-table content the tests do not cover.",
-        "Table matching relies on a regex with one level of nested braces; deeper nesting or unusual initializers may not match or may match the wron"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 2684,
       "title": "Resolve relative game path in smoke runs",
       "url": "https://github.com/xcl-dev/xcl/pull/2684",
@@ -4799,35 +4863,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 2668,
-      "title": "Find complete shader layout pointer pair",
-      "url": "https://github.com/xcl-dev/xcl/pull/2668",
-      "author": "luckyteagirl",
-      "base": "main",
-      "head_sha": "e9f200797c1484e03586c1dc01181a18585c2cb5",
-      "updated_at": "2026-12-01T08:38:22Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 0,
-      "areas": [
-        "area:docs-ci",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run scripts/test_check_layout_pair.py and confirm the checker still finds the valid s[N-1:N] pair after an unrelated s_and_b32 mask, reporting one on-boundary and one off-boundary load.",
-      "red_flags": [
-        "Test patches subprocess.run globally and asserts an exact output string that is not verified against the script's print format",
-        "Synthetic RTS0 fixture byte layout is hand-packed and not validated against a real DXBC blob",
-        "Regex only matches s1/0xff masks, so other pointer-pair forms are still not covered"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 2667,
       "title": "Report empty XCL smoke logs clearly",
       "url": "https://github.com/xcl-dev/xcl/pull/2667",
@@ -4851,91 +4886,6 @@
       "testing_hint": "Run scripts/test-smoke-empty-log.tests.ps1 on Windows and confirm it prints 'smoke-empty-log: ok'. Also confirm an empty or whitespace-only XCL log stops smoke.ps1 with the 'XCL log is empty' message before any parsing.",
       "red_flags": [
         "Test relies on a cmd.exe fixture and a Windows temp path, so it cannot run on non-Windows hosts"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2665,
-      "title": "Validate repeated BC7 dictionary widths",
-      "url": "https://github.com/xcl-dev/xcl/pull/2665",
-      "author": "luckyteagirl",
-      "base": "main",
-      "head_sha": "d3d959a18c97d88fa9446fb49102daf79544059e",
-      "updated_at": "2026-12-01T08:37:50Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 0,
-      "areas": [
-        "area:docs-ci",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run scripts/test_gen_bcpack_victory_tables.py. Confirm a consistent synthetic table generates output, and a mismatched repeated-width copy exits nonzero without changing the previously written output.",
-      "red_flags": [
-        "Test hardcodes layout constants (entry size 116, widths offset 50, blob size 77982) that must match the real format",
-        "Diff compares repeated u8 pairs against 'bits' without showing how bits is encoded, so width semantics are unverified",
-        "Summary cites an external layout reference in an unrelated-looking repository that cannot be verified from the change"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2662,
-      "title": "Scripts: map PE export RVAs only into file-backed bytes",
-      "url": "https://github.com/xcl-dev/xcl/pull/2662",
-      "author": "luckyteagirl",
-      "base": "main",
-      "head_sha": "649d3856e7985f8afb5db9af64d40d1dec5e6d6d",
-      "updated_at": "2026-12-01T08:37:18Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 0,
-      "areas": [
-        "area:docs-ci",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run scripts/test_pe_exports.py and confirm the new cases fail with the expected RVA errors. Confirm the original two-section export output is unchanged.",
-      "red_flags": [
-        "Export directory check only validates 40 header bytes via raw_span(exp_rva, 40), not the full directory size the summary describes.",
-        "The diff is truncated, so the table-boundary test body and its assertions could not be fully reviewed."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2660,
-      "title": "Scripts: follow reachable record-writer fallback calls",
-      "url": "https://github.com/xcl-dev/xcl/pull/2660",
-      "author": "luckyteagirl",
-      "base": "main",
-      "head_sha": "1070cc57ff5d194e75c0b22f4819526735e6d8cd",
-      "updated_at": "2026-12-01T08:36:46Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 0,
-      "areas": [
-        "area:docs-ci",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run scripts/test_record_writers.py and confirm each synthetic case reports the expected fallback slot, especially decoys after ret/ud2/jmp and branch-to-call cases. Confirm prefixed forms are handled.",
-      "red_flags": [
-        "Diff does not show a 'import collections' in record_writers.py; confirm it exists or the deque use will raise NameError.",
-        "The 12-entry bound now counts visited instructions rather than a contiguous listing window, which changes which slots are found on long list"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
