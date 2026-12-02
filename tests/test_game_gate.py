@@ -309,7 +309,7 @@ class Measures(unittest.TestCase):
 
     def test_the_memory_series_and_a_pile_ups_slope(self):
         f = passing()
-        for i, t in enumerate(range(10, 390, 5)):
+        for t in range(10, 390, 5):
             # From the world on (70 s) the private bytes grow 10 MB every 5 s and the reaper's queue grows.
             grown = max(0, t - 70) // 5
             f.memory(t, 20000 + 10 * grown, 7000, waiting=3, reaper=100 * grown)
@@ -329,6 +329,69 @@ class Measures(unittest.TestCase):
         self.assertEqual(rows[-1]["private_mb"], "20630")
         self.assertEqual(rows[-1]["reaper_queue"], "6300")
         self.assertEqual(rows[-1]["vram_in_use_mb"], "7000")
+        # The same bytes on every machine: LF line ends, never CRLF.
+        with open(os.path.join(f.dir, "memory.csv"), "rb") as fh:
+            self.assertNotIn(b"\r", fh.read())
+
+    def summary_files(self, f):
+        """`game_gate.py summary` on the folder: (exit code, summary.json, memory.csv rows or None, stderr)."""
+        f.summarize()
+        err = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            code = game_gate.main(["game_gate.py", "summary", f.dir])
+        with open(os.path.join(f.dir, "summary.json"), encoding="utf-8") as fh:
+            s = json.load(fh)
+        path = os.path.join(f.dir, "memory.csv")
+        rows = None
+        if os.path.isfile(path):
+            with open(path, encoding="utf-8") as fh:
+                rows = list(csv.DictReader(fh))
+        return code, s, rows, err.getvalue()
+
+    def test_the_series_takes_the_lines_within_2_s_of_each_memory_line(self):
+        f = passing()
+        f.memory(100, 20000, 7000, waiting=3, reaper=40)  # the three lines at once, as the runtime writes them
+        f.memory(200, 21000, 7500, waiting=5, reaper=50)
+        census, video, memory = f.log[-3:]
+        # The video memory line 2 s before (taken), the census line 2.5 s after (too far: empty cells).
+        f.log[-3:] = [census.replace(stamp(200), stamp(202.5)), video.replace(stamp(200), stamp(198)), memory]
+        f.memory(300, 22000, 8000)
+        f.log[-3:] = f.log[-1:]  # a memory line alone
+        _, _, rows, _ = self.summary_files(f)
+        got = [(r["t_s"], r["vram_in_use_mb"], r["shared_in_use_mb"], r["waiting_objects"], r["reaper_queue"])
+               for r in rows]
+        self.assertEqual(got, [("100.0", "7000", "500", "3", "40"), ("200.0", "7500", "500", "", ""),
+                               ("300.0", "", "", "", "")])
+
+    def test_the_slope_counts_the_world_up_to_the_stop(self):
+        f = Fake()
+        f.event(1, "game", pid=1)
+        f.frames(10, 70, 60.0, 13)
+        f.frames(70, 420, 50.0, 4000)
+        for t in range(70, 420, 5):
+            # 120 MB a minute in the world, then a jump while the title ends after the stop request (390 s).
+            f.memory(t, 20000 + 2 * (t - 70) if t <= 390 else 40000, 7000)
+        f.event(390, "stop_requested", reason="target")
+        f.event(420, "game_exited", exit_code=0)
+        self.assertEqual(f.summarize()["memory"]["private_mb_per_min_in_world"], 120.0)
+        # Fewer than 3 memory lines in the world: no slope.
+        f = passing()
+        for t in (40, 50, 60, 100, 200):
+            f.memory(t, 20000 + t, 7000)
+        self.assertIsNone(f.summarize()["memory"]["private_mb_per_min_in_world"])
+
+    def test_a_series_it_cannot_write_still_leaves_the_summary(self):
+        # memory.csv held by another program: the summary is written all the same, with no series named.
+        f = passing()
+        for t in range(70, 390, 5):
+            f.memory(t, 20000, 7000)
+        os.makedirs(os.path.join(f.dir, "memory.csv"))  # opening it to write fails, as a locked file does
+        code, s, _, err = self.summary_files(f)
+        self.assertEqual(code, 0)
+        self.assertEqual(s["verdict"]["result"], "PASS")
+        self.assertIsNone(s["memory"]["series"])
+        self.assertEqual(s["memory"]["lines"], 64)
+        self.assertIn("memory.csv not written or removed", err)
 
     def test_a_build_without_memory_lines_gives_no_memory_peaks(self):
         f = passing()

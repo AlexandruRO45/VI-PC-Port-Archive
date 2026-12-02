@@ -87,10 +87,10 @@ SOURCES = {
         "d3d12/crates/leonida-gpu/src/host.rs",
     "the PC's shared with the card: budget {} MB, in use {} MB": "d3d12/crates/leonida-gpu/src/host.rs",
     'h.log_video_memory("with the memory line")': "d3d12/crates/leonida-gpu/src/copystat.rs",
+    # One key over the whole part WAITS reads, the ", " between its two numbers too.
     "memory, what waits to be let go: {waiting} objects let go that wait for the submissions that may use them "
-    "(LEONIDA_BURY_LAG)": "d3d12/crates/leonida-gpu/src/census.rs",
-    "{handed} retired objects, landed host lists and lists' fronts handed to the thread that lets them go":
-        "d3d12/crates/leonida-gpu/src/census.rs",
+    "(LEONIDA_BURY_LAG), {handed} retired objects, landed host lists and lists' fronts handed to the thread that "
+    "lets them go": "d3d12/crates/leonida-gpu/src/census.rs",
     "crate::census::log();": "d3d12/crates/leonida-gpu/src/copystat.rs",
 }
 
@@ -418,23 +418,29 @@ def memory_rows(run):
 
 def write_series(run, folder):
     """Writes memory.csv beside summary.json when the run has memory lines; returns its name or None. Without them
-    it removes a memory.csv already there (a folder summarized again), so no old rows sit beside `series: null`."""
+    it removes a memory.csv already there (a folder summarized again), so no old rows sit beside `series: null`.
+    A file it cannot write or remove (open in another program) is said on stderr: the summary is written anyway."""
     path = os.path.join(folder, SERIES)
     rows = memory_rows(run)
-    if not rows:
-        if os.path.exists(path):
-            os.remove(path)
+    try:
+        if not rows:
+            if os.path.exists(path):
+                os.remove(path)
+            return None
+        with open(path, "w", encoding="utf-8", newline="") as f:
+            out = csv.DictWriter(f, fieldnames=SERIES_COLUMNS, lineterminator="\n")
+            out.writeheader()
+            out.writerows(rows)
+    except OSError as e:
+        print(f"{SERIES} not written or removed: {e.__class__.__name__}: {e.strerror or e}", file=sys.stderr)
         return None
-    with open(path, "w", encoding="utf-8", newline="") as f:
-        out = csv.DictWriter(f, fieldnames=SERIES_COLUMNS, lineterminator="\n")
-        out.writeheader()
-        out.writerows(rows)
     return SERIES
 
 
-def memory_block(run, world=None):
+def memory_block(run, world=None, end=None):
     """Peaks of the runtime's memory lines over the whole run (none from a build without diagnostics), the
-    reaper's queue at its longest, and how fast the private bytes grew in the world (a pile-up's slope)."""
+    reaper's queue at its longest, and how fast the private bytes grew in the world up to `end` (a pile-up's
+    slope; the lines written while the title ends after the stop request do not count)."""
     out = {"source": None, "lines": 0, "private_max_mb": None, "private_max_at_s": None, "in_memory_max_mb": None,
            "pc_commit_left_min_mb": None, "pc_commit_left_min_at_s": None, "vram_in_use_max_mb": None,
            "vram_max_at_s": None, "vram_budget_at_max_mb": None, "vram_over_budget_s": None,
@@ -445,11 +451,10 @@ def memory_block(run, world=None):
         out["reaper_queue_max"], out["reaper_queue_max_at_s"] = queue, round(t, 3)
         out["waiting_objects_max"] = max(w[1] for w in run.waits)
     if run.memory and world is not None:
-        slope = slope_per_min([(m[0], m[1]) for m in run.memory if m[0] >= world])
+        slope = slope_per_min([(m[0], m[1]) for m in run.memory if world <= m[0] and (end is None or m[0] <= end)])
         out["private_mb_per_min_in_world"] = round(slope, 1) if slope is not None else None
     if run.memory:
         out["series"] = SERIES
-    if run.memory:
         out["source"], out["lines"] = "memory lines", len(run.memory)
         t, private = max(((t, p) for t, p, *_ in run.memory), key=lambda x: x[1])
         out["private_max_mb"], out["private_max_at_s"] = private, round(t, 3)
@@ -548,7 +553,7 @@ def summary(run):
         },
         "fps": fps,
         "pipelines": {"missed_waits": len(run.missed), "making_max": max((m for *_, m in run.frames), default=0)},
-        "memory": dict(memory_block(run, world), stop_limits=run.meta.get("memory_stop")),
+        "memory": dict(memory_block(run, world, end), stop_limits=run.meta.get("memory_stop")),
         "crash": {
             "kind": crash_kind,
             "at_s": round(first["at_s"], 3) if first and first["at_s"] is not None else None,
@@ -577,7 +582,8 @@ def main(argv):
         print(json.dumps(state(run)))
         return 0
     out = summary(run)
-    write_series(run, argv[2])
+    # `series` names the file only when it was written.
+    out["memory"]["series"] = write_series(run, argv[2])
     with open(os.path.join(argv[2], "summary.json"), "w", encoding="utf-8", newline="\n") as f:
         json.dump(out, f, indent=2)
         f.write("\n")
