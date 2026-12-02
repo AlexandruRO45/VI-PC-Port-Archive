@@ -1510,20 +1510,6 @@
       "test_tier": 2,
       "testing_hint": "Verify CreateDescriptorHeap succeeds for CBV_SRV_UAV, sampler, RTV and DSV descs with console-only flag bits or NodeMask > 1, that GetDesc still returns the title's desc for CBV/SRV/UAV and sampler heaps, and that unknow"
     },
-    "3419:fb594f1539b4bd4796d9801782af247bbfab0582": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Formats above 77 now return None and fall back to R32_FLOAT with identity swizzle, which may silently misread data for callers that previous",
-        "The GPU test skips without DXC or wave32 support, so it may give no coverage on some runners.",
-        "The diff for the GPU test is truncated mid-assertion, so its final checks cannot be reviewed."
-      ],
-      "test_tier": 2,
-      "testing_hint": "Verify that B8G8R8A8, B8G8R8X8, and A8 typed buffer V# words encode the expected format, stride, and DST_SEL, and that image-only formats above 77 no longer wrap in the 7-bit FORMAT field. Run the new unit test and, wher"
-    },
     "3437:f4f2bff7e828e486f45ec2eb4823a342d3b2ac08": {
       "gpu_targets": [
         "nvidia",
