@@ -49,9 +49,25 @@ exit $(if ($result -eq 'PASS') { 0 } else { 1 })
 FAILING_COMMAND = '@echo off\r\nif /i "%~3"=="{command}" exit /b 3\r\n"{python}" %*\r\n'
 
 
+# A terminal's colour and style sequences (ESC [ ... letter), which PowerShell puts around error text on some consoles.
+ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+
+
 def unwrapped(err):
-    """PowerShell's error text with the lines it wraps at the console width ("\n     | ") joined again."""
-    return re.sub(r"\s*\n\s*\|\s?", " ", err)
+    """PowerShell's error text without colour sequences, and with the lines it wraps at the console width
+    ("\n     | ") joined again."""
+    return re.sub(r"\s*\n\s*\|\s?", " ", ANSI.sub("", err))
+
+
+def pwsh_env():
+    """The tests' environment for pwsh: NO_COLOR, so that its error text is plain wherever the tests run."""
+    return dict(os.environ, NO_COLOR="1")
+
+
+def real(path):
+    """A folder's one spelling: the real path (a temporary folder may be given in its 8.3 short form, such as
+    C:\\Users\\RUNNER~1, where the script's full paths have the long one), in the case the system compares in."""
+    return os.path.normcase(os.path.realpath(path))
 
 
 def write(path, text):
@@ -103,12 +119,13 @@ class DryRun(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix="abba-test-", ignore_cleanup_errors=True)
         self.addCleanup(self.tmp.cleanup)
-        self.dir = self.tmp.name
+        self.dir = os.path.realpath(self.tmp.name)  # the long path, as the script spells it
 
     def run_script(self, *args, out=None, game="G", template="T"):
         r = subprocess.run([PWSH, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", SCRIPT, "-Game", game,
                             "-DataTemplate", template, "-Out", out or os.path.join(self.dir, "out"), "-Python",
-                            sys.executable, "-DryRun", *args], capture_output=True, text=True, timeout=120)
+                            sys.executable, "-DryRun", *args], capture_output=True, text=True, timeout=120,
+                           env=pwsh_env())
         return r.returncode, r.stdout, unwrapped(r.stderr)
 
     def slots(self, out):
@@ -143,8 +160,9 @@ class DryRun(unittest.TestCase):
                          [("measured", arm) for arm in "ABBAAB"])
         for _, _, arm, command in slots:
             checkout, data = (a, "da") if arm == "A" else (b, "db")
-            self.assertTrue(command.startswith(os.path.join(checkout, "scripts", "game-gate.ps1")), command)
-            self.assertIn(os.path.join(self.dir, data), command)
+            self.assertTrue(os.path.normcase(command).startswith(real(os.path.join(checkout, "scripts", "game-gate.ps1"))),
+                            command)
+            self.assertIn(real(os.path.join(self.dir, data)), os.path.normcase(command))
 
     def test_refusals(self):
         same = os.path.join(self.dir, "d")
@@ -247,7 +265,7 @@ class StubGate(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix="abba-stub-", ignore_cleanup_errors=True)
         self.addCleanup(self.tmp.cleanup)
-        self.dir = self.tmp.name
+        self.dir = os.path.realpath(self.tmp.name)  # the long path, as the script spells it
         self.checkout = os.path.join(self.dir, "checkout")
         os.makedirs(os.path.join(self.checkout, "scripts"))
         self.gate = os.path.join(self.checkout, "scripts", "game-gate.ps1")
@@ -272,7 +290,7 @@ class StubGate(unittest.TestCase):
         for name, value in args.items():
             if value is not None:
                 command += [name, value]
-        r = subprocess.run(command, capture_output=True, text=True, timeout=600)
+        r = subprocess.run(command, capture_output=True, text=True, timeout=600, env=pwsh_env())
         made = []
         if os.path.exists(calls):
             with open(calls, encoding="utf-8") as f:
@@ -318,7 +336,7 @@ class StubGate(unittest.TestCase):
                           "max_minutes": 30, "retry": 1, "pairs": 3, "builds": False})
         paths = {"game": self.folders["game"], "data_template": self.folders["template"], "checkout_a": self.checkout,
                  "checkout_b": self.checkout, "data_a": self.folders["data"], "data_b": self.folders["data"]}
-        self.assertEqual({k: os.path.normcase(record[k]) for k in paths}, {k: os.path.normcase(v) for k, v in paths.items()})
+        self.assertEqual({k: real(record[k]) for k in paths}, {k: real(v) for k, v in paths.items()})
         self.assertEqual({(run["exe"], run["commit"]) for run in record["runs"]}, {("1" * 16, "abc1234")})
         # What the runner writes is LF text with one final newline (CONTRIBUTING).
         for name in ("abba.json", "comparison.txt", "comparison.json", os.path.join("runs", "06-measured-B", "ab-excluded.txt")):
