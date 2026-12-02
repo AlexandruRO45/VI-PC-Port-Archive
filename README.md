@@ -49,6 +49,7 @@ Settings go after the mode, or in `run.conf`:
 | `VICTORY_POOL_MOVE=1` | Drain occupied texture blocks under VRAM pressure |
 | `VICTORY_CARD_PULL=0` | The CPU reads title memory on the card itself (about 100 MB/s) instead of by the card's copies |
 | `VICTORY_PAGES_SEEN=1` | Also move to the card title pages it was only shown, never read hot (off: they filled VRAM at 8 MB/s) |
+| `VICTORY_SMALL_FIRST=1` | A texture whose copy on the card was let go for room comes back first with only its smallest levels (a few KiB to upload: shown blurred for a moment instead of black), then grows whole once that upload ran and the card has room |
 | `VICTORY_RESERVE_RELEASE=1` | Give the card's room kept for render targets back to texture copies once the world has been drawn for 20 s and the targets stopped growing, for good. Off: only once they hold 1.5 GiB, which Series S's never do, so idle copies are let go after 2 s with gigabytes of the card free |
 | `KEEP_FREE=4096` | MiB of RAM left to the rest of the system (default 8192); the game gets what is available less this, and stutters under 12 GiB |
 | `VICTORY_FSR_4K=performance` | FSR 4 (quality, balanced or performance) to `VICTORY_OUTPUT`, 4K unless set, after `./setup.sh fsr4` |
