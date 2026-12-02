@@ -1967,6 +1967,20 @@
       "test_tier": 2,
       "testing_hint": "Verify that the default 4-window memory layout is unchanged and that XboxBvhBuilder exports are only wrapped when view windows exist. Check that BLAS relocation marks referencing TLASes stale and that index format sizing"
     },
+    "3698:9f20551018fa19eb7ddac78cdc54e1f389b90b44": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "begin() also calls watch::note and gpu_times::before_op, so the new span changes watch and timing state even when profiling is off",
+        "No guard ensures end() runs if any fallible step between begin and end returns early; the span could be left open",
+        "Test depends on a DXC compile and a D3D12 device and skips without them, so CI coverage of the new span may be absent"
+      ],
+      "test_tier": 2,
+      "testing_hint": "Run the new chained-dispatch unit test and confirm one IndirectDispatch span sits between the neighbouring timed calls with none when bind fails. Then check XCL_GPU_TIMES attribution on a split-program frame."
+    },
     "3700:3620d76522ae28985d4f0d982b3afd16732adbda": {
       "gpu_targets": [
         "nvidia",
@@ -1994,6 +2008,20 @@
       ],
       "test_tier": 2,
       "testing_hint": "With XCL_HW_RT_TRAVERSE unset, verify the shared descriptor heap shift (MEM_FIXED_END +9) causes no regressions in dynamic slice allocation or the 60s smoke run. With it set, confirm init_views builds the table without e"
+    },
+    "3705:112374d1907e1d234a2cea4a9edd1eb1a83ca540": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Lowering is validated only by synthetic RDNA2 unit tests; no real GPURT traversal shader is shown to emit and validate correctly as DXIL",
+        "The visibility_of loop recognizer uses heuristic liveness and side-effect checks that could misclassify loops and miscompile traversal",
+        "PR metadata is inconsistent: it says 4 files and +1073/-3, but 18 files are listed"
+      ],
+      "test_tier": 3,
+      "testing_hint": "With the flag off, confirm default pipeline translation and cache keys are unchanged. With XCL_HW_RT_TRAVERSE=1, verify recognized traversal loops lower to valid DXIL RayQuery and that ray-traced output matches the softw"
     },
     "750:6569928c24d157bc0c03a8a6de655e2a94378c81": {
       "gpu_targets": [

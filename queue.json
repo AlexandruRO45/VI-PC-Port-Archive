@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T16:12:28Z",
+  "generated_at": "2026-12-02T16:15:29Z",
   "counts": {
     "total_open_scanned": 958,
-    "gate_passing_candidates": 524,
-    "needing_tests": 167,
+    "gate_passing_candidates": 526,
+    "needing_tests": 169,
     "ready_to_merge": 83,
-    "llm_cached": 167,
-    "llm_calls_this_run": 0
+    "llm_cached": 169,
+    "llm_calls_this_run": 2
   },
   "items": [
     {
@@ -847,7 +847,7 @@
       "author": "vasanex",
       "base": "main",
       "head_sha": "1f2fc846902c927a8f995bc88723e980c0e9c3a4",
-      "updated_at": "2026-12-02T16:00:07Z",
+      "updated_at": "2026-12-02T16:11:15Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -870,6 +870,40 @@
         "GPU-owned placed entries are no longer unmapped on supersede, so tiles may stay allocated longer; check for VRAM growth over long sessions.",
         "The new test builds Entry with many positional fields, so it is brittle to struct changes.",
         "The doc comment says CPU-backed, but the condition also skips placed entries that are not CPU-backed for other reasons; confirm that is inte"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3680,
+      "title": "DirectStorage: revalidate virtual destinations after decoding",
+      "url": "https://github.com/xcl-dev/xcl/pull/3680",
+      "author": "jeroenhaentjens",
+      "base": "main",
+      "head_sha": "84fba57feeff5d39f1fec6c1aa06647851d624a3",
+      "updated_at": "2026-12-02T16:09:58Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:directstorage",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "vasanex"
+      ],
+      "disagrees": false,
+      "testing_hint": "Verify DirectStorage requests whose GPU view is remapped during decode deliver to the current CPU view, and that a destination made read-only or decommitted before or during the write returns an error. Check sparse desti",
+      "red_flags": [
+        "The synchronous path now uses a kernel write for non-sparse destinations where it previously used a plain copy, which may change performance",
+        "Parallel retirement no longer calls in_sparse_memory or writable directly; confirm the shared deliver_virtual check covers the same cases.",
+        "The diff is truncated, so the full test set and the #[cfg(test)] hook wiring could not be fully reviewed."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -2540,6 +2574,40 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3705,
+      "title": "DXIL: swap GPURT traversal loops for native RayQuery (XCL_HW_RT_TRAVERSE)",
+      "url": "https://github.com/xcl-dev/xcl/pull/3705",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "112374d1907e1d234a2cea4a9edd1eb1a83ca540",
+      "updated_at": "2026-12-02T16:05:39Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:hle",
+        "area:memory",
+        "area:recompiler"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "With the flag off, confirm default pipeline translation and cache keys are unchanged. With XCL_HW_RT_TRAVERSE=1, verify recognized traversal loops lower to valid DXIL RayQuery and that ray-traced output matches the softw",
+      "red_flags": [
+        "Lowering is validated only by synthetic RDNA2 unit tests; no real GPURT traversal shader is shown to emit and validate correctly as DXIL",
+        "The visibility_of loop recognizer uses heuristic liveness and side-effect checks that could misclassify loops and miscompile traversal",
+        "PR metadata is inconsistent: it says 4 files and +1073/-3, but 18 files are listed"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3704,
       "title": "D3D12.X: native top-level table for XCL_HW_RT_TRAVERSE",
       "url": "https://github.com/xcl-dev/xcl/pull/3704",
@@ -2602,6 +2670,37 @@
         "Diff is truncated, so the full host DXR recording, barrier, and late_release fence logic could not be reviewed",
         "Hardcoded DXGI index-format range (53..=59) and on-the-fly view-window range requests on the 16-window layout change behavior even when XCL_",
         "Very large change (+1612 lines) stacked on two unmerged PRs; the late_release GPU-fence retirement of native AS buffers is a lifetime risk"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3698,
+      "title": "D3D12.X: GPU profilers time a split program's ExecuteIndirect chain",
+      "url": "https://github.com/xcl-dev/xcl/pull/3698",
+      "author": "tiagonleal",
+      "base": "main",
+      "head_sha": "9f20551018fa19eb7ddac78cdc54e1f389b90b44",
+      "updated_at": "2026-12-02T16:02:16Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the new chained-dispatch unit test and confirm one IndirectDispatch span sits between the neighbouring timed calls with none when bind fails. Then check XCL_GPU_TIMES attribution on a split-program frame.",
+      "red_flags": [
+        "begin() also calls watch::note and gpu_times::before_op, so the new span changes watch and timing state even when profiling is off",
+        "No guard ensures end() runs if any fallible step between begin and end returns early; the span could be left open",
+        "Test depends on a DXC compile and a D3D12 device and skips without them, so CI coverage of the new span may be absent"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -2700,38 +2799,6 @@
         "Changed files list no test files, yet the summary claims new tests for slice sizing, GPU argument rewriting, and wait policy",
         "Cold MS indirect path now returns false when hint is none, which may silently disable deferral for that case and needs a fallback check",
         "New `count` binding in execute_indirect_snapshot appears unused in the shown hunk, and the scratch size check replaces the old saturating pa"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3680,
-      "title": "DirectStorage: revalidate virtual destinations after decoding",
-      "url": "https://github.com/xcl-dev/xcl/pull/3680",
-      "author": "jeroenhaentjens",
-      "base": "main",
-      "head_sha": "84fba57feeff5d39f1fec6c1aa06647851d624a3",
-      "updated_at": "2026-12-02T16:09:58Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:directstorage",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify DirectStorage requests whose GPU view is remapped during decode deliver to the current CPU view, and that a destination made read-only or decommitted before or during the write returns an error. Check sparse desti",
-      "red_flags": [
-        "The synchronous path now uses a kernel write for non-sparse destinations where it previously used a plain copy, which may change performance",
-        "Parallel retirement no longer calls in_sparse_memory or writable directly; confirm the shared deliver_virtual check covers the same cases.",
-        "The diff is truncated, so the full test set and the #[cfg(test)] hook wiring could not be fully reviewed."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
