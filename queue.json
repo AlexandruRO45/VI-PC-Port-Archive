@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T21:17:26Z",
+  "generated_at": "2026-12-02T21:21:53Z",
   "counts": {
     "total_open_scanned": 887,
     "gate_passing_candidates": 464,
     "needing_tests": 204,
     "ready_to_merge": 3,
     "llm_cached": 204,
-    "llm_calls_this_run": 2
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -2733,6 +2733,37 @@
       "red_flags": [
         "Workaround is presented as a fix based on one reporter's single RTX 3080 Ti run; no reproduction or validation is linked beyond the issue",
         "Doc describes a persisting vkCreateComputePipelines failure on RTX 5090 with no mitigation, leaving the affected case unresolved"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2122,
+      "title": "Recompiler: close four wave64-on-wave32 partition classifier soundness holes",
+      "url": "https://github.com/xcl-dev/xcl/pull/2122",
+      "author": "Decodere",
+      "base": "main",
+      "head_sha": "ddcda0184c4fb347a1546f9c61be127c70795713",
+      "updated_at": "2026-12-02T21:20:21Z",
+      "goal": false,
+      "gpu_targets": [
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "fromthemoonx"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the partition.rs unit tests, especially the new lane_mask_taint test. Confirm VOP2/VOP3 v_cndmask and carry-op SRC2 decoding (EXEC, M0, null, constants) and WREXEC classification behave as described.",
+      "red_flags": [
+        "lane_src wide case now rejects SGPR 127 (previously accepted), a behavior change not described in the summary",
+        "Diff is truncated mid-test, so the full added test coverage cannot be verified from the review"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5699,35 +5730,6 @@
         "Summary is truncated mid-sentence (\"keeps more slack f\"), so the rationale for 4 over 2 is incomplete.",
         "Measurements come from one 32-thread Ryzen under Wine 11.22; the cap is applied unconditionally to all Wine setups, including low-core machi",
         "The PSO worker memory claim relies on the same count; the diff does not show that xcl-pso workers use compile_threads()."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2122,
-      "title": "Recompiler: close four wave64-on-wave32 partition classifier soundness holes",
-      "url": "https://github.com/xcl-dev/xcl/pull/2122",
-      "author": "Decodere",
-      "base": "main",
-      "head_sha": "ddcda0184c4fb347a1546f9c61be127c70795713",
-      "updated_at": "2026-12-02T21:02:04Z",
-      "goal": false,
-      "gpu_targets": [
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:recompiler"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the partition.rs unit tests, especially the new lane_mask_taint test. Confirm VOP2/VOP3 v_cndmask and carry-op SRC2 decoding (EXEC, M0, null, constants) and WREXEC classification behave as described.",
-      "red_flags": [
-        "lane_src wide case now rejects SGPR 127 (previously accepted), a behavior change not described in the summary",
-        "Diff is truncated mid-test, so the full added test coverage cannot be verified from the review"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
