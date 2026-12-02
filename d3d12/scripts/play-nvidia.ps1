@@ -680,8 +680,14 @@ if ($console -eq 'series-s' -and $menu['LEONIDA_UPSCALE'] -eq 'dlss' -and $setti
 # -RayTracing -FrameGen 2: 10-11 rendered and 21 shown; Series X, -HardwareRT -Dlss quality -FrameGen 2: 5 a second,
 # no generated frame and Streamline's eWarnOutOfVRAM (its 3840x2160 copies, the structures and DLSS fill 8 GB).
 # A player's 16 GB card on the Series X profile with -HardwareRT -Dlss quality -FrameGen 2: no out-of-memory warning,
-# frames generated part of the time. LEONIDA_FG_WITH_RT tells the runtime's own guard (fg.rs) to start it with
-# ray tracing: -More @{LEONIDA_FG_WITH_RT='1'} keeps it on the Series X profile under 12 GB too, '0' leaves it off.
+# frames generated part of the time. An RTX 3090 24 GB (#3182, MFG unlocker): frames generated from about 10 s into
+# the world on both profiles, the process at most 14.4 GB of the card's memory on Series X and 10.6 GB on Series S.
+# 12 GB is a guess between the 8 GB card that ran out and the 16 GB one that did not: 10 to 12 GB cards are untested
+# (the runtime sizes part of its memory by the card's budget, so the 24 GB card's 14.4 GB is not what a 12 GB card
+# needs). This start, Series S -HardwareRT -FrameGen 2 with no -More on this script (8 GB card, 300 s walking): 22-24
+# rendered and 45-48 shown, frames generated, no device lost. LEONIDA_FG_WITH_RT tells the runtime's own guard
+# (fg.rs) to start it with ray tracing: -More @{LEONIDA_FG_WITH_RT='1'} keeps it on the Series X profile under
+# 12 GB too, '0' leaves it off.
 $rayTracing = $settings.LEONIDA_BVH_BUILDER -eq '1' -or $settings.LEONIDA_HW_RT -eq '1'
 $fgWanted = $settings.LEONIDA_FRAME_GEN -or $settings.LEONIDA_FSR_FRAMEGEN -eq '1'
 if ($rayTracing -and $fgWanted) {
