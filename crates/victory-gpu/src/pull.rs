@@ -43,12 +43,42 @@ static OFF: AtomicBool = AtomicBool::new(false);
 /// microseconds, waits included.
 pub(crate) static PULLED: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 
-/// Whether reads of the card's memory go by its copies (`VICTORY_CARD_PULL=0`:
-/// by the processor, as before).
+/// How fast the processor read the card's memory when unified memory was
+/// loaded (`crate::um`'s `calibrate_reads`, the faster of its two ways), in
+/// MB/s; 0 when it was not measured.
+pub(crate) static CARD_READ_MB_S: AtomicU64 = AtomicU64::new(0);
+
+/// Processor reads of the card's memory at least this fast are left to the
+/// processor. Where it reads them at 2,266-2,409 MB/s (streaming loads; RX
+/// 9070 XT, Ryzen 7 7800X3D, resizable BAR), waiting for a copy of the card's
+/// costs more than the read it replaces: `copy_ms` 14.2 a frame by copies
+/// against 2.0 by the processor, same save and place, six minutes each. The
+/// card's copies are for reads at ~100 MB/s (the RX 7900 XTX above).
+const FAST_MB_S: u64 = 1000;
+
+/// Whether reads of the card's memory go by its copies: `VICTORY_CARD_PULL=0`
+/// never (by the processor, as before), `=1` always; unset, only where the
+/// processor reads the card's memory slower than [`FAST_MB_S`].
 fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_CARD_PULL").is_none_or(|v| v != "0"))
-        && !OFF.load(Ordering::Relaxed)
+    *ON.get_or_init(|| match std::env::var("VICTORY_CARD_PULL").as_deref() {
+        Ok("0") => false,
+        Ok("1") => true,
+        _ => {
+            let speed = CARD_READ_MB_S.load(Ordering::Relaxed);
+            let fast = speed >= FAST_MB_S;
+            tracing::info!(
+                read_mb_s = speed,
+                "title memory on the card is read by {} (VICTORY_CARD_PULL=0 or 1 to choose)",
+                if fast {
+                    "the processor: it reads the card's memory fast here"
+                } else {
+                    "copies of the card's own"
+                }
+            );
+            !fast
+        }
+    }) && !OFF.load(Ordering::Relaxed)
 }
 
 /// A copy queue of our own, beside the host's: a copy waits for nothing the

@@ -58,7 +58,8 @@ VICTORY_PAGE_ADAPTIVE=
 # Drain occupied texture blocks under VRAM pressure.
 VICTORY_POOL_MOVE=
 
-# 0: the CPU reads title memory on the card itself (about 100 MB/s).
+# How title memory on the card is read: 0 by the CPU itself, 1 by the card's
+# copies; unset, by copies only where the CPU reads it under 1000 MB/s.
 VICTORY_CARD_PULL=
 
 # Also move to the card pages it was only shown, never read hot.
