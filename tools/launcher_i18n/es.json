@@ -238,7 +238,6 @@
   "When off, the picture is stretched": "Si se desactiva, la imagen se estira",
   "Fewer stretched bodies, slower": "Menos cuerpos estirados, más lento",
   "Fewer stretched or jumping bodies (the relay's first stage, no steps on the card); slower. Not a picture-quality setting.": "Menos cuerpos estirados o que saltan (primera etapa del relé, sin pasos en la tarjeta); más lento. No es un ajuste de calidad de imagen.",
-  "This PC: {ram} GB of RAM, {limit} GB of memory with the page file. The Series X profile alone needs about 59 GB, whatever the DLSS and ray tracing settings: expect stutters and frame generation cutting in and out. Use Series S, or a fixed page file that brings it to about {target} GB.": "Este PC: {ram} GB de RAM, {limit} GB de memoria con el archivo de paginación. El perfil Series X necesita por sí solo unos 59 GB, sean cuales sean DLSS y el trazado de rayos: habrá tirones y la generación de fotogramas se cortará a ratos. Usa Series S, o un archivo de paginación fijo que lleve ese total a unos {target} GB.",
   "Series X needs about 59 GB of memory (RAM + page file), this PC has {limit} GB: expect stutters": "Series X necesita unos 59 GB de memoria (RAM + archivo de paginación), este PC tiene {limit} GB: habrá tirones",
   "Steady bodies": "Cuerpos estables",
   "3x and more: RTX 50": "3x o más: RTX 50",
@@ -283,5 +282,6 @@
   "Only what I set": "Solo las mías",
   "Only those the play script sets": "Solo las que pone el script de inicio",
   "Variables the play script (play-nvidia.ps1) already sets by itself, sometimes only with some option (the L column of switches.md). A value typed here replaces the script's.": "Las variables que el script de inicio (play-nvidia.ps1) ya pone por sí solo, a veces solo con alguna opción (la columna L de switches.md). Un valor escrito aquí sustituye al del script.",
-  "Only the variables you set here, that is the ones in the Advanced field and passed to the game.": "Solo las variables que has puesto aquí, es decir las del campo Avanzado, que se pasan al juego."
+  "Only the variables you set here, that is the ones in the Advanced field and passed to the game.": "Solo las variables que has puesto aquí, es decir las del campo Avanzado, que se pasan al juego.",
+  "This PC: {ram} GB of RAM, {limit} GB of memory with the page file. The Series X profile alone needs about 59 GB, whatever the DLSS and ray tracing settings, plus room for Windows and your apps (64 GB in all): expect stutters and frame generation cutting in and out. Use Series S, or a fixed page file that brings it to about {target} GB.": "Este PC: {ram} GB de RAM, {limit} GB de memoria con el archivo de paginación. El perfil Series X necesita por sí solo unos 59 GB, sean cuales sean DLSS y el trazado de rayos, más espacio para Windows y tus aplicaciones (64 GB en total): habrá tirones y la generación de fotogramas se cortará a ratos. Usa Series S, o un archivo de paginación fijo que lleve ese total a unos {target} GB."
 }

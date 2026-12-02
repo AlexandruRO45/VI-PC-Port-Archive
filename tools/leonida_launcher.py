@@ -1028,11 +1028,12 @@ def memory_note(series_x: bool, commit_limit: int | None, total_phys: int | None
         return None
     if short:
         return t("Series X needs about 59 GB of memory (RAM + page file), this PC has {limit} GB: expect stutters",
-                 limit=gb(commit_limit))
+                 limit=gb(commit_limit, 1))
     return t("This PC: {ram} GB of RAM, {limit} GB of memory with the page file. The Series X profile alone needs "
-             "about 59 GB, whatever the DLSS and ray tracing settings: expect stutters and frame generation cutting "
-             "in and out. Use Series S, or a fixed page file that brings it to about {target} GB.",
-             ram=gb(total_phys), limit=gb(commit_limit),
+             "about 59 GB, whatever the DLSS and ray tracing settings, plus room for Windows and your apps (64 GB in "
+             "all): expect stutters and frame generation cutting in and out. Use Series S, or a fixed page file that "
+             "brings it to about {target} GB.",
+             ram=gb(total_phys), limit=gb(commit_limit, 1),
              target=COMMIT_TARGET_GB)
 
 
