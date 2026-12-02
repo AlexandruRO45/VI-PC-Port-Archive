@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T10:25:07Z",
+  "generated_at": "2026-12-02T10:26:56Z",
   "counts": {
     "total_open_scanned": 966,
     "gate_passing_candidates": 533,
     "needing_tests": 183,
     "ready_to_merge": 79,
     "llm_cached": 183,
-    "llm_calls_this_run": 1
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -1109,6 +1109,40 @@
         "Diff is truncated mid-statement (views.0.ins) and the file list omits some described files, so the change cannot be fully reviewed",
         "gpu_sparse_vram test now silently skips when the coherent window is not window 3, which can hide coverage loss",
         "Default sparse window count for 16-window layout changes from 3 to 4, reducing coherent and view window capacity"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3650,
+      "title": "Recompiler: simplify direct DXIL binary16, D16, and buffer store lowering",
+      "url": "https://github.com/xcl-dev/xcl/pull/3650",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "4f39cd191811eace5ebd31f3adb8f613b7a9cd9d",
+      "updated_at": "2026-12-02T08:59:53Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Foniass"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the new core_tests cases and the recompiler suite, then check that half conversions, unsigned conversion NaN handling, and partial-dword buffer stores at all byte offsets still validate and match prior output.",
+      "red_flags": [
+        "Diff is truncated mid-function in for_store_words, so the full store loop and its control flow cannot be fully reviewed.",
+        "Depends on #2289, which is conflicting on main; the claimed byte savings are not verifiable from the diff alone.",
+        "Store-path rewrite changes formatted and partial buffer writes, which needs runtime checks beyond the unit tests."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -2927,7 +2961,7 @@
       "author": "b3IKK",
       "base": "main",
       "head_sha": "f27e63dee989771062f075a7ce85fe9e0e9239b7",
-      "updated_at": "2026-12-01T06:06:06Z",
+      "updated_at": "2026-12-02T10:24:21Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -3286,38 +3320,6 @@
         "Diff is truncated: real.rs, texture_upload.rs, and mod.rs changes, including the direct_va device guard, are not visible for review.",
         "Packed 1/2-byte path loads source dwords at s & ~3u with no visible bounds check against the source buffer end.",
         "Direct UMA reads skip the copy and hash path; no visible synchronization against concurrent CPU writes to the window."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3650,
-      "title": "Recompiler: simplify direct DXIL binary16, D16, and buffer store lowering",
-      "url": "https://github.com/xcl-dev/xcl/pull/3650",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "4f39cd191811eace5ebd31f3adb8f613b7a9cd9d",
-      "updated_at": "2026-12-02T08:59:53Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the new core_tests cases and the recompiler suite, then check that half conversions, unsigned conversion NaN handling, and partial-dword buffer stores at all byte offsets still validate and match prior output.",
-      "red_flags": [
-        "Diff is truncated mid-function in for_store_words, so the full store loop and its control flow cannot be fully reviewed.",
-        "Depends on #2289, which is conflicting on main; the claimed byte savings are not verifiable from the diff alone.",
-        "Store-path rewrite changes formatted and partial buffer writes, which needs runtime checks beyond the unit tests."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
