@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T22:14:33Z",
+  "generated_at": "2026-12-02T22:16:10Z",
   "counts": {
     "total_open_scanned": 887,
-    "gate_passing_candidates": 466,
-    "needing_tests": 195,
+    "gate_passing_candidates": 465,
+    "needing_tests": 194,
     "ready_to_merge": 14,
-    "llm_cached": 195,
-    "llm_calls_this_run": 1
+    "llm_cached": 194,
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -588,7 +588,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "7204890cdcfeeae509b53962da1df5c7a5320091",
-      "updated_at": "2026-12-02T22:06:17Z",
+      "updated_at": "2026-12-02T22:13:37Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -3062,7 +3062,8 @@
         "area:d3d12",
         "area:hle",
         "area:memory",
-        "area:recompiler"
+        "area:recompiler",
+        "area:shaders"
       ],
       "safe_checks": 0,
       "not_yet_checks": 0,
@@ -3664,40 +3665,6 @@
         "README says sparse lists/queues and every DRED-marked title list have names, but no sparse or title-list naming appears in the changed files",
         "SetName result on the texture upload queue is discarded with `let _ =`, so a failure to name it is silent.",
         "The new DRED name line depends on a device-removal path that is hard to reproduce, so the output change is only lightly covered by tests."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3633,
-      "title": "Shaders: keep pipeline libraries across changes and every runtime build",
-      "url": "https://github.com/xcl-dev/xcl/pull/3633",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "c301772a11027c141c797184f7f9a5168f7311d3",
-      "updated_at": "2026-12-02T21:25:41Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": false,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12",
-        "area:docs-ci",
-        "area:recompiler",
-        "area:shaders"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run a prepared title twice with the same driver and confirm the second run builds no pipelines in the driver. Then change a setting or the corpus and check that only missing names are rebuilt.",
-      "red_flags": [
-        "Diff is truncated mid-comment at the end of the last hunk, so the full change set cannot be reviewed.",
-        "end_title now keeps flush threads unsuspended during shutdown, which may race with the title's threads and D3D12 locks.",
-        "runtime.plib keeps the library in RAM with roughly 1-2x commit overhead on a 2048 MiB default cap, which may pressure memory on constrained "
       ],
       "triaged_by": "claude-haiku-5-5"
     },
