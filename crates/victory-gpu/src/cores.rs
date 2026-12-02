@@ -258,8 +258,10 @@ pub(crate) fn settle() {
             Some((own, _)) if part == Part::Lane => own,
             _ => &helpers,
         };
+        // (No sets, where the processors are all alike: any processor.)
+        let at = if sets.is_empty() { null } else { sets.as_ptr() };
         // SAFETY: a handle kept open, and the system's own set ids.
-        unsafe { SetThreadSelectedCpuSets(thread as _, sets.as_ptr(), sets.len() as u32) };
+        unsafe { SetThreadSelectedCpuSets(thread as _, at, sets.len() as u32) };
         // (A thread beside the frame keeps what it has.)
         if part != Part::Beside {
             // SAFETY: as above.
@@ -321,10 +323,11 @@ fn ask(what: &str, from: u32) {
         // change while the title runs, and `settle` follows it)
         (fast_sets(&sets, false), sets.len())
     });
-    // All alike (or nothing known): nothing to ask for.
-    if fast.is_empty() {
-        return;
-    }
+    // All alike (or nothing known): no processors to ask for, but the thread
+    // is still told its priority ([`lane_priority`]). The title's job workers
+    // run at "highest" on any processor, and on one with equal cores (a
+    // 14-core Xeon E5 v4) the submitting thread and its helpers stayed under
+    // them: the switch did nothing there.
     // SAFETY: our own thread; the handle stays open.
     let thread = unsafe { OpenThread(THREAD_SET_LIMITED_INFORMATION, 0, GetCurrentThreadId()) };
     if thread.is_null() {
@@ -333,7 +336,11 @@ fn ask(what: &str, from: u32) {
     }
     ASKED.lock().unwrap_or_else(|e| e.into_inner()).push((thread as usize, part_of(what)));
     settle();
-    tracing::info!(what, fast = fast.len(), of, "the thread is kept on the fast cores (VICTORY_FAST_CORES=0: not)");
+    if fast.is_empty() {
+        tracing::info!(what, of, "the processors are all alike: the thread is told its priority only (VICTORY_LANE_PRIORITY)");
+    } else {
+        tracing::info!(what, fast = fast.len(), of, "the thread is kept on the fast cores (VICTORY_FAST_CORES=0: not)");
+    }
 }
 
 /// Whether the title's threads run on any processor (`VICTORY_TITLE_FREE=1`;
