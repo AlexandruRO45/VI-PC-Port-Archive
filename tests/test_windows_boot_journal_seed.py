@@ -30,16 +30,22 @@ AFTERMATH = "LEONIDA_AFTERMATH"
 README = REPO / "scripts" / "windows-boot" / "README.md"
 
 
+def canonical_path(path):
+    """The final long spelling of a path (realpath expands 8.3 names on Windows), without case."""
+    return os.path.normcase(os.path.realpath(path))
+
+
 def short_path(path):
     """The 8.3 short spelling of an existing path (GetShortPathNameW), or the path as given where there is none."""
     import ctypes
     from ctypes import wintypes
-    get = ctypes.WinDLL("kernel32", use_last_error=True).GetShortPathNameW
+    get = ctypes.WinDLL("kernel32").GetShortPathNameW
     get.argtypes = [wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD]
     get.restype = wintypes.DWORD
     size = get(str(path), None, 0)
     buffer = ctypes.create_unicode_buffer(size or 1)
-    return buffer.value if size and get(str(path), buffer, size) < size else str(path)
+    written = get(str(path), buffer, size) if size else 0
+    return buffer.value if 0 < written < size else str(path)
 
 
 @unittest.skipUnless(sys.platform == "win32" and POWERSHELL, "boot.ps1 is a Windows PowerShell script")
@@ -87,8 +93,7 @@ class BootJournalSeedTest(unittest.TestCase):
     def assertSamePath(self, actual, expected):
         """Both sides as canonical long paths: either may spell a folder in its 8.3 short form (RUNNER~1)."""
         self.assertTrue(actual, "no path printed")
-        canonical = lambda path: os.path.normcase(os.path.realpath(path))   # realpath gives the final, long name
-        self.assertEqual(canonical(actual), canonical(expected))
+        self.assertEqual(canonical_path(actual), canonical_path(expected))
 
     def test_precompiled_journal_beside_the_runtime_is_the_seed(self):
         (self.runtime / "pipeline_cache.d").mkdir()
