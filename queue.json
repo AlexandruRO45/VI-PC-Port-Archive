@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T02:49:49Z",
+  "generated_at": "2026-12-02T02:51:51Z",
   "counts": {
     "total_open_scanned": 941,
-    "gate_passing_candidates": 515,
-    "needing_tests": 173,
+    "gate_passing_candidates": 516,
+    "needing_tests": 174,
     "ready_to_merge": 63,
-    "llm_cached": 173,
-    "llm_calls_this_run": 0
+    "llm_cached": 174,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -4308,6 +4308,36 @@
       "red_flags": [
         "The summary says the logger keeps trying to flush after failure, but the tests only assert one flush attempt and do not check later retries.",
         "Tests cover only the injected-writer helpers, not the global WRITE_FAILED path in write() or flush() or the real stderr output."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2578,
+      "title": "D3D12.X: drop retired textures from STREAM_RECHECK",
+      "url": "https://github.com/xcl-dev/xcl/pull/2578",
+      "author": "AngeloMaiale",
+      "base": "main",
+      "head_sha": "c9a75a694175927ab1b932d4526d87ff931671a3",
+      "updated_at": "2026-12-02T02:41:35Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the new retiring_overlapping_textures_removes_stream_recheck_entries test and a D3D12.X memory smoke run. Confirm retired textures leave STREAM_RECHECK while disjoint entries remain.",
+      "red_flags": [
+        "retire_overlapping now takes the STREAM_RECHECK lock after releasing TEXTURES; lock ordering against other STREAM_RECHECK users is not evide",
+        "Several changed lines (e.g. the retire_range destructuring and the test's address tuple) appear to exceed standard rustfmt width"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
