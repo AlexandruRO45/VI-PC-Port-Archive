@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T23:08:42Z",
+  "generated_at": "2026-12-02T23:12:00Z",
   "counts": {
     "total_open_scanned": 889,
-    "gate_passing_candidates": 463,
-    "needing_tests": 192,
+    "gate_passing_candidates": 464,
+    "needing_tests": 194,
     "ready_to_merge": 12,
-    "llm_cached": 192,
-    "llm_calls_this_run": 0
+    "llm_cached": 194,
+    "llm_calls_this_run": 2
   },
   "items": [
     {
@@ -3207,6 +3207,70 @@
         "Diff is truncated, so the hook bodies, GetProcAddress ordinal handling, and range-sizing logic could not be fully reviewed",
         "Asking every batch range whole may commit substantially more GPU view memory on the 16-window layout; no bound or budget is shown",
         "PR text cites a bisect to a different PR and stacked-PR context despite claiming to be standalone; line counts also differ between the heade"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3656,
+      "title": "Recompiler: direct-DXIL Wave64 native ms_6_6 mesh translator and packed PS ISG1/MS OSG1",
+      "url": "https://github.com/xcl-dev/xcl/pull/3656",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "e1c7be060397b3ec6f114970c5958b35df469ea4",
+      "updated_at": "2026-12-02T23:08:05Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "With XCL_NATIVE_MESH=1, verify 1-pass Wave64 mesh draws render correctly on NVIDIA, that packed PS ISG1/MS OSG1 signatures pass DXIL validation, and that non-native mesh and VS/PS paths are unchanged.",
+      "red_flags": [
+        "Stacked on unmerged draft #3327; the diff is truncated, so full scope cannot be reviewed.",
+        "Signature row sort key changed for all VS/PS/MS parts (trailing_zeros dropped), which can affect unpacked shaders too.",
+        "Native mesh path claims Partner::Spin starvation and Barrier deadlock behavior on Blackwell that is not yet verified by tests."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3654,
+      "title": "Recompiler: outline repeated direct-DXIL helpers into internal functions",
+      "url": "https://github.com/xcl-dev/xcl/pull/3654",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "29440ec740c65458b9421a107d78aac9a1a8cdbd",
+      "updated_at": "2026-12-02T23:08:04Z",
+      "goal": false,
+      "gpu_targets": [
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify shader output matches the non-outlined path (XCL_DXIL_OUTLINE=0) for compute and pixel workloads, including heap buffer loads, format decode, and dispatch-piece splitting. Confirm DXC validation passes.",
+      "red_flags": [
+        "Outlining changes DXIL structure for shared heap loads and fmad; subtle numerical or ordering differences are possible across shader types",
+        "Lowering routes many paths through new helpers (heap windows, raw word4, fmt decode); broad regression surface across mesh, pixel, and compu",
+        "Diff is truncated; full coverage of compute dispatch-piece limit interaction and cache identity tag cannot be fully confirmed"
       ],
       "triaged_by": "claude-haiku-5-5"
     },

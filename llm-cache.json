@@ -1974,6 +1974,33 @@
       "test_tier": 2,
       "testing_hint": "With XCL_UMA_WINDOWS=16, confirm trailing windows are write-watched view windows and overflow MEM_GRAPHICS buffers read back non-zero. Run with the default and XCL_SPARSE_WINDOWS=3, and check the sparse test runs rather "
     },
+    "3654:29440ec740c65458b9421a107d78aac9a1a8cdbd": {
+      "gpu_targets": [
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Outlining changes DXIL structure for shared heap loads and fmad; subtle numerical or ordering differences are possible across shader types",
+        "Lowering routes many paths through new helpers (heap windows, raw word4, fmt decode); broad regression surface across mesh, pixel, and compu",
+        "Diff is truncated; full coverage of compute dispatch-piece limit interaction and cache identity tag cannot be fully confirmed"
+      ],
+      "test_tier": 3,
+      "testing_hint": "Verify shader output matches the non-outlined path (XCL_DXIL_OUTLINE=0) for compute and pixel workloads, including heap buffer loads, format decode, and dispatch-piece splitting. Confirm DXC validation passes."
+    },
+    "3656:e1c7be060397b3ec6f114970c5958b35df469ea4": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Stacked on unmerged draft #3327; the diff is truncated, so full scope cannot be reviewed.",
+        "Signature row sort key changed for all VS/PS/MS parts (trailing_zeros dropped), which can affect unpacked shaders too.",
+        "Native mesh path claims Partner::Spin starvation and Barrier deadlock behavior on Blackwell that is not yet verified by tests."
+      ],
+      "test_tier": 3,
+      "testing_hint": "With XCL_NATIVE_MESH=1, verify 1-pass Wave64 mesh draws render correctly on NVIDIA, that packed PS ISG1/MS OSG1 signatures pass DXIL validation, and that non-native mesh and VS/PS paths are unchanged."
+    },
     "3659:5bfb227466149a342e2b1a4e10cfdc4f8aef495a": {
       "gpu_targets": [
         "nvidia",
