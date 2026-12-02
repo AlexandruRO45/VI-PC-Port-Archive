@@ -1415,16 +1415,6 @@
       "test_tier": 2,
       "testing_hint": "With XCL_PAIR_PAGES=1, confirm a GPU-owned UAV texture at a non-64 KiB-aligned address shares pages and a later placed texture no longer blanks an R9G9B9E5 view. With the switch off, behavior should match main."
     },
-    "3310:cf735734a83ceef280d408d981d64afad0c1499d": {
-      "gpu_targets": [],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Group layouts are derived from mode names only and were not checked against a real title, console output, or reference data.",
-        "execute() slices unpacked[..n] without a length check; a short zlib or BCPack output could panic instead of returning an error."
-      ],
-      "test_tier": 1,
-      "testing_hint": "Verify swizzle modes 1-4 interleave into 16/32 KiB groups in the documented stream order, that non-multiple destinations return E_DESTINATION_SIZE, and that modes above 4 return E_DECOMPRESSION. Confirm the layouts again"
-    },
     "3315:d9b869edd6ae7e8fe12839bc74dfbb740098f6be": {
       "gpu_targets": [
         "nvidia",

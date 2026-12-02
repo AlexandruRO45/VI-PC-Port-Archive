@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T08:07:10Z",
+  "generated_at": "2026-12-02T08:08:51Z",
   "counts": {
     "total_open_scanned": 968,
     "gate_passing_candidates": 536,
-    "needing_tests": 202,
+    "needing_tests": 201,
     "ready_to_merge": 63,
-    "llm_cached": 202,
+    "llm_cached": 201,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -251,7 +251,7 @@
       "author": "fixgep",
       "base": "main",
       "head_sha": "1fbdea91a556b73e503baab65aa24235193115d2",
-      "updated_at": "2026-12-01T20:25:13Z",
+      "updated_at": "2026-12-02T08:07:09Z",
       "goal": true,
       "gpu_targets": [
         "nvidia",
@@ -2749,7 +2749,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "a69189b894a5e0127eb543de55c29836367b0e9d",
-      "updated_at": "2026-12-02T07:46:36Z",
+      "updated_at": "2026-12-02T08:05:54Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -4040,33 +4040,6 @@
         "The diff is truncated inside gpu/recomp/emit.rs, so the HLSL whole-wave launch path cannot be reviewed.",
         "Changes the mesh entry EXEC and group-index stride for all mesh programs, not only the widened case; needs runtime validation on existing me",
         "Overlaps with #3327 on the HLSL mesh entry; the integration resolution is described but not shown in this diff."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3310,
-      "title": "DirectStorage: requests with swizzle modes 1\u00964 are interleaved on the CPU",
-      "url": "https://github.com/xcl-dev/xcl/pull/3310",
-      "author": "Foniass",
-      "base": "main",
-      "head_sha": "cf735734a83ceef280d408d981d64afad0c1499d",
-      "updated_at": "2026-12-02T08:05:55Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:directstorage"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify swizzle modes 1-4 interleave into 16/32 KiB groups in the documented stream order, that non-multiple destinations return E_DESTINATION_SIZE, and that modes above 4 return E_DECOMPRESSION. Confirm the layouts again",
-      "red_flags": [
-        "Group layouts are derived from mode names only and were not checked against a real title, console output, or reference data.",
-        "execute() slices unpacked[..n] without a length check; a short zlib or BCPack output could panic instead of returning an error."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
