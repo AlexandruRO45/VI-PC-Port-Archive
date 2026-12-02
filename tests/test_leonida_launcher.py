@@ -579,6 +579,121 @@ class NewControlsTests(unittest.TestCase):
         command = launcher.play_command(fresh, repo="R", windows=True)
         self.assertEqual(command, ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
                                    os.path.join("R", "scripts", "play-d3d12.ps1"), "-Game", "D:/Games/GTA"])
+SWITCHES_SNIPPET = """# The D3D12 runtime's `LEONIDA_*` variables
+
+It is **not** a list of recommended settings.
+
+## leonida
+
+| Name | Kind | A/B | L | F | Named in | In the code's words |
+|---|---|---|---|---|---|---|
+| `LEONIDA_AB` | see the code |  |  | yes | `leonida/leonida.rs` +41 | `LEONIDA_AB=&lt;s&gt;,&lt;n&gt;`: A &amp; B |
+| `LEONIDA_D3D12_DRED` | off unless set and not `0` |  | yes | yes | `leonida/replay.rs` +8 | Whether DRED is on. |
+
+## leonida-gpu
+
+| Name | Kind | A/B | L | F | Named in | In the code's words |
+|---|---|---|---|---|---|---|
+| `LEONIDA_AHEAD_INDEX` | on, `0` turns it off | yes |  |  | `leonida-gpu/watch.rs` | `x=&lt;a&gt;\\|&lt;b&gt;` or `0` |
+| `LEONIDA_lower` | see the code |  |  |  | `x.rs` | not a name the advanced options take |
+| `LEONIDA_SHORT` | see the code |
+| `LEONIDA_EMPTY` | see the code |  |  |  | `scripts/play-nvidia.ps1` |  |
+
+## Only in tests
+
+Read by test code alone: `LEONIDA_A`, `LEONIDA_B`.
+"""
+
+
+class AdvancedModeTests(unittest.TestCase):
+    """The Advanced mode window's pure parts: reading d3d12/docs/switches.md and writing edits into the advanced
+    options (settings["advanced"]) that PLAY passes to -More."""
+
+    def test_the_table_is_read_with_its_sections_and_escapes(self):
+        rows = launcher.parse_switches(SWITCHES_SNIPPET)
+        self.assertEqual([r["name"] for r in rows],
+                         ["LEONIDA_AB", "LEONIDA_D3D12_DRED", "LEONIDA_AHEAD_INDEX", "LEONIDA_EMPTY"])
+        self.assertEqual([r["section"] for r in rows], ["leonida", "leonida", "leonida-gpu", "leonida-gpu"])
+        ab, dred, ahead, empty = rows
+        self.assertEqual(ab["text"], "LEONIDA_AB=<s>,<n>: A & B")
+        self.assertEqual((ab["kind"], ab["ab"], ab["launcher"], ab["findings"]), ("see the code", False, False, True))
+        self.assertEqual(dred["kind"], launcher.KIND_OFF_UNLESS_SET)
+        self.assertEqual((dred["launcher"], dred["findings"]), (True, True))
+        self.assertEqual(ahead["kind"], launcher.KIND_ON_UNLESS_ZERO)
+        self.assertTrue(ahead["ab"])
+        self.assertEqual(ahead["text"], "x=<a>|<b> or 0")   # an escaped | stays in the cell
+        self.assertEqual(empty["text"], "")
+        self.assertEqual(launcher.parse_switches(""), [])
+
+    def test_a_missing_file_reads_as_none(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertIsNone(launcher.read_switches(tmp))
+            os.makedirs(os.path.join(tmp, "d3d12", "docs"))
+            Path(launcher.switches_file(tmp)).write_text(SWITCHES_SNIPPET, encoding="utf-8")
+            self.assertEqual(len(launcher.read_switches(tmp)), 4)
+
+    def test_the_repositorys_list_reads_whole(self):
+        """Every name switches.md counts in its header is read, and the kinds are the generator's own words."""
+        import re
+        path = ROOT / "d3d12" / "docs" / "switches.md"
+        if not path.is_file():
+            self.skipTest("no d3d12/docs/switches.md")
+        text = path.read_text(encoding="utf-8")
+        rows = launcher.parse_switches(text)
+        self.assertEqual(len(rows), int(re.search(r"^(\d+) names;", text, re.M).group(1)))
+        self.assertEqual(len({r["name"] for r in rows}), len(rows))
+        generator = (ROOT / "tools" / "d3d12_switches.py").read_text(encoding="utf-8").replace("`", "")
+        for kind in (launcher.KIND_OFF_UNLESS_SET, launcher.KIND_ON_UNLESS_ZERO):
+            self.assertIn(f'"{kind}"', generator)
+        self.assertIn("not** a list of recommended", text)
+
+    def test_edits_add_update_and_remove_pairs(self):
+        text = "LEONIDA_A=1; LEONIDA_B=2"
+        self.assertEqual(launcher.merge_advanced(text, {}), text)
+        self.assertEqual(launcher.merge_advanced("", {"LEONIDA_X": "1"}), "LEONIDA_X=1")
+        self.assertEqual(launcher.merge_advanced(text, {"LEONIDA_C": " 3 "}), "LEONIDA_A=1; LEONIDA_B=2; LEONIDA_C=3")
+        self.assertEqual(launcher.merge_advanced(text, {"LEONIDA_A": "9"}), "LEONIDA_A=9; LEONIDA_B=2")
+        self.assertEqual(launcher.merge_advanced(text, {"LEONIDA_A": ""}), "LEONIDA_B=2")
+        self.assertEqual(launcher.merge_advanced(text, {"LEONIDA_B": None, "LEONIDA_A": ""}), "")
+        # A name twice: the first place takes the value, the later pair goes (parse_advanced kept the last one).
+        self.assertEqual(launcher.merge_advanced("LEONIDA_A=1;LEONIDA_A=2", {"LEONIDA_A": "5"}), "LEONIDA_A=5")
+        # Removing a name that is not there changes nothing but the separators.
+        self.assertEqual(launcher.merge_advanced("LEONIDA_A=1\nLEONIDA_B=2", {"LEONIDA_Z": ""}),
+                         "LEONIDA_A=1; LEONIDA_B=2")
+
+    def test_unknown_pairs_and_wrong_parts_are_kept_as_typed(self):
+        text = "LEONIDA_NOT_LISTED='a b'; junk; lower=1; LEONIDA_Q=\"x\"y\"; LEONIDA_A=1"
+        merged = launcher.merge_advanced(text, {"LEONIDA_A": "2", "LEONIDA_NEW": "on"})
+        self.assertEqual(merged, "LEONIDA_NOT_LISTED='a b'; junk; lower=1; LEONIDA_Q=\"x\"y\"; LEONIDA_A=2; "
+                                 "LEONIDA_NEW=on")
+        values, wrong = launcher.parse_advanced(merged)
+        self.assertEqual(values, {"LEONIDA_NOT_LISTED": "a b", "LEONIDA_A": "2", "LEONIDA_NEW": "on"})
+        self.assertEqual(wrong, ["junk", "lower=1", 'LEONIDA_Q="x"y"'])
+
+    def test_values_that_cannot_be_passed_are_refused(self):
+        for value in ('a"b', '"', "a;b", "a\nb", "a\x00"):
+            self.assertTrue(launcher.advanced_value_problem(value), repr(value))
+            with self.assertRaises(ValueError):
+                launcher.merge_advanced("LEONIDA_A=1", {"LEONIDA_A": value})
+        for value in ("1", "o'k", "420+480,20,t.txt", "C:\\x y", "a|b<c>"):
+            self.assertEqual(launcher.advanced_value_problem(value), "", repr(value))
+        with self.assertRaises(ValueError):
+            launcher.merge_advanced("", {"PATH": "1"})
+        # Removing a pair whose value parse_advanced refuses is allowed: that is how it gets fixed.
+        self.assertEqual(launcher.merge_advanced('LEONIDA_Q="a"b"', {"LEONIDA_Q": ""}), "")
+
+    def test_edits_reach_more_and_the_default_command_is_unchanged(self):
+        default = launcher.play_command(settings(), repo="R", windows=True)
+        self.assertEqual(default, ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+                                   os.path.join("R", "scripts", "play-d3d12.ps1"), "-Game", "D:/Games/GTA"])
+        self.assertEqual(launcher.DEFAULTS["advanced"], "")
+        # Nothing set, then cleared again: the advanced options are empty and PLAY is the same command.
+        cleared = launcher.merge_advanced(launcher.merge_advanced("", {"LEONIDA_X": "1"}), {"LEONIDA_X": ""})
+        self.assertEqual(launcher.play_command(settings(advanced=cleared), repo="R", windows=True), default)
+        two = launcher.merge_advanced("", {"LEONIDA_CARD_AWAKE": "1", "LEONIDA_D3D12_DRED": "1"})
+        command = launcher.play_command(settings(advanced=two), repo="R", windows=True)
+        self.assertTrue(command[5].endswith(" -More @{LEONIDA_CARD_AWAKE='1'; LEONIDA_D3D12_DRED='1'}; "
+                                            "exit $LASTEXITCODE"), command[5])
 
 
 class MenuSettingsTests(unittest.TestCase):

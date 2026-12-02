@@ -102,6 +102,22 @@ needs its line in every file, which `tests/test_leonida_launcher.py` checks (sam
     Driver and the like) and drivers that are not on the PCI bus (virtual displays). A driver left by a card taken out
     of the PC can still be listed; chosen, the runtime logs that it names no card and uses Windows' default. Off
     Windows, or when nothing reads, the list has Default only; a saved value no card gives (`#1`) is kept as a choice.
+    **Advanced mode…**, beside that field, opens a second window (one at a time; a second click brings it to the
+    front) with every `LEONIDA_*` variable of [d3d12/docs/switches.md](../d3d12/docs/switches.md), read from the
+    repository when it opens (682 names today; without the file the window says so). That file is **not** a list of
+    recommended settings, and the window opens with that warning and a link to
+    [d3d12/docs/findings.md](../d3d12/docs/findings.md). Each row has the name, its section, how the code reads it,
+    whether `LEONIDA_AB` can turn it, the NVIDIA launcher script sets it or findings.md names it, the code's comment
+    (two lines; the pointer on it shows all of it) and the value: a switch for the kinds "off unless set and not
+    `0`" (on writes `1`) and "on, `0` turns it off" (off writes `0`), a text otherwise. Names and comments come from
+    the code and stay in English. A search over names and comments, a section filter, **Only set** and **Only the
+    launcher's** narrow the list; only the rows on screen exist, so filtering the 682 names takes a few milliseconds.
+    It edits the same field, nothing else: **Apply** or **Close** writes the changed names into it (a value set adds
+    or updates its pair, a value cleared removes it), so the field's checks and the frame generation + ray tracing
+    unlock run as if it had been typed; pairs the list does not know and parts that are not pairs are kept as they
+    were written, and a value with `"` or `;` is refused. **Reset all** (after a confirmation) clears every listed
+    name. Nothing is set by default, so PLAY's command does not change until a value is applied. Like the field,
+    these go through `-More`, which wins over the F1 menu's file at a normal start.
   - *Game folders* (not in the mockup, under its cards): the game folder (a picker, and a check that
     `game_scarlett_master.exe` is in it), the data folder (empty = the script's default) and the mods folder.
 
@@ -176,10 +192,11 @@ window. Unknown or mistyped keys are ignored.
 
 `python -I tests/test_leonida_saves.py` does the same for the Saves page on fake save trees. `python -I tests/test_leonida_launcher.py` covers the parts without a window: reading and writing the settings, the
 command line each option produces (checked against the switch names in `scripts/play-d3d12.ps1`), the advanced
-options and their quoting, the F1 menu's file (reading it and deleting only that file), which console the warning
-follows, the output pump's batches (`take_output`: 10 001 lines are one insert a turn), the translations (every
-text of the window in every language), the language choice, the driver number, Copy my info, the mod list, what is
-new upstream (the pull requests' titles) and the Python offer of `Launcher.bat`.
+options and their quoting, the Advanced mode window's reading of `switches.md` and its edits of the advanced
+options (unknown pairs kept, `"` and `;` refused), the F1 menu's file (reading it and deleting only that file), which
+console the warning follows, the output pump's batches (`take_output`: 10 001 lines are one insert a turn), the
+translations (every text of the window in every language), the language choice, the driver number, Copy my info, the
+mod list, what is new upstream (the pull requests' titles) and the Python offer of `Launcher.bat`.
 
 ## Saves: what the bytes are, and what is not edited
 

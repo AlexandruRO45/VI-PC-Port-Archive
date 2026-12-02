@@ -256,6 +256,102 @@ def extra_variables(settings: dict, extra: dict | None = None) -> dict:
     return values
 
 
+# ---------------------------------------------------------------- the runtime's variables (Advanced mode)
+
+# The list the Advanced mode window shows: every LEONIDA_* name the D3D12 runtime reads, made by
+# tools/d3d12_switches.py. Read from the repository when the window opens, never copied into this file.
+SWITCHES_DOC = ("d3d12", "docs", "switches.md")
+FINDINGS_DOC = ("d3d12", "docs", "findings.md")
+# The kinds of switches.md whose value is on or off (a toggle in the window); the others take a text.
+KIND_OFF_UNLESS_SET = "off unless set and not 0"
+KIND_ON_UNLESS_ZERO = "on, 0 turns it off"
+SWITCH_CELL = re.compile(r"(?<!\\)\|")
+
+
+def switches_file(repo: str = REPO) -> str:
+    return os.path.join(repo, *SWITCHES_DOC)
+
+
+def switch_cell(text: str) -> str:
+    """A cell of switches.md as plain text: the backticks dropped, `\\|`, `&lt;`, `&gt;` and `&amp;` undone (the
+    escapes tools/d3d12_switches.py writes)."""
+    text = text.strip().replace("`", "").replace("\\|", "|")
+    return text.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+
+
+def parse_switches(text: str) -> list[dict]:
+    """The rows of switches.md's tables, in the file's order, as {section, name, kind, ab, launcher, findings, text}:
+    `section` is the `## ` heading above the table, `ab`, `launcher` (the L column) and `findings` (F) are booleans,
+    `text` is "In the code's words". A row whose name is not a LEONIDA_* name the advanced options take is skipped."""
+    rows: list[dict] = []
+    section = ""
+    for line in (text or "").splitlines():
+        if line.startswith("## "):
+            section = line[3:].strip()
+            continue
+        if not line.startswith("| `LEONIDA_"):
+            continue
+        cells = [switch_cell(c) for c in SWITCH_CELL.split(line.strip())[1:-1]]
+        if len(cells) < 7 or not ADVANCED_NAME.match(cells[0]):
+            continue
+        rows.append({"section": section, "name": cells[0], "kind": cells[1], "ab": cells[2] == "yes",
+                     "launcher": cells[3] == "yes", "findings": cells[4] == "yes", "text": cells[6]})
+    return rows
+
+
+def read_switches(repo: str = REPO) -> list[dict] | None:
+    """parse_switches of the repository's d3d12/docs/switches.md; None when the file is missing or does not read."""
+    try:
+        with open(switches_file(repo), encoding="utf-8") as f:
+            return parse_switches(f.read())
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+def advanced_value_problem(value: str) -> str:
+    """Why `value` cannot go into the advanced options ("" when it can): a double quote would end the -Command
+    argument (parse_advanced refuses it too), and `;` or a new line would split the pair in two."""
+    if any(c in value for c in "\"\x00"):
+        return '"'
+    if any(c in value for c in ";\r\n"):
+        return ";"
+    return ""
+
+
+def merge_advanced(text: str, edits: dict) -> str:
+    """The advanced options `text` with `edits` (NAME -> value; "" or None removes the pair) laid over it. A pair for an
+    edited name is replaced where it stands (later pairs of the same name are dropped) or removed; new names go at the
+    end; every other part, an unknown pair or one parse_advanced reports, is kept as it was written. Raises
+    ValueError for a value advanced_value_problem refuses. `text` comes back unchanged when `edits` is empty."""
+    for name, value in edits.items():
+        if not ADVANCED_NAME.match(name):
+            raise ValueError(f"not a LEONIDA_ name: {name}")
+        if value and advanced_value_problem(value):
+            raise ValueError(f"{name}: a value with \" or ; cannot be passed")
+    if not edits:
+        return text
+    parts: list[str] = []
+    done: set = set()
+    for part in re.split(r"[;\r\n]+", text or ""):
+        part = part.strip()
+        if not part:
+            continue
+        name = part.partition("=")[0].strip()
+        if "=" in part and name in edits:
+            if name not in done:
+                done.add(name)
+                value = (edits[name] or "").strip()
+                if value:
+                    parts.append(f"{name}={value}")
+            continue
+        parts.append(part)
+    for name, value in edits.items():
+        value = (value or "").strip()
+        if name not in done and value:
+            parts.append(f"{name}={value}")
+    return "; ".join(parts)
+
+
 # ---------------------------------------------------------------- what the F1 menu saved
 
 MENU_FILE = "leonida-settings.txt"
@@ -1283,6 +1379,547 @@ def run_gui() -> int:
             self.bind("<Enter>", lambda _e: self.itemconfigure(self.face, fill="#ffffff"))
             self.bind("<Leave>", lambda _e: self.itemconfigure(self.face, fill=TEXT))
 
+    class AdvancedWindow:
+        """Advanced mode: every LEONIDA_* variable of d3d12/docs/switches.md in a second window, edited into the same
+        advanced options as the Settings field (settings["advanced"], NAME=value pairs that PLAY passes to -More).
+        Apply or Close writes the edits into that field, so its own checks and rules run as if they were typed.
+
+        The list is virtual: a pool of rows as tall as the window shows, filled again from the filtered list when it
+        scrolls, so the 682 names cost no more than the dozen rows on screen. Hovering only recolours widgets."""
+
+        ROW_H = 64        # one row, before px() scaling
+        CONTROL_W = 230   # the value's column
+
+        def __init__(self, app):
+            started = time.perf_counter()
+            self.app, self.k = app, app.k
+            px = app.px
+            self.switches = read_switches(REPO) or []
+            self.missing = not self.switches
+            self.by_name = {r["name"]: r for r in self.switches}
+            self.names = set(self.by_name)
+            self.hay = [(r["name"] + " " + r["text"]).lower() for r in self.switches]
+            self.values: dict = {}    # name -> the value shown ("" = not set)
+            self.edited: set = set()  # names changed here since the last Apply
+            self.seen_text = None     # the field's text the values were read from
+            self.shown: list[int] = list(range(len(self.switches)))
+            self.first = 0
+            self.pool: list = []
+            self.filling = False
+            self.visible = 0
+            self.desc_width = px(400)
+            self.tip_window = self.tip_job = None
+            self.filter_ms = 0.0
+            import tkinter.font as tkfont
+            self.desc_font = tkfont.Font(family="Segoe UI", size=8)
+
+            win = self.win = tk.Toplevel(app.root)
+            win.title(t("Advanced mode") + " · Mandy")
+            win.configure(bg=BG)
+            width = min(px(1000), int(win.winfo_screenwidth() * 0.9))
+            height = min(px(740), int(win.winfo_screenheight() * 0.85))
+            win.geometry(f"{width}x{height}")
+            win.minsize(min(px(720), width), min(px(480), height))
+            win.protocol("WM_DELETE_WINDOW", self.close)
+            win.columnconfigure(0, weight=1)
+            win.rowconfigure(3, weight=1)
+
+            head = tk.Frame(win, bg=BG)
+            head.grid(row=0, column=0, sticky="ew", padx=px(24), pady=(px(20), px(12)))
+            tk.Label(head, text=t("Advanced mode"), bg=BG, fg=TEXT, font=("Segoe UI Semibold", 16), anchor="w",
+                     padx=0).pack(fill="x")
+            tk.Label(head, text=t("Every variable the runtime reads, written into the Advanced field of Settings"),
+                     bg=BG, fg=MUTED, font=("Segoe UI", 9), anchor="w", padx=0).pack(fill="x")
+
+            # The warning switches.md opens with: it is not a list of settings to try.
+            warn = tk.Frame(win, bg=TIP_BG, highlightthickness=1, highlightbackground=TIP_LINE)
+            warn.grid(row=1, column=0, sticky="ew", padx=px(24), pady=(0, px(12)))
+            warn.columnconfigure(0, weight=1)
+            tk.Label(warn, text=t("Not a list of recommended settings."), bg=TIP_BG, fg=WARN,
+                     font=("Segoe UI Semibold", 9), anchor="w", padx=0).grid(row=0, column=0, sticky="w",
+                                                                           padx=px(12), pady=(px(10), 0))
+            body = tk.Label(warn, text=t("It says which names exist and what the code's comments say of them, nothing "
+                                         "of what a switch gains: read d3d12/docs/findings.md first, and set one only "
+                                         "when someone asks you to. The names and descriptions come from the code and "
+                                         "stay in English."),
+                            bg=TIP_BG, fg=TIP_TEXT, font=("Segoe UI", 9), anchor="w", justify="left", padx=0,
+                            wraplength=px(700))
+            body.grid(row=1, column=0, sticky="ew", padx=px(12), pady=(px(2), px(10)))
+            body.bind("<Configure>", lambda e: e.widget.configure(wraplength=max(px(200), e.width - 4)))
+            link_fg = blend(VIOLET, "#ffffff", 0.35)
+            link = tk.Label(warn, text=t("Open findings.md"), bg=TIP_BG, fg=link_fg, cursor="hand2",
+                            font=("Segoe UI", 9, "underline"), padx=0)
+            link.grid(row=0, column=1, rowspan=2, sticky="ne", padx=px(12), pady=px(10))
+            link.bind("<Button-1>", lambda _e: self.open_findings())
+            link.bind("<Enter>", lambda _e: link.configure(fg=TEXT))
+            link.bind("<Leave>", lambda _e: link.configure(fg=link_fg))
+
+            bar = tk.Frame(win, bg=BG)
+            bar.grid(row=2, column=0, sticky="ew", padx=px(24), pady=(0, px(10)))
+            self.search = tk.StringVar()
+            tk.Label(bar, text=t("Search"), bg=BG, fg=MUTED, font=("Segoe UI", 9), padx=0).pack(side="left")
+            self.search_entry = tk.Entry(bar, textvariable=self.search, bg=FIELD, fg=TEXT, insertbackground=TEXT,
+                                         relief="flat", font=("Segoe UI", 10), width=26, highlightthickness=1,
+                                         highlightbackground=LINE, highlightcolor=EDGE)
+            self.search_entry.pack(side="left", padx=(px(8), px(16)), ipady=px(4))
+            self.all_sections = t("All sections")
+            sections = list(dict.fromkeys(r["section"] for r in self.switches))
+            self.section = tk.StringVar(value=self.all_sections)
+            self.section_box = ttk.Combobox(bar, textvariable=self.section, state="readonly", width=18,
+                                            values=[self.all_sections] + sections)
+            self.section_box.pack(side="left", padx=(0, px(16)))
+            self.only_set = tk.BooleanVar(value=False)
+            self.only_launcher = tk.BooleanVar(value=False)
+            for var, text, tip in ((self.only_set, t("Only set"), None),
+                                   (self.only_launcher, t("Only the launcher's"),
+                                    t("The ones the NVIDIA launcher script (play-nvidia.ps1) sets itself, perhaps only "
+                                      "with some option: the column L of switches.md."))):
+                toggle = Toggle(bar, var, self.k, bg=BG)
+                toggle.pack(side="left")
+                label = tk.Label(bar, text=text, bg=BG, fg=TEXT, font=("Segoe UI", 9), padx=0, cursor="hand2")
+                label.pack(side="left", padx=(px(6), px(16)))
+                label.bind("<Button-1>", lambda _e, w=toggle: w.flip())
+                if tip:
+                    Tip([toggle, label], tip, self.k)
+            self.shown_var = tk.StringVar()
+            tk.Label(bar, textvariable=self.shown_var, bg=BG, fg=FAINT, font=("Segoe UI", 8)).pack(side="right")
+
+            box = tk.Frame(win, bg=PANEL, highlightthickness=1, highlightbackground=LINE)
+            box.grid(row=3, column=0, sticky="nsew", padx=px(24))
+            box.columnconfigure(0, weight=1)
+            box.rowconfigure(0, weight=1)
+            self.area = tk.Frame(box, bg=PANEL)
+            self.area.grid(row=0, column=0, sticky="nsew")
+            self.scroll = ttk.Scrollbar(box, orient="vertical", command=self.yview)
+            self.scroll.grid(row=0, column=1, sticky="ns")
+            self.empty = tk.Label(self.area, text="", bg=PANEL, fg=MUTED, font=("Segoe UI", 9), justify="left",
+                                  wraplength=px(600))
+
+            foot = tk.Frame(win, bg=BG)
+            foot.grid(row=4, column=0, sticky="ew", padx=px(24), pady=(px(10), px(18)))
+            foot.columnconfigure(0, weight=1)
+            self.count_var = tk.StringVar()
+            self.count_label = tk.Label(foot, textvariable=self.count_var, bg=BG, fg=TEXT, font=("Segoe UI", 10),
+                                        anchor="w", padx=0)
+            self.count_label.grid(row=0, column=0, sticky="w")
+            tk.Label(foot, text=t("Passed through -More, which wins over the F1 menu's file at a normal start."),
+                     bg=BG, fg=MUTED, font=("Segoe UI", 8), anchor="w", padx=0).grid(row=1, column=0, sticky="w",
+                                                                                   pady=(px(2), 0))
+            self.problem_var = tk.StringVar()
+            tk.Label(foot, textvariable=self.problem_var, bg=BG, fg=DANGER, font=("Segoe UI", 8), anchor="w",
+                     padx=0).grid(row=2, column=0, sticky="w")
+            buttons = self.buttons = tk.Frame(foot, bg=BG)
+            buttons.grid(row=0, column=1, rowspan=3, sticky="e")
+            ttk.Button(buttons, text=t("Reset all"), command=self.reset_all).pack(side="left", padx=(0, px(8)))
+            ttk.Button(buttons, text=t("Close"), command=self.close).pack(side="left", padx=(0, px(8)))
+            PrimaryButton(buttons, t("Apply"), self.apply, self.k).pack(side="left")
+
+            # The wheel scrolls the list wherever the pointer is in this window; "break" keeps the Settings page's
+            # handler (bound for the whole application) from scrolling it too.
+            for name in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+                win.bind(name, self.wheel)
+            win.bind("<Control-f>", lambda _e: self.search_entry.focus_set())
+            self.area.bind("<Configure>", self.resized)
+            self.search.trace_add("write", lambda *_: self.refilter())
+            for var in (self.section, self.only_set, self.only_launcher):
+                var.trace_add("write", lambda *_: self.refilter())
+            # Typed in Settings while this window is open: shown here at once (the names not edited here).
+            self.field_trace = app.vars["advanced"].trace_add("write", lambda *_: self.sync())
+            if self.missing:
+                self.empty.configure(text=t("d3d12/docs/switches.md is not in this copy, so there is no list to show. "
+                                            "The Advanced field in Settings still takes NAME=value pairs."))
+                self.empty.place(x=px(16), y=px(16))
+                for widget in (self.search_entry, self.section_box):
+                    widget.configure(state="disabled")
+            self.sync(force=True)
+            self.search_entry.focus_set()
+            win.update_idletasks()
+            self.open_ms = (time.perf_counter() - started) * 1000
+
+        # ---- the values
+        def sync(self, force=False):
+            """Reads the Settings field again: every name not edited here takes the field's value."""
+            try:
+                text = self.app.vars["advanced"].get()
+            except (KeyError, tk.TclError):
+                return
+            if not force and text == self.seen_text:
+                return
+            self.seen_text = text
+            parsed = parse_advanced(text)[0]
+            for name in self.names - self.edited:
+                if parsed.get(name):
+                    self.values[name] = parsed[name]
+                else:
+                    self.values.pop(name, None)
+            self.render()
+            self.count()
+
+        def set_value(self, name, value):
+            if value:
+                self.values[name] = value
+            else:
+                self.values.pop(name, None)
+            self.edited.add(name)
+            self.count()
+
+        def problems(self):
+            return sorted(n for n, v in self.values.items() if advanced_value_problem(v))
+
+        def count(self):
+            n = sum(1 for v in self.values.values() if v.strip())
+            text = t("{n} set", n=n)
+            values, wrong = parse_advanced(self.seen_text or "")
+            other = len([k for k in values if k not in self.names]) + len(wrong)
+            if other:
+                text += "  ·  " + t("{n} other entries of the field kept as typed", n=other)
+            self.count_var.set(text)
+            bad = self.problems()
+            self.problem_var.set(t("Cannot be passed (a double quote or ;): {names}", names=", ".join(bad))
+                                 if bad else "")
+
+        def edits(self):
+            """What Apply writes: the names edited here whose value differs from the field's."""
+            now = parse_advanced(self.app.vars["advanced"].get())[0]
+            return {n: self.values.get(n, "").strip() for n in sorted(self.edited)
+                    if self.values.get(n, "").strip() != now.get(n, "")}
+
+        def apply(self):
+            """Writes the edits into the Settings field (its checks and rules then run). False, with a message, when a
+            value cannot be passed."""
+            bad = self.problems()
+            if bad:
+                messagebox.showwarning(t("Advanced mode"), t(
+                    "These values cannot be passed: a double quote or ; would break the command line. Change them "
+                    "first: {names}", names=", ".join(bad)), parent=self.win)
+                return False
+            var = self.app.vars["advanced"]
+            current = var.get()
+            merged = merge_advanced(current, self.edits())
+            self.edited.clear()
+            if merged != current:
+                var.set(merged)
+            self.sync(force=True)
+            return True
+
+        def close(self):
+            if not self.apply():
+                return
+            self.hide_tip()
+            try:
+                self.app.vars["advanced"].trace_remove("write", self.field_trace)
+            except (KeyError, tk.TclError, ValueError):
+                pass
+            self.app.advanced_window = None
+            self.win.destroy()
+
+        def reset_all(self):
+            if not any(v for v in self.values.values()):
+                return
+            if not messagebox.askyesno(t("Reset all"), t(
+                    "Clear every variable of this list? The other entries of the Advanced field are kept, and nothing "
+                    "changes until Apply or Close."), parent=self.win):
+                return
+            for name in list(self.values):
+                self.set_value(name, "")
+            self.render()
+
+        def open_findings(self):
+            path = os.path.join(REPO, *FINDINGS_DOC)
+            try:
+                if WINDOWS:
+                    os.startfile(path if os.path.isfile(path) else os.path.dirname(path))  # noqa: S606
+                else:
+                    subprocess.Popen(["xdg-open", path])
+            except OSError:
+                messagebox.showinfo(t("Advanced mode"), path, parent=self.win)
+
+        # ---- the list
+        def refilter(self):
+            started = time.perf_counter()
+            words = self.search.get().lower().split()
+            section = self.section.get()
+            section = "" if section == self.all_sections else section
+            only_set, only_launcher = self.only_set.get(), self.only_launcher.get()
+            self.shown = [i for i, r in enumerate(self.switches)
+                          if (not section or r["section"] == section)
+                          and (not only_set or self.values.get(r["name"], "").strip())
+                          and (not only_launcher or r["launcher"])
+                          and all(w in self.hay[i] for w in words)]
+            self.first = 0
+            self.render()
+            self.win.update_idletasks()
+            self.filter_ms = (time.perf_counter() - started) * 1000
+
+        def full_rows(self):
+            return max(1, self.area.winfo_height() // self.app.px(self.ROW_H))
+
+        def resized(self, event):
+            px = self.app.px
+            row_h = px(self.ROW_H)
+            self.visible = event.height // row_h + 1
+            while len(self.pool) < self.visible:
+                self.pool.append(self.make_row())
+            self.desc_width = max(px(200), event.width - px(3) - px(16) - px(self.CONTROL_W) - px(32))
+            for row in self.pool:
+                row.desc.configure(wraplength=self.desc_width)
+                row.key = None   # filled again at the new width
+            self.render()
+
+        def make_row(self):
+            px = self.app.px
+            row = tk.Frame(self.area, bg=PANEL, height=px(self.ROW_H))
+            row.columnconfigure(1, weight=1)
+            row.rowconfigure(0, weight=1)
+            row.mark = tk.Frame(row, bg=PANEL, width=px(3))
+            row.mark.grid(row=0, column=0, sticky="ns")
+            body = tk.Frame(row, bg=PANEL)
+            body.grid(row=0, column=1, sticky="nsew", padx=(px(13), px(16)), pady=(px(8), 0))
+            line = tk.Frame(body, bg=PANEL)
+            line.pack(fill="x")
+            row.title = tk.Label(line, text="", bg=PANEL, fg=TEXT, font=("Consolas", 10), anchor="w", padx=0)
+            row.title.pack(side="left")
+            row.meta = tk.Label(line, text="", bg=PANEL, fg=MUTED, font=("Segoe UI", 8), anchor="w", padx=0)
+            row.meta.pack(side="left", padx=(px(10), 0))
+            row.desc = tk.Label(body, text="", bg=PANEL, fg=MUTED, font=self.desc_font, anchor="nw", justify="left",
+                                padx=0, wraplength=self.desc_width)
+            row.desc.pack(fill="x", pady=(px(2), 0))
+            control = tk.Frame(row, bg=PANEL, width=px(self.CONTROL_W))
+            control.grid(row=0, column=2, sticky="nse", padx=(0, px(16)))
+            control.pack_propagate(False)
+            row.text_var = tk.StringVar()
+            row.entry = tk.Entry(control, textvariable=row.text_var, bg=FIELD, fg=TEXT, insertbackground=TEXT,
+                                 relief="flat", font=("Consolas", 9), highlightthickness=1, highlightbackground=LINE,
+                                 highlightcolor=EDGE)
+            row.bool_var = tk.BooleanVar()
+            row.switch = tk.Frame(control, bg=PANEL)
+            row.toggle = Toggle(row.switch, row.bool_var, self.k)
+            row.toggle.pack(side="left")
+            row.state = tk.Label(row.switch, text="", bg=PANEL, fg=MUTED, font=("Segoe UI", 8), padx=0)
+            row.state.pack(side="left", padx=(px(8), 0))
+            tk.Frame(row, bg=ROW_LINE, height=1).grid(row=1, column=0, columnspan=3, sticky="ew")
+            row.paint = [row, body, line, row.title, row.meta, row.desc, control, row.switch, row.toggle, row.state]
+            row.name = row.key = row.mode = None
+            row.cut = False
+            row.placed = False
+            row.text_var.trace_add("write", lambda *_: self.typed(row))
+            row.bool_var.trace_add("write", lambda *_: self.flipped(row))
+            for widget in row.paint + [row.entry, row.mark]:
+                widget.bind("<Enter>", lambda _e: self.hover(row, True), add="+")
+                widget.bind("<Leave>", lambda _e: self.left(row), add="+")
+            for widget in (row.title, row.desc):
+                widget.bind("<Enter>", lambda _e: self.tip_later(row), add="+")
+                widget.bind("<Leave>", lambda _e: self.hide_tip(), add="+")
+            return row
+
+        def fit(self, text):
+            """At most about two lines of the description column, cut with an ellipsis (the rest in a tooltip)."""
+            room = self.desc_width * 1.8
+            if self.desc_font.measure(text) <= room:
+                return text, False
+            low, high = 0, len(text)
+            while low < high:
+                mid = (low + high + 1) // 2
+                if self.desc_font.measure(text[:mid] + "…") <= room:
+                    low = mid
+                else:
+                    high = mid - 1
+            return text[:low].rstrip() + "…", True
+
+        def render(self):
+            """Fills the pool's rows from the filtered list, from self.first on."""
+            if not self.pool:
+                self.update_bar()
+                return
+            px = self.app.px
+            row_h = px(self.ROW_H)
+            limit = max(0, len(self.shown) - self.full_rows())
+            self.first = max(0, min(self.first, limit))
+            self.filling = True
+            try:
+                for i, row in enumerate(self.pool):
+                    index = self.first + i
+                    if i >= self.visible or index >= len(self.shown):
+                        if row.placed:
+                            row.place_forget()
+                            row.placed = False
+                        row.name = None
+                        continue
+                    if not row.placed:
+                        row.place(x=0, y=i * row_h, relwidth=1, height=row_h)
+                        row.placed = True
+                    self.fill(row, self.switches[self.shown[index]])
+            finally:
+                self.filling = False
+            if self.missing:
+                return
+            if self.shown:
+                self.empty.place_forget()
+            else:
+                self.empty.configure(text=t("Nothing matches."))
+                self.empty.place(x=px(16), y=px(16))
+            self.update_bar()
+
+        def fill(self, row, switch):
+            name = switch["name"]
+            value = self.values.get(name, "")
+            if row.key != name:
+                row.key = name
+                row.name = name
+                row.title.configure(text=name)
+                meta = [switch["section"], switch["kind"]]
+                if switch["ab"]:
+                    meta.append("A/B")
+                if switch["launcher"]:
+                    meta.append(t("set by the launcher script"))
+                if switch["findings"]:
+                    meta.append(t("in findings.md"))
+                row.meta.configure(text="  ·  ".join(meta))
+                text, row.cut = self.fit(switch["text"] or t("No comment in the code."))
+                row.desc.configure(text=text)
+                mode = "switch" if switch["kind"] in (KIND_OFF_UNLESS_SET, KIND_ON_UNLESS_ZERO) else "entry"
+                if mode != row.mode:
+                    if row.mode is not None:
+                        (row.entry if row.mode == "entry" else row.switch).pack_forget()
+                    if mode == "entry":
+                        row.entry.pack(fill="x", expand=True, ipady=self.app.px(4))
+                    else:
+                        row.switch.pack(side="right")
+                    row.mode = mode
+            if row.mode == "entry":
+                if row.text_var.get() != value:
+                    row.text_var.set(value)
+            else:
+                on = value != "0" if switch["kind"] == KIND_ON_UNLESS_ZERO else bool(value) and value != "0"
+                if row.bool_var.get() != on:
+                    row.bool_var.set(on)
+            self.paint_state(row, switch, value)
+
+        def paint_state(self, row, switch, value):
+            row.mark.configure(bg=PINK if value else row.cget("bg"))
+            bad = bool(advanced_value_problem(value))
+            edge = DANGER if bad else LINE
+            row.entry.configure(highlightbackground=edge, highlightcolor=DANGER if bad else EDGE)
+            if row.mode == "switch":
+                on = row.bool_var.get()
+                state = t("On") if on else t("Off")
+                if not value:
+                    state += " · " + t("default")
+                row.state.configure(text=state, fg=TEXT if value else MUTED)
+
+        def typed(self, row):
+            if self.filling or row.name is None:
+                return
+            value = row.text_var.get()
+            self.set_value(row.name, value.strip())
+            self.paint_state(row, self.switches_by(row.name), value.strip())
+
+        def flipped(self, row):
+            if self.filling or row.name is None:
+                return
+            switch = self.switches_by(row.name)
+            on = row.bool_var.get()
+            if switch["kind"] == KIND_ON_UNLESS_ZERO:
+                value = "" if on else "0"
+            else:
+                value = "1" if on else ""
+            self.set_value(row.name, value)
+            self.paint_state(row, switch, value)
+
+        def switches_by(self, name):
+            return self.by_name[name]
+
+        def update_bar(self):
+            total = len(self.shown)
+            if self.missing:
+                self.shown_var.set("")
+                self.scroll.set(0, 1)
+                return
+            self.shown_var.set(t("{shown} of {total} shown", shown=total, total=len(self.switches)))
+            if not total:
+                self.scroll.set(0, 1)
+                return
+            full = self.full_rows()
+            self.scroll.set(self.first / total, min(1.0, (self.first + full) / total))
+
+        def scroll_to(self, first):
+            limit = max(0, len(self.shown) - self.full_rows())
+            first = max(0, min(int(first), limit))
+            if first == self.first:
+                return
+            self.first = first
+            self.hide_tip()
+            # An entry keeps the focus while its row shows another name: the focus goes back to the list.
+            focus = self.win.focus_get()
+            if isinstance(focus, tk.Entry) and focus is not self.search_entry:
+                self.area.focus_set()
+            self.render()
+
+        def yview(self, *args):
+            if not args:
+                return
+            if args[0] == "moveto":
+                self.scroll_to(round(float(args[1]) * len(self.shown)))
+            elif args[0] == "scroll":
+                step = self.full_rows() if args[2] == "pages" else 1
+                self.scroll_to(self.first + int(args[1]) * step)
+
+        def wheel(self, event):
+            if getattr(event, "num", 0) in (4, 5):
+                rows = -3 if event.num == 4 else 3
+            elif event.delta:
+                rows = -3 * (int(event.delta / 120) or (1 if event.delta > 0 else -1))
+            else:
+                return "break"
+            self.scroll_to(self.first + rows)
+            return "break"
+
+        # ---- hover: colours only, nothing is drawn again under the pointer
+        def hover(self, row, inside):
+            colour = PANEL2 if inside else PANEL
+            if row.cget("bg") == colour:
+                return
+            for widget in row.paint:
+                widget.configure(bg=colour)
+            if not (row.name and self.values.get(row.name)):
+                row.mark.configure(bg=colour)
+
+        def left(self, row):
+            def check():
+                try:
+                    under = self.win.winfo_containing(*self.win.winfo_pointerxy())
+                except (tk.TclError, KeyError):
+                    under = None
+                inside = under is not None and str(under).startswith(str(row))
+                self.hover(row, inside)
+            self.win.after(15, check)
+
+        def tip_later(self, row):
+            self.hide_tip()
+            if row.cut and row.name:
+                self.tip_job = self.win.after(450, lambda: self.show_tip(row))
+
+        def show_tip(self, row):
+            self.tip_job = None
+            if not row.name or not self.win.winfo_exists():
+                return
+            x, y = self.win.winfo_pointerx() + self.app.px(14), self.win.winfo_pointery() + self.app.px(16)
+            self.tip_window = tk.Toplevel(self.win)
+            self.tip_window.wm_overrideredirect(True)
+            self.tip_window.configure(bg=LINE)
+            tk.Label(self.tip_window, text=self.switches_by(row.name)["text"], bg=PANEL2, fg=TEXT, justify="left",
+                     font=("Segoe UI", 9), wraplength=self.app.px(420), padx=self.app.px(10),
+                     pady=self.app.px(7)).pack(padx=1, pady=1)
+            self.tip_window.wm_geometry(f"+{x}+{y}")
+
+        def hide_tip(self):
+            if self.tip_job is not None:
+                self.win.after_cancel(self.tip_job)
+                self.tip_job = None
+            if self.tip_window is not None:
+                self.tip_window.destroy()
+                self.tip_window = None
+
     class Launcher:
         PAGES = ("Play", "Settings", "Mods", "Saves", "Tools", "About")
 
@@ -1341,6 +1978,7 @@ def run_gui() -> int:
             for child in self.root.winfo_children():
                 child.destroy()
             self.language_shown = self.settings["language"]
+            self.advanced_window = None   # destroyed above with the other windows of the launcher
             self.vars: dict = {}
             self.choices: dict = {}   # a drop-down's shown text -> its value, by setting
             self.controls: dict = {}  # the Settings control of a setting, for apply_rules
@@ -2118,6 +2756,8 @@ def run_gui() -> int:
             def wheel(event):
                 if self.current != "Settings" or canvas.yview() == (0.0, 1.0):
                     return
+                if isinstance(event.widget, tk.Misc) and event.widget.winfo_toplevel() is not self.root:
+                    return   # another window's (Advanced mode scrolls its own list)
                 if getattr(event, "num", 0) in (4, 5):
                     canvas.yview_scroll(-1 if event.num == 4 else 1, "units")
                 elif event.delta:
@@ -2380,6 +3020,9 @@ def run_gui() -> int:
                      padx=0).pack(side="left")
             tk.Label(line, text=t("(what -More passes, no PowerShell needed)"), bg=PANEL, fg=MUTED,
                      font=("Segoe UI", 8)).pack(side="left", padx=(px(4), 0))
+            # Every variable of d3d12/docs/switches.md in a second window, written into the same field.
+            self.advanced_button = ttk.Button(line, text=t("Advanced mode…"), command=self.open_advanced)
+            self.advanced_button.pack(side="right")
             self.vars["advanced"] = tk.StringVar(value=s["advanced"])
             field = tk.Entry(diag, textvariable=self.vars["advanced"], bg=FIELD, fg=MUTED, insertbackground=TEXT,
                              relief="flat", font=("Consolas", 9), highlightthickness=1, highlightbackground=LINE,
@@ -2498,6 +3141,21 @@ def run_gui() -> int:
             else:
                 self.game_check.set(t("{exe} is not in this folder", exe=EXPECTED_EXE))
                 self.game_check_label.configure(fg=DANGER)
+
+        def open_advanced(self):
+            """The Advanced mode window; a second click brings the open one to the front instead of a second."""
+            window = getattr(self, "advanced_window", None)
+            if window is not None:
+                try:
+                    if window.win.winfo_exists():
+                        window.win.deiconify()
+                        window.win.lift()
+                        window.win.focus_force()
+                        return window
+                except tk.TclError:
+                    pass
+            self.advanced_window = AdvancedWindow(self)
+            return self.advanced_window
 
         def check_advanced(self):
             wrong = parse_advanced(self.vars["advanced"].get())[1]
