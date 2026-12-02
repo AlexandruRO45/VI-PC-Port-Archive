@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T04:24:30Z",
+  "generated_at": "2026-12-02T04:32:45Z",
   "counts": {
     "total_open_scanned": 964,
-    "gate_passing_candidates": 542,
-    "needing_tests": 201,
+    "gate_passing_candidates": 539,
+    "needing_tests": 198,
     "ready_to_merge": 63,
-    "llm_cached": 201,
-    "llm_calls_this_run": 1
+    "llm_cached": 198,
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -1799,7 +1799,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "5dc64ea70b240d48ee0da31b1deff64ae1260710",
-      "updated_at": "2026-12-02T01:22:18Z",
+      "updated_at": "2026-12-02T04:30:48Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -2749,7 +2749,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "032557e79bcc68a45846b55c8dac91f216dff8f6",
-      "updated_at": "2026-12-02T03:58:29Z",
+      "updated_at": "2026-12-02T04:30:49Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -2844,7 +2844,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "0e5223e618ee902090440bba046f114dd15a7a13",
-      "updated_at": "2026-12-02T03:30:08Z",
+      "updated_at": "2026-12-02T04:30:46Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -3096,39 +3096,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 3638,
-      "title": "D3D12.X: XCL_INDIRECT_CPU=1 logs the CPU's counts next to bad indirect counts",
-      "url": "https://github.com/xcl-dev/xcl/pull/3638",
-      "author": "vasanex",
-      "base": "main",
-      "head_sha": "9bead73ccd72ad70431be803eef835221456ae29",
-      "updated_at": "2026-12-02T03:08:10Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:docs-ci",
-        "area:memory"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "With XCL_INDIRECT_CPU=1, trigger an out-of-range ExecuteIndirect and confirm the warning gains the 'CPU side at the recording' fields. Unset, confirm the log is unchanged and no extra reads occur.",
-      "red_flags": [
-        "cpu_counts reads title memory via read_own on the recording path when the env var is set; confirm this cannot fault or stall submission",
-        "sparse::sent_state calls unsafe chunk_clean under try_lock; verify the invariants hold when called from the logging thread",
-        "CPU_SIDE is a global Mutex sized to 65536 slots, locked on every recording when enabled; check contention cost"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 3637,
       "title": "D3D12.X: log PresentX waits that time out; XCL_PRESENT_WAIT_MS",
       "url": "https://github.com/xcl-dev/xcl/pull/3637",
@@ -3156,68 +3123,6 @@
       "red_flags": [
         "Warning counter is a process-wide static, not per-Presenter, so counts span presenter instances",
         "XCL_PRESENT_WAIT_MS accepts large values that can block PresentX on the calling thread for that long"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3636,
-      "title": "Tests: the texture upload GPU test waits for tests that count video memory",
-      "url": "https://github.com/xcl-dev/xcl/pull/3636",
-      "author": "vasanex",
-      "base": "main",
-      "head_sha": "ab6c087cacef53e08b1642a89077590178abe1b9",
-      "updated_at": "2026-12-02T03:08:06Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the texture upload GPU test alongside the placed-texture and stream_recheck_* tests repeatedly, confirming no intermittent VRAM-reclaim failures and no poisoned-lock cascade.",
-      "red_flags": [
-        "Test-only change inside a runtime source file; the diff does not touch production code paths",
-        "Inline comment is terse and does not clearly state why the queue must hold the lock"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3635,
-      "title": "D3D12.X: DRED lines name the list and its queue",
-      "url": "https://github.com/xcl-dev/xcl/pull/3635",
-      "author": "vasanex",
-      "base": "main",
-      "head_sha": "444b520c076c2d073aafff3f984d6cf1e7ef7537",
-      "updated_at": "2026-12-02T03:08:03Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:docs-ci"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "With XCL_DRED=1, force a device removal while a texture upload list is unfinished. Verify each unfinished list gets a follow-up 'named ... its queue ...' line, that XCL's upload queue shows its name, and that unnamed lis",
-      "red_flags": [
-        "The variable `name` used for the list name is not visible in the diff; its source and lifetime need checking.",
-        "Queue debug-name pointer is read from DRED output after device removal; the null check does not validate the pointer otherwise.",
-        "SetName result is discarded with `let _`, so a failed naming is silent."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
