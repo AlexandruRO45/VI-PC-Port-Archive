@@ -114,6 +114,22 @@ if [ -f "$root/local/restart" ]; then
   # The in-game menu asked for a restart with the settings it saved.
   rm -f "$root/local/restart"
   echo "Restarting with the menu's settings..."
+  # Let the old session give its memory back first: the RAM cap of the next
+  # one is taken from what is available now. Wait for its unit to end, then
+  # until available memory has stopped growing (at most 60 s).
+  for _ in $(seq 30); do
+    systemctl --user is-active -q "um-$mode-$$.scope" || break
+    sleep 1
+  done
+  sync
+  prev=0
+  for _ in $(seq 60); do
+    now=$(awk '/MemAvailable/{print int($2/1024)}' /proc/meminfo)
+    (( prev > 0 && now - prev < 100 )) && break
+    prev=$now
+    sleep 1
+  done
+  sleep 3
   exec "$0" "$mode" "$@"
 fi
 exit $code
