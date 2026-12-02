@@ -2213,20 +2213,6 @@
       "test_tier": 2,
       "testing_hint": "Force a PresentX copy wait timeout (e.g. XCL_PRESENT_WAIT_MS=1) and confirm xcl.log shows the numbered warning. Without the variable, confirm the default 2000 ms wait is unchanged."
     },
-    "3640:4908fa2ea019986d1378e4cf2b19ad12cf2c97cf": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Diff of pixel_history.rs is truncated mid-file, so the readback and logging paths cannot be fully reviewed",
-        "Per-draw before/after hooks run on the hot draw path; confirm they are fully inert when the env var is unset",
-        "Default 64 MiB readback slots allocated per round could cause memory pressure when enabled"
-      ],
-      "test_tier": 2,
-      "testing_hint": "With XCL_PIXEL_HISTORY unset, confirm draws and mesh/indirect output are unchanged. With it set, check that mesh draw lines show group counts and root arguments, and that XCL_SKIP_PS skips the named draws."
-    },
     "3641:5b78630f9f7d3036c3b9392571c9d4eb81fb3410": {
       "gpu_targets": [
         "nvidia",

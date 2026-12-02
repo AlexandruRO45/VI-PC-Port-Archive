@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T18:41:25Z",
+  "generated_at": "2026-12-02T18:43:23Z",
   "counts": {
     "total_open_scanned": 926,
-    "gate_passing_candidates": 495,
+    "gate_passing_candidates": 494,
     "needing_tests": 209,
     "ready_to_merge": 2,
-    "llm_cached": 209,
+    "llm_cached": 208,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -18,7 +18,7 @@
       "author": "philip-roy-jones",
       "base": "main",
       "head_sha": "ba5a1207830b11a9ae2a79c58a1d84f958ab3c11",
-      "updated_at": "2026-12-02T18:40:07Z",
+      "updated_at": "2026-12-02T18:41:51Z",
       "goal": true,
       "gpu_targets": [
         "nvidia",
@@ -32,7 +32,7 @@
         "area:docs-ci"
       ],
       "safe_checks": 2,
-      "not_yet_checks": 1,
+      "not_yet_checks": 2,
       "checked_by": [
         "Pipodi",
         "throny"
@@ -687,7 +687,7 @@
       "author": "bobosneefdev",
       "base": "main",
       "head_sha": "f454c28121602832e1587253077915733eedc261",
-      "updated_at": "2026-12-02T18:39:45Z",
+      "updated_at": "2026-12-02T18:40:21Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -1424,7 +1424,7 @@
       "author": "Longno242",
       "base": "main",
       "head_sha": "54ae876d011117193aaf4046a50315439df78ea5",
-      "updated_at": "2026-12-01T05:08:11Z",
+      "updated_at": "2026-12-02T18:42:11Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -3483,38 +3483,6 @@
         "The pixel_history.rs diff is cut off, so the record copy and decoding code could not be reviewed.",
         "The README hunk is about 25 lines, but the PR says the README change is three lines.",
         "Pixel-history hooks sit on every draw and dispatch path, and XCL_SKIP_PS can drop draws; the off-by-default cost and skip behaviour need che"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3640,
-      "title": "D3D12.X: XCL_PIXEL_HISTORY follows two-pass mesh draws and names their arguments",
-      "url": "https://github.com/xcl-dev/xcl/pull/3640",
-      "author": "vasanex",
-      "base": "main",
-      "head_sha": "4908fa2ea019986d1378e4cf2b19ad12cf2c97cf",
-      "updated_at": "2026-12-02T17:31:36Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:docs-ci"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "With XCL_PIXEL_HISTORY unset, confirm draws and mesh/indirect output are unchanged. With it set, check that mesh draw lines show group counts and root arguments, and that XCL_SKIP_PS skips the named draws.",
-      "red_flags": [
-        "Diff of pixel_history.rs is truncated mid-file, so the readback and logging paths cannot be fully reviewed",
-        "Per-draw before/after hooks run on the hot draw path; confirm they are fully inert when the env var is unset",
-        "Default 64 MiB readback slots allocated per round could cause memory pressure when enabled"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -6614,6 +6582,38 @@
         "Default-mode narrowing change alters f16 results in every shader that uses them, including interp and mix ops, so rendering output may shift",
         "The direct DXIL to_f16 path is changed too, so both shader backends need validation against each other.",
         "Census test compares approximate sqrt/rcp/rsq/exp/log results against an f64 reference; tolerance and approximation assumptions need review."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 750,
+      "title": "D3D12.X: a stage the PC cannot run goes to the fallback without the driver",
+      "url": "https://github.com/xcl-dev/xcl/pull/750",
+      "author": "Lucasyudi",
+      "base": "main",
+      "head_sha": "6569928c24d157bc0c03a8a6de655e2a94378c81",
+      "updated_at": "2026-12-02T13:57:06Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:shaders"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Create graphics PSOs with DXIL, SM5 DXBC, and non-PC (console) stage bytecode. Confirm non-PC pipelines reach the fallback with E_INVALIDARG without a driver call, and PC-valid pipelines still reach the driver.",
+      "red_flags": [
+        "has_non_pc_stage reads blob pointers via shader_bytes without a readability check on the blob memory, only on the desc struct",
+        "Parity with Windows driver behavior is asserted in the summary but not demonstrated; the change also skips driver calls that might previousl",
+        "runs_on_pc accepts any DXBC with SM5 code; confirm classify does not pass non-SM5 DXBC content as Kind::Dxbc"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
