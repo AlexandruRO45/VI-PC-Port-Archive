@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T17:56:57Z",
+  "generated_at": "2026-12-02T17:58:26Z",
   "counts": {
     "total_open_scanned": 958,
     "gate_passing_candidates": 525,
@@ -309,7 +309,7 @@
         "area:d3d12"
       ],
       "safe_checks": 1,
-      "not_yet_checks": 1,
+      "not_yet_checks": 2,
       "checked_by": [
         "Foniass"
       ],
