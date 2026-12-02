@@ -49,6 +49,74 @@ bool bind_view_table(void* guest, void* list, Word& cpu, UINT count = 1, Word ad
 }
 }
 
+// Every texel has a different XY colour. The translated draw reads it through table parameter 0.
+int draw_slot57_position_texture(ID3D12Device* desktop, void* guest, void* list, void* root, UINT width, UINT height)
+{
+    char mode[32]{};
+    GetEnvironmentVariableA("X2W_TEST_SLOT57_POSITION_TEXTURE", mode, sizeof(mode));
+    const bool physical = !std::strcmp(mode, "physical");
+    const bool short_heap = !std::strcmp(mode, "short-heap");
+    const bool cbv = !std::strcmp(mode, "physical-cbv");
+    // A heap over guest memory that ends at byte 64, where the next 32 bytes hold a valid texture SRV token.
+    const bool past_heap = !std::strcmp(mode, "past-heap");
+    // "cbv-range" declares slot 0 as a CBV (startup_stream_setup.cpp) and stores a texture SRV there.
+    // "cbv-range-cbv" stores the declared CBV, which a texture read of slot 0 must refuse.
+    const bool range_cbv = !std::strcmp(mode, "cbv-range-cbv");
+    invoke(list, 34, ptr(root));
+    const Word increment = invoke(guest, 15, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+    // The physical modes read byte 64 of the table: record 2 with a 32-byte increment, record 1 with 64 (WARP).
+    const Word slot = increment && 64 % increment == 0 ? 64 / increment : 0;
+    if ((physical || short_heap || cbv || past_heap) && !slot) return 43;
+    alignas(64) static std::array<std::uint8_t, 256> guest_heap{};
+    Word cpu = 0;
+    if (past_heap) {
+        if (!bind_view_table(guest, list, cpu, static_cast<UINT>(slot), ptr(guest_heap.data()), slot * increment) ||
+            cpu != ptr(guest_heap.data())) return 42;
+    } else if (!bind_view_table(guest, list, cpu, static_cast<UINT>(physical || cbv ? slot + 1 : short_heap ? slot : 1)))
+        return 42;
+    if (cbv || range_cbv) {
+        auto* upload = reinterpret_cast<float*>(invoke(list, 148, 256, 256));
+        if (!upload) return 47;
+        std::memset(upload, 0, 256);
+        upload[4] = 1.0f;
+        const D3D12_CONSTANT_BUFFER_VIEW_DESC view{ptr(upload), 256};
+        invoke(guest, 17, ptr(&view), cpu + (cbv ? slot : 0) * increment);
+        invoke(list, 12, 3, 1);
+        return 0;
+    }
+    const D3D12_RESOURCE_DESC desc{D3D12_RESOURCE_DIMENSION_TEXTURE2D, 0, width, height, 1, 1,
+        DXGI_FORMAT_R8G8B8A8_UNORM, {1, 0}, D3D12_TEXTURE_LAYOUT_UNKNOWN, D3D12_RESOURCE_FLAG_NONE};
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};
+    UINT64 size = 0;
+    desktop->GetCopyableFootprints(&desc, 0, 1, 0, &footprint, nullptr, nullptr, &size);
+    if (!size || size == ~UINT64{0}) return 40;
+    static std::vector<unsigned char> texels;
+    texels.resize(static_cast<std::size_t>(size));
+    for (UINT y = 0; y < height; ++y) {
+        auto* row = texels.data() + footprint.Offset + std::size_t{y} * footprint.Footprint.RowPitch;
+        for (UINT x = 0; x < width; ++x) {
+            row[4 * x] = static_cast<unsigned char>(20 + 17 * x);
+            row[4 * x + 1] = static_cast<unsigned char>(30 + 41 * y);
+            row[4 * x + 2] = 73;
+            row[4 * x + 3] = 255;
+        }
+    }
+    void* texture = nullptr;
+    if (FAILED(static_cast<HRESULT>(invoke(guest, 133, ptr(texels.data()), ptr(&desc), D3D12_RESOURCE_STATE_COMMON,
+                                           0, ptr(&__uuidof(ID3D12Resource)), ptr(&texture)))) || !texture) return 41;
+    D3D12_SHADER_RESOURCE_VIEW_DESC view{};
+    view.Format = desc.Format;
+    view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+    view.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    view.Texture2D.MipLevels = 1;
+    // Populate the last real slot so a check that clamps the offset would draw in the short-heap case.
+    invoke(guest, 18, ptr(texture), ptr(&view), cpu + (physical ? slot : short_heap || past_heap ? slot - 1 : 0) * increment);
+    // Copy the accepted 32-byte token to byte 64, just past the heap end. Only the heap bound refuses it.
+    if (past_heap) std::memcpy(guest_heap.data() + 64, guest_heap.data() + (slot - 1) * increment, 32);
+    invoke(list, 12, 3, 1);
+    return 0;
+}
+
 // Two separately placed R8 planes have the same descriptor and different row
 // data. The producer and oracle both use the documented desktop footprint.
 int draw_address_srvs(ID3D12Device* desktop, void* guest, void* list)

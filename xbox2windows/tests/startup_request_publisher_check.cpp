@@ -40,9 +40,23 @@ void* operator new(std::size_t size)
 void operator delete(void* p) noexcept { std::free(p); }
 void operator delete(void* p, std::size_t) noexcept { std::free(p); }
 
+namespace x2w_startup {
+
+struct RequestPublisherTestAccess {
+    static SRWLOCK* lock_of(RequestPublisher& publisher) { return &publisher.lock_; }
+    static void mark_front_written(RequestPublisher& publisher)
+    {
+        auto* node = publisher.head_.load(std::memory_order_acquire)->next.load(std::memory_order_acquire);
+        if (node) node->written.store(true, std::memory_order_release);
+    }
+};
+
+}  // namespace x2w_startup
+
 namespace {
 
 using x2w_startup::RequestPublisher;
+using x2w_startup::RequestPublisherTestAccess;
 
 bool inline_mutation = false;
 int failures = 0;
@@ -214,6 +228,158 @@ void drain_while_running_and_stop()
     CloseHandle(writer.gate);
 }
 
+// Reproduces #3822 and verifies the separation between ordinary drain() and process-termination drain_at_process_exit():
+// 1. Gated live owner (start_thread=false): while one live drain() holds lock_ inside its write callback, a second
+//    ordinary drain() must return 0 and never re-enter the callback or traverse unlocked.
+// 2. Bounded wait for a live writer holding lock_: flush(timeout_ms) and drain(timeout_ms) must return within their
+//    timeout instead of blocking forever when lock_ is held.
+// 3. Forced abandoned lock on drain_at_process_exit(): simulates ExitProcess terminating the writer thread while
+//    holding lock_, verifying that unwritten requests are drained in order without taking lock_, completed requests
+//    are skipped, and repeated calls do not duplicate writes.
+void drain_when_lock_held()
+{
+    struct HoldLock {
+        SRWLOCK* lock;
+        HANDLE acquired;
+        HANDLE release;
+        static DWORD WINAPI run(void* param)
+        {
+            auto* self = static_cast<HoldLock*>(param);
+            AcquireSRWLockExclusive(self->lock);
+            SetEvent(self->acquired);
+            WaitForSingleObject(self->release, 5000);
+            ReleaseSRWLockExclusive(self->lock);
+            return 0;
+        }
+    };
+
+    // Case 1: Gated live owner on ordinary drain() (start_thread=false).
+    {
+        struct GatedWriter {
+            Writer base;
+            HANDLE entered = nullptr;
+            HANDLE release = nullptr;
+            static bool write(void* context, std::uint64_t key, const wchar_t* extension, const void* data, std::size_t bytes)
+            {
+                auto& self = *static_cast<GatedWriter*>(context);
+                SetEvent(self.entered);
+                WaitForSingleObject(self.release, 5000);
+                return Writer::exit_write(&self.base, key, extension, data, bytes);
+            }
+        } gated;
+        gated.entered = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        gated.release = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        RequestPublisher publisher(Writer::write, &gated, 1 << 20, /*start_thread=*/false);
+        expect(one_part(publisher, 0x31, 4), "single part queued for gated live-owner drain");
+        struct FirstDrain {
+            RequestPublisher* publisher;
+            std::size_t result = 0;
+            static DWORD WINAPI run(void* param)
+            {
+                auto* self = static_cast<FirstDrain*>(param);
+                self->result = self->publisher->drain(5000, GatedWriter::write);
+                return 0;
+            }
+        } first{&publisher};
+        HANDLE drainer = CreateThread(nullptr, 0, FirstDrain::run, &first, 0, nullptr);
+        expect(drainer != nullptr && WaitForSingleObject(gated.entered, 5000) == WAIT_OBJECT_0,
+               "first live drain entered write callback while holding lock_");
+        // Ordinary drain() must not traverse unlocked while a live owner holds lock_.
+        const std::size_t second = publisher.drain(1000, GatedWriter::write);
+        expect(second == 0, "second ordinary drain returns 0 while live owner holds lock_");
+        SetEvent(gated.release);
+        WaitForSingleObject(drainer, 5000);
+        CloseHandle(drainer);
+        CloseHandle(gated.entered);
+        CloseHandle(gated.release);
+        expect(first.result == 1, "first live drain wrote the request once");
+        expect(gated.base.snapshot() == std::vector<std::string>{"exit 31:.a:4"},
+               "gated live-owner write callback ran exactly once");
+    }
+
+    // Case 2: Bounded wait when a live writer thread exists and lock_ is held.
+    {
+        Writer writer;
+        writer.gate = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        RequestPublisher publisher(Writer::write, &writer, 1 << 20);
+        expect(one_part(publisher, 0x32, 4), "request queued on live writer for bounded-wait check");
+        HoldLock hold{RequestPublisherTestAccess::lock_of(publisher), CreateEventW(nullptr, TRUE, FALSE, nullptr),
+                      CreateEventW(nullptr, TRUE, FALSE, nullptr)};
+        HANDLE holder = CreateThread(nullptr, 0, HoldLock::run, &hold, 0, nullptr);
+        expect(holder != nullptr && WaitForSingleObject(hold.acquired, 5000) == WAIT_OBJECT_0,
+               "helper thread acquired lock_ while live writer runs");
+        const ULONGLONG t0 = GetTickCount64();
+        const bool flushed = publisher.flush(50);
+        const ULONGLONG flush_ms = GetTickCount64() - t0;
+        const ULONGLONG t1 = GetTickCount64();
+        const std::size_t drained = publisher.drain(50, Writer::exit_write);
+        const ULONGLONG drain_ms = GetTickCount64() - t1;
+        expect(!flushed && flush_ms < 500, "flush returns within its timeout when lock_ is held");
+        expect(drained == 0 && drain_ms < 500, "drain waiting on live writer returns within its timeout when lock_ is held");
+        SetEvent(hold.release);
+        WaitForSingleObject(holder, 5000);
+        CloseHandle(holder);
+        CloseHandle(hold.acquired);
+        CloseHandle(hold.release);
+        SetEvent(writer.gate);
+        expect(publisher.flush(5000), "live writer finishes once lock_ and gate are released");
+        CloseHandle(writer.gate);
+    }
+
+    // Case 3: Forced abandoned lock on drain_at_process_exit() (two unwritten requests).
+    {
+        Writer writer;
+        RequestPublisher publisher(Writer::write, &writer, 1 << 20, /*start_thread=*/false);
+        expect(queue(publisher, 0x15), "first request queued before process-exit drain");
+        expect(queue(publisher, 0x16), "second request queued before process-exit drain");
+        HoldLock hold{RequestPublisherTestAccess::lock_of(publisher), CreateEventW(nullptr, TRUE, FALSE, nullptr),
+                      CreateEventW(nullptr, TRUE, FALSE, nullptr)};
+        HANDLE holder = CreateThread(nullptr, 0, HoldLock::run, &hold, 0, nullptr);
+        expect(holder != nullptr && WaitForSingleObject(hold.acquired, 5000) == WAIT_OBJECT_0,
+               "helper thread acquired publisher lock");
+        const std::size_t drained = publisher.drain_at_process_exit(1000, Writer::exit_write);
+        const std::vector<std::string> want{"exit 15:.a:4", "exit 15:.b:4", "exit 15:.m:4",
+                                            "exit 16:.a:4", "exit 16:.b:4", "exit 16:.m:4"};
+        expect(drained == 2, "drain_at_process_exit writes both queued requests while lock_ is held");
+        expect(writer.snapshot() == want, "process-exit drain writes parts in order via exit writer");
+        expect(publisher.drain_at_process_exit(1000, Writer::exit_write) == 0 && writer.snapshot() == want,
+               "repeated process-exit drain does not rewrite completed requests");
+        SetEvent(hold.release);
+        WaitForSingleObject(holder, 5000);
+        CloseHandle(holder);
+        CloseHandle(hold.acquired);
+        CloseHandle(hold.release);
+        // After lock_ is released, normal drain advances head_ and stats without rewriting parts.
+        expect(publisher.drain(1000, Writer::exit_write) == 2 && writer.snapshot() == want,
+               "post-unlock drain retires already-written nodes without rewriting");
+        expect(publisher.stats().pending == 0 && publisher.stats().pending_bytes == 0,
+               "post-unlock drain leaves queue empty");
+    }
+
+    // Case 4: Front request already marked written (terminated after write_front finished writing, before head_ moved);
+    // drain_at_process_exit() must skip it and write only the following queued request.
+    {
+        Writer writer;
+        RequestPublisher publisher(Writer::write, &writer, 1 << 20, /*start_thread=*/false);
+        expect(queue(publisher, 0x21) && queue(publisher, 0x22), "two requests queued for partial process-exit drain");
+        RequestPublisherTestAccess::mark_front_written(publisher);
+        HoldLock hold{RequestPublisherTestAccess::lock_of(publisher), CreateEventW(nullptr, TRUE, FALSE, nullptr),
+                      CreateEventW(nullptr, TRUE, FALSE, nullptr)};
+        HANDLE holder = CreateThread(nullptr, 0, HoldLock::run, &hold, 0, nullptr);
+        expect(holder != nullptr && WaitForSingleObject(hold.acquired, 5000) == WAIT_OBJECT_0,
+               "helper thread acquired publisher lock (case 4)");
+        const std::size_t drained = publisher.drain_at_process_exit(1000, Writer::exit_write);
+        const std::vector<std::string> want{"exit 22:.a:4", "exit 22:.b:4", "exit 22:.m:4"};
+        expect(drained == 1, "process-exit drain skips already-written front node and writes second request");
+        expect(writer.snapshot() == want, "process-exit drain wrote only the unwritten second request");
+        SetEvent(hold.release);
+        WaitForSingleObject(holder, 5000);
+        CloseHandle(holder);
+        CloseHandle(hold.acquired);
+        CloseHandle(hold.release);
+    }
+}
+
 }  // namespace
 
 int main(int argc, char** argv)
@@ -228,6 +394,7 @@ int main(int argc, char** argv)
     failed_part();
     allocation_failure_retry();
     drain_while_running_and_stop();
+    drain_when_lock_held();
     if (failures) {
         std::printf("request publisher: %d failed\n", failures);
         return 1;

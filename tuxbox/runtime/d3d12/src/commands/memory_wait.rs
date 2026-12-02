@@ -949,6 +949,7 @@ pub(super) unsafe fn submit(
     host: &[*mut c_void],
     splits: Splits,
     mut pending: PendingWaits,
+    around: crate::device::placement::AroundWait<'_>,
 ) -> Result<()> {
     // SAFETY: host and segment lists are live and closed on this queue's device.
     let run = |lists: &[*mut c_void]| unsafe { run(queue, lists) };
@@ -976,6 +977,7 @@ pub(super) unsafe fn submit(
         if let Some((prefix, _allocator)) = &segment.prefix {
             run(&[prefix.as_raw()]);
         }
+        around(crate::device::placement::WaitPoint::Before)?;
         let (signal_val, release_val) = worker.next_gate()?;
         WAITS_SUBMITTED.fetch_add(1, Ordering::Relaxed);
         // `signal_val` retires the prefix before the CPU reads the guest word.
@@ -1000,6 +1002,7 @@ pub(super) unsafe fn submit(
             queue.native.Wait(&worker.fence, release_val)?;
             super::queue_trace::waited(&queue.native, "hold for a title fence label", &worker.fence, release_val);
         }
+        around(crate::device::placement::WaitPoint::After)?;
     }
     run(&host[start..]);
     Ok(())

@@ -663,6 +663,7 @@ def check_every_shader_reason_entry_is_reachable(failures: list[str]) -> None:
         ("unsupported startup runtime manifest bindings: SRV kind texture_srv 2d array",
          "runtime manifest: SRV kind texture_srv 2d array"),
         ("unsupported startup runtime manifest bindings: more than 8 UAVs", "runtime manifest: more than 8 UAVs"),
+        ("unsupported startup runtime manifest bindings: more than 16 UAVs", "runtime manifest: more than 16 UAVs"),
         ("native compute +0x1c: unproven resource descriptor s12", "unproven resource descriptor"),
         ("native compute +0x20: unbound numeric SGPR s0", "unbound numeric SGPR"),
         ("unknown gfx1013 instruction format at byte 24", "undecodable word"),

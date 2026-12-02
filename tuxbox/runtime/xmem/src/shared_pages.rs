@@ -67,7 +67,15 @@ pub(super) fn replace_aperture(address: *mut c_void, bytes: usize) -> *mut c_voi
 pub(super) struct Section {
     bytes: u64,
     handle: OnceLock<(OwnedHandle, bool)>,
+    /// Shared GPU views by 2 MiB chunk offset (`chunk_view`).
+    gpu_views: std::sync::Mutex<std::collections::HashMap<u64, std::sync::Weak<TileView>>>,
 }
+
+/// The span of section memory one shared GPU view covers. A page-mapping
+/// batch binds one host range per heap it touches, and each bind is a sparse
+/// bind the GPU queue waits for, so views are large: a title's physical pool
+/// is a few sections, already committed whole.
+const GPU_VIEW_BYTES: u64 = 256 << 20;
 
 /// A view of a single physical page, allocated independently of the title's
 /// reservations. The mapped view keeps the section alive even after its
@@ -78,7 +86,7 @@ pub(super) struct TileView {
 
 impl Drop for TileView {
     fn drop(&mut self) {
-        // SAFETY: tile_view created this map, and every GPU user held an Arc
+        // SAFETY: chunk_view created this map, and every GPU user held an Arc
         // that kept it live until that import was released.
         unsafe { UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS { Value: self.address as _ }) };
     }
@@ -86,7 +94,7 @@ impl Drop for TileView {
 
 impl Section {
     pub(super) fn new(count: usize) -> Self {
-        Self { bytes: count as u64 * PAGE as u64, handle: OnceLock::new() }
+        Self { bytes: count as u64 * PAGE as u64, handle: OnceLock::new(), gpu_views: Default::default() }
     }
 
     fn handle(&self) -> Result<(*mut c_void, bool), u32> {
@@ -162,24 +170,39 @@ impl Section {
         Ok(())
     }
 
-    pub(super) fn tile_view(&self, offset: u64) -> Result<TileView, u32> {
+    /// A writable view of the 2 MiB chunk of this section holding the page at
+    /// `offset`, shared by every GPU tile in the chunk, and the page's address
+    /// in it. A GPU import of the view serves all of its pages, so mapping
+    /// neighbouring pages binds one range of one host heap instead of a heap
+    /// and a sparse bind per page. The view is independent of the title's CPU
+    /// mappings, as a view of a single page was.
+    pub(super) fn chunk_view(&self, offset: u64) -> Result<(std::sync::Arc<TileView>, usize), u32> {
+        let chunk = offset & !(GPU_VIEW_BYTES - 1);
+        let within = usize::try_from(offset - chunk).expect("within one chunk");
+        let mut views = self.gpu_views.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(view) = views.get(&chunk).and_then(std::sync::Weak::upgrade) {
+            let address = view.address + within;
+            return Ok((view, address));
+        }
+        let bytes = usize::try_from(GPU_VIEW_BYTES.min(self.bytes - chunk)).expect("64-bit usize");
         let (handle, committed) = self.handle()?;
-        // SAFETY: offset names a 64 KiB page in this section. The OS selects
-        // a fresh address and the TileView owns the resulting mapping.
-        let view = unsafe {
-            MapViewOfFile(handle, FILE_MAP_WRITE, (offset >> 32) as u32, (offset & 0xffff_ffff) as u32, PAGE)
-        };
+        // SAFETY: the chunk lies inside this section. The OS selects a fresh
+        // address and the TileView owns the resulting mapping.
+        let view =
+            unsafe { MapViewOfFile(handle, FILE_MAP_WRITE, (chunk >> 32) as u32, (chunk & 0xffff_ffff) as u32, bytes) };
         if view.Value.is_null() {
             return Err(crate::last_error());
         }
-        let tile = TileView { address: view.Value.addr() };
+        let tile = std::sync::Arc::new(TileView { address: view.Value.addr() });
         if !committed
-            // SAFETY: this commits exactly the one page in the new section view.
-            && unsafe { VirtualAlloc(view.Value, PAGE, MEM_COMMIT, PAGE_READWRITE) }.is_null()
+            // SAFETY: this commits exactly the chunk in the new section view.
+            && unsafe { VirtualAlloc(view.Value, bytes, MEM_COMMIT, PAGE_READWRITE) }.is_null()
         {
             return Err(crate::last_error());
         }
-        Ok(tile)
+        views.retain(|_, view| view.strong_count() != 0);
+        views.insert(chunk, std::sync::Arc::downgrade(&tile));
+        Ok((tile, view.Value.addr() + within))
     }
 
     /// Copy `len` bytes to `offset` in this section through a temporary view.

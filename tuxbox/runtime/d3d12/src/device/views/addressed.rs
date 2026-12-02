@@ -32,6 +32,9 @@ fn covering_buffer(
     })
 }
 
+/// `read_only`: only a shader reads the buffer (an SRV), so a GPU
+/// reservation's view may share a window buffer that is never published.
+/// Anything the GPU writes, such as a label, needs a buffer of its own.
 pub(super) fn buffer_at(
     device: &Device,
     address: u64,
@@ -39,6 +42,7 @@ pub(super) fn buffer_at(
     stride: u32,
     required: bool,
     flags: D3D12_RESOURCE_FLAGS,
+    read_only: bool,
 ) -> windows::core::Result<Option<std::sync::Arc<TextureAddress>>> {
     use windows::Win32::Foundation::E_INVALIDARG;
     use windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC;
@@ -57,8 +61,12 @@ pub(super) fn buffer_at(
     if unsafe { VirtualQuery(Some(address as _), &mut region, size_of_val(&region)) } == 0 || region.State != MEM_COMMIT
     {
         if super::super::gpu_reservation(address, bytes) != 0 {
-            // A guest GPU-only VA cannot be sent directly to a desktop GPU.
-            return Err(windows::Win32::Foundation::E_NOTIMPL.into());
+            // A guest GPU-only VA cannot be sent directly to a desktop GPU. A
+            // sparse buffer over the reservation follows its page mappings.
+            return match super::super::gpu_buffer_for_view(device, address, bytes, flags, read_only)? {
+                Some(buffer) => Ok(Some(buffer)),
+                None => Err(windows::Win32::Foundation::E_NOTIMPL.into()),
+            };
         }
         return if required { Err(E_INVALIDARG.into()) } else { Ok(None) };
     }
@@ -271,7 +279,7 @@ pub(crate) unsafe fn root_view_address(
     let reach = ROOT_VIEW_REACH.min(start + span - address);
     let entry = match covering_buffer(device, address, reach, 1, flags) {
         Some(entry) => entry,
-        None => buffer_at(device, start, span, 1, false, flags)?.ok_or(E_INVALIDARG)?,
+        None => buffer_at(device, start, span, 1, false, flags, false)?.ok_or(E_INVALIDARG)?,
     };
     // SAFETY: the resource is live; the call only reads its GPU address.
     let host = unsafe { entry.native.GetGPUVirtualAddress() } + entry.offset(address);
@@ -304,7 +312,7 @@ pub(crate) unsafe fn command_buffer_address_flags(
 ) -> windows::core::Result<(Option<ID3D12Resource>, u64)> {
     // SAFETY: the caller passes a live guest `Device` (`# Safety`).
     let device = unsafe { &*device.cast::<Device>() };
-    let Some(buffer) = buffer_at(device, address, bytes, 1, false, flags)? else { return Ok((None, address)) };
+    let Some(buffer) = buffer_at(device, address, bytes, 1, false, flags, false)? else { return Ok((None, address)) };
     // SAFETY: the resource is live; the call only reads its GPU address.
     let host = unsafe { buffer.native.GetGPUVirtualAddress() } + buffer.offset(address);
     device.state.command_imports.lock().unwrap_or_else(|e| e.into_inner()).keep(&buffer);
@@ -502,6 +510,7 @@ pub(in super::super) unsafe extern "system" fn address_srv(
             placement_stride,
             true,
             D3D12_RESOURCE_FLAG_NONE,
+            true,
         ) {
             Ok(Some(entry)) => entry,
             Ok(None) => fail_call(format_args!(
@@ -665,6 +674,7 @@ pub(in super::super) unsafe extern "system" fn address_uav(
         placement_stride,
         true,
         D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+        false,
     ) {
         Ok(Some(entry)) => entry,
         Ok(None) => fail_call(format_args!(

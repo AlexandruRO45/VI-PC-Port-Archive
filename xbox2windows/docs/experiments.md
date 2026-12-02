@@ -5926,6 +5926,22 @@ The `compute_store_aot_lds_packed`, `compute_store_aot_lds_private` and
 wraparound and group isolation. Their mutations reverse exchange offsets or
 counter direction. The binary fixture round-trips the four forms with LLVM 15.
 
+The direct compute path lowers `ds_append` in every mode
+(`virtual_waves`, converged wave64, and native wave32 / narrow wave64),
+but only the LDS counter address is the same in all of them:
+`local_memory()` in `src/gfx1013_direct_compute.inl` takes it from the
+static instruction offset only
+(`shared_address("lds", words, offset / 4)`), so it assumes M0 == 0 and a
+nonzero M0 is silently ignored rather than refused. The active count,
+barrier, and old-value broadcast differ: converged wave64 counts both
+EXEC words, meets a workgroup barrier before the leader appends, and
+broadcasts the old value through the wave exchange, while wave32 /
+narrow wave64 counts EXEC_LO only, meets no barrier, and broadcasts the
+old value with `waveReadLaneAt(..., 0)`. Runtime coverage is
+narrow wave64 compile-only in `controls`, converged wave64 at 64 threads,
+and native wave32 at 64 threads; wave64 above 64 threads and nonzero M0
+are untested.
+
 
 A dedicated `lds_dec_borrow` case writes `0x40000001_00000000` under the
 `0x80000000_00000000` limit: the old pair is strictly below the limit and

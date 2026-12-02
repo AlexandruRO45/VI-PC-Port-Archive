@@ -192,6 +192,8 @@ pub(super) unsafe extern "system" fn execute(queue: &Queue, count: u32, lists: *
 /// `ExecuteCommandLists` (the proxy contract).
 pub(super) unsafe fn execute_batch(queue: &Queue, count: u32, lists: *const *mut c_void, frame: Option<(u64, u32)>) {
     let kind = queue.state.kind.0;
+    // Before any lock: see `wait_for_scratch`.
+    crate::device::placement::wait_for_scratch();
     let timer = crate::submit_profile::batch_start(kind, count);
     // SAFETY: forwarded from the caller (`# Safety`).
     unsafe { execute_locked(queue, count, lists, frame) };
@@ -386,7 +388,7 @@ unsafe fn execute_locked(queue: &Queue, count: u32, lists: *const *mut c_void, f
                     || super::page_mapping::guest_gate_open(queue),
                     || previous.retired(queue),
                     &mut tally,
-                    |handoffs| {
+                    |handoffs, around| {
                         placement.stop(kind, Stage::Placement);
                         let pending_waits = memory_wait::PendingWaits::new(waits, splits.len());
                         // Placement dependencies are settled. Publish scene writes and
@@ -407,7 +409,7 @@ unsafe fn execute_locked(queue: &Queue, count: u32, lists: *const *mut c_void, f
                             if !pending.is_empty() { Some(queue.state.retire_fence(&queue.native)?) } else { None };
                         time(kind, Stage::Host, || {
                             if handoffs.is_empty() {
-                                return memory_wait::submit(queue, host, splits, pending_waits);
+                                return memory_wait::submit(queue, host, splits, pending_waits, around);
                             }
                             if !splits.is_empty() {
                                 return Err(windows::core::Error::from_hresult(E_INVALIDARG));

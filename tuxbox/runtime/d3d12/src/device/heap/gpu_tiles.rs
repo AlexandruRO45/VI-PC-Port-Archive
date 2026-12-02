@@ -5,10 +5,31 @@ use windows::Win32::Foundation::ERROR_INVALID_ADDRESS;
 
 pub(super) const TILE_BYTES: u64 = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT as u64;
 
+/// XMem hands out physical pages in 2 MiB clusters of 32 tiles and maps each
+/// cluster once as a shared GPU view. A title streams by remapping these pages constantly (on the
+/// console a page-table write), and a host heap per page made every remap its
+/// own sparse bind and every page its own driver allocation. Tiles of one
+/// cluster share a heap instead, so a run of pages is one bound range.
+const CLUSTER_BYTES: u64 = 2 << 20;
+
+/// A mapping this small is one of XMem's shared GPU views of a section and is
+/// imported whole: every page of it then shares one heap.
+const WHOLE_VIEW_BYTES: u64 = 256 << 20;
+
 #[derive(Clone)]
 pub(crate) struct GpuTile {
     piece: Arc<pages::PieceHeap>,
+    /// The tile's index inside `piece`.
+    offset: u32,
     address: u64,
+    /// The page's own XMem hold and lazy-publication pin, when `piece` is a
+    /// cluster heap the page shares with others.
+    _page: Option<Arc<PageHold>>,
+}
+
+struct PageHold {
+    _guard: Arc<BackingGuard>,
+    _pin: super::super::placement::lazy::UserptrPin,
 }
 
 impl GpuTile {
@@ -31,6 +52,45 @@ impl GpuTile {
     pub(crate) fn heap(&self) -> &ID3D12Heap {
         &self.piece.native
     }
+
+    /// The tile's index in `heap()`, for an `UpdateTileMappings` range start.
+    pub(crate) fn heap_offset(&self) -> u32 {
+        self.offset
+    }
+}
+
+/// The host range one heap should import for the page at `page`: the whole
+/// mapping holding it when that is small (XMem's shared 2 MiB section views),
+/// or the 2 MiB-aligned window around it inside a larger allocation. `None`
+/// when that range is not committed, shared memory the GPU can read directly.
+fn shared_window(device: &Device, page: u64) -> Option<(u64, u64)> {
+    use windows::Win32::System::Memory::{MEM_COMMIT, MEMORY_BASIC_INFORMATION, VirtualQuery};
+    let query = |at: u64| {
+        let mut region = MEMORY_BASIC_INFORMATION::default();
+        // SAFETY: VirtualQuery only inspects the memory map and fills a local record.
+        let filled = unsafe { VirtualQuery(Some(at as _), &mut region, size_of_val(&region)) };
+        (filled != 0).then_some(region)
+    };
+    let own = query(page)?;
+    let allocation = own.AllocationBase as u64;
+    let first = query(allocation)?;
+    let span = allocation..allocation.checked_add(first.RegionSize as u64)?;
+    if first.State != MEM_COMMIT || !span.contains(&page) {
+        return None;
+    }
+    let (start, end) = if span.end - span.start <= WHOLE_VIEW_BYTES {
+        (span.start, span.end)
+    } else {
+        let start = (page & !(CLUSTER_BYTES - 1)).max(span.start);
+        (start, start.checked_add(CLUSTER_BYTES)?.min(span.end))
+    };
+    let mirrored = shadow::contains_mapped_pages(start, end - start)
+        && super::super::host_profile::needs_mirror(super::super::host_profile::section_import(device));
+    (start.is_multiple_of(TILE_BYTES)
+        && end.is_multiple_of(TILE_BYTES)
+        && validate_shared_range(start, end).is_ok()
+        && !mirrored)
+        .then_some((start, end - start))
 }
 
 pub(in crate::device) fn unbacked_reservation_page(address: u64) -> bool {
@@ -80,11 +140,18 @@ pub(crate) fn gpu_tile(device: &Device, address: u64) -> windows::core::Result<O
         return Err(E_NOTIMPL.into());
     }
     let api = device.native.cast::<ID3D12Device13>().map_err(|_| E_NOTIMPL)?;
+    if let Some((window, bytes)) = shared_window(device, base).filter(|&(_, bytes)| bytes > TILE_BYTES)
+        && let Ok(piece) = device.state.page_pools.direct_piece(&api, window, bytes, &guard, "GPU page cluster", None)
+    {
+        let offset = u32::try_from((base - window) / TILE_BYTES).map_err(|_| E_INVALIDARG)?;
+        let page = Arc::new(PageHold { _guard: guard, _pin: userptr });
+        return Ok(Some(GpuTile { piece, offset, address: base, _page: Some(page) }));
+    }
     device
         .state
         .page_pools
         .direct_piece(&api, base, TILE_BYTES, &guard, "GPU page mapping", Some(userptr))
-        .map(|piece| Some(GpuTile { piece, address: base }))
+        .map(|piece| Some(GpuTile { piece, offset: 0, address: base, _page: None }))
 }
 
 fn gpu_tile_tier(device: &Device) -> D3D12_TILED_RESOURCES_TIER {
@@ -124,6 +191,8 @@ pub(crate) fn texture_page_buffer(device: &Device, bytes: u64) -> windows::core:
         MipLevels: 1,
         SampleDesc: windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
         Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+        // A scatter dispatch writes the texture's bytes back in page order.
+        Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
         ..Default::default()
     };
     let mut native = None;
@@ -141,6 +210,106 @@ pub(super) fn sparse_buffer(
     state: D3D12_RESOURCE_STATES,
     publish: bool,
 ) -> windows::core::Result<Option<(ID3D12Resource, super::super::ResourceState)>> {
+    Ok(sparse_address(device, address, guest, state, publish)?.map(|(native, buffer)| {
+        (native, super::super::ResourceState::from(super::super::Backing::Addressed(buffer, *guest)))
+    }))
+}
+
+/// A view named by a GPU-only address has no guest resource behind it. Give it
+/// a sparse buffer that follows the reservation's page mappings, and publish
+/// it so later views of the same range share it. The descriptor that holds
+/// the view keeps it alive.
+/// Views of a GPU reservation are created a few at a time by the thousand
+/// while a title streams. A sparse buffer per view cost its own reserved
+/// resource, tile binds and queue wait on the creating thread, so read-only
+/// views share one buffer per window of the reservation.
+const VIEW_WINDOW: u64 = 4 << 20;
+
+struct WindowView {
+    end: u64,
+    flags: D3D12_RESOURCE_FLAGS,
+    reservation: u64,
+    buffer: std::sync::Weak<super::super::views::TextureAddress>,
+}
+
+type WindowViews = std::collections::HashMap<(usize, u64), Vec<WindowView>>;
+
+static WINDOW_VIEWS: std::sync::LazyLock<std::sync::Mutex<WindowViews>> = std::sync::LazyLock::new(Default::default);
+
+pub(crate) fn gpu_buffer_for_view(
+    device: &Device,
+    address: u64,
+    bytes: u64,
+    flags: D3D12_RESOURCE_FLAGS,
+    read_only: bool,
+) -> windows::core::Result<Option<Arc<super::super::views::TextureAddress>>> {
+    let desc = |width| D3D12_RESOURCE_DESC {
+        Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+        Width: width,
+        Height: 1,
+        DepthOrArraySize: 1,
+        MipLevels: 1,
+        Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+        SampleDesc: windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        Flags: flags,
+        ..Default::default()
+    };
+    let exact = || {
+        sparse_address(device, address, &desc(bytes), D3D12_RESOURCE_STATE_COMMON, true)
+            .map(|found| found.map(|(_, buffer)| buffer))
+    };
+    let end = address.checked_add(bytes).ok_or(E_INVALIDARG)?;
+    let start = address & !(VIEW_WINDOW - 1);
+    let key = (device.native.as_raw().addr(), start);
+    let reservation = gpu_reservation(address, bytes);
+    let lock = || WINDOW_VIEWS.lock().unwrap_or_else(|error| error.into_inner());
+    let cached = |views: &WindowViews| {
+        views.get(&key).and_then(|list| {
+            list.iter().find_map(|view| {
+                (view.end >= end && view.flags.contains(flags) && view.reservation == reservation)
+                    .then(|| view.buffer.upgrade())
+                    .flatten()
+            })
+        })
+    };
+    if read_only && let Some(found) = cached(&lock()) {
+        return Ok(Some(found));
+    }
+    // A store widens what write tracking watches to the whole buffer, and a
+    // shared window is never published, so a GPU write through it would not
+    // reach title memory: a label the CPU polls stayed zero.
+    if !read_only || flags.contains(D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) {
+        return exact();
+    }
+    let window_end = end.checked_next_multiple_of(VIEW_WINDOW).ok_or(E_INVALIDARG)?;
+    if reservation == 0 || gpu_reservation(start, window_end - start) != reservation {
+        return exact();
+    }
+    // Made without the lock: creation waits for the GPU, and other views
+    // must not wait behind it. Two threads may both make one; the later
+    // finds the first and drops its own.
+    let Some((_, buffer)) =
+        sparse_address(device, start, &desc(window_end - start), D3D12_RESOURCE_STATE_COMMON, false)?
+    else {
+        return exact();
+    };
+    let mut views = lock();
+    if let Some(found) = cached(&views) {
+        return Ok(Some(found));
+    }
+    let list = views.entry(key).or_default();
+    list.retain(|view| view.buffer.strong_count() != 0);
+    list.push(WindowView { end: window_end, flags, reservation, buffer: Arc::downgrade(&buffer) });
+    Ok(Some(buffer))
+}
+
+fn sparse_address(
+    device: &Device,
+    address: u64,
+    guest: &D3D12_RESOURCE_DESC,
+    state: D3D12_RESOURCE_STATES,
+    publish: bool,
+) -> windows::core::Result<Option<(ID3D12Resource, Arc<super::super::views::TextureAddress>)>> {
     let base = address & !(TILE_BYTES - 1);
     let offset = address - base;
     let width = offset.checked_add(guest.Width).ok_or(E_INVALIDARG)?;
@@ -176,7 +345,7 @@ pub(super) fn sparse_buffer(
         crate::device::shader_buffers::Backing::Sparse(Arc::downgrade(&mapping)),
     );
     let buffer = super::super::views::TextureAddress::mapped_buffer(device, &native, address, offset, mapping, publish);
-    Ok(Some((native, super::super::ResourceState::from(super::super::Backing::Addressed(buffer, *guest)))))
+    Ok(Some((native, buffer)))
 }
 
 /// A buffer addressed only by a recorded command has no guest-created

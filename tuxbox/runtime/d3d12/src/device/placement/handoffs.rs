@@ -34,6 +34,18 @@ pub(crate) struct Phase {
     pub(crate) command: PhaseCommand,
 }
 
+/// Where a batch's native label wait stands relative to the hook called around it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum WaitPoint {
+    /// The commands before the wait have been issued; the wait has not.
+    Before,
+    /// The queue now waits; nothing after the wait has been issued.
+    After,
+}
+
+/// Called around each native label wait in a batch (`memory_wait::submit`).
+pub(crate) type AroundWait<'a> = &'a mut dyn FnMut(WaitPoint) -> Result<()>;
+
 pub(crate) struct Handoff {
     pub(crate) at: usize,
     pub(crate) list: ID3D12CommandList,
@@ -123,6 +135,16 @@ impl Phase {
     }
 }
 
+/// Log a plan the submission cannot run.
+pub(super) fn logged(planned: Result<Vec<queue_use::Batch>>) -> Result<Vec<queue_use::Batch>> {
+    planned.inspect_err(|error| {
+        crate::diagnostics::recording_error(format_args!(
+            "cannot order buffer and texture accesses: {:?}",
+            error.code()
+        ));
+    })
+}
+
 /// Each image use in an ordered batch must be accounted for, including
 /// descriptors rewritten after Close. Only native page-backed resources can
 /// exchange bytes at GPU boundaries; a host upload mirror would remain stale.
@@ -144,12 +166,16 @@ pub(super) fn plan(
         return Ok(Vec::new());
     }
     let unsupported = || windows::core::Error::from_hresult(E_NOTIMPL);
-    if phases.is_empty()
-        || copies.untracked
-        || overlap == remapped::Overlap::FixedOrMirroredBuffer
-        || reads.iter().chain(writes).any(|t| t.queue_backing().is_none())
-    {
+    if phases.is_empty() || copies.untracked || overlap == remapped::Overlap::FixedOrMirroredBuffer {
         return Err(unsupported());
+    }
+    // An image without queue backing, such as one placed in a GPU
+    // reservation, has no pages to exchange between phases. It keeps the
+    // whole-submission order, as for the aliases the submission reports:
+    // refusing it dropped every later batch on the queue.
+    if reads.iter().chain(writes).any(|t| t.queue_backing().is_none()) {
+        super::report_alias("an image without queue backing in an ordered batch");
+        return Ok(Vec::new());
     }
     let batches: Vec<_> = phases.iter().map(|p| p.resolve(device, narrow, stable_gate)).collect::<Result<_>>()?;
     let image_ids = |textures: &[Arc<Texture>]| -> std::collections::BTreeSet<usize> {

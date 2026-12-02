@@ -159,7 +159,13 @@ const char* pixel_uav_view(ID3D12Device* device, const D3D12_RESOURCE_DESC& reso
 }
 
 struct Translation {
-    struct Srv { int kind, source, a, b; UINT expected_stride{}; };  // kind 0 buffer, 1 2D texture, 2 2D array, 3 3D texture, 4 1D texture, 5 cube; source 0 table(param a, byte b), 1 vertex stream a, 2 root parameter a
+    // kind 0 buffer, 1 2D texture, 2 2D array, 3 3D texture, 4 1D texture, 5 cube.
+    // source 0 table (param a, byte b), 1 vertex stream a, 2 root parameter a.
+    struct Srv {
+        int kind, source, a, b;
+        UINT expected_stride{};
+        std::optional<UINT> physical_span; // Required CBV bytes, or zero for a texture SRV.
+    };
     enum UdKind { rect, base_vertex, start_instance, root_constant, stride, mrt_bits, d16_unorm16, desc_word3 };
     struct Ud { int kind, a, b; };
     int state = 0;                           // 1 ready, 2 unavailable
@@ -169,6 +175,7 @@ struct Translation {
 #endif
     x2w_startup::ManifestRetry manifest_retry;  // Only an absent manifest can become ready on a later draw.
     std::vector<Srv> srvs;
+    bool physical_tables = false;
     std::vector<PixelUav> uavs;              // manifest 'uav N tex2d table P O' (#1996 F): u0.. after the SRVs
     std::vector<Ud> uds;
     std::vector<D3D12_INPUT_ELEMENT_DESC> fixed_stream;
@@ -651,7 +658,12 @@ bool write_mesh_request_part_at_exit(void*, u64 key, const wchar_t* extension, c
 struct MeshRequestDrain {
     ~MeshRequestDrain()
     {
-        if (auto* publisher = mesh_request_instance) publisher->drain(2000, write_mesh_request_part_at_exit);
+        auto* publisher = mesh_request_instance;
+        if (!publisher) return;
+        if (x2w_startup::d3d12_process_terminating)
+            publisher->drain_at_process_exit(2000, write_mesh_request_part_at_exit);
+        else
+            publisher->drain(2000, write_mesh_request_part_at_exit);
     }
 } mesh_request_drain;
 
@@ -711,6 +723,7 @@ void load_translation(Translation& tr, const std::string& rtv_request = {}, std:
     tr.manifest_retry.found();
     bool matched_rtv = false;
     bool fixed_manifest = false;
+    bool physical_manifest = false;
     for (std::size_t at = 0; at < manifest.size();) {
         std::size_t end = manifest.find('\n', at);
         if (end == std::string::npos) end = manifest.size();
@@ -727,13 +740,16 @@ void load_translation(Translation& tr, const std::string& rtv_request = {}, std:
             matched_rtv = true;
         } else if (line == "x2w-manifest 3") {
             fixed_manifest = true;
+        } else if (line == "x2w-manifest 4") {
+            physical_manifest = true;
         } else if (line == "fixedrectgs") {
             if (!fixed_manifest) return;
             tr.fixed_rectangle_on_disk = true;
         } else if (line.compare(0, 8, "fixedvb ") == 0) {
             unsigned offset, format;
             char extra;
-            if (!fixed_manifest || std::sscanf(line.c_str(), "fixedvb %u %u %c", &offset, &format, &extra) != 2 ||
+            if ((!fixed_manifest && !physical_manifest) ||
+                std::sscanf(line.c_str(), "fixedvb %u %u %c", &offset, &format, &extra) != 2 ||
                 offset >= 2048 || tr.fixed_stream.size() >= 32 ||
                 (format != DXGI_FORMAT_R8_UNORM && format != DXGI_FORMAT_R8G8_UNORM && format != DXGI_FORMAT_R8G8B8A8_UNORM &&
                  format != DXGI_FORMAT_R32G32_UINT && format != DXGI_FORMAT_R32G32B32_UINT &&
@@ -742,6 +758,7 @@ void load_translation(Translation& tr, const std::string& rtv_request = {}, std:
                 return;
             tr.fixed_stream.push_back({"X2W_RAW_VERTEX", offset, static_cast<DXGI_FORMAT>(format), 0, offset,
                                        D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0});
+            fixed_manifest = true;
         } else if (line.compare(0, 13, "x2w-manifest ") == 0 && line != "x2w-manifest 1" && line != "x2w-manifest 2") {
             // Version 2 adds `uav` lines. Each one is bound (a pixel-stage tex2d store) or refused by name below,
             // so a translation whose stores would be silently skipped is never drawn (#1723).
@@ -770,6 +787,18 @@ void load_translation(Translation& tr, const std::string& rtv_request = {}, std:
                     !srv.expected_stride || srv.expected_stride % 4 || srv.expected_stride > 2048) return;
             }
             if (static_cast<std::size_t>(i) == tr.srvs.size()) tr.srvs.push_back(srv);
+        } else if (line.compare(0, 11, "tablecheck ") == 0) {
+            unsigned index, span;
+            char extra;
+            if (!physical_manifest || std::sscanf(line.c_str(), "tablecheck %u %u %c", &index, &span, &extra) != 2 ||
+                index >= tr.srvs.size())
+                return;
+            auto& srv = tr.srvs[index];
+            if (srv.physical_span || srv.source != 0 || srv.a < 0 || srv.a >= 16 || srv.b < 0 || srv.b % 32 ||
+                srv.expected_stride || (srv.kind == 0 ? !span || span % 4 || span > (16u << 20) : span || srv.kind > 4))
+                return;
+            srv.physical_span = span;
+            tr.physical_tables = true;
         } else if (line.compare(0, 6, "wmask ") == 0) {
             if (!tr.write_masks.read_manifest_line(line)) {
                 log("x2w-draw invalid write mask manifest line for %016llx: %s", tr.key, line.c_str());
@@ -797,7 +826,7 @@ void load_translation(Translation& tr, const std::string& rtv_request = {}, std:
             return;
         }
     }
-    if (fixed_manifest != !tr.fixed_stream.empty()) return;
+    if (fixed_manifest != !tr.fixed_stream.empty() || physical_manifest != tr.physical_tables) return;
     if (matched_rtv != !rtv_request.empty()) {
         log("x2w-draw RTV manifest missing for %016llx", tr.key);
         return;
@@ -3010,6 +3039,32 @@ IndirectBufferView indirect_table_buffer(Wrapper* self, const std::uint32_t* wor
                 if (readable_window(address, static_cast<std::size_t>(bytes)) < bytes)
                     return refuse("an input range in title memory is not readable");
                 return {nullptr, 0, bytes, stride, true, 2, address};
+            } else if (native && owner->own().title_memory) {
+                if (x2w_coherent_placed::is_gpu_written(native))
+                    return refuse("an input is in a placed buffer with mixed GPU and CPU writes");
+                const u64 width = native->GetDesc().Width;
+                if (offset > width || bytes > width - offset)
+                    return refuse("an input range is outside its placed buffer");
+                if (readable_window(address, static_cast<std::size_t>(bytes)) < bytes)
+                    return refuse("an input range in title memory is not readable");
+                D3D12_HEAP_PROPERTIES props{};
+                D3D12_HEAP_FLAGS hflags{};
+                if (SUCCEEDED(native->GetHeapProperties(&props, &hflags)) && props.Type == D3D12_HEAP_TYPE_DEFAULT) {
+                    std::vector<x2w_startup::ComPtr<ID3D12Resource>> local_keepalive;
+                    auto* cmd_list = static_cast<ID3D12GraphicsCommandList*>(self->own().real);
+                    if (cmd_list && x2w_coherent_placed::refresh_range(
+                            device_of(device), cmd_list, native,
+                            reinterpret_cast<u64>(owner->own().title_memory), width,
+                            offset, bytes, nullptr, local_keepalive)) {
+                        input_source = 1;
+                    } else {
+                        diag_placed_refusal(self, native, offset, bytes, placed_context);
+                        return refuse("an input is in a placed buffer that does not alias title memory");
+                    }
+                } else {
+                    diag_placed_refusal(self, native, offset, bytes, placed_context);
+                    return refuse("an input is in a placed buffer that does not alias title memory");
+                }
             } else {
                 diag_placed_refusal(self, native, offset, bytes, placed_context);
                 return refuse("an input is in a placed buffer that does not alias title memory");
@@ -3636,6 +3691,14 @@ bool draw_translated(Wrapper* self, bool indexed, UINT count, UINT instances, UI
         ReleaseSRWLockExclusive(&draw_lock);
         return false;
     }
+    if (tr->physical_tables && (indirect || !bound->guest_root || bound->guest_root != pass.root)) {
+        const char* reason = indirect ? "physical table reads require a direct draw"
+                                      : "physical table reads require the guest pipeline's root signature";
+        if (indirect) indirect->set_refusal(reason, indirect_refusal_code::unsupported_resource_or_entry);
+        note_draw_refusal(tr->key, "physical_table_root_refused", reason);
+        ReleaseSRWLockExclusive(&draw_lock);
+        return false;
+    }
     const bool fixed_stream = !tr->fixed_stream.empty();
     D3D12_VERTEX_BUFFER_VIEW fixed_view{};
     ID3D12Resource* fixed_resource = nullptr;
@@ -3801,6 +3864,17 @@ bool draw_translated(Wrapper* self, bool indexed, UINT count, UINT instances, UI
     UINT indexed_vertices = UINT_MAX;
     for (UINT i = 0; i < n; ++i) {
         const Translation::Srv& srv = tr->srvs[i];
+        const auto refuse_physical = [&](const char* reason) {
+            note_draw_refusal(tr->key, "physical_table_view_refused", reason);
+            static LONG refused;
+            if (first_calls(refused, 32))
+                log("x2w-draw %016llx srv %u physical table %d byte %d refused: %s", tr->key, i, srv.a, srv.b, reason);
+            ReleaseSRWLockExclusive(&draw_lock);
+            return false;
+        };
+        if (srv.physical_span && (static_cast<std::size_t>(srv.a) >= pass.root->size() ||
+            (*pass.root)[srv.a].type != D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE))
+            return refuse_physical("parameter is not a descriptor table");
         const D3D12_CPU_DESCRIPTOR_HANDLE dest{draw_heap->GetCPUDescriptorHandleForHeapStart().ptr + SIZE_T{first + i} * draw_heap_increment};
         u64 address = 0, offset = 0;
         std::size_t bytes = 0;
@@ -3836,8 +3910,12 @@ bool draw_translated(Wrapper* self, bool indexed, UINT count, UINT instances, UI
             const auto dimension = translated_view_dimension(srv.kind);
             // A texture: the title's descriptor memory carries the id of the view it created there.
             ViewRecord record{};
+            bool materialized = false;
             bool known = false;
-            if (words[0] == view_token_magic) known = token_view(words, record);
+            if (words[0] == view_token_magic) known = token_view(words, record, srv.physical_span ? &materialized : nullptr);
+            if (srv.physical_span && (!known || !materialized || record.slot != 18 ||
+                record.desc_bytes < ViewRecord::srv_desc_bytes))
+                return refuse_physical("missing typed texture SRV record");
             Wrapper* resource = known ? as_wrapper(reinterpret_cast<const void*>(record.resource)) : nullptr;
             D3D12_SHADER_RESOURCE_VIEW_DESC desc{};
             desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
@@ -3886,6 +3964,12 @@ bool draw_translated(Wrapper* self, bool indexed, UINT count, UINT instances, UI
                     if (pass.bound_targets[t] == tex) return true;
                 return pass.bound_depth == tex && pass.depth_view_writable;
             };
+            if (srv.physical_span && (!texture || desc.ViewDimension != dimension ||
+                !x2w_view_dimension::fits(18, desc.ViewDimension, mismatch_resource.Dimension) ||
+                mismatch_resource.SampleDesc.Count != 1 || desc.Format == DXGI_FORMAT_UNKNOWN ||
+                x2w_view_dimension::typeless(desc.Format) || x2w_view_dimension::depth_format(desc.Format) ||
+                integer_target_format(desc.Format) || aliases_writable_target(texture)))
+                return refuse_physical("texture SRV does not match the shader or overlaps a written target");
             if (indirect && (!texture || record.slot != 18 || aliases_writable_target(texture))) {
                 D3D12_SHADER_RESOURCE_VIEW_DESC title_view{};
                 const bool described = record.desc_bytes >= 40;
@@ -3932,6 +4016,7 @@ bool draw_translated(Wrapper* self, bool indexed, UINT count, UINT instances, UI
                 ReleaseSRWLockExclusive(&draw_lock);
                 return false;
             }
+            if (srv.physical_span && !texture) return refuse_physical(mismatch_reason);
             x2w_local::BindingFacts facts;
             facts.texture = facts.from_table = true;
             facts.entry_readable = entry_ok;
@@ -4010,7 +4095,7 @@ bool draw_translated(Wrapper* self, bool indexed, UINT count, UINT instances, UI
                 std::memcpy(&address, record.desc, 8);
                 std::memcpy(&size, record.desc + 8, 4);
                 bytes = size;
-            } else if (record.slot == 18 && record.desc_bytes >= 40) {
+            } else if (!srv.physical_span && record.slot == 18 && record.desc_bytes >= 40) {
                 D3D12_SHADER_RESOURCE_VIEW_DESC view;
                 std::memcpy(&view, record.desc, 40);
                 Wrapper* resource = as_wrapper(reinterpret_cast<const void*>(record.resource));
@@ -4023,6 +4108,11 @@ bool draw_translated(Wrapper* self, bool indexed, UINT count, UINT instances, UI
                     strides[i] = view.Buffer.StructureByteStride ? view.Buffer.StructureByteStride : element;
                 }
             }
+        }
+        if (srv.physical_span) {
+            if (!buffer_token_known || !address || bytes < *srv.physical_span)
+                return refuse_physical("missing CBV record or insufficient CBV span");
+            bytes = *srv.physical_span;
         }
         if (srv.source == 0 && words[0] != view_token_magic && entry) {
             // A hardware buffer descriptor the title wrote itself: base address, stride and record count.
@@ -4115,6 +4205,7 @@ bool draw_translated(Wrapper* self, bool indexed, UINT count, UINT instances, UI
         ID3D12Resource* chunk = nullptr;
         const bool readable_range = address && bytes && readable_window(address, bytes) >= bytes;
         bool have = readable_range && frame_copy(self, address, bytes, &offset, &chunk);
+        if (srv.physical_span && !have) return refuse_physical("CBV range could not be copied");
         if (have) trace_compute_output_use(self, OutputUse::shader_guest_read, "graphics-guest-upload-copied", nullptr,
                                            address, 0, bytes, tr->key);
         // Experiment (X2W_DRAW_NULL_IDENTITY=1): an empty buffer slot reads as repeated identity

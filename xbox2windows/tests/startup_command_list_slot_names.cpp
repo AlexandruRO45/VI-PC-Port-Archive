@@ -2,10 +2,11 @@
 // (src/startup_stubs/command_list_slot_names.h). Plain standard C++; the table is checked against names
 // written out here, slot by slot, for the slots the implementation already handles and for the runs
 // between them, and the slots that must stay unnamed are listed. Synthetic: no title data.
-#include "../src/startup_stubs/command_list_slot_names.h"
+#include "startup_stubs/command_list_slot_names.h"
 
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <string>
 #include <utility>
 #include <vector>
@@ -30,6 +31,30 @@ bool is(int slot, const char* want)
 
 int main()
 {
+    // The constants the mapping is built from, and the desktop
+    // table entries the shifted and marker ranges index into.
+    expect(x2w_list_slots::desktop_method_count == 51, "desktop_method_count is 51");
+    expect(x2w_list_slots::first_desktop_method == 9, "first_desktop_method is 9");
+    expect(x2w_list_slots::console_shift == 4, "console_shift is 4");
+    expect(x2w_list_slots::resource_barrier_slot == 26, "resource_barrier_slot is 26");
+    expect(x2w_list_slots::first_shifted_slot == 32, "first_shifted_slot is 32");
+    expect(x2w_list_slots::last_shifted_slot == 55, "last_shifted_slot is 55");
+    expect(x2w_list_slots::first_desktop_marker_slot == 56, "first_desktop_marker_slot is 56");
+    expect(x2w_list_slots::last_desktop_marker_slot == 58, "last_desktop_marker_slot is 58");
+    expect(x2w_list_slots::execute_indirect_slot == 61, "execute_indirect_slot is 61");
+    expect(x2w_list_slots::reset_slot == 139, "reset_slot is 139");
+    expect(std::strcmp(x2w_list_slots::desktop_names[0], "Close") == 0, "desktop_names[0] is Close");
+    expect(std::strcmp(x2w_list_slots::desktop_names[17], "ResourceBarrier") == 0,
+           "desktop_names[17] is ResourceBarrier");
+    expect(std::strcmp(x2w_list_slots::desktop_names[19], "SetDescriptorHeaps") == 0,
+           "desktop_names[19] is SetDescriptorHeaps");
+    expect(std::strcmp(x2w_list_slots::desktop_names[42], "DiscardResource") == 0,
+           "desktop_names[42] is DiscardResource");
+    expect(std::strcmp(x2w_list_slots::desktop_names[43], "BeginQuery") == 0, "desktop_names[43] is BeginQuery");
+    expect(std::strcmp(x2w_list_slots::desktop_names[47], "SetMarker") == 0, "desktop_names[47] is SetMarker");
+    expect(std::strcmp(x2w_list_slots::desktop_names[50], "ExecuteIndirect") == 0,
+           "desktop_names[50] is ExecuteIndirect");
+
     // Slots the implementation in d3d12_xs_device.cpp already handles, with the desktop method each one is.
     const std::vector<std::pair<int, const char*>> handled = {
         {7, "GetDevice"},
@@ -94,6 +119,18 @@ int main()
     std::vector<int> unknown = {59, 60, 62, 63, 64, 66, 68, 70, 71, 72, 74, 75, 100, 126,
                                 131, 132, 138, 140, 142, 146, 147, 148, 149, 255, 256, 999, 4096, -1, -100};
     for (const int slot : unknown) expect(x2w_list_slots::name(slot) == nullptr, "slot " + std::to_string(slot) + " has no name");
+
+    // The integer limits stay unnamed, and every slot in the
+    // unnamed console range 62 to 138 stays unnamed, not just
+    // the boundaries: a name there would be a guess.
+    expect(x2w_list_slots::name(-2) == nullptr, "slot -2 has no name");
+    expect(x2w_list_slots::name((std::numeric_limits<int>::min)()) == nullptr, "slot INT_MIN has no name");
+    expect(x2w_list_slots::name((std::numeric_limits<int>::max)()) == nullptr, "slot INT_MAX has no name");
+    for (int slot = 62; slot <= 138; ++slot)
+        expect(x2w_list_slots::name(slot) == nullptr, "slot " + std::to_string(slot) + " has no name");
+    expect(x2w_list_slots::name(140) == nullptr, "slot 140 has no name");
+    expect(x2w_list_slots::name(141) == nullptr, "slot 141 has no name");
+    expect(x2w_list_slots::name(1000) == nullptr, "slot 1000 has no name");
 
     // Names are unique within the table and never empty, so a log line says which method it was.
     std::vector<std::string> seen;

@@ -6,7 +6,9 @@ fn a_queue_copy_can_follow_a_future_signal_without_staging_on_the_cpu() {
     assert!(check_staging(true, false, false, behind_wait).is_ok());
     assert_eq!(check_staging(false, true, false, behind_wait).unwrap_err().code(), E_NOTIMPL);
     assert_eq!(check_staging(true, true, false, behind_wait).unwrap_err().code(), E_NOTIMPL);
-    assert_eq!(check_staging(true, false, true, || Ok(())).unwrap_err().code(), E_NOTIMPL);
+    // A label wait inside the batch gathers again after the wait
+    // (`queue_use::Batch::execute`) instead of refusing the batch.
+    assert!(check_staging(true, false, true, || Ok(())).is_ok());
 }
 
 #[test]

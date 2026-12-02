@@ -6,7 +6,7 @@ mod descriptors;
 mod digest;
 pub(crate) mod gpu_writes;
 mod handoffs;
-pub(crate) use handoffs::{Handoff, Phase, PhaseCommand};
+pub(crate) use handoffs::{AroundWait, Handoff, Phase, PhaseCommand, WaitPoint};
 mod guarded_copy;
 mod guarded_digest;
 mod guest_read;
@@ -41,6 +41,7 @@ pub(crate) use guarded_copy::recover as recover_guarded_copy;
 pub(in crate::device) use guarded_copy::{available as guarded_copy_available, read as guarded_copy_read};
 pub(super) use planes::{color_plane, console_layout, nv12_pitch};
 pub(crate) use publication::QueueAccess;
+pub(crate) use queue_copies::wait_for_scratch;
 pub(crate) use readback_stats::Source as WriteSource;
 use waits::{latest_upload, note_readers, other_readers};
 
@@ -259,6 +260,9 @@ pub(crate) struct Texture {
     /// XMem's write watch on the mips, made at the first refresh. `None`
     /// inside when XMem has none to give.
     watch: OnceLock<Option<tracking::Watch>>,
+    /// XMem's watch on a queue-backed image, and what its last gather saw.
+    queue_watch: OnceLock<Option<tracking::Watch>>,
+    gathered: Mutex<Option<queue_copies::Gathered>>,
     /// The texture must be checked whatever its watch says: the provider wrote
     /// its memory, or its last check did not find every mip as uploaded.
     noted: AtomicBool,
@@ -539,6 +543,8 @@ impl Texture {
             sources: AtomicU8::new(0),
             profiled: AtomicU64::new(0),
             watch: OnceLock::new(),
+            queue_watch: OnceLock::new(),
+            gathered: Mutex::new(None),
             noted: AtomicBool::new(true),
             gpu_seen: AtomicU64::new(0),
             cached_xmem: AtomicBool::new(false),
@@ -671,8 +677,11 @@ impl PlacementMemory {
         let mut slot = lock(&self.submissions);
         HRESULT(self.failed.load(Ordering::Acquire)).ok()?;
         // A CPU flush or Unmap can precede a GPU write through a different VA.
-        // Stage remapped images at their next ordered submission.
-        textures.retain(|texture| texture.queue_backing().is_none() && texture.mapped_pages().is_none());
+        // Stage remapped images at their next ordered submission. A reserved image
+        // no GPU work used has no copy to update; its first use fills it.
+        textures.retain(|texture| {
+            texture.queue_backing().is_none() && texture.mapped_pages().is_none() && texture.residency.backed()
+        });
         let submissions = match slot.as_mut() {
             Some(submissions) => submissions,
             None if textures.is_empty() => return Ok(()),
@@ -826,7 +835,7 @@ impl Texture {
 }
 
 /// Report an aliasing case that is handled by degrading, a bounded number of times.
-fn report_alias(what: &str) {
+pub(super) fn report_alias(what: &str) {
     use std::sync::atomic::{AtomicUsize, Ordering};
     static REPORTED: AtomicUsize = AtomicUsize::new(0);
     let count = REPORTED.fetch_add(1, Ordering::Relaxed) + 1;
@@ -867,7 +876,7 @@ pub(crate) unsafe fn submit(
     guest_gate_open: impl FnOnce() -> Result<bool>,
     queue_retired: impl FnOnce() -> Result<bool>,
     tally: &mut Tally,
-    execute: impl FnOnce(&[Handoff]) -> Result<()>,
+    execute: impl FnOnce(&[Handoff], AroundWait<'_>) -> Result<()>,
 ) -> Result<()> {
     // SAFETY: `device` is the live guest device (`# Safety`), a `Device` proxy.
     let device = unsafe { &*device.cast::<Device>() };
@@ -891,7 +900,7 @@ pub(crate) unsafe fn submit(
     // a narrowed batch that gathered nothing still names what it read.
     if textures.is_empty() && holds.is_none() && !reads {
         tally.add(begin, Step::Gather, 0, 0);
-        return execute(&[]);
+        return execute(&[], &mut |_| Ok(()));
     }
     // The writable views of heaps whose draws record their image stores in a
     // bitmap: each may be written. A texture this batch writes anyway is read
@@ -927,8 +936,10 @@ pub(crate) unsafe fn submit(
     let mut slot = lock(&placements.memory.submissions);
     HRESULT(placements.memory.failed.load(Ordering::Acquire)).ok()?;
     let remapped = |texture: &Arc<Texture>| texture.queue_mapping().is_some() || texture.mapped_pages().is_some();
-    let queue_open = textures.iter().chain(&may_write).any(remapped) && holds.is_none() && guest_gate_open()?;
-    let ordered = handoffs::plan(
+    // No title fence wait ahead: the first gather sees all the title wrote.
+    let gate_open = textures.iter().chain(&may_write).any(remapped) && guest_gate_open()?;
+    let queue_open = gate_open && holds.is_none();
+    let ordered = handoffs::logged(handoffs::plan(
         device,
         phases,
         &textures[..read_count],
@@ -938,13 +949,7 @@ pub(crate) unsafe fn submit(
         copies,
         narrow,
         queue_open,
-    )
-    .inspect_err(|error| {
-        crate::diagnostics::recording_error(format_args!(
-            "cannot order buffer and texture accesses: {:?}",
-            error.code()
-        ));
-    })?;
+    ))?;
     unique(textures);
     let submission = match slot.as_mut() {
         Some(s) => s,
@@ -962,12 +967,11 @@ pub(crate) unsafe fn submit(
     let host_read = |texture: &&Arc<Texture>| texture.queue_backing().is_none();
     let mut host_reads = textures.iter().filter(host_read);
     page_remap::check_staging(!copies.reads.is_empty(), host_reads.clone().next().is_some(), holds.is_some(), || {
+        // Without mapped pages a staged image reads only its own range, and an
+        // unpublished write over it defers its refresh below: a pending write
+        // elsewhere must not refuse the batch and drop the queue's later ones.
         if let Some(texture) = host_reads.find(|t| t.mapped_pages().is_some()) {
             page_remap::can_stage(submission, texture, holds.is_some(), queue_retired)?;
-        } else {
-            for write in submission.writes.iter().filter(|write| write.remapped) {
-                page_remap::fence_reached(&write.published, write.tick)?;
-            }
         }
         Ok(())
     })?;
@@ -1098,7 +1102,7 @@ pub(crate) unsafe fn submit(
     if let Some(waits) = &holds {
         held::register(reader, tick, waits);
     }
-    copies.execute(&device.native, queue, access, &placements.memory, &ordered, execute)?;
+    copies.execute(&device.native, queue, access, &placements.memory, &ordered, gate_open, execute)?;
     if let Some((readback, ..)) = &check {
         // SAFETY: `queue` is live, and the readback list was recorded and closed for it.
         unsafe { queue.ExecuteCommandLists(&[Some(readback.list.clone())]) };

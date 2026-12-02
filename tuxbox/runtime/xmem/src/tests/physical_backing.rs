@@ -1016,3 +1016,21 @@ fn a_graphics_reservation_the_cpu_cannot_map_is_still_gpu_address_space() {
     assert_ne!(super::super::reservations::query(base + page, page), 0);
     assert_eq!(super::super::reservations::query(base, 4 * page), super::super::reservations::query(base + page, page));
 }
+
+#[test]
+fn a_released_graphics_reservation_loses_its_id_and_a_smaller_one_does_not_take_it() {
+    // The check asks about the reservation's last page only, which must still
+    // tell a released or re-reserved range from the original.
+    let gpu = unsafe { virtual_alloc(ptr::null_mut(), 8 * PAGE, 0x2040_2000, 0x3, 0x801) };
+    assert!(!gpu.is_null());
+    let (base, page) = (gpu.addr() as u64, u64::try_from(PAGE).unwrap());
+    assert_ne!(super::super::reservations::query(base, page), 0);
+    assert_ne!(unsafe { VirtualFree(gpu, 0, MEM_RELEASE) }, 0);
+    assert_eq!(super::super::reservations::query(base, page), 0);
+    // A plain, shorter reservation at the same address is not the old one.
+    let again = unsafe { VirtualAlloc(gpu, 4 * PAGE, M_RESERVE, PAGE_NOACCESS) };
+    if !again.is_null() {
+        assert_eq!(super::super::reservations::query(base, page), 0);
+        assert_ne!(unsafe { VirtualFree(again, 0, MEM_RELEASE) }, 0);
+    }
+}

@@ -310,18 +310,10 @@ pub(crate) fn initialize_gpu_tiles(
         return Ok(());
     }
     let count = u32::try_from(tiles.len()).map_err(|_| windows::Win32::Foundation::E_INVALIDARG)?;
+    let binds: Vec<_> =
+        (0..count).zip(tiles).filter(|(_, tile)| tile.is_some()).map(|(index, tile)| (index, tile.as_ref())).collect();
     with_init_transition(&device.native, &device.state.init_transition, |runner| {
-        for (index, tile) in (0..count).zip(tiles) {
-            if tile.is_some() {
-                crate::commands::page_mapping::update_tile(
-                    &runner.queue,
-                    resource,
-                    index,
-                    tile.as_ref(),
-                    D3D12_TILE_MAPPING_FLAG_NONE,
-                );
-            }
-        }
+        crate::commands::page_mapping::update_tiles(&runner.queue, resource, &binds, D3D12_TILE_MAPPING_FLAG_NONE);
         runner.wait_for_queue()
     })
 }
@@ -340,16 +332,9 @@ pub(crate) fn reset_native_gpu_tiles(
     resource: &ID3D12Resource,
     changes: &[(u32, Option<super::GpuTile>)],
 ) -> windows::core::Result<()> {
+    let binds: Vec<_> = changes.iter().map(|(index, tile)| (*index, tile.as_ref())).collect();
     with_init_transition(device, slot, |runner| {
-        for (index, tile) in changes {
-            crate::commands::page_mapping::update_tile(
-                &runner.queue,
-                resource,
-                *index,
-                tile.as_ref(),
-                D3D12_TILE_MAPPING_FLAG_NONE,
-            );
-        }
+        crate::commands::page_mapping::update_tiles(&runner.queue, resource, &binds, D3D12_TILE_MAPPING_FLAG_NONE);
         runner.wait_for_queue()
     })
 }

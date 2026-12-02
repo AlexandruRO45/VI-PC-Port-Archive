@@ -1493,6 +1493,10 @@ void retire_diag_note_release(Wrapper* w);
 void drop_mesh_lease_owner(Wrapper* w);
 void discard_mesh_lease_recording(ID3D12CommandList* list);
 void clear_unplaced_buffers(Wrapper* device);
+namespace x2w_coherent_placed {
+void discard_list(ID3D12CommandList* cmd_list);
+void erase(ID3D12Resource* resource);
+}  // namespace x2w_coherent_placed
 using IndirectCopyTracker = x2w_startup::IndirectCrossListCopy<Wrapper*, ID3D12Resource*>;
 IndirectCopyTracker& indirect_copy_tracker() { static IndirectCopyTracker tracker; return tracker; }
 bool indirect_cross_list_copy();
@@ -1519,6 +1523,7 @@ ULONG __stdcall release(Wrapper* self)
             release_list_recording(self);
             clear_draw_sampler_snapshot(self);
             discard_mesh_lease_recording(static_cast<ID3D12CommandList*>(self->own().real));
+            x2w_coherent_placed::discard_list(static_cast<ID3D12CommandList*>(self->own().real));
             retire_drop_recording(self);
         }
         if (self->own().kind == resource_kind && retire_reasons_enabled()) retire_diag_note_release(self);
@@ -2478,6 +2483,7 @@ HRESULT __stdcall list_reset(Wrapper* self, void* allocator)
         discard_list_gpu_writes(self);
         discard_address_uploads(previous);
         discard_mesh_lease_recording(previous);
+        x2w_coherent_placed::discard_list(previous);
         retire_drop_recording(self);
         if (draw_dump_frame()) if (auto lost = draw_dumps().discard(previous))
             log("scene argument readbacks discarded on reset: list=%p mask=%08x", previous, lost);
@@ -2529,6 +2535,7 @@ HRESULT __stdcall list_close(Wrapper* self)
         discard_list_gpu_writes(self);
         discard_address_uploads(list);
         discard_mesh_lease_recording(list);
+        x2w_coherent_placed::discard_list(list);
         retire_drop_recording(self);
         if (draw_dump_frame()) if (auto lost = draw_dumps().discard(list))
             log("scene argument readbacks discarded on failed Close: list=%p mask=%08x hr=%08lx", list, lost, hr);
@@ -4089,6 +4096,48 @@ extern "C" __declspec(dllexport) BOOL x2w_d3d12_fixture_compute_root_uav(void* g
     return TRUE;
 }
 
+extern "C" __declspec(dllexport) void x2w_d3d12_ffx_pre_dispatch(
+    void* guest_list, const void* const* guest_resources, const UINT* states, UINT count)
+{
+    Wrapper* self = as_wrapper(guest_list);
+    if (!self || self->own().kind != list_kind || !recording(self) || !guest_resources || !states) return;
+    for (UINT i = 0; i < count; ++i) {
+        if (!guest_resources[i]) continue;
+        Wrapper* rw = as_wrapper(const_cast<void*>(guest_resources[i]));
+        if (!rw || rw->own().kind != resource_kind || !rw->own().real) continue;
+        require_state(self, static_cast<ID3D12Resource*>(rw->own().real), static_cast<D3D12_RESOURCE_STATES>(states[i]));
+    }
+}
+
+extern "C" __declspec(dllexport) void x2w_d3d12_ffx_post_dispatch(
+    void* guest_list, const void* const* guest_resources, const UINT* states, UINT count)
+{
+    Wrapper* self = as_wrapper(guest_list);
+    auto* list = self && self->own().kind == list_kind ? recording(self) : nullptr;
+    if (!list) return;
+    Pass& pass = pass_of(self);
+    if (guest_resources && states) {
+        for (UINT i = 0; i < count; ++i) {
+            if (!guest_resources[i]) continue;
+            Wrapper* rw = as_wrapper(const_cast<void*>(guest_resources[i]));
+            if (!rw || rw->own().kind != resource_kind || !rw->own().real) continue;
+            auto* res = static_cast<ID3D12Resource*>(rw->own().real);
+            if (fixed_heap_resource(res)) continue;
+            const auto new_state = static_cast<D3D12_RESOURCE_STATES>(states[i]);
+            const auto known = pass.states.find(res);
+            if (known != pass.states.end()) {
+                known->second = new_state;
+            } else {
+                pass.states.emplace_back(res, new_state);
+            }
+        }
+    }
+    restore_compute_root(pass, list);
+    if (pass.pipeline && pass.pipeline_real && pass.pipeline->own().real)
+        list->SetPipelineState(static_cast<ID3D12PipelineState*>(pass.pipeline->own().real));
+    pass.heap_set = false;
+}
+
 // Query slots 28 to 30, confirmed by the GXDK 261000 ID3D12GraphicsCommandList8 function table
 // (command_list_slot_names.h): they are bound only with X2W_D3D12_QUERY_SLOTS=1 because the behavior is
 // diagnostic. The heap reaches device slot 39 with the desktop desc. Only occlusion queries are
@@ -5633,6 +5682,7 @@ ID3D12Resource* sampled_address_texture(Wrapper* resource);
 bool console_layout_srv(const D3D12_RESOURCE_DESC& desc);
 // d3d12_memory_srv.inl is included below, after the draw and mesh code that resolves title buffers.
 Wrapper* existing_memory_buffer(Wrapper* device, u64 address, u64 bytes);
+#include "startup_stubs/coherent_placed_buffer.inl"
 #include "startup_stubs/d3d12_draw.inl"
 #include "startup_stubs/d3d12_compute_dispatch.inl"
 #include "startup_stubs/mesh86_cache.inl"
@@ -5772,6 +5822,7 @@ void __stdcall queue_execute(Wrapper* self, UINT count, void* const* lists)
         bool split = false;
         const auto submit = [&](const auto& native_lists, const auto& wrappers) {
             const UINT ready_count = static_cast<UINT>(native_lists.size());
+            x2w_coherent_placed::before_submit(queue, native_lists);
             dred_journal_submit(native_lists.data(), native_lists.size());  // X2W_D3D12_DRED=1, leaf lock
             red_producers().execute(queue, native_lists, [&] {
                 if (draw_dump_frame()) {
@@ -5796,6 +5847,7 @@ void __stdcall queue_execute(Wrapper* self, UINT count, void* const* lists)
                 }
             }
             retire_address_uploads(queue, native_lists);
+            x2w_coherent_placed::commit_lists(queue, native_lists);
             note_submits(queue, wrappers);
             retire_note_submission(queue, wrappers);
             for (Wrapper* w : wrappers) {
@@ -7435,6 +7487,7 @@ void drain_retired_resources()
         AcquireSRWLockExclusive(&draw_lock);
         texture_uploads().erase(drop.resource);
         ReleaseSRWLockExclusive(&draw_lock);
+        x2w_coherent_placed::erase(drop.resource);
         drop.resource->Release();
         const LONG64 total = InterlockedIncrement64(&retire_freed);
         if (total <= 8 || total % 1000 == 0) log("x2w-d3d12 retire: %lld desktop references dropped", total);
@@ -9436,6 +9489,12 @@ extern "C" __declspec(dllexport) void x2w_d3d12_texture_written(void* base, unsi
 extern "C" __declspec(dllexport) void x2w_d3d12_bc7_4k_s_written(void* base, UINT width, UINT height)
 {
     note_texture_write(base, width, height);
+}
+
+extern "C" __declspec(dllexport) void* x2w_d3d12_unwrap(void* ptr)
+{
+    if (!ptr) return nullptr;
+    return reinterpret_cast<void*>(unwrap(reinterpret_cast<u64>(ptr)));
 }
 
 bool x2w_d3d12_permissive()

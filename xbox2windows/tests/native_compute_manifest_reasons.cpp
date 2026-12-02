@@ -182,9 +182,19 @@ int main() {
              for (unsigned r = 1; r < 33; ++r)
                  p.bindings.push_back(view(K::buffer_srv, r, 1, 64 + 32 * r));
          }},
-        {"more than 8 UAVs", [](auto &p) {
-             for (unsigned r = 1; r < 9; ++r)
+        {"more than 16 UAVs", [](auto &p) {
+             for (unsigned r = 1; r < 17; ++r)
                  p.bindings.push_back(view(K::raw_buffer_uav, r, 2, 32 * r));
+         }},
+        {"root signature exceeds 64 DWORDs", [](auto &p) {
+             p.constants = {{0, 0, 8}, {1, 8, 8}, {2, 16, 8}, {3, 24, 8}};
+             p.bindings[1].kind = K::indexed_atomic_uav;
+             p.bindings[1].required_bytes = 4;
+             for (unsigned r = 1; r < 16; ++r) {
+                 auto u = view(K::indexed_atomic_uav, r, 2, 32 * r);
+                 u.required_bytes = 4;
+                 p.bindings.push_back(u);
+             }
          }},
         {"stride words from a view that is not one raw vector SRV", [](auto &p) { p.stride_sources = {{0, false}}; }},
     };
@@ -360,6 +370,28 @@ int main() {
             std::printf(" | got: %s\n", manifest ? manifest->c_str() : reason.c_str());
         failures += !ok;
     }
-    std::printf("%d of %zu manifest reasons wrong\n", failures, std::size(cases) + std::size(published) + 8);
+    // 64-DWORD root-signature boundary: 31 entry DWORDs + 1 view-table DWORD + 16 indexed atomic UAVs
+    // (32 DWORDs) = 64 DWORDs publishes, while 32 entry DWORDs (65 DWORDs) is refused above.
+    {
+        auto program = base();
+        program.constants = {{0, 0, 8}, {1, 8, 8}, {2, 16, 8}, {3, 24, 7}};
+        program.bindings[1].kind = K::indexed_atomic_uav;
+        program.bindings[1].required_bytes = 4;
+        for (unsigned r = 1; r < 16; ++r) {
+            auto u = view(K::indexed_atomic_uav, r, 2, 32 * r);
+            u.required_bytes = 4;
+            program.bindings.push_back(u);
+        }
+        reason = "unset";
+        const auto manifest = format_compute_runtime_manifest(program, &reason);
+        const bool ok = manifest && manifest->find("ud 31\n") != std::string::npos &&
+                        manifest->find("uav 15 atomic table 2 480\n") != std::string::npos && reason == "unset";
+        std::printf("%s publishes 64-DWORD root signature (31 entry + 1 view table + 16 atomic UAVs)\n",
+                    ok ? "ok  " : "FAIL");
+        if (!ok)
+            std::printf(" | got: %s\n", manifest ? manifest->c_str() : reason.c_str());
+        failures += !ok;
+    }
+    std::printf("%d of %zu manifest reasons wrong\n", failures, std::size(cases) + std::size(published) + 9);
     return failures ? 1 : 0;
 }

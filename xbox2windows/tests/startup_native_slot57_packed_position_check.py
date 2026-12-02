@@ -9,6 +9,7 @@ import sys
 import tempfile
 
 from native_direct_container_check import patched_pixel, vertex, words
+from native_fixed_graphics_psi1_check import table_pixel, table_texture_program
 from startup_stream_draw_check import vop1, vop2
 
 
@@ -77,6 +78,45 @@ def check(folder, consumer, sdk, adapter):
         actual = pixels.read_bytes()
         assert actual == expected, f"{case}: actual {actual.hex()} expected {expected.hex()}"
         print(f"{adapter} {case}: " + ("32 clear pixels" if case == "wrong-address" else "16 XY and 16 clear pixels"))
+
+    cache = folder / "physical-table"
+    cache.mkdir()
+    env["X2W_SHADER_CACHE"] = str(cache)
+    colors = b"".join(bytes((20 + 17 * x, 30 + 41 * y, 73, 255)) for y in range(4) for x in range(8))
+    texture_record = "missing typed texture SRV record"
+    cbv_record = "missing CBV record or insufficient CBV span"
+    cases = (
+        ("physical", table_texture_program(), "58:8080,5c:0", colors, None),
+        ("short-heap", table_texture_program(), "58:8080,5c:0", None, None),
+        ("physical-cbv", table_texture_program(), "58:8080,5c:0", None, None),  # Wrong descriptor kind.
+        ("physical-cbv", table_pixel(64), "58:2,5c:1", bytes((255, 255, 255, 255)) * 32, None),
+        ("physical-cbv", table_pixel(64, cbv_offset=256), "58:2,5c:1", None, None),
+        # A valid texture token right after a two-record guest heap: only the heap bound refuses it.
+        ("past-heap", table_texture_program(), "58:8080,5c:0", None, texture_record),
+        # A 2D texture SRV in the physical slot of a CBV/buffer read.
+        ("physical", table_pixel(64), "58:2,5c:1", None, cbv_record),
+        # Slot 0 is declared as a CBV. The shader reads a texture there, so only a texture SRV record draws.
+        ("cbv-range", table_texture_program(0), "58:8080,5c:0", colors, None),
+        ("cbv-range-cbv", table_texture_program(0), "58:8080,5c:0", None, texture_record),
+    )
+    for mode, program, entry, expected, reason in cases:
+        byte = 0 if mode.startswith("cbv-range") else 64
+        ps.write_bytes(program)
+        run = subprocess.run([consumer, vs, ps, root, adapter, pixels, "slot57", entry],
+                             env=dict(env, X2W_TEST_SLOT57_POSITION_TEXTURE=mode),
+                             capture_output=True, text=True, timeout=45)
+        assert run.returncode == 0 and "ready=1 cache(frontend,vs,ps)=" in run.stderr, run.stderr
+        assert not re.search(r"x2w-d3d12-debug .* sev=[01] ", run.stderr), run.stderr
+        if expected is not None:
+            assert "-> drawn;" in run.stderr, run.stderr
+        else:
+            assert f"physical table 0 byte {byte} refused" in run.stderr and "-> drawn;" not in run.stderr, run.stderr
+            if reason is not None:
+                assert f"physical table 0 byte {byte} refused: {reason}" in run.stderr, (mode, reason, run.stderr)
+            expected = CLEAR * 32
+        actual = pixels.read_bytes()
+        assert actual == expected, f"{mode}: actual {actual.hex()} expected {expected.hex()}"
+        print(f"{adapter} {mode}: {len(actual) // 4} expected pixels" + (f", refused: {reason}" if reason else ""))
     return 0
 
 

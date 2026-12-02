@@ -69,21 +69,23 @@ static bool derive(void* device, void*& pipeline, bool child)
 // A slot-57 description as the stand-in reads it: 64-bit words 0 (root signature), 1-2 (state block
 // A and its size), 5-6 and 9-10 (the two shaders). spec lists "offset:word" pairs in hex, written
 // into state block A. The vertex layout (tag 4 at +0x004) has eight blend words starting at +0xD0.
-// The shaders and the root signature are read from the files the stream pipeline was made from, so
-// both pipelines share one translation.
+// Reuse the stream pipeline's shader files and serialized root. A fixture that binds the root on the list
+// can also pass the same wrapped root directly.
 static bool create_slot57(void* device, const char* vs_path, const char* ps_path, const char* root_path, const char* spec,
-                          void*& pipeline)
+                          void*& pipeline, void* root = nullptr)
 {
     static std::vector<char> vs, ps;
-    std::ifstream vs_file(vs_path, std::ios::binary), ps_file(ps_path, std::ios::binary), root_file(root_path, std::ios::binary);
+    std::ifstream vs_file(vs_path, std::ios::binary), ps_file(ps_path, std::ios::binary);
     vs.assign(std::istreambuf_iterator<char>(vs_file), {});
     ps.assign(std::istreambuf_iterator<char>(ps_file), {});
-    const std::vector<char> blob{std::istreambuf_iterator<char>(root_file), {}};
-    if (vs.empty() || ps.empty() || blob.empty()) return false;
-    using CreateRoot = HRESULT (WINAPI*)(void*, UINT, const void*, SIZE_T, REFIID, void**);
-    void* root = nullptr;
-    if (FAILED(reinterpret_cast<CreateRoot>((*static_cast<void***>(device))[16])(device, 0, blob.data(), blob.size(),
-                                                                                  __uuidof(ID3D12RootSignature), &root))) return false;
+    if (vs.empty() || ps.empty()) return false;
+    if (!root) {
+        std::ifstream root_file(root_path, std::ios::binary);
+        const std::vector<char> blob{std::istreambuf_iterator<char>(root_file), {}};
+        using CreateRoot = HRESULT (WINAPI*)(void*, UINT, const void*, SIZE_T, REFIID, void**);
+        if (blob.empty() || FAILED(reinterpret_cast<CreateRoot>((*static_cast<void***>(device))[16])(
+                device, 0, blob.data(), blob.size(), __uuidof(ID3D12RootSignature), &root))) return false;
+    }
     alignas(8) static unsigned char desc[0x300];
     alignas(8) static unsigned char state_a[0x200];
     const UINT vertex_layout = 4;
@@ -1129,6 +1131,80 @@ static int dispatch_published_concurrent(IDXGIAdapter* adapter, void* device)
     return first ? first : second;
 }
 
+// dispatch-uav16: 16 placed raw-buffer UAVs (32 words each) at table bytes 0, 32, ..., 480,
+// dispatched as (1, 1, 1). Writes all 16 * 32 output words in slot order to X2W_TEST_DISPATCH_OUT.
+static int dispatch_uav16(void* device)
+{
+    constexpr UINT uavs = 16, words_per_uav = 32, sentinel = 0xc5c5c5c5u;
+    const auto word = [](const void* value) { return reinterpret_cast<StreamWord>(value); };
+    auto* memory = static_cast<UINT*>(VirtualAlloc(nullptr, uavs * 0x10000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+    if (!memory) return 70;
+    void* placed[uavs]{};
+    UINT descriptors[uavs][4]{};
+    for (UINT k = 0; k < uavs; ++k) {
+        UINT* const buf = memory + k * (0x10000 / sizeof(UINT));
+        std::fill_n(buf, words_per_uav, sentinel);
+        const D3D12_RESOURCE_DESC desc{D3D12_RESOURCE_DIMENSION_BUFFER, 0, words_per_uav * sizeof(UINT), 1, 1, 1,
+            DXGI_FORMAT_UNKNOWN, {1, 0}, D3D12_TEXTURE_LAYOUT_ROW_MAJOR, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS};
+        if (FAILED(static_cast<HRESULT>(invoke(device, 133, word(buf), word(&desc), D3D12_RESOURCE_STATE_COMMON, 0,
+                word(&__uuidof(ID3D12Resource)), word(&placed[k]))))) return 71;
+        const UINT64 address = reinterpret_cast<UINT64>(buf);
+        const UINT view[4] = {static_cast<UINT>(address), static_cast<UINT>(address >> 32) | (4u << 16), words_per_uav, 0};
+        std::memcpy(descriptors[k], view, sizeof(view));
+    }
+    const struct {
+        D3D12_DESCRIPTOR_HEAP_DESC desc;
+        UINT64 backing, bytes;
+    } heap_desc{{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, uavs, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE}, 0, 0};
+    void *heap = nullptr, *queue = nullptr, *allocator = nullptr, *list = nullptr, *fence = nullptr;
+    const D3D12_COMMAND_QUEUE_DESC queue_desc{D3D12_COMMAND_LIST_TYPE_DIRECT};
+    const UINT list_desc[]{static_cast<UINT>(D3D12_COMMAND_LIST_TYPE_DIRECT), 2, 1, 0};
+    if (FAILED(static_cast<HRESULT>(invoke(device, 14, word(&heap_desc), word(&__uuidof(ID3D12DescriptorHeap)), word(&heap)))) ||
+        FAILED(static_cast<HRESULT>(invoke(device, 8, word(&queue_desc), word(&__uuidof(ID3D12CommandQueue)), word(&queue)))) ||
+        FAILED(static_cast<HRESULT>(invoke(device, 9, D3D12_COMMAND_LIST_TYPE_DIRECT, word(&__uuidof(ID3D12CommandAllocator)), word(&allocator)))) ||
+        FAILED(static_cast<HRESULT>(invoke(device, 73, word(list_desc), word(allocator), 0, word(&__uuidof(ID3D12GraphicsCommandList)), word(&list)))) ||
+        FAILED(static_cast<HRESULT>(invoke(device, 36, 0, 0, word(&__uuidof(ID3D12Fence)), word(&fence))))) return 72;
+    const StreamWord cpu = invoke(heap, 9), gpu = invoke(heap, 10);
+    if (!cpu || !gpu) return 73;
+    for (UINT k = 0; k < uavs; ++k)
+        std::memcpy(reinterpret_cast<void*>(cpu + k * 32u), descriptors[k], sizeof(descriptors[k]));
+    if (FAILED(static_cast<HRESULT>(invoke(list, 139, word(allocator))))) return 74;
+    const UINT c1 = 0x9e3779b9u;
+    invoke(list, 32, 1, word(&heap));
+    invoke(list, 25, word(slot67_pipeline));
+    invoke(list, 33, word(slot67_root));
+    invoke(list, 37, 0, 0x01234567u, 0);
+    invoke(list, 39, 0, 1, word(&c1), 1);
+    invoke(list, 35, 1, gpu);
+    invoke(list, 14, 1, 1, 1);
+    if (FAILED(static_cast<HRESULT>(invoke(list, 9)))) return 75;
+    invoke(queue, 10, 1, word(&list));
+    if (FAILED(static_cast<HRESULT>(invoke(queue, 14, word(fence), 1)))) return 76;
+    const ULONGLONG deadline = GetTickCount64() + 10000;
+    for (;;) {
+        const auto completed = invoke(fence, 8);
+        const HRESULT removed = static_cast<HRESULT>(invoke(device, 37));
+        if (completed == ~UINT64{0} || FAILED(removed)) {
+            std::fprintf(stderr, "slot 67 Dispatch fence: device removed (0x%08lx)\n", static_cast<unsigned long>(removed));
+            return 78;
+        }
+        if (completed == 1) break;
+        if (GetTickCount64() >= deadline) {
+            std::fputs("slot 67 Dispatch fence: timed out\n", stderr);
+            return 78;
+        }
+        Sleep(1);
+    }
+    x2w_d3d12_compute_census();
+    char path[MAX_PATH];
+    const DWORD n = GetEnvironmentVariableA("X2W_TEST_DISPATCH_OUT", path, MAX_PATH);
+    if (!n || n >= MAX_PATH) return 2;
+    std::ofstream output(path, std::ios::binary);
+    for (UINT k = 0; k < uavs; ++k)
+        output.write(reinterpret_cast<const char*>(memory + k * (0x10000 / sizeof(UINT))), words_per_uav * sizeof(UINT));
+    return output ? 0 : 2;
+}
+
 // The image store program of startup_compute_image_store_d16_check.py through the stand-in's own list: a committed
 // 32x8 RGBA16_FLOAT texture (device slot 127) filled with sentinel halves by CopyTextureRegion (list slot 16), an
 // unordered access view of it (device slot 19) whose token the stand-in writes into the title heap at table byte 64,
@@ -1625,7 +1701,8 @@ int main(int argc, char** argv)
     void* pso = nullptr;
     const bool hardware = (draw && std::strcmp(argv[4], "hardware") == 0) ||
                           GetEnvironmentVariableW(L"X2W_TEST_DISPATCH_HARDWARE", nullptr, 0) != 0;
-    const bool textured = bc7.blocks != nullptr || GetEnvironmentVariableW(L"X2W_TEST_D16_SRV", nullptr, 0) != 0 ||
+    const bool position_texture = GetEnvironmentVariableW(L"X2W_TEST_SLOT57_POSITION_TEXTURE", nullptr, 0) != 0;
+    const bool textured = position_texture || bc7.blocks != nullptr || GetEnvironmentVariableW(L"X2W_TEST_D16_SRV", nullptr, 0) != 0 ||
                           GetEnvironmentVariableW(L"X2W_TEST_FORMATTED_BUFFER", nullptr, 0) != 0 ||
                           GetEnvironmentVariableW(L"X2W_TEST_FORMATTED_VIEW", nullptr, 0) != 0 ||
                           GetEnvironmentVariableW(L"X2W_TEST_JOINED_TABLE", nullptr, 0) != 0 ||
@@ -1636,6 +1713,7 @@ int main(int argc, char** argv)
     // <vs> <ps> <root> slot67 <code> <data> <state> [case]: WARP device and root only, then slot-67 creations.
     if (argc == 9 && std::strcmp(argv[4], "slot67") == 0 && std::strncmp(argv[8], "dispatch", 8) == 0) {
         if (!create_slot67(device, argv[5], argv[6], argv[7], argv[8])) return 10;
+        if (std::strcmp(argv[8], "dispatch-uav16") == 0) return dispatch_uav16(device);
         if (std::strcmp(argv[8], "dispatch-native-worker") == 0) return dispatch_native_worker(adapter.Get(), device);
         if (std::strcmp(argv[8], "dispatch-published-lock") == 0) return dispatch_published_lock(adapter.Get(), device);
         if (std::strcmp(argv[8], "dispatch-published-native") == 0) return dispatch_published_native(adapter.Get(), device);
@@ -1692,7 +1770,8 @@ int main(int argc, char** argv)
         // "slot57-mrt" binds a second RGBA8 target.
         two_targets = std::strcmp(argv[6], "slot57-mrt") == 0;
         if (!two_targets && std::strcmp(argv[6], "slot57") != 0) return 2;
-        if (!create_slot57(device, argv[1], argv[2], argv[3], argv[7], pso)) return 10;
+        if (!create_slot57(device, argv[1], argv[2], argv[3], argv[7], pso,
+                           position_texture ? stream_root_signature() : nullptr)) return 10;
     } else if (argc == 7 && !std::isdigit(static_cast<unsigned char>(argv[6][0]))) {
         const std::string mode(argv[6]);
         if (mode != "parent-a8" && mode != "child-a8" && mode != "child-r8") return 2;

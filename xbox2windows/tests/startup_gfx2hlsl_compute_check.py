@@ -2191,6 +2191,37 @@ def check_controls():
             *enter[:3], 's_cbranch_scc0 2', 's_and_saveexec_b32 s21, vcc_lo', 's_cbranch_execz 3',
             'v_mov_b32 v5, 0', 's_nop 0', 's_branch 2', 's_mov_b32 exec_lo, s21',
             'v_mov_b32 v5, 1', 's_mov_b32 exec_lo, s21', *leave[1:])).hlsl_cs())
+    # v_cmpx_* with s_mov_b32 sN, exec_lo saved in the same block before v_cmpx_*.
+    SPLICE.update({'s_mov_b32 s21, exec_lo': '7e0395be', 'v_cmpx_lt_u32 v0, 1': '8100287d'})
+    hlsl_cmpx_else = translate('A', code=splice(
+        *enter[:3], 's_mov_b32 s21, exec_lo', 's_nop 0', 'v_cmpx_lt_u32 v0, 1', 's_cbranch_execz 3',
+        'v_mov_b32 v5, 0', 's_nop 0', 's_branch 2', 's_mov_b32 exec_lo, s21', 'v_mov_b32 v5, 1',
+        *leave)).hlsl_cs()
+    assert 'v5' in hlsl_cmpx_else, hlsl_cmpx_else
+    # Negative control: v_cmpx_* without preceding s_mov_b32 sN, exec_lo in the same block is refused.
+    refused('s_branch inside a block s_cbranch_execz skips per lane: branch out of the block', lambda: translate(
+        'A', code=splice(
+            *enter[:3], 'v_cmpx_lt_u32 v0, 1', 's_cbranch_execz 3',
+            'v_mov_b32 v5, 0', 's_nop 0', 's_branch 2', 's_mov_b32 exec_lo, s21', 'v_mov_b32 v5, 1',
+            *leave)).hlsl_cs())
+    # Negative control: overwriting sN between s_mov_b32 sN, exec_lo and v_cmpx_* invalidates the save.
+    refused('s_branch inside a block s_cbranch_execz skips per lane: branch out of the block', lambda: translate(
+        'A', code=splice(
+            *enter[:3], 's_mov_b32 s21, exec_lo', 's_mov_b32 s21, 0', 'v_cmpx_lt_u32 v0, 1', 's_cbranch_execz 3',
+            'v_mov_b32 v5, 0', 's_nop 0', 's_branch 2', 's_mov_b32 exec_lo, s21', 'v_mov_b32 v5, 1',
+            *leave)).hlsl_cs())
+    # Scalar-only else arm where join_idx has a scalar instruction before s_mov_b32 exec_lo, sN.
+    hlsl_join_prologue = translate('A', code=splice(
+        *enter[:3], 's_and_saveexec_b32 s21, vcc_lo', 's_cbranch_execz 3', 'v_mov_b32 v5, 0',
+        's_nop 0', 's_branch 1', 's_nop 0', 's_nop 0', 's_mov_b32 exec_lo, s21',
+        'v_mov_b32 v5, 1', *leave[1:])).hlsl_cs()
+    assert 'v5' in hlsl_join_prologue, hlsl_join_prologue
+    # Negative control: vector instruction at join_idx before s_mov_b32 exec_lo, sN is refused.
+    refused('s_branch inside a block s_cbranch_execz skips per lane: branch out of the block', lambda: translate(
+        'A', code=splice(
+            *enter[:3], 's_and_saveexec_b32 s21, vcc_lo', 's_cbranch_execz 3', 'v_mov_b32 v5, 0',
+            's_nop 0', 's_branch 1', 's_nop 0', 'v_mov_b32 v5, 1', 's_mov_b32 exec_lo, s21',
+            'v_mov_b32 v5, 1', *leave[1:])).hlsl_cs())
     refused('s_mov_b32 inside a block s_cbranch_execz skips per lane: definition of s21', lambda: translate(
         'A', code=splice(
             *enter[:3], 's_and_saveexec_b32 s21, vcc_lo', 's_cbranch_execz 3', 'v_mov_b32 v5, 0',

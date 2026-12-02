@@ -26,7 +26,7 @@ mod msaa_color;
 #[cfg(test)]
 #[path = "tests/lib.rs"]
 mod tests;
-pub use addresses::MipAddresses;
+pub use addresses::{MipAddresses, Terms};
 pub use depth::DepthStencil;
 pub use pattern::SwizzlePatternInfo;
 

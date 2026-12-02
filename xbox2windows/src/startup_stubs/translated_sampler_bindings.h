@@ -117,6 +117,15 @@ inline std::vector<D3D12_STATIC_SAMPLER_DESC> decode_statics(const TranslatedSam
 // views: the SRVs and UAVs of the view table together.
 inline UINT sampler_root_parameter(UINT views) { return views ? 2u : 1u; }
 
+// D3D12 caps a root signature at 64 DWORDs: parameter 0 takes max(1, uds), the view descriptor table
+// takes 1 when any view is bound, each indexed atomic UAV adds a 2-DWORD 32-bit-constants parameter,
+// and a sampler-heap descriptor table takes 1.
+inline constexpr UINT max_translated_root_dwords = 64;
+inline constexpr UINT compute_root_dwords(UINT uds, UINT views, UINT atomic_uavs, bool sampler_heap = false)
+{
+    return (uds ? uds : 1u) + (views ? 1u : 0u) + 2u * atomic_uavs + (sampler_heap ? 1u : 0u);
+}
+
 // Parameter 1, when there are views, is one table: SRVs t0.. first, then UAVs u0.., then bounded resheap SRVs (space 2).
 // `atomic` names the UAV registers (one per indexed atomic UAV, in UAV order) that each get a 32-bit-constants
 // parameter after the view table: the translated program reads the view's {stride, count} from b(register + 1),
@@ -131,7 +140,9 @@ inline HRESULT create_translated_root(ID3D12Device* device, UINT constants, UINT
                                       bool* serialized = nullptr)
 {
     if (serialized) *serialized = false;
-    D3D12_ROOT_PARAMETER parameters[11]{};
+    if (compute_root_dwords(constants, srvs + uavs + heap_srvs, atomic, samplers.heap) > max_translated_root_dwords)
+        return E_INVALIDARG;
+    D3D12_ROOT_PARAMETER parameters[19]{};
     parameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
     parameters[0].Constants.Num32BitValues = constants;
     // A compute program's outputs (u0..) follow its resources in the same table; bounded heap SRVs follow in space 2.
@@ -148,6 +159,7 @@ inline HRESULT create_translated_root(ID3D12Device* device, UINT constants, UINT
     const D3D12_DESCRIPTOR_RANGE sampler_range{
         D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER, translated_sampler_count, 0, translated_sampler_space, 0};
     UINT count = sampler_root_parameter(srvs + uavs + heap_srvs);
+    if (count + atomic + (samplers.heap ? 1u : 0u) > std::size(parameters)) return E_INVALIDARG;
     for (UINT i = 0; i < atomic; ++i) {
         auto &param = parameters[count++];
         param.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;

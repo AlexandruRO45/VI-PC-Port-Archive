@@ -3441,44 +3441,84 @@ class Stage:
         if guard == 0 or branch != else_idx - 1 or join_idx <= else_idx or guard in into:
             return False
         save_name, save_ops, save_mods = parse(self.ins[guard - 1][3])
-        if save_mods or len(save_ops) < 2:
-            return False
-        if save_name == 's_and_saveexec_b32' and re.fullmatch(r's\d+', save_ops[0]):
-            saved = {save_ops[0]}
-            restore_op, restore_dst = 's_mov_b32', ('exec_lo', 'exec')
-        elif save_name == 's_and_saveexec_b64':
-            saved = scalar_tokens(save_ops[0])
-            if not saved:
+        if save_name in ('s_and_saveexec_b32', 's_and_saveexec_b64'):
+            if save_mods or len(save_ops) < 2:
                 return False
-            restore_op, restore_dst = 's_mov_b64', ('exec',)
+            save_reg = save_ops[0]
+            if save_name == 's_and_saveexec_b32' and re.fullmatch(r's\d+', save_reg):
+                saved = {save_reg}
+                restore_op, restore_dst = 's_mov_b32', ('exec_lo', 'exec')
+            elif save_name == 's_and_saveexec_b64':
+                saved = scalar_tokens(save_reg)
+                if not saved:
+                    return False
+                restore_op, restore_dst = 's_mov_b64', ('exec',)
+            else:
+                return False
+        elif save_name.startswith('v_cmpx_'):
+            save_reg = None
+            clobbered = set()
+            for k in range(guard - 2, -1, -1):
+                if k + 1 in into:
+                    break
+                kn, kops, kmods = parse(self.ins[k][3])
+                if kn.startswith(('s_branch', 's_cbranch', 's_setpc', 's_swappc')):
+                    break
+                if kn == 's_mov_b32' and not kmods and len(kops) == 2 and kops[1] in ('exec_lo', 'exec') and re.fullmatch(r's\d+', kops[0]):
+                    cand = {kops[0]}
+                    if not (cand & clobbered):
+                        save_reg = kops[0]
+                        saved = cand
+                        restore_op, restore_dst = 's_mov_b32', ('exec_lo', 'exec')
+                    break
+                if kn == 's_mov_b64' and not kmods and len(kops) == 2 and kops[1] == 'exec':
+                    cand = scalar_tokens(kops[0])
+                    if not cand:
+                        return False
+                    if not (cand & clobbered):
+                        save_reg = kops[0]
+                        saved = cand
+                        restore_op, restore_dst = 's_mov_b64', ('exec',)
+                    break
+                if effects[k][2] & EXEC_KEYS:
+                    break
+                clobbered |= effects[k][2]
+            if save_reg is None:
+                return False
         else:
             return False
         rest_name, rest_ops, rest_mods = parse(self.ins[else_idx][3])
         else_restores = (
             rest_name == restore_op and not rest_mods and len(rest_ops) == 2
-            and rest_ops[0] in restore_dst and rest_ops[1] == save_ops[0]
+            and rest_ops[0] in restore_dst and rest_ops[1] == save_reg
         )
         if not else_restores:
-            join_name, join_ops, join_mods = parse(self.ins[join_idx][3])
-            join_restores = (
-                join_name == restore_op and not join_mods and len(join_ops) == 2
-                and join_ops[0] in restore_dst and join_ops[1] == save_ops[0]
-            )
+            join_restores = False
+            for k in range(join_idx, len(self.ins)):
+                jn, jops, jmods = parse(self.ins[k][3])
+                if jn == restore_op and not jmods and len(jops) == 2 and jops[0] in restore_dst and jops[1] == save_reg:
+                    join_restores = True
+                    break
+                op = self.ins[k][2]
+                if (not op.startswith('s_') or op.startswith(EXECZ_REFUSED)
+                        or op.startswith(('s_cbranch', 's_branch', 's_setpc', 's_swappc'))
+                        or effects[k][1] or (effects[k][2] & EXEC_KEYS)):
+                    break
             if not join_restores:
                 return False
-            # Scalar-only else arm (e.g. phi moves) before restoring EXEC at join_idx.
+            # Scalar-only else arm (e.g. phi moves) before restoring EXEC at or after join_idx.
             for k in range(else_idx, join_idx):
                 op = self.ins[k][2]
                 if (op.startswith(EXECZ_REFUSED) or op.startswith(('s_cbranch', 's_branch'))
                         or effects[k][2] & EXEC_KEYS):
                     return False
-        andn2_op = 's_andn2_b32' if save_name == 's_and_saveexec_b32' else 's_andn2_b64'
-        exec_src = ('exec_lo', 'exec') if save_name == 's_and_saveexec_b32' else ('exec',)
+        andn2_op = 's_andn2_b32' if restore_op == 's_mov_b32' else 's_andn2_b64'
+        exec_src = ('exec_lo', 'exec') if restore_op == 's_mov_b32' else ('exec',)
         for k in range(guard + 1, else_idx):
             if effects[k][2] & saved:
                 kn, kops, kmods = parse(self.ins[k][3])
                 if not (kn == andn2_op and not kmods and len(kops) == 3
-                        and kops[0] == save_ops[0] and kops[1] == save_ops[0] and kops[2] in exec_src):
+                        and kops[0] == save_reg and kops[1] == save_reg and kops[2] in exec_src):
                     return False
         if not into.get(else_idx) or any(not (guard <= src < else_idx) for src in into[else_idx]):
             return False

@@ -510,7 +510,8 @@ struct DirectCompute {
     }
     std::set<std::pair<unsigned,unsigned>> read_write_raw_views;
     string resource(const Inst &i, const State &s, unsigned base, ComputeViewKind kind, unsigned bytes,
-                    unsigned *bound_register = nullptr, bool requires_identity_dst_sel = false) {
+                    unsigned *bound_register = nullptr, bool requires_identity_dst_sel = false,
+                    bool scalar_load = false) {
         const auto &symbol = s.at(base);
         const bool indexed = symbol.type == Symbol::Type::indexed_descriptor;
         if (indexed && symbol.value == compute_resource_heap)
@@ -536,6 +537,9 @@ struct DirectCompute {
         if (requires_identity_dst_sel)
             for (unsigned j = 0; j < count; ++j)
                 it[j].requires_identity_dst_sel = true;
+        if (graphics_input && scalar_load && (i.b >> 25) != 125)
+            for (unsigned j = 0; j < count; ++j)
+                it[j].dynamic_scalar_load = true;
         if (bound_register) *bound_register = it->shader_register;
         const bool raw = kind == ComputeViewKind::raw_buffer_uav || kind == ComputeViewKind::buffer_srv ||
                          kind == ComputeViewKind::raw_vector_srv || kind == ComputeViewKind::byte_window_srv ||
@@ -987,7 +991,8 @@ struct DirectCompute {
                     refuse(i.pc, "scalar load exceeds synthesized descriptor byte bound");
                 h = root_buffer_handle(low.value, span);
             } else
-                h = resource(i, s, i.src[0], ComputeViewKind::buffer_srv, so == 125 ? off + 4 * n : 4);
+                h = resource(i, s, i.src[0], ComputeViewKind::buffer_srv, so == 125 ? off + 4 * n : 4,
+                             nullptr, false, true);
             auto addr = so == 125 ? to_string(off)
                                   : ir.binary("and", ir.binary("add", operand32(i, so, limit), to_string(off)), "4294967292");
             for (unsigned j = 0; j < n; j += 4) {
@@ -1687,18 +1692,30 @@ struct DirectCompute {
             if (opcode == 0x35 || opcode == 0xb2 || opcode == 0xb3)
                 refuse(i.pc, "DS lane permutation is unsupported with a partial final wave");
         }
-        if (opcode == 0x3e && virtual_waves) {
+        if (opcode == 0x3e) {
             const unsigned offset = i.a & 65535;
             if ((i.a & 0x30000) || (i.b & 0xffffff) || offset % 4 || offset / 4 >= words)
                 refuse(i.pc, "invalid local append counter");
             const auto count_bits = [&](unsigned reg) {
                 return ir.invoke("i32", "unaryBits.i32", 31, {{"i32", read(reg)}}, "nounwind readnone");
             };
-            const auto count = ir.binary("add", count_bits(126), count_bits(127));
-            const auto leader = ir.value("and i1 " + cmp("eq", half_index, "0") + ", " + cmp("eq", lane, "0"));
+            // A guest wave64 counts both EXEC words and rendezvous both
+            // split waves before the leader appends. A native wave32 (or a
+            // narrow guest wave64) counts EXEC_LO only and meets no
+            // workgroup barrier, so a divergent per-wave branch around the
+            // append cannot deadlock waiting for a wave that skipped it.
+            string count, leader;
+            if (wave64) {
+                count = ir.binary("add", count_bits(126), count_bits(127));
+                leader = ir.value("and i1 " + cmp("eq", half_index, "0") + ", " + cmp("eq", lane, "0"));
+            } else {
+                count = count_bits(126);
+                leader = cmp("eq", lane, "0");
+            }
             auto take = ir.value("and i1 " + leader + ", " + cmp("ne", count, "0"));
             const auto tag = to_string(label_number++);
-            barrier();
+            if (wave64)
+                barrier();
             ir.body << "  br i1 " << take << ", label %append" << tag << ", label %skipAppend" << tag
                     << "\nappend" << tag << ":\n";
             auto ptr = shared_address("lds", words, to_string(offset / 4));
@@ -1706,7 +1723,13 @@ struct DirectCompute {
             ir.body << "  br label %afterAppend" << tag << "\nskipAppend" << tag << ":\n  br label %afterAppend"
                     << tag << "\nafterAppend" << tag << ":\n";
             const auto result = ir.value("phi i32 [ " + old + ", %append" + tag + " ], [ 0, %skipAppend" + tag + " ]");
-            vector_write(256 + (i.b >> 24), exchange_halves(result)[0]);
+            if (wave64)
+                vector_write(256 + (i.b >> 24), exchange_halves(result)[0]);
+            else {
+                ir.uses_wave = true;
+                auto broadcast = ir.invoke("i32", "waveReadLaneAt.i32", 117, {{"i32", result}, {"i32", "0"}}, "nounwind");
+                vector_write(256 + (i.b >> 24), broadcast);
+            }
             return;
         }
         const auto op = decode_local_data(i.a, i.b);
@@ -2182,7 +2205,18 @@ struct DirectCompute {
             if (i.neg) bits = ir.binary("xor", bits, narrow ? "2147483648" : "32768");
             if (narrow) {
                 bits = packed_half_rne(bits);
-                if (!i.subword) bits = ir.binary("or", bits, ir.binary("and", read(i.dst), "4294901760"));
+                if (!i.subword && graphics_half_writes) {
+                    // As v_fma_mixlo_f16 below: keep the high half only where it is defined. A destination
+                    // never written, or with no value on an incoming path, leaves the high half undefined,
+                    // and a later read that needs it is refused by read_storage.
+                    const auto old=graphics_registers.find(i.dst);
+                    const Word keep_mask=0xffff0000u &
+                        (old==graphics_registers.end() || old->second.empty() ? 0u : graphics_bits(old->second));
+                    if (keep_mask)
+                        bits = ir.binary("or", bits, ir.binary("and", read_storage(i.dst,keep_mask),
+                                                               to_string(keep_mask)));
+                    record_graphics_bits(bits,keep_mask|0xffffu);
+                } else if (!i.subword) bits = ir.binary("or", bits, ir.binary("and", read(i.dst), "4294901760"));
             } else {
                 auto f = ir.invoke("float", "legacyF16ToF32", 131, {{"i32",bits}}, "nounwind readnone");
                 bits = ir.value("bitcast float " + f + " to i32");
@@ -2556,9 +2590,14 @@ struct DirectCompute {
         if (n == "v_pack_b32_f16") {
             // VOP3 only: D[15:0] = S0.f16, D[31:16] = S1.f16. Every step is an
             // integer bit operation so signed zeros and NaN payloads survive.
-            // Unsupported forms: clamp, omod, a destination or third-source
-            // op_sel bit, third-source abs/neg, inline constants, literals,
-            // SDWA and DPP. They are refused rather than approximated.
+            // A constant source is a binary16 operand: an inline float
+            // (240-248) reads its binary16 encoding, an inline integer
+            // (128-208) its value truncated to 16 bits and a literal its low
+            // 16 bits, as the f16 conversions do. Unsupported forms: clamp,
+            // omod, a destination or third-source op_sel bit, third-source
+            // abs/neg, a high-half op_sel on a constant, the other special
+            // operands (209-239, 249-254), SDWA and DPP. They are refused
+            // rather than approximated.
             if (!i.wide || i.enc != Encoding::Vop3 || i.subword || i.dpp_control || permuted)
                 refuse(i.pc, "v_pack_b32_f16 requires the VOP3 encoding");
             if (i.clamp || i.scale)
@@ -2567,13 +2606,28 @@ struct DirectCompute {
                 refuse(i.pc, "unsupported v_pack_b32_f16 destination or third-source modifier");
             auto half = [&](unsigned j) {
                 const unsigned r = i.src[j];
-                if (r >= 128 && r < 256)
-                    refuse(i.pc, "unsupported v_pack_b32_f16 constant source");
                 const bool upper=(i.a >> (11 + j)) & 1;
-                auto bits = graphics_half_writes && r>=256 && r<512 ?
-                    read_storage(r,upper ? 0xffff0000u : 0xffffu) : operand32(i,r);
-                if (upper) bits = ir.binary("lshr", bits, "16");
-                bits = ir.binary("and", bits, "65535");
+                string bits;
+                if (r >= 128 && r < 256) {
+                    // The high half of a constant operand is not modelled.
+                    if (upper)
+                        refuse(i.pc, "unsupported v_pack_b32_f16 high-half op_sel on a constant source");
+                    if (r >= 240 && r <= 248)
+                        bits = to_string(inline_half_words[r - 240]);
+                    else if (r <= 192)
+                        bits = to_string(r - 128);
+                    else if (r <= 208)
+                        bits = to_string((192u - r) & 65535u);
+                    else if (r == 255)
+                        bits = to_string(i.literal & 65535u);
+                    else
+                        refuse(i.pc, "unsupported v_pack_b32_f16 constant source");
+                } else {
+                    bits = graphics_half_writes && r>=256 && r<512 ?
+                        read_storage(r,upper ? 0xffff0000u : 0xffffu) : operand32(i,r);
+                    if (upper) bits = ir.binary("lshr", bits, "16");
+                    bits = ir.binary("and", bits, "65535");
+                }
                 // Clear the sign for abs first, then toggle it for neg.
                 if (i.abs & (1u << j)) bits = ir.binary("and", bits, "32767");
                 if (i.neg & (1u << j)) bits = ir.binary("xor", bits, "32768");

@@ -21,6 +21,22 @@ pub struct MipAddresses {
     rows: Box<[u64]>,
 }
 
+/// See [`MipAddresses::terms`].
+pub struct Terms<'a> {
+    /// The mip's offset in the plane, added to every element.
+    pub base: u64,
+    /// The bits of an offset inside one tile.
+    pub low: u64,
+    /// Bytes per element.
+    pub element: u32,
+    /// The mip's width in elements.
+    pub width: u32,
+    /// The column term of the first element of each run.
+    pub columns: &'a [u64],
+    /// The row term of each row.
+    pub rows: &'a [u64],
+}
+
 impl Plane {
     /// The table for the first `width` x `rows` elements of a 2D mip, or
     /// `None` when the mip is multisampled or out of range.
@@ -89,6 +105,22 @@ impl MipAddresses {
     #[must_use]
     pub fn run(&self) -> u32 {
         self.run
+    }
+
+    /// The parts of the offset formula, for a GPU kernel that applies it:
+    /// the plane offset `base`, the in-tile mask `low`, the element size and
+    /// mip width in elements, and the column term of each run and the row
+    /// term of each row.
+    #[must_use]
+    pub fn terms(&self) -> Terms<'_> {
+        Terms {
+            base: self.base,
+            low: self.low,
+            element: self.element,
+            width: self.width,
+            columns: &self.columns,
+            rows: &self.rows,
+        }
     }
 
     #[inline(always)]

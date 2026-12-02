@@ -11,21 +11,25 @@
 // - stop() ends the thread and joins it (the destructor calls it).
 // - drain() is for module unload: it writes what is still queued on the calling thread, with its own writer (one that
 //   takes no lock a terminated thread may hold), and only once the writer thread has ended. While the thread still
-//   runs (an executable's static destructors) it waits for the thread instead. A request stays at the front of the
-//   queue while it is written, so a drain after the thread was terminated mid-write writes it again from the start.
+//   runs (an executable's static destructors) it waits for the thread instead. Queued requests live in an atomic
+//   singly-linked list of immutable nodes, so even if ExitProcess terminated the writer thread while it held lock_,
+//   drain() still walks and writes every unwritten request without acquiring lock_.
 #pragma once
 
 #include <windows.h>
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
-#include <deque>
+#include <memory>
 #include <string>
 #include <unordered_set>
 #include <utility>
 #include <vector>
 
 namespace x2w_startup {
+
+struct RequestPublisherTestAccess;
 
 class RequestPublisher {
 public:
@@ -53,7 +57,18 @@ public:
     }
     RequestPublisher(const RequestPublisher&) = delete;
     RequestPublisher& operator=(const RequestPublisher&) = delete;
-    ~RequestPublisher() { stop(); }
+    ~RequestPublisher()
+    {
+        stop();
+        Node* cur = head_.load(std::memory_order_relaxed);
+        Node* next = cur->next.load(std::memory_order_relaxed);
+        if (cur != &sentinel_) delete cur;
+        while (next) {
+            Node* after = next->next.load(std::memory_order_relaxed);
+            delete next;
+            next = after;
+        }
+    }
 
     // Copies the parts and queues them as one request. False when the request was dropped (or out of memory).
     bool enqueue(std::uint64_t key, const Part* parts, std::size_t count)
@@ -72,14 +87,18 @@ public:
             return false;
         }
         try {
-            Request request{key, bytes, {}};
-            request.parts.reserve(count);
+            auto node = std::make_unique<Node>();
+            node->key = key;
+            node->bytes = bytes;
+            node->parts.reserve(count);
             for (std::size_t i = 0; i < count; ++i) {
                 const auto* begin = static_cast<const unsigned char*>(parts[i].data);
-                request.parts.push_back({parts[i].extension, std::vector<unsigned char>(begin, begin + parts[i].bytes)});
+                node->parts.push_back({parts[i].extension, std::vector<unsigned char>(begin, begin + parts[i].bytes)});
             }
             seen_.insert(key);
-            queue_.push_back(std::move(request));
+            Node* raw = node.release();
+            tail_->next.store(raw, std::memory_order_release);
+            tail_ = raw;
         } catch (...) {
             // The key may already be recorded when queuing the copy fails: forget it, so a retry is accepted.
             seen_.erase(key);
@@ -94,7 +113,7 @@ public:
         const bool start = start_thread_ && !thread_started_;
         thread_started_ = thread_started_ || start;
         // No thread could be started: the queuing thread writes, as before the publisher.
-        while (inline_writes_ && !queue_.empty()) write_front(write_);
+        while (inline_writes_ && !queue_empty()) write_front(write_);
         ReleaseSRWLockExclusive(&lock_);
         if (start) start_thread();
         WakeConditionVariable(&work_);
@@ -102,16 +121,17 @@ public:
     }
 
     // Waits until every queued request is written or timeout_ms passes; true when the queue is empty.
+    // Acquiring lock_ is bounded by the same deadline so a live writer holding lock_ cannot block past timeout_ms.
     bool flush(DWORD timeout_ms)
     {
         const ULONGLONG deadline = GetTickCount64() + timeout_ms;
-        AcquireSRWLockExclusive(&lock_);
-        while (!queue_.empty()) {
+        if (!try_acquire_lock_until(deadline)) return false;
+        while (!queue_empty()) {
             const ULONGLONG now = GetTickCount64();
             if (now >= deadline || !thread_running()) break;
             SleepConditionVariableSRW(&idle_, &lock_, static_cast<DWORD>(deadline - now), 0);
         }
-        const bool empty = queue_.empty();
+        const bool empty = queue_empty();
         ReleaseSRWLockExclusive(&lock_);
         return empty;
     }
@@ -121,33 +141,73 @@ public:
     {
         AcquireSRWLockExclusive(&lock_);
         stopping_ = true;
-        const HANDLE thread = thread_;
+        const HANDLE thread = thread_.load(std::memory_order_acquire);
         ReleaseSRWLockExclusive(&lock_);
         WakeAllConditionVariable(&work_);
         if (thread && thread_alive(thread)) WaitForSingleObject(thread, INFINITE);
     }
 
-    // Module unload. Once the writer thread has ended (or never started), writes what is still queued on the calling
-    // thread with `write` (nullptr: the publisher's writer) until the queue is empty or timeout_ms passes. While the
-    // thread still runs, waits for it instead. Never waits for the lock. Returns the requests written here.
+    // Ordinary drain (explicit unload or tests while other threads may still be alive). While the writer thread runs,
+    // waits for it (bounded by timeout_ms). Otherwise acquires lock_ without blocking and drains queued requests on
+    // the calling thread; returns 0 if lock_ is held by another live caller. Never traverses unlocked.
     std::size_t drain(DWORD timeout_ms, Write write = nullptr)
     {
-        if (!TryAcquireSRWLockExclusive(&lock_)) return 0;
-        const HANDLE thread = thread_;
-        const bool running = thread && thread_alive(thread);
-        ReleaseSRWLockExclusive(&lock_);
-        if (running) {
+        const HANDLE thread = thread_.load(std::memory_order_acquire);
+        if (thread && thread_alive(thread)) {
             flush(timeout_ms);
             return 0;
         }
         if (!TryAcquireSRWLockExclusive(&lock_)) return 0;
         const ULONGLONG deadline = GetTickCount64() + timeout_ms;
+        const Write target = write ? write : write_;
         std::size_t done = 0;
-        while (!queue_.empty() && GetTickCount64() < deadline) {
-            write_front(write ? write : write_);
+        while (!queue_empty() && GetTickCount64() < deadline) {
+            write_front(target);
             ++done;
         }
         ReleaseSRWLockExclusive(&lock_);
+        return done;
+    }
+
+    // Process-termination drain (DLL_PROCESS_DETACH with lpReserved != nullptr, after ExitProcess has already
+    // terminated every other thread in the process so no producer or consumer can mutate or free nodes). Uses the
+    // locked path when lock_ is free; if a terminated thread left lock_ held, walks the immutable node list
+    // atomically without taking lock_, mutating stats_/seen_, or freeing nodes.
+    std::size_t drain_at_process_exit(DWORD timeout_ms, Write write = nullptr)
+    {
+        const HANDLE thread = thread_.load(std::memory_order_acquire);
+        if (thread && thread_alive(thread)) {
+            flush(timeout_ms);
+            return 0;
+        }
+        const ULONGLONG deadline = GetTickCount64() + timeout_ms;
+        const Write target = write ? write : write_;
+        std::size_t done = 0;
+        if (TryAcquireSRWLockExclusive(&lock_)) {
+            while (!queue_empty() && GetTickCount64() < deadline) {
+                write_front(target);
+                ++done;
+            }
+            ReleaseSRWLockExclusive(&lock_);
+            return done;
+        }
+        Node* cursor = head_.load(std::memory_order_acquire);
+        while (cursor && GetTickCount64() < deadline) {
+            Node* node = cursor->next.load(std::memory_order_acquire);
+            if (!node) break;
+            if (!node->written.load(std::memory_order_acquire)) {
+                bool complete = true;
+                for (const auto& part : node->parts) {
+                    if (!target(context_, node->key, part.extension.c_str(), part.data.data(), part.data.size())) {
+                        complete = false;
+                        break;
+                    }
+                }
+                if (complete) node->written.store(true, std::memory_order_release);
+                ++done;
+            }
+            cursor = node;
+        }
         return done;
     }
 
@@ -160,39 +220,67 @@ public:
     }
 
 private:
+    friend struct RequestPublisherTestAccess;
+
     struct OwnedPart {
         std::wstring extension;
         std::vector<unsigned char> data;
     };
-    struct Request {
-        std::uint64_t key;
-        std::size_t bytes;
+    struct Node {
+        std::uint64_t key = 0;
+        std::size_t bytes = 0;
         std::vector<OwnedPart> parts;
+        std::atomic<Node*> next{nullptr};
+        std::atomic<bool> written{false};
     };
 
     static bool thread_alive(HANDLE thread) { return WaitForSingleObject(thread, 0) == WAIT_TIMEOUT; }
 
-    // With lock_ held: the writer thread exists and has not ended.
-    bool thread_running() const { return thread_ && thread_alive(thread_); }
+    bool try_acquire_lock_until(ULONGLONG deadline) noexcept
+    {
+        while (!TryAcquireSRWLockExclusive(&lock_)) {
+            if (GetTickCount64() >= deadline) return false;
+            Sleep(1);
+        }
+        return true;
+    }
 
-    // Writes the front request with `write` and pops it. Called with lock_ held exclusive; releases it while writing
-    // when unlock (only the writer thread pops while it runs, so the front stays valid).
+    bool queue_empty() const noexcept
+    {
+        return head_.load(std::memory_order_acquire)->next.load(std::memory_order_acquire) == nullptr;
+    }
+
+    // With lock_ held: the writer thread exists and has not ended.
+    bool thread_running() const
+    {
+        const HANDLE thread = thread_.load(std::memory_order_acquire);
+        return thread && thread_alive(thread);
+    }
+
+    // Writes the front request with `write` and advances head_. Called with lock_ held exclusive; releases it while
+    // writing when unlock (only the writer thread advances head_ while it runs, so the front node stays valid).
     void write_front(Write write, bool unlock = false)
     {
-        Request& request = queue_.front();
+        Node* prev = head_.load(std::memory_order_relaxed);
+        Node* node = prev->next.load(std::memory_order_acquire);
         if (unlock) ReleaseSRWLockExclusive(&lock_);
-        bool complete = true;
-        for (const auto& part : request.parts)
-            if (!write(context_, request.key, part.extension.c_str(), part.data.data(), part.data.size())) {
-                complete = false;
-                break;
-            }
+        bool complete = node->written.load(std::memory_order_acquire);
+        if (!complete) {
+            complete = true;
+            for (const auto& part : node->parts)
+                if (!write(context_, node->key, part.extension.c_str(), part.data.data(), part.data.size())) {
+                    complete = false;
+                    break;
+                }
+            if (complete) node->written.store(true, std::memory_order_release);
+        }
         if (unlock) AcquireSRWLockExclusive(&lock_);
         ++(complete ? stats_.written : stats_.failed);
-        if (!complete) seen_.erase(request.key);
+        if (!complete) seen_.erase(node->key);
         --stats_.pending;
-        stats_.pending_bytes -= request.bytes;
-        queue_.pop_front();
+        stats_.pending_bytes -= node->bytes;
+        head_.store(node, std::memory_order_release);
+        if (prev != &sentinel_) delete prev;
     }
 
     static DWORD WINAPI thread_main(void* self)
@@ -208,13 +296,13 @@ private:
     {
         AcquireSRWLockExclusive(&lock_);
         for (;;) {
-            while (queue_.empty() && !stopping_) {
+            while (queue_empty() && !stopping_) {
                 WakeAllConditionVariable(&idle_);
                 SleepConditionVariableSRW(&work_, &lock_, INFINITE, 0);
             }
             if (stopping_) break;
             write_front(write_, true);
-            if (queue_.empty()) WakeAllConditionVariable(&idle_);
+            if (queue_empty()) WakeAllConditionVariable(&idle_);
         }
         WakeAllConditionVariable(&idle_);
         ReleaseSRWLockExclusive(&lock_);
@@ -230,7 +318,7 @@ private:
         // Created suspended so stop() always finds the handle of a thread that has started.
         if (HANDLE thread = CreateThread(nullptr, 0, thread_main, this, CREATE_SUSPENDED, nullptr)) {
             AcquireSRWLockExclusive(&lock_);
-            thread_ = thread;
+            thread_.store(thread, std::memory_order_release);
             ReleaseSRWLockExclusive(&lock_);
             ResumeThread(thread);
             return;
@@ -242,7 +330,7 @@ private:
         thread_started_ = false;
         start_thread_ = false;
         inline_writes_ = true;
-        while (!queue_.empty()) write_front(write_);
+        while (!queue_empty()) write_front(write_);
         ReleaseSRWLockExclusive(&lock_);
     }
 
@@ -253,11 +341,13 @@ private:
     bool thread_started_ = false;
     bool inline_writes_ = false;
     bool stopping_ = false;
-    HANDLE thread_ = nullptr;
+    std::atomic<HANDLE> thread_{nullptr};
     HMODULE module_ = nullptr;
     mutable SRWLOCK lock_ = SRWLOCK_INIT;
     CONDITION_VARIABLE work_ = CONDITION_VARIABLE_INIT, idle_ = CONDITION_VARIABLE_INIT;
-    std::deque<Request> queue_;
+    Node sentinel_;
+    std::atomic<Node*> head_{&sentinel_};
+    Node* tail_ = &sentinel_;
     std::unordered_set<std::uint64_t> seen_;
     Stats stats_;
 };

@@ -93,6 +93,8 @@ struct ComputeViewBinding {
     enum class ScalarTable { unknown, reflected_cbv, declared_cbv, srv };
     ScalarTable scalar_table = ScalarTable::unknown;
     bool requires_identity_dst_sel = false;
+    // A graphics scalar buffer load with an SGPR offset has no fixed byte bound.
+    bool dynamic_scalar_load = false;
 };
 inline bool runtime_root_buffer_uav(const ComputeViewBinding &binding) {
     return binding.kind == ComputeViewKind::root_buffer_uav && binding.byte_offset == 0 &&
@@ -222,6 +224,7 @@ struct DirectGraphicsPair {
     std::vector<NativeVertexElement> input_layout;
     // GuestShaderStage::target_components of the pixel stage: the target types an RTV variant asked for.
     std::array<unsigned char, 8> target_components{};
+    std::uint32_t physical_table_srvs = 0;
     GraphicsConstantLayout constant_layout() const {
         GraphicsConstantLayout layout;
         for (auto *stage : {&vertex, &pixel})

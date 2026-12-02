@@ -507,8 +507,14 @@ const char* load_compute_translation(ComputeTranslation& tr, ID3D12Device* devic
                   : line.rfind("udsrc", 0) == 0 ? "an entry value that is not a root constant or a buffer descriptor word"
                   : line.rfind("smp", 0) == 0 ? "a sampler that is not a plain static one" : "an unknown manifest line";
     }
-    if (tr.uds.size() != declared_uds || tr.uds.size() > 32 || tr.srvs.size() > 32 || tr.uavs.size() > 8)
+    if (tr.uds.size() != declared_uds || tr.uds.size() > 32 || tr.srvs.size() > 32 || tr.uavs.size() > 16)
         return "entry value, input or output count";
+    UINT atomic_uavs = 0;
+    for (const auto& u : tr.uavs) atomic_uavs += u.atomic ? 1u : 0u;
+    if (x2w_startup::compute_root_dwords(static_cast<UINT>(tr.uds.size()),
+            static_cast<UINT>(tr.srvs.size() + tr.uavs.size() + tr.heap_srvs),
+            atomic_uavs, tr.samplers.heap) > x2w_startup::max_translated_root_dwords)
+        return "root signature exceeds 64 DWORDs";
     for (const ComputeTranslation::Slot& ud : tr.uds) {
         const auto& slots = ud.source >= ComputeTranslation::output_word3 ? tr.uavs : tr.srvs;
         if (ud.source != ComputeTranslation::root_constant &&
@@ -710,8 +716,14 @@ bool translate_compute_natively(ComputeTranslation& tr, ID3D12Device* device)
             tr.samplers.comparison.push_back(sampler.comparison);
             tr.samplers.lod_limits.push_back(sampler.explicit_lod && !sampler.comparison);
         }
-        if (tr.uds.size() > 32 || tr.srvs.size() > 32 || tr.uavs.size() > 8)
+        if (tr.uds.size() > 32 || tr.srvs.size() > 32 || tr.uavs.size() > 16)
             throw std::runtime_error("more entry values, inputs or outputs than the dispatch path binds");
+        UINT atomic_uavs = 0;
+        for (const auto& u : tr.uavs) atomic_uavs += u.atomic ? 1u : 0u;
+        if (x2w_startup::compute_root_dwords(static_cast<UINT>(tr.uds.size()),
+                static_cast<UINT>(tr.srvs.size() + tr.uavs.size() + tr.heap_srvs),
+                atomic_uavs, tr.samplers.heap) > x2w_startup::max_translated_root_dwords)
+            throw std::runtime_error("root signature exceeds 64 DWORDs");
         // Direct modules use shader model 6.6 with WaveSize(32).
         if (adapter_32_lane_waves(device) != 1)
             throw std::runtime_error("the adapter has no 32-lane waves");
@@ -951,8 +963,29 @@ IndirectBufferView compute_root_srv_buffer(Wrapper* self, const Pass& pass, int 
     if (placed.reject || placed.owner != first.owner)
         return refuse("a compute root SRV crosses the end of a placed buffer");
     auto* native = static_cast<ID3D12Resource*>(placed.owner->own().real);
-    if (!placed.alias && (!native || !list_copied_gpu_range(self, native, offset, bytes)))
-        return refuse("a compute root SRV is in a placed buffer that does not alias title memory");
+    if (!placed.alias && (!native || !list_copied_gpu_range(self, native, offset, bytes))) {
+        if (native && x2w_coherent_placed::is_gpu_written(native))
+            return refuse("a compute root SRV is in a placed buffer with mixed GPU and CPU writes");
+        if (native && base && readable_window(address, static_cast<std::size_t>(bytes)) >= bytes) {
+            D3D12_HEAP_PROPERTIES props{};
+            D3D12_HEAP_FLAGS hflags{};
+            const u64 width = native->GetDesc().Width;
+            auto* cmd_list = static_cast<ID3D12GraphicsCommandList*>(self->own().real);
+            if (cmd_list && offset <= width && bytes <= width - offset &&
+                SUCCEEDED(native->GetHeapProperties(&props, &hflags)) && props.Type == D3D12_HEAP_TYPE_DEFAULT) {
+                std::vector<x2w_startup::ComPtr<ID3D12Resource>> local_keepalive;
+                if (x2w_coherent_placed::refresh_range(device_of(device), cmd_list, native, base, width,
+                                                       offset, bytes, nullptr, local_keepalive)) {
+                } else {
+                    return refuse("a compute root SRV is in a placed buffer that does not alias title memory");
+                }
+            } else {
+                return refuse("a compute root SRV is in a placed buffer that does not alias title memory");
+            }
+        } else {
+            return refuse("a compute root SRV is in a placed buffer that does not alias title memory");
+        }
+    }
     x2w_startup::ComPtr<ID3D12Device> native_device;
     if (!native || FAILED(native->GetDevice(IID_PPV_ARGS(native_device.GetAddressOf()))) ||
         native_device.Get() != device_of(device))

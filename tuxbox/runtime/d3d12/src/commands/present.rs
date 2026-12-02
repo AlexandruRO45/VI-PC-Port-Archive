@@ -278,7 +278,7 @@ fn present_layers(
                 || page_mapping::guest_gate_open(queue),
                 || previous.retired(queue),
                 &mut tally,
-                |_| execute(),
+                |_, _| execute(),
             )
         };
         tally.finish();

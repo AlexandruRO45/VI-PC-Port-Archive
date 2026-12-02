@@ -27,7 +27,7 @@ pub(in super::super) unsafe extern "system" fn cbv(
         value.SizeInBytes = desktop_cbv_bytes(guest_bytes);
         let address = value.BufferLocation;
         if address != 0 && value.SizeInBytes != 0 {
-            match buffer_at(device, address, u64::from(value.SizeInBytes), 1, false, D3D12_RESOURCE_FLAG_NONE) {
+            match buffer_at(device, address, u64::from(value.SizeInBytes), 1, false, D3D12_RESOURCE_FLAG_NONE, false) {
                 Ok(found) => {
                     if let Some(buffer) = &found {
                         // SAFETY: the buffer is live; the call only reads its address.

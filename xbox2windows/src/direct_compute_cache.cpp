@@ -105,8 +105,8 @@ constexpr auto cache_fields(T &value) {
                         inputs, outputs, constants, stride_sources, hlsl, dxil_ir, bindings, samplers, sampler_heap,
                         instruction_count, group, vertex_fetch, pixel_writes);
     } else if constexpr (std::is_same_v<Type, ComputeViewBinding>) {
-        auto &[kind, root, offset, reg, bytes, count, position, dimension, table, identity] = value;
-        return std::tie(kind, root, offset, reg, bytes, count, position, dimension, table, identity);
+        auto &[kind, root, offset, reg, bytes, count, position, dimension, table, identity, dynamic_scalar] = value;
+        return std::tie(kind, root, offset, reg, bytes, count, position, dimension, table, identity, dynamic_scalar);
     } else if constexpr (std::is_same_v<Type, ComputeConstants>) {
         auto &[root, sgpr, count] = value;
         return std::tie(root, sgpr, count);
@@ -892,9 +892,10 @@ DirectGraphicsPair prepare_direct_graphics(std::string_view a, std::string_view 
     if (cache_hit) {
         try {
             Reader in{payload};
+            const auto physical_table_srvs = in.word();
             auto vertex = decode(in.take(in.word()));
             auto elements = vertex_layout(effective_layout(vertex), vertex);
-            return verified({std::move(vertex), decode(in.remaining), std::move(elements), targets});
+            return verified({std::move(vertex), decode(in.remaining), std::move(elements), targets, physical_table_srvs});
         } catch (const UnsupportedComputeShader &) {
             throw;
         } catch (const std::runtime_error &) {
@@ -1064,6 +1065,7 @@ DirectGraphicsPair prepare_direct_graphics(std::string_view a, std::string_view 
     }
     pair.input_layout = vertex_layout(effective_layout(pair.vertex), pair.vertex);
     if (!root.empty()) {
+        const bool raw_fixed = fixed_entry && !reflected && a.substr(0, 4) != "DXBC" && b.substr(0, 4) != "DXBC";
         for (auto *stage : {&pair.vertex, &pair.pixel}) {
             const bool vertex = stage == &pair.vertex;
             const auto visibility = vertex ? D3D12_SHADER_VISIBILITY_VERTEX : D3D12_SHADER_VISIBILITY_PIXEL;
@@ -1095,8 +1097,10 @@ DirectGraphicsPair prepare_direct_graphics(std::string_view a, std::string_view 
                 const auto slot = binding.byte_offset / 32;
                 const auto kind =
                     compute_uav(binding.kind) ? D3D12_DESCRIPTOR_RANGE_TYPE_UAV : D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-                uint64_t next = 0;
+                uint64_t next = 0, extent = 0;
                 bool found = false;
+                bool resource_table = false;
+                bool in_cbv = false;
                 for (unsigned i = 0; i < p.DescriptorTable.NumDescriptorRanges; ++i) {
                     const auto &range = p.DescriptorTable.pDescriptorRanges[i];
                     const uint64_t first =
@@ -1104,6 +1108,9 @@ DirectGraphicsPair prepare_direct_graphics(std::string_view a, std::string_view 
                             ? next
                             : range.OffsetInDescriptorsFromTableStart;
                     next = first + range.NumDescriptors;
+                    extent = (std::max)(extent, next);
+                    resource_table |= range.RangeType != D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER;
+                    in_cbv |= first <= slot && slot < next && range.RangeType == D3D12_DESCRIPTOR_RANGE_TYPE_CBV;
                     // Scalar buffer loads also consume CBV table records. The
                     // resolver supplies a raw SRV over the recorded CBV window.
                     if (first <= slot && slot < next && (kind == range.RangeType ||
@@ -1128,6 +1135,22 @@ DirectGraphicsPair prepare_direct_graphics(std::string_view a, std::string_view 
                     found |= used;
                 }
                 apply_scalar_table_layout(binding, p.DescriptorTable);
+                // A raw fixed stage has the guest table address and uses physical
+                // byte offsets. The runtime must prove an outlying read against
+                // the bound heap record before using it. The declared range type
+                // does not reach the shader, so a texture read from a CBV range
+                // slot gets the same proof: the record must be a typed SRV.
+                if (!found && raw_fixed && resource_table && extent && (slot >= extent || in_cbv) &&
+                    binding.shader_register < 32 && binding.array_count == 1) {
+                    const bool fixed_buffer = binding.kind == ComputeViewKind::buffer_srv && !binding.dynamic_scalar_load &&
+                        binding.required_bytes && binding.required_bytes <= (16u << 20);
+                    const bool texture = binding.kind == ComputeViewKind::texture_srv &&
+                        (binding.image_dimension <= 2 || binding.image_dimension == 5);
+                    if (fixed_buffer || texture) {
+                        pair.physical_table_srvs |= std::uint32_t{1} << binding.shader_register;
+                        found = true;
+                    }
+                }
                 if (!found)
                     throw UnsupportedComputeShader(std::string("graphics descriptor range does not cover resource: ") +
                         (vertex ? "VS" : "PS") + " root " + std::to_string(binding.root_parameter) +
@@ -1138,6 +1161,7 @@ DirectGraphicsPair prepare_direct_graphics(std::string_view a, std::string_view 
     if (write_cache && !cache.empty()) {
         auto vertex = encode(pair.vertex);
         payload.clear();
+        word(payload, pair.physical_table_srvs);
         word(payload, static_cast<uint32_t>(vertex.size()));
         payload += vertex;
         payload += encode(pair.pixel);
@@ -1219,7 +1243,7 @@ std::optional<std::string> format_compute_runtime_manifest(const NativeComputeSh
         return a.shader_register < b.shader_register;
     });
 
-    unsigned srv_count = 0, uav_count = 0;
+    unsigned srv_count = 0, uav_count = 0, atomic_uav_count = 0;
     std::ostringstream srv_lines, uav_lines, sampler_lines;
     for (const auto &b : sorted) {
         if (b.root_parameter == compute_resource_heap)
@@ -1317,6 +1341,7 @@ std::optional<std::string> format_compute_runtime_manifest(const NativeComputeSh
                 // One indexed atomic UAV: the runtime binds it from a slot-19 token view and fills the
                 // {stride, count} root constants the translated program reads at b(register + 1). Any other
                 // shape stays refused by name below.
+                ++atomic_uav_count;
                 uav_lines << "uav " << b.shader_register << " atomic table " << b.root_parameter << ' '
                           << b.byte_offset << '\n';
             } else if ((b.kind == ComputeViewKind::texture_uav || b.kind == ComputeViewKind::half4_texture_uav) &&
@@ -1338,8 +1363,15 @@ std::optional<std::string> format_compute_runtime_manifest(const NativeComputeSh
     }
     if (srv_count > 32)
         return refuse("more than 32 SRVs");
-    if (uav_count > 8)
-        return refuse("more than 8 UAVs");
+    if (uav_count > 16)
+        return refuse("more than 16 UAVs");
+    // D3D12 caps a root signature at 64 DWORDs: parameter 0 takes max(1, ud_count), the view
+    // descriptor table takes 1 when any SRV or UAV is bound, and each indexed atomic UAV adds a
+    // 2-DWORD 32-bit-constants parameter.
+    const unsigned root_dwords =
+        (ud_count ? ud_count : 1u) + ((srv_count || uav_count) ? 1u : 0u) + 2u * atomic_uav_count;
+    if (root_dwords > 64)
+        return refuse("root signature exceeds 64 DWORDs");
 
     for (size_t i = 0; i < program.samplers.size(); ++i) {
         const auto &s = program.samplers[i];
@@ -1440,6 +1472,8 @@ std::optional<std::string> format_graphics_runtime_manifest(const DirectGraphics
         } else {
             return std::nullopt;
         }
+        if (pair.physical_table_srvs & (std::uint32_t{1} << i))
+            srv_lines << "tablecheck " << i << ' ' << (b.kind == ComputeViewKind::buffer_srv ? b.required_bytes : 0) << '\n';
     }
     for (unsigned j = 0; j < uav_count; ++j) {
         const auto &b = bindings.views[bindings.srv_count + j];
@@ -1477,7 +1511,8 @@ std::optional<std::string> format_graphics_runtime_manifest(const DirectGraphics
             params = (std::max)(params, out.index / 4 + 1);
 
     std::ostringstream out;
-    out << "x2w-manifest " << (fixed_stream ? 3 : uav_count ? 2 : 1) << "\nud " << (total_constants ? total_constants : 1u) << '\n';
+    const unsigned version = pair.physical_table_srvs ? 4 : fixed_stream ? 3 : uav_count ? 2 : 1;
+    out << "x2w-manifest " << version << "\nud " << (total_constants ? total_constants : 1u) << '\n';
     for (const auto &e : pair.input_layout)
         out << "fixedvb " << e.offset << ' ' << e.format << '\n';
     if (!total_constants) {

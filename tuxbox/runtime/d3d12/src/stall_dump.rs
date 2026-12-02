@@ -8,8 +8,9 @@
 //!   is keyed by its innermost frames, the title's innermost frame and up to
 //!   ten TuxBox frames as module offsets; name those with a link map of the
 //!   same DLL.
-//! - `TUXBOX_STALL_DUMP=1`: when no frame is presented for 4 s, log every
-//!   thread's stack (at most six times).
+//! - `TUXBOX_STALL_DUMP=1`: when no frame is presented for 4 s, or for
+//!   `TUXBOX_STALL_DUMP_MS`, log every thread's stack and what each queue
+//!   still has to run (at most 20 times).
 #![allow(clippy::undocumented_unsafe_blocks, clippy::cast_possible_truncation, missing_docs)]
 
 use std::sync::atomic::Ordering;
@@ -42,20 +43,27 @@ pub(crate) fn start() {
     static STARTED: std::sync::Once = std::sync::Once::new();
     STARTED.call_once(|| {
         let _ = std::thread::Builder::new().name("tuxbox-stall-dump".into()).spawn(|| {
+            let threshold = Duration::from_millis(
+                std::env::var("TUXBOX_STALL_DUMP_MS").ok().and_then(|ms| ms.trim().parse().ok()).unwrap_or(4000),
+            );
             let mut last = 0;
             let mut since = Instant::now();
             let mut dumps = 0;
             loop {
-                std::thread::sleep(Duration::from_secs(1));
+                std::thread::sleep(Duration::from_millis(100));
                 let frame = crate::device::placement::FRAME.load(Ordering::Relaxed);
                 if frame != last {
                     last = frame;
                     since = Instant::now();
                     continue;
                 }
-                if frame > 100 && since.elapsed() >= Duration::from_secs(4) && dumps < 6 {
-                    crate::diagnostics::log(&format!("stall dump: no present for 4 s after frame {frame}"));
+                if frame > 100 && since.elapsed() >= threshold && dumps < 20 {
+                    crate::diagnostics::log(&format!(
+                        "stall dump: no present for {} ms after frame {frame}",
+                        since.elapsed().as_millis()
+                    ));
                     dump();
+                    crate::commands::queue_trace_report();
                     dumps += 1;
                     since = Instant::now();
                 }
@@ -245,8 +253,14 @@ fn sample_loop() {
                 continue;
             }
             let names: Vec<String> = frames[..count].iter().map(|&pc| name(pc)).collect();
-            let title = names.iter().find(|n| n.starts_with("game_scarlett"));
-            let Some(title) = title else { continue };
+            // Also TuxBox's workers and the driver's queue threads, which hold
+            // no title frame but are what a stalled frame often waits on.
+            let worker = names.iter().any(|n| n.starts_with("d3d12_xs.dll+") || n.starts_with("d3d12core.dll+"));
+            let title = match names.iter().find(|n| n.starts_with("game_scarlett")) {
+                Some(title) => title.as_str(),
+                None if worker => "-",
+                None => continue,
+            };
             // Every TuxBox frame, innermost first, by module offset only.
             let ours: Vec<&str> = names.iter().filter_map(|n| n.strip_prefix("d3d12_xs.dll+")).take(10).collect();
             let ours = if ours.is_empty() { "-".to_owned() } else { ours.join(",") };

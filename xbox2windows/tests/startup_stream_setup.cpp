@@ -163,7 +163,12 @@ int prepare_stream_pipeline(const char* vs_path, const char* ps_path, const char
     const bool raw_pixel = std::strncmp(pixel_uav_mode, "raw-", 4) == 0;
     if (raw_pixel)
         std::printf("raw descriptor stride: %llu\n", static_cast<unsigned long long>(invoke(device, 15, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV)));
-    const D3D12_DESCRIPTOR_RANGE srv{raw_pixel ? D3D12_DESCRIPTOR_RANGE_TYPE_UAV : D3D12_DESCRIPTOR_RANGE_TYPE_SRV,
+    // X2W_TEST_SLOT57_POSITION_TEXTURE=cbv-range* declares the one table slot as a CBV (startup_address_srv.cpp).
+    char position_mode[32]{};
+    GetEnvironmentVariableA("X2W_TEST_SLOT57_POSITION_TEXTURE", position_mode, sizeof(position_mode));
+    const bool cbv_range = std::strncmp(position_mode, "cbv-range", 9) == 0;
+    const D3D12_DESCRIPTOR_RANGE srv{raw_pixel ? D3D12_DESCRIPTOR_RANGE_TYPE_UAV
+                                     : cbv_range ? D3D12_DESCRIPTOR_RANGE_TYPE_CBV : D3D12_DESCRIPTOR_RANGE_TYPE_SRV,
         raw_pixel ? 4u : (joined_table || vertex_srv_pair ? 2u : 1u), 0, 0, 0};
     D3D12_ROOT_PARAMETER textured_parameters[2]{};
     if (textured) {

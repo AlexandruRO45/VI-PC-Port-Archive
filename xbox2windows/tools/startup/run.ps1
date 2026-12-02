@@ -45,8 +45,15 @@ if ($InterfaceCorpus -and -not $Render) { throw "-InterfaceCorpus requires -Rend
 $repo = Resolve-Path (Join-Path $PSScriptRoot "..\..")
 $runDir = Split-Path -Parent (Resolve-Path $Exe)
 $buildRoot = if ([System.IO.Path]::IsPathRooted($BuildDir)) { $BuildDir } else { Join-Path $repo $BuildDir }
-foreach ($dll in "xmem", "d3d12_xs", "AcpHal", "XCRDAPI", "chad", "xapu", "xg_xs", "GameInput") {
+foreach ($dll in "xmem", "d3d12_xs", "AcpHal", "XCRDAPI", "chad", "xapu", "xg_xs", "GameInput", "amd_fidelityfx_upscaler_xbox") {
     Copy-Item -LiteralPath (Join-Path $buildRoot "$dll.dll") -Destination $runDir -Force
+}
+foreach ($ffxDx12 in $env:X2W_FFX_UPSCALER_DLL,
+                     (Join-Path $buildRoot "amd_fidelityfx_upscaler_dx12.dll")) {
+    if ($ffxDx12 -and (Test-Path -LiteralPath $ffxDx12 -PathType Leaf)) {
+        Copy-Item -LiteralPath $ffxDx12 -Destination $runDir -Force
+        break
+    }
 }
 $env:X2W_AUDIO_PERMISSIVE = "1"; $env:X2W_D3D12_DEVICE_NOOP = "1"; $env:X2W_D3D12_LIST_NOOP = "1"
 if (-not (Test-Path Env:X2W_XAPU_TYPED_COMPLETIONS)) { $env:X2W_XAPU_TYPED_COMPLETIONS = "1" }

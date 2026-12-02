@@ -23,11 +23,10 @@ pub(super) fn check_staging(
     label_wait: bool,
     host_check: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
-    // A wait inside the guest list comes after the gather. It can let
-    // another queue change the mapping before later commands use it.
-    if queue_copy && label_wait {
-        return Err(windows::core::Error::from_hresult(E_NOTIMPL));
-    }
+    // A wait inside the guest list comes after the gather. It can let another
+    // queue change the mapping before later commands use it, so the batch
+    // gathers again after each wait (`queue_use::Batch::execute`).
+    let _ = (queue_copy, label_wait);
     if host_read { host_check() } else { Ok(()) }
 }
 

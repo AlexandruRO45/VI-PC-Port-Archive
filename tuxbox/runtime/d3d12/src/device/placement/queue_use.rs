@@ -46,6 +46,8 @@ struct Job {
     writes: bool,
     // Keep the recording, scratch, mapped buffers and tile heaps alive until completion.
     _copies: Arc<Vec<QueuedCopies>>,
+    /// Gathers recorded again after a label wait (`Batch::execute`).
+    _regathers: Arc<std::sync::Mutex<Vec<QueuedCopies>>>,
 }
 
 pub(super) struct Worker(mpsc::Sender<Job>);
@@ -144,55 +146,113 @@ impl Batch {
         access: &QueueAccess,
         memory: &super::PlacementMemory,
         phases: &[Batch],
-        execute: impl FnOnce(&[super::Handoff]) -> Result<()>,
+        may_skip: bool,
+        execute: impl FnOnce(&[super::Handoff], super::AroundWait<'_>) -> Result<()>,
     ) -> Result<()> {
         if self.reads.is_empty() {
-            return execute(&[]);
+            return execute(&[], &mut |_| Ok(()));
         }
         // SAFETY: queue and device are live; both calls take values or read a description.
         let (kind, fence): (_, ID3D12Fence) =
             unsafe { (queue.GetDesc().Type, device.CreateFence(0, D3D12_FENCE_FLAG_NONE)?) };
         // Record all transfers before issuing the first guest list. A later
         // recording failure must not submit a prefix of the guest's batch.
-        let record = |part: &Batch| QueuedCopies::record(device, kind, &part.reads, &part.writes);
+        let record = |part: &Batch, may_skip| QueuedCopies::record(device, kind, &part.reads, &part.writes, may_skip);
         let ordered = !phases.is_empty();
         let copies = Arc::new(if ordered {
-            phases.iter().map(record).collect::<Result<Vec<_>>>()?
+            phases.iter().map(|part| record(part, may_skip)).collect::<Result<Vec<_>>>()?
         } else {
-            vec![record(self)?]
+            vec![record(self, may_skip)?]
         });
         let handoffs = if ordered { super::handoffs::lists(&copies) } else { Vec::new() };
         let worker = Worker::for_queue(access, &memory.queue_images, &memory.failed)?;
-        let keys = self.reads.iter().map(|texture| texture.native.as_raw().addr()).collect();
-        let job = Job { fence: fence.clone(), images: keys, writes: !self.writes.is_empty(), _copies: copies.clone() };
-        // SAFETY: the queue signals arrival behind prior GPU work, then waits for exclusive image access.
-        unsafe {
-            queue.Signal(&fence, 1)?;
-            queue.Wait(&fence, 2)?;
-        }
-        if worker.0.send(job).is_err() {
-            // SAFETY: no native list was issued; release the gate already added to the queue.
-            unsafe { fence.Signal(2)? };
-            return Err(E_FAIL.into());
-        }
+        let keys: Vec<usize> = self.reads.iter().map(|texture| texture.native.as_raw().addr()).collect();
+        let regathers = Arc::new(std::sync::Mutex::new(Vec::new()));
+        // Take the images for the commands up to the next label wait or the
+        // end: the queue signals 1 on arrival and waits for 2, which the
+        // worker gives once no other queue holds them; the segment ends at 3,
+        // and the worker gives 4 once it has let them go.
+        let open = |fence: &ID3D12Fence| -> Result<()> {
+            let job = Job {
+                fence: fence.clone(),
+                images: keys.clone(),
+                writes: !self.writes.is_empty(),
+                _copies: copies.clone(),
+                _regathers: regathers.clone(),
+            };
+            // SAFETY: the queue signals arrival behind prior GPU work, then waits for exclusive image access.
+            unsafe {
+                queue.Signal(fence, 1)?;
+                queue.Wait(fence, 2)?;
+            }
+            if worker.0.send(job).is_err() {
+                // SAFETY: no native list was issued; release the gate already added to the queue.
+                unsafe { fence.Signal(2)? };
+                return Err(E_FAIL.into());
+            }
+            Ok(())
+        };
+        let close = |fence: &ID3D12Fence| -> Result<()> {
+            // SAFETY: fence 3 releases native resources even if a guest list failed to submit.
+            unsafe {
+                queue.Signal(fence, 3).or_else(|_| queue.Signal(fence, 3))?;
+                queue.Wait(fence, 4)
+            }
+        };
+        open(&fence)?;
         if !ordered {
             for list in &copies[0].before {
                 // SAFETY: each closed list matches this queue; the worker retains its backing through fence 3.
                 unsafe { queue.ExecuteCommandLists(&[Some(list.clone())]) };
             }
         }
-        let result = execute(&handoffs);
+        // A label wait inside the batch lets another queue remap or refill the
+        // pages after the gather. Return what the commands before the wait
+        // wrote, and gather again once the queue has waited, so the commands
+        // after it read what the pages hold then. Ordered phases carry their
+        // own handoffs and have no waits (`submit`).
+        //
+        // The images are also let go across the wait. The work that releases
+        // it may be another queue's, using the same images: held through the
+        // wait, each queue waited for the other and the GPU stopped.
+        let mut current = fence;
+        let mut around = |point: super::WaitPoint| -> Result<()> {
+            if ordered {
+                return Ok(());
+            }
+            match point {
+                super::WaitPoint::Before => {
+                    for list in &copies[0].after {
+                        // SAFETY: the scatter list matches this queue; the worker retains its recording.
+                        unsafe { queue.ExecuteCommandLists(&[Some(list.clone())]) };
+                    }
+                    close(&current)?;
+                }
+                super::WaitPoint::After => {
+                    // SAFETY: `device` is live, and the call takes values only.
+                    let next: ID3D12Fence = unsafe { device.CreateFence(0, D3D12_FENCE_FLAG_NONE)? };
+                    open(&next)?;
+                    current = next;
+                    // The wait let the title write the pages after this was
+                    // submitted, so this gather cannot be skipped.
+                    let again = record(self, false)?;
+                    for list in &again.before {
+                        // SAFETY: a fresh gather for this queue, retained with the segment's job.
+                        unsafe { queue.ExecuteCommandLists(&[Some(list.clone())]) };
+                    }
+                    regathers.lock().unwrap_or_else(|e| e.into_inner()).push(again);
+                }
+            }
+            Ok(())
+        };
+        let result = execute(&handoffs, &mut around);
         if !ordered && result.is_ok() {
             for list in &copies[0].after {
                 // SAFETY: scatter follows the guest lists and the worker retains the recording.
                 unsafe { queue.ExecuteCommandLists(&[Some(list.clone())]) };
             }
         }
-        // SAFETY: fence 3 releases native resources even if a guest list failed to submit.
-        unsafe {
-            queue.Signal(&fence, 3).or_else(|_| queue.Signal(&fence, 3))?;
-            queue.Wait(&fence, 4)?;
-        }
+        close(&current)?;
         result
     }
 }

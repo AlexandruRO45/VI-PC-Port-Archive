@@ -58,8 +58,14 @@ fn recently_read(texture: &Texture) -> bool {
 }
 
 /// Whether a view in a narrowed reach joins the batch: its texture was read lately.
+///
+/// A texture behind GPU page mappings is no exception. Most of a title's
+/// textures sit in graphics reservations, so keeping them all gave every
+/// image in the heap memory at once (ProjectScarlett's prologue: 14,000).
+/// A batch that gathers one copies it from its pages, so an unread one is
+/// only as stale as any other until a read brings it in.
 pub(super) fn keep(texture: &Texture) -> bool {
-    let kept = texture.has_page_table() || recently_read(texture);
+    let kept = recently_read(texture);
     counted(kept, texture.size);
     kept
 }

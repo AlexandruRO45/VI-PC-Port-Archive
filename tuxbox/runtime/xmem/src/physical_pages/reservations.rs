@@ -72,12 +72,20 @@ pub extern "system" fn query(address: u64, bytes: u64) -> u64 {
     }
     // XMem retains the original extent while its placeholder is split into
     // live mappings. The title must unmap these before calling VirtualFree.
+    // Ask about the last page. A query reports the region from the page it
+    // names onward, and Wine finds its end by scanning each page's flags:
+    // from the base of a reservation many gigabytes long that took long
+    // enough, repeated for every tile of a page buffer, to stall a frame for
+    // seconds. One reservation from `base` to `end` is still all there when
+    // its last page is reserved, belongs to an allocation at `base`, and the
+    // region it is in ends at `end`.
+    let last = record.end - PAGE;
     if pool.apertures.contains_key(&base)
-        || shared_pages::region(base).is_ok_and(|info| {
+        || shared_pages::region(last).is_ok_and(|info| {
             info.State == MEM_RESERVE
                 && info.AllocationProtect == PAGE_NOACCESS
                 && info.AllocationBase.addr() == base
-                && info.RegionSize == record.end - base
+                && info.BaseAddress.addr().checked_add(info.RegionSize) == Some(record.end)
         })
     {
         return record.gpu_id;

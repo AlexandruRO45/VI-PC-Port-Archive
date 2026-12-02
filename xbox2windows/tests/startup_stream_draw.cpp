@@ -402,6 +402,7 @@ int check_stream_draw(IDXGIAdapter* adapter, void* guest, void* pso, const char*
     // The translated MRT formats draw one pixel; the other formats keep the 8x4 target.
     const bool single = typed;
     const bool legacy = !single;
+    const bool position_texture = GetEnvironmentVariableW(L"X2W_TEST_SLOT57_POSITION_TEXTURE", nullptr, 0) != 0;
     const UINT width = bc_chain ? 384 : bc7 ? (bc7->small4k ? 48 : bc7->width) : bc ? 4 * 128 : single ? 1 : GetEnvironmentVariableW(L"X2W_TEST_ADDRESS_BUFFER_SRV", nullptr, 0) ? 15 : 8;
     const UINT height = bc_chain ? 32 : bc7 ? bc7->height : bc ? 128 : single ? 1 : 4;
     ComPtr<ID3D12Device> desktop;
@@ -417,7 +418,7 @@ int check_stream_draw(IDXGIAdapter* adapter, void* guest, void* pso, const char*
     StreamTarget frame;
     if (two_targets) frame.count = 2;  // a second RGBA8 target of the same size, written after the first
     if (const int rc = open_stream_target(desktop.Get(), guest, pso, width, height, format,
-                                          legacy && !bc7 && !bc_chain ? width / 2 : width, frame)) return rc;
+                                          legacy && !bc7 && !bc_chain && !position_texture ? width / 2 : width, frame)) return rc;
     auto* list = frame.list;
     auto* queue = frame.queue;
     auto* fence = frame.fence;
@@ -537,6 +538,10 @@ int check_stream_draw(IDXGIAdapter* adapter, void* guest, void* pso, const char*
     } else if (GetEnvironmentVariableW(L"X2W_TEST_D16_SRV", nullptr, 0)) {
         extern int draw_d16_srvs(ID3D12Device*, void*, void*);
         if (const int result = draw_d16_srvs(desktop.Get(), guest, list)) return result;
+    } else if (position_texture) {
+        extern int draw_slot57_position_texture(ID3D12Device*, void*, void*, void*, UINT, UINT);
+        if (const int result = draw_slot57_position_texture(desktop.Get(), guest, list, stream_root_signature(), width, height))
+            return result;
     } else if (GetEnvironmentVariableW(L"X2W_TEST_PIXEL_UAV", nullptr, 0)) {
         extern int draw_pixel_uavs(ID3D12Device*, void*, void*);
         if (const int result = draw_pixel_uavs(desktop.Get(), guest, list)) return result;

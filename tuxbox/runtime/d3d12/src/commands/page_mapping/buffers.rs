@@ -26,7 +26,11 @@ pub(crate) struct TextureBacking {
     pub(crate) buffer: Option<Arc<BufferMapping>>,
 }
 
-/// A native placement whose host layout does not support guest page remapping.
+/// A native image placed in a GPU reservation. Its texels live in device memory
+/// in the host's layout, as for any driver-tiled image (`heap::placed_image`):
+/// the title reaches them through GPU work and views, not through the pages
+/// under it. Placing it over mapped pages, and remapping pages under it, leave
+/// the image as it is.
 pub(crate) struct FixedPlacement {
     range: Range<u64>,
     reservation: u64,
@@ -229,7 +233,13 @@ impl State {
             if self.fixed.iter().filter_map(Weak::upgrade).any(|fixed| {
                 fixed.reservation == id && fixed.range.start < mapping.end && mapping.destination < fixed.range.end
             }) {
-                return Err(E_NOTIMPL.into());
+                static REMAPPED: std::sync::Once = std::sync::Once::new();
+                crate::diagnostics::log_once(&REMAPPED, || {
+                    format!(
+                        "page mapping {:#x}..{:#x} under a placed image; the image keeps its device memory",
+                        mapping.destination, mapping.end
+                    )
+                });
             }
             let mut va = mapping.destination;
             for range in &mapping.ranges {
@@ -263,6 +273,7 @@ impl State {
         for buffer in self.buffers.iter().filter_map(Weak::upgrade) {
             let mut touched = false;
             let tiles = buffer.tiles.lock().unwrap_or_else(|e| e.into_inner());
+            let mut binds = Vec::new();
             for (&va, update) in changes.range(buffer.range.clone()) {
                 if update.reservation != buffer.reservation {
                     continue;
@@ -272,11 +283,12 @@ impl State {
                     holds.tiles.push(old.clone());
                 }
                 if update.source.is_none() {
-                    update_tile(&queue.native, &buffer.native, index, update.tile.as_ref(), flags);
+                    binds.push((index, update.tile.as_ref()));
                 }
                 touched = true;
             }
             drop(tiles);
+            update_tiles(&queue.native, &buffer.native, &binds, flags);
             if touched {
                 holds.resources.push(buffer);
             }
@@ -704,7 +716,10 @@ impl Buffers {
                 .get(&reservation)
                 .is_some_and(|record| record.pages.range((base & !(PAGE - 1))..end).next().is_some())
         {
-            return Err(E_NOTIMPL.into());
+            static OVER_PAGES: std::sync::Once = std::sync::Once::new();
+            crate::diagnostics::log_once(&OVER_PAGES, || {
+                format!("image placed over mapped pages {base:#x}..{end:#x}; it keeps its own device memory")
+            });
         }
         let fixed = Arc::new(FixedPlacement { range: base..end, reservation });
         if reservation != 0 {
@@ -835,32 +850,84 @@ fn texture_rejection(texture: &Texture, overlap: &Range<u64>, queue: Option<&Que
     }
 }
 
-pub(crate) fn update_tile(
+/// Bind many tiles of one reserved buffer. Tiles that follow each other in the
+/// buffer and in the same heap become one range, and each heap (or the null
+/// mapping) is one `UpdateTileMappings`: a host sparse bind per call is what
+/// the queue waits for, where the console only writes page-table entries.
+pub(crate) fn update_tiles(
     queue: &ID3D12CommandQueue,
     resource: &ID3D12Resource,
-    index: u32,
-    tile: Option<&GpuTile>,
+    tiles: &[(u32, Option<&GpuTile>)],
     flags: D3D12_TILE_MAPPING_FLAGS,
 ) {
-    let coordinate = D3D12_TILED_RESOURCE_COORDINATE { X: index, ..Default::default() };
-    let size = D3D12_TILE_REGION_SIZE { NumTiles: 1, ..Default::default() };
-    let kind = if tile.is_some() { D3D12_TILE_RANGE_FLAG_NONE } else { D3D12_TILE_RANGE_FLAG_NULL };
-    // SAFETY: coordinate names one tile within this registered reserved buffer. Each range describes
-    // one tile at offset zero in its held heap, or a null mapping without a heap.
-    unsafe {
-        queue.UpdateTileMappings(
-            resource,
-            1,
-            Some(&coordinate),
-            Some(&size),
-            tile.map(GpuTile::heap),
-            1,
-            Some(&kind),
-            Some(&0),
-            Some(&1),
-            flags,
-        );
+    for (heap, runs) in tile_runs(tiles) {
+        let coordinates: Vec<_> =
+            runs.iter().map(|run| D3D12_TILED_RESOURCE_COORDINATE { X: run.index, ..Default::default() }).collect();
+        let sizes: Vec<_> =
+            runs.iter().map(|run| D3D12_TILE_REGION_SIZE { NumTiles: run.count, ..Default::default() }).collect();
+        let kind = if heap.is_some() { D3D12_TILE_RANGE_FLAG_NONE } else { D3D12_TILE_RANGE_FLAG_NULL };
+        let kinds = vec![kind; runs.len()];
+        let starts: Vec<u32> = runs.iter().map(|run| run.offset).collect();
+        let counts: Vec<u32> = runs.iter().map(|run| run.count).collect();
+        let regions = u32::try_from(runs.len()).expect("tile runs fit a u32");
+        // SAFETY: each coordinate and size names a run of tiles inside this registered reserved buffer, and
+        // the matching range starts at the run's first tile in `heap` (or is a null mapping without one), with
+        // the same tile count; every array holds `regions` entries.
+        unsafe {
+            queue.UpdateTileMappings(
+                resource,
+                regions,
+                Some(coordinates.as_ptr()),
+                Some(sizes.as_ptr()),
+                heap.as_ref(),
+                regions,
+                Some(kinds.as_ptr()),
+                Some(starts.as_ptr()),
+                Some(counts.as_ptr()),
+                flags,
+            );
+        }
     }
+}
+
+/// A run of buffer tiles bound to consecutive tiles of one heap.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct TileRun {
+    pub(crate) index: u32,
+    pub(crate) offset: u32,
+    pub(crate) count: u32,
+}
+
+/// Group `tiles` into runs, then the runs by heap (`None` for null tiles), in
+/// the order each heap first appears.
+pub(crate) fn tile_runs(tiles: &[(u32, Option<&GpuTile>)]) -> Vec<(Option<ID3D12Heap>, Vec<TileRun>)> {
+    let mut sorted: Vec<_> = tiles.to_vec();
+    sorted.sort_by_key(|&(index, _)| index);
+    let mut groups: Vec<(Option<ID3D12Heap>, Vec<TileRun>)> = Vec::new();
+    let key = |tile: Option<&GpuTile>| tile.map(|t| windows::core::Interface::as_raw(t.heap()).addr());
+    let mut last: Option<(Option<usize>, u32, u32)> = None;
+    for (index, tile) in sorted {
+        let heap = key(tile);
+        let offset = tile.map_or(0, GpuTile::heap_offset);
+        let follows = last.is_some_and(|(h, i, o)| h == heap && i + 1 == index && (heap.is_none() || o + 1 == offset));
+        let at = match groups
+            .iter()
+            .position(|(g, _)| g.as_ref().map(|h| windows::core::Interface::as_raw(h).addr()) == heap)
+        {
+            Some(at) => at,
+            None => {
+                groups.push((tile.map(|t| t.heap().clone()), Vec::new()));
+                groups.len() - 1
+            }
+        };
+        let runs = &mut groups[at].1;
+        match runs.last_mut() {
+            Some(run) if follows => run.count += 1,
+            _ => runs.push(TileRun { index, offset, count: 1 }),
+        }
+        last = Some((heap, index, offset));
+    }
+    groups
 }
 
 #[cfg(test)]

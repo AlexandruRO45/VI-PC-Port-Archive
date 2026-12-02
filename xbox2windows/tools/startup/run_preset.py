@@ -40,7 +40,7 @@ PRESETS = Path(__file__).resolve().with_name("run_presets.json")
 LAYERS = ("os", "console", "gpu")
 PE_SUFFIXES = {".exe", ".dll"}
 # The DLLs run.ps1 and run.sh copy next to the executable (their `foreach ($dll in ...)` / `for dll in` lists).
-STAND_INS = ("xmem", "d3d12_xs", "AcpHal", "XCRDAPI", "chad", "xapu", "xg_xs", "GameInput")
+STAND_INS = ("xmem", "d3d12_xs", "AcpHal", "XCRDAPI", "chad", "xapu", "xg_xs", "GameInput", "amd_fidelityfx_upscaler_xbox")
 
 # Launcher option -> (run.ps1 parameter, run.sh flag, kind). kind: "switch" (true/false), "value".
 OPTIONS = {

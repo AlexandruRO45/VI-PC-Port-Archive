@@ -75,6 +75,9 @@ COMPUTE_DISPATCH_REASONS = frozenset({
     'a compute root SRV has fewer than 4 aligned bytes in its placed buffer',
     'a compute root SRV has fewer than 4 aligned bytes in its upload allocation',
     'a compute root SRV is in a placed buffer that does not alias title memory',
+    'a compute root SRV is in a placed buffer with mixed GPU and CPU writes',
+    'an input is in a placed buffer with mixed GPU and CPU writes',
+    'an input range is outside its placed buffer',
     'a compute root SRV is in title memory outside any placed buffer',
     'a compute root SRV range is not 16-byte aligned in its resource',
     'a compute root SRV range is outside its desktop buffer',
@@ -262,6 +265,7 @@ COMPUTE_DISPATCH_REASONS = frozenset({
     'pipeline creation failed (adapter wave capability query failed)',
     'root buffer UAV shape is not bound for a natively translated program',
     'root signature creation failed',
+    'root signature exceeds 64 DWORDs',
     'the adapter has no 32-lane waves',
     'the adapter reports shader model below 6.6',
     'the compute root set is not the one the pipeline was created with',
@@ -360,7 +364,7 @@ SHADER_REASONS: list[tuple[re.Pattern[str], str]] = [
                 r"(?:SRV|UAV) kind [a-z0-9_]{1,32}(?: [a-z0-9-]{1,20})?(?: array)?|"
                 r"(?:SRV|UAV) registers not contiguous|group size has a zero dimension|"
                 r"root constants above root parameter 15|view above root parameter 15|"
-                r"more than (?:8 root constants in one root parameter|32 user data words|32 SRVs|8 UAVs)|"
+                r"more than (?:8 root constants in one root parameter|32 user data words|32 SRVs|(?:8|16) UAVs)|"
                 r"resource heap view|sampler heap|comparison sampler|"
                 r"stride words from a view that is not one raw vector SRV)\Z"), r"runtime manifest: \1"),
     (re.compile(r"graphics request key mismatch\b"), "graphics request key mismatch"),

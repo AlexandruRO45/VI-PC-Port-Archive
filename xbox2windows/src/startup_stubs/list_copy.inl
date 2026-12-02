@@ -280,6 +280,7 @@ void __stdcall list_copy_buffer_region(Wrapper* self, u64 destination, u64 desti
     if (to.wrapper) diag_placed_copy(to.resource);
     if (to.wrapper && indirect_cross_list_copy()) indirect_copy_tracker().record(self, to.resource, destination_offset, bytes);
     note_linear_gpu_write(self, to);
+    x2w_coherent_placed::mark_gpu_written(to.resource);
     if (indirect_copy_ranges()) {
         const auto* info = to.wrapper ? resource_info(to.wrapper) : nullptr;
         note_copy_gpu_range(self, to.resource, destination_offset, bytes, authoritative && info &&
@@ -312,6 +313,7 @@ void __stdcall list_copy_resource(Wrapper* self, u64 destination, u64 source)
         note_mesh_xmem_write(self, to.wrapper, 0, to_desc.Width, 17, "buffer");
         note_copy_gpu_range(self, to.resource, 0, to_desc.Width, false);
         note_linear_gpu_write(self, to);
+    x2w_coherent_placed::mark_gpu_written(to.resource);
     } else mark_gpu_written(self, to);
     InterlockedIncrement(&list_resource_copies);
 }

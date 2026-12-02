@@ -133,14 +133,14 @@ pub(super) struct HoldRecord {
 }
 
 impl super::Page {
-    /// A writable view of the PFN independent of guest alias protections and lifetime.
-    fn writable_section_view(&mut self) -> Result<Arc<shared_pages::TileView>, u32> {
-        if let Some(view) = self.tile_view.upgrade() {
-            return Ok(view);
-        }
-        let view = Arc::new(self.section.tile_view(self.offset)?);
+    /// A writable view holding the PFN, independent of guest alias protections
+    /// and lifetime, and the page's address in it. The view covers the page's
+    /// 2 MiB chunk of its section and is shared with the chunk's other pages
+    /// (`Section::chunk_view`).
+    fn writable_section_view(&mut self) -> Result<(Arc<shared_pages::TileView>, usize), u32> {
+        let (view, address) = self.section.chunk_view(self.offset)?;
         self.tile_view = Arc::downgrade(&view);
-        Ok(view)
+        Ok((view, address))
     }
 }
 
@@ -347,8 +347,7 @@ impl Pool {
                 }
                 PageBacking::SharedSection if self.view_protection(va) != PAGE_READWRITE => {
                     let page = self.pages.get_mut(&token).expect("resolve_backings validated this PFN");
-                    let view = page.writable_section_view()?;
-                    let host = view.address;
+                    let (view, host) = page.writable_section_view()?;
                     section_views.push(view);
                     (host as u64, BackingOrigin::IndependentSection(host))
                 }
@@ -747,11 +746,11 @@ unsafe fn acquire_contiguous(address: u64, bytes: u64, backing: *mut u64, hold: 
     if tile {
         let page = pool.pages.get_mut(&record.tokens[0]).expect("resolve_backings found this PFN under the pool lock");
         if matches!(page.backing, PageBacking::SharedSection) {
-            let view = match page.writable_section_view() {
+            let (view, address) = match page.writable_section_view() {
                 Ok(view) => view,
                 Err(error) => return failure(error),
             };
-            host = view.address as u64;
+            host = address as u64;
             record.pinned_views.clear();
             if record.section_views.is_empty() {
                 record.section_views.push(view);

@@ -1,0 +1,1 @@
+tests/startup_command_list_slot_names_meta_check.py

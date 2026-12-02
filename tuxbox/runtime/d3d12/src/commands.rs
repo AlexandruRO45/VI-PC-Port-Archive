@@ -1051,3 +1051,8 @@ pub(crate) unsafe fn wrap_command_queue(
         )
     }
 }
+
+/// Log what each queue has still to run (`queue_trace`), for diagnostics.
+pub(crate) fn queue_trace_report() {
+    queue_trace::report();
+}

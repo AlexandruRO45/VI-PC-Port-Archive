@@ -7,7 +7,7 @@ use windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_DIMENSION_TEXTURE3D;
 
 /// The texture description and copied extent a table was built for, and the
 /// subresource index. The plane is a function of the description.
-type Key = ([u64; 11], [u32; 3]);
+pub(super) type Key = ([u64; 11], [u32; 3]);
 
 struct Shared {
     tables: HashMap<Key, Weak<MipAddresses>>,
@@ -30,8 +30,25 @@ impl Texture {
         if self.desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D {
             return None;
         }
+        let key = self.shape_key(index)?;
+        let mut shared = lock(&SHARED);
+        if let Some(table) = shared.tables.get(&key).and_then(Weak::upgrade) {
+            return Some(table);
+        }
+        let table = Arc::new(plane.mip_addresses(mip.slice, mip.level, mip.elements, mip.rows)?);
+        if shared.tables.len() >= shared.prune_at {
+            shared.tables.retain(|_, table| table.strong_count() != 0);
+            shared.prune_at = (shared.tables.len() * 2).max(64);
+        }
+        shared.tables.insert(key, Arc::downgrade(&table));
+        Some(table)
+    }
+
+    /// Textures with equal keys share every layout fact of the mip.
+    pub(super) fn shape_key(&self, index: usize) -> Option<Key> {
+        let mip = self.mips.get(index)?;
         let d = &self.desc;
-        let key = (
+        Some((
             [
                 u64::from(d.Dimension.0.cast_unsigned()),
                 d.Alignment,
@@ -46,17 +63,6 @@ impl Texture {
                 u64::from(d.Flags.0.cast_unsigned()),
             ],
             [u32::try_from(index).expect("a mip index"), mip.elements, mip.rows],
-        );
-        let mut shared = lock(&SHARED);
-        if let Some(table) = shared.tables.get(&key).and_then(Weak::upgrade) {
-            return Some(table);
-        }
-        let table = Arc::new(plane.mip_addresses(mip.slice, mip.level, mip.elements, mip.rows)?);
-        if shared.tables.len() >= shared.prune_at {
-            shared.tables.retain(|_, table| table.strong_count() != 0);
-            shared.prune_at = (shared.tables.len() * 2).max(64);
-        }
-        shared.tables.insert(key, Arc::downgrade(&table));
-        Some(table)
+        ))
     }
 }

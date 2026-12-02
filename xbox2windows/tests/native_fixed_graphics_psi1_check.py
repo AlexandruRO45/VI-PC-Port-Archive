@@ -28,6 +28,15 @@ ROOT = root_signature(2, 0, 24, 0, 24, 0)
 TABLE_ROOT = root_signature(2, 1, 24, 0, 68, 0,
                             0, 0, 36, 1, 44,
                             0, 1, 0, 0, 0, 0xffffffff)
+SAMPLER_ROOT = root_signature(2, 1, 24, 0, 68, 0,
+                              0, 0, 36, 1, 44,
+                              3, 1, 0, 0, 0, 0xffffffff)
+CBV_ROOT = root_signature(2, 1, 24, 0, 68, 0,
+                          0, 0, 36, 1, 44,
+                          2, 1, 0, 0, 0, 0xffffffff)
+UAV_ROOT = root_signature(2, 1, 24, 0, 68, 0,
+                          0, 0, 36, 1, 44,
+                          1, 1, 0, 0, 0, 0xffffffff)
 
 
 def interpolate(attr, channel, op, dst, src):
@@ -57,6 +66,23 @@ def packed_xy_pixel(prefix=()):
     return words(*prefix, 0x7E000CF9, 0x00040601, 0xF800180F, 0, END)
 
 
+def table_pixel(offset, cbv_offset=16, cbv_soffset=125):
+    # Read a scalar window from a physical slot of a descriptor table.
+    # SOFFSET 125 is null; another value adds that SGPR to the CBV offset.
+    return words(0xBE890380, 0xF4080304, 0xFA000000 | offset, 0xBF8CC07F,
+                 0xF4280406, cbv_soffset << 25 | cbv_offset, 0xBF8CC07F, 0x7E080210,
+                 0xF800180F, 0x04040404, END)
+
+
+def table_texture_program(offset=64):
+    # Sample a 2D image descriptor at a physical byte offset of root table 0.
+    # The A16 coordinate is the packed XY in v1. The table is one SGPR (s8), so
+    # s9 must be zero before s[8:9] is a bound table address (as in table_pixel).
+    return words(0xBE890380, 0xf40c0404, 0xfa000000 | offset, 0xbf8cc07f,
+                 0xf0000f08, 0x40040401, 0xbf8c3f70,
+                 0xf800180f, 0x07060504, END)
+
+
 def main(compiler, sdk):
     compiler, sdk = pathlib.Path(compiler), pathlib.Path(sdk)
     with tempfile.TemporaryDirectory() as tmp:
@@ -64,10 +90,11 @@ def main(compiler, sdk):
         cache = base / "cache"
 
         def compile_case(name, pixel, entry, expected=None, expect_hit=None, *, case_cache=cache, vertex_code=VS,
-                         root=ROOT):
+                         root=ROOT, fixed=True):
             requests = base / (name + "-requests")
             output = base / (name + "-output")
-            key = publish(requests, pixel, vertex_code, root, slot57_inputs=entry)
+            entry_type = {"slot57_inputs": entry} if fixed else {"ps_inputs": (entry[0], entry[0])}
+            key = publish(requests, pixel, vertex_code, root, **entry_type)
             result = subprocess.run(
                 [compiler, sdk, case_cache, "gfx1013-container-pair", "--requests", requests, output],
                 capture_output=True, text=True)
@@ -102,6 +129,22 @@ def main(compiler, sdk):
                      (2, 1), expected="direct DXIL operand encoding", root=TABLE_ROOT)
         compile_case("wqm-after-vector-write", center_pixel((*save_primitive, 0x7E0802F2, *enter_wqm)),
                      (2, 1), expected="whole-quad mode requires an unmodified pixel entry mask", root=TABLE_ROOT)
+
+        for hit in (0, 1):
+            key, output = compile_case("physical-cbv", table_pixel(64), (2, 1), root=TABLE_ROOT, expect_hit=hit)
+            manifest = (output / f"{key}.txt").read_text().splitlines()
+            assert manifest[0] == "x2w-manifest 4" and "srv 0 buf table 0 64" in manifest, manifest
+            assert "tablecheck 0 32" in manifest, manifest
+        compile_case("ordinary-table-slot", table_pixel(0), (2, 1), root=TABLE_ROOT)
+        compile_case("physical-cbv-no-fixed-entry", table_pixel(64), (2, 1), root=TABLE_ROOT, fixed=False,
+                     expected="graphics descriptor range does not cover resource")
+        compile_case("physical-cbv-sampler-table", table_pixel(64), (2, 1), root=SAMPLER_ROOT,
+                     expected="graphics descriptor range does not cover resource")
+        # An SGPR SOFFSET (s9) gives the CBV read no fixed byte bound, so the
+        # outlying slot stays refused, uncached and again from the frontend cache.
+        for _ in ("cold", "warm"):
+            compile_case("physical-cbv-dynamic-offset", table_pixel(64, cbv_soffset=9), (2, 1),
+                         root=TABLE_ROOT, expected="graphics descriptor range does not cover resource")
 
         # The reviewed interface uses ADDR 0x302 for this captured 0x8002 mask.
         # Without a sidecar the raw address still allocates the packed XY VGPR.
@@ -141,6 +184,23 @@ def main(compiler, sdk):
         (interfaces / (hashlib.sha256(raw_position_vs).hexdigest() + ".cdxil")).write_bytes(vertex())
         check_screen_position(*compile_packed_case("packed-zero-catalog", raw_pixel,
                                                    expect_hit=0, case_cache=catalog_cache))
+
+        # A texture read from a slot declared as a CBV takes the physical check:
+        # the draw must find a texture SRV record there. An SRV range keeps the
+        # ordinary binding, and a UAV range or a buffer read stays refused.
+        def table_manifest(name, offset, root):
+            key, output = compile_packed_case(name, table_texture_program(offset), root=root)
+            return (output / f"{key}.txt").read_text().splitlines()
+
+        manifest = table_manifest("cbv-range-texture", 0, CBV_ROOT)
+        assert manifest[0] == "x2w-manifest 4" and "srv 0 tex2d table 0 0" in manifest, manifest
+        assert "tablecheck 0 0" in manifest, manifest
+        manifest = table_manifest("srv-range-texture", 0, TABLE_ROOT)
+        assert "srv 0 tex2d table 0 0" in manifest and not any(line.startswith("tablecheck") for line in manifest), manifest
+        compile_packed_case("uav-range-texture", table_texture_program(0), root=UAV_ROOT,
+                            expected="graphics descriptor range does not cover resource")
+        compile_case("uav-range-buffer", table_pixel(0), (2, 1), root=UAV_ROOT,
+                     expected="graphics descriptor range does not cover resource")
 
         compile_packed_case("packed-zero-missing-position", packed_xy_pixel(), (0x0080, 0),
                             expected="unsupported fixed pixel entry layout")

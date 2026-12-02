@@ -21,7 +21,7 @@ import time
 from pathlib import Path
 
 RUN_SH = Path(__file__).resolve().parent.parent / "tools" / "startup" / "run.sh"
-DLLS = ["xmem", "d3d12_xs", "AcpHal", "XCRDAPI", "chad", "xapu", "xg_xs", "GameInput"]
+DLLS = ["xmem", "d3d12_xs", "AcpHal", "XCRDAPI", "chad", "xapu", "xg_xs", "GameInput", "amd_fidelityfx_upscaler_xbox"]
 STUB_LINES = [f"stub debugger line {n}" for n in range(1, 8)]
 HEAD_LINES = 5  # run.sh prints this many lines of "<log>.out"
 PERMISSIVE = ["X2W_AUDIO_PERMISSIVE", "X2W_D3D12_DEVICE_NOOP", "X2W_D3D12_LIST_NOOP",
@@ -483,7 +483,7 @@ def mutants_of(script):
         "exit with head's status": replace(script, "exit $debugger_exit", "exit"),
         "fixed exit 0": replace(script, "exit $debugger_exit", "exit 0"),
         "no FakeUser warning": replace(script, '    echo "WARNING: Without --fake-user', '    : "WARNING: Without --fake-user'),
-        "short DLL list": replace(script, " xg_xs GameInput; do", " xg_xs; do"),
+        "short DLL list": replace(script, " xg_xs GameInput amd_fidelityfx_upscaler_xbox; do", " xg_xs; do"),
         "no shared views": drop_line(script, "export X2W_XMEM_SHARED_VIEWS="),
         "no join calls": drop_line(script, "export X2W_XMEM_JOIN_CALLS="),
         "watcher without --render": replace(script, 'if [ -n "$translate" ] && [ -n "$render" ]; then',

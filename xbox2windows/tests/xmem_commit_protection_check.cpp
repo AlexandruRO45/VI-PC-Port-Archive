@@ -119,13 +119,23 @@ struct FaultInfo {
     ULONG_PTR fault_address = 0;
 };
 
-DWORD capture_fault(EXCEPTION_POINTERS* ep, FaultInfo* out) noexcept
+// clang 19 crashes while outlining an SEH filter whose expression both calls
+// GetExceptionInformation() and takes the address of an escaping local
+// (clang::CodeGen::CodeGenFunction::recoverAddrOfEscapedLocal). The filter therefore captures
+// nothing and records into this sink instead; the probes below are called from one thread, so a
+// single slot is enough. MSVC is unaffected either way. See #3867.
+thread_local FaultInfo* fault_sink = nullptr;
+
+DWORD capture_fault(EXCEPTION_POINTERS* ep) noexcept
 {
-    out->faulted = true;
-    out->code = ep->ExceptionRecord->ExceptionCode;
-    if (ep->ExceptionRecord->NumberParameters >= 2) {
-        out->access_type = ep->ExceptionRecord->ExceptionInformation[0];
-        out->fault_address = ep->ExceptionRecord->ExceptionInformation[1];
+    FaultInfo* out = fault_sink;
+    if (out) {
+        out->faulted = true;
+        out->code = ep->ExceptionRecord->ExceptionCode;
+        if (ep->ExceptionRecord->NumberParameters >= 2) {
+            out->access_type = ep->ExceptionRecord->ExceptionInformation[0];
+            out->fault_address = ep->ExceptionRecord->ExceptionInformation[1];
+        }
     }
     return EXCEPTION_EXECUTE_HANDLER;
 }
@@ -133,20 +143,24 @@ DWORD capture_fault(EXCEPTION_POINTERS* ep, FaultInfo* out) noexcept
 FaultInfo probe_write_u32(volatile std::uint32_t* ptr, std::uint32_t value) noexcept
 {
     FaultInfo info{};
+    fault_sink = &info;
     __try {
         *ptr = value;
-    } __except (capture_fault(GetExceptionInformation(), &info)) {
+    } __except (capture_fault(GetExceptionInformation())) {
     }
+    fault_sink = nullptr;
     return info;
 }
 
 FaultInfo probe_read_u32(const volatile std::uint32_t* ptr, std::uint32_t* out_value) noexcept
 {
     FaultInfo info{};
+    fault_sink = &info;
     __try {
         *out_value = *ptr;
-    } __except (capture_fault(GetExceptionInformation(), &info)) {
+    } __except (capture_fault(GetExceptionInformation())) {
     }
+    fault_sink = nullptr;
     return info;
 }
 

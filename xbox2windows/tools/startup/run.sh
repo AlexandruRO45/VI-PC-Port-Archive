@@ -105,8 +105,15 @@ win_path() {
 
 case $build_dir in /*) ;; *) build_dir=$repo/$build_dir ;; esac
 run_dir=$(dirname "$(host_path "$exe")")
-for dll in xmem d3d12_xs AcpHal XCRDAPI chad xapu xg_xs GameInput; do
+for dll in xmem d3d12_xs AcpHal XCRDAPI chad xapu xg_xs GameInput amd_fidelityfx_upscaler_xbox; do
     cp -f "$build_dir/$dll.dll" "$run_dir/" || exit 1
+done
+for ffx_dx12 in "${X2W_FFX_UPSCALER_DLL:-}" \
+                "$build_dir/amd_fidelityfx_upscaler_dx12.dll"; do
+    if [[ -n $ffx_dx12 && -f $ffx_dx12 ]]; then
+        cp -f "$ffx_dx12" "$run_dir/" || exit 1
+        break
+    fi
 done
 export X2W_AUDIO_PERMISSIVE=1 X2W_D3D12_DEVICE_NOOP=1 X2W_D3D12_LIST_NOOP=1
 export X2W_XAPU_TYPED_COMPLETIONS=${X2W_XAPU_TYPED_COMPLETIONS-1}

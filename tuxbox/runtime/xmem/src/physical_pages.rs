@@ -20,6 +20,7 @@ const CLUSTER: usize = 32;
 const FLAGS: u64 = 0x2040_0000;
 mod allocation;
 mod backing;
+mod classes;
 mod copy_mappings;
 mod private_alias_veh;
 mod private_views;

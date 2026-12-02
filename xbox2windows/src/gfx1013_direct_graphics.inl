@@ -549,6 +549,8 @@ struct GraphicsMaskRegions {
     std::set<unsigned> scalar_mask_selects;
     std::map<unsigned,unsigned> then_fallthroughs;
     std::set<unsigned> scalar_tail_merges;
+    // One-armed pixel CMPX restores that return EXEC to the coverage saved before s_wqm_b64.
+    std::set<unsigned> coverage_restores;
     // One invocation's bit of a 64-bit lane mask combined from compare
     // bits: '~' inverts a, '&', '|' and '-' (a & ~b) combine a and b.
     // Operands name the bit registers (1024 + defining pc).
@@ -922,12 +924,24 @@ struct GraphicsMaskRegions {
                     !straight_mask_chain(p,entries,chain.first,k)) continue;
             }
             unsigned record_anchor=UINT_MAX;
+            // The pair may instead be the coverage saved just before s_wqm_b64 exec, exec: the
+            // restore then also leaves whole-quad mode. Without an ELSE, a helper lane runs the
+            // THEN arm exactly when its guest copy does, so nothing differs once helpers stop.
+            bool to_coverage=false;
             if (cmpx) {
                 size_t anchor=k;
                 while (anchor && !entries.count(code[anchor].pc)) {
                     const auto &op=code[--anchor];
                     if ((op.name=="s_mov_b64" && op.src[0]==126 && op.dst==parent) ||
                         (op.name=="s_mov_b64" && op.src[0]==parent && op.dst==126)) break;
+                    if (!else_skip && !merge_or && op.name=="s_wqm_b64" && op.dst==126 && op.src[0]==126 && anchor &&
+                        !entries.count(op.pc) &&
+                        code[anchor-1].name=="s_mov_b64" && code[anchor-1].dst==parent &&
+                        code[anchor-1].src[0]==126) {
+                        --anchor;
+                        to_coverage=true;
+                        break;
+                    }
                     if (op.branch() || clobbers(op,126) || clobbers(op,parent) || carry_destination(op) ||
                         op.name.find("exec")!=Name::npos) {
                         anchor=k;
@@ -937,7 +951,8 @@ struct GraphicsMaskRegions {
                 const auto &op=code[anchor];
                 if (op.name!="s_mov_b64" || !((op.src[0]==126 && op.dst==parent) ||
                     (op.src[0]==parent && op.dst==126))) continue;
-                if (op.dst==parent) record_anchor=op.pc;
+                // The coverage save keeps its entry tag; the restore proves it when lowered.
+                if (op.dst==parent && !to_coverage) record_anchor=op.pc;
             }
             bool closed=true;
             for (auto it=entries.upper_bound(mask.pc);it!=entries.end() && it->first<=restore.pc;++it)
@@ -990,8 +1005,9 @@ struct GraphicsMaskRegions {
             // The tail must leave the saved pair intact for the restore.
             for (size_t j=join;closed && j<end;++j)
                 closed=!clobbers(code[j],parent);
-            if (!closed || inner!=UINT_MAX || (inner_begin && (else_skip || end!=join || merge_or))) continue;
+            if (!closed || inner!=UINT_MAX || (inner_begin && (else_skip || to_coverage || end!=join || merge_or))) continue;
             if (record_anchor!=UINT_MAX) vertex_anchors.insert(record_anchor);
+            if (to_coverage) coverage_restores.insert(restore.pc);
             if (chain_bit) {
                 vertex_mask_compares.insert(chain.compares.begin(),chain.compares.end());
                 mask_ops.insert(chain.ops.begin(),chain.ops.end());
@@ -1529,6 +1545,143 @@ struct GraphicsMaskRegions {
             pixel_class_arms(program,entries);
             pixel_readonly_arms(program,entries);
             pixel_wqm_arms(program,entries);
+        }
+    }
+};
+// A wave64 pixel CMPX outside every recognised EXEC region is an alpha-test kill when no later
+// EXEC write can return its lanes. The lowering discards a failing lane where the compare stands.
+// In DXIL that lane stays a helper; the guest lane stops. They agree while nothing later reads
+// another lane (derivatives, DPP, LDS, lane and wave operations), stores, reads EXEC as a value
+// or writes EXEC other than by narrowing it or restoring a pair saved after the kill. An export
+// before the kill has already delivered its lane. Every rule here only accepts or ignores a
+// shape; an ignored CMPX or skip keeps its existing refusal.
+struct PixelLaneKills {
+    std::set<unsigned> kills, uncut;
+    // Sample and gather forms whose level of detail comes from the quad's coordinates.
+    static bool implicit_lod(const Inst &i) {
+        if (i.enc != Encoding::Image || i.op < 0x20) return false;
+        if (i.op >= 0x60) return true;
+        const unsigned form = i.op & 7; // 0 plain, 1 CL, 5 B, 6 B_CL; 2/3 D, 4 L and 7 LZ are explicit
+        return form == 0 || form == 1 || form == 5 || form == 6;
+    }
+    static bool cmpx(const Inst &i) {
+        return i.enc == Encoding::Vopc && i.dst == 126 && i.name.substr(0,7) == "v_cmpx_";
+    }
+    void find(Program &p, const GraphicsMaskRegions &regions, const std::set<unsigned> &claimed) {
+        auto &code = p.code;
+        // A loop could carry a killed lane back above its compare.
+        if (std::any_of(code.begin(), code.end(), [](const Inst &i) { return i.branch() && i.target() <= i.pc; }))
+            return;
+        std::multimap<unsigned, unsigned> entries;
+        for (const auto &i : code)
+            if (i.branch()) entries.emplace(i.target(), i.pc);
+        auto entered = [&](unsigned after, unsigned through) {
+            auto e = entries.upper_bound(after);
+            return e != entries.end() && e->first <= through;
+        };
+        auto overlaps = [](const Inst &op, unsigned reg) {
+            const unsigned width = GraphicsMaskRegions::scalar_width(op);
+            const auto carry = carry_destination(op);
+            return (width && op.dst < reg + 2 && reg < op.dst + width) || (carry && *carry < reg + 2 && reg < *carry + 2);
+        };
+        // The pair's only reaching definition is a save of EXEC made after the kill.
+        auto saved_after = [&](size_t kill, size_t at, unsigned reg) {
+            if (reg > 104 || (reg & 1)) return false;
+            for (size_t j = at; j-- > kill + 1;) {
+                const auto &op = code[j];
+                if (!overlaps(op, reg)) continue;
+                if (op.dst != reg || !((op.name == "s_mov_b64" && op.src[0] == 126) || op.name == "s_and_saveexec_b64"))
+                    return false;
+                for (auto e = entries.upper_bound(op.pc); e != entries.end() && e->first <= code[at].pc; ++e)
+                    if (e->second < op.pc) return false;
+                return true;
+            }
+            return false;
+        };
+        auto lane_local_after = [&](size_t k) {
+            for (size_t j = k + 1; j < code.size(); ++j) {
+                const auto &op = code[j];
+                if (op.branch()) continue; // the CFG refuses a branch it cannot structure
+                if (op.dpp_control || op.dpp8_selectors || op.enc == Encoding::Lds || op.enc == Encoding::QuadCompare ||
+                    (op.enc == Encoding::Image && op.op >= 0x08 && op.op < 0x20) ||
+                    implicit_lod(op) || (op.name.find("lane") != Name::npos && op.name != "v_readfirstlane_b32") ||
+                    op.name.find("mbcnt") != Name::npos || op.name.find("wqm") != Name::npos ||
+                    op.name.find("quadmask") != Name::npos ||
+                    op.name.find("store") != Name::npos || op.name.find("sendmsg") != Name::npos ||
+                    op.name.find("barrier") != Name::npos ||
+                    (op.name.find("atomic") != Name::npos && op.name != "buffer_atomic_add"))
+                    return false;
+                const bool reads = std::any_of(op.src.begin(), op.src.end(),
+                                               [](unsigned r) { return r == 126 || r == 127 || r == 252; });
+                if (!reads && !overlaps(op, 126) && op.name.find("exec") == Name::npos) continue;
+                // Narrowing EXEC never returns a lane.
+                if (cmpx(op) || op.name == "s_and_saveexec_b64" ||
+                    (op.name == "s_and_b64" && op.dst == 126 && (op.src[0] == 126) != (op.src[1] == 126)))
+                    continue;
+                // A save that only anchors a recognised arm is never read as a number.
+                if (op.name == "s_mov_b64" && op.src[0] == 126 && regions.vertex_anchors.count(op.pc)) continue;
+                if (op.dst == 126 && (op.name == "s_mov_b64" || (op.name == "s_andn2_b64" && op.src[1] == 126)) &&
+                    saved_after(k, j, op.src[0]))
+                    continue;
+                return false;
+            }
+            return true;
+        };
+        auto quiet = [](const Inst &op) {
+            return GraphicsMaskRegions::local_alu(op) || op.name == "s_waitcnt" || op.name == "s_nop" ||
+                op.name == "s_clause" || (op.enc == Encoding::Smem && op.dst + memory_count(op) <= 106) ||
+                (op.enc == Encoding::Vopc && op.dst <= 106 && op.name.substr(0,6) == "v_cmp_" && !op.dpp_control);
+        };
+        std::vector<size_t> candidates, null_skips;
+        const size_t null = code.size() >= 3 ? code.size() - 2 : 0;
+        const bool null_block = null && code[null].enc == Encoding::Export && (code[null].a & 0x1fff) == 0x1890 &&
+            code[null - 1].name == "s_endpgm" && code.back().name == "s_endpgm";
+        for (size_t k = 0; k < code.size(); ++k) {
+            const auto &cmp = code[k];
+            if (!cmpx(cmp) || cmp.name.find("class") != Name::npos || cmp.subword || cmp.scale || cmp.clamp ||
+                cmp.dpp_control || claimed.count(cmp.pc) || regions.cmpx_starts.count(cmp.pc) ||
+                regions.branch_saves.count(cmp.pc) || regions.mask_inputs.count(cmp.pc) ||
+                std::any_of(code.begin(), code.begin() + k, [](const Inst &i) { return i.enc == Encoding::Export; }) ||
+                !lane_local_after(k))
+                continue;
+            candidates.push_back(k);
+            // EXEC at a following EXECZ is the surviving lanes. The guest takes it only when none
+            // of its lanes survive, and every DXIL lane that is still covered falls through.
+            size_t s = k + 1;
+            while (s < code.size() && quiet(code[s])) ++s;
+            if (s == code.size() || !code[s].branch() || code[s].op != 8 || code[s].target() <= code[s].next ||
+                entered(cmp.pc, code[s].pc))
+                continue;
+            const size_t target = p.at.at(code[s].target());
+            if (null_block && target == null) {
+                null_skips.push_back(s);
+            } else if (code[target - 1].name != "s_endpgm" && !(code[target - 1].branch() && code[target - 1].op == 2)) {
+                GraphicsMaskRegions::skip_proven(code[s]);
+            }
+        }
+        // The EXP_NULL block goes only if every branch to it is such a skip.
+        if (!null_skips.empty()) {
+            const unsigned output = code[null].pc;
+            const auto into = std::count_if(code.begin(), code.end(), [&](const Inst &i) {
+                return i.branch() && i.target() == output;
+            });
+            if (static_cast<size_t>(into) == null_skips.size()) {
+                for (auto s : null_skips) GraphicsMaskRegions::skip_proven(code[s]);
+                p.at.erase(output);
+                p.at.erase(code.back().pc);
+                code.resize(null);
+            }
+        }
+        // The discard must lie on every path to the code after it: no remaining branch may cross
+        // the compare, and no earlier block may end the program.
+        for (auto k : candidates) {
+            const unsigned pc = code[k].pc;
+            const bool cut = std::none_of(code.begin(), code.end(), [&](const Inst &i) {
+                return i.branch() && i.pc < pc && i.target() > pc;
+            }) && std::none_of(regions.then_fallthroughs.begin(), regions.then_fallthroughs.end(), [&](const auto &e) {
+                return e.first < pc && e.second > pc;
+            }) && std::none_of(code.begin(), code.begin() + k, [](const Inst &i) { return i.name == "s_endpgm"; });
+            (cut ? kills : uncut).insert(pc);
         }
     }
 };
@@ -2121,6 +2274,25 @@ NativeComputeShader lower_graphics(GuestShaderStage &stage, unsigned first_srv =
         wqm.numeric_guards(program,stage.wave32);
     }
     GraphicsMaskRegions regions(program, stage.wave32, !pixel);
+    PixelLaneKills lane_kills;
+    if (pixel && !stage.wave32)
+        lane_kills.find(program, regions, {kill_pc, wqm.kill_compare});
+    // From this pc on, code has a single entry and no branch: every earlier block flows here
+    // (no earlier s_endpgm and no backward branch), so it is emitted last in topological order.
+    // EXEC may leave whole-quad mode here even after a branch.
+    unsigned exact_tail = 0;
+    for (const auto &i : program.code) {
+        if (i.branch()) {
+            if (i.target() <= i.pc) { exact_tail = UINT_MAX; break; }
+            exact_tail = (std::max)({exact_tail, i.next, i.target()});
+        } else if (i.name == "s_endpgm" && &i != &program.code.back()) {
+            exact_tail = UINT_MAX;
+            break;
+        }
+    }
+    if (exact_tail != UINT_MAX)
+        for (const auto &edge : regions.then_fallthroughs)
+            exact_tail = (std::max)(exact_tail, edge.second);
     const auto first_branch = std::find_if(program.code.begin(), program.code.end(),
                                             [](const auto &i) { return i.branch(); });
     const bool straight = first_branch == program.code.end();
@@ -2213,6 +2385,11 @@ NativeComputeShader lower_graphics(GuestShaderStage &stage, unsigned first_srv =
     std::string covered;
     string discard_lane;
     string killed_coverage_lane;
+    // The lanes still alive after every lane kill so far. A kill dominates the code after it, so
+    // this value does too. Coverage tests use it rather than relying on a discarded lane's helper bit.
+    string lane_alive;
+    // Exact mode was entered at or after exact_tail, so it holds on the only path from there.
+    bool exact_in_tail = false;
     std::string parent_predicate, arm_condition, inner_parent;
     bool scalar_entry = true;
     std::set<string> uniform_vector_values;
@@ -2231,7 +2408,8 @@ NativeComputeShader lower_graphics(GuestShaderStage &stage, unsigned first_srv =
     auto covered_lane = [&] {
         auto helper = alu.ir.invoke("i1","isHelperLane.i1",221,{},"nounwind readonly");
         alu.ir.dependencies[helper].set(128);
-        return alu.ir.value("xor i1 " + helper + ", true");
+        auto exact = alu.ir.value("xor i1 " + helper + ", true");
+        return lane_alive.empty() ? exact : alu.ir.value("and i1 " + exact + ", " + lane_alive);
     };
     GraphicsFullWave full_wave{alu, stage.wave32 ? 32u : 64u};
     // A two-SGPR compare and the combines made from it. The bit is the lane's
@@ -2251,6 +2429,30 @@ NativeComputeShader lower_graphics(GuestShaderStage &stage, unsigned first_srv =
     // keep a CNDMASK source after a 32-bit half overwrite.
     auto in_compare_tail = [&] {
         return pixel && (whole_quad || exact_after_wqm);
+    };
+    // EXEC returns from whole quads to the covered lanes. If nothing after this reads a helper
+    // result, leave whole-quad mode; otherwise later writes keep the covered lanes only.
+    auto enter_exact = [&](unsigned at) {
+        exact_after_wqm = true;
+        if (!entry_backedge && last_observer != program.code.rend() && at == last_observer->pc) {
+            while (!alu.guarded_ij.empty()) {
+                auto it = alu.guarded_ij.begin();
+                if (!covered.empty() && it->second.first == covered) {
+                    alu.graphics_registers[it->first] = it->second.second;
+                    alu.guarded_ij.erase(it);
+                } else {
+                    alu.materialize_ij(it->first);
+                }
+            }
+            whole_quad = false;
+            exact_after_wqm = false;
+            alu.exact_pixel_entry = false;
+            alu.graphics_predicate.clear();
+            return;
+        }
+        if (covered.empty()) covered = covered_lane();
+        alu.graphics_predicate = covered;
+        alu.exact_pixel_entry = true;
     };
     auto instruction = [&](const Inst &i, const State &state) {
         const auto pc = alu.graphics_pc = graphics.pc = i.pc;
@@ -2482,6 +2684,22 @@ NativeComputeShader lower_graphics(GuestShaderStage &stage, unsigned first_srv =
             alu.ir.invoke("void", "discard", 82, {{"i1", alu.ir.value("xor i1 " + kept + ", true")}}, "nounwind");
             return;
         }
+        if (lane_kills.uncut.count(pc))
+            refuse(pc, "pixel lane kill is not on every path to the code after it");
+        if (lane_kills.kills.count(pc)) {
+            // At top level EXEC holds every lane still alive: in whole-quad mode their quads as
+            // well, in exact mode only the covered lanes, which the predicate selects.
+            const bool exact = exact_after_wqm && !exact_sample_region && !covered.empty() &&
+                alu.graphics_predicate == covered && (straight || pc < prologue_end || exact_in_tail);
+            if (!alu.graphics_predicate.empty() && !exact)
+                refuse(pc, "pixel lane kill inside a partial EXEC region");
+            const auto keep = alu.comparison(i);
+            alu.ir.invoke("void", "discard", 82, {{"i1", alu.ir.value("xor i1 " + keep + ", true")}}, "nounwind");
+            lane_alive = lane_alive.empty() ? keep : alu.ir.value("and i1 " + lane_alive + ", " + keep);
+            if (!covered.empty()) covered = alu.ir.value("and i1 " + covered + ", " + keep);
+            if (exact) alu.graphics_predicate = covered;
+            return;
+        }
         if (pc == discard_pc) {
             if (whole_quad || !alu.graphics_predicate.empty()) refuse(pc, "discard requires exact pixel coverage");
             alu.ir.invoke("void", "discard", 82, {{"i1", discard_lane}}, "nounwind");
@@ -2563,6 +2781,16 @@ NativeComputeShader lower_graphics(GuestShaderStage &stage, unsigned first_srv =
             auto bit = alu.ir.binary("and",alu.read(106),alu.read(input->second));
             alu.write(1024+pc,bit);
             alu.write(i.dst,{}); alu.write(i.dst+1,{}); alu.write(128,{});
+            return;
+        }
+        if (regions.coverage_restores.count(pc)) {
+            // The arm's join, where EXEC becomes the coverage saved before s_wqm_b64.
+            const auto tag = alu.graphics_registers.find(512 + i.src[0]);
+            if (!whole_quad || exact_after_wqm || !alu.graphics_predicate.empty() || pc < exact_tail ||
+                !(invariant_entry_masks.count(i.src[0]) || (tag != alu.graphics_registers.end() && tag->second == "0")))
+                refuse(pc, "CMPX arm restore to coverage requires whole-quad EXEC, saved entry coverage and no later branch");
+            exact_in_tail = true;
+            enter_exact(pc);
             return;
         }
         if (regions.branch_merges.count(pc) && !regions.scalar_tail_merges.count(pc) && !regions.restores.count(pc)) return;
@@ -2668,6 +2896,29 @@ NativeComputeShader lower_graphics(GuestShaderStage &stage, unsigned first_srv =
                 return;
             }
         }
+        if (intersect_coverage && !exact_sample_region) {
+            // EXEC & saved coverage. In whole-quad mode it leaves for exact coverage, and lanes a
+            // kill removed stay out of both. In exact mode, or with no whole-quad entry, EXEC is
+            // already within the coverage. A pair tagged "0" holds the covered lanes when it was
+            // saved, a superset of the lanes alive now.
+            const unsigned source = i.src[i.src[0] == 126 ? 1 : 0];
+            const auto tag = alu.graphics_registers.find(512 + source);
+            const bool entry = invariant_entry_masks.count(source) ||
+                (tag != alu.graphics_registers.end() && tag->second == "0");
+            const bool exact = exact_after_wqm && !covered.empty() && alu.graphics_predicate == covered &&
+                (straight || pc < prologue_end || exact_in_tail);
+            const bool tail = straight || pc < prologue_end || pc >= exact_tail;
+            if (entry && whole_quad && !exact_after_wqm && alu.graphics_predicate.empty() && tail) {
+                exact_in_tail = !straight && pc >= prologue_end;
+                enter_exact(pc);
+                alu.write(128,{});
+                return;
+            }
+            if (entry && (exact || (!whole_quad && alu.graphics_predicate.empty()))) {
+                alu.write(128,{});
+                return;
+            }
+        }
         if (move_exec && i.dst == 126 && pc >= prologue_end && !entry_backedge && whole_quad &&
             alu.graphics_predicate.empty() && terminal_mask != program.code.rend() && terminal_mask->pc == pc) {
             const auto tag = alu.graphics_registers.find(512 + i.src[0]);
@@ -2689,7 +2940,7 @@ NativeComputeShader lower_graphics(GuestShaderStage &stage, unsigned first_srv =
             } else alu.graphics_predicate.clear();
             return;
         }
-        if (!straight && pc >= prologue_end && exact_after_wqm && !exact_sample_region)
+        if (!straight && pc >= prologue_end && exact_after_wqm && !exact_sample_region && !exact_in_tail)
             refuse(pc, "exact pixel mask crosses a control-flow edge");
         if (move_exec && (short_mask ? i.dst <= 105 : i.dst <= 104 && !(i.dst & 1)) &&
             i.src[0] == 126 && (pc < prologue_end || waterfalls.saves.count(pc))) {
@@ -2717,29 +2968,8 @@ NativeComputeShader lower_graphics(GuestShaderStage &stage, unsigned first_srv =
         if (move_exec && i.dst == 126 && pc < prologue_end && saved_exec.count(i.src[0]) &&
             alu.graphics_registers.count(512 + i.src[0])) {
             exact_after_wqm = whole_quad && !saved_exec.at(i.src[0]);
-            if (whole_quad && exact_after_wqm && !entry_backedge &&
-                last_observer != program.code.rend() && pc == last_observer->pc) {
-                while (!alu.guarded_ij.empty()) {
-                    auto it = alu.guarded_ij.begin();
-                    if (!covered.empty() && it->second.first == covered) {
-                        alu.graphics_registers[it->first] = it->second.second;
-                        alu.guarded_ij.erase(it);
-                    } else {
-                        alu.materialize_ij(it->first);
-                    }
-                }
-                whole_quad = false;
-                exact_after_wqm = false;
-                alu.exact_pixel_entry = false;
-                alu.graphics_predicate.clear();
-                return;
-            }
             if (exact_after_wqm) {
-                if (covered.empty()) {
-                    covered = covered_lane();
-                }
-                alu.graphics_predicate = covered;
-                alu.exact_pixel_entry = true;
+                enter_exact(pc);
             } else {
                 alu.graphics_predicate.clear();
                 alu.exact_pixel_entry = false;

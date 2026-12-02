@@ -263,6 +263,25 @@ impl Residency {
         }
     }
 
+    /// Whether the image has GPU memory: committed, or a reserved image that
+    /// GPU work has used. A reserved image nothing has used yet holds no copy
+    /// of its guest bytes, and its first use fills it.
+    pub(super) fn backed(&self) -> bool {
+        match self {
+            Self::Committed => true,
+            Self::Reserved { mapped_first, .. } => mapped_first.load(Ordering::Acquire) != u32::MAX,
+        }
+    }
+
+    /// Tiles with memory; `u32::MAX` for a committed image. A count that grew
+    /// gave mips memory with no copy of their bytes yet.
+    pub(super) fn backed_tiles(&self) -> u32 {
+        match self {
+            Self::Committed => u32::MAX,
+            Self::Reserved { backing, .. } => lock(backing).as_ref().map_or(0, |backing| backing.tiles),
+        }
+    }
+
     /// Reserved bytes left without memory in a backed image.
     pub(super) fn left_out(&self) -> u64 {
         match self {

@@ -83,7 +83,7 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
     const unsigned width = layout.wave32 ? 32 : 64;
     const auto wave_lane = ir.binary("and",thread,to_string(width-1));
     const auto wave_number = ir.binary("lshr",thread,layout.wave32 ? "5" : "6");
-    constexpr unsigned vcc_words=0x70000000, vcc_nonempty=vcc_words+2;
+    static constexpr unsigned vcc_words=0x70000000, vcc_nonempty=vcc_words+2;
     alu.graphics_input = [&](unsigned r) -> string {
         refuse(alu.graphics_pc,"unproven mesh entry register " + to_string(r));
     };
@@ -156,6 +156,8 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
     std::map<unsigned,RootBits> heap_fetches;
     std::set<string> heap_entry_offsets;
     std::map<unsigned,string> texture_heap_fetches;
+    // The heap slot an eight-dword descriptor fetch read, by the pc of that fetch.
+    std::map<unsigned,string> heap_descriptor_slots;
     // heap_tokens: the heap descriptor loads at a byte offset in heap_entry_offsets (a multiple of the 32-byte
     // descriptor size), by pc, with that offset.
     if (layout.heap_tokens && !layout.validate_uint_heap_reads)
@@ -254,6 +256,15 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
         const auto bits=root_bits(i);
         alu.arithmetic(i,state);
         if (bits) root_values.emplace(alu.read(i.dst),*bits);
+    };
+    // The f32 V_CMPX predicates with an fcmp in the shared compare. f and tru,
+    // which give a constant EXEC, and class stay refused.
+    auto float_cmpx=[](const string &name) {
+        static const std::set<string> names{
+            "v_cmpx_lt_f32","v_cmpx_eq_f32","v_cmpx_le_f32","v_cmpx_gt_f32","v_cmpx_lg_f32","v_cmpx_ge_f32",
+            "v_cmpx_o_f32","v_cmpx_u_f32","v_cmpx_nge_f32","v_cmpx_nlg_f32","v_cmpx_ngt_f32","v_cmpx_nle_f32",
+            "v_cmpx_neq_f32","v_cmpx_nlt_f32"};
+        return names.count(name)!=0;
     };
     std::set<string> uniform_values;
     string exec_value[2], wave_active, lane_active;
@@ -1807,12 +1818,14 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
             lane_active=full_exec ? pred : ir.value("and i1 "+before+", "+pred);
             mask_parent[lane_active]=before;
             full_exec=false; wave_active.clear(); exec_value[0].clear();exec_value[1].clear();
-        } else if ((i.name=="v_cmpx_lg_f32" || i.name=="v_cmpx_gt_f32" || i.name=="v_cmpx_gt_u32") &&
+        } else if ((float_cmpx(iname) || i.name=="v_cmpx_gt_u32") &&
                    !branch && !i.dpp_control && !i.subword && !i.abs && !i.neg &&
                    !i.scale && !i.clamp && (full_exec || !lane_active.empty())) {
-            // The same EXEC-only narrowing as v_cmpx_lt_u32. The shared compare gives
-            // lg as an ordered fcmp one and gt as ogt, so a NaN lane leaves EXEC.
-            // The lane-linear v_cmpx_gt_u32 count form above is matched first.
+            // The same EXEC-only narrowing as v_cmpx_lt_u32. The shared compare maps
+            // each f32 predicate to its fcmp: eq, lt, le, gt, ge, lg and o are
+            // ordered, so a NaN lane leaves EXEC; neq, nlt, nle, ngt, nge, nlg and u
+            // are unordered, so a NaN lane stays. The lane-linear v_cmpx_gt_u32
+            // count form above is matched first.
             const auto before=lane_active;
             auto pred=alu.comparison(i);
             lane_active=full_exec ? pred : ir.value("and i1 "+before+", "+pred);
@@ -1952,19 +1965,38 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
                 ir.features|=16;
                 emitter.result.mesh_texture_heap_slot_map=true;
             } else if (global && layout.validate_uint_heap_reads) {
-                if (i.op!=2 || offset_reg>=106 || (i.b&0xfffff) ||
+                // A typed-buffer descriptor is one s_load_dwordx4 (op 2) and a
+                // texture descriptor is one s_load_dwordx8 (op 3); both take
+                // the same resource-heap address.
+                if ((i.op!=2 && i.op!=3) || offset_reg>=106 || (i.b&0xfffff) ||
                     !(state[i.src[0]+1]==Symbol{Symbol::Type::constant,0}))
                     refuse(pc,"unsupported mesh heap descriptor address");
                 const auto bytes=alu.operand32(i,offset_reg);
+                bool heap_descriptor=false;
                 const auto bits=root_values.find(bytes);
-                if (bits!=root_values.end() && bits->second.scaled)
+                if (bits!=root_values.end() && bits->second.scaled) {
                     heap_fetches[pc]=bits->second;
+                    heap_descriptor=true;
+                }
                 else if (layout.heap_tokens && heap_entry_offsets.count(bytes))
                     token_fetches[pc]=bytes;
                 else if (layout.heap_tokens)
                     refuse(pc,"mesh heap token byte offset is not a proven multiple of 32");
+                else if (i.op==3 && heap_entry_offsets.count(bytes))
+                    // A 32-byte-aligned eight-dword fetch whose slot comes from GPU data
+                    // stays opaque. It records only the slot for a consumer that brings its
+                    // own descriptor contract; it adds no heap_fetches, token_fetches or
+                    // mesh_heap_reads entry and leaves the eight words symbolic.
+                    heap_descriptor=true;
                 else
                     refuse(pc,"mesh heap slot lacks masked root constant provenance");
+                if (i.op==3 && heap_descriptor) {
+                    // The eight words are a whole guest V# whose field bits are not
+                    // available here. Record only the heap slot; a consumer that can
+                    // name the fields supplies its own contract, and a numeric read
+                    // keeps refusing until then.
+                    heap_descriptor_slots[pc]=ir.binary("lshr",bytes,"5");
+                }
             } else {
                 const auto offset=alu.graphics_registers.find(offset_reg);
                 const bool uniform_load=i.op>=8 && whole_wave_execution() && !branch && forward.empty() &&
@@ -2467,9 +2499,15 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
             const auto old=alu.operand32(i,i.dst);
             alu.write(i.dst,i.name=="s_bitset0_b32" ? ir.binary("and",old,ir.binary("xor",bit,"4294967295")) :
                       ir.binary("or",old,bit));
+        } else if (i.enc==Encoding::Sopk && iname.rfind("s_cmpk_",0)==0) {
+            // SCC = S0 <op> SIMM16, with the immediate zero-extended for the u32 forms and
+            // sign-extended for the i32 forms; S0 is unchanged. Only an SGPR is compared:
+            // VCC, EXEC, M0 and the other special operands stay refused.
+            if (i.dst>=106) refuse(pc,"mesh SOPK compare of a special register");
+            scalar_arithmetic(i);
         } else if (i.name=="s_bitcmp0_b32" || i.name=="s_bitcmp1_b32" || i.name=="s_cmp_lt_u32" ||
                    i.name=="s_mulk_i32" || i.name=="s_addk_i32" || i.name=="s_mul_i32" || i.name=="s_add_u32" || i.name=="s_add_i32" || i.name=="s_max_u32" ||
-                   i.name=="s_sub_i32" || i.name=="s_mul_hi_u32" || i.name=="s_lshl2_add_u32" || i.name=="s_cmpk_lg_i32" ||
+                   i.name=="s_sub_i32" || i.name=="s_mul_hi_u32" || i.name=="s_lshl2_add_u32" ||
                    i.name=="s_cmp_gt_i32" || i.name=="s_cmp_lt_i32" || i.name=="s_cmp_ge_i32" || i.name=="s_cmp_eq_u32" || i.name=="s_cmp_eq_i32" || i.name=="s_cmp_lg_u32" || i.name=="s_cmp_ge_u32" || i.name=="s_cmp_lg_i32" || i.name=="s_cmp_gt_u32" || i.name=="s_cmp_le_u32" || i.name=="s_cselect_b32") {
             if (i.dst==126 || i.dst==127) refuse(pc,"mesh scalar write to EXEC");
             if (i.dst==106 || i.dst==107) refuse(pc,"mesh scalar write to VCC");
@@ -2623,10 +2661,14 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
             alu.write(i.dst,sum);
             alu.write(128,ir.value("zext i1 "+alu.cmp("ne",sum,"0")+" to i32"));
         } else if (i.name=="s_bfe_u32" || i.name=="s_min_u32" || i.name=="s_bfe_i32" ||
-                   i.name=="s_not_b32" || i.name=="s_brev_b32") {
-            // The shared scalar ALU lowers each one, SCC included (s_brev_b32 leaves it unchanged).
+                   i.name=="s_not_b32" || i.name=="s_brev_b32" || i.name=="s_bcnt0_i32_b32" || i.name=="s_bcnt1_i32_b32") {
+            // The shared scalar ALU lowers each one, SCC included (s_brev_b32 leaves it unchanged;
+            // s_bcnt0/1_i32_b32 set it to D != 0).
             if (i.dst==126 || i.dst==127) refuse(pc,"mesh scalar write to EXEC");
             if (i.dst==106 || i.dst==107) refuse(pc,"mesh scalar write to VCC");
+            // A lane-mask word (VCC, EXEC) or another special operand is not a counted scalar here.
+            if ((i.name=="s_bcnt0_i32_b32" || i.name=="s_bcnt1_i32_b32") && i.src[0]>=106 && !constant32(i,i.src[0]))
+                refuse(pc,"mesh scalar bit count of a special register");
             scalar_arithmetic(i);
         } else if (i.name=="v_readfirstlane_b32" && i.dst<106 && i.src[0]==261 && !exchanged_group.empty() && full_exec) {
             alu.write(i.dst,exchanged_group);
@@ -2723,6 +2765,12 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
             }
             alu.write(i.dst,result);
             if (!full_exec) partial_writes.insert(i.dst);
+        } else if ((i.name=="v_min_f32" || i.name=="v_bfi_b32") &&
+                   (i.dpp_control || i.subword || (i.wide && (i.a&0x7800)) || i.clamp || i.scale)) {
+            // Only the plain e32/e64 forms: DPP, SDWA, op_sel, clamp and omod stay refused.
+            // v_min_f32 abs/neg are sign-bit operations in the shared float ALU; v_bfi_b32
+            // takes no float modifiers there.
+            refuse(pc,"unsupported mesh "+iname+" operand modifiers");
         } else if (vector_exec && (i.name=="v_trunc_f32" || i.name=="v_floor_f32" ||
                     i.name=="v_ceil_f32" || i.name=="v_rndne_f32" || i.name=="v_fract_f32" ||
                     i.name=="v_cvt_u32_f32" || i.name=="v_cvt_i32_f32" || i.name=="v_mul_u32_u24" || i.name=="v_lshl_or_b32" ||
@@ -2734,6 +2782,7 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
                     i.name=="v_ashrrev_i32" || i.name=="v_fma_mixlo_f16" || i.name=="v_fma_mixhi_f16" || i.name=="v_fma_mix_f32" || i.name=="v_pack_b32_f16" ||
                     i.name=="v_sin_f32" || i.name=="v_cos_f32" ||
                     i.name.substr(0,15)=="v_cvt_f32_ubyte" || i.name=="v_min_u32" || i.name=="v_max_f32" ||
+                    i.name=="v_min_f32" || i.name=="v_bfi_b32" ||
                     i.name=="v_mad_u32_u24" || i.name=="v_add3_u32" || i.name=="v_bfe_u32" || i.name=="v_mov_b32" || i.name=="v_add_nc_u32" || i.name=="v_sub_nc_u32" || i.name=="v_subrev_nc_u32" || i.name=="v_add_co_ci_u32" || i.name=="v_lshlrev_b32" ||
                     i.name=="v_lshrrev_b32" || i.name=="v_or_b32" || i.name=="v_or3_b32" || i.name=="v_and_or_b32" ||
                     i.name=="v_and_b32" ||
@@ -2753,7 +2802,8 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
             const unsigned sources=accumulator || literal_fma ? 2 :
                 rule!=alu_rules.end() ? rule->second.arity :
                 i.name=="v_mad_legacy_f32" || i.name=="v_mad_f32" || i.name=="v_mad_u32_u24" || i.name=="v_add3_u32" ? 3 :
-                pair || i.name=="v_mul_legacy_f32" || i.name=="v_bfm_b32" || i.name=="v_bcnt_u32_b32" ? 2 :
+                pair || i.name=="v_mul_legacy_f32" || i.name=="v_bfm_b32" || i.name=="v_bcnt_u32_b32" ||
+                i.name=="v_pack_b32_f16" ? 2 :
                 i.name=="v_trunc_f32" || i.name=="v_fract_f32" || i.name=="v_cos_f32" ||
                 i.name.substr(0,15)=="v_cvt_f32_ubyte" ? 1 : 0;
             // v_cvt_f16_f32 keeps the destination's high half, so its single

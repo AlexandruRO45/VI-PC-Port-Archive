@@ -8,8 +8,11 @@ The reference is `ref` of startup_gfx2hlsl_pack_b32_f16_check.py, the model of t
                                                     native_pixel_ir_dump, evaluate it and compare with the model
   native_pack_b32_f16_check.py gpu STORE_REPLAY SDK  compute readback of the packed bits (exit 77: no adapter)
 
-Refused forms (explicit diagnostics): clamp, omod, a destination op_sel bit, op_sel[2], abs/neg on source 2, inline
-constants and a literal source.
+A constant source is a binary16 operand: an inline float gives its binary16 encoding, an inline integer its value
+truncated to 16 bits and a literal its low 16 bits.
+
+Refused forms (explicit diagnostics): clamp, omod, a destination op_sel bit, op_sel[2], abs/neg on source 2, a
+high-half op_sel on a constant source and the special operands that are not constants (such as SCC).
 """
 import re
 import struct
@@ -134,6 +137,29 @@ def run_ir(dumper):
             dst = code[-2] & 255 if code[-2] >> 16 == 0xd711 else 4
             assert evaluate(run.stdout)[dst - 4] == ref(x, y, sel, absm, neg), (hex(evaluate(run.stdout)[dst - 4]), code)
             cases += 1
+        # Constant sources are binary16 operands: an inline float gives its binary16 encoding (1.0 is 0x3c00, not
+        # the low half 0x0000 of 0x3f800000), an inline integer its value truncated to 16 bits (-1 is 0xffff) and a
+        # literal its low 16 bits. abs and neg act on that half as on a register half.
+        halves = {242: 0x3c00, 243: 0xbc00, 240: 0x3800, 248: 0x3118, 128: 0, 129: 1, 193: 0xffff, 208: 0xfff0}
+        for s0, s1, absm, neg, literal in [(242, 258, 0, 0, None), (257, 243, 0, 0, None), (240, 248, 0, 0, None),
+                                           (129, 193, 0, 0, None), (128, 208, 3, 3, None), (243, 242, 1, 2, None),
+                                           (257, 255, 0, 2, 0xdead3c00), (255, 129, 1, 0, 0x1234bc01)]:
+            code = mov(1, a) + mov(2, b) + sum((mov(r, 0) for r in range(4, 8)), [])
+            code += pack(4, s0, s1, 0, absm, neg) + ([literal] if literal is not None else [])
+            run = dump(dumper, work, code, 'constant')
+            assert run.returncode == 0, (s0, s1, run.stderr)
+            regs = {257: a, 258: b}
+            want = 0
+            for j, s in enumerate((s0, s1)):
+                h = regs[s] & 0xffff if s in regs else literal & 0xffff if s == 255 else halves[s]
+                if absm >> j & 1:
+                    h &= 0x7fff
+                if neg >> j & 1:
+                    h ^= 0x8000
+                want |= h << 16 * j
+            got = evaluate(run.stdout)[0]
+            assert got == want, (s0, s1, absm, neg, hex(got), hex(want))
+            cases += 1
         # Unsupported forms are refused with a named diagnostic and no IR.
         base = mov(1, a) + mov(2, b)
         for words, why in [(pack(4, 257, 258, clamp=1), 'clamp or omod'), (pack(4, 257, 258, omod=1), 'clamp or omod'),
@@ -141,12 +167,13 @@ def run_ir(dumper):
                            (pack(4, 257, 258, opsel=8), 'destination or third-source'),
                            (pack(4, 257, 258, absm=4), 'destination or third-source'),
                            (pack(4, 257, 258, neg=4), 'destination or third-source'),
-                           (pack(4, 242, 258), 'constant source'), (pack(4, 129, 258), 'constant source'),
-                           (pack(4, 257, 255) + [0x3c00], 'constant source')]:
+                           (pack(4, 242, 258, opsel=1), 'high-half op_sel on a constant source'),
+                           (pack(4, 257, 255, opsel=2) + [0x3c00], 'high-half op_sel on a constant source'),
+                           (pack(4, 253, 258), 'constant source'), (pack(4, 257, 209), 'constant source')]:
             run = dump(dumper, work, base + words, 'refused')
             assert run.returncode != 0 and 'v_pack_b32_f16' in run.stderr and why in run.stderr, (why, run.stderr)
-    print('pack_b32_f16 IR: %d results match the model; issue reproduction, control, overlap, SGPR and refusals '
-          'pass; swapped-half and neg-before-abs variants differ from the emitted bits' % cases)
+    print('pack_b32_f16 IR: %d results match the model; issue reproduction, control, overlap, SGPR, constant and '
+          'refusals pass; swapped-half and neg-before-abs variants differ from the emitted bits' % cases)
 
 
 def group_offsets(count):

@@ -32,7 +32,11 @@ if(WIN32)
         add_executable(compile_dxil tools/startup/compile_dxil.cpp)
         target_compile_features(compile_dxil PRIVATE cxx_std_20)
         target_link_libraries(compile_dxil PRIVATE x2w_shader_compiler)
-        if(MSVC)
+        # /W4 /WX is MSVC's warning set. CMake also sets MSVC for clang-cl, which presents the
+        # MSVC command line, but clang warns where MSVC does not: /W4 /WX makes
+        # src/gfx1013_vertex_id.cpp fail with -Wmissing-field-initializers, so the clang-cl
+        # cross-compile in docs/non-windows-hosts.md could not build this target (#3853).
+        if(MSVC AND NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
             target_compile_options(x2w_shader_compiler PRIVATE /W4 /permissive-)
             target_compile_options(compile_dxil PRIVATE /W4 /permissive-)
             # Add translation units once they build cleanly at /W4. The target check
@@ -579,7 +583,7 @@ target_compile_definitions(trap_missing_data_exe PRIVATE TRAP_DATA_IMPORT)
 # Experimental startup stand-ins (docs/startup-runtime.md): trap-by-default desktop DLLs for imports
 # without a public ABI yet (src/startup_stubs/trap.h), plus opt-in permissive paths for startup runs.
 set(startup_stub_targets)
-foreach(stub IN ITEMS acphal:AcpHal chad:chad xapu:xapu xcrdapi:XCRDAPI xg_xs:xg_xs gameinput:GameInput)
+foreach(stub IN ITEMS acphal:AcpHal chad:chad xapu:xapu xcrdapi:XCRDAPI xg_xs:xg_xs gameinput:GameInput ffx_upscaler:amd_fidelityfx_upscaler_xbox)
     string(REPLACE ":" ";" stub_parts "${stub}")
     list(GET stub_parts 0 stub_stem)
     list(GET stub_parts 1 stub_output)
@@ -616,6 +620,12 @@ endif()
 # The DirectStorage heartbeat reports this process's peak commit (#1199).
 target_link_libraries(startup_stub_xcrdapi PRIVATE psapi)
 target_sources(startup_stub_gameinput PRIVATE src/startup_stubs/runtime_proxy.cpp)
+set(X2W_FFX_UPSCALER_DX12 "" CACHE FILEPATH "Optional path to amd_fidelityfx_upscaler_dx12.dll")
+if(X2W_FFX_UPSCALER_DX12 AND EXISTS "${X2W_FFX_UPSCALER_DX12}")
+    add_custom_command(TARGET startup_stub_ffx_upscaler POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${X2W_FFX_UPSCALER_DX12}"
+                "$<TARGET_FILE_DIR:startup_stub_ffx_upscaler>/amd_fidelityfx_upscaler_dx12.dll")
+endif()
 target_link_libraries(d3d12_xs_shim PRIVATE user32 gdi32 d3dcompiler dxgi x2w_build_rev)
 target_compile_options(d3d12_xs_shim PRIVATE /bigobj)
 set_target_properties(xmem_shim d3d12_xs_shim ${startup_stub_targets} PROPERTIES
@@ -3771,6 +3781,7 @@ if(EXISTS "${INTAKE_PYTHON}")
         "$<TARGET_FILE:startup_stub_consumer>" "${CMAKE_CURRENT_SOURCE_DIR}/src/startup_stubs"
         "$<TARGET_FILE:startup_stub_acphal>" "$<TARGET_FILE:startup_stub_chad>" "$<TARGET_FILE:startup_stub_xapu>"
         "$<TARGET_FILE:startup_stub_xcrdapi>" "$<TARGET_FILE:startup_stub_xg_xs>" "$<TARGET_FILE:startup_stub_gameinput>"
+        "$<TARGET_FILE:startup_stub_ffx_upscaler>"
         "$<TARGET_FILE:xmem_shim>" "$<TARGET_FILE:d3d12_xs_shim>")
     set_tests_properties(startup_stubs PROPERTIES TIMEOUT 120)
     # `cmake --build --preset runtime` builds the eight DLLs run.ps1 copies and no executable.
@@ -3780,7 +3791,8 @@ if(EXISTS "${INTAKE_PYTHON}")
         "${CMAKE_CURRENT_SOURCE_DIR}/tools/startup/run.ps1"
         "$<TARGET_FILE:xmem_shim>" "$<TARGET_FILE:d3d12_xs_shim>"
         "$<TARGET_FILE:startup_stub_acphal>" "$<TARGET_FILE:startup_stub_chad>" "$<TARGET_FILE:startup_stub_xapu>"
-        "$<TARGET_FILE:startup_stub_xcrdapi>" "$<TARGET_FILE:startup_stub_xg_xs>" "$<TARGET_FILE:startup_stub_gameinput>")
+        "$<TARGET_FILE:startup_stub_xcrdapi>" "$<TARGET_FILE:startup_stub_xg_xs>" "$<TARGET_FILE:startup_stub_gameinput>"
+        "$<TARGET_FILE:startup_stub_ffx_upscaler>")
     set_tests_properties(startup_runtime_target PROPERTIES TIMEOUT 300 RUN_SERIAL TRUE)
     add_test(NAME startup_storage_directory_batch COMMAND "${INTAKE_PYTHON}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/startup_storage_directory_batch.py" "$<TARGET_FILE:startup_stub_consumer>")

@@ -34,7 +34,7 @@ int main() {
         shader.hlsl = "fixture HLSL\n";
         shader.dxil_ir = "fixture DXIL IR\n";
         shader.bindings = {{ComputeViewKind::cube_sample_srv, 3, 80, 5, 32, 4, 2, 3,
-                            ComputeViewBinding::ScalarTable::srv, true}};
+                            ComputeViewBinding::ScalarTable::srv, true, true}};
         shader.samplers = {{{17, 29, 61, 85}, true, true}};
         shader.sampler_heap = true;
         shader.instruction_count = 73;
@@ -54,6 +54,10 @@ int main() {
         different = shader;
         different.pixel_descriptor_records.back().second += 32;
         check(!(different == shader), "comparison ignored a pixel descriptor record");
+        different = shader;
+        different.bindings[0].dynamic_scalar_load = false;
+        check(!(different == shader), "comparison ignored a dynamic scalar load binding");
+        check(decode(encode(different)) == different, "a fixed-offset binding changed on round trip");
         different = shader;
         different.hlsl.clear();
         check(!(different == shader), "comparison ignored HLSL");

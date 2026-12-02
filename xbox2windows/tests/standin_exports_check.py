@@ -116,7 +116,7 @@ def test_real_catalogs():
     expected = set(modules[:8]) | {"xgameruntime.dll"}
     check(set(catalogs) == expected,
           f"load_catalogs keys {sorted(catalogs)} != {sorted(expected)}")
-    counts = {"xmem": 54, "d3d12_xs": 79, "acphal": 10, "chad": 5,
+    counts = {"xmem": 54, "d3d12_xs": 82, "acphal": 10, "chad": 5,
               "xapu": 6, "xcrdapi": 3, "xg_xs": 2, "gameinput": 2}
     for stem, path in DEFAULT_DEFS.items():
         catalog = catalogs[stem + ".dll"]
@@ -155,7 +155,7 @@ def test_real_catalogs():
           == Counter({"trap": 9, "implemented": 1}),
           "acphal status counts differ")
     check(Counter(e.status for e in catalogs["d3d12_xs.dll"].entries.values())
-          == Counter({"implemented": 35, "unmeasured": 44}),
+          == Counter({"implemented": 35, "unmeasured": 47}),
           "d3d12_xs status counts differ")
     check(Counter(e.status for e in catalogs["xgameruntime.dll"].entries.values())
           == Counter({"implemented": 38}),

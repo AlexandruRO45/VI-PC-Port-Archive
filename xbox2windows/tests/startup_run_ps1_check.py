@@ -18,7 +18,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 RUN_PS1 = Path(__file__).resolve().parent.parent / "tools" / "startup" / "run.ps1"
-DLLS = ["xmem", "d3d12_xs", "AcpHal", "XCRDAPI", "chad", "xapu", "xg_xs", "GameInput"]
+DLLS = ["xmem", "d3d12_xs", "AcpHal", "XCRDAPI", "chad", "xapu", "xg_xs", "GameInput", "amd_fidelityfx_upscaler_xbox"]
 STUB_LINES = [f"stub debugger line {n}" for n in range(1, 8)]
 STUB_ERROR = "synthetic debugger error"
 HEAD_LINES = 5  # run.ps1 prints this many lines of "<LogDir>.out"

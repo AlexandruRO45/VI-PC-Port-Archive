@@ -5,7 +5,9 @@ mod import;
 mod pages;
 pub(crate) use backing::gpu_reservation;
 pub(super) use gpu_tiles::unbacked_reservation_page;
-pub(crate) use gpu_tiles::{GpuTile, gpu_buffer_for_recording, gpu_tile, supports_gpu_tiles, texture_page_buffer};
+pub(crate) use gpu_tiles::{
+    GpuTile, gpu_buffer_for_recording, gpu_buffer_for_view, gpu_tile, supports_gpu_tiles, texture_page_buffer,
+};
 mod shadow;
 mod virtual_place;
 pub(super) use import::ImportedHeap;

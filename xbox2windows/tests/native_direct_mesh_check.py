@@ -905,6 +905,21 @@ def main():
             '+0x38: graphics register undefined on an incoming path: 266')
         merged_or_widen = nested_or_widen[:1] + [0x02140283] + nested_or_widen[1:]  # Full-EXEC v10 write.
         assert 'select i1' in run('merged-or-widen', program[:7] + merged_or_widen + program[7:])
+        # v_cvt_f16_f32 keeps its destination's high half. When that register has no value on an incoming
+        # path, the low half it writes is still defined; only a read that needs the high half is refused.
+        half_over_widen = nested_or_widen[:7] + [
+            0xbefe04c1,                    # Full EXEC.
+            _vop1(0x0A, 10, 242),          # v_cvt_f16_f32 v10, 1.0
+        ]
+        text = run('cvt-f16-over-widen-low-half', program[:7] + half_over_widen +
+                   [0xd7110001, 266 | (266 << 9)] + program[7:])  # v_pack_b32_f16 v1, v10, v10
+        # The nearest-even narrowing of 1.0, with no merge of an old high half.
+        assert 'lshr i32 1065353216, 16' in text and '-65536' not in text, text
+        run('cvt-f16-over-widen-full-read', program[:7] + half_over_widen + [_v_mov_b32(1, 266)] + program[7:],
+            'graphics register read includes undefined bits: 266')
+        run('cvt-f16-over-widen-high-half', program[:7] + half_over_widen +
+            [0xd7110001 | 0x800, 266 | (266 << 9)] + program[7:],  # op_sel: pack the high half of v10
+            'graphics register read includes undefined bits: 266')
         # A plain scalar write to either EXEC word would leave the CMPX predicate stale.
         scalar_exec_prefix = [
             0x7d880080, 0x02140283,  # Clear VCC and set v10 to 3 under full EXEC.
@@ -1011,9 +1026,11 @@ def main():
         run('v-cvt-f16-f32-unproven-source',
             program[:6] + [_vop1(1, 3, 242), _vop1(0x0A, 1, 280)] + program[6:],
             '+0x1c: unproven mesh entry register 280')
-        run('v-cvt-f16-f32-unproven-destination',
-            program[:6] + [_vop1(1, 3, 242), _vop1(0x0A, 5, 259)] + program[6:],
-            '+0x1c: unproven mesh entry register 261')
+        # A destination never written has no defined high half to keep. v5 is overwritten before any read,
+        # so the conversion translates; a read of the undefined high half is refused (cvt-f16-over-widen-*).
+        text = run('v-cvt-f16-f32-unwritten-destination',
+                   program[:6] + [_vop1(1, 3, 242), _vop1(0x0A, 5, 259)] + program[6:])
+        assert '-65536' not in text, text
         # The three primitive slots are 9-bit indices with the edge flag in
         # bit 9. 0x20280600 encodes (0,1,2) with all three edge flags set.
         edge = program.copy()
@@ -1113,6 +1130,19 @@ def main():
             assert marker in text, marker
         overwritten = typed[:7] + [0xbea10380] + typed[7:]
         run('overwritten-heap-word',overwritten+exported,'overwritten mesh heap descriptor')
+        # The slot 57 descriptor load may be eight dwords wide: the same heap
+        # address and proven selector fetch one 32-byte descriptor, and the
+        # first four words stay the V# a typed load consumes.
+        x8_fetch = [0xf40c080f, 0x2a000000]  # s_load_dwordx8 s[32:39], s[30:31], s21
+        x8_load = [0x7e020280,0xe0002000,0x80080a01]  # v1 = 0; buffer_load_format_x v10, v1, s[32:35] idxen
+        text = run('typed-heap-descriptor-x8', typed[:5] + x8_fetch + x8_load + exported)
+        for marker in ('createHandleFromHeap', 'bufferLoad.i32', 'i32 261'):
+            assert marker in text, marker
+        run('typed-heap-descriptor-x16', typed[:5] + [0xf410080f, 0x2a000000] + x8_load + exported,
+            '+0x14: unsupported mesh heap descriptor address')
+        run('typed-heap-descriptor-unproven',
+            [0xbe9e0317,0xbe9f0380,0x8f148415] + [0xf40c080f, 0x28000000] + x8_load + exported,
+            '+0xc: mesh heap slot lacks masked root constant provenance')
         # Unindexed buffer_load_format_x reads element 0 without touching vaddr, and its result is uniform under full EXEC.
         heap_setup = typed[:7]
         load_idxen = [0xe0002000, 0x80080a01]  # buffer_load_format_x v10, v1, s[32:35], 0 idxen
@@ -1309,21 +1339,57 @@ def main():
             0x9394ff23, 0x4000c, 0x7e020214,  # v1 = base mip from descriptor word 3
             0xf0001f00, 0x00080a01,  # image_load 1D v[10:13] at v1
         ]
+        texture_fetch = [
+            0xbe9e0317, 0xbe9f0380,  # heap base and zero high word
+            0x8715ff15, 31,          # mask the root selector
+            0x8f148515,              # s20 = s21 << 5
+            0xf40c080f, 0x28000000,  # s_load_dwordx8 s[32:39], s[30:31], s20
+        ]
+        texture_zero = [0x7e020280]  # v1 = 0
+        texture_load = [0xf0001f00, 0x00080a01]  # image_load 1D v[10:13] at v1
+        texture_numeric = [0x9394ff21, 0x4000c, 0x7e020214]  # v1 = field from word 1
         texture_export = program.copy()
         texture_export[7] = 0x7e02030a  # pass the red float to POS0.x
-        run('mesh-texture-heap-without-map',texture+texture_export,'unsupported mesh heap descriptor address')
+        # The eight words stay symbolic: without a contract a descriptor word
+        # has no numeric value, for word 1 and word 5 alike.
+        run('mesh-descriptor-word-1', texture_fetch + texture_numeric + texture_export,
+            'unbound numeric SGPR s33')
+        run('mesh-descriptor-word-5',
+            texture_fetch + [0x9394ff25, 0x4000c, 0x7e020214] + texture_export,
+            'unbound numeric SGPR s37')
+        # An image consumer needs the slot map even with a zero coordinate, so
+        # the descriptor-word read cannot refuse before the image does.
+        run('mesh-texture-heap-without-map',
+            texture_fetch + texture_zero + texture_load + texture_export,
+            'unsupported mesh instruction or EXEC state: image_load')
+        # The unmasked selector reaches the GPU-selected branch through the
+        # proven 32-byte shift; it still needs the remapped view.
+        texture_gpu = [
+            0xbe9e0317, 0xbe9f0380,
+            0x8f148515,
+            0xf40c080f, 0x28000000,
+        ]
+        run('mesh-texture-heap-gpu-without-map',
+            texture_gpu + texture_zero + texture_load + texture_export,
+            'unsupported mesh instruction or EXEC state: image_load')
         with layout.open('a') as meta:
             meta.write('\ntexture_heap_slot_map')
-        text = run('mesh-texture-heap-slot-map',texture+texture_export)
+        texture_mapped = texture_fetch + texture_numeric + texture_load
+        text = run('mesh-texture-heap-slot-map', texture_mapped + texture_export)
         for marker in ('t0,space1', 'RawBuffer', 'createHandleFromHeap', 'textureLoad.f32', 'texture1d'):
             assert marker.lower() in text.lower(), marker
-        bad_shift = texture.copy()
-        bad_shift[2] = 0x8f148415
-        run('mesh-texture-heap-unaligned',bad_shift+texture_export,'32-byte alignment proof')
-        bad_dim = texture.copy()
+        text = run('mesh-texture-heap-gpu-slot-map',
+                   texture_gpu + texture_zero + texture_load + texture_export)
+        assert 'textureLoad.f32' in text and 'createHandleFromHeap' in text, text
+        bad_shift = texture_mapped.copy()
+        bad_shift[4] = 0x8f148415
+        run('mesh-texture-heap-unaligned', bad_shift + texture_export, '32-byte alignment proof')
+        bad_dim = texture_mapped.copy()
         bad_dim[-2] |= 8
-        run('mesh-texture-heap-wrong-dimension',bad_dim+texture_export,'remapped Texture1D heap contract')
-        run('mesh-texture-heap-overwritten',texture[:5]+[0xbea70380]+texture[5:]+texture_export,
+        run('mesh-texture-heap-wrong-dimension', bad_dim + texture_export,
+            'remapped Texture1D heap contract')
+        run('mesh-texture-heap-overwritten',
+            texture_mapped[:7] + [0xbea70380] + texture_mapped[7:] + texture_export,
             'overwritten mesh texture heap descriptor')
         half_frontend = [0xcc210014, 242 | (242 << 9) | (242 << 18)]  # v_fma_mixlo_f16 v20, 1, 1, 1
         half_pack = [0xd711001a, 276 | (276 << 9)]  # pack the defined low half of v20 twice
@@ -1361,6 +1427,32 @@ def main():
         masked_gpu_word = [0x87249f24]  # s_and_b32 s36, s36, 31
         run('masked-non-root',select_word+masked_gpu_word+times_32+heap_base+selected_fetch+formatted+exported,
             missing_root_bits)
+        # A GPU-selected eight-dword descriptor fetch records only its slot.
+        # The typed consumer has no heap or token fetch, an image needs the
+        # slot map, and numeric reads of words 1 and 5 stay unbound.
+        selected_x8 = select_word + times_32 + heap_base + [0xf40c080f, 0x48000000]
+        run('gpu-heap-descriptor-x8-typed', selected_x8 + formatted + exported,
+            'formatted mesh load lacks an R32_UINT resource heap contract')
+        run('gpu-heap-descriptor-x8-image',
+            selected_x8 + [0x7e020280, 0xf0001f00, 0x00080a01] + texture_export,
+            'unsupported mesh instruction or EXEC state: image_load')
+        run('gpu-heap-descriptor-word-1',
+            selected_x8 + [0x9394ff21, 0x4000c, 0x7e020214] + exported,
+            'unbound numeric SGPR s33')
+        run('gpu-heap-descriptor-word-5',
+            selected_x8 + [0x9394ff25, 0x4000c, 0x7e020214] + exported,
+            'unbound numeric SGPR s37')
+        # A sixteen-dword table fetch is refused by the shared table bounds;
+        # a sixteen-dword heap fetch without the validated branch still reaches
+        # the write loop, which must stay inside the eight-word record.
+        wide_table = [0xf4100808, 0xfa000000]
+        run('mesh-table-wide-load', program[:5] + wide_table + [0x7e020220] + program[6:],
+            'direct descriptor address outside bound table')
+        layout.write_text('mesh1 128 3 1 2 128 64\nresource_heap 23')
+        run('mesh-heap-wide-load',
+            program[:5] + [0xbe9e0317, 0xbe9f0380, 0xf410080f, 0xfa000000] +
+            [0x7e020220] + program[6:],
+            'direct resource-heap load requires the selected GPU slot and its view type')
         layout.write_text('mesh1 128 3 1 2 128 64\ntable 16 1\nresource_heap 23\nheap_tokens')
         run('token-unvalidated',selected+exported,'mesh heap tokens require validated heap reads')
         token_layout = gpu_layout + '\nheap_tokens'
