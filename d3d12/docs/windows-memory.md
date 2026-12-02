@@ -9,11 +9,12 @@ limit. See [Microsoft's page file guidance](https://learn.microsoft.com/en-us/tr
 ## Check the failure
 
 In Event Viewer, check **Windows Logs > System** for **Resource-Exhaustion-Detector,
-event 2004** near the exit. In the Leonida log, look for `memory allocation of`
-or `left to commit`. An application error with `0xc0000409` needs context:
-the allocation failure and the system event can identify a Rust out-of-memory
-abort. For GPU pressure, check **Dedicated GPU memory** and **Shared GPU memory**
-under **Performance > GPU**, and compare them with the application's log.
+event 2004** near the exit. In the Leonida log (and `crashes.log`), look for
+`memory allocation of`, `Windows commit limit reached`, or `left to commit`. An
+application error with `0xc0000409` needs context: the allocation failure and the
+system event can identify a Rust out-of-memory abort. For GPU pressure, check
+**Dedicated GPU memory** and **Shared GPU memory** under **Performance > GPU**,
+and compare them with the application's log.
 
 If commit is near the limit and paging is disabled, open `sysdm.cpl` and go to
 **Advanced > Performance Settings > Advanced > Virtual memory > Change**.
@@ -27,23 +28,58 @@ Get-CimInstance Win32_PageFileUsage | Select-Object Name, AllocatedBaseSize
 Repeat the same load after restarting. Keep the first and second run's commit
 and GPU memory readings so the effect can be checked.
 
+## Fixed page file sizing for the Series X profile (48 GB RAM)
+
+On a PC with less physical memory than the game commits (about 59 GB at the
+Series X profile), Windows' automatic page file can leave the system commit
+limit below what the run needs. Set a fixed page file large enough to cover the
+difference plus headroom: 32 GB (`32768` MB initial and maximum size in
+`sysdm.cpl`) on a 48 GB PC.
+
+In an open-world Series X run measured in
+[#3109](https://github.com/ProjectLeonida/mandy/issues/3109) (48 GB RAM /
+47.8 GB usable, RTX 5070 Ti 16 GB, driver 621.40, runtime built from `a917c54`):
+
+- The game maps about 35 GB of title memory and the runtime's host copies add
+  about 4.4 GB, bringing total system committed memory to **58.8 GB**.
+- Windows' automatic page file on that 48 GB machine was about 5 GB, capping the
+  system commit limit at **52.8 GB** — less than the game commits.
+- Raising the page file to a fixed **32 GB** (`32768` MB initial and maximum)
+  raised the commit limit to **79.8 GB**. Over the run, the lowest remaining
+  commit seen was **20,040 MB**, with **0** one-second samples under pressure.
+- Why this matters for the host-memory throttle: `d3d12/crates/leonida-gpu/src/residency.rs`
+  begins throttling speculative texture prefetch at **4 GiB** left to commit,
+  treats **< 1.5 GiB** as critical, and holds **1,024 MiB** (**512 MiB** for
+  reused pool uploads, **256 MiB** for bakes) in reserve before refusing texture
+  passes or staging growth. Because `XMemMapPhysicalPages`, `XMemVirtualAlloc`,
+  and `XMemAllocDefault` commit host memory directly, `residency.rs` can only
+  back off while the OS commit limit sits above what the title itself asks for;
+  with the 5 GB automatic page file, Windows refuses allocations before the
+  throttle can keep the run within budget.
+
+These figures come from one measured machine, so treat 32 GB on a 48 GB PC as a
+starting point and check the `left to commit` log lines on your own hardware.
+
 ## A starting profile for 8 GB GPUs
 
 Start with the Series S profile and frame generation disabled to keep the
-initial test small. The following command uses the title's upscaler at 540p
-and a 30 FPS cap. Pass `-DryRun` first (or check the launcher's startup summary
-line and `d3d12\leonida-settings.txt`), since saved F1 preferences can override
-launcher options that are not pinned in `-More`.
+initial test small. From a PowerShell session in the repository root, the
+following command uses the title's upscaler at 540p and a 30 FPS cap. Pass
+`-DryRun` first (or check the launcher's startup summary line and
+`d3d12\leonida-settings.txt`), since saved F1 preferences can override untyped
+launcher defaults (such as the Series S console profile) that are not passed on
+the command line or pinned in `-More`.
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File d3d12\scripts\play-nvidia.ps1 -Exe <path of your copy's executable> -Resolution 540 -NoFrameGen -NoSmoothMotion -More @{LEONIDA_FPS_CAP='30'}
+.\d3d12\scripts\play-nvidia.ps1 -Exe <path of your copy's executable> -Resolution 540 -NoFrameGen -NoSmoothMotion -More @{LEONIDA_FPS_CAP='30'}
 ```
 
 To cap pipeline compilation threads or lower the VRAM reserve kept for future
 render targets (default `3072` MiB), add `LEONIDA_PIPELINE_WORKERS='2'` or
 `LEONIDA_CARD_ROOM_FOR_TARGETS_MB='1536'` in `-More @{...}`. On PCs with under
-48 GB of RAM, the launcher also sets `LEONIDA_WINDOWS_BAR_MB=3072` by default
-(`LEONIDA_WINDOWS_BAR_MB='0'` in `-More` turns it off).
+48 GB of RAM and at least 6 GB of VRAM, the launcher also sets
+`LEONIDA_WINDOWS_BAR_MB=3072` by default (`-WindowsBarMB 0` or
+`LEONIDA_WINDOWS_BAR_MB='0'` in `-More` turns it off).
 
 ## Reproduction on 32 GB RAM and an 8 GB RTX 3060 Ti
 
