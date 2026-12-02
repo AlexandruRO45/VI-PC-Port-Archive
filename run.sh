@@ -49,6 +49,8 @@ export WINEDLLOVERRIDES='mmdevapi=b;d3d12,d3d12core,dxgi=n;d3dcompiler_47=n,b;wi
 # Word of a pad plugged in during play comes from udev by a socket, which does
 # not reach the network namespace below: SDL is to watch /dev/input instead.
 export SDL_JOYSTICK_DISABLE_UDEV=1
+# Forces Sony controllers to use Xinput
+export PROTON_SONY_AUTO_XINPUT=1
 export VICTORY_GAME_DIR=$(win "$GAME") VICTORY_CACHE_DIR=$(win "$state/cache") VICTORY_DATA_DIR=$(win "$state/data")
 export VICTORY_DXC=$(win "$root/deps/dxc") VICTORY_DXIL=$(win "$root/deps/dxc/dxil.dll")
 if [ -f "$root/deps/fsr4/amd_fidelityfx_upscaler_dx12.dll" ]; then
