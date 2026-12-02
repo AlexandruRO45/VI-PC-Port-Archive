@@ -257,6 +257,9 @@ class Measures(unittest.TestCase):
         cases = {
             "private bytes 31000 MB, over 30000 MB": calm + [(31000, 7000, 3000)],
             "the PC had under 200 MB left to commit for 25 s": calm + [(24000, 7000, 150)] * 6,
+            # Exactly 20 s under the floor (five lines 5 s apart) is enough: the floor's boundary, as 60 s is the
+            # video memory's.
+            "the PC had under 200 MB left to commit for 20 s": calm + [(24000, 7000, 150)] * 5,
             "video memory over its budget for 60 s": calm + [(24000, 9000, 3000)] * 13,
         }
         for why, rows in cases.items():
@@ -384,7 +387,49 @@ class Script(unittest.TestCase):
         # The private default follows the PC's memory too, not only its commit limit (a large page file).
         self.assertIn("TotalPhysicalMemory", text)
         self.assertIn("[math]::Min($commitLimitMB * 0.9, $physicalMB * 1.25)", text)
-        self.assertIn("$stopReason = 'memory'", text)
+
+    # What one poll of the supervisor reads (`game_gate.py state`, a STOP file, the minutes since the start) and the
+    # reason it stops the run for, with -WorldSeconds 300 and -MaxMinutes 45.
+    POLLS = [
+        # The world time reached in the same poll as a memory limit: a measurement, not a memory stop.
+        ({"relaunched": False, "world_s": 300.0, "memory_stop": "private bytes 31000 MB, over 30000 MB"}, False, 20,
+         "target"),
+        ({"relaunched": False, "world_s": 295.0, "memory_stop": "private bytes 31000 MB, over 30000 MB"}, False, 20,
+         "memory"),
+        ({"relaunched": True, "world_s": 300.0, "memory_stop": "private bytes 31000 MB, over 30000 MB"}, False, 20,
+         "relaunched"),
+        ({"relaunched": False, "world_s": 100.0, "memory_stop": "video memory over its budget for 60 s"}, True, 20,
+         "memory"),
+        ({"relaunched": False, "world_s": 100.0, "memory_stop": None}, True, 20, "stop_file"),
+        ({"relaunched": False, "world_s": 0.0, "memory_stop": None}, False, 45, "timeout"),
+        ({"relaunched": False, "world_s": 100.0, "memory_stop": None}, False, 20, "none"),
+    ]
+
+    def test_a_poll_stops_for_the_target_before_the_memory_stop(self):
+        # The supervisor's own function is taken out of the script and put to PowerShell 7 with each poll above.
+        with open(os.path.join(ROOT, "scripts", "game-gate.ps1"), encoding="utf-8") as f:
+            text = f.read()
+        self.assertIn("$stopReason = Get-StopReason -Poll $state ", text)
+        self.assertEqual(text.count("$stopReason = "), 2)  # set to $null before the loop, then only from the function
+        pwsh = shutil.which("pwsh")
+        if not pwsh:
+            self.skipTest("no PowerShell 7 here")
+        script = ("$ErrorActionPreference = 'Stop'; "
+                  "$language = 'System.Management.Automation.Language'; "
+                  "$ast = ($language + '.Parser' -as [type])::ParseFile($env:GATE_SCRIPT, [ref]$null, [ref]$null); "
+                  "$fn = $ast.Find({ $args[0].GetType().Name -eq 'FunctionDefinitionAst' -and "
+                  "$args[0].Name -eq 'Get-StopReason' }, $true); "
+                  "if (-not $fn) { throw 'the gate has no Get-StopReason' }; "
+                  ". ([scriptblock]::Create($fn.Extent.Text)); "
+                  "foreach ($p in ($env:GATE_POLLS | ConvertFrom-Json)) "
+                  "{ $r = Get-StopReason -Poll $p[0] -StopFile $p[1] -Minutes $p[2] -TargetSeconds 300 "
+                  "-LimitMinutes 45; if ($r) { $r } else { 'none' } }")
+        env = dict(os.environ, GATE_SCRIPT=os.path.join(ROOT, "scripts", "game-gate.ps1"),
+                   GATE_POLLS=json.dumps([p[:3] for p in self.POLLS]))
+        done = subprocess.run([pwsh, "-NoProfile", "-NonInteractive", "-Command", script], capture_output=True,
+                              text=True, timeout=120, env=env)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(done.stdout.split(), [p[3] for p in self.POLLS])
 
     def test_no_variable_takes_a_parameters_name_in_another_case(self):
         # PowerShell names ignore case: a `$game` process held in the `[string]$Game` parameter became its name,

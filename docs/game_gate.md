@@ -33,7 +33,7 @@ pwsh -NoProfile -File scripts\game-gate.ps1 stop -RunDir <run folder>
   - the PC has less than `-StopCommitLeftMB` left to commit for 20 s (default: the larger of 128 MB and 0.25 % of the limit; on a PC with no page file a normal run can leave a few hundred MB);
   - video memory stays over the system's budget for `-StopOverBudgetSeconds` (60).
 
-  0 turns a limit off. The limits go into `run.json` (`memory_stop`) and the summary (`memory.stop_limits`).
+  0 turns a limit off. The limits go into `run.json` (`memory_stop`) and the summary (`memory.stop_limits`). The gate checks every 5 s, and the world time comes first: a run that reaches `-WorldSeconds` at the same check as a limit stops with `target`. It is a measurement, and its memory peaks are in the summary all the same.
 - **How it stops.** With `WM_SYSCOMMAND`/`SC_CLOSE`, the runtime's own end: the title is suspended and the pipeline cache saved. It kills the game only if it has not ended 60 s later.
 - **Exit code.** 0 PASS, 1 FAIL, 2 ERROR. `start` exits when the detached run is created.
 
@@ -68,7 +68,7 @@ Times are seconds since the run started. The summary holds numbers, switch names
 | `memory` | Peaks over the whole run, from the runtime's memory line and video memory line (every 5 s; builds with diagnostics only, otherwise `source` is null): the process's private bytes and when (`private_max_mb`, `private_max_at_s`), the most of them in physical memory, the least the PC had left to commit and when, the card's video memory in use at its most and when, with the budget the system gave then (`vram_in_use_max_mb`, `vram_max_at_s`, `vram_budget_at_max_mb`), the seconds spent over that budget, and the most of the PC's memory shared with the card in use. The video memory is what the system counts for this process, less than a tool like `nvidia-smi` shows for the whole card |
 | `crash` | `kind` is `none`, `device_lost`, `panic` or `fault`. It also gives the time, the code, the module kind (`runtime`, `title`, `driver`, `system`, `unknown`) and the access (read/write). `title_watchdog` marks a write at address 0 in the title more than 25 s after the last frame line. `count` is the number of crashes |
 | `exit` | The game's exit code, and its kind: `clean`, `device_lost` (0x887A0005), `killed` or `other` |
-| `stop` | Why it was stopped (`target`, `stop_file`, `timeout`, `relaunched`, `memory` with the limit passed in `memory_why`), whether it was killed, whether the cache was saved, whether the suspend was in time |
+| `stop` | Why it was stopped (`target`, `stop_file`, `timeout`, `relaunched` or `memory`), whether it was killed, whether the cache was saved, whether the suspend was in time. After a memory stop, `memory_why` is the gate's whole sentence for it, with its numbers: `private bytes 31000 MB, over 30000 MB`, `the PC had under 200 MB left to commit for 25 s` or `video memory over its budget for 60 s`, for example. It is null for the other reasons |
 | `verdict` | `result`, `reasons`, `warnings`, `min_world_s` |
 
 ## The verdict

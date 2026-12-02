@@ -19,7 +19,7 @@
 # clean way, with the reason `memory`, when the game's private bytes pass -StopPrivateMB (the lower of 90 % of this
 # PC's commit limit and 1.25 x its memory), when the PC has less than -StopCommitLeftMB left to commit for 20 s
 # (the larger of 128 MB and 0.25 % of the limit), or when video memory stays over the system's budget for
-# -StopOverBudgetSeconds (60). 0 turns one off.
+# -StopOverBudgetSeconds (60). 0 turns one off. A run that reaches -WorldSeconds at the same poll stops with `target`.
 param(
     [Parameter(Mandatory, Position = 0)][ValidateSet('run', 'start', 'stop')][string]$Verb,
     [string]$Game = '',
@@ -211,6 +211,16 @@ public static class GateWindow {
 '@
 }
 
+# Why this poll stops the run, or nothing. The target comes before the memory stop: a run that reached its world time
+# in the same poll as a memory limit is a measurement, and its memory peaks are in the summary all the same.
+function Get-StopReason($Poll, [bool]$StopFile, [double]$Minutes, [int]$TargetSeconds, [int]$LimitMinutes) {
+    if ($Poll.relaunched) { 'relaunched' }
+    elseif ($Poll.world_s -ge $TargetSeconds) { 'target' }
+    elseif ($Poll.memory_stop) { 'memory' }
+    elseif ($StopFile) { 'stop_file' }
+    elseif ($Minutes -ge $LimitMinutes) { 'timeout' }
+}
+
 $began = Get-Date
 $title = $null   # the game process ($Game, the same name in any case, is its folder)
 $stopReason = $null
@@ -229,11 +239,9 @@ while ($true) {
     if ($title -and $title.HasExited) { break }
     if (-not $title -and $launcher.HasExited) { break }
     $state = & $Python -I $tool state $RunDir | ConvertFrom-Json
-    if ($state.relaunched) { $stopReason = 'relaunched' }
-    elseif ($state.memory_stop) { $stopReason = 'memory'; $memoryWhy = $state.memory_stop }
-    elseif (Test-Path (Join-Path $RunDir 'STOP')) { $stopReason = 'stop_file' }
-    elseif ($state.world_s -ge $WorldSeconds) { $stopReason = 'target' }
-    elseif (((Get-Date) - $began).TotalMinutes -ge $MaxMinutes) { $stopReason = 'timeout' }
+    $stopReason = Get-StopReason -Poll $state -StopFile (Test-Path (Join-Path $RunDir 'STOP')) `
+        -Minutes ((Get-Date) - $began).TotalMinutes -TargetSeconds $WorldSeconds -LimitMinutes $MaxMinutes
+    if ($stopReason -eq 'memory') { $memoryWhy = $state.memory_stop }
     if ($stopReason) { break }
 }
 
