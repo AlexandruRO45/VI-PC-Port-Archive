@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T08:49:56Z",
+  "generated_at": "2026-12-02T08:51:39Z",
   "counts": {
     "total_open_scanned": 970,
-    "gate_passing_candidates": 536,
-    "needing_tests": 197,
-    "ready_to_merge": 67,
-    "llm_cached": 197,
+    "gate_passing_candidates": 537,
+    "needing_tests": 196,
+    "ready_to_merge": 68,
+    "llm_cached": 196,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -2229,34 +2229,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 2675,
-      "title": "Clarify required GPU skip modes in README",
-      "url": "https://github.com/xcl-dev/xcl/pull/2675",
-      "author": "luckyteagirl",
-      "base": "main",
-      "head_sha": "f2644f0a7ca3c2341e76a3ef34cfd17143d930e6",
-      "updated_at": "2026-12-01T08:39:43Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 0,
-      "areas": [
-        "area:docs-ci"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "JJAutoCompare"
-      ],
-      "disagrees": false,
-      "testing_hint": "Confirm the README's XCL_REQUIRE_GPU rules match runner::skip_test: wave64 allows only 'no mesh shaders' skips, mesh allows only 'no wave64', and wave64,mesh fails all. Check the wording is accurate.",
-      "red_flags": [
-        "Documents skip-exemption behavior that is defined in code not changed by this PR; the stated rules are unverified against the implementation"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 2228,
       "title": "Direct DXIL: translate ds_permute_b32 as the HLSL path does",
       "url": "https://github.com/xcl-dev/xcl/pull/2228",
@@ -2682,7 +2654,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "eafe8ae825202eeaccbb1c8da9757c6a788727c2",
-      "updated_at": "2026-12-02T08:36:17Z",
+      "updated_at": "2026-12-02T08:49:13Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -2715,7 +2687,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "685008d1e9a55eb744e1a8fe613af74600d2dfef",
-      "updated_at": "2026-12-02T08:35:59Z",
+      "updated_at": "2026-12-02T08:49:10Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -6533,6 +6505,16 @@
       "checked_by": [
         "coolpersonnn",
         "saintwolf"
+      ]
+    },
+    {
+      "number": 2675,
+      "title": "Clarify required GPU skip modes in README",
+      "url": "https://github.com/xcl-dev/xcl/pull/2675",
+      "head_sha": "f2644f0a7ca3c2341e76a3ef34cfd17143d930e6",
+      "checked_by": [
+        "Decodere",
+        "JJAutoCompare"
       ]
     },
     {
