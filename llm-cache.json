@@ -1863,6 +1863,34 @@
       "test_tier": 2,
       "testing_hint": "On a 16-window UMA run, confirm overflow MEM_GRAPHICS and GPU-visible reservations in windows 12+ are readable by shaders, and that XCL_SPARSE_WINDOWS=3 and the default 4 both lay out as documented."
     },
+    "3659:5bfb227466149a342e2b1a4e10cfdc4f8aef495a": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated, so trace_translucent's block and phi logic and the WARP tests cannot be fully reviewed from this view.",
+        "State ops use FnAttrs::ReadOnly; the claim that they are never CSE'd or hoisted across Proceed depends on Proceed's memory effect being mode",
+        "Header shows +941 lines while the description says 951; accel_struct also requires being called before other entry-block code, a fragile ord"
+      ],
+      "test_tier": 1,
+      "testing_hint": "Run the xcl DXIL unit and WARP tests for ray_query; confirm the validator accepts RayQuery at SM 6.5+ and accel-struct SRVs at 6.6+, and that default runtime output is unchanged."
+    },
+    "3662:a65c38b16bb4bb8bd68c7985c73509fe03de6a37": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated, so the hook bodies, GetProcAddress ordinal handling, and range-sizing logic could not be fully reviewed",
+        "Asking every batch range whole may commit substantially more GPU view memory on the 16-window layout; no bound or budget is shown",
+        "PR text cites a bisect to a different PR and stacked-PR context despite claiming to be standalone; line counts also differ between the heade"
+      ],
+      "test_tier": 2,
+      "testing_hint": "Run with XCL_HEAP_WINDOWS=1 XCL_UMA_WINDOWS=16 and confirm batched BVH builds and rehydrates complete with no zeroed geometry or lost scratch. On the default 4-window layout, confirm behavior and VRAM use are unchanged."
+    },
     "3680:84fba57feeff5d39f1fec6c1aa06647851d624a3": {
       "gpu_targets": [
         "nvidia",
