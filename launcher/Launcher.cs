@@ -527,14 +527,42 @@ namespace Foxhound
         // (static readonly, not const: a const false here makes the compiler warn of unreachable choices.)
         public static readonly bool HwRtShown = false;
 
+        sealed class ResolutionPreset
+        {
+            public readonly string Value, Label, NativeUltrawide;
+
+            public ResolutionPreset(string value, string label, string nativeUltrawide = null)
+            {
+                Value = value;
+                Label = label;
+                NativeUltrawide = nativeUltrawide;
+            }
+        }
+
+        static readonly ResolutionPreset[] Resolutions = {
+            new ResolutionPreset("1080", "1080p class: Series S profile (lightest)"),
+            new ResolutionPreset("1440", "1440p: Series X profile (tested)"),
+            new ResolutionPreset("3440", "3440x1440 (21:9): Series X profile", "1"),
+            new ResolutionPreset("3840x1080", "3840x1080 (32:9): Series X profile", "3840x1080"),
+            new ResolutionPreset("5120x1440", "5120x1440 (32:9): Series X profile", "5120x1440"),
+            new ResolutionPreset("4k", "4K: Series X profile"),
+        };
+
+        public static string NativeUltrawideOutput(Store s)
+        {
+            string resolution = s.Get("resolution", "1440");
+            ResolutionPreset preset = Array.Find(Resolutions, r => r.Value == resolution);
+            return preset == null ? null : preset.NativeUltrawide;
+        }
+
         public static Opt[] Options(Card card)
         {
             string cardText = card.Gb > 0 ? string.Format("{0}, {1:0.#} GB", card.Name, card.Gb) : "not found";
             return new Opt[] {
                 new Opt("resolution", "Resolution", false, "1440",
-                    new string[] { "1080", "1440", "3440", "4k" },
-                    new string[] { "1080p class: Series S profile (lightest)", "1440p: Series X profile (tested)", "3440x1440 ultrawide: Series X profile (one display)", "4K: Series X profile" },
-                    "The console profile the program is told it runs on, and its output size. Series S: the program's own low-resolution scene (1080p output), the lightest on the card's memory; for cards under 12 GB, with DLSS and Frame Generation as on Series X. 1440p on the Series X profile is the tested choice. 3440x1440 ultrawide is the same Series X profile at a wider output, run on one 3440x1440 display with DLSS on. 4K is the profile's stock output (scene 1440p unless DLSS sets it)."),
+                    Array.ConvertAll(Resolutions, r => r.Value),
+                    Array.ConvertAll(Resolutions, r => r.Label),
+                    "Series S uses less memory and outputs 1080p. Series X offers 1440p, ultrawide and stock 4K. The 32:9 modes need a matching title profile. At 5120x1440 use Quality or a lower render scale."),
                 new Opt("dlss", "DLSS", false, "balanced",
                     new string[] { "off", "dlaa", "quality", "balanced", "performance", "ultraperformance" },
                     new string[] { "Off (the program's own upscaling)", "DLAA (scene at full size)", "Quality (scene at 67%)", "Balanced (scene at 58%)", "Performance (scene at 50%)", "Ultra Performance (scene at 33%)" },
@@ -559,7 +587,7 @@ namespace Foxhound
                 new Opt("display", "Display", false, "fullscreen",
                     new string[] { "fullscreen", "borderless", "windowed" },
                     new string[] { "Fullscreen (black bars as needed)", "Borderless window", "Window with a title bar (shows fps)" },
-                    "How the game's window is shown (the game sets it when it starts). Fullscreen keeps the picture's aspect ratio with black bars when the monitor differs; the explicit 3440x1440 ultrawide resolution keeps its wide output. Exclusive fullscreen is not available."),
+                    "How the game's window is shown (the game sets it when it starts). Fullscreen keeps the picture's aspect ratio with black bars when the monitor differs; an explicit ultrawide resolution keeps its wide output. Exclusive fullscreen is not available."),
                 new Opt("vram", "VRAM limit", false, "auto",
                     new string[] { "auto", "6", "8", "10", "12", "16", "20", "24" },
                     new string[] { "Auto (what Windows gives; card: " + cardText + ")", "6 GB", "8 GB", "10 GB", "12 GB", "16 GB", "20 GB", "24 GB" },
@@ -755,7 +783,12 @@ namespace Foxhound
             Dictionary<string, string> env = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             foreach (string kv in Base) { int eq = kv.IndexOf('='); env[kv.Substring(0, eq)] = kv.Substring(eq + 1); }
             string res = s.Get("resolution", "1440");
-            if (res == "3440" && ProfileLoaded) env["VICTORY_NATIVE_ULTRAWIDE"] = "1";
+            string ultrawide = NativeUltrawideOutput(s);
+            bool superwide = res == "3840x1080" || res == "5120x1440";
+            if (ultrawide != null && (ProfileLoaded || superwide))
+            {
+                env["VICTORY_NATIVE_ULTRAWIDE"] = ultrawide;
+            }
             else if (res == "1200" && ProfileLoaded) env["VICTORY_NATIVE_OUTPUT"] = "1920x1200";
             else if (res == "1440" && ProfileLoaded) env["VICTORY_NATIVE_1440P"] = "1";
             string dlss = ProfileLoaded ? s.Get("dlss", "balanced") : "off";

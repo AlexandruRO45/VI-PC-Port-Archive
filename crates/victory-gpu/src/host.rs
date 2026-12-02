@@ -13327,7 +13327,7 @@ fn fullscreen_output_size(source: (u32, u32)) -> Option<(u32, u32)> {
     static AS: OnceLock<Option<(u32, u32)>> = OnceLock::new();
     if !*ENABLED.get_or_init(|| {
         std::env::var("VICTORY_DISPLAY").as_deref() == Ok("fullscreen")
-            && std::env::var("VICTORY_NATIVE_ULTRAWIDE").as_deref() != Ok("1")
+            && !crate::compose::native_wide_output()
             && std::env::var_os("VICTORY_FIT_BARS").is_none_or(|v| v != "0")
             && {
                 // FSR 3 frame generation works on the whole back buffer

@@ -13,20 +13,52 @@ use crate::PreparedImage;
 /// The bytes of the prepared image `image` at image offset `offset`, `len`
 /// of them, as a range of its file.
 fn file_range(image: &PreparedImage, offset: u64, len: usize) -> Option<std::ops::Range<usize>> {
-    let file = image.info.rva_to_file_offset(u32::try_from(offset).ok()?)? as usize;
-    let end = file.checked_add(len)?;
-    (end <= image.bytes.len()).then_some(file..end)
+    let rva = u32::try_from(offset).ok()?;
+    let len = u32::try_from(len).ok()?;
+    let end = rva.checked_add(len)?;
+    image.info.sections.iter().find_map(|section| {
+        let start = rva.checked_sub(section.rva)?;
+        let backed = if section.virtual_size == 0 {
+            section.file_size
+        } else {
+            section.file_size.min(section.virtual_size)
+        };
+        if end.checked_sub(section.rva)? > backed {
+            return None;
+        }
+        let file = section.file_offset.checked_add(start)? as usize;
+        let file_end = file.checked_add(len as usize)?;
+        (file_end <= image.bytes.len()).then_some(file..file_end)
+    })
 }
 
 /// The runs (image offset, bytes) that `groups` (each with its values) would
 /// write into `image`, every group checked; nothing is written.
-pub fn plan_prepared(profile: &Profile, groups: &[(&str, &Values)], image: &PreparedImage) -> Result<Vec<(u64, Vec<u8>)>, Refused> {
+pub fn plan_prepared(
+    profile: &Profile,
+    groups: &[(&str, &Values)],
+    image: &PreparedImage,
+) -> Result<Vec<(u64, Vec<u8>)>, Refused> {
+    if profile.image() != image.original_hash.as_bytes() {
+        return Err(Refused::Image {
+            profile: victory_profile::hex_of(profile.image()),
+            executable: image.original_hash.to_hex().to_string(),
+        });
+    }
     let mut runs = Vec::new();
     for &(group, values) in groups {
-        let mut more = profile.writes(group, values, |offset, len| file_range(image, offset, len).map(|r| image.bytes[r].to_vec()))?;
+        let mut more = profile.writes(group, values, |offset, len| {
+            file_range(image, offset, len).map(|r| image.bytes[r].to_vec())
+        })?;
         // Every run lies within a site checked above, so inside the image.
-        if let Some(&(offset, _)) = more.iter().find(|(offset, bytes)| file_range(image, *offset, bytes.len()).is_none()) {
-            return Err(Refused::Stock { group: group.to_string(), offset });
+        if let Some(&(offset, _)) = more
+            .iter()
+            .find(|(offset, bytes)| file_range(image, *offset, bytes.len()).is_none())
+        {
+            return Err(Refused::Stock {
+                group: group.to_string(),
+                offset,
+            });
         }
         runs.append(&mut more);
     }
@@ -47,7 +79,11 @@ pub fn write_prepared(runs: &[(u64, Vec<u8>)], image: &mut PreparedImage) -> usi
 
 /// Applies `groups` to the prepared image `image`, all or nothing; the bytes
 /// written.
-pub fn apply_prepared(profile: &Profile, groups: &[(&str, &Values)], image: &mut PreparedImage) -> Result<usize, Refused> {
+pub fn apply_prepared(
+    profile: &Profile,
+    groups: &[(&str, &Values)],
+    image: &mut PreparedImage,
+) -> Result<usize, Refused> {
     let runs = plan_prepared(profile, groups, image)?;
     let written = write_prepared(&runs, image);
     let names: Vec<&str> = groups.iter().map(|g| g.0).collect();
@@ -102,4 +138,94 @@ pub unsafe fn apply_mapped(profile: &Profile, group: &str, values: &Values, base
     }
     tracing::info!(group, written, "title profile: patch group applied");
     Ok(written)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn refuses_late_group_or_other_image_without_writing_any_runs() {
+        let original = std::fs::read(std::env::current_exe().unwrap()).unwrap();
+        let mut prepared = crate::prepare(&original).unwrap();
+        let section = prepared
+            .info
+            .sections
+            .iter()
+            .find(|section| section.file_size >= 2)
+            .unwrap();
+        let start = section.rva;
+        let file = section.file_offset as usize;
+        let snapshot = prepared.bytes.clone();
+        let test_file = |hash: &str| {
+            format!(
+                r#"
+format = 1
+
+[image]
+blake3 = "{hash}"
+
+[[patch]]
+group = "first"
+offset = {start}
+stock = "{:02x}"
+replace = "ff"
+
+[[patch]]
+group = "second"
+offset = {}
+stock = "{:02x}"
+replace = "ee"
+"#,
+                snapshot[file],
+                start + 1,
+                snapshot[file + 1] ^ 0xff
+            )
+        };
+        let empty = Values::default();
+        let groups = [("first", &empty), ("second", &empty)];
+        let profile = Profile::parse(
+            &test_file(prepared.original_hash.to_hex().as_str()),
+            Path::new("."),
+            prepared.original_hash.as_bytes(),
+        )
+        .unwrap();
+        assert!(
+            matches!(apply_prepared(&profile, &groups, &mut prepared), Err(Refused::Stock { group, .. }) if group == "second")
+        );
+        assert_eq!(prepared.bytes, snapshot);
+        let other = [99; 32];
+        let profile = Profile::parse(
+            &test_file(&victory_profile::hex_of(&other)),
+            Path::new("."),
+            &other,
+        )
+        .unwrap();
+        assert!(matches!(
+            apply_prepared(&profile, &groups[..1], &mut prepared),
+            Err(Refused::Image { .. })
+        ));
+        assert_eq!(prepared.bytes, snapshot);
+    }
+
+    #[test]
+    fn refuses_stock_bytes_that_cross_a_section_boundary() {
+        let original = std::fs::read(std::env::current_exe().unwrap()).unwrap();
+        let prepared = crate::prepare(&original).unwrap();
+        let section = prepared
+            .info
+            .sections
+            .iter()
+            .find(|section| {
+                section.file_size != 0
+                    && section.virtual_size != 0
+                    && (section.file_offset + section.file_size.min(section.virtual_size))
+                        < prepared.bytes.len() as u32
+            })
+            .unwrap();
+        let last = u64::from(section.rva + section.file_size.min(section.virtual_size) - 1);
+        assert!(file_range(&prepared, last, 1).is_some());
+        assert_eq!(file_range(&prepared, last, 2), None);
+    }
 }

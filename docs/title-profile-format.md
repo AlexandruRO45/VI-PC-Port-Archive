@@ -70,6 +70,7 @@ A patch's `replace` is a template. Each value is written little-endian, and only
 | `sim_rate` | u32 | the rate its shortest timer step is made of: `rate`, or 1000 for no limit |
 | `output_width`, `output_height` | u32 | the display mode of a native output |
 | `scanout_bytes` | u32 | the scanout reservation for that mode (two tiled RGBA8 surfaces, rounded to 2 MiB) |
+| `ui_width`, `ui_height` | u32 | the optional wide interface canvas |
 | `scene_scale` | f32 | the scene's scale of the output |
 | `upscaler_mode` | u8 | the FidelityFX quality mode (0 native AA to 4 ultra performance) |
 | `upscaler_scale` | f32 | that mode's scale |
@@ -100,6 +101,20 @@ The translator's roles (`scene_kernel_64`, `wave_wide`, `wave_wide_refused`, `ti
 Other roles: `scene_input` (pipelines made at creation), `rt_resolve` and `probe_ray_activation` (left out of cold pipeline making), `cull_census` (a diagnostic count).
 
 A role the engine does not know is left out with a line, not an error.
+
+## Widescreen output
+
+The launcher offers 3440x1440, 3840x1080 and 5120x1440. Set `VICTORY_NATIVE_ULTRAWIDE` to one of those sizes to select it from the command line. The value `1` still selects 3440x1440.
+
+| Patch group | When it is used |
+|---|---|
+| `native_output` and `scene_scale` | Every native output. |
+| `native_viewport` | Optional additional settings viewport patch for native output. |
+| `wide_scene_pool` | The effective scene has more pixels than 2560x1440. The profile supplies checked pool size and relocation patches. |
+
+For the wide scene pool, `wide_scene_array_rva` must equal the original image size and `wide_scene_array_bytes` must be positive and at most 1 MiB. The loader reserves a writable, zero-filled section at that RVA. Supply `wide_scene_commit_bytes` as the minimum available Windows commit in bytes. The engine compares the scene after upscaler scaling. At 3440x1440 without an upscaler, the scene is 2408x1008.
+
+A rendered scene wider than 4096 pixels is refused. At 5120x1440 output, select an upscaler mode such as Quality that keeps the scene within this limit.
 
 ## Refusals
 

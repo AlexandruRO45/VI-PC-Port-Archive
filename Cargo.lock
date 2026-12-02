@@ -664,6 +664,7 @@ dependencies = [
  "victory-profile",
  "victory-shader",
  "walkdir",
+ "windows-sys",
 ]
 
 [[package]]

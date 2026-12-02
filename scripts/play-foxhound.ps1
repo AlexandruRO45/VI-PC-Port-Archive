@@ -24,7 +24,7 @@ param(
     # 1440: output and scene 2560x1440 (Series X, the image is patched); 3440: output and scene 3440x1440
     # ultrawide (Series X, the image is patched); 1080to1440: scene 1920x1080 upscaled by the program;
     # 4k: the stock Series X output (3840x2160).
-    [ValidateSet('1440', '1200', '3440', '1080to1440', '4k')][string]$Res = '1440',
+    [ValidateSet('1440', '1200', '3440', '3840x1080', '5120x1440', '1080to1440', '4k')][string]$Res = '1440',
     # DLSS Super Resolution in place of the program's upscaling; needs NVIDIA Streamline (README).
     [ValidateSet('off', 'dlaa', 'quality', 'balanced', 'performance', 'ultraperformance')][string]$Dlss = 'balanced',
     # DLSS Frame Generation (RTX 40 or later, hardware-accelerated GPU scheduling on); needs DLSS.
@@ -80,6 +80,7 @@ if ((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB -gt 16.5) {
 if (-not $SeriesS) {
     if ($Res -eq '1440') { $settings.VICTORY_NATIVE_1440P = '1' }
     elseif ($Res -eq '3440') { $settings.VICTORY_NATIVE_ULTRAWIDE = '1' }
+    elseif ($Res -in '3840x1080', '5120x1440') { $settings.VICTORY_NATIVE_ULTRAWIDE = $Res }
     elseif ($Res -eq '1200') { $settings.VICTORY_NATIVE_OUTPUT = '1920x1200' }
     elseif ($Res -eq '1080to1440') { $settings.VICTORY_RENDER_1080P = '1' }
 }

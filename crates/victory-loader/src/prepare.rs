@@ -29,6 +29,81 @@ impl PreparedImage {
     pub fn file_name(&self) -> String {
         format!("victory-image-{}.dll", &self.original_hash.to_hex()[..16])
     }
+
+    /// Reserves the bounded zero-backed section used by a wide scene pool.
+    pub fn reserve_scene_array(&mut self, rva: u32, bytes: u32) -> Result<(), PrepareError> {
+        use victory_pe::SectionInfo;
+
+        const NAME: &str = ".vicpool";
+        const SECTION_HEADER: usize = 40;
+        const ZERO_FILL_RW: u32 = 0xc000_0080;
+        const MAX_ARRAY_BYTES: u32 = 1 << 20;
+        let invalid = PrepareError::Patch("invalid scene array section");
+        let file =
+            layout::file_header_offset(&self.bytes).ok_or(PrepareError::Patch("no file header"))?;
+        let opt = layout::optional_header_offset(&self.bytes)
+            .ok_or(PrepareError::Patch("no optional header"))?;
+        let short = || PrepareError::Patch("incomplete PE headers");
+        let u16_at = |at: usize| {
+            self.bytes
+                .get(at..at + 2)
+                .and_then(|b| b.try_into().ok())
+                .map(u16::from_le_bytes)
+                .ok_or_else(short)
+        };
+        let u32_at = |at: usize| layout::read_u32(&self.bytes, at).ok_or_else(short);
+        let count = u16_at(file + 2)?;
+        let alignment = u32_at(opt + 32)?;
+        let header_end = u32_at(opt + 60)? as usize;
+        let slot = opt + usize::from(u16_at(file + 16)?) + usize::from(count) * SECTION_HEADER;
+        let end = slot + SECTION_HEADER;
+        if bytes == 0
+            || bytes > MAX_ARRAY_BYTES
+            || !alignment.is_power_of_two()
+            || alignment > MAX_ARRAY_BYTES
+            || rva != self.info.size_of_image
+            || rva != u32_at(opt + 56)?
+            || !rva.is_multiple_of(alignment)
+            || usize::from(count) != self.info.sections.len()
+            || self.info.sections.iter().any(|section| {
+                section.name == NAME
+                    || section
+                        .rva
+                        .checked_add(section.virtual_size.max(section.file_size))
+                        .is_none_or(|section_end| section_end > rva)
+                    || (section.file_size != 0 && (section.file_offset as usize) < end)
+            })
+            || end > header_end
+            || self
+                .bytes
+                .get(slot..end)
+                .is_none_or(|header| header.iter().any(|&byte| byte != 0))
+        {
+            return Err(invalid);
+        }
+        let size = bytes.next_multiple_of(alignment);
+        let image_end = rva.checked_add(size).ok_or_else(short)?;
+        let zero_fill = u32_at(opt + 12)?.checked_add(size).ok_or_else(short)?;
+        let count = count.checked_add(1).ok_or_else(short)?;
+
+        self.bytes[slot..slot + NAME.len()].copy_from_slice(NAME.as_bytes());
+        write_u32(&mut self.bytes, slot + 8, size)?;
+        write_u32(&mut self.bytes, slot + 12, rva)?;
+        write_u32(&mut self.bytes, slot + 36, ZERO_FILL_RW)?;
+        write_u16(&mut self.bytes, file + 2, count)?;
+        write_u32(&mut self.bytes, opt + 12, zero_fill)?;
+        write_u32(&mut self.bytes, opt + 56, image_end)?;
+        self.info.size_of_image = image_end;
+        self.info.sections.push(SectionInfo {
+            name: NAME.to_owned(),
+            rva,
+            virtual_size: size,
+            file_offset: 0,
+            file_size: 0,
+            characteristics: ZERO_FILL_RW,
+        });
+        Ok(())
+    }
 }
 
 /// Produces the patched copy. The changes are:
@@ -202,6 +277,49 @@ mod tests {
         // Nothing else moved: same sections, same size.
         assert_eq!(patched.sections.len(), prepared.info.sections.len());
         assert_eq!(prepared.bytes.len(), original.len());
+    }
+
+    #[test]
+    fn scene_array_is_zero_filled_and_keeps_original_metadata() {
+        let original = std::fs::read(std::env::current_exe().unwrap()).unwrap();
+        let mut prepared = prepare(&original).unwrap();
+        let start = prepared.info.size_of_image;
+        let entry = prepared.info.entry_rva;
+        let imports = prepared.info.import_count();
+        let sections = prepared.info.sections.len();
+        let tls = prepared
+            .info
+            .tls
+            .as_ref()
+            .map(|tls| tls.callback_rvas.clone());
+        let before = prepared.bytes.clone();
+        assert!(
+            prepared
+                .reserve_scene_array(start.saturating_sub(1), 0x2345)
+                .is_err()
+        );
+        assert_eq!(before, prepared.bytes);
+        assert_eq!(prepared.info.sections.len(), sections);
+
+        prepared.reserve_scene_array(start, 0x2345).unwrap();
+        assert_eq!(prepared.info.entry_rva, entry);
+        assert_eq!(prepared.info.import_count(), imports);
+        assert_eq!(
+            prepared
+                .info
+                .tls
+                .as_ref()
+                .map(|tls| tls.callback_rvas.clone()),
+            tls
+        );
+        let patched = ImageInfo::parse(&prepared.bytes).unwrap();
+        assert_eq!(patched.size_of_image, prepared.info.size_of_image);
+        assert_eq!(patched.sections.len(), sections + 1);
+        let section = patched.sections.last().unwrap();
+        assert_eq!(section.rva, start);
+        assert!(section.virtual_size >= 0x2345);
+        assert_eq!(section.file_size, 0);
+        assert_eq!(section.characteristics & 0xe000_0080, 0xc000_0080);
     }
 
     #[test]

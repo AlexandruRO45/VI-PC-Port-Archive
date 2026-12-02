@@ -18,6 +18,8 @@ pub use victory_gpu::frame_phase;
 pub use victory_gpu::frames_begun;
 #[cfg(windows)]
 pub use victory_gpu::reserve_upload_space;
+#[cfg(windows)]
+pub use victory_gpu::set_native_wide_output;
 
 pub mod modules;
 mod registry;

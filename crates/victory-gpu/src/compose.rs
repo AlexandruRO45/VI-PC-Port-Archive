@@ -2,11 +2,23 @@
 //! (the interface) over the first (the scene), each scaled to the screen.
 //! The game presents so on Series S.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::core::{PCSTR, s};
 
 use crate::host::Host;
+
+static NATIVE_WIDE_OUTPUT: AtomicBool = AtomicBool::new(false);
+
+pub fn set_native_wide_output(wide: bool) {
+    NATIVE_WIDE_OUTPUT.store(wide, Ordering::Relaxed);
+}
+
+pub(crate) fn native_wide_output() -> bool {
+    NATIVE_WIDE_OUTPUT.load(Ordering::Relaxed)
+}
 
 const SOURCE: &str = crate::shader_sources::COMPOSE;
 

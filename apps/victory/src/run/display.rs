@@ -13,49 +13,74 @@ use victory_formats::texture::{Dimension, Swizzle, Texture, TextureDesc};
 
 pub(super) const WIDTH: u32 = 2560;
 pub(super) const HEIGHT: u32 = 1440;
-/// The 3440x1440 ultrawide output, the same height a step wider.
 pub(super) const ULTRAWIDE_WIDTH: u32 = 3440;
-/// The 16:10 output (`VICTORY_NATIVE_OUTPUT=1920x1200`): fewer pixels than
-/// [`WIDTH`] x [`HEIGHT`], so it stays inside the console profile's budget.
-pub(super) const WIDE_1610: (u32, u32) = (1920, 1200);
+// The unscaled 3440x1440 scene exceeded the stock budget (upstream PR #422).
+const WIDE_SCENE_SCALE: f32 = 0.7;
 
-/// The extra output sizes `VICTORY_NATIVE_OUTPUT=<w>x<h>` may name.
-pub(super) fn named_output(value: &str) -> Option<(u32, u32)> {
-    let (w, h) = value.trim().split_once('x')?;
-    let size = (w.trim().parse().ok()?, h.trim().parse().ok()?);
-    [WIDE_1610].contains(&size).then_some(size)
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Output {
+    Standard,
+    Native1200,
+    Ultrawide,
+    Superwide1080,
+    Superwide1440,
+    Scaled1080,
 }
 
-/// The scene's scale of an output wider than [`WIDTH`] when no upscaler draws
-/// the scene: whole on both sides of the ultrawide output and inside the
-/// [`WIDTH`] x [`HEIGHT`] scene the console profile is built for; the title's
-/// own temporal pass scales it up. Drawn at the full ultrawide size without an
-/// upscaler, starts ended a few seconds in; with an upscaler the output ran
-/// (PR #422, by retroiffy).
-pub(super) const WIDE_SCENE_SCALE: f32 = 0.7;
-
-/// The scene drawn for an output `width` x `height` when no upscaler sets
-/// it (with one, the upscaler's mode sets the scale instead): 1920x1080 with
-/// `render_1080p`; an output wider than [`WIDTH`] at [`WIDE_SCENE_SCALE`], so
-/// the scene is kept inside the console profile's budget; otherwise the full
-/// output. Returns the scene's size and its scale of the output.
-pub(super) fn scene_for(width: u32, height: u32, render_1080p: bool) -> (u32, u32, f32) {
-    if render_1080p {
-        (1920, 1080, 1920.0 / width as f32)
-    } else if width > WIDTH {
-        let s = WIDE_SCENE_SCALE;
-        ((width as f32 * s).round() as u32, (height as f32 * s).round() as u32, s)
-    } else {
-        (width, height, 1.0)
+impl Output {
+    pub(super) fn ultrawide(value: Option<&str>) -> Option<Self> {
+        match value {
+            Some("1" | "3440x1440") => Some(Self::Ultrawide),
+            Some("3840x1080") => Some(Self::Superwide1080),
+            Some("5120x1440") => Some(Self::Superwide1440),
+            _ => None,
+        }
     }
+
+    fn named(value: &str) -> Option<Self> {
+        let (width, height) = value.trim().split_once('x')?;
+        let size = (width.trim().parse().ok()?, height.trim().parse().ok()?);
+        (Self::Native1200.size() == size).then_some(Self::Native1200)
+    }
+
+    pub(super) fn size(self) -> (u32, u32) {
+        match self {
+            Self::Standard | Self::Scaled1080 => (WIDTH, HEIGHT),
+            Self::Native1200 => (1920, 1200),
+            Self::Ultrawide => (ULTRAWIDE_WIDTH, HEIGHT),
+            Self::Superwide1080 => (3840, 1080),
+            Self::Superwide1440 => (5120, 1440),
+        }
+    }
+
+    pub(super) fn is_wide(self) -> bool {
+        matches!(
+            self,
+            Self::Ultrawide | Self::Superwide1080 | Self::Superwide1440
+        )
+    }
+
+    #[cfg(windows)]
+    pub(super) fn is_superwide(self) -> bool {
+        matches!(self, Self::Superwide1080 | Self::Superwide1440)
+    }
+
+    pub(super) fn scene(self) -> (u32, u32, f32) {
+        let (width, height) = self.size();
+        match self {
+            Self::Scaled1080 => (1920, 1080, 0.75),
+            Self::Ultrawide => (
+                (width as f32 * WIDE_SCENE_SCALE).round() as u32,
+                (height as f32 * WIDE_SCENE_SCALE).round() as u32,
+                WIDE_SCENE_SCALE,
+            ),
+            _ => (width, height, 1.0),
+        }
+    }
+
 }
 
-/// The scanout reservation for a `width` x `height` mode: two 64 KiB-aligned,
-/// tiled RGBA8 surfaces, rounded to 2 MiB. `width` need not be a multiple of
-/// 64: the tiled layout rounds the pitch up to the 64 KiB block's 128-texel
-/// width (3440 lays out as 3456). A surface the layout refuses is an error,
-/// not a guess.
-pub(super) fn scanout_bytes(width: u32, height: u32) -> Result<u32> {
+fn surface_bytes((width, height): (u32, u32)) -> Result<u64> {
     let texture = Texture::new(&TextureDesc {
         dimension: Dimension::Tex2d,
         width,
@@ -67,7 +92,210 @@ pub(super) fn scanout_bytes(width: u32, height: u32) -> Result<u32> {
         swizzle: Swizzle::SW_64KB_D_X,
     })
     .map_err(|error| anyhow::anyhow!("scanout layout for a {width}x{height} output: {error:?}"))?;
-    Ok(u32::try_from((texture.size.next_multiple_of(64 * 1024) * 2).next_multiple_of(2 << 20))?)
+    Ok(texture.size.next_multiple_of(64 * 1024))
+}
+
+pub(super) fn scanout_bytes(output: (u32, u32)) -> Result<u32> {
+    Ok(u32::try_from((surface_bytes(output)? * 2).next_multiple_of(2 << 20))?)
+}
+
+#[cfg(windows)]
+pub(super) fn requested_output() -> Option<Output> {
+    let wide = std::env::var("VICTORY_NATIVE_ULTRAWIDE").ok();
+    Output::ultrawide(wide.as_deref())
+        .or_else(|| {
+            std::env::var("VICTORY_NATIVE_OUTPUT")
+                .ok()
+                .and_then(|value| Output::named(&value))
+        })
+        .or_else(|| enabled("VICTORY_RENDER_1080P").then_some(Output::Scaled1080))
+        .or_else(|| enabled("VICTORY_NATIVE_1440P").then_some(Output::Standard))
+}
+
+#[cfg(windows)]
+fn enabled(key: &str) -> bool {
+    std::env::var_os(key).is_some_and(|value| value == "1")
+}
+
+#[cfg(windows)]
+pub(super) fn requested_upscaler(
+    asked: &victory_hle::streamline::Asked,
+) -> (
+    victory_hle::streamline::Available,
+    Option<victory_hle::streamline::Mode>,
+) {
+    let available = victory_hle::streamline::init(asked);
+    let acts = available.dlss
+        || available.framegen
+        || available.fsr_upscale
+        || enabled("VICTORY_FSR_PATH");
+    (available, acts.then_some(asked.mode))
+}
+
+#[cfg(windows)]
+pub(super) fn upscaler_values(mode: victory_hle::streamline::Mode) -> victory_profile::Values {
+    victory_profile::Values::default()
+        .u8("upscaler_mode", mode.ffx_mode())
+        .f32("upscaler_scale", mode.scale())
+}
+
+#[cfg(windows)]
+pub(super) fn scale_values(scale: f32) -> victory_profile::Values {
+    victory_profile::Values::default().f32("scene_scale", scale)
+}
+
+#[cfg(windows)]
+pub(super) fn apply_stock_upscaler(
+    mode: victory_hle::streamline::Mode,
+    profile: Option<&victory_profile::Profile>,
+    image: &mut victory_loader::PreparedImage,
+) -> Result<()> {
+    use anyhow::Context;
+
+    let profile = profile.context("the upscaler needs a matching title profile")?;
+    victory_loader::patch_groups::apply_prepared(
+        profile,
+        &[
+            ("upscaler_path", &upscaler_values(mode)),
+            ("scene_scale", &scale_values(mode.scale())),
+        ],
+        image,
+    )?;
+    Ok(())
+}
+
+#[cfg(windows)]
+fn scene_needs_wide_pool((width, height): (u32, u32)) -> bool {
+    u64::from(width) * u64::from(height) > u64::from(WIDTH) * u64::from(HEIGHT)
+}
+
+#[cfg(windows)]
+pub(super) struct PlannedOutput {
+    runs: Vec<(u64, Vec<u8>)>,
+    array: Option<(u32, u32)>,
+    pub scene: (u32, u32),
+    pub upscaler: Option<victory_hle::streamline::Mode>,
+}
+
+#[cfg(windows)]
+impl PlannedOutput {
+    pub(super) fn apply(&self, image: &mut victory_loader::PreparedImage) -> Result<()> {
+        if let Some((rva, bytes)) = self.array {
+            image.reserve_scene_array(rva, bytes)?;
+        }
+        victory_loader::patch_groups::write_prepared(&self.runs, image);
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+pub(super) fn plan_output(
+    preset: Output,
+    route: Option<victory_hle::streamline::Mode>,
+    profile: &victory_profile::Profile,
+    image: &victory_loader::PreparedImage,
+    execute: bool,
+) -> Result<PlannedOutput> {
+    use anyhow::Context;
+    use victory_profile::Values;
+
+    let (width, height) = preset.size();
+    let (scene, scale) = if let Some(upscaler) = route {
+        let [w, h] = upscaler.render_size([width, height]);
+        ((w, h), upscaler.scale())
+    } else {
+        let (w, h, scale) = preset.scene();
+        ((w, h), scale)
+    };
+    anyhow::ensure!(scene.0 <= 4096, "the {}x{} scene exceeds the 4096-pixel directional-shadow limit; select a lower render scale", scene.0, scene.1);
+
+    let output = Values::default()
+        .u32("output_width", width)
+        .u32("output_height", height)
+        .u32("scanout_bytes", scanout_bytes(preset.size())?);
+    let scale = scale_values(scale);
+    let mut groups = vec![("native_output", &output), ("scene_scale", &scale)];
+    if profile.has_group("native_viewport") {
+        groups.push(("native_viewport", &output));
+    }
+
+    let upscaler = route.map(upscaler_values);
+    if let Some(up) = &upscaler {
+        groups.push(("upscaler_path", up));
+    }
+
+    let memory = Values::default();
+    let array = if scene_needs_wide_pool(scene) {
+        let place = |name| {
+            profile
+                .place(name)
+                .with_context(|| format!("the title profile needs {name}"))
+        };
+        let rva = u32::try_from(place("wide_scene_array_rva")?)?;
+        let bytes = u32::try_from(place("wide_scene_array_bytes")?)?;
+        let minimum = place("wide_scene_commit_bytes")?;
+        anyhow::ensure!(
+            minimum != 0,
+            "the wide display commit budget must be positive"
+        );
+        if execute && let Some(available) = available_commit() {
+            anyhow::ensure!(
+                minimum <= available,
+                "the {width}-pixel output needs {} MiB of available Windows commit; {} MiB is available",
+                minimum.div_ceil(1 << 20),
+                available >> 20
+            );
+        }
+        groups.push(("wide_scene_pool", &memory));
+        Some((rva, bytes))
+    } else {
+        None
+    };
+
+    let runs = victory_loader::patch_groups::plan_prepared(profile, &groups, image)?;
+    Ok(PlannedOutput {
+        runs,
+        array,
+        scene,
+        upscaler: route,
+    })
+}
+
+#[cfg(windows)]
+pub(super) fn plan_with_fallback(
+    preset: Output,
+    route: Option<victory_hle::streamline::Mode>,
+    profile: &victory_profile::Profile,
+    image: &victory_loader::PreparedImage,
+    execute: bool,
+) -> Result<PlannedOutput> {
+    if let Some(mode) = route {
+        let routed = if preset == Output::Scaled1080 {
+            Output::Standard
+        } else {
+            preset
+        };
+        match plan_output(routed, Some(mode), profile, image, execute) {
+            Ok(plan) => return Ok(plan),
+            Err(error) => {
+                println!("upscaling      the FidelityFX path was not patched in: {error:#}")
+            }
+        }
+    }
+    plan_output(preset, None, profile, image, execute)
+}
+
+#[cfg(windows)]
+fn available_commit() -> Option<u64> {
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+
+    let mut status = MEMORYSTATUSEX {
+        dwLength: size_of::<MEMORYSTATUSEX>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: Windows fills the initialized, correctly sized structure.
+    let found = unsafe { GlobalMemoryStatusEx(&mut status) } != 0;
+    found.then_some(status.ullAvailPageFile)
 }
 
 #[cfg(test)]
@@ -76,42 +304,188 @@ mod tests {
 
     #[test]
     fn scene_and_scale_follow_the_width() {
-        assert_eq!(scene_for(WIDTH, HEIGHT, false), (2560, 1440, 1.0));
-        assert_eq!(scene_for(WIDTH, HEIGHT, true), (1920, 1080, 0.75));
-        assert_eq!(scene_for(ULTRAWIDE_WIDTH, HEIGHT, false), (2408, 1008, WIDE_SCENE_SCALE));
-        assert_eq!(scene_for(WIDE_1610.0, WIDE_1610.1, false), (1920, 1200, 1.0));
-        let (w, h, scale) = scene_for(ULTRAWIDE_WIDTH, HEIGHT, true);
-        assert_eq!((w, h), (1920, 1080));
-        assert!((scale - 1920.0 / 3440.0).abs() < 1e-6, "scale {scale}");
+        assert_eq!(Output::Standard.scene(), (2560, 1440, 1.0));
+        assert_eq!(Output::Native1200.scene(), (1920, 1200, 1.0));
+        assert_eq!(Output::Scaled1080.scene(), (1920, 1080, 0.75));
+        assert_eq!(Output::Ultrawide.scene(), (2408, 1008, WIDE_SCENE_SCALE));
+        assert_eq!(Output::Superwide1080.scene(), (3840, 1080, 1.0));
+        assert_eq!(Output::Superwide1440.scene(), (5120, 1440, 1.0));
     }
 
     #[test]
     fn a_wide_scene_without_an_upscaler_stays_inside_the_profile_budget() {
-        let (w, h, scale) = scene_for(ULTRAWIDE_WIDTH, HEIGHT, false);
+        let (w, h, scale) = Output::Ultrawide.scene();
         assert!(w <= WIDTH && h <= HEIGHT, "{w}x{h}");
-        // Whole on both sides: the scale gives the size exactly.
         assert_eq!(ULTRAWIDE_WIDTH as f32 * scale, w as f32);
         assert_eq!(HEIGHT as f32 * scale, h as f32);
-        // The 2560-wide output is not touched.
-        assert_eq!(scene_for(WIDTH, HEIGHT, false), (WIDTH, HEIGHT, 1.0));
-        // The 16:10 output has fewer pixels than the 1440p budget.
-        assert!(WIDE_1610.0 * WIDE_1610.1 <= WIDTH * HEIGHT);
     }
 
     #[test]
     fn only_known_outputs_are_named() {
-        assert_eq!(named_output("1920x1200"), Some(WIDE_1610));
-        assert_eq!(named_output(" 1920 x 1200 "), Some(WIDE_1610));
-        assert_eq!(named_output("3840x2400"), None);
-        assert_eq!(named_output("junk"), None);
+        assert_eq!(Output::named("1920x1200"), Some(Output::Native1200));
+        assert_eq!(Output::named(" 1920 x 1200 "), Some(Output::Native1200));
+        assert_eq!(Output::named("3840x2400"), None);
+        assert_eq!(Output::named("junk"), None);
     }
 
     #[test]
     fn scanouts_are_whole_2_mib() {
-        for (width, height) in [(WIDTH, HEIGHT), (ULTRAWIDE_WIDTH, HEIGHT), WIDE_1610] {
-            let bytes = scanout_bytes(width, height).unwrap();
+        for preset in [
+            Output::Standard,
+            Output::Native1200,
+            Output::Ultrawide,
+            Output::Superwide1080,
+            Output::Superwide1440,
+        ] {
+            let (width, height) = preset.size();
+            let bytes = scanout_bytes(preset.size()).unwrap();
             assert_eq!(bytes % (2 << 20), 0);
             assert!(u64::from(bytes) >= 2 * u64::from(width) * u64::from(height) * 4);
         }
+    }
+
+    #[test]
+    fn selects_native_ultrawide_presets() {
+        assert_eq!(Output::ultrawide(Some("1")), Some(Output::Ultrawide));
+        assert_eq!(
+            Output::ultrawide(Some("3840x1080")),
+            Some(Output::Superwide1080)
+        );
+        assert_eq!(
+            Output::ultrawide(Some("5120x1440")),
+            Some(Output::Superwide1440)
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn fidelityfx_on_stock_output_survives_a_refused_native_plan() {
+        use victory_hle::streamline::Mode;
+
+        let exe = std::fs::read(std::env::current_exe().unwrap()).unwrap();
+        let mut image = victory_loader::prepare(&exe).unwrap();
+        let section = &image.info.sections[0];
+        let file = section.file_offset as usize;
+        let rva = section.rva;
+        let text = format!(
+            "format = 1\n[image]\nblake3 = \"{}\"\n\
+             [[patch]]\ngroup = \"upscaler_path\"\noffset = {rva}\n\
+             stock = \"{:02x}\"\nreplace = \"{{upscaler_mode:u8}}\"\n\
+             [[patch]]\ngroup = \"scene_scale\"\noffset = {}\n\
+             stock = \"{}\"\nreplace = \"{{scene_scale:f32}}\"\n",
+            image.original_hash.to_hex(),
+            image.bytes[file],
+            rva + 1,
+            victory_profile::hex_of(&image.bytes[file + 1..file + 5])
+        );
+        let profile = victory_profile::Profile::parse(
+            &text, std::path::Path::new("."), image.original_hash.as_bytes(),
+        ).unwrap();
+        let mode = Mode::Balanced;
+        assert!(plan_with_fallback(Output::Standard, Some(mode), &profile, &image, false).is_err());
+        apply_stock_upscaler(mode, Some(&profile), &mut image).unwrap();
+        assert_eq!(image.bytes[file], mode.ffx_mode());
+        assert_eq!(&image.bytes[file + 1..file + 5], &mode.scale().to_le_bytes());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn wide_budgets_are_applied_only_when_the_effective_scene_exceeds_stock() {
+        use std::{fmt::Write, path::Path};
+        use victory_hle::streamline::Mode;
+
+        let exe = std::fs::read(std::env::current_exe().unwrap()).unwrap();
+        let image = victory_loader::prepare(&exe).unwrap();
+        let section = &image.info.sections[0];
+        let file = section.file_offset as usize;
+        let rva = section.rva;
+        let mut profile = format!("format = 1\n[image]\nblake3 = \"{}\"\n", image.original_hash.to_hex());
+        for (i, group) in ["native_output", "scene_scale", "upscaler_path", "wide_scene_pool"].iter().enumerate() {
+            writeln!(
+                profile,
+                "[[patch]]\ngroup = \"{group}\"\noffset = {}\nstock = \"{:02x}\"\nreplace = \"{:02x}\"",
+                rva + i as u32, image.bytes[file + i], !image.bytes[file + i],
+            ).unwrap();
+        }
+        let stock_budget = victory_profile::Profile::parse(&profile, Path::new("."), image.original_hash.as_bytes()).unwrap();
+        for (name, value) in [
+            ("wide_scene_array_rva", image.info.size_of_image),
+            ("wide_scene_array_bytes", 4096),
+            ("wide_scene_commit_bytes", 1),
+        ] {
+            writeln!(profile, "[[place]]\nname = \"{name}\"\nvalue = {value}").unwrap();
+        }
+        let wide_budget = victory_profile::Profile::parse(&profile, Path::new("."), image.original_hash.as_bytes()).unwrap();
+
+        for (output, mode, pool) in [
+            (Output::Standard, None, false),
+            (Output::Ultrawide, None, false),
+            (Output::Ultrawide, Some(Mode::Dlaa), true),
+            (Output::Superwide1080, None, true),
+            (Output::Superwide1440, Some(Mode::Quality), false),
+        ] {
+            let profile = if pool { &wide_budget } else { &stock_budget };
+            let plan = plan_output(output, mode, profile, &image, false).unwrap();
+            let writes = |i: u32| plan.runs.iter().any(|(at, _)| *at == u64::from(rva + i));
+            assert_eq!(plan.array, pool.then_some((image.info.size_of_image, 4096)), "{output:?}, {mode:?}");
+            assert_eq!(writes(3), pool, "{output:?}, {mode:?}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn refused_upscaling_does_not_fall_back_to_a_scene_above_the_shadow_limit() {
+        use std::path::Path;
+        use victory_hle::streamline::Mode;
+
+        let bytes = std::fs::read(std::env::current_exe().unwrap()).unwrap();
+        let image = victory_loader::prepare(&bytes).unwrap();
+        let base_rva = image.info.sections[0].rva;
+        let base_file = image.info.sections[0].file_offset as usize;
+        let mut profile = format!(
+            "format = 1\n[image]\nblake3 = \"{}\"\n",
+            image.original_hash.to_hex()
+        );
+        for (i, group) in [
+            "native_output",
+            "scene_scale",
+            "wide_scene_pool",
+        ]
+        .iter()
+        .enumerate()
+        {
+            profile.push_str(&format!(
+                "[[patch]]\ngroup = \"{group}\"\noffset = {}\nstock = \"{:02x}\"\nreplace = \"..\"\n",
+                base_rva + i as u32,
+                image.bytes[base_file + i],
+            ));
+        }
+        for (name, value) in [
+            ("wide_scene_array_rva", image.info.size_of_image),
+            ("wide_scene_array_bytes", 4096),
+            ("wide_scene_commit_bytes", 1),
+        ] {
+            profile.push_str(&format!("[[place]]\nname = \"{name}\"\nvalue = {value}\n"));
+        }
+        let profile = victory_profile::Profile::parse(
+            &profile,
+            Path::new("."),
+            image.original_hash.as_bytes(),
+        )
+        .unwrap();
+        let rejected = plan_with_fallback(
+            Output::Superwide1440,
+            Some(Mode::Balanced),
+            &profile,
+            &image,
+            false,
+        );
+        assert!(
+            rejected
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("5120x1440 scene exceeds the 4096-pixel directional-shadow limit")
+        );
     }
 }

@@ -249,6 +249,8 @@ impl std::fmt::Display for Refused {
     }
 }
 
+impl std::error::Error for Refused {}
+
 /// A profile as read: the executable it is for, its patch groups, its
 /// shaders by role, and its tables (name, file, hash; each file's path is
 /// the directory it was read from joined with the name).

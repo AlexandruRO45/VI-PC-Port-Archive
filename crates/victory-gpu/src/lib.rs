@@ -24,6 +24,8 @@ mod ambient;
 mod capture;
 #[cfg(windows)]
 mod compose;
+#[cfg(windows)]
+pub use compose::set_native_wide_output;
 pub(crate) mod shader_sources;
 #[cfg(windows)]
 pub(crate) mod shaders;

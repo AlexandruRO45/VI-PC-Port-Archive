@@ -160,6 +160,10 @@ Together they took short drives at the Recommended settings on the tested PC fro
 - Frame generation shows more frames than the program renders; it does not make the program itself faster. More in
   [docs/dlss.md](docs/dlss.md) and [docs/multi-frame-generation.md](docs/multi-frame-generation.md).
 
+## Widescreen displays
+
+Series X offers 3440x1440, 3840x1080 and 5120x1440. A matching title profile provides the widescreen patches. The scene size after upscaler scaling determines whether the extra memory patches apply. At 5120x1440, use Quality or a lower render scale to stay within the 4096-pixel scene width limit. [Widescreen profile entries](docs/title-profile-format.md#widescreen-output)
+
 ## Title profiles
 
 foxhound's code implements the console's general system and graphics interfaces only. Everything specific to one
