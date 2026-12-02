@@ -670,6 +670,8 @@ namespace Foxhound
             "VICTORY_STALE_TEXTURES", "VICTORY_FLIP_REQUEUE", "VICTORY_TEXTURE_LOOK_MS", "VICTORY_NEUTRAL_ALPHA", "VICTORY_QUERIES",
             "VICTORY_CARD_STEPS_ASIDE",
             "VICTORY_KEEP_SHOWN", "VICTORY_PRESSURE_RELATIVE", "VICTORY_QUEUE_SNAPSHOT", "VICTORY_TEXTURE_STAGE_MS",
+            "VICTORY_STREAM_BOUND", "VICTORY_LOOSE_READ", "VICTORY_TEXTURE_BLOCK_MB", "VICTORY_POOL_PACK", "VICTORY_TEXTURE_ROOM_PERCENT", "VICTORY_PRIORITY_TIERS", "VICTORY_TEXTURE_BURST",
+            "VICTORY_REAL_MARGIN_MB", "VICTORY_DLSS_SHED_RUN",
         };
 
         public static bool SeriesS(Store s) { return s.Get("resolution", "1440") == "1080"; }
@@ -852,8 +854,8 @@ namespace Foxhound
             }
             env["VICTORY_LOG"] = s.Get("log", "full") == "warn" ? "warn" : "info";
             if (Diag(s)) env["VICTORY_RECORD"] = CaptureDir;
-            // 8 GB VRAM cards (such as RTX 5050 Laptop): apply memory-saving and hybrid-CPU defaults
-            // regardless of system RAM, while letting explicit user `extra` switches override below.
+            // 8 GB VRAM cards: apply memory-saving texture/window defaults regardless of system RAM,
+            // while gating higher-throughput staging burst on >16.5 GB RAM and letting `extra` override.
             if (card.Gb > 0 && card.Gb <= 9.0)
             {
                 env["VICTORY_WINDOW_KB"] = "1024";
@@ -864,7 +866,7 @@ namespace Foxhound
                 env["VICTORY_POOL_PACK"] = "1";
                 env["VICTORY_TEXTURE_ROOM_PERCENT"] = "90";
                 env["VICTORY_KEEP_SHOWN"] = "1";
-                env["VICTORY_PRIORITY_TIERS"] = "2,1,0";
+                if (ramGb > 16.5) env["VICTORY_TEXTURE_BURST"] = "1";
             }
             foreach (string raw in s.Get("extra", "").Split('\n'))
             {

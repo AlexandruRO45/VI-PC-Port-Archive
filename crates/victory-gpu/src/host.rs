@@ -1286,7 +1286,7 @@ fn framegen_reserve_of(budget: u64) -> u64 {
 
 /// Frame generation reserve scaled for 8 GB cards and RTX 50 Multi Frame Generation:
 /// cards with `<= 9 GiB` budget reserve 768 MiB base for 2x FrameGen, and any card
-/// adds 256 MiB per extra generated frame above 2x (capped at 1,280 MiB).
+/// adds 256 MiB per extra generated frame above 2x (capped at 1,280 MiB and 20% of budget).
 fn framegen_reserve_for(budget: u64, frames: u32) -> u64 {
     const SMALL_CARD_BUDGET: u64 = 9 << 30;
     let extra = u64::from(frames.saturating_sub(2)) * (256 << 20);
@@ -1295,7 +1295,8 @@ fn framegen_reserve_for(budget: u64, frames: u32) -> u64 {
     } else {
         framegen_reserve_of(budget)
     };
-    (base + extra).min(1280 << 20)
+    let reserve = (base + extra).min(1280 << 20);
+    if budget > 0 { reserve.min(budget / 5) } else { reserve }
 }
 
 /// Bytes taken off the budget of the card's memory since DLSS ran out of it ([`dlss_out_of_memory`]).
@@ -1646,6 +1647,7 @@ mod tests {
         assert_eq!(super::framegen_reserve_for(mb(7142), 3), mb(1024));
         assert_eq!(super::framegen_reserve_for(mb(7142), 4), mb(1280));
         assert_eq!(super::framegen_reserve_for(mb(7142), 6), mb(1280));
+        assert_eq!(super::framegen_reserve_for(mb(5120), 4), mb(1024));
         assert_eq!(super::framegen_reserve_for(mb(11_013), 2), mb(512));
         assert_eq!(super::framegen_reserve_for(mb(11_013), 4), mb(1024));
     }
