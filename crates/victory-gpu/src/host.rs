@@ -75,27 +75,9 @@ unsafe impl Send for Host {}
 // SAFETY: as above.
 unsafe impl Sync for Host {}
 
-/// Host objects the title let go of while a submission may still use them
-/// (a texture its descriptors name, a descriptor slot's old resource), by
-/// the submission count they wait for. The title's descriptor writes and
-/// releases reach the host at once, from its own threads, while the host
-/// runs a submission: freeing there is a GPU page fault on the freed
-/// texture (a device hang).
-static RETIRED: Mutex<std::collections::VecDeque<(u64, Retired)>> = Mutex::new(std::collections::VecDeque::new());
 /// Submissions started and finished (waited for).
 static STARTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static FINISHED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-/// A retired object, dropped on whatever thread finishes the submission.
-#[allow(dead_code)]
-enum Retired {
-    Any(Box<dyn std::any::Any>),
-    /// What a descriptor slot showed: 20,000 a frame, without a box each.
-    Resource(ID3D12Resource),
-}
-// SAFETY: what is retired is D3D12 objects (free-threaded) and the
-// reference-counted wrappers holding them, dropped once.
-unsafe impl Send for Retired {}
 
 /// Milliseconds since the first call.
 pub(crate) fn now_ms() -> u64 {
@@ -549,214 +531,8 @@ pub(crate) fn submissions() -> (u64, u64) {
     (STARTED.load(Ordering::Acquire), FINISHED.load(Ordering::Acquire))
 }
 
-/// Drops `object` once every submission running now has finished: at once
-/// if none is.
-pub(crate) fn retire<T: 'static>(object: T) {
-    // (Those the title made and the host has not begun get the next numbers.)
-    let queued = crate::queue::queued();
-    let started = STARTED.load(Ordering::Acquire) + queued;
-    if bury_lag() == 0 && started <= FINISHED.load(Ordering::Acquire) {
-        RETIREMENTS[0].fetch_add(1, Ordering::Relaxed);
-        drop(object);
-        return;
-    }
-    RETIREMENTS[1].fetch_add(1, Ordering::Relaxed);
-    RETIRED
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .push_back((started, Retired::Any(Box::new(object))));
-}
-
-/// [`retire`] for a resource.
-pub(crate) fn retire_resource(object: ID3D12Resource) {
-    let queued = crate::queue::queued();
-    let started = STARTED.load(Ordering::Acquire) + queued;
-    if bury_lag() == 0 && started <= FINISHED.load(Ordering::Acquire) {
-        RETIREMENTS[0].fetch_add(1, Ordering::Relaxed);
-        drop(object);
-        return;
-    }
-    RETIREMENTS[1].fetch_add(1, Ordering::Relaxed);
-    RETIRED.lock().unwrap_or_else(|e| e.into_inner()).push_back((started, Retired::Resource(object)));
-}
-
-/// Batched [`retire_resource`]: acquires `RETIRED` once for the whole batch.
-pub(crate) fn retire_resources(mut objects: Vec<ID3D12Resource>) {
-    if objects.is_empty() {
-        return;
-    }
-    let queued = crate::queue::queued();
-    let started = STARTED.load(Ordering::Acquire) + queued;
-    if bury_lag() == 0 && started <= FINISHED.load(Ordering::Acquire) {
-        RETIREMENTS[0].fetch_add(objects.len() as u64, Ordering::Relaxed);
-        drop(objects);
-        return;
-    }
-    RETIREMENTS[1].fetch_add(objects.len() as u64, Ordering::Relaxed);
-    let mut retired = RETIRED.lock().unwrap_or_else(|e| e.into_inner());
-    retired.reserve(objects.len());
-    for object in objects.drain(..) {
-        retired.push_back((started, Retired::Resource(object)));
-    }
-}
-
-/// How many submissions later than it could (the last one that may use it
-/// has finished) an object let go is dropped, and a host list that has run
-/// is reset, about two frames: the device losses of the night of 2026-11-25
-/// were page faults in memory nothing of ours named any more, at no command
-/// in particular. Objects let go while nothing runs wait as well: lists
-/// recorded and not yet sent may name them. `VICTORY_BURY_LAG=0`: not.
-fn bury_lag() -> u64 {
-    static LAG: OnceLock<u64> = OnceLock::new();
-    *LAG.get_or_init(|| {
-        let default = if crate::residency::limited_host_ram() { 16 } else { 64 };
-        std::env::var("VICTORY_BURY_LAG").ok().and_then(|v| v.parse().ok()).unwrap_or(default)
-    })
-}
-
-/// Drops what waited for submissions up to `finished` ([`bury_lag`]). The
-/// numbers come in order, but for threads that overtake each other: one of
-/// those is dropped a little later than it could be.
-fn bury(finished: u64) {
-    let finished = finished.saturating_sub(bury_lag());
-    let done: Vec<(u64, Retired)> = {
-        let mut retired = RETIRED.lock().unwrap_or_else(|e| e.into_inner());
-        let n = retired.iter().take_while(|(at, _)| *at <= finished).count();
-        if n == 0 {
-            return;
-        }
-        retired.drain(..n).collect()
-    };
-    // Dropped by a thread of their own (`VICTORY_BURY_ASIDE=0`: here, as
-    // before). The caller is the thread that lands flights and tells the
-    // title the card is done: in one timeline its stage "read-backs,
-    // telling the title" took 15 to 27 ms ten times in 2.4 s with nothing of
-    // its own parts inside (some 20,000 slot references a frame released
-    // here, and host copies whose release frees their memory), and the
-    // title's blocking waits for the next landing stood behind it. Dropped
-    // later is as safe as dropped now: nothing names these objects any more.
-    //
-    // But not much later: what waits to be dropped holds the card's memory.
-    // In that timeline the thread was busy 1.75 s of 2.3 s at a scene's
-    // start, and in the first play with it (2026-11-28, a long heavy scene) the
-    // card stood at its budget with 12,000 textures waiting. So while more
-    // than [`BURY_MOST`] objects wait for it the caller drops its own, as
-    // before. (At the helpers' priority and with a bound of 40,000 the
-    // caller's stalls were back, three or four of 17 to 25 ms in the same
-    // 60 frames, and the frame's threads stood "woken, not running" longer:
-    // two runs. The bound is far now, the priority normal.)
-    static ASIDE: OnceLock<Option<Mutex<std::sync::mpsc::Sender<Vec<(u64, Retired)>>>>> = OnceLock::new();
-    let aside = ASIDE.get_or_init(|| {
-        if std::env::var_os("VICTORY_BURY_ASIDE").is_some_and(|v| v == "0") {
-            return None;
-        }
-        let (sender, receiver) = std::sync::mpsc::channel::<Vec<(u64, Retired)>>();
-        std::thread::Builder::new()
-            .name("victory-bury".into())
-            .spawn(move || {
-                for gone in receiver {
-                    let _dropping = crate::timeline::span("retired objects dropped");
-                    let n = gone.len() as u64;
-                    #[cfg(feature = "diagnostics")]
-                    bury_timed(gone);
-                    #[cfg(not(feature = "diagnostics"))]
-                    drop(gone);
-                    BURY_WAITING.fetch_sub(n, Ordering::Relaxed);
-                }
-            })
-            .ok()
-            .map(|_| Mutex::new(sender))
-    });
-    match aside {
-        Some(sender) if BURY_WAITING.load(Ordering::Relaxed) < BURY_MOST => {
-            let n = done.len() as u64;
-            let waiting = BURY_WAITING.fetch_add(n, Ordering::Relaxed) + n;
-            BURY_SEEN[0].fetch_max(waiting, Ordering::Relaxed);
-            // (The thread gone, which it never is: here.)
-            if let Err(back) = sender.lock().unwrap_or_else(|e| e.into_inner()).send(done) {
-                BURY_WAITING.fetch_sub(n, Ordering::Relaxed);
-                drop(back.0);
-            }
-        }
-        _ => {
-            if aside.is_some() {
-                let n = BURY_SEEN[1].fetch_add(1, Ordering::Relaxed) + 1;
-                if n == 1 || n.is_multiple_of(1000) {
-                    tracing::info!(
-                        times = n,
-                        waiting = BURY_WAITING.load(Ordering::Relaxed),
-                        most_waiting = BURY_SEEN[0].load(Ordering::Relaxed),
-                        "retired objects dropped by the caller: the thread that drops them is behind (VICTORY_BURY_ASIDE)"
-                    );
-                }
-            }
-            drop(done);
-        }
-    }
-}
-
-/// Retired objects handed to the thread that drops them and not dropped yet
-/// ([`bury`]); the most there were, and how often the caller dropped its own
-/// because more than [`BURY_MOST`] waited.
-static BURY_WAITING: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-static BURY_SEEN: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
-/// Some fifty frames' worth of what a frame retires (some 20,000 slot
-/// references).
-const BURY_MOST: u64 = 1_000_000;
-
-/// Diagnostics: drops `gone` one by one and counts them by what they are (a
-/// slot's reference, anything else) and by how long each took (under 1 us,
-/// 10 us, 100 us, 1 ms, more), with the time of each class; a line every
-/// five seconds. The thread was busy 1.7 s of 2.4 s at a scene's start, and
-/// nothing said whether that is 600,000 cheap releases a second or a few
-/// thousand objects whose release frees their memory.
-#[cfg(feature = "diagnostics")]
-fn bury_timed(gone: Vec<(u64, Retired)>) {
-    use std::sync::atomic::AtomicU64;
-    // [kind][band]: count, nanoseconds.
-    static SEEN: [[[AtomicU64; 2]; 5]; 2] = [const { [const { [const { AtomicU64::new(0) }; 2] }; 5] }; 2];
-    static SINCE: Mutex<Option<std::time::Instant>> = Mutex::new(None);
-    for (_, object) in gone {
-        let kind = usize::from(matches!(object, Retired::Any(_)));
-        let began = std::time::Instant::now();
-        drop(object);
-        let ns = began.elapsed().as_nanos() as u64;
-        let band = match ns {
-            0..1_000 => 0,
-            1_000..10_000 => 1,
-            10_000..100_000 => 2,
-            100_000..1_000_000 => 3,
-            _ => 4,
-        };
-        SEEN[kind][band][0].fetch_add(1, Ordering::Relaxed);
-        SEEN[kind][band][1].fetch_add(ns, Ordering::Relaxed);
-    }
-    let mut since = SINCE.lock().unwrap_or_else(|e| e.into_inner());
-    let began = *since.get_or_insert_with(std::time::Instant::now);
-    if began.elapsed().as_secs() >= 5 {
-        *since = Some(std::time::Instant::now());
-        let line = |kind: usize| {
-            (0..5)
-                .map(|band| {
-                    let [n, ns] = [0, 1].map(|i| SEEN[kind][band][i].swap(0, Ordering::Relaxed));
-                    format!("{n} in {:.1} ms", ns as f64 / 1e6)
-                })
-                .collect::<Vec<_>>()
-                .join(", ")
-        };
-        tracing::info!(
-            "retired objects dropped in the last 5 s, by how long each took (under 1 us, 10 us, 100 us, 1 ms, more): slots' references {}; others {}; {} waiting now, {} at most",
-            line(0),
-            line(1),
-            BURY_WAITING.load(Ordering::Relaxed),
-            BURY_SEEN[0].load(Ordering::Relaxed)
-        );
-    }
-}
-
-/// Objects [`retire`] dropped at once (no submission was running) and
-/// kept until a running submission finished, since the start.
-static RETIREMENTS: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+pub(crate) use retire::{retire, retire_resource, retire_resources};
+use retire::{bury, bury_lag};
 
 /// What the layer did to the host's objects lately, newest last (sweeps
 /// that let host copies go, pipeline library calls, saves and trims): said
@@ -858,13 +634,14 @@ pub(crate) fn removal_context() -> String {
         2 => "waiting for the card to run a submission",
         _ => "copying back what a submission wrote (nothing of ours was running on the card)",
     };
+    let (retired_now, retired_later) = retire::counts();
     let mut text = format!(
         "the submitting thread was {phase}, of {} lists, for {:.1} ms; {}; objects let go at once {} and after a running submission {}; submissions started {} finished {}",
         SUBMITTING[1].load(Ordering::Relaxed),
         ms(SUBMITTING[2].load(Ordering::Relaxed)),
         crate::pipeline::library_removal_note(),
-        RETIREMENTS[0].load(Ordering::Relaxed),
-        RETIREMENTS[1].load(Ordering::Relaxed),
+        retired_now,
+        retired_later,
         STARTED.load(Ordering::Relaxed),
         FINISHED.load(Ordering::Relaxed),
     );
@@ -5310,6 +5087,7 @@ mod mark;
 mod panel;
 mod place;
 pub(crate) mod present_aside;
+mod retire;
 mod send;
 pub(crate) use send::{goes_as_words, words_under};
 #[cfg(feature = "diagnostics")]
