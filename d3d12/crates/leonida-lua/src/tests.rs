@@ -555,6 +555,8 @@ fn a_scan_covers_a_bounded_range_and_its_options_are_checked() {
         -- A bad option is refused, not turned into something else.
         leonida.log("neg", m.scan("48 8B", {start = -1}))
         leonida.log("typ", m.scan("48 8B", {size = "x"}))
+        leonida.log("small", m.scan("48 8B", {size = -16}))
+        leonida.log("many", m.scan("48 8B", {max = -1}))
     "#,
     )]);
     assert_eq!(
@@ -563,6 +565,8 @@ fn a_scan_covers_a_bounded_range_and_its_options_are_checked() {
             "far nil a scan covers at most 268435456 bytes",
             "neg nil `start` is negative",
             "typ nil `size` is not a whole number",
+            "small nil `size` is negative",
+            "many nil `max` is negative",
         ]
     );
 }
