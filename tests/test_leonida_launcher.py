@@ -485,8 +485,11 @@ class LauncherBatTests(unittest.TestCase):
         run = [line for line in raw.decode("ascii").split("\r\n") if "leonida_launcher.py" in line and "PY_EXE" in line]
         self.assertEqual(len(run), 1)
         self.assertIn("&& exit /b 0 ||", run[0])
-        # The launcher's own exit code (git's or the build's with --update) goes back to the caller.
-        self.assertIn("call exit /b %%errorlevel%%", run[0])
+        # The launcher's own exit code (git's or the build's with --update) goes back to the caller, and the whole
+        # error path is on that line: no label the replacing file would have to keep.
+        self.assertIn('call set "RC=%%errorlevel%%"', run[0])
+        self.assertIn("exit /b !RC!", run[0])
+        self.assertNotIn("call :", run[0])
 
 
 if __name__ == "__main__":
