@@ -64,6 +64,7 @@ Settings go after the mode, or in `run.conf`:
 | `VICTORY_LOG=warn` | How much VIctory logs: `info` (default), `warn`, `error` or `off`; quieter runs format and write less text. Also takes a filter such as `victory_gpu=warn,info`. `VERBOSE=1` turns the Wine, vkd3d-proton and DXVK lines back on |
 | `VICTORY_MENU=1` | In-game settings menu on `F1` (off by default): Up/Down select, Left/Right change, Del clear. It edits the settings in this table, saves them at once to `local/menu.conf` (read after `run.conf`), and they apply at the next start (the menu's "Save and restart game" row restarts for you, "Quit game" closes it). Every setting, with its description and default, is listed in `run.conf.default`: add a switch there and it appears in the menu |
 | `MUTE=1` | No sound |
+| `VICTORY_APU_ASYNC=0` | The title's Opus audio is decoded on its own thread as it queues it, as before, instead of on a worker of the decoder connection (issue #137) |
 | `LSFGVK_PROFILE=<profile>` | [lsfg-vk](https://lsfg-vk.dev) 2.x frame generation with that profile of its `conf.toml` (`LSFG_PROCESS=<entry>` for lsfg-vk 1.0). Off by default |
 
 The residency log includes the duration of the last pass and the number of
