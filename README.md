@@ -69,7 +69,13 @@ traced indirect light), no popping objects, the intro movie playing as it should
 
 ## Requirements
 
-- Windows 10 or 11, x64, a CPU with AVX2
+- Windows 10 or 11, x64, a CPU with AVX2. **On Windows 10** the in-box D3D12 runtime
+  stops at shader model 6.5 and refuses every pipeline (log: `the D3D12 runtime
+  refuses directly indexed descriptor heaps`). Get the
+  [D3D12 Agility SDK 1.621.0](https://www.nuget.org/packages/Microsoft.Direct3D.D3D12/1.621.0)
+  (a `.nupkg` is a zip), and copy `build\native\bin\x64\D3D12Core.dll` and
+  `d3d12SDKLayers.dll` into a `D3D12` folder next to `victory.exe`; `victory.exe`
+  exports `D3D12SDKVersion`/`D3D12SDKPath` so the system loads it from there.
 - A Direct3D 12 GPU with shader model 6.6 and mesh shaders. Developed on an RX 9070 XT
   (16 GB); other GPUs may work but are not tested here.
 - 32 GB of RAM at the very least; **64 GB recommended**
