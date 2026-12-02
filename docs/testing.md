@@ -174,7 +174,8 @@ python -I scripts/red_green.py <pull request number>
   `mutations_stopped` and `added_not_mutated`.
 - Each command of a mutated run (`cargo test`, one Python test file) is stopped with the processes it started after
   `--mutate-timeout` seconds (600), and the hunk is `caught by timeout`: the undone code made a test hang, or the
-  build took longer than that (raise the option for a crate that builds slowly).
+  build took longer than that (raise the option for a crate that builds slowly). When the command ends, the
+  processes it left behind are stopped too (a Windows job object, the process group elsewhere).
 - `--crate <name>` adds a crate, `--no-cargo` or `--no-python` leaves one kind out, `--base <ref>` tests on another
   base, and `--no-fetch` uses the refs as they are.
 

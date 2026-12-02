@@ -337,22 +337,28 @@ class Mutation(unittest.TestCase):
         self.assertEqual(r["verdict"], "red then green", r)
         self.assertEqual([(m["file"], m["result"]) for m in r["mutations"]], [("tools/bar.py", "caught")])
 
+    # tools/bar.py with two hunks far apart, two() at line 2 (the fix) and settled() at line 15; a test of two().
+    BAR = ("def two():\n    return 1\n" + "".join(f"# padding line {i}\n" for i in range(10))
+           + "\ndef settled():\n    return False\n")
+
+    def bar_repo(self, body, base_files=None):
+        test = ("import os, subprocess, sys, unittest\n"
+                "tools = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'tools')\n"
+                "sys.path.insert(0, tools)\n"
+                "import bar\n\n\nclass T(unittest.TestCase):\n    def test_two(self):\n" + body
+                + "        self.assertEqual(bar.two(), 2)\n")
+        repo = Repo(self)
+        repo.commit("base", {"tools/bar.py": self.BAR, **(base_files or {})})
+        repo.git("switch", "-q", "-c", "pr")
+        repo.commit("fix", {"tools/bar.py": self.BAR.replace("return 1", "return 2").replace("False", "True"),
+                            "tests/test_bar.py": test})
+        return repo
+
     def test_a_mutated_run_that_hangs_is_caught_by_timeout(self):
         # Undone alone, the second hunk makes the test start a process that sleeps. Red has neither hunk, so it does
         # not hang there.
-        base = ("def two():\n    return 1\n" + "".join(f"# padding line {i}\n" for i in range(10))
-                + "\ndef settled():\n    return False\n")
-        test = ("import os, subprocess, sys, unittest\n"
-                "sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'tools'))\n"
-                "import bar\n\n\nclass T(unittest.TestCase):\n    def test_two(self):\n"
-                "        if bar.two() == 2 and not bar.settled():\n"
-                "            subprocess.run([sys.executable, '-c', 'import time; time.sleep(120)'])\n"
-                "        self.assertEqual(bar.two(), 2)\n")
-        repo = Repo(self)
-        repo.commit("base", {"tools/bar.py": base})
-        repo.git("switch", "-q", "-c", "pr")
-        repo.commit("fix", {"tools/bar.py": base.replace("return 1", "return 2").replace("False", "True"),
-                            "tests/test_bar.py": test})
+        repo = self.bar_repo("        if bar.two() == 2 and not bar.settled():\n"
+                             "            subprocess.run([sys.executable, '-c', 'import time; time.sleep(120)'])\n")
         start = time.monotonic()
         _code, r, _ = repo.run("--no-cargo", "--mutate", "--mutate-timeout", "5")
         self.assertEqual(r["verdict"], "red then green", r)
@@ -360,6 +366,18 @@ class Mutation(unittest.TestCase):
         self.assertIn("mutations (2 hunks undone one at a time): 1 caught, 1 caught by timeout", rg.report(r))
         # The sleeping process was stopped with the test's: left running, it would hold the output pipe for 120 s.
         self.assertLess(time.monotonic() - start, 60)
+
+    def test_a_process_left_behind_does_not_hold_a_mutated_run(self):
+        # Undone alone, the fix makes the test leave a process behind that outlives it with its output; the test still
+        # fails, so the hunk is caught, as soon as the test ends and not when the timeout runs out. (Kept in T, so
+        # that no ResourceWarning cuts the test's line in the verbose output.)
+        repo = self.bar_repo("        if bar.two() != 2 and bar.settled():\n"
+                             "            T.left = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'])\n")
+        start = time.monotonic()
+        _code, r, _ = repo.run("--no-cargo", "--mutate", "--mutate-timeout", "20")
+        self.assertEqual(r["verdict"], "red then green", r)
+        self.assertEqual([(m["line"], m["result"]) for m in r["mutations"]], [(2, "caught"), (15, "not caught")])
+        self.assertLess(time.monotonic() - start, 20)
 
     def test_a_hunk_that_cannot_be_put_back_stops_the_mutations_and_says_where(self):
         # The test writes over the code it tests when it finds it wrong, so the undone hunk no longer applies back.

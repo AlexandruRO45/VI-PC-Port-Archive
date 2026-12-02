@@ -56,40 +56,88 @@ def run(args: list[str], cwd: Path, env: dict | None = None, data: bytes | None 
     return subprocess.run(args, cwd=cwd, env=env, input=data, capture_output=True)
 
 
-def kill_tree(p: subprocess.Popen) -> None:
-    """Stops `p` and the processes it started (a test binary under cargo, a process a test starts)."""
-    if os.name == "nt":
-        subprocess.run(["taskkill", "/F", "/T", "/PID", str(p.pid)], capture_output=True)
-    else:
+if os.name == "nt":
+    import ctypes
+    from ctypes import wintypes
+
+    class _JobLimits(ctypes.Structure):
+        """JOBOBJECT_EXTENDED_LIMIT_INFORMATION; only LimitFlags is set."""
+        _fields_ = [("per_process_user_time", ctypes.c_int64), ("per_job_user_time", ctypes.c_int64),
+                    ("limit_flags", wintypes.DWORD), ("min_working_set", ctypes.c_size_t),
+                    ("max_working_set", ctypes.c_size_t), ("active_process_limit", wintypes.DWORD),
+                    ("affinity", ctypes.c_size_t), ("priority_class", wintypes.DWORD),
+                    ("scheduling_class", wintypes.DWORD), ("io_counters", ctypes.c_uint64 * 6),
+                    ("process_memory_limit", ctypes.c_size_t), ("job_memory_limit", ctypes.c_size_t),
+                    ("peak_process_memory_used", ctypes.c_size_t), ("peak_job_memory_used", ctypes.c_size_t)]
+
+    _KERNEL32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _KERNEL32.CreateJobObjectW.restype = wintypes.HANDLE
+    _KERNEL32.CreateJobObjectW.argtypes = (ctypes.c_void_p, wintypes.LPCWSTR)
+    _KERNEL32.SetInformationJobObject.argtypes = (wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD)
+    _KERNEL32.OpenProcess.restype = wintypes.HANDLE
+    _KERNEL32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    _KERNEL32.AssignProcessToJobObject.argtypes = (wintypes.HANDLE, wintypes.HANDLE)
+    _KERNEL32.TerminateJobObject.argtypes = (wintypes.HANDLE, wintypes.UINT)
+    _KERNEL32.CloseHandle.argtypes = (wintypes.HANDLE,)
+
+
+def job_of(p: subprocess.Popen):
+    """On Windows, a job object holding `p`, or None. The processes `p` starts join it, and closing it stops every
+    process in it (JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE): a process that outlives `p` is stopped with the job, where
+    `taskkill /T` no longer finds it once `p` has ended. A process `p` starts before it joins (its first instants)
+    stays out."""
+    job = _KERNEL32.CreateJobObjectW(None, None)
+    if not job:
+        return None
+    limits = _JobLimits(limit_flags=0x2000)  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    handle = _KERNEL32.OpenProcess(0x0101, False, p.pid)  # PROCESS_TERMINATE | PROCESS_SET_QUOTA
+    # 9: JobObjectExtendedLimitInformation
+    joined = (handle and _KERNEL32.SetInformationJobObject(job, 9, ctypes.byref(limits), ctypes.sizeof(limits))
+              and _KERNEL32.AssignProcessToJobObject(job, handle))
+    if handle:
+        _KERNEL32.CloseHandle(handle)
+    if not joined:
+        _KERNEL32.CloseHandle(job)
+        return None
+    return job
+
+
+def stop_all(p: subprocess.Popen, job) -> None:
+    """Stops `p` and every process it started, still running or left behind: the job on Windows, the process group
+    elsewhere."""
+    if job is not None:
+        _KERNEL32.TerminateJobObject(job, 1)
+        _KERNEL32.CloseHandle(job)
+    elif os.name != "nt":
         try:
             os.killpg(p.pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
-    p.kill()
+    if p.poll() is None:
+        p.kill()
 
 
 def run_output(cmd: list[str], cwd: Path, env: dict | None = None,
                timeout: float | None = None) -> tuple[int | None, str]:
-    """The exit code and the output (error output included) of `cmd`. Past `timeout` seconds it is stopped with the
-    processes it started, whose copies of the output pipe would hold the read open, and the exit code is None."""
+    """The exit code and the output (error output included) of `cmd`. With a timeout, the output goes to a file, so
+    that a process left behind holding it does not hold the run; once `cmd` ends, or after `timeout` seconds (then
+    the exit code is None), it is stopped with every process it started."""
     if timeout is None:
         r = subprocess.run(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         return r.returncode, r.stdout.decode("utf-8", "replace")
-    p = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                         start_new_session=os.name != "nt")
-    try:
-        out, _ = p.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        kill_tree(p)
+    with tempfile.TemporaryFile() as log:
+        p = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=log, stderr=subprocess.STDOUT,
+                             start_new_session=os.name != "nt")
+        job = job_of(p) if os.name == "nt" else None
         try:
-            out, _ = p.communicate(timeout=60)
-        except subprocess.TimeoutExpired:  # a process outside the tree still holds the pipe: leave its output
-            out = b""
-        return None, out.decode("utf-8", "replace")
-    except BaseException:  # Ctrl+C: on POSIX the new session keeps it from the processes started
-        kill_tree(p)
-        raise
-    return p.returncode, out.decode("utf-8", "replace")
+            code = p.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            code = None
+        finally:  # Ctrl+C too: on POSIX the new session keeps it from the processes started
+            stop_all(p, job)
+            p.wait()
+        log.seek(0)
+        return code, log.read().decode("utf-8", "replace")
 
 
 def git(cwd: Path, *args: str, env: dict | None = None, data: bytes | None = None, check: bool = True) -> str:
