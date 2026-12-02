@@ -75,6 +75,10 @@ needs its line in every file, which `tests/test_leonida_launcher.py` checks (sam
     `game_scarlett_master.exe` is in it), the data folder (empty = the script's default) and the mods folder.
 
   `-Capture` is in the diagnostics card.
+  A control another choice makes pointless is greyed (its value is kept, and comes back when that choice is undone):
+  frame generation's mode and limit with hardware ray tracing (the scripts leave frame generation off with it; a note
+  says so), the DLSS mode with DLSS off, the resolution with a DLSS mode, the frame limit with frame generation off,
+  and shader preparation, kept on, while every pipeline is precompiled.
   On Linux only the game folder and Series X are used.
 - **Run in diagnostic mode** (Play, Settings and Tools): PLAY with `-Log` and `LEONIDA_D3D12_DRED=1`; when the game
   ends the logs folder opens, for the newest file to go with a report.
