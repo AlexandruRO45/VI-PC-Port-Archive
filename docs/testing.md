@@ -173,9 +173,10 @@ python -I scripts/red_green.py <pull request number>
   Rust or Python code outside its tests (a test-only one, whose `no red` then says nothing against its test), or
   `not run` when no test went red then green. `--json` has these in `mutations_not_run` and `added_not_mutated`.
 - Each command of a mutated run (`cargo test`, one Python test file) is stopped with the processes it started after
-  `--mutate-timeout` seconds (600), and the hunk is `caught by timeout`: the undone code made a test hang, or the
-  build took longer than that (raise the option for a crate that builds slowly). When the command ends, the
-  processes it left behind are stopped too (a Windows job object, the process group elsewhere).
+  `--mutate-timeout` seconds (600). The hunk is then `caught by timeout` when a test was running (the undone code
+  made it hang), or `timed out building` when cargo had not started a test yet, which says nothing about the tests
+  (raise the option for a crate that builds slowly). When the command ends, the processes it left behind are
+  stopped too (a Windows job object, the process group elsewhere).
 - `--crate <name>` adds a crate, `--no-cargo` or `--no-python` leaves one kind out, `--base <ref>` tests on another
   base, and `--no-fetch` uses the refs as they are.
 

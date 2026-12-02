@@ -383,11 +383,11 @@ def cargo_once(tree: Path, crates: list[str], cargo: str, target: Path, timeout:
     cmd += ["test", "--locked", "--no-fail-fast"] + [a for c in crates for a in ("-p", c)]
     env = dict(os.environ, CARGO_TARGET_DIR=str(target))
     code, out = run_output(cmd, tree / "d3d12", env, timeout)
-    tests, unit, error = {}, "?", None
+    tests, unit, error, ran = {}, "?", None, False
     for line in out.splitlines():
         m = UNIT.match(line)
         if m:
-            unit = m.group(1) or "doc:" + m.group(2)
+            unit, ran = m.group(1) or "doc:" + m.group(2), True
             continue
         m = CARGO_TEST.match(line)
         if m:
@@ -396,8 +396,10 @@ def cargo_once(tree: Path, crates: list[str], cargo: str, target: Path, timeout:
             error = line.strip()
     no_build = code is not None and code != 0 and not tests
     crash = COMPILER_CRASH.search(out) if no_build else None
+    # Stopped by the timeout: while building (no test binary had started) or while running the tests.
+    timed_out = None if code is not None else "running" if ran else "building"
     return {"tests": tests, "no_build": (error or f"cargo exit {code}") if no_build and not crash else None,
-            "crash": next(g for g in crash.groups() if g) if crash else None, "timed_out": code is None}
+            "crash": next(g for g in crash.groups() if g) if crash else None, "timed_out": timed_out}
 
 
 def cargo_tests(tree: Path, crates: list[str], cargo: str, target: Path, timeout: float | None) -> dict:
@@ -436,14 +438,15 @@ def drop_bytecode(tree: Path) -> None:
 
 
 def python_tests(tree: Path, files: list[str], timeout: float | None) -> dict:
-    tests, no_build, timed_out = {}, [], False
+    tests, no_build, timed_out = {}, [], None
     drop_bytecode(tree)
     for f in files:
         start = "tests/semantic" if f.startswith("tests/semantic/") else str(Path(f).parent)
         # -B only stops writing bytecode, not reading it: drop_bytecode() above keeps stale bytecode out.
         code, out = run_output([sys.executable, "-I", "-B", "-m", "unittest", "discover", "-s", start,
                                 "-p", Path(f).name, "-v"], tree, timeout=timeout)
-        timed_out |= code is None
+        if code is None:
+            timed_out = "running"
         found = 0
         for name, where, status in PY_TEST.findall(out):
             if "_FailedTest" in where:
@@ -460,9 +463,10 @@ def python_tests(tree: Path, files: list[str], timeout: float | None) -> dict:
 def side(tree: Path, crates: list[str], py_files: list[str], cargo: str, target: Path,
          timeout: float | None = None) -> dict:
     """The tests of one side: the crates, and those of the Python test files that this tree has. With a timeout (the
-    mutated runs), a command that runs past it is stopped and the side is marked `timed_out`."""
+    mutated runs), a command that runs past it is stopped and `timed_out` says when: "building" (cargo, before any
+    test binary ran) or "running"."""
     py_files = [f for f in py_files if (tree / f).is_file()]
-    result = {"tests": {}, "no_build": [], "compiler_crashed": None, "rerun_after": None, "timed_out": False}
+    result = {"tests": {}, "no_build": [], "compiler_crashed": None, "rerun_after": None, "timed_out": None}
     for part in ([cargo_tests(tree, crates, cargo, target, timeout)] if crates else []) + \
                 ([python_tests(tree, py_files, timeout)] if py_files else []):
         result["tests"].update(part["tests"])
@@ -576,8 +580,8 @@ def main(argv: list[str] | None = None) -> int:
                    help="undo each code hunk alone on green and run the tests again (caught or not)")
     p.add_argument("--mutate-max", type=int, default=10, help="the most hunks --mutate tries (10)")
     p.add_argument("--mutate-timeout", type=float, default=600, metavar="SECONDS",
-                   help="stop a command of a mutated run (cargo test, one Python test file) after this long and count "
-                        "the hunk as caught by timeout (600)")
+                   help="stop a command of a mutated run (cargo test, one Python test file) after this long: the hunk "
+                        "is caught by timeout, or timed out building if cargo had not started a test (600)")
     a = p.parse_args(argv)
     try:
         repo = Path(git(Path.cwd(), "rev-parse", "--show-toplevel"))
@@ -727,6 +731,8 @@ def mutate(tree: Path, green: str, hunks: list[tuple[str, int, str]], targets: l
             entry["result"] = "compiler crashed"
         elif any(s["tests"].get(t) == "failed" for t in targets):
             entry["result"] = "caught"
+        elif s["timed_out"] == "building":  # no answer: the build was too slow, or the undone code made it hang
+            entry["result"] = "timed out building"
         elif s["timed_out"]:
             entry["result"] = "caught by timeout"
         elif not any(t in s["tests"] for t in targets):

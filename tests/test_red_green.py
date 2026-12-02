@@ -69,6 +69,18 @@ runpy.run_path(os.path.join(here, "cargo_stub.py"), run_name="__main__")
 '''
 
 
+def hang_stub(repo, where):
+    """STUB_CARGO that sleeps when value() is 2 and spare() is 5 (Mutation.BASE's second hunk undone alone): before
+    its `Running` line, as a build that hangs, or after it, as a test that hangs."""
+    hang = "sys.stdout.flush()\nif fns.get('value') == '2' and fns.get('spare') == '5':\n    __import__('time').sleep(120)\n"
+    text = STUB_CARGO.replace('print("     Running', (hang if where == "build" else "") + 'print("     Running')
+    text = text.replace("failed = False\n", "failed = False\n" + (hang if where == "test" else ""))
+    path = os.path.join(repo.tmp.name, f"cargo_hang_{where}.py")
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        f.write(text)
+    return path
+
+
 class Repo:
     def crash_stub(self, mode):
         path = os.path.join(self.tmp.name, f"cargo_crash_{mode}.py")
@@ -327,6 +339,19 @@ class Mutation(unittest.TestCase):
         tree = os.path.join(repo.dir, ".git", "red-green", "tree")
         status = subprocess.run(["git", "status", "--porcelain"], cwd=tree, capture_output=True, text=True).stdout
         self.assertEqual(status, "")
+
+    def test_a_cargo_run_that_hangs_is_stopped_and_said_where(self):
+        repo = Repo(self)
+        repo.commit("base", {"d3d12/crates/foo/Cargo.toml": '[package]\nname = "foo"\n',
+                             "d3d12/crates/foo/src/lib.rs": self.BASE})
+        repo.git("switch", "-q", "-c", "pr")
+        repo.commit("fix", {"d3d12/crates/foo/src/lib.rs": self.BASE.replace("    1\n", "    2\n").replace(
+            "    5\n", "    6\n").replace("fn value_is_one() {\n        assert_eq!(super::value(), 1);",
+                                          "fn value_is_two() {\n        assert_eq!(super::value(), 2);")})
+        # A test binary that hangs is caught; a build that hangs (no `Running` line yet) is no answer.
+        for where, result in (("test", "caught by timeout"), ("build", "timed out building")):
+            _code, r, _ = repo.run("--mutate", "--mutate-timeout", "5", "--cargo", hang_stub(repo, where))
+            self.assertEqual([(m["line"], m["result"]) for m in r["mutations"]], [(2, "caught"), (17, result)], where)
 
     def test_a_hunk_that_only_deletes_a_test_is_not_mutated(self):
         # The pull request also deletes an obsolete test: a hunk of test code only, like the one that renames the
