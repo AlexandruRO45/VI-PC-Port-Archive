@@ -470,6 +470,22 @@ class LauncherBatTests(unittest.TestCase):
         self.assertTrue(any("Include_tcltk=1" in line for line in launcher_bat))
         self.assertTrue(any("LEONIDA_PY_INSTALL_DRYRUN" in line for line in launcher_bat))
 
+    def test_an_update_that_replaces_it_while_it_runs_ends_cleanly(self):
+        # cmd reads the next line of a running batch file from the byte where it stopped. The Launcher.bat before
+        # the overhaul stopped at byte 749 (after its python line, CRLF): there the new file must hold only :: lines
+        # (labels, skipped from any byte) up to a plain exit, and its own python line must end the script itself.
+        raw = (ROOT / "Launcher.bat").read_bytes()
+        if b"\r\n" not in raw:   # a checkout without the CRLF attribute applied
+            raw = raw.replace(b"\n", b"\r\n")
+        start = raw.index(b"goto :start\r\n") + len(b"goto :start\r\n")
+        stop = raw.index(b"exit /b 0\r\n:start\r\n")
+        self.assertLess(start, 749)
+        self.assertGreater(stop, 749 + 200)
+        self.assertTrue(all(line and set(line) == {":"} for line in raw[start:stop].decode("ascii").split("\r\n")[:-1]))
+        run = [line for line in raw.decode("ascii").split("\r\n") if "leonida_launcher.py" in line and "PY_EXE" in line]
+        self.assertEqual(len(run), 1)
+        self.assertIn("&& exit /b 0 ||", run[0])
+
 
 if __name__ == "__main__":
     unittest.main()

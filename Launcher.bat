@@ -1,6 +1,23 @@
 @echo off
-title Leonida - Launcher
 rem Double-click to open the launcher window: play, settings, mods, tools. It never touches the game package.
+rem cmd reads a batch file line by line from the byte where it stopped: when the launcher's Update replaces this
+rem file while it runs, cmd goes on at that byte of the new file. The :: lines below (labels: cmd skips them, from
+rem any byte) cover where the older Launcher.bat stopped (byte 749), and lead to a clean exit. Keep them.
+goto :start
+::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+exit /b 0
+:start
+title Leonida - Launcher
 rem It needs Python 3.12 or newer with Tcl/Tk (the window). Without one it offers to install Python 3.12 for this
 rem user (no admin), as Build.bat does. LEONIDA_PY_INSTALL_DRYRUN=1 prints the install commands and skips them.
 setlocal
@@ -24,14 +41,8 @@ if not defined PY_EXE (
   if not defined LEONIDA_NO_PAUSE pause
   exit /b 1
 )
-"%PY_EXE%" %PY_ARG% -I "%~dp0tools\leonida_launcher.py" %*
-set "RC=%ERRORLEVEL%"
-if not "%RC%"=="0" (
-  echo.
-  echo The launcher stopped with code %RC%. Read the message above.
-  if not defined LEONIDA_NO_PAUSE pause
-)
-exit /b %RC%
+rem One line, read whole before the launcher runs: an update that replaces this file cannot change what follows.
+"%PY_EXE%" %PY_ARG% -I "%~dp0tools\leonida_launcher.py" %* && exit /b 0 || (echo. & echo The launcher stopped with an error. Read the message above. & (if not defined LEONIDA_NO_PAUSE pause) & exit /b 1)
 
 rem ---- Helpers (only reached by "call"; the script exits above) ----
 
