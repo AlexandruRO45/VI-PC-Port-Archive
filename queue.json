@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T10:57:52Z",
+  "generated_at": "2026-12-02T10:59:15Z",
   "counts": {
     "total_open_scanned": 967,
-    "gate_passing_candidates": 535,
-    "needing_tests": 176,
+    "gate_passing_candidates": 533,
+    "needing_tests": 174,
     "ready_to_merge": 85,
-    "llm_cached": 176,
+    "llm_cached": 174,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -3081,38 +3081,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 3654,
-      "title": "Recompiler: outline repeated direct-DXIL helpers into internal functions",
-      "url": "https://github.com/xcl-dev/xcl/pull/3654",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "03d8adeb89ab1492a718ff3bc07f3bf86355cbd3",
-      "updated_at": "2026-12-02T08:56:50Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Confirm generated DXIL validates and that graphics and compute shaders render identically before and after, especially default f16 conversion rounding and split compute dispatches.",
-      "red_flags": [
-        "Stacked on unmerged #3645 and will be rebased later, so the base diff is not yet stable.",
-        "Default f16 conversion now uses a helper with an added rounding step, a behavioral change in shader output.",
-        "Summary says 15 files but the changed-file list has 17, and the diff is truncated."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 3645,
       "title": "Recompiler: compact DXIL bitcode tables, types, and interned constants",
       "url": "https://github.com/xcl-dev/xcl/pull/3645",
@@ -3639,38 +3607,6 @@
         "Diff is truncated, so the full test body and its completion are unverified",
         "New test re-execs the test binary per case and depends on OnceLock and env vars, which may be fragile or slow in CI",
         "collapse_enabled() duplicates the env parsing and only changes visibility; the stated cache-key fix is not verified by the visible diff"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3620,
-      "title": "D3D12.X: opt-in XCL_L0_VRAM_MARGIN_MB spills sparse and sampled texture pools to L0",
-      "url": "https://github.com/xcl-dev/xcl/pull/3620",
-      "author": "saintwolf",
-      "base": "main",
-      "head_sha": "2d72aa60e5076152e42d95f617667098533a7f5f",
-      "updated_at": "2026-12-02T02:45:51Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:memory"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "With XCL_L0_VRAM_MARGIN_MB unset, heap creation should match prior behavior. With it set near budget on a non-UMA GPU, confirm pools spill to L0, logs show the spill messages, and render targets stay resident.",
-      "red_flags": [
-        "Any non-OOM CreateHeap error permanently disables L0 spill for the process, so a transient failure could silently turn the feature off.",
-        "Diff is truncated; the texture-pool fallback path and remaining call sites cannot be fully verified.",
-        "Sparse L0 heap keeps DENY_NON_RT_DS flags while texture L0 heap denies buffers instead; the flag policy differs between the two paths and sh"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
