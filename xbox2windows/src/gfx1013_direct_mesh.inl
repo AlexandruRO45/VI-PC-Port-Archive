@@ -1048,7 +1048,123 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
         return mapped;
     };
     std::optional<unsigned> pending_saveexec_restore;
+    // SGPRs, M0, null, inline and literal constants, and SCC; not VCC, EXEC, VCCZ or EXECZ.
+    const auto lane_free=[](unsigned s) { return s<106 || s==124 || s==125 || (s>=128 && s<=250) || s==253 || s==255; };
+    // 32-bit scalar ALU only: no 64-bit mask forms, calls, register writes or relative moves.
+    static const std::set<string> scalar_alu32{
+        "s_mov_b32","s_not_b32","s_brev_b32","s_movk_i32","s_addk_i32","s_mulk_i32",
+        "s_add_u32","s_sub_u32","s_add_i32","s_sub_i32","s_addc_u32","s_subb_u32","s_mul_i32",
+        "s_mul_hi_u32","s_mul_hi_i32","s_min_i32","s_min_u32","s_max_i32","s_max_u32","s_absdiff_i32",
+        "s_cselect_b32","s_and_b32","s_or_b32","s_xor_b32","s_andn2_b32","s_orn2_b32","s_nand_b32",
+        "s_nor_b32","s_xnor_b32","s_lshl_b32","s_lshr_b32","s_ashr_i32","s_bfm_b32","s_bfe_u32",
+        "s_bfe_i32","s_lshl1_add_u32","s_lshl2_add_u32","s_lshl3_add_u32","s_lshl4_add_u32",
+        "s_pack_ll_b32_b16","s_pack_lh_b32_b16","s_pack_hh_b32_b16"};
+    // A uniform scalar loop (#3703): one header, one back edge (s_cbranch_scc0/scc1 or s_branch), and a body of
+    // the scalar ALU above, scalar compares, scalar loads, waits and forward exits past the back edge. The pass
+    // stays forward-only: carried SGPRs and SCC live in local slots that are stored before the header and at the
+    // back edge and loaded in the header.
+    std::map<unsigned,std::vector<unsigned>> back_edges;
+    for (unsigned at=0;at<code.size();) {
+        const auto op=gfx1013::instruction(code,at);
+        if (!op.size) break;
+        const auto w=word(code,at);
+        const unsigned sopp=(w>>16)&127;
+        if ((w&0xff800000u)==0xbf800000u && (sopp==2 || (sopp>=4 && sopp<=9))) {
+            const int64_t target=int64_t(at)+4+4*int64_t(int16_t(w&0xffff));
+            if (target>=0 && target<=int64_t(at)) back_edges[unsigned(target)].push_back(at);
+        }
+        at+=op.size;
+    }
+    struct MeshLoop { unsigned head, back; std::vector<std::pair<unsigned,string>> slots; };
+    std::optional<MeshLoop> loop;
     unsigned pc = 0;
+    auto open_loop=[&](const std::vector<unsigned> &backs) {
+        const unsigned head=pc, back=backs.front();
+        if (backs.size()!=1) refuse(head,"mesh loop needs exactly one back edge");
+        if (branch || allocated || (!full_exec && !exec_skip) || (exec_skip && back>=exec_skip->end))
+            refuse(head,"mesh loop outside a uniform scalar region");
+        for (const auto &edge : forward)
+            if (edge.first>head && edge.first<=back) refuse(head,"mesh loop is entered other than at its header");
+        // A value the body writes is carried into the next iteration when one pass reads it before that write,
+        // or when an exit branch comes before that write (the exit then sees the previous iteration's value).
+        // A value the body never writes keeps its entry value. SCC (128) is tracked like an SGPR.
+        std::set<unsigned> written, read_first, before_exit, carried;
+        bool exited=false;
+        // Operands name SGPRs below 106; 128 there is the inline constant 0, so SCC reads go through read_scc.
+        const auto read=[&](unsigned r) { if (r<106 && !written.count(r)) read_first.insert(r); };
+        const auto read_scc=[&] { if (!written.count(128)) read_first.insert(128); };
+        const auto write=[&](unsigned r) { written.insert(r); if (!exited) before_exit.insert(r); };
+        // Scalar ALU forms here that leave SCC unchanged; every other one writes it.
+        static const std::set<string> keeps_scc{"s_mov_b32","s_movk_i32","s_cselect_b32","s_mul_i32","s_mul_hi_u32",
+            "s_mul_hi_i32","s_mulk_i32","s_brev_b32","s_bfm_b32","s_pack_ll_b32_b16","s_pack_lh_b32_b16",
+            "s_pack_hh_b32_b16"};
+        unsigned at=head;
+        while (at<=back) {
+            const auto i=decode(code,at,true,true);
+            const string name(i.name);
+            if (i.enc==Encoding::Smem) {
+                const unsigned offset_reg=i.b>>25, count=memory_count(i);
+                if (!(i.op<=4 || (i.op>=8 && i.op<=12)) || i.dst+count>106 || i.src[0]>=104 ||
+                    (offset_reg!=125 && offset_reg>=106))
+                    refuse(at,"mesh loop body holds an unsupported scalar load");
+                for (unsigned j=0;j<(i.op>=8 ? 4u : 2u);++j) read(i.src[0]+j);
+                if (offset_reg!=125) read(offset_reg);
+                for (unsigned j=0;j<count;++j) write(i.dst+j);
+            } else if (i.enc==Encoding::Sopp && (name=="s_waitcnt" || name=="s_nop" || name=="s_clause")) {
+            } else if (i.enc==Encoding::Sopp && at==back) {
+                if (i.target()!=head || (name!="s_cbranch_scc0" && name!="s_cbranch_scc1" && name!="s_branch"))
+                    refuse(at,"mesh loop back edge needs SCC or an unconditional branch");
+                if (name!="s_branch") read_scc();
+            } else if (i.enc==Encoding::Sopp && (name=="s_cbranch_scc0" || name=="s_cbranch_scc1")) {
+                if (i.target()<=back || i.target()>=code.size() || (exec_skip && i.target()>exec_skip->end))
+                    refuse(at,"mesh loop exit must branch forward past the back edge");
+                read_scc();
+                exited=true;
+            } else if (i.enc==Encoding::Sopc && (name.rfind("s_cmp",0)==0 || name.rfind("s_bitcmp",0)==0) &&
+                       lane_free(i.src[0]) && lane_free(i.src[1])) {
+                read(i.src[0]); read(i.src[1]);
+                write(128);
+            } else if ((i.enc==Encoding::Sop1 || i.enc==Encoding::Sop2 || i.enc==Encoding::Sopk) &&
+                       scalar_alu32.count(name) && i.dst<106 && lane_free(i.src[0]) &&
+                       (i.enc!=Encoding::Sop2 || lane_free(i.src[1]))) {
+                if (i.enc!=Encoding::Sopk) read(i.src[0]);
+                if (i.enc==Encoding::Sop2) read(i.src[1]);
+                if (name=="s_addk_i32" || name=="s_mulk_i32") read(i.dst);
+                if (name=="s_cselect_b32" || name=="s_addc_u32" || name=="s_subb_u32") read_scc();
+                write(i.dst);
+                if (!keeps_scc.count(name)) write(128);
+            } else {
+                refuse(at,"mesh loop body holds an unsupported instruction: "+name);
+            }
+            if (at==back) break;
+            at=i.next;
+        }
+        if (at!=back) refuse(head,"mesh loop back edge splits an instruction");
+        std::vector<std::pair<unsigned,string>> slots;
+        for (auto r : written) {
+            const bool read_early=read_first.count(r), exit_early=!before_exit.count(r);
+            if (!read_early && !exit_early) continue;
+            const auto value=alu.graphics_registers.find(r);
+            const bool known=value!=alu.graphics_registers.end() && !value->second.empty() &&
+                (r==128 || state[r].numeric());
+            // A value seen only at an early exit may stay unbound there: a later read of it refuses.
+            if (!known && !read_early) continue;
+            if (!known)
+                refuse(head,r==128 ? string("mesh loop reads SCC before the body defines it, without a known entry value")
+                                   : "mesh loop carries a register without a numeric entry value: s"+to_string(r));
+            carried.insert(r);
+            slots.emplace_back(r,"%mesh_loop"+to_string(head)+(r==128 ? string("_scc") : "_s"+to_string(r)));
+        }
+        for (const auto &[r,slot] : slots) {
+            ir.setup<<"  "<<slot<<" = alloca i32, align 4\n";
+            ir.body<<"  store i32 "<<alu.graphics_registers.at(r)<<", i32* "<<slot<<", align 4\n";
+        }
+        ir.body<<"  br label %mesh_loop"<<head<<"\nmesh_loop"<<head<<":\n";
+        for (auto r : written) if (!carried.count(r)) alu.write(r,{});
+        for (const auto &[r,slot] : slots) alu.write(r,ir.value("load i32, i32* "+slot+", align 4"));
+        group_flow=false;
+        loop=MeshLoop{head,back,std::move(slots)};
+    };
     while (pc < code.size()) {
         // All handled scalar branches are forward, so every predecessor is
         // available when we reach its target. Funnel arbitrary fan-in into
@@ -1213,8 +1329,6 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
         if (diamond_joined) {
             const auto next=decode(code,pc,true,true);
             const string name(next.name);
-            // SGPRs, M0, null, inline and literal constants, and SCC; not VCC, EXEC, VCCZ or EXECZ.
-            auto lane_free=[](unsigned s) { return s<106 || s==124 || s==125 || (s>=128 && s<=250) || s==253 || s==255; };
             bool independent=false;
             if (next.enc==Encoding::Smem)  // opcodes 0-4: s_load_dword{,x2..x16}; 8-12: s_buffer_load_dword{,...}
                 independent=(next.op<=4 || (next.op>=8 && next.op<=12)) && next.dst+memory_count(next)<=106;
@@ -1224,20 +1338,12 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
                 independent=(name.rfind("s_cmp",0)==0 || name.rfind("s_bitcmp",0)==0) &&
                     lane_free(next.src[0]) && lane_free(next.src[1]);
             else if (next.enc==Encoding::Sop1 || next.enc==Encoding::Sop2 || next.enc==Encoding::Sopk) {
-                // 32-bit scalar ALU only: no 64-bit mask forms, calls, register writes or relative moves.
-                static const std::set<string> salu{
-                    "s_mov_b32","s_not_b32","s_brev_b32","s_movk_i32","s_addk_i32","s_mulk_i32",
-                    "s_add_u32","s_sub_u32","s_add_i32","s_sub_i32","s_addc_u32","s_subb_u32","s_mul_i32",
-                    "s_mul_hi_u32","s_mul_hi_i32","s_min_i32","s_min_u32","s_max_i32","s_max_u32","s_absdiff_i32",
-                    "s_cselect_b32","s_and_b32","s_or_b32","s_xor_b32","s_andn2_b32","s_orn2_b32","s_nand_b32",
-                    "s_nor_b32","s_xnor_b32","s_lshl_b32","s_lshr_b32","s_ashr_i32","s_bfm_b32","s_bfe_u32",
-                    "s_bfe_i32","s_lshl1_add_u32","s_lshl2_add_u32","s_lshl3_add_u32","s_lshl4_add_u32",
-                    "s_pack_ll_b32_b16","s_pack_lh_b32_b16","s_pack_hh_b32_b16"};
-                independent=salu.count(name) && next.dst<106 && lane_free(next.src[0]) &&
+                independent=scalar_alu32.count(name) && next.dst<106 && lane_free(next.src[0]) &&
                     (next.enc==Encoding::Sopk || lane_free(next.src[1]));
             }
             if (!independent) diamond_joined=false;
         }
+        if (const auto edges=back_edges.find(pc); edges!=back_edges.end() && !loop) open_loop(edges->second);
         program.at[pc]=0;
         alu.graphics_pc = pc;
         const auto raw = word(code,pc);
@@ -1721,6 +1827,22 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
             exec_skip=Skip{pc,i.target(),save_edge(),wave_active.empty(),lane_active,wave_active};
             ir.body<<"  br i1 "<<(wave_active.empty() ? lane_active : wave_active)<<", label %mesh_work"<<pc<<", label %mesh_empty"<<pc
                    <<"\nmesh_empty"<<pc<<":\n  br label %mesh_resume"<<pc<<"\nmesh_work"<<pc<<":\n";
+        } else if (loop && pc==loop->back) {
+            // The back edge: store the carried registers, then repeat or fall through to the exit. An
+            // unconditional back edge leaves only through the body's forward exits.
+            const bool always=i.name=="s_branch";
+            const auto take=always ? string{} : alu.cmp(i.name=="s_cbranch_scc0" ? "eq" : "ne",alu.read(128),"0");
+            for (const auto &[r,slot] : loop->slots)
+                ir.body<<"  store i32 "<<alu.read(r)<<", i32* "<<slot<<", align 4\n";
+            const auto head=to_string(loop->head);
+            if (always) {
+                ir.body<<"  br label %mesh_loop"<<head<<"\n";
+                live=false;
+            } else {
+                ir.body<<"  br i1 "<<take<<", label %mesh_loop"<<head<<", label %mesh_loop_exit"<<head
+                       <<"\nmesh_loop_exit"<<head<<":\n";
+            }
+            loop.reset();
         } else if ((branch && saveexec_vcc_tests.count(i.next)) ||
                    i.name=="s_cbranch_scc0" || i.name=="s_cbranch_scc1" ||
                    i.name=="s_cbranch_vccz" || i.name=="s_cbranch_vccnz") {

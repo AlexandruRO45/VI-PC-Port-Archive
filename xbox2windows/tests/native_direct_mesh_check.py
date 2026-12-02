@@ -2150,6 +2150,93 @@ def main():
                   0xbe940381,0xbf820003,0xbe940382,0xbf820001,0xbe940383]
         text=run('multi-edge',nested+controlled)
         assert text.count('phi i32')>=2
+        # A uniform scalar loop (#3703): s20 counts from 0 while s20 < root0[0] (s21), leaving early when s20 == 5.
+        # The exits set s20 to 7 (bound reached) or 9 (early exit) and join before the export reads s20.
+        def sopp(op, at, target):
+            return 0xbf800000 | (op << 16) | (((target - at - 4) // 4) & 0xffff)
+        def scalar_loop(extra=(), back_op=4, second_back=False, enter=False, scc_exit=None):
+            w = [0xbf068015, None] if enter else []  # s_cmp_eq_u32 s21, 0; s_cbranch_scc1 into the body
+            if scc_exit == 'known': w += [0xbf068015]  # s_cmp_eq_u32 s21, 0: SCC is known before the loop
+            w += [0xbe940380]                        # s_mov_b32 s20, 0
+            head = 4*len(w)
+            if scc_exit == 'after-move': w += [0xbe970314]  # s_mov_b32 s23, s20 leaves SCC unchanged
+            if scc_exit: exit_at = 4*len(w); w += [None]  # s_cbranch_scc1 found, before the body defines SCC
+            w += [0x81148114, *extra, 0xbf068514]    # s_add_i32 s20, s20, 1; s_cmp_eq_u32 s20, 5
+            early = 4*len(w); w += [None]            # s_cbranch_scc1 found
+            if second_back: w += [None]              # s_cbranch_scc1 back to the header
+            w += [0xbf091514]                        # s_cmp_ge_u32 s20, s21
+            back = 4*len(w); w += [None]             # s_cbranch_scc0 header (back_op 4) or another branch
+            w += [0xbe940387]; jump = 4*len(w); w += [None]  # s_mov_b32 s20, 7; s_branch join
+            found = 4*len(w); w += [0xbe940389]               # found: s_mov_b32 s20, 9
+            w[early//4] = sopp(5, early, found)
+            w[back//4] = sopp(back_op, back, head)
+            w[jump//4] = sopp(2, jump, 4*len(w))
+            if second_back: w[early//4+1] = sopp(5, early+4, head)
+            if enter: w[1] = sopp(5, 4, head+4)
+            if scc_exit: w[exit_at//4] = sopp(5, exit_at, found)
+            return w + controlled
+        text = run('scalar-loop', scalar_loop())
+        # s20 is carried through a local slot; the bound s21 is read in place. The body defines SCC before
+        # reading it, so SCC needs no slot.
+        assert re.search(r'%mesh_loop4_s20 = alloca i32', text) and re.search(r'load i32, i32\* %mesh_loop4_s20', text)
+        assert '%mesh_loop4_s21' not in text and '%mesh_loop4_scc' not in text, text
+        # Stored before the header and again at the back edge.
+        assert len(re.findall(r'store i32 [%\w.]+, i32\* %mesh_loop4_s20', text)) == 2, text
+        back = re.search(r'br i1 (%[\w.]+), label %mesh_loop4, label %mesh_loop_exit4', text)
+        assert back and re.search(rf'{re.escape(back[1])} = icmp eq i32 %[\w.]+, 0', text), text
+        assert re.search(r'icmp eq i32 %[\w.]+, 5', text) and re.search(r'icmp uge i32 %[\w.]+, %[\w.]+', text), text
+        assert 'storeVertexOutput' in text and text.count('phi i32') >= 1, text
+        # An unconditional back edge (s_branch) leaves only through the early exit.
+        text = run('scalar-loop-branch-back', scalar_loop(back_op=2))
+        assert re.search(r'br label %mesh_loop4\n', text) and 'mesh_loop_exit4' not in text, text
+        for name, loop_words, expected in (
+                ('scalar-loop-vector', scalar_loop(extra=[0x7e040214]),
+                 'mesh loop body holds an unsupported instruction: v_mov_b32'),
+                ('scalar-loop-vcc-back', scalar_loop(back_op=6), 'mesh loop back edge needs SCC or an unconditional branch'),
+                ('scalar-loop-two-back', scalar_loop(second_back=True), 'mesh loop needs exactly one back edge'),
+                ('scalar-loop-enter-body', scalar_loop(enter=True), 'mesh loop is entered other than at its header'),
+                # The header exits on SCC before the body defines it, and nothing before the loop set SCC.
+                ('scalar-loop-scc-unknown', scalar_loop(scc_exit='unknown'),
+                 'mesh loop reads SCC before the body defines it, without a known entry value'),
+                ('scalar-loop-scc-after-move', scalar_loop(scc_exit='after-move'),
+                 'mesh loop reads SCC before the body defines it, without a known entry value')):
+            run(name, loop_words, expected)
+        # The same exit with SCC set from the root constant before the loop: SCC is carried, entering with the
+        # compare result and stored again at the back edge.
+        text = run('scalar-loop-scc-known', scalar_loop(scc_exit='known'))
+        assert re.search(r'%mesh_loop8_scc = alloca i32', text), text
+        assert len(re.findall(r'store i32 %[\w.]+, i32\* %mesh_loop8_scc', text)) == 2, text
+        assert not re.search(r'store i32 0, i32\* %mesh_loop8_scc', text), text
+        # A value read only at an early exit: s22 = 7 before the loop, the header leaves when s20 >= bound, the
+        # body sets s22 = 9, and only the export after the exit reads s22. The guest exports 7 after zero
+        # iterations and 9 after one. The exported x must come from the header's load of the s22 slot, whose only
+        # stores are 7 before the loop and 9 at the back edge: zero trips read the entry store, one trip the
+        # back-edge store. Bounds: immediate 0 (no trip), immediate 1 (one trip) and the root constant s21.
+        def exit_read(bound, entry=0xbe960387, export=0x7e020c16):
+            w = [entry, 0xbe940380]                  # s_mov_b32 s22, 7; s_mov_b32 s20, 0
+            head = 4*len(w)
+            w += [0xbf090014 | bound << 8, None,          # s_cmp_ge_u32 s20, bound; s_cbranch_scc1 exit
+                  0xbe960389, 0x81148114, None]      # s_mov_b32 s22, 9; s_add_i32 s20, s20, 1; s_branch head
+            w[3] = sopp(5, 12, 4*len(w)); w[6] = sopp(2, 24, head)
+            tail = controlled.copy(); tail[7] = export     # export s22 instead of s20
+            return w + tail
+        for bound in (0x80, 0x81, 0x15):
+            text = run(f'scalar-loop-exit-read-{bound:x}', exit_read(bound))
+            defs = dict(re.findall(r'^\s*(%[\w.]+) = (.+)$', text, re.M))
+            value = re.search(r'storeVertexOutput\.f32\(i32 \d+, i32 \d+, i32 \d+, i8 0, float (%[\w.]+),', text)[1]
+            while not defs[value].startswith('load '):
+                value = re.match(r'(?:bitcast|uitofp) \w+ (%[\w.]+) to \w+$', defs[value])[1]
+            assert defs[value] == 'load i32, i32* %mesh_loop8_s22, align 4', (defs[value], text)
+            header = text.split('\nmesh_loop8:', 1)[1].split('\n\n', 1)[0]
+            assert f'{value} = load' in header, text
+            stores = re.findall(r'store i32 (\S+), i32\* %mesh_loop8_s22', text)
+            assert stores == ['7', '9'], (stores, text)
+            assert re.search(r'store i32 9, i32\* %mesh_loop8_s22, align 4\n  br label %mesh_loop8\n', text), text
+        # Without a value before the loop (s_nop in place of s22 = 7), s22 cannot be carried. The loop still
+        # translates while nothing reads s22 after it; a read at the exit refuses instead of using a value.
+        text = run('scalar-loop-exit-unset', exit_read(0x15, entry=0xbf800000, export=0x7e020c14))
+        assert '%mesh_loop8_s22' not in text and 'storeVertexOutput' in text, text
+        run('scalar-loop-exit-unset-read', exit_read(0x15, entry=0xbf800000), 'unbound numeric SGPR s22')
         # Count active lanes in both halves of a guest wave using the
         # logical workgroup index. The unsigned root parameter is the bound.
         # Use source-built encodings for the group index and range test.
