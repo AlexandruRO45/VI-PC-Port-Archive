@@ -868,6 +868,9 @@ def main():
                 assert 'TEXCOORD' in text and 'COLOR' in text, text
         # A DXIL row has one interpolation mode. A float packed beside an
         # integer is constant; a float beside another float stays linear.
+        # The refactor that moved the sibling cases onto mesh() dropped this count write, so the
+        # shared `body` kept zero attributes and the export at target 32 had no row to map (#3856).
+        struct.pack_into('<I', body, io + 0x188, 1)
         body[io + 0xc8:io + 0xce] = bytes((6, 1, 0, 0, 0, 0))
         code = isa_words(*program[:11], 0xf80000cf, program[12],
                          0xf8000203, program[12], *program[13:])
