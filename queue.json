@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T10:32:04Z",
+  "generated_at": "2026-12-02T10:33:57Z",
   "counts": {
     "total_open_scanned": 967,
     "gate_passing_candidates": 534,
-    "needing_tests": 181,
+    "needing_tests": 182,
     "ready_to_merge": 81,
-    "llm_cached": 181,
+    "llm_cached": 182,
     "llm_calls_this_run": 1
   },
   "items": [
@@ -3040,6 +3040,35 @@
       "red_flags": [
         "WM_EXITSIZEMOVE no longer re-holds the cursor (cursor_hold returns None); the old code re-held it when focused, and the test asserts the new",
         "The attach path's GetForegroundWindow call is untested; the new test only covers the attach_activation mapping and cursor_hold."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 316,
+      "title": "VFS: fix Unicode case-folding slicing and verbatim root normalisation",
+      "url": "https://github.com/xcl-dev/xcl/pull/316",
+      "author": "Michael-Glaser",
+      "base": "main",
+      "head_sha": "a9ce85eaf70e082b55b3b0180755e39c5a79418c",
+      "updated_at": "2026-12-02T10:31:07Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "BBareth"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the xcl VFS unit tests, especially classify_handles_unicode_case_folding_and_verbatim_roots. Confirm relative paths keep original casing, sibling prefixes like gro\u00df2 are rejected, and verbatim/UNC roots resolve corre",
+      "red_flags": [
+        "Unicode case-folding and verbatim-root behavior is covered only by unit tests with mocked path resolution; the real full() path is not exerc",
+        "strip_verbatim now also strips the \\??\\ prefix case-insensitively; confirm no existing caller depended on the old UNC mapping."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
