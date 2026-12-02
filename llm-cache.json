@@ -1653,6 +1653,20 @@
       "test_tier": 2,
       "testing_hint": "Force an unhandled exception with a register pointing into a memory window that has no page events, and confirm the crash log gives its region, page and counters. Run a short smoke with XCL_WINDOW_STATS set and check upl"
     },
+    "3629:f95a41f5226a3432a7c926ebffcbb3ef60597f71": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Lock-free 16,384-slot ring relies on a slot-claim protocol; concurrent writers and readers need review for torn entries.",
+        "Write logging is always on with no switch, adding work to hot paths such as write_now_in and want_view.",
+        "Diff is truncated, so the full set of record() call sites and the dstorage and file_reads changes could not be verified."
+      ],
+      "test_tier": 2,
+      "testing_hint": "Force an unhandled exception with a register pointing into title memory and confirm the crash log lists recent XCL writes to that 64 KiB page, newest first. Run a 60s smoke test with and without XCL_WINDOW_STATS to check"
+    },
     "3633:034e7146aa0962051035c9e1bbe2c258123b75f1": {
       "gpu_targets": [
         "nvidia",

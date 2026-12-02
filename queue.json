@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T14:56:16Z",
+  "generated_at": "2026-12-02T14:58:31Z",
   "counts": {
     "total_open_scanned": 956,
     "gate_passing_candidates": 520,
-    "needing_tests": 156,
+    "needing_tests": 157,
     "ready_to_merge": 83,
-    "llm_cached": 156,
+    "llm_cached": 157,
     "llm_calls_this_run": 1
   },
   "items": [
@@ -2961,6 +2961,41 @@
         "Diff is truncated mid-test; the remaining test changes and the pipeline_library/pipeline_stats implementations are not visible for review.",
         "Runtime library bytes are held in RAM and each flush writes a full temporary copy, so memory and commit overhead can reach 1-2x file size up",
         "Name-based reuse depends on the hash covering every input that affects the driver blob; a missed input could load a mismatched pipeline with"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3629,
+      "title": "Memory: crash reports list XCL's own last writes to the registers' pages",
+      "url": "https://github.com/xcl-dev/xcl/pull/3629",
+      "author": "Royalflamejlh",
+      "base": "main",
+      "head_sha": "f95a41f5226a3432a7c926ebffcbb3ef60597f71",
+      "updated_at": "2026-12-02T14:54:38Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:directstorage",
+        "area:docs-ci",
+        "area:hle",
+        "area:memory"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Force an unhandled exception with a register pointing into title memory and confirm the crash log lists recent XCL writes to that 64 KiB page, newest first. Run a 60s smoke test with and without XCL_WINDOW_STATS to check",
+      "red_flags": [
+        "Lock-free 16,384-slot ring relies on a slot-claim protocol; concurrent writers and readers need review for torn entries.",
+        "Write logging is always on with no switch, adding work to hot paths such as write_now_in and want_view.",
+        "Diff is truncated, so the full set of record() call sites and the dstorage and file_reads changes could not be verified."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
