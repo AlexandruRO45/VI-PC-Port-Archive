@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T21:50:24Z",
+  "generated_at": "2026-12-02T21:52:07Z",
   "counts": {
     "total_open_scanned": 888,
-    "gate_passing_candidates": 466,
-    "needing_tests": 193,
+    "gate_passing_candidates": 468,
+    "needing_tests": 195,
     "ready_to_merge": 14,
-    "llm_cached": 193,
-    "llm_calls_this_run": 1
+    "llm_cached": 195,
+    "llm_calls_this_run": 2
   },
   "items": [
     {
@@ -1282,6 +1282,38 @@
       "red_flags": [
         "Index field follows the opcode table M0[9:0] rather than the spec's printed M0[7:0] in table 25; the discrepancy is noted but not resolved.",
         "Behavior change for an RDNA2-specific instruction that no known compiler emits, so real-workload impact is likely minimal and the test cover"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3719,
+      "title": "D3D12.X: a DRED list without a command history reports no operations",
+      "url": "https://github.com/xcl-dev/xcl/pull/3719",
+      "author": "vasanex",
+      "base": "main",
+      "head_sha": "04cc1ce5ccd212e5a8c472fd80081e77684b5da3",
+      "updated_at": "2026-12-02T21:50:18Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "fromthemoonx"
+      ],
+      "disagrees": false,
+      "testing_hint": "Trigger a device-removed DRED report with a node that has a breadcrumb count but a null pCommandHistory, and confirm no crash and an empty operations list. Run the dred_tests unit tests.",
+      "red_flags": [
+        "dred_history builds a slice from BreadcrumbCount read from post-removal memory without bounds validation",
+        "Unsafe from_raw_parts on device-removal data; a corrupt count could read past the allocation"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -3534,6 +3566,39 @@
         "pixel_history.rs is a new 942-line file, but the diff shows only its header comment, so the implementation cannot be reviewed from this text",
         "Before/after readback copies run around every draw in the hot path when enabled, with a 64 MiB readback budget; overhead and memory impact a",
         "graphics_bound and the indirect path now early-return on XCL_SKIP_PS, which changes draw counts and binding state for skipped draws"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3638,
+      "title": "D3D12.X: XCL_INDIRECT_CPU=1 logs the CPU's counts next to bad indirect counts",
+      "url": "https://github.com/xcl-dev/xcl/pull/3638",
+      "author": "vasanex",
+      "base": "main",
+      "head_sha": "17f57574d0d4c1cebaae15ab3e43a51f675edf8a",
+      "updated_at": "2026-12-02T21:44:36Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci",
+        "area:memory"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "With XCL_INDIRECT_CPU=1, confirm out-of-range ExecuteIndirect lines gain the CPU-side fields and stay correct under load. With it unset, confirm log output is unchanged and no extra reads occur.",
+      "red_flags": [
+        "report_now (watchdog) now blocks on RECORDS.lock() via write_unlogged instead of try_lock, so a stuck holder can hang the watchdog report.",
+        "cpu_counts reads a title-supplied address through dstorage::read_own in unsafe code, and takes kernelx::mirrors locks on the command recordi",
+        "The sparse.rs change is truncated in the description (\"only tries the spar\"), so its behavior cannot be verified from the PR text."
       ],
       "triaged_by": "claude-haiku-5-5"
     },

@@ -1850,6 +1850,20 @@
       "test_tier": 2,
       "testing_hint": "Force a PresentX copy wait to time out and confirm the warning appears with a count that follows the first-eight-then-doubling pattern. Set XCL_PRESENT_WAIT_MS to a few values and confirm the logged limit and the 60000 m"
     },
+    "3638:17f57574d0d4c1cebaae15ab3e43a51f675edf8a": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "report_now (watchdog) now blocks on RECORDS.lock() via write_unlogged instead of try_lock, so a stuck holder can hang the watchdog report.",
+        "cpu_counts reads a title-supplied address through dstorage::read_own in unsafe code, and takes kernelx::mirrors locks on the command recordi",
+        "The sparse.rs change is truncated in the description (\"only tries the spar\"), so its behavior cannot be verified from the PR text."
+      ],
+      "test_tier": 2,
+      "testing_hint": "With XCL_INDIRECT_CPU=1, confirm out-of-range ExecuteIndirect lines gain the CPU-side fields and stay correct under load. With it unset, confirm log output is unchanged and no extra reads occur."
+    },
     "3640:4908fa2ea019986d1378e4cf2b19ad12cf2c97cf": {
       "gpu_targets": [
         "nvidia",
@@ -2233,6 +2247,19 @@
       ],
       "test_tier": 3,
       "testing_hint": "Verify that concurrent first-frame two-pass ExecuteIndirect(DispatchMesh) submits on a cold cache no longer crash in SetPipelineState, and that the new cache race unit test passes."
+    },
+    "3719:04cc1ce5ccd212e5a8c472fd80081e77684b5da3": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "dred_history builds a slice from BreadcrumbCount read from post-removal memory without bounds validation",
+        "Unsafe from_raw_parts on device-removal data; a corrupt count could read past the allocation"
+      ],
+      "test_tier": 2,
+      "testing_hint": "Trigger a device-removed DRED report with a node that has a breadcrumb count but a null pCommandHistory, and confirm no crash and an empty operations list. Run the dred_tests unit tests."
     },
     "3721:630afdac479e44095356b32d466b7cf32b4d09c5": {
       "gpu_targets": [
