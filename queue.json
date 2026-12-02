@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T19:44:33Z",
+  "generated_at": "2026-12-02T19:46:15Z",
   "counts": {
     "total_open_scanned": 885,
-    "gate_passing_candidates": 474,
+    "gate_passing_candidates": 472,
     "needing_tests": 203,
     "ready_to_merge": 3,
-    "llm_cached": 202,
+    "llm_cached": 203,
     "llm_calls_this_run": 2
   },
   "items": [
@@ -3629,41 +3629,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 3626,
-      "title": "D3D12.X: sRGB textures with unordered access are typeless on the PC",
-      "url": "https://github.com/xcl-dev/xcl/pull/3626",
-      "author": "CharlyRien",
-      "base": "main",
-      "head_sha": "3e7685b7ad2055b7ab3394da1e270cd1a7d84bfd",
-      "updated_at": "2026-12-02T19:36:02Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:docs-ci"
-      ],
-      "safe_checks": 2,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "AAsobu",
-        "fromthemoonx"
-      ],
-      "disagrees": false,
-      "testing_hint": "With XCL_SRGB_TYPELESS=1, confirm sRGB UAV-capable textures are created typeless, UAVs bind as UNORM, and SRVs/RTVs keep sRGB. Confirm BGRX sRGB loses UAV, and that unset behaviour is unchanged.",
-      "red_flags": [
-        "The diff is truncated mid-function at the end of device_x.rs, so the full change cannot be reviewed.",
-        "The summary describes a live counter guarding table locks and log lines in present.rs, real.rs and title_textures.rs, but none of those chan",
-        "device_x.rs states the mapping follows VIctory's resource.rs, while THIRD_PARTY.md says the code was written independently. The provenance c"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 3621,
       "title": "Recompiler: key translations on XCL_RDNA_FLOAT and XCL_WATERFALL_COLLAPSE",
       "url": "https://github.com/xcl-dev/xcl/pull/3621",
@@ -5691,6 +5656,40 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 2127,
+      "title": "Shaders: under Wine, at most 4 DXC compile threads by default",
+      "url": "https://github.com/xcl-dev/xcl/pull/2127",
+      "author": "St5sz2Jk",
+      "base": "main",
+      "head_sha": "0e84e7406356f8b7d6d60021a81d014a7c77d06b",
+      "updated_at": "2026-12-02T19:39:03Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler"
+      ],
+      "safe_checks": 2,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "BBareth",
+        "saintwolf"
+      ],
+      "disagrees": false,
+      "testing_hint": "Under Wine with XCL_DXC_THREADS unset, confirm the log reports 4 compile threads and that setting XCL_DXC_THREADS overrides it. Check that a world load on NVIDIA and AMD no longer stalls on compute pipelines.",
+      "red_flags": [
+        "Summary is truncated mid-sentence (\"keeps more slack f\"), so the rationale for 4 over 2 is incomplete.",
+        "Measurements come from one 32-thread Ryzen under Wine 11.22; the cap is applied unconditionally to all Wine setups, including low-core machi",
+        "The PSO worker memory claim relies on the same count; the diff does not show that xcl-pso workers use compile_threads()."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 2122,
       "title": "Recompiler: close four wave64-on-wave32 partition classifier soundness holes",
       "url": "https://github.com/xcl-dev/xcl/pull/2122",
@@ -5930,6 +5929,39 @@
         "merged_next and close_merged now call MERGED.lock().unwrap(); a poisoned lock panics inside extern \"system\" hooks, where the old code used .",
         "The test leaks the MergedFind box if an assertion panics before close_merged runs.",
         "Removing is_merged leaves a stray double blank line near MERGED."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1384,
+      "title": "D3D12.X: clamp translated sampler LOD bias",
+      "url": "https://github.com/xcl-dev/xcl/pull/1384",
+      "author": "hajduzsolt",
+      "base": "main",
+      "head_sha": "e15ddb2dffdbf54df8944d2b71fa78165861686b",
+      "updated_at": "2026-12-02T19:40:56Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 2,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "coolpersonnn",
+        "saintwolf"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the sampler unit tests, including sampler_lod_bias_stays_within_d3d12_limits. Confirm in-range LOD bias values are unchanged and that out-of-range values clamp to the D3D12 min/max for both comparison and non-compari",
+      "red_flags": [
+        "Silent clamping changes behavior for out-of-range guest values; no runtime check that affected titles render the same mip selection",
+        "Test relies on exact f32 equality against D3D12_MIP_LOD_BIAS_MIN/MAX and hand-computed fixed-point values"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -6451,33 +6483,6 @@
       "red_flags": [
         "The later name-table loop is not shown in the diff; confirm names that reference a skipped index are handled and do not panic or map to a wr",
         "The test checks a single hand-built fixture with fixed offsets (rva+40), so it is brittle to layout changes."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 346,
-      "title": "Docs: measured compile-time effects of memory windows and DXC version",
-      "url": "https://github.com/xcl-dev/xcl/pull/346",
-      "author": "heretic1321",
-      "base": "main",
-      "head_sha": "19ea0078abea3bd95356156601a8cdd2b51cd2c3",
-      "updated_at": "2026-12-02T02:59:41Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 0,
-      "areas": [
-        "area:docs-ci"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Docs-only change. Spot-check that the cited numbers match their source comments in #156, #187 and #214, and that the ratios (switch \u00f7 one window, DXIL size ratios) recompute from the tables.",
-      "red_flags": [
-        "Section heading says the switch form costs 'about 12x' in DXC, but the table range is 12.5-15.5x and the SDK DXC 1.7 row is 1.6x.",
-        "Several rows cite DXC versions or DXIL sizes by attribution (RTX 3090 'not stated', yous0serious's sizes 'match' Kalmarv's); these cannot be"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
