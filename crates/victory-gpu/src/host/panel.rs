@@ -9,7 +9,7 @@
 //!   (one pixel of character width: about 7-12 %, the same on both axes).
 //! - `F3` held + `0`: back to the default scale (`VICTORY_PANEL_SCALE`, else 1).
 //!
-//! With `VICTORY_MENU=1` (off by default) `F1` opens a settings menu over the
+//! Unless `VICTORY_MENU=0`, `F1` opens a settings menu over the
 //! panel's place: Up/Down select, Left/Right change, Delete clears, `F1` or
 //! Esc closes. It edits the README's `run.conf` settings, saved at once to
 //! `VICTORY_MENU_FILE` (`run.sh` sources it after `run.conf`); they apply at
@@ -54,7 +54,7 @@ const UPLOADS: usize = 4;
 const MODE_HIDDEN: u8 = 0;
 const MODE_FULL: u8 = 1;
 const MODE_COMPACT: u8 = 2;
-/// The settings menu (`VICTORY_MENU=1`, `F1`): drawn instead of the panel.
+/// The settings menu (`F1`; off with `VICTORY_MENU=0`): drawn instead of the panel.
 const MODE_MENU: u8 = 3;
 /// Just the frame rate.
 const MODE_FPS: u8 = 4;

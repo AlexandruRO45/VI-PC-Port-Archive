@@ -1,5 +1,7 @@
-# Every setting the in-game menu (VICTORY_MENU=1, F1) lists, with what it does.
+# Every setting the in-game menu (F1) lists, with what it does.
 # Add a switch here and it shows up in the menu.
+# The menu is on by default; VICTORY_MENU=0 in run.conf turns it off. It is not
+# listed below, so the menu cannot turn itself off.
 #
 # Format: comment lines above a NAME=default line are its description;
 # "# choices: a|b|c" lists the values the menu cycles through (default 0|1);
@@ -34,6 +36,28 @@ VICTORY_FULLSCREEN=
 # Full screen size, if not the screen's.
 # choices: 1280x720|1664x936|1920x1080|2560x1440|3840x2160
 VICTORY_FULLSCREEN_RES=
+
+# With full screen: black bars on a screen that is not 16:9 (ultrawide); uses
+# a little more VRAM.
+VICTORY_PILLARBOX=
+
+# How far detailed models reach: 1.0 (the title's) is 1000 m, 0.1 is 145 m.
+# Lower: fewer draws, more pop-in. Unset: the title's own.
+# choices: 1.0|0.5|0.35|0.25|0.1
+VICTORY_LOD_SCALE=
+
+# Small objects go sooner the higher it is (the title's own: 1.0).
+# choices: 1.0|2.5|3.5|8|16
+VICTORY_SMALL_CULL=
+
+# Simpler distant vehicles the higher it is (the title's own: 0).
+# choices: -2|0.5|1.5|4
+VICTORY_VEHICLE_LOD_BIAS=
+
+# Guard pixel quad reads from lanes that did not run the block; 2: also the
+# pixel swizzle quad reads.
+# choices: 1|2
+VICTORY_QUAD_GUARD=
 
 # Ray tracing (0: off).
 VICTORY_BVH_BUILDER=1

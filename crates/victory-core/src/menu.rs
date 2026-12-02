@@ -1,4 +1,4 @@
-//! The settings of the in-game menu (`VICTORY_MENU=1`, F1): the ones the
+//! The settings of the in-game menu (F1; off with `VICTORY_MENU=0`): the ones the
 //! README lists for `run.conf`. The menu edits a file of `NAME=value` lines
 //! (`VICTORY_MENU_FILE`, `local/menu.conf` under `run.sh`) that `run.sh`
 //! sources after `run.conf`; every setting takes effect at the next start.
@@ -67,7 +67,7 @@ pub enum Action {
 impl Action {
     pub fn label(self) -> &'static str {
         match self {
-            Action::Restart => "Save and restart game",
+            Action::Restart => "Save settings and restart game",
             Action::Quit => "Quit game",
         }
     }
@@ -137,9 +137,9 @@ pub fn set_open(open: bool) {
     OPEN.store(open, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// Whether the menu is enabled (`VICTORY_MENU=1`; off by default).
+/// Whether the menu is enabled (on unless `VICTORY_MENU=0`).
 pub fn enabled() -> bool {
-    std::env::var("VICTORY_MENU").is_ok_and(|v| v.trim() == "1")
+    std::env::var("VICTORY_MENU").map_or(true, |v| v.trim() != "0")
 }
 
 /// The menu's state: a value (or none) for each setting, and the selected
