@@ -333,6 +333,9 @@ def value_hint(name: str, description: str) -> str:
         else:
             break
     hint = hint.strip("*`")
+    # A bare number is an example ("LEONIDA_FPS_LINE=0: not"), not a format: shown grey it would read as a value set.
+    if re.fullmatch(r"-?\d+(\.\d+)?", hint):
+        return ""
     if len(hint) > HINT_LIMIT:
         hint = hint[:HINT_LIMIT - 1].rstrip() + "…"
     return hint

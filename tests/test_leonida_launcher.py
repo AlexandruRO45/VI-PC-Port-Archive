@@ -684,6 +684,8 @@ class AdvancedModeTests(unittest.TestCase):
 
     def test_the_value_hint_is_the_format_after_the_name(self):
         hint = launcher.value_hint
+        # A bare number is an example, not a format: no hint (the field shows "value").
+        self.assertEqual(hint("LEONIDA_FPS_LINE", "Whether the line is shown (LEONIDA_FPS_LINE=0: not; the menu changes it)."), "")
         self.assertEqual(hint("LEONIDA_AB", "LEONIDA_AB=<seconds>,<switch>[,<switch>..]: turns each switch on, then "
                                             "off, every <seconds>"), "<seconds>,<switch>[,<switch>..]")
         self.assertEqual(hint("LEONIDA_CAPTURE", "Saves frames to LEONIDA_CAPTURE=<folder>, one file each."),
@@ -697,7 +699,7 @@ class AdvancedModeTests(unittest.TestCase):
         self.assertEqual(hint("LEONIDA_ASPECT", "LEONIDA_ASPECT=21:9|32:9|<decimal>|auto: the ratio"),
                          "21:9|32:9|<decimal>|auto")
         # The sentence's own punctuation is not part of it.
-        self.assertEqual(hint("LEONIDA_X", "(set LEONIDA_X=1). Then"), "1")
+        self.assertEqual(hint("LEONIDA_X", "(set LEONIDA_X=<n>). Then"), "<n>")
         self.assertEqual(hint("LEONIDA_X", "LEONIDA_X=flag|off) picks"), "flag|off")
         self.assertEqual(hint("LEONIDA_X", "LEONIDA_X=<0..1>.... sharper"), "<0..1>")
         self.assertEqual(hint("LEONIDA_X", 'LEONIDA_X="<s>:<command>;..." runs'), "<s>:<command>;...")
