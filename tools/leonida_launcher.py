@@ -6,8 +6,8 @@ scripts/play-d3d12.ps1), Mods (the enabled switches of mods/*/mod.json), Tools (
 runtime, open folders) and About. Settings are kept in a JSON file under the user's config folder
 (%APPDATA%\\Leonida\\launcher.json, ~/.config/leonida/launcher.json).
 
-Standard library only (Tkinter for the window). Its look follows the project's own art (assets/mandy.png, as in
-#3064): a blue to violet to pink gradient. No artwork of the game, no company logos;
+Standard library only (Tkinter for the window). Its look is the launcher mockup's: indigo, violet and pink, drawn by
+the window itself. No picture files, no artwork of the game, no company logos;
 the hero picture is the newest screenshot the user has made, read at run time, else a generated gradient.
 
     python -I tools/leonida_launcher.py           (Windows: Launcher.bat)
@@ -726,16 +726,6 @@ def open_folder(path: str) -> None:
         subprocess.Popen(["xdg-open", path])
 
 
-def load_picture(tk, path: str, size: int):
-    """A square PNG scaled down to about `size` pixels (Tk 8.6 reads PNG), or None if it cannot be read."""
-    try:
-        image = tk.PhotoImage(file=path)
-        factor = max(1, image.width() // max(1, size))
-        return image.subsample(factor, factor) if factor > 1 else image
-    except (tk.TclError, OSError):
-        return None
-
-
 # ---------------------------------------------------------------- the window
 
 # The mockup's palette (leonida-notes/launcher_mockup.html): indigo, a violet accent and a pink one.
@@ -1225,7 +1215,7 @@ def run_gui() -> int:
             canvas.tag_lower("art")
 
         def draw_art(self, canvas, width, height):
-            """The generated hero of #3064, after assets/mandy.png: blue at the top, violet, then a pink glow, with
+            """The generated hero (after #3064): blue at the top, violet, then a pink glow, with
             palm fronds in shadow. Drawn in bands, so it is cheap and needs no image file."""
             k = self.k
             stops = ((0.0, (0x0a, 0x1a, 0x6e)), (0.45, (0x5b, 0x2a, 0x9e)), (1.0, (0xc2, 0x2a, 0x86)))
