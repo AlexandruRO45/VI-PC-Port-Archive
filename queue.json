@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T03:55:36Z",
+  "generated_at": "2026-12-02T03:57:11Z",
   "counts": {
     "total_open_scanned": 956,
     "gate_passing_candidates": 530,
     "needing_tests": 189,
     "ready_to_merge": 63,
-    "llm_cached": 188,
-    "llm_calls_this_run": 0
+    "llm_cached": 189,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -141,39 +141,6 @@
         "Test file diff is truncated, so the full batching assertions could not be reviewed",
         "may_use_lds pre-scan heuristic (DS op classification, GDS check) gates batching; a miss could expand XCL_X_SLOT into LDS",
         "Single first_lane(exec) call is shared across the batch; correctness depends on no batched instruction writing EXEC"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2293,
-      "title": "kernelx: physical pages as section slices that can be mapped at many addresses",
-      "url": "https://github.com/xcl-dev/xcl/pull/2293",
-      "author": "adiologydev",
-      "base": "main",
-      "head_sha": "03ceddb0be3d06287ca21ae800dbb0d7f98049e7",
-      "updated_at": "2026-12-01T07:45:54Z",
-      "goal": true,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "Pipodi"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the 7 new sections.rs unit tests on Windows 10 1803+ and confirm a page mapped at two addresses shows one value. Check that placeholder cleanup leaves no leaked address space.",
-      "red_flags": [
-        "Diff is truncated mid-test (\"asse\"), so the test bodies are incomplete in this copy.",
-        "reserve(Some(at)) can leak a placeholder when the address is taken and the returned pointer differs from the requested one.",
-        "Module is unused (dead_code allowed), so runtime risk is low but the unsafe Send/Sync impls and placeholder APIs are untested in-game."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -4232,6 +4199,34 @@
       "disagrees": false,
       "testing_hint": "Confirm the README wording for XCL_SKIP_BINK matches the parser's actual behavior for empty, whitespace-padded, and mixed-case values. Docs-only change; no runtime retest needed.",
       "red_flags": [],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2676,
+      "title": "Allow test runner thread overrides",
+      "url": "https://github.com/xcl-dev/xcl/pull/2676",
+      "author": "luckyteagirl",
+      "base": "main",
+      "head_sha": "23c12a4200bfef126cda93c97fd190d9c21df74a",
+      "updated_at": "2026-12-01T08:40:48Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:docs-ci",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run scripts/test-test-threads.tests.ps1 and confirm it prints 'test-threads: ok'. Then run test.ps1 with and without --test-threads to check that RUST_TEST_THREADS is restored afterward.",
+      "red_flags": [
+        "Test fixture depends on PATH override and a cmd stub named cargo.cmd, which may behave differently under pwsh versus powershell.exe",
+        "Summary cites Rust 1.99.0 and 1.100.0 libtest behavior that is not verified by any test in the diff"
+      ],
       "triaged_by": "claude-haiku-5-5"
     },
     {
