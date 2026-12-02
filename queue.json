@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T05:49:04Z",
+  "generated_at": "2026-12-02T05:55:36Z",
   "counts": {
-    "total_open_scanned": 967,
-    "gate_passing_candidates": 544,
-    "needing_tests": 202,
+    "total_open_scanned": 979,
+    "gate_passing_candidates": 547,
+    "needing_tests": 204,
     "ready_to_merge": 63,
     "llm_cached": 202,
-    "llm_calls_this_run": 1
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -587,6 +587,41 @@
         "New test checks Windows page state via VirtualQuery and retries up to 8 times, so it may be timing- or heap-dependent and flaky.",
         "Compute build key now derives from shader_set_key over slices, which may change persisted cache keys and invalidate existing entries.",
         "Diff is truncated; the full own_graphics and compute paths and their test coverage could not be fully reviewed."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3504,
+      "title": "Recompiler/D3D12.X: rebase #2353 (multi-wave/LDS dispatch chains) and split two-pass mesh producers",
+      "url": "https://github.com/xcl-dev/xcl/pull/3504",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "dac937862be3b5083765e05cef5719607e02bdcf",
+      "updated_at": "2026-12-01T08:02:18Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci",
+        "area:recompiler"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 1,
+      "checked_by": [
+        "brainhay5"
+      ],
+      "disagrees": true,
+      "testing_hint": "Verify compute dispatches with native wave32 and emulated wave64 group sizes, including guest-LDS and spin-exchange timeout cases, and that two-pass mesh producers render identically to the unsplit path.",
+      "red_flags": [
+        "Removes the guard that kept split wave64 programs with Spin partners whole; they now become dispatch chains, a behavior change",
+        "Barrier under lds_top_word && lds is now conditional; a missing sync on other paths could cause races in cross-piece exchanges",
+        "Diff is truncated before the split.rs and d3d12x changes, so the early-exit-safe barrier logic cannot be fully reviewed"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -1959,6 +1994,39 @@
         "Diff ends mid-test (gpu_console_list_copies_apply_buffer_delta is cut off), so the test may not compile",
         "Doc comment for close() now sits above clear_uav_slot_usable, leaving close() undocumented",
         "pc_copy_location uses ptr::read to reinterpret raw u64 words as D3D12_TEXTURE_COPY_LOCATION, relying on an unverified layout"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3249,
+      "title": "D3D12.X: ignore console DCC-only ClearRenderTargetView sentinel",
+      "url": "https://github.com/xcl-dev/xcl/pull/3249",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "6e0a36afda5cdca079b97c01d7a625f31ff497d2",
+      "updated_at": "2026-12-01T18:35:59Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "fromthemoonx"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the new WARP child-process test and confirm the render target keeps its color after the u32::MAX/null sentinel clear. Also confirm a normal ClearRenderTargetView with a valid rect array still clears.",
+      "red_flags": [
+        "Early return skips the existing detail_span and api_cost timing for sentinel calls, so profiling counts will differ for this path.",
+        "Test wraps COM pointers with transmute_copy without AddRef; ownership and lifetime of these copies should be checked.",
+        "The 'crashes before the fix' claim is not verifiable from the diff alone; confirm the test actually fails on the prior code."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
