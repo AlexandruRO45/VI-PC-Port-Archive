@@ -2151,6 +2151,20 @@
       "test_tier": 2,
       "testing_hint": "With XCL_HW_RT_TRAVERSE unset, verify the shared descriptor heap shift (MEM_FIXED_END +9) causes no regressions in dynamic slice allocation or the 60s smoke run. With it set, confirm init_views builds the table without e"
     },
+    "3705:1f488ac7c3ce247b23a6a0b9a54092f105aee9ab": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Emits new DXIL for recognized loops; the PR says the emission is unverified, so validation coverage is needed before enabling.",
+        "Loop and descriptor recognition relies on hardcoded values (GPURT_DESC_W3 0x890003ff, register numbering), which may be fragile across GPURT",
+        "Tests mutate global state via set_traverse_for_tests behind a static mutex, which risks cross-test interference if other tests read the flag"
+      ],
+      "test_tier": 3,
+      "testing_hint": "With XCL_HW_RT=1 and XCL_HW_RT_TRAVERSE unset, output should match the baseline. With TRAVERSE=1, recognized compute traversal loops should lower to native RayQuery, and graphics caches should be reused while compute cac"
+    },
     "3711:69391983bf2d922061cec249ac7363a95604359c": {
       "gpu_targets": [
         "nvidia",

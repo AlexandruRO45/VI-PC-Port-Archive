@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T22:27:31Z",
+  "generated_at": "2026-12-02T22:29:12Z",
   "counts": {
     "total_open_scanned": 885,
-    "gate_passing_candidates": 460,
-    "needing_tests": 189,
+    "gate_passing_candidates": 461,
+    "needing_tests": 190,
     "ready_to_merge": 12,
-    "llm_cached": 189,
-    "llm_calls_this_run": 0
+    "llm_cached": 190,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -2973,6 +2973,41 @@
         "pso_async.rs adds manifest_recipe, track_used and on_use fields to bench structs, which the summary does not mention and appear unrelated to",
         "abi_io_bytes reinterprets a u32 slice as bytes via raw pointer; correctness depends on a little-endian host, enforced only by a compile-time",
         "Benchmark module is gated behind a feature flag, so the new throughput comparison will not run in default CI"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3705,
+      "title": "DXIL: swap GPURT traversal loops for native RayQuery (XCL_HW_RT_TRAVERSE)",
+      "url": "https://github.com/xcl-dev/xcl/pull/3705",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "1f488ac7c3ce247b23a6a0b9a54092f105aee9ab",
+      "updated_at": "2026-12-02T22:27:02Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:hle",
+        "area:memory",
+        "area:recompiler",
+        "area:shaders"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "With XCL_HW_RT=1 and XCL_HW_RT_TRAVERSE unset, output should match the baseline. With TRAVERSE=1, recognized compute traversal loops should lower to native RayQuery, and graphics caches should be reused while compute cac",
+      "red_flags": [
+        "Emits new DXIL for recognized loops; the PR says the emission is unverified, so validation coverage is needed before enabling.",
+        "Loop and descriptor recognition relies on hardcoded values (GPURT_DESC_W3 0x890003ff, register numbering), which may be fragile across GPURT",
+        "Tests mutate global state via set_traverse_for_tests behind a static mutex, which risks cross-test interference if other tests read the flag"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
