@@ -45,6 +45,7 @@ Settings go after the mode, or in `run.conf`:
 | `VICTORY_PAGE_PASS_MS`, `VICTORY_PAGE_MOVE_MB` | Paging interval and pass budget, default 400 ms and 32 MiB |
 | `VICTORY_PAGE_ADAPTIVE=1` | Adjust the discretionary page budget using migration time and render-thread present intervals |
 | `VICTORY_PAGE_SAMPLE=1`, `VICTORY_LOOP_PROBE=<shader hash prefix>` | Sample pages visited by a selected BVH traversal shader in a diagnostics build |
+| `VICTORY_SKIP_SENTINEL_FAULTS=1` | Experimental, off by default. Omit shader fault reports for the permanently empty directory sentinel. Detailed fault probes still report it |
 | `VICTORY_POOL_MOVE=1` | Drain occupied texture blocks under VRAM pressure |
 | `VICTORY_CARD_PULL=0` | The CPU reads title memory on the card itself; `1`: always by the card's copies. Unset, copies only where the CPU reads it under 1000 MB/s (the log's `unified memory: the CPU reads` line says how fast) |
 | `VICTORY_PAGES_SEEN=1` | Also move to the card title pages it was only shown, never read hot (off: they filled VRAM at 8 MB/s) |

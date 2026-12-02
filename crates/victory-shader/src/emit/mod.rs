@@ -189,6 +189,13 @@ pub(crate) fn builder_bounds() -> bool {
     *ON.get_or_init(|| crate::envs::var_os("VICTORY_BVH_BOUNDS").is_none_or(|v| v != "0"))
 }
 
+/// Suppress unserviceable directory sentinel reports outside a fault probe.
+/// The shader cache uses this setting for the emitted fault branch.
+pub fn skip_sentinel_faults() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::envs::var_os("VICTORY_SKIP_SENTINEL_FAULTS").is_some_and(|v| v == "1"))
+}
+
 /// The clean-up passes that run over a translated program before it is
 /// written (`bitcode::opt`): a set of that module's pass bits. Every pass
 /// is exact, so the switch is for telling a translator fault from a

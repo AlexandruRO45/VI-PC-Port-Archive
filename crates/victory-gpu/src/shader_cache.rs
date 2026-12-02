@@ -114,6 +114,9 @@ fn build() -> [u8; 32] {
         }
         // And which clean-up passes ran over the translated code.
         bytes.extend_from_slice(&victory_shader::emit::shader_opt().to_le_bytes());
+        if victory_shader::emit::skip_sentinel_faults() {
+            bytes.extend_from_slice(b"skip directory sentinel faults");
+        }
         bytes
     });
     let mut hash = blake3::Hasher::new();

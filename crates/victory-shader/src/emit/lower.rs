@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use super::bitcode::{Attr, Bin, Cast, Rmw, Tag, Term, V, pred};
+use super::bitcode::{Attr, Bin, Cast, Module, Rmw, Tag, Term, V, pred};
 use super::container::SigElement;
 use super::shader::{Shader, flags};
 use super::{UserData, shadow_mask};
@@ -29,6 +29,15 @@ pub(super) mod intersect;
 mod halves;
 
 type Why = &'static str;
+
+fn fault_to_report(m: &mut Module, block: usize, missing: V, page: V, last: V, skip: bool) -> V {
+    if skip {
+        let recoverable = m.cmp(block, pred::NE, page, last);
+        m.bin(block, Bin::And, missing, recoverable)
+    } else {
+        missing
+    }
+}
 
 /// Enable guarded DPP pixel quad reads with `1`, or those reads plus pixel
 /// `ds_swizzle` quad reads with `2`. Off by default.
@@ -4711,6 +4720,11 @@ impl<'a> Lower<'a> {
         if let Some(g) = guard {
             missing = self.s.m.bin(c, Bin::And, missing, g);
         }
+        // The last directory page is permanently empty. A report cannot
+        // recover it and would overwrite other faults in its hash slot.
+        // Keep this report available to the detailed diagnostics.
+        let skip = super::skip_sentinel_faults() && !self.loop_probe && self.fault_tag.is_none();
+        let missing = fault_to_report(&mut self.s.m, c, missing, page, last, skip);
         let places = k(self, MEMORY_FAULTS - 1);
         let faults = self.s.root_uav_handle(SLOT_FAULTS);
         let noting = self.begin_guarded(Some(missing));
@@ -18759,6 +18773,57 @@ fn interp_mode(kind: Barycentric) -> Option<u8> {
 #[cfg(test)]
 mod tests {
     use super::{Lowered, Numeric, Parts, buffer_format, half_shift, lower};
+
+    #[test]
+    fn fault_branch_suppresses_only_the_unserviceable_sentinel() {
+        use super::{Attr, Module, Term, fault_to_report};
+        use crate::emit::{MEMORY_FAULTS, MEMORY_PAGES};
+
+        let last = MEMORY_PAGES - 1;
+        // Include a recoverable page with the same hash slot as the sentinel.
+        for page in [
+            0,
+            0x1_0000,
+            last - (MEMORY_FAULTS - 1),
+            last - 1,
+            last,
+            last + 1,
+            0xff_ffff,
+        ] {
+            for missing in [false, true] {
+                for skip in [false, true] {
+                    let mut m = Module::default();
+                    let (entry, write, done) = (m.new_block(), m.new_block(), m.new_block());
+                    let miss = m.bool(missing);
+                    let clamped = m.i32(page.min(last));
+                    let sentinel = m.i32(last);
+                    let report = fault_to_report(&mut m, entry, miss, clamped, sentinel, skip);
+                    if !skip {
+                        assert_eq!(report, miss);
+                    }
+                    let word = m.int(32);
+                    let void = m.void();
+                    let ty = m.func_ty(void, vec![word; 5]);
+                    let store = m.function("dx.op.storeOutput.i32", ty, Some(Attr::NoUnwind), false);
+                    let zero = m.i32(0);
+                    m.terminate(entry, Term::CondBr(report, write, done));
+                    m.call(write, store, vec![zero, zero, zero, zero, clamped]);
+                    m.terminate(write, Term::Br(done));
+                    m.terminate(done, Term::Ret);
+                    let reported = m.eval_stores().unwrap();
+                    let expected = missing && (!skip || page < last);
+                    assert_eq!(
+                        !reported.is_empty(),
+                        expected,
+                        "page {page:#x}, missing {missing}, skip {skip}"
+                    );
+                    if expected {
+                        assert_eq!(reported, vec![(0, 0, page.min(last))]);
+                    }
+                }
+            }
+        }
+    }
     use crate::native::{
         ComputeIo, HwStage, NativeProgram, ResourceType, RootParam, RootType, StageIo, UsedResource,
     };
