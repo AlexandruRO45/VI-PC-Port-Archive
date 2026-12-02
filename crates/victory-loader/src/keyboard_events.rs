@@ -697,6 +697,16 @@ fn is_axis(source: u32) -> bool {
     matches!(source, 0x3009 | 0x300c | 0x3010..=0x3013)
 }
 
+/// Converts a binding record's direction flag into its initial pad-axis value.
+/// Stick axes are bipolar, while LT and RT are independent unipolar axes.
+fn bound_axis_value(source: u32, flags: u32) -> f32 {
+    if is_axis(source) && !is_trigger(source) && flags == 1 {
+        -1.0
+    } else {
+        1.0
+    }
+}
+
 /// Chord/combo binding entry vtable (`0x1465B4E00`, e.g. `INPUT_SPECIAL_ABILITY` = `L3 + R3`,
 /// `INPUT_SELECT_ITEM_WHEEL` = `RB + DDown`): ALL pad sources in `desc` must be held together.
 const CHORD_ENTRY_VTABLE: usize = 0x65b_4e00;
@@ -746,7 +756,12 @@ fn resolve_active_sources(base: usize, actions: &[u32]) -> Option<(u32, Vec<(u32
                 continue;
             }
             let axis = is_axis(source);
-            let value = if axis && flags == 1 { -1.0 } else { 1.0 };
+            // The binding flag reverses bipolar stick axes, but triggers are
+            // separate unipolar sources.  LT's binding carries flag 1 in the
+            // title data; applying the generic reversal makes it -1.0, which
+            // `axis_value` correctly clamps to zero for a trigger.  Keep both
+            // LT (0x3009) and RT (0x300c) in their native 0.0..=1.0 range.
+            let value = bound_axis_value(source, flags);
             out.push((source, axis, value));
             if !is_chord {
                 break;
@@ -1324,6 +1339,47 @@ mod tests {
                 (0x3011, 3, 0.0),
                 (0x3011, 3, -1.0),
                 (0x3011, 3, 0.0),
+            ]
+        );
+    }
+
+    #[test]
+    fn trigger_binding_direction_never_suppresses_left_trigger() {
+        // The title's LT record is marked inverse, but LT/RT each have their
+        // own unipolar source.  An inverse LT must still emit a full press.
+        assert_eq!(bound_axis_value(0x3009, 1), 1.0);
+        assert_eq!(bound_axis_value(0x300c, 1), 1.0);
+        // Direction flags still reverse a bipolar stick axis.
+        assert_eq!(bound_axis_value(0x3010, 1), -1.0);
+
+        let mut held = Vec::new();
+        let mut events = Vec::new();
+        let mut emit = |s, k, v| events.push((s, k, v));
+        apply_press(
+            &mut held,
+            0x21,
+            0x3009,
+            true,
+            bound_axis_value(0x3009, 1),
+            &mut emit,
+        );
+        apply_press(
+            &mut held,
+            0x22,
+            0x300c,
+            true,
+            bound_axis_value(0x300c, 0),
+            &mut emit,
+        );
+        apply_release(&mut held, 0x21, &mut emit);
+        apply_release(&mut held, 0x22, &mut emit);
+        assert_eq!(
+            events,
+            vec![
+                (0x3009, 3, 1.0),
+                (0x300c, 3, 1.0),
+                (0x3009, 3, 0.0),
+                (0x300c, 3, 0.0),
             ]
         );
     }
