@@ -595,6 +595,20 @@
       "test_tier": 1,
       "testing_hint": "Run the gpu::rdna2 unit tests (including the new rmw_* tests) and the recomp partition and mesh_wave tests. Confirm the SDWA suite and the V_WRITELANE_B32 expectation in mesh_wave still pass."
     },
+    "2143:54387a46ad1fa4463ac70b90abf2f2fb52daf046": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff appears truncated mid-assertion (verify closure ends at '{label'), so the final checks and file end cannot be confirmed.",
+        "push_vec_ld_st helper is defined but not used in the visible portion; possible dead code.",
+        "Wave32-only 'st.sgpr[127] = 0' special case is unexplained in the visible code."
+      ],
+      "test_tier": 0,
+      "testing_hint": "Run the new parity test with DXC and a GPU present, and confirm wave32, split-wave64, and native-wave64 each match between direct DXIL and HLSL output. Without DXC or a GPU it should skip cleanly."
+    },
     "2175:3fccf9a7cf5fa4016b40e84691f63d52001f6b95": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
@@ -2253,6 +2267,34 @@
       ],
       "test_tier": 1,
       "testing_hint": "Run fma_mix_f16_results_default_to_round_to_nearest_even on a wave32-capable GPU with DXC present. Check that the mixlo and mixhi results match in both direct DXIL and HLSL, including 3075.0 giving 0x6A02 and 65520.0 giv"
+    },
+    "3645:253c0271ace11639d4d2d26cd2dd679aa2ac1f02": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff for core_tests.rs is cut off mid-string, and the description is truncated at the ty_w fitting item, so the full change set is unverifie",
+        "BitWriter::emit now masks overflowing values and defers the error to finish(), which panics instead of asserting; this changes failure behav",
+        "compute_omits_rodata test inputs were altered (added V_MOV_B32 and GLOBAL_STORE), which changes what the test covers"
+      ],
+      "test_tier": 1,
+      "testing_hint": "Verify the emitted DXIL bitcode still passes the DXC validator and the bitreader round-trip, including ArrayChar6 names and the Fixed-width overflow error path. Confirm the rodata and compute tests still pass."
+    },
+    "3646:7204890cdcfeeae509b53962da1df5c7a5320091": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Lw::new_with_slot sets max_vgpr to 0 when no V_MOVREL/V_SWAPREL is present; verify no downstream sizing or allocation depends on it.",
+        "block_layout DFS rewritten to mark on entry with a shared edge buffer; the claimed order preservation needs byte-level verification beyond t",
+        "Diff is truncated, so the hoist_entry_readnone and CseTable changes cannot be fully reviewed; the CSE table relies on instruction stability "
+      ],
+      "test_tier": 1,
+      "testing_hint": "Confirm the new unit tests pass and that emitted DXIL is byte-identical to the baseline across a shader corpus, including shaders with CFG switches and shared branch targets. Also check VGPR allocation for shaders withou"
     },
     "3648:0e5223e618ee902090440bba046f114dd15a7a13": {
       "gpu_targets": [
