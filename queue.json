@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T15:31:26Z",
+  "generated_at": "2026-12-02T15:33:41Z",
   "counts": {
     "total_open_scanned": 960,
-    "gate_passing_candidates": 526,
-    "needing_tests": 169,
-    "ready_to_merge": 82,
+    "gate_passing_candidates": 528,
+    "needing_tests": 170,
+    "ready_to_merge": 83,
     "llm_cached": 169,
-    "llm_calls_this_run": 0
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -109,38 +109,6 @@
         "Test file diff is truncated, so the full batching assertions could not be reviewed",
         "may_use_lds pre-scan heuristic (DS op classification, GDS check) gates batching; a miss could expand XCL_X_SLOT into LDS",
         "Single first_lane(exec) call is shared across the batch; correctness depends on no batched instruction writing EXEC"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2349,
-      "title": "Recompiler: keep multi-wave 1-D wave32 compute shaders with wave/quad ops whole",
-      "url": "https://github.com/xcl-dev/xcl/pull/2349",
-      "author": "saintwolf",
-      "base": "main",
-      "head_sha": "790f252f225525578f3c2a5c274ca774491fd26c",
-      "updated_at": "2026-12-02T14:50:51Z",
-      "goal": true,
-      "gpu_targets": [
-        "nvidia"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:recompiler"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "fromthemoonx"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the split.rs unit tests, especially multi_wave_1d_wave_ops_decline_split and dispatch_chain_native_wave32_group_shapes_match_whole. Confirm wave-free [128,1,1] shaders still split and validate, while those with live ",
-      "red_flags": [
-        "Guard returns None for any live dx.op.wave*/dx.op.quad* call in multi-wave 1-D shaders, which may cut splitting coverage and chunking for re",
-        "The waveGetLaneIndex exemption depends on the unconsumed check, so a consumed lane index is treated as a blocking wave op; this should be co",
-        "Test wave-op inclusion now depends on include_wave_op, so the [128,1,1] case no longer exercises wave ops across cuts; only the 2-D and sing"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -2522,6 +2490,37 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 2134,
+      "title": "Recompiler: include RMW destination reads in rdna2::vgpr_uses and sgpr_uses",
+      "url": "https://github.com/xcl-dev/xcl/pull/2134",
+      "author": "Decodere",
+      "base": "main",
+      "head_sha": "5ea738c9377b677733621fa33e85f11f386b962c",
+      "updated_at": "2026-12-02T07:47:13Z",
+      "goal": false,
+      "gpu_targets": [
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "BBareth"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the gpu::rdna2 tests, including the three new rmw_* tests, plus the partition and mesh_wave suites. Confirm the RMW ops keep LANE_ID and mask taint, and that V_WRITELANE_B32 and plain MOV/MOVK ops do not gain VDST or",
+      "red_flags": [
+        "sgpr_uses uses a name prefix match (starts_with S_CMOV), which is broader than the listed opcodes; confirm no other S_CMOV* variant is miscl",
+        "mesh_wave test asserts fixed instruction-offset indices (e.g. [12]) that depend on encoding lengths and are fragile to encoder changes"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 2125,
       "title": "Docs: explain the NVIDIA driver-blob workaround under Wine",
       "url": "https://github.com/xcl-dev/xcl/pull/2125",
@@ -4028,6 +4027,35 @@
         "forget_resource locks RES and scans the whole map on every final release, even when diagnostics are off",
         "RES visibility changed to pub(super) so a test in real.rs can reach it; the map is shared global state",
         "Call ordering in res_release relative to #2436's park_recyclable and late_release::hold was resolved by hand in a rebase"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3027,
+      "title": "xcl run: dump the memory around an unhandled exception's pointers (XCL_FAULT_DUMP)",
+      "url": "https://github.com/xcl-dev/xcl/pull/3027",
+      "author": "tiagonleal",
+      "base": "main",
+      "head_sha": "9d86cd4fb0db5e318f16db1096a21220cc54fe98",
+      "updated_at": "2026-12-02T15:29:14Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:docs-ci",
+        "area:hle"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "With XCL_FAULT_DUMP=1, force an unhandled access violation and confirm xcl.log gets at most 300 dump lines per fault, after the crash report, for at most 2 faults. Confirm the switch is off by default.",
+      "red_flags": [
+        "The diff is truncated inside read_here(), so the fault_dump::log() entry point and its ReadProcessMemory error handling are not visible for ",
+        "The dump reads arbitrary title memory inside the unhandled-exception filter, so a hang or re-fault there is a risk; the code only mitigates ",
+        "The README warns that the log can contain stack and data contents, so the dump may expose sensitive memory in shared crash logs."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5693,6 +5721,16 @@
       "checked_by": [
         "Decodere",
         "Pipodi"
+      ]
+    },
+    {
+      "number": 2349,
+      "title": "Recompiler: keep multi-wave 1-D wave32 compute shaders with wave/quad ops whole",
+      "url": "https://github.com/xcl-dev/xcl/pull/2349",
+      "head_sha": "790f252f225525578f3c2a5c274ca774491fd26c",
+      "checked_by": [
+        "Pipodi",
+        "fromthemoonx"
       ]
     },
     {
