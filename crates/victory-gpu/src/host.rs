@@ -6965,7 +6965,22 @@ impl Host {
                 lists.push(Some(behind));
                 firsts.iter_mut().for_each(|first| *first += 1);
             }
-            let cuts: Vec<usize> = parts.iter().filter_map(|&n| firsts.get(n).copied()).collect();
+            let mut cuts: Vec<usize> = parts.iter().filter_map(|&n| firsts.get(n).copied()).collect();
+            // The compare of host copies in the card's memory goes to the
+            // queue in a call of its own. It reads those copies as root
+            // shader resources, which takes a promotion from the common
+            // state; a copy into one of them in an earlier list of the same
+            // call left it promoted to COPY_DEST, a write state that only
+            // decays at the end of the call (debug layer id 538). Seen right
+            // ahead of device removals (TDR) on RDNA2 cards.
+            if let Some(check) = card.as_ref().and_then(|c| c.check.as_ref())
+                && let Some(at) = lists.iter().position(|l| l.as_ref() == Some(check))
+                && at > 0
+                && !cuts.contains(&at)
+            {
+                cuts.push(at);
+                cuts.sort_unstable();
+            }                                               
             if let Some((heaps, made)) = to_send {
                 // The value is given now, and the flight joins the line
                 // when this returns: the next submission sees what it
