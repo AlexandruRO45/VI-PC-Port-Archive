@@ -37,8 +37,10 @@ Standard library only (`tools/leonida_launcher.py`).
 - **Updates**: at start (unless **Check for updates at start** is off in Settings) the launcher runs `git fetch` in
   its own folder and, when the clone is behind the branch it follows, says how many new commits there are on the
   Play page with an **Update** button. Update runs `git pull --ff-only` (it stops, changing nothing, if local
-  changes or another branch are in the way), then rebuilds the runtime when `d3d12/` changed. A copy downloaded as
-  a zip has no `.git`: the launcher says so, and updating means a `git clone` of the repository instead.
+  changes or another branch are in the way), then, on Windows, rebuilds the runtime when `d3d12/` changed; on Linux
+  it only says that `d3d12/` changed, and the rebuild is yours to run ([linux.md](linux.md)). A copy downloaded as
+  a zip has no `.git`: the launcher says so, and updating means a `git clone` of the repository instead. When git is
+  not installed, or the fetch fails, the status bar of the Play page says so instead of offering an update.
 - **Tools**: update Leonida (as above), fetch NVIDIA's DLSS files (`d3d12\Get-NVIDIA-DLSS.cmd`, after a confirmation: about 70 MB from NVIDIA's
   GitHub), rebuild the runtime (`d3d12\scripts\build-nvidia.ps1`), open the logs folder
   (`%LOCALAPPDATA%\Leonida\logs`) and the screenshots folder. The two scripts are Windows only.
