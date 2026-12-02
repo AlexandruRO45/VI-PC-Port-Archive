@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T21:52:07Z",
+  "generated_at": "2026-12-02T21:56:46Z",
   "counts": {
     "total_open_scanned": 888,
     "gate_passing_candidates": 468,
     "needing_tests": 195,
     "ready_to_merge": 14,
     "llm_cached": 195,
-    "llm_calls_this_run": 2
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -457,7 +457,7 @@
       "author": "lucsoft",
       "base": "main",
       "head_sha": "912ff558e932264511f386eb8b7e97cbf7cf46e2",
-      "updated_at": "2026-12-02T20:45:05Z",
+      "updated_at": "2026-12-02T21:55:07Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
