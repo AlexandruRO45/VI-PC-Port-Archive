@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T19:32:31Z",
+  "generated_at": "2026-12-02T19:36:59Z",
   "counts": {
     "total_open_scanned": 927,
     "gate_passing_candidates": 495,
@@ -620,7 +620,7 @@
       "author": "vasanex",
       "base": "main",
       "head_sha": "1f2fc846902c927a8f995bc88723e980c0e9c3a4",
-      "updated_at": "2026-12-02T18:15:12Z",
+      "updated_at": "2026-12-02T19:33:21Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -1649,7 +1649,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "1de2334d6a257c081ed952f3169a2e874d326a04",
-      "updated_at": "2026-12-02T18:14:28Z",
+      "updated_at": "2026-12-02T19:34:38Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -3318,6 +3318,38 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3645,
+      "title": "Recompiler: compact DXIL bitcode tables, types, and interned constants",
+      "url": "https://github.com/xcl-dev/xcl/pull/3645",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "66afe7a64a994b7ab215166403bd60cf70dae9f3",
+      "updated_at": "2026-12-02T19:33:32Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify that DXIL output still passes DXC validation and that shaders created via D3D12 load and run on both vendors. Check the char6 round-trip and fixed-width overflow error paths in the bitstream tests.",
+      "red_flags": [
+        "Diff is truncated mid-test in core_tests.rs, so the full test changes cannot be reviewed.",
+        "BitWriter::finish() now panics on recorded errors in release builds, where previously only debug_assert fired.",
+        "Added instructions to compute_omits_rodata_without_s_getpc may change what the test isolates; confirm the rodata assertion still targets s_g"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3642,
       "title": "D3D12.X: XCL_SHADER_MEM_STATS writes a placement table per allocation",
       "url": "https://github.com/xcl-dev/xcl/pull/3642",
@@ -3426,7 +3458,7 @@
       "author": "vasanex",
       "base": "main",
       "head_sha": "3d9f2251a6705093d1899c28be4559843d1664f3",
-      "updated_at": "2026-12-02T19:30:05Z",
+      "updated_at": "2026-12-02T19:34:32Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -3449,37 +3481,6 @@
         "Diff is truncated mid-assert at the end of the new unit test, so the test as shown does not compile.",
         "report_now (watchdog path) still locks CPU_SIDE via CpuSide::text, which the description says must not block the watchdog.",
         "CPU_SIDE allocates 65536 slots lazily under a global Mutex on every recorded check when the env var is set."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3637,
-      "title": "D3D12.X: log PresentX waits that time out; XCL_PRESENT_WAIT_MS",
-      "url": "https://github.com/xcl-dev/xcl/pull/3637",
-      "author": "vasanex",
-      "base": "main",
-      "head_sha": "c6ca11965fb133634c7a291ebc1880b8ec2aeb7b",
-      "updated_at": "2026-12-02T17:24:21Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:docs-ci"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Force a PresentX copy wait timeout (e.g. XCL_PRESENT_WAIT_MS=1) and confirm xcl.log shows the numbered warning. Without the variable, confirm the default 2000 ms wait is unchanged.",
-      "red_flags": [
-        "Warning counter is a process-wide static, not per-Presenter, so counts span presenter instances",
-        "XCL_PRESENT_WAIT_MS accepts large values that can block PresentX on the calling thread for that long"
       ],
       "triaged_by": "claude-haiku-5-5"
     },

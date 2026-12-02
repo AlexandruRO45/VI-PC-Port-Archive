@@ -2190,19 +2190,6 @@
       "test_tier": 2,
       "testing_hint": "Run the texture upload and title texture GPU tests together repeatedly, including the placed-texture test beside the unaligned-level test. Confirm no reclaim or poisoned-lock failures appear."
     },
-    "3637:c6ca11965fb133634c7a291ebc1880b8ec2aeb7b": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Warning counter is a process-wide static, not per-Presenter, so counts span presenter instances",
-        "XCL_PRESENT_WAIT_MS accepts large values that can block PresentX on the calling thread for that long"
-      ],
-      "test_tier": 2,
-      "testing_hint": "Force a PresentX copy wait timeout (e.g. XCL_PRESENT_WAIT_MS=1) and confirm xcl.log shows the numbered warning. Without the variable, confirm the default 2000 ms wait is unchanged."
-    },
     "3638:3d9f2251a6705093d1899c28be4559843d1664f3": {
       "gpu_targets": [
         "nvidia",
@@ -2271,6 +2258,20 @@
       ],
       "test_tier": 1,
       "testing_hint": "Run fma_mix_f16_results_default_to_round_to_nearest_even on a wave32-capable GPU with DXC present. Check that the mixlo and mixhi results match in both direct DXIL and HLSL, including 3075.0 giving 0x6A02 and 65520.0 giv"
+    },
+    "3645:66afe7a64a994b7ab215166403bd60cf70dae9f3": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated mid-test in core_tests.rs, so the full test changes cannot be reviewed.",
+        "BitWriter::finish() now panics on recorded errors in release builds, where previously only debug_assert fired.",
+        "Added instructions to compute_omits_rodata_without_s_getpc may change what the test isolates; confirm the rodata assertion still targets s_g"
+      ],
+      "test_tier": 2,
+      "testing_hint": "Verify that DXIL output still passes DXC validation and that shaders created via D3D12 load and run on both vendors. Check the char6 round-trip and fixed-width overflow error paths in the bitstream tests."
     },
     "3646:7204890cdcfeeae509b53962da1df5c7a5320091": {
       "gpu_targets": [
