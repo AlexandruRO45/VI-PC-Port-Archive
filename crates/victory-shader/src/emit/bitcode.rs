@@ -229,6 +229,8 @@ pub(crate) struct Module {
     named: Vec<(String, Vec<Md>)>,
     /// See [`Tag`]: by instruction.
     tags: HashMap<u32, Tag>,
+    /// Loads from runtime tables that remain immutable during the dispatch.
+    pure_loads: std::collections::HashSet<u32>,
     /// Selects of legacy products (`select(a == 0 || b == 0, 0, a * b)`,
     /// `VICTORY_LEGACY_MUL=late` or `data`) whose tests the clean-up drops
     /// for factors it finds finite once every join is known
@@ -407,6 +409,12 @@ impl Module {
             && census::enabled()
         {
             self.tags.insert(i, tag);
+        }
+    }
+
+    pub fn mark_pure(&mut self, v: V) {
+        if let V::Inst(i) = v {
+            self.pure_loads.insert(i);
         }
     }
 

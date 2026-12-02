@@ -368,6 +368,7 @@ impl StartupState {
 
 /// The panel of a presenter.
 pub(super) struct Panel {
+    last_benchmark_sample: Option<Instant>,
     began: Instant,
     since: Instant,
     frames: u32,
@@ -437,6 +438,7 @@ impl Panel {
             since: now,
             frames: 0,
             last: now,
+            last_benchmark_sample: crate::switch::on("VICTORY_BENCHMARK").then_some(now),
             worst: 0.0,
             before: Counters::default(),
             history: VecDeque::new(),
@@ -471,7 +473,12 @@ impl Panel {
         if line {
             self.line_frames = 0;
         }
-        if !overlay::hud_shown() && !overlay::menu_open() && self.startup.is_none() && rec_mark().is_none() {
+        if self.last_benchmark_sample.is_none()
+            && !overlay::hud_shown()
+            && !overlay::menu_open()
+            && self.startup.is_none()
+            && rec_mark().is_none()
+        {
             self.frames = 0;
             return;
         }
@@ -583,6 +590,18 @@ impl Panel {
         s.title_interval_ms = title_interval.map(|d| d.as_secs_f64() * 1e3);
         s.history.clone_from(&self.history);
         s.now = t;
+        if let Some(last) = &mut self.last_benchmark_sample
+            && now.duration_since(*last) >= Duration::from_secs(2)
+        {
+            *last = now;
+            let (width, height) = s.size;
+            let vram = s.vram_local.map_or(0.0, |(used, _)| used as f64 / (1u64 << 30) as f64);
+            tracing::info!(
+                target: "victory_gpu::perf",
+                "BENCH_SAMPLE fps={:.1} res={width}x{height} vram_gib={vram:.2}",
+                s.fps
+            );
+        }
         let (draws, making) = (s.draws, s.pipelines_making);
         if let Some(startup) = self.startup.as_mut() {
             startup.update(now, draws, counts, paths, making);

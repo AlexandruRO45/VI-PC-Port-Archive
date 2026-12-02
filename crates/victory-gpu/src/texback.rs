@@ -34,7 +34,7 @@ mod legacy;
 fn kinds() -> &'static [(u64, u32, u32)] {
     static KINDS: OnceLock<Vec<(u64, u32, u32)>> = OnceLock::new();
     KINDS.get_or_init(|| {
-        const DEFAULT: &str = "256x256f41,256x256f16,64x64f16,128x128f36";
+        const DEFAULT: &str = "256x256f41,256x256f16,64x64f16,128x128f36,960x536f28";
         let list = match std::env::var("VICTORY_TEXTURE_BACK").as_deref() {
             Ok("1") | Err(_) => DEFAULT.to_owned(),
             Ok(spec) => spec.to_owned(),
@@ -48,7 +48,7 @@ fn kinds() -> &'static [(u64, u32, u32)] {
             })
             .collect();
         if !kinds.is_empty() {
-            tracing::info!(?kinds, "textures of these kinds that shaders write are copied back into title memory (VICTORY_TEXTURE_BACK)");
+            tracing::info!(?kinds, "texture formats eligible for copy-back into title memory (VICTORY_TEXTURE_BACK)");
         }
         kinds
     })
@@ -59,6 +59,15 @@ pub(crate) fn wanted(resource: This) -> bool {
     let kinds = kinds();
     !kinds.is_empty()
         && crate::resource::texture_kind(resource).is_some_and(|k| kinds.contains(&k))
+}
+
+/// The phone camera draws its photo into a single-sample, one-level, linear
+/// RGBA8 render target before the title's CPU encodes it from title memory.
+/// In the phone-gallery reproduction that target was 960x536 and the saved
+/// JPEG of the same size was black: nothing had copied the drawn texels back.
+pub(crate) fn render_target_wanted(resource: This) -> bool {
+    const PHOTO: (u64, u32, u32) = (960, 536, 28);
+    crate::resource::linear_render_target_kind(resource) == Some(PHOTO) && kinds().contains(&PHOTO)
 }
 
 /// An outstanding write to a specific allocation. Mapping and resource
@@ -559,6 +568,11 @@ fn land_now(tiled: &Tiled, _mapping: crate::watch::Reading) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_phone_photo_target_is_copied_back() {
+        assert!(kinds().contains(&(960, 536, 28)));
+    }
 
     #[test]
     fn only_readbacks_for_changed_allocations_are_invalidated() {

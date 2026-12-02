@@ -373,6 +373,18 @@ trace (`VICTORY_AMBIENT`, `VICTORY_REFLECT_STANDIN`):
 | Menu settings | `%LOCALAPPDATA%\revictory\overlay.txt` |
 | Shader and pipeline caches | `cache_dir` in `victory.toml` (default `%LOCALAPPDATA%\revictory\cache`) |
 
+Run `scripts\portwatch-benchmark.ps1 -Exe <game executable> -Minutes 5` for a
+timed Windows sample. It requests Series X, 1440p to 4K FSR 4 Quality, frame
+generation off, and ray tracing off unless you pass `-RayTracing`. Start the
+timer once you reach normal gameplay. Its report summarizes sampled FPS,
+VRAM, and process working set. Verify the actual upscaler and resolution
+before reporting the results.
+
+To try FSR anti-aliasing at the selected output resolution, use
+`-Fsr4K nativeaa -FsrVersion 4 -More @{ VICTORY_OUTPUT = '2560x1440' }`.
+For blinking grey lines on frosted glass, `VICTORY_KILL_CONTINUE=1` is an
+experimental shader switch. Test it separately from other shader changes.
+
 **Something is wrong:**
 
 1. Try `-Safe`.

@@ -8,6 +8,7 @@ const STOCK_SDR_MODE: [u8; 16] = [0, 15, 0, 0, 112, 8, 0, 0, 60, 0, 0, 0, 1, 0, 
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum FsrPreset {
+    NativeAA,
     Quality,
     Balanced,
     Performance,
@@ -21,7 +22,7 @@ impl FsrPreset {
             Ok(name) => Self::from_name(&name.trim().to_ascii_lowercase())
                 .map(Some)
                 .with_context(|| {
-                    format!("VICTORY_FSR_4K={name}: expected quality, balanced, performance or 0")
+                    format!("VICTORY_FSR_4K={name}: expected nativeaa, quality, balanced, performance or 0")
                 }),
             Err(error) => Err(error.into()),
         }
@@ -36,6 +37,7 @@ impl FsrPreset {
 
     pub(super) fn from_name(name: &str) -> Option<Self> {
         match name {
+            "nativeaa" | "native-aa" | "aa" => Some(Self::NativeAA),
             "quality" => Some(Self::Quality),
             "balanced" => Some(Self::Balanced),
             "performance" => Some(Self::Performance),
@@ -45,6 +47,7 @@ impl FsrPreset {
 
     pub(super) fn name(self) -> &'static str {
         match self {
+            Self::NativeAA => "nativeaa",
             Self::Quality => "quality",
             Self::Balanced => "balanced",
             Self::Performance => "performance",
@@ -54,6 +57,7 @@ impl FsrPreset {
     // AMD SDK FFX_UPSCALE_QUALITY_MODE values and ratios.
     pub(super) fn mode(self) -> u8 {
         match self {
+            Self::NativeAA => 0,
             Self::Quality => 1,
             Self::Balanced => 2,
             Self::Performance => 3,
@@ -62,6 +66,7 @@ impl FsrPreset {
 
     pub(super) fn render_scale(self) -> f32 {
         match self {
+            Self::NativeAA => 1.0,
             Self::Quality => 2.0 / 3.0,
             Self::Balanced => 1.0 / 1.7,
             Self::Performance => 0.5,
@@ -69,7 +74,16 @@ impl FsrPreset {
     }
 
     pub(super) fn render_size(self) -> [u32; 2] {
-        [3840.0, 2160.0].map(|size| (size * self.render_scale()) as u32)
+        self.output_size().map(|size| (size as f32 * self.render_scale()) as u32)
+    }
+
+    fn output_size(self) -> [u32; 2] {
+        if self == Self::NativeAA
+            && let Some((width, height)) = victory_loader::resolution::asked_output()
+        {
+            return [width, height];
+        }
+        [3840, 2160]
     }
 }
 
@@ -142,8 +156,8 @@ pub(super) fn prepare_fsr_4k(image: &mut PreparedImage, preset: FsrPreset) -> Re
         preset = preset.name(),
         quality = preset.mode(),
         expected_render = ?preset.render_size(),
-        output = ?[3840, 2160],
-        "Selected Series X FSR with the stock 4K frontend"
+        output = ?preset.output_size(),
+        "Selected Series X FSR"
     );
     Ok(())
 }
@@ -172,6 +186,7 @@ mod tests {
         };
         let bytes = std::fs::read(path).unwrap();
         for (preset, size) in [
+            (FsrPreset::NativeAA, [3840, 2160]),
             (FsrPreset::Quality, [2560, 1440]),
             (FsrPreset::Balanced, [2258, 1270]),
             (FsrPreset::Performance, [1920, 1080]),

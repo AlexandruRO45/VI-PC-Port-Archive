@@ -133,7 +133,7 @@ param(
     [string]$Victory,
     [switch]$Safe,
     [switch]$RayTracing,
-    [ValidateSet('quality', 'balanced', 'performance')][string]$Fsr4K,
+    [ValidateSet('nativeaa', 'quality', 'balanced', 'performance')][string]$Fsr4K,
     [ValidateSet('quality', 'balanced', 'performance')][string]$Fsr3,
     [ValidateSet('3', '3.1', '4')][string]$FsrVersion = '3',
     [switch]$FrameGen,

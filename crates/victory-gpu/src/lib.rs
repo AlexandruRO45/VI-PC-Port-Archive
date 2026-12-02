@@ -44,6 +44,7 @@ mod flashrec;
 mod bake;
 #[cfg(windows)]
 mod cores;
+mod brlock;
 pub mod descriptor;
 pub mod device;
 #[cfg(windows)]

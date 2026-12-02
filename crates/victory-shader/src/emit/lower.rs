@@ -464,6 +464,9 @@ struct Lower<'a> {
     edges: HashMap<(usize, usize), usize>,
     /// Per IR block: a `done` export is behind every lane entering it.
     exported: Vec<bool>,
+    /// Edges (from, to) into a kill block turned into a discard (`super::kill_continue`): no
+    /// longer edges in the DXIL, so joins take nothing from them.
+    killed: std::collections::HashSet<(usize, usize)>,
     /// Reverse-postorder index per IR block.
     rpo: Vec<usize>,
     /// DXIL block each IR block ends in (guarded stores split blocks).
@@ -2416,6 +2419,7 @@ impl<'a> Lower<'a> {
             strides: HashMap::new(),
             edges: HashMap::new(),
             exported: vec![false; p.blocks.len()],
+            killed: Default::default(),
             rpo: vec![usize::MAX; p.blocks.len()],
             tail: vec![None; p.blocks.len()],
             writes_uavs,
@@ -3214,6 +3218,32 @@ impl<'a> Lower<'a> {
         })
     }
 
+    /// Whether the branch from `b` to `to` kills the lanes taking it (`super::kill_continue`): a
+    /// pixel program's block that only ends the program, with no export on the way.
+    /// The console's kill block sets EXEC back and signals the end with a null export
+    /// (`s_and_b64 exec`, `s_mov_b64 exec`, `exp null ... done`, `s_endpgm`): scalar ALU and
+    /// program-control instructions and null exports are allowed, nothing that stores, sends a
+    /// message or exports data.
+    fn kill_end(&self, b: usize, to: usize) -> bool {
+        let block = &self.x.p.blocks[to];
+        let quiet = |i: usize, inst: &crate::ir::Inst| match self.exports.get(&(to, i)) {
+            Some(e) => e.target == Target::Null,
+            None => {
+                let n = inst.name();
+                matches!(inst.fields, Fields::Sop { .. } | Fields::Sopp { .. })
+                    && !n.contains("sendmsg")
+                    && !n.contains("store")
+                    && !n.contains("atomic")
+            }
+        };
+        // (Its joins, of EXEC and the live mask the kill block sets back, lose the edges
+        // turned into discards: `killed`, skipped in `fill_phis`.)
+        self.s.pixel
+            && matches!(self.x.st.exits[to], LaneExit::End)
+            && block.insts.iter().enumerate().all(|(i, inst)| quiet(i, inst))
+            && !self.exported_out(b)
+    }
+
     fn exported_out(&self, b: usize) -> bool {
         self.exported[b] || self.has_done_export(b)
     }
@@ -3954,6 +3984,13 @@ impl<'a> Lower<'a> {
             139,
             &[directory, at, iu, both, align],
         );
+        // The directory shaders read is the host's own copy on the card,
+        // which only the host's copies ahead of a submission change: an
+        // entry reads the same all through a dispatch, whatever the program
+        // stores (the note below, for one, which else parts every access
+        // from the one before it). So the entry of an address looked up
+        // before serves again.
+        self.s.m.mark_pure(entry);
         let (copy, start) = (self.s.m.extract(c, entry, 0), self.s.m.extract(c, entry, 1));
         let (number, start) = (self.as_int(copy), self.as_int(start));
         let mask = k(self, !MEMORY_READ_ONLY);
@@ -11599,6 +11636,36 @@ impl<'a> Lower<'a> {
                 // A back edge is taken only below the iteration limit.
                 let back =
                     |l: &Self, to: usize| l.counters.contains_key(&to) && l.rpo[to] <= l.rpo[b];
+                // `super::kill_continue`: one side kills the lanes taking it; they are
+                // discarded and every lane goes on to the other side.
+                if super::kill_continue() {
+                    let live_ok = |l: &Self, live: usize| !l.counters.contains_key(&live);
+                    let kills = (self.kill_end(b, taken) && live_ok(self, not_taken))
+                        || (self.kill_end(b, not_taken) && live_ok(self, taken));
+                    // A kill is per lane even when the branch was widened.
+                    let cond = if kills && self.x.st.wide.contains(&b) {
+                        self.boolean(when, self.cur).map_err(|w| unsupported(offset, w))?
+                    } else {
+                        cond
+                    };
+                    let side = if self.kill_end(b, taken) && live_ok(self, not_taken) {
+                        Some((cond, not_taken))
+                    } else if self.kill_end(b, not_taken) && live_ok(self, taken) {
+                        let t = self.s.m.bool(true);
+                        Some((self.s.m.bin(self.cur, Bin::Xor, cond, t), taken))
+                    } else {
+                        None
+                    };
+                    if let Some((kill, live)) = side {
+                        self.killed.insert((b, if live == taken { not_taken } else { taken }));
+                        self.s
+                            .op(self.cur, "discard", Attr::NoUnwind, self.s.t.void, 82, &[kill]);
+                        self.enter_loop(b, live, self.cur);
+                        let term = Term::Br(self.block[live].expect("reachable"));
+                        self.s.m.terminate(self.cur, term);
+                        return Ok(());
+                    }
+                }
                 // (No `xor` of a compare: a loop exit testing one hung the
                 // AMD driver.)
                 let cond = if back(self, taken) {
@@ -11739,6 +11806,9 @@ impl<'a> Lower<'a> {
             let mut incoming = Vec::new();
             for (n, &q) in p.blocks[b].preds.iter().enumerate() {
                 let Some(qb) = self.tail[q] else { continue };
+                if self.killed.contains(&(q, b)) {
+                    continue;
+                }
                 let qb = self.edges.get(&(q, b)).copied().unwrap_or(qb);
                 let x = self.boolean(args[n], qb).map_err(|w| unsupported(offset, w))?;
                 incoming.push((x, qb));
@@ -11788,6 +11858,9 @@ impl<'a> Lower<'a> {
             let mut incoming = Vec::new();
             for (n, &q) in p.blocks[b].preds.iter().enumerate() {
                 let Some(qb) = self.tail[q] else { continue };
+                if self.killed.contains(&(q, b)) {
+                    continue;
+                }
                 let qb = self.edges.get(&(q, b)).copied().unwrap_or(qb);
                 let arg = phi.args[n];
                 if self.read_phis.contains(&phi.value) && !self.vals.contains_key(&arg) {
