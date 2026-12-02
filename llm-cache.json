@@ -2061,6 +2061,34 @@
       "test_tier": 2,
       "testing_hint": "Force a PresentX copy wait timeout (e.g. XCL_PRESENT_WAIT_MS=1) and confirm xcl.log shows the numbered warning. Without the variable, confirm the default 2000 ms wait is unchanged."
     },
+    "3638:9bead73ccd72ad70431be803eef835221456ae29": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "cpu_counts reads title memory via read_own on the recording path when the env var is set; confirm this cannot fault or stall submission",
+        "sparse::sent_state calls unsafe chunk_clean under try_lock; verify the invariants hold when called from the logging thread",
+        "CPU_SIDE is a global Mutex sized to 65536 slots, locked on every recording when enabled; check contention cost"
+      ],
+      "test_tier": 2,
+      "testing_hint": "With XCL_INDIRECT_CPU=1, trigger an out-of-range ExecuteIndirect and confirm the warning gains the 'CPU side at the recording' fields. Unset, confirm the log is unchanged and no extra reads occur."
+    },
+    "3643:a28f48f69852da151cfe4a0a7f07e9d0ea1593e1": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Collapse of nested waterfall loops is a fixpoint transform with many refusal conditions; a missed side-effect or live-out check could silent",
+        "mask_exchange::plan is now cfg(test)-only while plan_with_rfl is used in production; verify the split-wave64 EXEC demand change for readfirs",
+        "Diff is truncated; the full waterfall.rs collapse logic and its refusal checks could not be fully reviewed."
+      ],
+      "test_tier": 3,
+      "testing_hint": "Verify collapsed 1-dword bindless and 4-dword S# waterfalls produce correct per-lane texture/buffer results for wave32 and wave64, including nested outer/inner pairs, and that loops with stores/atomics or live-out tempor"
+    },
     "431:940f7cb7341c80a4bf493163962d1c0c2a0ee506": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
