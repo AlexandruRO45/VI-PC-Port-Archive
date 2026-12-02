@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T02:48:28Z",
+  "generated_at": "2026-12-02T02:49:49Z",
   "counts": {
     "total_open_scanned": 941,
     "gate_passing_candidates": 515,
@@ -1571,6 +1571,39 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3483,
+      "title": "D3D12.X: log what title texture uploads were for every 1024 submits",
+      "url": "https://github.com/xcl-dev/xcl/pull/3483",
+      "author": "Foniass",
+      "base": "main",
+      "head_sha": "efc10d4316ed25a92c755e2fa158e570cc467e20",
+      "updated_at": "2026-12-02T02:48:28Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "fromthemoonx"
+      ],
+      "disagrees": false,
+      "testing_hint": "Confirm the 1024-submit upload log line appears with counts and MB for each category. Check that textures remapped or written by the CPU still display correctly with XCL_TEXTURE_REMAP_COMPARE both unset and set to 0.",
+      "red_flags": [
+        "Title and summary describe logging only, but the diff also changes upload behavior: remap comparison (default on), a recheck path, GPU-write",
+        "Default-on env toggle XCL_TEXTURE_REMAP_COMPARE changes which pages are uploaded on remap, so a regression would show as stale or missing te",
+        "Test-only thread-local override (tests::REMAP_COMPARE) is referenced from production code, and the hot_runs refactor has no visible test cov"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3482,
       "title": "D3D12.X: compare the pages a mapping changed under a texture before upload",
       "url": "https://github.com/xcl-dev/xcl/pull/3482",
@@ -3134,37 +3167,6 @@
         "Stale positive entries: names deleted by another process stay in the set until the next relist, so load tries to open a missing file.",
         "Names map grows with every folder seen and is never bounded or cleared.",
         "Test writes to a shared temp dir and cleans up only on success; a failed assert leaves the directory behind."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3483,
-      "title": "D3D12.X: log what title texture uploads were for every 1024 submits",
-      "url": "https://github.com/xcl-dev/xcl/pull/3483",
-      "author": "Foniass",
-      "base": "main",
-      "head_sha": "efc10d4316ed25a92c755e2fa158e570cc467e20",
-      "updated_at": "2026-12-02T02:39:07Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Confirm the 1024-submit upload log line appears with counts and MB for each category. Check that textures remapped or written by the CPU still display correctly with XCL_TEXTURE_REMAP_COMPARE both unset and set to 0.",
-      "red_flags": [
-        "Title and summary describe logging only, but the diff also changes upload behavior: remap comparison (default on), a recheck path, GPU-write",
-        "Default-on env toggle XCL_TEXTURE_REMAP_COMPARE changes which pages are uploaded on remap, so a regression would show as stale or missing te",
-        "Test-only thread-local override (tests::REMAP_COMPARE) is referenced from production code, and the hot_runs refactor has no visible test cov"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
