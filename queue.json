@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T10:41:55Z",
+  "generated_at": "2026-12-02T10:43:25Z",
   "counts": {
     "total_open_scanned": 967,
-    "gate_passing_candidates": 535,
-    "needing_tests": 181,
-    "ready_to_merge": 82,
-    "llm_cached": 180,
-    "llm_calls_this_run": 1
+    "gate_passing_candidates": 533,
+    "needing_tests": 178,
+    "ready_to_merge": 83,
+    "llm_cached": 178,
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -1342,39 +1342,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 3549,
-      "title": "D3D12.X: leave uncommitted pages out when publishing a texture download",
-      "url": "https://github.com/xcl-dev/xcl/pull/3549",
-      "author": "BBareth",
-      "base": "main",
-      "head_sha": "c3a91393d380d1f6b1741b6f740a02e1b2a53f36",
-      "updated_at": "2026-12-01T20:22:07Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "Foniass"
-      ],
-      "disagrees": false,
-      "testing_hint": "Verify texture download publish into reserved, free, and lazily-committed pages completes without hanging the fence, and that mapped-page downloads write only changed bytes to current homes. Confirm read-only or guarded ",
-      "red_flags": [
-        "Diff is truncated; write_changed_mapped_pages body and remaining changes could not be fully reviewed",
-        "Calls kernelx::lazy::ensure inside a loop while holding TEXTURES lock; commit side effects under lock need checking",
-        "Mapped-page path relies on home snapshot taken at prepare time; race with remapping between prepare and publish needs verification"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 3548,
       "title": "PE loader: rewrite console waits that cross an 8-byte word",
       "url": "https://github.com/xcl-dev/xcl/pull/3548",
@@ -1858,38 +1825,6 @@
         "Round-trip test only checks self-consistency with the crate's own sampler_d3d12 decoder, not the RDNA2 hardware S# layout.",
         "Point mip is encoded as 1 and linear as 2, a hardware-facing mapping change that needs validation against the ISA spec.",
         "The WARP test spawns a child process via env var and re-invokes the current exe, which is fragile; the diff is truncated mid-test."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3236,
-      "title": "D3D12.X: clear illegal PC split-barrier flags on UAV and aliasing barriers",
-      "url": "https://github.com/xcl-dev/xcl/pull/3236",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "0dffe8a003611c70f96726e287d7ca18d0d3e075",
-      "updated_at": "2026-12-02T10:34:04Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "fromthemoonx"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the resource_barrier_console_flags unit tests, then a smoke run with the D3D12 debug layer enabled to confirm no flag-validation errors appear for UAV or aliasing barriers.",
-      "red_flags": [
-        "Dropping split-barrier flags on UAV barriers removes Xbox-side ordering hints; sync behavior change is not verified against a real PC runtim",
-        "Unit tests check only captured barrier output, not D3D12 validation results or rendering correctness"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5466,39 +5401,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 1142,
-      "title": "D3D12.X: declare tiled texture pools texture-only",
-      "url": "https://github.com/xcl-dev/xcl/pull/1142",
-      "author": "Filip722",
-      "base": "main",
-      "head_sha": "ce510fc993e82469969575d10bc0d17f114b9558",
-      "updated_at": "2026-12-01T04:54:36Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:docs-ci",
-        "area:memory"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify that tiled texture pool heaps prefer DENY_BUFFERS, fall back to NONE only on E_INVALIDARG, and keep that fallback per device. Run the vram.rs unit tests and a 60s smoke.",
-      "red_flags": [
-        "The final test (tiled_texture_pool_allows_both_texture_classes) is cut off mid-expression, so the diff may not compile.",
-        "Any E_INVALIDARG from CreateHeap latches the wider all-resource flag for the device, which may be broader than intended.",
-        "The README row claims host fallback behavior that the unit tests only exercise through mock closures, not real heap creation."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 1113,
       "title": "D3D12.X: only a title's run reads and writes used-pipelines.txt",
       "url": "https://github.com/xcl-dev/xcl/pull/1113",
@@ -6315,6 +6217,16 @@
       "checked_by": [
         "BBareth",
         "Foniass"
+      ]
+    },
+    {
+      "number": 3236,
+      "title": "D3D12.X: clear illegal PC split-barrier flags on UAV and aliasing barriers",
+      "url": "https://github.com/xcl-dev/xcl/pull/3236",
+      "head_sha": "0dffe8a003611c70f96726e287d7ca18d0d3e075",
+      "checked_by": [
+        "Decodere",
+        "fromthemoonx"
       ]
     },
     {
