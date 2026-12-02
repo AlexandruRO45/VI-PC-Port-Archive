@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T15:00:34Z",
+  "generated_at": "2026-12-02T15:02:17Z",
   "counts": {
     "total_open_scanned": 956,
-    "gate_passing_candidates": 519,
-    "needing_tests": 157,
+    "gate_passing_candidates": 518,
+    "needing_tests": 156,
     "ready_to_merge": 83,
-    "llm_cached": 157,
+    "llm_cached": 156,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -1004,44 +1004,6 @@
         "Lod_min references {tw1}, which is not defined in the shown block; it appears to be an unbound variable that will fail to compile or read th",
         "The S# word indices (w[1], w[2]) and the T# MIN_LOD bit ranges are hardcoded and rely on the layout described in comments; a mismatch would ",
         "The test diff is cut off mid-function (the helper ends at a doc comment), so the new test coverage cannot be fully verified from the provide"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3653,
-      "title": "Memory: cover overflow MEM_GRAPHICS reservations in trailing view windows",
-      "url": "https://github.com/xcl-dev/xcl/pull/3653",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "a74a58b9836b304315c7168b562f58d960406da0",
-      "updated_at": "2026-12-02T10:13:17Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:docs-ci",
-        "area:hle",
-        "area:memory",
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "Foniass"
-      ],
-      "disagrees": false,
-      "testing_hint": "With XCL_UMA_WINDOWS=16, confirm trailing windows are write-watched, overflow MEM_GRAPHICS buffers read back correctly in shaders, and 24 GiB CPU views are rejected. Smoke-test XCL_SPARSE_WINDOWS=3 and 4.",
-      "red_flags": [
-        "Diff is truncated mid-statement (views.0.ins) and the file list omits some described files, so the change cannot be fully reviewed",
-        "gpu_sparse_vram test now silently skips when the coherent window is not window 3, which can hide coverage loss",
-        "Default sparse window count for 16-window layout changes from 3 to 4, reducing coherent and view window capacity"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -2459,6 +2421,39 @@
       "red_flags": [
         "retire_overlapping now takes the STREAM_RECHECK lock after releasing TEXTURES; lock ordering against other STREAM_RECHECK users is not evide",
         "Several changed lines (e.g. the retire_range destructuring and the test's address tuple) appear to exceed standard rustfmt width"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2518,
+      "title": "D3D12.X: bind console_list view/sampler heaps before root signature and fix shared ClearUAV handle",
+      "url": "https://github.com/xcl-dev/xcl/pull/2518",
+      "author": "Decodere",
+      "base": "main",
+      "head_sha": "749629981cd551596b3a4111510ed508187e2d80",
+      "updated_at": "2026-12-02T15:00:13Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "fromthemoonx"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the console_list unit tests, including the XCL_HEAP_WINDOWS=0 subprocess test, and confirm the shared CBV/SRV/UAV heap is bound before the compute root signature. Check that ClearUAV skips sampler slots and uses the ",
+      "red_flags": [
+        "ensure_dispatch_heaps now binds the shared view heap even when XCL_HEAP_WINDOWS=0, a behavior change on the non-windows path",
+        "clear_uav_gpu_slot now passes the chosen slot (possibly CPU slot c) into uav_clear_resource, which may change which resource is cleared",
+        "Previously accepted ClearUAV commands with a sampler on the CPU slot are now skipped, which may alter clear counts"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -3961,37 +3956,6 @@
         "Diff is truncated; the device_x.rs change and the rest of the new tests are not fully visible for review",
         "New test depends on WARP or a GPU plus DXC and skips otherwise, so it may not run in CI",
         "Timing assertions (700 ms) and a 10 s build wait in the test may be flaky on loaded machines"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2518,
-      "title": "D3D12.X: bind console_list view/sampler heaps before root signature and fix shared ClearUAV handle",
-      "url": "https://github.com/xcl-dev/xcl/pull/2518",
-      "author": "Decodere",
-      "base": "main",
-      "head_sha": "749629981cd551596b3a4111510ed508187e2d80",
-      "updated_at": "2026-12-02T14:39:29Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the console_list unit tests, including the XCL_HEAP_WINDOWS=0 subprocess test, and confirm the shared CBV/SRV/UAV heap is bound before the compute root signature. Check that ClearUAV skips sampler slots and uses the ",
-      "red_flags": [
-        "ensure_dispatch_heaps now binds the shared view heap even when XCL_HEAP_WINDOWS=0, a behavior change on the non-windows path",
-        "clear_uav_gpu_slot now passes the chosen slot (possibly CPU slot c) into uav_clear_resource, which may change which resource is cleared",
-        "Previously accepted ClearUAV commands with a sampler on the CPU slot are now skipped, which may alter clear counts"
       ],
       "triaged_by": "claude-haiku-5-5"
     },

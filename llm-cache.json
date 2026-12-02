@@ -1790,20 +1790,6 @@
       "test_tier": 3,
       "testing_hint": "Compile and render a broad shader set (graphics and compute, including loops, phis, and geometry/primitive outputs) and confirm output matches main. Check that input-to-output signature dependencies are unchanged."
     },
-    "3653:a74a58b9836b304315c7168b562f58d960406da0": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Diff is truncated mid-statement (views.0.ins) and the file list omits some described files, so the change cannot be fully reviewed",
-        "gpu_sparse_vram test now silently skips when the coherent window is not window 3, which can hide coverage loss",
-        "Default sparse window count for 16-window layout changes from 3 to 4, reducing coherent and view window capacity"
-      ],
-      "test_tier": 2,
-      "testing_hint": "With XCL_UMA_WINDOWS=16, confirm trailing windows are write-watched, overflow MEM_GRAPHICS buffers read back correctly in shaders, and 24 GiB CPU views are rejected. Smoke-test XCL_SPARSE_WINDOWS=3 and 4."
-    },
     "3680:84fba57feeff5d39f1fec6c1aa06647851d624a3": {
       "gpu_targets": [
         "nvidia",
