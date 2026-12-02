@@ -1320,20 +1320,6 @@
       "test_tier": 3,
       "testing_hint": "Confirm the first published scaling pipeline pair is the one returned to all callers, including a late caller whose build fails. Run the new cache unit tests, then an ExecuteIndirect two-pass workload."
     },
-    "3349:5dc64ea70b240d48ee0da31b1deff64ae1260710": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Diff is truncated; the readback and error-count assertions in the new test cannot be fully verified from the visible text.",
-        "Test runs only on WARP and silently returns via skip_test when the debug layer, SM 6.6, or GPU-based validation is unavailable, which can hi",
-        "Reordering null_window_views after fill_nulls changes descriptor initialization order; hardware paths using the window views are not exercis"
-      ],
-      "test_tier": 2,
-      "testing_hint": "Run the new WARP test shared_heap_preserves_null_window_raw_uavs and confirm it passes with zero debug/GBV errors. Then check that XCL_HEAP_WINDOWS=1 out-of-layout loads and stores through MEM_NULL_LOAD/MEM_NULL_STORE wo"
-    },
     "3350:590f06dbf169e3fd43a4bb606d8a6417bdde7c3f": {
       "gpu_targets": [
         "amd"
