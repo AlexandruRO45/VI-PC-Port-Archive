@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T08:31:44Z",
+  "generated_at": "2026-12-02T08:34:58Z",
   "counts": {
     "total_open_scanned": 969,
     "gate_passing_candidates": 536,
-    "needing_tests": 198,
-    "ready_to_merge": 65,
-    "llm_cached": 198,
+    "needing_tests": 197,
+    "ready_to_merge": 66,
+    "llm_cached": 196,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -207,40 +207,6 @@
         "Axis clamp uses min(2) with additional rates, but D3D12_AXIS_SHADING_RATE encodes 4X as 3, so 4X can become invalid value 2.",
         "Test expects 4x4 to encode as 0xA, which conflicts with the D3D12 axis encoding (1X=0, 2X=1, 4X=3).",
         "VRS probe failure is not cached, so vrs() re-queries CheckFeatureSupport on every call on unsupported hosts."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1860,
-      "title": "Recompiler: direct DXIL gives every loop head and block one back edge",
-      "url": "https://github.com/xcl-dev/xcl/pull/1860",
-      "author": "Royalflamejlh",
-      "base": "main",
-      "head_sha": "f404cfe99882db5365c5197d2f8200845297a10a",
-      "updated_at": "2026-12-02T08:21:32Z",
-      "goal": true,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "throny"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the cfg.rs unit tests and the opt.rs simplify_cfg back-edge test, then the core_tests latch GPU test in wave32 and wave64-split forms where wave32 and DXC are available. Confirm that the GPU results match the HLSL re",
-      "red_flags": [
-        "The opt.rs hunk is truncated mid-line at `let mut phi_repl: Vec<Option<Value>> =`, so the simplify_cfg change and its test cannot be fully r",
-        "The dxil-spirv failure mechanism is described as the author's reading and is explicitly unchecked per program.",
-        "The GPU test depends on wave32 support and DXC; if either is missing it silently skips, so it may not run in CI."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -785,41 +751,6 @@
       "red_flags": [
         "XApuGetResultCount's return value and total out-parameter semantics changed; verify no existing caller relies on the old meaning",
         "The wrap test writes internal counters directly through the lock, so it depends on the private XApuResults layout"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1601,
-      "title": "D3D12.X: guard disk_stores removal on ShaderCacheSession SetDeleteOnDestroy",
-      "url": "https://github.com/xcl-dev/xcl/pull/1601",
-      "author": "b3IKK",
-      "base": "main",
-      "head_sha": "0003178b8c8bd642a8916b4687e8698a5afe99cc",
-      "updated_at": "2026-12-01T06:14:22Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:shaders"
-      ],
-      "safe_checks": 3,
-      "not_yet_checks": 1,
-      "checked_by": [
-        "Pipodi",
-        "brainhay5",
-        "thehollowedone"
-      ],
-      "disagrees": true,
-      "testing_hint": "Run the new stale_delete_on_destroy_does_not_evict_newer_disk_store test and confirm the shader cache entry written by s3 remains findable after stale s2 is dropped. Also confirm the owning session still clears its disk_",
-      "red_flags": [
-        "No test covers the positive path where the current Arc is the owner and the entry should still be removed.",
-        "Test relies on unsafe raw COM pointer handling and shared global disk_stores state, so it may interfere with other tests run in parallel."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -1890,6 +1821,39 @@
         "Diff is truncated; the readback and error-count assertions in the new test cannot be fully verified from the visible text.",
         "Test runs only on WARP and silently returns via skip_test when the debug layer, SM 6.6, or GPU-based validation is unavailable, which can hi",
         "Reordering null_window_views after fill_nulls changes descriptor initialization order; hardware paths using the window views are not exercis"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3315,
+      "title": "D3D12.X: apply buffer_delta on console_list copies and guard null/sampler records",
+      "url": "https://github.com/xcl-dev/xcl/pull/3315",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "d9b869edd6ae7e8fe12839bc74dfbb740098f6be",
+      "updated_at": "2026-12-01T23:14:39Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Foniass"
+      ],
+      "disagrees": false,
+      "testing_hint": "Verify console-list buffer and texture copies on shifted UMA buffers land at the correct offsets, and that null-pointer recordings are skipped without crashing. Then run the D3D12.X smoke test.",
+      "red_flags": [
+        "Diff ends mid-test (gpu_console_list_copies_apply_buffer_delta is cut off), so the test may not compile",
+        "Doc comment for close() now sits above clear_uav_slot_usable, leaving close() undocumented",
+        "pc_copy_location uses ptr::read to reinterpret raw u64 words as D3D12_TEXTURE_COPY_LOCATION, relying on an unverified layout"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -6506,6 +6470,16 @@
       "checked_by": [
         "Decodere",
         "fromthemoonx"
+      ]
+    },
+    {
+      "number": 1860,
+      "title": "Recompiler: direct DXIL gives every loop head and block one back edge",
+      "url": "https://github.com/xcl-dev/xcl/pull/1860",
+      "head_sha": "f404cfe99882db5365c5197d2f8200845297a10a",
+      "checked_by": [
+        "Decodere",
+        "throny"
       ]
     },
     {

@@ -282,19 +282,6 @@
       "test_tier": 1,
       "testing_hint": "Run the xcl unit tests, especially decodes_the_console_only_instructions, and confirm CLWB and RDPID still decode for valid encodings while the conflicting-prefix #UD cases return None."
     },
-    "1601:0003178b8c8bd642a8916b4687e8698a5afe99cc": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "No test covers the positive path where the current Arc is the owner and the entry should still be removed.",
-        "Test relies on unsafe raw COM pointer handling and shared global disk_stores state, so it may interfere with other tests run in parallel."
-      ],
-      "test_tier": 2,
-      "testing_hint": "Run the new stale_delete_on_destroy_does_not_evict_newer_disk_store test and confirm the shader cache entry written by s3 remains findable after stale s2 is dropped. Also confirm the owning session still clears its disk_"
-    },
     "1661:0d670ae7c14ad1595848f669a70c1c43a2bbe131": {
       "gpu_targets": [
         "nvidia",
@@ -364,20 +351,6 @@
       ],
       "test_tier": 2,
       "testing_hint": "On native Windows, set XCL_TITLE_COMMIT_CAP_MB to a small value and confirm allocations fail with the cap named in xcl.log and report.json. Under Wine, confirm a warning and an inactive cap. With the variable unset, beha"
-    },
-    "1860:f404cfe99882db5365c5197d2f8200845297a10a": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "The opt.rs hunk is truncated mid-line at `let mut phi_repl: Vec<Option<Value>> =`, so the simplify_cfg change and its test cannot be fully r",
-        "The dxil-spirv failure mechanism is described as the author's reading and is explicitly unchecked per program.",
-        "The GPU test depends on wave32 support and DXC; if either is missing it silently skips, so it may not run in CI."
-      ],
-      "test_tier": 1,
-      "testing_hint": "Run the cfg.rs unit tests and the opt.rs simplify_cfg back-edge test, then the core_tests latch GPU test in wave32 and wave64-split forms where wave32 and DXC are available. Confirm that the GPU results match the HLSL re"
     },
     "1944:c27fd113cd29aff672cc6f7febe43587bd15809b": {
       "gpu_targets": [
