@@ -116,13 +116,18 @@ mod limit_tests {
     }
 }
 
-/// `LEONIDA_FG_LIMIT_FPS=auto`: the limit follows the rate this machine renders at ([`Follow`]) instead of a
-/// fixed number. The fixed 28 of the launcher (2026-11-28) was measured where the title rendered 14 to 15 frames
-/// a second (Series X, 1080 lines, RTX 4060 Ti); where it renders 25 (Series S, RTX 4070 Laptop) it held the
-/// rendered frames to 14, below what the card made without generation.
+/// Whether the limit follows the rate this machine renders at ([`Follow`]): by default whenever frames are
+/// generated (`LEONIDA_FG_LIMIT_FPS` unset or `auto`), however generation was turned on (the launcher, `-FrameGen`,
+/// the F1 menu); a number fixes the frames shown a second instead, and `0` is no limit, as before. The fixed 28 of
+/// the launcher (2026-11-28) was measured where the title rendered 14 to 15 frames a second (Series X, 1080 lines,
+/// RTX 4060 Ti); where it renders 25 (Series S, RTX 4070 Laptop) it held the rendered frames to 14, below what the
+/// card made without generation.
 fn limit_follows() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var("LEONIDA_FG_LIMIT_FPS").is_ok_and(|v| v.trim().eq_ignore_ascii_case("auto")))
+    *ON.get_or_init(|| match std::env::var("LEONIDA_FG_LIMIT_FPS") {
+        Ok(v) => v.trim().is_empty() || v.trim().eq_ignore_ascii_case("auto"),
+        Err(_) => true,
+    })
 }
 
 /// The followed limit's rules ([`Follow::next`]): the frames are held a little under their usual rate (their
@@ -821,7 +826,7 @@ fn init(device: &ID3D12Device) -> anyhow::Result<Fg> {
         tracing::info!("frame generation: Reflex sleeps where the title begins a frame and marks its own events (LEONIDA_FG_MARKERS=0: at our present)");
     }
     if limit_follows() && reflex_on() {
-        tracing::info!("frame generation: the frame limit follows the rate frames are rendered at (LEONIDA_FG_LIMIT_FPS=auto)");
+        tracing::info!("frame generation: the frame limit follows the rate frames are rendered at (LEONIDA_FG_LIMIT_FPS unset or auto; a number fixes it)");
     }
     Ok(Fg { sl: s, state: Mutex::new(State { set: None, most: 0, told: 0, follow: Follow::default() }) })
 }

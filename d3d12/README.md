@@ -18,7 +18,8 @@ spot (median frame 57.0 and 59.6 ms in two series, against 66.0 and 67.9 held at
 title's choice sits at its 1080 floor there. The card is busy about 92% of the frame and the submit thread about
 56 ms: both limit it. A steady 30 rendered frames a second is not reached yet. On RTX 40 and 50 cards, DLSS frame generation is on by default when NVIDIA's
 files are there (`Get-NVIDIA-DLSS.cmd`): it shows twice the frames, held by Reflex a little under the rate
-the machine renders at (`LEONIDA_FG_LIMIT_FPS=auto`; a number fixes the frames shown a second) with presents paced evenly (`LEONIDA_PRESENT_SMOOTH`); `-NoFrameGen` turns it off. The
+the machine renders at (the default, `LEONIDA_FG_LIMIT_FPS` unset or `auto`, however generation is turned on; a number fixes the
+frames shown a second, `0` removes the limit) with presents paced evenly (`LEONIDA_PRESENT_SMOOTH`); `-NoFrameGen` turns it off. The
 measurements and what is still wrong in the picture are in the [top-level README](../README.md#where-it-stands).
 
 ## Leonida's picture fixes
