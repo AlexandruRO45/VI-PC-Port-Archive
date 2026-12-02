@@ -29,6 +29,7 @@ pub mod descriptor_sites;
 pub mod detail;
 pub mod frame_rate;
 pub mod keyboard_events;
+pub mod memory_budget;
 pub mod prepare;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod profile;
