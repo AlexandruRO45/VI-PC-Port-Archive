@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T19:02:18Z",
+  "generated_at": "2026-12-02T19:04:11Z",
   "counts": {
     "total_open_scanned": 928,
     "gate_passing_candidates": 491,
@@ -1356,7 +1356,7 @@
       "author": "Longno242",
       "base": "main",
       "head_sha": "54ae876d011117193aaf4046a50315439df78ea5",
-      "updated_at": "2026-12-02T18:42:11Z",
+      "updated_at": "2026-12-02T19:03:13Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
