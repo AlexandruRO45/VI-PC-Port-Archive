@@ -1902,20 +1902,6 @@
       "test_tier": 2,
       "testing_hint": "Verify `sparse-wc` routes only PAGE_WRITECOMBINE heaps at or above N MB to the sparse windows, and that other heaps stay coherent. Run the memory smoke test with the setting enabled and check for stale CPU readbacks."
     },
-    "3620:cf90edf9fd9b3c0b8e822c60fa297d7569d2ebe4": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Sparse path tries L0 after a default-heap OOM whenever margin is set, which can spill beyond the stated 'only within margin' policy.",
-        "Non-OOM L0 heap errors permanently disable L0 via a static flag with no retry or reset; the diff is truncated before the full texture-pool e",
-        "Spill decision is cached via try_lock with a 250 ms window; under contention it can return stale state and mis-route heap placement."
-      ],
-      "test_tier": 2,
-      "testing_hint": "With XCL_L0_VRAM_MARGIN_MB unset, behavior should match main. With it set on a non-UMA 12 GiB GPU, confirm L0 spill logs appear only near budget, no new eviction or OOM regressions, and a 60s smoke run is stable."
-    },
     "3621:cdb365bd6bc70ca0b55b6dcec6828aa22d0fb2ae": {
       "gpu_targets": [
         "amd"
