@@ -1,11 +1,11 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T21:43:54Z",
+  "generated_at": "2026-12-02T21:45:38Z",
   "counts": {
     "total_open_scanned": 888,
     "gate_passing_candidates": 463,
-    "needing_tests": 191,
+    "needing_tests": 190,
     "ready_to_merge": 14,
     "llm_cached": 190,
     "llm_calls_this_run": 1
@@ -612,6 +612,41 @@
       "red_flags": [
         "Test returns early via skip_test when wave32 or DXC is unavailable, so it can pass without executing the GPU checks",
         "Test coverage of the mix forms overlaps with pending #842, which changes to_f16 itself; the two PRs must be sequenced to avoid divergent rou"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3550,
+      "title": "D3D12.X: download block-compressed texture mip tails",
+      "url": "https://github.com/xcl-dev/xcl/pull/3550",
+      "author": "BBareth",
+      "base": "main",
+      "head_sha": "443ad6381509f78a63bffadf049c151e39c8cedd",
+      "updated_at": "2026-12-02T21:42:36Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci"
+      ],
+      "safe_checks": 2,
+      "not_yet_checks": 1,
+      "checked_by": [
+        "Decodere",
+        "Foniass"
+      ],
+      "disagrees": true,
+      "testing_hint": "Run the GPU download tests for BC3 (12 mips, 2048x2048) and RGBA8 (8 mips, 128x128) and confirm the tiled output matches byte for byte. Confirm a refused plan no longer recurs at every submit.",
+      "red_flags": [
+        "Base alignment change applies to every format, so uncompressed downloads also change offsets and need regression coverage beyond the two new",
+        "GPU tests return early via skip_test when no device is found, so CI without a GPU reports them as passing without exercising the path.",
+        "Test helper's expected buffer is truncated in the diff; the byte-for-byte comparison cannot be fully verified from this excerpt."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -3673,39 +3708,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 3613,
-      "title": "D3D12.X: system-memory sparse pools (#2987) give back heaps whose tiles are all free",
-      "url": "https://github.com/xcl-dev/xcl/pull/3613",
-      "author": "throny",
-      "base": "main",
-      "head_sha": "84646d4de8e5655c32a1a9b20e9b0d987adb4da1",
-      "updated_at": "2026-12-02T21:36:28Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:hle",
-        "area:memory"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run `a_system_memory_heap_with_all_tiles_free_is_given_back` and a 60s smoke with XCL_SPARSE_SYSMEM=1 and unset. Confirm sys_pool_bytes falls after tiles free, and that a retired heap waits for the sparse fence.",
-      "red_flags": [
-        "Adds `unsafe impl Send` for SysPools and global Mutex statics (SYS_POOLS, HOT) touched from several paths; lock ordering with take_tile is n",
-        "Retirement uses a 2-second wall-clock check plus the fence value, so timing-dependent behavior may be hard to test deterministically",
-        "Diff is truncated (pool_heap and submit-path changes unseen), and pool_bytes accounting now excludes SYS tiles, which may affect other calle"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 3611,
       "title": "D3D12.X: an idle allocator's pool state goes before its last Release",
       "url": "https://github.com/xcl-dev/xcl/pull/3611",
@@ -5249,39 +5251,6 @@
         "Folds main's bvh_grow_lo/bvh_grow_hi ULP expansion and valid-before-grow change into a refactor, mixing behavior changes with a no-functiona",
         "The DXIL test returns early without failing when dxc is unavailable, so it can pass vacuously.",
         "Test doc comment says -O0 and default only, but the loop also covers -O1; the test also checks only for absence of allocas, not hit-result e"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2228,
-      "title": "Direct DXIL: translate ds_permute_b32 as the HLSL path does",
-      "url": "https://github.com/xcl-dev/xcl/pull/2228",
-      "author": "NWProgramming00",
-      "base": "main",
-      "head_sha": "f3f292295195d96f3e245733562145cf4a7b2475",
-      "updated_at": "2026-12-02T19:38:57Z",
-      "goal": false,
-      "gpu_targets": [
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 2,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "BBareth",
-        "fromthemoonx"
-      ],
-      "disagrees": false,
-      "testing_hint": "Confirm the direct DXIL and HLSL ds_permute_b32 paths return identical results in wave32, native wave64 and split wave64, and that a wave64 VS/PS with split is refused while the unsplit form translates.",
-      "red_flags": [
-        "Each receiver unrolls 32 read_lane_half pairs, which may bloat generated DXIL for permute-heavy shaders.",
-        "Refusal test depends on the split flag being cleared for VS/PS in Lw::new; a regression there would silently stop the refusal."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
