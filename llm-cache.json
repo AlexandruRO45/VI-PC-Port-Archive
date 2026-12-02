@@ -1232,17 +1232,6 @@
       "test_tier": 3,
       "testing_hint": "Confirm that CreateSampler writes non-zero S# words 0..2 and w[3][31:30] matching the D3D12 desc, and that explicit-LOD gather4 sampling honors address mode, MinLOD/MaxLOD, and border colour. Run the new round-trip and W"
     },
-    "3272:2059a86280caf7155fa872584b6d2ee23d633be8": {
-      "gpu_targets": [],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "New CI step invokes bare `python` under pwsh without an explicit setup-python step; the runner may lack the interpreter or have a different ",
-        "Rollup test only asserts the query string contains contexts(first: 100); it does not verify behavior with more than 15 runs.",
-        "Commit summary is truncated mid-sentence ('the 100-'), so the described test coverage is incomplete."
-      ],
-      "test_tier": 0,
-      "testing_hint": "Run the triage unit tests and confirm the feed search string has no status:success. Confirm a stderr WARNING appears when the page cap stops the scan, and none when it completes."
-    },
     "3281:b02b2c34f7ebec048158edb0b4872404efbfcd05": {
       "gpu_targets": [
         "nvidia",
@@ -1844,6 +1833,20 @@
       ],
       "test_tier": 2,
       "testing_hint": "Verify that a non-null ray-tracing SRV outside unified memory traverses as a miss through the empty BVH root, and that explicit null SRVs still take the null path. Run the new GPU regression on a wave64-capable AMD GPU."
+    },
+    "3691:1f2fc846902c927a8f995bc88723e980c0e9c3a4": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "GPU-owned placed entries are no longer unmapped on supersede, so tiles may stay allocated longer; check for VRAM growth over long sessions.",
+        "The new test builds Entry with many positional fields, so it is brittle to struct changes.",
+        "The doc comment says CPU-backed, but the condition also skips placed entries that are not CPU-backed for other reasons; confirm that is inte"
+      ],
+      "test_tier": 2,
+      "testing_hint": "Run the new title_textures test and the existing Table insert/alias tests. Smoke-test a title that places a sampled texture of another format over a render-target or UAV texture, and confirm the GPU-written contents pers"
     },
     "3692:deb903fd3f3d87286a4d7e00fc523e70b40d4dd7": {
       "gpu_targets": [

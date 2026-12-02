@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T15:09:37Z",
+  "generated_at": "2026-12-02T15:11:18Z",
   "counts": {
     "total_open_scanned": 956,
     "gate_passing_candidates": 516,
     "needing_tests": 157,
     "ready_to_merge": 83,
     "llm_cached": 157,
-    "llm_calls_this_run": 2
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -2605,6 +2605,37 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3691,
+      "title": "D3D12.X: a texture placed over a GPU-owned one leaves it its tiles",
+      "url": "https://github.com/xcl-dev/xcl/pull/3691",
+      "author": "vasanex",
+      "base": "main",
+      "head_sha": "1f2fc846902c927a8f995bc88723e980c0e9c3a4",
+      "updated_at": "2026-12-02T14:56:48Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the new title_textures test and the existing Table insert/alias tests. Smoke-test a title that places a sampled texture of another format over a render-target or UAV texture, and confirm the GPU-written contents pers",
+      "red_flags": [
+        "GPU-owned placed entries are no longer unmapped on supersede, so tiles may stay allocated longer; check for VRAM growth over long sessions.",
+        "The new test builds Entry with many positional fields, so it is brittle to struct changes.",
+        "The doc comment says CPU-backed, but the condition also skips placed entries that are not CPU-backed for other reasons; confirm that is inte"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3688,
       "title": "D3D12.X: use a valid empty BVH for unaddressable SRVs",
       "url": "https://github.com/xcl-dev/xcl/pull/3688",
@@ -3401,35 +3432,6 @@
         "current_view takes the placement REGISTRY lock, so callers must not hold vram pages; deadlock risk if that ordering breaks",
         "owned_parts and 3D or packed-mip tile splitting is complex; the diff is truncated so the full logic is not reviewable",
         "Off-by-default path still routes through new push/push_part wrapper in plan_item; confirm identical behavior when own_tiles is None"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3272,
-      "title": "Scripts: regression tests for build-feed search without status:success",
-      "url": "https://github.com/xcl-dev/xcl/pull/3272",
-      "author": "rafaelfalcao11",
-      "base": "main",
-      "head_sha": "2059a86280caf7155fa872584b6d2ee23d633be8",
-      "updated_at": "2026-12-02T14:20:05Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 0,
-      "areas": [
-        "area:docs-ci",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the triage unit tests and confirm the feed search string has no status:success. Confirm a stderr WARNING appears when the page cap stops the scan, and none when it completes.",
-      "red_flags": [
-        "New CI step invokes bare `python` under pwsh without an explicit setup-python step; the runner may lack the interpreter or have a different ",
-        "Rollup test only asserts the query string contains contexts(first: 100); it does not verify behavior with more than 15 runs.",
-        "Commit summary is truncated mid-sentence ('the 100-'), so the described test coverage is incomplete."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
