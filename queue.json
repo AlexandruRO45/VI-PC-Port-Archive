@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T12:16:41Z",
+  "generated_at": "2026-12-02T12:29:00Z",
   "counts": {
     "total_open_scanned": 967,
     "gate_passing_candidates": 536,
     "needing_tests": 165,
     "ready_to_merge": 88,
     "llm_cached": 165,
-    "llm_calls_this_run": 2
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -1073,6 +1073,39 @@
         "Lod_min references {tw1}, which is not defined in the shown block; it appears to be an unbound variable that will fail to compile or read th",
         "The S# word indices (w[1], w[2]) and the T# MIN_LOD bit ranges are hardcoded and rely on the layout described in comments; a mismatch would ",
         "The test diff is cut off mid-function (the helper ends at a doc comment), so the new test coverage cannot be fully verified from the provide"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3685,
+      "title": "D3D12.X: keep an argument-ordering buffer per device",
+      "url": "https://github.com/xcl-dev/xcl/pull/3685",
+      "author": "KDenKC",
+      "base": "main",
+      "head_sha": "01de8f39e9b36fbd82be093d66820f33ab032185",
+      "updated_at": "2026-12-02T12:27:00Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "thehollowedone"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run argument_order_buffers_are_kept_per_device on a machine with a GPU and WARP. Confirm each device gets its own ExecuteIndirect ordering buffer and the first device's buffer is unchanged after the second device asks.",
+      "red_flags": [
+        "Map entries are never removed, so each cached device stays alive for the process lifetime; confirm this is acceptable.",
+        "The test's early returns via skip_test can hide a missing WARP or GPU path, so a passing run may not exercise the check.",
+        "The test's CreateCommandList and CreateCommandAllocator calls use unwrap, so driver failures panic instead of reporting a clear error."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -2858,37 +2891,6 @@
         "runner.rs adds a sampler descriptor heap to the GPU test dispatch path; the summary does not explain why it is needed.",
         "set_test_arena installs a process-global UMA via OnceLock, so the test depends on subprocess isolation and env removal.",
         "The test swaps the device vtable through adopt/vt, which is fragile and may interact badly with the Debug Layer."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3685,
-      "title": "D3D12.X: keep an argument-ordering buffer per device",
-      "url": "https://github.com/xcl-dev/xcl/pull/3685",
-      "author": "KDenKC",
-      "base": "main",
-      "head_sha": "01de8f39e9b36fbd82be093d66820f33ab032185",
-      "updated_at": "2026-12-02T12:13:13Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run argument_order_buffers_are_kept_per_device on a machine with a GPU and WARP. Confirm each device gets its own ExecuteIndirect ordering buffer and the first device's buffer is unchanged after the second device asks.",
-      "red_flags": [
-        "Map entries are never removed, so each cached device stays alive for the process lifetime; confirm this is acceptable.",
-        "The test's early returns via skip_test can hide a missing WARP or GPU path, so a passing run may not exercise the check.",
-        "The test's CreateCommandList and CreateCommandAllocator calls use unwrap, so driver failures panic instead of reporting a clear error."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
