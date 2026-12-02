@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T10:26:56Z",
+  "generated_at": "2026-12-02T10:29:01Z",
   "counts": {
     "total_open_scanned": 966,
     "gate_passing_candidates": 533,
     "needing_tests": 183,
-    "ready_to_merge": 79,
-    "llm_cached": 183,
+    "ready_to_merge": 80,
+    "llm_cached": 182,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -1119,7 +1119,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "4f39cd191811eace5ebd31f3adb8f613b7a9cd9d",
-      "updated_at": "2026-12-02T08:59:53Z",
+      "updated_at": "2026-12-02T10:25:59Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -2955,37 +2955,13 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 1555,
-      "title": "Console CPU instructions: enforce mandatory prefix precedence for CLWB and RDPID",
-      "url": "https://github.com/xcl-dev/xcl/pull/1555",
-      "author": "b3IKK",
-      "base": "main",
-      "head_sha": "f27e63dee989771062f075a7ce85fe9e0e9239b7",
-      "updated_at": "2026-12-02T10:24:21Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "BBareth"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the xcl unit tests, especially decodes_the_console_only_instructions, and confirm CLWB and RDPID still decode for valid encodings while the conflicting-prefix #UD cases return None.",
-      "red_flags": [],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 1397,
       "title": "PE loader: saturate TlsDir::total_len and bound rva_to_offset in Layout::File",
       "url": "https://github.com/xcl-dev/xcl/pull/1397",
       "author": "b3IKK",
       "base": "main",
       "head_sha": "1e920a01147c135577d1e6dae3b185f5d72de5c6",
-      "updated_at": "2026-12-01T05:37:18Z",
+      "updated_at": "2026-12-02T10:27:35Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -4984,6 +4960,36 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 2488,
+      "title": "Tests: verify 64-bit typed IMAGE_ATOMIC_* direct DXIL ops on the GPU",
+      "url": "https://github.com/xcl-dev/xcl/pull/2488",
+      "author": "microwave805",
+      "base": "main",
+      "head_sha": "ffede12270d9d5ce31bac0bda8fac26246bbb95e",
+      "updated_at": "2026-12-01T08:10:32Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "On a GPU with 64-bit typed and heap atomic support, run the three gpu_image_atomic64 tests in wave32 and wave64 (split) modes. Confirm the 64-bit results and inactive-lane preservation match expectations, and that the te",
+      "red_flags": [
+        "Diff is truncated, so the full assertions (old-value histories, GLC=0 non-clobbering, EXEC=0 preservation) could not be verified in review.",
+        "Skip gating depends on both OPTIONS9 and OPTIONS11 atomic flags; confirm the skip path is exercised on adapters lacking one of them."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 2443,
       "title": "Tests: the GPU-wait watchdog releases a bridged Wait64 whose producer was never submitted",
       "url": "https://github.com/xcl-dev/xcl/pull/2443",
@@ -6065,6 +6071,16 @@
       "checked_by": [
         "Parakeet-Wheat",
         "brainhay5"
+      ]
+    },
+    {
+      "number": 1555,
+      "title": "Console CPU instructions: enforce mandatory prefix precedence for CLWB and RDPID",
+      "url": "https://github.com/xcl-dev/xcl/pull/1555",
+      "head_sha": "f27e63dee989771062f075a7ce85fe9e0e9239b7",
+      "checked_by": [
+        "BBareth",
+        "Decodere"
       ]
     },
     {
