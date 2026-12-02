@@ -1,6 +1,6 @@
 {
  "closed": {},
- "closed_etag": "\"489fd2abb3b82f502e9e8a401df6c23e93e5a0897dbd41042b869e1d147c617a\"",
+ "closed_etag": "\"1768b404efd43a911611a89c2cc2a762a24def30e568caf4d5f0540aaa9c4ef0\"",
  "posts": {
   "1013/amd-prs": {
    "hash": "5993246db95410f2",
@@ -1519,6 +1519,12 @@
    "id": "1577774977892229153",
    "missing_runs": 0,
    "posted_at": "2026-12-02T19:54:28Z"
+  },
+  "3718/amd-prs": {
+   "hash": "85fd2d877ef5aa48",
+   "id": "1577777179926863923",
+   "missing_runs": 0,
+   "posted_at": "2026-12-02T20:03:13Z"
   },
   "700/any-prs": {
    "hash": "c969070032289403",
