@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T23:33:15Z",
+  "generated_at": "2026-12-02T23:35:37Z",
   "counts": {
     "total_open_scanned": 889,
-    "gate_passing_candidates": 456,
-    "needing_tests": 184,
+    "gate_passing_candidates": 454,
+    "needing_tests": 182,
     "ready_to_merge": 14,
-    "llm_cached": 184,
+    "llm_cached": 182,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -3181,7 +3181,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "5f7f461fbd2eb0428dff962c0417a37c47ca3b1e",
-      "updated_at": "2026-12-02T22:46:08Z",
+      "updated_at": "2026-12-02T23:34:19Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -4459,70 +4459,6 @@
         "Clean-readback skipping depends on complete untracked-submit invalidation; the truncated diff does not show sparse.rs or real.rs coverage fo",
         "Copy/clear/ResolveQueryData tracking is described in the summary but the visible diff hunks do not show those hooks.",
         "Untracked-write hook is added to every draw, dispatch, and indirect path, which adds hot-path overhead and needs a perf check."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3128,
-      "title": "D3D12.X: ExecuteIndirect checks of a run of draws share one pass",
-      "url": "https://github.com/xcl-dev/xcl/pull/3128",
-      "author": "Raul-Paiva",
-      "base": "main",
-      "head_sha": "ee2abf2e43745434a3996cfe70e1ab188bf8e696",
-      "updated_at": "2026-12-01T21:06:24Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "With XCL_INDIRECT_GUARD_BATCH=1, confirm ExecuteIndirect draws produce the same output as with the switch off, including re-submitted lists and batch ends at dispatches, DispatchMesh, and Close/Reset.",
-      "red_flags": [
-        "Diff and summary are truncated mid-sentence (batch-end description and indirect_guard.rs header), so the full behavior cannot be verified fr",
-        "CPU-written job blocks are read by a GPU pass; ordering and lifetime across list resubmission rely on retire_batches/allocator_reset, which ",
-        "Performance figures are cited from another runtime and are not measured here; no local benchmark is included."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3120,
-      "title": "Shaders: a Series S cache starts from the manifests both profiles shared",
-      "url": "https://github.com/xcl-dev/xcl/pull/3120",
-      "author": "Raul-Paiva",
-      "base": "main",
-      "head_sha": "3432ff93b4b1b2b767c7ef80e0687dd4e8fcb42d",
-      "updated_at": "2026-12-01T20:54:05Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:docs-ci",
-        "area:shaders"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "With a Series S profile, confirm a missing or empty -lockhart manifest is copied once from a pre-split shared file, not from a newer one. Confirm Series X behavior is unchanged.",
-      "red_flags": [
-        "README says the copy happens once, but an empty Series S file is re-copied on every launch, and the test asserts this.",
-        "Copy failures are silently ignored, and the copy runs from read paths such as earlier_used_shaders.",
-        "The split decision depends on file mtime, which copies, restores, or archive extraction can change; the hardcoded epoch is also a fragile co"
       ],
       "triaged_by": "claude-haiku-5-5"
     },

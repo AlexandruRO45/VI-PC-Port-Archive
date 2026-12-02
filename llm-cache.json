@@ -1142,34 +1142,6 @@
       "test_tier": 2,
       "testing_hint": "Trigger a device removal with XCL_DRED unset, =1, and =pagefault, and check the DRED state and page-fault log lines, especially VA 0 with no allocations and the breadcrumbs message. Run the new agility and dred_tests uni"
     },
-    "3120:3432ff93b4b1b2b767c7ef80e0687dd4e8fcb42d": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "README says the copy happens once, but an empty Series S file is re-copied on every launch, and the test asserts this.",
-        "Copy failures are silently ignored, and the copy runs from read paths such as earlier_used_shaders.",
-        "The split decision depends on file mtime, which copies, restores, or archive extraction can change; the hardcoded epoch is also a fragile co"
-      ],
-      "test_tier": 2,
-      "testing_hint": "With a Series S profile, confirm a missing or empty -lockhart manifest is copied once from a pre-split shared file, not from a newer one. Confirm Series X behavior is unchanged."
-    },
-    "3128:ee2abf2e43745434a3996cfe70e1ab188bf8e696": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Diff and summary are truncated mid-sentence (batch-end description and indirect_guard.rs header), so the full behavior cannot be verified fr",
-        "CPU-written job blocks are read by a GPU pass; ordering and lifetime across list resubmission rely on retire_batches/allocator_reset, which ",
-        "Performance figures are cited from another runtime and are not measured here; no local benchmark is included."
-      ],
-      "test_tier": 3,
-      "testing_hint": "With XCL_INDIRECT_GUARD_BATCH=1, confirm ExecuteIndirect draws produce the same output as with the switch off, including re-submitted lists and batch ends at dispatches, DispatchMesh, and Close/Reset."
-    },
     "3217:e6fdb91916e0753ef20cadeb1951011fa0917015": {
       "gpu_targets": [
         "nvidia",
