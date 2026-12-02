@@ -150,9 +150,7 @@ impl Deferred {
         let written: Vec<Arc<Texture>> = if super::lazy::mode() == super::lazy::Mode::On {
             written
                 .into_iter()
-                .filter(|texture| {
-                    !(super::lazy::reason(texture).is_none() && super::lazy::defer(texture, device, spares))
-                })
+                .filter(|texture| !(super::lazy::reason(texture).is_none() && super::lazy::defer(texture, device)))
                 .collect()
         } else {
             written
@@ -161,7 +159,7 @@ impl Deferred {
             return Ok(());
         }
         let readback = Readback::record(device, D3D12_COMMAND_LIST_TYPE_COPY, &written, spares)?;
-        let result = copier.run(&readback.list).and_then(|()| readback.complete());
+        let result = copier.run("deferred texture readback", &readback.list).and_then(|()| readback.complete());
         readback.recycle();
         result
     }
@@ -192,6 +190,7 @@ fn stamp_reads(
 
 /// The worker's own copy queue, for textures a bitmap named after the batch.
 pub(super) struct Copier {
+    trace: crate::diagnostics::copy_trace::QueueTrace,
     queue: ID3D12CommandQueue,
     fence: ID3D12Fence,
     value: u64,
@@ -204,16 +203,16 @@ impl Copier {
         let queue = unsafe { device.CreateCommandQueue(&desc)? };
         // SAFETY: `device` is live, and the call takes values only.
         let fence = unsafe { device.CreateFence(0, D3D12_FENCE_FLAG_NONE)? };
-        Ok(Self { queue, fence, value: 0 })
+        Ok(Self { queue, fence, value: 0, trace: Default::default() })
     }
 
     /// Run `list` and wait for it.
-    pub(super) fn run(&mut self, list: &ID3D12CommandList) -> Result<()> {
+    pub(super) fn run(&mut self, kind: &'static str, list: &ID3D12CommandList) -> Result<()> {
         self.value = self.value.checked_add(1).ok_or(E_OUTOFMEMORY)?;
         // SAFETY: the queue and fence are this copier's own and live; the list was recorded and closed for a
         // copy queue.
         unsafe {
-            self.queue.ExecuteCommandLists(&[Some(list.clone())]);
+            self.trace.list(&self.queue, kind, list, self.value);
             self.queue.Signal(&self.fence, self.value)?;
             // A null event blocks until the fence reaches the value.
             self.fence.SetEventOnCompletion(self.value, HANDLE::default())?;

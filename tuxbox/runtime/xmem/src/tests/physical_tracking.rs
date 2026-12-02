@@ -120,6 +120,21 @@ impl Drop for Watch {
 }
 
 #[test]
+fn exported_watch_cell_survives_handle_table_growth() {
+    let mut pool = Pool::default();
+    let (id, cell) = pool.watch(PAGE, 1).unwrap();
+    for i in 2..65 {
+        pool.watch(i * PAGE, 1).unwrap();
+    }
+    // SAFETY: the watch remains live until unwatch returns.
+    let cell = unsafe { &*cell };
+    assert_eq!(cell.load(Ordering::Acquire), WRITTEN | UNTRACKED);
+    assert_eq!(pool.rearm(id), Some(REASON_UNMAPPED));
+    assert_eq!(cell.load(Ordering::Acquire), UNTRACKED | UNMONITORED);
+    pool.unwatch(id);
+}
+
+#[test]
 #[cfg_attr(miri, ignore = "calls GlobalMemoryStatusEx, which Miri cannot emulate")]
 fn unwritten_ranges_stay_clean_and_a_write_to_any_page_marks_its_ranges() {
     let _serial = crate::physical_pages::backing_mode(false);
@@ -874,8 +889,20 @@ fn scan_cost() {
 #[cfg_attr(miri, ignore = "calls VirtualAlloc2, which Miri cannot emulate")]
 fn chunked_private_span_shares_allocation_and_scans_across_uncommitted_gap() {
     let _serial = crate::physical_pages::backing_mode(false);
-    let aperture = super::super::shared_pages::reserve(ptr::null(), 16 * PAGE);
-    assert!(!aperture.is_null());
+    // Spans are cut at 64-page address boundaries, so the three pages share one span only when
+    // the aperture lies inside one such chunk. The OS picks the address: set aside any that straddle.
+    let mut straddling = Vec::new();
+    let aperture = loop {
+        let candidate = super::super::shared_pages::reserve(ptr::null(), 16 * PAGE);
+        assert!(!candidate.is_null());
+        if candidate.addr() % (64 * PAGE) + 16 * PAGE <= 64 * PAGE {
+            break candidate;
+        }
+        straddling.push(candidate);
+    };
+    for candidate in straddling {
+        assert_ne!(unsafe { VirtualFree(candidate, 0, MEM_RELEASE) }, 0);
+    }
     let mut tokens = [0u64; 3];
     let mut count = 3usize;
     assert_eq!(unsafe { allocate(FLAGS, &mut count, tokens.as_mut_ptr()) }, 1);

@@ -1,5 +1,5 @@
 //! Buffer VA ranges that shaders can reach while a translated image is in use.
-use super::{heap::ImportedHeap, placement::DescriptorMap, views::DescriptorBacking};
+use super::{heap::ImportedBuffer, placement::DescriptorMap, views::DescriptorBacking};
 use crate::commands::page_mapping::BufferMapping;
 use std::collections::BTreeSet;
 use std::ops::Range;
@@ -95,7 +95,7 @@ impl ShaderBuffers {
 }
 
 pub(in crate::device) enum Backing {
-    Fixed(Weak<ImportedHeap>),
+    Fixed(Weak<ImportedBuffer>),
     Sparse(Weak<BufferMapping>),
     // CPU upload mirrors read the original VA at batch submission.
     Mirror(Weak<dyn Send + Sync>),
@@ -164,7 +164,7 @@ impl Imports {
             let mut inspect = |offsets: Range<u64>, write| match &entry.backing {
                 Backing::Fixed(weak) => {
                     let Some(import) = weak.upgrade() else { return Ok(()) };
-                    if !import.is_live() {
+                    if !import.heap.is_live() {
                         return Err(E_NOTIMPL.into());
                     }
                     original(entry.guest + offsets.start..entry.guest + offsets.end, write)

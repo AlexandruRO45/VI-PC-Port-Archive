@@ -927,17 +927,36 @@ pub(super) type Splits = Vec<(usize, Arc<Segment>)>;
 /// # Safety
 ///
 /// Each entry must be a live, closed native command list of this queue's type.
-pub(super) unsafe fn run(queue: &Queue, lists: &[*mut c_void]) {
+pub(super) unsafe fn run(queue: &Queue, kind: &'static str, lists: &[*mut c_void]) {
     if !lists.is_empty() {
         // SAFETY: `lists` holds live, closed native lists of this queue's type (`# Safety`), and the
         // queue is live.
-        unsafe {
-            (queue.native.vtable().ExecuteCommandLists)(
-                queue.native.as_raw(),
-                u32::try_from(lists.len()).expect("a batch of command lists"),
-                lists.as_ptr(),
-            )
-        };
+        queue.state.placement.trace.around(
+            &queue.native,
+            kind,
+            lists[0].addr(),
+            lists.len() as u64,
+            || {
+                if !crate::diagnostics::gpu_trace::enabled() {
+                    return Vec::new();
+                }
+                lists
+                    .iter()
+                    .map(|raw| {
+                        // SAFETY: the caller retains each live, non-null native list during submission.
+                        let list = unsafe { ID3D12CommandList::from_raw_borrowed(raw) }.expect("live submitted list");
+                        crate::diagnostics::gpu_trace::submitted(list)
+                    })
+                    .collect()
+            },
+            || unsafe {
+                (queue.native.vtable().ExecuteCommandLists)(
+                    queue.native.as_raw(),
+                    u32::try_from(lists.len()).expect("a batch of command lists"),
+                    lists.as_ptr(),
+                )
+            },
+        );
     }
 }
 
@@ -952,7 +971,7 @@ pub(super) unsafe fn submit(
     around: crate::device::placement::AroundWait<'_>,
 ) -> Result<()> {
     // SAFETY: host and segment lists are live and closed on this queue's device.
-    let run = |lists: &[*mut c_void]| unsafe { run(queue, lists) };
+    let run = |lists: &[*mut c_void]| unsafe { run(queue, "guest lists", lists) };
     if splits.is_empty() {
         run(host);
         return Ok(());

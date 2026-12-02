@@ -105,6 +105,7 @@ pub(crate) struct Buffers {
     resets: OnceLock<Arc<Changes>>,
     needs_refresh: std::sync::atomic::AtomicBool,
     tracks_textures: std::sync::atomic::AtomicBool,
+    has_updates: std::sync::atomic::AtomicBool,
 }
 
 impl State {
@@ -125,14 +126,15 @@ impl State {
         for mapping in self.textures.values_mut() {
             let start = mapping.pages().start.max(pages.start);
             let end = mapping.range.end.min(pages.end);
-            if start < end
-                && self
-                    .published
-                    .get(&mapping.reservation)
-                    .is_some_and(|record| record.pages.range(start..end).next().is_some())
-            {
-                mapping.reset = true;
+            if start >= end {
+                continue;
             }
+            let affected = |record: &Overrides| record.pages.range(start..end).next().is_some();
+            mapping.reset |= if mapping.reservation == 0 {
+                self.published.values().any(affected)
+            } else {
+                self.published.get(&mapping.reservation).is_some_and(affected)
+            };
         }
         for table in [&mut self.reservations, &mut self.published] {
             for record in table.values_mut() {
@@ -142,11 +144,21 @@ impl State {
         self.refresh.push(range);
     }
 
-    fn snapshot(&self, reservation: u64, span: Range<u64>) -> Arc<TexturePages> {
+    fn snapshot(&self, reservation: u64, span: Range<u64>) -> TexturePages {
         let pages = (span.start & !(PAGE - 1))..span.end;
+        if reservation == 0 {
+            // Each live reservation contributes only its explicit overrides. Gaps use the
+            // original guest bytes, including a partial page at either end of the image.
+            let overrides = self.published.iter().filter_map(|(&id, record)| {
+                let mut entries = record.pages.range(pages.clone()).peekable();
+                entries.peek()?;
+                (device::gpu_reservation(record.sample_address, 1) == id).then_some(entries)
+            });
+            return TexturePages::new(span, overrides.flatten().map(|(&va, tile)| (va, tile.clone())));
+        }
         let overrides =
             self.published.get(&reservation).into_iter().flat_map(|record| record.pages.range(pages.clone()));
-        Arc::new(TexturePages::new(span, overrides.map(|(&va, page)| (va, page.clone()))))
+        TexturePages::new(span, overrides.map(|(&va, page)| (va, page.clone())))
     }
 
     fn check_pending_placement(&self, reservation: u64, pages: Range<u64>, has_buffer: bool) -> Result<()> {
@@ -613,6 +625,11 @@ impl Buffers {
         self.tracks_textures.load(Ordering::Acquire)
     }
 
+    /// A texture created after a mapping can need proof that preceding queue work retired.
+    pub(in crate::commands) fn needs_signal_checkpoint(&self) -> bool {
+        self.tracks_textures() || self.has_updates.load(Ordering::Acquire)
+    }
+
     pub(crate) fn register_texture(
         &self,
         device: &Device,
@@ -663,7 +680,7 @@ impl Buffers {
         } else {
             None
         };
-        state.check_pending_placement(reservation, pages.clone(), mapping.is_some()).inspect_err(|_| {
+        state.check_pending_placement(reservation, pages, mapping.is_some()).inspect_err(|_| {
             texture_rejection(texture, &span, None, "mapping awaiting queue publication");
         })?;
         if reservation != 0 {
@@ -671,13 +688,12 @@ impl Buffers {
                 texture.install_pages(state.snapshot(reservation, span.clone()));
             }
             self.tracks_textures.store(true, Ordering::Release);
-        } else if state.published.iter().any(|(&id, entry)| {
-            entry.pages.range(pages.clone()).next().is_some() && device::gpu_reservation(entry.sample_address, 1) == id
-        }) {
-            // A texture can span an aperture boundary. No single reservation
-            // then owns the image's complete GPU snapshot.
-            texture_rejection(texture, &span, None, "texture crosses a mapped reservation boundary");
-            return Err(E_NOTIMPL.into());
+        } else if !state.published.is_empty() {
+            let pages = state.snapshot(0, span.clone());
+            if !pages.is_empty() {
+                texture.install_pages(pages);
+                self.tracks_textures.store(true, Ordering::Release);
+            }
         }
         texture.queue_mapping.get_or_init(|| TextureBacking { reservation, buffer: mapping });
         state
@@ -752,14 +768,11 @@ impl Buffers {
         if changes.is_empty() {
             return Ok(());
         }
+        self.has_updates.store(true, Ordering::Release);
         let mut host_textures = Vec::new();
         for mapping in state.textures.values() {
             let Some(texture) = mapping.texture.upgrade() else { continue };
             let Some(overlap) = mapping.overlap(&changes) else { continue };
-            if mapping.reservation == 0 {
-                texture_rejection(&texture, &overlap, Some(queue), "texture crosses a mapped reservation boundary");
-                return Err(E_NOTIMPL.into());
-            }
             // The companion is a live BufferMapping. The native queue changes
             // its tiles between old and new readers, including behind a wait.
             if texture.queue_backing().is_some() {
@@ -785,6 +798,7 @@ impl Buffers {
             }
         }
         if !host_textures.is_empty() {
+            self.tracks_textures.store(true, Ordering::Release);
             return state.publish_textures(device, queue, host_textures, &mut changes, flags);
         }
         let worker = Retirement::for_queue(queue)?;

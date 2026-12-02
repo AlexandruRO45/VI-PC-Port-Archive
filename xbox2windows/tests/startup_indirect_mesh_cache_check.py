@@ -124,7 +124,7 @@ def run(dxc, fixture, backend, work, depth_only, lease_xmem=None, mode=None, dep
     capture = subprocess.run(cmd, env=environment)
     if capture.returncode:
         return capture.returncode
-    marker, = work.glob('req_*.m86')
+    marker = require_request_part(work, capture.returncode)
     key = int(marker.stem.removeprefix('req_'), 16)
     source_ms, source_ps, root, stream = mesh86_cache.load_request(work, key)
     assert source_ms == source_envelope(13) and source_ps == (source_envelope(0) if has_pixel else b'')
@@ -188,6 +188,18 @@ def run(dxc, fixture, backend, work, depth_only, lease_xmem=None, mode=None, dep
     return 0
 
 
+def require_request_part(work, result):
+    """Report incomplete request publication after a synchronous or asynchronous fixture run. A missing part was
+    seen once in CI (#3822) with the shim still reporting the request 'pending'. Report what the
+    directory holds instead of an unpack error that says nothing about it."""
+    markers = list(work.glob('req_*.m86'))
+    if len(markers) != 1:
+        entries = sorted(f'{path.name} ({path.stat().st_size} bytes)' for path in work.iterdir())
+        raise AssertionError(
+            f'expected one req_*.m86 in {work} after the fixture returned {result}, found {len(markers)}; '
+            f'directory holds {entries}')
+    return markers[0]
+
 def run_heap(dxc, fixture, backend, work, wide=False):
     """A root that indexes the resource heap draws only with a published heap-buffer window. wide adds the title's
     root shape: an SRV table and a root SRV the stages never reference, and sampler-heap indexing."""
@@ -202,7 +214,7 @@ def run_heap(dxc, fixture, backend, work, wide=False):
     cmd = [fixture, backend, 'mesh']
     if result := subprocess.run(cmd, env=environment).returncode:
         return result
-    marker, = work.glob('req_*.m86')
+    marker = require_request_part(work, result)
     key = int(marker.stem.removeprefix('req_'), 16)
     ms, ps = (work / f'desktop.{suffix}.cso' for suffix in ('ms', 'ps'))
     subprocess.run([dxc, '-T', 'ms_6_5', '-E', 'mesh', '-Fo', ms, HERE / 'startup_indirect_mesh.hlsl'], check=True)
@@ -285,7 +297,7 @@ def run_texture_map(dxc, fixture, backend, work):
     cmd = [fixture, backend, 'mesh']
     if result := subprocess.run(cmd, env=environment).returncode:
         return result
-    marker, = work.glob('req_*.m86')
+    marker = require_request_part(work, result)
     key = int(marker.stem.removeprefix('req_'), 16)
     ms, ps, bad = (work / name for name in ('desktop.ms.cso', 'desktop.ps.cso', 'metadata.ms.cso'))
     source = HERE / 'startup_indirect_mesh_cache_texture1d.hlsl'

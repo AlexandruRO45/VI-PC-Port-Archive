@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use windows::Win32::Foundation::{E_FAIL, E_NOTIMPL, ERROR_INVALID_ADDRESS};
+use windows::Win32::Foundation::{E_FAIL, ERROR_INVALID_ADDRESS};
 use windows::Win32::Graphics::Direct3D12::{
     D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
 };
@@ -35,14 +35,14 @@ impl Texture {
 
     /// Called under the placement submission lock, before first use or after
     /// all uses of the old mapping, including publication, have completed.
-    pub(crate) fn install_pages(&self, pages: Arc<TexturePages>) {
+    pub(crate) fn install_pages(&self, pages: TexturePages) {
         let mut active = lock(self.gpu_pages.get_or_init(|| Mutex::new(None)));
         // After the last override is cleared, original unbacked pages must
         // upload zeros; the ordinary first-use path leaves unreadable mips alone.
         if active.is_none() && pages.is_empty() {
             return;
         }
-        *active = Some(pages);
+        *active = Some(Arc::new(pages));
         drop(active);
         let mut contents = lock(&self.contents);
         contents.previous.fill(None);
@@ -258,12 +258,19 @@ pub(super) fn conflicts_in_batch(
             original_spans(range.start, range.end, &mut holds, &mut span)?;
         }
         let read_modify_write = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+        // The console drops stores to an unmapped page and reads it as zeros,
+        // as the null tiles of the page buffer do; the native image alone can
+        // keep such a store until its next refresh. Refusing the batch instead
+        // dropped every later one on the queue, mid-load.
         if has_null && write && (read || (texture.flags() & read_modify_write).0 != 0) {
-            crate::diagnostics::recording_error(format_args!(
-                "rejecting read/write access to translated texture at {:#x} with a possible null GPU page",
-                texture.address
-            ));
-            return Err(E_NOTIMPL.into());
+            static NULL_PAGE: std::sync::Once = std::sync::Once::new();
+            crate::diagnostics::log_once(&NULL_PAGE, || {
+                format!(
+                    "read/write access to translated texture at {:#x} with a possible null GPU page; \
+                     stores there stay in its image until the next refresh",
+                    texture.address
+                )
+            });
         }
     }
     let image_spans = spans.len();

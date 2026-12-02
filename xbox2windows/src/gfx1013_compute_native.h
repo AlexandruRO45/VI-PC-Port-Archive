@@ -48,7 +48,9 @@ enum class ComputeViewKind {
     // A raw buffer bound as a root UAV. The guest address is the root pointer plus a VGPR offset.
     root_buffer_uav,
     // Runtime-provided bindings of GPU-selected heap textures (view tokens). heap_token_srv: raw view over the title view-heap
-    // memory (32-byte tokens); heap_token_dims_srv: one uint per view id (0 none, else 1 + image dimension); the miss UAV
+    // memory (32-byte tokens); heap_token_dims_srv: one uint per view id (0 none, 0x20 a raw buffer view, else 1 +
+    // image
+    // dimension; the runtime that fills the table names the raw buffer views); the miss UAV
     // is one raw dword counting the waves that read the null slot.
     heap_token_srv,
     heap_token_dims_srv,
@@ -189,9 +191,9 @@ struct NativeComputeShader {
     // After the stride words: {SRV register, field} of the sampled 2D texture whose descriptor dimension field is
     // read. Field 0 is width - 1, field 1 the most detailed mip of the view.
     std::vector<std::pair<unsigned, unsigned>> image_fields;
-    // Five more b0 words after the stride and image field words: base1d, base2d, base2da, count, null (heap token
-    // textures).
-    bool heap_token_words = false;
+    // More b0 words after the stride and image field words, 0, 5 or 7: base1d, base2d, base2da, count, null (heap
+    // token textures), then baseraw, nullraw when a GPU-selected raw buffer is read through its view token.
+    unsigned heap_token_word_count = 0;
     std::string hlsl, dxil_ir;
     std::vector<ComputeViewBinding> bindings;
     std::vector<ComputeSampler> samplers;

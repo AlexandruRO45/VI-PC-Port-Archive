@@ -23,26 +23,33 @@ enum SlotRole {
     SecondaryAlias,
 }
 
-fn protect_runs(pages: &mut [usize], protect: u32) -> Result<(), u32> {
-    if pages.is_empty() {
-        return Ok(());
-    }
-    pages.sort_unstable();
-    let mut run_lo = pages[0];
-    let mut run_len = PAGE;
-    for &va in &pages[1..] {
-        if va == run_lo + run_len {
-            run_len += PAGE;
-        } else {
-            shared_pages::protect_private_range(run_lo, run_len, protect)?;
-            run_lo = va;
-            run_len = PAGE;
-        }
-    }
-    shared_pages::protect_private_range(run_lo, run_len, protect)
-}
-
 impl Pool {
+    /// Change the protection of these pages, one OS call per run of adjacent pages. A run stops at the
+    /// end of its private span: each span is its own OS allocation, and `VirtualProtect` refuses a range
+    /// that crosses two.
+    fn protect_runs(&self, pages: &mut [usize], protect: u32) -> Result<(), u32> {
+        if pages.is_empty() {
+            return Ok(());
+        }
+        pages.sort_unstable();
+        let span_of = |va: usize| self.private_span(va).map(|(lo, _)| lo);
+        let mut run_lo = pages[0];
+        let mut run_len = PAGE;
+        let mut run_span = span_of(run_lo);
+        for &va in &pages[1..] {
+            let span = span_of(va);
+            if va == run_lo + run_len && span == run_span {
+                run_len += PAGE;
+            } else {
+                shared_pages::protect_private_range(run_lo, run_len, protect)?;
+                run_lo = va;
+                run_len = PAGE;
+                run_span = span;
+            }
+        }
+        shared_pages::protect_private_range(run_lo, run_len, protect)
+    }
+
     fn private_span_bounds(&self, start: usize, end: usize, info: &MEMORY_BASIC_INFORMATION) -> (usize, usize) {
         let region_lo = info.BaseAddress.addr();
         let region_hi = region_lo + info.RegionSize;
@@ -257,7 +264,7 @@ impl Pool {
                     self.touch(token);
                 }
             }
-            protect_runs(&mut masked, PAGE_NOACCESS)?;
+            self.protect_runs(&mut masked, PAGE_NOACCESS)?;
             let count = sub_len / PAGE;
             self.private_views.insert(sub_lo, PrivateSpan { end: sub_hi, mapped: count, deferred: 0, watched });
             restored_pages += count;
@@ -609,7 +616,7 @@ impl Pool {
                     }
                 }
                 if !populate_deferred.is_empty()
-                    && let Err(e) = protect_runs(&mut populate_deferred, PAGE_READWRITE)
+                    && let Err(e) = self.protect_runs(&mut populate_deferred, PAGE_READWRITE)
                 {
                     for &(r_lo, r_len) in &committed_runs {
                         let _ = shared_pages::decommit_private_range(r_lo, r_len);
@@ -707,8 +714,9 @@ impl Pool {
             undo.push(ChunkUndo::NewSpan { chunk_lo, chunk_bytes, base, extent });
         }
 
-        if let Err(e) =
-            protect_runs(&mut mask_new, PAGE_NOACCESS).and_then(|()| protect_runs(&mut demote_old, PAGE_NOACCESS))
+        if let Err(e) = self
+            .protect_runs(&mut mask_new, PAGE_NOACCESS)
+            .and_then(|()| self.protect_runs(&mut demote_old, PAGE_NOACCESS))
         {
             rollback(self, undo);
             return Err(e);

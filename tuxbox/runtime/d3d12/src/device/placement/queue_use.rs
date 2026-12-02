@@ -157,7 +157,9 @@ impl Batch {
             unsafe { (queue.GetDesc().Type, device.CreateFence(0, D3D12_FENCE_FLAG_NONE)?) };
         // Record all transfers before issuing the first guest list. A later
         // recording failure must not submit a prefix of the guest's batch.
-        let record = |part: &Batch, may_skip| QueuedCopies::record(device, kind, &part.reads, &part.writes, may_skip);
+        let record = |part: &Batch, may_skip| {
+            QueuedCopies::record(device, kind, &access.scratch, &part.reads, &part.writes, may_skip)
+        };
         let ordered = !phases.is_empty();
         let copies = Arc::new(if ordered {
             phases.iter().map(|part| record(part, may_skip)).collect::<Result<Vec<_>>>()?
@@ -203,7 +205,7 @@ impl Batch {
         if !ordered {
             for list in &copies[0].before {
                 // SAFETY: each closed list matches this queue; the worker retains its backing through fence 3.
-                unsafe { queue.ExecuteCommandLists(&[Some(list.clone())]) };
+                unsafe { access.trace.list(queue, "texture gather", list, fence.as_raw().addr() as u64) };
             }
         }
         // A label wait inside the batch lets another queue remap or refill the
@@ -224,7 +226,7 @@ impl Batch {
                 super::WaitPoint::Before => {
                     for list in &copies[0].after {
                         // SAFETY: the scatter list matches this queue; the worker retains its recording.
-                        unsafe { queue.ExecuteCommandLists(&[Some(list.clone())]) };
+                        unsafe { access.trace.list(queue, "texture scatter", list, current.as_raw().addr() as u64) };
                     }
                     close(&current)?;
                 }
@@ -238,7 +240,7 @@ impl Batch {
                     let again = record(self, false)?;
                     for list in &again.before {
                         // SAFETY: a fresh gather for this queue, retained with the segment's job.
-                        unsafe { queue.ExecuteCommandLists(&[Some(list.clone())]) };
+                        unsafe { access.trace.list(queue, "texture regather", list, current.as_raw().addr() as u64) };
                     }
                     regathers.lock().unwrap_or_else(|e| e.into_inner()).push(again);
                 }
@@ -249,7 +251,7 @@ impl Batch {
         if !ordered && result.is_ok() {
             for list in &copies[0].after {
                 // SAFETY: scatter follows the guest lists and the worker retains the recording.
-                unsafe { queue.ExecuteCommandLists(&[Some(list.clone())]) };
+                unsafe { access.trace.list(queue, "texture scatter", list, current.as_raw().addr() as u64) };
             }
         }
         close(&current)?;

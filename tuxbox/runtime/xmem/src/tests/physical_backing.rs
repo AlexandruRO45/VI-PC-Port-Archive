@@ -216,6 +216,40 @@ fn mapping_second_cpu_view_promotes_token_from_private_to_shared_section() {
     assert_ne!(unsafe { VirtualFree(b, 0, MEM_RELEASE) }, 0);
 }
 
+/// A GPU tile import maps a whole private span as one host pointer, so the
+/// hold must cover the whole span. The pages beside the one asked for are
+/// released on their own, and a page that is gone while the GPU still maps
+/// it makes the kernel refuse the submission.
+#[test]
+#[cfg_attr(miri, ignore = "calls VirtualAlloc, which Miri cannot emulate")]
+fn gpu_tile_hold_keeps_the_whole_private_span_mapped() {
+    let _guard = crate::physical_pages::backing_mode(false);
+    let mut tokens = [0u64; 4];
+    let mut count = 4usize;
+    assert_eq!(unsafe { allocate(super::super::FLAGS, &mut count, tokens.as_mut_ptr()) }, 1);
+    let aperture = reserve_aperture(4);
+    assert!(!aperture.is_null());
+    assert_eq!(unsafe { map(aperture, 4, tokens.as_ptr()) }, aperture);
+
+    let p0 = aperture.addr();
+    let (mut addr, mut hold) = (0u64, 0u64);
+    assert_eq!(unsafe { acquire_gpu_tile(p0 as u64, PAGE as u64, &mut addr, &mut hold) }, 1);
+    assert_eq!(addr, p0 as u64);
+
+    // A sibling page of the same span is released on its own.
+    let p1 = unsafe { aperture.add(PAGE) };
+    assert_eq!(unsafe { map(p1, 1, ptr::null()) }, p1);
+    // The GPU still maps the span, so the page stays.
+    assert_eq!(query(p1.addr()).State, M_COMMIT);
+
+    release_physical_backing(hold);
+    assert_eq!(query(p1.addr()).State, M_RESERVE);
+
+    assert_eq!(unsafe { map(aperture, 4, ptr::null()) }, aperture);
+    assert_eq!(unsafe { free(4, tokens.as_ptr()) }, 1);
+    assert_ne!(unsafe { VirtualFree(aperture, 0, MEM_RELEASE) }, 0);
+}
+
 #[test]
 #[cfg_attr(miri, ignore = "calls GlobalMemoryStatusEx, which Miri cannot emulate")]
 fn partial_unmap_of_contiguous_private_span_preserves_live_siblings_and_holds() {
@@ -1005,6 +1039,7 @@ fn secondary_alias_read_succeeds_via_readonly_mirror_while_canonical_span_is_imp
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls VirtualAlloc2, which Miri cannot emulate")]
 fn a_graphics_reservation_the_cpu_cannot_map_is_still_gpu_address_space() {
     // ProjectScarlett reserves its streamed GPU address space with the graphics
     // profile alone and maps pages into it only from a queue. Without an ID,
@@ -1018,6 +1053,7 @@ fn a_graphics_reservation_the_cpu_cannot_map_is_still_gpu_address_space() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls VirtualAlloc2, which Miri cannot emulate")]
 fn a_released_graphics_reservation_loses_its_id_and_a_smaller_one_does_not_take_it() {
     // The check asks about the reservation's last page only, which must still
     // tell a released or re-reserved range from the original.

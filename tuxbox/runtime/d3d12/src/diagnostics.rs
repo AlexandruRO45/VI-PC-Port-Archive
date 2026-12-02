@@ -469,6 +469,7 @@ pub(crate) fn placed_texture_dropped(
 
 pub(crate) mod compaction;
 
+pub(crate) mod copy_trace;
 /// With `TUXBOX_TRACE_PRESENT`, count GPU writes aimed at display resources
 /// (created with ALLOW_DISPLAY) so a black presented image can be attributed.
 pub(crate) mod frame_breakdown;

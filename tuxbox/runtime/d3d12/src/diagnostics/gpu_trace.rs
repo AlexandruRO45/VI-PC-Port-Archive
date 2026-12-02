@@ -139,6 +139,8 @@ pub(crate) fn current_marker(owner: usize) -> Option<Arc<str>> {
 struct Command {
     id: u32,
     list: usize,
+    native: usize,
+    submissions: u8,
     kind: &'static str,
     pipeline: Option<Arc<str>>,
     /// The title's innermost PIX event when the command was recorded.
@@ -348,16 +350,158 @@ pub(crate) fn around(
     pipeline: Option<&Arc<str>>,
     command: impl FnOnce(),
 ) {
+    mark(list, owner, kind, pipeline, command);
+}
+
+fn mark(
+    list: &ID3D12GraphicsCommandList,
+    owner: usize,
+    kind: &'static str,
+    pipeline: Option<&Arc<str>>,
+    command: impl FnOnce(),
+) -> u32 {
     let marked = enabled().then(|| ring(list).zip(list.cast::<ID3D12GraphicsCommandList2>().ok())).flatten();
-    let Some((ring, markers)) = marked else { return command() };
+    let Some((ring, markers)) = marked else {
+        command();
+        return 0;
+    };
     let id = ring.next.fetch_add(1, Ordering::Relaxed);
     let slot = id as usize % SLOTS;
-    ring.commands.lock().unwrap_or_else(|e| e.into_inner())[slot] =
-        Command { id, list: owner, kind, pipeline: pipeline.cloned(), marker: current_marker(owner) };
+    ring.commands.lock().unwrap_or_else(|e| e.into_inner())[slot] = Command {
+        id,
+        list: owner,
+        native: list.as_raw().addr(),
+        submissions: 0,
+        kind,
+        pipeline: pipeline.cloned(),
+        marker: current_marker(owner),
+    };
     let address = ring.address + (slot * 8) as u64;
     write(&markers, address, id, D3D12_WRITEBUFFERIMMEDIATE_MODE_MARKER_IN);
     command();
     write(&markers, address + 4, id, D3D12_WRITEBUFFERIMMEDIATE_MODE_MARKER_OUT);
+    id
+}
+
+const RECORDING: windows::core::GUID = windows::core::GUID::from_u128(0x33091cb6_7d25_429f_8d27_68138552aaba);
+
+/// Record boundary markers only on direct and compute lists when both traces are enabled.
+pub(crate) fn begin_list(list: &ID3D12GraphicsCommandList, ty: D3D12_COMMAND_LIST_TYPE) -> u32 {
+    if enabled()
+        && super::copy_trace::enabled()
+        && matches!(ty, D3D12_COMMAND_LIST_TYPE_DIRECT | D3D12_COMMAND_LIST_TYPE_COMPUTE)
+    {
+        mark(list, list.as_raw().addr(), "list begin", None, || {})
+    } else {
+        0
+    }
+}
+
+pub(crate) fn end_list(list: &ID3D12GraphicsCommandList, first: u32) {
+    if first == 0 {
+        return;
+    }
+    let last = mark(list, list.as_raw().addr(), "list end", None, || {});
+    let ids = [first, last];
+    // SAFETY: SetPrivateData copies both initialized words before returning.
+    let _ = unsafe { list.SetPrivateData(&RECORDING, 8, Some(ids.as_ptr().cast())) };
+}
+
+#[derive(Clone)]
+pub(crate) struct Submitted {
+    native: usize,
+    first: u32,
+    last: u32,
+}
+
+pub(crate) fn submitted(list: &ID3D12CommandList) -> Submitted {
+    let mut ids = [0u32; 2];
+    let mut bytes = 8;
+    // SAFETY: the buffer holds eight writable bytes and the caller owns the list.
+    if unsafe { list.GetPrivateData(&RECORDING, &mut bytes, Some(ids.as_mut_ptr().cast())) }.is_err() || bytes != 8 {
+        ids = [0, 0];
+    }
+    let [first, last] = ids;
+    if last != 0
+        && let Some(Some(ring)) = RING.get()
+    {
+        let mut commands = ring.commands.lock().unwrap_or_else(|e| e.into_inner());
+        let tail = &mut commands[last as usize % SLOTS];
+        if tail.id == last {
+            tail.submissions = tail.submissions.saturating_add(1);
+        }
+    }
+    Submitted { native: list.as_raw().addr(), first, last }
+}
+
+fn recording_state(first: u32, last: u32, start: (u32, u32), end: (u32, u32)) -> &'static str {
+    if end.1 == last {
+        "finished"
+    } else if end.0 == last {
+        "tail reached"
+    } else if start.0 == first {
+        "entered"
+    } else {
+        "unreached"
+    }
+}
+
+impl Submitted {
+    pub(crate) fn report(&self, queue: usize, batch: u64, index: usize) {
+        let Self { native, first, last } = *self;
+        let mut details = Vec::new();
+        let state = if first == 0 || last < first {
+            "unmarked"
+        } else if let Some(Some(ring)) = RING.get() {
+            let commands = ring.commands.lock().unwrap_or_else(|e| e.into_inner());
+            let command = |id: u32| &commands[id as usize % SLOTS];
+            if command(first).id != first || command(last).id != last || (last - first) as usize >= SLOTS {
+                "overwritten"
+            } else if command(last).submissions > 1 {
+                "replayed"
+            } else {
+                let state = recording_state(first, last, ring.slot(first), ring.slot(last));
+                if state == "entered" || state == "tail reached" {
+                    let mut previous = None;
+                    let mut next = None;
+                    for id in first + 1..last {
+                        let c = command(id);
+                        if c.id != id || c.native != native {
+                            continue;
+                        }
+                        let (started, finished) = ring.slot(id);
+                        if finished == id {
+                            previous = Some(c);
+                        } else if started == id && details.len() < 8 {
+                            details.push(("running", c.clone()));
+                        } else if started != id && next.is_none() {
+                            next = Some(c);
+                        }
+                    }
+                    for (stage, c) in [("last finished", previous), ("first unreached", next)] {
+                        if let Some(c) = c {
+                            details.push((stage, c.clone()));
+                        }
+                    }
+                }
+                state
+            }
+        } else {
+            "unmarked"
+        };
+        super::log(&format!(
+            "copy trace: queue={queue:#x} #{batch} list[{index}]={native:#x} markers={first}..{last} {state}"
+        ));
+        for (stage, c) in details {
+            super::log(&format!(
+                "copy trace: #{batch} list[{index}] {stage} #{} {} {} {}",
+                c.id,
+                c.kind,
+                c.pipeline.as_deref().unwrap_or(""),
+                c.marker.as_deref().unwrap_or("")
+            ));
+        }
+    }
 }
 
 /// The ids whose slot shows a start and no finish, oldest first. `slot` reads

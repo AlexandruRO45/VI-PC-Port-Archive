@@ -290,7 +290,6 @@ struct Held {
     texture: Weak<Texture>,
     pages: Range<u64>,
     device: ID3D12Device,
-    spares: Arc<Spares>,
 }
 
 #[derive(Default)]
@@ -339,7 +338,7 @@ pub(in super::super) fn is_userptr_pinned(range: &Range<u64>) -> bool {
 
 fn pin_userptr_inner(range: Range<u64>, release_deferred: bool) -> UserptrPin {
     let pages = pages_of(&range);
-    let mut targets: Vec<(Arc<Texture>, ID3D12Device, Arc<Spares>)> = Vec::new();
+    let mut targets: Vec<(Arc<Texture>, ID3D12Device)> = Vec::new();
     {
         let mut state = lock(&STATE);
         state.userptr.insert(pages.clone());
@@ -356,7 +355,7 @@ fn pin_userptr_inner(range: Range<u64>, release_deferred: bool) -> UserptrPin {
                 }
                 if let Some(texture) = state.held[index].texture.upgrade() {
                     let held = &state.held[index];
-                    targets.push((texture, held.device.clone(), held.spares.clone()));
+                    targets.push((texture, held.device.clone()));
                     index += 1;
                 } else {
                     let dead = state.held.swap_remove(index);
@@ -368,10 +367,10 @@ fn pin_userptr_inner(range: Range<u64>, release_deferred: bool) -> UserptrPin {
     }
     if !targets.is_empty() {
         let nested = PUBLISHING.with(|flag| flag.replace(true));
-        for (texture, device, spares) in targets {
+        for (texture, device) in targets {
             if !nested
                 && texture.deferred.load(Ordering::Acquire)
-                && let Err(error) = publish_now(&texture, &device, &spares)
+                && let Err(error) = publish_now(&texture, &device)
             {
                 static FAILED: Once = Once::new();
                 crate::diagnostics::log_once(&FAILED, || {
@@ -395,7 +394,7 @@ fn set_protection(page: u64, protection: u32) -> Option<u32> {
 
 /// Leave `texture` unpublished until something touches its pages. False if
 /// they could not be protected, in which case the caller publishes it now.
-pub(super) fn defer(texture: &Arc<Texture>, device: &ID3D12Device, spares: &Arc<Spares>) -> bool {
+pub(super) fn defer(texture: &Arc<Texture>, device: &ID3D12Device) -> bool {
     install_handler();
     let mut state = lock(&STATE);
     if texture.deferred.load(Ordering::Acquire) {
@@ -412,7 +411,7 @@ pub(super) fn defer(texture: &Arc<Texture>, device: &ID3D12Device, spares: &Arc<
         return false;
     }
     texture.deferred.store(true, Ordering::Release);
-    state.held.push(Held { texture: Arc::downgrade(texture), pages, device: device.clone(), spares: spares.clone() });
+    state.held.push(Held { texture: Arc::downgrade(texture), pages, device: device.clone() });
     true
 }
 
@@ -469,7 +468,7 @@ unsafe extern "system" fn handler(info: *mut EXCEPTION_POINTERS) -> i32 {
         return SEARCH;
     }
     let address = record.ExceptionInformation[1] as u64;
-    let targets: Vec<(Weak<Texture>, ID3D12Device, Arc<Spares>)> = {
+    let targets: Vec<(Weak<Texture>, ID3D12Device)> = {
         let state = lock(&STATE);
         if !state.pages.covers(address) {
             return SEARCH;
@@ -479,13 +478,13 @@ unsafe extern "system" fn handler(info: *mut EXCEPTION_POINTERS) -> i32 {
             .held
             .iter()
             .filter(|held| held.pages.contains(&page))
-            .map(|held| (held.texture.clone(), held.device.clone(), held.spares.clone()))
+            .map(|held| (held.texture.clone(), held.device.clone()))
             .collect()
     };
     // A publication that faults on another deferred page is not published
     // again from inside itself: its pages are only given back.
     let nested = PUBLISHING.with(|flag| flag.replace(true));
-    for (texture, device, spares) in targets {
+    for (texture, device) in targets {
         let Some(texture) = texture.upgrade() else { continue };
         // Logged at powers of two: what touched a deferred texture's pages.
         {
@@ -517,7 +516,7 @@ unsafe extern "system" fn handler(info: *mut EXCEPTION_POINTERS) -> i32 {
                 ));
             }
         }
-        if !nested && let Err(error) = publish_now(&texture, &device, &spares) {
+        if !nested && let Err(error) = publish_now(&texture, &device) {
             static FAILED: Once = Once::new();
             crate::diagnostics::log_once(&FAILED, || {
                 format!("lazy publication: publishing a deferred texture on access failed: {error:?}")
@@ -530,16 +529,18 @@ unsafe extern "system" fn handler(info: *mut EXCEPTION_POINTERS) -> i32 {
     CONTINUE
 }
 
-/// Read `texture` back on a copy queue of its own and publish it now.
-fn publish_now(texture: &Arc<Texture>, device: &ID3D12Device, spares: &Arc<Spares>) -> windows::core::Result<()> {
-    static COPIER: Mutex<Option<Copier>> = Mutex::new(None);
+/// Read `texture` back on a copy queue of its own and publish it now. The
+/// readback parts are the copy queue's own too: a queue's spares hold lists
+/// of that queue's type, and a direct list on a copy queue is invalid.
+fn publish_now(texture: &Arc<Texture>, device: &ID3D12Device) -> windows::core::Result<()> {
+    static COPIER: Mutex<Option<(Copier, Arc<Spares>)>> = Mutex::new(None);
     let mut copier = lock(&COPIER);
-    let copier = match copier.as_mut() {
-        Some(copier) => copier,
-        None => copier.insert(Copier::new(device)?),
+    let (copier, spares) = match copier.as_mut() {
+        Some(parts) => parts,
+        None => copier.insert((Copier::new(device)?, Arc::default())),
     };
     let readback = Readback::record(device, D3D12_COMMAND_LIST_TYPE_COPY, core::slice::from_ref(texture), spares)?;
-    let result = copier.run(&readback.list).and_then(|()| readback.complete());
+    let result = copier.run("CPU access readback", &readback.list).and_then(|()| readback.complete());
     readback.recycle();
     result
 }

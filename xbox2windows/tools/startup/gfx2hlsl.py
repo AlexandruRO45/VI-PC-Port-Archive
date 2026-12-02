@@ -17,6 +17,7 @@ import tempfile
 import time
 import traceback
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
 import disasm_rdna2 as D  # noqa: E402
 from shader_minmax import FLOAT_MINMAX  # noqa: E402
@@ -4382,7 +4383,11 @@ class Stage:
                 # branch-free program is past it too (dead code).
                 self.past_entry = bool(self.blocks) or 0 in targets
                 if off in targets:
-                    self.heap_index.clear()  # another path into the join may hold a different word
+                    joined_here = joined.get(off)
+                    if joined_here is None:
+                        self.heap_index.clear()  # no CFG fact: another path into the join may hold a different word
+                    else:
+                        self.join_heap_marks(joined_here)
                     self.per_lane_index.clear()
                     self.resheap_low_add = None
                     self.align4_v.clear()
@@ -6622,6 +6627,16 @@ class Stage:
                                           else ('rc', p, w, scale, add + k & 0xffffffff))
                     break
 
+    def join_heap_marks(self, joined_here):
+        """Carry heap_record marks across a branch target.
+
+        A mark names the SGPR whose word is the heap record offset. joined_registers proves the SGPRs some path
+        into the target wrote without every path doing so: the mark of such a register can hold on one edge and be
+        stale or missing on another, so it is dropped. A mark whose register no arm touched was written the same
+        way (or not at all) on every path into the target, so it carries across the join."""
+        self.heap_index = {r: m for r, m in self.heap_index.items() if r not in joined_here}
+        self.heap_index_was = {r: m for r, m in self.heap_index_was.items() if r not in joined_here}
+
     def set_exec_scc(self, expr):
         self.exec_known = False
         self.scc_effect = 'emitted'
@@ -7276,11 +7291,12 @@ class Stage:
 
     def heap_record(self, dst, base, token, imm, count):
         """s_load_dwordx4 D, <resource heap pointer>, R in a compute program, where R is an index shifted left by 5
-        with no later write of R and no branch target in between: D is the buffer descriptor in the 32-byte heap
-        record that the index names. The index is a root constant word, or a word an s_buffer_load read from an
-        unmodified table buffer at a literal byte offset or at a root constant word times a literal plus a literal
-        (the marks, see mark_heap_index, end at a branch target), or a bounded per-lane index in a proven waterfall
-        loop. Only these exact forms are modelled."""
+        with no later write of R: D is the buffer descriptor in the 32-byte heap record that the index names. The
+        index is a root constant word, or a word an s_buffer_load read from an unmodified table buffer at a
+        literal byte offset or at a root constant word times a literal plus a literal, or a bounded per-lane index
+        in a proven waterfall loop. A branch target between the shift and the load ends the marks of the registers
+        some path into it wrote and carries the rest (see join_heap_marks); a target with no CFG fact ends them
+        all. Only these exact forms are modelled."""
         what = 's_load of a resource heap record'
         r = reg_range(token)
         index = getattr(self, 'heap_index', {}).get(r[1]) if r and r[0] == 's' and r[1] == r[2] else None
@@ -9111,7 +9127,7 @@ class Stage:
             body = '%s[%s] = asfloat(uint4(%s));' % (image, index, ', '.join(words))
         self.emit(body if self.exec_known else 'if (exec & 1) ' + body)
 
-    def gather_2d_setup(self, name, ops, mods, addr_count, addr_label, *, mip_preclamp):
+    def gather_2d_setup(self, name, ops, mods, addr_count, addr_label, *, mip_preclamp, nsa=False):
         if self.kind not in ('ps', 'cs') or len(ops) != 4:
             raise Unsupported('%s requires a pixel or compute stage and four operands' % name)
         for modifier in mods:
@@ -9123,11 +9139,25 @@ class Stage:
         masks = [m for m in mods if m.startswith('dmask:')]
         if len(masks) != 1 or masks[0] not in channels:
             raise Unsupported('%s requires a one-hot dmask' % name)
-        dst, addr, sampler = (reg_range(ops[i]) for i in (0, 1, 3))
+        dst, sampler = reg_range(ops[0]), reg_range(ops[3])
         if not dst or dst[0] != 'v' or dst[2] - dst[1] != 3 or dst[2] > 255:
             raise Unsupported('%s requires four destination registers' % name)
-        if not addr or addr[0] != 'v' or addr[2] - addr[1] + 1 != addr_count or addr[2] > 255:
-            raise Unsupported('%s requires %s' % (name, addr_label))
+        if nsa:
+            # A non-sequential address lists its registers, so the address dwords need not be contiguous.
+            # Each entry is one VGPR; a repeated register would make one dword feed two address slots.
+            cs = re.fullmatch(r'\[([^\]]*)\]', ops[1])
+            regs = [reg_range(t.strip()) for t in cs.group(1).split(',')] if cs else []
+            if (len(regs) != addr_count or
+                    any(not r or r[0] != 'v' or r[1] != r[2] or r[1] > 255 for r in regs) or
+                    len({r[1] for r in regs}) != addr_count):
+                raise Unsupported('%s requires %s' % (name, addr_label))
+            coords = ['v%d' % r[1] for r in regs]
+            addr = None
+        else:
+            addr = reg_range(ops[1])
+            if not addr or addr[0] != 'v' or addr[2] - addr[1] + 1 != addr_count or addr[2] > 255:
+                raise Unsupported('%s requires %s' % (name, addr_label))
+            coords = ['v%d' % n for n in range(addr[1], addr[2] + 1)]
         words = self.const_words(ops[3]) if sampler and sampler[0] == 's' and sampler[2] - sampler[1] == 3 else None
         if words is None:
             raise Unsupported('%s requires a constant sampler' % name)
@@ -9143,27 +9173,60 @@ class Stage:
             raise Unsupported('%s sampler: %s' % (name, error)) from error
         key = self.fixed_table_image(ops[2], name) if self.kind == 'cs' else self.image_descriptor(ops[2])
         tex = self.pipe.resource(key, 'tex2d')
-        return dst, addr, words, channels[masks[0]], tex
+        return dst, coords, words, channels[masks[0]], tex
 
     def op_image_gather4(self, ops, mods):
         raise Unsupported('image_gather4 requires the guest implicit mip level')
 
     def op_image_gather4_lz(self, ops, mods):
-        dst, addr, words, (channel_name, _), tex = self.gather_2d_setup(
+        dst, coords, words, (channel_name, _), tex = self.gather_2d_setup(
             'image_gather4_lz', ops, mods, 2, 'two contiguous address registers', mip_preclamp=True)
         smp = self.pipe.sampler(tuple(words))
-        u, v = (self.f('v%d' % i) for i in range(addr[1], addr[2] + 1))
+        u, v = (self.f(c) for c in coords)
         self.emit('t = %s.Gather%s(%s, float2(%s, %s));' % (tex, channel_name, smp, u, v))
+        for i, component in enumerate('xyzw', dst[1]):
+            self.set_v(i, 'U(t.%s)' % component)
+
+    def op_image_gather4_lz_o(self, ops, mods):
+        """image_gather4_lz_o: the 2D gather at mip zero with a packed per-lane signed texel offset.
+
+        The non-sequential address lists [vOFF, vU, vV]; vOFF holds two six-bit fields, sx in bits
+        [5:0] and sy in bits [13:8], each sign-extended (RDNA 2 ISA 8.2, DXIL textureGather
+        OffsetX/OffsetY). The same unpacking as the direct C++ lowering (gfx1013_direct_compute.inl).
+        Only a compute stage is lowered: the direct path refuses the op on graphics input, and no
+        pixel request in the cache needs it."""
+        if self.kind != 'cs':
+            raise Unsupported('image_gather4_lz_o outside a compute stage')
+        # The disassembler does not print every MIMG flag bit, so check the words themselves.
+        # LWE (w0 bit 6), bit 14, R128 (15), TFE (16) and bit 17 stay refused, as in the direct path;
+        # GLC, SLC and DLC are cache hints on a read and pass, as for image_gather4_lz.
+        raw = getattr(self, 'raw_code', b'')
+        pc = getattr(self, 'pc', None)
+        if raw and pc is not None and pc + 8 <= len(raw):
+            w0, w1 = struct.unpack_from('<II', raw, pc)
+            if w0 & 0x3c040 or w1 & 0xc0000000:
+                raise Unsupported('image_gather4_lz_o with unsupported MIMG modifier bits')
+        dst, coords, words, (channel_name, _), tex = self.gather_2d_setup(
+            'image_gather4_lz_o', ops, mods, 3, 'three address registers [vOFF, vU, vV]',
+            mip_preclamp=True, nsa=True)
+        smp = self.pipe.sampler(tuple(words))
+        off, u, v = coords
+        off_u = self.u(off)
+        u, v = self.f(u), self.f(v)
+        # Shift each signed six-bit field into the high bits before the arithmetic shift sign-extends it.
+        sx = 'asint(%s << 26) >> 26' % off_u
+        sy = 'asint(%s << 18) >> 26' % off_u
+        self.emit('t = %s.Gather%s(%s, float2(%s, %s), int2(%s, %s));' % (tex, channel_name, smp, u, v, sx, sy))
         for i, component in enumerate('xyzw', dst[1]):
             self.set_v(i, 'U(t.%s)' % component)
 
     def op_image_gather4_l(self, ops, mods):
         """image_gather4_l on a 2D texture with explicit LOD and a validated constant sampler."""
-        dst, addr, words, (_, channel_index), tex = self.gather_2d_setup(
+        dst, coords, words, (_, channel_index), tex = self.gather_2d_setup(
             'image_gather4_l', ops, mods, 3, 'three contiguous address registers', mip_preclamp=False)
         self.pipe.uses_gather_2d_lod = True
         max_lod = ((words[1] >> 12) & 0xfff) / 256.0
-        u, v, lod = (self.f('v%d' % i) for i in range(addr[1], addr[2] + 1))
+        u, v, lod = (self.f(c) for c in coords)
         self.emit('t = gather_2d_lod(%s, float2(%s, %s), %s, %d, %sf);' % (tex, u, v, lod, channel_index, repr(max_lod)))
         for i, component in enumerate('xyzw', dst[1]):
             self.set_v(i, 'U(t.%s)' % component)
@@ -13937,9 +14000,18 @@ def translate_mesh57(out_dir, key):
 
 
 def translate_request(out_dir, key):
-    """Translate a base shader request, an RTV variant referencing its source blobs, or a slot 67 compute request."""
+    """Translate a base shader request, an RTV variant, a slot 67 compute request, or a slot 57/86 mesh request."""
     if is_compute_request(out_dir, key):
         return translate_compute(out_dir, key)
+    if os.path.isfile(os.path.join(out_dir, 'req_%016x.m86' % key)):
+        try:
+            from mesh86_translate import Unsupported as Mesh86Unsupported
+            from mesh86_translate import translate_request as translate_mesh86_request
+            return translate_mesh86_request(out_dir, key)
+        except (Mesh86Unsupported, OSError, UnicodeError, struct.error) as reason:
+            message = str(reason)
+            open(os.path.join(out_dir, '%016x.fail' % key), 'w').write(message + '\n')
+            return 'unsupported: ' + message
     if os.path.isfile(os.path.join(out_dir, 'req_%016x.m57' % key)):
         try:
             return translate_mesh57(out_dir, key)
@@ -14370,6 +14442,7 @@ def pending_keys(out_dir, skip_failed, completed=None, watch_since_ns=None, atte
     keys = []
     recent = []
     manifest_only = os.environ.get('X2W_FXC') == ''
+    mesh86_enabled = bool(os.environ.get('X2W_MESH86_COMPILER'))
     try:
         entries = list(os.scandir(out_dir))
     except OSError:
@@ -14382,8 +14455,10 @@ def pending_keys(out_dir, skip_failed, completed=None, watch_since_ns=None, atte
             if entry.is_file():
                 files[entry.name] = entry
                 if entry.name.startswith('req_'):
-                    m = re.fullmatch(r'req_([0-9a-f]{16})\.(a|rtv|c67|m57)', entry.name)
+                    m = re.fullmatch(r'req_([0-9a-f]{16})\.(a|rtv|c67|m57|m86)', entry.name)
                     if m:
+                        if m.group(2) == 'm86' and not mesh86_enabled:
+                            continue
                         req_items.append((entry.name, entry, m))
         except OSError:
             continue
@@ -14397,8 +14472,17 @@ def pending_keys(out_dir, skip_failed, completed=None, watch_since_ns=None, atte
         ext = m.group(2)
         base_name = '%016x' % key
         mesh = ext == 'm57'
-        stages = ('.cs.cso',) if ext == 'c67' else ('.ms57.cso', '.ps57.cso') if mesh else ('.vs.cso', '.ps.cso')
-        manifest_name = base_name + ('.ms57.txt' if mesh else '.txt')
+        mesh86 = ext == 'm86'
+        has_pixel = True
+        if mesh86:
+            ps_entry = files.get('req_%016x.ps86' % key)
+            if ps_entry is not None:
+                with suppress(OSError):
+                    has_pixel = ps_entry.stat().st_size > 0
+        stages = (('.cs.cso',) if ext == 'c67' else ('.ms57.cso', '.ps57.cso') if mesh else
+                  ('.ms.cso', '.ps.cso') if mesh86 and has_pixel else ('.ms.cso',) if mesh86 else
+                  ('.vs.cso', '.ps.cso'))
+        manifest_name = base_name + ('.ms57.txt' if mesh else '.mesh86.txt' if mesh86 else '.txt')
 
         if completed is not None and key in completed:
             saved = completed[key]
@@ -14417,7 +14501,7 @@ def pending_keys(out_dir, skip_failed, completed=None, watch_since_ns=None, atte
                     current_psin_mtime = None
                 lost = current_psin_mtime is None and ((base_name + '.psdep') in files)
                 if current_psin_mtime == saved_psin_mtime and not lost:
-                    if manifest_only:
+                    if manifest_only and not mesh86:
                         continue
                     if saved_stage_meta is not None:
                         def stage_valid(s_name, s_size, s_mtime):
@@ -14456,7 +14540,7 @@ def pending_keys(out_dir, skip_failed, completed=None, watch_since_ns=None, atte
                 described is not None and manifest_mtime is not None and described > manifest_mtime):
             ready = False
             published_stages = []
-            if manifest_only:
+            if manifest_only and not mesh86:
                 ready = True
                 published_stages = [manifest_name]
             elif mesh:
@@ -14468,6 +14552,11 @@ def pending_keys(out_dir, skip_failed, completed=None, watch_since_ns=None, atte
                         if b'ps none' in published.read().splitlines():
                             ready = True
                             published_stages = [manifest_name, base_name + '.ms57.cso']
+            elif mesh86:
+                stage_names = [base_name + s for s in stages]
+                if all(has_complete_mesh57_bytecode(os.path.join(out_dir, name)) for name in stage_names):
+                    ready = True
+                    published_stages = [manifest_name] + stage_names
             else:
                 def stage_ok(s):
                     se = files.get(base_name + s)

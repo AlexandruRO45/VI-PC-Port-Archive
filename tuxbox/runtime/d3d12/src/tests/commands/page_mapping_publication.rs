@@ -15,7 +15,7 @@ fn unaligned_texture_overlaps_the_first_page_only_in_its_own_reservation() {
     assert_eq!(mapping.overlap(&changes), Some(PAGE + 64..2 * PAGE));
     changes.insert(PAGE, clear(5));
     assert_eq!(mapping.overlap(&changes), None);
-    // Range-only registrations detect a partial aperture for explicit rejection.
+    // A texture spanning reservations can be affected by either one.
     assert_eq!(placement(0, PAGE + 64..2 * PAGE).overlap(&changes), Some(PAGE + 64..2 * PAGE));
     changes.clear();
     changes.insert(2 * PAGE, clear(4));
@@ -27,7 +27,8 @@ fn only_cpu_resets_of_explicit_gpu_pages_invalidate_a_texture_snapshot() {
     let mut state = State::default();
     let span = PAGE + 64..3 * PAGE;
     state.textures.insert(1, placement(4, span.clone()));
-    state.textures.insert(2, placement(5, span));
+    state.textures.insert(2, placement(5, span.clone()));
+    state.textures.insert(3, placement(0, span));
     let page = BTreeMap::from([(PAGE, clear(4))]);
     State::store(&mut state.published, &page);
     State::store(&mut state.reservations, &page);
@@ -36,6 +37,7 @@ fn only_cpu_resets_of_explicit_gpu_pages_invalidate_a_texture_snapshot() {
     state.invalidate(PAGE..2 * PAGE);
     assert!(state.textures[&1].reset);
     assert!(!state.textures[&2].reset);
+    assert!(state.textures[&3].reset);
     assert!(state.published[&4].pages.is_empty());
     assert!(state.reservations[&4].pages.is_empty());
 }

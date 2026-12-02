@@ -267,6 +267,51 @@ does not assign hardware register meanings to their offsets. Reproduce the
 source-built positive and altered-stage controls with
 `ctest --preset dev --no-tests=error -R '^native_direct_mesh$'`.
 
+## Locating the remaining mesh-layout registers
+
+The guest builds state blocks A and B itself, so no source-built pipeline can
+produce a creation block with one field changed. The offsets read today (the
+layout tag at A+0x004, `DB_*` at A+0x10C, `CB_BLENDn_CONTROL` at A+0x124) were
+found by reading captured blocks against the gfx10 field layouts.
+`tools/startup/mesh57_register_scan.py <request_dir>` repeats that over a
+capture corpus without assuming a location. For each register below it tests
+every aligned offset of both blocks against a predicate tied to evidence held
+outside the blocks: the pixel program's exports and interpolation, and the
+`.t57` attachment tuple. An offset is located only when every informative
+variant agrees, at least three variants are informative, its value varies
+between them, and no other offset survives. Registers resolve in the table's
+order, and a located offset is not offered to later rows. The output names
+offsets and counts only.
+
+| Register | Evidence | Offset |
+|---|---|---|
+| `CB_SHADER_MASK` | non-zero nibbles equal the exported `mrtN` | ambiguous (two candidates) |
+| `CB_COLOR_CONTROL` | reserved bits, `ROP3` logic-op code, `MODE` against colour exports | A+0x0D0 |
+| `CB_TARGET_MASK` | no nibble past the `.t57` target count | unresolved |
+| `SPI_PS_INPUT_ADDR` | pixel live-in contract (`ps_input_scan.consistent`) | unresolved |
+| `SPI_PS_INPUT_ENA` | non-zero subset of the located `SPI_PS_INPUT_ADDR` | needs `SPI_PS_INPUT_ADDR` |
+| `SPI_PS_IN_CONTROL` | `NUM_INTERP` covers the highest interpolated attribute | ambiguous (two candidates) |
+| `PA_SC_AA_MASK_*` | two words, four equal non-zero sample masks | unresolved |
+| `PA_SU_SC_MODE_CNTL` | reserved bits, cull and polygon-mode fields only | ambiguous (five candidates) |
+| `DB_ALPHA_TO_MASK` | reserved bits only | A+0x0B4, provisional |
+
+The Offset column comes from three independent capture corpora of 318 to 330
+mesh-layout variants each, scanned with the default threshold. All three gave
+the same verdict and the same candidates for every row. `CB_COLOR_CONTROL` was
+located with every variant informative, three distinct words, and no constant
+survivor. `DB_ALPHA_TO_MASK` was located with every variant informative but only
+two distinct words, and A+0x0B4 also satisfies the `PA_SU_SC_MODE_CNTL`
+predicate. It stays provisional until a row with independent evidence settles
+that word. No profile reads either offset yet.
+
+The last three rows have no independent evidence and can stay ambiguous on a
+real corpus. `CB_SHADER_MASK` and `CB_TARGET_MASK` can only be separated by
+variants that bind more targets than their pixel program exports. Mesh entry
+dimensions are not covered. The source-built check plants each register at
+offsets chosen for the test. Its negative controls are a word moved by one
+dword in one variant, a corpus whose values never vary, and a corpus without
+extra bound targets (`ctest --preset dev --no-tests=error -R '^mesh57_register_scan$'`).
+
 ## Real-shape v6 group-index exchange
 
 The native mesh frontend now reads the zero-address VGPR from the first

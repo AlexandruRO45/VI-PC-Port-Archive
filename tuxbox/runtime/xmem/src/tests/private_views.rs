@@ -9,7 +9,7 @@ use crate::virtual_memory::virtual_alloc;
 use core::ffi::c_void;
 use windows_sys::Win32::System::Memory::{
     MEM_COMMIT, MEM_MAPPED, MEM_PRIVATE, MEM_RELEASE, MEMORY_BASIC_INFORMATION, PAGE_NOACCESS, PAGE_READWRITE,
-    VirtualFree, VirtualQuery,
+    VirtualAlloc, VirtualFree, VirtualQuery,
 };
 
 fn reserve_aperture(pages: usize) -> *mut c_void {
@@ -382,4 +382,100 @@ fn cpu_upgrade_from_held_non_cpu_view_invalidates_and_masks_on_release() {
     assert_eq!(unsafe { free(1, &token) }, 1);
     assert_ne!(unsafe { VirtualFree(view_a, 0, MEM_RELEASE) }, 0);
     assert_ne!(unsafe { VirtualFree(view_b, 0, MEM_RELEASE) }, 0);
+}
+
+/// Reserve a GPU aperture (`cpu` false) or a CPU view of `pages` pages at each offset from one 4 MiB
+/// boundary. The free range is found first and released, so another test thread can take it in between;
+/// that is retried.
+fn reserve_across_span_chunks(pages: usize, views: [(usize, bool); 2]) -> [*mut c_void; 2] {
+    let reserve = |at: usize, cpu: bool| {
+        let (kind, protect) = if cpu { (0x21, PAGE_READWRITE) } else { (0x23, 0x2404) };
+        unsafe { virtual_alloc(at as _, pages * PAGE, 0x2040_2000, kind, protect) }
+    };
+    for _ in 0..8 {
+        let scratch = unsafe { VirtualAlloc(ptr::null(), 16 * PRIVATE_SPAN_CHUNK, MEM_RESERVE, PAGE_NOACCESS) };
+        assert!(!scratch.is_null());
+        assert_ne!(unsafe { VirtualFree(scratch, 0, MEM_RELEASE) }, 0);
+        let boundary = (scratch.addr() + 1).next_multiple_of(PRIVATE_SPAN_CHUNK);
+        let placed = views.map(|(offset, cpu)| reserve(boundary + offset, cpu));
+        if placed.iter().zip(views).all(|(view, (offset, _))| view.addr() == boundary + offset) {
+            return placed;
+        }
+        for view in placed.into_iter().filter(|view| !view.is_null()) {
+            assert_ne!(unsafe { VirtualFree(view, 0, MEM_RELEASE) }, 0);
+        }
+    }
+    panic!("no free range for the views");
+}
+
+fn assert_protect(lo: usize, pages: usize, protect: u32) {
+    for va in (lo..lo + pages * PAGE).step_by(PAGE) {
+        assert_eq!(query(va).Protect, protect, "page {va:#x}");
+    }
+}
+
+/// Map `pages` pages into the first view and then into the second, each a GPU aperture or a CPU view
+/// placed at an offset from a 4 MiB boundary, write a value into every page before the second mapping,
+/// and check that the canonical view keeps them and the other is masked.
+fn map_twice_across_span_chunks(pages: usize, first: (usize, bool), second: (usize, bool)) {
+    let _guard = crate::physical_pages::backing_mode(false);
+    let mut tokens = vec![0u64; pages];
+    let mut count = pages;
+    assert_eq!(unsafe { allocate(FLAGS, &mut count, tokens.as_mut_ptr()) }, 1);
+    let [a, b] = reserve_across_span_chunks(pages, [first, second]);
+    let (canonical, alias) = if second.1 && !first.1 { (b, a) } else { (a, b) };
+    assert_eq!(unsafe { map(a, pages, tokens.as_ptr()) }, a);
+    for i in 0..pages {
+        unsafe { a.byte_add(i * PAGE).cast::<usize>().write(0x5a00_0000 + i) };
+    }
+    assert_eq!(unsafe { map(b, pages, tokens.as_ptr()) }, b);
+    assert_protect(canonical.addr(), pages, PAGE_READWRITE);
+    assert_protect(alias.addr(), pages, PAGE_NOACCESS);
+    for i in 0..pages {
+        assert_eq!(unsafe { canonical.byte_add(i * PAGE).cast::<usize>().read() }, 0x5a00_0000 + i);
+    }
+
+    assert_eq!(unsafe { map(b, pages, ptr::null()) }, b);
+    assert_eq!(unsafe { map(a, pages, ptr::null()) }, a);
+    {
+        let pool = POOL.lock().unwrap();
+        for view in [a, b] {
+            assert!(pool.private_span(view.addr()).is_none());
+            assert!(pool.private_views.range(view.addr()..view.addr() + pages * PAGE).next().is_none());
+        }
+    }
+    assert_eq!(unsafe { free(pages, tokens.as_ptr()) }, 1);
+    assert_ne!(unsafe { VirtualFree(a, 0, MEM_RELEASE) }, 0);
+    assert_ne!(unsafe { VirtualFree(b, 0, MEM_RELEASE) }, 0);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "calls GlobalMemoryStatusEx, which Miri cannot emulate")]
+fn cpu_view_over_two_span_chunks_of_gpu_pages_maps() {
+    map_twice_across_span_chunks(128, (0, false), (6 * PRIVATE_SPAN_CHUNK, true));
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "calls GlobalMemoryStatusEx, which Miri cannot emulate")]
+fn gpu_aperture_over_two_span_chunks_of_cpu_pages_maps() {
+    map_twice_across_span_chunks(128, (0, true), (6 * PRIVATE_SPAN_CHUNK, false));
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "calls GlobalMemoryStatusEx, which Miri cannot emulate")]
+fn second_mapping_of_two_pages_across_a_span_chunk_boundary_maps() {
+    map_twice_across_span_chunks(2, (63 * PAGE, false), (6 * PRIVATE_SPAN_CHUNK + 63 * PAGE, true));
+    map_twice_across_span_chunks(2, (63 * PAGE, true), (6 * PRIVATE_SPAN_CHUNK + 63 * PAGE, false));
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "calls GlobalMemoryStatusEx, which Miri cannot emulate")]
+fn second_gpu_alias_across_a_span_chunk_boundary_maps() {
+    map_twice_across_span_chunks(4, (8 * PAGE, false), (2 * PRIVATE_SPAN_CHUNK + 62 * PAGE, false));
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "calls GlobalMemoryStatusEx, which Miri cannot emulate")]
+fn cpu_view_of_gpu_pages_across_a_span_chunk_boundary_maps() {
+    map_twice_across_span_chunks(4, (62 * PAGE, false), (2 * PRIVATE_SPAN_CHUNK + 8 * PAGE, true));
 }

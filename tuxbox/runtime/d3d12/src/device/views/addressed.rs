@@ -272,14 +272,17 @@ pub(crate) unsafe fn root_view_address(
     let window = (address != 0).then(|| committed_run(address, limit)).flatten().and_then(|(allocation, end)| {
         root_view_window(address, allocation, end, |start| committed_run(start, limit).map(|(_, end)| end))
     });
+    // A root SRV or CBV is only read, so one in a GPU reservation can share a
+    // window buffer: a buffer of its own per draw made the render thread
+    // create, bind and wait for a sparse buffer each time.
+    let read_only = !flags.contains(D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
     let Some((start, span)) = window else {
-        // SAFETY: forwarded from the caller (`# Safety`).
-        return unsafe { command_buffer_address_flags(device_ptr, address, 1, flags) };
+        return imported(device, address, 1, flags, read_only);
     };
     let reach = ROOT_VIEW_REACH.min(start + span - address);
     let entry = match covering_buffer(device, address, reach, 1, flags) {
         Some(entry) => entry,
-        None => buffer_at(device, start, span, 1, false, flags, false)?.ok_or(E_INVALIDARG)?,
+        None => buffer_at(device, start, span, 1, false, flags, read_only)?.ok_or(E_INVALIDARG)?,
     };
     // SAFETY: the resource is live; the call only reads its GPU address.
     let host = unsafe { entry.native.GetGPUVirtualAddress() } + entry.offset(address);
@@ -311,8 +314,19 @@ pub(crate) unsafe fn command_buffer_address_flags(
     flags: D3D12_RESOURCE_FLAGS,
 ) -> windows::core::Result<(Option<ID3D12Resource>, u64)> {
     // SAFETY: the caller passes a live guest `Device` (`# Safety`).
-    let device = unsafe { &*device.cast::<Device>() };
-    let Some(buffer) = buffer_at(device, address, bytes, 1, false, flags, false)? else { return Ok((None, address)) };
+    imported(unsafe { &*device.cast::<Device>() }, address, bytes, flags, false)
+}
+
+fn imported(
+    device: &Device,
+    address: u64,
+    bytes: u64,
+    flags: D3D12_RESOURCE_FLAGS,
+    read_only: bool,
+) -> windows::core::Result<(Option<ID3D12Resource>, u64)> {
+    let Some(buffer) = buffer_at(device, address, bytes, 1, false, flags, read_only)? else {
+        return Ok((None, address));
+    };
     // SAFETY: the resource is live; the call only reads its GPU address.
     let host = unsafe { buffer.native.GetGPUVirtualAddress() } + buffer.offset(address);
     device.state.command_imports.lock().unwrap_or_else(|e| e.into_inner()).keep(&buffer);

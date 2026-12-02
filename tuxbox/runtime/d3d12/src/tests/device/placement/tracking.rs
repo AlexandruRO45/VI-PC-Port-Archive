@@ -21,7 +21,7 @@ struct Range {
     id: u64,
     start: u64,
     end: u64,
-    cell: Box<AtomicU32>,
+    cell: Arc<AtomicU32>,
     /// What a rearm answers: zero for tracked.
     reason: u32,
 }
@@ -47,10 +47,10 @@ unsafe extern "system" fn fake_watch(address: u64, bytes: u64, cell: *mut *const
         id,
         start: address & !(PAGE - 1),
         end: (address + bytes).next_multiple_of(PAGE),
-        cell: Box::new(AtomicU32::new(WRITTEN | UNTRACKED)),
+        cell: Arc::new(AtomicU32::new(WRITTEN | UNTRACKED)),
         reason: 0,
     };
-    unsafe { cell.write(&*range.cell) };
+    unsafe { cell.write(Arc::as_ptr(&range.cell)) };
     RANGES.lock().unwrap().push(range);
     id
 }
@@ -142,6 +142,32 @@ impl Drop for Watched {
         self.0.textures.clear();
         tracking::TEST_EXPORTS.set(None);
         *IN_REARM.lock().unwrap() = None;
+    }
+}
+
+#[test]
+fn queue_gather_rearms_only_after_a_watch_change() {
+    let _serial = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    tracking::TEST_EXPORTS.set(Some(Exports {
+        watch: fake_watch,
+        rearm: fake_rearm,
+        scan: fake_scan,
+        note: fake_note,
+        unwatch: fake_unwatch,
+        watch_held: None,
+    }));
+    let address = PAGE;
+    let watch = tracking::Watch::new(address, PAGE).unwrap();
+    tracking::TEST_EXPORTS.set(None);
+    let before = REARMS.load(Ordering::Acquire);
+    for (i, reason) in [0, tracking::HELD_WATCHED, 0].into_iter().enumerate() {
+        RANGES.lock().unwrap().iter_mut().find(|r| r.start == address).unwrap().reason = reason;
+        mark(address, address + PAGE);
+        watch.arm_for_gather();
+        watch.arm_for_gather();
+        assert_eq!(REARMS.load(Ordering::Acquire) - before, i as u64 + 1);
+        let expected = if reason == 0 { tracking::State::Clean } else { tracking::State::Held };
+        assert_eq!(watch.state(), expected);
     }
 }
 

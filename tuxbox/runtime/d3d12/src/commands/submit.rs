@@ -30,7 +30,7 @@ pub(super) fn translate_batch<T: Default, G, C>(
 fn interleaved<T: Copy>(
     guest: &[T],
     copies: impl Iterator<Item = (usize, T)> + Clone,
-    mut run: impl FnMut(&[T]),
+    mut run: impl FnMut(&[T], bool),
 ) -> windows::core::Result<()> {
     let mut start = 0;
     for (at, _) in copies.clone() {
@@ -42,13 +42,13 @@ fn interleaved<T: Copy>(
     start = 0;
     for (at, copy) in copies {
         if start < at {
-            run(&guest[start..at]);
+            run(&guest[start..at], false);
         }
-        run(std::slice::from_ref(&copy));
+        run(std::slice::from_ref(&copy), true);
         start = at;
     }
     if start < guest.len() {
-        run(&guest[start..]);
+        run(&guest[start..], false);
     }
     Ok(())
 }
@@ -192,8 +192,6 @@ pub(super) unsafe extern "system" fn execute(queue: &Queue, count: u32, lists: *
 /// `ExecuteCommandLists` (the proxy contract).
 pub(super) unsafe fn execute_batch(queue: &Queue, count: u32, lists: *const *mut c_void, frame: Option<(u64, u32)>) {
     let kind = queue.state.kind.0;
-    // Before any lock: see `wait_for_scratch`.
-    crate::device::placement::wait_for_scratch();
     let timer = crate::submit_profile::batch_start(kind, count);
     // SAFETY: forwarded from the caller (`# Safety`).
     unsafe { execute_locked(queue, count, lists, frame) };
@@ -415,7 +413,13 @@ unsafe fn execute_locked(queue: &Queue, count: u32, lists: *const *mut c_void, f
                                 return Err(windows::core::Error::from_hresult(E_INVALIDARG));
                             }
                             let copies = handoffs.iter().map(|handoff| (handoff.at, handoff.list.as_raw()));
-                            interleaved(host, copies, |lists| memory_wait::run(queue, lists))
+                            interleaved(host, copies, |lists, handoff| {
+                                memory_wait::run(
+                                    queue,
+                                    if handoff { "ordered texture copy" } else { "guest lists" },
+                                    lists,
+                                )
+                            })
                         })?;
                         let mut completed_fence: Option<(ID3D12Fence, u64)> = None;
                         if let Some(rf) = retire {
@@ -570,7 +574,7 @@ unsafe fn queue_fence_locked<const WAIT: bool>(queue: &Queue, fence: *mut c_void
     if !WAIT {
         // SAFETY: owner is the controlling device retained by the queue.
         let device = unsafe { &*owner.cast::<device::Device>() };
-        if device.state.gpu_mappings.tracks_textures() {
+        if device.state.gpu_mappings.needs_signal_checkpoint() {
             match super::page_mapping::checkpoint(queue) {
                 Ok(value) => *submitted = super::page_mapping::QueueActivity::Checkpoint(value),
                 Err(error) => return error.code(),

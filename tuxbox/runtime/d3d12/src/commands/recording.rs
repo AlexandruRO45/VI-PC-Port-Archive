@@ -10,6 +10,7 @@ pub(super) struct ActiveList {
     mesh: OnceLock<Option<ID3D12GraphicsCommandList6>>,
     raytracing: Option<ID3D12GraphicsCommandList4>,
     pub(super) has_commands: bool,
+    pub(super) trace_begin: u32,
     /// Whether an `ExecuteIndirect` recorded now reads its arguments in order.
     pub(super) indirect: indirect_order::Order,
     pub(super) address_copy_writes: std::collections::HashMap<usize, Range<u64>>,
@@ -25,6 +26,7 @@ impl ActiveList {
             mesh: OnceLock::new(),
             raytracing,
             has_commands: false,
+            trace_begin: 0,
             indirect: Default::default(),
             address_copy_writes: Default::default(),
         }
@@ -484,6 +486,7 @@ impl Recording {
         // SAFETY: `native` is a live command list; `GetDevice` only writes an interface to `device`.
         unsafe { self.active.native.GetDevice(&mut device)? };
         let device = device.ok_or(E_FAIL)?;
+        crate::diagnostics::gpu_trace::end_list(&self.active.native, self.active.trace_begin);
         // SAFETY: the active list is live and open; closing it is valid.
         let close = unsafe { self.active.native.Close() };
         self.phase = ListState::Open { native_open: false };
@@ -493,6 +496,7 @@ impl Recording {
             unsafe { device.CreateCommandList(0, self.list_type, &self.allocator, None)? };
         let closed: ID3D12CommandList = self.active.native.clone().into();
         self.active = ActiveList::new(next, self.compact);
+        self.active.trace_begin = crate::diagnostics::gpu_trace::begin_list(&self.active.native, self.list_type);
         self.phase = ListState::Open { native_open: true };
         match self.list_type {
             // SAFETY: the new active list was just created open for recording, as `replay` requires.
@@ -970,6 +974,8 @@ impl Recording {
                     self.error = error.code();
                     return false;
                 }
+                self.active.trace_begin =
+                    crate::diagnostics::gpu_trace::begin_list(&self.active.native, self.list_type);
                 self.phase = ListState::Open { native_open: true };
             }
             ListState::Open { native_open: true } => {}

@@ -18,8 +18,9 @@ offset is the same for every thread of the dispatch. A literal byte offset, an o
 s_addk_i32 and a later word of a wider load give the same line with their own numbers; the HLSL and the manifest of
 the first form are compared whole. Every other form keeps a refusal: an offset from the group ID, an offset read
 from a buffer, a scale or a byte offset that is not a multiple of 4, a register added after the arithmetic, a
-modified descriptor, and a branch target between the arithmetic and the load. --llvm-mc reassembles every
-instruction used here and compares the words.
+modified descriptor, and a branch target between the arithmetic and the load whose fall-through arm writes the
+offset register. A branch target whose arms leave that register alone carries the mark across the join. --llvm-mc
+reassembles every instruction used here and compares the words.
 """
 import argparse
 
@@ -106,6 +107,8 @@ def check_lowering():
             's_buffer_load_dwordx2 s[26:27], s[28:31], s6', WAIT, 's_lshl_b32 s6, s27, 5'), '292 rootconst 0 2 times 336'),
         # A branch target before the arithmetic changes nothing.
         ('branch target before the arithmetic', (TABLE,) + H.JUMP + INDEX[1:], FORM),
+        # A branch target whose arms leave s6 alone carries the mark across the join, before the shift too.
+        ('branch target between the buffer load and the shift', replace(READ_INDEX, READ_INDEX, *H.JUMP), FORM),
     )
     for name, index, form in forms:
         got = pipeline(index).manifest()
@@ -117,29 +120,30 @@ def check_refusals():
     other = ('s_load of a resource heap record whose index is read from a buffer other than a table buffer at a '
              'dispatch-constant offset')
     controls = (
-        ('offset from the group ID', replace(READ_INDEX, 's_buffer_load_dword s6, s[28:31], s14')),
-        ('offset read from a buffer', replace(READ_INDEX, 's_buffer_load_dword s6, s[28:31], 0x40', WAIT, READ_INDEX)),
-        ('scale not a multiple of 4', replace(SCALE, 's_mulk_i32 s6, 0x152')),
-        ('byte offset not a multiple of 4', replace(ADD, 's_add_u32 s6, s6, 0x122')),
-        ('a register added after the arithmetic', replace(ADD, ADD, 's_add_u32 s6, s6, s14')),
-        ('scaled by a register', replace(SCALE, 's_mul_i32 s6, s6, s5')),
-        ('modified descriptor', replace(TABLE, TABLE, WAIT, 's_and_b32 s29, s29, 0xffff')),
-        ('branch target between the arithmetic and the load', replace(ADD, ADD, *H.JUMP)),
+        ('offset from the group ID', replace(READ_INDEX, 's_buffer_load_dword s6, s[28:31], s14'), other),
+        ('offset read from a buffer', replace(READ_INDEX, 's_buffer_load_dword s6, s[28:31], 0x40', WAIT, READ_INDEX),
+         other),
+        ('scale not a multiple of 4', replace(SCALE, 's_mulk_i32 s6, 0x152'), other),
+        ('byte offset not a multiple of 4', replace(ADD, 's_add_u32 s6, s6, 0x122'), other),
+        ('a register added after the arithmetic', replace(ADD, ADD, 's_add_u32 s6, s6, s14'), other),
+        ('scaled by a register', replace(SCALE, 's_mul_i32 s6, s6, s5'), other),
+        ('modified descriptor', replace(TABLE, TABLE, WAIT, 's_and_b32 s29, s29, 0xffff'), other),
+        # The join carries the mark only while no path into it writes the offset register.
+        ('branch target between the shift and the load, index written on the fall-through arm',
+         replace(H.SHIFT, H.SHIFT, 's_cmp_eq_u32 s4, 0', 's_cbranch_scc0 1', 's_add_u32 s6, s6, 0'),
+         'whose offset is not a root constant shifted left by 5'),
     )
-    for name, index in controls:
+    for name, index, expect in controls:
         try:
-            refused(other, lambda: pipeline(index).manifest())
+            refused(expect, lambda: pipeline(index).manifest())
         except AssertionError as error:
             raise AssertionError('%s: %s' % (name, error)) from None
-    # A branch target between the load and the shift ends the word's mark, as for a root constant.
-    refused('whose offset is not a root constant shifted left by 5',
-            lambda: pipeline(replace(READ_INDEX, READ_INDEX, *H.JUMP)).manifest())
     # Only a buffer read is named in the manifest; another kind through such a record is refused there.
     pipe = pipeline()
     key = next(k for k in pipe.resources if k[0][:2] == ('resheap', 'word'))
     pipe.resources[key]['kind'] = 'tex2d'
     refused("resource through ('resheap', 'word'", pipe.manifest)
-    return len(controls) + 2
+    return len(controls) + 1
 
 
 def check_binary(llvm_mc):

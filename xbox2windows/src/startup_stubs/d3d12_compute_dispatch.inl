@@ -407,11 +407,19 @@ const char* load_compute_translation(ComputeTranslation& tr, ID3D12Device* devic
         };
         if (line.empty() || (std::sscanf(line.c_str(), "group %u %u %u%n", &x, &y, &z, &used) == 3 && whole())) continue;
         if (std::sscanf(line.c_str(), "ud %u%n", &declared_uds, &used) == 1 && whole()) continue;
-        // GPU-selected heap textures (view tokens): published by the translator, not bound by this runtime yet.
+        // GPU-selected heap textures and raw buffers (view tokens): published by the translator, not bound by this
+        // runtime
+        // yet. The reader knows the seven word names (baseraw and nullraw belong to raw buffers); every such line is
+        // refused here until a runtime fills the views and words.
+        const auto token_word = [&] {
+            for (const char *known : {"base1d", "base2d", "base2da", "count", "null", "baseraw", "nullraw"})
+                if (!std::strcmp(name, known)) return true;
+            return false;
+        };
         if ((std::sscanf(line.c_str(), "srv %u heaptok%n", &i, &used) == 1 && whole()) ||
             (std::sscanf(line.c_str(), "srv %u heaptokdims%n", &i, &used) == 1 && whole()) ||
             (std::sscanf(line.c_str(), "uav %u heaptokmiss%n", &i, &used) == 1 && whole()) ||
-            (std::sscanf(line.c_str(), "udsrc %u heaptok %15s%n", &i, name, &used) == 2 && whole()))
+            (std::sscanf(line.c_str(), "udsrc %u heaptok %15s%n", &i, name, &used) == 2 && whole() && token_word()))
             return "heap token textures are not bound yet";
         if (std::sscanf(line.c_str(), "udsrc %u rootconst %d %d%n", &i, &a, &b, &used) == 3 && whole() && i == tr.uds.size())
             tr.uds.push_back({a, b});
@@ -613,7 +621,7 @@ bool translate_compute_natively(ComputeTranslation& tr, ID3D12Device* device)
         if (result == x2w::ComputePackResult::miss)
             program = x2w::translate_compute(*frozen, 0, true);
         // The same refusal text as the manifest reader gives for the token lines, so triage reads one reason on both routes.
-        if (program.heap_token_words)
+        if (program.heap_token_word_count != 0)
             throw std::runtime_error("heap token textures are not bound yet");
         for (const auto& block : program.constants)
             for (unsigned word = 0; word < block.count; ++word)

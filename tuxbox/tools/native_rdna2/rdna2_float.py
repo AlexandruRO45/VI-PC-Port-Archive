@@ -16,7 +16,8 @@ need exactly these rules. MODE[9:0], as the instructions here read it:
 
 rdna2() is the plain instruction; form() adds the VOP3 modifiers of
 check_float_forms.py, with rules of their own in FORM_RULES. approx() and
-within() are the approximate instructions of check_approx.py.
+within() are the approximate instructions of check_approx.py. compare() is
+the f32 compares of check_compare.py.
 """
 from decimal import Decimal, localcontext
 from fractions import Fraction
@@ -424,3 +425,55 @@ def within(name, s0, word, mode):
         return abs(value - result) <= TRIG_BOUND and (got == 0 or got_negative == (result < 0))
     down = ieee.encode(result < 0, abs(result), Env(F32, ieee.TOWARD_ZERO))
     return word in (down, down + 1)
+
+
+# ----- f32 compares (check_compare.py) -----
+
+# The VOPC conditions in opcode order. The n forms are the negations, so they hold
+# where a source is a NaN.
+CONDITIONS = ("f", "lt", "eq", "le", "gt", "lg", "ge", "o", "u", "nge", "nlg", "ngt", "nle", "neq", "nlt", "tru")
+# Measured on an RX 6700 XT: compares flush denormal sources where MODE bit 4 is clear,
+# but v_cmp_class_f32 classes a denormal source as a denormal under every MODE.
+COMPARE_RULES = {
+    "flush": "A compare reads f32 denormal sources as zeros of their sign where MODE bit 4 is clear",
+}
+# v_cmp_class_f32's S1 bits: what each class of S0 tests.
+CLASSES = ("signaling NaN", "quiet NaN", "-inf", "-normal", "-denormal", "-0", "+0", "+denormal", "+normal", "+inf")
+
+
+def relation(condition, a, b):
+    """Whether `condition` holds for the f32 words a and b, as IEEE-754 compares them."""
+    if condition in ("f", "tru"):
+        return condition == "tru"
+    if ieee.is_nan(a) or ieee.is_nan(b):
+        return condition == "u" or condition.startswith("n")
+    x, y = ieee.ordered(a)[0], ieee.ordered(b)[0]
+    held = {"lt": x < y, "eq": x == y, "le": x <= y, "gt": x > y, "lg": x != y, "ge": x >= y, "o": True,
+            "u": False}
+    return not held[condition[1:]] if condition.startswith("n") else held[condition]
+
+
+def fp_class(x):
+    """The index in CLASSES of the f32 word x."""
+    negative = bool(x >> 31)
+    if ieee.is_nan(x):
+        return 1 if x & 0x00400000 else 0
+    magnitude = x & 0x7fffffff
+    if magnitude == 0x7f800000:
+        return 2 if negative else 9
+    if magnitude >= 0x00800000:
+        return 3 if negative else 8
+    if magnitude:
+        return 4 if negative else 7
+    return 5 if negative else 6
+
+
+def compare(name, s0, s1, mode, rules=tuple(COMPARE_RULES)):
+    """1 where the compare `name` (v_cmp_* or v_cmpx_*) holds for S0 and S1 under MODE `mode`, else 0."""
+    keep = bool(mode >> 4 & 1)
+    condition = name.split("_")[2]
+    if condition == "class":
+        return s1 >> fp_class(s0) & 1
+    if not keep and "flush" in rules:
+        s0, s1 = ieee.flushed(s0), ieee.flushed(s1)
+    return int(relation(condition, s0, s1))

@@ -62,13 +62,16 @@ void queue_alias_dispatch(ID3D12Device* device, ID3D12Resource* texture, ID3D12R
     if (source[0] != 0 || !std::equal(rest.begin(), rest.end(), source + 1))
         throw std::runtime_error("aliased dispatch replay missed a change to the physical page");
 
+    // Several workgroups that read the texture and write the buffer over the
+    // same word race on the console too. The batch runs in whole-submission
+    // order rather than being refused: a refusal drops every later batch on
+    // the queue, which stopped ProjectScarlett. Only the queue's survival is
+    // checked, not which workgroup's value wins.
     Queue multiple(device, D3D12_COMMAND_LIST_TYPE_COMPUTE);
     source[0] = 0x123456ff;
     record(multiple, 2);
-    const HRESULT status = method<SignalQueue>(multiple.queue.Get(), queue_signal)(
-        multiple.queue.Get(), multiple.fence.Get(), 1);
-    if (status != E_NOTIMPL)
-        throw std::runtime_error("multiple workgroups were accepted for an overlapping texture and buffer");
-    if (source[0] != 0x123456ff || !std::equal(rest.begin(), rest.end(), source + 1))
-        throw std::runtime_error("rejected aliased dispatch changed the physical page");
+    multiple.signal();
+    multiple.finish("several workgroups over an aliased texture and buffer");
+    if (!std::equal(rest.begin(), rest.end(), source + 1))
+        throw std::runtime_error("aliased dispatch over several workgroups overwrote adjacent bytes");
 }

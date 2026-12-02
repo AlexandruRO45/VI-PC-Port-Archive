@@ -100,9 +100,9 @@ if ($Render) {
             throw "Native graphics interface catalog install failed: $_"
         }
     }
+    $dxcDirFile = Join-Path $buildRoot "x2w-dxc-dir.txt"
     if (-not $Translate) {
         if (-not $NativeShaders) { $NativeShaders = $env:X2W_NATIVE_SHADERS }
-        $dxcDirFile = Join-Path $buildRoot "x2w-dxc-dir.txt"
         if (-not $NativeShaders -and (Test-Path -LiteralPath $dxcDirFile)) {
             $NativeShaders = (Get-Content -LiteralPath $dxcDirFile -Raw).Trim()
         }
@@ -138,6 +138,22 @@ $watchShaders = $Translate -and $Render
 if ($Translate -and -not $Render) { Write-Warning "-Translate needs -Render (no shader cache without it); ignored" }
 if ($watchShaders) {
     $revisionWarned = & $checkRevision
+    # The Python watcher forwards slot 86 requests to compile_dxil.  Enable that bridge only when both the
+    # tool and its DXC directory are present; a run without them keeps the request pending as before.
+    $mesh86Compiler = Join-Path $buildRoot "compile_dxil.exe"
+    $mesh86Dxc = if ($NativeShaders) { $NativeShaders } elseif (Test-Path -LiteralPath $dxcDirFile) {
+        (Get-Content -LiteralPath $dxcDirFile -Raw).Trim()
+    } else { $null }
+    if ((Test-Path -LiteralPath $mesh86Compiler -PathType Leaf) -and $mesh86Dxc -and
+        (Test-Path -LiteralPath (Join-Path $mesh86Dxc "dxcompiler.dll") -PathType Leaf) -and
+        (Test-Path -LiteralPath (Join-Path $mesh86Dxc "dxil.dll") -PathType Leaf) -and
+        (Test-Path -LiteralPath (Join-Path $mesh86Dxc "dxc.exe") -PathType Leaf)) {
+        $env:X2W_MESH86_COMPILER = (Resolve-Path -LiteralPath $mesh86Compiler).Path
+        $env:X2W_MESH86_DXC = (Resolve-Path -LiteralPath $mesh86Dxc).Path
+    } else {
+        Remove-Item Env:X2W_MESH86_COMPILER -ErrorAction SilentlyContinue
+        Remove-Item Env:X2W_MESH86_DXC -ErrorAction SilentlyContinue
+    }
     $translator = Start-Process -FilePath $python -PassThru -NoNewWindow `
         -ArgumentList "-B", "`"$(Join-Path $PSScriptRoot 'gfx2hlsl.py')`"", "--watch", "`"$env:X2W_SHADER_CACHE`"" `
         -RedirectStandardOutput (Join-Path $LogDir "translate.txt") -RedirectStandardError (Join-Path $LogDir "translate_err.txt")

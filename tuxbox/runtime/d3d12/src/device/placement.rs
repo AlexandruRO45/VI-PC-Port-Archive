@@ -41,7 +41,6 @@ pub(crate) use guarded_copy::recover as recover_guarded_copy;
 pub(in crate::device) use guarded_copy::{available as guarded_copy_available, read as guarded_copy_read};
 pub(super) use planes::{color_plane, console_layout, nv12_pitch};
 pub(crate) use publication::QueueAccess;
-pub(crate) use queue_copies::wait_for_scratch;
 pub(crate) use readback_stats::Source as WriteSource;
 use waits::{latest_upload, note_readers, other_readers};
 
@@ -884,7 +883,9 @@ pub(crate) unsafe fn submit(
     placements.memory.ledger.report(&device.native, &placements.memory.images);
     let begin = tally.begin();
     let first = writes.len();
-    let narrow: Option<&dyn Fn(&Texture) -> bool> = read_residency::enabled().then_some(&read_residency::keep);
+    let counts = read_residency::Gather::default();
+    let keep = |texture: &Texture| counts.keep(texture);
+    let narrow: Option<&dyn Fn(&Texture) -> bool> = read_residency::enabled().then_some(&keep);
     placements.views.gather(heaps, read_heaps, fed_heaps, narrow, textures, writes);
     for texture in &writes[first..] {
         texture.note_write(WriteSource::HeapView);
@@ -936,9 +937,7 @@ pub(crate) unsafe fn submit(
     let mut slot = lock(&placements.memory.submissions);
     HRESULT(placements.memory.failed.load(Ordering::Acquire)).ok()?;
     let remapped = |texture: &Arc<Texture>| texture.queue_mapping().is_some() || texture.mapped_pages().is_some();
-    // No title fence wait ahead: the first gather sees all the title wrote.
-    let gate_open = textures.iter().chain(&may_write).any(remapped) && guest_gate_open()?;
-    let queue_open = gate_open && holds.is_none();
+    let queue_open = textures.iter().chain(&may_write).any(remapped) && holds.is_none() && guest_gate_open()?;
     let ordered = handoffs::logged(handoffs::plan(
         device,
         phases,
@@ -1060,9 +1059,7 @@ pub(crate) unsafe fn submit(
         let published: &[Arc<Texture>] = if lazy::mode() == lazy::Mode::On {
             kept = writes
                 .iter()
-                .filter(|texture| {
-                    !(lazy::reason(texture).is_none() && lazy::defer(texture, &device.native, &worker.spares))
-                })
+                .filter(|texture| !(lazy::reason(texture).is_none() && lazy::defer(texture, &device.native)))
                 .cloned()
                 .collect();
             &kept
@@ -1102,21 +1099,23 @@ pub(crate) unsafe fn submit(
     if let Some(waits) = &holds {
         held::register(reader, tick, waits);
     }
-    copies.execute(&device.native, queue, access, &placements.memory, &ordered, gate_open, execute)?;
+    // A first gather may skip an image XMem saw no write to even behind a
+    // title fence wait: a write the wait still orders reaches the next batch.
+    copies.execute(&device.native, queue, access, &placements.memory, &ordered, true, execute)?;
     if let Some((readback, ..)) = &check {
         // SAFETY: `queue` is live, and the readback list was recorded and closed for it.
-        unsafe { queue.ExecuteCommandLists(&[Some(readback.list.clone())]) };
+        unsafe { access.trace.list(queue, "comparison readback", &readback.list, tick) };
     }
     if let Some((_, readback, deferred)) = &publication {
         // Separate ExecuteCommandLists calls allow simultaneous-access textures
         // to decay to COMMON between the guest batch and this copy.
         if let Some(readback) = readback {
             // SAFETY: `queue` is live, and the readback list was recorded and closed for it.
-            unsafe { queue.ExecuteCommandLists(&[Some(readback.list.clone())]) };
+            unsafe { access.trace.list(queue, "texture readback", &readback.list, tick) };
         }
         if let Some(deferred) = deferred {
             // SAFETY: `queue` is live, and the deferred list was recorded and closed for it.
-            unsafe { queue.ExecuteCommandLists(&[Some(deferred.list.clone())]) };
+            unsafe { access.trace.list(queue, "bitmap readback", &deferred.list, tick) };
         }
     }
     // SAFETY: `queue` and `reader` are live, and the call takes a value.

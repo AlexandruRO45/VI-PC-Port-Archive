@@ -121,6 +121,7 @@ impl ByteSpares {
 const BATCH_BYTES: usize = 128 << 20;
 
 pub(super) struct Transfer {
+    trace: crate::diagnostics::copy_trace::QueueTrace,
     pub(super) queue: ID3D12CommandQueue,
     pub(super) fence: ID3D12Fence,
     next: u64,
@@ -144,6 +145,7 @@ impl Transfer {
     pub(super) fn new(device: &ID3D12Device) -> Result<Self> {
         let desc = D3D12_COMMAND_QUEUE_DESC { Type: D3D12_COMMAND_LIST_TYPE_COPY, ..Default::default() };
         Ok(Self {
+            trace: Default::default(),
             // SAFETY: `device` is live, and the description is a local.
             queue: unsafe { device.CreateCommandQueue(&desc)? },
             // SAFETY: `device` is live, and the call takes values only.
@@ -310,7 +312,7 @@ impl Transfer {
         self.pending.try_reserve(1).map_err(|_| E_OUTOFMEMORY)?;
         // SAFETY: the queue is live, and the upload list was recorded and closed for a copy queue.
         unsafe {
-            self.queue.ExecuteCommandLists(&[Some(upload.executable.clone())]);
+            self.trace.list(&self.queue, "texture upload", &upload.executable, tick);
         }
         self.pending.push_back((tick, Pending::Upload(upload)));
         // SAFETY: the queue and fence are this transfer's own and live, and the call takes a value.

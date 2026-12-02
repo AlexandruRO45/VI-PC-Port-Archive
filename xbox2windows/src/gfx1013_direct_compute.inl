@@ -91,12 +91,27 @@ struct DirectCompute {
     std::map<std::pair<unsigned,unsigned>,string> descriptor_strides;
     // GPU-selected heap textures through view tokens (the program passed heap_token_eligible). The registers are taken
     // before the program is lowered, because the DXIL names them; the five words are base1d, base2d, base2da, count, null.
+    // A program with an eligible raw buffer load (heap_token_buffer_consumers) has two more, in this order: baseraw
+    // (the first raw view id's slot) and nullraw (a raw buffer view of no bytes, read when the token does not hold a
+    // raw view).
     bool heap_tokens = false;
     std::vector<HeapTokenLoad> heap_token_consumers;
-    std::array<string, 5> heap_token_values;
+    std::vector<HeapTokenBufferLoad> heap_token_buffer_consumers;
+    std::array<string, 7> heap_token_values;
     unsigned token_srv = 0, token_dims_srv = 0, token_miss_uav = 0;
-    // The views and words exist only when a program uses a token texture (an unused token load needs none).
-    bool token_bindings() const { return heap_tokens && !heap_token_consumers.empty(); }
+    // The views and words exist only when a program uses a token texture or buffer (an unused token load needs none).
+    bool token_bindings() const {
+        return heap_tokens && (!heap_token_consumers.empty() || !heap_token_buffer_consumers.empty());
+    }
+    // The number of token words: 5, or 7 with a token buffer.
+    unsigned token_word_count() const {
+        return !token_bindings() ? 0u : heap_token_buffer_consumers.empty() ? 5u : 7u;
+    }
+    // The load at `pc` is an eligible raw buffer load of the token route.
+    bool heap_token_buffer_load(unsigned pc) const {
+        return heap_tokens && std::any_of(heap_token_buffer_consumers.begin(), heap_token_buffer_consumers.end(),
+                                          [pc](const auto &c) { return c.load == pc; });
+    }
     // Dimension fields of a 2D texture descriptor in a table slot, read by scalar ops (see image_field_read). The
     // runtime fills one entry word per field from the bound view: width - 1 and the most detailed mip.
     struct ImageFieldWords { bool width = false, base = false; string width_word, base_word; };
@@ -428,7 +443,7 @@ struct DirectCompute {
         unsigned words = static_cast<unsigned>(descriptor_strides.size());
         for (const auto &entry : image_fields)
             words += unsigned(entry.second.width) + unsigned(entry.second.base);
-        words += token_bindings() ? 5u : 0u;
+        words += token_word_count();
         for (const auto &block : analysis.result.constants)
             words += block.count;
         if (words) {
@@ -456,9 +471,8 @@ struct DirectCompute {
                 if (entry.second.width) entry.second.width_word = word_at(pos++);
                 if (entry.second.base) entry.second.base_word = word_at(pos++);
             }
-            for (auto &value : heap_token_values)
-                if (token_bindings())
-                    value = word_at(pos++);
+            for (unsigned k = 0; k < token_word_count(); ++k)
+                heap_token_values[k] = word_at(pos++);
         }
     }
     // Refuses a GPU-selected heap read that the contract does not cover. raw_buffer, typed_dword and raw_and_typed_dword
@@ -479,6 +493,12 @@ struct DirectCompute {
     // picks the path: typed_buffer_srv is typed, every other kind is raw.
     string heap_resource(const Inst &i, const State &s, unsigned base, ComputeViewKind kind, unsigned bytes) {
         const auto &symbol = s.at(base);
+        // A raw buffer that passed the pre-pass of the token route: the contract gate does not apply, the token is
+        // checked
+        // on every execution instead (heap_token_buffer).
+        if (!pixel_stage && symbol.type == Symbol::Type::indexed_descriptor && symbol.value == compute_resource_heap &&
+            heap_token_buffer_load(symbol.definition))
+            return heap_token_buffer(i, s, base, kind);
         refuse_heap_contract(i.pc);
         const bool typed = heap_view == HeapViewContract::typed_dword ||
                            (heap_view == HeapViewContract::raw_and_typed_dword &&
@@ -925,6 +945,46 @@ struct DirectCompute {
                 for (unsigned j = 0; j < 8; ++j) write(i.dst + j, address);
                 return;
             }
+            if (!pixel_stage && i.op == 2 && heap_token_buffer_load(i.pc)) {
+                // The V# of a GPU-selected raw buffer: the view token at the guest byte address, kept in all four
+                // words (see
+                // heap_token_buffer). A token is 32 bytes of title heap memory, so the address is a multiple of 32. The
+                // address is the byte offset from heap slot 0, not the slot index.
+                const Word offset = i.b & 0xfffff;
+                if (i.dst + 4 > 106) refuse(i.pc, "invalid heap token buffer descriptor address");
+                string address;
+                if (so != 125) {
+                    // The SGPR-offset form: the resource heap pointer (high word zero) and a byte offset in so.
+                    if (low.type != Symbol::Type::table || low.value != compute_resource_heap ||
+                        !(s.at(i.src[0] + 1) == Symbol{Symbol::Type::constant, 0}))
+                        refuse(i.pc, "invalid heap token buffer descriptor address");
+                    if (offset % 32) refuse(i.pc, "unaligned heap token buffer immediate byte offset");
+                    if (so >= limit) refuse(i.pc, "heap token byte offset register");
+                    const auto value = s.at(so);
+                    const bool aligned = (value.type == Symbol::Type::constant && value.value % 32 == 0) ||
+                                         (value.type == Symbol::Type::masked && (value.value & 31) == 0);
+                    if (!aligned || value.value > UINT_MAX - offset)
+                        refuse(i.pc, "heap token buffer byte offset has no proven 32-byte aligned range");
+                    address = ir.binary("add", operand32(i, so), to_string(offset));
+                } else {
+                    // The address formed by s_add_u32. Assumption, no runtime carry check: the model of heap_offset and
+                    // heap_carry is relative to the heap base (slot 0), so the high word is the carry of the byte
+                    // offset
+                    // alone, which is 0 for offsets below 2^32; the emitter writes it as 0 (see arithmetic()) and the
+                    // existing lshr-5 path of the heap_offset address relies on the same model. The low word is the
+                    // byte
+                    // offset. The pre-pass (heap_token_buffer_eligible) already judged these shapes; these refusals are
+                    // the safeguard.
+                    if (!heap_offset_address(s, i.src[0]))
+                        refuse(i.pc, "heap descriptor address high word is not the carry of its offset add");
+                    if (offset) refuse(i.pc, "heap token buffer load with an immediate offset on an added address");
+                    if ((low.index_mask & 31) != 0)
+                        refuse(i.pc, "heap token buffer byte offset has no proven 32-byte aligned range");
+                    address = read(i.src[0]);
+                }
+                for (unsigned j = 0; j < 4; ++j) write(i.dst + j, address);
+                return;
+            }
             if (pixel_heap_enabled && low.type == Symbol::Type::table && low.value == compute_resource_heap && i.op == 3) {
                 if (i.dst + 8 > 106 || !(s.at(i.src[0] + 1) == Symbol{Symbol::Type::constant,0}))
                     refuse(i.pc, "invalid pixel heap texture descriptor address");
@@ -1252,6 +1312,17 @@ struct DirectCompute {
         if (std::none_of(heap_token_consumers.begin(), heap_token_consumers.end(),
                          [&](const auto &c) { return c.pc == i.pc && c.dim == dim; }))
             refuse(i.pc, "heap token consumer was not listed by the pre-pass");
+        const auto slot = heap_token_slot(base, 1 + dim, heap_token_values[dim == 0 ? 0 : dim == 1 ? 1 : 2],
+                                          heap_token_values[4]);
+        constexpr unsigned dx_kind[]{1, 2, 0, 0, 0, 7};
+        return ir.heap_handle(slot, dx_kind[dim], 1033, false, false);
+    }
+    // The heap slot a view token names. The token is read at the byte address held by SGPR `base` (every lane loads the
+    // same words, so the slot is dynamically uniform): the slot is first + id when the magic and the id range hold
+    // and the
+    // dimension table records `recorded` for the id (texture: 1 + the SQ dimension code; raw buffer: 0x20), and `null`
+    // otherwise, in which case the first lane of the wave counts one miss.
+    string heap_token_slot(unsigned base, unsigned recorded_code, const string &first, const string &null) {
         // 16: the module reads raw buffers (the token memory and the dimension table), as for every raw view above;
         // 0x40000000: it reads ResourceDescriptorHeap. Same flags as heap_resource, see tests/native_heap_handle_probe_check.py.
         ir.features |= 16 | 0x40000000;
@@ -1269,9 +1340,8 @@ struct DirectCompute {
         const auto clamped = select(in_range, id, ir.binary("sub", count, "1"));
         const auto recorded = load_word(dims, ir.binary("shl", clamped, "2"));
         auto valid = ir.value("and i1 " + cmp("eq", magic, to_string(0x56573258u)) + ", " + in_range);
-        valid = ir.value("and i1 " + valid + ", " + cmp("eq", recorded, to_string(1 + dim)));
-        const auto &first = heap_token_values[dim == 0 ? 0 : dim == 1 ? 1 : 2];
-        const auto slot = select(valid, ir.binary("add", first, id), heap_token_values[4]);
+        valid = ir.value("and i1 " + valid + ", " + cmp("eq", recorded, to_string(recorded_code)));
+        const auto slot = select(valid, ir.binary("add", first, id), null);
         // One count per wave and execution that reads the null slot, and only when a guest lane is active (EXEC): a
         // wave that reaches the instruction with no active lane reads nothing. The first hardware lane counts, active or not.
         ir.uses_wave = true;
@@ -1288,18 +1358,67 @@ struct DirectCompute {
                    {"i32", "1"}},
                   "nounwind");
         ir.body << "  br label %tokenMissEnd" << tag << "\ntokenMissEnd" << tag << ":\n";
-        constexpr unsigned dx_kind[]{1, 2, 0, 0, 0, 7};
-        return ir.heap_handle(slot, dx_kind[dim], 1033, false, false);
+        return slot;
+    }
+    // Words 2 (num_records) and 3 of the title's own V# are not read: the view the token names gives the range, and
+    // the shader
+    // reads that raw view as the byte window (assumption A1). The runtime change (PR 2) must make the raw view's byte
+    // range equal
+    // the range the title's V# describes; nothing here checks it.
+    // A GPU-selected raw buffer read through its view token: ResourceDescriptorHeap[baseraw + id] when the token
+    // names a
+    // raw buffer view (dimension table entry 0x20), else the null raw view (reads zero) and a miss. `symbol` is a
+    // word of
+    // the heap load (the s_load_dwordx4 left the token's byte address in all four words; the byte-window rewrite only
+    // changes what the analysis knows about words 1 to 3).
+    string heap_token_buffer(const Inst &i, const State &s, unsigned base, ComputeViewKind kind) {
+        const auto &symbol = s.at(base);
+        const bool window = kind == ComputeViewKind::byte_window_srv;
+        if (!window && kind != ComputeViewKind::buffer_srv)
+            refuse(i.pc, "a heap token raw buffer is read as a raw MUBUF dword load or a scalar buffer load only");
+        if (std::none_of(heap_token_buffer_consumers.begin(), heap_token_buffer_consumers.end(),
+                         [&](const auto &c) { return c.pc == i.pc && c.load == symbol.definition; }))
+            refuse(i.pc, "heap token consumer was not listed by the pre-pass");
+        const auto defined = analysis.program.at.find(symbol.definition);
+        if (defined == analysis.program.at.end() || analysis.program.code[defined->second].enc != Encoding::Smem ||
+            analysis.program.code[defined->second].op != 2 || base + 4 > 106)
+            refuse(i.pc, "heap token raw buffer descriptor is not a four-word heap load");
+        if (symbol.offset % 32 || symbol.type != Symbol::Type::indexed_descriptor)
+            refuse(i.pc, "unaligned heap descriptor");
+        // The same precaution as for a heap descriptor without tokens: the words are compared by the pc of their heap
+        // load,
+        // which a loop around that load executes again for another selection.
+        if (window)
+            for (const auto &inst : analysis.program.code)
+                if (inst.branch() && inst.target() <= symbol.definition && symbol.definition <= inst.pc)
+                    refuse(i.pc, "heap byte window loaded inside a loop");
+        constexpr Symbol::Type window_words[] = {Symbol::Type::indexed_descriptor, Symbol::Type::zero_stride_word,
+                                                 Symbol::Type::byte_count, Symbol::Type::byte_oob};
+        for (unsigned j = 1; j < 4; ++j) {
+            Symbol expected = symbol;
+            if (window)
+                expected.type = window_words[j];  // field() already cleared the word offset
+            else
+                expected.offset += 4 * j;
+            if (!(s.at(base + j) == expected))
+                refuse(i.pc, "non-contiguous resource descriptor");
+        }
+        const auto slot = heap_token_slot(base, 0x20, heap_token_values[5], heap_token_values[6]);
+        return ir.heap_handle(slot, 11, 0, false, false);
     }
     // The runtime-provided bindings and words of the token route. Taken before lowering because the DXIL names them.
     void prepare_heap_tokens() {
         if (!token_bindings()) return;
         auto &r = analysis.result;
-        unsigned words = 5 + static_cast<unsigned>(descriptor_strides.size());
+        unsigned words = token_word_count() + static_cast<unsigned>(descriptor_strides.size());
         for (const auto &block : r.constants) words += block.count;
-        if (words > 32)
-            refuse(analysis.program.code.front().pc, "heap token words exceed the 32-word compute entry layout");
-        r.heap_token_words = true;
+        if (words > 32) {
+            std::ostringstream text;
+            text << "native compute +0x" << std::hex << analysis.program.code.front().pc
+                 << ": heap token words exceed the 32-word compute entry layout";
+            throw HeapTokenWordBudget(text.str());
+        }
+        r.heap_token_word_count = token_word_count();
         token_srv = analysis.srv++;
         token_dims_srv = analysis.srv++;
         token_miss_uav = analysis.uav++;

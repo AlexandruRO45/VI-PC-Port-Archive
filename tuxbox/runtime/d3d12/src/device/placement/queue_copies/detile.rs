@@ -238,7 +238,8 @@ pub(super) fn record(
         list.SetComputeRootShaderResourceView(1, table.buffer.GetGPUVirtualAddress());
         list.SetComputeRootShaderResourceView(2, source.GetGPUVirtualAddress());
         list.SetComputeRootUnorderedAccessView(3, target.GetGPUVirtualAddress());
-        list.Dispatch(x, y, 1);
+        let kind = if gather { "texture gather" } else { "texture scatter" };
+        crate::diagnostics::gpu_trace::around(list, list.as_raw().addr(), kind, None, || list.Dispatch(x, y, 1));
     }
     Ok(())
 }

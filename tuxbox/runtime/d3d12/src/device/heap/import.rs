@@ -106,7 +106,7 @@ pub(super) fn import_scattered_buffer(
     pin: ImportPin,
     source: &'static str,
     check_mirror: bool,
-) -> windows::core::Result<(ID3D12Resource, Arc<ImportedHeap>)> {
+) -> windows::core::Result<(ID3D12Resource, Arc<ImportedBuffer>)> {
     use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC};
     // Declare `guard` before `piece_heaps`, `heaps`, and `resource` so error drops
     // release `resource`, then `heaps`/`piece_heaps`, and local `guard` last.
@@ -174,13 +174,16 @@ pub(super) fn import_scattered_buffer(
     drop(heaps);
     let primary = piece_heaps[0].native.clone();
     let heap = Arc::new(ImportedHeap::scattered(primary, piece_heaps, pin));
-    if let Err(error) = attach_import(&resource, &heap) {
-        drop(resource);
-        return Err(error);
-    }
+    let import = match attach_import(&resource, &heap) {
+        Ok(import) => import,
+        Err(error) => {
+            drop(resource);
+            return Err(error);
+        }
+    };
     static SCATTERED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     trace_buffer_path("imported_scattered", &SCATTERED, source, desc.Width);
-    Ok((resource, heap))
+    Ok((resource, import))
 }
 
 // Slot 44 places a tiled resource at a title-selected virtual address. An
@@ -217,7 +220,7 @@ pub(in super::super) fn import_buffer_with_heap(
         unordered,
         crate::device::shader_buffers::Backing::Fixed(Arc::downgrade(&import.1)),
     );
-    Ok(import)
+    Ok((import.0, import.1.heap.clone()))
 }
 
 fn import_buffer(
@@ -226,7 +229,7 @@ fn import_buffer(
     desc: &D3D12_RESOURCE_DESC,
     state: D3D12_RESOURCE_STATES,
     source: &'static str,
-) -> windows::core::Result<(ID3D12Resource, Arc<ImportedHeap>)> {
+) -> windows::core::Result<(ID3D12Resource, Arc<ImportedBuffer>)> {
     use windows::Win32::System::Memory::{MEMORY_BASIC_INFORMATION, VirtualQuery};
 
     let granularity = u64::from(D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT);
@@ -326,10 +329,10 @@ fn import_buffer(
     let resource: ID3D12Resource = resource.ok_or(E_POINTER)?;
     // Placed resources borrow their heap. Keep the imported CPU allocation's
     // heap alive through the final native resource reference (including views).
-    attach_import(&resource, &heap)?;
+    let import = attach_import(&resource, &heap)?;
     static IMPORTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     trace_buffer_path("imported", &IMPORTED, source, desc.Width);
-    Ok((resource, heap))
+    Ok((resource, import))
 }
 
 pub(super) fn device_buffer(

@@ -193,16 +193,23 @@ fn attach_userptr_pin(heap: &ID3D12Heap, pin: super::placement::lazy::UserptrPin
     unsafe { attach_marker(heap, &PIN_SLOTS, &USERPTR_RANGE, pin) }
 }
 
-fn attach_import(resource: &ID3D12Resource, heap: &Arc<ImportedHeap>) -> windows::core::Result<()> {
-    static MARKER: Slots<8> = child_slots::<ID3D12Heap, Arc<ImportedHeap>, 8>();
+/// One native buffer's lifetime. A cached heap can back many successive buffers.
+pub(super) struct ImportedBuffer {
+    pub(super) heap: Arc<ImportedHeap>,
+}
+
+fn attach_import(resource: &ID3D12Resource, heap: &Arc<ImportedHeap>) -> windows::core::Result<Arc<ImportedBuffer>> {
+    let buffer = Arc::new(ImportedBuffer { heap: heap.clone() });
+    static MARKER: Slots<8> = child_slots::<ID3D12Heap, Arc<ImportedBuffer>, 8>();
     let mut out = core::ptr::null_mut();
     // SAFETY: `MARKER` is the table for heap proxies with an import state, and `out` is a local; the new
     // proxy's one reference passes to `marker`, and the resource takes its own.
     unsafe {
-        crate::proxy::allocate(&MARKER, &[], heap.native.clone(), None, heap.clone(), &mut out).ok()?;
+        crate::proxy::allocate(&MARKER, &[], heap.native.clone(), None, buffer.clone(), &mut out).ok()?;
         let marker = windows::core::IUnknown::from_raw(out);
-        resource.SetPrivateDataInterface(&IMPORTED_HEAP, &marker)
+        resource.SetPrivateDataInterface(&IMPORTED_HEAP, &marker)?;
     }
+    Ok(buffer)
 }
 
 type Heap = Proxy<ID3D12Heap, D3D12_HEAP_DESC>;

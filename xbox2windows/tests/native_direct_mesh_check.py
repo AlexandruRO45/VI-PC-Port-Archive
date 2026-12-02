@@ -1106,6 +1106,19 @@ def main():
                          text, re.DOTALL), text
         text = run('scalar-buffer-vcc-branch', words[:3]+words[7:]+compare_root+choose_output+controlled)
         assert 'rawBufferLoad' in text and 'br i1' in text
+        # A buffer load whose address is the same in every lane is uniform, so READFIRSTLANE reads it
+        # directly instead of broadcasting lane 0 through groupshared memory.
+        uniform_read = [0x7e280506]  # v_readfirstlane_b32 s20, v6
+        for name, load in (('uniform-load-off', [0xe0300014, 0x80060600]),  # buffer_load_dword v6, off, s[24:27], 0 offset:20
+                           ('uniform-load-root-soffset', [0xe0300014, 0x15060600])):  # ... s[24:27], s21 offset:20
+            text = run(name, words[:3] + load + uniform_read + controlled)
+            loaded = re.search(r'(%[\w.]+) = extractvalue %dx\.types\.ResRet\.i32 %[\w.]+, 0\n', text)
+            assert 'rawBufferLoad' in text and loaded and '@meshReadFirstLane' not in text, text
+            assert re.search(r'uitofp i32 ' + re.escape(loaded[1]) + r' to float', text), text
+        # A per-lane offset is not uniform, even from a uniform VGPR, so lane 0 is broadcast.
+        text = run('uniform-load-offen', words[:3] + [0x7e020215, 0xe0301014, 0x80060601] +  # v1 = s21; ... v1 offen
+                   uniform_read + controlled)
+        assert '@meshReadFirstLane' in text, text
         # Convert a whole-wave scalar through a VGPR before READFIRSTLANE.
         wave_body = words[7:] + [0x7e340e14, 0x7e30051a] + compare_root + choose_output
         wave_range = [0xb0140003, 0xbe8c047e, 0x7da80014, 0xbf880000 | len(wave_body)]
@@ -1243,6 +1256,18 @@ def main():
             'unsupported mesh instruction or EXEC state: buffer_load_format_xy')
         run('typed-table-no-skip', table_setup + exported[:7] + [0x7e140287, 0x7da40081, *table_idxen, 0xbefe04c1] +
             exported[7:], 'unsupported mesh instruction or EXEC state: buffer_load_format_x')
+        # Under full EXEC a table load at a uniform index is uniform, so READFIRSTLANE may read it; the index is
+        # read before the load, which may overwrite it.
+        for name, load in (('typed-table-uniform-index', [0x7e020215] + table_idxen + [0x7e24050a]),  # v1 = s21
+                           ('typed-table-uniform-index-in-place', [0x7e020215, 0xe0002000, 0x80060101,  # v1 = load at v1
+                                                                   0x7e240501])):  # v_readfirstlane_b32 s18, v1
+            text = run(name, table_setup + load + readfirst_exported)
+            loaded = re.search(r'(%[\w.]+) = extractvalue %dx\.types\.ResRet\.i32 %[\w.]+, 0\n', text)
+            assert 'bufferLoad.i32' in text and loaded and '@meshReadFirstLane' not in text, text
+            assert re.search(r'uitofp i32 ' + re.escape(loaded[1]) + r' to float', text), text
+        text = run('typed-table-lane-index-readfirstlane', table_setup + readfirst_exported[:7] +
+                   [0xe0002000, 0x80060a00, 0x7e24050a] + readfirst_exported[7:])  # index v0, the lane's thread
+        assert '@meshReadFirstLane' in text, text
         layout.write_text(heap_layout)
         run('typed-heap-offset-skip', skip_load([0xe0002004, 0x80080a01]),
             'formatted load requires zero or a single linear index')
@@ -2550,6 +2575,74 @@ def main():
         run('skip-narrow-twice', narrowed([0x7daa0080, 0x061414f2]), lane_skip_exec)
         # So is a restore of a mask saved under the narrowed EXEC.
         run('skip-narrow-inner-save', narrowed([0xbea8047e, 0x061414f2], restore=0xbefe0428), lane_skip_exec)
+
+        # Item 6 of #3703: a nested CMPX skip inside the vertex skip overwrites v10 for thread 0, and
+        # both EXECZ exits land on the same restore. Each thread below V still holds an exact v10 there
+        # (1.0, or 2.0 for thread 0), so the export under the count guard is accepted.
+        def nested(narrow=(0x7da40080,),  # v_cmpx_eq_u32 0, v0
+                   save=(), restore=0xbefe04c1, guard=(0x7d280022, 0xbf880002)):
+            inner = list(narrow) + [0xbf880001,           # s_cbranch_execz to the restore
+                                    0x7e1402f4]           # v_mov_b32 v10, 2.0
+            return (count_setup[:4] + [0x8717ff15, 0x3,   # s_and_b32 s23, s21, 3: V
+                     0xbf068017, 0x85221780,              # s_cmp_eq_u32 s23, 0; s_cselect_b32 s34, 0, s23
+                     0xbea30381,                          # s_mov_b32 s35, 1
+                     0x8f1c8616,                          # s_lshl_b32 s28, s22, 6 (wave base)
+                     0xd7650000, 0x000038c1, 0xd7660000, 0x000200c1] +  # v0 = thread
+                    list(save) +
+                    [0x7da80017, 0xbf880000 | (1 + len(inner)),  # v_cmpx_gt_u32 s23, v0; s_cbranch_execz
+                     0x7e1402f2] + inner +                # v_mov_b32 v10, 1.0, then the nested skip
+                    [restore] + allocate +                # both exits restore EXEC, then the count exchange
+                    list(guard) +
+                    [0xf8000201, 0x0000000a,              # exp param0 v10
+                     0xbefe04c1] + program[3:])
+        for name, nested_words in (('nested-skip-export', nested()),
+                                   # The title restores a saved full EXEC instead of exec = -1.
+                                   ('nested-skip-saved-exec', nested(save=(0xbea4047e,), restore=0xbefe0424))):
+            text = run(name, nested_words)  # s_mov_b64 s[36:37], exec / s_mov_b64 exec, s[36:37]
+            assert 'storeVertexOutput' in text and '1073741824' in text and '1065353216' in text, text
+        undefined = 'graphics register undefined on an incoming path: 266'
+        # A write between the nested CMPX and its EXECZ runs for every thread below V with a value only
+        # valid under the narrowed mask, so nothing is carried to the outer skip.
+        run('nested-skip-write-before-execz', nested(narrow=(0x7da40080, 0x7e1402f6)), undefined)  # v10 = 4.0
+        # A narrowing that is not a CMPX directly before the EXECZ is not carried either.
+        run('nested-skip-and-exec', nested(narrow=(0x7d840080, 0x87fe6a7e)), undefined)  # v_cmp; s_and_b64 exec
+        # The export still needs the count guard.
+        run('nested-skip-full-exec', nested(guard=()), lane_range)
+
+        # A chain of nested CMPX skips inside the vertex skip, each opened straight after a CMPX that
+        # narrows the one around it. All of them exit to one restore of the vertex mask saved in
+        # s[38:39], and the vertex skip then goes on: v10 is read and written again under the vertex
+        # mask before the export. Each thread below V holds an exact v10 at that restore.
+        def chain(depth, restore=True, narrow=(0x7da40080,)):  # v_cmpx_eq_u32 0, v0
+            body = [0xbea6047e,                           # s_mov_b64 s[38:39], exec (the vertex mask)
+                    0x7e1402f2]                           # v_mov_b32 v10, 1.0
+            exits = []
+            for level in range(depth):
+                body += list(narrow) if level == depth - 1 else [0x7da40080]
+                exits.append(len(body))
+                body += [0, 0x061414f2]                   # s_cbranch_execz; v_add_f32 v10, 1.0, v10
+            end = len(body)
+            for at in exits:
+                body[at] = 0xbf880000 | (end - at - 1)    # every exit lands on the restore (or the skip end)
+            if restore:
+                body += [0xbefe0426,                      # s_mov_b64 exec, s[38:39]
+                         0x061414f2]                      # v_add_f32 v10, 1.0, v10 under the vertex mask
+            return (count_setup[:4] + [0x8717ff15, 0x3, 0xbf068017, 0x85221780, 0xbea30381, 0x8f1c8616,
+                                       0xd7650000, 0x000038c1, 0xd7660000, 0x000200c1] +
+                    [0x7da80017, 0xbf880000 | len(body)] + body +  # v_cmpx_gt_u32 s23, v0; the vertex skip
+                    [0xbefe04c1] + allocate + [0x7d280022, 0xbf880002,
+                                               0xf8000201, 0x0000000a,  # exp param0 v10
+                                               0xbefe04c1] + program[3:])
+        for depth in (1, 3):
+            text = run(f'nested-skip-chain-restore-{depth}', chain(depth))
+            assert 'storeVertexOutput' in text and text.count('fadd') >= depth + 1, text
+        # Two nested skips that close where the vertex skip closes carry the lane set through both.
+        assert 'storeVertexOutput' in run('nested-skip-chain-end', chain(2, restore=False))
+        # A write between the innermost CMPX and its EXECZ runs for every thread of the skip around it
+        # with a value only valid under the narrowed mask, so the chain is broken at the restore.
+        run('nested-skip-chain-write-before-execz', chain(3, narrow=(0x7da40080, 0x7e1402f6)), undefined)
+        # So is a narrowing that is not a CMPX (v_cmp; s_and_b64 exec, vcc).
+        run('nested-skip-chain-and-exec', chain(3, narrow=(0x7d840080, 0x87fe6a7e)), undefined)
 
         layout.write_text('mesh1 128 3 1 2 128 64\ntable 16 0')
         run('mistyped-root',words+controlled,'root parameter kind')

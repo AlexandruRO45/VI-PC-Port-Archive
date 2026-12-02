@@ -32,7 +32,7 @@ int main() {
         shader.constants = {{4, 28, 8}};
         shader.stride_sources = {{3, false}, {9, true}};
         shader.image_fields = {{4, 0}, {6, 1}};
-        shader.heap_token_words = true;
+        shader.heap_token_word_count = 7;
         shader.hlsl = "fixture HLSL\n";
         shader.dxil_ir = "fixture DXIL IR\n";
         shader.bindings = {{ComputeViewKind::cube_sample_srv, 3, 80, 5, 32, 4, 2, 3,

@@ -228,25 +228,31 @@ int main() {
              p.bindings.push_back(view(K::heap_token_srv, 1, compute_heap_token));
          }},
         {"heap token view with another root parameter", [](auto &p) {
-             p.heap_token_words = true;
+             p.heap_token_word_count = 5;
              p.bindings.push_back(view(K::heap_token_srv, 1, 1));
          }},
         {"heap token view with another root parameter", [](auto &p) {
              p.bindings.push_back(view(K::buffer_srv, 1, compute_heap_token));
          }},
         {"heap token words without the three heap token views", [](auto &p) {
-             p.heap_token_words = true;
+             p.heap_token_word_count = 5;
              p.bindings.push_back(view(K::heap_token_srv, 1, compute_heap_token));
          }},
         {"SRV registers not contiguous", [](auto &p) {
-             p.heap_token_words = true;
+             p.heap_token_word_count = 5;
              p.bindings.push_back(view(K::heap_token_srv, 2, compute_heap_token));
          }},
         {"more than 32 user data words", [](auto &p) {
              p.constants.assign(3, {0, 0, 8});
              p.stride_sources = {};
-             p.heap_token_words = true;
+             p.heap_token_word_count = 5;
              p.constants.push_back({0, 0, 4});
+             p.bindings.push_back(view(K::heap_token_srv, 1, compute_heap_token));
+             p.bindings.push_back(view(K::heap_token_dims_srv, 2, compute_heap_token));
+             p.bindings.push_back(view(K::heap_token_miss_uav, 1, compute_heap_token));
+         }},
+        {"heap token words are five, or seven with a token buffer", [](auto &p) {
+             p.heap_token_word_count = 6;
              p.bindings.push_back(view(K::heap_token_srv, 1, compute_heap_token));
              p.bindings.push_back(view(K::heap_token_dims_srv, 2, compute_heap_token));
              p.bindings.push_back(view(K::heap_token_miss_uav, 1, compute_heap_token));
@@ -341,7 +347,7 @@ int main() {
     // The views and words of GPU-selected heap textures are published by name, in register order with the other views.
     {
         auto program = base();
-        program.heap_token_words = true;
+        program.heap_token_word_count = 5;
         program.bindings.push_back(view(K::heap_token_srv, 1, compute_heap_token));
         program.bindings.push_back(view(K::heap_token_dims_srv, 2, compute_heap_token));
         program.bindings.push_back(view(K::heap_token_miss_uav, 1, compute_heap_token));
@@ -354,6 +360,27 @@ int main() {
                                    "uav 1 heaptokmiss\nnative " + std::to_string(native_compute_output_revision) + "\n";
         const bool ok = manifest && *manifest == wanted && reason == "unset";
         std::printf("%s publishes the heap token views and words\n", ok ? "ok  " : "FAIL");
+        if (!ok)
+            std::printf(" | got: %s\n", manifest ? manifest->c_str() : reason.c_str());
+        failures += !ok;
+    }
+    // A program with a token buffer has seven words: baseraw and nullraw follow the five of the textures.
+    {
+        auto program = base();
+        program.heap_token_word_count = 7;
+        program.bindings.push_back(view(K::heap_token_srv, 1, compute_heap_token));
+        program.bindings.push_back(view(K::heap_token_dims_srv, 2, compute_heap_token));
+        program.bindings.push_back(view(K::heap_token_miss_uav, 1, compute_heap_token));
+        reason = "unset";
+        const auto manifest = format_compute_runtime_manifest(program, &reason);
+        const std::string wanted = "x2w-manifest 2\nstage cs\ngroup 8 4 1\nud 9\nudsrc 0 rootconst 0 0\n"
+                                   "udsrc 1 rootconst 0 1\nudsrc 2 heaptok base1d\nudsrc 3 heaptok base2d\n"
+                                   "udsrc 4 heaptok base2da\nudsrc 5 heaptok count\nudsrc 6 heaptok null\n"
+                                   "udsrc 7 heaptok baseraw\nudsrc 8 heaptok nullraw\n"
+                                   "srv 0 buf table 1 64\nsrv 1 heaptok\nsrv 2 heaptokdims\nuav 0 table 1 32\n"
+                                   "uav 1 heaptokmiss\nnative " + std::to_string(native_compute_output_revision) + "\n";
+        const bool ok = manifest && *manifest == wanted && reason == "unset";
+        std::printf("%s publishes the seven heap token words of a token buffer\n", ok ? "ok  " : "FAIL");
         if (!ok)
             std::printf(" | got: %s\n", manifest ? manifest->c_str() : reason.c_str());
         failures += !ok;
@@ -484,6 +511,6 @@ int main() {
             std::printf(" | got: %s\n", manifest ? manifest->c_str() : reason.c_str());
         failures += !ok;
     }
-    std::printf("%d of %zu manifest reasons wrong\n", failures, std::size(cases) + std::size(published) + 11);
+    std::printf("%d of %zu manifest reasons wrong\n", failures, std::size(cases) + std::size(published) + 12);
     return failures ? 1 : 0;
 }

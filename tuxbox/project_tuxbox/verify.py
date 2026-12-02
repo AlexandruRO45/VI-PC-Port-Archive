@@ -46,9 +46,10 @@ BUILT_SUITES = {
                   ("runtime/dxc", "build.py", "Cargo.lock")),
 }
 # The scenarios of `lanes.exe --selftest`, one gate each.
-LANES_SCENARIOS = ("labels", "queue-page-mappings", "cross-queue", "cross-queue-late", "compute-frame", "skipped-command", "copy-memory", "shared-texture",
+LANES_SCENARIOS = ("labels", "queue-page-mappings", "queue-texture-boundary", "cross-queue", "cross-queue-late", "compute-frame", "skipped-command", "copy-memory", "shared-texture",
                    "indirect-dispatch", "gpu-indirect-dispatch", "gpu-indirect-order", "mesh-signature",
-                   "dispatch-wait", "direct-copy-wait", "texture-readback", "texture-publication", "placed-depth-uav", "xg-texture",
+                   "dispatch-wait", "direct-copy-wait", "texture-readback", "texture-publication", "texture-publication-copy-queue",
+                   "placed-depth-uav", "xg-texture",
                    "ray-tracing-builder", "ray-tracing-guest-memory", "ray-tracing-packed-update", "ray-tracing-index-range", "ray-tracing-rehydrate",
                    "ray-tracing-refused-structure", "ray-tracing-reserved-scratch",
                    "thread-dimensions",
@@ -1705,6 +1706,7 @@ GATE_LABELS = {
     "guest-present": "Xbox PresentX and two screen-verified frames",
     "lanes-xbox-replay": "Lanes Xbox imports, course, board readback and gameplay replay",
     "lanes-overlay": "TuxBox's performance panel on screen over Lanes",
+    "lanes-selftest-queue-texture-boundary": "Texture crossing from ordinary memory into a remapped GPU page",
     "lanes-selftest-queue-page-mappings": "Direct and DMA queue mappings of a live buffer, with independent CPU pages",
     "lanes-selftest-labels": "Bottom-of-pipe label writes with and without a flush",
     "lanes-selftest-cross-queue": "Compute and direct queues waiting on each other's labels",
@@ -1723,6 +1725,7 @@ GATE_LABELS = {
     "lanes-selftest-dispatch-wait": "A memory wait before and after a compute dispatch",
     "lanes-selftest-texture-readback": "A guest texture copied back to title memory",
     "lanes-selftest-texture-publication": "GPU texture writes published to title memory, leaving padding, closed pages and memory past the texture alone",
+    "lanes-selftest-texture-publication-copy-queue": "A deferred texture published on access records a copy list after the direct queue published an aliased pair",
     "lanes-selftest-placed-depth-uav": "A paired depth cube placed in UNORDERED_ACCESS keeps what its UAV clear wrote when it leaves unordered access",
     "lanes-benchmark": "Lanes frame, submission, fence handover, copy and pipeline timings",
     "lanes-selftest-ray-tracing-builder": "Single, copied and batched builds through XboxBvhBuilder",

@@ -75,10 +75,12 @@ impl Worker {
 
 #[derive(Default)]
 pub(crate) struct QueueAccess {
+    pub(crate) trace: crate::diagnostics::copy_trace::QueueTrace,
     pub(crate) error: Arc<AtomicI32>,
     pub(super) copies: OnceLock<super::queue_use::Worker>,
     reader: OnceLock<ID3D12Fence>,
     worker: OnceLock<Worker>,
+    pub(super) scratch: super::queue_copies::QueueScratch,
 }
 
 impl QueueAccess {

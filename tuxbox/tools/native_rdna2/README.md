@@ -81,3 +81,19 @@ python tools/native_rdna2/vulkan_approx.py verify
 ```
 
 [Receipt](../../evidence/native-rdna2-vulkan-approx.json)
+
+`compare.hip` and `check_compare.py` do the same for the f32 compares, a family the recorded shaders use widely that had no native reference: `v_cmp_*_f32` for all sixteen conditions and `v_cmp_class_f32`, and the `v_cmpx_*_f32` forms, which write EXEC instead. Each kernel writes 1 where the condition holds. The conditions read `vulkan_float.py`'s f32 inputs; `v_cmp_class_f32` reads every edge value against every class bit. The model is `rdna2_float.compare()`. Measured on an RX 6700 XT: a compare reads a denormal source as a zero where MODE flushes f32 denormal sources, but `v_cmp_class_f32` classes a denormal as a denormal under every MODE. `tests/test_native_rdna2_compare.py` checks the model against the receipt without a GPU:
+
+```
+python tools/native_rdna2/check_compare.py --work build/native-rdna2-compare --output build/native-rdna2-compare.json
+```
+
+[Example receipt](../../evidence/native-rdna2-compare.json) · [What it found](../../docs/CONSOLE_REFERENCE.md#the-f32-compares)
+
+`vulkan_compare.py` takes the Vulkan route for the same family. GLSL cannot name most conditions, so where the driver's compiler emits a different compare the receipt says which and keeps no results for that entry. It has 15 entries, run under each of the five SPIR-V float modes: fourteen conditions, and `isinf(a)` for `v_cmp_class_f32`. It has none for `f`, `tru` or the `v_cmpx` forms. On an RX 6700 XT (RADV, Mesa 26.3.1), ten entries held their instruction under all five modes: `lt`, `eq`, `lg`, `ge`, `o`, `u`, `nge`, `nlg`, `neq` and `nlt`. For the other five, ACO emitted another compare under all five modes: `v_cmp_ge_f32` for `v_cmp_le_f32`, `v_cmp_lt_f32` for `v_cmp_gt_f32`, `v_cmp_nge_f32` for `v_cmp_nle_f32`, `v_cmp_nlt_f32` for `v_cmp_ngt_f32`, and `v_cmp_eq_f32` for `v_cmp_class_f32`. Only `check_compare.py` covers those five. `tests/test_native_rdna2_compare.py` compares the recorded results with the model, with no GPU:
+
+```
+python tools/native_rdna2/vulkan_compare.py verify
+```
+
+[Receipt](../../evidence/native-rdna2-vulkan-compare.json)

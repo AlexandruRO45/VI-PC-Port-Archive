@@ -292,6 +292,7 @@ unsafe extern "system" fn reset(list: &List, allocator: *mut c_void, initial: *m
     if hr.is_ok() {
         state.phase = ListState::Open { native_open: true };
         state.active = recording::ActiveList::new(list.native.clone(), state.compact);
+        state.active.trace_begin = crate::diagnostics::gpu_trace::begin_list(native, state.list_type);
         state.allocator = allocator.native.clone();
         state.resources = allocator.state.clone();
         state.timestamp_page = None;
@@ -353,6 +354,7 @@ unsafe extern "system" fn close(list: &List) -> HRESULT {
                 {
                     timer.resolve(&state.active.native);
                 }
+                crate::diagnostics::gpu_trace::end_list(&state.active.native, state.active.trace_begin);
                 // SAFETY: the active list is live and open; closing it is valid.
                 if let Err(error) = unsafe { state.active.native.Close() }
                     && state.error.is_ok()

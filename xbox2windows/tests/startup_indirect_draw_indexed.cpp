@@ -4023,6 +4023,16 @@ int main(int argc, char** argv) try
             ? guest_pipeline<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_AS>(guest.Get(), root.Get(), ms_code, ps_code, {}, 1, depth)
             : guest_pipeline<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_AS, true>(guest.Get(), root.Get(), ms_code, ps_code, {},
                                                                          depth_only ? 0 : 3, depth);
+        if (GetEnvironmentVariableA("X2W_MESH86_FIXTURE_CREATE_ONLY", nullptr, 0)) {
+            // The translation bridge test runs this fixture once before and once after its request is published.
+            const bool native = bool(native_object<ID3D12PipelineState>(device.Get(), guest.Get(), pso.Get(), true));
+            const bool ready = GetEnvironmentVariableA("X2W_MESH86_FIXTURE_READY", nullptr, 0) != 0;
+            if (native != ready) {
+                std::fprintf(stderr, "slot 86 create-only: native PSO %d, expected %d\n", native, ready);
+                return 1;
+            }
+            return 0;
+        }
         if (dual_lease) {
             const bool init_only = GetEnvironmentVariableA("X2W_MESH86_FIXTURE_INIT_ONLY", nullptr, 0) != 0;
             const auto initialize = writer_pipeline(device.Get(), writer.Get(), "initialize_mesh_record");

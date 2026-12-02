@@ -264,6 +264,15 @@ impl Watch {
         matches!(unsafe { &*self.cell }.load(Ordering::Acquire), 0 | 2 | 4)
     }
 
+    /// Arm the watch for a queue gather before the GPU reads its pages.
+    pub(super) fn arm_for_gather(&self) {
+        // Clean and held watches are already monitoring CPU writes and remaps.
+        // A concurrent mark stays set for the next gather.
+        if self.state() == State::Check {
+            self.rearm();
+        }
+    }
+
     /// Clears the written mark. Returns `(reason, was_written)`: zero reason
     /// when the range is tracked (or why not), and whether `WRITTEN` was set
     /// before clearing. The caller reads the bytes after this, never before.

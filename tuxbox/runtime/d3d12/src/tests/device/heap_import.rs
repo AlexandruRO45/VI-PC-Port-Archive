@@ -116,3 +116,68 @@ fn a_failed_retry_keeps_the_title_page_and_the_span_it_committed() {
     assert_eq!(state(reservation.ptr), MEM_COMMIT, "the title's page stays committed");
     assert_eq!(state(second), MEM_COMMIT, "the span committed for the retry stays committed");
 }
+
+#[cfg_attr(miri, ignore = "imports a native D3D12 buffer on a GPU")]
+#[test]
+fn released_buffer_retires_its_accesses_while_the_shared_heap_lives() {
+    use crate::device::shader_buffers::{BufferUse, ShaderBuffers};
+    use windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC;
+
+    let mut raw = core::ptr::null_mut();
+    // SAFETY: the profile and IID are valid and the factory initializes the output.
+    let status = unsafe {
+        crate::create_device(
+            core::ptr::null_mut(),
+            crate::PROFILE_20004_DEFAULT.as_ptr().cast(),
+            &ID3D12Device11::IID,
+            &mut raw,
+        )
+    };
+    if status.is_err() {
+        eprintln!("skipped: creating the hardware device failed: {status:?}");
+        return;
+    }
+    // SAFETY: the factory returns a guest device proxy with one owned COM reference.
+    let owner = unsafe { windows::core::IUnknown::from_raw(raw) };
+    // SAFETY: the factory allocated this exact device proxy and the owner keeps it live.
+    let device = unsafe { &*owner.as_raw().cast::<Device>() };
+    let memory = Reservation::new(GRANULE);
+    memory.commit(memory.ptr, GRANULE);
+    let desc = D3D12_RESOURCE_DESC {
+        Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+        Width: GRANULE as u64,
+        Height: 1,
+        DepthOrArraySize: 1,
+        MipLevels: 1,
+        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+        ..Default::default()
+    };
+    let (buffer, heap) =
+        import_buffer_with_heap(device, memory.base(), &desc, D3D12_RESOURCE_STATE_COMMON, "view").unwrap();
+    let mut uses = ShaderBuffers::default();
+    uses.uses.insert(BufferUse::view(&buffer, 0, desc.Width, false).unwrap());
+    let visits = || {
+        let mut count = 0;
+        device
+            .state
+            .shader_imports
+            .visit(
+                &uses,
+                |_, _| {
+                    count += 1;
+                    Ok(())
+                },
+                |_, _, _| unreachable!(),
+            )
+            .unwrap();
+        count
+    };
+    assert_eq!(visits(), 1);
+    let retained = buffer.clone();
+    drop(buffer);
+    assert_eq!(visits(), 1, "a retained native reference keeps the range reachable");
+    drop(retained);
+    assert_eq!(visits(), 0, "the shared heap must not keep a dead buffer reachable");
+    drop(heap);
+}

@@ -165,18 +165,26 @@ pub(super) fn plan(
     if !direct && overlap == remapped::Overlap::Independent {
         return Ok(Vec::new());
     }
-    let unsupported = || windows::core::Error::from_hresult(E_NOTIMPL);
-    if phases.is_empty() || copies.untracked || overlap == remapped::Overlap::FixedOrMirroredBuffer {
-        return Err(unsupported());
-    }
-    // An image without queue backing, such as one placed in a GPU
-    // reservation, has no pages to exchange between phases. It keeps the
-    // whole-submission order, as for the aliases the submission reports:
-    // refusing it dropped every later batch on the queue.
-    if reads.iter().chain(writes).any(|t| t.queue_backing().is_none()) {
-        super::report_alias("an image without queue backing in an ordered batch");
+    // Accesses only phases of queue-backed images can order keep the
+    // whole-submission order, as for the aliases the submission reports,
+    // which is how such batches ran before images followed their pages:
+    // refusing them dropped every later batch on the queue.
+    let whole = if phases.is_empty() {
+        Some("an ordered batch without phases")
+    } else if overlap == remapped::Overlap::FixedOrMirroredBuffer {
+        Some("a fixed or mirrored buffer over images in one batch")
+    } else if copies.untracked {
+        Some("untracked copies in an ordered batch")
+    } else if reads.iter().chain(writes).any(|t| t.queue_backing().is_none()) {
+        Some("an image without queue backing in an ordered batch")
+    } else {
+        None
+    };
+    if let Some(what) = whole {
+        super::report_alias(what);
         return Ok(Vec::new());
     }
+    let unsupported = || windows::core::Error::from_hresult(E_NOTIMPL);
     let batches: Vec<_> = phases.iter().map(|p| p.resolve(device, narrow, stable_gate)).collect::<Result<_>>()?;
     let image_ids = |textures: &[Arc<Texture>]| -> std::collections::BTreeSet<usize> {
         textures.iter().map(|t| t.native.as_raw().addr()).collect()

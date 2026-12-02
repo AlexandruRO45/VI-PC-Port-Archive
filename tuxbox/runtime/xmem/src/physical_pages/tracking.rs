@@ -81,8 +81,8 @@ use super::backing::PageBacking;
 use super::{PAGE, POOL, Pool};
 use core::ffi::c_void;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 use windows_sys::Win32::System::Memory::{GetWriteWatch, ResetWriteWatch};
 
 /// Cell bit: a write may have reached the range since its last rearm.
@@ -139,8 +139,8 @@ pub(super) fn enabled() -> bool {
 struct Handle {
     start: usize,
     pages: usize,
-    /// Boxed so that its address outlives moves of the map that owns it.
-    cell: Box<AtomicU32>,
+    /// The exported pointer stays valid when the handle table moves or grows.
+    cell: Arc<AtomicU32>,
     /// True after `rearm` found every page watchable (not `UNTRACKED`).
     tracked: bool,
     /// The token of each page at the last rearm, zero where none was mapped.
@@ -430,8 +430,8 @@ impl Pool {
         tracking.next += 1;
         let id = tracking.next;
         // Nothing is known about the range until its first rearm.
-        let cell = Box::new(AtomicU32::new(WRITTEN | UNTRACKED));
-        let pointer: *const AtomicU32 = &*cell;
+        let cell = Arc::new(AtomicU32::new(WRITTEN | UNTRACKED));
+        let pointer = Arc::as_ptr(&cell);
         tracking
             .handles
             .insert(id, Handle { start, pages, cell, tracked: false, tokens: Vec::new(), waiting: Vec::new() });

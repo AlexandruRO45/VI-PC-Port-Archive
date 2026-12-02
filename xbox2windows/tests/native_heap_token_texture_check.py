@@ -177,6 +177,190 @@ ACCEPTED_ADDRESS = {
     "immediate": full(COORDS_2D, SAMPLE_2D, load=[0xf40c0805, 0x22000020]),
 }
 
+# GPU-selected raw buffers (PR 1c). The V# of the buffer is an s_load_dwordx4 from the resource heap, at a 32-byte aligned
+# byte address chosen by GPU data (the same address form as the texture token), or through an address formed by s_add_u32.
+MASK32 = [
+    0x8711ff10, 0x0000ffe0,  # s_and_b32 s17, s16, 0xffe0   (proves a 32-byte aligned range)
+]
+SELECTOR32 = [*SELECTOR_HEAD, *MASK32]
+BUFFER_LOAD = [0xf4080805, 0x22000000]  # s_load_dwordx4 s[32:35], s[10:11], s17   (a raw buffer: a view token in the heap)
+BUFFER_LOAD_IMM = [0xf4080805, 0x22000020]  # s_load_dwordx4 s[32:35], s[10:11], s17 offset:0x20
+BUFFER_LOAD_IMM4 = [0xf4080805, 0x22000004]  # s_load_dwordx4 s[32:35], s[10:11], s17 offset:0x4
+ADD_HEAP = [
+    0x8014110a,  # s_add_u32 s20, s10, s17
+    0x82158080,  # s_addc_u32 s21, 0, 0
+]
+ADD_HEAP_UNMASKED = [
+    0x8014100a,  # s_add_u32 s20, s10, s16   (the offset is not masked)
+    0x82158080,  # s_addc_u32 s21, 0, 0
+]
+BUFFER_LOAD_ADDED = [0xf408080a, 0xfa000000]  # s_load_dwordx4 s[32:35], s[20:21], 0x0
+BUFFER_LOAD_ADDED_IMM = [0xf408080a, 0xfa000020]  # s_load_dwordx4 s[32:35], s[20:21], 0x20
+# The byte-window rewrite of the V# in s[32:35] (word 1 without stride, word 2 the byte count, word 3 the raw out-of-bounds
+# mode), the sequence of the direct heap descriptor path.
+REWRITE = [
+    0x93a4ff21, 0x000e0010,  # s_bfe_u32 s36, s33, 0xe0010
+    0x84a48124,  # s_max_u32 s36, s36, 1
+    0x93222422,  # s_mul_i32 s34, s34, s36
+    0x8721ff21, 0xc000ffff,  # s_and_b32 s33, s33, 0xc000ffff
+    0x8723ff23, 0xcfffffff,  # s_and_b32 s35, s35, 0xcfffffff
+    0x8823ff23, 0x30000000,  # s_or_b32 s35, s35, 0x30000000
+]
+REWRITE_NO_WORD3 = REWRITE[:-4]  # the rewrite without the out-of-bounds mode words
+LANE = [0x34100084]  # v_lshlrev_b32_e32 v8, 4, v0
+LOAD_X4 = [0xe0381000, 0x80080408]  # buffer_load_dwordx4 v[4:7], v8, s[32:35], 0 offen
+LOAD_X1 = [0xe0301000, 0x80080408]  # buffer_load_dword v4, v8, s[32:35], 0 offen
+LOAD_X3 = [0xe03c1000, 0x80080408]  # buffer_load_dwordx3 v[4:6], v8, s[32:35], 0 offen
+LOAD_X4_IDXEN = [0xe0382000, 0x80080408]  # buffer_load_dwordx4 v[4:7], v8, s[32:35], 0 idxen
+LOAD_FORMAT = [0xe00c1000, 0x80080408]  # buffer_load_format_xyzw v[4:7], v8, s[32:35], 0 offen
+LOAD_TBUFFER = [0xea6b1000, 0x80080408]  # tbuffer_load_format_xyzw v[4:7], v8, s[32:35], 0 format:[BUF_FMT_32_32_32_32_FLOAT] offen
+STORE_V = [0xe0781000, 0x80080408]  # buffer_store_dwordx4 v[4:7], v8, s[32:35], 0 offen   (a store through the V#)
+SBUFFER_X4 = [0xf4280a10, 0xfa000000]  # s_buffer_load_dwordx4 s[40:43], s[32:35], 0x0
+SBUFFER_VGPR = [0x7e080228, 0x7e0a0229, 0x7e0c022a, 0x7e0e022b]  # v_mov_b32 v4..v7, s40..s43
+COPY_WORD2 = [0xbeac0322]  # s_mov_b32 s44, s34
+NUMERIC_WORD2 = [0x872cff22, 0x000000ff]  # s_and_b32 s44, s34, 0xff
+
+
+def buffer_full(load, rewrite=REWRITE, consumer=LOAD_X4, selector=SELECTOR32, store=STORE, pre=(), between=()):
+    return [*BASES, *TABLE_LOADS, *selector, *pre, *load, *WAIT, *between, *rewrite, *LANE, *WAIT, *consumer, *store]
+
+
+def loop_body(words):
+    """words as a single-block loop: a backward conditional branch to its first instruction."""
+    return [*words, JOIN[0], 0xbf840000 | ((-(len(words) + 2)) & 0xffff)]  # s_cmp_eq_u32 s16, 0 ; s_cbranch_scc0 top
+
+
+BUFFER_PROGRAMS = {
+    "rawbuf": buffer_full(BUFFER_LOAD),
+    "rawbuf_waterfall": buffer_full(BUFFER_LOAD_ADDED, pre=ADD_HEAP),
+    "sbuf": [*BASES, *TABLE_LOADS, *SELECTOR32, *BUFFER_LOAD, *WAIT, *SBUFFER_X4, *WAIT, *SBUFFER_VGPR, *LANE, *STORE],
+}
+# Eligible variants that must compile: the other dword widths, an immediate offset, and a texture next to a buffer.
+BUFFER_ACCEPTED = {  # (mask_wide is added below, after its mask)
+    "x1": buffer_full(BUFFER_LOAD, consumer=LOAD_X1),
+    "x3": buffer_full(BUFFER_LOAD, consumer=LOAD_X3),
+    "immediate": buffer_full(BUFFER_LOAD_IMM),
+    # s_buffer_load_dwordx4 s[40:43], s[32:35], s17: the SGPR offset of a scalar buffer load that is not the token's
+    "sbuf_offset": [*BASES, *TABLE_LOADS, *SELECTOR32, *BUFFER_LOAD, *WAIT, 0xf4280a10, 0x22000000, *WAIT, *SBUFFER_VGPR,
+                    *LANE, *STORE],
+}
+# A texture and a buffer in one program: the V# of the buffer is s[48:51], its rewrite temporaries s52.
+MIXED_BUFFER_LOAD = [0xf4080c05, 0x22000000]  # s_load_dwordx4 s[48:51], s[10:11], s17
+MIXED_REWRITE = [
+    0x93b4ff31, 0x000e0010,  # s_bfe_u32 s52, s49, 0xe0010
+    0x84b48134,  # s_max_u32 s52, s52, 1
+    0x93323432,  # s_mul_i32 s50, s50, s52
+    0x8731ff31, 0xc000ffff,  # s_and_b32 s49, s49, 0xc000ffff
+    0x8733ff33, 0xcfffffff,  # s_and_b32 s51, s51, 0xcfffffff
+    0x8833ff33, 0x30000000,  # s_or_b32 s51, s51, 0x30000000
+]
+MIXED_CONSUME = [
+    0x34180084,  # v_lshlrev_b32_e32 v12, 4, v0
+    0xe0381000, 0x800c100c,  # buffer_load_dwordx4 v[16:19], v12, s[48:51], 0 offen
+]
+
+
+def mixed(buffer_rewrite, texture_load=TOKEN_LOAD, texture_selector=SELECTOR32, consume=MIXED_CONSUME,
+          buffer_first=False):
+    textures = [*texture_load, *SAMPLER, *COORDS_2D]
+    buffers = [*MIXED_BUFFER_LOAD, *WAIT, *buffer_rewrite, *consume]
+    order = [*buffers, *textures] if buffer_first else [*textures, *buffers]
+    return [*BASES, *TABLE_LOADS, *texture_selector, *order, *WAIT, *SAMPLE_2D, *STORE]
+
+
+MIXED_PROGRAMS = {
+    "mixed": mixed(MIXED_REWRITE),
+}
+# An eligible texture next to a buffer load that is not eligible (its V# is read without the byte-window rewrite): the
+# buffer load keeps today's result, and the texture stays on the token route. The refusal text says which load stopped
+# the translation first (program order): a texture shape text only the token route has, or the heap contract text.
+MIXED_CONTROLS = {
+    # the texture load is first and its offset register is not masked: the token route's text
+    "texture_first": (mixed([], texture_selector=SELECTOR_HEAD, texture_load=[0xf40c0805, 0x20000000]), UNPROVEN),
+    # the buffer load is first: the heap contract text of the load that keeps today's path
+    "buffer_first": (mixed([], buffer_first=True), HEAP_REFUSAL),
+    # the buffer load is never read: not a consumer, so it is dropped and keeps today's text after the texture
+    "texture_unread": (mixed([], consume=[]), HEAP_REFUSAL),
+    "unread_first": (mixed([], consume=[], buffer_first=True), HEAP_REFUSAL),
+}
+
+MASK_WIDE = [0x8711ff10, 0xffffffe0]  # s_and_b32 s17, s16, 0xffffffe0   (32-byte aligned, but up to 0xffffffe0)
+# More than 32 entry words: the token words (7 with a buffer) and the descriptor strides of table SRVs read as s_bfe_u32
+# stride fields. 25 strides fit next to seven words, 26 do not: the buffer route is dropped and the program keeps today's text.
+ROOT_STRIDES = ("RootFlags(CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED), DescriptorTable(SRV(t0, numDescriptors = 32), UAV(u0))")
+STRIDE_TABLE_LOADS = [
+    0xf4080304, 0xfa000000,  # s_load_dwordx4 s[12:15], s[8:9], 0x0      (t0: the selector)
+    0xf4080604, 0xfa000400,  # s_load_dwordx4 s[24:27], s[8:9], 0x400    (u0 follows the 32 SRVs)
+]
+
+
+def stride_reads(count):
+    words = []
+    for k in range(1, count + 1):
+        words += [0xf4080c04, 0xfa000000 | (32 * k),  # s_load_dwordx4 s[48:51], s[8:9], 32 * k
+                  0x93b4ff31, 0x000e0010,  # s_bfe_u32 s52, s49, 0xe0010   (the stride of table slot k)
+                  0x85358081]  # s_cselect_b32 s53, 1, 0   (reads SCC: the stride is the runtime's)
+    return words
+
+
+def stride_program(count):
+    return [*BASES, *STRIDE_TABLE_LOADS, *stride_reads(count), *SELECTOR32, *BUFFER_LOAD, *WAIT, *REWRITE, *LANE, *WAIT,
+            *LOAD_X4, *STORE]
+
+
+LOOP = "heap byte window loaded inside a loop"
+# V# uses that make the buffer load not eligible: the refusal text is the one these programs get without the buffer route
+# (checked against the base of this change). Two of them are refused before the heap load is reached.
+IDXEN_REFUSAL = "raw buffer load needs a linear byte offset and no modifiers"
+FORMAT_REFUSAL = "formatted load requires zero or a single linear index"
+BUFFER_CONTROLS = {
+    "plain": (buffer_full(BUFFER_LOAD, rewrite=[]), HEAP_REFUSAL),  # no byte-window rewrite
+    "idxen": (buffer_full(BUFFER_LOAD, consumer=LOAD_X4_IDXEN), IDXEN_REFUSAL),
+    "format": (buffer_full(BUFFER_LOAD, consumer=LOAD_FORMAT), FORMAT_REFUSAL),
+    "tbuffer": (buffer_full(BUFFER_LOAD, consumer=LOAD_TBUFFER), HEAP_REFUSAL),
+    "store": (buffer_full(BUFFER_LOAD, consumer=STORE_V, store=END), HEAP_REFUSAL),
+    # s_and_b32 s44, s34, 0xff before the rewrite
+    "numeric_word2": (buffer_full(BUFFER_LOAD, between=NUMERIC_WORD2), HEAP_REFUSAL),
+    # s_mov_b32 s44, s34 after the rewrite
+    "copy_field": (buffer_full(BUFFER_LOAD, consumer=[*COPY_WORD2, *LOAD_X4]), HEAP_REFUSAL),
+    "partial": (buffer_full(BUFFER_LOAD, rewrite=REWRITE_NO_WORD3), HEAP_REFUSAL),  # word 3 is still the token
+    # the buffer load runs on one path only: after the join the words are not the token symbol any more
+    "join": (buffer_full([*JOIN, *BUFFER_LOAD]), HEAP_REFUSAL),
+    # the immediate offset 4 moves the words off the 32-byte descriptor layout the rewrite recognizes
+    "immediate4": (buffer_full(BUFFER_LOAD_IMM4), HEAP_REFUSAL),
+}
+# Address shapes. The analysis judges the address of the load (the state at the load, as the lowering uses it): a load whose
+# address has no proven 32-byte aligned range, an immediate that is not a multiple of 32, a high word that is not the
+# constant 0, an offset sum that may overflow, or an added address with an immediate or an unmasked offset is not eligible,
+# so it keeps today's path and text (the heap contract text). The refusals of the lowering stay as a safeguard and are not
+# reachable from a request.
+BUFFER_ADDRESS_CONTROLS = {
+    # s_load_dwordx4 s[32:35], s[10:11], s17 where s17 is s16: not masked
+    "unmasked": (buffer_full(BUFFER_LOAD, selector=SELECTOR_HEAD), HEAP_REFUSAL),
+    # s_and_b32 s17, s16, 0xfffc: bit 2 to 4 may be set
+    "misaligned": (buffer_full(BUFFER_LOAD, selector=[*SELECTOR_HEAD, *MASK]), HEAP_REFUSAL),
+    # the scalar buffer load of the unrewritten words with s_load_dwordx4 ... offset:0x4
+    "immediate4": ([*BASES, *TABLE_LOADS, *SELECTOR32, *BUFFER_LOAD_IMM4, *WAIT, *SBUFFER_X4, *WAIT, *SBUFFER_VGPR, *LANE,
+                    *STORE], HEAP_REFUSAL),
+    # offset:0x20 after a mask that allows 0xffffffe0: the sum may overflow
+    "overflow": (buffer_full(BUFFER_LOAD_IMM, selector=[*SELECTOR_HEAD, *MASK_WIDE]), HEAP_REFUSAL),
+    # s_mov_b32 s11, s5 instead of s_mov_b32 s11, 0: the high word of the heap pointer is not the constant 0
+    "high_word": ([0xbe880304, 0xbe890380, 0xbe8a0305, 0xbe8b0305, *TABLE_LOADS, *SELECTOR32, *BUFFER_LOAD, *WAIT,
+                   *REWRITE, *LANE, *WAIT, *LOAD_X4, *STORE], HEAP_REFUSAL),
+    "added_unmasked": (buffer_full(BUFFER_LOAD_ADDED, pre=ADD_HEAP_UNMASKED), HEAP_REFUSAL),
+    "added_immediate": (buffer_full(BUFFER_LOAD_ADDED_IMM, pre=ADD_HEAP), HEAP_REFUSAL),
+    # the load and its rewrite inside a one-block loop (s_cmp_eq_u32 s16, 0 ; s_cbranch_scc0 back to the load): the lowering
+    # would refuse the byte window ("heap byte window loaded inside a loop"), so the analysis drops the candidate
+    "loop": ([*BASES, *TABLE_LOADS, *SELECTOR32, *loop_body([*BUFFER_LOAD, *WAIT, *REWRITE, *LANE, *WAIT, *LOAD_X4]),
+              *STORE], HEAP_REFUSAL),
+    # a texture on the token route next to the same loop: the texture is not taken down with the buffer
+    "mixed_loop": ([*BASES, *TABLE_LOADS, *SELECTOR32, *TOKEN_LOAD, *SAMPLER, *COORDS_2D,
+                    *loop_body([*MIXED_BUFFER_LOAD, *WAIT, *MIXED_REWRITE, *MIXED_CONSUME]), *WAIT, *SAMPLE_2D, *STORE],
+                   HEAP_REFUSAL),
+}
+# The same address with a proven range compiles (controls for the refusals above).
+BUFFER_ACCEPTED["mask_wide"] = buffer_full(BUFFER_LOAD, selector=[*SELECTOR_HEAD, *MASK_WIDE])
+
 EXPECTED_MANIFEST = """x2w-manifest 2
 stage cs
 group 32 1 1
@@ -192,10 +376,29 @@ srv 2 buf table 0 0
 uav 0 heaptokmiss
 uav 1 table 0 32
 smpl 0 00000092 00000000 00000000 00000000
-native 2
+native 3
+"""
+EXPECTED_BUFFER_MANIFEST = """x2w-manifest 2
+stage cs
+group 32 1 1
+ud 7
+udsrc 0 heaptok base1d
+udsrc 1 heaptok base2d
+udsrc 2 heaptok base2da
+udsrc 3 heaptok count
+udsrc 4 heaptok null
+udsrc 5 heaptok baseraw
+udsrc 6 heaptok nullraw
+srv 0 heaptok
+srv 1 heaptokdims
+srv 2 buf table 0 0
+uav 0 heaptokmiss
+uav 1 table 0 32
+native 3
 """
 
 FIXTURE_CASES = ("valid", "wrong_magic", "id_at_count", "id_max", "dims_mismatch", "content_token", "id_zero", "no_token")
+BUFFER_FIXTURE_CASES = FIXTURE_CASES + ("second_view",)
 
 
 def main():
@@ -245,7 +448,7 @@ def main():
             counter += 1
             folder = base / f"req_{counter}_{name}"
             folder.mkdir()
-            user = 6 if root_text == ROOT else 5  # four reserved SGPRs, the table, and the resource heap
+            user = 6 if root_text in (ROOT, ROOT_STRIDES) else 5  # four reserved SGPRs, the table, and the resource heap
             sa = struct.pack("<7I", 0, 0, 0, 32 | (1 << 16), 1, 0, user << 1)
             return write_request(folder, words, root(root_text), sa)
 
@@ -265,6 +468,16 @@ def main():
                     require(f"pass: {mode} {case}:" in out, f"{mode}: case {case} held")
                 require(f"pass: {mode} the manifest names the token views and words" in out,
                         f"{mode}: the manifest names heaptok, heaptokdims, heaptokmiss and five heaptok words")
+            for mode in BUFFER_PROGRAMS:
+                marker = request(mode, BUFFER_PROGRAMS[mode])
+                cache = base / f"cache_{mode}"
+                cache.mkdir()
+                code, out, err = run([fixture, sdk, cache, marker, adapter, mode], expect_skip=True)
+                require(code == 0, f"fixture mode {mode} exits 0")
+                for case in BUFFER_FIXTURE_CASES:
+                    require(f"pass: {mode} {case}:" in out, f"{mode}: case {case} held")
+                require(f"pass: {mode} the manifest names the token views and words" in out,
+                        f"{mode}: the manifest names heaptok, heaptokdims, heaptokmiss and seven heaptok words")
             print(f"{ok_lines} assertions held")
             return
 
@@ -323,6 +536,51 @@ def main():
         # 5. Without the heap flag there is no heap base to load from.
         code, out, err, output = compile_request(request("noheap", PROGRAMS["tex2d"], ROOT_NO_HEAP))
         require(code != 0 and not output.exists(), "a root without the heap flag does not compile the token program")
+
+        # 6. GPU-selected raw buffers. The eligible programs compile and publish seven token words; the module reads the
+        # token, checks it and reads the buffer from the heap.
+        for name, words in {**BUFFER_PROGRAMS, **BUFFER_ACCEPTED, **MIXED_PROGRAMS}.items():
+            marker = request("b_" + name, words)
+            code, out, err, output = compile_request(marker)
+            require(code == 0 and output.exists(), f"{name}: compiles")
+            listing = subprocess.run([pathlib.Path(sdk) / "dxc.exe", "-dumpbin", output], capture_output=True,
+                                     text=True).stdout
+            require("@dx.op.createHandleFromHeap(i32 218" in listing, f"{name}: the buffer comes from createHandleFromHeap")
+            require("@dx.op.waveIsFirstLane(i32 110)" in listing, f"{name}: the miss is counted by the first lane (op 110)")
+            require(listing.count("@dx.op.rawBufferLoad.i32(") >= 4,
+                    f"{name}: the module loads the token words, the dimension and the data")
+            require(", 1448555096" in listing,
+                    f"{name}: the module compares the view token magic")
+            out_dir = base / f"b_{name}_out"
+            code, out, err = run([compile_dxil, sdk, base / f"cache_b_{name}", "gfx1013-direct-cs@0", "--requests",
+                                  marker.parent, out_dir])
+            text = (out_dir / (marker.stem[len("req_"):] + ".txt")).read_text()
+            if name in ("rawbuf", "rawbuf_waterfall", "sbuf", "x1", "x3", "immediate", "sbuf_offset", "mask_wide"):
+                require(code == 0 and text == EXPECTED_BUFFER_MANIFEST,
+                        f"{name}: the manifest names the token views and the seven token words, and no heap buffer view")
+            else:
+                require(code == 0 and "udsrc 6 heaptok nullraw\n" in text and "udsrc 4 heaptok null\n" in text and
+                        "ud 7\n" in text, f"{name}: a texture and a buffer publish seven token words")
+        # Controls: a V# use that is not the byte window of a raw load or a scalar buffer load keeps today's refusal.
+        for name, (words, text) in BUFFER_CONTROLS.items():
+            code, out, err, output = compile_request(request("bc_" + name, words))
+            require(code != 0 and text in err and not output.exists(), f"{name}: refused with \"{text}\" and no .cso")
+        # Mixed: a buffer load that is not eligible does not take the textures off the token route (and the reverse).
+        for name, (words, text) in MIXED_CONTROLS.items():
+            code, out, err, output = compile_request(request("mc_" + name, words))
+            require(code != 0 and text in err and not output.exists(), f"mixed {name}: refused with \"{text}\" and no .cso")
+        for name, (words, text) in BUFFER_ADDRESS_CONTROLS.items():
+            code, out, err, output = compile_request(request("ba_" + name, words))
+            require(code != 0 and text in err and not output.exists(), f"buffer {name}: refused with \"{text}\" and no .cso")
+        # The word budget: 25 strides + 7 token words fit; 26 do not, and the buffer route is dropped (today's text).
+        code, out, err, output = compile_request(request("strides25", stride_program(25), ROOT_STRIDES))
+        require(code == 0 and output.exists(), "25 descriptor strides next to the seven token words compile")
+        code, out, err, output = compile_request(request("strides26", stride_program(26), ROOT_STRIDES))
+        require(code != 0 and HEAP_REFUSAL in err and not output.exists(),
+                f"26 descriptor strides: the buffer route is dropped, refused with \"{HEAP_REFUSAL}\" and no .cso")
+        # Texture-only programs keep their five words (the same program with a buffer has seven).
+        code, out, err, output = compile_request(request("t_only", PROGRAMS["tex2d"]))
+        require(code == 0, "control: the texture-only program still compiles")
 
     print(f"{ok_lines} assertions held")
 

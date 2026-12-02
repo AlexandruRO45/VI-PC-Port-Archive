@@ -121,7 +121,14 @@ pub(super) enum DeferredKind {
 pub(super) struct HoldRecord {
     section_views: Vec<Arc<shared_pages::TileView>>,
     pub(super) arenas: Vec<Arc<PrivateArena>>,
+    /// The pages this hold keeps mapped.
     pub(super) pinned_views: Vec<usize>,
+    /// The pages the host import covers, which the GPU can write.
+    ///
+    /// A hold can keep more pages mapped than the import covers: a private
+    /// span is held whole, because the GPU may import it as one host pointer,
+    /// but only the pages the import names can be written by the GPU.
+    pub(super) import_views: Vec<usize>,
     /// Individual 64 KiB arena page addresses pinned by this hold.
     pub(super) pinned_arena_pages: Vec<usize>,
     /// The pages resolved. Kept for an import, whose release they hear of.
@@ -317,7 +324,8 @@ impl Pool {
         let mut section_views = Vec::new();
         let mut last_origin: Option<BackingOrigin> = None;
         let mut pinned_views = Vec::new();
-        let mut pinned_set = HashSet::new();
+        let mut import_set = HashSet::new();
+        let mut import_views: Vec<usize> = Vec::new();
         let mut pinned_arena_pages = Vec::new();
         let mut arena_page_set = HashSet::new();
         let mut arenas: Vec<Arc<PrivateArena>> = Vec::new();
@@ -325,13 +333,14 @@ impl Pool {
         for &(va, token) in &guest_tokens {
             let (host, origin) = match &self.pages[&token].backing {
                 PageBacking::PrivateView(view_va) => {
-                    if pinned_set.insert(*view_va) {
-                        pinned_views.push(*view_va);
-                    }
                     // Each PrivateSpan is its own VirtualAlloc reservation/VMA. Never merge
                     // adjacent PrivateView pages from separate spans into one host run, or
                     // amdgpu's userptr import rejects the cross-VMA range with E_OUTOFMEMORY.
                     let span_id = self.private_span(*view_va).map_or(*view_va, |(lo, _)| lo);
+                    if import_set.insert(*view_va) {
+                        pinned_views.push(*view_va);
+                        import_views.push(*view_va);
+                    }
                     (*view_va as u64, BackingOrigin::PrivateView(span_id))
                 }
                 PageBacking::PrivateArena { arena, offset } => {
@@ -352,8 +361,9 @@ impl Pool {
                     (host as u64, BackingOrigin::IndependentSection(host))
                 }
                 PageBacking::SharedSection => {
-                    if pinned_set.insert(va) {
+                    if import_set.insert(va) {
                         pinned_views.push(va);
+                        import_views.push(va);
                     }
                     (va as u64, BackingOrigin::SharedSection)
                 }
@@ -370,7 +380,10 @@ impl Pool {
             last_origin = Some(origin);
         }
         let tokens = guest_tokens.into_iter().map(|(_, token)| token).collect();
-        Ok((runs, HoldRecord { section_views, arenas, pinned_views, pinned_arena_pages, tokens, import: true }))
+        Ok((
+            runs,
+            HoldRecord { section_views, arenas, pinned_views, import_views, pinned_arena_pages, tokens, import: true },
+        ))
     }
 
     fn trace_backing_stats(&self) {
@@ -447,9 +460,9 @@ impl Pool {
         }
         if record.import {
             let tracking = &mut self.tracking;
-            tracking.import_views.try_reserve(record.pinned_views.len()).map_err(|_| ERROR_NOT_ENOUGH_MEMORY)?;
+            tracking.import_views.try_reserve(record.import_views.len()).map_err(|_| ERROR_NOT_ENOUGH_MEMORY)?;
             tracking.import_arenas.try_reserve(record.pinned_arena_pages.len()).map_err(|_| ERROR_NOT_ENOUGH_MEMORY)?;
-            for &va in &record.pinned_views {
+            for &va in &record.import_views {
                 *tracking.import_views.entry(va).or_insert(0) += 1;
             }
             for &page_addr in &record.pinned_arena_pages {
@@ -486,7 +499,7 @@ impl Pool {
                 self.touch(*token);
             }
             let tracking = &mut self.tracking;
-            for va in &record.pinned_views {
+            for va in &record.import_views {
                 if let Some(count) = tracking.import_views.get_mut(va) {
                     *count -= 1;
                     if *count == 0 {
@@ -744,6 +757,20 @@ unsafe fn acquire_contiguous(address: u64, bytes: u64, backing: *mut u64, hold: 
     }
     let mut host = runs[0].address;
     if tile {
+        // The GPU imports the whole private span as one host pointer, so every page of
+        // the span must stay mapped and unchanged while the GPU can read it: the pages
+        // beside the one asked for are released or re-protected on their own, and the
+        // kernel then refuses the submission. The span is the unit that is released,
+        // so the hold covers all of it.
+        if let Ok(host) = usize::try_from(host)
+            && let Some((lo, span)) = pool.private_span(host)
+        {
+            for page in (lo..span.end).step_by(PAGE) {
+                if !record.pinned_views.contains(&page) {
+                    record.pinned_views.push(page);
+                }
+            }
+        }
         let page = pool.pages.get_mut(&record.tokens[0]).expect("resolve_backings found this PFN under the pool lock");
         if matches!(page.backing, PageBacking::SharedSection) {
             let (view, address) = match page.writable_section_view() {
@@ -752,6 +779,7 @@ unsafe fn acquire_contiguous(address: u64, bytes: u64, backing: *mut u64, hold: 
             };
             host = address as u64;
             record.pinned_views.clear();
+            record.import_views.clear();
             if record.section_views.is_empty() {
                 record.section_views.push(view);
             }
@@ -827,6 +855,7 @@ impl Pool {
             section_views: Vec::new(),
             arenas: Vec::new(),
             pinned_views: Vec::new(),
+            import_views: Vec::new(),
             pinned_arena_pages: Vec::new(),
             tokens: Vec::new(),
             import: false,
@@ -845,6 +874,7 @@ impl Pool {
                 record.section_views.extend(part.section_views);
                 record.arenas.extend(part.arenas);
                 record.pinned_views.extend(part.pinned_views);
+                record.import_views.extend(part.import_views);
                 record.pinned_arena_pages.extend(part.pinned_arena_pages);
             } else {
                 runs.try_reserve(1).map_err(|_| ERROR_NOT_ENOUGH_MEMORY)?;
@@ -858,6 +888,8 @@ impl Pool {
         // Two stretches can share a pinned view or an arena; count each once.
         record.pinned_views.sort_unstable();
         record.pinned_views.dedup();
+        record.import_views.sort_unstable();
+        record.import_views.dedup();
         record.pinned_arena_pages.sort_unstable();
         record.pinned_arena_pages.dedup();
         record.arenas.sort_unstable_by_key(|arena| arena.base());

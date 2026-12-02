@@ -173,6 +173,7 @@ struct Queue {
 };
 
 #include "queue_page_mappings.h"
+#include "queue_texture_boundary.h"
 
 void expect_value(const Memory& memory, size_t offset, UINT64 value, const char* what) {
     const UINT64 found = memory.read64(offset);
@@ -2911,6 +2912,76 @@ void texture_publication(ID3D12Device* device) {
     }
     for (size_t at = watched_texture; at < WatchedPair::granule; ++at)
         if (memory.watched()[at] != 0xa5) throw std::runtime_error("title memory past the texture changed");
+}
+
+// A texture the direct queue wrote waits unpublished until the title reads it;
+// the provider then reads it back on a copy queue of its own. Before that, the
+// direct queue published a pair of textures that share their pages at once,
+// which leaves that queue's readback lists spare. The publication on access
+// must still record a copy list: a direct list on a copy queue is invalid, and
+// RADV turns it into graphics work with the copy queue's index, which the
+// kernel rejects unless the queue is the first of its family. The compute
+// queues made first put the provider's copy queue after them, as
+// ProjectScarlett's queues did.
+void texture_publication_copy_queue(ID3D12Device* device) {
+    constexpr UINT width = 100, height = 60, pitch = 512;
+    constexpr size_t texture_bytes = 8 * 4096, words = texture_bytes / 4, rows_bytes = size_t(pitch) * height;
+    constexpr UINT value = 0x5a5a1234u;
+    std::vector<std::unique_ptr<Queue>> earlier;
+    for (int i = 0; i < 3; ++i) earlier.push_back(std::make_unique<Queue>(device, D3D12_COMMAND_LIST_TYPE_COMPUTE));
+
+    Memory memory(2 * 65536);
+    auto* pair = reinterpret_cast<UINT*>(memory.base);
+    auto* deferred = reinterpret_cast<UINT*>(memory.base + 65536);
+    for (size_t word = 0; word < words; ++word) pair[word] = deferred[word] = 0x80000000u | UINT(word);
+    D3D12_RESOURCE_DESC desc{};
+    desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    desc.Width = width;
+    desc.Height = height;
+    desc.DepthOrArraySize = 1;
+    desc.MipLevels = 1;
+    desc.SampleDesc.Count = 1;
+    desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    desc.Layout = static_cast<D3D12_TEXTURE_LAYOUT>(0x105);
+    ComPtr<ID3D12Resource> first, alias, late;
+    check(method<Place>(device, device_place)(device, memory.address(), &desc, D3D12_RESOURCE_STATE_COMMON, nullptr,
+                                              IID_PPV_ARGS(&first)), "place the first texture of the pair");
+    D3D12_RESOURCE_DESC smaller = desc;
+    smaller.Width = smaller.Height = 16;
+    check(method<Place>(device, device_place)(device, memory.address(), &smaller, D3D12_RESOURCE_STATE_COMMON,
+                                              nullptr, IID_PPV_ARGS(&alias)), "place a smaller alias over it");
+    check(method<Place>(device, device_place)(device, memory.address(65536), &desc, D3D12_RESOURCE_STATE_COMMON,
+                                              nullptr, IID_PPV_ARGS(&late)), "place the texture read later");
+
+    std::vector<BYTE> rows(rows_bytes);
+    for (UINT y = 0; y < height; ++y)
+        for (UINT x = 0; x < width; ++x) std::memcpy(rows.data() + size_t(y) * pitch + size_t(x) * 4, &value, 4);
+    auto upload = buffer(device, D3D12_HEAP_TYPE_UPLOAD, rows_bytes, D3D12_RESOURCE_STATE_GENERIC_READ);
+    compute_fixture::upload(upload.Get(), rows.data(), rows_bytes);
+    D3D12_TEXTURE_COPY_LOCATION image{}, linear{};
+    image.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    linear.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+    linear.pResource = upload.Get();
+    linear.PlacedFootprint.Footprint = {DXGI_FORMAT_R8G8B8A8_UNORM, width, height, 1, pitch};
+    Queue direct(device, D3D12_COMMAND_LIST_TYPE_DIRECT);
+    for (ID3D12Resource* target : {first.Get(), late.Get()}) {
+        image.pResource = target;
+        method<frame_abi::Copy>(direct.list.Get(), slot_copy_texture)(direct.list.Get(), &image, 0, 0, 0, &linear,
+                                                                       nullptr, 0);
+        direct.submit();
+        direct.finish(target == late.Get() ? "writing the texture read later" : "writing the aliased texture");
+        direct.reopen();
+    }
+
+    // The first read of its pages publishes the deferred texture.
+    const size_t found = std::count(deferred, deferred + words, value);
+    check(device->GetDeviceRemovedReason(), "device after publishing a texture on access");
+    if (found != size_t(width) * height) {
+        char message[160];
+        std::snprintf(message, sizeof(message), "the texture read later holds %zu of its %u texels in title memory",
+                      found, width * height);
+        throw std::runtime_error(message);
+    }
 }
 
 // CopyMemoryToMemoryX reads a guest texture back into title memory, as linear
@@ -6260,6 +6331,7 @@ struct Scenario {
 constexpr Scenario scenarios[] = {
     {L"labels", labels},
     {L"queue-page-mappings", queue_page_mappings},
+    {L"queue-texture-boundary", queue_texture_boundary},
     {L"cross-queue", cross_queue},
     {L"cross-queue-late", cross_queue_late},
     {L"compute-frame", compute_frame},
@@ -6277,6 +6349,7 @@ constexpr Scenario scenarios[] = {
     {L"dispatch-wait", dispatch_wait},
     {L"texture-readback", texture_readback},
     {L"texture-publication", texture_publication},
+    {L"texture-publication-copy-queue", texture_publication_copy_queue},
     {L"placed-depth-uav", placed_depth_uav},
     {L"xg-texture", xg_texture},
     {L"ray-tracing-builder", ray_tracing_builder},
@@ -6382,11 +6455,12 @@ std::string narrow(const wchar_t* text) {
 }
 }
 
-const wchar_t* const selftest_scenarios[] = {L"labels", L"queue-page-mappings",            L"cross-queue",      L"cross-queue-late", L"compute-frame",
+const wchar_t* const selftest_scenarios[] = {L"labels", L"queue-page-mappings", L"queue-texture-boundary", L"cross-queue",      L"cross-queue-late", L"compute-frame",
                                              L"skipped-command",   L"copy-memory",      L"direct-copy-wait", L"shared-texture", L"shared-view",
                                              L"indirect-dispatch", L"gpu-indirect-dispatch", L"gpu-indirect-order",
                                              L"branch-chain", L"mesh-signature", L"mesh-signature-none",
-                                             L"dispatch-wait", L"texture-readback", L"texture-publication", L"placed-depth-uav", L"xg-texture",
+                                             L"dispatch-wait", L"texture-readback", L"texture-publication", L"texture-publication-copy-queue",
+                                             L"placed-depth-uav", L"xg-texture",
                                              L"ray-tracing-builder", L"ray-tracing-guest-memory", L"ray-tracing-packed-update", L"ray-tracing-index-range",
                                              L"ray-tracing-rehydrate", L"ray-tracing-refused-structure", L"ray-tracing-reserved-scratch",
                                              L"thread-dimensions", L"descriptor-reclaim", L"unwritten-descriptors",

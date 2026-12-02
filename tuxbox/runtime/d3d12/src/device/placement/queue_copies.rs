@@ -2,7 +2,6 @@
 use super::*;
 use std::collections::HashSet;
 use std::mem::ManuallyDrop;
-use std::sync::atomic::AtomicU64;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC;
 
 mod detile;
@@ -50,8 +49,8 @@ fn runs(
     Ok(())
 }
 
-/// Each list is submitted in its own ExecuteCommandLists call. Buffers and
-/// simultaneous-access images decay between the copy source and destination uses.
+/// The recorded copies of one batch, and what they use until the GPU has run
+/// them: the owner drops this once their fence has passed.
 #[derive(Default)]
 pub(super) struct QueuedCopies {
     pub(super) before: Vec<ID3D12CommandList>,
@@ -62,131 +61,115 @@ pub(super) struct QueuedCopies {
     tables: Vec<(detile::Kernel, Arc<detile::Table>)>,
 }
 
-/// Copy commands and dispatches touch the scratch buffer in different
-/// states, so each has its own list.
-struct Lists {
-    bytes: ID3D12GraphicsCommandList,
-    kernel: Option<ID3D12GraphicsCommandList>,
-    image: ID3D12GraphicsCommandList,
-}
+/// Each queue keeps one scratch buffer for every batch it runs. A batch's
+/// copies sit between two gates of its queue (`queue_use`), so the batches of
+/// one queue never use it at once; and each texture's mips pass through it in
+/// turn, so it holds the largest texture rather than a whole batch. One
+/// buffer per batch, sized to all its textures, let batches waiting behind
+/// label waits hold gigabytes until the driver ran out of memory.
+#[derive(Default)]
+pub(crate) struct QueueScratch(Mutex<Option<ID3D12Resource>>);
 
-impl Lists {
-    fn new(device: &ID3D12Device, kind: D3D12_COMMAND_LIST_TYPE, holds: &mut QueuedCopies) -> Result<Self> {
-        let mut recording = || {
-            let (allocator, list) = writeback::recording(device, kind)?;
-            holds.allocators.push(allocator);
-            Ok::<_, windows::core::Error>(list)
-        };
-        Ok(Self { bytes: recording()?, kernel: None, image: recording()? })
-    }
-
-    fn kernel(
-        &mut self,
-        device: &ID3D12Device,
-        kind: D3D12_COMMAND_LIST_TYPE,
-        allocators: &mut Vec<ID3D12CommandAllocator>,
-    ) -> Result<&ID3D12GraphicsCommandList> {
-        if self.kernel.is_none() {
-            let (allocator, list) = writeback::recording(device, kind)?;
-            allocators.push(allocator);
-            self.kernel = Some(list);
-        }
-        Ok(self.kernel.as_ref().expect("list made above"))
-    }
-
-    fn close_kernel(&self) -> Result<Option<ID3D12CommandList>> {
-        self.kernel.as_ref().map(Self::close).transpose()
-    }
-
-    fn close(list: &ID3D12GraphicsCommandList) -> Result<ID3D12CommandList> {
-        // SAFETY: this is our private recording, closed exactly once.
-        unsafe { list.Close()? };
-        list.cast()
-    }
-}
-
-fn next_footprint(end: u64, bytes: u64) -> Result<Range<u64>> {
-    let start = end.checked_next_multiple_of(D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT.into()).ok_or(E_OUTOFMEMORY)?;
-    Ok(start..start.checked_add(bytes).ok_or(E_OUTOFMEMORY)?)
-}
-
-/// Scratch of finished batches, for later ones: (device, flags, buffer).
-/// Every batch used to make its own, and a busy stretch kept dozens of
-/// 100 MiB buffers alive at once.
-static SPARE_SCRATCH: Mutex<Vec<(usize, i32, ID3D12Resource)>> = Mutex::new(Vec::new());
-/// Scratch sizes are rounded up to this, so buffers fit more batches.
-const SCRATCH_STEP: u64 = 4 << 20;
-/// Spare scratch kept, in bytes.
-const SPARE_BYTES: u64 = 512 << 20;
+/// Scratch grows in steps of this size.
+const SCRATCH_STEP: u64 = 16 << 20;
 
 fn width(buffer: &ID3D12Resource) -> u64 {
     // SAFETY: the resource is live; the call only reads its description.
     unsafe { buffer.GetDesc() }.Width
 }
 
-/// Scratch bytes of batches the GPU has not finished. The CPU can submit
-/// loading batches far faster than the GPU runs them; with nothing to hold it
-/// back, 67 batches once held 7.6 GB and the driver ran out of system memory.
-static IN_FLIGHT: AtomicU64 = AtomicU64::new(0);
-const IN_FLIGHT_LIMIT: u64 = 1 << 30;
-/// A submission waits at most this long for earlier ones. The GPU's progress
-/// may depend on a signal this thread gives after it submits.
-const IN_FLIGHT_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
-
-/// Hold a queue submission back while too much scratch is in flight. Called
-/// before the submission takes any lock: a title thread waiting here must not
-/// keep other title threads, which may give the signals the GPU waits on,
-/// from creating resources or views.
-pub(crate) fn wait_for_scratch() {
-    if IN_FLIGHT.load(Ordering::Acquire) <= IN_FLIGHT_LIMIT {
-        return;
-    }
-    let begin = std::time::Instant::now();
-    while IN_FLIGHT.load(Ordering::Acquire) > IN_FLIGHT_LIMIT && begin.elapsed() < IN_FLIGHT_WAIT {
-        std::thread::sleep(std::time::Duration::from_millis(1));
+impl QueueScratch {
+    /// The queue's buffer, made larger first when it cannot hold `bytes`.
+    fn at_least(&self, device: &ID3D12Device, bytes: u64, unordered: bool) -> Result<ID3D12Resource> {
+        let mut slot = lock(&self.0);
+        if let Some(buffer) = slot.as_ref().filter(|buffer| width(buffer) >= bytes) {
+            return Ok(buffer.clone());
+        }
+        let desc = D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+            Width: bytes.checked_next_multiple_of(SCRATCH_STEP).ok_or(E_OUTOFMEMORY)?,
+            Height: 1,
+            DepthOrArraySize: 1,
+            MipLevels: 1,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+            Flags: if unordered { D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS } else { D3D12_RESOURCE_FLAG_NONE },
+            ..Default::default()
+        };
+        // Batches already recorded keep the smaller buffer alive.
+        let buffer = charged_buffer(device, crate::device::charges::Category::Staging, &desc)?;
+        *slot = Some(buffer.clone());
+        Ok(buffer)
     }
 }
 
-/// A spare at least `desc.Width` long and at most twice that, or a new one.
-/// Never waits: this runs under the submission lock (see `wait_for_scratch`).
-fn spare_scratch(device: &ID3D12Device, mut desc: D3D12_RESOURCE_DESC) -> Result<ID3D12Resource> {
-    desc.Width = desc.Width.checked_next_multiple_of(SCRATCH_STEP).ok_or(E_OUTOFMEMORY)?;
-    let buffer = spare_or_new(device, &desc)?;
-    IN_FLIGHT.fetch_add(width(&buffer), Ordering::AcqRel);
-    Ok(buffer)
-}
+/// Buffer states inside one recording. Every buffer starts the list in the
+/// common state, and is returned to it at the end.
+struct States(Vec<(ID3D12Resource, D3D12_RESOURCE_STATES)>);
 
-fn spare_or_new(device: &ID3D12Device, desc: &D3D12_RESOURCE_DESC) -> Result<ID3D12Resource> {
-    let key = (device.as_raw().addr(), desc.Flags.0);
-    {
-        let mut spares = lock(&SPARE_SCRATCH);
-        let fits = |buffer: &ID3D12Resource| (desc.Width..=desc.Width * 2).contains(&width(buffer));
-        if let Some(at) = spares.iter().position(|(d, f, buffer)| (*d, *f) == key && fits(buffer)) {
-            return Ok(spares.swap_remove(at).2);
+impl States {
+    fn to(&mut self, list: &ID3D12GraphicsCommandList, resource: &ID3D12Resource, state: D3D12_RESOURCE_STATES) {
+        let at = match self.0.iter().position(|(known, _)| known.as_raw() == resource.as_raw()) {
+            Some(at) => at,
+            None => {
+                self.0.push((resource.clone(), D3D12_RESOURCE_STATE_COMMON));
+                self.0.len() - 1
+            }
+        };
+        let before = self.0[at].1;
+        if before != state {
+            barrier(list, resource, before, state);
+            self.0[at].1 = state;
         }
     }
-    charged_buffer(device, crate::device::charges::Category::Staging, desc)
-}
 
-impl Drop for QueuedCopies {
-    /// The owner drops the copies once the GPU has finished them.
-    fn drop(&mut self) {
-        let Some(scratch) = self.scratch.take() else { return };
-        IN_FLIGHT.fetch_sub(width(&scratch), Ordering::AcqRel);
-        let mut device: Option<ID3D12Device> = None;
-        // SAFETY: the resource is live, and `device` a local the call fills.
-        if unsafe { scratch.GetDevice(&mut device) }.is_err() {
-            return;
-        }
-        let Some(device) = device else { return };
-        // SAFETY: the resource is live; the call only reads its description.
-        let flags = unsafe { scratch.GetDesc() }.Flags.0;
-        let mut spares = lock(&SPARE_SCRATCH);
-        let kept: u64 = spares.iter().map(|(.., buffer)| width(buffer)).sum();
-        if kept + width(&scratch) <= SPARE_BYTES {
-            spares.push((device.as_raw().addr(), flags, scratch));
+    fn finish(mut self, list: &ID3D12GraphicsCommandList) {
+        for (resource, state) in std::mem::take(&mut self.0) {
+            if state != D3D12_RESOURCE_STATE_COMMON {
+                barrier(list, &resource, state, D3D12_RESOURCE_STATE_COMMON);
+            }
         }
     }
+}
+
+fn barrier(
+    list: &ID3D12GraphicsCommandList,
+    resource: &ID3D12Resource,
+    before: D3D12_RESOURCE_STATES,
+    after: D3D12_RESOURCE_STATES,
+) {
+    let mut barrier = D3D12_RESOURCE_BARRIER {
+        Type: D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,
+        Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
+        Anonymous: D3D12_RESOURCE_BARRIER_0 {
+            Transition: ManuallyDrop::new(D3D12_RESOURCE_TRANSITION_BARRIER {
+                pResource: ManuallyDrop::new(Some(resource.clone())),
+                Subresource: D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
+                StateBefore: before,
+                StateAfter: after,
+            }),
+        },
+    };
+    // SAFETY: the list is open, and the barrier names a live buffer in the
+    // state this recording left it in.
+    unsafe { list.ResourceBarrier(std::slice::from_ref(&barrier)) };
+    // SAFETY: the union holds the transition written above; its resource
+    // reference is released once, after the call.
+    unsafe {
+        let mut transition = ManuallyDrop::take(&mut barrier.Anonymous.Transition);
+        ManuallyDrop::drop(&mut transition.pResource);
+    }
+}
+
+fn close(list: &ID3D12GraphicsCommandList) -> Result<ID3D12CommandList> {
+    // SAFETY: this is our private recording, closed exactly once.
+    unsafe { list.Close()? };
+    list.cast()
+}
+
+fn next_footprint(end: u64, bytes: u64) -> Result<Range<u64>> {
+    let start = end.checked_next_multiple_of(D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT.into()).ok_or(E_OUTOFMEMORY)?;
+    Ok(start..start.checked_add(bytes).ok_or(E_OUTOFMEMORY)?)
 }
 
 /// What a queue-backed image's last gather saw: `gpu_writes`' counter and the
@@ -218,19 +201,26 @@ fn unchanged(texture: &Texture) -> bool {
 }
 
 /// Arm the watch before the GPU reads the pages: a write after this is seen.
-fn note_gather(texture: &Texture) {
+fn note_gather(texture: &Texture, seen: u64) {
     let watch = texture.queue_watch.get_or_init(|| tracking::Watch::new(texture.address, texture.size));
     if let Some(watch) = watch {
-        watch.rearm();
+        watch.arm_for_gather();
     }
-    let gathered = Gathered { seen: gpu_writes::begin(), tiles: texture.residency.backed_tiles() };
+    let gathered = Gathered { seen, tiles: texture.residency.backed_tiles() };
     *lock(&texture.gathered) = watch.is_some().then_some(gathered);
+}
+
+/// How one mip moves between its pages and its footprint in scratch.
+enum Move {
+    Kernel((detile::Kernel, Arc<detile::Table>)),
+    Copies(Vec<Run>),
 }
 
 impl QueuedCopies {
     pub(super) fn record(
         device: &ID3D12Device,
         kind: D3D12_COMMAND_LIST_TYPE,
+        scratch: &QueueScratch,
         reads: &[Arc<Texture>],
         writes: &[Arc<Texture>],
         may_skip: bool,
@@ -246,7 +236,14 @@ impl QueuedCopies {
             // XMem's marks of CPU writes arrive with a scan.
             tracking::scan_since(tracking::arrival());
         }
-        let fresh: Vec<bool> = reads.iter().map(|texture| may_skip && unchanged(texture)).collect();
+        // TEMPORARY A/B (12-02 prologue GPU load), not for commit: wrong pictures.
+        static NEVER: std::sync::LazyLock<bool> =
+            std::sync::LazyLock::new(|| std::env::var("TUXBOX_GATHER_NEVER").as_deref() == Ok("1"));
+        // Use one fence snapshot for this recording. A completion seen later
+        // keeps overlapping textures eligible for a new gather.
+        let seen = gpu_writes::begin();
+        let fresh: Vec<bool> = reads.iter().map(|texture| *NEVER || (may_skip && unchanged(texture))).collect();
+        // Each texture moves through scratch on its own: size it to the largest.
         let mut bytes = 0;
         for (texture, &fresh) in reads.iter().zip(&fresh) {
             if fresh && !writers.contains(&Arc::as_ptr(texture)) {
@@ -256,155 +253,188 @@ impl QueuedCopies {
             if texture.residency.first() != 0 {
                 return Err(E_OUTOFMEMORY.into());
             }
+            let mut end = 0;
             for mip in &texture.mips {
-                bytes = next_footprint(bytes, mip.bytes)?.end;
+                end = next_footprint(end, mip.bytes)?.end;
             }
+            bytes = bytes.max(end);
         }
         if bytes == 0 {
             holds.textures = reads.iter().map(|texture| (texture.clone(), texture.hold())).collect();
             return Ok(holds);
         }
-        let desc = D3D12_RESOURCE_DESC {
-            Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
-            Width: bytes,
-            Height: 1,
-            DepthOrArraySize: 1,
-            MipLevels: 1,
-            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-            Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
-            Flags: if dispatches { D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS } else { D3D12_RESOURCE_FLAG_NONE },
-            ..Default::default()
+        let scratch = scratch.at_least(device, bytes, dispatches)?;
+        let mut recording = || -> Result<ID3D12GraphicsCommandList> {
+            let (allocator, list) = writeback::recording(device, kind)?;
+            holds.allocators.push(allocator);
+            Ok(list)
         };
-        let scratch = spare_scratch(device, desc)?;
-        let mut gather = Lists::new(device, kind, &mut holds)?;
-        let mut scatter = (!writes.is_empty()).then(|| Lists::new(device, kind, &mut holds)).transpose()?;
-        let mut end = 0;
+        let gather = recording()?;
+        let scatter = (!writes.is_empty()).then(&mut recording).transpose()?;
+        let (mut gather_states, mut scatter_states) = (States(Vec::new()), States(Vec::new()));
+        // A copy queue's barriers name copy states only.
+        let read_state = if dispatches {
+            D3D12_RESOURCE_STATE_COPY_SOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
+        } else {
+            D3D12_RESOURCE_STATE_COPY_SOURCE
+        };
         for (texture, &fresh) in reads.iter().zip(&fresh) {
             let raw = texture.queue_backing().ok_or(E_INVALIDARG)?;
             let subpage = texture.address % u64::from(D3D12_TILED_RESOURCE_TILE_SIZE_IN_BYTES);
             let writes = writers.contains(&Arc::as_ptr(texture));
+            holds.textures.push((texture.clone(), texture.hold()));
             if fresh && !writes {
-                holds.textures.push((texture.clone(), texture.hold()));
                 continue;
             }
+            let mut mips = Vec::with_capacity(texture.mips.len());
+            let mut end = 0;
             for (level, mip) in texture.mips.iter().enumerate() {
                 let footprint = next_footprint(end, mip.bytes)?;
                 end = footprint.end;
                 let start = subpage.checked_add(mip.source.start).ok_or(E_INVALIDARG)?;
                 let limit = subpage.checked_add(mip.source.end).ok_or(E_INVALIDARG)?;
-                let detiled = if dispatches {
-                    detile::prepare(device, texture, level, || {
-                        let mut found = Vec::new();
-                        runs(
-                            0..limit - start,
-                            0..mip.bytes,
-                            |visit| texture.layout_runs(level, visit),
-                            |run| {
-                                found.push(run);
-                            },
-                        )?;
-                        Ok(found)
-                    })?
-                } else {
-                    None
-                };
-                let pitch = mip.footprint.Footprint.RowPitch;
-                if let Some(detiled) = detiled {
-                    if !fresh {
-                        let list = gather.kernel(device, kind, &mut holds.allocators)?;
-                        detile::record(
-                            list,
-                            &detiled,
-                            (raw, subpage, start),
-                            (&scratch, footprint.start, pitch),
-                            true,
-                        )?;
-                    }
-                    if let Some(writer) = scatter.as_mut().filter(|_| writes) {
-                        let list = writer.kernel(device, kind, &mut holds.allocators)?;
-                        detile::record(
-                            list,
-                            &detiled,
-                            (raw, subpage, start),
-                            (&scratch, footprint.start, pitch),
-                            false,
-                        )?;
-                    }
-                    holds.tables.push(detiled);
-                } else {
-                    let writer = scatter.as_ref().filter(|_| writes);
+                let collect = || -> Result<Vec<Run>> {
+                    let mut found = Vec::new();
                     runs(
                         start..limit,
                         footprint.clone(),
                         |visit| texture.layout_runs(level, visit),
                         |run| {
-                            if !fresh {
-                                // SAFETY: the checked mip ranges lie inside the raw buffer and scratch footprint.
-                                unsafe {
-                                    gather.bytes.CopyBufferRegion(&scratch, run.linear, raw, run.tiled, run.bytes)
-                                };
-                            }
-                            if let Some(writer) = writer {
-                                // SAFETY: the reverse copy uses the same run, excluding tile and row padding.
-                                unsafe {
-                                    writer.bytes.CopyBufferRegion(raw, run.tiled, &scratch, run.linear, run.bytes);
-                                };
-                            }
+                            found.push(run);
                         },
                     )?;
-                }
-                let writer = scatter.as_ref().filter(|_| writes);
-                let mut linear = D3D12_TEXTURE_COPY_LOCATION {
-                    pResource: ManuallyDrop::new(Some(scratch.clone())),
-                    Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
-                    Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
-                        PlacedFootprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
-                            Offset: footprint.start,
-                            ..mip.footprint
+                    Ok(found)
+                };
+                let kernel = if dispatches {
+                    detile::prepare(device, texture, level, || {
+                        // The table holds offsets from the mip's first byte in both layouts.
+                        Ok(collect()?
+                            .into_iter()
+                            .map(|run| Run {
+                                tiled: run.tiled - start,
+                                linear: run.linear - footprint.start,
+                                bytes: run.bytes,
+                            })
+                            .collect())
+                    })?
+                } else {
+                    None
+                };
+                let way = match kernel {
+                    Some(kernel) => {
+                        holds.tables.push(kernel.clone());
+                        Move::Kernel(kernel)
+                    }
+                    None => Move::Copies(collect()?),
+                };
+                mips.push((level, mip, footprint, start, way));
+            }
+            let location = |level: usize, footprint: &Range<u64>, mip: &Mip| {
+                (
+                    D3D12_TEXTURE_COPY_LOCATION {
+                        pResource: ManuallyDrop::new(Some(scratch.clone())),
+                        Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+                        Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+                            PlacedFootprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
+                                Offset: footprint.start,
+                                ..mip.footprint
+                            },
                         },
                     },
-                };
-                let mut image = D3D12_TEXTURE_COPY_LOCATION {
-                    pResource: ManuallyDrop::new(Some(texture.native.clone())),
-                    Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
-                    Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
-                        SubresourceIndex: u32::try_from(level).expect("subresource index"),
+                    D3D12_TEXTURE_COPY_LOCATION {
+                        pResource: ManuallyDrop::new(Some(texture.native.clone())),
+                        Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+                        Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+                            SubresourceIndex: u32::try_from(level).expect("subresource index"),
+                        },
                     },
-                };
+                )
+            };
+            let image_copy = |list: &ID3D12GraphicsCommandList, level, footprint, mip, to_image: bool| {
+                let (mut linear, mut image) = location(level, footprint, mip);
                 // SAFETY: both union tags describe the active fields; the recordings
                 // retain the native resource and its backing heaps through completion.
                 unsafe {
-                    if !fresh {
-                        gather.image.CopyTextureRegion(&image, 0, 0, 0, &linear, None);
-                    }
-                    if let Some(writer) = writer {
-                        writer.image.CopyTextureRegion(&linear, 0, 0, 0, &image, None);
+                    if to_image {
+                        list.CopyTextureRegion(&image, 0, 0, 0, &linear, None);
+                    } else {
+                        list.CopyTextureRegion(&linear, 0, 0, 0, &image, None);
                     }
                     ManuallyDrop::drop(&mut image.pResource);
                     ManuallyDrop::drop(&mut linear.pResource);
                 }
-            }
+            };
             if !fresh {
-                note_gather(texture);
+                // Pages to scratch, then scratch to the image. Reads of the
+                // pages promote from the common state; scratch is ours.
+                for (_, mip, footprint, start, way) in &mips {
+                    let pitch = mip.footprint.Footprint.RowPitch;
+                    match way {
+                        Move::Kernel(kernel) => {
+                            gather_states.to(&gather, &scratch, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+                            detile::record(
+                                &gather,
+                                kernel,
+                                (raw, subpage, *start),
+                                (&scratch, footprint.start, pitch),
+                                true,
+                            )?;
+                        }
+                        Move::Copies(found) => {
+                            gather_states.to(&gather, &scratch, D3D12_RESOURCE_STATE_COPY_DEST);
+                            for run in found {
+                                // SAFETY: the checked mip ranges lie inside the raw buffer and scratch footprint.
+                                unsafe { gather.CopyBufferRegion(&scratch, run.linear, raw, run.tiled, run.bytes) };
+                            }
+                        }
+                    }
+                }
+                gather_states.to(&gather, &scratch, D3D12_RESOURCE_STATE_COPY_SOURCE);
+                for (level, mip, footprint, ..) in &mips {
+                    image_copy(&gather, *level, footprint, mip, true);
+                }
+                note_gather(texture, seen);
             }
-            if writes {
+            if let Some(scatter) = scatter.as_ref().filter(|_| writes) {
+                // The image to scratch, then scratch to the pages.
+                scatter_states.to(scatter, &scratch, D3D12_RESOURCE_STATE_COPY_DEST);
+                for (level, mip, footprint, ..) in &mips {
+                    image_copy(scatter, *level, footprint, mip, false);
+                }
+                scatter_states.to(scatter, &scratch, read_state);
+                for (_, mip, footprint, start, way) in &mips {
+                    let pitch = mip.footprint.Footprint.RowPitch;
+                    match way {
+                        Move::Kernel(kernel) => {
+                            scatter_states.to(scatter, raw, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+                            detile::record(
+                                scatter,
+                                kernel,
+                                (raw, subpage, *start),
+                                (&scratch, footprint.start, pitch),
+                                false,
+                            )?;
+                        }
+                        Move::Copies(found) => {
+                            scatter_states.to(scatter, raw, D3D12_RESOURCE_STATE_COPY_DEST);
+                            for run in found {
+                                // SAFETY: the reverse copy uses the same run, excluding tile and row padding.
+                                unsafe { scatter.CopyBufferRegion(raw, run.tiled, &scratch, run.linear, run.bytes) };
+                            }
+                        }
+                    }
+                }
                 // Other images over these pages, at this address or another,
                 // must gather again. So must this one: the mark also lands on
-                // its own watch, armed just above.
+                // its own watch.
                 tracking::note(texture.address, texture.size);
             }
-            holds.textures.push((texture.clone(), texture.hold()));
         }
-        holds.before = [Some(Lists::close(&gather.bytes)?), gather.close_kernel()?, Some(Lists::close(&gather.image)?)]
-            .into_iter()
-            .flatten()
-            .collect();
+        gather_states.finish(&gather);
+        holds.before = vec![close(&gather)?];
         if let Some(scatter) = scatter {
-            holds.after =
-                [Some(Lists::close(&scatter.image)?), Some(Lists::close(&scatter.bytes)?), scatter.close_kernel()?]
-                    .into_iter()
-                    .flatten()
-                    .collect();
+            scatter_states.finish(&scatter);
+            holds.after = vec![close(&scatter)?];
         }
         holds.scratch = Some(scratch);
         Ok(holds)

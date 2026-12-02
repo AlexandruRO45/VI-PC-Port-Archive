@@ -12,7 +12,9 @@ with its input descriptor loaded as
 after s9 is set to zero. gfx2hlsl.py names that input `srv 0 buf heap rootconst 0 2` in the manifest: the
 dispatch reads the 32-byte heap record that root constant word 2 indexes. The HLSL and the manifest are
 compared whole. Every other form keeps a refusal: another shift, another index, an index register written
-again, a branch target between the shift and the load, a high word that is not a constant zero, an offset
+again, a branch target between the shift and the load whose arms leave the index register alone (the mark
+carries across that join), a branch target whose fall-through arm writes the index register, a high word
+that is not a constant zero, an offset
 modifier, eight dwords, an index read from a buffer at an offset that differs between groups (named as such;
 startup_gfx2hlsl_heap_word_check.py covers the buffer forms that are accepted), a formatted load or a store through
 the record, and the graphics stages. --llvm-mc reassembles every instruction used here and compares the words.
@@ -152,6 +154,22 @@ def check_lowering():
     assert hlsl.endswith(BINDINGS + MAIN), hlsl[hlsl.index('cbuffer'):]
     # A branch target before the shift changes nothing: the form is not tied to the entry block.
     assert pipeline({SHIFT: JUMP + (SHIFT,)}).manifest() == MANIFEST
+    # A branch target between the shift and the load keeps the mark when no arm writes the index register:
+    # the taken arm skips only the s_nop, so the same shifted root constant word reaches the load on both.
+    assert pipeline({SHIFT: (SHIFT,) + JUMP}).manifest() == MANIFEST
+
+
+def check_join_guard():
+    """join_heap_marks drops exactly the marks of registers some path into the join wrote. Reverting the carry
+    to a blind clear fails the second probe; making it unconditional fails the first."""
+    cs = pipeline().cs
+    mark = ('rootconst', 0, INDEX_WORD)
+    cs.heap_index = {6: mark, 7: mark}
+    cs.heap_index_was = {6: mark}
+    cs.join_heap_marks({7})
+    assert cs.heap_index == {6: mark} and cs.heap_index_was == {6: mark}, cs.heap_index
+    cs.join_heap_marks({6})
+    assert cs.heap_index == {} and cs.heap_index_was == {}, cs.heap_index
 
 
 def check_refusals():
@@ -169,7 +187,8 @@ def check_refusals():
         ('index register written again', {SHIFT: (SHIFT, 's_add_u32 s6, s6, 0')}, not_shifted),
         ('index register loaded from a buffer after the shift',
          {SHIFT: (SHIFT, TABLE_LOAD, 's_buffer_load_dword s6, s[28:31], 0x0')}, not_shifted),
-        ('branch target between the shift and the load', {SHIFT: (SHIFT,) + JUMP}, not_shifted),
+        ('branch target between the shift and the load, index written on the fall-through arm',
+         {SHIFT: (SHIFT, 's_cmp_eq_u32 s4, 0', 's_cbranch_scc0 1', 's_add_u32 s6, s6, 0')}, not_shifted),
         ('index read from a buffer at a group-ID offset',
          {SHIFT: (TABLE_LOAD, 's_buffer_load_dword s26, s[28:31], s14', 's_lshl_b32 s6, s26, 5')}, from_buffer),
         ('index read from a buffer at a group-ID offset into the shifted register',
@@ -234,7 +253,8 @@ if __name__ == '__main__':
     if args.llvm_mc:
         check_binary(args.llvm_mc)
     check_lowering()
+    check_join_guard()
     count = check_refusals()
     check_mutations()
-    print('startup_gfx2hlsl_heap_record: PASS (manifest and HLSL exact; %d refused controls; graphics, manifest and '
-          'translator-mutation checks)' % count)
+    print('startup_gfx2hlsl_heap_record: PASS (manifest and HLSL exact; %d refused controls; join guard, graphics, '
+          'manifest and translator-mutation checks)' % count)

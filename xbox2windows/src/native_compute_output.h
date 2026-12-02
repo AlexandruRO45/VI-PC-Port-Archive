@@ -9,7 +9,8 @@ namespace x2w {
 // and is published now (heap token lines), so the same request changed meaning. The cost is that every manifest of
 // revision 1 reads as "another compiler revision; rebuild it" although the ones without such a load differ only in
 // this marker line; they are rebuilt once.
-constexpr unsigned native_compute_output_revision = 2;
+// 3: the same for a raw buffer read through a view token (heap token words baseraw and nullraw).
+constexpr unsigned native_compute_output_revision = 3;
 
 enum class NativeComputeOutput { unmarked, current, incompatible };
 

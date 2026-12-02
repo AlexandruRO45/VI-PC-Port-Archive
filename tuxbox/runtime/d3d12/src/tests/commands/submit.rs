@@ -16,7 +16,7 @@ fn writable_alias_transfers_run_between_guest_lists_in_order() {
     let guest = [1, 2, 3, 4, 5];
     let run = |copies: &[(usize, u8)]| {
         let mut runs = Vec::new();
-        let result = super::interleaved(&guest, copies.iter().copied(), |range| runs.push(range.to_vec()));
+        let result = super::interleaved(&guest, copies.iter().copied(), |range, _| runs.push(range.to_vec()));
         (result.map_err(|err| err.code().0), runs)
     };
     assert_eq!(

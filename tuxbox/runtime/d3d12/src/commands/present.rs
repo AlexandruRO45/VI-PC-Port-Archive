@@ -247,7 +247,7 @@ fn present_layers(
     queue.state.presentation.present(&queue.native, layers, |list| {
         let execute = || {
             // SAFETY: the presentation session holds its closed list and allocator.
-            unsafe { queue.native.ExecuteCommandLists(&[Some(list)]) };
+            unsafe { queue.state.placement.trace.list(&queue.native, "present composition", &list, 0) };
             Ok(())
         };
         if textures.is_empty() {

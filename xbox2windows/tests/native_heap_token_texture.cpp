@@ -6,6 +6,11 @@
 //            from t0 (a raw buffer), loads the texture with s_load_dwordx8 from the resource heap at that address and
 //            samples (2D) or loads (1D, 2D array) it at a fixed coordinate; lane L writes its texel to u0 at 16 * L.
 //   MODE     tex2d | tex1d | tex2da   the dimension of the instruction under test
+//            rawbuf | rawbuf_waterfall | sbuf   GPU-selected raw buffers (PR 1c): the program loads a raw buffer V#
+//            with s_load_dwordx4 from the resource heap at the token's address (rawbuf: an SGPR offset;
+//            rawbuf_waterfall: an address formed by s_add_u32), rewrites it to the byte window and lane L reads four
+//            dwords at byte 16 * L with buffer_load_dwordx4 (sbuf: s_buffer_load_dwordx4 of the unrewritten words, the
+//            same four dwords in every lane). The results are compared as dwords.
 // The rig binds what the manifest names for the runtime-provided views: the token memory (a raw SRV over a buffer of
 // eight 32-byte tokens), the dimension table (one uint per view id), the miss counter (a raw UAV) and the five words
 // base1d, base2d, base2da, count, null. The shader indexes a host heap with one range per dimension, one slot per view id
@@ -13,6 +18,11 @@
 // Cases (token at byte address 32 * case): a valid id, a wrong magic, an id equal to the count, the largest id, an id of
 // another dimension, a content token (bit 31), id 0, an empty token. A valid token gives the texel of its view and no
 // miss; every other case gives the null texel and one miss per wave (the dispatch is three groups of one wave).
+// The raw modes bind baseraw and nullraw too. The host heap has raw views at baseraw + id: id 1 over a buffer of 64
+// dwords (value 0xA0000000 + index), id 2 over 128 dwords (0xB0000000 + index); id 0 and id 3 are null raw views, and
+// the
+// dimension table names id 3 a 2D texture. Case 8 is a valid token for id 2. Lanes 16 to 31 read past the 64 dwords of
+// id 1 and get 0. Every other case gives zeros and one miss per wave.
 // Exit 0: every assertion held. 1: a result differs. 4: setup error. 77: capability skip.
 #include "desktop_gpu.h"
 #include "direct_compute_cache.h"
@@ -36,7 +46,7 @@ constexpr unsigned base_1d = 8, base_2d = 16, base_2da = 24, null_slot = 0, tabl
 constexpr std::uint32_t magic = 0x56573258u, sentinel = 0x69696969u;
 using Texel = std::array<float, 4>;
 
-enum class Dim { d1, d2, d2a };
+enum class Dim { d1, d2, d2a, raw };
 Texel texel_1d(int x) { return {1000.f + x, 2000.f + x, 3000.f + x, 4000.f}; }
 Texel texel_2d(int x, int y) { return {10.f * x + 1, 10.f * y + 2, 100.f + x + 4 * y, 1000.f}; }
 Texel texel_2da(int x, int y, int slice) { return {10.f * x + y + 100.f * slice, 500.f + slice, 600.f + x, 700.f + y}; }
@@ -46,6 +56,7 @@ struct Mode {
     unsigned valid_id, mismatch_id;
     Texel expected;
     unsigned first_active = 0;  // lanes below this are inactive in EXEC; `lanes` means no lane is active
+    bool scalar = false;  // raw modes: every lane gets the first four dwords (s_buffer_load)
 };
 bool make_mode(const std::wstring &name, Mode &mode) {
     // tex2d_exechalf: the guest program sets EXEC to the upper 16 lanes (the first lane is inactive).
@@ -55,8 +66,22 @@ bool make_mode(const std::wstring &name, Mode &mode) {
     else if (name == L"tex2d") mode = {Dim::d2, 1, 2, texel_2d(1, 2)};
     else if (name == L"tex1d") mode = {Dim::d1, 3, 1, texel_1d(1)};
     else if (name == L"tex2da") mode = {Dim::d2a, 2, 1, texel_2da(1, 2, 1)};
+    else if (name == L"rawbuf" || name == L"rawbuf_waterfall") mode = {Dim::raw, 1, 3, {}};
+    else if (name == L"sbuf") mode = {Dim::raw, 1, 3, {}, 0, true};
     else return false;
     return true;
+}
+// The raw views of the raw modes: dwords of id 1 and id 2.
+constexpr unsigned raw_base = 8, raw_dims_code = 0x20, raw_words_1 = 64, raw_words_2 = 128;
+std::uint32_t raw_word(unsigned id, unsigned index) {
+    return (id == 1 ? 0xA0000000u : 0xB0000000u) + index;
+}
+// The four dwords lane `lane` gets for a valid token of raw view `id` (zero past the end of the view).
+std::array<std::uint32_t, 4> raw_expected(unsigned id, unsigned lane, bool scalar) {
+    const unsigned words = id == 1 ? raw_words_1 : raw_words_2, first = scalar ? 0 : lane * 4;
+    std::array<std::uint32_t, 4> out{};
+    for (unsigned k = 0; k < 4; ++k) out[k] = first + k < words ? raw_word(id, first + k) : 0;
+    return out;
 }
 
 struct Gpu {
@@ -277,7 +302,7 @@ bool parse_manifest(const std::string &text, Layout &layout) {
             layout.words[w[3]] = static_cast<unsigned>(std::stoul(w[1]));
     }
     return layout.selector >= 0 && layout.out >= 0 && layout.tokens >= 0 && layout.dims >= 0 && layout.miss >= 0 &&
-           layout.words.size() == 5;
+           (layout.words.size() == 5 || layout.words.size() == 7);
 }
 
 bool same_bits(const Texel &a, const Texel &b) { return std::memcmp(a.data(), b.data(), sizeof a) == 0; }
@@ -295,7 +320,8 @@ int run_mode(const std::wstring &sdk, const std::wstring &cache, const std::file
     std::string reason;
     const auto manifest = x2w::format_compute_runtime_manifest(program, &reason);
     Layout layout;
-    if (!manifest || !parse_manifest(*manifest, layout)) {
+    const bool raw = mode.dim == Dim::raw;
+    if (!manifest || !parse_manifest(*manifest, layout) || layout.words.size() != (raw ? 7u : 5u)) {
         std::printf("FAIL: the manifest does not name the token views and words (%s)\n%s\n", reason.c_str(),
                     manifest ? manifest->c_str() : "(none)");
         return 1;
@@ -319,23 +345,40 @@ int run_mode(const std::wstring &sdk, const std::wstring &cache, const std::file
                              [](int x, int y, int s) { return texel_2da(x, y, s); });
     const auto dimension = mode.dim == Dim::d1 ? D3D12_SRV_DIMENSION_TEXTURE1D
                            : mode.dim == Dim::d2 ? D3D12_SRV_DIMENSION_TEXTURE2D : D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
-    gpu.srv(null_slot, nullptr, dimension);  // the null slot has the dimension of the instruction under test
-    for (unsigned id = 0; id < count; ++id) {
-        gpu.srv(base_1d + id, id == 3 ? gpu.tex1d.Get() : nullptr, D3D12_SRV_DIMENSION_TEXTURE1D);
-        gpu.srv(base_2d + id, id == 1 ? gpu.tex2d.Get() : nullptr, D3D12_SRV_DIMENSION_TEXTURE2D);
-        gpu.srv(base_2da + id, id == 2 ? gpu.tex2da.Get() : nullptr, D3D12_SRV_DIMENSION_TEXTURE2DARRAY);
+    std::vector<std::uint32_t> raw_1(raw_words_1), raw_2(raw_words_2);
+    for (unsigned k = 0; k < raw_words_1; ++k) raw_1[k] = raw_word(1, k);
+    for (unsigned k = 0; k < raw_words_2; ++k) raw_2[k] = raw_word(2, k);
+    ComPtr<ID3D12Resource> raw_buffer_1, raw_buffer_2;
+    if (raw) {
+        // The raw views: slot raw_base + id; id 0 and 3 and the null slot are raw views without a resource.
+        raw_buffer_1 = gpu.upload_buffer(raw_1);
+        raw_buffer_2 = gpu.upload_buffer(raw_2);
+        gpu.raw_srv(null_slot, nullptr, 1);
+        for (unsigned id = 0; id < count; ++id)
+            gpu.raw_srv(raw_base + id, id == 1 ? raw_buffer_1.Get() : id == 2 ? raw_buffer_2.Get() : nullptr,
+                        id == 1 ? raw_words_1 : id == 2 ? raw_words_2 : 1);
+    } else {
+        gpu.srv(null_slot, nullptr, dimension);  // the null slot has the dimension of the instruction under test
+        for (unsigned id = 0; id < count; ++id) {
+            gpu.srv(base_1d + id, id == 3 ? gpu.tex1d.Get() : nullptr, D3D12_SRV_DIMENSION_TEXTURE1D);
+            gpu.srv(base_2d + id, id == 1 ? gpu.tex2d.Get() : nullptr, D3D12_SRV_DIMENSION_TEXTURE2D);
+            gpu.srv(base_2da + id, id == 2 ? gpu.tex2da.Get() : nullptr, D3D12_SRV_DIMENSION_TEXTURE2DARRAY);
+        }
     }
     gpu.selector = make_buffer(gpu.device.Get(), 16, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
-    std::vector<std::uint32_t> token_words(8 * 8, 0xdeadbeefu);
-    const std::uint32_t tokens[8][2] = {{magic, mode.valid_id}, {magic + 1, mode.valid_id}, {magic, count},
+    const unsigned case_count = raw ? 9 : 8;
+    std::vector<std::uint32_t> token_words(case_count * 8, 0xdeadbeefu);
+    const std::uint32_t tokens[9][2] = {{magic, mode.valid_id}, {magic + 1, mode.valid_id}, {magic, count},
                                         {magic, 0xffffffffu},   {magic, mode.mismatch_id},
-                                        {magic, 0x80000000u | mode.valid_id}, {magic, 0}, {0, 0}};
-    for (unsigned c = 0; c < 8; ++c) {
+                                        {magic, 0x80000000u | mode.valid_id}, {magic, 0}, {0, 0}, {magic, 2}};
+    for (unsigned c = 0; c < case_count; ++c) {
         token_words[c * 8] = tokens[c][0];
         token_words[c * 8 + 1] = tokens[c][1];
     }
     gpu.tokens = gpu.upload_buffer(token_words);
-    gpu.dims = gpu.upload_buffer({0, 2, 6, 1});  // 1 + the SQ image dimension: 2D 2, 2D array 6, 1D 1
+    // 1 + the SQ image dimension: 2D 2, 2D array 6, 1D 1; 0x20 a raw buffer view (ids 1 and 2), id 3 a 2D texture
+    gpu.dims = gpu.upload_buffer(raw ? std::vector<std::uint32_t>{0, raw_dims_code, raw_dims_code, 2}
+                                     : std::vector<std::uint32_t>{0, 2, 6, 1});
     gpu.output = make_buffer(gpu.device.Get(), lanes * sizeof(Texel), D3D12_HEAP_TYPE_DEFAULT,
                              D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
     gpu.misses = make_buffer(gpu.device.Get(), 4, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
@@ -346,14 +389,15 @@ int run_mode(const std::wstring &sdk, const std::wstring &cache, const std::file
     // The table: t-registers first, then u-registers, as bind() lays it out.
     const unsigned uav_start = table_start + pipeline.srv_count;
     gpu.raw_srv(table_start + layout.selector, gpu.selector.Get(), 4);
-    gpu.raw_srv(table_start + layout.tokens, gpu.tokens.Get(), 64);
+    gpu.raw_srv(table_start + layout.tokens, gpu.tokens.Get(), static_cast<UINT>(token_words.size()));
     gpu.raw_srv(table_start + layout.dims, gpu.dims.Get(), 4);
     gpu.raw_uav(uav_start + layout.out, gpu.output.Get(), lanes * 4);
     gpu.raw_uav(uav_start + layout.miss, gpu.misses.Get(), 1);
     auto first = gpu.views->GetGPUDescriptorHandleForHeapStart();
     first.ptr += UINT64(table_start) * gpu.increment;
     const std::map<std::string, std::uint32_t> values{{"base1d", base_1d}, {"base2d", base_2d}, {"base2da", base_2da},
-                                                      {"count", count}, {"null", null_slot}};
+                                                      {"count", count}, {"null", null_slot}, {"baseraw", raw_base},
+                                                      {"nullraw", null_slot}};
 
     auto dispatch = [&](unsigned address, std::vector<float> &out, std::uint32_t &missed) {
         gpu.rewrite(gpu.selector.Get(), {address, 0, 0, 0});
@@ -396,15 +440,29 @@ int run_mode(const std::wstring &sdk, const std::wstring &cache, const std::file
         gpu.readback->Unmap(0, &written);
     };
 
-    const char *const cases[8] = {"valid", "wrong_magic", "id_at_count", "id_max", "dims_mismatch", "content_token",
-                                  "id_zero", "no_token"};
-    for (unsigned c = 0; c < 8; ++c) {
+    const char *const cases[9] = {"valid", "wrong_magic", "id_at_count", "id_max", "dims_mismatch", "content_token",
+                                  "id_zero", "no_token", "second_view"};
+    for (unsigned c = 0; c < case_count; ++c) {
         std::vector<float> out;
         std::uint32_t missed = 0;
         dispatch(c * 32, out, missed);
+        const bool valid_case = c == 0 || (raw && c == 8);
+        for (unsigned lane = 0; raw && lane < lanes; ++lane) {
+            // Results as dwords: the buffer data are not floats.
+            const auto expected_words = valid_case ? raw_expected(c == 8 ? 2 : 1, lane, mode.scalar)
+                                                   : std::array<std::uint32_t, 4>{};
+            std::array<std::uint32_t, 4> got_words;
+            std::memcpy(got_words.data(), &out[lane * 4], sizeof got_words);
+            if (got_words != expected_words) {
+                std::printf("FAIL: %s %s: lane %u is (%08x, %08x, %08x, %08x), expected (%08x, %08x, %08x, %08x)\n",
+                            label.c_str(), cases[c], lane, got_words[0], got_words[1], got_words[2], got_words[3],
+                            expected_words[0], expected_words[1], expected_words[2], expected_words[3]);
+                return 1;
+            }
+        }
         Texel sentinel_texel;
         std::memcpy(sentinel_texel.data(), std::vector<std::uint32_t>(4, sentinel).data(), sizeof sentinel_texel);
-        for (unsigned lane = 0; lane < lanes; ++lane) {
+        for (unsigned lane = 0; !raw && lane < lanes; ++lane) {
             // An inactive lane does not store: its output keeps the sentinel the dispatch started with.
             const Texel expected = lane < mode.first_active ? sentinel_texel
                                    : c == 0 ? mode.expected : Texel{0, 0, 0, 0};
@@ -418,14 +476,16 @@ int run_mode(const std::wstring &sdk, const std::wstring &cache, const std::file
             }
         }
         // One per wave with an active lane; a wave with EXEC = 0 counts nothing.
-        const std::uint32_t expected_misses = c == 0 || mode.first_active >= lanes ? 0 : groups;
+        const std::uint32_t expected_misses = valid_case || mode.first_active >= lanes ? 0 : groups;
         if (missed != expected_misses) {
             std::printf("FAIL: %s %s: %u misses, expected %u (one per wave with an active lane)\n", label.c_str(),
                         cases[c], missed, expected_misses);
             return 1;
         }
         std::printf("pass: %s %s: %s in all %u lanes, %u misses (%u waves)\n", label.c_str(), cases[c],
-                    c == 0 ? "the texel of the view" : "the null texel", lanes, missed, groups);
+                    valid_case ? (raw ? "the dwords of the view" : "the texel of the view")
+                               : (raw ? "zeros" : "the null texel"),
+                    lanes, missed, groups);
     }
     return 0;
 }
@@ -433,7 +493,7 @@ int run_mode(const std::wstring &sdk, const std::wstring &cache, const std::file
 
 int wmain(int argc, wchar_t **argv) {
     if (argc != 6) {
-        std::fputs("usage: native_heap_token_texture SDK CACHE REQ.c67 ADAPTER tex2d|tex1d|tex2da\n", stderr);
+        std::fputs("usage: native_heap_token_texture SDK CACHE REQ.c67 ADAPTER MODE\n", stderr);
         return 2;
     }
     Gpu gpu;

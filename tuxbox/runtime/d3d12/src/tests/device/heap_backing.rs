@@ -480,8 +480,11 @@ fn scattered_alias_imports_through_reserved_buffer_and_aliases_cpu_and_gpu() {
     // Non-64KiB-multiple width spanning all 3 discrete backing runs `[c, a, b]`.
     let (res_abc, heap_abc) = import(&alias_abc, 0, 2 * PAGE + 1024).unwrap();
     let (res_bc, heap_bc) = import(&alias_bc, 0, 2 * PAGE).unwrap();
-    assert!(!heap_abc.reusable_for(0));
-    assert_eq!(heap_abc.buffer_alias(&native, 256, 256, 16, D3D12_RESOURCE_FLAG_NONE).err().unwrap().code(), E_NOTIMPL);
+    assert!(!heap_abc.heap.reusable_for(0));
+    assert_eq!(
+        heap_abc.heap.buffer_alias(&native, 256, 256, 16, D3D12_RESOURCE_FLAG_NONE).err().unwrap().code(),
+        E_NOTIMPL
+    );
 
     let upload = committed(&device, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
     let readback = committed(&device, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
@@ -722,7 +725,7 @@ fn scattered_imports_reuse_cached_piece_heaps() {
 
     let (res_ab, heap_ab) = import(&guest_ab);
     let (res_ac, heap_ac) = import(&guest_ac);
-    assert_eq!(heap_ab.native.as_raw(), heap_ac.native.as_raw());
+    assert_eq!(heap_ab.heap.native.as_raw(), heap_ac.heap.native.as_raw());
 
     drop((res_ab, heap_ab));
     let readback = committed(&device, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);

@@ -34,6 +34,26 @@
         hash = "sha256-JB9T6eHdrsDPg91IoAdQ9OHpRzGLRj/rSwBkUOF5miw=";
       };
 
+      # Microsoft's Linux DXC release instead of nixpkgs' directx-shader-compiler,
+      # which tracks the 1.10 preview and ships no headers. Shader preparation
+      # builds its DXC helper (project_tuxbox/persistent_dxc.py) only against a
+      # whole release with include/ and lib/ beside bin/, checked with 1.9.2609.
+      dxc = pkgs.stdenv.mkDerivation {
+        pname = "dxc";
+        version = "1.9.2609";
+        src = pkgs.fetchzip {
+          url = "https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.9.2609/linux_dxc_2026_09_28.x86_x64.tar.gz";
+          hash = "sha256-GLRJF9V+1lDN4aWGwsw8/XONDn8ulXi4k3+WuiAECIk=";
+          stripRoot = false;
+        };
+        nativeBuildInputs = [pkgs.autoPatchelfHook];
+        buildInputs = [pkgs.stdenv.cc.cc.lib pkgs.zlib];
+        installPhase = ''
+          mkdir -p "$out"
+          cp -r bin include lib LICENSE-* "$out"/
+        '';
+      };
+
       tools = with pkgs; [
         # Languages
         rust
@@ -44,7 +64,7 @@
         llvmPackages.lld
         llvmPackages.llvm
         cargo-xwin
-        directx-shader-compiler
+        dxc
 
         # Launcher and GPU checks
         umu-launcher
@@ -99,6 +119,7 @@
       };
     in {
       packages.proton-ge = proton-ge;
+      packages.dxc = dxc;
 
       devShells.default = pkgs.mkShell {
         packages = tools ++ [fhs];

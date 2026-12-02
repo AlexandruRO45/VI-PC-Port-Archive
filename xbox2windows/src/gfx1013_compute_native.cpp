@@ -1907,6 +1907,18 @@ void lower_blocks(Emit &e) {
 struct HeapTokenLoad {
     unsigned pc, dim;
 };
+// GPU-selected heap raw buffers (view tokens). A consumer of an eligible s_load_dwordx4 from the resource heap: the raw
+// MUBUF load or scalar buffer load at `pc` that reads the V# of the heap load at `load`.
+struct HeapTokenBufferLoad {
+    unsigned pc, load;
+};
+// Thrown when the token words of a buffer load do not fit the 32-word entry layout (the descriptor strides are known
+// only
+// while lowering); translate_program then translates the program again without the buffer route.
+class HeapTokenWordBudget : public UnsupportedComputeShader {
+  public:
+    using UnsupportedComputeShader::UnsupportedComputeShader;
+};
 // SGPR ranges {first, count} an instruction may read, widened where the operand width is not known exactly. Anything
 // that cannot be listed (an encoding without a case here, indexed SGPR moves) reads everything.
 static std::vector<std::pair<unsigned, unsigned>> conservative_sgpr_reads(const Inst &i) {
@@ -1951,57 +1963,46 @@ static std::vector<std::pair<unsigned, unsigned>> conservative_sgpr_reads(const 
         out.emplace_back(0, 106);
     return out;
 }
-// The pre-pass of the heap token route. Every reached s_load_dwordx8 from the resource heap with an SGPR offset is a
-// token load. The program is eligible when every later read of the eight words (until they are overwritten) is the
-// T# of an image_load, image_load_mip, image_sample_l, image_sample_lz, image_gather4_lz (2D) or image_get_resinfo of
+// The instructions that can run after p.code[l] (its transitive successors; the load itself only through a loop).
+static std::vector<bool> instructions_after(const Program &p, size_t l) {
+    std::vector<bool> after(p.code.size());
+    std::vector<size_t> pending;
+    const auto visit = [&](size_t n) {
+        if (!after[n]) { after[n] = true; pending.push_back(n); }
+    };
+    const auto successors = [&](size_t n) {
+        const auto &i = p.code[n];
+        if (i.branch()) {
+            const auto t = p.at.find(i.target());
+            if (t != p.at.end()) visit(t->second);
+        }
+        if (i.name != "s_endpgm" && !(i.branch() && i.op == 2) && n + 1 < p.code.size()) visit(n + 1);
+    };
+    successors(l);
+    while (!pending.empty()) {
+        const size_t n = pending.back();
+        pending.pop_back();
+        successors(n);
+    }
+    return after;
+}
+// The texture rules of the heap token route. `loads` are the reached s_load_dwordx8 from the resource heap with an SGPR
+// offset (token loads). The program is eligible when every later read of the eight words (until they are overwritten)
+// is
+// the T# of an image_load, image_load_mip, image_sample_l, image_sample_lz, image_gather4_lz (2D) or
+// image_get_resinfo of
 // dimension 1D, 2D or 2D array, without D16; a copy, a numeric read, a store, a comparison, cube or 3D use, a
 // partial use or a read of the words by an instruction this function cannot place makes it not eligible. `p` is
-// the analysis with heap_tokens set. Returns false when there is no token load.
-static bool heap_token_eligible(const Program &p, std::vector<HeapTokenLoad> &consumers) {
-    consumers.clear();
-    std::vector<size_t> loads;
-    for (size_t n = 0; n < p.code.size(); ++n) {
-        const auto &i = p.code[n];
-        if (!p.reached[n] || i.enc != Encoding::Smem || i.op != 3 || (i.b >> 25) == 125) continue;
-        const auto &base = p.before[n].at(i.src[0]);
-        if (base.type == Symbol::Type::table && base.value == compute_resource_heap)
-            loads.push_back(n);
-    }
-    if (loads.empty()) return false;
-    // A descriptor address formed by s_add_u32 (heap_offset_add) is another way into the heap, with its own contract.
-    for (size_t n = 0; n < p.code.size(); ++n) {
-        const auto &i = p.code[n];
-        if (p.reached[n] && i.enc == Encoding::Smem && i.op == 2 && (i.b >> 25) == 125 &&
-            p.before[n].at(i.src[0]).type == Symbol::Type::heap_offset)
-            return false;
-    }
+// the analysis with heap_tokens set.
+static bool heap_token_texture_eligible(const Program &p, const std::vector<size_t> &loads,
+                                        std::vector<HeapTokenLoad> &consumers) {
     for (const size_t l : loads) {
         const auto &load = p.code[l];
         if (load.dst + 8 > 106) return false;
         // The instructions that can run after this load. A word of the load that reaches one of them without being
         // overwritten, but not as the exact token symbol (a join with a path that skipped the load loses it), is a read
         // the second analysis could not place: the load is not eligible.
-        std::vector<bool> after(p.code.size());
-        {
-            std::vector<size_t> pending;
-            const auto visit = [&](size_t n) {
-                if (!after[n]) { after[n] = true; pending.push_back(n); }
-            };
-            const auto successors = [&](size_t n) {
-                const auto &i = p.code[n];
-                if (i.branch()) {
-                    const auto t = p.at.find(i.target());
-                    if (t != p.at.end()) visit(t->second);
-                }
-                if (i.name != "s_endpgm" && !(i.branch() && i.op == 2) && n + 1 < p.code.size()) visit(n + 1);
-            };
-            successors(l);
-            while (!pending.empty()) {
-                const size_t n = pending.back();
-                pending.pop_back();
-                successors(n);
-            }
-        }
+        const auto after = instructions_after(p, l);
         for (size_t n = 0; n < p.code.size(); ++n) {
             if (n == l || !p.reached[n]) continue;
             const auto &state = p.before[n];
@@ -2050,12 +2051,156 @@ static bool heap_token_eligible(const Program &p, std::vector<HeapTokenLoad> &co
     }
     return true;
 }
+// The buffer rules of the heap token route for one candidate: p.code[l] is an s_load_dwordx4 from the resource heap (an
+// SGPR offset, or an address formed by s_add_u32), the V# of a GPU-selected raw buffer. It is eligible when its four
+// words
+// are read only as (a) the V# of a raw MUBUF dword-family load with OFFEN and without IDXEN, in the byte-window form
+// (word 0 the token, words 1 to 3 the rewritten fields of this load), (b) the base of a scalar buffer load, or (c) by
+// the
+// SALU instructions of the byte-window rewrite (byte_descriptor_field). Every other read of a word or of a field
+// derived
+// from it, a copy included, makes the candidate not eligible, as does a word that a join lost before such a read. The
+// consumers of an eligible candidate are appended to `consumers`; a candidate without a consumer is not eligible.
+static bool heap_token_buffer_eligible(const Program &p, size_t l, std::vector<HeapTokenBufferLoad> &consumers) {
+    using T = Symbol::Type;
+    const auto &load = p.code[l];
+    if (load.dst + 4 > 106) return false;
+    const unsigned immediate = load.b & 0xfffff;
+    // The address shape the lowering of the load (heap_token_buffer_load site) requires, judged on the state at the
+    // load: a
+    // candidate that does not have it is not eligible, so that it keeps today's path and text.
+    {
+        const auto &before = p.before[l];
+        const unsigned so = load.b >> 25;
+        if (so != 125) {
+            const auto &low = before.at(load.src[0]);
+            if (low.type != Symbol::Type::table || low.value != compute_resource_heap ||
+                !(before.at(load.src[0] + 1) == Symbol{Symbol::Type::constant, 0}) || immediate % 32 ||
+                so >= smem_sgpr_limit(true))  // as the lowering: smem_sgpr_limit(!graphics_input), true for compute
+                return false;
+            const auto &value = before.at(so);
+            const bool aligned = (value.type == Symbol::Type::constant && value.value % 32 == 0) ||
+                                 (value.type == Symbol::Type::masked && (value.value & 31) == 0);
+            if (!aligned || value.value > UINT_MAX - immediate) return false;
+        } else if (!heap_offset_address(before, load.src[0]) || immediate ||
+                   (before.at(load.src[0]).index_mask & 31) != 0)
+            return false;
+    }
+    const auto is_token = [&](const Symbol &s, unsigned word) {
+        return s.type == T::indexed_descriptor && s.value == compute_resource_heap && s.definition == load.pc &&
+               s.offset == immediate + 4 * word;
+    };
+    const auto is_field = [&](const Symbol &s, T type) {
+        return s.type == type && s.value == compute_resource_heap && s.definition == load.pc;
+    };
+    // A word of this load or a field derived from it.
+    const auto of_load = [&](const Symbol &s) {
+        return (s.type == T::indexed_descriptor && s.value == compute_resource_heap && s.definition == load.pc) ||
+               is_field(s, T::stride) || is_field(s, T::byte_stride) || is_field(s, T::zero_stride_word) ||
+               is_field(s, T::byte_count) || is_field(s, T::clear_oob) || is_field(s, T::byte_oob);
+    };
+    // The byte window of a load inside a loop is refused by the lowering (the words are compared by the pc of their
+    // load, which
+    // a loop executes again for another selection): the same query as heap_token_buffer, so that such a candidate is
+    // dropped
+    // here instead of taking the whole program down.
+    const bool in_loop = std::any_of(p.code.begin(), p.code.end(), [&](const Inst &inst) {
+        return inst.branch() && inst.target() <= load.pc && load.pc <= inst.pc;
+    });
+    const auto after = instructions_after(p, l);
+    std::vector<HeapTokenBufferLoad> found;
+    for (size_t n = 0; n < p.code.size(); ++n) {
+        if (n == l || !p.reached[n]) continue;
+        const auto &i = p.code[n];
+        const auto &state = p.before[n];
+        auto reads = conservative_sgpr_reads(i);
+        if (i.enc == Encoding::Image) reads.emplace_back(((i.b >> 16) & 31) * 4, 8);
+        bool reads_load = false;
+        for (const auto &[first, count] : reads)
+            for (unsigned r = first; r < first + count && r < 106; ++r) {
+                // A word of the load that reaches a read through a join with a path that skipped the load: the second
+                // analysis could not place it.
+                if (after[n] && r >= load.dst && r < load.dst + 4 && state[r].type == T::unbound) return false;
+                reads_load |= of_load(state[r]);
+            }
+        if (!reads_load) continue;
+        if (i.enc == Encoding::Mubuf && i.name == "buffer_load_dword" && (i.a & 0x1000) && !(i.a & 0x2000)) {
+            const unsigned base = ((i.b >> 16) & 31) * 4, soffset = i.b >> 24;
+            if (in_loop || base + 4 > 106 || !is_token(state[base], 0) || (soffset < 106 && of_load(state[soffset])))
+                return false;
+            // The words the lowering compares (heap_token_buffer): word 0 and the three fields, symbol for symbol.
+            constexpr T window_words[] = {T::indexed_descriptor, T::zero_stride_word, T::byte_count, T::byte_oob};
+            for (unsigned j = 1; j < 4; ++j) {
+                Symbol expected = state[base];
+                expected.type = window_words[j];
+                if (!(state[base + j] == expected)) return false;
+            }
+            found.push_back({i.pc, load.pc});
+        } else if (i.enc == Encoding::Smem && i.op >= 8 && i.op <= 12) {
+            const unsigned base = i.src[0], soffset = i.b >> 25;
+            if (base + 4 > 106 || (soffset < 106 && of_load(state[soffset])))
+                return false;
+            for (unsigned j = 0; j < 4; ++j) {
+                Symbol expected = state[base];
+                expected.offset += 4 * j;
+                if (!is_token(state[base + j], j) || !(state[base + j] == expected)) return false;
+            }
+            found.push_back({i.pc, load.pc});
+        } else if (!(i.enc == Encoding::Sop2 && byte_descriptor_field(i, state, true)))
+            return false;
+    }
+    if (found.empty()) return false;
+    consumers.insert(consumers.end(), found.begin(), found.end());
+    return true;
+}
+// The pre-pass of the heap token route. `p` is the analysis with heap_tokens set. Texture rules: every reached
+// s_load_dwordx8 from the resource heap with an SGPR offset is a token load, and one that fails them makes the
+// PROGRAM not
+// eligible (heap_token_texture_eligible). Buffer rules, when `buffers` is set: every reached s_load_dwordx4 from the
+// resource heap with an SGPR offset, or through an address formed by s_add_u32, is a candidate judged on its own
+// (heap_token_buffer_eligible); a candidate that fails is dropped and keeps the path without tokens, except that an
+// address
+// formed by s_add_u32 which is not an eligible candidate makes the program not eligible, as it always did. Without
+// `buffers` every such address makes the program not eligible. Returns true when the route is taken: there are token
+// textures, all eligible, or at least one eligible buffer load.
+static bool heap_token_eligible(const Program &p, bool buffers, std::vector<HeapTokenLoad> &consumers,
+                                std::vector<HeapTokenBufferLoad> &buffer_consumers) {
+    consumers.clear();
+    buffer_consumers.clear();
+    std::vector<size_t> textures, candidates;
+    for (size_t n = 0; n < p.code.size(); ++n) {
+        const auto &i = p.code[n];
+        if (!p.reached[n] || i.enc != Encoding::Smem || (i.op != 2 && i.op != 3)) continue;
+        const auto &base = p.before[n].at(i.src[0]);
+        if (i.op == 2 && (i.b >> 25) == 125 && base.type == Symbol::Type::heap_offset) {
+            // A descriptor address formed by s_add_u32 (heap_offset_add) is another way into the heap, with its own
+            // contract.
+            if (!buffers || !heap_offset_address(p.before[n], i.src[0])) return false;
+            candidates.push_back(n);
+        } else if ((i.b >> 25) != 125 && base.type == Symbol::Type::table && base.value == compute_resource_heap) {
+            if (i.op == 3) textures.push_back(n);
+            else if (buffers) candidates.push_back(n);
+        }
+    }
+    if (textures.empty() && candidates.empty()) return false;
+    if (!heap_token_texture_eligible(p, textures, consumers)) {
+        consumers.clear();
+        return false;
+    }
+    for (const size_t l : candidates)
+        if (!heap_token_buffer_eligible(p, l, buffer_consumers) && (p.code[l].b >> 25) == 125) {
+            consumers.clear();
+            buffer_consumers.clear();
+            return false;
+        }
+    return !textures.empty() || !buffer_consumers.empty();
+}
 #include "gfx1013_direct_compute.inl"
 #include "gfx1013_direct_graphics.inl"
 #include "gfx1013_direct_mesh.inl"
 } // namespace
 static NativeComputeShader translate_program(const ComputeRequest &request, unsigned entry, bool direct_dxil, const GuestShaderStage *stage,
-                                             HeapViewContract heap_view) {
+                                             HeapViewContract heap_view, bool buffers_allowed = true) {
     if (entry == 36 && ((word(request.code, 0) >> 16) != 0xd580 || (word(request.code, 12) >> 16) != 0xd580 ||
                         (word(request.code, 24) >> 16) != 0xd580 || (word(request.code, 36) >> 16) != 0xbfa0))
         refuse(entry, "unrecognized compute header");
@@ -2188,21 +2333,60 @@ static NativeComputeShader translate_program(const ComputeRequest &request, unsi
     auto program = parse(request.code, entry, initial, direct_dxil, false, wave64, false, heap_window, narrow_wave64);
     // A GPU-selected texture loaded with s_load_dwordx8 from the resource heap: when every such load is only used as the
     // T# of a supported image instruction, translate the program on the analysis that keeps the byte address.
+    // A GPU-selected raw buffer (s_load_dwordx4 from the resource heap, with an SGPR offset or through an address
+    // formed by
+    // s_add_u32) takes the same route when no heap view contract covers it: its V# is the byte window of a view
+    // token. It is
+    // judged on an analysis that tracks the byte window rewrite (heap_window); a program with no eligible buffer load
+    // is
+    // analysed again exactly as before.
     std::vector<HeapTokenLoad> token_consumers;
+    std::vector<HeapTokenBufferLoad> buffer_consumers;
     bool heap_tokens = false;
-    bool token_candidate = false;
-    for (size_t n = 0; direct_dxil && !stage && n < program.code.size() && !token_candidate; ++n) {
+    bool token_candidate = false, buffer_candidate = false;
+    for (size_t n = 0; direct_dxil && !stage && n < program.code.size(); ++n) {
         const auto &i = program.code[n];
-        if (program.reached[n] && i.enc == Encoding::Smem && i.op == 3 && (i.b >> 25) != 125) {
-            const auto &base = program.before[n].at(i.src[0]);
-            token_candidate = base.type == Symbol::Type::table && base.value == compute_resource_heap;
-        }
+        if (!program.reached[n] || i.enc != Encoding::Smem || (i.op != 2 && i.op != 3)) continue;
+        const auto &base = program.before[n].at(i.src[0]);
+        if (i.op == 3 && (i.b >> 25) != 125)
+            token_candidate |= base.type == Symbol::Type::table && base.value == compute_resource_heap;
+        else if (i.op == 2 && heap_view == HeapViewContract::none && buffers_allowed)
+            buffer_candidate |= (base.type == Symbol::Type::table && base.value == compute_resource_heap &&
+                                 (i.b >> 25) != 125) ||
+                                ((i.b >> 25) == 125 && base.type == Symbol::Type::heap_offset);
     }
-    if (token_candidate) {
-        auto tokens = parse(request.code, entry, initial, direct_dxil, false, wave64, false, heap_window, narrow_wave64, true);
-        if (heap_token_eligible(tokens, token_consumers)) {
+    bool compiler_window = heap_window;
+    if (token_candidate || buffer_candidate) {
+        // Judged on the analysis that tracks the byte window when there is a buffer candidate (buffer_candidate implies
+        // that no heap contract is set, so heap_window is false here).
+        auto tokens = parse(request.code, entry, initial, direct_dxil, false, wave64, false,
+                            heap_window || buffer_candidate, narrow_wave64, true);
+        const bool routed = heap_token_eligible(tokens, buffer_candidate, token_consumers, buffer_consumers);
+        if (routed && !buffer_consumers.empty()) {
+            // At least one eligible buffer load: translate on the window analysis.
             program = std::move(tokens);
             heap_tokens = true;
+            compiler_window = true;
+        } else if (!buffer_candidate) {
+            // Textures only, as before this route knew buffers.
+            if (routed) {
+                program = std::move(tokens);
+                heap_tokens = true;
+            }
+        } else if (token_candidate) {
+            // No buffer load is eligible (dropped candidates keep today's path): judge the textures again on the
+            // analysis
+            // without the byte window, exactly as before this route knew buffers.
+            auto textures = parse(request.code, entry, initial, direct_dxil, false, wave64, false, heap_window,
+                                  narrow_wave64, true);
+            std::vector<HeapTokenBufferLoad> none;
+            if (heap_token_eligible(textures, false, token_consumers, none)) {
+                program = std::move(textures);
+                heap_tokens = true;
+            }
+        } else {
+            // Buffer candidates only and none eligible: no token route, the program stays as parsed first.
+            token_consumers.clear();
         }
     }
     Emit emit{{}, program,layout->Desc_1_1};
@@ -2221,9 +2405,10 @@ static NativeComputeShader translate_program(const ComputeRequest &request, unsi
         compiler.wave64 = wave64;
         compiler.narrow_wave64 = narrow_wave64;
         compiler.heap_view = heap_view;
-        compiler.heap_window = heap_window;
+        compiler.heap_window = compiler_window;
         compiler.heap_tokens = heap_tokens;
         compiler.heap_token_consumers = token_consumers;
+        compiler.heap_token_buffer_consumers = buffer_consumers;
         for (size_t i = 0; i < program.code.size(); ++i) {
             const auto& inst = program.code[i];
             if (!program.reached[i]) continue;
@@ -2262,7 +2447,17 @@ static NativeComputeShader translate_program(const ComputeRequest &request, unsi
                 compiler.virtual_waves = static_cast<unsigned>(threads / 64);
             }
         }
-        auto translated = compiler.lower(entry,user,rsrc2,x,y,z);
+        NativeComputeShader translated;
+        try {
+            translated = compiler.lower(entry,user,rsrc2,x,y,z);
+        } catch (const HeapTokenWordBudget &) {
+            // The token words of a buffer load do not fit the 32-word entry layout next to the descriptor strides and
+            // root constants (the strides are known only while lowering): drop the buffer route and translate again,
+            // so the buffer loads keep today's path and text.
+            if (!buffer_consumers.empty())
+                return translate_program(request, entry, direct_dxil, stage, heap_view, false);
+            throw;
+        }
         for (auto &binding : translated.bindings) {
             if (stage) apply_reflected_table_use(binding, *stage);
             if (!request.root.empty()) {

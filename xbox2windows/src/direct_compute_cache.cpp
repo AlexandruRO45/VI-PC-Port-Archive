@@ -98,11 +98,11 @@ constexpr auto cache_fields(T &value) {
     if constexpr (std::is_same_v<Type, NativeComputeShader>) {
         auto &[pixel_heap_spans, mesh_heap_reads, mesh_texture_heap_slot_map, pixel_texture_heap_slot_map,
                pixel_quad_coverage_branch, pixel_descriptor_word_tables, pixel_descriptor_records, mesh_heap_tokens,
-               inputs, outputs, constants, stride_sources, image_fields, heap_token_words, hlsl, dxil_ir, bindings,
+               inputs, outputs, constants, stride_sources, image_fields, heap_token_word_count, hlsl, dxil_ir, bindings,
                samplers, sampler_heap, instruction_count, group, vertex_fetch, pixel_writes] = value;
         return std::tie(pixel_heap_spans, mesh_heap_reads, mesh_texture_heap_slot_map, pixel_texture_heap_slot_map,
                         pixel_quad_coverage_branch, pixel_descriptor_word_tables, pixel_descriptor_records, mesh_heap_tokens,
-                        inputs, outputs, constants, stride_sources, image_fields, heap_token_words, hlsl, dxil_ir,
+                        inputs, outputs, constants, stride_sources, image_fields, heap_token_word_count, hlsl, dxil_ir,
                         bindings, samplers, sampler_heap, instruction_count, group, vertex_fetch, pixel_writes);
     } else if constexpr (std::is_same_v<Type, ComputeViewBinding>) {
         auto &[kind, root, offset, reg, bytes, count, position, dimension, table, identity, dynamic_scalar] = value;
@@ -262,6 +262,7 @@ void validate_signature(const std::vector<GraphicsLinkage> &signature, bool outp
 void validate_shader(const NativeComputeShader &shader) {
     if (shader.instruction_count > (1u << 18) || shader.group[0] > 1024 || shader.group[1] > 1024 ||
         shader.group[2] > 64 || shader.stride_sources.size() > 32 ||
+        (shader.heap_token_word_count != 0 && shader.heap_token_word_count != 5 && shader.heap_token_word_count != 7) ||
         std::any_of(shader.stride_sources.begin(), shader.stride_sources.end(),
                     [](const ComputeStrideSource &source) { return source.shader_register > 31; }) ||
         shader.image_fields.size() > 32 ||
@@ -1223,7 +1224,7 @@ std::optional<std::string> format_compute_runtime_manifest(const NativeComputeSh
         ud_count += block.count;
     }
     ud_count += static_cast<unsigned>(program.stride_sources.size() + program.image_fields.size()) +
-                (program.heap_token_words ? 5u : 0u);
+                program.heap_token_word_count;
     if (ud_count > 32)
         return refuse("more than 32 user data words");
 
@@ -1262,7 +1263,7 @@ std::optional<std::string> format_compute_runtime_manifest(const NativeComputeSh
         if (token_view != (b.root_parameter == compute_heap_token))
             return refuse("heap token view with another root parameter");
         if (token_view) {
-            if (!program.heap_token_words || b.array_count != 1)
+            if (!program.heap_token_word_count || b.array_count != 1)
                 return refuse("heap token view without heap token words");
             const bool miss = b.kind == ComputeViewKind::heap_token_miss_uav;
             if (b.shader_register != (miss ? uav_count++ : srv_count++))
@@ -1433,11 +1434,14 @@ std::optional<std::string> format_compute_runtime_manifest(const NativeComputeSh
             return refuse("image field words from a view that is not one 2D texture SRV");
         out << "udsrc " << ud_index++ << (field ? " imgbase " : " imgwidth ") << srv << '\n';
     }
-    if (program.heap_token_words) {
+    if (program.heap_token_word_count) {
+        if (program.heap_token_word_count != 5 && program.heap_token_word_count != 7)
+            return refuse("heap token words are five, or seven with a token buffer");
         if (token_views[0] != 1 || token_views[1] != 1 || token_views[2] != 1)
             return refuse("heap token words without the three heap token views");
-        for (const char *word : {"base1d", "base2d", "base2da", "count", "null"})
-            out << "udsrc " << ud_index++ << " heaptok " << word << '\n';
+        const char *const names[]{"base1d", "base2d", "base2da", "count", "null", "baseraw", "nullraw"};
+        for (unsigned k = 0; k < program.heap_token_word_count; ++k)
+            out << "udsrc " << ud_index++ << " heaptok " << names[k] << '\n';
     }
     out << srv_lines.str() << uav_lines.str() << sampler_lines.str();
     if (sampler_heap_bytes)

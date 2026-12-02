@@ -52,7 +52,7 @@ NativeComputePipeline create_native_compute_pipeline(ID3D12Device *device, Shade
     if (!program.image_fields.empty())
         throw std::runtime_error("image descriptor field words are not bound by NativeComputePipeline");
     pipeline.stride_sources = std::move(program.stride_sources);
-    pipeline.token_words = program.heap_token_words ? 5u : 0u;
+    pipeline.token_words = program.heap_token_word_count;
     for (const auto &block : pipeline.constants)
         pipeline.constant_words += block.count;
     pipeline.srv_count = counts[0];

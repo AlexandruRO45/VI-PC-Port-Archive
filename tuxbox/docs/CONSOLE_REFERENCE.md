@@ -32,6 +32,9 @@ python -m unittest tests.test_native_rdna2_approx
 python -m tests.test_native_rdna2_approx --exhaustive       # every f16 table under every MODE value; about a minute
 python tools/native_rdna2/vulkan_approx.py verify           # or: record --replace
 python -m unittest tests.test_native_rdna2_vulkan_approx
+python tools/native_rdna2/check_compare.py --work build/native-rdna2-compare --output build/native-rdna2-compare.json
+python tools/native_rdna2/vulkan_compare.py verify          # or: record --replace
+python -m unittest tests.test_native_rdna2_compare
 ```
 
 The ROCm route needs ROCm under `/opt/rocm`. On an RDNA 2 card other than gfx1030 it sets `HSA_OVERRIDE_GFX_VERSION=10.3.0` for its runs and records that ([README](../tools/native_rdna2/README.md)). The Vulkan route needs `glslc`, `spirv-dis`, `spirv-as`, a C compiler, the Vulkan headers and RADV. It records only on a card whose PCI device ID is in Navi 21 to 24 or one of five RDNA 2 APUs, unless `--not-rdna2` marks the receipt otherwise. It reports a missing tool or card as `SKIP`.
@@ -41,6 +44,8 @@ The ROCm route needs ROCm under `/opt/rocm`. On an RDNA 2 card other than gfx103
 Recorded by both routes: `v_add_f32`, `v_sub_f32`, `v_mul_f32`, `v_fmac_f32`, `v_fma_f32`, `v_min_f32`, `v_max_f32`, `v_rndne_f32`, `v_trunc_f32`, `v_floor_f32`, `v_ceil_f32`, `v_cvt_f32_i32`, `v_cvt_i32_f32`, `v_cvt_u32_f32`, `v_fma_mix_f32` (S0 an f16), `v_fma_mixlo_f16` and `v_pk_fmac_f16`. ACO emits each of them from plain GLSL.
 
 ROCm route only: `v_mul_legacy_f32`, `v_fmac_legacy_f32` and `v_fma_legacy_f32`. The gfx1030 assembler refuses `v_mac_f32`, `v_mad_f32`, `v_madak_f32`, `v_madmk_f32`, `v_mac_legacy_f32` and `v_mad_legacy_f32`, which are RDNA 1 instructions, so they were not run.
+
+The f32 compares are recorded [on their own](#the-f32-compares). Both routes: `v_cmp_lt_f32`, `v_cmp_eq_f32`, `v_cmp_lg_f32`, `v_cmp_ge_f32`, `v_cmp_o_f32`, `v_cmp_u_f32`, `v_cmp_nge_f32`, `v_cmp_nlg_f32`, `v_cmp_neq_f32` and `v_cmp_nlt_f32`. ROCm route only: `v_cmp_f_f32`, `v_cmp_le_f32`, `v_cmp_gt_f32`, `v_cmp_ngt_f32`, `v_cmp_nle_f32`, `v_cmp_tru_f32`, `v_cmp_class_f32`, and every `v_cmpx_*_f32` form.
 
 ## MODE bits that matter
 
@@ -292,6 +297,39 @@ What it emits ([`vector.rs`](../tools/shader-compiler/src/hlsl/emitter/vector.rs
 Real hosts add their own error: `rsqrt`, `exp2`, `log2`, `sin` and `cos` are approximations in D3D, and a division may be one too. The table is a lower bound of the difference. Whether the host keeps f32 denormals is its own choice; MODE `0xc0` flushes them, and the card's approximate instructions flush them under every MODE.
 
 The ray tracing translation ([`alu.rs`](../tools/shader-compiler/src/ray/alu.rs), lines 550 to 559) writes `rcp`, `rsqrt`, `sqrt`, `log2` and `exp2` directly, and sine and cosine as `sin(x * 6.283185307179586f)` without dropping whole turns, so a large angle loses its fraction there: the main translator fixed that in 2a22586 after NVIDIA gave NaN for the sine of FLT_MAX.
+
+## The f32 compares
+
+[`compare.hip`](../tools/native_rdna2/compare.hip) and [`check_compare.py`](../tools/native_rdna2/check_compare.py) run the f32 compares the same way as the float family, under all 1,024 MODE values. They have 34 kernels: `v_cmp_*_f32` for each of the sixteen conditions and `v_cmp_class_f32`, and the same seventeen as `v_cmpx_*_f32`, which write EXEC instead. Each kernel writes 1 where the condition holds. [Receipt](../evidence/native-rdna2-compare.json) · [Test, no GPU](../tests/test_native_rdna2_compare.py)
+
+The recorded shaders use them widely: `v_cmp_le_f32` in 28,997 of them, `v_cmp_lt_f32` 28,018, `v_cmp_gt_f32` 25,853, `v_cmpx_gt_f32` 20,140 and `v_cmp_class_f32` 14,520 ([inventory](INSTRUCTIONS.md)).
+
+The sixteen conditions read the 1,024 f32 lanes of `check_float.py`. `v_cmp_class_f32` reads 320 lanes: each of the 28 f32 edge values against each class bit alone and against all ten, then seeded random masks. [`rdna2_float.compare()`](../tools/native_rdna2/rdna2_float.py) is the model: the IEEE-754 relations, and one rule in `COMPARE_RULES`. It matched all 57,984 comparisons.
+
+| Instructions | Bits | Meaning |
+| --- | --- | --- |
+| `lt`, `eq`, `le`, `gt`, `lg`, `ge` and their negations `nge`, `nlg`, `ngt`, `nle`, `neq`, `nlt`, as `v_cmp` and `v_cmpx` | `0x010` | f32 denormal sources kept (4) |
+| `f`, `tru`, `o`, `u` and `class`, as `v_cmp` and `v_cmpx` | none | |
+
+**A compare flushes its sources.** Where MODE bit 4 is clear, as under `0xc0`, a denormal source reads as a zero. `v_cmp_eq_f32` of `0x00000001` and 0 holds under `0xc0`. `v_cmp_lt_f32` of `0x807fffff` and 0 does not. Under `0xf0` it is the other way round. On these inputs bit 4 changes 9 of the 1,024 lanes for `lt`, `le`, `gt`, `ge` and their negations, and 18 for `eq`, `neq`, `lg` and `nlg`. No other bit changes a result: not rounding, f32 denormal results (bit 5), the f16 bits, DX10 clamp or IEEE. A NaN source, signaling or quiet, makes `o` and the six ordered conditions false, and `u` and the six negations true.
+
+**`v_cmp_class_f32` does not flush.** It classes a denormal as a denormal under every MODE value. Under `0xc0`, `0x00000001` and `0x00400000` set only the +denormal bit (7), and `0x807fffff` only the −denormal bit (4). No MODE bit changes any class result.
+
+The `v_cmpx` forms gave the results of their `v_cmp` forms under every MODE value.
+
+**A second witness through RADV.** [`vulkan_compare.py`](../tools/native_rdna2/vulkan_compare.py) runs 15 GLSL entries on the same card (RADV, Mesa 26.3.1), under the five SPIR-V float modes: fourteen conditions, and `isinf(a)` for `v_cmp_class_f32` with the mask `0x204`. It has no entry for `f`, `tru` or any `v_cmpx` form. Ten entries held the named instruction under all five modes: `lt`, `eq`, `lg`, `ge`, `o`, `u`, `nge`, `nlg`, `neq` and `nlt`. Their results are the model's under the MODE value the float mode gives (`0xc0`, `0xf0` or `0x00`). For the other five, ACO emitted a different compare under all five modes, so the receipt names it and keeps no results:
+
+| GLSL | Wanted | ACO emitted |
+| --- | --- | --- |
+| `a <= b` | `v_cmp_le_f32` | `v_cmp_ge_f32` |
+| `a > b` | `v_cmp_gt_f32` | `v_cmp_lt_f32` |
+| `!(a <= b)` | `v_cmp_nle_f32` | `v_cmp_nge_f32` |
+| `!(a > b)` | `v_cmp_ngt_f32` | `v_cmp_nlt_f32` |
+| `isinf(a)` | `v_cmp_class_f32` | `v_cmp_eq_f32` |
+
+Only the ROCm route covers those five. The receipt keeps the name of the compare ACO emitted, not its operands. [Receipt](../evidence/native-rdna2-vulkan-compare.json)
+
+Not measured: the console itself (see [Two routes](#two-routes)), a second card, NVIDIA, the f16 and f64 compares, and what the translator emits for the compares.
 
 ### The ALU check's tolerances
 

@@ -860,7 +860,8 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
         if (scalar_branch && outer.contains_child)
             refuse(*scalar_branch,"mesh scalar branch crosses a nested SAVEEXEC region");
     };
-    struct Skip { unsigned start,end; Edge entry; bool per_lane; string guard, wave_guard; };
+    // narrowed_from: the parent skip's guard, when this per-lane skip opened right after one CMPX narrowed it.
+    struct Skip { unsigned start,end; Edge entry; bool per_lane; string guard, wave_guard, narrowed_from{}; };
     std::vector<Skip> skip_parents;
     std::optional<Skip> exec_skip;
     alu.check_graphics_read=[&](unsigned reg,const string &value) {
@@ -895,6 +896,30 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
             if (a!=b) return true;
         }
         return false;
+    };
+    // A MUBUF load without OFFEN, with a uniform IDXEN index if any and a constant or uniform SOFFSET, reads
+    // the same address in every lane. Read before the load: its destination may be its own index register.
+    auto uniform_buffer_address=[&](const Inst &i) {
+        if ((i.a&0x1000) || memory_stored) return false;
+        if (i.a&0x2000) {
+            const auto index=alu.read(256+(i.b&255));
+            if (index.empty() || uniform(index)!=index) return false;
+        }
+        const unsigned soffset=(i.b>>24)&255;
+        if (constant32(i,soffset)) return true;
+        if (soffset>=106) return false;
+        const auto value=alu.read(soffset);
+        return !value.empty() && uniform(value)==value;
+    };
+    // Until the shader stores to memory, such a load returns the same dwords in every lane. Mark them uniform
+    // under the same conditions as the heap typed load, so v_readfirstlane can read them.
+    auto mark_uniform_buffer_load=[&](const Inst &i,unsigned count) {
+        for (unsigned j=0;j<count;++j) {
+            const auto word=alu.read(256+i.dst+j);
+            if (word.empty()) continue;
+            if (full_exec) uniform_values.insert(word);
+            else if (whole_wave_execution() && !branch) active_uniform[word]={lane_active,word};
+        }
     };
     unsigned mask_generation=0x1000000;
     auto merge_edges=[&](const Edge &first, const string &l, const string &r, const string &limit=string{}) {
@@ -1176,6 +1201,9 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
         group_flow=false;
         loop=MeshLoop{head,back,std::move(slots)};
     };
+    string last_name, carried_lane;  // the last fully lowered instruction; a lane set carried to a parent skip close
+    unsigned carried_at=~0u;  // the pc whose skip closes set carried_lane; it describes no other pc
+    unsigned last_end=~0u;
     while (pc < code.size()) {
         // All handled scalar branches are forward, so every predecessor is
         // available when we reach its target. Funnel arbitrary fan-in into
@@ -1189,6 +1217,7 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
             diamond_joined=false;  // another path arrives between the join and the restore
             if (live) ir.body<<"  br label %"<<arrive(pc)<<"\n";
             auto incoming=std::move(forward.at(pc)); forward.erase(pc);
+            carried_lane.clear();  // another path arrives: the carried lane set no longer describes the state
             for (const auto &in : incoming)
                 if (in.full!=full_exec || in.lane!=lane_active || in.wave!=wave_active)
                     refuse(pc,"mesh scalar branch merges different EXEC definitions");
@@ -1230,12 +1259,21 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
                 }
             }
             const auto limit=lane_limits.find(exec_skip->guard);
-            const bool retain=skip_parents.empty() && exec_skip->guard==lane_active &&
+            // A nested skip that closed at this same instruction (see Skip::narrowed_from) leaves its
+            // narrowed mask in lane_active, but every register is exact again for the guard's lanes.
+            const bool guard_lanes=exec_skip->guard==lane_active ||
+                (carried_at==pc && !carried_lane.empty() && carried_lane==exec_skip->guard);
+            carried_lane.clear();
+            const bool retain=skip_parents.empty() && guard_lanes &&
                 !branch && forward.empty() && limit!=lane_limits.end();
             merge_edges(exec_skip->entry,"mesh_empty"+tag,"mesh_done"+tag,retain ? limit->second : string{});
+            // Exact for the guard's lanes, a skip opened straight after a CMPX makes the parent exact too,
+            // so the lane set carries through any depth of skips closing here.
+            const auto narrowed_from=exec_skip->per_lane && guard_lanes ? exec_skip->narrowed_from : string{};
             exec_skip.reset();
             if (!skip_parents.empty()) {
                 exec_skip=std::move(skip_parents.back());skip_parents.pop_back();
+                carried_lane=narrowed_from; carried_at=pc;  // read by the parent's close or an EXEC restore at pc
                 if (pc==exec_skip->end) return true;
                 closed_nested_skip=true;
             }
@@ -1833,11 +1871,19 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
             full_exec=false; wave_active.clear(); exec_value[0].clear();exec_value[1].clear();
         } else if (i.name=="s_cbranch_execz" && !full_exec && !lane_active.empty() && !branch &&
                    i.target()>i.next && i.target()<code.size()) {
+            // A nested per-lane skip that opens straight after a CMPX narrowing the parent's guard: no
+            // instruction ran under the narrowed mask outside this skip, so once it closes every
+            // register is exact again for each of the parent's lanes.
+            string narrowed_from;
+            if (exec_skip && wave_active.empty() && last_end==pc && last_name.rfind("v_cmpx",0)==0) {
+                const auto parent=mask_parent.find(lane_active);
+                if (parent!=mask_parent.end() && parent->second==exec_skip->guard) narrowed_from=parent->second;
+            }
             if (exec_skip) {
                 if (i.target()>exec_skip->end) refuse(pc,"overlapping mesh EXECZ exits");
                 skip_parents.push_back(std::move(*exec_skip));
             }
-            exec_skip=Skip{pc,i.target(),save_edge(),wave_active.empty(),lane_active,wave_active};
+            exec_skip=Skip{pc,i.target(),save_edge(),wave_active.empty(),lane_active,wave_active,narrowed_from};
             ir.body<<"  br i1 "<<(wave_active.empty() ? lane_active : wave_active)<<", label %mesh_work"<<pc<<", label %mesh_empty"<<pc
                    <<"\nmesh_empty"<<pc<<":\n  br label %mesh_resume"<<pc<<"\nmesh_work"<<pc<<":\n";
         } else if (loop && pc==loop->back) {
@@ -2023,8 +2069,10 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
                    state[((i.b>>16)&31)*4].type==Symbol::Type::descriptor) {
             // A V# read whole from a bound descriptor table: the shared typed-buffer SRV path checks the
             // table binding and all four descriptor words, as it does for vertex and pixel shaders.
+            const bool uniform_address=uniform_buffer_address(i);
             alu.memory(i,state);
             if (!full_exec) partial_writes.insert(256+i.dst);
+            if (uniform_address) mark_uniform_buffer_load(i,1);
         } else if (i.name=="buffer_load_format" && i.op==0 && vector_exec &&
                    ((i.a&0x3ffff)==0x2000 || (i.a&0x3ffff)==0)) {
             const auto base=((i.b>>16)&31)*4;
@@ -2164,6 +2212,7 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
             alu.formatted_byte_load(i,state,window);
             if (!full_exec) for (unsigned j=0;j<=i.op;++j) partial_writes.insert(256+i.dst+j);
         } else if (i.name=="buffer_load_dword" && vector_exec) {
+            const bool uniform_address=uniform_buffer_address(i);
             constexpr unsigned counts[]{1,2,4,3};
             const unsigned count=counts[i.op&3];
             if ((i.a&0x3000)==0x1000)
@@ -2172,6 +2221,7 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
                 alu.memory(i,state);
             if (!full_exec)
                 for (unsigned j=0;j<count;++j) partial_writes.insert(256+i.dst+j);
+            if (uniform_address) mark_uniform_buffer_load(i,count);
         } else if (i.enc==Encoding::Vopc && i.name.substr(0,6)=="v_cmp_" && i.dst<=106 &&
                    !i.dpp_control && !i.scale && !i.clamp && (full_exec || !lane_active.empty())) {
             auto next=transfer(i, state, !layout.wave32, true, false, true);
@@ -2647,6 +2697,10 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
                   mask->wave==exec_skip->wave_guard))
                 refuse(pc,"mesh EXEC write inside a lane-skip block");
             if (!mask) refuse(pc,"mesh EXEC restore lacks a still-valid reaching mask");
+            // Nested CMPX skips that closed here carried the enclosing skip's guard (see close_skip):
+            // each skip merged per lane, so every register is already exact for the restored lanes.
+            const bool carried=closed_nested_skip && exec_skip && carried_at==pc && !carried_lane.empty() &&
+                carried_lane==exec_skip->guard && mask->lane==carried_lane && mask->wave==exec_skip->wave_guard;
             if (narrowed_restore) {
                 std::set<unsigned> remaining;
                 for (auto r:partial_writes) {
@@ -2659,7 +2713,7 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
                 }
                 partial_writes=std::move(remaining);
                 skip_narrowing.reset();
-            } else if (mask->lane!=lane_active) {
+            } else if (mask->lane!=lane_active && !carried) {
                 auto at_narrow=before_narrowing.find(mask->lane);
                 const auto &regs=at_narrow==before_narrowing.end() ? mask->regs : at_narrow->second.regs;
                 const auto &valid=at_narrow==before_narrowing.end() ? mask->partial : at_narrow->second.partial;
@@ -2978,6 +3032,7 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
         if ((i.enc==Encoding::Mubuf || i.enc==Encoding::Image) &&
             (iname.find("store")!=string::npos || iname.find("atomic")!=string::npos)) memory_stored=true;
         if (i.dst==261 || (i.enc==Encoding::Mubuf && i.dst==5)) exchanged_group.clear();
+        last_name=iname; last_end=i.next;
         pc=i.next;
     }
     refuse(pc,"unterminated mesh shader");

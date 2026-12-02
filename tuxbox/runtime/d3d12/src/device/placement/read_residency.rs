@@ -19,6 +19,7 @@
 //! million descriptors. The read half's bit 0 marks an index past them, which
 //! names no view, such as a lane that bound a view it never reads.
 use super::Texture;
+use std::cell::Cell;
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -53,21 +54,41 @@ pub(super) fn note_read(texture: &Texture) {
     report();
 }
 
-fn recently_read(texture: &Texture) -> bool {
-    within(texture.read_frame.load(Ordering::Relaxed), frame())
+/// Count the descriptors visited by one submission locally. Publish after the
+/// descriptor-map lock has been released so reporting never blocks a descriptor writer.
+#[derive(Default)]
+pub(super) struct Gather {
+    kept: Cell<u64>,
+    kept_bytes: Cell<u64>,
+    left: Cell<u64>,
+    left_bytes: Cell<u64>,
 }
 
-/// Whether a view in a narrowed reach joins the batch: its texture was read lately.
-///
-/// A texture behind GPU page mappings is no exception. Most of a title's
-/// textures sit in graphics reservations, so keeping them all gave every
-/// image in the heap memory at once (ProjectScarlett's prologue: 14,000).
-/// A batch that gathers one copies it from its pages, so an unread one is
-/// only as stale as any other until a read brings it in.
-pub(super) fn keep(texture: &Texture) -> bool {
-    let kept = recently_read(texture);
-    counted(kept, texture.size);
-    kept
+impl Gather {
+    pub(super) fn keep(&self, texture: &Texture) -> bool {
+        let kept = within(texture.read_frame.load(Ordering::Relaxed), frame());
+        if kept {
+            self.kept.set(self.kept.get() + 1);
+            self.kept_bytes.set(self.kept_bytes.get() + texture.size);
+        } else {
+            self.left.set(self.left.get() + 1);
+            self.left_bytes.set(self.left_bytes.get() + texture.size);
+        }
+        kept
+    }
+}
+
+impl Drop for Gather {
+    fn drop(&mut self) {
+        if self.kept.get() == 0 && self.left.get() == 0 {
+            return;
+        }
+        STATS.kept.fetch_add(self.kept.get(), Ordering::Relaxed);
+        STATS.kept_bytes.fetch_add(self.kept_bytes.get(), Ordering::Relaxed);
+        STATS.left.fetch_add(self.left.get(), Ordering::Relaxed);
+        STATS.left_bytes.fetch_add(self.left_bytes.get(), Ordering::Relaxed);
+        report();
+    }
 }
 
 #[derive(Default)]
@@ -86,16 +107,7 @@ static SINCE: LazyLock<Instant> = LazyLock::new(Instant::now);
 static NEXT: AtomicU64 = AtomicU64::new(REPORT_MS);
 const REPORT_MS: u64 = 5000;
 
-/// A view in a narrowed reach joined the batch (`kept`) or was left out.
-fn counted(kept: bool, bytes: u64) {
-    let (count, size) = if kept { (&STATS.kept, &STATS.kept_bytes) } else { (&STATS.left, &STATS.left_bytes) };
-    count.fetch_add(1, Ordering::Relaxed);
-    size.fetch_add(bytes, Ordering::Relaxed);
-    report();
-}
-
-/// Log the counts every few seconds. Called for every view a batch considers,
-/// so the common case is one atomic load.
+/// Log accumulated descriptor visits and GPU feedback every few seconds.
 fn report() {
     let now = u64::try_from(SINCE.elapsed().as_millis()).unwrap_or(u64::MAX);
     let due = NEXT.load(Ordering::Relaxed);

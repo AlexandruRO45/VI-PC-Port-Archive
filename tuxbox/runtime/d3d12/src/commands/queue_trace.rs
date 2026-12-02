@@ -115,6 +115,22 @@ pub(crate) fn note(
     Some(marker)
 }
 
+/// Nearest recorded wait or batch for a copy-trace snapshot of this queue.
+pub(crate) fn first_pending(queue: usize) -> Option<String> {
+    use windows::core::Interface;
+    let tracks = TRACKS.try_lock().ok()?;
+    let track = tracks.iter().find(|track| track.queue == queue)?;
+    // SAFETY: the track owns the progress fence, and each operation retains its wait fence.
+    let done = unsafe { track.progress.GetCompletedValue() };
+    let op = track.ops.iter().find(|op| Some(op.mark) == done.checked_add(1))?;
+    let wait = op.fence.as_ref().map_or_else(String::new, |(fence, target)| {
+        // SAFETY: the recorded operation owns this fence through the read.
+        let now = unsafe { fence.GetCompletedValue() };
+        format!(" fence={:p} target={target} observed={now}", fence.as_raw())
+    });
+    Some(format!("queue operation #{} {}{wait}", op.mark, op.text))
+}
+
 /// Log, for each queue that is behind, the operations it has not passed.
 pub(crate) fn report() {
     let tracks = TRACKS.lock().unwrap_or_else(|e| e.into_inner());

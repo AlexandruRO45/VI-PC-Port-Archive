@@ -24,7 +24,12 @@ pub(super) fn joined(state: u8, doubles: bool) -> u8 {
 
 /// Record whether a device's shaders run doubles (its host profile's `doubles`).
 pub(in crate::device) fn note_host(doubles: bool) {
-    let _ = HOST.fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| Some(joined(state, doubles)));
+    // A compare-exchange loop, as `fetch_update` is deprecated and its replacement is newer than our Rust 1.95.
+    let mut state = HOST.load(Ordering::Acquire);
+    while let Err(seen) = HOST.compare_exchange_weak(state, joined(state, doubles), Ordering::AcqRel, Ordering::Acquire)
+    {
+        state = seen;
+    }
 }
 
 /// Whether compute program `shader` is asked for with native double adds.
