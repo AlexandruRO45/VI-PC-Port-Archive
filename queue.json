@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T19:57:11Z",
+  "generated_at": "2026-12-02T20:01:15Z",
   "counts": {
     "total_open_scanned": 889,
     "gate_passing_candidates": 476,
@@ -653,7 +653,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "5bfb227466149a342e2b1a4e10cfdc4f8aef495a",
-      "updated_at": "2026-12-02T19:16:28Z",
+      "updated_at": "2026-12-02T19:56:00Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -1608,6 +1608,39 @@
       "red_flags": [
         "Serializes tests on VRAM_TEST_LOCK without fixing the reclaim timing; the underlying queue wait behavior is unchanged",
         "TEST_LOCK still uses unwrap() in the edited tests, so a panic there can still poison and cascade failures"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3621,
+      "title": "Recompiler: key translations on XCL_RDNA_FLOAT and XCL_WATERFALL_COLLAPSE",
+      "url": "https://github.com/xcl-dev/xcl/pull/3621",
+      "author": "kole07139",
+      "base": "main",
+      "head_sha": "ac528d092ae0368dd4a56ddcd6044f6f2bd3d233",
+      "updated_at": "2026-12-02T19:59:50Z",
+      "goal": false,
+      "gpu_targets": [
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler",
+        "area:shaders"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "fromthemoonx"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the shader cache identity tests, then confirm a cache filled by a default run is missed under XCL_RDNA_FLOAT=0 or XCL_WATERFALL_COLLAPSE=0, and that default-run identities are unchanged.",
+      "red_flags": [
+        "Diff is truncated; the end of the subprocess-based cache test and the remaining hunks could not be reviewed.",
+        "Subprocess test depends on env vars and OnceLock state, so it may be slow or flaky in CI.",
+        "Widens visibility of prelude and waterfall modules to pub(crate) to support tests."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -2760,7 +2793,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "69391983bf2d922061cec249ac7363a95604359c",
-      "updated_at": "2026-12-02T19:52:51Z",
+      "updated_at": "2026-12-02T19:58:23Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -2890,7 +2923,7 @@
       "author": "BBareth",
       "base": "main",
       "head_sha": "deb903fd3f3d87286a4d7e00fc523e70b40d4dd7",
-      "updated_at": "2026-12-02T13:56:06Z",
+      "updated_at": "2026-12-02T19:58:50Z",
       "goal": false,
       "gpu_targets": [
         "amd"
@@ -3057,7 +3090,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "a65c38b16bb4bb8bd68c7985c73509fe03de6a37",
-      "updated_at": "2026-12-02T16:02:44Z",
+      "updated_at": "2026-12-02T19:56:03Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -3722,37 +3755,6 @@
         "Diff is truncated mid-function (pc_uav_linear_format / device_format_supports_uav), so the full change cannot be reviewed.",
         "The summary describes a live counter that keeps table locks off resource release and view creation, but no such code appears in the shown di",
         "THIRD_PARTY.md says the mapping was 'code written independently', yet device_x.rs states it follows VIctory's resource.rs under GPL-3.0; the"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3621,
-      "title": "Recompiler: key translations on XCL_RDNA_FLOAT and XCL_WATERFALL_COLLAPSE",
-      "url": "https://github.com/xcl-dev/xcl/pull/3621",
-      "author": "kole07139",
-      "base": "main",
-      "head_sha": "ac528d092ae0368dd4a56ddcd6044f6f2bd3d233",
-      "updated_at": "2026-12-02T19:53:54Z",
-      "goal": false,
-      "gpu_targets": [
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:recompiler",
-        "area:shaders"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the shader cache identity tests, then confirm a cache filled by a default run is missed under XCL_RDNA_FLOAT=0 or XCL_WATERFALL_COLLAPSE=0, and that default-run identities are unchanged.",
-      "red_flags": [
-        "Diff is truncated; the end of the subprocess-based cache test and the remaining hunks could not be reviewed.",
-        "Subprocess test depends on env vars and OnceLock state, so it may be slow or flaky in CI.",
-        "Widens visibility of prelude and waterfall modules to pub(crate) to support tests."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
