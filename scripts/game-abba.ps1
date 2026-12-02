@@ -17,8 +17,9 @@
 # run into an -Out used before first deletes what the earlier one wrote there (runs, abba.json, comparison.*).
 # Exit code: 0 with a comparison ("no clear difference" is one); 1 without one, either because the runs left do not
 # give one (comparison.txt says why) or on an error (nothing compared).
-# Options: -Pairs (4), -WorldSeconds (300), -MaxMinutes (45), -More (both arms), -PlayArgs, -Python, -DryRun (prints
-# the plan and every gate command, starts nothing). Two arms at 4 pairs and 300 s are 11 or 12 runs: about an hour.
+# Options: -Pairs (4; 3 at least: the comparison needs 3 runs a side, or 4 pairs for a verdict from the pairs
+# themselves), -WorldSeconds (300), -MaxMinutes (45), -More (both arms), -PlayArgs, -Python, -DryRun (prints the plan
+# and every gate command, starts nothing). Two arms at 4 pairs and 300 s are 11 or 12 runs: about an hour.
 param(
     [string]$Game = '',
     [string]$DataTemplate = '',
@@ -68,7 +69,8 @@ if ($builds) {
     $DataA = $Data
     $DataB = $Data
 }
-if ($Pairs -lt 2) { throw '-Pairs is 2 or more (4 for a verdict from pairs)' }
+# Refused before any run: 2 pairs are 2 runs a side, which never give a comparison, and only after an hour of runs.
+if ($Pairs -lt 3) { throw '-Pairs is 3 or more: the comparison needs 3 runs a side (with fewer than 4 pairs it fits each side and a linear trend), and 4 pairs give a verdict from the pairs themselves' }
 $Out = Get-FolderPath $Out
 # This runner's own checkout too: in two-build mode it is neither arm's.
 foreach ($checkout in $CheckoutA, $CheckoutB, (Get-FolderPath $repo)) {

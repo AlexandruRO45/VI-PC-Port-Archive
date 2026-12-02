@@ -74,7 +74,9 @@ A change of code, or a switch that cannot be turned in play, needs separate runs
   arm's, or whose `-MoreA`/`-MoreB` settings do not show in the runtime's settings line, and runs that slot again
   (`-Retry`, 1). A warm-up or discarded run whose gate fails stops it at once, before the measured runs. `-DryRun`
   prints the plan and the gate commands. Set both arms' switch explicitly (`LEONIDA_X=0` against `LEONIDA_X=1`): only
-  what an arm sets is checked. At 4 pairs and 300 s in the world it is 11 or 12 runs, about an hour.
+  what an arm sets is checked. `-Pairs` is 4, and 3 at least: 2 pairs are 2 runs a side, which `abba` can never
+  compare (it needs 3 runs a side, or 4 pairs for a verdict from the pairs themselves), so they are refused before any
+  run. At 4 pairs and 300 s in the world it is 11 or 12 runs, about an hour.
 - `<Out>\abba.json` records the arms' inputs (`more`, `more_a`, `more_b`, `play_args`, `world_seconds`, `max_minutes`,
   `retry`, `pairs`) and each run: its folder, exe, commit and why it was left out. A run into an `-Out` used before
   first deletes what the earlier one wrote there (`runs`, `abba.json`, `comparison.txt`, `comparison.json`). Exit

@@ -114,12 +114,12 @@ class DryRun(unittest.TestCase):
         os.makedirs(os.path.join(a, "scripts"))
         os.makedirs(os.path.join(b, "scripts"))
         code, out, err = self.run_script("-CheckoutA", a, "-DataA", os.path.join(self.dir, "da"),
-                                         "-CheckoutB", b, "-DataB", os.path.join(self.dir, "db"), "-Pairs", "2")
+                                         "-CheckoutB", b, "-DataB", os.path.join(self.dir, "db"), "-Pairs", "3")
         self.assertEqual(code, 0, err)
         slots = self.slots(out)
         self.assertEqual([(k, arm) for _, k, arm, _ in slots],
                          [("warm-up", "A"), ("warm-up", "B"), ("discarded", "B"), ("discarded", "A")] +
-                         [("measured", arm) for arm in "ABBA"])
+                         [("measured", arm) for arm in "ABBAAB"])
         for _, _, arm, command in slots:
             checkout, data = (a, "da") if arm == "A" else (b, "db")
             self.assertTrue(command.startswith(os.path.join(checkout, "scripts", "game-gate.ps1")), command)
@@ -136,7 +136,9 @@ class DryRun(unittest.TestCase):
             ("share their caches", ("-CheckoutA", a, "-CheckoutB", b, "-DataA", same, "-DataB", same + os.sep)),
             ("need -DataA and -DataB", ("-CheckoutA", a, "-CheckoutB", b)),
             ("the arms would be the same", ("-Data", same)),
-            ("-Pairs is 2 or more", ("-Data", same, "-MoreB", "LEONIDA_X=1", "-Pairs", "1")),
+            ("-Pairs is 3 or more", ("-Data", same, "-MoreB", "LEONIDA_X=1", "-Pairs", "1")),
+            # 2 pairs are 2 runs a side: no comparison could come of them, so nothing runs.
+            ("-Pairs is 3 or more", ("-Data", same, "-MoreB", "LEONIDA_X=1", "-Pairs", "2")),
         ]
         for message, args in cases:
             code, _out, err = self.run_script(*args)
@@ -159,7 +161,7 @@ class DryRun(unittest.TestCase):
         r = subprocess.run([PWSH, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", SCRIPT, "-Game", "G",
                             "-DataTemplate", "T", "-Out", os.path.join(ROOT, "abba-out"), "-CheckoutA", a,
                             "-DataA", os.path.join(self.dir, "da"), "-CheckoutB", b, "-DataB",
-                            os.path.join(self.dir, "db"), "-Pairs", "2", "-Python", sys.executable, "-DryRun"],
+                            os.path.join(self.dir, "db"), "-Pairs", "3", "-Python", sys.executable, "-DryRun"],
                            capture_output=True, text=True, timeout=120)
         self.assertNotEqual(r.returncode, 0, r.stdout)
         self.assertIn("-Out is inside a checkout", r.stderr)
