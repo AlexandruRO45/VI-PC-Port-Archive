@@ -1,12 +1,12 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T09:47:57Z",
+  "generated_at": "2026-12-02T09:57:14Z",
   "counts": {
     "total_open_scanned": 970,
-    "gate_passing_candidates": 537,
+    "gate_passing_candidates": 536,
     "needing_tests": 189,
-    "ready_to_merge": 74,
+    "ready_to_merge": 73,
     "llm_cached": 189,
     "llm_calls_this_run": 0
   },
@@ -3182,7 +3182,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "940f7cb7341c80a4bf493163962d1c0c2a0ee506",
-      "updated_at": "2026-12-01T07:40:17Z",
+      "updated_at": "2026-12-02T09:55:26Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -6564,16 +6564,6 @@
       "checked_by": [
         "fromthemoonx",
         "vasanex"
-      ]
-    },
-    {
-      "number": 3486,
-      "title": "Recompiler: flat heap reads outside the windows take the null view",
-      "url": "https://github.com/xcl-dev/xcl/pull/3486",
-      "head_sha": "2d3e3fe111598096165b7ec2a41e1fcc788cc91d",
-      "checked_by": [
-        "Foniass",
-        "brainhay5"
       ]
     },
     {
