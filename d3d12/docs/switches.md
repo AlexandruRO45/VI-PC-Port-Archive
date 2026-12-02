@@ -6,7 +6,7 @@ It says which names exist and what the code's own comments say of them. It is **
 settings and says nothing of what a switch gains: for that read [findings.md](findings.md) first,
 and [how to measure frame rates](../../docs/measuring_fps.md) before trying one.
 
-681 names; 641 have a sentence of a comment below, the others no comment or only a bare list.
+682 names; 642 have a sentence of a comment below, the others no comment or only a bare list.
 
 - **Kind**: how the code reads it, where that can be told. "see the code" is a number, a path, a list or a
   switch read some other way; its default is not given here.
@@ -195,6 +195,7 @@ and [how to measure frame rates](../../docs/measuring_fps.md) before trying one.
 | `LEONIDA_COMMITTED_QUERY` | see the code |  |  |  | `leonida-gpu/texture.rs` | Whether the two questions above and below are put to `VirtualQuery`, as they were (`LEONIDA_COMMITTED_QUERY=1`). |
 | `LEONIDA_COMMIT_FLOOR` | see the code | yes |  | yes | `leonida-gpu/resource.rs` | `LEONIDA_COMMIT_FLOOR=1` (off by default; `LEONIDA_AB` can name it), and less left than `LEONIDA_COMMIT_FLOOR_MB` megabytes (4096 where it is unset: where `crate::residency` begins to speak of pressure by commit). |
 | `LEONIDA_COMMIT_FLOOR_MB` | see the code |  |  | yes | `leonida-gpu/resource.rs` | `LEONIDA_COMMIT_FLOOR=1` (off by default; `LEONIDA_AB` can name it), and less left than `LEONIDA_COMMIT_FLOOR_MB` megabytes (4096 where it is unset: where `crate::residency` begins to speak of pressure by commit). |
+| `LEONIDA_COMPARE_ON_SENDER` | off unless set and not `0` | yes |  |  | `leonida-gpu/host.rs` | Whether the compare of a submission sent ahead is recorded by the sender thread (`LEONIDA_COMPARE_ON_SENDER=1`, off by default; only with `LEONIDA_SUBMIT_SENDER`, whose sender sends the compare anyway, and A/B-able in on... |
 | `LEONIDA_COMPOSE_NAN` | see the code |  |  |  | `leonida-gpu/compose.rs` | A clamp to [0,1] that is safe for NaN and infinity (CLEAN, set when the pass is made from LEONIDA_COMPOSE_NAN): saturate() makes a NaN 0, which showed as black specks and a black sun where the upscaler or frame generatio... |
 | `LEONIDA_CONSTANTS_ONCE` | on, `0` turns it off | yes |  |  | `leonida-gpu/host.rs` +1 | ... whose slots any other table showing the same bytes joins (`LEONIDA_CONSTANTS_ONCE`).... |
 | `LEONIDA_CONSTANT_MARKS` | see the code |  |  |  | `leonida-gpu/shader_cache.rs` +1 | `LEONIDA_CONSTANT_MARKS=1` turns it on. |
@@ -528,7 +529,7 @@ and [how to measure frame rates](../../docs/measuring_fps.md) before trying one.
 | `LEONIDA_STRUCTURED_BYTES` | see the code |  |  |  | `leonida-gpu/descriptor/host.rs` | Off unless `LEONIDA_STRUCTURED_BYTES=1`: it leaves such a view structured on its buffer's copy, as before. |
 | `LEONIDA_SUBMIT_DEPTH` | see the code |  |  |  | `leonida-gpu/queue/behind.rs` | How many submissions may be in the line when a submit call returns (`LEONIDA_SUBMIT_DEPTH`; 64: about two frames of the title's). |
 | `LEONIDA_SUBMIT_FRAMES` | see the code | yes |  | yes | `leonida-gpu/queue/behind.rs` | How many presents may be in the line when a present call returns (`LEONIDA_SUBMIT_FRAMES`; 1: the frame before is sent, this one may not be; 0: both are). |
-| `LEONIDA_SUBMIT_SENDER` | off unless set and not `0` | yes |  |  | `leonida-gpu/host.rs` | Whether anything was ever published ([`publish`]); until then [`wait_sent`] has nothing to wait for and does not take [`SENDS`], so a run without `LEONIDA_SUBMIT_SENDER` never touches it. |
+| `LEONIDA_SUBMIT_SENDER` | off unless set and not `0` | yes |  |  | `leonida-gpu/host.rs` | Whether the compare of a submission sent ahead is recorded by the sender thread (`LEONIDA_COMPARE_ON_SENDER=1`, off by default; only with `LEONIDA_SUBMIT_SENDER`, whose sender sends the compare anyway, and A/B-able in on... |
 | `LEONIDA_SWEEP` | see the code |  |  |  | `leonida-gpu/host.rs` | `LEONIDA_SWEEP=0` keeps everything, as before. |
 | `LEONIDA_SWEEP_SPANS` | on, `0` turns it off | yes |  |  | `leonida-gpu/draw.rs` | ...n the part cover, and joins those for the spans of a pass (`LEONIDA_SWEEP_SPANS=0`: the spans are made from every slot's range at every pass, as before, and a written slot that is also of the pass's part is looked at twi... |
 | `LEONIDA_SWEEP_WRAP` | on, `0` turns it off | yes |  |  | `leonida-gpu/resource.rs` | ...s released) starts again at the first address when `wrap` (`LEONIDA_SWEEP_WRAP=0`: it stayed past the end, as before, and the sweep looked at nothing).... |
