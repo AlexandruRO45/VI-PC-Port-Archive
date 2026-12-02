@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T13:56:58Z",
+  "generated_at": "2026-12-02T13:59:06Z",
   "counts": {
-    "total_open_scanned": 961,
-    "gate_passing_candidates": 521,
-    "needing_tests": 151,
+    "total_open_scanned": 957,
+    "gate_passing_candidates": 520,
+    "needing_tests": 149,
     "ready_to_merge": 82,
-    "llm_cached": 151,
-    "llm_calls_this_run": 2
+    "llm_cached": 149,
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -4200,64 +4200,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 1349,
-      "title": "D3D12.X: console list #31 SetPredication gets its placement delta and survives kickoffs",
-      "url": "https://github.com/xcl-dev/xcl/pull/1349",
-      "author": "emirduran707",
-      "base": "main",
-      "head_sha": "96ecec12e2cf1ffd8c6fca4bdf24155ea5299f40",
-      "updated_at": "2026-12-01T05:30:23Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify that #31 SetPredication on a placed buffer uses the same offset as ResolveQueryData, and that predication survives a KickoffX or Wait64 split on direct and compute lists. Confirm that the last of #31 or #85 wins.",
-      "red_flags": [
-        "Diff is truncated, so the remaining test assertions and the rest of the commit message could not be checked",
-        "Commit body ends mid-sentence after the #85 description",
-        "Tests rely on hand-built vtables and raw pointer casts; their safety comments need review"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1346,
-      "title": "xcl run: guard null RIP in code_at and bounds-check GS hook target",
-      "url": "https://github.com/xcl-dev/xcl/pull/1346",
-      "author": "b3IKK",
-      "base": "main",
-      "head_sha": "e661e29383cc4207b9c4f4137d3a137aa020c0ea",
-      "updated_at": "2026-12-01T05:29:48Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the xcl eh unit tests, especially find_gs_check_matches_at_exact_end_of_buffer, hook_gs_failure_ignores_target_outside_section, and code_at_handles_null_rip_without_ub. Confirm that hook_gs_failure leaves out-of-sect",
-      "red_flags": [
-        "hook_gs_failure now returns silently when the target falls outside the section, with no log, so a skipped GS hook is hard to diagnose",
-        "The out-of-section test relies on VirtualAlloc and is Windows-only; the hard-coded offset Some(25) in the find_gs_check test should be check"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 1240,
       "title": "XAudio2: vectorize acphal i16-to-f32 PCM conversion with runtime AVX2",
       "url": "https://github.com/xcl-dev/xcl/pull/1240",
@@ -4675,7 +4617,7 @@
       "author": "Lucasyudi",
       "base": "main",
       "head_sha": "6569928c24d157bc0c03a8a6de655e2a94378c81",
-      "updated_at": "2026-12-01T04:03:54Z",
+      "updated_at": "2026-12-02T13:57:06Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",

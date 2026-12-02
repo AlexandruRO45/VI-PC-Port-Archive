@@ -230,30 +230,6 @@
       "test_tier": 1,
       "testing_hint": "Run gpu_cmp_class_f32_modifiers_keep_the_bits in both wave32 and wave64, and confirm abs/neg on -denormal and sNaN match the expected class masks. Also check that the f16/f64 class paths are unchanged."
     },
-    "1346:e661e29383cc4207b9c4f4137d3a137aa020c0ea": {
-      "gpu_targets": [],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "hook_gs_failure now returns silently when the target falls outside the section, with no log, so a skipped GS hook is hard to diagnose",
-        "The out-of-section test relies on VirtualAlloc and is Windows-only; the hard-coded offset Some(25) in the find_gs_check test should be check"
-      ],
-      "test_tier": 1,
-      "testing_hint": "Run the xcl eh unit tests, especially find_gs_check_matches_at_exact_end_of_buffer, hook_gs_failure_ignores_target_outside_section, and code_at_handles_null_rip_without_ub. Confirm that hook_gs_failure leaves out-of-sect"
-    },
-    "1349:96ecec12e2cf1ffd8c6fca4bdf24155ea5299f40": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Diff is truncated, so the remaining test assertions and the rest of the commit message could not be checked",
-        "Commit body ends mid-sentence after the #85 description",
-        "Tests rely on hand-built vtables and raw pointer casts; their safety comments need review"
-      ],
-      "test_tier": 2,
-      "testing_hint": "Verify that #31 SetPredication on a placed buffer uses the same offset as ResolveQueryData, and that predication survives a KickoffX or Wait64 split on direct and compute lists. Confirm that the last of #31 or #85 wins."
-    },
     "1400:23da9be703ba710c5a6be61e3d40f9c62e43df83": {
       "gpu_targets": [
         "nvidia",
