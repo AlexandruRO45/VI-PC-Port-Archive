@@ -2021,20 +2021,6 @@
       "test_tier": 2,
       "testing_hint": "With XCL_UMA_DRIVER=mixed, confirm small textures are re-uploaded after CPU writes with XCL_UNWATCHED_RECHECK=1, and that default behavior is unchanged when the switch is unset. Watch frame time over a 60s run."
     },
-    "3619:ede473ab207b34a348dce798c66eca5744268ae7": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Correctness depends on the premise that CPU reads of write-combined heaps never see GPU writes; a title that reads such memory would get sta",
-        "Routing a large heap (e.g. 1277 MB) into video memory may exhaust the sparse windows; the fallback path when alloc fails needs checking.",
-        "The VirtualAlloc comment line is overlong and mixes the new setting into an existing explanatory sentence, hurting readability."
-      ],
-      "test_tier": 2,
-      "testing_hint": "Verify `sparse-wc` routes only PAGE_WRITECOMBINE heaps at or above N MB to the sparse windows, and that other heaps stay coherent. Run the memory smoke test with the setting enabled and check for stale CPU readbacks."
-    },
     "3620:2d72aa60e5076152e42d95f617667098533a7f5f": {
       "gpu_targets": [
         "nvidia",
