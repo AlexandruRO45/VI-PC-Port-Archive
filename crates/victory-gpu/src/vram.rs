@@ -108,6 +108,76 @@ pub(crate) static PRESSED: AtomicBool = AtomicBool::new(false);
 /// not counted by the texture side while they leave.
 pub(crate) static LEAVING: AtomicU64 = AtomicU64::new(0);
 
+/// `now` less what `last` held, which becomes `now`.
+fn since(last: &AtomicU64, now: u64) -> u64 {
+    now.saturating_sub(last.swap(now, Relaxed))
+}
+
+/// The `vram` line, every 5 s after the frame line: how the card's memory
+/// is shared between title memory and host copies of textures, and what the
+/// copies lost for it since the last line. MB, or counts; `-1`: the texture
+/// side has not looked lately.
+pub(crate) fn line() {
+    static LAST: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
+    let mb = |bytes: u64| bytes >> 20;
+    let [budget, used, ..] = crate::host::host()
+        .and_then(|h| h.video_memory())
+        .unwrap_or_default();
+    let (held_back, free) = crate::um::residency::held_back_and_free();
+    let [live, fixed, _] = crate::um::on_card();
+    let copies = crate::resource::KINDS[1].load(Relaxed);
+    let [texture_side_mb, band_now, kept_mb] = side().map_or([-1; 3], |s| {
+        [
+            mb(s.value()) as i64,
+            i64::from(band(s.budget, s.value())),
+            mb(s.kept) as i64,
+        ]
+    });
+    let kinds = &crate::resource::KINDS;
+    let now = [
+        kinds[2].load(Relaxed),
+        kinds[3].load(Relaxed),
+        REMADE_SOON[0].load(Relaxed),
+        REMADE_SOON[1].load(Relaxed),
+        SLOTS_AFTER_LET_GO.load(Relaxed),
+        crate::draw::HEAP_TEXTURES_AWAY.load(Relaxed),
+        crate::draw::HEAP_TEXTURES_FULL.load(Relaxed),
+    ];
+    let [let_go, let_go_bytes, remade, remade_bytes, slots, streamed_out, refused] =
+        std::array::from_fn(|i| since(&LAST[i], now[i]));
+    let textures_let_go = TEXTURES_LET_GO.load(Relaxed);
+    tracing::info!(
+        target: "stats",
+        budget_mb = mb(budget),
+        used_mb = mb(used),
+        free_mb = mb(free),
+        texture_side_mb,
+        band = band_now,
+        kept_mb,
+        title_movable_mb = mb(live.saturating_sub(fixed)),
+        title_fixed_mb = mb(fixed),
+        title_room_mb = mb(ROOM_NOW.load(Relaxed)),
+        held_back,
+        pressed = u8::from(PRESSED.load(Relaxed)),
+        leaving_mb = mb(LEAVING.load(Relaxed)),
+        copies_mb = mb(copies),
+        idle_copies_mb = mb(crate::resource::LET_GO_FOR[4].load(Relaxed)),
+        others_mb = mb(used.saturating_sub(copies).saturating_sub(live)),
+        let_go,
+        let_go_mb = mb(let_go_bytes),
+        remade_soon = remade,
+        remade_soon_mb = mb(remade_bytes),
+        slots_after_let_go = slots,
+        textures_let_go,
+        // Each one's smallest levels lie in its first 64 KiB page: what
+        // keeping them all instead of letting go would cost at most.
+        first_pages_mb = textures_let_go / 16,
+        streamed_out,
+        refused_passes = refused,
+        "vram"
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -148,6 +218,14 @@ mod tests {
         assert!(!fresh(0, 5));
         assert!(fresh(1_000, 3_000));
         assert!(!fresh(1_000, 3_001));
+    }
+
+    #[test]
+    fn since_the_last_line_counts_once() {
+        let last = AtomicU64::new(0);
+        assert_eq!(since(&last, 10), 10);
+        assert_eq!(since(&last, 25), 15);
+        assert_eq!(since(&last, 25), 0);
     }
 
     #[test]
