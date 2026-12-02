@@ -10625,6 +10625,11 @@ if(EXISTS "${INTAKE_PYTHON}")
         "${CMAKE_SOURCE_DIR}/tests/compute_store_check.py" smem-stores)
     set_tests_properties(compute_store_aot_smem_stores PROPERTIES TIMEOUT 30
         ENVIRONMENT "FORM_COVERAGE_RECORD=${CMAKE_BINARY_DIR}/form_coverage/compute_store_aot_smem_stores.txt")
+    # Source-built SMEM atomics: the 52 s_atomic_* and s_buffer_atomic_* forms.
+    add_test(NAME compute_store_aot_smem_atomics COMMAND "${INTAKE_PYTHON}" -B
+        "${CMAKE_SOURCE_DIR}/tests/compute_store_check.py" smem-atomics)
+    set_tests_properties(compute_store_aot_smem_atomics PROPERTIES TIMEOUT 30
+        ENVIRONMENT "FORM_COVERAGE_RECORD=${CMAKE_BINARY_DIR}/form_coverage/compute_store_aot_smem_atomics.txt")
     # Operandless GL0/GL1 invalidations are no-ops in the cacheless compute model; SMEM cache forms still refuse.
     add_test(NAME compute_store_aot_mubuf_cache_invalidation_controls COMMAND "${INTAKE_PYTHON}" -B
         "${CMAKE_SOURCE_DIR}/tests/compute_store_check.py" mubuf-cache-invalidation)
@@ -10817,6 +10822,12 @@ if(EXISTS "${INTAKE_PYTHON}")
             "$<TARGET_FILE:offscreen_check>" ${adapter})
         set_tests_properties(compute_store_aot_smem_stores_${adapter} PROPERTIES TIMEOUT 45 SKIP_RETURN_CODE 77
             ENVIRONMENT "FORM_COVERAGE_RECORD=${CMAKE_BINARY_DIR}/form_coverage/compute_store_aot_smem_stores_${adapter}.txt")
+        # Every SMEM atomic family and both widths through the raw u0 readback.
+        add_test(NAME compute_store_aot_smem_atomics_${adapter} COMMAND "${INTAKE_PYTHON}" -B
+            "${CMAKE_SOURCE_DIR}/tests/compute_store_check.py" draw-smem-atomics "${DXC_EXECUTABLE}"
+            "$<TARGET_FILE:offscreen_check>" ${adapter})
+        set_tests_properties(compute_store_aot_smem_atomics_${adapter} PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77
+            ENVIRONMENT "FORM_COVERAGE_RECORD=${CMAKE_BINARY_DIR}/form_coverage/compute_store_aot_smem_atomics_${adapter}.txt")
         # A whole-register immediate write to the scratch base must leave the indexed kernel's HLSL and its
         # readback unchanged, guards included (#1648).
         add_test(NAME compute_store_aot_scratch_base_${adapter} COMMAND "${INTAKE_PYTHON}" -B

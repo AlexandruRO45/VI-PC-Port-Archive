@@ -1,0 +1,1 @@
+tests/compute_store_check.py smem-atomics

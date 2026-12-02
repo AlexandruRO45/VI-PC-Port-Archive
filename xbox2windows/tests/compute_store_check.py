@@ -1616,6 +1616,456 @@ def smem_store_draw(directory, compiler, renderer, backend):
     return draw(directory, compiler, renderer, backend, cases=SMEM_STORE_CASES)
 
 
+# Descriptor-backed SMEM atomics. SData is both the input and, with GLC, the old-value result;
+# compare-swap SData is {data, compare}. Each family runs through both descriptor shapes, and
+# cmpswap has a hit and a miss. One thread keeps every dispatch a single scalar execution.
+SMEM_ATOMIC_BINDING = dict(table_reg=7, descriptor_offset=0x30)
+SMEM_ATOMIC_DESCRIPTOR_BINDING = dict(SMEM_ATOMIC_BINDING, constant_descriptor=0x40,
+                                      source_descriptor=0x50)
+SMEM_ATOMIC_OPS = ("add", "and", "or", "xor", "sub", "inc", "dec",
+                   "smin", "smax", "umin", "umax", "swap", "cmpswap")
+SMEM_ATOMIC_FORMS = tuple(
+    f"{prefix}atomic_{op}{suffix}"
+    for prefix in ("s_", "s_buffer_")
+    for op in SMEM_ATOMIC_OPS
+    for suffix in ("", "_x2"))
+SMEM_ATOMIC_INITIAL_FLAG = 1 << 31
+SMEM_ATOMIC_PREFIX = [
+    "s_mov_b32 s12, s7", "s_mov_b32 s13, 0",
+    "s_load_dwordx4 s[16:19], s[12:13], 0x30",
+    "s_waitcnt lgkmcnt(0)",
+]
+SMEM_ATOMIC_CONTROL = SMEM_ATOMIC_PREFIX + [
+    "s_mov_b32 s20, 0x11223344",
+    "s_atomic_add s20, s[16:17], 0x0 glc",
+    "s_waitcnt lgkmcnt(0)",
+    "s_store_dword s20, s[16:17], 0x400",
+    "s_endpgm",
+]
+SMEM_ATOMIC_X2_CONTROL = SMEM_ATOMIC_PREFIX + [
+    "s_mov_b32 s20, 0x55667788", "s_mov_b32 s21, 0x11223344",
+    "s_mov_b32 s22, 0xddccbbaa", "s_mov_b32 s23, 0x99887766",
+    "s_atomic_cmpswap_x2 s[20:23], s[16:17], 0x8 glc",
+    "s_waitcnt lgkmcnt(0)",
+    "s_store_dwordx2 s[20:21], s[16:17], 0x400",
+    "s_endpgm",
+]
+
+
+def smem_atomic_values(op, wide, salt):
+    """A distinct (initial memory, data) pair per operation, with signed and unsigned extremes."""
+    bits = 64 if wide else 32
+    mask = (1 << bits) - 1
+    sign = 1 << (bits - 1)
+    base = ((0x1122334455667788 if wide else 0x11223344)
+            + salt * (0x0101010101010101 if wide else 0x01010101)) & mask
+    if op == "add":
+        return base, (0x0f0f0f0f0f0f0f0f if wide else 0x0f0f0f0f)
+    if op == "and":
+        return mask ^ (0xf0f0f0f0f0f0f0f0 if wide else 0xf0f0f0f0), (
+            0x0ff00ff00ff00ff0 if wide else 0x0ff00ff0)
+    if op == "or":
+        return (0x00ff00ff00ff00ff if wide else 0x00ff00ff), (
+            0x0f0f0f0f0f0f0f0f if wide else 0x0f0f0f0f)
+    if op == "xor":
+        return (0xff00ff00ff00ff00 if wide else 0xff00ff00), (
+            0x0f0f0f0f0f0f0f0f if wide else 0x0f0f0f0f)
+    if op == "sub":
+        return base, (0x0102030405060708 if wide else 0x01020304)
+    if op == "smin" or op == "smax":
+        return sign, sign - 1
+    if op == "umin":
+        return mask, 1
+    if op == "umax":
+        return 1, mask
+    if op == "swap":
+        return base, (base ^ (0xdeadbeefdeadbeef if wide else 0xdeadbeef)) & mask
+    if op == "inc":
+        return 8, 8
+    if op == "dec":
+        return 0, 8
+    if op == "cmpswap":
+        return base, (base ^ (0xdeadbeefdeadbeef if wide else 0xdeadbeef)) & mask
+    raise AssertionError(op)
+
+
+def smem_atomic_result(op, initial, data, compare, wide):
+    """Independent CPU result of one RDNA 2 SMEM atomic on its target word."""
+    bits = 64 if wide else 32
+    mask = (1 << bits) - 1
+
+    def signed(value):
+        value &= mask
+        return value - (1 << bits) if value & (1 << (bits - 1)) else value
+
+    initial, data = initial & mask, data & mask
+    if op == "add":
+        return (initial + data) & mask
+    if op == "sub":
+        return (initial - data) & mask
+    if op == "and":
+        return initial & data
+    if op == "or":
+        return initial | data
+    if op == "xor":
+        return initial ^ data
+    if op == "smin":
+        return min(signed(initial), signed(data)) & mask
+    if op == "smax":
+        return max(signed(initial), signed(data)) & mask
+    if op == "umin":
+        return min(initial, data)
+    if op == "umax":
+        return max(initial, data)
+    if op == "swap":
+        return data
+    if op == "inc":
+        return 0 if initial >= data else (initial + 1) & mask
+    if op == "dec":
+        return data if initial == 0 or initial > data else (initial - 1) & mask
+    if op == "cmpswap":
+        return data if initial == (compare & mask) else initial
+    raise AssertionError(op)
+
+
+def smem_atomic_cases(wide):
+    """Every family in both descriptor shapes, with a hit and a miss for compare-swap."""
+    cases, cursor, target, returns = [], 20, 0, 0x400
+    width = 2 if wide else 1
+
+    def align(value, count):
+        return (value + count - 1) // count * count
+
+    for buffer in (False, True):
+        for op in SMEM_ATOMIC_OPS:
+            variants = (("", None),) if op != "cmpswap" else (("hit", True), ("miss", False))
+            for label, hit in variants:
+                initial, data = smem_atomic_values(op, wide, len(cases))
+                compare = None
+                if op == "cmpswap":
+                    compare = initial if hit else (initial ^ 1) & ((1 << (64 if wide else 32)) - 1)
+                count = 4 if (wide and op == "cmpswap") else 2 if (wide or op == "cmpswap") else 1
+                cursor = align(cursor, count)
+                target = align(target, 4 * width)
+                returns = align(returns, 4 * width)
+                cases.append(dict(op=op, wide=wide, buffer=buffer, variant=label, reg=cursor,
+                                  count=count, offset=target, return_offset=returns,
+                                  initial=initial, data=data, compare=compare))
+                cursor += count
+                target += 4 * width
+                returns += 4 * width
+    assert max(case["reg"] + case["count"] - 1 for case in cases) <= 105
+    assert max(case["return_offset"] + 4 * width for case in cases) <= 1280
+    return cases
+
+
+def smem_atomic_program(wide):
+    """Source-built atomics, with a wait and an old-value record after each one."""
+    lines = list(SMEM_ATOMIC_PREFIX)
+    for case in smem_atomic_cases(wide):
+        words = [case["data"]] + ([case["compare"]] if case["op"] == "cmpswap" else [])
+        for index, value in enumerate(words):
+            if wide:
+                lines.append(f"s_mov_b32 s{case['reg'] + 2 * index}, 0x{value & 0xffffffff:08x}")
+                lines.append(f"s_mov_b32 s{case['reg'] + 2 * index + 1}, 0x{value >> 32:08x}")
+            else:
+                lines.append(f"s_mov_b32 s{case['reg'] + index}, 0x{value:08x}")
+        operand = (f"s{case['reg']}" if case["count"] == 1
+                   else f"s[{case['reg']}:{case['reg'] + case['count'] - 1}]")
+        base = "s[16:19]" if case["buffer"] else "s[16:17]"
+        name = ("s_buffer_atomic_" if case["buffer"] else "s_atomic_") + case["op"] + (
+            "_x2" if wide else "")
+        lines.append(f"{name} {operand}, {base}, 0x{case['offset']:x} glc")
+        lines.append("s_waitcnt lgkmcnt(0)")
+        store = ("s_buffer_store_dword" if case["buffer"] else "s_store_dword") + (
+            "x2" if wide else "")
+        result = f"s{case['reg']}" if not wide else f"s[{case['reg']}:{case['reg'] + 1}]"
+        lines.append(f"{store} {result}, {base}, 0x{case['return_offset']:x}")
+    lines.append("s_endpgm")
+    return lines
+
+
+def smem_atomic_reference(wide):
+    """The starting UAV words and the expected readback: target results and old-value records."""
+    width = 2 if wide else 1
+    initial_words, expected_words = [SENTINEL] * 320, [SENTINEL] * 320
+    for case in smem_atomic_cases(wide):
+        old = case["initial"]
+        final = smem_atomic_result(case["op"], old, case["data"], case["compare"], wide)
+        for index in range(width):
+            initial_words[case["offset"] // 4 + index] = (old >> (32 * index)) & 0xffffffff
+            expected_words[case["offset"] // 4 + index] = (final >> (32 * index)) & 0xffffffff
+            expected_words[case["return_offset"] // 4 + index] = (old >> (32 * index)) & 0xffffffff
+    return initial_words, expected_words
+
+
+def smem_atomic_case_bytes(groups, expected, initial):
+    """A store-case file with the flagged initial output segment."""
+    return (struct.pack("<321I", groups | SMEM_ATOMIC_INITIAL_FLAG, *expected)
+            + struct.pack("<320I", *initial))
+
+
+def smem_atomic_controls():
+    """The 52 descriptor-backed SMEM atomic forms: accepted words, boundaries and refusals."""
+    assert len(SMEM_ATOMIC_FORMS) == len(set(SMEM_ATOMIC_FORMS)) == 52
+    assert set(SMEM_ATOMIC_FORMS) == {
+        f"{prefix}atomic_{op}{suffix}"
+        for prefix in ("s_", "s_buffer_")
+        for op in SMEM_ATOMIC_OPS
+        for suffix in ("", "_x2")}
+    for wide in (False, True):
+        lines = smem_atomic_program(wide)
+        forms = {line.split()[0] for line in lines if "_atomic_" in line}
+        expected = {form for form in SMEM_ATOMIC_FORMS if form.endswith("_x2") == wide}
+        assert forms == expected, (wide, sorted(forms ^ expected))
+        source = aot.lower(lines, 1, **SMEM_ATOMIC_BINDING)
+        for method in ("Add", "And", "Or", "Xor", "Min", "Max", "Exchange", "CompareExchange"):
+            assert f"Interlocked{method}{'64' if wide else ''}" in source, (wide, method)
+        assert "smemAtomicOld" in source
+        assert "outputData.Store" in source
+    nonwide = aot.lower(smem_atomic_program(False), 1, **SMEM_ATOMIC_BINDING)
+    cmpswap = next(case for case in smem_atomic_cases(False)
+                   if case["op"] == "cmpswap" and not case["buffer"] and case["variant"] == "hit")
+    compare = f"0x{cmpswap['compare']:08x}u"
+    data = f"0x{cmpswap['data']:08x}u"
+    assert (f"InterlockedCompareExchange({cmpswap['offset']}u, {compare}, {data}, "
+            "smemAtomicOld") in nonwide
+    x2 = aot.lower(smem_atomic_program(True), 1, **SMEM_ATOMIC_BINDING)
+    assert "InterlockedCompareExchange64(" in x2
+    assert "uint2(uint(smemAtomicOld" in x2 and " >> 32u)" in x2
+
+    # A scalar atomic runs once per guest wave, but the emitted Interlocked* runs once per
+    # desktop thread. Only a one-thread group keeps the two executions equal: every spelling in
+    # both families is refused before HLSL, and the refused case writes no coverage record.
+    group_error = "SMEM atomics require a group of one thread"
+    group_two = (
+        SMEM_ATOMIC_CONTROL,
+        SMEM_ATOMIC_X2_CONTROL,
+        variant(SMEM_ATOMIC_CONTROL, ("s_atomic_add", "s_buffer_atomic_add")),
+        variant(SMEM_ATOMIC_CONTROL, ("s_atomic_add", "s_atomic_csub")),
+    )
+    emitted = []
+    real_emit = aot.smem_atomic_statements
+
+    def record_emit(*args, **kwargs):
+        emitted.append(args)
+        return real_emit(*args, **kwargs)
+
+    with patch.object(aot, "smem_atomic_statements", side_effect=record_emit):
+        for lines in group_two:
+            rejects(group_error, aot.lower, lines, 2, **SMEM_ATOMIC_BINDING)
+        assert not emitted
+    with tempfile.TemporaryDirectory() as tmp:
+        record = Path(tmp) / "refused.txt"
+        with patch.dict(os.environ, {"FORM_COVERAGE_RECORD": str(record)}):
+            rejects(group_error, aot.lower, SMEM_ATOMIC_CONTROL, 2, **SMEM_ATOMIC_BINDING)
+        assert not record.exists()
+    # Scratch atomics are outside the family and keep their own refusal.
+    rejects("Scratch memory is not modelled in the compute store profile", aot.lower,
+            variant(SMEM_ATOMIC_CONTROL, ("s_atomic_add", "s_scratch_atomic_add")),
+            2, **SMEM_ATOMIC_BINDING)
+
+    # Without GLC SData keeps its input: the return record stores the data, not an old value.
+    no_glc = variant(SMEM_ATOMIC_CONTROL, ("s_atomic_add s20, s[16:17], 0x0 glc",
+                                           "s_atomic_add s20, s[16:17], 0x0"))
+    lowered = aot.lower(no_glc, 1, **SMEM_ATOMIC_BINDING)
+    assert "smemAtomicIgnored0" in lowered and "smemAtomicOld0" not in lowered
+    assert "outputData.Store(1024u, 0x11223344u);" in lowered
+
+    unresolved = "Unresolved compute SMEM atomic"
+    # The data/result words are consecutive, start on their width boundary and stop at s105.
+    rejects(unresolved, aot.lower, variant(SMEM_ATOMIC_X2_CONTROL, ("s[20:23]", "s[21:24]")),
+            1, **SMEM_ATOMIC_BINDING)
+    rejects(unresolved, aot.lower, variant(SMEM_ATOMIC_X2_CONTROL, ("s[20:23]", "s[20:24]")),
+            1, **SMEM_ATOMIC_BINDING)
+    rejects(unresolved, aot.lower, variant(SMEM_ATOMIC_X2_CONTROL, ("s[20:23]", "s[104:107]")),
+            1, **SMEM_ATOMIC_BINDING)
+    rejects(unresolved, aot.lower, variant(SMEM_ATOMIC_CONTROL, (
+        "s_atomic_add s20, s[16:17]", "s_atomic_add s20, s[17:18]")), 1, **SMEM_ATOMIC_BINDING)
+    rejects(unresolved, aot.lower, variant(SMEM_ATOMIC_CONTROL, (
+        "s_atomic_add s20, s[16:17]", "s_atomic_add s20, s[16:18]")), 1, **SMEM_ATOMIC_BINDING)
+    rejects(unresolved, aot.lower, variant(SMEM_ATOMIC_CONTROL, (
+        "s_atomic_add s20, s[16:17]", "s_atomic_add s20, s[15:16]")), 1, **SMEM_ATOMIC_BINDING)
+    rejects(unresolved, aot.lower, [line for line in SMEM_ATOMIC_CONTROL
+                                    if line != "s_waitcnt lgkmcnt(0)"], 1, **SMEM_ATOMIC_BINDING)
+    rejects("SMEM atomic requires the bound u0 descriptor", aot.lower,
+            variant(SMEM_ATOMIC_CONTROL, ("s_atomic_add s20, s[16:17]",
+                                          "s_atomic_add s20, s[12:13]")), 1, **SMEM_ATOMIC_BINDING)
+    rejects("SMEM atomic requires the bound u0 descriptor", aot.lower,
+            variant(SMEM_ATOMIC_CONTROL, ("s_atomic_add s20, s[16:17]",
+                                          "s_atomic_add s20, s[30:31]")), 1, **SMEM_ATOMIC_BINDING)
+    rejects("SMEM atomic requires the bound u0 descriptor", aot.lower,
+            [line for line in SMEM_ATOMIC_CONTROL if not line.startswith("s_load_dwordx4")
+             and line != "s_waitcnt lgkmcnt(0)"], 1, **SMEM_ATOMIC_BINDING)
+    # Constant and source V#s are read-only, in either descriptor shape.
+    descriptors = SMEM_ATOMIC_PREFIX + [
+        "s_load_dwordx4 s[24:27], s[12:13], 0x40",
+        "s_load_dwordx4 s[28:31], s[12:13], 0x50",
+        "s_waitcnt lgkmcnt(0)"]
+    rejects("Constant buffers are read-only", aot.lower, descriptors + [
+        "s_mov_b32 s20, 0x11223344", "s_atomic_add s20, s[24:25], 0x0 glc",
+        "s_waitcnt lgkmcnt(0)", "s_store_dword s20, s[16:17], 0x400", "s_endpgm"],
+        1, **SMEM_ATOMIC_DESCRIPTOR_BINDING)
+    rejects("Constant buffers are read-only", aot.lower, descriptors + [
+        "s_mov_b32 s20, 0x11223344", "s_buffer_atomic_add s20, s[24:27], 0x0 glc",
+        "s_waitcnt lgkmcnt(0)", "s_store_dword s20, s[16:17], 0x400", "s_endpgm"],
+        1, **SMEM_ATOMIC_DESCRIPTOR_BINDING)
+    rejects("Source buffers are read-only", aot.lower, descriptors + [
+        "s_mov_b32 s20, 0x11223344", "s_atomic_add s20, s[28:29], 0x0 glc",
+        "s_waitcnt lgkmcnt(0)", "s_store_dword s20, s[16:17], 0x400", "s_endpgm"],
+        1, **SMEM_ATOMIC_DESCRIPTOR_BINDING)
+    rejects("Source buffers are read-only", aot.lower, descriptors + [
+        "s_mov_b32 s20, 0x11223344", "s_buffer_atomic_add s20, s[28:31], 0x0 glc",
+        "s_waitcnt lgkmcnt(0)", "s_store_dword s20, s[16:17], 0x400", "s_endpgm"],
+        1, **SMEM_ATOMIC_DESCRIPTOR_BINDING)
+    # Offsets are positive, aligned to the access width and inside the immediate field.
+    offset = "Unverified SMEM atomic offset"
+    rejects(offset, aot.lower, variant(SMEM_ATOMIC_CONTROL, ("0x0", "0x2")),
+            1, **SMEM_ATOMIC_BINDING)
+    rejects(offset, aot.lower, variant(SMEM_ATOMIC_X2_CONTROL, ("0x8", "0x4")),
+            1, **SMEM_ATOMIC_BINDING)
+    rejects(offset, aot.lower, variant(SMEM_ATOMIC_X2_CONTROL, ("0x8", "0xffffc")),
+            1, **SMEM_ATOMIC_BINDING)
+    rejects(offset, aot.lower, variant(SMEM_ATOMIC_CONTROL, ("0x0", "-0x4")),
+            1, **SMEM_ATOMIC_BINDING)
+    rejects(offset, aot.lower, variant(SMEM_ATOMIC_CONTROL, ("0x0", "0x100000")),
+            1, **SMEM_ATOMIC_BINDING)
+    # Atomics and stores share the raw UAV extent: a later operation may not overlap.
+    rejects("Overlapping raw UAV stores", aot.lower, variant(
+        SMEM_ATOMIC_CONTROL,
+        ("s_atomic_add s20, s[16:17], 0x0 glc",
+         "s_atomic_add s20, s[16:17], 0x0 glc\ns_atomic_add s20, s[16:17], 0x0 glc")),
+        1, **SMEM_ATOMIC_BINDING)
+    rejects("Overlapping raw UAV stores", aot.lower, variant(
+        SMEM_ATOMIC_CONTROL,
+        ("s_store_dword s20, s[16:17], 0x400", "s_store_dword s20, s[16:17], 0x0")),
+        1, **SMEM_ATOMIC_BINDING)
+    rejects("Overlapping raw UAV stores", aot.lower, variant(
+        SMEM_ATOMIC_CONTROL,
+        ("s_mov_b32 s20, 0x11223344",
+         "s_mov_b32 s20, 0x11223344\ns_store_dword s20, s[16:17], 0x0")),
+        1, **SMEM_ATOMIC_BINDING)
+    # A lane guard would make the wave-uniform scalar atomic conditional; this profile stays unguarded.
+    guard = ("v_mov_b32_e32 v1, 0\nv_cmp_lt_u32_e32 vcc_lo, v1, v1\n"
+             "s_and_saveexec_b32 s30, vcc_lo")
+    rejects("SMEM atomics require an unguarded program", aot.lower, variant(
+        SMEM_ATOMIC_CONTROL,
+        ("s_atomic_add s20, s[16:17], 0x0 glc", guard + "\ns_atomic_add s20, s[16:17], 0x0 glc")),
+        1, **SMEM_ATOMIC_BINDING)
+    rejects("SMEM atomics require an unguarded program", aot.lower, variant(
+        SMEM_ATOMIC_CONTROL,
+        ("s_atomic_add s20, s[16:17], 0x0 glc",
+         "s_atomic_add s20, s[16:17], 0x0 glc\n" + guard)),
+        1, **SMEM_ATOMIC_BINDING)
+    # Unmodelled spellings and modifiers, and the scratch family outside the compute profile.
+    spelling = "Unsupported SMEM atomic spelling"
+    for replacement in ("s_atomic_add s20, s[16:17], s7",
+                        "s_atomic_add s20, s[16:17], 0x0 offset:0x4",
+                        "s_atomic_add s20, s[16:17], 0x0 dlc",
+                        "s_atomic_add s20, s[16:17], 0x0 slc",
+                        "s_atomic_csub s20, s[16:17], 0x0",
+                        "s_atomic_fmin s20, s[16:17], 0x0"):
+        rejects(spelling, aot.lower, variant(
+            SMEM_ATOMIC_CONTROL, ("s_atomic_add s20, s[16:17], 0x0 glc", replacement)),
+            1, **SMEM_ATOMIC_BINDING)
+    for name in ("s_scratch_atomic_add", "s_scratch_atomic_add_x2",
+                 "s_scratch_atomic_cmpswap"):
+        rejects("Scratch memory is not modelled in the compute store profile", aot.lower,
+                variant(SMEM_ATOMIC_CONTROL,
+                        ("s_atomic_add s20, s[16:17], 0x0 glc", f"{name} s20, s[16:17], 0x0")),
+                1, **SMEM_ATOMIC_BINDING)
+    rejects("SMEM atomic data is not a known word", aot.lower,
+            variant(SMEM_ATOMIC_CONTROL, ("s_atomic_add s20,", "s_atomic_add s16,")),
+            1, **SMEM_ATOMIC_BINDING)
+
+
+def smem_atomics(directory):
+    """Check and record the 52 descriptor-backed SMEM atomic forms."""
+    smem_atomic_controls()
+    # Only the accepted group-1 programs above contribute; the group-of-two control raises before
+    # this point, so a refused group never writes a coverage record.
+    if record := os.environ.get("FORM_COVERAGE_RECORD"):
+        path = Path(record)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("".join(f"{form}\n" for form in sorted(SMEM_ATOMIC_FORMS)), encoding="utf-8")
+    return 0
+
+
+def smem_atomic_mutations(source, wide):
+    """Source-text changes that a wrong SMEM atomic lowering would produce."""
+    yield "sub sign", source.replace("0ull - " if wide else "0u - ",
+                                     "0ull + " if wide else "0u + ", 1)
+    if wide:
+        yield "smin becomes smax", source.replace("InterlockedMin64(", "InterlockedMax64(", 1)
+    else:
+        yield "smin unsigned", source.replace("asint(", "uint(", 1)
+    # Swap the compare and data arguments of the first compare-exchange.
+    pattern = re.compile(r"(InterlockedCompareExchange(?:64)?\(\d+u, )([^,]+), ([^,]+), ")
+    match = pattern.search(source)
+    assert match and match[1] != match[2]
+    yield ("cmpswap operands", source[:match.start()] + match[1] + match[3] + ", " + match[2]
+           + ", " + source[match.end():])
+    assert "while (smemAtomicObserved" in source
+    loops = list(re.finditer(r"\} while \(smemAtomicObserved\d+ != smemAtomicExpected\d+\);", source))
+    assert loops
+    yield "inc loop once", source[:loops[0].start()] + "} while (false);" + source[loops[0].end():]
+    if not wide:
+        first = re.search(r"    outputData\.Store\(1024u, [^;]+\);", source)
+        assert first
+        yield "return record zero", source[:first.start()] + "    outputData.Store(1024u, 0u);" + source[first.end():]
+        assert " == 0u || " in source
+        yield "dec zero wrap", source.replace(" == 0u || ", " != 0u || ", 1)
+
+
+def smem_atomic_draw(directory, compiler, renderer, backend):
+    """Every SMEM atomic family and both widths through the raw u0 readback."""
+    smem_atomic_controls()
+    accepted = set()
+    if tools := find_llvm15():
+        kind, tool, objcopy, library = tools
+        for wide in (False, True):
+            lines = smem_atomic_program(wide)
+            code = (assemble(directory, tool, objcopy, lines) if kind == "mc"
+                    else clang_assemble(directory, tool, objcopy, lines))
+            decoded = aot.labelled(disassemble(code, library, offsets=True, cpu=b"gfx1013"))
+            assert aot.lower(decoded, 1, **SMEM_ATOMIC_BINDING) == aot.lower(
+                lines, 1, **SMEM_ATOMIC_BINDING)
+        print("llvm15_round_trip=match", flush=True)
+    else:
+        print("llvm15_round_trip=skipped", flush=True)
+    for wide in (False, True):
+        name = "smem_atomics_x2" if wide else "smem_atomics"
+        print(name, flush=True)
+        src, cso, case = (directory / f"{name}.{ext}" for ext in ("hlsl", "cso", "case"))
+        source = aot.lower(smem_atomic_program(wide), 1, **SMEM_ATOMIC_BINDING)
+        src.write_text(source, encoding="ascii")
+        compile_shader = [compiler, "-T", "cs_6_6" if wide else "cs_6_0", "-E", "main", "-Fo", cso, src]
+        subprocess.run(compile_shader, check=True)
+        runner = "--compute-store-case-atomic64" if wide else "--compute-store-case"
+        run = [renderer, backend, runner, cso, case]
+        initial, expected = smem_atomic_reference(wide)
+        case.write_bytes(smem_atomic_case_bytes(1, expected, initial))
+        result = subprocess.run(run)
+        if result.returncode == 77:
+            return 77
+        result.check_returncode()
+        for label, mutated in smem_atomic_mutations(source, wide):
+            if mutated == source:
+                raise AssertionError(f"{name}: mutation '{label}' did not change the source")
+            src.write_text(mutated, encoding="ascii")
+            subprocess.run(compile_shader, check=True)
+            bad = subprocess.run(run, capture_output=True, text=True)
+            if bad.returncode != 1 or "Compute readback differs" not in bad.stderr:
+                raise AssertionError(f"{name}: mutation '{label}' escaped detection\n{bad.stdout}\n{bad.stderr}")
+            print(bad.stderr, end="")
+        accepted.update(form for form in SMEM_ATOMIC_FORMS if form.endswith("_x2") == wide)
+    if record := os.environ.get("FORM_COVERAGE_RECORD"):
+        path = Path(record)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("".join(f"{form}\n" for form in sorted(accepted)), encoding="utf-8")
+    return 0
+
+
 def alu_controls():
     """Read-compute-write: exact output, then one rejection per instruction or operand outside the subset."""
     def alu(*changes, **binding):
@@ -10985,6 +11435,8 @@ if __name__ == "__main__":
                  "smem-wide-loads": smem_wide_loads,
                  "smem-stores": smem_stores,
                  "draw-smem-stores": smem_store_draw,
+                 "smem-atomics": smem_atomics,
+                 "draw-smem-atomics": smem_atomic_draw,
                  "draw-scratch-base-write": draw_scratch_base_write,
                  "draw-mubuf-subword": mubuf_subword_draw,
                  "draw-mubuf-reduction": mubuf_reduction_draw,

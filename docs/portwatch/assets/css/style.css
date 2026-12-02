@@ -104,6 +104,13 @@ img { max-width: 100%; display: block; }
 a { color: inherit; }
 button, select { font: inherit; color: inherit; }
 h1, h2, h3, h4 { font-family: var(--display); letter-spacing: -.02em; margin: 0; }
+/* Chinese (assets/js/i18n.js sets <html lang="zh-CN">): Inter has no Chinese characters, so name the usual
+   Simplified Chinese system fonts after it, and drop the tight heading tracking, which crowds Chinese characters. */
+:root:lang(zh) {
+  --display: "Inter Tight", "Inter", system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", "Source Han Sans SC", sans-serif;
+  --body: "Inter", system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", "Source Han Sans SC", sans-serif;
+}
+:lang(zh) h1, :lang(zh) h2, :lang(zh) h3, :lang(zh) h4 { letter-spacing: 0; }
 .wrap { width: min(var(--wrap), calc(100% - 40px)); margin-inline: auto; }
 .num, .big-score, .cd-digits span, .e-score b { font-variant-numeric: tabular-nums; }
 .skip { position: absolute; left: -9999px; }

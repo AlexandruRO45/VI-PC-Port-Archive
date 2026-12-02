@@ -487,6 +487,91 @@ MUBUF_ATOMIC_METHODS = {
     "fmin": "CompareExchange", "fmax": "CompareExchange", "fcmpswap": "CompareExchange",
 }
 
+# Descriptor-backed SMEM atomics: s_atomic_* names the bound u0 descriptor by its 64-bit
+# base-address pair, s_buffer_atomic_* by its full four-word V#. The data word(s) are also the
+# return word(s) with GLC. Compare-swap takes the data first and the compare second, as on RDNA 2;
+# HLSL's InterlockedCompareExchange takes the compare first.
+SMEM_ATOMIC_OPS = ("add", "and", "or", "xor", "sub", "inc", "dec",
+                   "smin", "smax", "umin", "umax", "swap", "cmpswap")
+SMEM_ATOMIC_METHODS = {
+    "add": "Add", "sub": "Add", "and": "And", "or": "Or", "xor": "Xor",
+    "smin": "Min", "umin": "Min", "smax": "Max", "umax": "Max",
+    "swap": "Exchange", "cmpswap": "CompareExchange",
+    "inc": "CompareExchange", "dec": "CompareExchange",
+}
+
+
+def smem_atomic_statements(step, op, wide, glc, offset, values):
+    """HLSL for one SMEM atomic on the raw u0 UAV and the words that receive the old value.
+
+    `values` are the SData words in register order. A compare-swap pair is {data, compare}; its
+    old value returns in the low word(s) with GLC and the compare word(s) stay unchanged. Without
+    GLC the instruction returns nothing and SData keeps its input. `inc` and `dec` treat the data
+    word as an unsigned limit and wrap as the RDNA 2 ISA specifies.
+    """
+    width = 2 if wide else 1
+    signed = op in ("smin", "smax")
+    kind = ("int64_t" if signed else "uint64_t") if wide else ("int" if signed else "uint")
+    words = [hlsl_word(value) for value in values]
+    if wide:
+        operands = [f"(uint64_t({lo}) | (uint64_t({hi}) << 32u))"
+                    for lo, hi in zip(words[::2], words[1::2])]
+    else:
+        operands = words
+    value = operands[0]
+    if signed:
+        value = f"int64_t({value})" if wide else f"asint({value})"
+    elif op == "sub":
+        value = f"({'0ull' if wide else '0u'} - {value})"
+    zero, one = ("0ull", "1ull") if wide else ("0u", "1u")
+    method = SMEM_ATOMIC_METHODS[op] + ("64" if wide else "")
+    old, ignored = f"smemAtomicOld{step}", f"smemAtomicIgnored{step}"
+    statements = []
+    if op in ("inc", "dec"):
+        limit, observed = f"smemAtomicLimit{step}", f"smemAtomicObserved{step}"
+        expected, following = f"smemAtomicExpected{step}", f"smemAtomicNext{step}"
+        if op == "inc":
+            desired = f"{expected} >= {limit} ? {zero} : {expected} + {one}"
+        else:
+            desired = (f"{expected} == {zero} || {expected} > {limit} ? {limit} : "
+                       f"{expected} - {one}")
+        statements.extend((
+            f"    const {kind} {limit} = {value};",
+            f"    {kind} {observed} = {zero};",
+            f"    {kind} {expected};",
+            "    [allow_uav_condition] do {",
+            f"        {expected} = {observed};",
+            f"        {kind} {following} = {desired};",
+            f"        outputData.Interlocked{method}({offset}u, {expected}, {following}, {observed});",
+            f"    }} while ({observed} != {expected});",
+        ))
+        old = expected
+    elif op == "cmpswap":
+        target = old if glc else ignored
+        statements.extend((
+            f"    {kind} {target};",
+            f"    outputData.InterlockedCompareExchange{('64' if wide else '')}("
+            f"{offset}u, {operands[1]}, {value}, {target});",
+        ))
+        old = target
+    else:
+        target = old if glc else ignored
+        statements.extend((
+            f"    {kind} {target};",
+            f"    outputData.Interlocked{method}({offset}u, {value}, {target});",
+        ))
+        old = target
+    if not glc:
+        return statements, None
+    if wide:
+        results = [f"uint({old})", f"uint({old} >> 32u)"]
+    else:
+        results = [f"asuint({old})" if signed else old]
+    if op == "cmpswap":
+        results = results[:width]
+    return statements, results
+
+
 IMAGE_FLOAT_ATOMIC_OPS = ("fcmpswap", "fmin", "fmax")
 
 def float_min_max_cas(cas_prefix, value, op, *, wide=False):
@@ -1210,10 +1295,20 @@ def lower(instructions, group, *, table_reg, descriptor_offset=None, group_reg=N
     further requires finite-normal literal operands.
     gather_mips declares the visible mip count of matching gfx1013 RGBA32 FLOAT native and desktop 2D views at t0
     for one image_gather4_l (see GATHER_HLSL).
+
+    An s_atomic_* or s_buffer_atomic_* instruction requires a one-thread group. The guest scalar
+    atomic runs once per wave, while each emitted outputData.Interlocked* call runs once per
+    desktop thread; any other group would repeat the operation per lane and give each lane a
+    different old value for one SGPR.
     """
     dims = checked_group(group)
     if cpu not in ("gfx1013", "gfx1030"):
         raise ValueError("Unsupported compute target")
+    # This gate covers every spelling in the two families, including the ones the instruction
+    # loop refuses, and runs before any HLSL is built. s_scratch_atomic_* stays outside it.
+    if dims != (1, 1, 1) and any(line.startswith(("s_atomic_", "s_buffer_atomic_"))
+                                 for line in instructions):
+        raise ValueError("SMEM atomics require a group of one thread")
     local_axes = 3
     if rsrc2 is not None:
         if group_reg is not None or group_reg_y is not None or group_reg_z is not None:
@@ -1379,6 +1474,8 @@ def lower(instructions, group, *, table_reg, descriptor_offset=None, group_reg=N
     heap_store_components = 4
     format_store_index = 0
     atomic_update = False
+    smem_atomic_step_count = 0
+    smem_atomic_update = False
     buffer_float_update = False
     shared_atomic_offset = None
     # DS operations and image loads can consume each other's temporaries. Keep them in instruction order.
@@ -1574,6 +1671,8 @@ def lower(instructions, group, *, table_reg, descriptor_offset=None, group_reg=N
             else:
                 scalar[sdst_reg] = ("cond", cond_expr)
         elif m := re.fullmatch(r"s_and_saveexec_b32 s(\d+), vcc_lo", line):
+            if smem_atomic_update:
+                raise ValueError("SMEM atomics require an unguarded program")
             if cpu == "gfx1013" and atomic_update:
                 raise ValueError("gfx1013 buffer atomics require an unguarded program")
             saved = int(m[1])
@@ -1913,6 +2012,57 @@ def lower(instructions, group, *, table_reg, descriptor_offset=None, group_reg=N
             text = ", ".join(map(hlsl_word, values))
             arg = text if count == 1 else f"uint{count}({text})"
             stores.append(f"    outputData.Store{count if count > 1 else ''}({offset}u, {arg});")
+        elif m := re.fullmatch(
+                rf"s_(?P<buffer>buffer_)?atomic_(?P<op>{'|'.join(SMEM_ATOMIC_OPS)})(?P<wide>_x2)? "
+                r"(?P<data>s\d+|s\[\d+:\d+\]), s\[(?P<base>\d+):(?P<high>\d+)\], "
+                r"(?P<offset>null|-?0x[0-9a-f]+|-?\d+)(?P<glc> glc)?", line):
+            # s_atomic_* names the bound u0 descriptor by its 64-bit address pair, s_buffer_atomic_*
+            # by its full V#. SData is both the input and, with GLC, the old-value result. The offset
+            # is the immediate field only; a register soffset and the offset: spelling are unmodelled.
+            op, wide, glc = m["op"], bool(m["wide"]), bool(m["glc"])
+            descriptor_size = 4 if m["buffer"] else 2
+            first, *last = map(int, re.findall(r"\d+", m["data"]))
+            width = 2 if wide else 1
+            count = 2 * width if op == "cmpswap" else width
+            base, high = int(m["base"]), int(m["high"])
+            offset = 0 if m["offset"] == "null" else int(m["offset"], 0)
+            regs = range(first, first + count)
+            if (last != ([first + count - 1] if count > 1 else []) or first % count
+                    or first + count > 106):
+                raise ValueError("Unresolved compute SMEM atomic")
+            if (base % descriptor_size or high != base + descriptor_size - 1 or high > 105
+                    or pending.intersection((*regs, *range(base, high + 1)))):
+                raise ValueError("Unresolved compute SMEM atomic")
+            if guard is not None or guard_span is not None:
+                raise ValueError("SMEM atomics require an unguarded program")
+            if offset < 0 or offset % (4 * width) or offset > 0xfffff:
+                raise ValueError("Unverified SMEM atomic offset")
+            tags = tuple(scalar.get(base + index) for index in range(descriptor_size))
+            if tags == tuple(("cbv", index) for index in range(descriptor_size)):
+                raise ValueError("Constant buffers are read-only")
+            if tags == tuple(("srv", index) for index in range(descriptor_size)):
+                raise ValueError("Source buffers are read-only")
+            if tags != tuple(("uav", index) for index in range(descriptor_size)):
+                raise ValueError("SMEM atomic requires the bound u0 descriptor")
+            values = [scalar.get(reg) for reg in regs]
+            if not all(is_word(value) for value in values):
+                raise ValueError("SMEM atomic data is not a known word")
+            span_end = offset + 4 * width
+            if any(lo < span_end and offset < hi for lo, hi in written_spans):
+                raise ValueError("Overlapping raw UAV stores")
+            written_spans.append((offset, span_end))
+            statements, results = smem_atomic_statements(
+                smem_atomic_step_count, op, wide, glc, offset, values)
+            stores.extend(statements)
+            if results is not None:
+                for reg, expression in zip(regs, results):
+                    scalar[reg] = ("alu", expression)
+            smem_atomic_step_count += 1
+            smem_atomic_update = True
+        elif re.fullmatch(r"s_scratch_atomic_.*", line):
+            raise ValueError("Scratch memory is not modelled in the compute store profile")
+        elif re.fullmatch(r"s_(?:buffer_)?atomic_.*", line):
+            raise ValueError("Unsupported SMEM atomic spelling")
         elif re.fullmatch(r"s_(?:buffer_)?store_dword(?:x[24])? .*", line):
             raise ValueError("Unsupported SMEM store spelling")
         elif re.fullmatch(r"s_scratch_store_dword(?:x[24])? .*", line):

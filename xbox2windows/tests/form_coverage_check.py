@@ -2170,6 +2170,50 @@ def check_smem_misc_coverage():
             assert measured["gfx1013"]["covered"] == 2, form
 
 
+def check_smem_atomic_forms():
+    """The 52 descriptor-backed SMEM atomic rows count only through the accepted spellings.
+
+    s_atomic_* and s_buffer_atomic_* in both widths; s_scratch_atomic_* is not in the
+    reference, and the SMEM cache/memtime and store rows stay outside this record.
+    """
+    import compute_store_check as compute
+    forms = set(compute.SMEM_ATOMIC_FORMS)
+    assert len(forms) == 52
+    gfx = fc.load_reference("gfx1013.tsv")
+    rdna = fc.load_reference("rdna2.tsv")
+    expected = {("SMEM", form) for form in forms}
+    reference_rows = {(group, form) for group, form in gfx
+                      if group == "SMEM" and "atomic_" in form}
+    assert reference_rows == expected and len(reference_rows) == 52
+    assert not any(form.startswith("s_scratch_atomic") for _, form in gfx)
+    assert not expected & rdna
+    assert fc.gfx_forms(forms, gfx) == expected
+    assert not fc.gfx_forms(forms, rdna)
+    neighbours = {("SMEM", "s_atc_probe"), ("SMEM", "s_atc_probe_buffer"),
+                  ("SMEM", "s_dcache_inv"), ("SMEM", "s_dcache_wb"),
+                  ("SMEM", "s_dcache_discard"), ("SMEM", "s_dcache_discard_x2"),
+                  ("SMEM", "s_memtime"), ("SMEM", "s_memrealtime"),
+                  ("SMEM", "s_store_dword"), ("SMEM", "s_store_dwordx2"),
+                  ("SMEM", "s_store_dwordx4"), ("SMEM", "s_buffer_store_dword"),
+                  ("SMEM", "s_buffer_store_dwordx2"), ("SMEM", "s_buffer_store_dwordx4")}
+    assert neighbours <= gfx and not neighbours & expected
+    assert not neighbours & fc.gfx_forms(forms, gfx)
+    with tempfile.TemporaryDirectory() as tmp:
+        root = sample_repo(tmp, {})
+        records = {"compute_store_aot_smem_atomics_warp": forms}
+        passed = fc.measure({"compute_store_aot_smem_atomics_warp": "pass"}, root, records)["gfx1013"]
+        assert passed["covered"] == 52
+        assert passed["fixture_forms_not_in_reference"] == []
+        assert fc.measure({"compute_store_aot_smem_atomics_warp": "pass"}, root, records)["gfx1030"]["covered"] == 0
+        for state in ("fail", "skip", "absent"):
+            results = {} if state == "absent" else {"compute_store_aot_smem_atomics_warp": state}
+            measured = fc.measure(results, root, records)["gfx1013"]
+            assert measured["covered"] == 0, state
+    stripped = forms - {"s_atomic_add"}
+    assert ("SMEM", "s_atomic_add") not in fc.gfx_forms(stripped, gfx)
+    assert set(compute.SMEM_ATOMIC_FORMS) == forms
+
+
 def check_f64_minmax_ldexp_forms():
     """The three binary64 arithmetic forms of this fixture count once their controls translate them; the
     other binary64 arithmetic forms stay uncovered."""
@@ -2326,6 +2370,7 @@ if __name__ == "__main__":
     check_sdwa_cvt_forms()
     check_f16_cvt_norm_forms()
     check_ds_src2_coverage()
+    check_smem_atomic_forms()
     check_f64_minmax_ldexp_forms()
     check_f64_round_forms()
     check_f64_arith_forms()

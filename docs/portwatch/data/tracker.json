@@ -11329,17 +11329,6 @@
       }
     },
     {
-      "lab": "victorynvidialinux",
-      "name": "VIctoryNVIDIALINUX",
-      "repo": "kc01-8/VIctoryNVIDIALINUX",
-      "at": "2026-12-01",
-      "cause": "dmca",
-      "url": "https://github.com/github/dmca/blob/master/2026/12/2026-12-01-take-two-6.md",
-      "last": {
-        "testers": 2
-      }
-    },
-    {
       "effort": "marvis",
       "name": "VIctory",
       "repo": "Marvisak/VIctory",

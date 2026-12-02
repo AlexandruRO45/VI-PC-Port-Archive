@@ -8,6 +8,7 @@ export const LANGS = [
   { code: 'en', name: 'English', short: 'EN' },
   { code: 'pt-BR', name: 'Português (Brasil)', short: 'PT' },
   { code: 'es', name: 'Español', short: 'ES' },
+  { code: 'zh-CN', name: '简体中文', short: '中文' },
 ];
 const KEY = 'pw-lang';
 const CODES = LANGS.map((l) => l.code);
@@ -32,6 +33,8 @@ export function pickLang() {
     const low = String(l).toLowerCase();
     if (low.startsWith('pt')) return 'pt-BR';
     if (low.startsWith('es')) return 'es';
+    // Every Chinese browser, Traditional (zh-TW, zh-HK) included: Simplified is the only Chinese the site has.
+    if (low.startsWith('zh')) return 'zh-CN';
     if (low.startsWith('en')) return 'en';
   }
   return 'en';
@@ -73,7 +76,7 @@ export function tr(key, english, vars) {
   return fill(lang !== 'en' && typeof dict[key] === 'string' ? dict[key] : english, vars);
 }
 
-// Counted strings: key_one for exactly 1, key_other otherwise (right for en, pt-BR and es).
+// Counted strings: key_one for exactly 1, key_other otherwise (right for en, pt-BR and es; zh-CN gives both forms the same text).
 export function tn(key, n, vars) {
   return t(`${key}_${n === 1 ? 'one' : 'other'}`, { n, ...vars });
 }
