@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T05:10:41Z",
+  "generated_at": "2026-12-02T05:13:49Z",
   "counts": {
     "total_open_scanned": 965,
-    "gate_passing_candidates": 541,
-    "needing_tests": 200,
+    "gate_passing_candidates": 539,
+    "needing_tests": 198,
     "ready_to_merge": 63,
-    "llm_cached": 200,
+    "llm_cached": 198,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -3065,70 +3065,6 @@
         "Changes every shader translation (extra atomic per counted store, 16 MB buffer), so all pipelines recompile with the switch on",
         "Exit table is skipped if another thread holds the counts or allocations; the skip path needs checking for silent data loss",
         "Diff is truncated in review; allocation-release and address-reuse handling in the placement logic is not fully visible"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3641,
-      "title": "D3D12.X: XCL_MESH_RECORDS reads back a mesh draw's records",
-      "url": "https://github.com/xcl-dev/xcl/pull/3641",
-      "author": "vasanex",
-      "base": "main",
-      "head_sha": "c505f088ce6d2c17df22019dcecdcacd0dd84e95",
-      "updated_at": "2026-12-02T03:19:58Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12",
-        "area:docs-ci"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "With XCL_PIXEL_HISTORY and XCL_MESH_RECORDS set, check that xcl.log gets record-count and triangle lines for direct two-pass mesh draws. With them unset, check that draws and timing are unchanged.",
-      "red_flags": [
-        "Summary covers only XCL_MESH_RECORDS, but the diff adds the whole pixel-history feature (ALSO, CROP, SKIP_PS, indirect draws) across draw an",
-        "New 1261-line pixel_history.rs; only unit tests of decoding are mentioned, so GPU readback and copy paths have no stated runtime coverage",
-        "Mesh record copy runs only when slices == 1 and records == Records::Whole, so many mesh draws are silently not read back"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3640,
-      "title": "D3D12.X: XCL_PIXEL_HISTORY follows two-pass mesh draws and names their arguments",
-      "url": "https://github.com/xcl-dev/xcl/pull/3640",
-      "author": "vasanex",
-      "base": "main",
-      "head_sha": "e772fd5356fcf2ff032a36ad386ad9ce4cecb6c3",
-      "updated_at": "2026-12-02T03:20:00Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:docs-ci"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "With XCL_PIXEL_HISTORY unset, confirm direct, indirect and two-pass mesh draws render unchanged with no extra copies. With it set, confirm mesh draws log group counts and root arguments in xcl.log.",
-      "red_flags": [
-        "The new pixel_history.rs doc comment is cut off mid-sentence in the diff, so the file's stated behaviour is incomplete.",
-        "Hooks are added to every draw, indirect and dispatch path; confirm they are inert when the env var is unset.",
-        "XCL_SKIP_PS now drops draws from rendering when set, which changes output and is not limited to the diagnostic readback."
       ],
       "triaged_by": "claude-haiku-5-5"
     },

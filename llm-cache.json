@@ -2184,34 +2184,6 @@
       "test_tier": 2,
       "testing_hint": "Force a PresentX copy wait timeout (e.g. XCL_PRESENT_WAIT_MS=1) and confirm xcl.log shows the numbered warning. Without the variable, confirm the default 2000 ms wait is unchanged."
     },
-    "3640:e772fd5356fcf2ff032a36ad386ad9ce4cecb6c3": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "The new pixel_history.rs doc comment is cut off mid-sentence in the diff, so the file's stated behaviour is incomplete.",
-        "Hooks are added to every draw, indirect and dispatch path; confirm they are inert when the env var is unset.",
-        "XCL_SKIP_PS now drops draws from rendering when set, which changes output and is not limited to the diagnostic readback."
-      ],
-      "test_tier": 2,
-      "testing_hint": "With XCL_PIXEL_HISTORY unset, confirm direct, indirect and two-pass mesh draws render unchanged with no extra copies. With it set, confirm mesh draws log group counts and root arguments in xcl.log."
-    },
-    "3641:c505f088ce6d2c17df22019dcecdcacd0dd84e95": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Summary covers only XCL_MESH_RECORDS, but the diff adds the whole pixel-history feature (ALSO, CROP, SKIP_PS, indirect draws) across draw an",
-        "New 1261-line pixel_history.rs; only unit tests of decoding are mentioned, so GPU readback and copy paths have no stated runtime coverage",
-        "Mesh record copy runs only when slices == 1 and records == Records::Whole, so many mesh draws are silently not read back"
-      ],
-      "test_tier": 3,
-      "testing_hint": "With XCL_PIXEL_HISTORY and XCL_MESH_RECORDS set, check that xcl.log gets record-count and triangle lines for direct two-pass mesh draws. With them unset, check that draws and timing are unchanged."
-    },
     "3642:5653fd690ba50154b354a9551da29da13683fb89": {
       "gpu_targets": [
         "nvidia",
