@@ -2020,6 +2020,20 @@
       "test_tier": 1,
       "testing_hint": "Confirm the default (unset) still uses arrival counters for one-wave compute and mesh groups. With XCL_WAVE64_SPIN=0, check that exchanges are correct and that concurrent one-wave programs do not hang."
     },
+    "3628:bc55ba1fed22c0a59a645472f6267c6153a9494c": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated; the window_stats hooks in sparse.rs and bind.rs cannot be fully reviewed.",
+        "Changes the staged-upload path from drain to iter plus clear, which alters buffer ownership and needs checking.",
+        "Adds stats calls on the hot bind and upload paths; confirm the disabled-path cost is negligible."
+      ],
+      "test_tier": 2,
+      "testing_hint": "Force an unhandled exception with registers pointing into a sparse window, a view, and a graphics reservation; confirm one line per 64 KiB page with region and counters. Also check that uploads and writebacks run unchang"
+    },
     "3633:05c33e918be5a8caeb857f135de449e01f67b483": {
       "gpu_targets": [
         "nvidia",
