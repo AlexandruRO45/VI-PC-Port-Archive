@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T09:13:20Z",
+  "generated_at": "2026-12-02T09:15:53Z",
   "counts": {
     "total_open_scanned": 972,
-    "gate_passing_candidates": 537,
-    "needing_tests": 193,
-    "ready_to_merge": 70,
-    "llm_cached": 193,
-    "llm_calls_this_run": 3
+    "gate_passing_candidates": 536,
+    "needing_tests": 190,
+    "ready_to_merge": 72,
+    "llm_cached": 189,
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -2244,6 +2244,37 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 2684,
+      "title": "Resolve relative game path in smoke runs",
+      "url": "https://github.com/xcl-dev/xcl/pull/2684",
+      "author": "luckyteagirl",
+      "base": "main",
+      "head_sha": "a9d11d6c6f85367c10c77e3b5275987405b50904",
+      "updated_at": "2026-12-02T09:14:37Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:docs-ci",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Decodere"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run scripts/test-smoke-relative-game.tests.ps1 and confirm relative -Game values ('.\\Game With Spaces' and '.') produce the same title hash as the absolute path.",
+      "red_flags": [
+        "Absolute-path regex does not cover drive-relative (C:foo) or extended (\\\\?\\) paths, which may be resolved incorrectly.",
+        "Test finally block calls Resolve-Path on $fixture, which throws if setup failed before the directory was created.",
+        "Stand-in launcher checks %~2 for the game path; this must match the argument order smoke.ps1 actually passes."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 2681,
       "title": "Ignore commented GDK table rows",
       "url": "https://github.com/xcl-dev/xcl/pull/2681",
@@ -2684,6 +2715,37 @@
       "testing_hint": "Run scripts/test_coverage_gate.py and confirm the new U+0085, U+2028, and U+2029 subtests pass. Also confirm CRLF-terminated JSON output still parses and the last record is selected.",
       "red_flags": [
         "Splitting on LF only assumes xcl never separates records with bare CR; no test covers that case."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2651,
+      "title": "Scripts: allow smoke artifacts in source log directory",
+      "url": "https://github.com/xcl-dev/xcl/pull/2651",
+      "author": "luckyteagirl",
+      "base": "main",
+      "head_sha": "382a161b3eb112d2676825913bd451e9744232a7",
+      "updated_at": "2026-12-02T09:14:10Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:docs-ci",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Decodere"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run smoke.ps1 with -OutDir pointing at the source log directory, using '.' and a case-variant path. Confirm xcl.log and report.json are unchanged and manifest.json and the smoke block are produced.",
+      "red_flags": [
+        "Path equality uses FullName string comparison, which may miss junctions, symlinks, or 8.3 short-name aliases of the same directory",
+        "Fixture input renamed from mock.log to xcl.log, changing the baseline the existing test exercises",
+        "Get-Item on the log path runs without a preceding existence check, so a missing log fails with a less direct error"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -3250,6 +3312,39 @@
         "Diff is truncated: the test module and the trace_translucent loop's validation cannot be fully reviewed from the shown hunks.",
         "trace_translucent builds a multi-block PHI/loop CFG by hand; incoming-edge correctness is easy to get wrong and needs execution-level covera",
         "Opcode numbers and attribute choices (ReadOnly on state queries) are asserted to match DXC 1.9 but are only partly verifiable from the diff."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3656,
+      "title": "Recompiler: direct-DXIL Wave64 native ms_6_6 mesh translator and packed PS ISG1/MS OSG1",
+      "url": "https://github.com/xcl-dev/xcl/pull/3656",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "eafe8ae825202eeaccbb1c8da9757c6a788727c2",
+      "updated_at": "2026-12-02T08:49:13Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "With XCL_NATIVE_MESH=1, verify 64- and 128-thread mesh shaders render identically to the HLSL fallback, with no hangs on Blackwell ms_6_6. Also check that PS ISG1 / MS OSG1 packing links correctly.",
+      "red_flags": [
+        "Changes signature row sort order in sig_part for all shaders, not only the new path; existing DXIL output may change",
+        "Stacked on unmerged #3327; the diff and summary are truncated, so the full change set cannot be reviewed",
+        "Relies on a 28 KiB TGSM budget and barrier-region analysis that need stress testing on real mesh workloads"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -4837,175 +4932,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 2684,
-      "title": "Resolve relative game path in smoke runs",
-      "url": "https://github.com/xcl-dev/xcl/pull/2684",
-      "author": "luckyteagirl",
-      "base": "main",
-      "head_sha": "a9d11d6c6f85367c10c77e3b5275987405b50904",
-      "updated_at": "2026-12-01T08:42:40Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 0,
-      "areas": [
-        "area:docs-ci",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run scripts/test-smoke-relative-game.tests.ps1 and confirm relative -Game values ('.\\Game With Spaces' and '.') produce the same title hash as the absolute path.",
-      "red_flags": [
-        "Absolute-path regex does not cover drive-relative (C:foo) or extended (\\\\?\\) paths, which may be resolved incorrectly.",
-        "Test finally block calls Resolve-Path on $fixture, which throws if setup failed before the directory was created.",
-        "Stand-in launcher checks %~2 for the game path; this must match the argument order smoke.ps1 actually passes."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2676,
-      "title": "Allow test runner thread overrides",
-      "url": "https://github.com/xcl-dev/xcl/pull/2676",
-      "author": "luckyteagirl",
-      "base": "main",
-      "head_sha": "23c12a4200bfef126cda93c97fd190d9c21df74a",
-      "updated_at": "2026-12-01T08:40:48Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 0,
-      "areas": [
-        "area:docs-ci",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run scripts/test-test-threads.tests.ps1 and confirm it prints 'test-threads: ok'. Then run test.ps1 with and without --test-threads to check that RUST_TEST_THREADS is restored afterward.",
-      "red_flags": [
-        "Test fixture depends on PATH override and a cmd stub named cargo.cmd, which may behave differently under pwsh versus powershell.exe",
-        "Summary cites Rust 1.99.0 and 1.100.0 libtest behavior that is not verified by any test in the diff"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2672,
-      "title": "Resolve relative smoke launcher path",
-      "url": "https://github.com/xcl-dev/xcl/pull/2672",
-      "author": "luckyteagirl",
-      "base": "main",
-      "head_sha": "da683503aab15e09aef38dc6183b8709e843b3ca",
-      "updated_at": "2026-12-01T08:38:54Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 0,
-      "areas": [
-        "area:docs-ci",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the new relative-path regression script from the repo root and confirm smoke.ps1 with `-Xcl .\\xcl.cmd` after Push-Location launches the fixture launcher and reports the expected frame and PresentX counts.",
-      "red_flags": [
-        "The regression asserts an exact smoke output string, so it will break if the smoke summary format changes.",
-        "The test is Windows-only (.cmd launcher, powershell.exe/pwsh.exe) and may not run in non-Windows CI."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2667,
-      "title": "Report empty XCL smoke logs clearly",
-      "url": "https://github.com/xcl-dev/xcl/pull/2667",
-      "author": "luckyteagirl",
-      "base": "main",
-      "head_sha": "6bacea44095c7fb9f362178bb5e391f2128c0ea0",
-      "updated_at": "2026-12-01T08:38:06Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 0,
-      "areas": [
-        "area:docs-ci",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run scripts/test-smoke-empty-log.tests.ps1 on Windows and confirm it prints 'smoke-empty-log: ok'. Also confirm an empty or whitespace-only XCL log stops smoke.ps1 with the 'XCL log is empty' message before any parsing.",
-      "red_flags": [
-        "Test relies on a cmd.exe fixture and a Windows temp path, so it cannot run on non-Windows hosts"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2654,
-      "title": "Scripts: mark untracked crate inputs in smoke reports",
-      "url": "https://github.com/xcl-dev/xcl/pull/2654",
-      "author": "luckyteagirl",
-      "base": "main",
-      "head_sha": "cb360dcd7444d23c379116d128bbf9d47300be01",
-      "updated_at": "2026-12-01T08:35:10Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 0,
-      "areas": [
-        "area:docs-ci",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run scripts/test-smoke-dirty.tests.ps1 under both powershell.exe and pwsh. Confirm the smoke commit line stays clean for ignored and out-of-scope files, and gains the uncommitted marker for an untracked crate .rs file.",
-      "red_flags": [
-        "Test runs the full smoke.ps1 block with a stub xcl and 1-second timeout, so it depends on the log-parsing format and may be brittle",
-        "Untracked-files=normal also lists untracked directories in the crates scope; confirm this does not over-report on large trees"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2651,
-      "title": "Scripts: allow smoke artifacts in source log directory",
-      "url": "https://github.com/xcl-dev/xcl/pull/2651",
-      "author": "luckyteagirl",
-      "base": "main",
-      "head_sha": "382a161b3eb112d2676825913bd451e9744232a7",
-      "updated_at": "2026-12-01T08:34:22Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 0,
-      "areas": [
-        "area:docs-ci",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run smoke.ps1 with -OutDir pointing at the source log directory, using '.' and a case-variant path. Confirm xcl.log and report.json are unchanged and manifest.json and the smoke block are produced.",
-      "red_flags": [
-        "Path equality uses FullName string comparison, which may miss junctions, symlinks, or 8.3 short-name aliases of the same directory",
-        "Fixture input renamed from mock.log to xcl.log, changing the baseline the existing test exercises",
-        "Get-Item on the log path runs without a preceding existence check, so a missing log fails with a less direct error"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 2634,
       "title": "xcl run: report log write failures once",
       "url": "https://github.com/xcl-dev/xcl/pull/2634",
@@ -6468,6 +6394,16 @@
       ]
     },
     {
+      "number": 2675,
+      "title": "Clarify required GPU skip modes in README",
+      "url": "https://github.com/xcl-dev/xcl/pull/2675",
+      "head_sha": "f2644f0a7ca3c2341e76a3ef34cfd17143d930e6",
+      "checked_by": [
+        "Decodere",
+        "JJAutoCompare"
+      ]
+    },
+    {
       "number": 2722,
       "title": "Stubs: record R8/R9 argument registers of stub calls in the report",
       "url": "https://github.com/xcl-dev/xcl/pull/2722",
@@ -6545,6 +6481,16 @@
       "checked_by": [
         "Foniass",
         "fromthemoonx"
+      ]
+    },
+    {
+      "number": 3183,
+      "title": "Tests: serialise the stale-blob pipeline test with library builds",
+      "url": "https://github.com/xcl-dev/xcl/pull/3183",
+      "head_sha": "c3d1bd7d554ade974f47981d17d1160d3c3a250d",
+      "checked_by": [
+        "BBareth",
+        "Foniass"
       ]
     },
     {

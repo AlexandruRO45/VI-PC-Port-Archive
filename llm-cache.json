@@ -799,16 +799,6 @@
       "test_tier": 0,
       "testing_hint": "Run scripts/test_coverage_gate.py and confirm the new U+0085, U+2028, and U+2029 subtests pass. Also confirm CRLF-terminated JSON output still parses and the last record is selected."
     },
-    "2654:cb360dcd7444d23c379116d128bbf9d47300be01": {
-      "gpu_targets": [],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Test runs the full smoke.ps1 block with a stub xcl and 1-second timeout, so it depends on the log-parsing format and may be brittle",
-        "Untracked-files=normal also lists untracked directories in the crates scope; confirm this does not over-report on large trees"
-      ],
-      "test_tier": 0,
-      "testing_hint": "Run scripts/test-smoke-dirty.tests.ps1 under both powershell.exe and pwsh. Confirm the smoke commit line stays clean for ignored and out-of-scope files, and gains the uncommitted marker for an untracked crate .rs file."
-    },
     "2655:9d4d960e409e127dc8f2ccda8ebfd69172b73311": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
@@ -879,15 +869,6 @@
       "test_tier": 0,
       "testing_hint": "Run the new unittest to confirm a valid synthetic dictionary generates tables.rs and a mismatched repeated width exits non-zero without changing the prior output. Check that the BC7 entry 1 width-copy check still passes "
     },
-    "2667:6bacea44095c7fb9f362178bb5e391f2128c0ea0": {
-      "gpu_targets": [],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Test relies on a cmd.exe fixture and a Windows temp path, so it cannot run on non-Windows hosts"
-      ],
-      "test_tier": 0,
-      "testing_hint": "Run scripts/test-smoke-empty-log.tests.ps1 on Windows and confirm it prints 'smoke-empty-log: ok'. Also confirm an empty or whitespace-only XCL log stops smoke.ps1 with the 'XCL log is empty' message before any parsing."
-    },
     "2668:e9f200797c1484e03586c1dc01181a18585c2cb5": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
@@ -908,16 +889,6 @@
       "test_tier": 0,
       "testing_hint": "Run the new saved-report test and confirm UTF-8, UTF-8 BOM, and UTF-16 BOM sweep files each pass the gate with no regressions against the same baseline."
     },
-    "2672:da683503aab15e09aef38dc6183b8709e843b3ca": {
-      "gpu_targets": [],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "The regression asserts an exact smoke output string, so it will break if the smoke summary format changes.",
-        "The test is Windows-only (.cmd launcher, powershell.exe/pwsh.exe) and may not run in non-Windows CI."
-      ],
-      "test_tier": 0,
-      "testing_hint": "Run the new relative-path regression script from the repo root and confirm smoke.ps1 with `-Xcl .\\xcl.cmd` after Push-Location launches the fixture launcher and reports the expected frame and PresentX counts."
-    },
     "2674:72e160e05d343783f97836f627b154aa3e03b12f": {
       "gpu_targets": [
         "amd"
@@ -928,16 +899,6 @@
       ],
       "test_tier": 0,
       "testing_hint": "Run scripts/test_rdna2_instruction_flags.py and confirm padded and compact InstructionFlags XML produce identical generated Rust output with flags: 11 for the synthetic branch instruction."
-    },
-    "2676:23c12a4200bfef126cda93c97fd190d9c21df74a": {
-      "gpu_targets": [],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Test fixture depends on PATH override and a cmd stub named cargo.cmd, which may behave differently under pwsh versus powershell.exe",
-        "Summary cites Rust 1.99.0 and 1.100.0 libtest behavior that is not verified by any test in the diff"
-      ],
-      "test_tier": 0,
-      "testing_hint": "Run scripts/test-test-threads.tests.ps1 and confirm it prints 'test-threads: ok'. Then run test.ps1 with and without --test-threads to check that RUST_TEST_THREADS is restored afterward."
     },
     "2677:4255b2f0f17813f5233a33c31f63bea4511a5651": {
       "gpu_targets": [],
