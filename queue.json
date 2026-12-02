@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T11:20:10Z",
+  "generated_at": "2026-12-02T11:21:48Z",
   "counts": {
     "total_open_scanned": 967,
     "gate_passing_candidates": 536,
     "needing_tests": 169,
-    "ready_to_merge": 90,
+    "ready_to_merge": 89,
     "llm_cached": 169,
-    "llm_calls_this_run": 1
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -3696,7 +3696,7 @@
       "author": "KDenKC",
       "base": "main",
       "head_sha": "87c10e692424c5f212cadb99b88df0fb6b3f5e14",
-      "updated_at": "2026-12-02T11:18:10Z",
+      "updated_at": "2026-12-02T11:19:46Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -5355,16 +5355,6 @@
       "checked_by": [
         "BBareth",
         "Decodere"
-      ]
-    },
-    {
-      "number": 431,
-      "title": "TLS: installing an image leaves other threads' blocks to the loader",
-      "url": "https://github.com/xcl-dev/xcl/pull/431",
-      "head_sha": "940f7cb7341c80a4bf493163962d1c0c2a0ee506",
-      "checked_by": [
-        "Decodere",
-        "Foniass"
       ]
     },
     {
