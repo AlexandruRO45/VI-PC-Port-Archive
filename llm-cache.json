@@ -1330,6 +1330,20 @@
       "test_tier": 3,
       "testing_hint": "Verify that warm-replay defers a two-pass recipe only when both mesh and compute passes are accepted and their cache files still match. Confirm v2 indexes revalidate and receipts from failed heap-window attempts are disc"
     },
+    "3119:efb879063f590a6c8725486bda8264d45a09c577": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated mid-statement in log_device_removed (the allocation-listing xlog line is cut off), so the final logging path cannot be ver",
+        "dred_unplaced_page_fault, dred_page_fault_missing and dred_breadcrumbs_missing are added but their call sites are not in the shown hunks, so",
+        "The dred_on doc comment describes the return value loosely; the None/Some(bool) semantics are only clear from the tests."
+      ],
+      "test_tier": 2,
+      "testing_hint": "Trigger a device removal with XCL_DRED unset, =1, and =pagefault, and check the DRED state and page-fault log lines, especially VA 0 with no allocations and the breadcrumbs message. Run the new agility and dred_tests uni"
+    },
     "3120:3432ff93b4b1b2b767c7ef80e0687dd4e8fcb42d": {
       "gpu_targets": [
         "nvidia",
