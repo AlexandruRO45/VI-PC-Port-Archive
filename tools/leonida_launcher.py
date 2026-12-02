@@ -720,28 +720,32 @@ def open_folder(path: str) -> None:
 
 # ---------------------------------------------------------------- the window
 
-# The mockup's palette (leonida-notes/launcher_mockup.html): indigo, a violet accent and a pink one.
-BG = "#15122b"
-PANEL = "#1f1a3d"
-PANEL2 = "#262049"
-NAV = "#100d22"
-LINE = "#352d63"
-ROW_LINE = "#2a2547"
-TEXT = "#ece9ff"
-MUTED = "#a59fcf"
+# The mockup's palette (leonida-notes/launcher_mockup.html) taken toward neutral: a city at night, its surfaces a
+# grey with a little blue in it. Violet and pink are kept for what matters: the PLAY pill (their only gradient), the
+# rail's mark on the page shown and a switch that is on. Three text roles: TEXT, MUTED (secondary, 4.5:1 or more on
+# PANEL) and FAINT (what can be missed).
+BG = "#14121f"
+PANEL = "#1b1829"
+PANEL2 = "#221f33"
+RAISED = "#2c2940"
+NAV = "#100e19"
+LINE = "#2a2738"
+EDGE = "#46425a"
+ROW_LINE = "#242131"
+TEXT = "#ecebf3"
+MUTED = "#a9a6bd"
+FAINT = "#7d7a93"
+DISABLED = "#5c596f"
 VIOLET = "#8b5cf6"
 PINK = "#ec4899"
-ACCENT = PINK
-ACCENT_DARK = "#6d3fd8"
-ACCENT_HOVER = "#f472b6"
 ON_ACCENT = "#ffffff"
-OK = "#34d399"
-WARN = "#fbbf24"
-TIP_BG = "#31273b"
-TIP_LINE = "#6c5434"
-TIP_TEXT = "#fde68a"
-FIELD = "#120f26"
-DANGER = "#f87171"
+OK = "#4cc38a"
+WARN = "#d9a441"
+DANGER = "#e5484d"
+TIP_BG = PANEL2
+TIP_LINE = LINE
+TIP_TEXT = MUTED
+FIELD = "#110f1a"
 
 
 def blend(a: str, b: str, f: float) -> str:
@@ -824,30 +828,23 @@ def run_gui() -> int:
             w, h = self.w, self.h
             r = h // 2
             if not self.active:
-                track = blend(VIOLET, PANEL, 0.55) if on else "#2a2547"
+                track = blend(VIOLET, PANEL, 0.55) if on else "#262333"
                 self.create_oval(0, 0, h - 1, h - 1, fill=track, outline="")
                 self.create_oval(w - h, 0, w - 1, h - 1, fill=track, outline="")
                 self.create_rectangle(r, 0, w - r, h - 1, fill=track, outline="")
                 pad = max(3, h // 7)
                 x = w - h + pad if on else pad
-                self.create_oval(x, pad, x + h - 2 * pad, h - pad, fill="#6b6590", outline="")
+                self.create_oval(x, pad, x + h - 2 * pad, h - pad, fill=DISABLED, outline="")
                 return
-            if on:
-                self.create_oval(0, 0, h - 1, h - 1, fill=VIOLET, outline="")
-                self.create_oval(w - h, 0, w - 1, h - 1, fill=PINK, outline="")
-                steps = max(1, w - h)
-                for i in range(steps):
-                    colour = blend(VIOLET, PINK, i / steps)
-                    self.create_line(r + i, 0, r + i, h, fill=colour)
-            else:
-                self.create_oval(0, 0, h - 1, h - 1, fill="#3a335f", outline="")
-                self.create_oval(w - h, 0, w - 1, h - 1, fill="#3a335f", outline="")
-                self.create_rectangle(r, 0, w - r, h - 1, fill="#3a335f", outline="")
+            track = VIOLET if on else "#34314a"
+            self.create_oval(0, 0, h - 1, h - 1, fill=track, outline="")
+            self.create_oval(w - h, 0, w - 1, h - 1, fill=track, outline="")
+            self.create_rectangle(r, 0, w - r, h - 1, fill=track, outline="")
             if self.focused:
                 self.create_rectangle(0, 0, w - 1, h - 1, outline=TEXT, dash=(1, 2))
             pad = max(3, h // 7)
             x = w - h + pad if on else pad
-            self.create_oval(x, pad, x + h - 2 * pad, h - pad, fill="#ffffff" if on else "#cfcaf0", outline="")
+            self.create_oval(x, pad, x + h - 2 * pad, h - pad, fill="#ffffff" if on else "#c9c7d6", outline="")
 
     class Segmented(tk.Frame):
         """One choice among a few, as a row of buttons bound to a StringVar; `options` are (value, label)."""
@@ -858,8 +855,8 @@ def run_gui() -> int:
             self.active = True
             self.labels: dict = {}
             for index, (value, text) in enumerate(options):
-                label = tk.Label(self, text=text, bg=PANEL, fg=MUTED, font=("Segoe UI", 9), padx=int(10 * k),
-                                 pady=int(3 * k), cursor="hand2")
+                label = tk.Label(self, text=text, bg=PANEL, fg=MUTED, font=("Segoe UI", 9), padx=int(12 * k),
+                                 pady=int(4 * k), cursor="hand2", highlightthickness=1)
                 label.pack(side="left", padx=(1 if index == 0 else 0, 1), pady=1)
                 label.bind("<Button-1>", lambda _e, v=value: self.active and var.set(v))
                 self.labels[value] = label
@@ -879,11 +876,13 @@ def run_gui() -> int:
             current = self.var.get()
             for value, label in self.labels.items():
                 chosen = value == current
+                bg = RAISED if chosen else PANEL
+                edge = EDGE if chosen and self.active else bg
                 if self.active:
-                    label.configure(bg=VIOLET if chosen else PANEL, fg=ON_ACCENT if chosen else MUTED)
+                    fg = TEXT if chosen else MUTED
                 else:
-                    label.configure(bg=blend(VIOLET, PANEL, 0.55) if chosen else PANEL,
-                                    fg=blend(ON_ACCENT, PANEL, 0.4) if chosen else "#6b6590")
+                    fg = FAINT if chosen else DISABLED
+                label.configure(bg=bg, fg=fg, highlightbackground=edge, highlightcolor=edge)
 
     class Tip:
         """The longer text of an option, shown when the pointer rests on it ("Hover any option for what it does")."""
@@ -920,19 +919,20 @@ def run_gui() -> int:
                 self.window.destroy()
                 self.window = None
 
-    class GradientButton(tk.Canvas):
-        """The mockup's primary button: violet to pink, white bold text."""
+    class PrimaryButton(tk.Canvas):
+        """The page's main button (Save, Update Mandy): off-white with dark text, no gradient (that is PLAY's)."""
 
         def __init__(self, parent, text, command, k, bg=BG):
             import tkinter.font as tkfont
-            font = tkfont.Font(family="Segoe UI", size=10, weight="bold")
-            w, h = font.measure(text) + int(34 * k), int(36 * k)
+            font = tkfont.Font(family="Segoe UI", size=10)
+            w, h = font.measure(text) + int(32 * k), int(36 * k)
             super().__init__(parent, width=w, height=h, bg=bg, highlightthickness=0, cursor="hand2")
             self.command = command
-            for i in range(w):
-                self.create_line(i, 0, i, h, fill=blend(VIOLET, PINK, i / max(1, w - 1)))
-            self.create_text(w // 2, h // 2, text=text, fill=ON_ACCENT, font=font)
+            self.face = self.create_rectangle(0, 0, w, h, fill=TEXT, outline="")
+            self.create_text(w // 2, h // 2, text=text, fill=BG, font=font)
             self.bind("<Button-1>", lambda _e: self.command())
+            self.bind("<Enter>", lambda _e: self.itemconfigure(self.face, fill="#ffffff"))
+            self.bind("<Leave>", lambda _e: self.itemconfigure(self.face, fill=TEXT))
 
     class Launcher:
         PAGES = ("Play", "Settings", "Mods", "Saves", "Tools", "About")
@@ -1025,33 +1025,24 @@ def run_gui() -> int:
             s.configure("TFrame", background=BG)
             s.configure("TLabel", background=BG, foreground=TEXT)
             s.configure("Muted.TLabel", foreground=MUTED)
-            s.configure("TButton", background=PANEL2, foreground=TEXT, padding=(px(14), px(6)), borderwidth=1,
-                        bordercolor=LINE, font=("Segoe UI", 10, "bold"))
-            s.map("TButton", background=[("active", LINE), ("disabled", NAV)], foreground=[("disabled", MUTED)])
-            s.configure("Accent.TButton", background=ACCENT, foreground=ON_ACCENT, bordercolor=ACCENT,
-                        font=("Segoe UI", 10, "bold"))
-            s.map("Accent.TButton", background=[("active", ACCENT_HOVER), ("disabled", LINE)])
+            s.configure("TButton", background=PANEL2, foreground=TEXT, padding=(px(12), px(4)), borderwidth=1,
+                        bordercolor=LINE, font=("Segoe UI", 10))
+            s.map("TButton", background=[("active", RAISED), ("disabled", NAV)], bordercolor=[("active", EDGE)],
+                  foreground=[("disabled", FAINT)])
             s.configure("TEntry", insertcolor=TEXT, padding=px(5))
             s.configure("TCombobox", arrowcolor=TEXT, padding=px(4), fieldbackground=PANEL2, background=PANEL2)
             s.map("TCombobox", fieldbackground=[("disabled", PANEL), ("readonly", PANEL2)],
-                  foreground=[("disabled", "#6b6590"), ("readonly", TEXT)], arrowcolor=[("disabled", "#6b6590")],
+                  foreground=[("disabled", DISABLED), ("readonly", TEXT)], arrowcolor=[("disabled", DISABLED)],
                   selectbackground=[("readonly", PANEL2)], selectforeground=[("readonly", TEXT)],
                   background=[("readonly", PANEL2)])
             self.root.option_add("*TCombobox*Listbox.background", PANEL2)
             self.root.option_add("*TCombobox*Listbox.foreground", TEXT)
-            self.root.option_add("*TCombobox*Listbox.selectBackground", VIOLET)
-            self.root.option_add("*TCombobox*Listbox.selectForeground", ON_ACCENT)
+            self.root.option_add("*TCombobox*Listbox.selectBackground", RAISED)
+            self.root.option_add("*TCombobox*Listbox.selectForeground", TEXT)
             s.configure("Treeview", background=PANEL, fieldbackground=PANEL, foreground=TEXT, rowheight=px(28),
                         borderwidth=0)
             s.configure("Treeview.Heading", background=NAV, foreground=MUTED, relief="flat")
-            s.map("Treeview", background=[("selected", ACCENT_DARK)])
-            s.configure("Play.TButton", background=ACCENT, foreground=ON_ACCENT, bordercolor=ACCENT,
-                        font=("Segoe UI", 18, "bold"), padding=(px(52), px(14)))
-            s.map("Play.TButton", background=[("active", ACCENT_HOVER), ("disabled", LINE)],
-                  foreground=[("disabled", MUTED)])
-            s.configure("Stop.TButton", background=DANGER, foreground="white", font=("Segoe UI", 12, "bold"),
-                        padding=(px(24), px(10)))
-            s.map("Stop.TButton", background=[("active", "#fb9a9a")])
+            s.map("Treeview", background=[("selected", RAISED)])
             s.configure("Vertical.TScrollbar", background=PANEL, troughcolor=NAV, arrowcolor=MUTED, bordercolor=NAV,
                         lightcolor=PANEL, darkcolor=PANEL)
             s.map("Vertical.TScrollbar", background=[("active", LINE)])
@@ -1062,16 +1053,10 @@ def run_gui() -> int:
             nav.grid(row=0, column=0, sticky="ns")
             nav.grid_propagate(False)
             nav.pack_propagate(False)
-            brand = tk.Canvas(nav, bg=NAV, highlightthickness=0, height=px(30))
-            brand.pack(fill="x", padx=px(20), pady=(px(20), 0))
-            x = 0
-            import tkinter.font as tkfont
-            font = tkfont.Font(family="Segoe UI", size=15, weight="bold")
-            for i, letter in enumerate("MANDY"):
-                brand.create_text(x, px(15), text=letter, anchor="w", font=font, fill=blend(VIOLET, PINK, i / 4))
-                x += font.measure(letter)
+            tk.Label(nav, text="Mandy", bg=NAV, fg=TEXT, font=("Segoe UI Semibold", 15), anchor="w",
+                     padx=0, pady=0).pack(fill="x", padx=px(16), pady=(px(16), 0))
             tk.Label(nav, text=t("Launcher"), bg=NAV, fg=MUTED, font=("Segoe UI", 9),
-                     anchor="w").pack(fill="x", padx=px(20), pady=(0, px(16)))
+                     anchor="w").pack(fill="x", padx=px(16), pady=(0, px(16)))
             names = {"Play": t("Play"), "Settings": t("Settings"), "Mods": t("Mods"), "Saves": t("Saves"),
                      "Tools": t("Tools"), "About": t("About")}
             for name in self.PAGES:
@@ -1080,7 +1065,7 @@ def run_gui() -> int:
                 mark = tk.Frame(row, bg=NAV, width=px(3))
                 mark.pack(side="left", fill="y")
                 label = tk.Label(row, text=names[name], bg=NAV, fg=MUTED, font=("Segoe UI", 10), anchor="w",
-                                 padx=px(17), pady=px(8), cursor="hand2")
+                                 padx=px(13), pady=px(8), cursor="hand2")
                 label.pack(side="left", fill="x", expand=True)
                 for widget in (row, label):
                     widget.bind("<Button-1>", lambda _e, n=name: self.show(n))
@@ -1089,22 +1074,22 @@ def run_gui() -> int:
                 self.nav_buttons[name] = (row, mark, label)
             # At the bottom of the rail, as in the mockup: up to date or not, the commit, the card and its driver.
             foot = tk.Frame(nav, bg=NAV)
-            foot.pack(side="bottom", fill="x", padx=px(20), pady=(0, px(16)))
+            foot.pack(side="bottom", fill="x", padx=px(16), pady=(0, px(16)))
             state = tk.Frame(foot, bg=NAV)
             state.pack(fill="x")
-            self.rail_dot = tk.Label(state, text="\u25cf", bg=NAV, fg=MUTED, font=("Segoe UI", 8))
-            self.rail_dot.pack(side="left")
+            self.rail_dot = self.status_dot(state, NAV)
+            self.rail_dot.pack(side="left", anchor="n")
             self.rail_state = tk.StringVar(value="")
-            tk.Label(state, textvariable=self.rail_state, bg=NAV, fg=MUTED, font=("Segoe UI", 8), anchor="w",
-                     justify="left", wraplength=px(130)).pack(side="left", padx=(px(4), 0))
+            tk.Label(state, textvariable=self.rail_state, bg=NAV, fg=TEXT, font=("Segoe UI", 8), anchor="w",
+                     justify="left", wraplength=px(128)).pack(side="left", padx=(px(4), 0))
             self.rail_checked = tk.StringVar(value="")
             tk.Label(foot, textvariable=self.rail_checked, bg=NAV, fg=MUTED, font=("Segoe UI", 8),
-                     anchor="w").pack(fill="x")
+                     anchor="w").pack(fill="x", pady=(0, px(4)))
             self.rail_info = tk.StringVar(value=self.rail_seen)
-            tk.Label(foot, textvariable=self.rail_info, bg=NAV, fg=MUTED, font=("Segoe UI", 8), anchor="w",
-                     justify="left", wraplength=px(145)).pack(fill="x")
-            tk.Label(foot, text=t("Unofficial. Runs your own copy."), bg=NAV, fg=MUTED, font=("Segoe UI", 8),
-                     anchor="w", wraplength=px(145), justify="left").pack(fill="x", pady=(px(8), 0))
+            tk.Label(foot, textvariable=self.rail_info, bg=NAV, fg=FAINT, font=("Segoe UI", 8), anchor="w",
+                     justify="left", wraplength=px(148)).pack(fill="x")
+            tk.Label(foot, text=t("Unofficial \u00b7 Runs your own copy"), bg=NAV, fg=FAINT, font=("Segoe UI", 8),
+                     anchor="w", wraplength=px(148), justify="left").pack(fill="x", pady=(px(8), 0))
 
         def read_rail(self):
             """The commit and the card for the rail, read off the window's thread (the card takes a second)."""
@@ -1142,8 +1127,8 @@ def run_gui() -> int:
                 self.refresh_saves()
 
         def title(self, parent, text, row=0, note=None):
-            ttk.Label(parent, text=text, font=("Segoe UI", 20, "bold")).grid(row=row, column=0, columnspan=3,
-                                                                              sticky="w")
+            ttk.Label(parent, text=text, font=("Segoe UI Semibold", 20)).grid(row=row, column=0, columnspan=3,
+                                                                               sticky="w")
             if note:
                 ttk.Label(parent, text=note, style="Muted.TLabel", wraplength=self.px(760), justify="left").grid(
                     row=row + 1, column=0, columnspan=3, sticky="w", pady=(self.px(2), 0))
@@ -1157,9 +1142,9 @@ def run_gui() -> int:
             page.columnconfigure(0, weight=1, uniform="play")
             page.columnconfigure(1, weight=1, uniform="play")
             page.rowconfigure(2, weight=1)
-            tk.Frame(page, bg=BG, height=px(22)).grid(row=0, column=0, columnspan=2)
+            tk.Frame(page, bg=BG, height=px(24)).grid(row=0, column=0, columnspan=2)
 
-            play = self.card(page, 1, 0, t("Play"), "\u25b6", t("Runs your own copy of GTA VI. Unofficial."))
+            play = self.card(page, 1, 0, t("Play"), t("Runs your own copy of GTA VI \u00b7 Unofficial"))
             self.play_canvas = tk.Canvas(play, bg=PANEL, highlightthickness=0, width=px(260), height=px(64))
             self.play_canvas.grid(row=play.next_row, column=0, columnspan=2, sticky="w", padx=px(16),
                                   pady=(px(8), px(10)))
@@ -1173,39 +1158,39 @@ def run_gui() -> int:
             self.play_canvas.bind("<Enter>", lambda _e: self.hover_button(True))
             self.play_canvas.bind("<Leave>", lambda _e: self.hover_button(False))
             self.status_var = tk.StringVar(value=t(self.state))
-            tk.Label(play, textvariable=self.status_var, bg=PANEL, fg=TEXT, font=("Segoe UI", 10, "bold"),
+            tk.Label(play, textvariable=self.status_var, bg=PANEL, fg=TEXT, font=("Segoe UI", 10),
                      anchor="w", justify="left", wraplength=px(420)).grid(row=play.next_row, column=0, columnspan=2,
                                                                           sticky="ew", padx=px(16))
             play.next_row += 1
             self.hint_var = tk.StringVar()
             tk.Label(play, textvariable=self.hint_var, bg=PANEL, fg=MUTED, font=("Segoe UI", 8), anchor="w",
                      justify="left", wraplength=px(420)).grid(row=play.next_row, column=0, columnspan=2, sticky="ew",
-                                                              padx=px(16), pady=(px(2), 0))
+                                                              padx=px(16), pady=(px(4), 0))
             play.next_row += 1
             # What PLAY passes, so a player sees the options before starting (Settings changes them).
             self.options_var = tk.StringVar()
             options = tk.Label(play, textvariable=self.options_var, bg=PANEL, fg=MUTED, font=("Consolas", 8),
                                anchor="w", justify="left", wraplength=px(420))
-            options.grid(row=play.next_row, column=0, columnspan=2, sticky="ew", padx=px(16), pady=(px(8), px(14)))
+            options.grid(row=play.next_row, column=0, columnspan=2, sticky="ew", padx=px(16), pady=(px(8), px(16)))
             options.bind("<Configure>", lambda e: e.widget.configure(wraplength=max(px(160), e.width - 4)))
             play.next_row += 1
             self.draw_button()
 
-            news = self.card(page, 1, 1, t("Updates"), "\u21bb")
+            news = self.card(page, 1, 1, t("Updates"))
             self.update_body = tk.Frame(news, bg=PANEL)
             self.update_body.grid(row=news.next_row, column=0, columnspan=2, sticky="nsew", padx=px(16),
-                                  pady=(px(6), px(14)))
+                                  pady=(px(8), px(16)))
             self.update_body.columnconfigure(0, weight=1)
             news.next_row += 1
 
-            out = self.card(page, 2, 0, t("Output"), "\u2261", wide=True)
-            out.grid_configure(pady=(0, px(22)))
+            out = self.card(page, 2, 0, t("Output"), wide=True)
+            out.grid_configure(pady=(0, px(24)))
             buttons = tk.Frame(out, bg=PANEL)
-            buttons.grid(row=0, column=1, sticky="e", padx=px(16), pady=(px(10), 0))
+            buttons.grid(row=0, column=1, sticky="e", padx=px(16), pady=(px(12), 0))
             ttk.Button(buttons, text=t("Run in diagnostic mode"), command=self.play_diagnostic).pack(side="left")
             ttk.Button(buttons, text=t("Copy my info"), command=self.copy_info).pack(side="left", padx=(px(8), 0))
             box = tk.Frame(out, bg=PANEL)
-            box.grid(row=out.next_row, column=0, columnspan=2, sticky="nsew", padx=px(16), pady=(px(8), px(14)))
+            box.grid(row=out.next_row, column=0, columnspan=2, sticky="nsew", padx=px(16), pady=(px(8), px(16)))
             out.rowconfigure(out.next_row, weight=1)
             box.columnconfigure(0, weight=1)
             box.rowconfigure(0, weight=1)
@@ -1228,22 +1213,22 @@ def run_gui() -> int:
             status = self.update_seen or {}
             kind = status.get("kind")
             if kind == "behind":
-                colour, head = WARN, t("{n} update(s) available", n=status["behind"])
+                head = t("{n} update(s) available", n=status["behind"])
             elif kind == "current":
-                colour, head = OK, t("Up to date")
+                head = t("Up to date")
             elif kind == "noupstream":
-                colour, head = MUTED, t("No branch to follow")
+                head = t("No branch to follow")
             elif kind:
-                colour, head = DANGER, update_note(status) or t("Could not check for updates")
+                head = update_note(status) or t("Could not check for updates")
             else:
-                colour, head = MUTED, t("Not checked yet")
+                head = t("Not checked yet")
             top = tk.Frame(body, bg=PANEL)
             top.grid(row=0, column=0, sticky="ew")
-            tk.Label(top, text="\u25cf", bg=PANEL, fg=colour, font=("Segoe UI", 9)).pack(side="left", anchor="n")
-            tk.Label(top, text=head, bg=PANEL, fg=TEXT, font=("Segoe UI", 10, "bold"), anchor="w", justify="left",
-                     wraplength=px(300)).pack(side="left", padx=(px(6), 0), fill="x")
+            self.status_dot(top, PANEL).pack(side="left", anchor="n")
+            tk.Label(top, text=head, bg=PANEL, fg=TEXT, font=("Segoe UI", 10), anchor="w", justify="left",
+                     wraplength=px(300)).pack(side="left", padx=(px(4), 0), fill="x")
             line = tk.Frame(body, bg=PANEL)
-            line.grid(row=1, column=0, sticky="ew", pady=(px(4), px(6)))
+            line.grid(row=1, column=0, sticky="ew", pady=(px(4), px(8)))
             self.last_check_var = tk.StringVar(value=self.last_check_text())
             tk.Label(line, textvariable=self.last_check_var, bg=PANEL, fg=MUTED, font=("Segoe UI", 8),
                      anchor="w").pack(side="left")
@@ -1255,58 +1240,78 @@ def run_gui() -> int:
             row = 2
             if changes:
                 tk.Label(body, text=t("What is new:"), bg=PANEL, fg=MUTED, font=("Segoe UI", 8), anchor="w").grid(
-                    row=row, column=0, sticky="ew", pady=(px(4), px(2)))
+                    row=row, column=0, sticky="ew", pady=(px(4), px(4)))
                 row += 1
+                # A log: the pull request's number in mono in a column of its own (blank for a direct commit),
+                # the title in the interface font, cut to the card's width.
                 lines = []
                 for change in changes[:6]:
-                    label = tk.Label(body, text="", bg=PANEL, fg=TEXT, font=("Segoe UI", 9), anchor="w")
-                    label.grid(row=row, column=0, sticky="ew")
-                    lines.append((label, "\u2022 " + change_line(change, limit=200)))
+                    entry = tk.Frame(body, bg=PANEL)
+                    entry.grid(row=row, column=0, sticky="ew")
+                    number = f"#{change['pr']}" if change.get("pr") else ""
+                    tk.Label(entry, text=number, bg=PANEL, fg=MUTED, font=("Consolas", 9), width=6, anchor="w",
+                             padx=0).pack(side="left")
+                    label = tk.Label(entry, text="", bg=PANEL, fg=TEXT, font=("Segoe UI", 9), anchor="w", padx=0)
+                    label.pack(side="left", fill="x", expand=True, padx=(px(4), 0))
+                    title = change_line(dict(change, pr=None), limit=200)
+                    lines.append((label, title))
                     row += 1
-                self.fit_lines(body, lines)
+                self.fit_lines(body, lines, indent=lines[0][0].master.winfo_children()[0])
                 more = status["behind"] - min(6, len(changes))
                 if more > 0:
-                    tk.Label(body, text=t("+ {n} more", n=more), bg=PANEL, fg=MUTED, font=("Segoe UI", 8),
-                             anchor="w").grid(row=row, column=0, sticky="ew")
+                    tk.Label(body, text=t("+ {n} more", n=more), bg=PANEL, fg=FAINT, font=("Segoe UI", 8),
+                             anchor="w").grid(row=row, column=0, sticky="ew", pady=(px(4), 0))
                     row += 1
             if kind == "behind":
                 holder = tk.Frame(body, bg=PANEL)
-                holder.grid(row=row, column=0, sticky="w", pady=(px(10), 0))
-                GradientButton(holder, t("Update Mandy"), self.update, self.k, bg=PANEL).pack(side="left")
+                holder.grid(row=row, column=0, sticky="w", pady=(px(12), 0))
+                PrimaryButton(holder, t("Update Mandy"), self.update, self.k, bg=PANEL).pack(side="left")
             self.render_rail()
+
+        def dot_colour(self):
+            """The status dot's colour, the same in the Updates card and the rail: green up to date, amber with
+            updates, red when the check failed, grey otherwise and while a check runs."""
+            kind = (self.update_seen or {}).get("kind")
+            if self.checking:
+                return FAINT
+            return {"current": OK, "behind": WARN, "error": DANGER}.get(kind, FAINT)
+
+        def status_dot(self, parent, bg):
+            return tk.Label(parent, text="\u25cf", bg=bg, fg=self.dot_colour(), font=("Segoe UI", 9), padx=0, pady=0)
 
         def render_rail(self):
             """The update state at the bottom of the rail, in step with the Updates card, and when it was checked."""
             status = self.update_seen or {}
             kind = status.get("kind")
             if self.checking:
-                colour, text = MUTED, t("Checking ...")
+                text = t("Checking ...")
             elif kind == "behind":
-                colour, text = WARN, t("{n} update(s) available", n=status["behind"])
+                text = t("{n} update(s) available", n=status["behind"])
             elif kind == "current":
-                colour, text = OK, t("Up to date")
+                text = t("Up to date")
             elif kind == "zip":
-                colour, text = MUTED, t("Zip copy: no updates")
+                text = t("Zip copy: no updates")
             elif kind == "nogit":
-                colour, text = MUTED, t("Git not installed")
+                text = t("Git not installed")
             elif kind == "noupstream":
-                colour, text = MUTED, t("No branch to follow")
+                text = t("No branch to follow")
             elif kind == "error":
-                colour, text = DANGER, t("Update check failed")
+                text = t("Update check failed")
             else:
-                colour, text = MUTED, t("Not checked yet")
+                text = t("Not checked yet")
             self.rail_state.set(text)
-            self.rail_dot.configure(fg=colour)
+            self.rail_dot.configure(fg=self.dot_colour())
             self.rail_checked.set(t("Checked {time}", time=time.strftime("%H:%M", time.localtime(self.last_check)))
                                   if self.last_check is not None and not self.checking else "")
 
-        def fit_lines(self, body, lines):
-            """Each line cut with an ellipsis to the width the card gives it, again when the window is resized."""
+        def fit_lines(self, body, lines, indent=None):
+            """Each line cut with an ellipsis to the width the card gives it (less the `indent` widget before each
+            line), again when the window is resized."""
             import tkinter.font as tkfont
             font = tkfont.Font(family="Segoe UI", size=9)
 
             def fit(_event=None):
-                room = body.winfo_width() - self.px(4)
+                room = body.winfo_width() - self.px(8) - (indent.winfo_reqwidth() if indent is not None else 0)
                 if room <= 1:
                     return
                 for label, text in lines:
@@ -1633,26 +1638,24 @@ def run_gui() -> int:
                 self.root.bind_class("TCombobox", name, lambda _e: None)
             return inner
 
-        def card(self, parent, row, column, title, icon, note=None, wide=False):
-            """A section of the Settings page, as in the mockup: a panel with an icon, a title and a short line,
-            its options in rows (the name on the left, the control on the right)."""
+        def card(self, parent, row, column, title, note=None, wide=False):
+            """A section of a page, as in the mockup: a panel with a title and a short line, its options in rows
+            (the name on the left, the control on the right)."""
             px = self.px
             frame = tk.Frame(parent, bg=PANEL, highlightthickness=1, highlightbackground=LINE)
-            left = px(26) if column == 0 else px(7)
-            right = px(26) if wide or column == 1 else px(7)
+            left = px(24) if column == 0 else px(8)
+            right = px(24) if wide or column == 1 else px(8)
             frame.grid(row=row, column=column, columnspan=2 if wide else 1, sticky="nsew", padx=(left, right),
-                       pady=(0, px(14)))
+                       pady=(0, px(16)))
             frame.columnconfigure(0, weight=1)
             head = tk.Frame(frame, bg=PANEL)
-            head.grid(row=0, column=0, columnspan=2, sticky="ew", padx=px(16), pady=(px(14), 0))
-            tk.Label(head, text=icon, bg=PANEL2, fg=PINK, font=("Segoe UI Symbol", 9), width=2).pack(
-                side="left", ipady=px(1))
-            tk.Label(head, text=title, bg=PANEL, fg=TEXT, font=("Segoe UI", 10, "bold"), anchor="w").pack(
-                side="left", padx=(px(8), 0))
+            head.grid(row=0, column=0, columnspan=2, sticky="ew", padx=px(16), pady=(px(16), 0))
+            tk.Label(head, text=title, bg=PANEL, fg=TEXT, font=("Segoe UI Semibold", 10), anchor="w",
+                     padx=0).pack(side="left")
             if note:
                 small = tk.Label(frame, text=note, bg=PANEL, fg=MUTED, anchor="w", justify="left",
-                                 font=("Segoe UI", 9), wraplength=px(300))
-                small.grid(row=1, column=0, columnspan=2, sticky="ew", padx=px(16), pady=(px(4), px(6)))
+                                 font=("Segoe UI", 9), wraplength=px(300), padx=0)
+                small.grid(row=1, column=0, columnspan=2, sticky="ew", padx=px(16), pady=(px(4), px(8)))
                 small.bind("<Configure>", lambda e: e.widget.configure(wraplength=max(px(160), e.width - 4)))
             frame.next_row = 2
             frame.rows = 0
@@ -1674,18 +1677,18 @@ def run_gui() -> int:
             row = card.next_row
             card.next_row += 1
             text = tk.Frame(card, bg=PANEL)
-            text.grid(row=row, column=0, sticky="ew", padx=(px(16), px(10)), pady=px(5))
-            name = tk.Label(text, text=label, bg=PANEL, fg=TEXT, font=("Segoe UI", 10), anchor="w")
+            text.grid(row=row, column=0, sticky="ew", padx=(px(16), px(12)), pady=px(6))
+            name = tk.Label(text, text=label, bg=PANEL, fg=TEXT, font=("Segoe UI", 10), anchor="w", padx=0)
             name.pack(fill="x")
             widgets = [text, name]
             if small:
                 note = tk.Label(text, text=small, bg=PANEL, fg=MUTED, anchor="w", justify="left",
-                                font=("Segoe UI", 8), wraplength=px(200))
+                                font=("Segoe UI", 8), wraplength=px(200), padx=0)
                 note.pack(fill="x")
                 note.bind("<Configure>", lambda e: e.widget.configure(wraplength=max(px(120), e.width - 4)))
                 widgets.append(note)
             control = make(card)
-            control.grid(row=row, column=1, sticky="e", padx=(0, px(16)), pady=px(5))
+            control.grid(row=row, column=1, sticky="e", padx=(0, px(16)), pady=px(6))
             if tip:
                 Tip(widgets + [control], tip, self.k)
             return control
@@ -1736,14 +1739,14 @@ def run_gui() -> int:
             inner.columnconfigure(0, weight=1, uniform="cards")
             inner.columnconfigure(1, weight=1, uniform="cards")
             head = tk.Frame(inner, bg=BG)
-            head.grid(row=0, column=0, columnspan=2, sticky="ew", padx=px(26), pady=(px(22), px(14)))
-            tk.Label(head, text=t("Settings"), bg=BG, fg=TEXT, font=("Segoe UI", 16, "bold"), anchor="w").pack(
-                fill="x")
-            tk.Label(head, text=t("Changes apply at the next PLAY. Hover any option for what it does."), bg=BG,
-                     fg=MUTED, font=("Segoe UI", 9), anchor="w").pack(fill="x")
+            head.grid(row=0, column=0, columnspan=2, sticky="ew", padx=px(24), pady=(px(24), px(16)))
+            tk.Label(head, text=t("Settings"), bg=BG, fg=TEXT, font=("Segoe UI Semibold", 16), anchor="w",
+                     padx=0).pack(fill="x")
+            tk.Label(head, text=t("Changes apply at the next PLAY; hover any option for what it does"), bg=BG,
+                     fg=MUTED, font=("Segoe UI", 9), anchor="w", padx=0).pack(fill="x")
             s = self.settings
 
-            picture = self.card(inner, 1, 0, t("Picture"), "\u25a3", t("How the game is drawn and scaled."))
+            picture = self.card(inner, 1, 0, t("Picture"), t("How the game is drawn and scaled"))
             # Windows: Series X is the script's default and -SeriesS the choice; Linux: play-linux.sh is Series S
             # unless --series-x.
             profile = ("s" if s["series_s"] else "x") if WINDOWS else ("x" if s["series_x"] else "s")
@@ -1766,7 +1769,7 @@ def run_gui() -> int:
             self.toggle(picture, "quality", t("Quality"), t("Slower"), t("The game's higher settings; slower."))
             self.card_end(picture)
 
-            frames = self.card(inner, 1, 1, t("Frame generation"), "\u21c4", t("More frames shown per frame rendered."))
+            frames = self.card(inner, 1, 1, t("Frame generation"), t("More frames shown per frame rendered"))
             mode = "off" if s["no_frame_gen"] else ("fsr" if s["fsr_frame_gen"] else "dlss")
             self.segmented(frames, "fg_mode", mode, t("Mode"), [("dlss", "DLSS"), ("fsr", "FSR"), ("off", t("Off"))],
                            tip=t("DLSS: NVIDIA's frame generation, on by itself on RTX 40 and 50 with NVIDIA's files. "
@@ -1780,30 +1783,29 @@ def run_gui() -> int:
                         t("NVIDIA's driver doubles the frames shown (RTX 40 and 50). A trial."))
             # Shown with hardware ray tracing: the scripts leave frame generation off with it (LEONIDA_FG_WITH_RT=1 in
             # the advanced options starts it anyway).
-            self.fg_note = tk.Label(frames, text=t("Off with ray tracing for now."), bg=PANEL, fg=WARN, anchor="w",
-                                    justify="left", font=("Segoe UI", 8))
+            self.fg_note = tk.Label(frames, text=t("Off with ray tracing for now"), bg=PANEL, fg=WARN, anchor="w",
+                                    justify="left", font=("Segoe UI", 8), padx=0)
             self.fg_note.grid(row=frames.next_row, column=0, columnspan=2, sticky="w", padx=px(16))
             frames.next_row += 1
             self.card_end(frames)
 
-            rays = self.card(inner, 2, 0, t("Ray tracing"), "\u2726", t("Off by default."))
+            rays = self.card(inner, 2, 0, t("Ray tracing"), t("Off by default"))
             self.segmented(rays, "rt", "hw" if s["hardware_rt"] else "off", t("Ray tracing"),
                            [("off", t("Off")), ("hw", t("Hardware"))],
                            tip=t("On the card's ray-tracing cores (-HardwareRT). Needs a card that has them."))
             self.card_end(rays)
 
-            shaders = self.card(inner, 2, 1, t("Shaders"), "\u2699",
-                                t("Compile before the game instead of while playing."))
+            shaders = self.card(inner, 2, 1, t("Shaders"), t("Compile before the game instead of while playing"))
             self.toggle(shaders, "precompile", t("Prepare shaders before starting"),
                         tip=t("Compiles what the game needs first, so it stutters less. Off: -NoPrecompile."))
             self.toggle(shaders, "precompile_all", t("Precompile every pipeline"), t("40-60 min the first time"),
                         t("Every pipeline, once: very long the first time. Needs Prepare shaders, which it turns on."))
             tip = tk.Frame(shaders, bg=TIP_BG, highlightthickness=1, highlightbackground=TIP_LINE)
-            tip.grid(row=shaders.next_row, column=0, columnspan=2, sticky="ew", padx=px(16), pady=(px(8), px(14)))
+            tip.grid(row=shaders.next_row, column=0, columnspan=2, sticky="ew", padx=px(16), pady=(px(8), px(16)))
             shaders.next_row += 1
             tip_text = tk.Text(tip, bg=TIP_BG, fg=TIP_TEXT, relief="flat", wrap="word", height=3,
-                               font=("Segoe UI", 8), highlightthickness=0, padx=px(9), pady=px(7), cursor="arrow")
-            tip_text.tag_configure("b", foreground=WARN, font=("Segoe UI", 8, "bold"))
+                               font=("Segoe UI", 8), highlightthickness=0, padx=px(8), pady=px(8), cursor="arrow")
+            tip_text.tag_configure("b", foreground=WARN, font=("Segoe UI Semibold", 8))
             tip_text.insert("end", "NVIDIA: ", "b")
             tip_text.insert("end", t("set Shader Cache Size to Unlimited (Control Panel \u203a Manage 3D settings "
                                      "\u203a Global), or part of it is compiled again in game."))
@@ -1823,8 +1825,8 @@ def run_gui() -> int:
             for key in ("rt", "dlss", "dlss_mode", "fg_mode", "precompile_all", "precompile"):
                 self.vars[key].trace_add("write", lambda *_: self.apply_rules())
 
-            diag = self.card(inner, 3, 0, t("General, diagnostics & advanced"), "\u2301",
-                             t("For bug reports. Nothing here changes how the game looks."), wide=True)
+            diag = self.card(inner, 3, 0, t("General, diagnostics & advanced"),
+                             t("For bug reports; nothing here changes how the game looks"), wide=True)
             detected = LANGUAGE_NAMES[pick_language("", system_language())]
             self.select(diag, "language", s["language"], t("Language"),
                         [("", t("Auto ({language})", language=detected))] + list(LANGUAGE_NAMES.items()),
@@ -1832,36 +1834,37 @@ def run_gui() -> int:
             self.toggle(diag, "log", t("Log to a file"), tip=t("Writes the game's output to the logs folder (-Log)."))
             self.toggle(diag, "dred", t("Crash tracing (DRED)"), t("Names what the GPU was doing when it stopped"),
                         t("When the graphics card stops the game, the log says what it was doing."))
-            self.toggle(diag, "capture", t("Capture"), t("F9 saves a frame (-Capture)."))
+            self.toggle(diag, "capture", t("Capture"), t("F9 saves a frame (-Capture)"))
             line = tk.Frame(diag, bg=PANEL)
-            line.grid(row=diag.next_row, column=0, columnspan=2, sticky="ew", padx=px(16), pady=(px(8), 0))
+            line.grid(row=diag.next_row, column=0, columnspan=2, sticky="ew", padx=px(16), pady=(px(12), 0))
             diag.next_row += 1
-            tk.Label(line, text=t("Advanced options"), bg=PANEL, fg=TEXT, font=("Segoe UI", 10)).pack(side="left")
+            tk.Label(line, text=t("Advanced options"), bg=PANEL, fg=TEXT, font=("Segoe UI", 10),
+                     padx=0).pack(side="left")
             tk.Label(line, text=t("(what -More passes, no PowerShell needed)"), bg=PANEL, fg=MUTED,
-                     font=("Segoe UI", 8)).pack(side="left", padx=(px(6), 0))
+                     font=("Segoe UI", 8)).pack(side="left", padx=(px(4), 0))
             self.vars["advanced"] = tk.StringVar(value=s["advanced"])
             field = tk.Entry(diag, textvariable=self.vars["advanced"], bg=FIELD, fg=MUTED, insertbackground=TEXT,
                              relief="flat", font=("Consolas", 9), highlightthickness=1, highlightbackground=LINE,
-                             highlightcolor=VIOLET)
-            field.grid(row=diag.next_row, column=0, columnspan=2, sticky="ew", padx=px(16), pady=(px(6), px(4)),
+                             highlightcolor=EDGE)
+            field.grid(row=diag.next_row, column=0, columnspan=2, sticky="ew", padx=px(16), pady=(px(8), px(4)),
                        ipady=px(6))
             diag.next_row += 1
             Tip([field, line], t("LEONIDA_* variables for the runtime, as NAME=value separated by ;. Only when "
                                  "someone asks you to."), self.k)
             self.advanced_check = tk.StringVar()
             tk.Label(diag, textvariable=self.advanced_check, bg=PANEL, fg=DANGER, anchor="w", justify="left",
-                     wraplength=px(700)).grid(row=diag.next_row, column=0, columnspan=2, sticky="w", padx=px(16),
-                                              pady=(0, px(10)))
+                     wraplength=px(700), padx=0).grid(row=diag.next_row, column=0, columnspan=2, sticky="w",
+                                                      padx=px(16), pady=(0, px(12)))
             diag.next_row += 1
             self.vars["advanced"].trace_add("write", lambda *_: self.check_advanced())
 
             # Not in the mockup, but the launcher needs them: where the game, its data and the mods are.
-            game = self.card(inner, 4, 0, t("Game folders"), "\u25b6", wide=True)
+            game = self.card(inner, 4, 0, t("Game folders"), wide=True)
             self.folder(game, "game_dir", t("Game folder"),
                         t("The folder of your own copy, the one with {exe}.", exe=EXPECTED_EXE))
             self.game_check = tk.StringVar()
             self.game_check_label = tk.Label(game, textvariable=self.game_check, bg=PANEL, fg=OK, anchor="w",
-                                             font=("Segoe UI", 8))
+                                             font=("Segoe UI", 8), padx=0)
             self.game_check_label.grid(row=game.next_row, column=0, columnspan=2, sticky="w", padx=px(16))
             game.next_row += 1
             self.vars["game_dir"].trace_add("write", lambda *_: self.check_game())
@@ -1874,20 +1877,21 @@ def run_gui() -> int:
                 ttk.Label(inner, text=t("On Linux the launcher starts scripts/play-linux.sh, which takes the game "
                                         "folder and the Series X profile; the other options are for Windows."),
                           style="Muted.TLabel", wraplength=px(720)).grid(row=5, column=0, columnspan=2, sticky="w",
-                                                                         padx=px(26))
+                                                                         padx=px(24))
             actions = tk.Frame(inner, bg=BG)
-            actions.grid(row=6, column=0, columnspan=2, sticky="ew", padx=px(26), pady=(px(2), 0))
-            GradientButton(actions, t("Save"), self.save, self.k).pack(side="left")
-            ttk.Button(actions, text=t("Copy my info"), command=self.copy_info).pack(side="left", padx=(px(10), 0))
+            actions.grid(row=6, column=0, columnspan=2, sticky="ew", padx=px(24), pady=(px(4), 0))
+            PrimaryButton(actions, t("Save"), self.save, self.k).pack(side="left")
+            ttk.Button(actions, text=t("Copy my info"), command=self.copy_info).pack(side="left", padx=(px(8), 0))
             ttk.Button(actions, text=t("Run in diagnostic mode"), command=self.play_diagnostic).pack(
-                side="left", padx=(px(10), 0))
+                side="left", padx=(px(8), 0))
             self.saved_var = tk.StringVar()
             tk.Label(actions, textvariable=self.saved_var, bg=BG, fg=MUTED, font=("Segoe UI", 8)).pack(side="right")
             legend = tk.Label(inner, text=t("Copy my info copies the Mandy commit, GPU, driver and options for a bug "
                                             "report. Run in diagnostic mode starts with the log and crash tracing "
                                             "on, then opens the logs folder."),
-                              bg=BG, fg=MUTED, font=("Segoe UI", 8), anchor="w", justify="left", wraplength=px(700))
-            legend.grid(row=7, column=0, columnspan=2, sticky="ew", padx=px(26), pady=(px(10), px(24)))
+                              bg=BG, fg=MUTED, font=("Segoe UI", 8), anchor="w", justify="left", wraplength=px(700),
+                              padx=0)
+            legend.grid(row=7, column=0, columnspan=2, sticky="ew", padx=px(24), pady=(px(12), px(24)))
             legend.bind("<Configure>", lambda e: e.widget.configure(wraplength=max(px(200), e.width - 4)))
             self.check_game()
             self.check_advanced()
@@ -1937,10 +1941,10 @@ def run_gui() -> int:
             if not folder:
                 self.game_check.set("")
             elif game_exe_present(folder):
-                self.game_check.set(t("Found {exe}.", exe=EXPECTED_EXE))
-                self.game_check_label.configure(fg=ACCENT)
+                self.game_check.set(t("Found {exe}", exe=EXPECTED_EXE))
+                self.game_check_label.configure(fg=OK)
             else:
-                self.game_check.set(t("{exe} is not in this folder.", exe=EXPECTED_EXE))
+                self.game_check.set(t("{exe} is not in this folder", exe=EXPECTED_EXE))
                 self.game_check_label.configure(fg=DANGER)
 
         def check_advanced(self):
@@ -1997,7 +2001,7 @@ def run_gui() -> int:
             inner.grid(row=0, column=0, sticky="nsew")
             inner.columnconfigure(0, weight=1)
             inner.rowconfigure(2, weight=1)
-            ttk.Label(inner, text=t("Mods"), font=("Segoe UI", 20, "bold")).grid(row=0, column=0, sticky="w")
+            ttk.Label(inner, text=t("Mods"), font=("Segoe UI Semibold", 20)).grid(row=0, column=0, sticky="w")
             self.mods_note = tk.StringVar()
             ttk.Label(inner, textvariable=self.mods_note, style="Muted.TLabel").grid(row=1, column=0, sticky="w",
                                                                                       pady=(px(2), px(10)))
@@ -2063,7 +2067,7 @@ def run_gui() -> int:
             inner.grid(row=0, column=0, sticky="nsew")
             inner.columnconfigure(0, weight=1)
             inner.rowconfigure(2, weight=1)
-            ttk.Label(inner, text=t("Saves"), font=("Segoe UI", 20, "bold")).grid(row=0, column=0, sticky="w")
+            ttk.Label(inner, text=t("Saves"), font=("Segoe UI Semibold", 20)).grid(row=0, column=0, sticky="w")
             self.saves_note = tk.StringVar()
             ttk.Label(inner, textvariable=self.saves_note, style="Muted.TLabel", wraplength=px(800)).grid(
                 row=1, column=0, sticky="w", pady=(px(2), px(10)))
@@ -2274,7 +2278,7 @@ def run_gui() -> int:
             page = self.pages["Tools"]
             inner = ttk.Frame(page, padding=(px(28), px(22)))
             inner.grid(row=0, column=0, sticky="nsew")
-            ttk.Label(inner, text=t("Tools"), font=("Segoe UI", 20, "bold")).grid(row=0, column=0, columnspan=2,
+            ttk.Label(inner, text=t("Tools"), font=("Segoe UI Semibold", 20)).grid(row=0, column=0, columnspan=2,
                                                                                    sticky="w", pady=(0, px(10)))
             items = ((t("Update Mandy"), t("git pull, then a rebuild if the runtime changed."), self.update),
                      (t("Fetch NVIDIA DLSS files"), t("Downloads about 70 MB from NVIDIA's GitHub, once."),
@@ -2328,7 +2332,7 @@ def run_gui() -> int:
             page = self.pages["About"]
             inner = ttk.Frame(page, padding=(px(28), px(22)))
             inner.grid(row=0, column=0, sticky="nsew")
-            ttk.Label(inner, text=t("About"), font=("Segoe UI", 20, "bold")).pack(anchor="w")
+            ttk.Label(inner, text=t("About"), font=("Segoe UI Semibold", 20)).pack(anchor="w")
             ttk.Label(inner, text=t(ABOUT), wraplength=px(760), justify="left").pack(anchor="w", pady=(px(14), 0))
             ttk.Label(inner, text=CREDITS, wraplength=px(760), justify="left",
                       style="Muted.TLabel").pack(anchor="w", pady=(px(14), 0))

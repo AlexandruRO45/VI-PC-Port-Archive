@@ -1,7 +1,8 @@
 # The Mandy Launcher
 
-The Python launcher has the Mandy name and the look of the launcher mockup: an indigo palette with violet and pink,
-MANDY in the rail with the update state, commit, card and driver under it, and cards on every page. The folders it
+The Python launcher has the Mandy name and the layout of the launcher mockup, its indigo taken toward a neutral night:
+violet and pink only on the PLAY pill, the rail's mark and the switches that are on; Mandy in the rail with the
+update state (the same coloured dot as the Updates card), commit, card and driver under it; and cards on every page. The folders it
 reads and writes keep the Leonida names (`%APPDATA%\Leonida`, `%LOCALAPPDATA%\Leonida`), so no setting, cache or
 save moves.
 
