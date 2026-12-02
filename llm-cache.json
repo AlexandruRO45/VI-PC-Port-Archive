@@ -858,6 +858,27 @@
       "test_tier": 0,
       "testing_hint": "Run scripts/test_gen_tiling.py and confirm octal 010, uppercase 0X10, and X0 ^ 010 generate the expected Rust mask values (8, 16, 9) without regeneration errors."
     },
+    "2662:649d3856e7985f8afb5db9af64d40d1dec5e6d6d": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Any out-of-range export entry now aborts the whole dump instead of printing partial output; confirm this fail-hard behavior is intended.",
+        "The diff is truncated, so the cross-raw-boundary table entry test cannot be fully verified from the provided text.",
+        "The shared make_export_image helper replaces inline fixture code in the existing regression; confirm its original assertions are preserved."
+      ],
+      "test_tier": 0,
+      "testing_hint": "Run scripts/test_pe_exports.py and confirm the original two-section regression still passes. Compare inspector output on a well-formed DLL before and after to confirm unchanged export listings."
+    },
+    "2665:d3d959a18c97d88fa9446fb49102daf79544059e": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Test uses hardcoded magic values (blob size 77982, entry size 116, offset 50) with no derivation from the format spec.",
+        "Layout reference links to an external repository rather than in-tree format documentation."
+      ],
+      "test_tier": 0,
+      "testing_hint": "Run the new unittest to confirm a valid synthetic dictionary generates tables.rs and a mismatched repeated width exits non-zero without changing the prior output. Check that the BC7 entry 1 width-copy check still passes "
+    },
     "2667:6bacea44095c7fb9f362178bb5e391f2128c0ea0": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
@@ -866,6 +887,16 @@
       ],
       "test_tier": 0,
       "testing_hint": "Run scripts/test-smoke-empty-log.tests.ps1 on Windows and confirm it prints 'smoke-empty-log: ok'. Also confirm an empty or whitespace-only XCL log stops smoke.ps1 with the 'XCL log is empty' message before any parsing."
+    },
+    "2668:e9f200797c1484e03586c1dc01181a18585c2cb5": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Low-register s_mov match is not tied to the same shader or to adjacency with the high mask, so pairing can come from unrelated code.",
+        "Test patches subprocess.run globally and hand-packs the DXBC/RTS0 fixture without validating it against a real container."
+      ],
+      "test_tier": 0,
+      "testing_hint": "Run scripts/test_check_layout_pair.py and confirm it reports 'loads on parameter boundaries: 1, off: 1' when an unrelated s_and_b32 mask precedes a valid s_mov/s_and pair. Also confirm check_layout.py still reports the e"
     },
     "2669:06e6c86d168bcf97f8832151fa12bbad06e10a45": {
       "gpu_targets": [],
