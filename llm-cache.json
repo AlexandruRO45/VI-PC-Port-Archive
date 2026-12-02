@@ -137,6 +137,17 @@
       "test_tier": 1,
       "testing_hint": "Run the xcl pe unit tests and confirm IAT, delay-load HMODULE, and TLS index writes that start in the headers or straddle SizeOfImage are rejected, while valid imports and TLS directories still parse."
     },
+    "1208:959e7a829f2108ebf93c10e5f924f476df4c5549": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Behavior change: DLLs with a previously tolerated broken delay-import table now fail to load outright",
+        "Test hardcodes PE32+ header offsets (0x58 + 0x70 + 13*8) and descriptor layout, so it is fragile to header changes",
+        "Unregister is called explicitly before fail(); verify fail() does not also unregister, to avoid a double unregister"
+      ],
+      "test_tier": 1,
+      "testing_hint": "Confirm a DLL with a malformed delay-import directory fails to load with a 'delay-import table' error and is not left registered, across repeated attempts. Also confirm normal imports still load."
+    },
     "1212:54ae876d011117193aaf4046a50315439df78ea5": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
@@ -236,18 +247,19 @@
       "test_tier": 1,
       "testing_hint": "Run gpu_cmp_class_f32_modifiers_keep_the_bits in both wave32 and wave64, and confirm abs/neg on -denormal and sNaN match the expected class masks. Also check that the f16/f64 class paths are unchanged."
     },
-    "1384:e15ddb2dffdbf54df8944d2b71fa78165861686b": {
+    "1339:ad9c154d7734be7d78d8ea00a2cbe455f9246077": {
       "gpu_targets": [
         "nvidia",
         "amd"
       ],
       "model": "claude-haiku-5-5",
       "red_flags": [
-        "Clamping is applied unconditionally; no note on whether source hardware saturates the bias the same way at the range limits.",
-        "Test compares f32 values with exact assert_eq; passes only if the D3D12 limit constants and the fixed-point decode match exactly."
+        "Non-MSAA path still computes t.max_mip + 1 and last_level - base_level + 1 unguarded, so the overflow the title describes remains for non-MS",
+        "The title says mip arithmetic is skipped for MSAA, but valid_image_shape is not changed, so the early-return validation gap described in the",
+        "The new test checks MipLevels only; it does not assert the sample count for the u32::MAX last_level case or the SRV levels value."
       ],
-      "test_tier": 1,
-      "testing_hint": "Run the xcl unit tests, including sampler_lod_bias_stays_within_d3d12_limits, and confirm MipLODBias clamps to D3D12_MIP_LOD_BIAS_MIN/MAX for both comparison and non-comparison samplers."
+      "test_tier": 2,
+      "testing_hint": "Verify that MSAA (D2Msaa/D2MsaaArray) textures get MipLevels=1 and SRV level count 1, including 1x MSAA, and that D2 and cube images still get their computed mip counts. Run the D3D12.X smoke test."
     },
     "1415:cd47fe2c8e61395ab5ee13cee5bbacc207b93006": {
       "gpu_targets": [],
@@ -543,20 +555,6 @@
       ],
       "test_tier": 0,
       "testing_hint": "Confirm XCL_PSO_DISK_CACHE=0 is a recognized setting that disables cached driver blobs as described, and that the #2003 link resolves. Check the README renders correctly."
-    },
-    "2127:0e84e7406356f8b7d6d60021a81d014a7c77d06b": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Summary text is truncated mid-sentence (\"keeps more slack f\"), so the 4-vs-2 rationale is incomplete.",
-        "Measurements come from one 32-thread Ryzen under Wine plus one unverified NVIDIA/Proton OOM report; no AMD-side world-load validation is sho",
-        "The test asserts default_compile_threads(1, true) == 0, a value compile_threads never uses because it clamps to 1; the test documents that g"
-      ],
-      "test_tier": 3,
-      "testing_hint": "Under Wine with XCL_DXC_THREADS unset, confirm at most 4 DXC threads are used and the log line appears. Confirm the variable still overrides the cap and that a world load finishes without long compute-program waits."
     },
     "2134:5ea738c9377b677733621fa33e85f11f386b962c": {
       "gpu_targets": [

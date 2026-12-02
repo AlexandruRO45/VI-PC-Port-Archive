@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T19:42:40Z",
+  "generated_at": "2026-12-02T19:44:33Z",
   "counts": {
-    "total_open_scanned": 889,
-    "gate_passing_candidates": 473,
-    "needing_tests": 202,
+    "total_open_scanned": 885,
+    "gate_passing_candidates": 474,
+    "needing_tests": 203,
     "ready_to_merge": 3,
     "llm_cached": 202,
-    "llm_calls_this_run": 3
+    "llm_calls_this_run": 2
   },
   "items": [
     {
@@ -5691,40 +5691,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 2127,
-      "title": "Shaders: under Wine, at most 4 DXC compile threads by default",
-      "url": "https://github.com/xcl-dev/xcl/pull/2127",
-      "author": "St5sz2Jk",
-      "base": "main",
-      "head_sha": "0e84e7406356f8b7d6d60021a81d014a7c77d06b",
-      "updated_at": "2026-12-02T19:39:03Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 3,
-      "areas": [
-        "area:recompiler"
-      ],
-      "safe_checks": 2,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "BBareth",
-        "saintwolf"
-      ],
-      "disagrees": false,
-      "testing_hint": "Under Wine with XCL_DXC_THREADS unset, confirm at most 4 DXC threads are used and the log line appears. Confirm the variable still overrides the cap and that a world load finishes without long compute-program waits.",
-      "red_flags": [
-        "Summary text is truncated mid-sentence (\"keeps more slack f\"), so the 4-vs-2 rationale is incomplete.",
-        "Measurements come from one 32-thread Ryzen under Wine plus one unverified NVIDIA/Proton OOM report; no AMD-side world-load validation is sho",
-        "The test asserts default_compile_threads(1, true) == 0, a value compile_threads never uses because it clamps to 1; the test documents that g"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 2122,
       "title": "Recompiler: close four wave64-on-wave32 partition classifier soundness holes",
       "url": "https://github.com/xcl-dev/xcl/pull/2122",
@@ -5968,13 +5934,13 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 1384,
-      "title": "D3D12.X: clamp translated sampler LOD bias",
-      "url": "https://github.com/xcl-dev/xcl/pull/1384",
-      "author": "hajduzsolt",
+      "number": 1339,
+      "title": "D3D12.X: force MipLevels=1 and skip mip arithmetic for MSAA descriptors in image_d3d12",
+      "url": "https://github.com/xcl-dev/xcl/pull/1339",
+      "author": "b3IKK",
       "base": "main",
-      "head_sha": "e15ddb2dffdbf54df8944d2b71fa78165861686b",
-      "updated_at": "2026-12-02T19:40:56Z",
+      "head_sha": "ad9c154d7734be7d78d8ea00a2cbe455f9246077",
+      "updated_at": "2026-12-02T19:41:03Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -5982,21 +5948,22 @@
       ],
       "needs_nvidia": false,
       "needs_amd": true,
-      "test_tier": 1,
+      "test_tier": 2,
       "areas": [
         "area:d3d12"
       ],
       "safe_checks": 2,
       "not_yet_checks": 0,
       "checked_by": [
-        "coolpersonnn",
-        "saintwolf"
+        "BBareth",
+        "tiagonleal"
       ],
       "disagrees": false,
-      "testing_hint": "Run the xcl unit tests, including sampler_lod_bias_stays_within_d3d12_limits, and confirm MipLODBias clamps to D3D12_MIP_LOD_BIAS_MIN/MAX for both comparison and non-comparison samplers.",
+      "testing_hint": "Verify that MSAA (D2Msaa/D2MsaaArray) textures get MipLevels=1 and SRV level count 1, including 1x MSAA, and that D2 and cube images still get their computed mip counts. Run the D3D12.X smoke test.",
       "red_flags": [
-        "Clamping is applied unconditionally; no note on whether source hardware saturates the bias the same way at the range limits.",
-        "Test compares f32 values with exact assert_eq; passes only if the D3D12 limit constants and the fixed-point decode match exactly."
+        "Non-MSAA path still computes t.max_mip + 1 and last_level - base_level + 1 unguarded, so the overflow the title describes remains for non-MS",
+        "The title says mip arithmetic is skipped for MSAA, but valid_image_shape is not changed, so the early-return validation gap described in the",
+        "The new test checks MipLevels only; it does not assert the sample count for the u32::MAX last_level case or the SRV levels value."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -6054,6 +6021,37 @@
         "The bare-name test in load_library_impl duplicates the directory check in resolver::system_module and could drift from it.",
         "GetModuleHandleExW return value is ignored, so a failed reference take would be silent.",
         "Test depends on dciman32.dll and version.dll being present, and on Wine builtin-DLL behavior that is special-cased."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1208,
+      "title": "PE loader: a broken delay-import table fails the load",
+      "url": "https://github.com/xcl-dev/xcl/pull/1208",
+      "author": "Longno242",
+      "base": "main",
+      "head_sha": "959e7a829f2108ebf93c10e5f924f476df4c5549",
+      "updated_at": "2026-12-02T19:41:18Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 2,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "coolpersonnn",
+        "saintwolf"
+      ],
+      "disagrees": false,
+      "testing_hint": "Confirm a DLL with a malformed delay-import directory fails to load with a 'delay-import table' error and is not left registered, across repeated attempts. Also confirm normal imports still load.",
+      "red_flags": [
+        "Behavior change: DLLs with a previously tolerated broken delay-import table now fail to load outright",
+        "Test hardcodes PE32+ header offsets (0x58 + 0x70 + 13*8) and descriptor layout, so it is fragile to header changes",
+        "Unregister is called explicitly before fail(); verify fail() does not also unregister, to avoid a double unregister"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -6249,7 +6247,7 @@
       "author": "UnkwnDev",
       "base": "main",
       "head_sha": "dbcaee766a1d9e0d9c1f9894c63eaf29dc843046",
-      "updated_at": "2026-12-01T04:43:09Z",
+      "updated_at": "2026-12-02T19:41:41Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -6433,7 +6431,7 @@
       "author": "towiice",
       "base": "main",
       "head_sha": "95aab05e915c17e3076b7fa329a3f1e4c9cf1721",
-      "updated_at": "2026-12-01T10:00:09Z",
+      "updated_at": "2026-12-02T19:42:03Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -6453,6 +6451,33 @@
       "red_flags": [
         "The later name-table loop is not shown in the diff; confirm names that reference a skipped index are handled and do not panic or map to a wr",
         "The test checks a single hand-built fixture with fixed offsets (rva+40), so it is brittle to layout changes."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 346,
+      "title": "Docs: measured compile-time effects of memory windows and DXC version",
+      "url": "https://github.com/xcl-dev/xcl/pull/346",
+      "author": "heretic1321",
+      "base": "main",
+      "head_sha": "19ea0078abea3bd95356156601a8cdd2b51cd2c3",
+      "updated_at": "2026-12-02T02:59:41Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:docs-ci"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Docs-only change. Spot-check that the cited numbers match their source comments in #156, #187 and #214, and that the ratios (switch \u00f7 one window, DXIL size ratios) recompute from the tables.",
+      "red_flags": [
+        "Section heading says the switch form costs 'about 12x' in DXC, but the table range is 12.5-15.5x and the SDK DXC 1.7 row is 1.6x.",
+        "Several rows cite DXC versions or DXIL sizes by attribution (RTX 3090 'not stated', yous0serious's sizes 'match' Kalmarv's); these cannot be"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
