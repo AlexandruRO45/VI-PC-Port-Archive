@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T20:29:35Z",
+  "generated_at": "2026-12-02T20:32:26Z",
   "counts": {
-    "total_open_scanned": 896,
-    "gate_passing_candidates": 484,
-    "needing_tests": 213,
+    "total_open_scanned": 895,
+    "gate_passing_candidates": 483,
+    "needing_tests": 212,
     "ready_to_merge": 3,
-    "llm_cached": 213,
+    "llm_cached": 212,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -5104,37 +5104,6 @@
         "Early return matches any NumRects==u32::MAX with null rects for all callers, with no gating to the console DCC path or RTV validity check",
         "Test spins on fence.GetCompletedValue() with no timeout, so a device hang would stall CI indefinitely",
         "Test passes COM pointers via transmute_copy into barrier and copy structs, creating refcount and ownership risk"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3234,
-      "title": "D3D12.X: map newer-layout RSSetShadingRate/Image (#126/#127) and stop #127 misrouting to DispatchMesh",
-      "url": "https://github.com/xcl-dev/xcl/pull/3234",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "dfc05ff3f06c63f5fff72a73163e1e8b0d909350",
-      "updated_at": "2026-11-29T14:57:40Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run queue_tests, including newer_layout_maps_dispatch_mesh_to_slot_129_not_128. Then confirm on a newer-layout command list that RSSetShadingRate and RSSetShadingRateImage reach the PC handlers and DispatchMesh still rou",
-      "red_flags": [
-        "Fallback through console_remap changes resolution for existing NEWER_LIST_SLOTS entries, not only the new #126/#127 entries; regression risk",
-        "Unit test uses a hardcoded fake PC table (size 80) rather than the real vtable, so it does not prove the live slot-to-handler mapping.",
-        "Hardcoded array length (23 to 25) must stay in sync with the entries; a mismatch would only surface at compile time."
       ],
       "triaged_by": "claude-haiku-5-5"
     },

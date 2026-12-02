@@ -1332,20 +1332,6 @@
       "test_tier": 3,
       "testing_hint": "Compare sparse Map readback contents with and without XCL_MAP_SYNC=1 after draws, dispatches, indirect draws, and buffer copies/clears, and confirm no stale data is returned."
     },
-    "3234:dfc05ff3f06c63f5fff72a73163e1e8b0d909350": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Fallback through console_remap changes resolution for existing NEWER_LIST_SLOTS entries, not only the new #126/#127 entries; regression risk",
-        "Unit test uses a hardcoded fake PC table (size 80) rather than the real vtable, so it does not prove the live slot-to-handler mapping.",
-        "Hardcoded array length (23 to 25) must stay in sync with the entries; a mismatch would only surface at compile time."
-      ],
-      "test_tier": 2,
-      "testing_hint": "Run queue_tests, including newer_layout_maps_dispatch_mesh_to_slot_129_not_128. Then confirm on a newer-layout command list that RSSetShadingRate and RSSetShadingRateImage reach the PC handlers and DispatchMesh still rou"
-    },
     "3248:5a3a97c94a484d2a5a4c16b6596715f86e3cdd61": {
       "gpu_targets": [
         "nvidia",
