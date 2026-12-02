@@ -6,6 +6,7 @@ import py_compile
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 
@@ -299,6 +300,30 @@ class Mutation(unittest.TestCase):
         code, r, _ = repo.run("--no-cargo", "--mutate")
         self.assertEqual(r["verdict"], "red then green", r)
         self.assertEqual([(m["file"], m["result"]) for m in r["mutations"]], [("tools/bar.py", "caught")])
+
+    def test_a_mutated_run_that_hangs_is_caught_by_timeout(self):
+        # Undone alone, the second hunk makes the test start a process that sleeps. Red has neither hunk, so it does
+        # not hang there.
+        base = ("def two():\n    return 1\n" + "".join(f"# padding line {i}\n" for i in range(10))
+                + "\ndef settled():\n    return False\n")
+        test = ("import os, subprocess, sys, unittest\n"
+                "sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'tools'))\n"
+                "import bar\n\n\nclass T(unittest.TestCase):\n    def test_two(self):\n"
+                "        if bar.two() == 2 and not bar.settled():\n"
+                "            subprocess.run([sys.executable, '-c', 'import time; time.sleep(120)'])\n"
+                "        self.assertEqual(bar.two(), 2)\n")
+        repo = Repo(self)
+        repo.commit("base", {"tools/bar.py": base})
+        repo.git("switch", "-q", "-c", "pr")
+        repo.commit("fix", {"tools/bar.py": base.replace("return 1", "return 2").replace("False", "True"),
+                            "tests/test_bar.py": test})
+        start = time.monotonic()
+        _code, r, _ = repo.run("--no-cargo", "--mutate", "--mutate-timeout", "5")
+        self.assertEqual(r["verdict"], "red then green", r)
+        self.assertEqual([(m["line"], m["result"]) for m in r["mutations"]], [(2, "caught"), (15, "caught by timeout")])
+        self.assertIn("mutations (2 hunks undone one at a time): 1 caught, 1 caught by timeout", rg.report(r))
+        # The sleeping process was stopped with the test's: left running, it would hold the output pipe for 120 s.
+        self.assertLess(time.monotonic() - start, 60)
 
     def test_no_mutation_without_the_option(self):
         repo = Repo(self)

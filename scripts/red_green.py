@@ -3,6 +3,7 @@
 
     python -I scripts/red_green.py <pull request number | git ref> [--base REF] [--remote NAME] [--no-fetch]
         [--work-dir DIR] [--crate NAME ...] [--no-cargo] [--no-python] [--cargo PATH] [--json]
+        [--mutate [--mutate-max N] [--mutate-timeout SECONDS]]
 
 Green is the base (`<remote>/main` after a fetch, by default) with the pull request merged. Red is the base with
 only the pull request's tests. A test that fails on red and passes on green shows that the change is what makes it
@@ -33,6 +34,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -51,6 +53,42 @@ class Failure(Exception):
 
 def run(args: list[str], cwd: Path, env: dict | None = None, data: bytes | None = None) -> subprocess.CompletedProcess:
     return subprocess.run(args, cwd=cwd, env=env, input=data, capture_output=True)
+
+
+def kill_tree(p: subprocess.Popen) -> None:
+    """Stops `p` and the processes it started (a test binary under cargo, a process a test starts)."""
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(p.pid)], capture_output=True)
+    else:
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    p.kill()
+
+
+def run_output(cmd: list[str], cwd: Path, env: dict | None = None,
+               timeout: float | None = None) -> tuple[int | None, str]:
+    """The exit code and the output (error output included) of `cmd`. Past `timeout` seconds it is stopped with the
+    processes it started, whose copies of the output pipe would hold the read open, and the exit code is None."""
+    if timeout is None:
+        r = subprocess.run(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        return r.returncode, r.stdout.decode("utf-8", "replace")
+    p = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                         start_new_session=os.name != "nt")
+    try:
+        out, _ = p.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        kill_tree(p)
+        try:
+            out, _ = p.communicate(timeout=60)
+        except subprocess.TimeoutExpired:  # a process outside the tree still holds the pipe: leave its output
+            out = b""
+        return None, out.decode("utf-8", "replace")
+    except BaseException:  # Ctrl+C: on POSIX the new session keeps it from the processes started
+        kill_tree(p)
+        raise
+    return p.returncode, out.decode("utf-8", "replace")
 
 
 def git(cwd: Path, *args: str, env: dict | None = None, data: bytes | None = None, check: bool = True) -> str:
@@ -284,12 +322,11 @@ COMPILER_CRASH = re.compile(
     r"|(internal compiler error)|(the compiler unexpectedly panicked)|(memory allocation of \d+ bytes failed)")
 
 
-def cargo_once(tree: Path, crates: list[str], cargo: str, target: Path) -> dict:
+def cargo_once(tree: Path, crates: list[str], cargo: str, target: Path, timeout: float | None) -> dict:
     cmd = [sys.executable, cargo] if cargo.endswith(".py") else [cargo]
     cmd += ["test", "--locked", "--no-fail-fast"] + [a for c in crates for a in ("-p", c)]
     env = dict(os.environ, CARGO_TARGET_DIR=str(target))
-    r = subprocess.run(cmd, cwd=tree / "d3d12", env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    out = r.stdout.decode("utf-8", "replace")
+    code, out = run_output(cmd, tree / "d3d12", env, timeout)
     tests, unit, error = {}, "?", None
     for line in out.splitlines():
         m = UNIT.match(line)
@@ -301,19 +338,20 @@ def cargo_once(tree: Path, crates: list[str], cargo: str, target: Path) -> dict:
             tests[f"{unit}::{m.group(1)}"] = {"ok": "ok", "FAILED": "failed", "ignored": "ignored"}[m.group(2)]
         elif error is None and CARGO_ERROR.match(line):
             error = line.strip()
-    no_build = r.returncode != 0 and not tests
+    no_build = code is not None and code != 0 and not tests
     crash = COMPILER_CRASH.search(out) if no_build else None
-    return {"tests": tests, "no_build": (error or f"cargo exit {r.returncode}") if no_build and not crash else None,
-            "crash": next(g for g in crash.groups() if g) if crash else None}
+    return {"tests": tests, "no_build": (error or f"cargo exit {code}") if no_build and not crash else None,
+            "crash": next(g for g in crash.groups() if g) if crash else None, "timed_out": code is None}
 
 
-def cargo_tests(tree: Path, crates: list[str], cargo: str, target: Path) -> dict:
-    first = cargo_once(tree, crates, cargo, target)
+def cargo_tests(tree: Path, crates: list[str], cargo: str, target: Path, timeout: float | None) -> dict:
+    first = cargo_once(tree, crates, cargo, target, timeout)
     if not first["crash"]:
-        return {"tests": first["tests"], "no_build": first["no_build"]}
+        return {"tests": first["tests"], "no_build": first["no_build"], "timed_out": first["timed_out"]}
     print(f"red_green: the compiler crashed ({first['crash']}), running again", file=sys.stderr)
-    again = cargo_once(tree, crates, cargo, target)
-    result = {"tests": again["tests"], "no_build": again["no_build"], "rerun_after": first["crash"]}
+    again = cargo_once(tree, crates, cargo, target, timeout)
+    result = {"tests": again["tests"], "no_build": again["no_build"], "rerun_after": first["crash"],
+              "timed_out": again["timed_out"]}
     if again["crash"]:
         result["compiler_crashed"] = again["crash"]
     return result
@@ -332,16 +370,15 @@ def drop_bytecode(tree: Path) -> None:
         shutil.rmtree(folder)
 
 
-def python_tests(tree: Path, files: list[str]) -> dict:
-    tests, no_build = {}, []
+def python_tests(tree: Path, files: list[str], timeout: float | None) -> dict:
+    tests, no_build, timed_out = {}, [], False
     drop_bytecode(tree)
     for f in files:
         start = "tests/semantic" if f.startswith("tests/semantic/") else str(Path(f).parent)
         # -B only stops writing bytecode, not reading it: drop_bytecode() above keeps stale bytecode out.
-        r = subprocess.run([sys.executable, "-I", "-B", "-m", "unittest", "discover", "-s", start, "-p", Path(f).name,
-                            "-v"],
-                           cwd=tree, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        out = r.stdout.decode("utf-8", "replace")
+        code, out = run_output([sys.executable, "-I", "-B", "-m", "unittest", "discover", "-s", start,
+                                "-p", Path(f).name, "-v"], tree, timeout=timeout)
+        timed_out |= code is None
         found = 0
         for name, where, status in PY_TEST.findall(out):
             if "_FailedTest" in where:
@@ -350,19 +387,22 @@ def python_tests(tree: Path, files: list[str]) -> dict:
             key = where if where.endswith("." + name) else f"{where}.{name}"
             tests[f"{f}::{key}"] = {"ok": "ok", "skipped": "ignored", "expected failure": "ok"}.get(status, "failed")
             found += 1
-        if not found and r.returncode != 0 and f"{f}: does not import" not in no_build:
-            no_build.append(f"{f}: exit {r.returncode}")
-    return {"tests": tests, "no_build": "; ".join(no_build) or None}
+        if not found and code not in (0, None) and f"{f}: does not import" not in no_build:
+            no_build.append(f"{f}: exit {code}")
+    return {"tests": tests, "no_build": "; ".join(no_build) or None, "timed_out": timed_out}
 
 
-def side(tree: Path, crates: list[str], py_files: list[str], cargo: str, target: Path) -> dict:
-    result = {"tests": {}, "no_build": [], "compiler_crashed": None, "rerun_after": None}
-    for part in ([cargo_tests(tree, crates, cargo, target)] if crates else []) + \
-                ([python_tests(tree, py_files)] if py_files else []):
+def side(tree: Path, crates: list[str], py_files: list[str], cargo: str, target: Path,
+         timeout: float | None = None) -> dict:
+    """The tests of one side. With a timeout (the mutated runs), a command that runs past it is stopped and the side
+    is marked `timed_out`."""
+    result = {"tests": {}, "no_build": [], "compiler_crashed": None, "rerun_after": None, "timed_out": False}
+    for part in ([cargo_tests(tree, crates, cargo, target, timeout)] if crates else []) + \
+                ([python_tests(tree, py_files, timeout)] if py_files else []):
         result["tests"].update(part["tests"])
         if part["no_build"]:
             result["no_build"].append(part["no_build"])
-        for key in ("compiler_crashed", "rerun_after"):
+        for key in ("compiler_crashed", "rerun_after", "timed_out"):
             result[key] = result[key] or part.get(key)
     return result
 
@@ -462,6 +502,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--mutate", action="store_true",
                    help="undo each code hunk alone on green and run the tests again (caught or not)")
     p.add_argument("--mutate-max", type=int, default=10, help="the most hunks --mutate tries (10)")
+    p.add_argument("--mutate-timeout", type=float, default=600, metavar="SECONDS",
+                   help="stop a command of a mutated run (cargo test, one Python test file) after this long and count "
+                        "the hunk as caught by timeout (600)")
     a = p.parse_args(argv)
     try:
         repo = Path(git(Path.cwd(), "rev-parse", "--show-toplevel"))
@@ -532,7 +575,8 @@ def check(repo: Path, work: Path, a, base: str, base_commit: str, head: str, mer
         targets = list(rows["red_to_green"])
         if targets:
             print("red_green: mutations...", file=sys.stderr)
-            mutations = mutate(repo, tree, merge_base, head, targets, crates, py_files, a.cargo, target, a.mutate_max)
+            mutations = mutate(repo, tree, merge_base, head, targets, crates, py_files, a.cargo, target, a.mutate_max,
+                               a.mutate_timeout)
             if mutations is None:
                 checkout(repo, tree, base_commit)
                 git(tree, "merge", "--no-commit", "--no-ff", head, env=env, check=False)
@@ -583,9 +627,10 @@ def code_hunks(repo: Path, merge_base: str, head: str) -> list[tuple[str, int, s
 
 
 def mutate(repo: Path, tree: Path, merge_base: str, head: str, targets: list[str], crates: list[str],
-           py_files: list[str], cargo: str, target: Path, most: int) -> list[dict] | None:
+           py_files: list[str], cargo: str, target: Path, most: int, timeout: float) -> list[dict] | None:
     """Undoes each code hunk alone on the green tree and runs the tests again: a hunk is caught when one of the tests
-    that went red then green fails. Returns None when the tree could not be put back (the caller rebuilds it)."""
+    that went red then green fails, or caught by timeout when a command runs past `timeout` seconds. Returns None
+    when the tree could not be put back (the caller rebuilds it)."""
     results = []
     for path, line, patch in code_hunks(repo, merge_base, head)[:most]:
         entry = {"file": path, "line": line, "result": None}
@@ -594,13 +639,17 @@ def mutate(repo: Path, tree: Path, merge_base: str, head: str, targets: list[str
             entry["result"] = "does not apply"
             results.append(entry)
             continue
-        s = side(tree, crates, [f for f in py_files if (tree / f).is_file()], cargo, target)
+        s = side(tree, crates, [f for f in py_files if (tree / f).is_file()], cargo, target, timeout)
         if s.get("compiler_crashed"):
             entry["result"] = "compiler crashed"
+        elif any(s["tests"].get(t) == "failed" for t in targets):
+            entry["result"] = "caught"
+        elif s["timed_out"]:
+            entry["result"] = "caught by timeout"
         elif not any(t in s["tests"] for t in targets):
             entry["result"] = "does not build"
         else:
-            entry["result"] = "caught" if any(s["tests"].get(t) == "failed" for t in targets) else "not caught"
+            entry["result"] = "not caught"
         results.append(entry)
         if run(["git", "apply", "--unidiff-zero", "-"], tree, data=patch.encode()).returncode != 0:
             return None

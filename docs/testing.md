@@ -164,6 +164,9 @@ python -I scripts/red_green.py <pull request number>
   then green fails, `not caught` when they all still pass, `does not build`, or `does not apply` (`main` moved those
   lines since). It tries at most `--mutate-max` hunks (10). A `not caught` hunk is code no new test looks at; it
   does not change the verdict.
+- Each command of a mutated run (`cargo test`, one Python test file) is stopped with the processes it started after
+  `--mutate-timeout` seconds (600), and the hunk is `caught by timeout`: the undone code made a test hang, or the
+  build took longer than that (raise the option for a crate that builds slowly).
 - `--crate <name>` adds a crate, `--no-cargo` or `--no-python` leaves one kind out, `--base <ref>` tests on another
   base, and `--no-fetch` uses the refs as they are.
 
