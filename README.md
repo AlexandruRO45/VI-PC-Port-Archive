@@ -380,6 +380,17 @@ trace (`VICTORY_AMBIENT`, `VICTORY_REFLECT_STANDIN`):
 3. Delete `overlay.txt` to drop saved menu choices.
 4. Keep the log; it names the setting behind most lines.
 
+To mark a glitch and log individual present gaps, start with
+`-Log -More @{ VICTORY_PANEL_LOG = '1'; VICTORY_LOG = 'warn,victory_gpu::perf=info' }`.
+Press F4 while the game is focused for a `PLAYER_MARK`. Gaps of at least
+150 ms between successful presents produce a `SLOW_PRESENT` line. Both work
+with the HUD hidden.
+
+Run `scripts\shader-diff.ps1` to find the installed GDK and Windows SDK shader
+compilers, run the differential tests serially, and save the output under
+`target\diagnostics`. Use `-Warp` for the software adapter or `-List` to
+list tests without requiring either compiler.
+
 **Clearing the shader cache is not needed.** Translations are stored per translator
 version and settings, so an old build never picks up a new build's shaders or the
 other way round.
