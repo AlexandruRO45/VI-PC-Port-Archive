@@ -101,7 +101,8 @@ impl<'a> Emitter<'a> {
                 v.push(e);
             }
             halves.push(match m {
-                "v_pk_fma_f16" => format!("{} * {} + {}", v[0], v[1], v[2]),
+                // Rounded once to half, as the card does: see `tb_fma_half`.
+                "v_pk_fma_f16" => format!("tb_fma_half({}, {}, {})", v[0], v[1], v[2]),
                 "v_pk_add_f16" => format!("{} + {}", v[0], v[1]),
                 "v_pk_mul_f16" => format!("{} * {}", v[0], v[1]),
                 "v_pk_min_f16" => format!("min({}, {})", v[0], v[1]),

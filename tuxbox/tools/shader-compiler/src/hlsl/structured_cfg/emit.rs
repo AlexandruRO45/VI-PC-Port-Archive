@@ -13,6 +13,10 @@ const GROWTH_SLACK: usize = 256;
 /// Small exit tails up to this many lines are cloned into arms so early returns
 /// emit cleanly as `if (c) { <tail>; break; }` instead of wrapping the remainder.
 const EXIT_TAIL_LINES: usize = 48;
+/// Nesting levels shown by indentation. Deeper code keeps this indent: at
+/// two spaces a level, leading spaces were half the bytes of the deepest
+/// programs (6.8 of 13 MB), which DXC skips but the size budget counts.
+const MAX_INDENT_DEPTH: usize = 8;
 /// Iteration watchdog cap on emitted natural loops.
 const LOOP_CAP: u32 = 65536;
 
@@ -299,6 +303,8 @@ pub(super) struct RegionEmitter<'a> {
     /// single-loop programs. `None` when `TUXBOX_LOOP_GUARD=0`.
     pub(super) nested_cap: Option<u32>,
     used_nested_guard: bool,
+    /// Header blocks of loops whose guest trip bound is verified: no watchdog.
+    pub(super) uncapped: HashSet<usize>,
 }
 
 impl<'a> RegionEmitter<'a> {
@@ -322,13 +328,14 @@ impl<'a> RegionEmitter<'a> {
                 loop_cap: LOOP_CAP,
                 nested_cap: None,
                 used_nested_guard: false,
+                uncapped: HashSet::new(),
             },
             top,
         ))
     }
 
     fn indent(depth: usize) -> String {
-        "    ".to_string() + &"  ".repeat(depth)
+        "    ".to_string() + &"  ".repeat(depth.min(MAX_INDENT_DEPTH))
     }
 
     fn add(&mut self, depth: usize, text: &str) {
@@ -450,26 +457,39 @@ impl<'a> RegionEmitter<'a> {
                     self.add(depth, &format!("uint {sel} = 0u;"));
                 }
                 // The watchdog counts at the top of the body rather than in a
-                // `for` header: a header's induction variable gives DXC's loop
-                // passes (induction variable simplification, dead loop
-                // deletion) a trip count to work out for every loop, about 3%
-                // of compile time on the largest programs, and the DXIL comes
-                // out the same. `continue` still passes the count.
+                // `for` header, and steps with `min(n + 1, cap)` rather than
+                // `n += 1`. The check above it leaves every count below its
+                // cap, so the `min` never changes a value, but DXC's scalar
+                // evolution cannot see an induction variable through it. A
+                // trip count it can work out sends induction variable
+                // simplification and loop deletion through every user of the
+                // loop's header values, which in a translated program is all
+                // code after the loop: 8% of DXC's instructions on a program
+                // with 178 loops, 5% over 64 programs, for one `umin` per
+                // round in the DXIL. `continue` still passes the count.
                 let nested = self.forest.loops[lid].parent.is_some();
-                self.add(depth, &format!("uint tb_g{id} = 0u;"));
-                if let Some(nested_cap) = self.nested_cap.filter(|_| nested) {
+                if self.uncapped.contains(&self.forest.loops[lid].header) {
+                    // Neither its own count nor the shared nested budget: the
+                    // skip-flag form leaves this back edge unguarded too.
+                    self.add(depth, "[loop] while (true) {");
+                } else if let Some(nested_cap) = self.nested_cap.filter(|_| nested) {
                     self.used_nested_guard = true;
+                    self.add(depth, &format!("uint tb_g{id} = 0u;"));
                     self.add(
                         depth,
                         &format!(
-                            "[loop] while (true) {{ if (tb_g{id} == {}u || tb_nested_guard == {nested_cap}u) break; tb_g{id} += 1u; tb_nested_guard += 1u;",
-                            self.loop_cap
+                            "[loop] while (true) {{ if (tb_g{id} == {cap}u || tb_nested_guard == {nested_cap}u) break; tb_g{id} = min(tb_g{id} + 1u, {cap}u); tb_nested_guard = min(tb_nested_guard + 1u, {nested_cap}u);",
+                            cap = self.loop_cap
                         ),
                     );
                 } else {
+                    self.add(depth, &format!("uint tb_g{id} = 0u;"));
                     self.add(
                         depth,
-                        &format!("[loop] while (true) {{ if (tb_g{id} == {}u) break; tb_g{id} += 1u;", self.loop_cap),
+                        &format!(
+                            "[loop] while (true) {{ if (tb_g{id} == {cap}u) break; tb_g{id} = min(tb_g{id} + 1u, {cap}u);",
+                            cap = self.loop_cap
+                        ),
                     );
                 }
                 let child = self.scopes.remove(&lid).expect("child loop scope");

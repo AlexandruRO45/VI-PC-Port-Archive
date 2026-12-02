@@ -42,13 +42,38 @@ fn compute_extract(words: &[u32]) -> ShaderExtract {
 
 const END: u32 = 0xbf810000;
 
-/// The lines that read `resource` without testing the lane's EXEC bit first.
-fn reads_outside_exec(hlsl: &str, resource: &str) -> Vec<String> {
+/// The lines that read `resource` without testing the lane's EXEC bit first, on the
+/// same line or in an enclosing `if (exec_lo & ...) {` block.
+pub(super) fn reads_outside_exec(hlsl: &str, resource: &str) -> Vec<String> {
+    let mut blocks: Vec<bool> = Vec::new();
+    let mut outside = Vec::new();
+    for line in hlsl.lines() {
+        let trimmed = line.trim_start();
+        if !blocks.contains(&true)
+            && !trimmed.starts_with("//")
+            && line.find(resource).is_some_and(|at| !line[..at].contains("if (exec_lo & "))
+        {
+            outside.push(line.to_string());
+        }
+        let opens_exec_block = trimmed.starts_with("if (exec_lo & ") && trimmed.ends_with('{');
+        for c in line.chars() {
+            match c {
+                '{' => blocks.push(opens_exec_block),
+                '}' => {
+                    blocks.pop();
+                }
+                _ => {}
+            }
+        }
+    }
+    outside
+}
+
+/// The EXEC tests that guard reads of `resource`: on a reading line, or opening a block.
+pub(super) fn exec_tests_of_reads(hlsl: &str, resource: &str) -> usize {
     hlsl.lines()
-        .filter(|line| line.find(resource).is_some_and(|at| !line[..at].contains("if (exec_lo & ")))
-        .filter(|line| !line.trim_start().starts_with("//"))
-        .map(str::to_string)
-        .collect()
+        .filter(|line| line.contains("if (exec_lo & ") && (line.contains(resource) || line.trim_end().ends_with('{')))
+        .count()
 }
 
 #[test]
@@ -126,6 +151,23 @@ fn d16_loads_of_integer_images_saturate_and_preserve_the_odd_high_half() {
         } else {
             assert!(body.contains("v0 = (min(t0.x, 65535u) | (min(t0.y, 65535u) << 16));"), "{body}");
             assert!(body.contains("v1 = (min(t0.z, 65535u) | (v1 & 0xffff0000u));"), "{body}");
+        }
+    }
+}
+
+#[test]
+fn multi_dword_structured_loads_test_exec_once() {
+    // A wide load is one branch: every dword's temporary starts at 0 and one EXEC
+    // test covers all the reads.
+    // buffer_load_dwordx4 v[4:7], v[2:3], s[8:11], 0 idxen offen
+    // buffer_load_dwordx4 v[4:7], v2, s[8:11], 0 idxen
+    for words in [[0xe038_3000, 0x8002_0402], [0xe038_2000, 0x8002_0402]] {
+        let body = structured_load(words);
+        assert_eq!(body.matches("sbuf0[").count(), 4, "{words:x?}:\n{body}");
+        assert_eq!(exec_tests_of_reads(&body, "sbuf0["), 1, "{words:x?}:\n{body}");
+        assert_eq!(reads_outside_exec(&body, "sbuf0["), Vec::<String>::new(), "{words:x?}:\n{body}");
+        for k in 0..4 {
+            assert!(body.contains(&format!("uint t0_{k} = 0u;")), "{words:x?}:\n{body}");
         }
     }
 }

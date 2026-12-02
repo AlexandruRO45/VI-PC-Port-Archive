@@ -65,6 +65,56 @@ impl<'a> Emitter<'a> {
         e
     }
 
+    /// An f32 add, subtract or multiply of a register with 0, -0, 1 or -1: the other
+    /// source and the `tb_f32_by_constant` form that gives the card's result. Compilers
+    /// fold these. DXC's fast math turns `0 - x` into `-x` and `x * 0` into 0; LLVM
+    /// turns `x + -0` and `x * 1` into `x` even under `precise`, as IEEE allows with
+    /// denormals kept; and RADV loses the sign of a zero even from a `precise` DXIL
+    /// result. The card flushes a denormal source to a zero of its sign, passes a
+    /// NaN's bits on, and gives NaN for an infinity times 0 (`check_basic_alu_gpu.py`).
+    pub(in crate::hlsl) fn constant_operation(ins: &Insn, mnemonic: &str) -> Option<(usize, u32)> {
+        let constant = |i: usize| Self::const_fm_bits(ins, i);
+        // Forms: 0 x, 1 x + 0, 2 -x, 3 0 - x, 4 x * -1, 5 x * 0, 6 x * -0.
+        let added = |bits| match bits {
+            0x8000_0000 => Some(0),
+            0 => Some(1),
+            _ => None,
+        };
+        let subtracted = |bits| match bits {
+            0 => Some(0),
+            0x8000_0000 => Some(1),
+            _ => None,
+        };
+        let subtracted_from = |bits| match bits {
+            0x8000_0000 => Some(2),
+            0 => Some(3),
+            _ => None,
+        };
+        let difference = |minuend: usize| {
+            let subtrahend = 1 - minuend;
+            constant(subtrahend)
+                .and_then(subtracted)
+                .map(|form| (minuend, form))
+                .or_else(|| constant(minuend).and_then(subtracted_from).map(|form| (subtrahend, form)))
+        };
+        match mnemonic {
+            "v_add_f32" => (0..2).find_map(|i| constant(1 - i).and_then(added).map(|form| (i, form))),
+            "v_sub_f32" => difference(0),
+            "v_subrev_f32" => difference(1),
+            "v_mul_f32" => (0..2).find_map(|i| {
+                let form = match constant(1 - i)? {
+                    0x3f80_0000 => 0,
+                    0xbf80_0000 => 4,
+                    0 => 5,
+                    0x8000_0000 => 6,
+                    _ => return None,
+                };
+                Some((i, form))
+            }),
+            _ => None,
+        }
+    }
+
     pub(in crate::hlsl) fn fres(&self, ins: &Insn, e: String) -> String {
         format!("asuint({})", Self::float_result(ins, e))
     }

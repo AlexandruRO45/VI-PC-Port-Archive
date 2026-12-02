@@ -122,7 +122,10 @@ fn memory_bound_loop_is_guarded_in_every_formerly_unguarded_mode() {
     // The default mode takes the structured emitter, whose loops count their own rounds.
     let structured = emit(Stage::Compute, &words, None, |_| {});
     assert!(
-        structured.contains(&format!("if (tb_g0 == {}u) break; tb_g0 += 1u;", cap(Stage::Compute))),
+        structured.contains(&format!(
+            "if (tb_g0 == {cap}u) break; tb_g0 = min(tb_g0 + 1u, {cap}u);",
+            cap = cap(Stage::Compute)
+        )),
         "{structured}"
     );
     let modes: [(&str, Box<dyn Fn(&mut Emitter<'_>)>, Option<Insn>); 3] = [
@@ -213,12 +216,12 @@ fn nested_structured_loops_share_a_parented_budget() {
         let expected_nested = dispatch_cap(stage);
         assert!(body.contains("uint tb_nested_guard = 0u;"), "{stage:?}: {body}");
         assert!(
-            body.contains(&format!("if (tb_g0 == {expected_cap}u) break; tb_g0 += 1u;")),
+            body.contains(&format!("if (tb_g0 == {expected_cap}u) break; tb_g0 = min(tb_g0 + 1u, {expected_cap}u);")),
             "{stage:?}: outer loop should not use tb_nested_guard:\n{body}"
         );
         assert!(
             body.contains(&format!(
-                "if (tb_g1 == {expected_cap}u || tb_nested_guard == {expected_nested}u) break; tb_g1 += 1u; tb_nested_guard += 1u;"
+                "if (tb_g1 == {expected_cap}u || tb_nested_guard == {expected_nested}u) break; tb_g1 = min(tb_g1 + 1u, {expected_cap}u); tb_nested_guard = min(tb_nested_guard + 1u, {expected_nested}u);"
             )),
             "{stage:?}: inner loop should share tb_nested_guard:\n{body}"
         );

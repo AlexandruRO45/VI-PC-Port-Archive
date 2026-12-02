@@ -7,6 +7,7 @@
 //! Four 4-byte loads at the same offsets completed and returned zero for the out-of-range word.
 //! Merging the per-dword transfers would reintroduce that fault, so this test pins the form.
 use super::Emitter;
+use super::exec_gated_loads_tests::{exec_tests_of_reads, reads_outside_exec};
 use crate::rdna2::disassemble;
 use crate::{ShaderExtract, Stage};
 
@@ -65,11 +66,7 @@ fn raw_buffer_transfers_are_emitted_one_dword_at_a_time() {
 
 /// The lines that read `buffer` without testing the lane's EXEC bit first.
 fn loads_outside_exec(hlsl: &str, buffer: &str) -> Vec<String> {
-    let load = format!("{buffer}.Load(");
-    hlsl.lines()
-        .filter(|line| line.find(&load).is_some_and(|at| !line[..at].contains("if (exec_lo & ")))
-        .map(str::to_string)
-        .collect()
+    reads_outside_exec(hlsl, &format!("{buffer}.Load("))
 }
 
 #[test]
@@ -86,6 +83,7 @@ fn raw_loads_read_only_for_lanes_in_exec() {
         em.raw_transfer_on(&insns[0], "raw_sbuf0", false).unwrap();
         assert_eq!(em.body.matches("raw_sbuf0.Load(").count(), 4, "{first:#x}:\n{}", em.body);
         assert_eq!(loads_outside_exec(&em.body, "raw_sbuf0"), Vec::<String>::new(), "{first:#x}:\n{}", em.body);
+        assert_eq!(exec_tests_of_reads(&em.body, "raw_sbuf0.Load("), 1, "one EXEC test per load:\n{}", em.body);
     }
 }
 
@@ -719,7 +717,8 @@ fn structured_typed_and_cbdyn_mubuf_loads_guard_with_exec_mask() {
     em_sbuf.emit_mubuf(0, &insns[0]).unwrap();
     let sbuf_loads: Vec<&str> = em_sbuf.body.lines().filter(|line| line.contains("sbuf0[")).collect();
     assert_eq!(sbuf_loads.len(), 4, "{}", em_sbuf.body);
-    assert!(sbuf_loads.iter().all(|line| line.contains("if (exec_lo & 1u)")), "{}", em_sbuf.body);
+    assert_eq!(reads_outside_exec(&em_sbuf.body, "sbuf0["), Vec::<String>::new(), "{}", em_sbuf.body);
+    assert_eq!(exec_tests_of_reads(&em_sbuf.body, "sbuf0["), 1, "one EXEC test per load:\n{}", em_sbuf.body);
 
     let typed_words = [0xe000_2000, 0x8002_0402]; // buffer_load_format_x v4, v2, s[8:11], 0 idxen
     let ex_tbuf = compute_extract(&typed_words);
@@ -748,5 +747,6 @@ fn structured_typed_and_cbdyn_mubuf_loads_guard_with_exec_mask() {
     em_cb.emit_mubuf(0, &insns[0]).unwrap();
     let cb_loads: Vec<&str> = em_cb.body.lines().filter(|line| line.contains("cb0[")).collect();
     assert_eq!(cb_loads.len(), 4, "{}", em_cb.body);
-    assert!(cb_loads.iter().all(|line| line.contains("if (exec_lo & 1u)")), "{}", em_cb.body);
+    assert_eq!(reads_outside_exec(&em_cb.body, "cb0["), Vec::<String>::new(), "{}", em_cb.body);
+    assert_eq!(exec_tests_of_reads(&em_cb.body, "cb0["), 1, "one EXEC test per load:\n{}", em_cb.body);
 }

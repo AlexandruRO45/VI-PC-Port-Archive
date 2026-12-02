@@ -60,6 +60,12 @@ def run_once(cli: Path, sdk: Path, frontend: Path, req_dir: Path, jobs: int = 1)
     )
 
 
+def put_watch_rtv_requests(directory, root):
+    base = put_graphics_request(directory, VS_WORDS, ps_words(4), root, TARGET_MASKS)
+    return (base, put_variant(directory, base, (UINT16, UNORM8)),
+            put_variant(directory, base, (FLOAT32,)), put_variant(directory, base, (7,)))
+
+
 def main(argv: list[str]) -> int:
     if len(argv) != 2:
         raise SystemExit(__doc__)
@@ -251,10 +257,7 @@ def main(argv: list[str]) -> int:
         # RTV variants in --once: compile base + variants, publish rtv1 manifest + .psdep, and recheck on base .psin update.
         d_rtv = work / "once_rtv"
         d_rtv.mkdir()
-        rtv_base = put_graphics_request(d_rtv, VS_WORDS, ps_words(4), g_root, TARGET_MASKS)
-        rtv_u16, rtv_u16_line = put_variant(d_rtv, rtv_base, (UINT16, UNORM8))
-        rtv_f32, rtv_f32_line = put_variant(d_rtv, rtv_base, (FLOAT32,))
-        rtv_bad, _ = put_variant(d_rtv, rtv_base, (7,))
+        rtv_base, (rtv_u16, rtv_u16_line), (rtv_f32, rtv_f32_line), (rtv_bad, _) = put_watch_rtv_requests(d_rtv, g_root)
         r_rtv = run_once(cli, sdk, frontend, d_rtv, jobs=2)
         assert r_rtv.returncode == 0, (r_rtv.returncode, r_rtv.stdout, r_rtv.stderr)
         for vkey, vline in ((rtv_u16, rtv_u16_line), (rtv_f32, rtv_f32_line)):

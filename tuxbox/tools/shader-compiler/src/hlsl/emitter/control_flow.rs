@@ -98,10 +98,8 @@ impl<'a> Emitter<'a> {
                     }
                     let can_structure_exchange =
                         !self.insns.iter().any(is_quad_exchange) || (self.whole_wave_dispatch && !self.pixel_wave);
-                    // A program kept in lockstep branches with the whole wave either way,
-                    // so its structured form keeps the wave together as the dispatcher did.
                     if can_structure_exchange
-                        && self.structured_cfg_eligible(&lds_waits, &restored_waits, true, true)
+                        && self.structured_cfg_eligible(&lds_waits, &restored_waits, true)
                         && crate::hlsl::structured_cfg::try_emit(self, is_ps, 0)?
                     {
                         return Ok(());
@@ -115,7 +113,7 @@ impl<'a> Emitter<'a> {
             // skipped, and in-body flags are cleared at the bottom of each iteration.
         }
         if (!target.is_empty() || !back.is_empty())
-            && self.structured_cfg_eligible(&lds_waits, &restored_waits, false, false)
+            && self.structured_cfg_eligible(&lds_waits, &restored_waits, false)
             && crate::hlsl::structured_cfg::try_emit(self, is_ps, 0)?
         {
             return Ok(());
@@ -450,13 +448,14 @@ impl<'a> Emitter<'a> {
         lds_waits: &BTreeSet<usize>,
         restored_waits: &BTreeSet<usize>,
         allow_quad_exchange: bool,
-        allow_lockstep: bool,
     ) -> bool {
+        // A program kept in lockstep branches with the whole wave in either form, so
+        // its structured form keeps the wave together as the skip flags and the
+        // dispatcher did: every lane takes the same path, through any copy of a block.
         !crate::hlsl::structured_cfg::disabled()
             && !self.single_wave32
             && !self.paired
             && !self.portable_wave64
-            && (allow_lockstep || self.lockstep.is_none())
             && !self.wave_cull
             && !self.light_grid
             && !self.page_waves
@@ -466,7 +465,6 @@ impl<'a> Emitter<'a> {
             && self.view_cull.is_none()
             && self.micropoly_vote.is_none()
             && self.reduction_execz_guards.is_empty()
-            && self.wave_bounded_latches.is_empty()
             && self.exec_snapshots.sites.is_empty()
             && lds_waits.is_empty()
             && restored_waits.is_empty()

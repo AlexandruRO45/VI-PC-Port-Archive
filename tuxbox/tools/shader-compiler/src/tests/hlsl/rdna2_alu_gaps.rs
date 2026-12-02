@@ -224,3 +224,61 @@ fn cube_helpers_come_only_with_cube_instructions() {
     let hlsl = translate(&compute(&[0xd544_0003, 0x0412_0501])).unwrap().hlsl;
     assert!(hlsl.contains("float tb_cubeid(") && hlsl.contains("float3 tb_cube_dir("), "{hlsl}");
 }
+
+/// V_FMAC_F16 rounds once. Its product is exact in binary32, but rounding the float
+/// sum first gives the wrong half for, among others, 0x0cf0 * 0x367b + 0x3665: once
+/// to nearest even that is 0x3665, through a float sum 0x3666.
+#[test]
+fn half_fmac_rounds_once_like_the_other_fused_half_forms() {
+    // LLVM gfx1030: v_fmac_f16_e32 v7, v4, v5; v_fmac_f16_e64 v7, -v4, |v5| clamp
+    for words in [&[0x6c0e_0b04u32][..], &[0xd536_8207, 0x2202_0b04]] {
+        let hlsl = translate(&compute(words)).unwrap().hlsl;
+        assert!(hlsl.contains("float tb_fma_half("), "{hlsl}");
+        assert!(hlsl.contains("tb_fma_half(") && hlsl.contains("f16tof32((v7) & 0xffffu))"), "{hlsl}");
+        assert!(!hlsl.contains("f16tof32((v5) & 0xffffu) + "), "{hlsl}");
+    }
+}
+
+/// Compilers fold an f32 add, subtract or multiply with 0, -0, 1 or -1: DXC turns
+/// `0 - x` into `-x`, LLVM `x * 1` into `x` even under `precise` (a denormal stayed on
+/// NVIDIA), and RADV gave -0 for a `precise` `0 - +0`. Each runs as `tb_f32_by_constant`
+/// with its form; an add of two registers or a product with 2 stays as it was.
+#[test]
+fn constant_operands_run_as_the_card_does() {
+    // LLVM gfx1030, each with the form it must get.
+    for (words, form) in [
+        (&[0x080e_0880u32][..], "3u"),       // v_sub_f32 v7, 0, v4
+        (&[0x080e_08ff, 0x8000_0000], "2u"), // v_sub_f32 v7, 0x80000000, v4
+        (&[0x0a0e_0880], "0u"),              // v_subrev_f32 v7, 0, v4
+        (&[0x0a0e_08ff, 0x8000_0000], "1u"), // v_subrev_f32 v7, 0x80000000, v4
+        (&[0x060e_0880], "1u"),              // v_add_f32 v7, 0, v4
+        (&[0x060e_08ff, 0x8000_0000], "0u"), // v_add_f32 v7, 0x80000000, v4
+        (&[0x100e_08f2], "0u"),              // v_mul_f32 v7, 1.0, v4
+        (&[0xd508_0007, 0x0201_e504], "0u"), // v_mul_f32_e64 v7, v4, 1.0
+        (&[0x100e_08f3], "4u"),              // v_mul_f32 v7, -1.0, v4
+        (&[0x100e_0880], "5u"),              // v_mul_f32 v7, 0, v4
+        (&[0x100e_08ff, 0x8000_0000], "6u"), // v_mul_f32 v7, 0x80000000, v4
+    ] {
+        let hlsl = translate(&compute(words)).unwrap().hlsl;
+        assert!(hlsl.contains("float tb_f32_by_constant("), "{words:x?}\n{hlsl}");
+        assert!(hlsl.contains(&format!("tb_f32_by_constant(asfloat(v4), {form})")), "{words:x?}\n{hlsl}");
+    }
+    // v_sub_f32_e64 v7, 0, -v4: the modifier stays on the source.
+    let hlsl = translate(&compute(&[0xd504_0007, 0x4002_0880])).unwrap().hlsl;
+    assert!(hlsl.contains("tb_f32_by_constant((-asfloat(v4)), 3u)"), "{hlsl}");
+    // v_add_f32 v7, v4, v5; v_mul_f32 v7, 2.0, v4
+    for words in [0x060e_0b04u32, 0x100e_08f4] {
+        let hlsl = translate(&compute(&[words])).unwrap().hlsl;
+        assert!(!hlsl.contains("tb_f32_by_constant"), "{words:x}\n{hlsl}");
+    }
+}
+
+/// V_PK_FMA_F16 rounds each half once, like V_FMA_F16. The card gives 0x3665 for
+/// 0x0cf0 * 0x367b + 0x3665; a float sum rounded to half gave 0x3666 on NVIDIA.
+#[test]
+fn packed_half_fma_rounds_once() {
+    // LLVM gfx1030: v_pk_fma_f16 v7, v4, v5, v6
+    let hlsl = translate(&compute(&[0xcc0e_4007, 0x1c1a_0b04])).unwrap().hlsl;
+    assert!(hlsl.contains("float tb_fma_half("), "{hlsl}");
+    assert_eq!(hlsl.matches("tb_f16_rne(tb_fma_half(f16tof32((v").count(), 2, "{hlsl}");
+}

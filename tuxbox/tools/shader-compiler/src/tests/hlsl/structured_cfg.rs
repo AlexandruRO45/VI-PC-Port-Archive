@@ -84,9 +84,48 @@ fn emits_loop_whose_only_exit_is_iteration_guard() {
     // The watchdog counts inside the body: a `for` header's induction
     // variable costs DXC's loop passes time and changes nothing in the DXIL.
     assert!(hlsl.contains("uint tb_g0 = 0u;\n"), "{hlsl}");
-    assert!(hlsl.contains("[loop] while (true) { if (tb_g0 == 65536u) break; tb_g0 += 1u;"), "{hlsl}");
+    assert!(
+        hlsl.contains("[loop] while (true) { if (tb_g0 == 65536u) break; tb_g0 = min(tb_g0 + 1u, 65536u);"),
+        "{hlsl}"
+    );
     assert!(!hlsl.contains("[loop] for (uint tb_g"), "{hlsl}");
     assert!(hlsl.contains("v2 = v1;"), "{hlsl}");
+}
+
+#[test]
+fn loop_guard_steps_through_min_so_dxc_finds_no_trip_count() {
+    // An `n += 1` counter is an induction variable whose exit DXC's scalar
+    // evolution solves for every loop, and then walks every user of the
+    // loop's header values. The `min` never changes the count (the check
+    // before it leaves the count below the cap) but hides the induction.
+    let hlsl = run_graph(vec![
+        block("v0 = 0u;", Terminator::Jump(1)),
+        block("v1 += 1u;", Terminator::Branch { cond: "scc != 0u".into(), taken: 1, fallthrough: 2 }),
+        block("v2 = v1;", Terminator::Exit),
+    ])
+    .expect("structured loop");
+    assert!(hlsl.contains("if (tb_g0 == 65536u) break; tb_g0 = min(tb_g0 + 1u, 65536u);"), "{hlsl}");
+    assert!(!hlsl.contains("tb_g0 += 1u"), "{hlsl}");
+}
+
+#[test]
+fn deep_nesting_keeps_a_bounded_indent() {
+    // A chain of 20 nested diamonds: each block branches into a further
+    // branch or the shared exit block.
+    let n = 20;
+    let mut blocks = Vec::new();
+    for i in 0..n {
+        blocks.push(block(
+            &format!("v{i} = {i}u;"),
+            Terminator::Branch { cond: format!("s{i} != 0u"), taken: i + 1, fallthrough: n + 1 },
+        ));
+    }
+    blocks.push(block("v_last = 1u;", Terminator::Jump(n + 1)));
+    blocks.push(block("v_end = 2u;", Terminator::Exit));
+    let hlsl = run_graph(blocks).expect("nested diamonds");
+    assert!(hlsl.contains("v_last = 1u;"), "{hlsl}");
+    let widest = hlsl.lines().map(|l| l.len() - l.trim_start().len()).max().unwrap_or(0);
+    assert_eq!(widest, 4 + 2 * 8, "{hlsl}");
 }
 
 #[test]

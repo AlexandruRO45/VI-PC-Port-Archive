@@ -13,7 +13,7 @@ fn ordinary_32_bit_forms_accept_vgprs_without_modifiers() {
         (0xd77f_0007u32, 0x0202_0b04u32, "v_add_nc_i32", "(v4 + v5)"),
         (0xd776_0007, 0x0202_0b04, "v_sub_nc_i32", "(v4 - v5)"),
         (0xd773_0007, 0x041a_0b04, "v_mad_u32_u16", "((v4 & 0xffffu) * (v5 & 0xffffu) + v6)"),
-        (0xd775_0007, 0x041a_0b04, "v_mad_i32_i16", "asint(v6)"),
+        (0xd775_0007, 0x041a_0b04, "v_mad_i32_i16", "+ v6)"),
     ] {
         let ins = native(first, second);
         assert_eq!(ins.mnemonic, name);
@@ -147,4 +147,27 @@ fn signed_64_bit_multiply_add_models_null_and_vcc_carry() {
     // The unsigned form now also accepts the null carry LLVM emits.
     let hlsl = translate(Stage::Compute, &[0xd576_7d0a, 0x0422_0b04]).unwrap();
     assert!(hlsl.contains("tb_mulhi_u32(v4, v5) + v9"), "{hlsl}");
+}
+
+#[test]
+fn signed_multiplies_wrap_in_unsigned_arithmetic() {
+    use crate::Stage;
+    use crate::hlsl::float64::tests::translate;
+    // The ISA keeps the low 32 bits of a product or sum that overflows. A signed HLSL
+    // `*` or `+` is `mul nsw` / `add nsw` in DXIL, and DXC folds on that: it turned
+    // `asint(p + c) > asint(c)` into `asint(p) > 0`, wrong for p = 1, c = 0x7fffffff.
+    // LLVM gfx1030: v_mul_i32_i24_e32 v6, v4, v5; v_mad_i32_i24 v6, v4, v5, v7;
+    // v_mad_i32_i16 v6, v4, v5, v7.
+    let s24 = |v: &str| format!("asuint(asint({v} << 8) >> 8)");
+    for (body, want) in [
+        (&[0x120c_0b04u32][..], format!("({} * {})", s24("v4"), s24("v5"))),
+        (&[0xd542_0006, 0x041e_0b04], format!("({} * {} + v7)", s24("v4"), s24("v5"))),
+        (
+            &[0xd775_0006, 0x041e_0b04],
+            "(asuint((asint((v4 & 0xffffu) << 16) >> 16) * (asint((v5 & 0xffffu) << 16) >> 16)) + v7)".into(),
+        ),
+    ] {
+        let hlsl = translate(Stage::Compute, body).unwrap();
+        assert!(hlsl.contains(&want), "{want}\n{hlsl}");
+    }
 }

@@ -593,6 +593,134 @@ struct GraphicsMaskRegions {
         skip.op = 0;
         skip.name = "s_nop"; // VGPR writes use the corresponding lane predicate.
     }
+    // Both arms start with disjoint subsets of WQM and end at entry coverage.
+    // Flatten the two EXECZ shortcuts so implicit samples still see all four
+    // coordinate values. Select the old VGPR bits for lanes outside each EXEC.
+    void pixel_wqm_arms(Program &p, const std::multimap<unsigned, unsigned> &entries) {
+        auto &code = p.code;
+        auto pair = [](unsigned reg) { return reg <= 104 && !(reg & 1); };
+        auto save_exec = [&](const Inst &op) {
+            return op.name == "s_mov_b64" && op.src[0] == 126 && pair(op.dst);
+        };
+        auto clobbers_pair = [](const Inst &op, unsigned reg) {
+            const auto width = scalar_width(op);
+            const auto carry = carry_destination(op);
+            return (width && op.dst < reg + 2 && reg < op.dst + width) ||
+                   (carry && *carry < reg + 2 && reg < *carry + 2);
+        };
+        auto sample = [](const Inst &op, const State &state) {
+            if (op.enc != Encoding::Image || (op.op != 0x20 && op.op != 0x27)) return false;
+            const auto &texture = state[((op.b >> 16) & 31) * 4];
+            const auto &sampler = state[((op.b >> 21) & 31) * 4];
+            return texture.type == Symbol::Type::descriptor && texture.value < 16 &&
+                   sampler.type == Symbol::Type::constant;
+        };
+        auto scalar_load = [](const Inst &op, const State &state) {
+            // Speculative reads may only use fixed offsets in the regular
+            // table and buffer bindings that the emitter validates.
+            if (op.enc != Encoding::Smem || (op.b >> 25) != 125 || (op.b & 0x100003)) return false;
+            const auto &base = state[op.src[0]];
+            if (base.value >= 16) return false;
+            if (op.op <= 4) return base.type == Symbol::Type::table;
+            return op.op >= 8 && op.op <= 12 && base.type == Symbol::Type::descriptor;
+        };
+        for (size_t k = 1; k + 1 < code.size(); ++k) {
+            const auto &save = code[k - 1], &cmp = code[k];
+            auto &skip = code[k + 1];
+            if (!save_exec(save) || cmp.enc != Encoding::Vopc || cmp.dst != 126 ||
+                cmp.name.substr(0, 7) != "v_cmpx_" || cmp.name.find("class") != Name::npos ||
+                cmp.subword || cmp.scale || cmp.clamp || cmp.abs || cmp.neg || cmp.dpp_control ||
+                !skip.branch() || skip.op != 8 || skip.target() <= skip.next) continue;
+            const size_t middle = p.at.at(skip.target());
+            if (middle + 1 >= code.size()) continue;
+            const auto &inverse = code[middle];
+            auto &skip_else = code[middle + 1];
+            if (inverse.name != "s_andn2_b64" || inverse.dst != 126 || inverse.src[0] != save.dst ||
+                inverse.src[1] != 126 || !skip_else.branch() || skip_else.op != 8 ||
+                skip_else.target() <= skip_else.next) continue;
+            const size_t end = p.at.at(skip_else.target());
+            const auto &restore = code[end];
+            const unsigned coverage = restore.src[0];
+            if (restore.name != "s_mov_b64" || restore.dst != 126 || !pair(coverage) || coverage == save.dst)
+                continue;
+            if (!std::all_of(code.begin() + end + 1, code.end(), [](const Inst &op) {
+                return (local_alu(op) && !op.dpp8_selectors) || op.name == "s_waitcnt" || op.name == "s_endpgm" ||
+                       (op.enc == Encoding::Export && ((op.a >> 4) & 63) < 8);
+            })) continue;
+
+            // The entry save must dominate both arms. Every later EXEC write
+            // is either one of the partition instructions or a local sample window.
+            bool wqm = false, prefix_ok = true;
+            for (size_t j = 0; prefix_ok && j < k - 1; ++j) {
+                const auto &op = code[j];
+                if (!wqm && save_exec(op) && op.dst == coverage && j + 1 < k - 1 &&
+                    code[j + 1].name == "s_wqm_b64" && code[j + 1].dst == 126 && code[j + 1].src[0] == 126) {
+                    wqm = true;
+                    ++j;
+                    continue;
+                }
+                prefix_ok = !op.branch() && !clobbers_pair(op, 126) &&
+                    op.name.find("saveexec") == Name::npos && op.name.find("wrexec") == Name::npos &&
+                    (!wqm || !clobbers_pair(op, coverage));
+            }
+            if (!wqm || !prefix_ok) continue;
+
+            std::set<unsigned> first_writes{128}, second_writes{128}, sample_saves, sample_restores;
+            auto recognize_arm = [&](size_t begin, size_t limit, bool second_arm, std::set<unsigned> &writes) {
+                unsigned saved = UINT_MAX;
+                for (size_t j = begin; j < limit; ++j) {
+                    const auto &op = code[j];
+                    if (clobbers_pair(op, coverage) || (!second_arm && clobbers_pair(op, save.dst)) ||
+                        carry_destination(op))
+                        return false;
+                    if (op.branch()) {
+                        if (!second_arm || saved != UINT_MAX || (op.op != 2 && op.op != 4 && op.op != 5) ||
+                            op.target() <= op.pc || op.target() >= code[limit].pc) return false;
+                        continue;
+                    }
+                    if (saved != UINT_MAX) {
+                        if (entries.count(op.pc)) return false;
+                        if (op.name == "s_or_saveexec_b64" && op.src[0] == saved && pair(op.dst)) {
+                            saved = UINT_MAX;
+                            sample_restores.insert(op.pc);
+                        } else if (sample(op, p.before[j]) || op.name == "s_waitcnt" || op.name == "s_clause" ||
+                                   op.name == "s_nop") continue;
+                        else return false;
+                    } else if (op.name == "s_and_saveexec_b64" && op.src[0] == coverage && pair(op.dst)) {
+                        saved = op.dst;
+                        sample_saves.insert(op.pc);
+                    } else if ((local_alu(op) && !op.dpp8_selectors) || op.enc == Encoding::Mix || op.name == "s_waitcnt" ||
+                               op.name == "s_clause" || op.name == "s_nop" ||
+                               (op.enc == Encoding::Sopc && op.name.substr(0, 6) == "s_cmp_")) {
+                        continue;
+                    } else if (!(scalar_load(op, p.before[j]) ||
+                                 op.name == "s_mov_b32" || op.name == "s_mov_b64" || op.name == "s_movk_i32" ||
+                                 op.name == "s_bfm_b32")) return false;
+
+                    const unsigned width = scalar_width(op);
+                    if (!width || op.dst + width > 106) return false;
+                    for (unsigned r = op.dst; r < op.dst + width; ++r) writes.insert(r);
+                }
+                return saved == UINT_MAX;
+            };
+            if (!recognize_arm(k + 2, middle, false, first_writes) ||
+                !recognize_arm(middle + 2, end, true, second_writes)) continue;
+
+            cmpx_starts.insert(cmp.pc);
+            enclosing_mask.emplace(cmp.pc, save.dst);
+            local_partitions.insert(cmp.pc);
+            complements.insert(inverse.pc);
+            restores.insert(restore.pc);
+            inner_saves.insert(sample_saves.begin(), sample_saves.end());
+            inner_restores.insert(sample_restores.begin(), sample_restores.end());
+            expired[inverse.pc].insert(first_writes.begin(), first_writes.end());
+            expired[restore.pc].insert(first_writes.begin(), first_writes.end());
+            expired[restore.pc].insert(second_writes.begin(), second_writes.end());
+            skip_proven(skip);
+            skip_proven(skip_else);
+            return;
+        }
+    }
     // A material flag is tested with a CLASS mask, then the compare bits
     // are complemented before selecting an optional read. All active lanes
     // take exactly one arm. Require a reaching save of the enclosing EXEC,
@@ -1291,6 +1419,7 @@ struct GraphicsMaskRegions {
         if (!vertex && !wave32) {
             pixel_class_arms(program,entries);
             pixel_readonly_arms(program,entries);
+            pixel_wqm_arms(program,entries);
         }
     }
 };
@@ -2497,6 +2626,11 @@ NativeComputeShader lower_graphics(GuestShaderStage &stage, unsigned first_srv =
             !(i.enc==Encoding::Image && (i.op==0 || (i.op>=0x20 && i.op<=0x3f))) &&
             !(i.name == "buffer_atomic_add" && !(i.a & 0x2000)))
             refuse(pc,"unsupported exact-mask operation after whole-quad entry");
+        // Desktop interpolation supplies the primitive. Initializing M0
+        // from the proven guest primitive mask leaves entry EXEC intact.
+        if (pixel && i.name == "s_mov_b32" && i.dst == 124 && i.src[0] < 106 &&
+            state[i.src[0]].type == Symbol::Type::primitive_mask)
+            return;
         if ((i.name == "s_wqm_b32" || i.name == "s_wqm_b64") && i.dst == 126 && i.src[0] == 126) {
             if (!stage.wave32 && i.name == "s_wqm_b32")
                 refuse(pc, "whole-quad operation affects only half of the guest EXEC mask");
@@ -2667,9 +2801,6 @@ NativeComputeShader lower_graphics(GuestShaderStage &stage, unsigned first_srv =
                 helper_values.insert(alu.read(i.dst));
             return;
         }
-        if (pixel && i.name == "s_mov_b32" && i.dst == 124 && i.src[0] < 106 &&
-            state[i.src[0]].type == Symbol::Type::primitive_mask)
-            return;
         if (i.name == "v_readfirstlane_b32" && i.dst < 106 && i.src[0] >= 256 &&
             !i.subword && !i.scale && !i.clamp && !i.abs && !i.neg && alu.graphics_predicate.empty()) {
             auto value = alu.read(i.src[0]);

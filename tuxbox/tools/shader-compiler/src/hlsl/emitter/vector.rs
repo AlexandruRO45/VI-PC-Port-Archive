@@ -373,8 +373,10 @@ impl<'a> Emitter<'a> {
             return self.wv(&d, &hres(e));
         }
         if m == "v_fmac_f16" {
+            // Fused: one rounding to half. A float sum rounded first can move the
+            // result onto the other side of a half tie (`tb_fma_half`).
             self.touch(&d);
-            let e = format!("{} * {} + {}", h16(&s[0])?, h16(&s[1])?, h16(&d)?);
+            let e = format!("tb_fma_half({}, {}, {})", h16(&s[0])?, h16(&s[1])?, h16(&d)?);
             return self.wv(&d, &hres(e));
         }
         if m == "v_fma_f16" {
@@ -757,7 +759,10 @@ impl<'a> Emitter<'a> {
             "v_cos_f32" => Some(format!("cos(({0} - round({0})) * 6.28318530718)", fa()?)),
             _ => None,
         };
-        if let Some(e) = fexpr {
+        if let Some(mut e) = fexpr {
+            if let Some((source, form)) = Self::constant_operation(ins, &m).filter(|_| !legacy) {
+                e = format!("tb_f32_by_constant({}, {form}u)", self.fm(ins, source)?);
+            }
             let e = self.fres(ins, e);
             return self.wv(&d, &e);
         }
@@ -902,7 +907,8 @@ impl<'a> Emitter<'a> {
             },
             "v_mul_hi_i32" => format!("tb_mulhi_i32({a}, {b})"),
             "v_mad_u32_u24" => format!("(({a} & 0xffffffu) * ({b} & 0xffffffu) + {c})"),
-            "v_mad_i32_i24" => format!("asuint((asint({a} << 8) >> 8) * (asint({b} << 8) >> 8) + asint({c}))"),
+            // Modular uint arithmetic: signed HLSL `*` and `+` are `nsw` in DXIL (see `mul24_expr`).
+            "v_mad_i32_i24" => format!("(asuint(asint({a} << 8) >> 8) * asuint(asint({b} << 8) >> 8) + {c})"),
             "v_bfe_u32" => match (const_u32(&s[1]), const_u32(&s[2])) {
                 (Some(off), Some(wid)) => {
                     let (off, wid) = (off & 31, wid & 31);

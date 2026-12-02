@@ -111,6 +111,31 @@ uint2 tb_field64(uint lo, uint hi, uint control, bool sign) {
 "#,
             );
         }
+        if self.insns.iter().any(|i| Self::constant_operation(i, &i.mnemonic).is_some()) {
+            h.push_str(
+                r#"
+// The card's f32 add, subtract or multiply of x with 0, -0, 1 or -1, which
+// compilers fold or give the wrong zero (Emitter::constant_operation). Forms:
+// 0 x, 1 x + 0, 2 -x, 3 0 - x, 4 x * -1, 5 x * 0, 6 x * -0. A denormal x is a
+// zero of its sign; a NaN's bits pass on, negated only by a subtraction.
+float tb_f32_by_constant(float x, uint form) {
+    uint b = asuint(x), magnitude = b & 0x7fffffffu;
+    uint f = (b & 0x7f800000u) == 0u ? b & 0x80000000u : b;
+    bool zero = (f & 0x7fffffffu) == 0u;
+    if (form >= 5u) {
+        if (magnitude > 0x7f800000u) return x;
+        if (magnitude == 0x7f800000u) return asfloat(0xffc00000u);
+        return asfloat((b & 0x80000000u) ^ (form == 6u ? 0x80000000u : 0u));
+    }
+    if (form == 4u) return magnitude > 0x7f800000u ? x : asfloat(f ^ 0x80000000u);
+    if (form == 3u) return zero ? 0.0 : asfloat(f ^ 0x80000000u);
+    if (form == 2u) return asfloat(f ^ 0x80000000u);
+    if (form == 1u) return zero ? 0.0 : asfloat(f);
+    return asfloat(f);
+}
+"#,
+            );
+        }
         if self.insns.iter().any(|i| half_exact::needs_helpers(&i.mnemonic)) {
             h.push_str(half_exact::HELPERS);
         }
@@ -172,11 +197,12 @@ uint tb_half_output(uint bits, uint mode, float scale, bool clampResult) {
 "#,
             );
         }
-        if self
-            .insns
-            .iter()
-            .any(|i| matches!(i.mnemonic.as_str(), "v_fma_f16" | "v_pk_fmac_f16" | "v_fmaak_f16" | "v_fmamk_f16"))
-        {
+        if self.insns.iter().any(|i| {
+            matches!(
+                i.mnemonic.as_str(),
+                "v_fma_f16" | "v_fmac_f16" | "v_pk_fma_f16" | "v_pk_fmac_f16" | "v_fmaak_f16" | "v_fmamk_f16"
+            )
+        }) {
             h.push_str(
                 r#"
 // A binary16 product is exact in binary32. Recover the residual of the addition

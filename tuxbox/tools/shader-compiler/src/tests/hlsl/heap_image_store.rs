@@ -144,3 +144,35 @@ fn image_store_mip_d16_and_heap_stores_translate_cleanly() {
     assert!(em3.body.contains("tb_heap_rwt3_8[uint3(v4, v5, v6)] ="), "{}", em3.body);
     assert!(em3.body.contains("f16tof32("), "{}", em3.body);
 }
+
+/// A D16 typed load packs two 16-bit channels into each register. Through a heap
+/// view read as integers it once wrote one channel per register, so `_d16_xy`
+/// overwrote the register after its destination.
+#[test]
+fn heap_d16_typed_load_with_an_integer_view_packs_channels() {
+    let ex = compute_extract();
+    for (mnemonic, want, not_written) in [
+        ("buffer_load_format_d16_xy", "((t0.x & 0xffffu) | (t0.y << 16))", "v5 ="),
+        ("buffer_load_format_d16_xyzw", "((t0.z & 0xffffu) | (t0.w << 16))", "v6 ="),
+        ("buffer_load_format_d16_hi_x", "((v4 & 0xffffu) | ((t0.x & 0xffffu) << 16))", "v5 ="),
+    ] {
+        let mut load = Insn {
+            offset: 0,
+            enc: Enc::Mubuf,
+            op: 0,
+            mnemonic: mnemonic.into(),
+            dst: vec![Opnd::Vgpr(4)],
+            src: vec![Opnd::Vgpr(0), Opnd::Sgpr(8), Opnd::ConstInt(0)],
+            aux: Default::default(),
+            dwords: 2,
+            raw: vec![0, 0],
+        };
+        load.aux.mask = 2; // IDXEN
+        let mut em = Emitter::new(&ex, vec![load.clone()]);
+        em.res.insert(0, vec![Res::HeapRaw(8)]);
+        em.heap_load_ty.insert(0, [false, true, false]);
+        em.heap_typed_load(0, &load, 8).unwrap();
+        assert!(em.body.contains(want), "{mnemonic}\n{}", em.body);
+        assert!(!em.body.contains(not_written), "{mnemonic}\n{}", em.body);
+    }
+}

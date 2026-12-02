@@ -17,16 +17,26 @@ from native_direct_container_check import patched_pixel, publish, signature, ver
 
 END = 0xBF810000
 VS = words(0x7E0002F2, 0xF80008CF, 0, 0xF800020F, 0, 0xF800021F, 0, END)
-ROOT = b"DXBC" + bytes(16) + words(1, 68, 1, 36) + b"RTS0" + words(24, 2, 0, 24, 0, 24, 0)
+
+
+def root_signature(*description):
+    payload = words(*description)
+    return b"DXBC" + bytes(16) + words(1, 44 + len(payload), 1, 36) + b"RTS0" + words(len(payload)) + payload
+
+
+ROOT = root_signature(2, 0, 24, 0, 24, 0)
+TABLE_ROOT = root_signature(2, 1, 24, 0, 68, 0,
+                            0, 0, 36, 1, 44,
+                            0, 1, 0, 0, 0, 0xffffffff)
 
 
 def interpolate(attr, channel, op, dst, src):
     return 0xC8000000 | dst << 18 | op << 16 | attr << 10 | channel << 8 | src
 
 
-def center_pixel():
+def center_pixel(prologue=()):
     prefix = [0xD5800000, 255, 17, 0xD5800000, 255, 23]
-    return words(*prefix, interpolate(0, 0, 0, 4, 0), interpolate(0, 0, 1, 4, 1),
+    return words(*prefix, *prologue, interpolate(0, 0, 0, 4, 0), interpolate(0, 0, 1, 4, 1),
                  0xF800180F, 0x04040404, END)
 
 
@@ -53,10 +63,11 @@ def main(compiler, sdk):
         base = pathlib.Path(tmp)
         cache = base / "cache"
 
-        def compile_case(name, pixel, entry, expected=None, expect_hit=None, *, case_cache=cache, vertex_code=VS):
+        def compile_case(name, pixel, entry, expected=None, expect_hit=None, *, case_cache=cache, vertex_code=VS,
+                         root=ROOT):
             requests = base / (name + "-requests")
             output = base / (name + "-output")
-            key = publish(requests, pixel, vertex_code, ROOT, slot57_inputs=entry)
+            key = publish(requests, pixel, vertex_code, root, slot57_inputs=entry)
             result = subprocess.run(
                 [compiler, sdk, case_cache, "gfx1013-container-pair", "--requests", requests, output],
                 capture_output=True, text=True)
@@ -79,6 +90,18 @@ def main(compiler, sdk):
 
         # A second lookup uses the published frontend pair rather than a sidecar.
         compile_case("center", center_pixel(), (2, 1), expect_hit=1)
+
+        # A table in s8 places the primitive mask in s9. Copy it before reusing
+        # s9, initialize M0 and enter WQM without changing the coverage mask.
+        save_primitive = (0xBE8C0309, 0xBE890380, 0xBEFC030C)
+        enter_wqm = (0xBE8A047E, 0xBEFE0A7E)
+        compile_case("wqm-primitive-m0", center_pixel(save_primitive + enter_wqm), (2, 1), root=TABLE_ROOT)
+        compile_case("wqm-numeric-m0", center_pixel((*save_primitive[:2], 0xBEFC0309, *enter_wqm)),
+                     (2, 1), expected="graphics wave or control-flow instruction", root=TABLE_ROOT)
+        compile_case("wqm-reads-m0", center_pixel((*save_primitive, *enter_wqm, 0xBE8D037C)),
+                     (2, 1), expected="direct DXIL operand encoding", root=TABLE_ROOT)
+        compile_case("wqm-after-vector-write", center_pixel((*save_primitive, 0x7E0802F2, *enter_wqm)),
+                     (2, 1), expected="whole-quad mode requires an unmodified pixel entry mask", root=TABLE_ROOT)
 
         # The reviewed interface uses ADDR 0x302 for this captured 0x8002 mask.
         # Without a sidecar the raw address still allocates the packed XY VGPR.

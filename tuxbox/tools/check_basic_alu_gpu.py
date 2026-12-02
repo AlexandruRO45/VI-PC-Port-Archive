@@ -823,6 +823,18 @@ LEGACY = {
 FLOATS.update({name: (arity, flushing(model)) for name, (arity, model) in FLOATS.items()
                if not getattr(model, "native", False)})
 FLOATS.update(LEGACY)
+# Arithmetic with a constant that leaves only the other source's value: x + 0, 0 - x,
+# x * 1 and the like. The card still flushes denormals, quiets NaNs and gives a zero
+# its own sign, so the translation must not fold these into a copy or a negation.
+FOLDING = {f"{base}@{label}": (base, operand, bits)
+           for base, constants in (("v_add_f32", ("zero", "negzero")), ("v_sub_f32", ("zero", "negzero")),
+                                   ("v_subrev_f32", ("zero", "negzero")),
+                                   ("v_mul_f32", ("zero", "negzero", "one", "negone")))
+           for label in constants
+           for operand, bits in [{"zero": ("0", 0), "negzero": ("0x80000000", 0x80000000),
+                                  "one": ("1.0", 0x3f800000), "negone": ("-1.0", 0xbf800000)}[label]]}
+FLOATS.update({name: (1, lambda a, b, c, model=FLOATS[base][1], bits=bits: model(bits, a, c))
+               for name, (base, _, bits) in FOLDING.items()})
 FLOAT_EDGE = [0x00000000, 0x80000000, 0x3f800000, 0xbf800000, 0x3f000000, 0xbf000000, 0x3fc00000,
               0xc0200000, 0x4b000000, 0x4effffff, 0x4f000000, 0xcf000000, 0x4f800000, 0x7f7fffff,
               0xff7fffff, 0x7f800000, 0xff800000, 0x7fc00000, 0x00800000, 0x3effffff]
@@ -1126,6 +1138,10 @@ FLOATS.update(MIX)
 HALF_TABLES = (HALF, PACKED, HALF_COMPARES, HALF_EXEC_COMPARES)
 
 
+# Half multiply-adds whose product rounded on its own gives another sum than rounding once.
+HALF_TRIPLES = [(0x0cf0, 0x367b, 0x3665), (0x4140, 0x6bb0, 0x8906), (0x1913, 0x742b, 0x9621)]
+
+
 def is_half(name):
     return any(name in table for table in HALF_TABLES)
 
@@ -1192,6 +1208,9 @@ def lines_for(name, destination):
     """Assembly leaving the instruction's results from `v{destination}` on."""
     if name in ("v_fmac_f32", "v_mac_f32", "v_mac_legacy_f32"):
         return [f"v_mov_b32_e32 v{destination}, v6", f"{name} v{destination}, v4, v5"]
+    if name in FOLDING:
+        base, operand, _ = FOLDING[name]
+        return [f"{base}_e32 v{destination}, {operand}, v4"]
     if name in ("v_fmaak_f32", "v_madak_f32"):
         return [f"{name} v{destination}, v4, v5, 0x{ADDEND:x}"]
     if name == "v_madmk_f32":
@@ -1406,7 +1425,8 @@ def main():
                     index = turn * GROUPS + lane
                     edges = FLOAT_EDGE if is_float(chunk[0]) else EDGE
                     # The chosen triples follow the edges, the DX9 multiply-adds' own first.
-                    triples = [*(DX9_TRIPLES if chunk[0] in DX9 else ()), *FLOAT_TRIPLES] if is_float(chunk[0]) else []
+                    triples = [*(DX9_TRIPLES if chunk[0] in DX9 else ()), *FLOAT_TRIPLES] if is_float(chunk[0]) \
+                        else HALF_TRIPLES if is_half(chunk[0]) else []
                     # Edge values first, rotated so each source sees each of them.
                     if index < len(edges):
                         values = [edges[(index + 7 * j) % len(edges)] for j in range(3)]

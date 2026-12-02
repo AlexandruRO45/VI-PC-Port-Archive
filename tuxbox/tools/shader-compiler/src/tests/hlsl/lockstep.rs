@@ -430,7 +430,9 @@ fn a_mask_filled_behind_a_branch_is_counted_across_the_wave() {
     assert!(hlsl.contains("s20 = WaveActiveCountBits((s11 & 1u) != 0u);"), "{hlsl}");
     assert!(hlsl.contains(&format!("s21 = firstbitlow({ballot});")), "{hlsl}");
     assert!(hlsl.contains(&format!("countbits({ballot} & ")), "{hlsl}");
-    assert!(hlsl.contains("!WaveActiveAnyTrue((vcc_lo & 1u) != 0u)"), "{hlsl}");
+    // Structured, with the branch the whole wave's.
+    assert!(hlsl.contains("if (WaveActiveAnyTrue((vcc_lo & 1u) != 0u)) {"), "{hlsl}");
+    assert!(!hlsl.contains("tb_skip"), "{hlsl}");
 }
 
 #[test]
@@ -443,12 +445,11 @@ fn lanes_retired_through_exec_vote_on_the_rest() {
     ]))
     .unwrap();
     let retire = hlsl.find("s_andn2_wrexec_b32").unwrap();
-    let branch = hlsl.find("s_cbranch_scc0").unwrap();
+    // The structured branch on the vote of the lanes left.
+    let branch = hlsl.find("if (scc != 0u) {").unwrap();
     assert!(hlsl[retire..branch].contains("= s10 & ~exec_lo;"), "{hlsl}");
     assert!(
-        hlsl[retire..branch]
-            .trim_end()
-            .ends_with("scc = uint(WaveActiveAnyTrue((exec_lo & 1u) != 0u));\n    // 0x0018"),
+        hlsl[retire..branch].trim_end().ends_with("scc = uint(WaveActiveAnyTrue((exec_lo & 1u) != 0u));"),
         "{hlsl}"
     );
     assert!(hlsl.contains("s21 = WaveActiveCountBits((s11 & 1u) != 0u);"), "{hlsl}");
@@ -461,7 +462,7 @@ fn a_restore_nothing_runs_under_does_not_refuse_the_program() {
     let body =
         [0xbe8a037e, 0x7d8200ff, 0x000003e8, 0xbf860001, 0xbe8a0385, 0xbefe030a, 0xbefe030c, 0xbe940384, 0x7e140214];
     let hlsl = translated(&behind_a_mask_branch(&body)).unwrap();
-    assert!(hlsl.contains("!WaveActiveAnyTrue((vcc_lo & 1u) != 0u)"), "{hlsl}");
+    assert!(hlsl.contains("if (WaveActiveAnyTrue((vcc_lo & 1u) != 0u)) {"), "{hlsl}");
     // With a vector write under the stale EXEC lockstep can't prove the program, and the
     // whole wave still takes the branch.
     let mut under = body.to_vec();
@@ -533,7 +534,7 @@ fn a_permute_behind_a_branch_keeps_the_wave_together() {
     let hlsl = translated(&PERMUTE).unwrap();
     assert!(hlsl.contains("[WaveSize(32)]"), "{hlsl}");
     // The whole wave takes the branch or none of it, so every source lane runs the permute.
-    assert!(hlsl.contains("!WaveActiveAnyTrue((exec_lo & 1u) != 0u)"), "{hlsl}");
+    assert!(hlsl.contains("if (WaveActiveAnyTrue((exec_lo & 1u) != 0u)) {"), "{hlsl}");
     assert!(!hlsl.contains("(exec_lo & 1u) == 0u"), "{hlsl}");
     assert!(hlsl.contains("= WaveReadLaneAt(((exec_lo & 1u) != 0u) ? v0 : 0u, ((v11 + 0u) >> 2) & 31u);"), "{hlsl}");
     // The mask each lane tests a bit of is the whole wave's.

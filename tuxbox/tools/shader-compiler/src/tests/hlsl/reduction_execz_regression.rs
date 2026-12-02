@@ -52,7 +52,9 @@ fn reduction_execz_behind_a_bypass_branches_with_the_whole_wave() {
         shader.isa_data = shader.isa.clone();
         // One targeted vote cannot cover this shape, so every branch votes.
         let translated = translate(&shader).expect("whole-wave branches");
-        assert_eq!(translated.hlsl.matches("!WaveActiveAnyTrue((exec_lo & 1u) != 0u)").count(), 2);
+        // Structured, with both branches on EXEC votes of the wave.
+        assert_eq!(translated.hlsl.matches("WaveActiveAnyTrue((exec_lo & 1u) != 0u)) {").count(), 2);
+        assert!(!translated.hlsl.contains("tb_skip"));
         assert!(!translated.hlsl.contains("if ((exec_lo & 1u) == 0u)"));
     }
 }

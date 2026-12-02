@@ -41,6 +41,22 @@ A warm launch reached player selection in 69 s. Cold launches take many minutes,
 - **Large compute shaders.** Single driver compiles took up to 158 s. Smaller or better structured translated code would help every stage.
 - **Later:** translate the shaders seen in earlier launches on all cores before the game asks.
 
+## Keeping EXEC per lane
+
+The biggest driver cost found in translated compute programs is EXEC (and VCC) kept as a whole-wave ballot mask. This is a project of its own; no code for it exists yet. The numbers are from December 2, 2026: user-mode instructions counted around `vkCreateComputePipelines` on NVIDIA 620.73.04 and RADV, repeatable to 0.01%. The variants below were diagnostics that change behaviour, not candidate fixes.
+
+- Giving every ballot the lane's own bit instead: 37% fewer driver instructions on `3149924417ed` (`CS_RTShadowTrace32TemporalHQ`), 51% fewer on `9ec0b9248745` and `c272b9f9d489`, and 12% fewer on `a22caddec227`. On RADV, `3149924417ed` went from 27.7 s to 2.9 s.
+- Replacing only the ballots whose result is read just for the lane's own bit (30-47% of them, and exact for those) gave 3-7% on NVIDIA and nothing on RADV. The cost is in the reads that need the whole mask: branches on `exec != 0` that are the same for every lane, and mask arithmetic.
+- A ballot plus a branch on it costs about 6.9 M driver instructions per block, against 1.9 M for a per-lane bool. `WaveActiveAnyTrue` in place of `ballot != 0` costs NVIDIA twice as much.
+- Keep predicated writes as selects. Turning runs of them into `if` blocks made NVIDIA 15-21% slower. On RADV the cost of `3149924417ed` is mostly selects inside loops: 24.5 s, or 5.8 s without them.
+
+Plan:
+
+1. **Count.** For each mask register (EXEC, VCC, saved-mask SGPR pairs) in the corpus, sort every read into the lane's own bit, whole-wave tests (`s_cbranch_execz`/`execnz`, `exec != 0`), and whole-mask values (counts, lane reads of a mask, stores, compares with another mask). Rank programs by the driver time the whole-mask reads would save.
+2. **Analyse.** Do a dataflow pass over the instruction list. It marks a mask as per-lane when every value derived from it, through `s_and`/`s_or`/`s_andn2` and saves and restores across control flow, reaches only the lane's own reads.
+3. **Emit.** Hold such a mask as a per-lane `bool`, and build the ballot once, at the first read that needs the whole mask. A whole-wave branch that only skips lane-local work can become a per-lane guard, unless the skipped region holds a wave operation, a barrier or a group-memory exchange.
+4. **Verify.** Run the `lockstep`, `mask-ballots`, `paired-wave64` and lane-sweep GPU checks, and the `shader_harness.py execute` comparison on every changed recorded program, on an AMD card and an NVIDIA card. Run a driver instruction-count A/B on the slow programs above.
+
 ## Pipeline and driver caches
 
 - The NVIDIA driver stopped updating its cache index once one file grew past about 5 GB, so every launch recompiled the same pipelines. TuxBox now limits the cache to 4 GiB. Check that long sessions stay warm, and find the real limit.

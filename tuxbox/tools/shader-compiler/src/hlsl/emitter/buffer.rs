@@ -13,6 +13,24 @@ impl<'a> Emitter<'a> {
         })
     }
 
+    /// Loads `values` into fresh temporaries `t{t}_0`, `t{t}_1`, ... that stay 0 in a
+    /// lane outside EXEC. One EXEC test covers every dword, so a multi-dword load is one
+    /// branch instead of one per dword; nothing between the loads writes EXEC.
+    pub(in crate::hlsl) fn guarded_dword_loads(&mut self, t: usize, values: &[String]) {
+        if let [value] = values {
+            self.line(&format!("uint t{t}_0 = 0u; if (exec_lo & 1u) t{t}_0 = {value};"));
+            return;
+        }
+        for k in 0..values.len() {
+            self.line(&format!("uint t{t}_{k} = 0u;"));
+        }
+        self.line("if (exec_lo & 1u) {");
+        for (k, value) in values.iter().enumerate() {
+            self.line(&format!("    t{t}_{k} = {value};"));
+        }
+        self.line("}");
+    }
+
     /// The stride of an indexed load through the heap, when another path through the
     /// program loads the same field of the same element at `index << n`.
     pub(in crate::hlsl) fn sibling_stride(&self, ins: &Insn) -> Option<u32> {
@@ -229,6 +247,22 @@ impl<'a> Emitter<'a> {
         if self.heap_load_ty.get(&idx) == Some(&[false, true, false]) {
             let buf = self.bind_heap(HeapView::TypedUint, src);
             self.line(&format!("uint4 t{t} = 0; if (exec_lo & 1u) t{t} = {buf}.Load({index});"));
+            // D16 returns each channel's low 16 bits, two to a register, as the
+            // typed-binding path does for integer views.
+            if ins.mnemonic == "buffer_load_format_d16_hi_x" {
+                let v0 = Opnd::Vgpr(vd);
+                self.touch(&v0);
+                let cur = r(&v0)?;
+                return self.wv(&v0, &format!("(({cur} & 0xffffu) | ((t{t}.x & 0xffffu) << 16))"));
+            }
+            if ins.mnemonic.contains("_d16_") {
+                for (k, pair) in (0u8..).zip(XYZW[..usize::from(channels)].chunks(2)) {
+                    let low = format!("(t{t}.{} & 0xffffu)", pair[0]);
+                    let packed = pair.get(1).map_or(low.clone(), |high| format!("({low} | (t{t}.{high} << 16))"));
+                    self.wv(&Opnd::Vgpr(vd + k), &packed)?;
+                }
+                return Ok(());
+            }
             for k in 0..channels {
                 self.wv(&Opnd::Vgpr(vd + k), &format!("t{t}.{}", XYZW[k as usize]))?;
             }
@@ -313,16 +347,17 @@ impl<'a> Emitter<'a> {
         let address = self.raw_address(ins)?;
         let t = self.tmp;
         self.tmp += 1;
-        for k in 0..width {
-            let offset = format!("{address} + {}u", 4 * k);
-            let reg = Opnd::Vgpr(base.checked_add(k).ok_or("raw buffer register overflow")?);
-            if load {
-                // A lane outside EXEC reads nothing: its address register can hold any
-                // value, and a root descriptor has no bounds to stop the read.
-                self.line(&format!("uint t{t}_{k} = 0u; if (exec_lo & 1u) t{t}_{k} = {buffer}.Load({offset});"));
-            } else {
+        base.checked_add(width - 1).ok_or("raw buffer register overflow")?;
+        if load {
+            // A lane outside EXEC reads nothing: its address register can hold any
+            // value, and a root descriptor has no bounds to stop the read.
+            let values: Vec<String> = (0..width).map(|k| format!("{buffer}.Load({address} + {}u)", 4 * k)).collect();
+            self.guarded_dword_loads(t, &values);
+        } else {
+            for k in 0..width {
+                let reg = Opnd::Vgpr(base.checked_add(k).ok_or("raw buffer register overflow")?);
                 self.touch(&reg);
-                self.line(&format!("if (exec_lo & 1u) {buffer}.Store({offset}, {});", r(&reg)?));
+                self.line(&format!("if (exec_lo & 1u) {buffer}.Store({address} + {}u, {});", 4 * k, r(&reg)?));
             }
         }
         if load {
@@ -548,9 +583,9 @@ impl<'a> Emitter<'a> {
             let t = self.tmp;
             self.tmp += 1;
             self.line(&format!("uint t{t} = {base} >> 2;"));
-            for k in 0..n {
-                self.line(&format!("uint t{t}_{k} = 0u; if (exec_lo & 1u) t{t}_{k} = cb{slot}[((t{t} + {k}u) >> 2) & 4095u][(t{t} + {k}u) & 3u];"));
-            }
+            let values: Vec<String> =
+                (0..n).map(|k| format!("cb{slot}[((t{t} + {k}u) >> 2) & 4095u][(t{t} + {k}u) & 3u]")).collect();
+            self.guarded_dword_loads(t, &values);
             for k in 0..n {
                 self.wv(&Opnd::Vgpr(vd + u8::try_from(k).expect("a register offset under 256")), &format!("t{t}_{k}"))?;
             }
@@ -1059,9 +1094,8 @@ impl<'a> Emitter<'a> {
                 }
                 self.line("}");
             } else {
-                for k in 0..n {
-                    self.line(&format!("uint t{t}_{k} = 0u; if (exec_lo & 1u) t{t}_{k} = {};", elem(k)));
-                }
+                let values: Vec<String> = (0..n).map(&elem).collect();
+                self.guarded_dword_loads(t, &values);
             }
             for k in 0..n {
                 self.wv(&Opnd::Vgpr(vd + u8::try_from(k).expect("a register offset under 256")), &format!("t{t}_{k}"))?;

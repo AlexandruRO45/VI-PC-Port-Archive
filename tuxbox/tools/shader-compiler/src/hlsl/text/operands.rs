@@ -216,7 +216,10 @@ pub(in crate::hlsl) fn half_to_integer(mnemonic: &str) -> bool {
 pub(in crate::hlsl) fn mul24_expr(op: &str, a: &str, b: &str) -> Option<String> {
     Some(match op {
         "v_mul_u32_u24" => format!("(({a} & 0xffffffu) * ({b} & 0xffffffu))"),
-        "v_mul_i32_i24" => format!("asuint((asint({a} << 8) >> 8) * (asint({b} << 8) >> 8))"),
+        // The low 32 bits of the product are the same signed or unsigned. A signed
+        // HLSL multiply is `mul nsw` in DXIL, and DXC folds on the assumption that it
+        // does not overflow, which a 24 x 24-bit product can.
+        "v_mul_i32_i24" => format!("(asuint(asint({a} << 8) >> 8) * asuint(asint({b} << 8) >> 8))"),
         "v_mul_hi_u32_u24" => format!("tb_mulhi_u32({a} & 0xffffffu, {b} & 0xffffffu)"),
         "v_mul_hi_i32_i24" => format!("tb_mulhi_i32(asuint(asint({a} << 8) >> 8), asuint(asint({b} << 8) >> 8))"),
         _ => return None,

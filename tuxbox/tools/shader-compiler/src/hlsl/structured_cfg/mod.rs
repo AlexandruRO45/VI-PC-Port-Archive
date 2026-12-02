@@ -472,6 +472,15 @@ pub(in crate::hlsl) fn try_emit(em: &mut Emitter<'_>, is_ps: bool, entry: usize)
     let Ok((mut emitter, top)) = RegionEmitter::new(&graph, &forest) else {
         return Ok(false);
     };
+    // A back edge with a verified guest trip bound (`wave_bounded_latches`) keeps no
+    // watchdog, as in the skip-flag form: a translator cap would truncate it.
+    emitter.uncapped = (0..graph.blocks.len())
+        .filter(|&bi| em.wave_bounded_latches.contains(&(ranges[bi].1 - 1)))
+        .filter_map(|bi| match graph.blocks[bi].term {
+            Terminator::Jump(t) | Terminator::Branch { taken: t, .. } => Some(t),
+            Terminator::Exit => None,
+        })
+        .collect();
     emitter.loop_cap = crate::loop_guard::cap(em.ex.stage);
     emitter.nested_cap = crate::loop_guard::enabled().then(|| crate::loop_guard::dispatch_cap(em.ex.stage));
     if emitter.emit_top(&top).is_err() {

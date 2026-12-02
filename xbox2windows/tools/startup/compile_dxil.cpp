@@ -90,7 +90,9 @@ static CapturedViews read_captured_views(const fs::path& request_path) {
 
 static std::vector<unsigned char> compile_to_dxil(x2w::ShaderDxilCompiler& compiler, const std::string& source,
                                                   const std::wstring& profile, const fs::path& cache, bool direct,
-                                                  std::ostream& report) {
+                                                  std::ostream& report, const fs::path& ir_dump = {}) {
+    if (!ir_dump.empty())
+        publish_atomic(ir_dump, source.data(), source.size());
     auto start=Clock::now();
     auto output=compiler.compile(source,profile,cache,direct?x2w::ShaderSourceFormat::dxil_ir:x2w::ShaderSourceFormat::hlsl);
     report << (output.cache_hit?"cache_hit_ms=":"cold_compile_and_publish_ms=")
@@ -99,8 +101,9 @@ static std::vector<unsigned char> compile_to_dxil(x2w::ShaderDxilCompiler& compi
 }
 
 static void compile_source(x2w::ShaderDxilCompiler& compiler,const std::string& source,const std::wstring& profile,
-                           const fs::path& destination,const fs::path& cache,bool direct,std::ostream& report) {
-    auto dxil = compile_to_dxil(compiler, source, profile, cache, direct, report);
+                           const fs::path& destination,const fs::path& cache,bool direct,std::ostream& report,
+                           const fs::path& ir_dump) {
+    auto dxil = compile_to_dxil(compiler, source, profile, cache, direct, report, ir_dump);
     publish_atomic(destination, dxil.data(), dxil.size());
 }
 
@@ -218,7 +221,8 @@ static std::optional<std::string> compile_one(x2w::ShaderDxilCompiler& compiler,
                                               const fs::path& input_path, const fs::path& destination,
                                               const fs::path& cache, std::ostream& report,
                                               const x2w::NativeComputeShader *linked=nullptr,
-                                              bool emit_manifest=false, std::string *manifest_reason=nullptr) {
+                                              bool emit_manifest=false, std::string *manifest_reason=nullptr,
+                                              const fs::path& ir_dump = {}) {
     Clock::time_point start;
     std::string source;
     std::optional<std::string> manifest;
@@ -407,12 +411,12 @@ static std::optional<std::string> compile_one(x2w::ShaderDxilCompiler& compiler,
 #if defined(_MSC_VER)
     #pragma warning(suppress: 4996) // Read-only CRT environment lookup.
 #endif
-    if (const char *dump=std::getenv("X2W_DUMP_SHADER_IR")) {
+    if (const char *dump=ir_dump.empty() ? std::getenv("X2W_DUMP_SHADER_IR") : nullptr) {
         std::ofstream file(dump,std::ios::binary);
         file << source;
         if (!file) throw std::runtime_error("could not write the shader IR dump");
     }
-    compile_source(compiler,source,profile,destination,cache,direct,report);
+    compile_source(compiler,source,profile,destination,cache,direct,report,ir_dump);
     return manifest;
 }
 
@@ -1653,12 +1657,14 @@ int wmain(int argc, wchar_t** argv) {
             return 1;
         }
     }
-    const bool parallel = argc > 3 && std::wstring_view(argv[3]) == L"--jobs";
-    const int profile_index = parallel ? 5 : 3;
+    const bool dump_ir = argc > 3 && std::wstring_view(argv[3]) == L"--dump-ir";
+    const int options = dump_ir ? 4 : 3;
+    const bool parallel = argc > options && std::wstring_view(argv[options]) == L"--jobs";
+    const int profile_index = options + (parallel ? 2 : 0);
     const int first = profile_index+1;
     const bool directory = argc > first && std::wstring_view(argv[first]) == L"--requests";
     if (directory ? argc != first+3 : (argc < first+2 || (argc-first)%2)) {
-        std::cerr << "usage: compile_dxil SDK_DIRECTORY CACHE_DIRECTORY [--jobs N] PROFILE INPUT OUTPUT.cso [INPUT OUTPUT ...]\n"
+        std::cerr << "usage: compile_dxil SDK_DIRECTORY CACHE_DIRECTORY [--dump-ir] [--jobs N] PROFILE INPUT OUTPUT.cso [INPUT OUTPUT ...]\n"
                      "Use a DXC profile for HLSL, gfx1013-constant-ps or gfx1013-rgb11-r16-ps for a raw pixel program, or\n"
                      "gfx1013-vertex-id-vs or gfx1013-buffered-vs for a raw vertex program. gfx1013-sampled-pair takes one VS and one PS (in order).\n"
                      "gfx1013-buffered-pair takes a buffered vertex program and a pixel HLSL source.\n"
@@ -1674,6 +1680,7 @@ int wmain(int argc, wchar_t** argv) {
                      "For capture directories use PROFILE --requests DIRECTORY OUTPUT_DIRECTORY. "
                      "gfx1013-container-pair also takes each req_<key>.rtv (rtv1 BASE_KEY FORMAT ...) and publishes it under its key.\n"
                      "gfx1013-container-rect also emits the rectangle geometry stage.\n"
+                     "Use --dump-ir to write the pre-compiler shader text beside each stage as OUTPUT.cso.ir.\n"
                      "Use --refusals REQUEST_DIRECTORY [--jobs N] [--json] [--mesh-layout FILE] for a read-only refusal summary.\n"
                      "Use --watch SDK_DIRECTORY CACHE_DIRECTORY REQUEST_DIRECTORY [--jobs N] [--interval MS] [--once] to translate pending requests.\n"
                      "Set X2W_DUMP_SHADER_IR=FILE to write the HLSL or DXIL text handed to the compiler.\n"
@@ -1740,7 +1747,7 @@ int wmain(int argc, wchar_t** argv) {
         };
         int jobs=1;
         if (parallel)
-            jobs = (std::min)(parse_jobs_count(argv[4]), count);
+            jobs = (std::min)(parse_jobs_count(argv[options+1]), count);
         auto start=Clock::now();
         std::set<fs::path,PathLess> occupied(inputs.begin(),inputs.end());
         if(profile==L"gfx1013-raw-ms" || profile==L"gfx1013-raw-mesh-ps") {
@@ -1766,8 +1773,11 @@ int wmain(int argc, wchar_t** argv) {
             if(!occupied.insert(path).second)
                 throw std::runtime_error("parallel outputs must be distinct from all inputs and other outputs");
         };
+        auto ir_path = [](const fs::path& path) -> fs::path { return fs::path(path) += L".ir"; };
+        auto ir_dump = [&](const fs::path& path) { return dump_ir ? ir_path(path) : fs::path{}; };
         for(int i=0;i<count;++i) {
             reserve_output(outputs[i]);
+            if (dump_ir) reserve_output(ir_path(outputs[i]));
             if(directory) {
                 reserve_output(fs::path(stems[i]) += L".txt");
                 reserve_output(fs::path(stems[i]) += L".fail");
@@ -1775,13 +1785,28 @@ int wmain(int argc, wchar_t** argv) {
                     reserve_output(fs::path(stems[i]) += L".ps.cso");
                     reserve_output(fs::path(stems[i]) += L".psdep");
                     if(rectangles) reserve_output(fs::path(stems[i]) += L".gs.cso");
+                    if (dump_ir) {
+                        reserve_output(fs::path(stems[i]) += L".ps.cso.ir");
+                        reserve_output(fs::path(stems[i]) += L".gs.cso.ir");
+                    }
                 }
             }
         }
         auto compile_job = [&](x2w::ShaderDxilCompiler &compiler, int i, std::ostream &report) {
+            if (dump_ir) {
+                auto clear_dump = [](const fs::path& path) {
+                    if (fs::is_regular_file(path)) fs::remove(path);
+                };
+                clear_dump(ir_path(outputs[i]));
+                if (graphics_batch) {
+                    clear_dump(fs::path(stems[i]) += L".ps.cso.ir");
+                    clear_dump(fs::path(stems[i]) += L".gs.cso.ir");
+                }
+            }
             if (!graphics_batch) {
                 if (!directory) {
-                    compile_one(compiler, job_profile(i), inputs[i], outputs[i], argv[2], report, linked_stage(i));
+                    compile_one(compiler, job_profile(i), inputs[i], outputs[i], argv[2], report, linked_stage(i),
+                                false, nullptr, ir_dump(outputs[i]));
                     return;
                 }
                 const fs::path manifest_path = fs::path(stems[i]) += L".txt";
@@ -1789,7 +1814,8 @@ int wmain(int argc, wchar_t** argv) {
                 fs::remove(manifest_path, ignored);
                 fs::remove(fs::path(stems[i]) += L".cs.hlsl", ignored);  // see compile_watch_item
                 std::string reason;
-                auto manifest = compile_one(compiler, job_profile(i), inputs[i], outputs[i], argv[2], report, nullptr, true, &reason);
+                auto manifest = compile_one(compiler, job_profile(i), inputs[i], outputs[i], argv[2], report, nullptr,
+                                            true, &reason, ir_dump(outputs[i]));
                 if (manifest) publish_atomic(manifest_path, manifest->data(), manifest->size());
                 // Not a .fail: that file is the watchers' retry marker, and this compile succeeded.
                 if (!manifest && !reason.empty())
@@ -1816,22 +1842,24 @@ int wmain(int argc, wchar_t** argv) {
             // A base pair without a manifest still publishes its stages. A variant is of use to the runtime only.
             if (!manifest && !input.rtv_request.empty())
                 throw std::runtime_error("RTV variant has no runtime manifest: its vertex inputs, target types or bindings are not described");
+            const fs::path ps_path = fs::path(stems[i]) += L".ps.cso";
+            const fs::path gs_path = fs::path(stems[i]) += L".gs.cso";
             std::vector<unsigned char> gs_dxil;
             if (rectangles || (manifest && !pair.input_layout.empty())) {
                 std::string ir;
                 try { ir = x2w::native_rectangle_geometry(pair.vertex.outputs, pair.pixel.inputs); }
                 catch (const x2w::UnsupportedComputeShader&) { if (rectangles) throw; }
                 if (!ir.empty()) {
-                    gs_dxil = compile_to_dxil(compiler, ir, L"gs_6_6", argv[2], true, report);
+                    gs_dxil = compile_to_dxil(compiler, ir, L"gs_6_6", argv[2], true, report, ir_dump(gs_path));
                     if (manifest) *manifest += "fixedrectgs\n";
                 }
             }
-            auto vs_dxil = compile_to_dxil(compiler, pair.vertex.dxil_ir, L"vs_6_6", argv[2], true, report);
-            auto ps_dxil = compile_to_dxil(compiler, pair.pixel.dxil_ir, L"ps_6_6", argv[2], true, report);
+            auto vs_dxil = compile_to_dxil(compiler, pair.vertex.dxil_ir, L"vs_6_6", argv[2], true, report, ir_dump(outputs[i]));
+            auto ps_dxil = compile_to_dxil(compiler, pair.pixel.dxil_ir, L"ps_6_6", argv[2], true, report, ir_dump(ps_path));
             if (!gs_dxil.empty())
-                publish_atomic(fs::path(stems[i]) += L".gs.cso", gs_dxil.data(), gs_dxil.size());
+                publish_atomic(gs_path, gs_dxil.data(), gs_dxil.size());
             publish_atomic(outputs[i], vs_dxil.data(), vs_dxil.size());
-            publish_atomic(fs::path(stems[i]) += L".ps.cso", ps_dxil.data(), ps_dxil.size());
+            publish_atomic(ps_path, ps_dxil.data(), ps_dxil.size());
             if (manifest) {
                 if (!input.pixel_input_description.empty())
                     publish_atomic(psdep_path, input.pixel_input_description.data(), input.pixel_input_description.size());

@@ -53,6 +53,21 @@ def put_mesh_request(directory, words, pixel, root, *, layout=None, wrong_key=Fa
     return key
 
 
+def put_batch_graphics_requests(cache, root):
+    return (
+        put_graphics_request(cache, VS_WORDS, ps_words(4), root, TARGET_MASKS),
+        put_graphics_request(cache, VS_WORDS, ps_words(2), root, (0x0002, 0x8002)),
+        put_graphics_request(cache, VS_WORDS, struct.pack("<2I", 0xFFFFFFFF, 0xBF810000), root, DECOY_MASKS),
+    )
+
+
+def put_batch_compute_requests(cache, code, root, state):
+    return (
+        put_compute_request(cache, code, root, state),
+        put_compute_request(cache, code[:-4] + struct.pack("<2I", 0xFFFFFFFF, 0xBF810000), root, state),
+    )
+
+
 def check_mesh_report(parsed, report, translated, refusals, caller_layout=None):
     mesh = parsed["mesh57"]
     assert mesh["examined"] == 7, mesh
@@ -88,11 +103,7 @@ def main(argv: list[str]) -> int:
         # 1. Batch --requests writes <key>.fail on refusal and removes stale <key>.fail on subsequent success.
         cache = work / "batch_cache"
         cache.mkdir()
-        valid_gfx = put_graphics_request(cache, VS_WORDS, ps_words(4), g_root, TARGET_MASKS)
-        bad_vgpr2 = put_graphics_request(cache, VS_WORDS, ps_words(2), g_root, (0x0002, 0x8002))
-        bad_decode_gfx = put_graphics_request(
-            cache, VS_WORDS, struct.pack("<2I", 0xFFFFFFFF, 0xBF810000), g_root, DECOY_MASKS
-        )
+        valid_gfx, bad_vgpr2, bad_decode_gfx = put_batch_graphics_requests(cache, g_root)
         # Pre-seed a stale .fail beside a valid request to verify --requests deletes it upon success.
         stale_fail = cache / f"{valid_gfx:016x}.fail"
         stale_fail.write_text("stale failure\n", encoding="utf-8")
@@ -116,10 +127,7 @@ def main(argv: list[str]) -> int:
             assert not (cache / f"{bad_key:016x}.vs.cso").exists()
             assert not (cache / f"{bad_key:016x}.ps.cso").exists()
 
-        valid_cs = put_compute_request(cache, c_code, c_root, c_sa)
-        bad_cs_decode = put_compute_request(
-            cache, c_code[:-4] + struct.pack("<2I", 0xFFFFFFFF, 0xBF810000), c_root, c_sa
-        )
+        valid_cs, bad_cs_decode = put_batch_compute_requests(cache, c_code, c_root, c_sa)
         stale_cs_fail = cache / f"{valid_cs:016x}.fail"
         stale_cs_fail.write_text("stale compute failure\n", encoding="utf-8")
 

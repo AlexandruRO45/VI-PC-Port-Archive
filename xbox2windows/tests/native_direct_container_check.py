@@ -1,6 +1,7 @@
 """Source-built containers exercise direct DXIL assembly and rejection paths."""
 import pathlib
 import hashlib
+import os
 import re
 import struct
 import subprocess
@@ -321,12 +322,13 @@ def main():
     exe, sdk = sys.argv[1:]
     with tempfile.TemporaryDirectory() as tmp:
         folder = pathlib.Path(tmp)
-        def check(name, profile, data, expected=""):
+        def check(name, profile, data, expected="", *, ir_path=None):
             source = folder / name
             source.write_bytes(data)
             binary = source.with_suffix(".cso")
+            env = dict(os.environ, X2W_DUMP_SHADER_IR=str(ir_path)) if ir_path is not None else None
             result = subprocess.run([exe, sdk, folder/"cache", profile, source, binary],
-                                    capture_output=True, text=True)
+                                    capture_output=True, text=True, env=env)
             if expected:
                 assert result.returncode and expected in result.stderr and not binary.exists(), result.stderr
             else:
@@ -1134,6 +1136,60 @@ def main():
             check(f"derivative{op}", cs, compute(words(*prefix, end), threads=6, table=True),
                   "implicit derivatives require a pixel stage")
         image_setup = prefix[:-2]
+        # A CMPX/EXECZ split inside WQM. Keep the sample on a quad-uniform path
+        # and update its destination only on covered lanes of the complementary arm.
+        arm_setup = [0xbe94047e, 0xbefe0a7e, *image_setup[:9], 0x7e020280, 0x7e040280,
+                     0xbe96047e, 0x7c2800f2]
+        first_arm = [0x7e0002f2,                    # v0 = 1.0
+                     0xf40c0800, 0xfa000000,         # s_load_dwordx8 s[32:39], s[0:1], 0
+                     0xbe982414,                    # save the first arm, intersect with coverage
+                     0xf09c0108, 0x00280200,         # image_sample_lz v2, v[0:1], s[32:39], s[4:7]
+                     0xbe9a2518]                    # restore the arm
+        second_arm = [0xbe982414, 0xf0800108, 0x00220000, 0xbf8c0070, 0xbe9a2518]
+
+        def wqm_execz_code(first=first_arm, second=second_arm, *, inverse=0x8afe7e16, restore=0xbefe0414):
+            code = [*arm_setup, 0xbf880000 | len(first), *first, inverse,
+                    0xbf880000 | len(second), *second, restore]
+            return patched_pixel(len(code), code, table=True, input_address=1 << 8,
+                                 input_signature=position_input, export=(0xf800180f, 0x00020200))
+
+        arm_ir = folder / "pixel-wqm-execz.ll"
+        ps = "gfx1013-container-ps"
+        check("pixel-wqm-execz", ps, wqm_execz_code(), ir_path=arm_ir)
+        ir = arm_ir.read_text()
+        compare = re.search(r"(%\w+) = fcmp ogt float", ir)
+        assert compare and re.search(rf"select i1 {compare[1]}, i32 1065353216,", ir), ir
+        other = re.search(rf"(%\w+) = xor i1 {compare[1]}, true", ir)
+        assert other, ir
+        covered_arm = re.search(rf"(%\w+) = and i1 {other[1]}, %\w+", ir)
+        assert covered_arm and re.search(rf"select i1 {covered_arm[1]}, i32 %\w+,", ir), ir
+        assert all(op in ir for op in ("@dx.op.isHelperLane.i1", "@dx.op.sampleLevel.f32", "@dx.op.sample.f32")), ir
+        assert "br i1" not in ir, ir
+
+        # A fixed table record supplies a uniform scalar condition in the
+        # complementary arm. Both SCC paths rejoin before the implicit sample.
+        scalar_diamond = [0xf4080a00, 0xfa000020,     # s_load_dwordx4 s[40:43], s[0:1], 32
+                          0xbf8cc07f, 0xf4200794, 0xfa000000,  # s_buffer_load_dword s30, s[40:43], 0
+                          0xbf8cc07f, 0xbf06801e, 0xbf840002,  # s_cmp_eq_u32 s30, 0; s_cbranch_scc0
+                          0x7e0202f2, 0xbf820001, 0x7e0202f4]
+        scalar_ir = folder / "pixel-wqm-execz-scc.ll"
+        check("pixel-wqm-execz-scc", ps, wqm_execz_code(second=scalar_diamond + second_arm), ir_path=scalar_ir)
+        ir = scalar_ir.read_text()
+        assert ir.count("br i1") == 1 and "phi i32" in ir, ir
+        assert "@dx.op.rawBufferLoad.i32" in ir and "@dx.op.sample.f32" in ir, ir
+
+        for label, shader in (
+            ("wrong-parent", wqm_execz_code(inverse=0x8afe7e18)),
+            ("wrong-coverage-restore", wqm_execz_code(restore=0xbefe0416)),
+            ("wrong-window-restore", wqm_execz_code(second=second_arm[:-1] + [0xbe9a251c])),
+            ("clobber-coverage", wqm_execz_code(first=[0xbe940380] + first_arm)),
+            ("clobber-quad-save", wqm_execz_code(first=[0xbe960380] + first_arm)),
+            ("readfirstlane", wqm_execz_code(first=[0x7e260500] + first_arm)),
+            ("dynamic-table-offset", wqm_execz_code(first=first_arm[:2] + [0x20000000] + first_arm[3:])),
+            ("sample-outside-window", wqm_execz_code(second=[0xbf800000] + second_arm[1:])),
+        ):
+            check(f"pixel-wqm-execz-{label}", ps, shader, "branch on a wave mask")
+
         # Reread v0 as the input record index before the instruction overwrites it.
         descriptor = [0xbe810380, 0xf4080200, 0xfa000000]
         indexed = [*descriptor, 0x7e000281, 0xe0302004, 0x80020000]

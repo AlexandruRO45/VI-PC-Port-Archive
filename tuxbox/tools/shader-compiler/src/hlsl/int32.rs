@@ -102,8 +102,10 @@ pub(super) fn expression(ins: &Insn) -> Result<Option<String>, String> {
             if ins.mnemonic == "v_mad_u32_u16" {
                 format!("({x} * {y} + {c})")
             } else {
+                // The signed product fits, but adding S2 can overflow: add as uint,
+                // since a signed HLSL `+` is `add nsw` in DXIL and DXC folds on it.
                 let s = |v: &str| format!("(asint({v} << 16) >> 16)");
-                format!("asuint({} * {} + asint({c}))", s(&x), s(&y))
+                format!("(asuint({} * {}) + {c})", s(&x), s(&y))
             }
         }
     }))

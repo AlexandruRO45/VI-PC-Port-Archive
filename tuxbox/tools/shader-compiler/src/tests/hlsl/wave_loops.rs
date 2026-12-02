@@ -227,9 +227,13 @@ fn accepts_full_mask_branches_and_uniform_scalar_reads() {
     ] {
         let translated = translate(&shader(32, shape)).expect("bounded reduction");
         assert_eq!(translated.required_wave_size, Some(32));
-        assert!(translated.hlsl.contains("uint(vcc_lo == 0u) * "));
-        assert!(translated.hlsl.contains("uint(exec_lo == 0u) * "));
-        assert!(!translated.hlsl.contains("++tb_guard < 65536u"));
+        // Structured, with the branches of the whole wave's masks.
+        assert!(!translated.hlsl.contains("tb_skip"), "{shape:?}: {}", translated.hlsl);
+        assert!(translated.hlsl.contains("if (vcc_lo != 0u) {"), "{shape:?}: {}", translated.hlsl);
+        assert!(translated.hlsl.contains("if (exec_lo != 0u) {"), "{shape:?}: {}", translated.hlsl);
+        // Both bounded loops run without a watchdog.
+        assert_eq!(translated.hlsl.matches("[loop] while (true) {\n").count(), 2, "{shape:?}: {}", translated.hlsl);
+        assert!(!translated.hlsl.contains("65536u"), "{shape:?}: {}", translated.hlsl);
     }
 }
 
@@ -285,16 +289,19 @@ fn a_swizzle_reads_lanes_that_stay_together() {
 fn per_invocation_programs_branch_with_the_whole_wave() {
     let translated = translate(&shader(32, Shape::PerInvocation)).expect("whole-wave branches");
     assert_eq!(translated.required_wave_size, Some(32));
-    assert!(translated.hlsl.contains("!WaveActiveAnyTrue((exec_lo & 1u) != 0u)"));
+    // Structured, with its branch on EXEC a vote of the wave.
+    assert!(translated.hlsl.contains("if (WaveActiveAnyTrue((exec_lo & 1u) != 0u)) {"), "{}", translated.hlsl);
     assert!(!translated.hlsl.contains("if ((exec_lo & 1u) == 0u)"));
     assert!(!translated.hlsl.contains("if ((vcc_lo & 1u) == 0u)"));
     // Without a termination proof its loop keeps the watchdog.
-    assert!(translated.hlsl.contains("++tb_guard < 65536u"));
+    assert!(translated.hlsl.contains("== 65536u) break; tb_g"), "{}", translated.hlsl);
 }
 
 #[test]
 fn keeps_the_watchdog_for_other_loops() {
     let translated = translate(&shader(32, Shape::TrailingLoop)).expect("bounded reduction");
     assert_eq!(translated.required_wave_size, Some(32));
-    assert_eq!(translated.hlsl.matches("++tb_guard < 65536u").count(), 1);
+    assert!(!translated.hlsl.contains("tb_skip"), "{}", translated.hlsl);
+    assert_eq!(translated.hlsl.matches("== 65536u) break; tb_g").count(), 1, "{}", translated.hlsl);
+    assert!(!translated.hlsl.contains("tb_nested_guard"), "{}", translated.hlsl);
 }

@@ -8,6 +8,9 @@ import sys
 import tempfile
 
 
+TRIANGLE_LAYOUT = 'mesh1 128 3 1 2 128 64'
+
+
 def triangle():
     return [
         0xbefc03ff, 0x1003, 0xbf900009,  # m0 = (1 primitive << 12) | 3 vertices; GS_ALLOC_REQ
@@ -86,6 +89,12 @@ def s_cmp_le_u32_words(program, left, right):
     return program[:5] + moves + program[6:]
 
 
+def signed_le_refusal(program):
+    words = s_cmp_le_u32_words(program, 1, 2)
+    words[7] = 0xBF051514  # s_cmp_le_i32 s20, s21
+    return words, 'unsupported mesh instruction or EXEC state: s_cmp_le_i32'
+
+
 def assert_unsigned_le(text, left, right):
     value = r'%[\w.]+'
     ule = re.search(rf'(?P<ule>{value}) = icmp ule i32 {_ir_u32(left)}, {_ir_u32(right)}\n', text)
@@ -110,6 +119,13 @@ def v_cmpx_ne_u32_words(program, compare):
         0xBEFE0416,  # s_mov_b64 exec, s[22:23]
     ]
     return program[:7] + body + program[7:]
+
+
+def cmpx_ne_cases(program):
+    return (
+        ('v-cmpx-ne-narrow', v_cmpx_ne_u32_words(program, 0x7DAA0080), r'icmp ne i32 0, %[\w.]+'),
+        ('v-cmpx-ne-empty', v_cmpx_ne_u32_words(program, 0x7DAA0100), r'icmp ne i32 (?P<same>%[\w.]+), (?P=same)'),
+    )
 
 
 def _v_mov_b32(dst, src):
@@ -433,7 +449,7 @@ def main():
         checked_pixel_entry(root, compiler, sdk)
         raw = root / 'fixture.m57'
         layout = raw.with_suffix('.mslayout')
-        layout.write_text('mesh1 128 3 1 2 128 64')
+        layout.write_text(TRIANGLE_LAYOUT)
         def compile_mesh(name, words):
             raw.write_bytes(struct.pack('<%dI' % len(words), *words))
             out = root / (name + '.dxil')
@@ -516,14 +532,11 @@ def main():
             ('s-cmp-le-unsigned-ones', 0xFFFFFFFF, 0),
         ):
             assert_unsigned_le(run(name, s_cmp_le_u32_words(program, left, right)), left, right)
-        signed_le = s_cmp_le_u32_words(program, 1, 2)
-        signed_le[7] = 0xBF051514  # s_cmp_le_i32 s20, s21 stays refused
-        run('s-cmp-le-i32-refused', signed_le, 'unsupported mesh instruction or EXEC state: s_cmp_le_i32')
+        signed_le, reason = signed_le_refusal(program)
+        run('s-cmp-le-i32-refused', signed_le, reason)
         # V_CMPX replaces EXEC with the per-lane predicate and does not write a VCC ballot.
-        assert_cmpx_ne(run('v-cmpx-ne-narrow', v_cmpx_ne_u32_words(program, 0x7DAA0080)),
-                       r'icmp ne i32 0, %[\w.]+')
-        assert_cmpx_ne(run('v-cmpx-ne-empty', v_cmpx_ne_u32_words(program, 0x7DAA0100)),
-                       r'icmp ne i32 (?P<same>%[\w.]+), (?P=same)')
+        for name, words, predicate in cmpx_ne_cases(program):
+            assert_cmpx_ne(run(name, words), predicate)
         # v_cmpx_lt_u32 writes EXEC from icmp ult and leaves VCC unused.
         # Lane id < 2 is true for the lower lanes, false when the lane is equal or greater.
         lane = r'%[\w.]+'
