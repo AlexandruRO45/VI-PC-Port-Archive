@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T09:59:27Z",
+  "generated_at": "2026-12-02T10:02:10Z",
   "counts": {
     "total_open_scanned": 970,
     "gate_passing_candidates": 536,
-    "needing_tests": 188,
-    "ready_to_merge": 74,
-    "llm_cached": 188,
+    "needing_tests": 187,
+    "ready_to_merge": 75,
+    "llm_cached": 187,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -3144,36 +3144,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 431,
-      "title": "TLS: installing an image leaves other threads' blocks to the loader",
-      "url": "https://github.com/xcl-dev/xcl/pull/431",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "940f7cb7341c80a4bf493163962d1c0c2a0ee506",
-      "updated_at": "2026-12-02T09:55:26Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "Foniass"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run `cargo test -p xcl --lib` repeatedly with multiple test threads and confirm no 0xC0000005. Check that a thread started before install sees the image template in its TLS block, and that install_while_threads_exit pass",
-      "red_flags": [
-        "install() calls from_raw_parts on the template pointer with no visible null or validity check before the template_len > 0 branch.",
-        "The carrier_holds_the_template test is cut off in the diff, so its remaining assertions are unverified.",
-        "Removing fill_existing_threads means existing threads depend on ntdll behaviour that is not exercised beyond the new tests."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 316,
       "title": "VFS: fix Unicode case-folding slicing and verbatim root normalisation",
       "url": "https://github.com/xcl-dev/xcl/pull/316",
@@ -5941,6 +5911,16 @@
       "checked_by": [
         "BBareth",
         "coolpersonnn"
+      ]
+    },
+    {
+      "number": 431,
+      "title": "TLS: installing an image leaves other threads' blocks to the loader",
+      "url": "https://github.com/xcl-dev/xcl/pull/431",
+      "head_sha": "940f7cb7341c80a4bf493163962d1c0c2a0ee506",
+      "checked_by": [
+        "Decodere",
+        "Foniass"
       ]
     },
     {
