@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T20:56:10Z",
+  "generated_at": "2026-12-02T21:01:12Z",
   "counts": {
     "total_open_scanned": 887,
-    "gate_passing_candidates": 462,
-    "needing_tests": 202,
+    "gate_passing_candidates": 461,
+    "needing_tests": 201,
     "ready_to_merge": 3,
-    "llm_cached": 202,
+    "llm_cached": 201,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -3702,40 +3702,6 @@
         "README says sparse lists/queues and every DRED-marked title list have names, but no sparse or title-list naming appears in the changed files",
         "SetName result on the texture upload queue is discarded with `let _ =`, so a failure to name it is silent.",
         "The new DRED name line depends on a device-removal path that is hard to reproduce, so the output change is only lightly covered by tests."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3633,
-      "title": "Shaders: keep pipeline libraries across changes and every runtime build",
-      "url": "https://github.com/xcl-dev/xcl/pull/3633",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "7b4b8ad0bbba760199c7e9a2957834161630a74d",
-      "updated_at": "2026-12-02T20:16:44Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": false,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12",
-        "area:docs-ci",
-        "area:recompiler",
-        "area:shaders"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Change a translator byte, setting, corpus, or layout and confirm only missing pipeline names rebuild while prepared libraries load. Check the shutdown flush and the Pipelines log line.",
-      "red_flags": [
-        "Diff appears truncated mid-comment at the end of the shown hunk, so the remaining changes cannot be reviewed.",
-        "end_title indexes flush_tids[0] and [1] directly, which assumes a fixed-length array and depends on the flush helper's return shape.",
-        "runtime.plib default cap of 2048 MiB with a 1-2x commit overhead raises memory and shutdown-time risk under a 5 s flush bound."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
