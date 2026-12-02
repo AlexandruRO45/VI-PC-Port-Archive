@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T10:52:47Z",
+  "generated_at": "2026-12-02T10:54:38Z",
   "counts": {
     "total_open_scanned": 967,
-    "gate_passing_candidates": 534,
+    "gate_passing_candidates": 535,
     "needing_tests": 177,
     "ready_to_merge": 84,
-    "llm_cached": 176,
+    "llm_cached": 177,
     "llm_calls_this_run": 1
   },
   "items": [
@@ -1119,7 +1119,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "4f39cd191811eace5ebd31f3adb8f613b7a9cd9d",
-      "updated_at": "2026-12-02T10:25:59Z",
+      "updated_at": "2026-12-02T10:52:50Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -3110,38 +3110,6 @@
         "Recompiler change to shader lowering and barrier/exchange emission; regressions would affect many compute and mesh workloads",
         "Diff is truncated and the stacked PR depends on unmerged #3504 and #3563, so the exact final change set cannot be fully reviewed",
         "Large new emitted helpers (@xcl.spin.wait, @xcl.barrier.arrive) and new idioms module with EXEC-dependent logic need careful verification fo"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3654,
-      "title": "Recompiler: outline repeated direct-DXIL helpers into internal functions",
-      "url": "https://github.com/xcl-dev/xcl/pull/3654",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "03d8adeb89ab1492a718ff3bc07f3bf86355cbd3",
-      "updated_at": "2026-12-02T08:56:50Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Confirm generated DXIL validates and that graphics and compute shaders render identically before and after, especially default f16 conversion rounding and split compute dispatches.",
-      "red_flags": [
-        "Stacked on unmerged #3645 and will be rebased later, so the base diff is not yet stable.",
-        "Default f16 conversion now uses a helper with an added rounding step, a behavioral change in shader output.",
-        "Summary says 15 files but the changed-file list has 17, and the diff is truncated."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5399,6 +5367,36 @@
         "The PR description is truncated mid-sentence, so the boot() ordering it relies on is not fully specified.",
         "The new test depends on XCL_PSO_AHEAD and XCL_DXIL_CACHE being read once per process, so it must stay the only test in its binary.",
         "used-shaders.txt shares the same gate, but the new test does not cover it and its effect is unmeasured on current main."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1097,
+      "title": "xcl run: report process memory under Wine",
+      "url": "https://github.com/xcl-dev/xcl/pull/1097",
+      "author": "Filip722",
+      "base": "main",
+      "head_sha": "6a57fd78574a967fc827a0ea0280cb616350f0ad",
+      "updated_at": "2026-12-02T10:42:14Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci",
+        "area:memory"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Under Wine on Linux, confirm the activity log and smoke summary show nonzero process commit that grows with the title. On native Windows and CrossOver, confirm the commit value is unchanged. Run the new commit_bytes unit",
+      "red_flags": [
+        "Linux detection calls transmute on a wine_get_host_version GetProcAddress result without validating its signature or ABI",
+        "The fallback depends on Wine's PagefileUsage semantics (anonymous resident plus swap), which are not verified in this change",
+        "The 0-on-private heuristic is only exercised by unit tests on the pure function, not by a Wine runtime check"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
