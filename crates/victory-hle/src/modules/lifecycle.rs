@@ -479,9 +479,10 @@ pub extern "system" fn ClientToScreen(hwnd: HWND, point: *mut POINT) -> i32 {
 }
 
 fn title_lparam(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LPARAM {
+    use windows_sys::Win32::UI::Controls::WM_MOUSEHOVER;
     // WM_MOUSEWHEEL and WM_MOUSEHWHEEL carry desktop coordinates.
     let mouse = matches!(message, wm::WM_MOUSEMOVE..=wm::WM_MBUTTONDBLCLK
-        | wm::WM_XBUTTONDOWN..=wm::WM_XBUTTONDBLCLK | wm::WM_MOUSEHOVER);
+        | wm::WM_XBUTTONDOWN..=wm::WM_XBUTTONDBLCLK | WM_MOUSEHOVER);
     let resize = message == wm::WM_SIZE && wparam != wm::SIZE_MINIMIZED as usize;
     if !(mouse || resize) {
         return lparam;
