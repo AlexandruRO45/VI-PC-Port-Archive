@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T12:05:30Z",
+  "generated_at": "2026-12-02T12:11:42Z",
   "counts": {
     "total_open_scanned": 968,
-    "gate_passing_candidates": 534,
-    "needing_tests": 164,
+    "gate_passing_candidates": 535,
+    "needing_tests": 165,
     "ready_to_merge": 89,
-    "llm_cached": 164,
-    "llm_calls_this_run": 0
+    "llm_cached": 165,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -30,7 +30,7 @@
         "area:recompiler"
       ],
       "safe_checks": 1,
-      "not_yet_checks": 1,
+      "not_yet_checks": 2,
       "checked_by": [
         "fromthemoonx"
       ],
@@ -3576,6 +3576,30 @@
         "Names map grows with every folder seen and is never bounded or cleared.",
         "Test writes to a shared temp dir and cleans up only on success; a failed assert leaves the directory behind."
       ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3438,
+      "title": "Docs: no code or docs from leaked or NDA-only SDKs",
+      "url": "https://github.com/xcl-dev/xcl/pull/3438",
+      "author": "rafaelfalcao11",
+      "base": "main",
+      "head_sha": "7e19b3e1ba8c06abd55c1c88e96cfe28034766ae",
+      "updated_at": "2026-12-02T12:05:23Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:docs-ci"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Check that the new CONTRIBUTING.md bullet renders in the Licence and provenance list and that the PR template shows the new unchecked box above 'What is in it'. Confirm the description check still rejects an untouched te",
+      "red_flags": [],
       "triaged_by": "claude-haiku-5-5"
     },
     {
