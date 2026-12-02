@@ -4,7 +4,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::rc::Rc;
 use std::time::Instant;
 
@@ -16,7 +16,7 @@ use mlua::{Function, IntoLua, Lua, LuaString, MultiValue, Result, Table, Value, 
 
 use crate::input::BUTTONS;
 use crate::keys;
-use crate::manifest::safe_relative;
+use crate::manifest;
 use crate::memory::{self, Pattern};
 use crate::platform::Platform;
 use crate::runtime::{Event, Handler, ItemDef, MAX_HANDLERS, PageDef, Shared};
@@ -80,14 +80,23 @@ fn require(lua: &Lua, env: &Table, folder: &Path) -> Result<Function> {
             return Err(err(format!("loop while requiring `{name}`")));
         }
         let path = name.replace('.', "/");
+        // A module is a file of the mod's own folder: a link that leads out
+        // of it is refused, like the files the mod reads.
+        let mut refusal = None;
         let found = [format!("{path}.lua"), format!("{path}/init.lua")]
             .into_iter()
-            .filter_map(|rel| safe_relative(&rel).ok())
-            .map(|rel| folder.join(rel))
+            .filter_map(|rel| match manifest::inside(&folder, &rel) {
+                Ok(p) => Some(p),
+                Err(why) => {
+                    refusal.get_or_insert(why);
+                    None
+                }
+            })
             .find(|p| p.is_file());
         let result = (|| {
-            let file = found
-                .ok_or_else(|| err(format!("module `{name}` not found in the mod's folder")))?;
+            let file = found.ok_or_else(|| {
+                err(refusal.unwrap_or_else(|| format!("module `{name}` not found in the mod's folder")))
+            })?;
             let size = std::fs::metadata(&file).map_err(err)?.len();
             if size > crate::manifest::MAX_SCRIPT {
                 return Err(err(format!("module `{name}` is too large")));
@@ -479,25 +488,8 @@ fn leonida(lua: &Lua, shared: &Rc_<Shared>, idx: usize, folder: &Path) -> Result
     Ok(t)
 }
 
-/// `root` joined with a plain relative `name`, checked not to leave it.
-fn inside(root: &Path, name: &str) -> std::result::Result<PathBuf, String> {
-    let rel = safe_relative(name)?;
-    let path = root.join(rel);
-    // A link or junction inside the folder must not lead out of it.
-    let canon_root = std::fs::canonicalize(root).map_err(|e| format!("the mod's folder: {e}"))?;
-    let mut probe = path.as_path();
-    while !probe.exists() {
-        probe = probe.parent().ok_or("no such folder")?;
-    }
-    let canon = std::fs::canonicalize(probe).map_err(|e| e.to_string())?;
-    if !canon.starts_with(&canon_root) {
-        return Err(format!("`{name}` leads out of the mod's folder"));
-    }
-    Ok(path)
-}
-
 fn read_file(root: &Path, name: &str) -> std::result::Result<Vec<u8>, String> {
-    let path = inside(root, name)?;
+    let path = manifest::inside(root, name)?;
     let meta = std::fs::metadata(&path).map_err(|e| format!("{name}: {e}"))?;
     if !meta.is_file() || meta.len() > MAX_READ {
         return Err(format!("{name} is not a file of at most {MAX_READ} bytes"));
@@ -520,12 +512,12 @@ fn write_file(root: &Path, name: &str, data: &[u8]) -> std::result::Result<(), S
     {
         return Err(format!("`{name}` cannot be written by a mod"));
     }
-    let path = inside(root, name)?;
+    let path = manifest::inside(root, name)?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("{name}: {e}"))?;
     }
     // Again, now that the folders exist.
-    let path = inside(root, name)?;
+    let path = manifest::inside(root, name)?;
     std::fs::write(&path, data).map_err(|e| format!("{name}: {e}"))
 }
 

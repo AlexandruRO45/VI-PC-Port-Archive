@@ -892,6 +892,68 @@ fn require_loads_the_mods_own_modules_once() {
 }
 
 #[test]
+fn a_link_out_of_the_mods_folder_is_not_a_module_and_not_a_script() {
+    // A link that leads out of the mod's folder: the file it names is read
+    // and run by the old code.
+    let dir = folder(&[(
+        "a",
+        JSON,
+        r#"
+        leonida.log("req", pcall(require, "helper"))
+    "#,
+    )]);
+    let at = dir.path().join("a");
+    let outside = dir.path().join("outside.lua");
+    std::fs::write(&outside, "return {answer = function() return 42 end}").unwrap();
+    if !link(&outside, &at.join("helper.lua")) {
+        // No rights to make a link here: nothing to check.
+        return;
+    }
+    let fake = Fake::new();
+    let mut rt = Runtime::new(fake.clone(), Config::default()).unwrap();
+    rt.load_dir(dir.path());
+    let log = fake.of("a");
+    assert!(
+        log[0].starts_with("req false ") && log[0].contains("leads out of the mod's folder"),
+        "{log:?}"
+    );
+
+    // The same for the script the manifest names.
+    let dir = folder(&[("b", JSON, "leonida.log('ran')")]);
+    let at = dir.path().join("b");
+    let script = dir.path().join("script.lua");
+    std::fs::write(&script, "leonida.log('ran')").unwrap();
+    if !link(&script, &at.join("main.lua")) {
+        return;
+    }
+    let fake = Fake::new();
+    let mut rt = Runtime::new(fake.clone(), Config::default()).unwrap();
+    rt.load_dir(dir.path());
+    assert_eq!(fake.of("b"), Vec::<String>::new());
+    assert_eq!(
+        status(&rt, "b"),
+        crate::runtime::Status::Failed("`main.lua` leads out of the mod's folder".to_owned())
+    );
+}
+
+/// A link from `link` to `target`, when this machine allows one.
+fn link(target: &std::path::Path, link: &std::path::Path) -> bool {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(target, link).is_ok()
+    }
+    #[cfg(windows)]
+    {
+        std::os::windows::fs::symlink_file(target, link).is_ok()
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (target, link);
+        false
+    }
+}
+
+#[test]
 fn only_enabled_lua_mods_are_loaded() {
     let dir = folder(&[
         ("on", JSON, "leonida.log('on')"),
