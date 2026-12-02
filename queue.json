@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T07:03:39Z",
+  "generated_at": "2026-12-02T07:07:05Z",
   "counts": {
-    "total_open_scanned": 978,
+    "total_open_scanned": 977,
     "gate_passing_candidates": 544,
     "needing_tests": 202,
     "ready_to_merge": 63,
     "llm_cached": 202,
-    "llm_calls_this_run": 0
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -722,40 +722,6 @@
         "Tiles with no CPU page are no longer write-watched. Any CPU write that bypasses commit_range would go unnoticed; this needs a check.",
         "The diff is truncated before the title_textures rewatch logic, so that part could not be reviewed in full.",
         "The new lazy_state tests skip when no tiled-resources tier 2 GPU is available, so coverage on the test machine is uncertain."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3176,
-      "title": "D3D12.X: a title buffer may run on into the next sparse window",
-      "url": "https://github.com/xcl-dev/xcl/pull/3176",
-      "author": "Pipodi",
-      "base": "main",
-      "head_sha": "20fd55ccf43a7b0a95d9f3a48d75cc06367eb678",
-      "updated_at": "2026-12-01T17:54:25Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 2,
-      "not_yet_checks": 1,
-      "checked_by": [
-        "thehollowedone",
-        "throny"
-      ],
-      "disagrees": true,
-      "testing_hint": "Verify a buffer spanning from one sparse window into the next is placed as sparse (Some((k, true))), and that a run into a non-sparse view or empty window is still refused. Run the new and updated gpu_view_tests, then a ",
-      "red_flags": [
-        "Only real.rs changes, but the returned window index now covers multiple windows; confirm sparse::place_buffer and its callers map tiles acro",
-        "bytes - 1 in the new branch underflows if bytes is 0; the earlier size check likely prevents this, but it is not guarded explicitly.",
-        "The PR description is truncated mid-sentence, so the rationale for changing the existing assertion from None to Some is incomplete."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -2750,7 +2716,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "a69189b894a5e0127eb543de55c29836367b0e9d",
-      "updated_at": "2026-12-02T05:25:23Z",
+      "updated_at": "2026-12-02T07:03:15Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -5650,6 +5616,34 @@
         "Folds main's bvh_grow_lo/bvh_grow_hi ULP expansion and valid-before-grow change into a refactor, mixing behavior changes with a no-functiona",
         "The DXIL test returns early without failing when dxc is unavailable, so it can pass vacuously.",
         "Test doc comment says -O0 and default only, but the loop also covers -O1; the test also checks only for absence of allocas, not hit-result e"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2175,
+      "title": "docs(dxil): reconcile architecture spec with current EXEC/ballot status and clarify SSA/CFG details",
+      "url": "https://github.com/xcl-dev/xcl/pull/2175",
+      "author": "dowtvuwnt",
+      "base": "main",
+      "head_sha": "3fccf9a7cf5fa4016b40e84691f63d52001f6b95",
+      "updated_at": "2026-12-01T20:27:29Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:docs-ci"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Docs-only change. Verify the rewritten spec's statements about the EXEC/ballot phases, SSA construction, and XCL_DIRECT_DXIL routing against the code and the Current Status section.",
+      "red_flags": [
+        "Described as minor reconciliation, but the hunk is a large rewrite (-118/+86 lines) that restructures sections and drops detail",
+        "Visible diff truncates mid-list; control-flow, lowering, resources, and optimization steps cannot be fully reviewed here",
+        "Claims Phases 1-3 are implemented while listing future divergent branching; the status claims need checking against code"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
