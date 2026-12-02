@@ -2051,6 +2051,20 @@
       "test_tier": 3,
       "testing_hint": "With XCL_HW_RT=1, verify WARP DXR 1.1 BLAS/TLAS builds, rehydrates and copies match expected results. With it unset (and on the 16-window layout), confirm no extra hooks fire and output is unchanged."
     },
+    "3704:69ac2d73b2d2a1339c480e6fe21999e2b7e0ac6d": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated; the hw_rt_table state machine and ray_query codegen could not be fully reviewed",
+        "Shared heap layout change (+9 fixed descriptors) affects all dynamic slice offsets even when the feature is off",
+        "Stacked PR with a commit-range note; confirm only the intended commit lands"
+      ],
+      "test_tier": 2,
+      "testing_hint": "With XCL_HW_RT_TRAVERSE unset, verify the shared descriptor heap shift (MEM_FIXED_END +9) causes no regressions in dynamic slice allocation or the 60s smoke run. With it set, confirm init_views builds the table without e"
+    },
     "750:6569928c24d157bc0c03a8a6de655e2a94378c81": {
       "gpu_targets": [
         "nvidia",

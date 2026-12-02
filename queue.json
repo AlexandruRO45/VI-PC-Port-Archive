@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T15:55:50Z",
+  "generated_at": "2026-12-02T15:58:08Z",
   "counts": {
     "total_open_scanned": 962,
-    "gate_passing_candidates": 528,
-    "needing_tests": 171,
+    "gate_passing_candidates": 529,
+    "needing_tests": 172,
     "ready_to_merge": 83,
-    "llm_cached": 171,
-    "llm_calls_this_run": 0
+    "llm_cached": 172,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -2638,6 +2638,40 @@
       "red_flags": [
         "WM_EXITSIZEMOVE no longer re-holds the cursor (cursor_hold returns None); the old code re-held it when focused, and the test asserts the new",
         "The attach path's GetForegroundWindow call is untested; the new test only covers the attach_activation mapping and cursor_hold."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3704,
+      "title": "D3D12.X: native top-level table for XCL_HW_RT_TRAVERSE",
+      "url": "https://github.com/xcl-dev/xcl/pull/3704",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "69ac2d73b2d2a1339c480e6fe21999e2b7e0ac6d",
+      "updated_at": "2026-12-02T15:53:47Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:hle",
+        "area:memory",
+        "area:recompiler"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "With XCL_HW_RT_TRAVERSE unset, verify the shared descriptor heap shift (MEM_FIXED_END +9) causes no regressions in dynamic slice allocation or the 60s smoke run. With it set, confirm init_views builds the table without e",
+      "red_flags": [
+        "Diff is truncated; the hw_rt_table state machine and ray_query codegen could not be fully reviewed",
+        "Shared heap layout change (+9 fixed descriptors) affects all dynamic slice offsets even when the feature is off",
+        "Stacked PR with a commit-range note; confirm only the intended commit lands"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
