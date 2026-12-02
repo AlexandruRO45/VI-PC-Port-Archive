@@ -50,8 +50,26 @@ fn size(scale: u32) -> (u32, u32) {
     )
 }
 
+fn parse_scale(value: Option<&str>) -> Option<u32> {
+    value
+        .and_then(|v| v.trim().parse::<u32>().ok())
+        .map(|n| n.clamp(1, 4))
+}
+
+fn scale_override() -> Option<u32> {
+    static OVERRIDE: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+    *OVERRIDE.get_or_init(|| parse_scale(std::env::var("VICTORY_FPS_SCALE").ok().as_deref()))
+}
+
+/// Overlay pixel scale for `height`: `1` up to 1440p (`height / 1080`) so
+/// stacked `NATIVE` / `FG` lines stay compact and do not cover HUD bars,
+/// `2` at 4K (`2160p`), or an explicit `VICTORY_FPS_SCALE` (`1..=4`).
+fn scale_for(height: u32, override_scale: Option<u32>) -> u32 {
+    override_scale.unwrap_or_else(|| (height / 1080).max(1))
+}
+
 fn scale(height: u32) -> u32 {
-    (height / 540).max(1)
+    scale_for(height, scale_override())
 }
 
 fn colours(format: DXGI_FORMAT) -> Option<[&'static [u8]; 2]> {
@@ -349,5 +367,17 @@ mod tests {
             .len(),
             width as usize * height as usize * 4
         );
+    }
+
+    #[test]
+    fn fps_overlay_scale_stays_compact_and_honors_override() {
+        assert_eq!(scale_for(720, None), 1);
+        assert_eq!(scale_for(1080, None), 1);
+        assert_eq!(scale_for(1440, None), 1);
+        assert_eq!(scale_for(2160, None), 2);
+        assert_eq!(scale_for(1440, parse_scale(Some(" 2 "))), 2);
+        assert_eq!(scale_for(1440, parse_scale(Some("0"))), 1);
+        assert_eq!(scale_for(1440, parse_scale(Some("9"))), 4);
+        assert_eq!(scale_for(1440, parse_scale(Some("bad"))), 1);
     }
 }
