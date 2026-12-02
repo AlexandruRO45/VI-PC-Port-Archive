@@ -20,6 +20,14 @@ VICTORY_PANEL=full
 # choices: info|warn|error|off
 VICTORY_LOG=info
 
+# PC-style keyboard and mouse controls (see Controls in the README).
+VICTORY_KBM_PC=
+
+# Frame interval in ms: 33.333 is 30 fps, 16.667 is 60, 0 is no wait.
+# Unset follows the title.
+# choices: 0|16.667|20|33.333|50|100
+VICTORY_FRAME_INTERVAL_MS=
+
 # Settings preset: potato, low, medium, high or ultra. Rows below override it;
 # changing the preset resets the preset's rows. See run.<preset>.conf.
 # choices: potato|low|medium|high|ultra
@@ -232,6 +240,17 @@ VICTORY_PLACED_COPIED=
 
 # Keep individual GPU-written mips through deferred uploads.
 VICTORY_KEEP_GPU_WRITTEN=
+
+# House window glass: stop the stripes that blink every other frame.
+VICTORY_GLASS_DITHER_OFF=
+
+# House window glass dirt opacity, for the grey vertical drips (0.4 keeps the
+# panes' average brightness).
+# choices: 0.2|0.3|0.4|0.5|0.6
+VICTORY_GLASS_DIRT_OPACITY=
+
+# Keep killed pixels in their quad, for the frosted-glass lines.
+VICTORY_KILL_CONTINUE=
 
 # No sound.
 MUTE=
