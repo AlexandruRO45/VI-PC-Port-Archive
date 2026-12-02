@@ -352,7 +352,7 @@ IndirectBufferView mesh86_material_buffer(Wrapper* self, const Pass& pass, const
     constexpr u64 raw_limit = u64{4} << D3D12_REQ_BUFFER_RESOURCE_TEXEL_COUNT_2_TO_EXP;
     return indirect_table_buffer(self, words, false, &reason, raw_limit,
                                  D3D12_RAW_UAV_SRV_BYTE_ALIGNMENT, true, view.requires_identity_dst_sel,
-                                 nullptr, nullptr, nullptr, InputBufferUse::mesh86_material);
+                                 nullptr, nullptr, nullptr, InputBufferUse::mesh_material);
 }
 } // namespace
 

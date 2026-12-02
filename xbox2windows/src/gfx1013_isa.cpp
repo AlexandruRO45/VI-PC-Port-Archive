@@ -1,7 +1,6 @@
 #include "gfx1013_isa.h"
 #include <cstring>
 #include <iterator>
-#include <stdexcept>
 #include <string>
 
 namespace x2w::gfx1013 {
@@ -24,11 +23,12 @@ std::string_view lookup(Form form, unsigned index) {
     return index < t.size && t.data[index] ? t.data[index] : "";
 }
 } // namespace
-Instruction instruction(std::string_view code, unsigned pc) {
+Instruction probe_instruction(std::string_view code, unsigned pc) {
     auto word = [&](unsigned index) {
         uint64_t at = uint64_t(pc) + 4 * index;
         if ((pc & 3) || at > code.size() || code.size() - at < 4)
-            throw std::runtime_error("truncated or misaligned gfx1013 instruction at byte " + std::to_string(pc));
+            throw UnsupportedComputeShader("truncated or misaligned gfx1013 instruction at byte " +
+                                               std::to_string(pc), "invalid_isa");
         uint32_t n;
         std::memcpy(&n, code.data() + at, 4);
         return n;
@@ -98,7 +98,7 @@ Instruction instruction(std::string_view code, unsigned pc) {
         case 0x37: {
             unsigned segment = (a >> 14) & 3;
             if (segment == 3)
-                throw std::runtime_error("reserved FLAT segment at byte " + std::to_string(pc));
+                throw UnsupportedComputeShader("reserved FLAT segment at byte " + std::to_string(pc), "invalid_isa");
             form = segment == 0 ? Form::flat : segment == 1 ? Form::scratch : Form::global;
             op = (a >> 18) & 127;
             break;
@@ -125,7 +125,8 @@ Instruction instruction(std::string_view code, unsigned pc) {
             op = 0;
             break;
         default:
-            throw std::runtime_error("unknown gfx1013 instruction format at byte " + std::to_string(pc));
+            throw UnsupportedComputeShader("unknown gfx1013 instruction format at byte " +
+                                               std::to_string(pc), "invalid_isa");
         }
     }
     word(count - 1);
@@ -139,5 +140,13 @@ Instruction instruction(std::string_view code, unsigned pc) {
             name = lookup(Form::vop1, op - 0x180);
     }
     return {form, op, 4 * count, name};
+}
+
+Instruction instruction(std::string_view code, unsigned pc) {
+    const auto decoded = probe_instruction(code, pc);
+    if (decoded.name.empty())
+        throw UnsupportedComputeShader("unknown gfx1013 opcode " + std::to_string(decoded.opcode) +
+                                           " at byte " + std::to_string(pc), "unknown_isa_opcode");
+    return decoded;
 }
 } // namespace x2w::gfx1013

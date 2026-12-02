@@ -2838,7 +2838,7 @@ bool title_input_snapshot_enabled()
 // For indirect draws, bind the complete descriptor range on a known GPU backing. There is no
 // fallback to copying an unrelated or stale title allocation into the draw upload ring.
 // why, when given, receives the condition an empty result failed on.
-// Resolve a slot 86 root SRV backed by a committed buffer: the address is a title address, the
+// Resolve a mesh root SRV backed by a committed buffer: the address is a title address, the
 // committed resource is indexed by the live resource index, and the returned span stays inside it.
 bool committed_root_srv(Wrapper* self, u64 address, UINT minimum, ID3D12Resource** resource, u64* offset)
 {
@@ -2858,7 +2858,7 @@ bool committed_root_srv(Wrapper* self, u64 address, UINT minimum, ID3D12Resource
     return true;
 }
 
-enum class InputBufferUse { ordinary, mesh86_material };
+enum class InputBufferUse { ordinary, mesh_material };
 
 IndirectBufferView indirect_table_buffer(Wrapper* self, const std::uint32_t* words, bool allow_address_alias = false,
                                          const char** why = nullptr,
@@ -2953,7 +2953,7 @@ IndirectBufferView indirect_table_buffer(Wrapper* self, const std::uint32_t* wor
     if (!bytes && allow_title_snapshot && !words[0] && !words[1] && !words[2] && !words[3])
         return {nullptr, 0, 16, 0, true, 3};
     if (!bytes) return refuse("an input buffer descriptor has zero records");
-    if (use == InputBufferUse::mesh86_material) {
+    if (use == InputBufferUse::mesh_material) {
         if (bytes > limit) return refuse("material buffer size exceeds the D3D12 raw SRV limit");
         if (bytes % 4) return refuse("material buffer size is not a whole number of dwords");
     } else if (bytes > limit || bytes % 4) {
@@ -2968,7 +2968,7 @@ IndirectBufferView indirect_table_buffer(Wrapper* self, const std::uint32_t* wor
     Wrapper* device = self->own().list_device;
     // A material SRV token has an explicit resource identity. A committed
     // buffer can have a guest address without participating in the placement index.
-    const auto* owner_info = use == InputBufferUse::mesh86_material && owner ? resource_info(owner) : nullptr;
+    const auto* owner_info = use == InputBufferUse::mesh_material && owner ? resource_info(owner) : nullptr;
     const bool committed_view = owner_info && owner_info->placement == Placement::none && !owner_info->placement_device;
     if (address && !committed_view) {
         if (const auto allocation = list_upload_range(self, address, bytes); allocation.resource) {

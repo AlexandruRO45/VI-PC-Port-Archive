@@ -215,6 +215,16 @@ SMEM_CACHE_PROBE_LINE = re.compile(
     r"(?P<op>s_atc_probe_buffer|s_atc_probe) (?P<probe>\S+), "
     r"s\[(?P<base>\d+):(?P<last>\d+)\], (?P<offset>\S+)(?P<rest>.*)")
 SMEM_CACHE_SIGNED_OFFSET = re.compile(r"-?0x[0-9a-f]+")
+# Scalar data-cache discard. LLVM 15's gfx1013 assembler spells both forms with the same aligned
+# SGPR pair and SMEM offset as a scalar load; _x2 names two lines but still takes a pair, and
+# `s_dcache_discard_x2 s[4:7], ...` is rejected. The profile models no scalar cache, so the
+# instruction has no effect, but its address operands are validated before it is ignored.
+SMEM_CACHE_DISCARDS = frozenset(("s_dcache_discard", "s_dcache_discard_x2"))
+SMEM_CACHE_DISCARD_LINE = re.compile(
+    r"(?P<op>s_dcache_discard_x2|s_dcache_discard) "
+    r"s\[(?P<base>\d+):(?P<last>\d+)\], "
+    r"(?P<offset>null|-?0x[0-9a-f]+|s\d+(?: offset:-?0x[0-9a-f]+)?)")
+SMEM_WAVEID_LINE = re.compile(r"s_get_waveid_in_workgroup s(\d+)")
 # Instruction prefixes that never write SCC, so a compare result survives them.
 SCC_PRESERVING = ("s_cselect_b32", "s_mov_b32", "s_movk_i32", "s_load", "s_buffer_load", "s_store",
                   "s_buffer_store", "s_waitcnt", "s_nop", "s_clause", "v_", "buffer_")
@@ -688,6 +698,24 @@ def check_smem_cache_probe(match, line):
         if modifier not in ("glc", "dlc") or modifier in seen or (seen and modifier == "glc"):
             raise ValueError(f"Unsupported SMEM cache probe modifier: {modifier}")
         seen.append(modifier)
+
+
+def check_smem_cache_discard(match, line):
+    """Validate a scalar data-cache discard's pair and offset; the cache is not modelled, so the
+    instruction has no effect. LLVM 15 prints both forms with an aligned pair and the SMEM offset
+    as `null`, a signed 21-bit immediate, or an SGPR with an optional signed 21-bit `offset:`."""
+    base, last = int(match["base"]), int(match["last"])
+    if base % 2 or last != base + 1 or last > 105:
+        raise ValueError(f"Malformed SMEM cache discard: {line}")
+    offset = match["offset"]
+    if offset == "null":
+        return
+    if offset.startswith("s"):
+        token, _, addend = offset.partition(" offset:")
+        if int(token[1:]) > 105 or (addend and not -0x100000 <= int(addend, 16) <= 0xfffff):
+            raise ValueError(f"Malformed SMEM cache discard: {line}")
+    elif not -0x100000 <= int(offset, 16) <= 0xfffff:
+        raise ValueError(f"Malformed SMEM cache discard: {line}")
 
 
 MUBUF_UINT_FORMATS = tuple(f"BUF_FMT_{'32_' * count}UINT" for count in range(1, 5))
@@ -1442,6 +1470,34 @@ def lower(instructions, group, *, table_reg, descriptor_offset=None, group_reg=N
             continue
         if line.partition(" ")[0] in SMEM_CACHE_PROBE_WIDTHS:
             raise ValueError(f"Malformed SMEM cache probe: {line}")
+        if m := SMEM_CACHE_DISCARD_LINE.fullmatch(line):
+            # A discard only drops a scalar data-cache line. The profile keeps no scalar cache, so the
+            # instruction has no effect; its aligned pair and offset are still checked before it is
+            # ignored. LLVM 15 rejects a quad on _x2 and any modifier on either form.
+            check_smem_cache_discard(m, line)
+            continue
+        if line.partition(" ")[0] in SMEM_CACHE_DISCARDS:
+            raise ValueError(f"Malformed SMEM cache discard: {line}")
+        if m := SMEM_WAVEID_LINE.fullmatch(line):
+            # The guest's wave ID inside the workgroup. A group of at most one wave is ID 0 at either
+            # guest width; a larger one-dimensional wave32 group numbers waves by local.x, which the
+            # desktop shader can compute directly. A larger group without a declared width, or one
+            # whose X axis does not cover the whole group, has no established index here. The result
+            # arrives through the LGKM counter like a scalar load, so it stays pending until the wait.
+            dst = int(m[1])
+            if dst > 105 or dst in pending:
+                raise ValueError("Invalid scalar destination or pending load")
+            threads = dims[0] * dims[1] * dims[2]
+            if threads <= 32 or (wave_size == 64 and threads <= 64):
+                scalar[dst] = 0
+            elif wave_size == 32 and dims[1:] == (1, 1):
+                scalar[dst] = ("alu", "(local.x >> 5u)")
+            else:
+                raise ValueError("Unverified wave id group size or wave size")
+            pending.add(dst)
+            continue
+        if line.partition(" ")[0] == "s_get_waveid_in_workgroup":
+            raise ValueError(f"Malformed SMEM wave id: {line}")
         if not line.startswith(SCC_PRESERVING):
             scc = None
         if not line.startswith("s_waitcnt") and vector_operands(line) & loading.keys():

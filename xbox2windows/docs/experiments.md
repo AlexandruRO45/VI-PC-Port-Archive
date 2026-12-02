@@ -4644,7 +4644,8 @@ Any other spelling is refused as `Malformed SMEM cache invalidation` or `Malform
 cache probe`; an unexpected probe modifier names itself in `Unsupported SMEM
 cache probe modifier`. `s_memtime`, `s_memrealtime`,
 `s_get_waveid_in_workgroup`, `s_dcache_discard`/`_x2` and the scratch forms
-remain refused and outside this record.
+remain refused and outside this record; the next paragraph accepts the
+discards and the wave ID.
 
 `tests/compute_store_check.py smem-cache-controls` builds an original gfx1013
 program around the indexed store, inserts each form, and requires the lowering
@@ -4684,8 +4685,65 @@ were no skips. `tests/form_coverage_check.py` passed. The measured gfx1013
 delta is five rows: `SMEM s_gl1_inv`, `s_dcache_inv`, `s_dcache_wb`,
 `s_atc_probe` and `s_atc_probe_buffer`. The same record also covers the two
 invalidations in `rdna2.tsv`; the probes and writeback are not listed there.
-The `unobserved` rows for `s_dcache_discard`/`_x2`, `s_memtime`,
-`s_memrealtime`, `s_get_waveid_in_workgroup` and the six scratch forms remain.
+At this record, the `unobserved` rows for `s_dcache_discard`/`_x2`,
+`s_memtime`, `s_memrealtime`, `s_get_waveid_in_workgroup` and the six scratch
+forms remain.
+
+### gfx1013 compute SMEM discards and wave ID
+
+`s_dcache_discard` and `s_dcache_discard_x2` join the cacheless no-ops: the
+compute store profile maps SMEM to D3D12 resources and keeps no scalar data
+cache, so a discarded line has no state to update. LLVM 15.0.7's clang
+integrated assembler, with `-target amdgcn--amdpal -mcpu=gfx1013`, spells both
+forms with an even-aligned SGPR pair followed by the same offset forms as a
+scalar load: `s_dcache_discard s[4:5], 0x10`,
+`s_dcache_discard s[4:5], s2 offset:0x8`, or `null` for zero. It rejects a quad
+on `_x2` (`s_dcache_discard_x2 s[4:7], ...`), an unaligned pair, and any
+`glc`/`dlc` or other suffix. `tools/compute_store_aot.py` therefore parses and
+bounds the pair within `s0`-`s105` and the signed 21-bit immediate or SGPR
+offset before ignoring the instruction; a malformed line is refused as
+`Malformed SMEM cache discard`.
+
+`s_get_waveid_in_workgroup sN` names one SGPR destination. A group of at most
+32 threads is one wave at either guest width and folds to 0, as does a declared
+wave64 group of up to 64 threads. A larger one-dimensional group under
+`wave_size=32` lowers to `local.x >> 5`; a larger group without a declared width,
+or one whose Y or Z axes carry part of the workgroup, is refused because
+`local.x` no longer spans it. The destination follows the neighbouring scalar
+reads: `s0`-`s105`, not pending, and one SGPR rather than a pair. Like a scalar
+load result, the destination stays pending until `s_waitcnt lgkmcnt(0)`; a read
+before that wait is refused as `Unresolved scalar move source`.
+
+`tests/compute_store_check.py smem-misc-controls` inserts each accepted form
+into the indexed-store control and requires the emitted HLSL to stay
+textually identical, varies the discard pair and offset spellings, checks the
+one-wave and declared-wave32 wave-ID values after an `s_waitcnt lgkmcnt(0)`,
+requires a wave-ID SGPR read before that wait to be refused as `Unresolved scalar
+move source`, and requires every malformed form and the neighbouring
+memtime, realtime and scratch forms to be refused. It always writes the three
+forms to its `FORM_COVERAGE_RECORD`. The separate
+`smem-misc-cli` entry assembles and disassembles the accepted forms through
+LLVM 15 and the CLI, and returns 77 when those tools are absent.
+`tests/form_coverage_check.py` pins exactly the three forms, removes each in
+turn to require the count to fall from three to two, and keeps memtime,
+realtime and the scratch forms uncovered. The measured gfx1013 delta is three
+rows: `SMEM s_dcache_discard`, `s_dcache_discard_x2` and
+`s_get_waveid_in_workgroup`. None of the three is listed in `rdna2.tsv`, so the
+gfx1030 count is unchanged.
+
+On Windows 11 build 26300, the four entries passed with LLVM 15.0.7's clang
+integrated assembler and `LLVM-C.dll`; after the wave-ID wait was added, the
+misc controls and CLI entries passed in 7.4 s and 21.2 s in a serial ten-entry
+run. The CLI test lowered and ran fourteen containers
+(ten discard spellings and four wave-ID programs: one wave, two declared
+wave32 groups and one declared wave64 group). The four neighbouring wide-load
+and store entries passed on WARP (Microsoft Basic Render Driver `1414:008c`,
+driver `10.0.26100.10068`) and the AMD Radeon RX 9060 XT (`1002:7590`,
+driver `32.0.32029.2010`); the debug layer was unavailable on both adapters and
+there were no skips. `tests/form_coverage_check.py` passed. These controls
+establish the emitted HLSL and the operand refusals; they do not measure the
+wave ID on a device. A local wave-shift mutation (5 to 6), an odd discard pair
+and a wave-ID read before its `s_waitcnt lgkmcnt(0)` all failed the controls.
 
 ### Indexed gfx1030 typed-buffer reads
 

@@ -9,8 +9,8 @@
 //   (no case runs every case; --case <case> is accepted too)
 // Every mismatch prints "FAIL: <case>: ..." to stderr and exits
 // non-zero, so a WILL_FAIL mutation control fails loudly instead of
-// passing silently. A refusal case pins the exact std::runtime_error
-// substring instruction() throws, including the byte offset.
+// passing silently. A refusal case checks the reason code and diagnostic,
+// including the byte offset.
 //
 // Word layout (see instruction() in src/gfx1013_isa.cpp):
 // - VOP1/VOP2/VOPC have bit 31 clear; VOP1 is major 63 with the
@@ -34,8 +34,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <exception>
 #include <initializer_list>
-#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -177,6 +177,7 @@ struct Case {
     unsigned size;
     const char* name_str;
     const char* refusal;  // nullptr for a valid decode.
+    const char* refusal_code = "invalid_isa";
 };
 
 const Case kCases[] = {
@@ -195,7 +196,6 @@ const Case kCases[] = {
     {"valid_vop3_fallback_vopc", {vop3_word(1), 0}, 0, 0, Form::vop3, 1, 8, "v_cmp_lt_f32", nullptr},
     {"valid_vop3_fallback_vop2", {vop3_word(0x103), 0}, 0, 0, Form::vop3, 0x103, 8, "v_add_f32", nullptr},
     {"valid_vop3_fallback_vop1", {vop3_word(0x181), 0}, 0, 0, Form::vop3, 0x181, 8, "v_mov_b32", nullptr},
-    {"valid_vop3_empty_name", {vop3_word(0x200), 0}, 0, 0, Form::vop3, 0x200, 8, "", nullptr},
     {"valid_ds_add", {ds_word(0), 0}, 0, 0, Form::ds, 0, 8, "ds_add_u32", nullptr},
     {"valid_flat_load", {flat_word(0, 12), 0}, 0, 0, Form::flat, 12, 8, "flat_load_dword", nullptr},
     {"valid_scratch_load", {flat_word(1, 12), 0}, 0, 0, Form::scratch, 12, 8, "scratch_load_dword", nullptr},
@@ -267,6 +267,10 @@ const Case kCases[] = {
     {"refuse_unknown_format_3b", {unknown_word(0x3b), 0}, 0, 0, Form::vop1, 0, 0, "", "unknown gfx1013 instruction format at byte 0"},
     {"refuse_unknown_format_3f", {unknown_word(0x3f), 0}, 0, 0, Form::vop1, 0, 0, "", "unknown gfx1013 instruction format at byte 0"},
     {"refuse_unknown_format_30_pc4", {sopp_word(1), unknown_word(0x30), 0}, 4, 0, Form::vop1, 0, 0, "", "unknown gfx1013 instruction format at byte 4"},
+    {"refuse_unknown_vop3", {vop3_word(0x200), 0}, 0, 0, Form::vop3, 0x200, 8, "",
+     "unknown gfx1013 opcode 512 at byte 0", "unknown_isa_opcode"},
+    {"refuse_unknown_vopc_sdwa", {vopc_word(0x40, 249), 0}, 0, 0, Form::vopc, 0x40, 8, "",
+     "unknown gfx1013 opcode 64 at byte 0", "unknown_isa_opcode"},
 };
 
 std::string pack_code(const Case& c) {
@@ -302,12 +306,25 @@ void run_case(const Case& c) {
         if (got.name != std::string_view(c.name_str))
             fail(c.name, "name is \"" + std::string(got.name) + "\", expected \"" +
                          std::string(c.name_str) + "\"");
-    } catch (const std::runtime_error& error) {
+    } catch (const x2w::UnsupportedComputeShader& error) {
         if (c.refusal == nullptr) {
             fail(c.name, std::string("unexpected refusal: ") + error.what());
         } else if (std::string(error.what()).find(c.refusal) == std::string::npos) {
             fail(c.name, std::string("refusal is \"") + error.what() + "\", expected \"" +
                          c.refusal + "\"");
+        } else if (!error.code || std::string_view(error.code) != c.refusal_code) {
+            fail(c.name, std::string("expected refusal code ") + c.refusal_code);
+        }
+    } catch (const std::exception& error) {
+        fail(c.name, std::string("unexpected exception: ") + error.what());
+    }
+    if (std::string_view(c.refusal_code) == "unknown_isa_opcode") {
+        try {
+            const auto probe = x2w::gfx1013::probe_instruction(code, c.pc);
+            if (!probe.name.empty() || probe.form != c.form || probe.opcode != c.opcode || probe.size != c.size)
+                fail(c.name, "expected a structurally decoded instruction with an empty mnemonic");
+        } catch (const std::exception& error) {
+            fail(c.name, std::string("unexpected probe exception: ") + error.what());
         }
     }
 }

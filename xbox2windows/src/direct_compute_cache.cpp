@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <exception>
 #include <fstream>
 #include <future>
 #include <charconv>
@@ -429,7 +430,8 @@ ComputePackCounts build_compute_frontend_pack(const fs::path &requests, const fs
     // The requests are translated independently (the frontend keeps no state between them and the IR cache
     // publishes through unique temporary files), on up to `jobs` threads. Their records are placed in parts in
     // the sorted order afterwards, so the pack does not depend on the thread count.
-    struct Record { Bytes bytes; bool unsupported = false; std::string error; };
+    enum class RecordStatus { prepared, unsupported, internal };
+    struct Record { Bytes bytes; RecordStatus status{}; std::string error; };  // status{} is prepared; MSVC rejects RecordStatus::prepared here
     std::vector<Record> records(markers.size());
     auto prepare = [&](size_t i) {
         Record &record = records[i];
@@ -443,17 +445,19 @@ ComputePackCounts build_compute_frontend_pack(const fs::path &requests, const fs
                 payload = encode(program);
             } catch (const UnsupportedComputeShader &error) {
                 payload = error.what();
-                record.unsupported = true;
+                const bool internal = error.code &&
+                    std::string_view(error.code) == UnsupportedComputeShader::internal_code;
+                record.status = internal ? RecordStatus::internal : RecordStatus::unsupported;
             }
             if (payload.empty() || part_limit < pack_header + 80 || payload.size() > part_limit - pack_header - 80)
                 throw std::runtime_error("invalid compute pack size");
             word(record.bytes, static_cast<uint32_t>(request.key));
             word(record.bytes, static_cast<uint32_t>(request.key >> 32));
             record.bytes += digest;
-            word(record.bytes, record.unsupported);
+            word(record.bytes, record.status != RecordStatus::prepared);
             word(record.bytes, static_cast<uint32_t>(payload.size()));
             record.bytes += payload;
-        } catch (const std::runtime_error &e) {
+        } catch (const std::exception &e) {
             record.error = markers[i].filename().string() + ": " + e.what();
         }
     };
@@ -486,8 +490,11 @@ ComputePackCounts build_compute_frontend_pack(const fs::path &requests, const fs
         parts.back() += record.bytes;
         Bytes().swap(record.bytes);  // the part holds it now
         ++part_counts.back();
-        if (record.unsupported) ++counts.unsupported;
-        else ++counts.prepared;
+        switch (record.status) {
+        case RecordStatus::prepared: ++counts.prepared; break;
+        case RecordStatus::unsupported: ++counts.unsupported; break;
+        case RecordStatus::internal: ++counts.internal; break;
+        }
     }
     if (parts.empty()) throw std::runtime_error(counts.errors.at(0));
     // Publish the last part first and part 0 last, so a reader never finds a new part 0 naming parts not yet written.

@@ -1635,8 +1635,9 @@ int wmain(int argc, wchar_t** argv) {
                                                            x2w::compute_pack_part_limit, jobs);
             for (const auto &error : counts.errors) std::cerr << "unprepared " << error << "\n";
             std::cout << "prepared=" << counts.prepared << " unsupported=" << counts.unsupported
-                      << " errors=" << counts.errors.size() << " elapsed_ms=" << std::chrono::duration<double,std::milli>(Clock::now()-start).count() << "\n";
-            return counts.errors.empty() ? 0 : 1;
+                      << " errors=" << counts.errors.size() << " internal=" << counts.internal
+                      << " elapsed_ms=" << std::chrono::duration<double,std::milli>(Clock::now()-start).count() << "\n";
+            return counts.errors.empty() && counts.internal == 0 ? 0 : 1;
         } catch (const std::exception &error) {
             std::cerr << "pack not published: " << error.what() << "\n";
             return 1;

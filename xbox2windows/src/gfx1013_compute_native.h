@@ -1,9 +1,9 @@
 #pragma once
 #include "mesh_pixel_heap.h"
 #include "shader_compute_request.h"
+#include "shader_translation_error.h"
 #include <array>
 #include <optional>
-#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -13,12 +13,6 @@ struct D3D12_ROOT_DESCRIPTOR_TABLE1;
 namespace x2w {
 enum class GpuStage;
 struct GuestShaderStage;
-class UnsupportedComputeShader : public std::runtime_error {
-  public:
-    explicit UnsupportedComputeShader(const std::string& message, const char* reason_code = nullptr)
-        : std::runtime_error(message), code(reason_code) {}
-    const char* code;
-};
 enum class ComputeViewKind {
     buffer_srv,
     typed_buffer_srv,

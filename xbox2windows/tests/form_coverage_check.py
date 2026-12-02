@@ -2106,8 +2106,8 @@ def check_ds_src2_coverage():
 
 
 def check_smem_cache_coverage():
-    """The five SMEM cache-control forms are the only new gfx1013 rows. Memtime, wave-ID, discard and
-    the scratch forms stay outside the record, and removing any one form drops the count from five to four."""
+    """The five SMEM cache-control forms are the only new gfx1013 rows in this record. Memtime, wave-ID,
+    discard and the scratch forms stay outside it, and removing any one form drops five to four."""
     forms = {"s_gl1_inv", "s_dcache_inv", "s_dcache_wb", "s_atc_probe", "s_atc_probe_buffer"}
     expected = {("SMEM", form) for form in forms}
     gfx = fc.load_reference("gfx1013.tsv")
@@ -2137,6 +2137,37 @@ def check_smem_cache_coverage():
             without = forms - {form}
             measured = fc.measure({name: "pass"}, root, {name: without})
             assert measured["gfx1013"]["covered"] == 4, form
+
+
+def check_smem_misc_coverage():
+    """The two discards and the wave ID are the only new gfx1013 rows. Memtime and the scratch forms
+    stay outside the record, none of the three is in the RDNA 2 reference, and removing any one form
+    drops the count from three to two."""
+    forms = {"s_dcache_discard", "s_dcache_discard_x2", "s_get_waveid_in_workgroup"}
+    expected = {("SMEM", form) for form in forms}
+    gfx = fc.load_reference("gfx1013.tsv")
+    assert expected <= gfx and len(expected) == 3
+    assert fc.gfx_forms(forms, gfx) == expected
+    neighbours = {("SMEM", form) for form in (
+        "s_memtime", "s_memrealtime", "s_scratch_load_dword", "s_scratch_load_dwordx2",
+        "s_scratch_load_dwordx4", "s_scratch_store_dword", "s_scratch_store_dwordx2",
+        "s_scratch_store_dwordx4")}
+    assert neighbours <= gfx and not neighbours & expected
+    assert fc.gfx_forms(forms, fc.load_reference("rdna2.tsv")) == set()
+    with tempfile.TemporaryDirectory() as tmp:
+        root = sample_repo(tmp, {})
+        name = "compute_store_aot_smem_misc_controls"
+        passed = fc.measure({name: "pass"}, root, {name: forms})
+        assert passed["gfx1013"]["covered"] == 3
+        assert passed["gfx1013"]["fixture_forms_not_in_reference"] == []
+        for state in ("fail", "skip", "absent"):
+            results = {} if state == "absent" else {name: state}
+            measured = fc.measure(results, root, {name: forms})
+            assert measured["gfx1013"]["covered"] == 0, state
+        for form in sorted(forms):
+            without = forms - {form}
+            measured = fc.measure({name: "pass"}, root, {name: without})
+            assert measured["gfx1013"]["covered"] == 2, form
 
 
 def check_f64_minmax_ldexp_forms():
@@ -2306,6 +2337,7 @@ if __name__ == "__main__":
     check_sopk_wait_forms()
     check_s_version_form()
     check_smem_cache_coverage()
+    check_smem_misc_coverage()
     check_p9_leftovers_coverage()
     check_parsing()
     check_junit_errors()

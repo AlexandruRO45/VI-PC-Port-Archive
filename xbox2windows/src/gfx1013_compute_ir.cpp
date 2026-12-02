@@ -1,5 +1,5 @@
 #include "gfx1013_compute_ir.h"
-#include "gfx1013_compute_native.h"
+#include "shader_translation_error.h"
 #include <charconv>
 #include <cstdint>
 #include <optional>
@@ -9,7 +9,7 @@
 namespace x2w {
 LocalDataAccess decode_local_data(uint32_t instruction, uint32_t operands) {
     if ((instruction & 0xfc030000u) != 0xd8000000u)
-        throw std::runtime_error("expected a local DS instruction with GDS clear");
+        throw UnsupportedComputeShader("expected a local DS instruction with GDS clear", "invalid_isa");
     const unsigned op = (instruction >> 18) & 255, offset = instruction & 65535;
     const unsigned addr = operands & 255, data0 = (operands >> 8) & 255, data1 = (operands >> 16) & 255,
                    dst = operands >> 24;
@@ -63,7 +63,7 @@ LocalDataAccess decode_local_data(uint32_t instruction, uint32_t operands) {
     if (access.read ? data0 || data1 || dst + access.count > 256 :
         (!access.return_old && dst) || (!access.compare_exchange && !access.pair_words && data1) ||
         data0 + first_width > 256 || data1 + access.pair_words > 256)
-        throw std::runtime_error("invalid local DS register tuple");
+        throw UnsupportedComputeShader("invalid local DS register tuple", "invalid_isa");
     return access;
 }
 

@@ -328,6 +328,13 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
         exchanged_group = ir.binary("mul",group,to_string(layout.group_stride));
         group_uniform.insert(exchanged_group);
     }
+    unsigned shared_words=0;
+    auto declare_shared=[&](unsigned pc, const string &name, unsigned words) {
+        constexpr unsigned max_shared_words=8192; // 32 KiB of DXIL groupshared storage.
+        if (words>max_shared_words-shared_words) refuse(pc,"mesh groupshared storage exceeds 32 KiB");
+        shared_words+=words;
+        ir.globals<<"@"<<name<<" = internal addrspace(3) global ["<<words<<" x i32] undef, align 4\n";
+    };
     unsigned scope = 0;
     auto guarded = [&](const string &limit, auto body) {
         auto tag = to_string(scope++);
@@ -429,7 +436,7 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
         for (auto [offset,name] : {std::pair<unsigned,Name>{4,"s_cbranch_execz"}, {8,"s_lshl_b32"},
             {12,"s_andn2_b64"}, {16,"s_or_b32"}, {20,"s_mov_b32"}, {28,"s_waitcnt"},
             {32,"s_cbranch_vccnz"}, {40,"v_bfrev_b32"}, {60,"s_waitcnt"}, {64,"s_mov_b64"}}) {
-            const auto op=gfx1013::instruction(code,pc+offset);
+            const auto op=gfx1013::probe_instruction(code,pc+offset);
             if (op.size!=4 || op.name!=name) return 0;
         }
         const auto empty=inst(4);
@@ -471,7 +478,7 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
         const auto nonzero=alu.cmp("ne",input_v,"0");
         const auto valid=ir.value("and i1 "+valid_v+", "+ir.value("and i1 "+valid_p+", "+nonzero));
         const auto draw=ir.value("and i1 "+valid+", "+ir.value("xor i1 "+invalid+", true"));
-        ir.globals<<"@meshCounts = internal addrspace(3) global [2 x i32] undef, align 4\n";
+        declare_shared(pc,"meshCounts",2);
         const auto vertex_slot=alu.shared_address("meshCounts",2,"0");
         const auto primitive_slot=alu.shared_address("meshCounts",2,"1");
         guarded("1",[&] {
@@ -487,8 +494,8 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
         // Each thread owns one primitive and one position marker. Finish
         // indices after the position arm, which may execute under a different
         // mask. A skipped export must never leave a live triangle.
-        ir.globals<<"@meshPackedIndices = internal addrspace(3) global ["<<layout.threads<<" x i32] undef, align 4\n"
-                  <<"@meshPositionWritten = internal addrspace(3) global ["<<layout.threads<<" x i32] undef, align 4\n";
+        declare_shared(pc,"meshPackedIndices",layout.threads);
+        declare_shared(pc,"meshPositionWritten",layout.threads);
         export_scratch.indices=alu.shared_address("meshPackedIndices",layout.threads,thread);
         export_scratch.position_written=alu.shared_address("meshPositionWritten",layout.threads,thread);
         ir.body<<"  store i32 -2147483648, i32 addrspace(3)* "<<export_scratch.indices<<", align 4\n"
@@ -1223,7 +1230,7 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
                 const auto clamp=[&](const string& value,unsigned limit) {
                     return alu.select(alu.cmp("ugt",value,to_string(limit)),to_string(limit),value);
                 };
-                ir.globals<<"@meshCounts = internal addrspace(3) global [2 x i32] undef, align 4\n";
+                declare_shared(pc,"meshCounts",2);
                 auto ptr0=alu.shared_address("meshCounts",2,"0"),ptr1=alu.shared_address("meshCounts",2,"1");
                 alu.barrier();
                 guarded("1",[&] {
@@ -1475,7 +1482,8 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
             for (unsigned j=0;j<sources;++j)
                 uniform_inputs=uniform_inputs && uniform_source(i.src[j]) &&
                     (!wide_scalar || i.src[j]>=106 || uniform_source(i.src[j]+1));
-            if (i.enc==Encoding::Sopk && iname!="s_movk_i32") uniform_inputs=uniform_inputs && uniform_source(i.dst);
+            if ((i.enc==Encoding::Sopk && iname!="s_movk_i32") || iname=="s_bitset0_b32" || iname=="s_bitset1_b32")
+                uniform_inputs=uniform_inputs && uniform_source(i.dst);
             if (iname.rfind("s_cselect",0)==0 || iname.rfind("s_cmov",0)==0 || iname.rfind("s_addc",0)==0 ||
                 iname.rfind("s_subb",0)==0)
                 uniform_inputs=uniform_inputs && uniform_source(253);
@@ -1484,8 +1492,8 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
             uniform_inputs=offset_reg==125 || uniform_source(offset_reg);
             for (unsigned j=0;j<(i.op<8 ? 2u : 4u) && uniform_inputs;++j)
                 uniform_inputs=uniform_descriptor(i.src[0]+j);
-        } else if ((iname=="v_mov_b32" || iname=="v_readfirstlane_b32") && !i.dpp_control && !i.subword) {
-            // A copy of a group-uniform value; readfirstlane picks one lane of it.
+        } else if ((iname=="v_mov_b32" || iname=="v_readfirstlane_b32") && full_exec && !i.dpp_control && !i.subword) {
+            // A full-EXEC copy of a group-uniform value; a masked VGPR write may keep different values.
             uniform_inputs=uniform_source(i.src[0]);
         } else if (i.enc==Encoding::Mubuf && iname.rfind("buffer_load_format",0)==0 && full_exec && !memory_stored &&
                    !((i.a>>12)&1)) {
@@ -2226,7 +2234,7 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
             state[106]=state[107]={Symbol::Type::constant,set ? ~0u : 0u};
             // Thread the known-zero predecessor through a mask test before
             // merging with paths that computed its optional buffer values.
-            if (!set && i.next+8<=code.size() && !branch && gfx1013::instruction(code,i.next).name=="s_and_b64") {
+            if (!set && i.next+8<=code.size() && !branch && gfx1013::probe_instruction(code,i.next).name=="s_and_b64") {
                 auto test=decode(code,i.next,true,true);
                 auto jump=decode(code,test.next,true,true);
                 if (test.name=="s_and_b64" && test.dst<=104 && !(test.dst&1) &&
@@ -2354,9 +2362,32 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
             scalar_arithmetic(i);
         } else if (i.name=="v_readfirstlane_b32" && i.dst<106 && i.src[0]==261 && !exchanged_group.empty() && full_exec) {
             alu.write(i.dst,exchanged_group);
-        } else if (i.name=="v_readfirstlane_b32" && i.dst<106 && (full_exec || exec_skip) &&
-                   !uniform(alu.read(i.src[0])).empty()) {
-            alu.write(i.dst,uniform(alu.read(i.src[0])));
+        } else if (i.name=="v_readfirstlane_b32" && i.dst<106 && i.src[0]>=256 && i.src[0]<512 &&
+                   !i.dpp_control && !i.subword && (full_exec || exec_skip)) {
+            const auto source=alu.read(i.src[0]);
+            const auto proven=uniform(source);
+            if (!proven.empty()) alu.write(i.dst,proven);
+            else {
+                // Full guest EXEC alone does not prove that every wave reaches the barrier.
+                // group_flow stays false after a possibly wave-varying SCC or VCC branch.
+                if (!full_exec || branch || exec_skip || !forward.empty() || !group_flow)
+                    refuse(pc,"unsupported mesh instruction or EXEC state: "+iname);
+                const auto tag=to_string(pc);
+                const auto name="meshReadFirstLane"+tag;
+                const unsigned waves=(layout.threads+width-1)/width;
+                // A separate slot per instruction prevents a later store racing an earlier load.
+                declare_shared(pc,name,waves);
+                const auto slot=alu.shared_address(name,waves,wave_number);
+                const auto leader=alu.cmp("eq",wave_lane,"0");
+                ir.body<<"  br i1 "<<leader<<", label %mesh_publish"<<tag<<", label %mesh_broadcast"<<tag
+                       <<"\nmesh_publish"<<tag<<":\n  store i32 "<<source<<", i32 addrspace(3)* "<<slot<<", align 4\n"
+                       <<"  br label %mesh_broadcast"<<tag<<"\nmesh_broadcast"<<tag<<":\n";
+                alu.barrier();
+                alu.write(i.dst,ir.value("load i32, i32 addrspace(3)* "+slot+", align 4"));
+                // remember_scalar records wave uniformity. This SSA value has no root provenance.
+                state[i.dst]={};
+                uniform_inputs=false;
+            }
         } else if (i.name=="s_pack_ll_b32_b16" || i.name=="s_pack_hh_b32_b16") {
             if (i.dst==126 || i.dst==127) refuse(pc,"mesh scalar write to EXEC");
             if (i.dst==106 || i.dst==107) refuse(pc,"mesh scalar write to VCC");

@@ -41,7 +41,7 @@ def run(cli, checker, sdk):
         put_compute_request(inputs, bytes.fromhex("0000f8d8 00000000 000081bf"), root, state)
         build = [cli, "--prepare-compute-pack", inputs, base / "cache", "0"]
         result = subprocess.run(build, capture_output=True, text=True)
-        assert result.returncode == 0 and "prepared=1 unsupported=1 errors=0" in result.stdout, result
+        assert result.returncode == 0 and "prepared=1 unsupported=1 errors=0 internal=0" in result.stdout, result
         pack = base / "cache" / "compute-0.pack"
         subprocess.run([checker, inputs, pack], check=True)
         original = pack.read_bytes()
@@ -117,6 +117,63 @@ def records(payload):
 
 def with_records(payload, recs):
     return payload[:4] + struct.pack("<I", len(recs)) + payload[8:72] + b"".join(recs)
+
+
+def refusals(checker, fault_checker, sdk):
+    with tempfile.TemporaryDirectory() as tmp:
+        base = Path(tmp)
+        inputs = base / "requests"
+        inputs.mkdir()
+        root = compile_compute_root(sdk, base)
+        state = state_a(COMPUTE_GROUP, COMPUTE_RSRC2)
+        code = compute_program_words()
+        prepared = [put_compute_request(inputs, prefix + code, root, state)
+                    for prefix in (b"", struct.pack("<I", 0xBF800000))]
+        # The fault check selects two otherwise valid s_nop prefixes.
+        internal = put_compute_request(inputs, struct.pack("<I", 0xBF800001) + code, root, state)
+        unprepared = put_compute_request(inputs, struct.pack("<I", 0xBF800002) + code, root, state)
+        # Reserved VOPC opcode 0x40 with SDWA source selector 249 and an extension word.
+        unknown = put_compute_request(inputs, struct.pack("<2I", 0x7C8000F9, 0) + code, root, state)
+
+        def build(exe, name, jobs):
+            cache = base / name
+            result = subprocess.run([exe, "--build", inputs, cache, "1048576", str(jobs)],
+                                    capture_output=True, text=True)
+            pack = cache / "compute-0.pack"
+            assert pack.is_file(), result
+            _, (payload,) = read_chain(pack)
+            by_key = {struct.unpack_from("<Q", rec)[0]: rec for rec in records(payload)}
+            return result, by_key, pack.read_bytes()
+
+        for exe, key, reason in ((checker, unknown, "unknown_isa_opcode"), (fault_checker, internal, "internal")):
+            result = subprocess.run([exe, "--refusal-code", inputs / f"req_{key:016x}.c67"],
+                                    capture_output=True, text=True)
+            assert result.returncode == 0 and result.stdout.strip() == reason, result
+
+        result, clean, _ = build(checker, "clean", 1)
+        assert result.returncode == 0 and "prepared=4 unsupported=1 errors=0 internal=0" in result.stdout, result
+        assert set(clean) == {*prepared, internal, unprepared, unknown}, clean.keys()
+        assert struct.unpack_from("<I", clean[unknown], 72) == (1,)
+        assert clean[unknown][80:] == b"unknown gfx1013 opcode 64 at byte 0"
+
+        packs = []
+        for jobs in (1, 3):
+            result, faulty, pack = build(fault_checker, f"forced-{jobs}", jobs)
+            assert result.returncode == 1 and "prepared=2 unsupported=1 errors=1 internal=1" in result.stdout, result
+            assert result.stderr.strip() == f"unprepared req_{unprepared:016x}.c67: forced pack record failure", result
+            assert set(faulty) == {*prepared, internal, unknown}, faulty.keys()
+            assert struct.unpack_from("<I", faulty[internal], 72) == (1,)
+            assert faulty[internal][80:] == b"internal: forced translation failure"
+            for key in (*prepared, unknown):
+                assert faulty[key] == clean[key], f"unaffected record changed: {key:016x}"
+            packs.append(pack)
+        assert packs[0] == packs[1], "the pack depends on the thread count"
+
+        marker = inputs / f"req_{unprepared:016x}.c67"
+        marker.rename(marker.with_suffix(".unused"))
+        result, _, pack = build(fault_checker, "internal-only", 3)
+        assert result.returncode == 1 and "prepared=2 unsupported=1 errors=0 internal=1" in result.stdout, result
+        assert not result.stderr and pack == packs[0], result
 
 
 def parts(cli, checker, sdk):
@@ -305,5 +362,7 @@ if __name__ == "__main__":
         hardware(*(Path(a).resolve() for a in sys.argv[2:]))
     elif sys.argv[1] == "parts":
         parts(*(Path(a).resolve() for a in sys.argv[2:]))
+    elif sys.argv[1] == "refusals":
+        refusals(*(Path(a).resolve() for a in sys.argv[2:]))
     else:
         run(*(Path(a).resolve() for a in sys.argv[1:]))

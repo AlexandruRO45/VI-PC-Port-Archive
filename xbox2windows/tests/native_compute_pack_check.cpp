@@ -25,13 +25,24 @@ static std::vector<fs::path> requests(const fs::path &input) {
     std::sort(markers.begin(), markers.end());
     return markers;
 }
-// --build REQUESTS CACHE LIMIT: the writer with a lowered part limit, so a few requests cross it.
-static int build(const fs::path &input, const fs::path &cache, const char *limit) {
-    auto counts = build_compute_frontend_pack(input, cache, 0, std::stoull(limit));
+// --build REQUESTS CACHE LIMIT [JOBS]: the writer with a configurable part limit.
+static int build(const fs::path &input, const fs::path &cache, const char *limit, unsigned jobs) {
+    auto counts = build_compute_frontend_pack(input, cache, 0, std::stoull(limit), jobs);
     for (const auto &error : counts.errors) std::cerr << "unprepared " << error << '\n';
     std::cout << "prepared=" << counts.prepared << " unsupported=" << counts.unsupported
-              << " errors=" << counts.errors.size() << '\n';
-    return counts.errors.empty() ? 0 : 1;
+              << " errors=" << counts.errors.size() << " internal=" << counts.internal << '\n';
+    return counts.errors.empty() && counts.internal == 0 ? 0 : 1;
+}
+static int refusal_code(const fs::path &marker) {
+    try {
+        translate_compute(read_compute_request(marker), 0, true);
+    } catch (const UnsupportedComputeShader &error) {
+        if (error.code) {
+            std::cout << error.code << '\n';
+            return 0;
+        }
+    }
+    return 1;
 }
 // --same REQUESTS PACK_A PACK_B: every request gets the same lookup result from both packs.
 static int same(const fs::path &input, const fs::path &a_file, const fs::path &b_file) {
@@ -68,7 +79,9 @@ static int old_layout(const fs::path &file, const fs::path &out) {
 int main(int argc, char **argv) {
     try {
         const std::string mode = argc > 1 ? argv[1] : "";
-        if (mode == "--build" && argc == 5) return build(argv[2], argv[3], argv[4]);
+        if (mode == "--build" && (argc == 5 || argc == 6))
+            return build(argv[2], argv[3], argv[4], argc == 6 ? static_cast<unsigned>(std::stoul(argv[5])) : 1);
+        if (mode == "--refusal-code" && argc == 3) return refusal_code(argv[2]);
         if (mode == "--same" && argc == 5) return same(argv[2], argv[3], argv[4]);
         if (mode == "--old" && argc == 4) return old_layout(argv[2], argv[3]);
         if (argc < 3 || argc > 4) return 2;

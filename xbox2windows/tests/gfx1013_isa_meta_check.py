@@ -6,8 +6,8 @@ code buffer: it classifies the 20 forms (VOP1/VOP2/VOPC, SOP1/SOP2/
 SOPC/SOPP/SOPK, VINTRP, VOP3P, VOP3, DS, FLAT/SCRATCH/GLOBAL, MUBUF,
 MTBUF, MIMG, SMEM, EXP), works out the opcode, the word count and
 the name from src/gfx1013_isa_tables.inl, and refuses a misaligned
-or truncated instruction, a reserved FLAT segment and an unknown
-6-bit format. Unlike the D3D12 checks, this one is portable C++17
+or truncated instruction, a reserved FLAT segment, an unknown
+6-bit format or an unknown opcode. This check is portable C++17
 (tests/gfx1013_isa_check.cpp plus src/gfx1013_isa.cpp only), so this
 no-arg check (Linux CI) does more than audit the contract: it
 compiles and runs the real C++ check with g++ -std=c++17, and it
@@ -172,7 +172,6 @@ CASES = {
     "valid_vop3_fallback_vopc": ([vop3(1), 0], 0, 0, ("vop3", 1, 8, "v_cmp_lt_f32")),
     "valid_vop3_fallback_vop2": ([vop3(0x103), 0], 0, 0, ("vop3", 0x103, 8, "v_add_f32")),
     "valid_vop3_fallback_vop1": ([vop3(0x181), 0], 0, 0, ("vop3", 0x181, 8, "v_mov_b32")),
-    "valid_vop3_empty_name": ([vop3(0x200), 0], 0, 0, ("vop3", 0x200, 8, "")),
     "valid_ds_add": ([ds(0), 0], 0, 0, ("ds", 0, 8, "ds_add_u32")),
     "valid_flat_load": ([flat(0, 12), 0], 0, 0, ("flat", 12, 8, "flat_load_dword")),
     "valid_scratch_load": ([flat(1, 12), 0], 0, 0, ("scratch", 12, 8, "scratch_load_dword")),
@@ -238,6 +237,8 @@ CASES = {
     "refuse_unknown_format_3b": ([unknown(0x3B), 0], 0, 0, "unknown gfx1013 instruction format at byte 0"),
     "refuse_unknown_format_3f": ([unknown(0x3F), 0], 0, 0, "unknown gfx1013 instruction format at byte 0"),
     "refuse_unknown_format_30_pc4": ([sopp(1), unknown(0x30), 0], 4, 0, "unknown gfx1013 instruction format at byte 4"),
+    "refuse_unknown_vop3": ([vop3(0x200), 0], 0, 0, "unknown gfx1013 opcode 512 at byte 0"),
+    "refuse_unknown_vopc_sdwa": ([vopc(0x40, 249), 0], 0, 0, "unknown gfx1013 opcode 64 at byte 0"),
 }
 
 # name: (source anchor, replacement, control case, model flags to drop).
@@ -386,6 +387,8 @@ def decode(code, pc, flags=None):
             name = lookup("vop2", op - 0x100)
         elif 0x180 <= op < 0x200:
             name = lookup("vop1", op - 0x180)
+    if not name:
+        raise RuntimeError(f"unknown gfx1013 opcode {op} at byte {pc}")
     return (form, op, 4 * count, name)
 
 
@@ -410,8 +413,8 @@ def main():
     fragment = CMAKE.read_text(encoding="utf-8")
     doc = DOC.read_text(encoding="utf-8")
 
-    if len(CASES) != 80 or len(set(CASES)) != 80:
-        errors.append(f"expected 80 distinct cases, found {len(CASES)} ({len(set(CASES))} distinct)")
+    if len(CASES) != 81 or len(set(CASES)) != 81:
+        errors.append(f"expected 81 distinct cases, found {len(CASES)} ({len(set(CASES))} distinct)")
 
     # The source keeps the contract the C++ check relies on.
     for needle in ("truncated or misaligned gfx1013 instruction at byte ",
@@ -481,7 +484,7 @@ def main():
 
     # The note documents the cases, the controls, and the Windows run.
     for needle in ("instruction(", "valid_vop3_fallback_vop2", "valid_vop3_fallback_vop1",
-                   "valid_vop3_empty_name", "valid_mtbuf_bit3", "valid_mimg_nsa3",
+                   "refuse_unknown_vop3", "refuse_unknown_vopc_sdwa", "valid_mtbuf_bit3", "valid_mimg_nsa3",
                    "valid_mimg_bit7", "valid_vop2_madmk", "valid_sopk_setreg_imm32",
                    "valid_vop3_literal_src0", "valid_pc_offset_vop1",
                    "refuse_flat_reserved_segment", "refuse_unknown_format_39",
@@ -525,7 +528,8 @@ def main():
                 if "gfx1013_isa_check.cpp" in built.stderr:
                     errors.append(f"real C++ check has warnings in the check file: {built.stderr.strip()}")
                 ran = run_cpp(binary, [])
-                if ran.returncode != 0 or "PASS: gfx1013_isa: 80/80 cases passed" not in ran.stdout:
+                total = len(CASES)
+                if ran.returncode != 0 or f"PASS: gfx1013_isa: {total}/{total} cases passed" not in ran.stdout:
                     errors.append(f"real C++ check failed: rc={ran.returncode} stdout={ran.stdout!r} stderr={ran.stderr!r}")
 
                 # Real C++ mutation audit: each CMake mutant must fail

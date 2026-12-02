@@ -1438,8 +1438,7 @@ def smem_cache_control_lowerings():
             smem_cache_program("s_atc_probe_buffer 7, s[4:7], 0x10 slc"), 32, **INDEX_BINDING)
 
     unsupported = "Unsupported compute instruction: "
-    for line in ("s_dcache_discard s[4:5], 0x10", "s_dcache_discard_x2 s[4:7], 0x20",
-                 "s_memtime s[4:5]", "s_memrealtime s[4:5]", "s_get_waveid_in_workgroup s0",
+    for line in ("s_memtime s[4:5]", "s_memrealtime s[4:5]",
                  "s_scratch_load_dword v0, s[0:1], 0x0"):
         rejects(unsupported + line, aot.lower, smem_cache_program(line), 32, **INDEX_BINDING)
     rejects("Scratch memory is not modelled in the compute store profile", aot.lower,
@@ -1477,6 +1476,135 @@ def smem_cache_cli(directory):
                         "--llvm", library, *binding_cli(INDEX_BINDING)], check=True)
         assert output.read_text(encoding="ascii") == original, name
     print("SMEM cache controls: the five forms and six operand variants round-tripped through the CLI")
+    return 0
+
+
+# The three remaining SMEM forms in this slice: two cacheless discards and the wave ID. LLVM 15
+# spells both discards with an aligned SGPR pair, not a quad; its gfx1013 assembler rejects
+# `s_dcache_discard_x2 s[4:7], ...`, `glc` and any other modifier.
+SMEM_MISC_FORMS = ("s_dcache_discard", "s_dcache_discard_x2", "s_get_waveid_in_workgroup")
+SMEM_DISCARD_CASES = (
+    ("discard", "s_dcache_discard s[4:5], 0x10"),
+    ("discard_x2", "s_dcache_discard_x2 s[4:5], 0x20"),
+    ("discard_null", "s_dcache_discard s[4:5], null"),
+    ("discard_x2_null", "s_dcache_discard_x2 s[4:5], null"),
+)
+SMEM_DISCARD_VARIANTS = (
+    ("discard_pair_max", "s_dcache_discard s[104:105], 0xfffff"),
+    ("discard_negative", "s_dcache_discard s[4:5], -0x100000"),
+    ("discard_sgpr", "s_dcache_discard s[4:5], s2"),
+    ("discard_addend", "s_dcache_discard s[4:5], s2 offset:0x8"),
+    ("discard_x2_pair_max", "s_dcache_discard_x2 s[104:105], -0x1"),
+    ("discard_x2_addend", "s_dcache_discard_x2 s[4:5], s4 offset:-0x10"),
+)
+
+
+def smem_misc_waveid_program(shift, wait=True):
+    """The indexed store with the wave ID in v15; shift is log2 of the group's X size. The LGKM
+    wait is what makes the result readable; wait=False keeps only the read for the refusal case."""
+    return variant(INDEXED,
+                   ("v_mov_b32_e32 v15, 19",
+                    "s_get_waveid_in_workgroup s4\n"
+                    + ("s_waitcnt lgkmcnt(0)\n" if wait else "")
+                    + "v_mov_b32_e32 v15, s4"),
+                   ("v_lshl_add_u32 v8, s11, 5, v0", f"v_lshl_add_u32 v8, s11, {shift}, v0"))
+
+
+def smem_misc_control_lowerings():
+    """The discards leave the indexed store unchanged after their operands are parsed; the wave ID
+    folds to 0 for a one-wave group and reads local.x in a larger declared wave32 group."""
+    original = aot.lower(INDEXED, 32, **INDEX_BINDING)
+    for name, line in (*SMEM_DISCARD_CASES, *SMEM_DISCARD_VARIANTS):
+        assert aot.lower(smem_cache_program(line), 32, **INDEX_BINDING) == original, (name, line)
+    changed = aot.lower(variant(INDEXED, ("v_mov_b32_e32 v15, 19", "v_mov_b32_e32 v15, 20")),
+                        32, **INDEX_BINDING)
+    for name, line in SMEM_DISCARD_CASES:
+        assert aot.lower(smem_cache_program(line), 32, **INDEX_BINDING) != changed, name
+
+    discard = "Malformed SMEM cache discard"
+    for line in ("s_dcache_discard", "s_dcache_discard_x2",
+                 "s_dcache_discard s[5:6], 0x10",
+                 "s_dcache_discard s[4:7], 0x10",
+                 "s_dcache_discard_x2 s[4:7], 0x20",
+                 "s_dcache_discard s[4:5], 0x100000",
+                 "s_dcache_discard s[4:5], -0x100001",
+                 "s_dcache_discard s[4:5], s106",
+                 "s_dcache_discard s[4:5], s2 offset:0x100000",
+                 "s_dcache_discard s[4:5], 0x10 glc",
+                 "s_dcache_discard vcc, 0x10"):
+        rejects(discard, aot.lower, smem_cache_program(line), 32, **INDEX_BINDING)
+
+    one_wave = aot.lower(smem_misc_waveid_program(5), 32, **INDEX_BINDING)
+    assert "uint2(0x00000000u, 0xfffffffbu)" in one_wave, one_wave
+    for group, shift in ((64, 6), (128, 7)):
+        wide = aot.lower(smem_misc_waveid_program(shift), group, **(INDEX_BINDING | {"wave_size": 32}))
+        assert "uint2((local.x >> 5u), 0xfffffffbu)" in wide, (group, wide)
+    wave64 = aot.lower(smem_misc_waveid_program(6), 64,
+                       **(INDEX_BINDING | {"wave_size": 64, "lds_bytes": 1024}))
+    assert "uint2(0x00000000u, 0xfffffffbu)" in wave64, wave64
+    rejects("Unverified wave id group size or wave size", aot.lower, smem_misc_waveid_program(6),
+            64, **INDEX_BINDING)
+    rejects("Unverified wave id group size or wave size", aot.lower, smem_misc_waveid_program(3),
+            (8, 8, 1), **(INDEX_BINDING | {"wave_size": 32}))
+    rejects("Invalid scalar destination or pending load", aot.lower,
+            smem_cache_program("s_get_waveid_in_workgroup s106"), 32, **INDEX_BINDING)
+    rejects("Unresolved scalar move source", aot.lower, smem_misc_waveid_program(5, wait=False),
+            32, **INDEX_BINDING)
+    for line in ("s_get_waveid_in_workgroup", "s_get_waveid_in_workgroup s[0:1]",
+                 "s_get_waveid_in_workgroup s0 glc"):
+        rejects("Malformed SMEM wave id", aot.lower, smem_cache_program(line), 32, **INDEX_BINDING)
+
+    unsupported = "Unsupported compute instruction: "
+    for line in ("s_memtime s[4:5]", "s_memrealtime s[4:5]",
+                 "s_scratch_load_dword v0, s[0:1], 0x0"):
+        rejects(unsupported + line, aot.lower, smem_cache_program(line), 32, **INDEX_BINDING)
+    rejects("Scratch memory is not modelled in the compute store profile", aot.lower,
+            smem_cache_program("s_scratch_store_dword s0, s[0:1], 0x0"), 32, **INDEX_BINDING)
+
+
+def smem_misc_controls(directory):
+    """Check the three SMEM forms and record them; the LLVM round trip is a separate, optional test."""
+    smem_misc_control_lowerings()
+    if record := os.environ.get("FORM_COVERAGE_RECORD"):
+        path = Path(record)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("".join(f"{form}\n" for form in SMEM_MISC_FORMS), encoding="utf-8")
+    return 0
+
+
+def smem_misc_cli(directory):
+    """Round-trip the three forms through LLVM 15 and the CLI; skip without the tools."""
+    llvm = find_llvm15()
+    if llvm is None:
+        print("SMEM misc controls: LLVM 15 AMDGPU tools are not available; skipping the CLI control")
+        return 77
+    kind, assembler, objcopy, library = llvm
+    original = aot.lower(INDEXED, 32, **INDEX_BINDING)
+    for name, line in (*SMEM_DISCARD_CASES, *SMEM_DISCARD_VARIANTS):
+        lines = smem_cache_program(line)
+        code = (assemble(directory, assembler, objcopy, lines) if kind == "mc"
+                else clang_assemble(directory, assembler, objcopy, lines))
+        decoded = aot.labelled(disassemble(code, library, offsets=True, cpu=b"gfx1013"))
+        assert aot.lower(decoded, 32, **INDEX_BINDING) == original, (name, decoded)
+        container, output = directory / f"smem-misc-{name}.dxbc", directory / f"smem-misc-{name}.hlsl"
+        container.write_bytes(store_container(code, aot.checked_group(32)))
+        subprocess.run([sys.executable, "-B", str(Path(aot.__file__)), str(container), "--output", str(output),
+                        "--llvm", library, *binding_cli(INDEX_BINDING)], check=True)
+        assert output.read_text(encoding="ascii") == original, name
+    for group, shift, extra in ((32, 5, {}), (64, 6, {"wave_size": 32}), (128, 7, {"wave_size": 32}),
+                                (64, 6, {"wave_size": 64, "lds_bytes": 1024})):
+        lines, binding = smem_misc_waveid_program(shift), INDEX_BINDING | extra
+        expected = aot.lower(lines, group, **binding)
+        code = (assemble(directory, assembler, objcopy, lines) if kind == "mc"
+                else clang_assemble(directory, assembler, objcopy, lines))
+        decoded = aot.labelled(disassemble(code, library, offsets=True, cpu=b"gfx1013"))
+        assert aot.lower(decoded, group, **binding) == expected, (group, decoded)
+        container, output = directory / f"smem-misc-waveid-{group}.dxbc", directory / f"smem-misc-waveid-{group}.hlsl"
+        container.write_bytes(store_container(code, aot.checked_group(group)))
+        subprocess.run([sys.executable, "-B", str(Path(aot.__file__)), str(container), "--output", str(output),
+                        "--llvm", library, *binding_cli(binding)], check=True)
+        assert output.read_text(encoding="ascii") == expected, group
+    print("SMEM misc controls: both discards and the wave ID round-tripped through the CLI")
     return 0
 
 
@@ -10849,6 +10977,8 @@ if __name__ == "__main__":
         modes = {"binary": binary, "draw": draw,
                  "smem-cache-controls": smem_cache_controls,
                  "smem-cache-cli": smem_cache_cli,
+                 "smem-misc-controls": smem_misc_controls,
+                 "smem-misc-cli": smem_misc_cli,
                  "mubuf-cache-invalidation": mubuf_cache_invalidation_controls,
                  "binary-mubuf-cache-invalidation": mubuf_cache_invalidate_binary,
                  "draw-mubuf-cache-invalidation": mubuf_cache_invalidation_draw,

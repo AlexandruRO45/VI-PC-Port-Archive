@@ -6,16 +6,15 @@ gfx1013 instruction at byte `pc` in a code buffer: it classifies
 the form, works out the opcode, the word count and the name from
 [`src/gfx1013_isa_tables.inl`](../../src/gfx1013_isa_tables.inl),
 and refuses a misaligned or truncated instruction, a reserved
-FLAT segment and an unknown 6-bit format. The source itself is
-unchanged by this change; only tests are added.
+FLAT segment, an unknown 6-bit format or an unknown opcode.
 
 [`tests/gfx1013_isa_check.cpp`](../../tests/gfx1013_isa_check.cpp)
 calls `instruction()` directly on synthetic words. No GPU, no
 device and no dxc.exe is needed: the check is portable C++17 and
 links only `src/gfx1013_isa.cpp`. Every mismatch prints
-`FAIL: <case>: ...` to stderr and exits non-zero, and a refusal
-case pins the exact `std::runtime_error` substring, including the
-byte offset. [`tests/gfx1013_isa_meta_check.py`](../../tests/gfx1013_isa_meta_check.py)
+`FAIL: <case>: ...` to stderr and exits non-zero. A refusal case
+checks the `UnsupportedComputeShader` reason code and diagnostic,
+including the byte offset. [`tests/gfx1013_isa_meta_check.py`](../../tests/gfx1013_isa_meta_check.py)
 audits the contract, compiles and runs the real C++ check with
 `g++ -std=c++17` on Linux, and compiles each of the five CMake
 mutation copies the same way.
@@ -64,8 +63,6 @@ All 20 forms, each with exact opcode, size and name:
   `v_add_f32` (opcode `0x100..0x13f` falls back to VOP2).
 - `valid_vop3_fallback_vop1`: VOP3 opcode `0x181`, 8 bytes,
   `v_mov_b32` (opcode `0x180..0x1ff` falls back to VOP1).
-- `valid_vop3_empty_name`: VOP3 opcode `0x200`, 8 bytes, empty
-  name (out of range for every fallback, so the name stays empty).
 - `valid_ds_add`: DS opcode 0, 8 bytes, `ds_add_u32`.
 - `valid_flat_load`: FLAT segment 0, opcode 12, 8 bytes,
   `flat_load_dword`.
@@ -138,6 +135,11 @@ Non-zero `pc` slicing:
 
 Refusals, each pinning its exact error substring:
 
+- `refuse_unknown_vop3` and `refuse_unknown_vopc_sdwa` check
+  the `unknown_isa_opcode` code for VOP3 opcode `0x200` and
+  VOPC opcode `0x40` with an SDWA extension. They also check
+  that a structural probe returns the form, opcode and size with
+  an empty mnemonic. The other refusals check the `invalid_isa` code.
 - `refuse_pc_misaligned_1`, `refuse_pc_misaligned_2`,
   `refuse_pc_misaligned_6`: `pc` 1, 2 and 6 throw
   `truncated or misaligned gfx1013 instruction at byte 1`,
@@ -190,8 +192,8 @@ fails because the decode is wrong, not because the build fails.
   `valid_mimg_nsa3` then decodes as 8 bytes instead of 20.
 - `gfx1013_isa_vop3_fallback_mut`: drops the VOP3 fallback
   guard (`if (form == Form::vop3 && name.empty()) {` becomes
-  `if (false) {`); `valid_vop3_fallback_vop2` then has an empty
-  name instead of `v_add_f32`.
+  `if (false) {`); `valid_vop3_fallback_vop2` then reports an
+  unknown opcode.
 - `gfx1013_isa_vop2_madmk_mut`: drops the `madmk` name check;
   `valid_vop2_madmk` then decodes as 4 bytes instead of 8.
 - `gfx1013_isa_flat_segment_mut`: drops the segment 3 throw

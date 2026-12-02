@@ -111,6 +111,8 @@ bool check_mesh_draw(ID3D12Device* device, const char* first, const char* second
     if (!fallback) {
         D3D12_FEATURE_DATA_D3D12_OPTIONS7 options{};
         check(check_feature(device, D3D12_FEATURE_D3D12_OPTIONS7, &options, sizeof(options)), "Query mesh tier");
+        if (mode == MeshDrawMode::multi_primitive)
+            std::printf("mesh_shader_tier=0x%x\n", static_cast<unsigned>(options.MeshShaderTier));
         if (options.MeshShaderTier < D3D12_MESH_SHADER_TIER_1) {
             std::puts("mesh_shader_tier=unsupported");
             return false;

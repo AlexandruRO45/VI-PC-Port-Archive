@@ -137,6 +137,9 @@ PRIVATE_SHADER_FAILS = [
     "image_load_mip tfe",
     "native compute +0x1a: unsupported instruction v_acme_widget_7f3a 0xdeadbeefu",
     "native compute +0x1c: AcmeTitle secret reason",
+    "native compute +0x8: unsupported opcode 0xdeadbeefu",
+    "unknown gfx1013 opcode 64 at byte 8",
+    "internal: AcmeModule 0000018012345678 [secret](https://acme.example/leak)",
 ]
 PRIVATE_NEEDLES = [
     "Acme", "acme", "ACME", "Private", "secret", "leak", "widget", "7f3a", "exploded",
@@ -170,6 +173,8 @@ def check_private_text_never_echoed(failures: list[str]) -> None:
             "`undecodable word`",
             "`image_load_mip tfe`",
             "`v_* with modifier`",
+            "| 2 | `unsupported opcode` |",
+            "| 1 | `internal translator error` |",
             "`other (text omitted)`",
         ]:
             if want not in report:
@@ -652,6 +657,8 @@ def check_every_shader_reason_entry_is_reachable(failures: list[str]) -> None:
     samples = (
         ("native compute +0x14: unsupported instruction v_add3_u32 0xd76d0002u", "v_* instruction"),
         ("native compute +0x8: unsupported opcode 0xdeadbeefu", "unsupported opcode"),
+        ("unknown gfx1013 opcode 64 at byte 8", "unsupported opcode"),
+        ("internal: inconsistent DXIL declaration", "internal translator error"),
         ("native compute +0x10: unsupported pixel entry VGPR 2", "unsupported pixel entry VGPR"),
         ("unsupported startup runtime manifest bindings: SRV kind texture_srv 2d array",
          "runtime manifest: SRV kind texture_srv 2d array"),

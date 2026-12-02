@@ -100,7 +100,9 @@ struct DirectCompute {
     unsigned label_number = 0;
     bool pixel_stage = false;
     bool pixel_heap_enabled = false;
-    struct PixelHeapIndex { string index; unsigned first, last; bool nonuniform; };
+    // A waterfall over a bound descriptor table names its root parameter.
+    // The index then counts slots from the start of that table.
+    struct PixelHeapIndex { string index; unsigned first, last; bool nonuniform; std::optional<unsigned> table{}; };
     bool pixel_heap_slot_map = false;
     string pixel_slot_address(const string &map,const string &slot) {
         const auto size=texture_dimensions(map,"undef");
@@ -1399,7 +1401,36 @@ struct DirectCompute {
                           : compare ? ComputeViewKind::comparison_texture_srv
                                   : ComputeViewKind::texture_srv;
         string h;
-        if (selected || (indexed && s[base].value==compute_resource_heap)) {
+        if (selected && selected->table) {
+            // Each lane's slot is proven to lie in [first,last] of one bound
+            // table. Declare that span only and index it nonuniformly.
+            const auto &sym = s.at(base);
+            if (kind != ComputeViewKind::texture_srv || (dim != 1 && dim != 5) || base + 8 > 106 ||
+                sym.type != Symbol::Type::indexed_descriptor || sym.value != *selected->table || sym.offset ||
+                selected->first > selected->last || selected->last > 0x07ffffffu)
+                refuse(i.pc, "unproven bound-table waterfall descriptor");
+            State span = s;
+            for (unsigned j = 0; j < 8; ++j) {
+                auto expected = sym;
+                expected.offset += 4 * j;
+                if (!(s.at(base + j) == expected))
+                    refuse(i.pc, "mixed bound-table waterfall descriptor words");
+                span[base + j].offset = selected->first * 32 + 4 * j;
+                span[base + j].index_mask = (selected->last - selected->first) * 32;
+            }
+            analysis.binding(i, span, base, 8, kind, 0, dim);
+            const unsigned count = selected->last - selected->first + 1;
+            const auto &bs = analysis.result.bindings;
+            auto it = std::find_if(bs.begin(), bs.end(), [&](const auto &b) {
+                return !b.array_position && b.array_count == count && b.image_dimension == dim && b.kind == kind &&
+                       b.root_parameter == sym.value && b.byte_offset == selected->first * 32;
+            });
+            if (it == bs.end())
+                throw std::logic_error("missing bound-table waterfall binding");
+            const auto slot = selected->first ? ir.binary("sub", selected->index, to_string(selected->first))
+                                              : selected->index;
+            h = ir.handle({0, it->shader_register, dx_kind[dim], 9, channels, 0, count}, count > 1 ? slot : "");
+        } else if (selected || (indexed && s[base].value==compute_resource_heap)) {
             if (kind != ComputeViewKind::texture_srv) refuse(i.pc,"unsupported pixel heap texture view class");
             h=pixel_heap_texture(i,s,base,dim,selected);
         } else {

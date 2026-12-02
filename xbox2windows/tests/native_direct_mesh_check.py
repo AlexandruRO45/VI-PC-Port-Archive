@@ -36,6 +36,35 @@ def assert_position_x(text, result_op):
     ), result_op
 
 
+def assert_readfirstlane_broadcast(text, width, count=1):
+    value = r'%[\w.]+'
+    thread = re.search(rf'({value}) = call i32 @dx\.op\.flattenedThreadIdInGroup\.i32\(i32 96\)', text)
+    assert thread, text
+    lane = re.search(rf'({value}) = and i32 {re.escape(thread[1])}, {width - 1}\b', text)
+    wave = re.search(rf'({value}) = lshr i32 {re.escape(thread[1])}, {width.bit_length() - 1}\b', text)
+    assert lane and wave, text
+    assert 'waveReadLaneFirst' not in text, text
+
+    slots = re.findall(r'(@meshReadFirstLane\d+) = internal addrspace\(3\) global \[(\d+) x i32\]', text)
+    assert len(slots) == count and text.count('call void @dx.op.barrier(i32 80, i32 9)') == count, text
+    results = []
+    for slot, size in slots:
+        assert int(size) == 128 // width, text
+        address = re.search(rf'({value}) = getelementptr(?: inbounds)? [^\n]*{slot}, i32 0, i32 {re.escape(wave[1])}\b',
+                            text)
+        assert address, text
+        ptr = rf'i32 addrspace\(3\)\* {re.escape(address[1])}'
+        flow = re.search(
+            rf'(?P<leader>{value}) = icmp eq i32 {re.escape(lane[1])}, 0\n\s*'
+            r'br i1 (?P=leader), label %(?P<publish>mesh_publish\d+), label %(?P<join>mesh_broadcast\d+)\n\s*'
+            rf'(?P=publish):[^\n]*\n\s*store i32 (?P<source>{value}), {ptr}, align 4\n\s*'
+            r'br label %(?P=join)\n\s*(?P=join):[^\n]*\n\s*call void @dx\.op\.barrier\(i32 80, i32 9\)[^\n]*\n\s*'
+            rf'(?P<result>{value}) = load i32, {ptr}, align 4', text)
+        assert flow, text
+        results.append((flow['source'], flow['result']))
+    return results
+
+
 def _sop1(op, dst, src):
     return 0xBE800000 | ((dst & 0x7F) << 16) | ((op & 0xFF) << 8) | (src & 0xFF)
 
@@ -599,8 +628,55 @@ def main():
         assert re.search(r'xor i1 %\w+, true', text), text
         assert_position_x(text, r'select i1 %\w+, i32 1, i32 0')
         varying = [0xd4c2001e, 0x20080]  # v_cmp_eq_u32 s[30:31], 0, v0
-        run('or-varying-exec-mask', prefix + varying + second + select + program[8:],
-            'unsupported mesh instruction or EXEC state: v_readfirstlane_b32')
+        text = run('or-varying-exec-mask', prefix + varying + second + select + program[8:])
+        assert_readfirstlane_broadcast(text, 64)
+        readfirst = 0x7e240506  # v_readfirstlane_b32 s18, v6
+        readfirstlane_error = 'unsupported mesh instruction or EXEC state: v_readfirstlane_b32'
+        position_from_s18 = [0x7e020c12] + program[8:]  # v_cvt_f32_u32 v1, s18
+        for width in (64, 32):
+            layout.write_text(f'mesh1 128 3 1 2 128 {width}')
+            linear = [
+                *wave, *program[3:5], 0xd7660000, 0x200c1,  # v0 = guest lane index
+                0xd7460000, 22 | ((128 + width.bit_length() - 1) << 9) | (256 << 18),  # v0 = flat thread
+                0x4a0c0081,  # v_add_nc_u32 v6, 1, v0
+            ]
+            # Two varying sources have distinct slots. Moving the first SGPR back into a
+            # VGPR and reading it again uses the wave-uniform fast path.
+            use_both = [readfirst, 0x7e0c0212, readfirst, 0x7e260500, 0x80121312]  # s18 += readfirst(v0)
+            text = run(f'readfirstlane-wave{width}', program[:3] + linear + use_both + program[6:7] + position_from_s18)
+            (first_source, first_result), (_, second_result) = assert_readfirstlane_broadcast(text, width, 2)
+            assert re.search(rf'{re.escape(first_source)} = add i32 1, %[\w.]+', text), text
+            assert_position_x(text, rf'add i32 {re.escape(first_result)}, {re.escape(second_result)}')
+
+        layout.write_text('mesh1 128 3 1 2 128 64')
+        varying_add = 0x4a0c0016  # v_add_nc_u32 v6, s22 (wave number), v0
+        varying_source = wave + program[3:5] + [varying_add]
+        limits = [0x83948112, 0x85148014]  # s_min_u32 s20, s18, 1; s_cselect_b32 s20, s20, 0
+        # Use s24 for the wave number so the comparison fixture can save EXEC in s[22:23].
+        limit_setup = [0x9398ff03, 0x40018, 0x4a0c0018, readfirst, *limits]
+        text = run('readfirstlane-exec-limit', v_cmpx_lt_u32_words(program, 20, 0, limit_setup))
+        (_, result), = assert_readfirstlane_broadcast(text, 64)
+        minimum = re.search(rf'(%[\w.]+) = select i1 [^\n]*, i32 {re.escape(result)}, i32 1', text)
+        assert minimum, text
+        limit = re.search(rf'(%[\w.]+) = select i1 [^\n]*, i32 {re.escape(minimum[1])}, i32 0', text)
+        assert limit, text
+        assert_cmpx_ne(text, rf'icmp ult i32 {re.escape(limit[1])}, %[\w.]+')
+        run('readfirstlane-partial-exec', varying_source + [0x7da40081, readfirst, 0xbefe04c1] + program,
+            readfirstlane_error)
+        run('readfirstlane-scalar-source', [0xbe860381, 0x7e240406] + program, readfirstlane_error)
+        run('readfirstlane-special-destination', varying_source + [0x7ed40506] + program,
+            'invalid scalar lane read destination')
+        run('readfirstlane-wave-branch', varying_source + [0xbf068016, 0xbf840001, readfirst] + program,
+            readfirstlane_error)
+        # Even after the pending edge is consumed, a wave-varying SCC branch invalidates group_flow.
+        wave_branch = [0xbf068016, 0xbf840001, 0xbf800000]
+        run('readfirstlane-after-wave-branch', varying_source + wave_branch + [readfirst] + program,
+            readfirstlane_error)
+        # Changing a literal bit in a per-wave scalar still leaves the other bits per-wave.
+        varying_scc = [0xbe921d81, 0xbf068212, 0xbf840001, 0xbf800000]  # bitset1 s18,1; s18 == 2; skip nop
+        run('readfirstlane-broadcast-scc', varying_source + [readfirst] + varying_scc + [0x7e260506] + program,
+            readfirstlane_error)
+
         flat = [
             *wave, 0xd7650000, 0x100c1,  # mbcnt_lo v0, -1, 0
             0xd7660000, 0x200c1,  # mbcnt_hi v0, -1, v0
@@ -619,6 +695,11 @@ def main():
             0x7e147081, 0xf80008c0, 0, 0xf8000941, 10,  # v10 = cull bit; null position and culled primitive
             0xbf8cff0f, 0xbefe040c, 0xbf8a0000,  # restore s[12:13] and reconverge
         ]
+        # A wave64 broadcast uses two words for 128 threads. Leave two words
+        # for the guarded allocation counts, then verify its export scratch is counted too.
+        run('readfirstlane-shared-budget',
+            flat + [0x7e240500] * 4095 + guarded_alloc + program[3:],
+            'mesh groupshared storage exceeds 32 KiB')
         text = run('lane-zero-allocation', flat + guarded_alloc + program[3:])
         assert text.count('call void @dx.op.setMeshOutputCounts') == 1
         assert re.search(r'store i32 [^\n]+\n.*?dx\.op\.barrier.*?setMeshOutputCounts\(i32 168, i32 %\w+, i32 %\w+\)',
@@ -991,6 +1072,26 @@ def main():
         readfirst_exported[7] = 0x7e020c12  # v_cvt_f32_u32 v1, s18
         text = run('typed-heap-element-zero-uniform', heap_setup + load_elem0 + [0x7e24050a] + readfirst_exported)
         assert re.search(r'bufferLoad\.i32\(i32 68, %dx\.types\.Handle %[\w.]+, i32 0, i32 undef\)', text), text
+        assert 'addrspace(3)' not in text and '@dx.op.barrier' not in text, text
+
+        # The root-derived SCC selects a lane-indexed buffer load or a literal,
+        # with the broadcast in the full-EXEC join that both paths reach.
+        join_load = [0xbf068015, 0xbf840002, 0x7e140285, 0xbf820002,  # s21 == 0; v10 = 5 on one arm
+                     0xe0002000, 0x80080a00]  # v10 = typed load at v0 on the other arm
+        text = run('readfirstlane-buffer-phi',
+                   heap_setup + program[3:5] + join_load + [0x7e24050a] + readfirst_exported)
+        (source, result), = assert_readfirstlane_broadcast(text, 64)
+        loaded = re.search(r'(%[\w.]+) = call %dx\.types\.ResRet\.i32 @dx\.op\.bufferLoad\.i32\(', text)
+        assert loaded, text
+        word = re.search(r'(%[\w.]+) = extractvalue %dx\.types\.ResRet\.i32 ' + re.escape(loaded[1]) + r', 0', text)
+        assert word, text
+        phi = re.search(rf'{re.escape(source)} = phi i32 [^\n]*', text)
+        assert phi and f'[ {word[1]},' in phi[0] and '[ 5,' in phi[0], text
+        assert_position_x(text, rf'load i32, i32 addrspace\(3\)\*')
+        assert re.search(rf'uitofp i32 {re.escape(result)} to float', text), text
+        run('readfirstlane-heap-selector',
+            varying_source + [0x7e2a0506] + heap_setup + load_elem0 + exported,  # overwrite root s21
+            'mesh heap slot lacks masked root constant provenance')
         # buffer_load_format_x inside a per-lane EXECZ skip preserves inactive lanes' pre-skip value via select + phi.
         def skip_load(body, seed=True):
             pre = [0x7e140287] if seed else []  # v_mov_b32 v10, 7
@@ -1385,6 +1486,7 @@ def main():
                                     0x8afe7e16,  # s_andn2_b64 exec, s[22:23], exec
                                     *other]
         then_v1, else_v1 = [0x7e020282], [0x7e020283]  # v_mov_b32_e32 v1, 2 / 3
+        saveexec_skip('saveexec-readfirstlane', saveexec_open([0x7e240500], else_v1), readfirstlane_error)
         text = saveexec_skip('saveexec-skip-end', saveexec_open(then_v1, else_v1))
         arms = r'= phi i32 \[ 2, %mesh_then_end\d+ \], \[ 3, %mesh_else_end\d+ \]'
         # The s[24:25] lanes branch to the then arm (2); the others to the else arm (3).
@@ -2192,12 +2294,12 @@ def main():
         tail[2] = 0x7e020c13  # v_cvt_f32_u32 v1, s19 feeds POS0.x
         text = run('uniform-udiv',program[:5]+reciprocal+refine+tail)
         assert 'storeVertexOutput.f32' in text
+        assert 'addrspace(3)' not in text and '@dx.op.barrier' not in text, text
         varying_reciprocal = reciprocal.copy()
         varying_reciprocal[0] = 0x7e0c0d00  # v_cvt_f32_u32 v6, v0 (lane index saturated at 32)
-        readfirstlane_error = 'unsupported mesh instruction or EXEC state: v_readfirstlane_b32'
-        run('varying-udiv',program[:5]+varying_reciprocal+refine+tail,readfirstlane_error)
+        assert_readfirstlane_broadcast(run('varying-udiv', program[:5]+varying_reciprocal+refine+tail), 64)
         overwrite = [0x7e0c0300]  # v_mov_b32 v6, v0
-        run('overwritten-udiv',program[:5]+reciprocal+overwrite+refine+tail,readfirstlane_error)
+        assert_readfirstlane_broadcast(run('overwritten-udiv', program[:5]+reciprocal+overwrite+refine+tail), 64)
 
         guard_tail = refine[:1] + reads_group[5:]  # Read v6 into s18 and export it.
         varying_accumulator = [
@@ -2205,28 +2307,28 @@ def main():
             movv(7,242),  # v_mov_b32 v7, 1.0
             0x560c0ef2,  # v_fmac_f32 v6, 1.0, v7 (also reads old v6)
         ]
-        run('varying-accumulator', program[:5]+varying_accumulator+guard_tail,
-            'native compute +0x20: '+readfirstlane_error)
+        assert_readfirstlane_broadcast(
+            run('varying-accumulator', program[:5]+varying_accumulator+guard_tail), 64)
 
         varying_pair_high = [
             movv(8,128),             # v_mov_b32 v8, 0 (uniform low word)
             movv(9,256),             # v_mov_b32 v9, v0 (lane-varying high word)
             0xd7000006, 0x000210a0,  # v_lshrrev_b64 v[6:7], 32, v[8:9]
         ]
-        run('varying-pair-high', program[:5]+varying_pair_high+guard_tail,
-            'native compute +0x24: '+readfirstlane_error)
+        assert_readfirstlane_broadcast(
+            run('varying-pair-high', program[:5]+varying_pair_high+guard_tail), 64)
 
         sdwa_source = [
             movv(7,21),              # v_mov_b32 v7, s21 (uniform root constant)
             0x360c0ef9, 0x06000607,  # v_and_b32 v6, v7, v7 SDWA (src0 BYTE_0, src1 and dst DWORD)
         ]
-        run('sdwa-uniform-source', program[:5]+sdwa_source+guard_tail,
-            'native compute +0x20: '+readfirstlane_error)
+        assert_readfirstlane_broadcast(
+            run('sdwa-uniform-source', program[:5]+sdwa_source+guard_tail), 64)
 
         # DPP cannot prove a uniform result even when both inputs are uniform.
         dpp_source = [movv(7,21), 0x360c0efa, 0xff00e407]
-        run('dpp-uniform-source', program[:5]+dpp_source+guard_tail,
-            'native compute +0x20: '+readfirstlane_error)
+        assert_readfirstlane_broadcast(
+            run('dpp-uniform-source', program[:5]+dpp_source+guard_tail), 64)
 
         partial_write = [
             0xbe96047e,  # s_mov_b64 s[22:23], exec (save EXEC)

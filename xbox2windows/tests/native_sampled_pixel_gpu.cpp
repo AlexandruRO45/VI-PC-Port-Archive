@@ -90,8 +90,8 @@ ComPtr<ID3D12DescriptorHeap> heap(ID3D12Device* dev,D3D12_DESCRIPTOR_HEAP_TYPE t
     D3D12_DESCRIPTOR_HEAP_DESC d{type,count,visible?D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE:D3D12_DESCRIPTOR_HEAP_FLAG_NONE};
     ComPtr<ID3D12DescriptorHeap> h;check(dev->CreateDescriptorHeap(&d,IID_PPV_ARGS(&h)),"descriptor heap");return h;
 }
-ComPtr<ID3D12RootSignature> signature(ID3D12Device* dev,bool graphics) {
-    D3D12_DESCRIPTOR_RANGE ranges[]{{D3D12_DESCRIPTOR_RANGE_TYPE_SRV,graphics?3u:2u,0,0,0},
+ComPtr<ID3D12RootSignature> signature(ID3D12Device* dev,bool graphics,unsigned graphics_srvs=3) {
+    D3D12_DESCRIPTOR_RANGE ranges[]{{D3D12_DESCRIPTOR_RANGE_TYPE_SRV,graphics?graphics_srvs:2u,0,0,0},
                                     {D3D12_DESCRIPTOR_RANGE_TYPE_UAV,1,0,0,2}};
     D3D12_ROOT_PARAMETER p[2]{};p[0].ParameterType=D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
     p[0].DescriptorTable={graphics?1u:2u,ranges};
@@ -211,6 +211,173 @@ dst.Store4(16*(id.y*8+id.x),asuint(float4(a.Load(int3(id.xy,0)),b.Load(int3(id.x
     std::printf("pso_ms=%.6f draw_gpu_us=%.6f\n",pso_ms,1e6*(ticks[1]-ticks[0])/frequency);
     timing->Unmap(0,&empty);
 }
+
+// Guest table 0 of the bound-table waterfall draw (#3210): textures A, B and C
+// at bytes 0, 32 and 64, the raw offset buffer at byte 96. Each texture has
+// two mips. A and B split their colors at the middle column, C at the middle
+// row. mip[m][0] is the left (top) half and mip[m][1] the right (bottom) half.
+struct WaterfallTexture { DXGI_FORMAT format; Color mip[2][2]; bool rows; };
+constexpr WaterfallTexture waterfall_textures[3]{
+    {formats[2], {{{0.125f,1,2,1},{2,0.5f,1,1}}, {{0.5f,2,0.25f,1},{1,0.125f,4,1}}}, false},
+    {formats[2], {{{1,0.25f,0.5f,1},{0.5f,4,0.125f,1}}, {{4,4,0.5f,1},{0.25f,0.25f,2,1}}}, false},
+    {formats[3], {{{0.25f,0,0,1},{4,0,0,1}}, {{2,0,0,1},{0.5f,0,0,1}}}, true},
+};
+
+// The guest program selects slot (column & 1) << spread from each pixel's own
+// U coordinate, samples that slot into MRT0 and samples C at mip 0 into MRT1.
+// Expected colors use only the texture contents above and the pixel position.
+Color waterfall_expected(unsigned x,unsigned y,bool spread,bool implicit) {
+    if(x==width-1)return sentinel;  // scissored; this column runs helper lanes only
+    const auto& selected=waterfall_textures[(x&1u)<<(spread?1:0)];
+    const auto& rgb=selected.mip[implicit?1:0][selected.rows ? y>=height/2 : x>=width/2];
+    const auto& fixed=waterfall_textures[2].mip[0][y>=height/2];
+    return {rgb[0],rgb[1],rgb[2],fixed[0]};
+}
+
+// --waterfall ADAPTER SDK CACHE PS VS MODE LAYOUT. MODE is alternate (slots 0
+// and 1), empty (slots 0 and 2 of a three-slot span; slot 1 has no lane) or
+// implicit (alternate with implicit LOD; mip 1 is correct only when the quad
+// gradient includes the helper lanes). LAYOUT names the guest view behind each
+// translated SRV register, in register order: buf, A, B or C.
+int run_waterfall(int argc,wchar_t** argv) {
+    if(argc!=9)return 2;
+    const std::wstring_view mode=argv[7];
+    const bool implicit=mode==L"implicit",spread=mode==L"empty";
+    if(!implicit && !spread && mode!=L"alternate")return 2;
+    std::vector<int> layout;  // -1 is the offset buffer
+    for(std::wstring_view rest=argv[8];;) {
+        const auto comma=rest.find(L',');
+        const auto name=rest.substr(0,comma);
+        const int view=name==L"buf"?-1:name==L"A"?0:name==L"B"?1:name==L"C"?2:-2;
+        if(view==-2)return 2;
+        layout.push_back(view);
+        if(comma==rest.npos)break;
+        rest=rest.substr(comma+1);
+    }
+    if(layout.size()>8)return 2;
+    bool unmatched=false;
+    auto device=create_device(std::wstring_view(argv[2])==L"warp",unmatched);
+    if(!device)return unmatched?1:77;
+    auto* dev=device.Get();
+    D3D12_FEATURE_DATA_SHADER_MODEL model{D3D_SHADER_MODEL_6_6};
+    if(FAILED(dev->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL,&model,sizeof(model))) ||
+       model.HighestShaderModel<D3D_SHADER_MODEL_6_6)return 77;
+    const auto read=[](const wchar_t* path) {
+        std::ifstream input(path,std::ios::binary);
+        if(!input)throw std::runtime_error("waterfall stage file missing");
+        return std::vector<unsigned char>(std::istreambuf_iterator<char>(input),{});
+    };
+    const auto ps=read(argv[5]),vs=read(argv[6]);
+    x2w::ShaderDxilCompiler compiler(argv[3]);
+    auto graphics=signature(dev,true,8),compute=signature(dev,false);
+    auto cs=compiler.compile(R"(
+Texture2D<float3> a:register(t0);Texture2D<float> b:register(t1);RWByteAddressBuffer dst:register(u0);
+[numthreads(8,4,1)]void main(uint3 id:SV_DispatchThreadID){
+dst.Store4(16*(id.y*8+id.x),asuint(float4(a.Load(int3(id.xy,0)),b.Load(int3(id.xy,0)))));})",L"cs_6_0",argv[4]);
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC g{};g.pRootSignature=graphics.Get();
+    g.VS={vs.data(),vs.size()};g.PS={ps.data(),ps.size()};g.SampleMask=UINT_MAX;
+    g.BlendState.RenderTarget[0].RenderTargetWriteMask=D3D12_COLOR_WRITE_ENABLE_ALL;
+    g.RasterizerState.FillMode=D3D12_FILL_MODE_SOLID;g.RasterizerState.CullMode=D3D12_CULL_MODE_NONE;
+    g.RasterizerState.DepthClipEnable=TRUE;g.PrimitiveTopologyType=D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+    g.NumRenderTargets=2;g.RTVFormats[0]=formats[2];g.RTVFormats[1]=formats[3];g.SampleDesc.Count=1;
+    ComPtr<ID3D12PipelineState> gp,cp;
+    check(dev->CreateGraphicsPipelineState(&g,IID_PPV_ARGS(&gp)),"waterfall graphics PSO");
+    D3D12_COMPUTE_PIPELINE_STATE_DESC c{};c.pRootSignature=compute.Get();c.CS={cs.dxil.data(),cs.dxil.size()};
+    check(dev->CreateComputePipelineState(&c,IID_PPV_ARGS(&cp)),"compute PSO");
+
+    // Views 0-7: guest table 0. Views 8-9: the two targets. View 10: readback UAV.
+    auto rtvs=heap(dev,D3D12_DESCRIPTOR_HEAP_TYPE_RTV,8,false);
+    auto views=heap(dev,D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,11,true);
+    auto cpu=[&](ID3D12DescriptorHeap* h,unsigned i){auto v=h->GetCPUDescriptorHandleForHeapStart();
+        v.ptr+=SIZE_T(i)*dev->GetDescriptorHandleIncrementSize(h->GetDesc().Type);return v;};
+    auto gpu=[&](unsigned i){auto v=views->GetGPUDescriptorHandleForHeapStart();
+        v.ptr+=UINT64(i)*dev->GetDescriptorHandleIncrementSize(views->GetDesc().Type);return v;};
+    auto constants=make_buffer(dev,64,D3D12_HEAP_TYPE_UPLOAD,D3D12_RESOURCE_STATE_GENERIC_READ);
+    void* data{};check(constants->Map(0,nullptr,&data),"map offsets");std::memset(data,0,64);constants->Unmap(0,nullptr);
+    std::array<ComPtr<ID3D12Resource>,3> textures;
+    for(unsigned t=0;t<3;++t){
+        D3D12_RESOURCE_DESC d{};d.Dimension=D3D12_RESOURCE_DIMENSION_TEXTURE2D;d.Width=2*width;d.Height=2*height;
+        d.DepthOrArraySize=d.SampleDesc.Count=1;d.MipLevels=2;
+        d.Format=waterfall_textures[t].format;d.Flags=D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+        textures[t]=resource(dev,d,D3D12_HEAP_TYPE_DEFAULT,D3D12_RESOURCE_STATE_RENDER_TARGET);
+        for(unsigned m=0;m<2;++m){
+            D3D12_RENDER_TARGET_VIEW_DESC rv{};rv.Format=d.Format;rv.ViewDimension=D3D12_RTV_DIMENSION_TEXTURE2D;
+            rv.Texture2D.MipSlice=m;
+            dev->CreateRenderTargetView(textures[t].Get(),&rv,cpu(rtvs.Get(),2*t+m));
+        }
+    }
+    for(unsigned i=0;i<8;++i){
+        if(i<layout.size() && layout[i]<0){
+            D3D12_SHADER_RESOURCE_VIEW_DESC buf{};buf.Format=DXGI_FORMAT_R32_TYPELESS;buf.ViewDimension=D3D12_SRV_DIMENSION_BUFFER;
+            buf.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;buf.Buffer.NumElements=16;
+            buf.Buffer.Flags=D3D12_BUFFER_SRV_FLAG_RAW;
+            dev->CreateShaderResourceView(constants.Get(),&buf,cpu(views.Get(),i));
+        } else if(i<layout.size()){
+            dev->CreateShaderResourceView(textures[static_cast<size_t>(layout[i])].Get(),nullptr,cpu(views.Get(),i));
+        } else {
+            D3D12_SHADER_RESOURCE_VIEW_DESC null{};null.Format=DXGI_FORMAT_R8G8B8A8_UNORM;
+            null.ViewDimension=D3D12_SRV_DIMENSION_TEXTURE2D;null.Texture2D.MipLevels=1;
+            null.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+            dev->CreateShaderResourceView(nullptr,&null,cpu(views.Get(),i));
+        }
+    }
+    std::array<ComPtr<ID3D12Resource>,2> targets;
+    for(unsigned i=0;i<2;++i){
+        D3D12_RESOURCE_DESC d{};d.Dimension=D3D12_RESOURCE_DIMENSION_TEXTURE2D;d.Width=width;d.Height=height;
+        d.DepthOrArraySize=d.MipLevels=d.SampleDesc.Count=1;d.Format=formats[2+i];
+        d.Flags=D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+        targets[i]=resource(dev,d,D3D12_HEAP_TYPE_DEFAULT,D3D12_RESOURCE_STATE_RENDER_TARGET);
+        dev->CreateRenderTargetView(targets[i].Get(),nullptr,cpu(rtvs.Get(),6+i));
+        dev->CreateShaderResourceView(targets[i].Get(),nullptr,cpu(views.Get(),8+i));
+    }
+    constexpr unsigned bytes=width*height*sizeof(Color);
+    auto dest=make_buffer(dev,bytes,D3D12_HEAP_TYPE_DEFAULT,D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+    auto readback=make_buffer(dev,bytes,D3D12_HEAP_TYPE_READBACK,D3D12_RESOURCE_STATE_COPY_DEST);
+    D3D12_UNORDERED_ACCESS_VIEW_DESC u{};u.Format=DXGI_FORMAT_R32_TYPELESS;u.ViewDimension=D3D12_UAV_DIMENSION_BUFFER;
+    u.Buffer.NumElements=bytes/4;u.Buffer.Flags=D3D12_BUFFER_UAV_FLAG_RAW;
+    dev->CreateUnorderedAccessView(dest.Get(),nullptr,&u,cpu(views.Get(),10));
+
+    ComputeCommands cmd(dev,gp.Get(),D3D12_COMMAND_LIST_TYPE_DIRECT);
+    auto* list=cmd.list.Get();ID3D12DescriptorHeap* heaps[]{views.Get()};list->SetDescriptorHeaps(1,heaps);
+    for(unsigned t=0;t<3;++t){
+        const auto& texture=waterfall_textures[t];
+        for(unsigned m=0;m<2;++m){
+            const LONG w=LONG(2*width)>>m,h=LONG(2*height)>>m;
+            const D3D12_RECT second=texture.rows ? D3D12_RECT{0,h/2,w,h} : D3D12_RECT{w/2,0,w,h};
+            list->ClearRenderTargetView(cpu(rtvs.Get(),2*t+m),texture.mip[m][0].data(),0,nullptr);
+            list->ClearRenderTargetView(cpu(rtvs.Get(),2*t+m),texture.mip[m][1].data(),1,&second);
+        }
+        transition(list,textures[t].Get(),D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    }
+    for(unsigned i=0;i<2;++i)list->ClearRenderTargetView(cpu(rtvs.Get(),6+i),sentinel.data(),0,nullptr);
+    const auto target_view=cpu(rtvs.Get(),6);list->OMSetRenderTargets(2,&target_view,TRUE,nullptr);
+    D3D12_VIEWPORT viewport{0,0,width,height,0,1};D3D12_RECT scissor{0,0,width-1,height};
+    list->RSSetViewports(1,&viewport);list->RSSetScissorRects(1,&scissor);list->SetGraphicsRootSignature(graphics.Get());
+    list->SetGraphicsRootDescriptorTable(0,gpu(0));list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    list->SetGraphicsRoot32BitConstant(1,0,0);
+    list->DrawInstanced(3,1,0,0);
+    for(unsigned i=0;i<2;++i)transition(list,targets[i].Get(),D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    list->SetPipelineState(cp.Get());list->SetComputeRootSignature(compute.Get());list->SetComputeRootDescriptorTable(0,gpu(8));
+    list->Dispatch(1,1,1);
+    transition(list,dest.Get(),D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_COPY_SOURCE);
+    list->CopyResource(readback.Get(),dest.Get());cmd.submit_and_wait(dev);
+    D3D12_RANGE range{0,bytes};check(readback->Map(0,&range,&data),"map waterfall result");
+    std::string failure;
+    for(unsigned y=0;y<height && failure.empty();++y)for(unsigned x=0;x<width;++x){
+        const auto expected=waterfall_expected(x,y,spread,implicit);
+        const auto actual=static_cast<const Color*>(data)[y*width+x];
+        if(actual==expected)continue;
+        char text[256];
+        std::snprintf(text,sizeof(text),"waterfall color mismatch at %u,%u: %g %g %g %g, expected %g %g %g %g",x,y,
+                      actual[0],actual[1],actual[2],actual[3],expected[0],expected[1],expected[2],expected[3]);
+        failure=text;
+        break;
+    }
+    D3D12_RANGE empty{};readback->Unmap(0,&empty);
+    if(!failure.empty())throw std::runtime_error(failure);
+    std::printf("waterfall %ls: 28 covered pixels and 4 sentinel pixels matched\n",argv[7]);
+    return 0;
+}
 }
 
 int wmain(int argc,wchar_t** argv) {
@@ -219,6 +386,7 @@ int wmain(int argc,wchar_t** argv) {
             write_fixture(argv[2]);
             return 0;
         }
+        if(argc>1 && std::wstring_view(argv[1])==L"--waterfall")return run_waterfall(argc,argv);
         if(argc<4 || argc>6)return 2;
         if(GetEnvironmentVariableW(L"X2W_TEST_DEBUG_LAYER",nullptr,0)){
             ComPtr<ID3D12Debug> debug;

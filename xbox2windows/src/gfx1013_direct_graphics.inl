@@ -25,13 +25,18 @@ struct GraphicsStage {
         // An input untouched on one predecessor still has its entry value.
         // Its load must dominate every edge of the phi at the join.
         alu.ir.setup.swap(alu.ir.body);
+        struct RestoreBody {
+            DxilModule &ir;
+            ~RestoreBody() { ir.setup.swap(ir.body); }
+        } restore{alu.ir};
         try {
             it->second = input(reg);
-        } catch (const UnsupportedComputeShader &) {
+        } catch (const UnsupportedComputeShader &error) {
+            if (error.code)
+                throw;
             // A temporary may legitimately be undefined on a dead edge.
             // A subsequent read of this merged register reports the refusal.
         }
-        alu.ir.setup.swap(alu.ir.body);
         return it->second;
     }
     void interpolate(Word w) {
@@ -2230,7 +2235,9 @@ NativeComputeShader lower_graphics(GuestShaderStage &stage, unsigned first_srv =
             const auto &descriptor=state.at(((i.b>>16)&31)*4);
             if (descriptor.definition!=which.descriptor_pc || !alu.graphics_predicate.empty())
                 refuse(pc,"waterfall requires the selected descriptor and its enclosing pixel coverage");
-            alu.image_io(i,state,DirectCompute::PixelHeapIndex{key,first,last,true});
+            DirectCompute::PixelHeapIndex lanes_key{key,first,last,true};
+            if (which.table!=compute_resource_heap) lanes_key.table=which.table;
+            alu.image_io(i,state,lanes_key);
             return;
         }
         if (pc == wqm.kill_save || pc == wqm.kill_compare || pc == wqm.kill_filter ||

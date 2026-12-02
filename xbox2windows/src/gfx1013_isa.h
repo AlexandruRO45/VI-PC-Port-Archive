@@ -1,4 +1,5 @@
 #pragma once
+#include "shader_translation_error.h"
 #include <cstdint>
 #include <string_view>
 
@@ -30,5 +31,8 @@ struct Instruction {
     unsigned opcode, size;
     std::string_view name;
 };
+// A probe returns an empty mnemonic for an unknown opcode. Malformed encodings still throw.
+Instruction probe_instruction(std::string_view code, unsigned pc);
+// Throws UnsupportedComputeShader for malformed or unrecognized instructions.
 Instruction instruction(std::string_view code, unsigned pc);
 } // namespace x2w::gfx1013

@@ -15,7 +15,7 @@ if(WIN32)
                 gfx1013_isa_tables.inl gfx1013_isa.cpp gfx1013_isa.h gfx1013_compute_alu.inl gfx1013_direct_compute.inl gfx1013_compute_ir.cpp gfx1013_compute_ir.h
                 gfx1013_compute_mtbuf.inl gfx1013_direct_graphics.inl gfx1013_direct_mesh.inl gfx1013_pixel_waterfall.inl gfx1013_rect_geometry.cpp guest_shader_container.cpp guest_shader_container.h
                 dxil_module.h mesh_pixel_heap.h direct_compute_cache.cpp direct_compute_cache.h
-                shader_compute_request.cpp shader_compute_request.h startup_stubs/inflate.h)
+                shader_compute_request.cpp shader_compute_request.h shader_translation_error.h startup_stubs/inflate.h)
             set(native_shader_file "${CMAKE_CURRENT_SOURCE_DIR}/src/${source}")
             set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${native_shader_file}")
             file(SHA256 "${native_shader_file}" native_shader_part)
@@ -2050,6 +2050,9 @@ if(TARGET compile_dxil AND EXISTS "${DXC_BIN_DIR}/dxcompiler.dll" AND EXISTS "${
         add_test(NAME native_fixed_mesh57_buffers_${backend} COMMAND startup_indirect_draw_indexed ${backend} mesh)
         set_tests_properties(native_fixed_mesh57_buffers_${backend} PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77
             ENVIRONMENT "X2W_TEST_NATIVE_MESH57=1;X2W_TEST_NATIVE_MESH57_BUFFERS=1;X2W_NATIVE_SHADERS=${DXC_BIN_DIR}")
+        add_test(NAME native_fixed_mesh57_inputs_${backend} COMMAND startup_indirect_draw_indexed ${backend} mesh)
+        set_tests_properties(native_fixed_mesh57_inputs_${backend} PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77
+            ENVIRONMENT "X2W_TEST_NATIVE_MESH57=1;X2W_TEST_NATIVE_MESH57_INPUTS=1;X2W_NATIVE_SHADERS=${DXC_BIN_DIR}")
         add_test(NAME native_fixed_mesh57_published_pair_${backend} COMMAND startup_indirect_draw_indexed ${backend} mesh)
         set_tests_properties(native_fixed_mesh57_published_pair_${backend} PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77
             ENVIRONMENT "X2W_TEST_NATIVE_MESH57=1;X2W_TEST_NATIVE_MESH57_BUFFERS=1;X2W_TEST_NATIVE_MESH57_PUBLISHED_PAIR=1;X2W_ALLOW_PUBLISHED_MESH57_PAIR=1;X2W_NATIVE_SHADERS=${DXC_BIN_DIR}")

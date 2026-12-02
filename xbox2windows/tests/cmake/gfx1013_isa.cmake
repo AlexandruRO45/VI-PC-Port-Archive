@@ -2,14 +2,13 @@
 # (src/gfx1013_isa.cpp, Refs #1149): the check calls instruction()
 # directly on synthetic words. No GPU, no device, no dxc.exe and no
 # Windows header is needed: the check is portable C++17 and links
-# only src/gfx1013_isa.cpp. 80 cases: all 20 forms with exact opcode,
-# size and name (including the three VOP3 fallbacks to VOPC, VOP2 and
-# VOP1 and the empty name for an out-of-range VOP3 opcode), the
+# only src/gfx1013_isa.cpp. The cases cover all 20 forms with exact opcode,
+# size and name (including the three VOP3 fallbacks to VOPC, VOP2 and VOP1), the
 # word-count extensions (VOP1/VOP2/VOPC on 233, 234, 249, 250 and
 # 255; VOP2 madmk/madak/fmamk/fmaak even without src 255; SOP1/SOP2/
 # SOPC on 255, including src1; SOPK s_setreg_imm32_b32; VOP3/VOP3P
 # literal 255 in src0, src1 and src2), three non-zero pc slicings,
-# and 17 refusals pinning the exact runtime_error substring,
+# and refusals pinning the reason code and diagnostic,
 # including the pc (misaligned pc, empty/short code, truncated
 # extension words, the reserved FLAT segment, and unknown 6-bit
 # formats 0x39, 0x3b and 0x3f). Two-word forms (ds, flat, mubuf,
@@ -23,7 +22,7 @@ target_compile_features(gfx1013_isa_check PRIVATE cxx_std_17)
 foreach(isa_case IN ITEMS
         valid_vop1_mov valid_vop2_add valid_vopc_cmp valid_sop1_mov valid_sop2_add valid_sopc_cmp
         valid_sopp_endpgm valid_sopk_movk valid_vintrp_p1 valid_vop3p_pk_add valid_vop3_native valid_vop3_fallback_vopc
-        valid_vop3_fallback_vop2 valid_vop3_fallback_vop1 valid_vop3_empty_name valid_ds_add valid_flat_load valid_scratch_load
+        valid_vop3_fallback_vop2 valid_vop3_fallback_vop1 valid_ds_add valid_flat_load valid_scratch_load
         valid_global_load valid_mubuf_load valid_mtbuf_load valid_mtbuf_bit3 valid_mimg_load valid_mimg_bit7
         valid_mimg_nsa1 valid_mimg_nsa2 valid_mimg_nsa3 valid_smem_load valid_exp valid_vop1_ext_233
         valid_vop1_ext_234 valid_vop1_ext_249 valid_vop1_ext_250 valid_vop1_ext_255 valid_vop2_ext_233 valid_vop2_ext_234
@@ -34,7 +33,7 @@ foreach(isa_case IN ITEMS
         valid_pc_offset_vop1 valid_pc_offset_mimg_nsa2 valid_pc_offset_vop3_literal refuse_pc_misaligned_1 refuse_pc_misaligned_2 refuse_pc_misaligned_6
         refuse_empty_code refuse_short_code refuse_truncated_vop3 refuse_truncated_vop2_src255 refuse_truncated_vop1_src255 refuse_truncated_sop1_src255
         refuse_truncated_mimg_nsa1 refuse_truncated_mtbuf refuse_flat_reserved_segment refuse_flat_reserved_segment_pc8 refuse_unknown_format_39 refuse_unknown_format_3b
-        refuse_unknown_format_3f refuse_unknown_format_30_pc4)
+        refuse_unknown_format_3f refuse_unknown_format_30_pc4 refuse_unknown_vop3 refuse_unknown_vopc_sdwa)
     add_test(NAME gfx1013_isa_${isa_case}
         COMMAND gfx1013_isa_check ${isa_case})
 endforeach()
@@ -44,7 +43,7 @@ set_tests_properties(gfx1013_isa_valid_vop1_mov gfx1013_isa_valid_vop2_add
     gfx1013_isa_valid_sopc_cmp gfx1013_isa_valid_sopp_endpgm gfx1013_isa_valid_sopk_movk
     gfx1013_isa_valid_vintrp_p1 gfx1013_isa_valid_vop3p_pk_add gfx1013_isa_valid_vop3_native
     gfx1013_isa_valid_vop3_fallback_vopc gfx1013_isa_valid_vop3_fallback_vop2
-    gfx1013_isa_valid_vop3_fallback_vop1 gfx1013_isa_valid_vop3_empty_name
+    gfx1013_isa_valid_vop3_fallback_vop1
     gfx1013_isa_valid_ds_add gfx1013_isa_valid_flat_load gfx1013_isa_valid_scratch_load
     gfx1013_isa_valid_global_load gfx1013_isa_valid_mubuf_load gfx1013_isa_valid_mtbuf_load
     gfx1013_isa_valid_mtbuf_bit3 gfx1013_isa_valid_mimg_load gfx1013_isa_valid_mimg_bit7
@@ -71,7 +70,7 @@ set_tests_properties(gfx1013_isa_valid_vop1_mov gfx1013_isa_valid_vop2_add
     gfx1013_isa_refuse_truncated_mtbuf gfx1013_isa_refuse_flat_reserved_segment
     gfx1013_isa_refuse_flat_reserved_segment_pc8 gfx1013_isa_refuse_unknown_format_39
     gfx1013_isa_refuse_unknown_format_3b gfx1013_isa_refuse_unknown_format_3f
-    gfx1013_isa_refuse_unknown_format_30_pc4
+    gfx1013_isa_refuse_unknown_format_30_pc4 gfx1013_isa_refuse_unknown_vop3 gfx1013_isa_refuse_unknown_vopc_sdwa
     gfx1013_isa_all PROPERTIES TIMEOUT 60)
 
 # Mutation controls, mirroring era_gpu_alias_open_base_control in
@@ -122,7 +121,7 @@ set_tests_properties(gfx1013_isa_mimg_nsa_mut PROPERTIES WILL_FAIL TRUE TIMEOUT 
 # (c) The VOP3 name fallbacks are dropped: a VOP3 opcode below 0x100
 # no longer falls back to VOPC, one in 0x100..0x13f no longer falls
 # back to VOP2, and one in 0x180..0x1ff no longer falls back to
-# VOP1, so valid_vop3_fallback_vop2 fails on the empty name.
+# VOP1, so valid_vop3_fallback_vop2 fails with an unknown opcode.
 string(REPLACE "if (form == Form::vop3 && name.empty()) {" "if (false) {"
     gfx1013_isa_vop3_fallback_text "${gfx1013_isa_text}")
 if(gfx1013_isa_vop3_fallback_text STREQUAL gfx1013_isa_text)

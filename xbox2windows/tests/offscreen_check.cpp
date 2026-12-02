@@ -977,6 +977,8 @@ OperationResult run_mesh_heap_sampler(const OperationContext& ctx)
 
 OperationResult run_mesh_multi(const OperationContext& ctx)
 {
+    std::printf("wave_lane_count_min=%u wave_lane_count_max=%u\n",
+                ctx.caps.wave_lane_count_min, ctx.caps.wave_lane_count_max);
     return skip_if_false(check_mesh_entry_draw(ctx.device, ctx.argv[3], ctx.argv[4], ctx.argv[5], false,
                                                MeshConstantBinding::root, MeshDrawMode::multi_primitive));
 }

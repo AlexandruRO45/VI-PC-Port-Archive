@@ -54,9 +54,12 @@ struct SdwaProfile {
     out << "native compute +0x" << std::hex << pc << ": " << reason;
     throw UnsupportedComputeShader(out.str(), code);
 }
+[[noreturn]] void refuse_internal(const std::logic_error &error) {
+    throw UnsupportedComputeShader(string("internal: ") + error.what(), UnsupportedComputeShader::internal_code);
+}
 Word word(const string &bytes, unsigned at) {
     if (at > bytes.size() || bytes.size() - at < 4)
-        refuse(at, "truncated word");
+        refuse(at, "truncated word", "invalid_isa");
     Word n;
     std::memcpy(&n, bytes.data() + at, 4);
     return n;
@@ -408,7 +411,8 @@ Inst decode(const string &bytes, unsigned pc,bool direct=false, bool graphics=fa
             const bool float_profile = floats.count(name) || (!graphics && compute_floats.count(name));
             const bool fp_input = half_alu || float_profile || name == "v_cvt_u32_f32" || name == "v_cvt_i32_f32" ||
                                   name == "v_cvt_f16_f32" || name == "v_cvt_f32_f16" || name == "v_cvt_pkrtz_f16_f32" ||
-                                  (sdwa_compare && (name.substr(name.size()-4) == "_f32" || name.substr(name.size()-4) == "_f16"));
+                                  (sdwa_compare && name.size() >= 4 &&
+                                   (name.substr(name.size()-4) == "_f32" || name.substr(name.size()-4) == "_f16"));
             const bool conversion = name == "v_cvt_f32_i32" || name == "v_cvt_f32_u32" ||
                                     name.substr(0,15) == "v_cvt_f32_ubyte";
             // New profiles are compute-only: graphics keeps its existing
@@ -2243,11 +2247,13 @@ void x2w::apply_scalar_table_layout(ComputeViewBinding &binding, const D3D12_ROO
     if (cbv != srv) binding.scalar_table = cbv ? Table::declared_cbv : Table::srv;
 }
 
-x2w::NativeComputeShader x2w::translate_compute(const ComputeRequest &request, unsigned entry, bool direct_dxil) {
+x2w::NativeComputeShader x2w::translate_compute(const ComputeRequest &request, unsigned entry, bool direct_dxil) try {
     return translate_program(request, entry, direct_dxil, nullptr, HeapViewContract::none);
+} catch (const std::logic_error &error) {
+    refuse_internal(error);
 }
 
-x2w::NativeComputeShader x2w::translate_compute_container(ComputeContainer container, HeapViewContract heap_view) {
+x2w::NativeComputeShader x2w::translate_compute_container(ComputeContainer container, HeapViewContract heap_view) try {
     auto stages = read_guest_shader_container(container.bytes);
     GuestShaderStage *compute = nullptr;
     for (auto &stage : stages) {
@@ -2260,11 +2266,13 @@ x2w::NativeComputeShader x2w::translate_compute_container(ComputeContainer conta
     request.code = std::move(compute->code);
     request.root = std::move(container.root);
     return translate_program(request, 0, true, compute, heap_view);
+} catch (const std::logic_error &error) {
+    refuse_internal(error);
 }
 
 x2w::NativeComputeShader x2w::translate_graphics_container(const std::string &bytes,bool pixel,
                                                          const D3D12_ROOT_SIGNATURE_DESC1 *root,
-                                                         bool quad_coverage_branch) {
+                                                         bool quad_coverage_branch) try {
     auto stages=read_guest_shader_container(bytes);
     GuestShaderStage *selected=nullptr;
     for(auto &stage:stages)if(stage.stage==(pixel?GpuStage::ps:GpuStage::vs)){
@@ -2274,19 +2282,25 @@ x2w::NativeComputeShader x2w::translate_graphics_container(const std::string &by
     if(!selected)refuse(0,"missing native graphics stage");
     return root ? lower_graphics(*selected,0,0,nullptr,*root,0,pixel,pixel,quad_coverage_branch) :
         lower_graphics(*selected);
+} catch (const std::logic_error &error) {
+    refuse_internal(error);
 }
 
-x2w::NativeComputeShader x2w::translate_mesh_program(const std::string &code, const MeshStageLayout &layout) {
+x2w::NativeComputeShader x2w::translate_mesh_program(const std::string &code, const MeshStageLayout &layout) try {
     return lower_mesh(code,layout);
+} catch (const std::logic_error &error) {
+    refuse_internal(error);
 }
 
 x2w::NativeComputeShader x2w::translate_mesh_program(const std::string &code, const MeshStageLayout &layout,
-                                                      const D3D12_ROOT_SIGNATURE_DESC1 &root) {
+                                                      const D3D12_ROOT_SIGNATURE_DESC1 &root) try {
     return lower_mesh(code,layout,nullptr,root);
+} catch (const std::logic_error &error) {
+    refuse_internal(error);
 }
 
 x2w::NativeComputeShader x2w::translate_mesh_container(const std::string &bytes, bool validate_uint_heap_reads,
-                                                       bool texture_heap_slot_map) {
+                                                       bool texture_heap_slot_map) try {
     const auto stages=read_guest_shader_container(bytes);
     const GuestShaderStage *mesh=nullptr;
     for (const auto &s : stages) if (s.stage==GpuStage::ms) {
@@ -2299,6 +2313,8 @@ x2w::NativeComputeShader x2w::translate_mesh_container(const std::string &bytes,
     layout.validate_uint_heap_reads=validate_uint_heap_reads;
     layout.texture_heap_slot_map=texture_heap_slot_map;
     return lower_mesh(mesh->code,layout,mesh);
+} catch (const std::logic_error &error) {
+    refuse_internal(error);
 }
 
 x2w::DirectGraphicsPair x2w::translate_graphics_pair(std::string_view a,std::string_view b) {
@@ -2451,7 +2467,7 @@ static GuestShaderStage read_raw_graphics(std::string_view bytes, const D3D12_RO
 }
 
 x2w::NativeComputeShader x2w::translate_mesh_pixel_program(std::string_view code, unsigned enable, unsigned address,
-                                                           unsigned wave_size, const D3D12_ROOT_SIGNATURE_DESC1 *root) {
+                                                           unsigned wave_size, const D3D12_ROOT_SIGNATURE_DESC1 *root) try {
     if (address > 0xffff || (enable & ~address) || (wave_size != 32 && wave_size != 64))
         refuse(0,"invalid fixed mesh pixel entry");
     const D3D12_ROOT_SIGNATURE_DESC1 layout = root ? *root : D3D12_ROOT_SIGNATURE_DESC1{};
@@ -2459,13 +2475,15 @@ x2w::NativeComputeShader x2w::translate_mesh_pixel_program(std::string_view code
     if (ps.stage != GpuStage::ps) refuse(0,"mesh pixel program has no color export");
     ps.wave32 = wave_size == 32;
     return lower_graphics(ps, 0, 0, nullptr, layout, 0, root != nullptr);
+} catch (const std::logic_error &error) {
+    refuse_internal(error);
 }
 
 x2w::DirectGraphicsPair x2w::translate_graphics_pair(std::string_view a,std::string_view b,
                                                      const D3D12_ROOT_SIGNATURE_DESC1 &layout, std::string_view pixel_entry,
                                                      std::optional<GpuStage> first_stage,
                                                      const std::array<unsigned char, 8> &target_components,
-                                                     std::optional<std::array<bool,2>> stage_wave32) {
+                                                     std::optional<std::array<bool,2>> stage_wave32) try {
     const bool raw = a.substr(0,4)!="DXBC" && b.substr(0,4)!="DXBC";
     unsigned enable_mask=0, address_mask=0;
     if (!pixel_entry.empty()) {
@@ -2492,9 +2510,11 @@ x2w::DirectGraphicsPair x2w::translate_graphics_pair(std::string_view a,std::str
         ps->wave32 = (*stage_wave32)[1];
     }
     return translate_reflected_graphics(*vs,*ps,layout);
+} catch (const std::logic_error &error) {
+    refuse_internal(error);
 }
 x2w::DirectGraphicsPair x2w::translate_reflected_graphics(GuestShaderStage &vs, GuestShaderStage &ps,
-                                                           const D3D12_ROOT_SIGNATURE_DESC1 &layout) {
+                                                           const D3D12_ROOT_SIGNATURE_DESC1 &layout) try {
     GraphicsConstantLayout constants;
     for (const auto *stage:{&vs,&ps})
         for(const auto &input:stage->inputs)
@@ -2508,6 +2528,8 @@ x2w::DirectGraphicsPair x2w::translate_reflected_graphics(GuestShaderStage &vs, 
     for (auto &binding : pixel.bindings) apply_reflected_table_use(binding, ps);
     validate_raster_link(vertex, pixel);
     return {std::move(vertex),std::move(pixel)};
+} catch (const std::logic_error &error) {
+    refuse_internal(error);
 }
 void x2w::validate_raster_link(const NativeComputeShader &vertex, const NativeComputeShader &pixel) {
     for(const auto &input:pixel.inputs){

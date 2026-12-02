@@ -43,6 +43,17 @@ __declspec(dllexport) const char* D3D12SDKPath = ".\\D3D12\\";
 }
 #endif
 
+// Supply title memory only for the next committed input in the slot 57 fixture.
+static thread_local void* mesh57_title_memory;
+static void* WINAPI take_mesh57_title_memory(SIZE_T size, ULONGLONG)
+{
+    void* memory = mesh57_title_memory;
+    mesh57_title_memory = nullptr;
+    return size <= D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT ? memory : nullptr;
+}
+extern "C" __declspec(dllexport) void* __XMemAllocationHooks__[2] = {
+    reinterpret_cast<void*>(&take_mesh57_title_memory), nullptr};
+
 namespace {
 using Microsoft::WRL::ComPtr;
 using Words = std::array<std::uint32_t, 9>;
@@ -602,7 +613,8 @@ enum class Refusal { none, index_upload_cross, index_upload_foreign, index_uploa
                      insufficient_table_range, copied_table_buffer, upload_range_crossing, unproven_copy,
                      indexed_base_overrun, indexed_vertex_range, invalid_mesh_tag,
                      rect_bad_index, rect_bad_count, rect_bad_w, rect_bad_shape,
-                     mesh_pixel_array, mesh_pixel_hole, mesh_wrong_heap_format, mesh_empty_heap_slot, mesh_outside_heap, mesh_short_table, mesh_bad_root_address, incomplete_mesh_constants, mesh_attachment_count, mesh_pending, overflowing_count, rect_live_compute };
+                     mesh_pixel_array, mesh_pixel_hole, mesh_wrong_heap_format, mesh_empty_heap_slot, mesh_outside_heap, mesh_short_table, mesh_bad_root_address, incomplete_mesh_constants, mesh_attachment_count, mesh_pending, overflowing_count, rect_live_compute,
+                     mesh_bad_input };
 enum class DrawKind { indexed, vertices, mesh, indexed_rect, rect };
 
 ComPtr<ID3D12Resource> make_gpu_table_buffer(ID3D12Device* guest, UINT64 bytes)
@@ -751,11 +763,20 @@ void report_rect_conversion(ID3D12Device* device, const Words& observed, UINT wo
                  converted[3] == source_words[3] ? "matches the CPU reference" : "differs from the CPU reference");
 }
 
+enum class Mesh57Input { ordinary, strided, swizzle, cache_swizzle, add_tid, short_strided, oversized_strided,
+                         committed_token, uav_token, committed_root, short_root, unaligned_root };
+
+struct Mesh57CommittedInput {
+    std::unique_ptr<void, FreeMemory> title;
+    ComPtr<ID3D12Resource> resource;
+};
+
 // Two table bases in a shader-visible guest heap and an independent guest root address.
 // Each source contributes different bits to the output color. The raw records keep byte bounds.
 static bool bind_fixed_mesh_buffers(ID3D12Device* device, ID3D12Device* guest, IUnknown* list, Refusal refusal,
                                     const x2w_startup::Mesh57Profile& profile, int variant, ComPtr<ID3D12Resource>& heap_resource,
-                                    ComPtr<ID3D12DescriptorHeap>& heap, std::vector<ComPtr<ID3D12Resource>>& textures)
+                                    ComPtr<ID3D12DescriptorHeap>& heap, std::vector<ComPtr<ID3D12Resource>>& textures,
+                                    Mesh57Input input, Mesh57CommittedInput& committed)
 {
     using Allocate = void* (WINAPI*)(IUnknown*, UINT64, UINT64);
     using Heaps = void (WINAPI*)(IUnknown*, UINT, ID3D12DescriptorHeap* const*);
@@ -776,12 +797,16 @@ static bool bind_fixed_mesh_buffers(ID3D12Device* device, ID3D12Device* guest, I
     slot<Heaps>(list,32)(list,1,&native);
     slot<Root>(list,36)(list,0,gpu);
     slot<Root>(list,36)(list,1,gpu + bank);
-    const auto alloc = [&](unsigned value) {
-        auto* data = static_cast<UINT*>(slot<Allocate>(list,148)(list,16,256));
-        if (data) { std::fill_n(data,4,0u); data[1] = value; }
+    const auto alloc = [&](UINT value, UINT size = 16) {
+        auto* data = static_cast<UINT*>(slot<Allocate>(list,148)(list,size,256));
+        if (data) { std::fill_n(data,size / 4,0u); data[1] = value; }
         return reinterpret_cast<UINT64>(data);
     };
-    const auto a = alloc(0x00400000), b = alloc(0x00200000), c = alloc(0x00100000), d = alloc(0x00080000);
+    const bool strided = input == Mesh57Input::strided || input == Mesh57Input::swizzle ||
+        input == Mesh57Input::cache_swizzle || input == Mesh57Input::add_tid ||
+        input == Mesh57Input::short_strided || input == Mesh57Input::oversized_strided;
+    const auto a = alloc(0x00400000, strided ? 480 : 16), b = alloc(0x00200000),
+               c = alloc(0x00100000), d = alloc(0x00080000);
     if (!a || !b || !c || !d) return false;
     const auto record = [&](UINT at, UINT64 address, UINT size) {
         table[at/4] = static_cast<UINT>(address);
@@ -792,6 +817,66 @@ static bool bind_fixed_mesh_buffers(ID3D12Device* device, ID3D12Device* guest, I
     record(2848,a,16);
     record(bank + 32,d,16);
     record(bank + 96,b,refusal == Refusal::mesh_short_table ? 4 : 16);
+    if (strided) {
+        auto* words = table + 2848 / 4;
+        const bool short_range = input == Mesh57Input::short_strided;
+        words[1] |= (short_range ? 4u : 16u) << 16;
+        if (input == Mesh57Input::cache_swizzle) words[1] |= 1u << 30;
+        if (input == Mesh57Input::swizzle) words[1] |= 1u << 31;
+        words[2] = short_range ? 1 : 30;
+        if (input == Mesh57Input::oversized_strided) words[2] = 0x10000001; // 4 GiB + 16 bytes, wraps to 16 in u32.
+        words[3] = 0x0104dfac; // Unified 32x4 FLOAT format with structured bounds.
+        if (input == Mesh57Input::add_tid) words[3] |= 1u << 23;
+    }
+    // The unbacked address is readable CPU memory outside the GPU allocations.
+    UINT64 root_address = refusal == Refusal::mesh_bad_root_address ? desc.address : c;
+    const bool committed_table = input == Mesh57Input::committed_token || input == Mesh57Input::uav_token;
+    if (committed_table || input == Mesh57Input::committed_root || input == Mesh57Input::short_root ||
+        input == Mesh57Input::unaligned_root) {
+        // Only the GPU backing contains the color contribution. The title hook supplies zeroed
+        // memory, and both the token and root cases read from a nonzero offset in the resource.
+        constexpr UINT size = 260, offset = D3D12_RAW_UAV_SRV_BYTE_ALIGNMENT;
+        committed.title.reset(VirtualAlloc(nullptr, D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT,
+                                           MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+        if (!committed.title) return false;
+        mesh57_title_memory = committed.title.get();
+        committed.resource = make_gpu_table_buffer(guest, size);
+        if (mesh57_title_memory) {
+            mesh57_title_memory = nullptr;
+            return false;
+        }
+        auto buffer = native_object<ID3D12Resource>(device, guest, committed.resource.Get());
+        auto upload = make_buffer(device, size, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
+        void* mapped = nullptr;
+        const D3D12_RANGE none{};
+        check(upload->Map(0, &none, &mapped), "map committed mesh input");
+        auto* values = static_cast<UINT*>(mapped);
+        std::fill_n(values, size / 4, 0u);
+        values[offset / 4 + 1] = committed_table ? 0x00400000 : 0x00100000;
+        upload->Unmap(0, nullptr);
+        ComputeCommands seed(device, nullptr, D3D12_COMMAND_LIST_TYPE_DIRECT);
+        seed.list->CopyBufferRegion(buffer.Get(), 0, upload.Get(), 0, size);
+        seed.submit_and_wait(device);
+
+        if (committed_table) {
+            if (input == Mesh57Input::uav_token) {
+                using View = void (WINAPI*)(IUnknown*, IUnknown*, IUnknown*, const D3D12_UNORDERED_ACCESS_VIEW_DESC*, UINT64);
+                D3D12_UNORDERED_ACCESS_VIEW_DESC view{DXGI_FORMAT_R32_TYPELESS, D3D12_UAV_DIMENSION_BUFFER};
+                view.Buffer = {offset / 4, 4, 0, 0, D3D12_BUFFER_UAV_FLAG_RAW};
+                slot<View>(guest,19)(guest, committed.resource.Get(), nullptr, &view, desc.address);
+            } else {
+                using View = void (WINAPI*)(IUnknown*, IUnknown*, const D3D12_SHADER_RESOURCE_VIEW_DESC*, UINT64);
+                D3D12_SHADER_RESOURCE_VIEW_DESC view{DXGI_FORMAT_R32_TYPELESS, D3D12_SRV_DIMENSION_BUFFER,
+                                                    D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING};
+                view.Buffer = {offset / 4, 4, 0, D3D12_BUFFER_SRV_FLAG_RAW};
+                slot<View>(guest,18)(guest, committed.resource.Get(), &view, desc.address);
+            }
+            std::memcpy(table + 2848 / 4, table, 32);
+        } else {
+            root_address = reinterpret_cast<UINT64>(committed.title.get()) +
+                (input == Mesh57Input::short_root ? size - 4 : offset + (input == Mesh57Input::unaligned_root ? 4 : 0));
+        }
+    }
     const bool pixel_heap = !std::memcmp(profile.magic,"X2WM576",8);
     if (pixel_heap || !std::memcmp(profile.magic,"X2WM575",8)) {
         // Seed one actual desktop buffer. Distinct nonzero view bases and element 1 distinguish
@@ -871,8 +956,7 @@ static bool bind_fixed_mesh_buffers(ID3D12Device* device, ID3D12Device* guest, I
             std::memmove(table+index*8,reinterpret_cast<char*>(table)+index*step,32);
         }
     }
-    // A readable CPU address outside the GPU allocations must fail even when it holds the right word.
-    slot<Root>(list,44)(list,3,refusal == Refusal::mesh_bad_root_address ? desc.address : c);
+    slot<Root>(list,44)(list,3,root_address);
     return true;
 }
 
@@ -1071,7 +1155,8 @@ bool run(ID3D12Device* device, ID3D12Device* guest, ID3D12RootSignature* writer_
          UINT cached_mesh_targets = 0, bool cached_depth_only = false, bool restore_compute = false,
          const MeshLeaseDraw* leased = nullptr, Gate* gate = nullptr, bool cached_depth_pixel = false,
          int fixed_mesh_pixels = 0, const x2w_startup::Mesh57Profile* fixed_profile = nullptr,
-         const Mesh86HeapDraw* heap86 = nullptr, const Mesh86IndexedRawDraw* indexed_raw = nullptr)
+         const Mesh86HeapDraw* heap86 = nullptr, const Mesh86IndexedRawDraw* indexed_raw = nullptr,
+         Mesh57Input mesh57_input = Mesh57Input::ordinary)
 {
     std::unique_lock<std::mutex> recording;
     if (gate) recording = std::unique_lock<std::mutex>(gate->state);
@@ -1305,6 +1390,7 @@ bool run(ID3D12Device* device, ID3D12Device* guest, ID3D12RootSignature* writer_
     std::vector<ComPtr<ID3D12Resource>> fixed_textures;
     ComPtr<ID3D12Resource> fixed_heap_resource;
     ComPtr<ID3D12DescriptorHeap> fixed_source_heap;
+    Mesh57CommittedInput fixed_committed;
     ComPtr<ID3D12Resource> heap86_buffer;
     ComPtr<ID3D12DescriptorHeap> heap86_heap;
     if (heap86 && !bind_mesh86_heap_views(device, guest, wrapped, heap86->variant, heap86_buffer, heap86_heap)) return false;
@@ -1320,7 +1406,9 @@ bool run(ID3D12Device* device, ID3D12Device* guest, ID3D12RootSignature* writer_
         using Constants = void (WINAPI*)(IUnknown*, UINT, UINT, const UINT*, UINT);
         const bool heap = !std::memcmp(fixed_profile->magic, "X2WM575", 8) || !std::memcmp(fixed_profile->magic, "X2WM576", 8);
         const bool buffers = heap || !std::memcmp(fixed_profile->magic, "X2WM574", 8);
-        if (buffers && !bind_fixed_mesh_buffers(device, guest, wrapped, refusal, *fixed_profile, fixed_mesh_pixels, fixed_heap_resource, fixed_source_heap, fixed_textures)) return false;
+        if (buffers && !bind_fixed_mesh_buffers(device, guest, wrapped, refusal, *fixed_profile, fixed_mesh_pixels,
+                                                fixed_heap_resource, fixed_source_heap, fixed_textures,
+                                                mesh57_input, fixed_committed)) return false;
         const UINT value = heap ? 0x3e000000u + (refusal == Refusal::mesh_outside_heap ? 490u : fixed_mesh_pixels == 3 ? 151u : 147u) : buffers ? 0x3e000000 : fixed_mesh_pixels == 3 ? 0x3f400000 : 0x3e800000; // 0.75 or 0.25 in PARAM12.y / green
         if (refusal != Refusal::incomplete_mesh_constants)
             slot<Constants>(wrapped, 40)(wrapped, 4, 1, &value, 0);
@@ -2602,7 +2690,8 @@ static int native_fixed_mesh_fixture(ID3D12Device* device, ID3D12Device* guest, 
     // that the root signature declares as a constant buffer (positive) or a UAV (negative control).
     const bool cbv_slot = GetEnvironmentVariableA("X2W_TEST_NATIVE_MESH57_CBV", nullptr, 0) != 0;
     const bool cbv_uav = GetEnvironmentVariableA("X2W_TEST_NATIVE_MESH57_CBV_UAV", nullptr, 0) != 0;
-    const bool buffers = heap || cbv_slot || cbv_uav || GetEnvironmentVariableA("X2W_TEST_NATIVE_MESH57_BUFFERS", nullptr, 0) != 0;
+    const bool input_cases = GetEnvironmentVariableA("X2W_TEST_NATIVE_MESH57_INPUTS", nullptr, 0) != 0;
+    const bool buffers = heap || cbv_slot || cbv_uav || input_cases || GetEnvironmentVariableA("X2W_TEST_NATIVE_MESH57_BUFFERS", nullptr, 0) != 0;
     const bool constants = buffers || GetEnvironmentVariableA("X2W_TEST_NATIVE_MESH57_CONSTANT", nullptr, 0) != 0;
     const bool compare_vcc = GetEnvironmentVariableA("X2W_TEST_NATIVE_MESH57_COMPARE_VCC", nullptr, 0) != 0;
     const bool varying = compare_vcc || constants || GetEnvironmentVariableA("X2W_TEST_NATIVE_MESH57_VARYING", nullptr, 0) != 0;
@@ -3174,6 +3263,26 @@ static int native_fixed_mesh_fixture(ID3D12Device* device, ID3D12Device* guest, 
             if (!run(device, guest, writer, work.Get(), root.Get(), pso.Get(), signature.Get(), DrawKind::mesh, false, failure,
                      failure == Refusal::mesh_short_table ? "short table1 SRV" : "unbacked root3 address", nullptr, false,
                      nullptr, false, false, 0, false, false, nullptr, nullptr, false, 2, &profile)) return 1;
+    }
+    if (ok && input_cases) {
+        const struct { Mesh57Input input; const char* label; bool draws; } cases[]{
+            {Mesh57Input::strided, "strided table V# (16 x 30 bytes)", true},
+            {Mesh57Input::committed_token, "committed table SRV token", true},
+            {Mesh57Input::committed_root, "committed root SRV", true},
+            {Mesh57Input::swizzle, "table V# with SWIZZLE_ENABLE", false},
+            {Mesh57Input::cache_swizzle, "table V# with CACHE_SWIZZLE", false},
+            {Mesh57Input::add_tid, "table V# with ADD_TID_ENABLE", false},
+            {Mesh57Input::short_strided, "strided table V# shorter than MS read", false},
+            {Mesh57Input::oversized_strided, "strided table V# larger than 4 GiB", false},
+            {Mesh57Input::uav_token, "committed table UAV token", false},
+            {Mesh57Input::short_root, "committed root SRV shorter than MS read", false},
+            {Mesh57Input::unaligned_root, "unaligned committed root SRV", false},
+        };
+        for (const auto& test : cases)
+            if (!run(device, guest, writer, work.Get(), root.Get(), pso.Get(), signature.Get(), DrawKind::mesh, false,
+                     test.draws ? Refusal::none : Refusal::mesh_bad_input, test.label, nullptr, false, nullptr, false,
+                     false, 0, false, false, nullptr, nullptr, false, test.draws ? 1 : 2, &profile, nullptr, nullptr, test.input))
+                return 1;
     }
     if (ok && constants && !run(device, guest, writer, work.Get(), root.Get(), pso.Get(), signature.Get(), DrawKind::mesh,
         false, Refusal::incomplete_mesh_constants, "native fixed mesh missing root4", nullptr, false, nullptr, false,

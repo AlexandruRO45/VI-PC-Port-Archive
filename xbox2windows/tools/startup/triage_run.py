@@ -347,7 +347,9 @@ MNEMONIC_FAMILY = r"(v|s|ds|buffer|tbuffer|image|flat|global|scratch|exp|lds)_[a
 SHADER_REASONS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"native compute \+0x[0-9a-fA-F]+: unsupported instruction " + MNEMONIC_FAMILY + r"\b"),
      r"\1_* instruction"),
-    (re.compile(r"native compute \+0x[0-9a-fA-F]+: unsupported opcode\b"), "unsupported opcode"),
+    (re.compile(r"(?:native compute \+0x[0-9a-fA-F]+: unsupported opcode\b|"
+                r"unknown gfx1013 opcode [0-9]+ at byte [0-9]+\Z)"), "unsupported opcode"),
+    (re.compile(r"internal: "), "internal translator error"),
     (re.compile(r"native compute \+0x[0-9a-fA-F]+: unsupported pixel entry VGPR\b"), "unsupported pixel entry VGPR"),
     (re.compile(r"native compute \+0x[0-9a-fA-F]+: unproven resource descriptor\b"), "unproven resource descriptor"),
     (re.compile(r"native compute \+0x[0-9a-fA-F]+: unbound numeric SGPR\b"), "unbound numeric SGPR"),

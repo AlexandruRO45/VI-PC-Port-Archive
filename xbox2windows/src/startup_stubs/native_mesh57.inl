@@ -13,6 +13,7 @@ const char* bind_mesh57_buffers(Wrapper* self, Pass& pass, ID3D12GraphicsCommand
     }
     std::array<IndirectBufferView,32> views{};
     if (reads.size() > views.size()) return "too many MS buffer reads";
+    constexpr u64 raw_limit = u64{4} << D3D12_REQ_BUFFER_RESOURCE_TEXEL_COUNT_2_TO_EXP;
     for (size_t i = 0; i < reads.size(); ++i) {
         const auto& read = reads[i];
         auto& view = views[i];
@@ -23,16 +24,22 @@ const char* bind_mesh57_buffers(Wrapper* self, Pass& pass, ID3D12GraphicsCommand
                 view = {range.resource, range.offset, range.bytes, 0, true};
             } else {
                 const auto placed = placed_buffer_range(self->own().list_device, address, read.minimum_bytes);
-                if (placed.reject || !placed.owner || !placed.owner->own().real)
+                if (placed.reject)
                     return "MS root SRV lacks a complete GPU-backed range";
-                auto* backing = static_cast<ID3D12Resource*>(placed.owner->own().real);
-                const auto offset = address - reinterpret_cast<u64>(placed.owner->own().title_memory);
-                const auto width = backing->GetDesc().Width;
-                if (address >> 48 || offset >= width || width - offset > UINT_MAX)
-                    return "MS root SRV range outside raw buffer limits";
-                const UINT words[]{static_cast<UINT>(address), static_cast<UINT>(address >> 32),
-                                   static_cast<UINT>(width - offset), 0};
-                view = indirect_table_buffer(self, words);
+                if (placed.owner && placed.owner->own().real) {
+                    auto* backing = static_cast<ID3D12Resource*>(placed.owner->own().real);
+                    const auto offset = address - reinterpret_cast<u64>(placed.owner->own().title_memory);
+                    const auto width = backing->GetDesc().Width;
+                    if (address >> 48 || offset >= width || width - offset > raw_limit)
+                        return "MS root SRV range outside raw buffer limits";
+                    const UINT words[]{static_cast<UINT>(address), static_cast<UINT>(address >> 32),
+                                       static_cast<UINT>(width - offset), 0};
+                    view = indirect_table_buffer(self, words);
+                } else if (committed_root_srv(self, address, read.minimum_bytes, &view.resource, &view.offset)) {
+                    view.bytes = view.resource->GetDesc().Width - view.offset;
+                } else {
+                    return "MS root SRV lacks a complete GPU-backed range";
+                }
             }
         } else {
             const auto entry = pass.view_tables[read.root_parameter].record(read.offset, 32);
@@ -46,13 +53,18 @@ const char* bind_mesh57_buffers(Wrapper* self, Pass& pass, ID3D12GraphicsCommand
                     return "MS descriptor table slot is not an SRV or CBV";
                 if (record.slot == 17 && record.desc_bytes < 12)
                     return "MS descriptor table CBV lacks its buffer location and size";
-            } else if (words[3] != 0x31016fac || (words[1] & 0xffff0000)) {
-                return "unsupported MS native byte buffer descriptor";
+            } else {
+                const UINT stride = (words[1] >> 16) & 0x3fffu;
+                // Byte loads ignore FORMAT and DST_SEL. They still need linear buffer addressing.
+                // V# word 1 has both swizzle bits; word 3 has TYPE, ADD_TID, INDEX_STRIDE and reserved bits.
+                if ((words[1] & 0xc0000000u) || (words[3] & 0xcef80000u) || (!stride && words[3] != 0x31016facu))
+                    return "unsupported MS native byte buffer descriptor";
             }
-            view = indirect_table_buffer(self, words);
+            view = indirect_table_buffer(self, words, false, nullptr, raw_limit,
+                D3D12_RAW_UAV_SRV_BYTE_ALIGNMENT, false, false, nullptr, nullptr, nullptr, InputBufferUse::mesh_material);
         }
         if (!view.resource || view.resource == arguments || view.offset % D3D12_RAW_UAV_SRV_BYTE_ALIGNMENT ||
-            view.bytes < read.minimum_bytes || view.bytes % 4 || view.bytes > UINT_MAX)
+            view.bytes < read.minimum_bytes || view.bytes % 4 || view.bytes > raw_limit)
             return "MS buffer read exceeds its usable GPU-backed range";
     }
     UINT index = UINT_MAX;

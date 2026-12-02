@@ -6,7 +6,10 @@
 // The result includes the emitted DXIL module and its exact desktop/guest binding layout.
 namespace x2w {
 enum class ComputePackResult { miss, prepared, unsupported };
-struct ComputePackCounts { size_t prepared{}, unsupported{}; std::vector<std::string> errors; };
+struct ComputePackCounts {
+    size_t prepared{}, unsupported{}, internal{};
+    std::vector<std::string> errors;
+};
 class ComputeFrontendPack {
     struct Record { std::string digest, payload; bool unsupported; };
     std::unordered_map<uint64_t, Record> records_;
