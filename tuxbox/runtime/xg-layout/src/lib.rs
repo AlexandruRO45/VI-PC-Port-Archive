@@ -245,15 +245,16 @@ impl Layout {
     /// Never: each `expect` converts a value the function has already bounded.
     pub fn append_color_metadata(&mut self, kind: u8) {
         let size = self.planes[0].color_metadata_size(kind);
-        let (tile_width, tile_rows, block_bytes) = self.planes[0].metadata_block(kind);
-        let alignment = if kind == 2 { 65536 } else { block_bytes };
+        let (tile_width, tile_rows, _) = self.planes[0].metadata_block(kind);
+        let alignment = self.planes[0].color_metadata_alignment(kind);
+        let offset = self.planes[0].color_metadata_offset(kind);
         let slices = u64::from(self.planes[0].array_size());
         let per_slice = size / slices;
         let mut metadata = Plane {
             color_plane: if kind == 2 { 9 } else { 2 },
             size,
             slice_bytes: per_slice,
-            offset: self.bytes,
+            offset,
             alignment,
             element_bytes: if kind == 2 { 1 } else { 0 },
             ..Plane::default()
@@ -273,11 +274,44 @@ impl Layout {
         }
         self.planes[1] = metadata;
         self.plane_count = 2;
-        self.bytes += size;
+        self.bytes = offset + size;
+        self.alignment = self.alignment.max(alignment);
+    }
+}
+
+/// The color metadata XG appends to a single-mip 2D render target: 1 for a
+/// color mask, 2 for delta color compression, 0 for none. Neither follows a
+/// mip chain, an element wider than 8 bytes, or a resource that denies
+/// compression data (`0x300000`). The default layout and the 4 KiB swizzle
+/// (`0x105`) both take it.
+#[must_use]
+pub fn color_metadata_kind(desc: &Desc, dimension: u32, element_bytes: u32) -> u8 {
+    if desc.mips > 1 {
+        0
+    } else if matches!(desc.flags, 0xc00001 | 0xc00005) {
+        2
+    } else if matches!(desc.flags, 1 | 5) && dimension == 3 && matches!(desc.layout, 0 | TILE_4K) && element_bytes <= 8
+    {
+        1
+    } else {
+        0
     }
 }
 
 impl Plane {
+    /// The alignment of a color metadata plane of `kind`.
+    #[must_use]
+    pub fn color_metadata_alignment(&self, kind: u8) -> u64 {
+        if kind == 2 { 65536 } else { self.metadata_block(kind).2 }
+    }
+
+    /// Where a color metadata plane of `kind` starts: after this plane, at its
+    /// alignment. A 4 KiB plane can end short of the 8 KiB a color mask needs.
+    #[must_use]
+    pub fn color_metadata_offset(&self, kind: u8) -> u64 {
+        self.size.next_multiple_of(self.color_metadata_alignment(kind))
+    }
+
     /// Bytes of color metadata of `kind` the base mip needs; 0 for none.
     #[must_use]
     pub fn color_metadata_size(&self, kind: u8) -> u64 {
@@ -318,7 +352,11 @@ impl Plane {
             (desc.flags & !0x0030_0004 == 0 || disabled_metadata_target)
                 && matches!(desc.alignment, 0 | 256 | 4096 | 65536)
         } else {
-            desc.layout == TILE_4K && desc.flags == 0 && matches!(desc.alignment, 0 | 4096)
+            // Render-target, unordered-access and no-compression flags leave the
+            // color plane as it is; a render target's metadata follows it as a
+            // plane of its own (`color_metadata_kind`). Measured with the 26100
+            // library's `XGCreateTextureComputer`.
+            desc.layout == TILE_4K && desc.flags & !0x0030_0005 == 0 && matches!(desc.alignment, 0 | 4096)
         };
         if desc.dimension != 3 || desc.samples != 1 || desc.quality != 0 || !placement_supported {
             return Err(E_NOTIMPL);

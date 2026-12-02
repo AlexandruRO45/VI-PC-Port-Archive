@@ -215,6 +215,24 @@ pub(super) fn section_import(device: &Device) -> SectionImport {
         .get_or_init(|| overrides().section_import.unwrap_or_else(|| section_probe::run(&device.native)))
 }
 
+/// XMem backs physical pages with sections by default. A host that cannot
+/// import a section can then be given none of them as GPU tiles, so every
+/// queue page mapping was refused there (#656). It imports private memory
+/// directly, so at the first device, before the title maps most of its
+/// memory, ask XMem to back new pages privately.
+pub(super) fn steer_xmem_backing(native: &windows::Win32::Graphics::Direct3D12::ID3D12Device) {
+    static ASKED: std::sync::Once = std::sync::Once::new();
+    ASKED.call_once(|| {
+        let section = overrides().section_import.unwrap_or_else(|| section_probe::run(native));
+        if needs_mirror(section) && super::heap::backing::prefer_private_backing() {
+            crate::diagnostics::log(&format!(
+                "XMem backs new physical pages with private memory: this host's section import is {}",
+                section.name()
+            ));
+        }
+    });
+}
+
 /// Whether an import of game memory leaves the OS write watch on it alone, so
 /// that the watch goes on reporting CPU writes and nothing else. The first
 /// caller waits for the probe, which runs one small GPU copy.

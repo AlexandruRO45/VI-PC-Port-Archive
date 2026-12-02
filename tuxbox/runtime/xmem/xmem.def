@@ -47,6 +47,7 @@ EXPORTS
     TuxBoxPrepareKernelWrite PRIVATE
     TuxBoxPhysicalMappingState PRIVATE
     TuxBoxPhysicalPageBytes PRIVATE
+    TuxBoxPreferPrivateBacking PRIVATE
     TuxBoxQueryGpuReservation PRIVATE
     TuxBoxRearmPhysicalWatch PRIVATE
     TuxBoxReleasePhysicalBacking PRIVATE

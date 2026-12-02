@@ -33,7 +33,7 @@ use std::ffi::c_void;
 use std::mem::size_of;
 use std::path::PathBuf;
 use std::process::ExitCode;
-use tuxbox_xg_layout::{DepthStencil, Desc, Plane};
+use tuxbox_xg_layout::{DepthStencil, Desc, Layout, Plane, color_metadata_kind};
 
 /// `XG_TEXTURE_LAYOUT_SWIZZLE_MODE_LINEAR`, the extension layout for a linear resource.
 const LINEAR: u32 = 0x100;
@@ -98,6 +98,124 @@ fn swizzle_mode(layout: u32) -> u32 {
 }
 
 type Compute2D = unsafe extern "C" fn(*const Texture2DDesc, *mut u8) -> i32;
+/// `XGCreateTextureComputer`, the D3D12-style entry, which takes an `XG_RESOURCE_DESC`.
+type CreateComputer = unsafe extern "C" fn(*const Desc, *mut *mut Computer) -> i32;
+
+/// An `XGTextureAddressComputer`: AddRef, Release, then GetResourceLayout.
+#[repr(C)]
+struct Computer {
+    vtable: *const [unsafe extern "C" fn(); 3],
+}
+type Release = unsafe extern "C" fn(*mut Computer) -> u32;
+type GetLayout = unsafe extern "C" fn(*mut Computer, *mut u8) -> i32;
+
+/// The whole layout `XGCreateTextureComputer` gives a D3D12 description.
+fn console_layout(create: CreateComputer, desc: &Desc) -> Result<[u8; LAYOUT_BYTES], i32> {
+    let mut computer = std::ptr::null_mut();
+    // SAFETY: `desc` is an `XG_RESOURCE_DESC` (same layout, asserted in the crate), and
+    // `computer` a writable output.
+    let status = unsafe { create(desc, &mut computer) };
+    if status < 0 || computer.is_null() {
+        return Err(status);
+    }
+    let mut layout = [0u8; LAYOUT_BYTES];
+    // SAFETY: a live computer, whose vtable starts AddRef, Release, GetResourceLayout; the
+    // layout buffer has `LAYOUT_BYTES`, and the object is released once.
+    unsafe {
+        let slots = *(*computer).vtable;
+        let status = std::mem::transmute::<unsafe extern "C" fn(), GetLayout>(slots[2])(computer, layout.as_mut_ptr());
+        std::mem::transmute::<unsafe extern "C" fn(), Release>(slots[1])(computer);
+        if status < 0 {
+            return Err(status);
+        }
+    }
+    Ok(layout)
+}
+
+/// Our whole layout for a 2D description: the color plane and any metadata XG appends.
+fn our_layout(desc: &Desc) -> Result<Layout, i32> {
+    let plane = Plane::compute(desc)?.into_abi();
+    // SAFETY: `Layout` is plain data for which all zeroes is the empty layout.
+    let mut layout: Layout = unsafe { std::mem::zeroed() };
+    layout.bytes = plane.size;
+    layout.alignment = plane.alignment;
+    layout.mips = plane.mip_count();
+    layout.plane_count = 1;
+    layout.dimension = 3;
+    let kind = color_metadata_kind(desc, 3, plane.element_bytes());
+    layout.planes[0] = plane;
+    if kind != 0 {
+        layout.append_color_metadata(kind);
+    }
+    Ok(layout)
+}
+
+/// Render targets and other flagged 2D textures, whole layouts compared with the console's.
+fn run_resources(create: CreateComputer, totals: &mut Totals) {
+    for (format, name) in
+        [(28u32, "rgba8"), (87, "bgra8"), (24, "rgb10a2"), (10, "rgba16f"), (34, "rg16f"), (2, "rgba32f"), (61, "r8")]
+    {
+        for (w, h, mips, slices) in [
+            (16u64, 16u32, 1u16, 1u16),
+            (100, 60, 1, 1),
+            (1920, 1080, 1, 1),
+            (2048, 1100, 1, 1),
+            (256, 256, 2, 1),
+            (128, 128, 1, 4),
+        ] {
+            for flags in [0u32, 1, 4, 5, 0x0010_0001, 0x0020_0001, 0x0030_0001, 0x0030_0005] {
+                let case = Desc { flags, ..desc(format, w, h, mips, slices) };
+                let name = format!("{name} {w}x{h} {mips}m {slices}s {flags:#x}");
+                let (theirs, ours) = (console_layout(create, &case), our_layout(&case));
+                match (theirs, ours) {
+                    (Ok(theirs), Ok(ours)) => {
+                        // SAFETY: `Layout` is `repr(C)` plain data of `LAYOUT_BYTES`, asserted in the crate.
+                        let mine = unsafe { std::slice::from_raw_parts((&raw const ours).cast::<u8>(), LAYOUT_BYTES) };
+                        match mine.iter().zip(theirs.iter()).position(|(a, b)| a != b) {
+                            None => totals.matched += 1,
+                            Some(at) => {
+                                let place = if at < PLANE_OFFSET {
+                                    "header".to_string()
+                                } else {
+                                    format!(
+                                        "plane {} byte 0x{:03X}",
+                                        (at - PLANE_OFFSET) / PLANE_BYTES,
+                                        (at - PLANE_OFFSET) % PLANE_BYTES
+                                    )
+                                };
+                                println!(
+                                    "{name:<34} MISMATCH layout {place}: ours {:02x?} console {:02x?}",
+                                    &mine[at..(at + 8).min(LAYOUT_BYTES)],
+                                    &theirs[at..(at + 8).min(LAYOUT_BYTES)]
+                                );
+                                totals.mismatched += 1;
+                            }
+                        }
+                    }
+                    (Err(theirs), Err(ours)) => {
+                        println!(
+                            "{name:<34} both decline: ours 0x{:08X}, console 0x{:08X}",
+                            ours.cast_unsigned(),
+                            theirs.cast_unsigned()
+                        );
+                        totals.unsupported += 1;
+                    }
+                    (Ok(_), Err(ours)) => {
+                        println!(
+                            "{name:<34} unsupported by us (0x{:08X}), console computed a layout",
+                            ours.cast_unsigned()
+                        );
+                        totals.unsupported += 1;
+                    }
+                    (Err(theirs), Ok(_)) => {
+                        println!("{name:<34} console rejected 0x{:08X}, ours placed it", theirs.cast_unsigned());
+                        totals.rejected += 1;
+                    }
+                }
+            }
+        }
+    }
+}
 type Compute3D = unsafe extern "C" fn(*const Texture3DDesc, *mut u8) -> i32;
 
 /// Which calculator places the descriptor on our side.
@@ -415,6 +533,17 @@ fn run(name: &str, desc: &Desc, ours: Ours, compute2d: Compute2D, compute3d: Com
         return;
     }
 
+    let diffs = differences(&theirs, &plane);
+    if diffs.is_empty() {
+        totals.matched += 1;
+    } else {
+        totals.mismatched += 1;
+        println!("{name:<34} MISMATCH {}", diffs.join("; "));
+    }
+}
+
+/// How the console's layout differs from one of our planes, field by field.
+fn differences(theirs: &[u8; LAYOUT_BYTES], plane: &Plane) -> Vec<String> {
     // Totals: SizeBytes, BaseAlignmentBytes, MipLevels, Planes.
     let total_size = u64::from_le_bytes(theirs[0..8].try_into().expect("a 8-byte range"));
     let total_align = u64::from_le_bytes(theirs[8..16].try_into().expect("a 8-byte range"));
@@ -433,7 +562,7 @@ fn run(name: &str, desc: &Desc, ours: Ours, compute2d: Compute2D, compute3d: Com
     if planes != 1 {
         diffs.push(format!("planes console {planes}"));
     }
-    let mine = bytes_of(&plane);
+    let mine = bytes_of(plane);
     let their_plane = &theirs[PLANE_OFFSET..PLANE_OFFSET + PLANE_BYTES];
     if let Some(offset) = mine.iter().zip(their_plane.iter()).position(|(a, b)| a != b) {
         diffs.push(format!(
@@ -442,12 +571,7 @@ fn run(name: &str, desc: &Desc, ours: Ours, compute2d: Compute2D, compute3d: Com
             &their_plane[offset..(offset + 8).min(their_plane.len())]
         ));
     }
-    if diffs.is_empty() {
-        totals.matched += 1;
-    } else {
-        totals.mismatched += 1;
-        println!("{name:<34} MISMATCH {}", diffs.join("; "));
-    }
+    diffs
 }
 
 fn main() -> ExitCode {
@@ -491,6 +615,13 @@ fn main() -> ExitCode {
     let mut totals = Totals { matched: 0, mismatched: 0, unsupported: 0, rejected: 0 };
     for (name, desc, ours) in cases() {
         run(&name, &desc, ours, compute2d, compute3d, &mut totals);
+    }
+    let create = found(c"XGCreateTextureComputer");
+    if create.is_null() {
+        println!("skipped whole layouts: {} does not export XGCreateTextureComputer", path.display());
+    } else {
+        // SAFETY: a non-null export with the signature `CreateComputer` declares.
+        run_resources(unsafe { std::mem::transmute::<*mut c_void, CreateComputer>(create) }, &mut totals);
     }
 
     println!(

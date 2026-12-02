@@ -75,16 +75,17 @@ void queue_alias_draw(ID3D12Device* device, UINT64 address, ID3D12Resource* vert
     if (source[0] != 0xff0000ffu || !std::equal(before.begin() + 1, before.end(), source + 1))
         throw std::runtime_error("aliased triangle did not paint exactly the first physical word red");
 
+    // Two instances that read their vertices from the word they paint race on
+    // the console too. The batch runs in whole-submission order rather than
+    // being refused: a refusal drops every later batch on the queue, which
+    // stopped ProjectScarlett. Only the queue's survival and the words beside
+    // the painted one are checked, not which instance's value wins.
     Queue twice(device, D3D12_COMMAND_LIST_TYPE_DIRECT);
     std::memcpy(source, triangle, sizeof(triangle));
     record(twice, 2);
-    twice.close();
-    ID3D12CommandList* batch[]{twice.list.Get()};
-    twice.queue->ExecuteCommandLists(1, batch);
-    const HRESULT status = method<SignalQueue>(twice.queue.Get(), queue_signal)(twice.queue.Get(), twice.fence.Get(), 1);
-    if (status != E_NOTIMPL)
-        throw std::runtime_error("two instances were accepted for overlapping vertex data and render target");
-    if (!std::equal(before.begin(), before.end(), source))
-        throw std::runtime_error("rejected aliased draw changed physical memory");
+    twice.submit();
+    twice.finish("two instances over overlapping vertex data and render target");
+    if (!std::equal(before.begin() + 1, before.end(), source + 1))
+        throw std::runtime_error("aliased draw over two instances changed words beside the painted one");
     std::memcpy(source, saved, sizeof(saved));
 }

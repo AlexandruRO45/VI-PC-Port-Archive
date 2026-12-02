@@ -10,7 +10,16 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
 const state = { me: null, builds: [], community: null, log: null, gate: null };
 // Small line icons (24×24, drawn in currentColor), so the cards show counts with a picture instead of words.
 const svg = (d, cls = '') => `<svg class="ic${cls ? ` ${cls}` : ''}" viewBox="0 0 24 24" aria-hidden="true">${d}</svg>`;
+// A build's code: GitHub `owner/name`, or `host/owner/name` when its official repository is elsewhere
+// (2026-12-02: Darner on codefloe.com; its GitHub copy is an unofficial mirror).
+const repoLink = (repo) => {
+  const other = /^[a-z0-9-]+(?:\.[a-z0-9-]+)+\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/i.test(repo);
+  const host = other ? repo.split('/')[0].toLowerCase() : 'github.com';
+  const name = other ? host.replace(/\.[^.]+$/, '').replace(/^./, (c) => c.toUpperCase()) : 'GitHub';
+  return { url: `https://${other ? repo : `github.com/${repo}`}`, label: other ? repo : `github.com/${repo}`, name, icon: other ? ICON.code : ICON.gh };
+};
 const ICON = {
+  code: svg('<path d="m16 18 6-6-6-6M8 6l-6 6 6 6"/>'),
   gh: '<svg class="ic gh" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" stroke="none" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>',
   users: svg('<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/>'),
   camera: svg('<path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/>'),
@@ -257,7 +266,7 @@ function renderBuilds() {
     return `<article class="card bcard${short ? ' need' : ''}">
       <div class="b-top">
         <div class="b-id">
-          <h3>${esc(b.name)}${b.repo ? ` <a class="b-repo" href="https://github.com/${esc(b.repo)}" target="_blank" rel="noopener nofollow" title="github.com/${esc(b.repo)}" aria-label="${esc(b.name)} on GitHub">${ICON.gh}</a>` : ''}${runsTags(b.id)}</h3>
+          <h3>${esc(b.name)}${b.repo ? ((l) => ` <a class="b-repo" href="${esc(l.url)}" target="_blank" rel="noopener nofollow" title="${esc(l.label)}" aria-label="${esc(b.name)} on ${esc(l.name)}">${l.icon}</a>`)(repoLink(b.repo)) : ''}${runsTags(b.id)}</h3>
           ${ladder}
         </div>
         ${score}
@@ -284,7 +293,7 @@ function renderBuilds() {
     return `<div class="nom-cell"><article class="nom-card${mine ? ' is-mine' : ''}">
       ${mine ? `<span class="nom-you" title="You endorsed this nomination">${ICON.check}</span>` : ''}
       <h3>${esc(b.name)}</h3>
-      ${b.repo ? `<a class="nom-repo" href="https://github.com/${esc(b.repo)}" title="github.com/${esc(b.repo)}" target="_blank" rel="noopener nofollow">${ICON.gh}<span>${esc(b.repo)}</span></a>` : ''}
+      ${b.repo ? ((l) => `<a class="nom-repo" href="${esc(l.url)}" title="${esc(l.label)}" target="_blank" rel="noopener nofollow">${l.icon}<span>${esc(b.repo)}</span></a>`)(repoLink(b.repo)) : ''}
       ${b.source ? `<p class="nom-source">${esc(b.source)}</p>` : ''}
       <div class="nom-progress" title="${esc(`${pts} of ${need} endorsement points. A Trusted Tester's endorsement fills one square, a Veteran's two; a full bar opens it for testing.`)}">
         <div class="endorse-bar" role="img" aria-label="${pts} of ${need} endorsement points">${Array.from({ length: need }, (_, i) => `<i${i < pts ? ` class="on" style="--i:${i}"` : ''}></i>`).join('')}</div>

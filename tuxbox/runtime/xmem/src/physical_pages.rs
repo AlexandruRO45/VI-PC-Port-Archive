@@ -1119,6 +1119,23 @@ pub(super) fn sections_only() -> bool {
     }
 }
 
+/// Back physical pages mapped from now on with private memory, unless
+/// `TUXBOX_XMEM_PRIVATE_VIEWS` chose the backing. Returns nonzero when new
+/// pages are now backed privately.
+///
+/// The D3D12 provider asks for this on a host whose GPU reads other memory
+/// after importing a section, or refuses one: it cannot be given a section
+/// page as a GPU tile, and every queue page mapping was refused (#656). It
+/// imports private memory directly. Pages already mapped keep their section
+/// until they are unmapped everywhere.
+#[unsafe(export_name = "TuxBoxPreferPrivateBacking")]
+pub extern "system" fn prefer_private_backing() -> i32 {
+    if std::env::var_os("TUXBOX_XMEM_PRIVATE_VIEWS").is_none() {
+        SECTIONS.store(SECTIONS_OFF, Ordering::Relaxed);
+    }
+    i32::from(!sections_only())
+}
+
 const SECTIONS_ON: u8 = 1;
 const SECTIONS_OFF: u8 = 2;
 static SECTIONS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);

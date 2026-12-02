@@ -195,6 +195,20 @@ fn lookup() -> Option<Exports> {
     }
 }
 
+/// Asks XMem to back physical pages mapped from now on with private memory
+/// (`TuxBoxPreferPrivateBacking`). True when it now does; false when XMem
+/// lacks the export or `TUXBOX_XMEM_PRIVATE_VIEWS=0` keeps sections.
+pub(in super::super) fn prefer_private_backing() -> bool {
+    type Prefer = unsafe extern "system" fn() -> i32;
+    // SAFETY: a NUL-terminated literal names XMem, which the title links, and
+    // the export takes no arguments and returns a flag.
+    unsafe {
+        let Ok(module) = GetModuleHandleW(w!("xmem.dll")) else { return false };
+        let Some(symbol) = GetProcAddress(module, s!("TuxBoxPreferPrivateBacking")) else { return false };
+        core::mem::transmute::<unsafe extern "system" fn() -> isize, Prefer>(symbol)() != 0
+    }
+}
+
 /// Tests that share the fake XMem's state, which is process-wide, hold this.
 #[cfg(test)]
 pub(in super::super) static TEST_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());

@@ -933,6 +933,7 @@ DirectGraphicsPair prepare_direct_graphics(std::string_view a, std::string_view 
     // consequently v1, while the existing 0x8002 layout places it at v2.
     const bool packed_position_only = fixed_entry && address == 0x8080 && interpolants == 0;
     bool packed_xy = false;
+    bool float_position_only = false;
     std::optional<unsigned> captured_interp_count;
     std::optional<std::array<bool,2>> stage_wave32;
     if (fixed_entry && !reflected) {
@@ -971,16 +972,17 @@ DirectGraphicsPair prepare_direct_graphics(std::string_view a, std::string_view 
             // Fixed slot 57 supplies ADDR and NUM_INTERP, not ENA. Intersect
             // the observed ABI with the reviewed stage and the raw consumers.
             if (!packed_position_only) {
-                if (!interpolants || interpolants > 7 || interpolants > pixel_defaults.attributes.size())
+                const auto max_interpolants = std::min<size_t>(D3D12_VS_OUTPUT_REGISTER_COUNT, pixel_defaults.attributes.size());
+                if ((!interpolants && !exact_pair) || interpolants > max_interpolants)
                     throw UnsupportedComputeShader("captured interpolation count disagrees with pixel interface");
-                packed_xy = address == 0x8002 && pixel_defaults.pixel_input_address == 0x302;
-                if (!(address == 2 && pixel_defaults.pixel_input_address == 2) && !packed_xy)
+                const bool matched_address = address == pixel_defaults.pixel_input_address;
+                float_position_only = !interpolants && matched_address && address && !(address & ~0x0f00u);
+                packed_xy = interpolants && address == 0x8002 && pixel_defaults.pixel_input_address == 0x302;
+                if (!(matched_address && (address == 2 || (!interpolants && address == 0))) &&
+                    !float_position_only && !packed_xy)
                     throw UnsupportedComputeShader("unsupported fixed pixel entry layout");
             }
             captured_interp_count = interpolants;
-            // Center I/J and, in the specialized position variant, packed XY
-            // are the supported inputs. The frontend checks each register
-            // use and the linked inputs are checked below.
             entry = "psin1";
             word(entry, address);
             word(entry, address);
@@ -996,8 +998,10 @@ DirectGraphicsPair prepare_direct_graphics(std::string_view a, std::string_view 
             if (enable_mask > 0xffff || address_mask > 0xffff || (enable_mask & ~address_mask))
                 throw UnsupportedComputeShader("contradictory pixel input enable/address masks");
             exact_pair = ps.pixel_input_address == address_mask;
-            if (exact_pair)
+            if (exact_pair) {
                 ps.pixel_input_enable = enable_mask;
+                ps.pixel_interpolant_count = captured_interp_count;
+            }
         }
         if (pixel_entry.empty() && !exact_pair) {
             const auto &ps = interfaces.at(GpuStage::ps);
@@ -1019,7 +1023,8 @@ DirectGraphicsPair prepare_direct_graphics(std::string_view a, std::string_view 
         }
         interfaces.at(GpuStage::ps).target_components = targets;
         pair = translate_reflected_graphics(interfaces.at(GpuStage::vs),interfaces.at(GpuStage::ps),layout);
-    } else pair = translate_graphics_pair(a, b, layout, pixel_entry, first_stage, targets, stage_wave32);
+    } else pair = translate_graphics_pair(a, b, layout, pixel_entry, first_stage, targets, stage_wave32,
+                                         captured_interp_count && *captured_interp_count > 7);
     if (packed_position_only) {
         // The captured zero count describes the running program. A catalog
         // variant can still contain PARAM attributes that it has dropped.
@@ -1040,9 +1045,16 @@ DirectGraphicsPair prepare_direct_graphics(std::string_view a, std::string_view 
         const auto &attrs = interfaces.at(GpuStage::ps).attributes;
         std::vector<unsigned> channels(attrs.size());
         for (const auto &r : pair.pixel.inputs) {
-            if (r.kind == 28 && r.interpolation == 2) continue;
+            if (r.kind == 28 && r.interpolation == 2 && captured_interp_count != 0) continue;
             if (packed_xy && r.kind == 3 && r.name == "SV_Position" && r.first == 0 &&
                 r.index == 0 && r.width == 4 && r.interpolation == 4) continue;
+            if (float_position_only && r.kind == 3 && r.name == "SV_Position" && r.component == 9 &&
+                r.index == 0 && r.interpolation == 4) continue;
+            // Exact lowering checks the guest locations at each VINTRP and
+            // links the reflected row and channels to their VS producer.
+            // A desktop semantic index need not encode a guest PARAM index.
+            if (fixed_entry && exact_pair && r.kind == 0 && r.name == "TEXCOORD" &&
+                (r.interpolation == 2 || r.interpolation == 1)) continue;
             // Fixed pipelines may specialize individual components from
             // P1/P2 to VINTRP_MOV P0. The raw front end links each observed
             // component to a VS PARAM channel and emits flat mode only for

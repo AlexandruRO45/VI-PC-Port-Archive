@@ -161,8 +161,15 @@ impl Batch {
             QueuedCopies::record(device, kind, &access.scratch, &part.reads, &part.writes, may_skip)
         };
         let ordered = !phases.is_empty();
+        // A later phase follows a handoff inside this submission: an earlier
+        // phase may write its pages, and that write is not yet in flight when
+        // the skip is decided here, so the image is always gathered there.
         let copies = Arc::new(if ordered {
-            phases.iter().map(|part| record(part, may_skip)).collect::<Result<Vec<_>>>()?
+            phases
+                .iter()
+                .enumerate()
+                .map(|(index, part)| record(part, may_skip && index == 0))
+                .collect::<Result<Vec<_>>>()?
         } else {
             vec![record(self, may_skip)?]
         });

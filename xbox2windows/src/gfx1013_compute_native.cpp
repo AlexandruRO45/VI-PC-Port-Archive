@@ -2758,14 +2758,15 @@ x2w::MeshRootMapping x2w::derive_mesh_root_mapping(const D3D12_ROOT_SIGNATURE_DE
 }
 
 static GuestShaderStage read_raw_graphics(std::string_view bytes, const D3D12_ROOT_SIGNATURE_DESC1 &layout,
-                                         unsigned enable_mask, unsigned address_mask, bool mesh_pixel = false) {
+                                         unsigned enable_mask, unsigned address_mask, bool mesh_pixel = false,
+                                         bool extended_fixed_params = false) {
     if (bytes.empty() || bytes.size() % 4 || bytes.size() > (1u << 20))
         throw UnsupportedComputeShader("invalid raw graphics extent");
     GuestShaderStage stage{};
     unsigned extent = 0;
     bool position = false, color = false, depth = false, ended = false;
     struct Parameter { unsigned exported = 0, smooth = 0, flat = 0; };
-    std::vector<Parameter> params(mesh_pixel ? 31 : 7);
+    std::vector<Parameter> params(mesh_pixel ? 31 : extended_fixed_params ? D3D12_VS_OUTPUT_REGISTER_COUNT : 7);
     const bool has_params = raw_center_inputs(enable_mask) || mesh_pixel;
     std::map<unsigned, unsigned> visited;
     std::deque<unsigned> pending{0};
@@ -2853,6 +2854,44 @@ static GuestShaderStage read_raw_graphics(std::string_view bytes, const D3D12_RO
     return stage;
 }
 
+static void pack_fixed_graphics_varyings(GuestShaderStage &vs, GuestShaderStage &ps) {
+    // The raw reader gives each channel the provisional register 1 + 4*PARAM + channel.
+    // Keep those assignments when they fit, including SV_Position at register 0.
+    const auto outside_budget = [](const auto &r) { return r.row >= D3D12_VS_OUTPUT_REGISTER_COUNT; };
+    if (std::none_of(vs.output_signature.begin(), vs.output_signature.end(), outside_budget) &&
+        std::none_of(ps.input_signature.begin(), ps.input_signature.end(), outside_budget)) return;
+
+    struct Channel { bool used = false, flat = false; uint8_t row = 0; };
+    std::array<Channel, 4 * D3D12_VS_OUTPUT_REGISTER_COUNT> channels{};
+    for (const auto &a : vs.outputs) channels[a.row - 1].used = true;
+    for (const auto &a : ps.attributes) channels[a.row - 1] = {true, bool(a.flags & 1), 0};
+
+    // Share one register per PARAM and interpolation mode, with the same
+    // channel assignment on both sides of the rasterizer. Keep VS-only channels.
+    uint8_t next_row = 1;
+    for (size_t param = 0; param < channels.size(); param += 4) {
+        std::array<uint8_t, 2> mode_rows{};
+        for (size_t i = param; i < param + 4; ++i) {
+            auto &channel = channels[i];
+            if (!channel.used) continue;
+            auto &row = mode_rows[channel.flat];
+            if (!row) {
+                if (next_row >= D3D12_VS_OUTPUT_REGISTER_COUNT)
+                    refuse(0, "invalid signature register or component mask");
+                row = next_row++;
+            }
+            channel.row = row;
+        }
+    }
+    const auto remap = [&](auto &attrs, auto &signature) {
+        for (auto &a : attrs) a.row = channels[a.row - 1].row;
+        for (auto &r : signature)
+            if (!r.system) r.row = channels[r.row - 1].row;
+    };
+    remap(vs.outputs, vs.output_signature);
+    remap(ps.attributes, ps.input_signature);
+}
+
 x2w::NativeComputeShader x2w::translate_mesh_pixel_program(std::string_view code, unsigned enable, unsigned address,
                                                            unsigned wave_size, const D3D12_ROOT_SIGNATURE_DESC1 *root) try {
     if (address > 0xffff || (enable & ~address) || (wave_size != 32 && wave_size != 64))
@@ -2870,7 +2909,8 @@ x2w::DirectGraphicsPair x2w::translate_graphics_pair(std::string_view a,std::str
                                                      const D3D12_ROOT_SIGNATURE_DESC1 &layout, std::string_view pixel_entry,
                                                      std::optional<GpuStage> first_stage,
                                                      const std::array<unsigned char, 8> &target_components,
-                                                     std::optional<std::array<bool,2>> stage_wave32) try {
+                                                     std::optional<std::array<bool,2>> stage_wave32,
+                                                     bool extended_fixed_params) try {
     const bool raw = a.substr(0,4)!="DXBC" && b.substr(0,4)!="DXBC";
     unsigned enable_mask=0, address_mask=0;
     if (!pixel_entry.empty()) {
@@ -2882,7 +2922,9 @@ x2w::DirectGraphicsPair x2w::translate_graphics_pair(std::string_view a,std::str
             refuse(0,"contradictory pixel input enable/address masks");
     }
     auto read_stage = [&](std::string_view bytes) {
-        return raw ? std::vector<GuestShaderStage>{read_raw_graphics(bytes,layout,enable_mask,address_mask)} : read_guest_shader_container(bytes);
+        return raw ? std::vector<GuestShaderStage>{read_raw_graphics(bytes, layout, enable_mask, address_mask,
+                                                                    false, extended_fixed_params)}
+                   : read_guest_shader_container(bytes);
     };
     auto left=read_stage(a),right=read_stage(b);
     if(left.size()!=1 || right.size()!=1)refuse(0,"expected a distinct stage per graphics container");
@@ -2891,6 +2933,7 @@ x2w::DirectGraphicsPair x2w::translate_graphics_pair(std::string_view a,std::str
     auto *vs=&left.front(),*ps=&right.front();
     if(vs->stage==GpuStage::ps)std::swap(vs,ps);
     if(vs->stage!=GpuStage::vs || ps->stage!=GpuStage::ps)refuse(0,"expected vertex and pixel stages");
+    if (raw && extended_fixed_params) pack_fixed_graphics_varyings(*vs, *ps);
     ps->target_components=target_components;
     if (raw && stage_wave32) {
         vs->wave32 = (*stage_wave32)[0];

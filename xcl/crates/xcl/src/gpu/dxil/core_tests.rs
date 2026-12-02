@@ -170,6 +170,7 @@ fn split_lds_reads_meet_after_writes() {
         let body = d.split_once("define internal i32 @xcl.spin.wait(").unwrap().1.split_once("\n}").unwrap().0;
         assert_eq!(body.matches("atomicrmw add ").count(), 2);
         assert_eq!(body.matches("cmpxchg ").count(), 1);
+        assert_eq!(d.matches("atomicrmw or ").count(), 1, "one spin_exchange_exit bit-30 or:\n{d}");
         // The no-partner edge skips both fences. Participating lanes reconverge
         // at the broadcast after the leader finishes polling.
         let bypass = body.lines().find(|l| l.trim_start().starts_with("br i1 ")).unwrap();
@@ -187,7 +188,7 @@ fn split_lds_reads_meet_after_writes() {
         let done = branch.rsplit_once("label %").unwrap().1.trim();
         let (_, broadcast) = before.split_once(&format!("<label>:{done} ")).unwrap();
         assert!(broadcast.lines().nth(1).unwrap().contains("phi i32 [ 1,"));
-        total - 2 + 2 * calls
+        total - 3 + 2 * calls
     };
     for threads in [64, 128] {
         assert_eq!(atomics(threads, &[write, read]), atomics(threads, &[write]) + 2, "{threads} threads");

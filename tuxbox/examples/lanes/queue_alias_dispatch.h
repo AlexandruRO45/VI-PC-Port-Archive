@@ -46,13 +46,24 @@ void queue_alias_dispatch(ID3D12Device* device, ID3D12Resource* texture, ID3D12R
     };
 
     const std::vector<UINT> rest(source + 1, source + 65536 / sizeof(UINT));
+    // Say which word went wrong: the one the shader writes, or one beside it.
+    auto fail = [&](const char* what, UINT expected) {
+        const auto changed = std::mismatch(rest.begin(), rest.end(), source + 1);
+        char message[200];
+        if (source[0] != expected)
+            std::snprintf(message, sizeof(message), "%s: the word read %#x, expected %#x", what, source[0], expected);
+        else
+            std::snprintf(message, sizeof(message), "%s: word %zu beside it changed from %#x to %#x", what,
+                          size_t(changed.first - rest.begin()) + 1, *changed.first, *changed.second);
+        throw std::runtime_error(message);
+    };
     Queue compute(device, D3D12_COMMAND_LIST_TYPE_COMPUTE);
     source[0] = 0x123456ff;
     record(compute, 1);
     compute.signal();
     compute.finish("one invocation reading and overwriting the same physical word");
     if (source[0] != 0x3f800000 || !std::equal(rest.begin(), rest.end(), source + 1))
-        throw std::runtime_error("aliased dispatch lost its input or overwrote adjacent bytes");
+        fail("aliased dispatch lost its input or overwrote adjacent bytes", 0x3f800000);
 
     source[0] = 0x12345600;
     ID3D12CommandList* replay[]{compute.list.Get()};
@@ -60,7 +71,7 @@ void queue_alias_dispatch(ID3D12Device* device, ID3D12Resource* texture, ID3D12R
     compute.signal();
     compute.finish("replay of aliased dispatch");
     if (source[0] != 0 || !std::equal(rest.begin(), rest.end(), source + 1))
-        throw std::runtime_error("aliased dispatch replay missed a change to the physical page");
+        fail("aliased dispatch replay missed a change to the physical page", 0);
 
     // Several workgroups that read the texture and write the buffer over the
     // same word race on the console too. The batch runs in whole-submission

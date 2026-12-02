@@ -175,9 +175,11 @@ std::string remap(const wchar_t* requested, bool) {
     DXGI_ADAPTER_DESC1 selected{};
     constexpr std::array<UINT,20> scarlett{
         0x20004,0,UINT_MAX,0,0,0,UINT_MAX,UINT_MAX,0,1,0,0,0,0,0,0,0,0,0,0};
-    auto device=create_device(requested,selected,scarlett.data(),__uuidof(ID3D12Device11));
+    // A title links XMem, so it is loaded before the first device exists, which
+    // can then choose how XMem backs the pages mapped after it (#656).
     auto module=LoadLibraryW(L"xmem.dll");
     if(!module)throw std::runtime_error("load xmem");
+    auto device=create_device(requested,selected,scarlett.data(),__uuidof(ID3D12Device11));
     using Allocate=BOOL(WINAPI*)(UINT64,SIZE_T*,UINT64*);
     using Map=void*(WINAPI*)(void*,SIZE_T,const UINT64*);
     using Free=BOOL(WINAPI*)(SIZE_T,const UINT64*);

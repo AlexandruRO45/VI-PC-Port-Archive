@@ -183,11 +183,21 @@ unsafe extern "system" fn release(this: *mut Computer) -> u32 {
 }
 
 extern "system" fn resource_bytes(this: &Computer) -> u64 {
-    this.depth_stencil
-        .map_or_else(|| this.plane.size + this.plane.color_metadata_size(this.color_metadata), DepthStencil::size)
+    this.depth_stencil.map_or_else(|| this.plane.size.max(metadata_end(this)), DepthStencil::size)
+}
+
+/// Where the color metadata plane ends, or 0 without one.
+fn metadata_end(this: &Computer) -> u64 {
+    if this.color_metadata == 0 {
+        return 0;
+    }
+    this.plane.color_metadata_offset(this.color_metadata) + this.plane.color_metadata_size(this.color_metadata)
 }
 
 extern "system" fn resource_alignment(this: &Computer) -> u64 {
+    if this.depth_stencil.is_none() && this.color_metadata != 0 {
+        return this.plane.alignment.max(this.plane.color_metadata_alignment(this.color_metadata));
+    }
     this.plane.alignment
 }
 
@@ -197,7 +207,7 @@ extern "system" fn mip_offset(this: &Computer, plane: u32, level: u32) -> u64 {
     }
     match plane {
         0 => this.plane.mip_offset(level).unwrap_or(u64::MAX),
-        1 if this.color_metadata != 0 && level == 0 => this.plane.size,
+        1 if this.color_metadata != 0 && level == 0 => this.plane.color_metadata_offset(this.color_metadata),
         _ => u64::MAX,
     }
 }

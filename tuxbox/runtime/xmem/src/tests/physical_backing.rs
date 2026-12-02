@@ -1070,3 +1070,32 @@ fn a_released_graphics_reservation_loses_its_id_and_a_smaller_one_does_not_take_
         assert_ne!(unsafe { VirtualFree(again, 0, MEM_RELEASE) }, 0);
     }
 }
+
+/// A host that cannot import a section asks for private backing (#656): the
+/// next page mapped is private memory, which such a host imports directly,
+/// while a page mapped before keeps its section.
+#[test]
+#[cfg_attr(miri, ignore = "calls GlobalMemoryStatusEx, which Miri cannot emulate")]
+fn preferring_private_backing_backs_new_mappings_privately() {
+    let _guard = crate::physical_pages::backing_mode(true);
+    let mut tokens = [0u64; 2];
+    let mut count = 2usize;
+    assert_eq!(unsafe { allocate(super::super::FLAGS, &mut count, tokens.as_mut_ptr()) }, 1);
+    let before = reserve_aperture(1);
+    let after = reserve_aperture(1);
+    assert_eq!(unsafe { map(before, 1, &tokens[0]) }, before);
+    assert_eq!(query(before.addr()).Type, MEM_MAPPED);
+
+    assert_eq!(crate::physical_pages::prefer_private_backing(), 1);
+    assert_eq!(unsafe { map(after, 1, &tokens[1]) }, after);
+    assert_eq!(query(after.addr()).Type, MEM_PRIVATE, "a page mapped after the request is private memory");
+    assert_eq!(query(before.addr()).Type, MEM_MAPPED, "a page mapped before keeps its section");
+    unsafe { after.cast::<u32>().write(0x0656_0656) };
+    assert_eq!(unsafe { after.cast::<u32>().read() }, 0x0656_0656);
+
+    assert_eq!(unsafe { map(before, 1, ptr::null()) }, before);
+    assert_eq!(unsafe { map(after, 1, ptr::null()) }, after);
+    assert_eq!(unsafe { free(2, tokens.as_ptr()) }, 1);
+    assert_ne!(unsafe { VirtualFree(before, 0, MEM_RELEASE) }, 0);
+    assert_ne!(unsafe { VirtualFree(after, 0, MEM_RELEASE) }, 0);
+}

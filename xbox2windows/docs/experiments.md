@@ -18635,6 +18635,16 @@ python -B tests/pixel_aot_check.py
 python -B tests/form_coverage_check.py
 ctest --preset dev --no-tests=error -R '^pixel_aot_saveexec_family_' -V
 ```
+## Startup indirect DispatchL2
+
+The title uses Xbox indirect argument type `0x69` (105), which the GDK identifies as
+`D3D12XBOX_INDIRECT_ARGUMENT_TYPE_DISPATCH_L2`. The record is the ordinary 12-byte Dispatch
+record; the flags are in the signature's argument descriptor. Device slot 41 now converts
+that single-argument shape to the desktop Dispatch signature instead of returning a
+placeholder. Unknown console types keep the placeholder path. The change removes a lost
+signature but does not translate the compute pipeline: the title run still reaches the
+compute-pipeline refusal bucket and remains without 3D. See
+[startup-dispatch-l2.md](experiments/startup-dispatch-l2.md).
 
 ## Native pixel raw DWORD atomic add
 

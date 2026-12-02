@@ -260,7 +260,6 @@ pub(crate) struct Texture {
     /// inside when XMem has none to give.
     watch: OnceLock<Option<tracking::Watch>>,
     /// XMem's watch on a queue-backed image, and what its last gather saw.
-    queue_watch: OnceLock<Option<tracking::Watch>>,
     gathered: Mutex<Option<queue_copies::Gathered>>,
     /// The texture must be checked whatever its watch says: the provider wrote
     /// its memory, or its last check did not find every mip as uploaded.
@@ -542,7 +541,6 @@ impl Texture {
             sources: AtomicU8::new(0),
             profiled: AtomicU64::new(0),
             watch: OnceLock::new(),
-            queue_watch: OnceLock::new(),
             gathered: Mutex::new(None),
             noted: AtomicBool::new(true),
             gpu_seen: AtomicU64::new(0),
@@ -1101,7 +1099,9 @@ pub(crate) unsafe fn submit(
     }
     // A first gather may skip an image XMem saw no write to even behind a
     // title fence wait: a write the wait still orders reaches the next batch.
-    copies.execute(&device.native, queue, access, &placements.memory, &ordered, true, execute)?;
+    // A queued remap not yet published can change the pages under an image.
+    let may_skip = !device.state.gpu_mappings.bindings_pending();
+    copies.execute(&device.native, queue, access, &placements.memory, &ordered, may_skip, execute)?;
     if let Some((readback, ..)) = &check {
         // SAFETY: `queue` is live, and the readback list was recorded and closed for it.
         unsafe { access.trace.list(queue, "comparison readback", &readback.list, tick) };

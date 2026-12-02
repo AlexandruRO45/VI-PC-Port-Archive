@@ -642,6 +642,7 @@ pub(crate) unsafe fn create(adapter: *mut c_void, requested: GUID, out: Out) -> 
         return E_POINTER;
     };
     crate::diagnostics::device_created(&native);
+    host_profile::steer_xmem_backing(&native);
     // SAFETY: the caller holds the selected adapter through factory return.
     let pipeline_device = native.cast::<ID3D12Device2>().ok();
     let interfaces: &'static [GUID] = if native.cast::<ID3D12Device11>().is_ok() {

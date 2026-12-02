@@ -526,6 +526,21 @@ impl Drop for Publication {
 }
 
 impl BufferMapping {
+    /// The host page under each 64 KiB page `offsets` touch, through the last
+    /// published tiles: what the GPU reads there. `None` is a null tile.
+    pub(crate) fn page_hosts(&self, offsets: Range<u64>) -> Result<Vec<Option<u64>>> {
+        let tiles = self.tiles.lock().unwrap_or_else(|e| e.into_inner());
+        if offsets.end > self.range.end - self.range.start || offsets.start > offsets.end {
+            return Err(E_INVALIDARG.into());
+        }
+        let pages = offsets.start / PAGE..offsets.end.div_ceil(PAGE);
+        Ok(tiles[usize::try_from(pages.start).expect("buffer tile index")
+            ..usize::try_from(pages.end).expect("buffer tile index")]
+            .iter()
+            .map(|tile| tile.as_ref().map(|tile| tile.host_address()))
+            .collect())
+    }
+
     /// Resolve offsets in this reserved buffer through its last published tiles.
     pub(crate) fn physical_ranges(&self, offsets: Range<u64>, mut emit: impl FnMut(Range<u64>)) -> Result<bool> {
         let tiles = self.tiles.lock().unwrap_or_else(|e| e.into_inner());

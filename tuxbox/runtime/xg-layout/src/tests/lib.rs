@@ -586,3 +586,45 @@ fn single_sample_color_has_no_msaa_tile() {
     assert_eq!(p.color_samples(), 1);
     assert!(p.multisample_tile().is_none());
 }
+
+#[test]
+fn a_render_target_in_the_4k_layout_keeps_its_color_plane_and_gains_a_mask() {
+    // Measured with the 26100 library's `XGCreateTextureComputer`: the color
+    // plane is the one without flags, and a single-mip target of at most 8-byte
+    // elements gains a color mask at the next 8 KiB, which the resource's
+    // alignment follows. Denying compression data, a mip chain or a 16-byte
+    // element leaves the color plane alone.
+    for (format, width, height, slices, mips, flags, bytes, alignment, planes) in [
+        (28u32, 16u64, 16u32, 1u16, 1u16, 1u32, 16384u64, 8192u64, 2u32),
+        (28, 100, 60, 1, 1, 5, 40960, 8192, 2),
+        (28, 1920, 1080, 1, 1, 1, 8388608, 8192, 2),
+        (61, 128, 128, 4, 1, 1, 98304, 8192, 2),
+        (28, 16, 16, 1, 1, 0x30_0001, 4096, 4096, 1),
+        (28, 256, 256, 1, 2, 1, 327680, 4096, 1),
+        (2, 16, 16, 1, 1, 1, 4096, 4096, 1),
+    ] {
+        let target = Desc { flags, ..desc(format, width, height, slices, mips, TILE_4K) };
+        let plane = Plane::compute(&target).expect("a 4 KiB render target is placed").into_abi();
+        let plain = Plane::compute(&desc(format, width, height, slices, mips, TILE_4K)).expect("plain").into_abi();
+        assert_eq!(bytes_of_plane(&plane), bytes_of_plane(&plain), "color plane, format {format} flags {flags:#x}");
+        let mut layout: Layout = unsafe { core::mem::zeroed() };
+        layout.bytes = plane.size;
+        layout.alignment = plane.alignment;
+        layout.plane_count = 1;
+        let kind = color_metadata_kind(&target, 3, plane.element_bytes());
+        layout.planes[0] = plane;
+        if kind != 0 {
+            layout.append_color_metadata(kind);
+        }
+        let case = format!("format {format} {width}x{height} {slices} slices {mips} mips flags {flags:#x}");
+        assert_eq!((layout.bytes, layout.alignment, layout.plane_count), (bytes, alignment, planes), "{case}");
+        if planes == 2 {
+            assert_eq!(layout.planes[1].offset, layout.planes[0].size.next_multiple_of(8192), "{case}");
+        }
+    }
+}
+
+fn bytes_of_plane(plane: &Plane) -> Vec<u8> {
+    // SAFETY: `Plane` is `repr(C)` plain data whose padding is explicit fields.
+    unsafe { core::slice::from_raw_parts(core::ptr::from_ref(plane).cast::<u8>(), size_of::<Plane>()) }.to_vec()
+}

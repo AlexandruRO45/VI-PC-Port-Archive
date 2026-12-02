@@ -48,6 +48,8 @@ struct GraphicsStage {
                                      [&](auto &a) { return a.location == attr && (a.mask & (1u << channel)); });
         if (it == stage.attributes.end() || it->usage != 6 || (it->flags & 0x18))
             refuse(pc, "missing or packed interpolation attribute");
+        if (stage.pixel_interpolant_count && attr >= *stage.pixel_interpolant_count)
+            refuse(pc, "raw and reflected interpolation inputs disagree");
         unsigned mode = 1;
         if (op == 2) {
             if (src != 2 || !(it->flags & 1))

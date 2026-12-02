@@ -41,19 +41,34 @@ void queue_texture_mapping(ID3D12Device* device, UINT* destination, UINT* source
         queue.reopen();
     };
     auto readback = buffer(device, D3D12_HEAP_TYPE_READBACK, rows_bytes, D3D12_RESOURCE_STATE_COPY_DEST);
+    // The step a failed read names, so a failure says which read went wrong.
+    const char* step = "first read";
     auto verify_read = [&](ID3D12Resource* result, UINT expected, UINT first_pixel) {
         D3D12_RANGE range{0, rows_bytes}, empty{};
         void* mapped{};
         check(result->Map(0, &range, &mapped), "map translated texture readback");
         const auto* pixels = static_cast<const UINT*>(mapped);
-        bool matches = pixels[0] == first_pixel;
+        const UINT first = pixels[0];
+        bool matches = first == first_pixel;
+        UINT wrong = 0, found = first;
         for (UINT y = 0; y < height; ++y) {
             const UINT skip = y == 0 ? 1 : 0;
             const UINT* row = pixels + y * pitch / sizeof(UINT);
-            matches = matches && std::count(row + skip, row + width, expected) == width - skip;
+            for (const UINT* texel = row + skip; texel != row + width; ++texel) {
+                if (*texel == expected) continue;
+                if (!wrong++) found = *texel;
+            }
         }
+        matches = matches && !wrong;
         result->Unmap(0, &empty);
-        if (!matches) throw std::runtime_error("texture readback used the wrong GPU page");
+        if (!matches) {
+            char message[200];
+            std::snprintf(message, sizeof(message),
+                          "texture readback used the wrong GPU page at %s: first texel %#x (expected %#x), "
+                          "%u other texels differ from %#x, one is %#x",
+                          step, first, first_pixel, wrong, expected, found);
+            throw std::runtime_error(message);
+        }
     };
     auto read = [&](UINT expected) {
         linear.pResource = readback.Get();
@@ -93,6 +108,7 @@ void queue_texture_mapping(ID3D12Device* device, UINT* destination, UINT* source
             verify_read(observer_readback.Get(), color, color);
         };
         std::fill_n(source, words, ~source_color);
+        step = "a remap behind a queue wait";
         while_mapping_queue_waits(device, queue, [&] {
             remap();
             check(method<Place>(device, device_place)(device, address + 32768, &desc, D3D12_RESOURCE_STATE_COMMON,
@@ -106,7 +122,9 @@ void queue_texture_mapping(ID3D12Device* device, UINT* destination, UINT* source
             std::fill_n(source, words, source_color);
         });
         finish_copy();
+        step = "the read queued behind the remap";
         verify_read(readback.Get(), source_color, source_color);
+        step = "the later texture after the remap";
         observe(later_image, source_color);
 
         // A shader writes through a buffer at the source VA. The following
@@ -141,6 +159,7 @@ void queue_texture_mapping(ID3D12Device* device, UINT* destination, UINT* source
             enqueue_copy(queue, linear, image);
         });
         finish_copy();
+        step = "a read after a shader wrote the source page";
         verify_read(readback.Get(), source_color, pixel[0]);
 
         auto handoff = [](ID3D12GraphicsCommandList* list, ID3D12Resource* before, ID3D12Resource* after) {
@@ -155,6 +174,7 @@ void queue_texture_mapping(ID3D12Device* device, UINT* destination, UINT* source
         record_copy(forward.list.Get(), linear, image);
         forward.submit();
         forward.finish("read a shader buffer write through a texture in the same list");
+        step = "a buffer-to-texture handoff in one list";
         verify_read(readback.Get(), source_color, pixel[1]);
 
         Queue reverse(device, D3D12_COMMAND_LIST_TYPE_DIRECT);
@@ -186,6 +206,7 @@ void queue_texture_mapping(ID3D12Device* device, UINT* destination, UINT* source
         forward.queue->ExecuteCommandLists(1, replay);
         forward.signal();
         forward.finish("replay a recorded buffer/texture handoff");
+        step = "a replayed handoff";
         verify_read(readback.Get(), drawn, pixel[1]);
 
         // The handoff can also be the first command in a second list of one ExecuteCommandLists.
@@ -200,6 +221,7 @@ void queue_texture_mapping(ID3D12Device* device, UINT* destination, UINT* source
         forward.queue->ExecuteCommandLists(2, pair);
         forward.signal();
         forward.finish("order buffer and texture across two lists in one submission");
+        step = "a handoff across two lists";
         verify_read(readback.Get(), drawn, pixel[0]);
 
         queue_alias_dispatch(device, texture.Get(), output.Get(), source);
@@ -207,6 +229,7 @@ void queue_texture_mapping(ID3D12Device* device, UINT* destination, UINT* source
     } else {
         // Tier 1 can publish a remap after the previous texture use retires.
         remap();
+        step = "a read after the remap";
         read(source_color);
     }
     void* cpu{};
@@ -222,9 +245,11 @@ void queue_texture_mapping(ID3D12Device* device, UINT* destination, UINT* source
     if (read_null) {
         using Clear = HRESULT (WINAPI*)(ID3D12CommandQueue*, UINT64, UINT, UINT);
         check(method<Clear>(queue.queue.Get(), 30)(queue.queue.Get(), address, 1, 0), "clear live texture page");
+        step = "a read of the cleared page";
         read(0);
         const std::vector<UINT> before(source, source + words);
         write(0x78b05a32u);
+        step = "a read after writing the cleared page";
         read(0);
         if (!std::equal(before.begin(), before.end(), source))
             throw std::runtime_error("write to NULL texture page changed the previous physical page");

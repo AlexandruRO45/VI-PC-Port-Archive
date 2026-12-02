@@ -73,7 +73,7 @@ def add_root_input(body, record, parameter, count, kind=0):
     body.extend(words(kind, 0, count, 0, parameter << 8))
 
 
-def vertex(fetch=False, constants=None, program=None, extra=(), varying=False, table=False, uses=()):
+def vertex(fetch=False, constants=None, program=None, extra=(), varying=False, table=False, uses=(), outputs=()):
     record=112
     body=bytearray(record+84+0x18c)
     struct.pack_into("<Q",body,0,6)
@@ -100,9 +100,12 @@ def vertex(fetch=False, constants=None, program=None, extra=(), varying=False, t
     if program is not None:
         code = words(*program)
     if varying:
-        io=record+84
-        struct.pack_into("<I", body,io+0x188,1)
-        body[io+0xc8:io+0xce]=bytes((6,0,0,0,0,0))
+        outputs = ((6, 0, 0, 0, 0, 0),)
+    if outputs:
+        io = record + 84
+        struct.pack_into("<I", body, io+0x188, len(outputs))
+        for index, output in enumerate(outputs):
+            struct.pack_into("<6B", body, io+0xc8+index*6, *output)
     struct.pack_into("<QQ",body,record,len(body),len(code))
     body.extend(code)
     return pack(body, (((b"ISG1", signature(b"POSITION")),) if fetch else ()) + extra)

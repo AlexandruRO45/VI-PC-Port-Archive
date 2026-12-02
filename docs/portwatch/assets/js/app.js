@@ -12,9 +12,17 @@ const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 // automated scout reading untrusted repos, so every string is escaped.
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+// A Lab build whose official code isn't on GitHub has `host/owner/name` as its repo (2026-12-02: Darner moved
+// to codefloe.com/TrustNo1/Darner; its GitHub copy is an unofficial mirror).
+const HOST_REPO_RE = /^[a-z0-9-]+(?:\.[a-z0-9-]+)+\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/i;
+const repoHost = (repo) => (HOST_REPO_RE.test(repo || '') ? repo.split('/')[0].toLowerCase() : 'github.com');
+// "codefloe.com" → "Codefloe", for the card's link button.
+const hostName = (host) => (host === 'github.com' ? 'GitHub' : host.replace(/\.[^.]+$/, '').replace(/^./, (c) => c.toUpperCase()));
 const repoUrl = (repo, branch) => (REPO_RE.test(repo || '') ? `https://github.com/${repo}${branch && branch !== 'main' && branch !== 'master' ? `/tree/${encodeURIComponent(branch)}` : ''}` : '#');
-const owner = (repo) => (repo || '').split('/')[0];
-const avatar = (repo) => (REPO_RE.test(repo || '') ? `https://github.com/${encodeURIComponent(owner(repo))}.png?size=88` : '');
+const owner = (repo) => (HOST_REPO_RE.test(repo || '') ? repo.split('/')[1] : (repo || '').split('/')[0]);
+// Forgejo and Gitea hosts (Codefloe, Codeberg) also serve a user's avatar at /<owner>.png.
+const avatar = (repo) => (REPO_RE.test(repo || '') ? `https://github.com/${encodeURIComponent(owner(repo))}.png?size=88`
+  : HOST_REPO_RE.test(repo || '') ? `https://${repoHost(repo)}/${encodeURIComponent(owner(repo))}.png` : '');
 // Efforts with no public code have `repo: null`. They may give a local `avatar` image.
 const effortAvatar = (e) => (/^assets\/img\/[\w/.-]+$/.test(e.avatar || '') ? e.avatar : avatar(e.repo));
 const safeHttp = (u) => (/^https:\/\//.test(u || '') ? u : '#');
@@ -47,6 +55,7 @@ const fmtK = (n) => (n == null ? '-' : n >= 1000 ? `${(n / 1000).toFixed(n >= 10
 
 const ICON = {
   nuke: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="2"/><path d="M17.25 21.09A10.5 10.5 0 0 1 6.75 21.09L10.4 14.77A3.2 3.2 0 0 0 13.6 14.77Z"/><path d="M1.5 12A10.5 10.5 0 0 1 6.75 2.91L10.4 9.23A3.2 3.2 0 0 0 8.8 12Z"/><path d="M17.25 2.91A10.5 10.5 0 0 1 22.5 12L15.2 12A3.2 3.2 0 0 0 13.6 9.23Z"/></svg>',
+  code: '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m16 18 6-6-6-6M8 6l-6 6 6 6"/></svg>',
   gh: '<svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 0a8 8 0 0 0-2.5 15.6c.4 0 .5-.2.5-.4v-1.5c-2.2.5-2.7-1-2.7-1-.4-.9-.9-1.2-.9-1.2-.7-.5.1-.5.1-.5.8.1 1.2.8 1.2.8.7 1.3 1.9.9 2.4.7 0-.5.3-.9.5-1.1-1.8-.2-3.6-.9-3.6-4 0-.9.3-1.6.8-2.1-.1-.2-.4-1 .1-2.1 0 0 .7-.2 2.2.8a7.5 7.5 0 0 1 4 0c1.5-1 2.2-.8 2.2-.8.4 1.1.2 1.9.1 2.1.5.6.8 1.3.8 2.1 0 3.1-1.9 3.8-3.6 4 .3.3.6.8.6 1.5v2.2c0 .2.1.5.6.4A8 8 0 0 0 8 0Z"/></svg>',
 };
 
@@ -270,7 +279,7 @@ function labViews(mode = '') {
     waiting: waiting.sort((a, b) => earn.get(b.id) - earn.get(a.id) || b.topScore - a.topScore || a.toGo - b.toGo || b.testers - a.testers || a.name.localeCompare(b.name)),
   };
 }
-const labUrl = (b) => (REPO_RE.test(b.repo || '') ? `https://github.com/${b.repo}` : '');
+const labUrl = (b) => (REPO_RE.test(b.repo || '') ? `https://github.com/${b.repo}` : HOST_REPO_RE.test(b.repo || '') ? `https://${b.repo}` : '');
 const labAvatar = (b) => (b.effort ? effortAvatar(b.effort) : avatar(b.repo));
 const labHash = (b) => encodeURIComponent(b.id);
 const labRt = (b) => (b.rt ? t('lab.rt', { mode: t(b.rt === 'on' ? 'lab.rtOn' : 'lab.rtOff') }) : '');
@@ -608,7 +617,7 @@ function labCard(b, rank) {
         <a class="lab-btn" href="lab/#stats/${esc(labHash(b))}">${esc(t('labCard.stats'))}</a>
         <span class="lab-pts" title="${esc(ptsTip)}">${esc(t('labWaiting.bonus', { n: pts }))}</span>
         <span class="spacer"></span>
-        ${url ? `<a class="gh-link" href="${esc(url)}" target="_blank" rel="noopener nofollow">${ICON.gh}GitHub</a>` : ''}
+        ${url ? `<a class="gh-link" href="${esc(url)}" target="_blank" rel="noopener nofollow">${repoHost(b.repo) === 'github.com' ? ICON.gh : ICON.code}${esc(hostName(repoHost(b.repo)))}</a>` : ''}
       </div>
     </div>
   </li>`;

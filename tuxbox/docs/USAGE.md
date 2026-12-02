@@ -39,7 +39,7 @@ host profile: adapter=10de:2705 wave=32-32 section-import=aliased descriptor-byt
 
 ### Memory copy
 
-A game's memory manager (XMem) backs its physical pages with private memory, which the GPU reads directly after import, on Mesa's RADV driver for Linux too. For other game memory on a host that doesn't import it correctly, where the profile shows `substituted` or `refused`, TuxBox imports a private copy of those pages instead and copies the CPU's changes into it before each submission. Hosts that report `aliased` never take this path.
+On a host whose profile shows `substituted` or `refused`, a game's memory manager (XMem) backs the physical pages mapped after the first device is created with private memory, which the GPU reads directly after import, on Mesa's RADV driver for Linux too. Elsewhere it backs them with sections. For other game memory on a host that doesn't import it correctly, where the profile shows `substituted` or `refused`, TuxBox imports a private copy of those pages instead and copies the CPU's changes into it before each submission. Hosts that report `aliased` never take this path.
 
 The copy has known limits:
 

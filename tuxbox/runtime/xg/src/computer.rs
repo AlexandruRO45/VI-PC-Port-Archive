@@ -226,15 +226,7 @@ pub(super) unsafe fn create_inner(desc: *const Desc, out: *mut *mut Computer) ->
             Err(hr) => return hr,
         },
     };
-    let color_metadata = if desc.mips > 1 {
-        0
-    } else if matches!(desc.flags, 0xc00001 | 0xc00005) {
-        2
-    } else if matches!(desc.flags, 1 | 5) && dimension == 3 && desc.layout == 0 && plane.element_bytes() <= 8 {
-        1
-    } else {
-        0
-    };
+    let color_metadata = tuxbox_xg_layout::color_metadata_kind(desc, dimension, plane.element_bytes());
     // SAFETY: as above.
     unsafe {
         allocate_computer(plane, dimension, color_metadata, desc.flags, descriptor::Image::Typed(desc.format), out)

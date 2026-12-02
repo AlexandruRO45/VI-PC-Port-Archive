@@ -254,7 +254,8 @@ DirectGraphicsPair translate_graphics_pair(std::string_view a, std::string_view 
                                           const D3D12_ROOT_SIGNATURE_DESC1 &layout, std::string_view pixel_entry = {},
                                           std::optional<GpuStage> first_stage = {},
                                           const std::array<unsigned char, 8> &target_components = {},
-                                          std::optional<std::array<bool,2>> stage_wave32 = {});
+                                          std::optional<std::array<bool,2>> stage_wave32 = {},
+                                          bool extended_fixed_params = false);
 DirectGraphicsPair translate_graphics_pair(std::string_view a, std::string_view b);
 void validate_raster_link(const NativeComputeShader &producer, const NativeComputeShader &pixel);
 DirectGraphicsPair translate_reflected_graphics(GuestShaderStage &vs, GuestShaderStage &ps,

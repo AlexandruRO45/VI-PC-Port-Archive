@@ -2180,6 +2180,10 @@ if(TARGET compile_dxil AND EXISTS "${DXC_BIN_DIR}/dxcompiler.dll" AND EXISTS "${
             "${CMAKE_SOURCE_DIR}/tests/startup_native_graphics_draw_check.py"
             "$<TARGET_FILE:startup_stream_consumer>" "${DXC_BIN_DIR}" ${adapter} "$<TARGET_FILE:compile_dxil>")
         set_tests_properties(startup_native_graphics_draw_${adapter} PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
+        add_test(NAME startup_native_graphics_fixed_entry_${adapter} COMMAND "${INTAKE_PYTHON}" -B
+            "${CMAKE_SOURCE_DIR}/tests/startup_native_graphics_draw_check.py" --fixed-slot57
+            "$<TARGET_FILE:startup_stream_consumer>" "${DXC_BIN_DIR}" ${adapter} "$<TARGET_FILE:compile_dxil>")
+        set_tests_properties(startup_native_graphics_fixed_entry_${adapter} PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
     endforeach()
     foreach(backend IN ITEMS hardware warp)
         add_test(NAME native_descriptor_scc_${backend} COMMAND "${INTAKE_PYTHON}" -B
