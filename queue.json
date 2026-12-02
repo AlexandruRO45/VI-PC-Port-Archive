@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T22:29:12Z",
+  "generated_at": "2026-12-02T22:35:05Z",
   "counts": {
     "total_open_scanned": 885,
     "gate_passing_candidates": 461,
-    "needing_tests": 190,
+    "needing_tests": 189,
     "ready_to_merge": 12,
-    "llm_cached": 190,
-    "llm_calls_this_run": 1
+    "llm_cached": 189,
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -2663,36 +2663,6 @@
         "Null or invalid id now silently passes a null pointer to XPackageMount instead of the caller's pointer, so the error path changes",
         "XPackageMount now runs on the async worker thread, so its timing and error propagation differ from before",
         "LIVE_MOUNTS is a process-global counter; tests that mount packages without ASYNC_TEST_LOCK could make the leak assertions flaky"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1237,
-      "title": "XGameRuntime: XNetworking change registrations fire the initial callback",
-      "url": "https://github.com/xcl-dev/xcl/pull/1237",
-      "author": "emirduran707",
-      "base": "main",
-      "head_sha": "e2a4b1d3190260b7a8799b916b5de5f7a5b69ab1",
-      "updated_at": "2026-12-02T17:24:34Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "BBareth"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run register_fires_an_initial_callback. Check that each register call fires exactly one callback on the queue with the expected value (port 3074, or a hint with network_initialized), and that a null callback returns E_IN",
-      "red_flags": [
-        "Record ownership is unclear if submit_callback fails after taking the record; the code frees it on any error.",
-        "Under an immediate queue the callback runs inline inside the register call, so a callback that re-enters networking could deadlock or recurs",
-        "Callback pointers are transmuted from raw usize without validation beyond the null check."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
