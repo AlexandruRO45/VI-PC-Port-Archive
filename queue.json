@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T22:35:05Z",
+  "generated_at": "2026-12-02T22:36:43Z",
   "counts": {
     "total_open_scanned": 885,
-    "gate_passing_candidates": 461,
-    "needing_tests": 189,
+    "gate_passing_candidates": 462,
+    "needing_tests": 191,
     "ready_to_merge": 12,
-    "llm_cached": 189,
-    "llm_calls_this_run": 0
+    "llm_cached": 191,
+    "llm_calls_this_run": 3
   },
   "items": [
     {
@@ -544,39 +544,6 @@
         "Diff is truncated, so trace_translucent's block and phi logic and the WARP tests cannot be fully reviewed from this view.",
         "State ops use FnAttrs::ReadOnly; the claim that they are never CSE'd or hoisted across Proceed depends on Proceed's memory effect being mode",
         "Header shows +941 lines while the description says 951; accel_struct also requires being called before other entry-block code, a fragile ord"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3646,
-      "title": "Recompiler: speed up DXIL value numbering, CFG walks, and hoisting",
-      "url": "https://github.com/xcl-dev/xcl/pull/3646",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "7204890cdcfeeae509b53962da1df5c7a5320091",
-      "updated_at": "2026-12-02T22:13:37Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:recompiler"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 1,
-      "checked_by": [
-        "Lum7nt"
-      ],
-      "disagrees": true,
-      "testing_hint": "Confirm the new unit tests pass and that emitted DXIL is byte-identical to the baseline across a shader corpus, including shaders with CFG switches and shared branch targets. Also check VGPR allocation for shaders withou",
-      "red_flags": [
-        "Lw::new_with_slot sets max_vgpr to 0 when no V_MOVREL/V_SWAPREL is present; verify no downstream sizing or allocation depends on it.",
-        "block_layout DFS rewritten to mark on entry with a shared edge buffer; the claimed order preservation needs byte-level verification beyond t",
-        "Diff is truncated, so the hoist_entry_readnone and CseTable changes cannot be fully reviewed; the CSE table relies on instruction stability "
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -1187,6 +1154,36 @@
       "red_flags": [
         "Non-ASCII ANSI paths rely on from_ansi_ptr code-page conversion, which the test does not exercise.",
         "Merged listing ignores the search filter and flags arguments; this mirrors the W hook but is not verified by the test."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1237,
+      "title": "XGameRuntime: XNetworking change registrations fire the initial callback",
+      "url": "https://github.com/xcl-dev/xcl/pull/1237",
+      "author": "emirduran707",
+      "base": "main",
+      "head_sha": "e2a4b1d3190260b7a8799b916b5de5f7a5b69ab1",
+      "updated_at": "2026-12-02T22:33:57Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 1,
+      "checked_by": [
+        "BBareth"
+      ],
+      "disagrees": true,
+      "testing_hint": "Verify each register call queues exactly one initial callback with the current value (port 3074, or the connectivity hint), and that a null callback returns E_INVALIDARG. Also check a non-immediate queue and a refused su",
+      "red_flags": [
+        "Test only covers an immediate queue; callback timing and ordering on a non-immediate queue are unverified.",
+        "Refused-submit path (record freed, warning logged) has no test coverage.",
+        "Test hard-codes connectivity_level in 1..=4, which may not match the real hint range."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -3473,6 +3470,71 @@
         "pixel_history.rs is a new 942-line file, but the diff shows only its header comment, so the implementation cannot be reviewed from this text",
         "Before/after readback copies run around every draw in the hot path when enabled, with a 64 MiB readback budget; overhead and memory impact a",
         "graphics_bound and the indirect path now early-return on XCL_SKIP_PS, which changes draw counts and binding state for skipped draws"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3638,
+      "title": "D3D12.X: XCL_INDIRECT_CPU=1 logs the CPU's counts next to bad indirect counts",
+      "url": "https://github.com/xcl-dev/xcl/pull/3638",
+      "author": "vasanex",
+      "base": "main",
+      "head_sha": "e2fcbb7efe310f5ada4606fc00af35188e141611",
+      "updated_at": "2026-12-02T22:27:23Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci",
+        "area:hle",
+        "area:memory"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "With XCL_INDIRECT_CPU=1, trigger an out-of-range ExecuteIndirect count and confirm each log line gains the CPU-side values and 'sent' state. Unset, confirm log lines are unchanged and no extra reads occur.",
+      "red_flags": [
+        "report() switched from try_lock to a blocking RECORDS.lock(), which may stall the GPU wait watchdog's report_now path.",
+        "cpu_counts_in does an unsafe read_own of title-supplied CPU addresses; the bounds and page-contiguity checks need review.",
+        "Diff is truncated mid-sentence, so the full report/write_unlogged and watchdog locking behavior could not be fully verified."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3637,
+      "title": "D3D12.X: log PresentX waits that time out; XCL_PRESENT_WAIT_MS",
+      "url": "https://github.com/xcl-dev/xcl/pull/3637",
+      "author": "vasanex",
+      "base": "main",
+      "head_sha": "a4893ccc9fcb96148c6dd2311f6461811254cfec",
+      "updated_at": "2026-12-02T22:27:38Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Force a PresentX copy wait timeout and confirm the logged count (first eight, then doublings) and that XCL_PRESENT_WAIT_MS changes only that wait. Check that out-of-range values fall back to 2000 ms and that the 60000 ms",
+      "red_flags": [
+        "Timeout counter is a process-wide static that never resets, so counts span presenters and sessions.",
+        "Raising the wait up to 60 s while holding PRESENTER could stall queue release and shutdown; this needs a stall check at high values."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
