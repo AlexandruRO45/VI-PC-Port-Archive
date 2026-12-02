@@ -116,6 +116,177 @@ mod limit_tests {
     }
 }
 
+/// `LEONIDA_FG_LIMIT_FPS=auto`: the limit follows the rate this machine renders at ([`Follow`]) instead of a
+/// fixed number. The fixed 28 of the launcher (2026-11-28) was measured where the title rendered 14 to 15 frames
+/// a second (Series X, 1080 lines, RTX 4060 Ti); where it renders 25 (Series S, RTX 4070 Laptop) it held the
+/// rendered frames to 14, below what the card made without generation.
+fn limit_follows() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("LEONIDA_FG_LIMIT_FPS").is_ok_and(|v| v.trim().eq_ignore_ascii_case("auto")))
+}
+
+/// The followed limit's rules ([`Follow::next`]): the frames are held a little under their usual rate (their
+/// median interval over a window times `HEADROOM`), as the fixed limit was, so that most come at the same
+/// interval. While they all come at the limit the machine may be able to go faster, which the frames alone
+/// cannot tell: after `PROBE_AFTER` such windows in a row the limit is tried `PROBE` faster; if the frames then
+/// come later than it, it goes back to the rate they came at and is not tried faster for `BACKOFF` windows.
+/// Changes under `KEEP` are left out, so that the pacing does not move for noise.
+mod follow_rules {
+    pub(super) const HEADROOM: f64 = 1.06;
+    pub(super) const AT_LIMIT: f64 = 1.03;
+    pub(super) const PROBE: f64 = 0.95;
+    pub(super) const PROBE_AFTER: u32 = 3;
+    pub(super) const BACKOFF: u32 = 10;
+    pub(super) const KEEP: f64 = 0.03;
+    /// Rendered frames no faster than 60 a second, no slower than 10.
+    pub(super) const FASTEST_US: u32 = 16_667;
+    pub(super) const SLOWEST_US: u32 = 100_000;
+    /// A window: this long, and at least `WINDOW_FRAMES` rendered frames.
+    pub(super) const WINDOW: std::time::Duration = std::time::Duration::from_secs(2);
+    pub(super) const WINDOW_FRAMES: usize = 20;
+}
+
+/// The followed limit ([`limit_follows`]), in microseconds between rendered frames (0: none yet), and what
+/// its rules keep from one window to the next. Only the presenter changes it (under [`State`]'s lock).
+#[derive(Default)]
+struct Follow {
+    limit: u32,
+    /// Windows in a row whose frames came at the limit.
+    at_limit: u32,
+    /// Windows left before the limit is tried faster again.
+    hold: u32,
+    /// The last change tried the limit faster.
+    probed: bool,
+    last: Option<std::time::Instant>,
+    from: Option<std::time::Instant>,
+    gaps: Vec<u32>,
+}
+
+impl Follow {
+    /// A rendered frame presented at `now`: at the end of a window, the limit for the next one when it changes.
+    fn present(&mut self, now: std::time::Instant) -> Option<u32> {
+        use follow_rules::*;
+        if let Some(last) = self.last.replace(now) {
+            self.gaps.push(now.duration_since(last).as_micros().min(u128::from(u32::MAX)) as u32);
+        }
+        let from = *self.from.get_or_insert(now);
+        if now.duration_since(from) < WINDOW || self.gaps.len() < WINDOW_FRAMES {
+            return None;
+        }
+        self.from = Some(now);
+        let mut gaps = std::mem::take(&mut self.gaps);
+        gaps.sort_unstable();
+        let median = gaps[gaps.len() / 2];
+        let before = self.limit;
+        self.next(median);
+        (self.limit != before).then_some(self.limit)
+    }
+
+    /// The rules, for a window whose rendered frames came `median` microseconds apart.
+    fn next(&mut self, median: u32) {
+        use follow_rules::*;
+        let clamp = |us: f64| (us.round() as u32).clamp(FASTEST_US, SLOWEST_US);
+        let settle = clamp(f64::from(median) * HEADROOM);
+        let mut new = self.limit;
+        if self.limit == 0 {
+            new = settle;
+            (self.at_limit, self.probed) = (0, false);
+        } else if f64::from(median) <= f64::from(self.limit) * AT_LIMIT {
+            // The frames kept up with the limit (a faster try that held stays).
+            self.probed = false;
+            self.at_limit += 1;
+            self.hold = self.hold.saturating_sub(1);
+            if self.at_limit >= PROBE_AFTER && self.hold == 0 {
+                new = clamp(f64::from(self.limit) * PROBE);
+                (self.at_limit, self.probed) = (0, true);
+            }
+        } else {
+            // Slower than the limit: back to the rate they came at; a faster try that failed waits.
+            if self.probed {
+                self.hold = BACKOFF;
+            }
+            new = settle;
+            (self.at_limit, self.probed) = (0, false);
+        }
+        let moved = (f64::from(new) - f64::from(self.limit)).abs();
+        if self.limit == 0 || moved > f64::from(self.limit) * KEEP {
+            self.limit = new;
+        }
+    }
+}
+
+#[cfg(test)]
+mod follow_tests {
+    use super::{follow_rules::*, Follow};
+
+    #[test]
+    fn the_first_window_holds_frames_a_little_under_their_rate() {
+        let mut f = Follow::default();
+        f.next(40_000);
+        assert_eq!(f.limit, 42_400);
+    }
+
+    #[test]
+    fn frames_at_the_limit_try_faster_and_keep_it_when_they_keep_up() {
+        let mut f = Follow::default();
+        f.next(40_000);
+        for _ in 0..PROBE_AFTER - 1 {
+            f.next(42_400);
+            assert_eq!(f.limit, 42_400);
+        }
+        f.next(42_400);
+        assert_eq!(f.limit, 40_280);
+        f.next(40_280);
+        assert_eq!(f.limit, 40_280);
+    }
+
+    #[test]
+    fn a_faster_try_that_fails_goes_back_and_waits() {
+        let mut f = Follow::default();
+        f.next(40_000);
+        for _ in 0..PROBE_AFTER {
+            f.next(42_400);
+        }
+        assert_eq!(f.limit, 40_280);
+        // The machine cannot: frames come 42 ms apart, later than the tried limit.
+        f.next(42_000);
+        assert_eq!(f.limit, 44_520);
+        assert_eq!(f.hold, BACKOFF);
+        for _ in 0..BACKOFF - 1 {
+            f.next(44_520);
+            assert_eq!(f.limit, 44_520);
+        }
+    }
+
+    #[test]
+    fn small_moves_are_left_out_and_the_bounds_hold() {
+        let mut f = Follow::default();
+        f.next(40_000);
+        f.next(43_000);
+        assert_eq!(f.limit, 42_400, "within 3 % of the limit: frames at it, kept");
+        let mut fast = Follow::default();
+        fast.next(5_000);
+        assert_eq!(fast.limit, FASTEST_US);
+        let mut slow = Follow::default();
+        slow.next(500_000);
+        assert_eq!(slow.limit, SLOWEST_US);
+    }
+
+    #[test]
+    fn a_window_needs_its_time_and_its_frames() {
+        let mut f = Follow::default();
+        let t0 = std::time::Instant::now();
+        let ms = std::time::Duration::from_millis;
+        assert_eq!(f.present(t0), None);
+        // 19 frames over 2.5 s: not yet (too few frames).
+        for i in 1..20 {
+            assert_eq!(f.present(t0 + ms(i * 130)), None);
+        }
+        // The 20th gap closes the window: 130 ms apart, held at 137.8 ms.
+        assert_eq!(f.present(t0 + ms(20 * 130)), Some(100_000), "slower than 10 a second: the bound");
+    }
+}
+
 /// `LEONIDA_FG_REFLEX=0`: Reflex left off and its sleep not taken (to tell its cost from the rest).
 fn reflex_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
@@ -135,6 +306,8 @@ struct State {
     /// The most frames this card generates per rendered one, as DLSS-G says; 0: not asked yet.
     most: u32,
     told: u32,
+    /// The followed frame limit (`LEONIDA_FG_LIMIT_FPS=auto`).
+    follow: Follow,
 }
 
 static STATE: OnceLock<Option<Fg>> = OnceLock::new();
@@ -647,7 +820,10 @@ fn init(device: &ID3D12Device) -> anyhow::Result<Fg> {
     if markers_on() {
         tracing::info!("frame generation: Reflex sleeps where the title begins a frame and marks its own events (LEONIDA_FG_MARKERS=0: at our present)");
     }
-    Ok(Fg { sl: s, state: Mutex::new(State { set: None, most: 0, told: 0 }) })
+    if limit_follows() && reflex_on() {
+        tracing::info!("frame generation: the frame limit follows the rate frames are rendered at (LEONIDA_FG_LIMIT_FPS=auto)");
+    }
+    Ok(Fg { sl: s, state: Mutex::new(State { set: None, most: 0, told: 0, follow: Follow::default() }) })
 }
 
 trait WideZ {
@@ -1001,6 +1177,27 @@ pub(crate) fn present_start(frame: u64, presented: Option<&ID3D12Resource>) {
             if want == 0 {
                 SHOWN.store(1, Ordering::Relaxed);
             }
+        }
+    }
+    // The followed limit: Reflex counts the frames shown, the rendered ones and the made ones.
+    if limit_follows() && reflex_on() {
+        let generating = s.set.unwrap_or(0);
+        if generating == 0 {
+            s.follow = Follow::default();
+        } else if let Some(rendered_us) = s.follow.present(std::time::Instant::now()) {
+            let shown = generating + 1;
+            let reflex = sl::ReflexOptions {
+                mode: sl::ReflexMode::eLowLatency,
+                frameLimitUs: rendered_us / shown,
+                ..Default::default()
+            };
+            let r = fg.sl.reflex_set_options(&reflex);
+            tracing::info!(
+                result = %r,
+                rendered_fps = format_args!("{:.1}", 1_000_000.0 / f64::from(rendered_us)),
+                shown_fps = format_args!("{:.1}", 1_000_000.0 * f64::from(shown) / f64::from(rendered_us)),
+                "frame generation: the frame limit follows the rendered rate (LEONIDA_FG_LIMIT_FPS=auto)"
+            );
         }
     }
     // The picture without the interface: looked for in the draws from now on while frames are
