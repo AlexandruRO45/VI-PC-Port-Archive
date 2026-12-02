@@ -1636,20 +1636,6 @@
       "test_tier": 2,
       "testing_hint": "Verify that equal shader bytes across graphics, stream, and compute descriptions share one pool copy, that copies outlive their descriptions, and that compute build keys remain stable after the Vec change."
     },
-    "3507:716036beaf18cc42a9ac48431fe3d93620fbab10": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Stale positive entries: names deleted by another process stay in the set until the next relist, so load tries to open a missing file.",
-        "Names map grows with every folder seen and is never bounded or cleared.",
-        "Test writes to a shared temp dir and cleans up only on success; a failed assert leaves the directory behind."
-      ],
-      "test_tier": 3,
-      "testing_hint": "Under Wine, confirm a blob written by another process is loaded once the 10 s listing ages out, and that repeated misses do not re-list the folder. Run shader/PSO load and cache tests."
-    },
     "3511:ecac034d692345fdf7e13c24103f9cb1239a95ba": {
       "gpu_targets": [
         "nvidia",

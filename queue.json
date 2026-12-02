@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T20:36:07Z",
+  "generated_at": "2026-12-02T20:38:57Z",
   "counts": {
     "total_open_scanned": 894,
     "gate_passing_candidates": 483,
-    "needing_tests": 213,
+    "needing_tests": 214,
     "ready_to_merge": 3,
-    "llm_cached": 213,
+    "llm_cached": 212,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -3045,12 +3045,12 @@
     },
     {
       "number": 3702,
-      "title": "Hash dirty chunks from the bytes staged for upload",
+      "title": "D3D12.X: Hash dirty chunks from the bytes staged for upload",
       "url": "https://github.com/xcl-dev/xcl/pull/3702",
       "author": "bmjask",
       "base": "main",
       "head_sha": "2fe4985512ffea690ff9b7b657e4b7736a403cce",
-      "updated_at": "2026-12-02T20:10:08Z",
+      "updated_at": "2026-12-02T20:35:26Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -3078,12 +3078,12 @@
     },
     {
       "number": 3701,
-      "title": "Detile volume mips directly into pitched upload memory",
+      "title": "Textures: Detile volume mips directly into pitched upload memory",
       "url": "https://github.com/xcl-dev/xcl/pull/3701",
       "author": "bmjask",
       "base": "main",
       "head_sha": "a276a5617b7c102da616ff01dbbb03d6266a00b6",
-      "updated_at": "2026-12-02T20:10:08Z",
+      "updated_at": "2026-12-02T20:35:22Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -3408,6 +3408,41 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3650,
+      "title": "Recompiler: simplify direct DXIL binary16, D16, and buffer store lowering",
+      "url": "https://github.com/xcl-dev/xcl/pull/3650",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "4f39cd191811eace5ebd31f3adb8f613b7a9cd9d",
+      "updated_at": "2026-12-02T19:35:55Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 2,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Foniass",
+        "vasanex"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the new half-conversion, unsigned-conversion, and PKRTZ unit tests, then check formatted and partial-dword buffer stores at unaligned offsets and sizes 1 to 16 bytes, including dynamic-format stores, against the pre-",
+      "red_flags": [
+        "Diff is truncated mid-function in for_store_words, so the full store loop and its guard logic cannot be reviewed.",
+        "Commit 1 drops NaN and zero guards in cvt_u32 and f16_rtz while claiming unchanged semantics; the edge cases need explicit verification.",
+        "Depends on PR #2289, which is reported as conflicting on main; the size savings are unverified across the claimed 329 shaders."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3648,
       "title": "D3D12.X: drop replaced dispatch chain outside CHAINS mutex",
       "url": "https://github.com/xcl-dev/xcl/pull/3648",
@@ -3644,7 +3679,7 @@
       "author": "vasanex",
       "base": "main",
       "head_sha": "7dc44b4f5015a82559e0d571d2e790a5e2d8cc47",
-      "updated_at": "2026-12-02T20:20:48Z",
+      "updated_at": "2026-12-02T20:36:21Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -3976,6 +4011,41 @@
         "Diff is truncated, so window_stats.rs (the bulk of the change) could not be reviewed for correctness.",
         "sparse.rs upload path changes drain(..) to iter() with a later clear(); verify staged data is not reused or lost when submit_dirty_batch fai",
         "want_view now calls window_stats::given() on the out-of-view path; confirm it is fully gated so the off-by-default cost claim holds."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3626,
+      "title": "D3D12.X: sRGB textures with unordered access are typeless on the PC",
+      "url": "https://github.com/xcl-dev/xcl/pull/3626",
+      "author": "CharlyRien",
+      "base": "main",
+      "head_sha": "3e7685b7ad2055b7ab3394da1e270cd1a7d84bfd",
+      "updated_at": "2026-12-02T19:36:02Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci"
+      ],
+      "safe_checks": 2,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "AAsobu",
+        "fromthemoonx"
+      ],
+      "disagrees": false,
+      "testing_hint": "With XCL_SRGB_TYPELESS=1, check that sRGB UAV-written hair keeps its volume and that SRVs/RTVs still sample and render with sRGB conversion. Confirm BGRX sRGB textures lose the UAV flag as before, and that the unset defa",
+      "red_flags": [
+        "Diff is truncated mid-function (pc_uav_linear_format / device_format_supports_uav), so the full change cannot be reviewed.",
+        "The summary describes a live counter that keeps table locks off resource release and view creation, but no such code appears in the shown di",
+        "THIRD_PARTY.md says the mapping was 'code written independently', yet device_x.rs states it follows VIctory's resource.rs under GPL-3.0; the"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -4604,38 +4674,6 @@
       "red_flags": [
         "The hard-coded RTS0 blob word layout in three_views_and_three_constants() is not checked against the parser format; a misencoded blob could ",
         "The 5-value clip test covers compute only; there is no graphics counterpart for that case."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3507,
-      "title": "D3D12.X: under Wine the driver blob cache answers a missing name from a listing",
-      "url": "https://github.com/xcl-dev/xcl/pull/3507",
-      "author": "Royalflamejlh",
-      "base": "main",
-      "head_sha": "716036beaf18cc42a9ac48431fe3d93620fbab10",
-      "updated_at": "2026-12-02T14:12:34Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12",
-        "area:shaders"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Under Wine, confirm a blob written by another process is loaded once the 10 s listing ages out, and that repeated misses do not re-list the folder. Run shader/PSO load and cache tests.",
-      "red_flags": [
-        "Stale positive entries: names deleted by another process stay in the set until the next relist, so load tries to open a missing file.",
-        "Names map grows with every folder seen and is never bounded or cleared.",
-        "Test writes to a shared temp dir and cleans up only on success; a failed assert leaves the directory behind."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
