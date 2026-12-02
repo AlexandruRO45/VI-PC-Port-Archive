@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T04:51:38Z",
+  "generated_at": "2026-12-02T04:53:23Z",
   "counts": {
     "total_open_scanned": 967,
-    "gate_passing_candidates": 541,
-    "needing_tests": 200,
+    "gate_passing_candidates": 542,
+    "needing_tests": 201,
     "ready_to_merge": 63,
-    "llm_cached": 200,
-    "llm_calls_this_run": 0
+    "llm_cached": 201,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -217,7 +217,7 @@
       "author": "Royalflamejlh",
       "base": "main",
       "head_sha": "f404cfe99882db5365c5197d2f8200845297a10a",
-      "updated_at": "2026-12-02T04:50:22Z",
+      "updated_at": "2026-12-02T04:50:36Z",
       "goal": true,
       "gpu_targets": [
         "nvidia",
@@ -1248,7 +1248,7 @@
       "author": "Royalflamejlh",
       "base": "main",
       "head_sha": "f6a07c8729885abef3b3bfec4bcda36ec28d1223",
-      "updated_at": "2026-12-02T04:50:20Z",
+      "updated_at": "2026-12-02T04:50:34Z",
       "goal": false,
       "gpu_targets": [
         "nvidia"
@@ -3998,6 +3998,38 @@
         "Diff and description are truncated mid-sentence, so the GPU test body and remaining file changes can't be fully reviewed.",
         "Default-on change to compute LDS layout affects all LDS-using compute programs; out-of-bounds or clamp edge cases need coverage.",
         "Performance figures come from one GPU and one title over a limited window and are not independently verified."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3350,
+      "title": "Recompiler: two-pass mesh groups run in whole console waves",
+      "url": "https://github.com/xcl-dev/xcl/pull/3350",
+      "author": "KDenKC",
+      "base": "main",
+      "head_sha": "590f06dbf169e3fd43a4bb606d8a6417bdde7c3f",
+      "updated_at": "2026-12-02T04:50:23Z",
+      "goal": false,
+      "gpu_targets": [
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler",
+        "area:shaders",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify a wave64 mesh program declaring 32 threads with 64 vertices/primitives exports from lanes 32-63 and that GS_ALLOC_REQ is written once per group from wave 0. Check the HLSL and direct-DXIL paths match.",
+      "red_flags": [
+        "The diff is truncated inside gpu/recomp/emit.rs, so the HLSL whole-wave launch path cannot be reviewed.",
+        "Changes the mesh entry EXEC and group-index stride for all mesh programs, not only the widened case; needs runtime validation on existing me",
+        "Overlaps with #3327 on the HLSL mesh entry; the integration resolution is described but not shown in this diff."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
