@@ -1588,19 +1588,6 @@
       "test_tier": 3,
       "testing_hint": "Run the new gradient comparison tests on the GPU runner and confirm each draw selects the expected mip, including infinite and NaN gradient cases. Confirm draw_on_multi and the shared-queue path still pass."
     },
-    "3512:006d650e8742bfcf06e51dd82449262e3b0bca6b": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "The 'dwords written' field logs the full write length (bytes.len()/4), not the portion actually copied (write_end - at), so the message can ",
-        "The warning is unconditional with no env switch, so an overrunning title will always emit up to 8 warning lines per process."
-      ],
-      "test_tier": 2,
-      "testing_hint": "Trigger a root argument write that extends past its parameter's table and confirm one warning per distinct shape, capped at 8, with the expected offset and dword counts. Confirm the bytes written to the root arguments ar"
-    },
     "3517:0b4283d147b7bd5f93a9cc3d83433cdcdef9762f": {
       "gpu_targets": [
         "nvidia",

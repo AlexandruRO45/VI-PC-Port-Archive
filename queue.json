@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T09:57:14Z",
+  "generated_at": "2026-12-02T09:59:27Z",
   "counts": {
     "total_open_scanned": 970,
     "gate_passing_candidates": 536,
-    "needing_tests": 189,
-    "ready_to_merge": 73,
-    "llm_cached": 189,
+    "needing_tests": 188,
+    "ready_to_merge": 74,
+    "llm_cached": 188,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -1367,38 +1367,6 @@
         "Diff is truncated; the batched and single build hooks and the postbuild path are not fully reviewable",
         "Calls the builder's prebuild function via transmute of a module-resolved address per build; a wrong RVA would be undefined behavior",
         "Postbuild write sizes use the local struct sizes, not the builder's real output sizes, so the covered range may be too small"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3512,
-      "title": "D3D12.X: warn when a root argument write runs past its parameter",
-      "url": "https://github.com/xcl-dev/xcl/pull/3512",
-      "author": "Pipodi",
-      "base": "main",
-      "head_sha": "006d650e8742bfcf06e51dd82449262e3b0bca6b",
-      "updated_at": "2026-12-02T09:46:20Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "fromthemoonx"
-      ],
-      "disagrees": false,
-      "testing_hint": "Trigger a root argument write that extends past its parameter's table and confirm one warning per distinct shape, capped at 8, with the expected offset and dword counts. Confirm the bytes written to the root arguments ar",
-      "red_flags": [
-        "The 'dwords written' field logs the full write length (bytes.len()/4), not the portion actually copied (write_end - at), so the message can ",
-        "The warning is unconditional with no env switch, so an overrunning title will always emit up to 8 warning lines per process."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -6571,6 +6539,16 @@
       "title": "Tests: a root constants write past the last parameter keeps the part that fits",
       "url": "https://github.com/xcl-dev/xcl/pull/3511",
       "head_sha": "ecac034d692345fdf7e13c24103f9cb1239a95ba",
+      "checked_by": [
+        "Decodere",
+        "fromthemoonx"
+      ]
+    },
+    {
+      "number": 3512,
+      "title": "D3D12.X: warn when a root argument write runs past its parameter",
+      "url": "https://github.com/xcl-dev/xcl/pull/3512",
+      "head_sha": "006d650e8742bfcf06e51dd82449262e3b0bca6b",
       "checked_by": [
         "Decodere",
         "fromthemoonx"
