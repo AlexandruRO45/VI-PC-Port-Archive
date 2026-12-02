@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T20:06:05Z",
+  "generated_at": "2026-12-02T20:07:38Z",
   "counts": {
-    "total_open_scanned": 890,
-    "gate_passing_candidates": 479,
-    "needing_tests": 208,
+    "total_open_scanned": 893,
+    "gate_passing_candidates": 481,
+    "needing_tests": 209,
     "ready_to_merge": 3,
-    "llm_cached": 207,
-    "llm_calls_this_run": 0
+    "llm_cached": 209,
+    "llm_calls_this_run": 2
   },
   "items": [
     {
@@ -2979,6 +2979,71 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3702,
+      "title": "Hash dirty chunks from the bytes staged for upload",
+      "url": "https://github.com/xcl-dev/xcl/pull/3702",
+      "author": "bmjask",
+      "base": "main",
+      "head_sha": "2fe4985512ffea690ff9b7b657e4b7736a403cce",
+      "updated_at": "2026-12-02T20:06:17Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:memory",
+        "area:recompiler"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify that full dirty 64-byte chunks upload correctly and that their journal hashes match the uploaded bytes, with partial-chunk edges unchanged. Run a D3D12.X memory smoke test with repeated CPU writes to dirty regions",
+      "red_flags": [
+        "Hash now comes from words loaded for the copy, not a readback; confirm a concurrent CPU write cannot make the journal hash disagree with the",
+        "Adds an unrelated cfg(test) benchmark helper (with_upload_pair) using unwraps, raw pointers, and eprintln; not described in the summary.",
+        "Diff is truncated mid-function (stage_copies), so the unsafe pointer arithmetic and journal slice handling cannot be fully reviewed."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3701,
+      "title": "Detile volume mips directly into pitched upload memory",
+      "url": "https://github.com/xcl-dev/xcl/pull/3701",
+      "author": "bmjask",
+      "base": "main",
+      "head_sha": "a276a5617b7c102da616ff01dbbb03d6266a00b6",
+      "updated_at": "2026-12-02T20:06:18Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:recompiler"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run pitched_volume_matches_element_addresses_and_preserves_padding, then upload a volume texture with non-256-aligned rows and confirm the GPU result matches the previous linear path and row padding stays untouched.",
+      "red_flags": [
+        "Diff is truncated mid-test (bench_volume_detile_pitched_upload ends at 'le'), so that test may not compile",
+        "texture_upload.rs is listed as changed but no hunk for it appears in the diff",
+        "Windows-only mapped-heap test helper prints to stderr and depends on VirtualQuery; the bench tests are ignored by default"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3698,
       "title": "D3D12.X: GPU profilers time a split program's ExecuteIndirect chain",
       "url": "https://github.com/xcl-dev/xcl/pull/3698",
@@ -5404,36 +5469,6 @@
       "red_flags": [
         "The summary says the logger keeps trying to flush after failure, but the tests only assert one flush attempt and do not check later retries.",
         "Tests cover only the injected-writer helpers, not the global WRITE_FAILED path in write() or flush() or the real stderr output."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2623,
-      "title": "XGameRuntime: forward every IID of a forwarding class through its own clone (#2399)",
-      "url": "https://github.com/xcl-dev/xcl/pull/2623",
-      "author": "kotekompotek",
-      "base": "main",
-      "head_sha": "41e715e5d39fc51ecd0c2227efbf232b67686294",
-      "updated_at": "2026-12-02T19:38:26Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 2,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "coolpersonnn",
-        "saintwolf"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the xcl unit tests, including a_forwarding_class_answers_with_a_per_iid_clone. Confirm XGameUi queries return a per-IID clone, the shared Obj keeps pc empty, and repeat queries return the same clone.",
-      "red_flags": [
-        "Concurrent-query refcount race is claimed but not exercised; the new test checks only the single-threaded clone identity and empty shared pc",
-        "Known IIDs of forwarding classes now skip pc_object on the shared Obj; confirm forward_alias_obj builds pc for each clone and no other code "
       ],
       "triaged_by": "claude-haiku-5-5"
     },
