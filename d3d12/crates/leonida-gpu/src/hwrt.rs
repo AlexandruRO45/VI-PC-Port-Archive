@@ -3276,11 +3276,10 @@ impl HwRtManager {
         start_address: u64,
         stride: u64,
     ) -> Option<D3D12_RAYTRACING_GEOMETRY_DESC> {
-        if start_address == 0 || count == 0 || !aabb_stride_ok(stride) {
+        if start_address == 0 || !aabb_stride_ok(stride) {
             return None;
         }
-        // (stride 0: the boxes lie packed, 24 bytes each)
-        let bytes = count.saturating_mul(stride.max(24));
+        let bytes = aabb_span(count, stride)?;
         let sh = crate::shadow::find(start_address, bytes)?;
         sh.refresh(list, start_address, bytes);
         list.keep(&sh.buffer);
@@ -4216,6 +4215,16 @@ fn aabb_stride_ok(stride: u64) -> bool {
     stride == 0 || (stride >= 24 && stride.is_multiple_of(8))
 }
 
+/// The bytes `count` boxes of `stride` take in title memory: from the first
+/// box's start to the last one's end (a box is 24 bytes; stride 0: packed), so
+/// nothing past the last box is asked of the shadow. None for no boxes or a
+/// span that does not fit.
+fn aabb_span(count: u64, stride: u64) -> Option<u64> {
+    const BOX: u64 = 24;
+    let last = count.checked_sub(1)?;
+    last.checked_mul(if stride == 0 { BOX } else { stride })?.checked_add(BOX)
+}
+
 /// A `D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE` this path does: clone
 /// (0) and compact (1), both of which it does by sharing the source's
 /// structure. Visualization decode (2), serialize (3) and deserialize (4) are
@@ -4503,6 +4512,22 @@ pub(crate) fn title_memory_freed(at: usize, len: usize) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_aabb_range_ends_with_its_last_box() {
+        use super::aabb_span;
+        assert_eq!(aabb_span(0, 24), None, "no boxes");
+        assert_eq!(aabb_span(1, 64), Some(24), "one box, whatever the stride");
+        assert_eq!(aabb_span(2, 64), Some(88), "boxes at 0 and 64: bytes 0..88");
+        assert_eq!(aabb_span(3, 0), Some(72), "packed");
+        assert_eq!(aabb_span(3, 24), Some(72));
+        // The last box ends exactly at the end of a 4096-byte buffer.
+        assert_eq!(aabb_span(64, 64), Some(63 * 64 + 24));
+        assert_eq!(aabb_span(171, 24), Some(4104));
+        assert_eq!(aabb_span(170, 24), Some(4080));
+        assert_eq!(aabb_span(u64::MAX, 32), None, "overflow");
+        assert_eq!(aabb_span(2, u64::MAX - 8), None, "overflow on the end");
+    }
+
     #[test]
     fn aabb_strides_and_copy_modes_are_dxrs() {
         use super::{aabb_stride_ok, copy_mode_done};
