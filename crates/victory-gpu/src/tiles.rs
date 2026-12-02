@@ -741,7 +741,7 @@ mod tests {
     use windows::core::{Interface, s};
 
     use super::*;
-    use crate::host::{compile, transition, warp_adapter};
+    use crate::host::{buffer_barrier, compile, transition, warp_adapter};
 
     const SIDE: u32 = 1024;
     const LEVELS: u16 = 11;
@@ -1347,7 +1347,7 @@ void look() {
                 list.SetComputeRootDescriptorTable(0, views.GetGPUDescriptorHandleForHeapStart());
                 list.SetComputeRootUnorderedAccessView(1, words.GetGPUVirtualAddress());
                 list.Dispatch(1, 1, 1);
-                list.ResourceBarrier(&[transition(&words, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE)]);
+                buffer_barrier(list, &words, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
                 list.CopyBufferRegion(&back, 0, &words, 0, 16);
             }
         });

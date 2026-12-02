@@ -829,8 +829,7 @@ mod tests {
         unsafe {
             std::ptr::copy_nonoverlapping(bytes.as_ptr(), data, bytes.len());
             list.list.CopyBufferRegion(&shadow.buffer, at as u64, &upload, 0, bytes.len() as u64);
-            list.list
-                .ResourceBarrier(&[transition(&shadow.buffer, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON)]);
+            buffer_barrier(&list.list, &shadow.buffer, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON);
         }
         list.keep(&upload);
     }
@@ -1059,8 +1058,7 @@ mod tests {
         // SAFETY: an open list; live buffers.
         unsafe {
             list.list.CopyBufferRegion(out.0, out.1, &shadow.buffer, at as u64, n as u64);
-            list.list
-                .ResourceBarrier(&[transition(&shadow.buffer, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON)]);
+            buffer_barrier(&list.list, &shadow.buffer, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON);
         }
     }
 

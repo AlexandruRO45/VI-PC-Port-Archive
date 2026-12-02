@@ -414,17 +414,13 @@ fn bench_indirect_draw_barriers() {
                 for k in 0..records {
                     list.ExecuteIndirect(&signature, 1, &scratch, u64::from(k * STEP), None, 0);
                     if barriers == Barriers::Old {
-                        list.ResourceBarrier(&[transition(
-                            &scratch,
-                            D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT,
-                            D3D12_RESOURCE_STATE_COMMON,
-                        )]);
+                        buffer_barrier(&list, &scratch, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT, D3D12_RESOURCE_STATE_COMMON);
                         state = D3D12_RESOURCE_STATE_COMMON;
                     }
                 }
             }
             if state != D3D12_RESOURCE_STATE_COMMON {
-                list.ResourceBarrier(&[transition(&scratch, state, D3D12_RESOURCE_STATE_COMMON)]);
+                buffer_barrier(&list, &scratch, state, D3D12_RESOURCE_STATE_COMMON);
             }
             list.EndQuery(&stamps, D3D12_QUERY_TYPE_TIMESTAMP, 1);
             list.ResolveQueryData(&stamps, D3D12_QUERY_TYPE_TIMESTAMP, 0, 2, &back, 0);

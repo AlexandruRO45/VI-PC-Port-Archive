@@ -2174,8 +2174,7 @@ mod tests {
                     a.list.CopyBufferRegion(&slow_to, 0, &slow_from, 0, 64 << 20);
                 }
                 a.list.CopyBufferRegion(&first.buffer, 4500, &upload, 0, 300);
-                a.list
-                    .ResourceBarrier(&[transition(&first.buffer, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON)]);
+                buffer_barrier(&a.list, &first.buffer, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON);
             }
             a.close();
             host.execute_own(&a);
