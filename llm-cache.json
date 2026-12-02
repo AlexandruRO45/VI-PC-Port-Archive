@@ -2007,6 +2007,20 @@
       "test_tier": 1,
       "testing_hint": "Confirm the default (unset) still uses arrival counters for one-wave compute and mesh groups. With XCL_WAVE64_SPIN=0, check that exchanges are correct and that concurrent one-wave programs do not hang."
     },
+    "3633:05c33e918be5a8caeb857f135de449e01f67b483": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated mid-expression in compute_container, so the one_build guard's lifetime and the load path cannot be fully checked.",
+        "Libraries are no longer invalidated by content changes, so stale entries accumulate; growth is capped only by XCL_RUNTIME_LIBRARY_MB (4096),",
+        "Removing the legacy translator and layout IDs drops backward compatibility; a 60 s one-build wait may stall or time out if the building thre"
+      ],
+      "test_tier": 3,
+      "testing_hint": "Change a translator source, setting, or staged corpus, then relaunch: only missing pipeline names should build, and the Pipelines log line should show prepared-library hits. Confirm runtime.plib is written on window clos"
+    },
     "431:940f7cb7341c80a4bf493163962d1c0c2a0ee506": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",

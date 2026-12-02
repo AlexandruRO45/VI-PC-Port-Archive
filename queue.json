@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T02:41:53Z",
+  "generated_at": "2026-12-02T02:43:55Z",
   "counts": {
     "total_open_scanned": 941,
-    "gate_passing_candidates": 514,
-    "needing_tests": 172,
+    "gate_passing_candidates": 515,
+    "needing_tests": 173,
     "ready_to_merge": 63,
-    "llm_cached": 172,
+    "llm_cached": 173,
     "llm_calls_this_run": 1
   },
   "items": [
@@ -2568,6 +2568,41 @@
       "red_flags": [
         "Per-component to_lowercase uses full Unicode lowercasing (e.g. \u0130 expands to two code points), which may not match NTFS simple case-folding; ",
         "Case-insensitive matching splits root_lc on '\\' without handling empty components, so roots with repeated separators may behave unexpectedly"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3633,
+      "title": "Shaders: keep pipeline libraries across changes and every runtime build",
+      "url": "https://github.com/xcl-dev/xcl/pull/3633",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "05c33e918be5a8caeb857f135de449e01f67b483",
+      "updated_at": "2026-12-02T02:31:04Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci",
+        "area:hle",
+        "area:recompiler",
+        "area:shaders"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Change a translator source, setting, or staged corpus, then relaunch: only missing pipeline names should build, and the Pipelines log line should show prepared-library hits. Confirm runtime.plib is written on window clos",
+      "red_flags": [
+        "Diff is truncated mid-expression in compute_container, so the one_build guard's lifetime and the load path cannot be fully checked.",
+        "Libraries are no longer invalidated by content changes, so stale entries accumulate; growth is capped only by XCL_RUNTIME_LIBRARY_MB (4096),",
+        "Removing the legacy translator and layout IDs drops backward compatibility; a 60 s one-build wait may stall or time out if the building thre"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
