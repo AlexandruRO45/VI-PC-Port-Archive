@@ -21,6 +21,12 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
+      # The launcher is the first program a user runs, and nothing else here compiles it: a C# error would
+      # ship in the release zip and only show when it is started. It is built by the same script the release
+      # uses (the C# compiler of the .NET Framework that Windows has; no Rust build, about a second).
+      - name: Launcher
+        shell: powershell
+        run: ./scripts/build-launcher.ps1
       # The version and components pinned in rust-toolchain.toml.
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
