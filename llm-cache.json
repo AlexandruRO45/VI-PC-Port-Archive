@@ -1457,20 +1457,6 @@
       "test_tier": 2,
       "testing_hint": "Verify CreateDescriptorHeap succeeds for CBV_SRV_UAV, sampler, RTV and DSV descs with console-only flag bits or NodeMask > 1, that GetDesc still returns the title's desc for CBV/SRV/UAV and sampler heaps, and that unknow"
     },
-    "3437:f4f2bff7e828e486f45ec2eb4823a342d3b2ac08": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Test silently returns early when XCL_WATCH_HOT=0, so it can pass without exercising the change",
-        "Test and mark_hot share global HOT state, so parallel tests may interfere with the hot_block assertions",
-        "mark_hot now takes a lock and does a map insert on every CopyIntoSubresource block, adding cost on the CPU write path"
-      ],
-      "test_tier": 2,
-      "testing_hint": "Run `a_subresource_copy_makes_its_blocks_hot` with the env var unset, then repeat the XG-layout title check (CopyIntoSubresource followed by an immediate submit) in whole-suite runs to confirm it passes reliably."
-    },
     "3438:c55e582919bfeda195dcf3137771da39b01c9051": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
@@ -1524,33 +1510,6 @@
       ],
       "test_tier": 1,
       "testing_hint": "Run the compact-form literal test at 200 and 300 copies on both AMD and NVIDIA, and confirm compact and plain results match. Also confirm the one-word read test passes and fails without the fix."
-    },
-    "3476:b47d0eb8178579d635d54187438ce853d79b7f1a": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Lock-free answer skips forget_released, so buffers awaiting release may be handled differently; the review text is cut off before this is re",
-        "Unit test relies on timing (50ms and 500ms receive timeouts, retry loop) and may flake under load.",
-        "Generation bumps are spread across many STATE mutation sites; any missed bump would return stale ranges with no lock."
-      ],
-      "test_tier": 2,
-      "testing_hint": "Verify mapped_ranges returns correct ranges after tile map, unmap, and writable changes, and that the lock-free path is taken only while MAPPED_GEN is unchanged. Run the new unit test and check the XCL_LOOK_STATS=2 count"
-    },
-    "3477:d8c75c5c135a368f4ea46efe026dad572d3abe74": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "`new_blocks` assumes sorted, non-overlapping ranges, but no debug assertion enforces this; it relies on `watch_ranges` upstream.",
-        "Comment figures (~1,800 blocks, 3.5 GB) and the test's timing printout have no assertion or verified source in the diff."
-      ],
-      "test_tier": 2,
-      "testing_hint": "Run the new `new_blocks_are_those_no_old_range_meets` test and confirm `hot_runs` still marks only newly added blocks hot when watched ranges change. Then run the 60s D3D12.X smoke test."
     },
     "3478:39f4df5416a4bb108ac1fb1fe708b292f590ac4d": {
       "gpu_targets": [

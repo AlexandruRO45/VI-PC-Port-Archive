@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T01:19:16Z",
+  "generated_at": "2026-12-02T01:24:18Z",
   "counts": {
     "total_open_scanned": 936,
     "gate_passing_candidates": 503,
-    "needing_tests": 167,
-    "ready_to_merge": 58,
-    "llm_cached": 167,
+    "needing_tests": 165,
+    "ready_to_merge": 60,
+    "llm_cached": 164,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -753,6 +753,41 @@
         "Only real.rs changes, but the returned window index now covers multiple windows; confirm sparse::place_buffer and its callers map tiles acro",
         "bytes - 1 in the new branch underflows if bytes is 0; the earlier size check likely prevents this, but it is not guarded explicitly.",
         "The PR description is truncated mid-sentence, so the rationale for changing the existing assertion from None to Some is incomplete."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2987,
+      "title": "D3D12.X: sparse tiles outside the GPU heaps can live in system memory",
+      "url": "https://github.com/xcl-dev/xcl/pull/2987",
+      "author": "treybertram06",
+      "base": "main",
+      "head_sha": "15b74314fd7545504f2cf22ea057ff29f4f804cc",
+      "updated_at": "2026-12-01T19:53:05Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:hle",
+        "area:memory"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 1,
+      "checked_by": [
+        "throny"
+      ],
+      "disagrees": true,
+      "testing_hint": "With XCL_SPARSE_SYSMEM unset, confirm sparse behavior is unchanged. With it set to 1, run a 60s smoke test and check that GPU-heap tiles stay in video memory while other sparse tiles use system-memory pools.",
+      "red_flags": [
+        "Diff is truncated; the swap path that replaces parked system-memory tiles at hot addresses is not fully visible for review",
+        "New unsafe code: raw pool indices tagged with a SYS bit, unsafe impl Send for SysPools, and global Mutex state",
+        "Lock ordering across SYS_POOLS, HOT, and State fields (pool_heap, cool, take_sys_tile) is not evident and needs checking for deadlock"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -1606,72 +1641,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 3477,
-      "title": "D3D12.X: a look finds the blocks new to the watched ranges by their change",
-      "url": "https://github.com/xcl-dev/xcl/pull/3477",
-      "author": "Foniass",
-      "base": "main",
-      "head_sha": "d8c75c5c135a368f4ea46efe026dad572d3abe74",
-      "updated_at": "2026-12-01T17:42:38Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "fromthemoonx"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the new `new_blocks_are_those_no_old_range_meets` test and confirm `hot_runs` still marks only newly added blocks hot when watched ranges change. Then run the 60s D3D12.X smoke test.",
-      "red_flags": [
-        "`new_blocks` assumes sorted, non-overlapping ranges, but no debug assertion enforces this; it relies on `watch_ranges` upstream.",
-        "Comment figures (~1,800 blocks, 3.5 GB) and the test's timing printout have no assertion or verified source in the diff."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3476,
-      "title": "D3D12.X: mapped ranges asked again at the same generation need no lock",
-      "url": "https://github.com/xcl-dev/xcl/pull/3476",
-      "author": "Foniass",
-      "base": "main",
-      "head_sha": "b47d0eb8178579d635d54187438ce853d79b7f1a",
-      "updated_at": "2026-12-02T01:09:25Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:memory"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "fromthemoonx"
-      ],
-      "disagrees": false,
-      "testing_hint": "Verify mapped_ranges returns correct ranges after tile map, unmap, and writable changes, and that the lock-free path is taken only while MAPPED_GEN is unchanged. Run the new unit test and check the XCL_LOOK_STATS=2 count",
-      "red_flags": [
-        "Lock-free answer skips forget_released, so buffers awaiting release may be handled differently; the review text is cut off before this is re",
-        "Unit test relies on timing (50ms and 500ms receive timeouts, retry loop) and may flake under load.",
-        "Generation bumps are spread across many STATE mutation sites; any missed bump would return stale ranges with no lock."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 3473,
       "title": "Recompiler: compact literal indices are read from one table word on AMD",
       "url": "https://github.com/xcl-dev/xcl/pull/3473",
@@ -1760,40 +1729,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 3437,
-      "title": "D3D12.X: CopyIntoSubresource makes the blocks it wrote hot at once",
-      "url": "https://github.com/xcl-dev/xcl/pull/3437",
-      "author": "tiagonleal",
-      "base": "main",
-      "head_sha": "f4f2bff7e828e486f45ec2eb4823a342d3b2ac08",
-      "updated_at": "2026-12-02T01:09:22Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:hle"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "Foniass"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run `a_subresource_copy_makes_its_blocks_hot` with the env var unset, then repeat the XG-layout title check (CopyIntoSubresource followed by an immediate submit) in whole-suite runs to confirm it passes reliably.",
-      "red_flags": [
-        "Test silently returns early when XCL_WATCH_HOT=0, so it can pass without exercising the change",
-        "Test and mark_hot share global HOT state, so parallel tests may interfere with the hot_block assertions",
-        "mark_hot now takes a lock and does a map insert on every CopyIntoSubresource block, adding cost on the CPU write path"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 3385,
       "title": "D3D12.X: sanitize descriptor heap flags and NodeMask on CreateDescriptorHeap",
       "url": "https://github.com/xcl-dev/xcl/pull/3385",
@@ -1865,7 +1800,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "5dc64ea70b240d48ee0da31b1deff64ae1260710",
-      "updated_at": "2026-12-01T05:31:15Z",
+      "updated_at": "2026-12-02T01:22:18Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -5674,6 +5609,16 @@
       ]
     },
     {
+      "number": 3437,
+      "title": "D3D12.X: CopyIntoSubresource makes the blocks it wrote hot at once",
+      "url": "https://github.com/xcl-dev/xcl/pull/3437",
+      "head_sha": "f4f2bff7e828e486f45ec2eb4823a342d3b2ac08",
+      "checked_by": [
+        "Foniass",
+        "vasanex"
+      ]
+    },
+    {
       "number": 3472,
       "title": "Tests: recording-memory tests leave no fake allocator backing behind",
       "url": "https://github.com/xcl-dev/xcl/pull/3472",
@@ -5681,6 +5626,16 @@
       "checked_by": [
         "AAsobu",
         "Foniass"
+      ]
+    },
+    {
+      "number": 3476,
+      "title": "D3D12.X: mapped ranges asked again at the same generation need no lock",
+      "url": "https://github.com/xcl-dev/xcl/pull/3476",
+      "head_sha": "b47d0eb8178579d635d54187438ce853d79b7f1a",
+      "checked_by": [
+        "fromthemoonx",
+        "vasanex"
       ]
     },
     {
