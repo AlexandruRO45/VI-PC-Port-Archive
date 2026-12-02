@@ -147,6 +147,16 @@
       "test_tier": 1,
       "testing_hint": "Run the loader unit tests and confirm a DLL with a malformed delay-import table fails to load with a 'delay-import table' error and is not left in the module registry on repeated attempts."
     },
+    "1212:54ae876d011117193aaf4046a50315439df78ea5": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "The 256-entry cap branch ('not terminated within MAX') has no test coverage.",
+        "The test hardcodes header offsets (0x58, 0x70, 0x200) and a tiny_dll layout, so it is brittle to layout changes."
+      ],
+      "test_tier": 1,
+      "testing_hint": "Confirm the new unit test rejects a TLS AddressOfCallbacks at SizeOfImage-4 without leaving the module registered. Also confirm a normal DLL with a zero-terminated callback list still loads with its callbacks intact."
+    },
     "1216:b0a128c7503de9c7f2283e6e315a9ead9045f7a1": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
@@ -2138,20 +2148,6 @@
       ],
       "test_tier": 3,
       "testing_hint": "With XCL_SHADER_MEM_STATS=1, XCL_HEAP_WINDOWS=1 and XCL_WINDOW_STATS set, confirm programs still compile and run, the per-line writer lists appear, and output matches a run without the switch."
-    },
-    "3633:69c106e0cc4540890bfe47a5d3da1659a49c0265": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Diff is truncated mid-hunk (end of real.rs hunk ends at an unfinished comment), so warm_library, state, and pso_corpus changes cannot be ful",
-        "end_title indexes flush_tids[0] and [1] from a 5 s flush and suspends threads with a 15 s watchdog budget; the timing and thread-keep logic ",
-        "runtime.plib write atomicity, corruption recovery after a crash, and the size-cap reset behavior are described in README but not shown in th"
-      ],
-      "test_tier": 3,
-      "testing_hint": "Change a translator source, setting, or corpus and confirm the Pipelines log shows reused library entries with no new driver builds. Also verify window close and end_title flush runtime.plib cleanly."
     },
     "3635:6c6c73b0d847c91dfb66fbf3a23c902012a86931": {
       "gpu_targets": [

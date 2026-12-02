@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T19:09:35Z",
+  "generated_at": "2026-12-02T19:11:50Z",
   "counts": {
     "total_open_scanned": 928,
-    "gate_passing_candidates": 491,
+    "gate_passing_candidates": 490,
     "needing_tests": 205,
     "ready_to_merge": 3,
     "llm_cached": 205,
-    "llm_calls_this_run": 0
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -1346,6 +1346,35 @@
       "testing_hint": "Run the xcl pe unit tests, confirming the new high-section import test passes and existing import parsing tests are unchanged. Check that a hint/name RVA of 0xFFFFFFFE is rejected rather than read from the DOS header.",
       "red_flags": [
         "Both checked_add failure and cstr_at failure map to BadRva(hn), which hides the specific cause in error reporting"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1212,
+      "title": "PE loader: bound the TLS callback array walk to the image",
+      "url": "https://github.com/xcl-dev/xcl/pull/1212",
+      "author": "Longno242",
+      "base": "main",
+      "head_sha": "54ae876d011117193aaf4046a50315439df78ea5",
+      "updated_at": "2026-12-02T19:09:36Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 2,
+      "checked_by": [
+        "saintwolf"
+      ],
+      "disagrees": true,
+      "testing_hint": "Confirm the new unit test rejects a TLS AddressOfCallbacks at SizeOfImage-4 without leaving the module registered. Also confirm a normal DLL with a zero-terminated callback list still loads with its callbacks intact.",
+      "red_flags": [
+        "The 256-entry cap branch ('not terminated within MAX') has no test coverage.",
+        "The test hardcodes header offsets (0x58, 0x70, 0x200) and a tiny_dll layout, so it is brittle to layout changes."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -3419,40 +3448,6 @@
         "README says sparse lists/queues and every DRED-marked title list have names, but no sparse or title-list naming appears in the changed files",
         "SetName result on the texture upload queue is discarded with `let _ =`, so a failure to name it is silent.",
         "The new DRED name line depends on a device-removal path that is hard to reproduce, so the output change is only lightly covered by tests."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3633,
-      "title": "Shaders: keep pipeline libraries across changes and every runtime build",
-      "url": "https://github.com/xcl-dev/xcl/pull/3633",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "69c106e0cc4540890bfe47a5d3da1659a49c0265",
-      "updated_at": "2026-12-02T18:49:28Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": false,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12",
-        "area:docs-ci",
-        "area:recompiler",
-        "area:shaders"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Change a translator source, setting, or corpus and confirm the Pipelines log shows reused library entries with no new driver builds. Also verify window close and end_title flush runtime.plib cleanly.",
-      "red_flags": [
-        "Diff is truncated mid-hunk (end of real.rs hunk ends at an unfinished comment), so warm_library, state, and pso_corpus changes cannot be ful",
-        "end_title indexes flush_tids[0] and [1] from a 5 s flush and suspends threads with a 15 s watchdog budget; the timing and thread-keep logic ",
-        "runtime.plib write atomicity, corruption recovery after a crash, and the size-cap reset behavior are described in README but not shown in th"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
