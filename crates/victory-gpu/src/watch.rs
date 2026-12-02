@@ -499,7 +499,7 @@ fn kernel_written(first: usize, last: usize) -> Option<Vec<(usize, u16)>> {
             tally(0, 1);
             tally(1, ((last - first) * (PAGE >> 10)) as u64);
         }
-        let mut pages: Vec<(usize, u16)> = Vec::new();
+        let mut pages: Vec<(usize, u16)> = Vec::with_capacity(count);
         for &at in &found[..count] {
             let (page, part) = (at / PAGE, 1u16 << (at % PAGE / KERNEL_PAGE));
             match pages.last_mut() {
@@ -569,7 +569,7 @@ pub(crate) fn ask_ahead(ranges: &[(usize, usize)]) {
     }
     // The runs asked about: pieces close together, with the pages between
     // them, which the kernel's asking walks and resets too.
-    let mut runs = Vec::new();
+    let mut runs = Vec::with_capacity(pieces.len());
     let gap = ahead_gap();
     let mut i = 0;
     while i < pieces.len() {
@@ -1059,8 +1059,8 @@ fn ask_rest(ranges: &[(usize, usize)]) {
     // here, once; what is not write-watched stays with `writes`.
     // (Those held, and no others: a range's bits found since are no reason
     // to ask about a range not held.)
-    let mut written = Vec::new();
-    let mut extra: Vec<(usize, usize)> = Vec::new();
+    let mut written = Vec::with_capacity(alone.len());
+    let mut extra: Vec<(usize, usize)> = Vec::with_capacity(alone.len());
     for (first, last) in alone {
         let pos = ahead.partition_point(|&(a, _)| a <= first);
         let covered = (pos > 0 && ahead[pos - 1].1 >= last)
@@ -1181,7 +1181,7 @@ pub(crate) fn asked(start: usize, end: usize) -> Option<(u64, Vec<(usize, u64)>)
 /// kernel just reported. `None` if the memory is not write-watched (nor,
 /// with `guarded`, view memory, which is then guarded).
 pub(crate) fn writes(start: usize, end: usize, guarded: bool) -> Option<(u64, Vec<(usize, u64)>)> {
-    let mut written = Vec::new();
+    let mut written = Vec::with_capacity(end.div_ceil(PAGE) - start / PAGE);
     let now = writes_into(start, end, guarded, &mut written)?;
     Some((now, written))
 }
@@ -1296,7 +1296,7 @@ pub(crate) fn writes_into(start: usize, end: usize, guarded: bool, out: &mut Vec
 pub(crate) fn written_ranges_after(start: usize, end: usize, since: u64) -> Vec<(u64, u64)> {
     let (first, last) = (start / PAGE, end.div_ceil(PAGE));
     let j = journal();
-    let mut out: Vec<(u64, u64)> = Vec::new();
+    let mut out: Vec<(u64, u64)> = Vec::with_capacity(last - first);
     let mut add = |page: usize| {
         let (a, b) = ((page * PAGE).max(start) - start, ((page + 1) * PAGE).min(end) - start);
         match out.last_mut() {
@@ -3125,7 +3125,8 @@ fn guard_locked(
     // The range's blocks that are neither clean nor known to be holes. A
     // frame asks about some 10 GB of view memory, 150,000 blocks, nearly all
     // clean.
-    let mut written = Vec::new();
+    let words = last.div_ceil(64) - first / 64;
+    let mut written = Vec::with_capacity(words);
     for word in first / 64..last.div_ceil(64) {
         let known = (g.clean.word(word) & !BESIDE.word(word) & !PARTLY.word(word) | g.absent.word(word))
             & !OPENING.word(word)

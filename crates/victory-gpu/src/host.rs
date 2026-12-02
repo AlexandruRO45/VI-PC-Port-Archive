@@ -11150,13 +11150,33 @@ impl Batch {
         }
         let started = std::time::Instant::now();
         if self.fills.len() < FEW {
-            for (dst, src, len) in self.fills.drain(..) {
+            for i in 0..self.fills.len() {
+                if i + 1 < self.fills.len() {
+                    let (nd, ns, _) = self.fills[i + 1];
+                    // SAFETY: prefetch is a hint; an unmapped address is a no-op.
+                    unsafe {
+                        std::arch::x86_64::_mm_prefetch(ns as *const i8, std::arch::x86_64::_MM_HINT_T0);
+                        std::arch::x86_64::_mm_prefetch(nd as *const i8, std::arch::x86_64::_MM_HINT_T0);
+                    }
+                }
+                let (dst, src, len) = self.fills[i];
                 copy_mapped(dst as *mut u8, src as *const u8, len, false);
             }
+            self.fills.clear();
         } else {
             let fills = std::mem::take(&mut self.fills);
             crate::shadow::wide_each(fills.len().div_ceil(PART), move |i| {
-                for &(dst, src, len) in fills.iter().skip(i * PART).take(PART) {
+                let end = (i * PART + PART).min(fills.len());
+                let chunk = &fills[i * PART..end];
+                for j in 0..chunk.len() {
+                    if j + 1 < chunk.len() {
+                        let (nd, ns, _) = chunk[j + 1];
+                        unsafe {
+                            std::arch::x86_64::_mm_prefetch(ns as *const i8, std::arch::x86_64::_MM_HINT_T0);
+                            std::arch::x86_64::_mm_prefetch(nd as *const i8, std::arch::x86_64::_MM_HINT_T0);
+                        }
+                    }
+                    let (dst, src, len) = chunk[j];
                     copy_mapped(dst as *mut u8, src as *const u8, len, false);
                 }
             });
