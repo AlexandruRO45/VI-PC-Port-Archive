@@ -613,58 +613,6 @@ def info_text(settings: dict, version: str, cards: list[tuple[str, str]], python
     return "\n".join(lines) + "\n"
 
 
-DISPLAY_CLASS = r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}"
-# Under this much video memory, frame generation is left off with ray tracing on the Series X profile (the scripts'
-# rule): on an 8 GB RTX 4070 Laptop that start ran out of video memory, 5 fps and no generated frame (2026-12-02).
-FG_RT_SERIES_X_MIN_MB = 12 * 1024
-
-
-def _registry_memory_sizes():
-    """Each display adapter's HardwareInformation.qwMemorySize from the registry (Windows only), as raw values."""
-    import winreg
-    values = []
-    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, DISPLAY_CLASS) as root:
-        index = 0
-        while True:
-            try:
-                name = winreg.EnumKey(root, index)
-            except OSError:
-                break
-            index += 1
-            try:
-                with winreg.OpenKey(root, name) as key:
-                    values.append(winreg.QueryValueEx(key, "HardwareInformation.qwMemorySize")[0])
-            except OSError:
-                continue
-    return values
-
-
-def video_memory_mb(reader=None, windows: bool = WINDOWS) -> int:
-    """The card's own memory in MiB: the largest adapter's HardwareInformation.qwMemorySize (64-bit, as
-    play-nvidia.ps1 reads it; Win32_VideoController's AdapterRAM stops at 4 GB). 0 when unknown or not on Windows.
-    `reader` returns the raw values (an int, or 8 little-endian bytes); the tests replace it."""
-    if reader is None:
-        if not windows:
-            return 0
-        reader = _registry_memory_sizes
-    try:
-        values = reader()
-    except Exception:
-        return 0
-    best = 0
-    for value in values or []:
-        try:
-            if isinstance(value, (bytes, bytearray)):
-                if len(value) < 8:
-                    continue
-                value = int.from_bytes(bytes(value[:8]), "little")
-            value = int(value)
-        except (TypeError, ValueError):
-            continue
-        best = max(best, value)
-    return best // (1024 * 1024)
-
-
 def enable_dpi_awareness(windows: bool = WINDOWS) -> None:
     """Tells Windows the window draws at the screen's own scale, so its text is not a blurred, stretched bitmap.
     System-wide awareness: Tk does not follow a window moved to a monitor of another scale."""
@@ -1002,8 +950,6 @@ def run_gui() -> int:
             self.checking = False            # an update check is running
             self.last_check: float | None = None
             self.rail_seen = ""
-            # The card's memory, once (a fast registry read): frame generation with ray tracing on Series X needs 12 GB.
-            self.vram_mb = video_memory_mb()
             # Tk sizes fonts in points, which follow the screen's scale; sizes in pixels go through px().
             self.k = max(1.0, root.winfo_fpixels("1i") / 96.0)
             root.title("Mandy Launcher")
@@ -1834,7 +1780,7 @@ def run_gui() -> int:
                         t("NVIDIA's driver doubles the frames shown (RTX 40 and 50). A trial."))
             # Shown with hardware ray tracing: the scripts leave frame generation off with it (LEONIDA_FG_WITH_RT=1 in
             # the advanced options starts it anyway).
-            self.fg_note = tk.Label(frames, text=t("Off with ray tracing on Series X under 12 GB of video memory."), bg=PANEL, fg=WARN, anchor="w",
+            self.fg_note = tk.Label(frames, text=t("Off with ray tracing for now."), bg=PANEL, fg=WARN, anchor="w",
                                     justify="left", font=("Segoe UI", 8))
             self.fg_note.grid(row=frames.next_row, column=0, columnspan=2, sticky="w", padx=px(16))
             frames.next_row += 1
@@ -1874,7 +1820,7 @@ def run_gui() -> int:
             self.vars["precompile_all"].trace_add("write", precompile_all_changed)
             self.vars["precompile"].trace_add(
                 "write", lambda *_: self.vars["precompile"].get() or self.vars["precompile_all"].set(False))
-            for key in ("rt", "profile", "dlss", "dlss_mode", "fg_mode", "precompile_all", "precompile"):
+            for key in ("rt", "dlss", "dlss_mode", "fg_mode", "precompile_all", "precompile"):
                 self.vars[key].trace_add("write", lambda *_: self.apply_rules())
 
             diag = self.card(inner, 3, 0, t("General, diagnostics & advanced"), "\u2301",
@@ -1959,16 +1905,14 @@ def run_gui() -> int:
         def apply_rules(self):
             """Greys what the other choices make pointless, from the controls' values: only the controls change, never
             a value, so turning the other choice back brings the earlier one back.
-            - hardware ray tracing on the Series X profile with a card of under 12 GB: frame generation's mode and
-              limit (the scripts leave it off there: it ran out of video memory); unknown memory greys nothing;
+            - hardware ray tracing: frame generation's mode and limit (the scripts leave it off with ray tracing);
             - DLSS off: the DLSS mode; DLSS with a mode: the resolution (switch_args leaves it out);
             - frame generation off: its limit;
             - every pipeline precompiled: shader preparation stays on (it needs it)."""
             v = self.vars
             if "rt" not in v or "precompile_all" not in v:
                 return
-            hw = (v["rt"].get() == "hw" and "profile" in v and v["profile"].get() == "x"
-                  and 0 < getattr(self, "vram_mb", 0) < FG_RT_SERIES_X_MIN_MB)
+            hw = v["rt"].get() == "hw"
             fg_off = v["fg_mode"].get() == "off"
             dlss_on = bool(v["dlss"].get())
             mode = self.choices.get("dlss_mode", {}).get(v["dlss_mode"].get(), "")

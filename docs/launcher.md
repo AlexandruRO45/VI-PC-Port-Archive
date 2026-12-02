@@ -76,10 +76,8 @@ needs its line in every file, which `tests/test_leonida_launcher.py` checks (sam
 
   `-Capture` is in the diagnostics card.
   A control another choice makes pointless is greyed (its value is kept, and comes back when that choice is undone):
-  frame generation's mode and limit with hardware ray tracing on the Series X profile with a card of under 12 GB of
-  video memory (the scripts leave frame generation off there: on an 8 GB card it ran out of video memory; the card's
-  memory is read from the registry as `play-nvidia.ps1` does, and when it is unknown nothing is greyed; a note says
-  so), the DLSS mode with DLSS off, the resolution with a DLSS mode, the frame limit with frame generation off,
+  frame generation's mode and limit with hardware ray tracing (the scripts leave frame generation off with it; a note
+  says so), the DLSS mode with DLSS off, the resolution with a DLSS mode, the frame limit with frame generation off,
   and shader preparation, kept on, while every pipeline is precompiled.
   On Linux only the game folder and Series X are used.
 - **Run in diagnostic mode** (Play, Settings and Tools): PLAY with `-Log` and `LEONIDA_D3D12_DRED=1`; when the game
