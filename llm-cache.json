@@ -2407,20 +2407,6 @@
       "test_tier": 2,
       "testing_hint": "Verify that ordinary draw and dispatch bind constants reach the command-list arena byte-identical to the previous to_le_bytes path, and that the new abi_io_bytes unit test and the pipeline-resolution-bench feature build "
     },
-    "3725:85b533800717a20b147d73781fcd720d0687a86b": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Paged-texture recheck now runs page_map and multi-probe reads on every milestone, which may add per-frame CPU cost for many streamed texture",
-        "Fingerprint samples only up to 256 pages with 3 probes each, so writes in unsampled pages or between probes can still be missed",
-        "Test asserts on STREAM_RECHECK internal state and a manually set pending flag, which may be brittle"
-      ],
-      "test_tier": 2,
-      "testing_hint": "Verify that streamed paged textures whose physical pages are written after a zeroed upload are re-queued by the milestone recheck, and that a mid-texture late page changes the fingerprint. Check the 96 KiB read bound on "
-    },
     "3728:262c8445799a0c44de3112c3f904dde7086bc7ad": {
       "gpu_targets": [
         "nvidia",
@@ -2448,6 +2434,20 @@
       ],
       "test_tier": 3,
       "testing_hint": "Verify that heap-created samplers round-trip through S# encoding (address modes, LOD clamps, bias, MIP_FILTER point vs linear, border color) and that SRV T# MIN_LOD matches ResourceMinLODClamp for MostDetailedMip > 0. Ch"
+    },
+    "3731:cb4b133553997f9061796a2cf5c6537e0521d424": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated mid-statement in sanitize_null_image_srv (ends at '// St'), so the full change cannot be reviewed.",
+        "Summary bullet on the child-isolated WARP debug-layer test is cut off and does not say what the test checks.",
+        "No test results or added test coverage are described for the new null-view and format-mapping paths."
+      ],
+      "test_tier": 2,
+      "testing_hint": "Create null SRV/UAV/RTV/DSV descriptors with console-only and typeless formats, plus NULL DSV desc on typeless depth buffers, and confirm no 0x887A0001 errors and clean debug-layer output."
     },
     "431:30378b241ece56458ce639e1e3a8bc33ffa03d1a": {
       "gpu_targets": [],

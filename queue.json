@@ -1,11 +1,11 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T21:02:54Z",
+  "generated_at": "2026-12-02T21:04:17Z",
   "counts": {
     "total_open_scanned": 887,
-    "gate_passing_candidates": 462,
-    "needing_tests": 202,
+    "gate_passing_candidates": 463,
+    "needing_tests": 203,
     "ready_to_merge": 3,
     "llm_cached": 202,
     "llm_calls_this_run": 1
@@ -2865,6 +2865,37 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3731,
+      "title": "D3D12.X: null and default view descriptions the PC accepts",
+      "url": "https://github.com/xcl-dev/xcl/pull/3731",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "cb4b133553997f9061796a2cf5c6537e0521d424",
+      "updated_at": "2026-12-02T21:02:06Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Create null SRV/UAV/RTV/DSV descriptors with console-only and typeless formats, plus NULL DSV desc on typeless depth buffers, and confirm no 0x887A0001 errors and clean debug-layer output.",
+      "red_flags": [
+        "Diff is truncated mid-statement in sanitize_null_image_srv (ends at '// St'), so the full change cannot be reviewed.",
+        "Summary bullet on the child-isolated WARP debug-layer test is cut off and does not say what the test checks.",
+        "No test results or added test coverage are described for the new null-view and format-mapping paths."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3730,
       "title": "D3D12.X: heap samplers and views carry their real S#/T# words (incl. T# MIN_LOD)",
       "url": "https://github.com/xcl-dev/xcl/pull/3730",
@@ -2923,37 +2954,6 @@
         "Diff is truncated before the mimg_layout_tests body, so the 5 unit tests cannot be reviewed.",
         "Dynamic heap samplers now emit a runtime branch with GetDimensions on every sampled read, which may add cost to hot shader paths.",
         "Gradient scaling is applied in two places (the static-sampler path and the dynamic guarded path); confirm they do not double-scale."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3725,
-      "title": "D3D12.X: streamed textures read through their pages are rechecked there",
-      "url": "https://github.com/xcl-dev/xcl/pull/3725",
-      "author": "Lakanya",
-      "base": "main",
-      "head_sha": "85b533800717a20b147d73781fcd720d0687a86b",
-      "updated_at": "2026-12-02T20:47:37Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify that streamed paged textures whose physical pages are written after a zeroed upload are re-queued by the milestone recheck, and that a mid-texture late page changes the fingerprint. Check the 96 KiB read bound on ",
-      "red_flags": [
-        "Paged-texture recheck now runs page_map and multi-probe reads on every milestone, which may add per-frame CPU cost for many streamed texture",
-        "Fingerprint samples only up to 256 pages with 3 probes each, so writes in unsampled pages or between probes can still be missed",
-        "Test asserts on STREAM_RECHECK internal state and a manually set pending flag, which may be brittle"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -3670,6 +3670,37 @@
         "CpuSide::text takes the blocking CPU_SIDE lock, which report_now's watchdog path also reaches; this may conflict with the stated goal of not",
         "sent_state and cpu_counts run on the command-list recording path under the flag, adding lock and memory-read cost there.",
         "The unit test body is truncated in the diff, so its assertions on sent, changed, two-chunk, unmapped and unreadable cases cannot be verified"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3637,
+      "title": "D3D12.X: log PresentX waits that time out; XCL_PRESENT_WAIT_MS",
+      "url": "https://github.com/xcl-dev/xcl/pull/3637",
+      "author": "vasanex",
+      "base": "main",
+      "head_sha": "52bbcc38f2fd74ac0c9a37928698064efeaf7195",
+      "updated_at": "2026-12-02T20:25:37Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the new unit test, then set XCL_PRESENT_WAIT_MS to a small value on a PresentX-heavy run. Check that the timeout warning appears at counts 1-8 then 16, 32, and so on, and that the startup log shows the wait in effect",
+      "red_flags": [
+        "Timeout counter is process-global and only counts frame presents; non-frame timeouts are not logged.",
+        "Raising the wait toward the 60000 ms cap holds the presenter lock for that long, which can stall queue release."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5649,7 +5680,7 @@
       "author": "Decodere",
       "base": "main",
       "head_sha": "ddcda0184c4fb347a1546f9c61be127c70795713",
-      "updated_at": "2026-12-02T07:47:09Z",
+      "updated_at": "2026-12-02T21:02:04Z",
       "goal": false,
       "gpu_targets": [
         "amd"
