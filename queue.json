@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T19:38:57Z",
+  "generated_at": "2026-12-02T19:40:28Z",
   "counts": {
-    "total_open_scanned": 921,
-    "gate_passing_candidates": 492,
-    "needing_tests": 208,
+    "total_open_scanned": 898,
+    "gate_passing_candidates": 478,
+    "needing_tests": 203,
     "ready_to_merge": 3,
-    "llm_cached": 208,
+    "llm_cached": 202,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -220,7 +220,7 @@
       "author": "saintwolf",
       "base": "main",
       "head_sha": "790f252f225525578f3c2a5c274ca774491fd26c",
-      "updated_at": "2026-12-02T17:13:10Z",
+      "updated_at": "2026-12-02T19:38:35Z",
       "goal": true,
       "gpu_targets": [
         "nvidia"
@@ -252,7 +252,7 @@
       "author": "adiologydev",
       "base": "main",
       "head_sha": "03ceddb0be3d06287ca21ae800dbb0d7f98049e7",
-      "updated_at": "2026-12-02T08:35:24Z",
+      "updated_at": "2026-12-02T19:38:41Z",
       "goal": true,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -817,6 +817,39 @@
         "New test checks Windows page state via VirtualQuery and retries up to 8 times, so it may be timing- or heap-dependent and flaky.",
         "Compute build key now derives from shader_set_key over slices, which may change persisted cache keys and invalidate existing entries.",
         "Diff is truncated; the full own_graphics and compute paths and their test coverage could not be fully reviewed."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3482,
+      "title": "D3D12.X: compare the pages a mapping changed under a texture before upload",
+      "url": "https://github.com/xcl-dev/xcl/pull/3482",
+      "author": "Foniass",
+      "base": "main",
+      "head_sha": "2b0ef63e5286e1b3f519940456cc096d36ff636c",
+      "updated_at": "2026-12-02T18:16:25Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 1,
+      "checked_by": [
+        "fromthemoonx"
+      ],
+      "disagrees": true,
+      "testing_hint": "Verify that textures read through remapped pages show current bytes, including after a GPU copy-back and a page remapped with old bytes. Compare upload counts with XCL_TEXTURE_REMAP_COMPARE=0 and the default.",
+      "red_flags": [
+        "Cost of re-uploading whole textures after a GPU copy-back is explicitly unmeasured",
+        "HotBlocks/new_blocks refactor is outside the stated texture-remap scope and is not covered by the description",
+        "Diff is truncated in refresh_parts, so the call-site logic for recheck cannot be fully verified"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -1502,75 +1535,6 @@
       "red_flags": [
         "Index field follows the opcode table M0[9:0] rather than the spec's printed M0[7:0] in table 25; the discrepancy is noted but not resolved.",
         "Behavior change for an RDNA2-specific instruction that no known compiler emits, so real-workload impact is likely minimal and the test cover"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 350,
-      "title": "Recompiler: comparison samples use their supplied pixel gradients",
-      "url": "https://github.com/xcl-dev/xcl/pull/350",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "3d8246e1e756bf1d9bfedeedffc415bd7c246664",
-      "updated_at": "2026-12-02T18:03:22Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 2,
-      "not_yet_checks": 2,
-      "checked_by": [
-        "Foniass",
-        "throny"
-      ],
-      "disagrees": true,
-      "testing_hint": "Run the new gradient comparison tests on the GPU runner and confirm each draw selects the expected mip, including infinite and NaN gradient cases. Confirm draw_on_multi and the shared-queue path still pass.",
-      "red_flags": [
-        "Shared runner queue and fence now carry incrementing values across draws; verify no fence-value ordering or wait regressions.",
-        "Quad-wide QuadReadLaneAt sequences under divergent control flow may be undefined; check helper-lane and non-uniform paths.",
-        "Test diff is truncated mid-definition, so the full test set and expected values cannot be fully reviewed."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 247,
-      "title": "Recompiler: image_sample_b/d/cd/c_o offsets move by the mip they read",
-      "url": "https://github.com/xcl-dev/xcl/pull/247",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "227a60a977b9ab43b1bb77875ec547a5403d3972",
-      "updated_at": "2026-12-02T18:05:35Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 3,
-      "checked_by": [
-        "throny"
-      ],
-      "disagrees": true,
-      "testing_hint": "Run the recompiler unit tests and suite, focusing on image_sample_b/d/cd/c_o offset tests with a two-mip texture and point mip filter. Check that the texel read matches the mip actually sampled in PS and non-PS paths.",
-      "red_flags": [
-        "Lod_min references {tw1}, which is not defined in the shown block; it appears to be an unbound variable that will fail to compile or read th",
-        "The S# word indices (w[1], w[2]) and the T# MIN_LOD bit ranges are hardcoded and rely on the layout described in comments; a mismatch would ",
-        "The test diff is cut off mid-function (the helper ends at a doc comment), so the new test coverage cannot be fully verified from the provide"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -2821,35 +2785,6 @@
         "Record ownership is unclear if submit_callback fails after taking the record; the code frees it on any error.",
         "Under an immediate queue the callback runs inline inside the register call, so a callback that re-enters networking could deadlock or recurs",
         "Callback pointers are transmuted from raw usize without validation beyond the null check."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 974,
-      "title": "kbm: the window takes the cursor when it has the focus at attach",
-      "url": "https://github.com/xcl-dev/xcl/pull/974",
-      "author": "b4rightnow",
-      "base": "main",
-      "head_sha": "5b2d568992cce45124d58d0396dcecea595072d1",
-      "updated_at": "2026-12-01T04:34:22Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "BBareth"
-      ],
-      "disagrees": false,
-      "testing_hint": "Create the XCL window so it is already foreground at attach, then confirm the mouse reads immediately without a click-away. Also check that the cursor is re-held after a title-bar move ends while focused.",
-      "red_flags": [
-        "WM_EXITSIZEMOVE no longer re-holds the cursor (cursor_hold returns None); the old code re-held it when focused, and the test asserts the new",
-        "The attach path's GetForegroundWindow call is untested; the new test only covers the attach_activation mapping and cursor_hold."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -4528,7 +4463,7 @@
       "author": "tiagonleal",
       "base": "main",
       "head_sha": "be8bce2d03a0d5ec485ed28ac236601f0d25f7fa",
-      "updated_at": "2026-12-02T14:13:25Z",
+      "updated_at": "2026-12-02T19:37:21Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -4563,7 +4498,7 @@
       "author": "tiagonleal",
       "base": "main",
       "head_sha": "f4f2bff7e828e486f45ec2eb4823a342d3b2ac08",
-      "updated_at": "2026-12-02T14:13:45Z",
+      "updated_at": "2026-12-02T19:37:27Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -4598,7 +4533,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "8868613ffb76bfeb10c6b65f08983b35f3508751",
-      "updated_at": "2026-12-02T14:14:24Z",
+      "updated_at": "2026-12-02T19:37:34Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -4633,7 +4568,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "3f3c02abc382394f24f69b6b164887c6daeabcca",
-      "updated_at": "2026-12-02T02:44:35Z",
+      "updated_at": "2026-12-02T19:37:40Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -4860,7 +4795,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "6e0a36afda5cdca079b97c01d7a625f31ff497d2",
-      "updated_at": "2026-12-02T10:48:19Z",
+      "updated_at": "2026-12-02T19:37:50Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -5022,7 +4957,7 @@
       "author": "Raul-Paiva",
       "base": "main",
       "head_sha": "0364b388c60719f24e9043321f2c162e87a4ef5d",
-      "updated_at": "2026-12-01T18:48:44Z",
+      "updated_at": "2026-12-02T19:37:56Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -5267,7 +5202,7 @@
       "author": "safesearch77",
       "base": "main",
       "head_sha": "15e88d74df3ae653a6cda85fa0538acbe2554731",
-      "updated_at": "2026-12-01T09:00:34Z",
+      "updated_at": "2026-12-02T19:38:03Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -5332,7 +5267,7 @@
       "author": "amazedturnip",
       "base": "main",
       "head_sha": "315e3f85e2eb51a490643560fca3e91c52d3c6be",
-      "updated_at": "2026-12-01T08:48:33Z",
+      "updated_at": "2026-12-02T19:38:08Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -5391,7 +5326,7 @@
       "author": "kotekompotek",
       "base": "main",
       "head_sha": "41e715e5d39fc51ecd0c2227efbf232b67686294",
-      "updated_at": "2026-12-01T08:30:05Z",
+      "updated_at": "2026-12-02T19:38:26Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -5604,37 +5539,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 2443,
-      "title": "Tests: the GPU-wait watchdog releases a bridged Wait64 whose producer was never submitted",
-      "url": "https://github.com/xcl-dev/xcl/pull/2443",
-      "author": "tiagonleal",
-      "base": "main",
-      "head_sha": "82d0e7add48ae6312799b09bd35ffaa73319aece",
-      "updated_at": "2026-12-01T08:06:15Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run unsubmitted_write64_producer_wait_is_released_by_the_watchdog alone. Confirm the fence stays at 0 while the wait is armed, the release occurs no earlier than the timeout (about 5 s), and later submitted work complete",
-      "red_flags": [
-        "Test duration depends on the OnceLock timeout from XCL_GPU_WAIT_TIMEOUT_MS; a large override makes it wait up to timeout+15 s.",
-        "Relies on process-wide state (SYNC_GRAPH, present::QUEUES, fence_x test hooks) that other tests can touch, so parallel runs may interfere.",
-        "The 300 ms hold check and the 'at least one' submission comment are timing-sensitive and may be flaky on loaded machines."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 2417,
       "title": "D3D12.X: retain resolved async pipelines until reset and retirement",
       "url": "https://github.com/xcl-dev/xcl/pull/2417",
@@ -5667,34 +5571,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 2410,
-      "title": "XAudio2: GetState keeps the title's context for a buffer that just ended",
-      "url": "https://github.com/xcl-dev/xcl/pull/2410",
-      "author": "treybertram06",
-      "base": "main",
-      "head_sha": "4767b1a3a3506e6597044152996c5b1ec1ebe01d",
-      "updated_at": "2026-12-02T19:29:04Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the xcl xaudio2 unit tests, especially get_state_context_survives_buffer_end and ended_token_is_not_reused_by_a_later_buffer. Confirm GetState returns the title's context for a buffer that has just ended.",
-      "red_flags": [
-        "Correctness depends on a fixed 64-entry ended window; if more than 64 buffers end between GetState and the lookup, a stale raw token can sti",
-        "destroy_voice clears the ended ring without checking whether decoded buffer-end callbacks are still in flight.",
-        "The ABA test's allocator-reuse assertion is probabilistic; the guarantee comes from holding the allocation, not from the test."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 2302,
       "title": "Recompiler: replace tn[4]/id[4] local arrays in bvh_intersect with scalars",
       "url": "https://github.com/xcl-dev/xcl/pull/2302",
@@ -5723,40 +5599,6 @@
         "Folds main's bvh_grow_lo/bvh_grow_hi ULP expansion and valid-before-grow change into a refactor, mixing behavior changes with a no-functiona",
         "The DXIL test returns early without failing when dxc is unavailable, so it can pass vacuously.",
         "Test doc comment says -O0 and default only, but the loop also covers -O1; the test also checks only for absence of allocas, not hit-result e"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2228,
-      "title": "Direct DXIL: translate ds_permute_b32 as the HLSL path does",
-      "url": "https://github.com/xcl-dev/xcl/pull/2228",
-      "author": "NWProgramming00",
-      "base": "main",
-      "head_sha": "f3f292295195d96f3e245733562145cf4a7b2475",
-      "updated_at": "2026-12-02T14:43:17Z",
-      "goal": false,
-      "gpu_targets": [
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 2,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "BBareth",
-        "fromthemoonx"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run gpu_ds_permute_b32 and gpu_ds_permute_b32_direct and confirm all five cases match in wave32, native wave64 and split wave64. Confirm the VS/PS split refusal test and the non-split translation both pass.",
-      "red_flags": [
-        "Each receiver unrolls 32 read_lane_half pairs per ds_permute, which may add notable shader size and compile cost.",
-        "The VS/PS refusal test matches a error-message substring, so wording changes would break it without a real regression.",
-        "The RDNA2 match claim relies on measurements referenced from another PR and is not verifiable from this diff."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5826,7 +5668,7 @@
       "author": "St5sz2Jk",
       "base": "main",
       "head_sha": "0e84e7406356f8b7d6d60021a81d014a7c77d06b",
-      "updated_at": "2026-12-01T07:26:07Z",
+      "updated_at": "2026-12-02T19:39:03Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",

@@ -620,19 +620,6 @@
       "test_tier": 0,
       "testing_hint": "Docs-only change. Verify the rewritten spec's statements about the EXEC/ballot phases, SSA construction, and XCL_DIRECT_DXIL routing against the code and the Current Status section."
     },
-    "2228:f3f292295195d96f3e245733562145cf4a7b2475": {
-      "gpu_targets": [
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Each receiver unrolls 32 read_lane_half pairs per ds_permute, which may add notable shader size and compile cost.",
-        "The VS/PS refusal test matches a error-message substring, so wording changes would break it without a real regression.",
-        "The RDNA2 match claim relies on measurements referenced from another PR and is not verifiable from this diff."
-      ],
-      "test_tier": 1,
-      "testing_hint": "Run gpu_ds_permute_b32 and gpu_ds_permute_b32_direct and confirm all five cases match in wave32, native wave64 and split wave64. Confirm the VS/PS split refusal test and the non-split translation both pass."
-    },
     "2293:03ceddb0be3d06287ca21ae800dbb0d7f98049e7": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
@@ -670,17 +657,6 @@
       "test_tier": 1,
       "testing_hint": "Run the split.rs unit tests, especially multi_wave_1d_wave_ops_decline_split and dispatch_chain_native_wave32_group_shapes_match_whole. Confirm [128,1,1] shaders with live wave/quad ops stay whole and wave-free ones stil"
     },
-    "2410:4767b1a3a3506e6597044152996c5b1ec1ebe01d": {
-      "gpu_targets": [],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Correctness depends on a fixed 64-entry ended window; if more than 64 buffers end between GetState and the lookup, a stale raw token can sti",
-        "destroy_voice clears the ended ring without checking whether decoded buffer-end callbacks are still in flight.",
-        "The ABA test's allocator-reuse assertion is probabilistic; the guarantee comes from holding the allocation, not from the test."
-      ],
-      "test_tier": 1,
-      "testing_hint": "Run the xcl xaudio2 unit tests, especially get_state_context_survives_buffer_end and ended_token_is_not_reused_by_a_later_buffer. Confirm GetState returns the title's context for a buffer that has just ended."
-    },
     "2417:6908ee6d6208b86e573187209c2ba719bd6ed751": {
       "gpu_targets": [
         "nvidia",
@@ -708,34 +684,6 @@
       ],
       "test_tier": 3,
       "testing_hint": "Confirm that a PSO create failing with a lost-device or out-of-memory HRESULT keeps the cached driver blob in memory and under the DXIL cache driver folder, while E_INVALIDARG and the adapter/driver-version refusals stil"
-    },
-    "2443:82d0e7add48ae6312799b09bd35ffaa73319aece": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Test duration depends on the OnceLock timeout from XCL_GPU_WAIT_TIMEOUT_MS; a large override makes it wait up to timeout+15 s.",
-        "Relies on process-wide state (SYNC_GRAPH, present::QUEUES, fence_x test hooks) that other tests can touch, so parallel runs may interfere.",
-        "The 300 ms hold check and the 'at least one' submission comment are timing-sensitive and may be flaky on loaded machines."
-      ],
-      "test_tier": 2,
-      "testing_hint": "Run unsubmitted_write64_producer_wait_is_released_by_the_watchdog alone. Confirm the fence stays at 0 while the wait is armed, the release occurs no earlier than the timeout (about 5 s), and later submitted work complete"
-    },
-    "247:227a60a977b9ab43b1bb77875ec547a5403d3972": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Lod_min references {tw1}, which is not defined in the shown block; it appears to be an unbound variable that will fail to compile or read th",
-        "The S# word indices (w[1], w[2]) and the T# MIN_LOD bit ranges are hardcoded and rely on the layout described in comments; a mismatch would ",
-        "The test diff is cut off mid-function (the helper ends at a doc comment), so the new test coverage cannot be fully verified from the provide"
-      ],
-      "test_tier": 1,
-      "testing_hint": "Run the recompiler unit tests and suite, focusing on image_sample_b/d/cd/c_o offset tests with a two-mip texture and point mip filter. Check that the texel read matches the mip actually sampled in PS and non-PS paths."
     },
     "2488:ffede12270d9d5ce31bac0bda8fac26246bbb95e": {
       "gpu_targets": [
@@ -1717,20 +1665,6 @@
       "test_tier": 3,
       "testing_hint": "Under Wine, confirm a blob written by another process is loaded once the 10 s listing ages out, and that repeated misses do not re-list the folder. Run shader/PSO load and cache tests."
     },
-    "350:3d8246e1e756bf1d9bfedeedffc415bd7c246664": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Shared runner queue and fence now carry incrementing values across draws; verify no fence-value ordering or wait regressions.",
-        "Quad-wide QuadReadLaneAt sequences under divergent control flow may be undefined; check helper-lane and non-uniform paths.",
-        "Test diff is truncated mid-definition, so the full test set and expected values cannot be fully reviewed."
-      ],
-      "test_tier": 3,
-      "testing_hint": "Run the new gradient comparison tests on the GPU runner and confirm each draw selects the expected mip, including infinite and NaN gradient cases. Confirm draw_on_multi and the shared-queue path still pass."
-    },
     "3511:ecac034d692345fdf7e13c24103f9cb1239a95ba": {
       "gpu_targets": [
         "nvidia",
@@ -2621,16 +2555,6 @@
       ],
       "test_tier": 1,
       "testing_hint": "Run the recompiler unit suite, including split_wave64_readlane_batching_rules, and confirm batched v_readfirstlane/v_readlane results match the unbatched path across SGPR/EXEC dependencies and the per-wave slot cap."
-    },
-    "974:5b2d568992cce45124d58d0396dcecea595072d1": {
-      "gpu_targets": [],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "WM_EXITSIZEMOVE no longer re-holds the cursor (cursor_hold returns None); the old code re-held it when focused, and the test asserts the new",
-        "The attach path's GetForegroundWindow call is untested; the new test only covers the attach_activation mapping and cursor_hold."
-      ],
-      "test_tier": 1,
-      "testing_hint": "Create the XCL window so it is already foreground at attach, then confirm the mouse reads immediately without a click-away. Also check that the cursor is re-held after a title-bar move ends while focused."
     }
   },
   "model": "claude-haiku-5-5",
