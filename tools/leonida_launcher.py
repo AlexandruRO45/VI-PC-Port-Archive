@@ -253,7 +253,7 @@ def update_note(status: dict) -> str:
     kind = status.get("kind")
     if kind == "behind":
         n = status["behind"]
-        return f"Update available: {n} new commit{'s' if n != 1 else ''}. Tools > Update Leonida, or the button above."
+        return f"Update available: {n} new commit{'s' if n != 1 else ''}: the Update button, or Tools > Update Leonida."
     if kind == "zip":
         return "This copy was downloaded as a zip: to update from the launcher, use a git clone (docs/launcher.md)."
     if kind == "nogit":
@@ -587,6 +587,14 @@ def run_gui() -> int:
             self.play_button = ttk.Button(page, text="PLAY", style="Play.TButton", command=self.play)
             self.stop_button = ttk.Button(page, text="Stop", style="Stop.TButton", command=self.stop)
             self.hero_window = self.hero.create_window(40, 250, window=self.play_button, anchor="sw")
+            # Beside PLAY, only when the clone is behind its upstream: how many new commits, and the Update button.
+            self.update_box = tk.Frame(self.hero, bg=NAV, highlightthickness=1, highlightbackground=ACCENT)
+            self.update_title = tk.StringVar()
+            tk.Label(self.update_box, textvariable=self.update_title, bg=NAV, fg=ACCENT,
+                     font=("Segoe UI", 12, "bold"), anchor="w").pack(side="left", padx=(14, 10), pady=10)
+            ttk.Button(self.update_box, text="Update", command=self.update).pack(side="left", padx=(0, 10), pady=8)
+            self.update_item = self.hero.create_window(330, 236, window=self.update_box, anchor="sw",
+                                                       state="hidden")
             self.status_var = tk.StringVar(value="Ready")
             bar = tk.Frame(page, bg=PANEL)
             bar.grid(row=2, column=0, sticky="ew")
@@ -594,10 +602,10 @@ def run_gui() -> int:
                      anchor="w").pack(side="left", padx=18, pady=9)
             self.hint_var = tk.StringVar()
             tk.Label(bar, textvariable=self.hint_var, bg=PANEL, fg=MUTED, anchor="e").pack(side="right", padx=18)
-            # What the update check found (update_note); the button shows only when the clone is behind.
+            # What the update check found when there is no update to offer (update_note: a zip copy, no git, a
+            # failed check), in the bar; an update itself is shown beside PLAY.
             self.update_var = tk.StringVar()
-            self.update_button = ttk.Button(bar, text="Update", command=self.update)
-            tk.Label(bar, textvariable=self.update_var, bg=PANEL, fg=ACCENT, anchor="w",
+            tk.Label(bar, textvariable=self.update_var, bg=PANEL, fg=MUTED, anchor="w",
                      wraplength=520, justify="left").pack(side="left", padx=(0, 8))
             box = tk.Frame(page, bg=BG)
             box.grid(row=1, column=0, sticky="nsew", padx=24, pady=(16, 12))
@@ -745,11 +753,12 @@ def run_gui() -> int:
             threading.Thread(target=work, daemon=True).start()
 
         def show_update(self, status):
-            self.update_var.set(update_note(status))
-            if status.get("kind") == "behind":
-                self.update_button.pack(side="left", padx=(0, 12), pady=5)
-            else:
-                self.update_button.pack_forget()
+            behind = status.get("kind") == "behind"
+            if behind:
+                n = status["behind"]
+                self.update_title.set(f"Update available: {n} new commit{'s' if n != 1 else ''}")
+            self.hero.itemconfigure(self.update_item, state="normal" if behind else "hidden")
+            self.update_var.set("" if behind else update_note(status))
 
         def update(self):
             if not messagebox.askokcancel("Update Leonida", "This runs git pull in the launcher's folder, then "
