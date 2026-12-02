@@ -1129,12 +1129,12 @@ def run_gui() -> int:
             self.hero = tk.Canvas(page, height=px(300), bg=NAV, highlightthickness=0)
             self.hero.grid(row=0, column=0, sticky="ew")
             self.hero.bind("<Configure>", lambda _e: self.draw_hero())
-            self.play_button = ttk.Button(page, text=t("PLAY"), style="Play.TButton", command=self.play)
-            self.stop_button = ttk.Button(page, text=t("Stop"), style="Stop.TButton", command=self.stop)
-            self.hero_window = self.hero.create_window(px(40), px(250), window=self.play_button, anchor="sw")
-            if self.process is not None:
-                self.play_button.state(["disabled"])
-                self.hero.itemconfigure(self.hero_window, window=self.stop_button)
+            # PLAY (Stop while something runs) is drawn on the banner itself: a rounded pill in the violet-to-pink
+            # gradient, lighter under the pointer.
+            self.button_hover = False
+            self.hero.tag_bind("button", "<Button-1>", lambda _e: self.stop() if self.process else self.play())
+            self.hero.tag_bind("button", "<Enter>", lambda _e: self.hover_button(True))
+            self.hero.tag_bind("button", "<Leave>", lambda _e: self.hover_button(False))
             # Beside PLAY, only when the clone is behind its upstream: how many new commits, and the Update button.
             self.update_box = tk.Frame(self.hero, bg=NAV, highlightthickness=1, highlightbackground=PINK)
             self.update_title = tk.StringVar()
@@ -1218,6 +1218,38 @@ def run_gui() -> int:
             canvas.create_text(self.px(42), self.px(112), text=t("Runs your own copy of GTA VI. Unofficial."),
                                fill=TEXT, anchor="w", font=("Segoe UI", 12), tags="art")
             canvas.tag_lower("art")
+            self.draw_button()
+
+        def hover_button(self, inside):
+            self.button_hover = inside
+            self.hero.configure(cursor="hand2" if inside else "")
+            self.draw_button()
+
+        def draw_button(self):
+            """The pill: one vertical line a pixel wide per column, cut to the rounded ends, so the gradient keeps
+            round corners on any background. No shadow: a stippled one shows as dots."""
+            canvas, px = self.hero, self.px
+            canvas.delete("button")
+            running = self.process is not None
+            text = ("■  " + t("Stop")) if running else ("▶  " + t("PLAY"))
+            left, right = (DANGER, "#dc2626") if running else (VIOLET, PINK)
+            if self.button_hover:
+                left, right = blend(left, "#ffffff", 0.15), blend(right, "#ffffff", 0.15)
+            w, h = px(250), px(62)
+            x0, y0 = px(40), px(250) - h
+            r = h / 2
+            for i in range(w):
+                cx = i + 0.5
+                if cx < r:
+                    dy = r - (r * r - (r - cx) ** 2) ** 0.5
+                elif cx > w - r:
+                    dy = r - (r * r - (cx - (w - r)) ** 2) ** 0.5
+                else:
+                    dy = 0
+                colour = blend(left, right, i / max(1, w - 1))
+                canvas.create_line(x0 + i, y0 + dy, x0 + i, y0 + h - dy, fill=colour, tags="button")
+            canvas.create_text(x0 + w // 2, y0 + h // 2, text=text, fill=ON_ACCENT,
+                               font=("Segoe UI", 17, "bold"), tags="button")
 
         def draw_art(self, canvas, width, height):
             """The generated hero (after #3064): blue at the top, violet, then a pink glow, with
@@ -1240,8 +1272,8 @@ def run_gui() -> int:
                 canvas.create_oval(cx - r // 2, height - r // 2, cx + r // 2, height + r // 2, fill=shade,
                                    outline="", stipple="gray25", tags="art")
             # Palm fronds in shadow: a curved stem with a leaflet either side of each point.
-            for x0, y0, angle, length in ((width + 10 * k, -20 * k, 2.35, 420 * k), (-10 * k, height + 30 * k, -0.6,
-                                                                                      330 * k)):
+            # One frond, from the top right corner: the left side stays clear for the title and PLAY.
+            for x0, y0, angle, length in ((width + 10 * k, -20 * k, 2.35, 420 * k),):
                 points = [(x0 + math.cos(angle + 0.25 * f * f) * length * f,
                            y0 + math.sin(angle + 0.25 * f * f) * length * f) for f in (i / 14 for i in range(15))]
                 for i in range(1, 15):
@@ -1331,8 +1363,8 @@ def run_gui() -> int:
             self.started = time.monotonic()
             self.diagnostic = False
             self.set_state(state)
-            self.play_button.state(["disabled"])
-            self.hero.itemconfigure(self.hero_window, window=self.stop_button)
+            self.button_hover = False
+            self.draw_button()
             self.hint_var.set("")
             process = self.process
             threading.Thread(target=self.read_output, args=(process,), daemon=True).start()
@@ -1391,8 +1423,8 @@ def run_gui() -> int:
                 self.open(logs_dir())
             self.process = None
             self.diagnostic = False
-            self.play_button.state(["!disabled"])
-            self.hero.itemconfigure(self.hero_window, window=self.play_button)
+            self.button_hover = False
+            self.draw_button()
             self.refresh_hint()
             self.refresh_hero()
 
