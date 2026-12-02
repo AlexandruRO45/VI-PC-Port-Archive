@@ -1644,6 +1644,20 @@
       "test_tier": 2,
       "testing_hint": "Trigger an unhandled exception with a register pointing into title memory and confirm the log lists recent XCL writes to that 64 KiB page, newest first. Also check XCL_WINDOW_STATS output and a 60s smoke run for slowdown"
     },
+    "3635:6c6c73b0d847c91dfb66fbf3a23c902012a86931": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "README says sparse lists/queues and every DRED-marked title list have names, but no sparse or title-list naming appears in the changed files",
+        "SetName result on the texture upload queue is discarded with `let _ =`, so a failure to name it is silent.",
+        "The new DRED name line depends on a device-removal path that is hard to reproduce, so the output change is only lightly covered by tests."
+      ],
+      "test_tier": 2,
+      "testing_hint": "Run the dred_name unit tests, then force a device removal with XCL_DRED=1 and check that the extra 'named' line appears only for lists or queues with names, and that the original list line is unchanged. Confirm the textu"
+    },
     "3636:4ecff80a7c07ac9d95899b99438dc27de730a0c7": {
       "gpu_targets": [
         "nvidia",

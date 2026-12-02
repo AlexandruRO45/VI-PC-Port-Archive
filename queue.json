@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T13:31:00Z",
+  "generated_at": "2026-12-02T13:32:48Z",
   "counts": {
     "total_open_scanned": 962,
-    "gate_passing_candidates": 530,
-    "needing_tests": 150,
+    "gate_passing_candidates": 531,
+    "needing_tests": 151,
     "ready_to_merge": 82,
-    "llm_cached": 150,
-    "llm_calls_this_run": 0
+    "llm_cached": 151,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -2877,6 +2877,38 @@
       "red_flags": [
         "Warning counter is a process-wide static, not per-Presenter, so counts span presenter instances",
         "XCL_PRESENT_WAIT_MS accepts large values that can block PresentX on the calling thread for that long"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3635,
+      "title": "D3D12.X: DRED lines name the list and its queue",
+      "url": "https://github.com/xcl-dev/xcl/pull/3635",
+      "author": "vasanex",
+      "base": "main",
+      "head_sha": "6c6c73b0d847c91dfb66fbf3a23c902012a86931",
+      "updated_at": "2026-12-02T13:24:40Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the dred_name unit tests, then force a device removal with XCL_DRED=1 and check that the extra 'named' line appears only for lists or queues with names, and that the original list line is unchanged. Confirm the textu",
+      "red_flags": [
+        "README says sparse lists/queues and every DRED-marked title list have names, but no sparse or title-list naming appears in the changed files",
+        "SetName result on the texture upload queue is discarded with `let _ =`, so a failure to name it is silent.",
+        "The new DRED name line depends on a device-removal path that is hard to reproduce, so the output change is only lightly covered by tests."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
