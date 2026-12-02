@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T21:08:15Z",
+  "generated_at": "2026-12-02T21:10:03Z",
   "counts": {
     "total_open_scanned": 887,
     "gate_passing_candidates": 462,
     "needing_tests": 202,
     "ready_to_merge": 3,
-    "llm_cached": 202,
-    "llm_calls_this_run": 1
+    "llm_cached": 201,
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -3640,7 +3640,7 @@
       "author": "vasanex",
       "base": "main",
       "head_sha": "7dc44b4f5015a82559e0d571d2e790a5e2d8cc47",
-      "updated_at": "2026-12-02T20:36:21Z",
+      "updated_at": "2026-12-02T21:08:15Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -3663,37 +3663,6 @@
         "CpuSide::text takes the blocking CPU_SIDE lock, which report_now's watchdog path also reaches; this may conflict with the stated goal of not",
         "sent_state and cpu_counts run on the command-list recording path under the flag, adding lock and memory-read cost there.",
         "The unit test body is truncated in the diff, so its assertions on sent, changed, two-chunk, unmapped and unreadable cases cannot be verified"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3637,
-      "title": "D3D12.X: log PresentX waits that time out; XCL_PRESENT_WAIT_MS",
-      "url": "https://github.com/xcl-dev/xcl/pull/3637",
-      "author": "vasanex",
-      "base": "main",
-      "head_sha": "52bbcc38f2fd74ac0c9a37928698064efeaf7195",
-      "updated_at": "2026-12-02T20:25:37Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:docs-ci"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the new unit test, then set XCL_PRESENT_WAIT_MS to a small value on a PresentX-heavy run. Check that the timeout warning appears at counts 1-8 then 16, 32, and so on, and that the startup log shows the wait in effect",
-      "red_flags": [
-        "Timeout counter is process-global and only counts frame presents; non-frame timeouts are not logged.",
-        "Raising the wait toward the 60000 ms cap holds the presenter lock for that long, which can stall queue release."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -6400,6 +6369,34 @@
       "red_flags": [
         "Names loop after the change is not shown in the diff; check that name entries whose index falls past the break point do not reference missin",
         "Unit test covers only one Base value and two functions; no release-build run is evidenced for the wrap case."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 431,
+      "title": "TLS: installing an image leaves other threads' blocks to the loader",
+      "url": "https://github.com/xcl-dev/xcl/pull/431",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "30378b241ece56458ce639e1e3a8bc33ffa03d1a",
+      "updated_at": "2026-12-02T20:31:28Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 2,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run cargo test -p xcl --lib with several test threads repeatedly and confirm no 0xC0000005. Check that a thread started before install sees the image template in its own TLS block.",
+      "red_flags": [
+        "Template is silently truncated to MAX_CARRIER_TEMPLATE, so images with larger TLS templates get incomplete blocks with no warning.",
+        "Relies on ntdll filling existing threads' blocks from a dynamically loaded DLL's template; the thread-race test that checks this is cut off ",
+        "fill_existing_threads removal may leave fill_block, tls_block_of, or the NtQueryInformationThread and ThreadBasicInformation imports unused,"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
