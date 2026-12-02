@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T19:36:59Z",
+  "generated_at": "2026-12-02T19:38:57Z",
   "counts": {
-    "total_open_scanned": 927,
-    "gate_passing_candidates": 495,
+    "total_open_scanned": 921,
+    "gate_passing_candidates": 492,
     "needing_tests": 208,
     "ready_to_merge": 3,
     "llm_cached": 208,
-    "llm_calls_this_run": 1
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -3024,7 +3024,7 @@
       "author": "KDenKC",
       "base": "main",
       "head_sha": "01de8f39e9b36fbd82be093d66820f33ab032185",
-      "updated_at": "2026-12-02T14:36:51Z",
+      "updated_at": "2026-12-02T19:35:48Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -3224,7 +3224,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "4f39cd191811eace5ebd31f3adb8f613b7a9cd9d",
-      "updated_at": "2026-12-02T18:26:29Z",
+      "updated_at": "2026-12-02T19:35:55Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -3735,7 +3735,7 @@
       "author": "CharlyRien",
       "base": "main",
       "head_sha": "3e7685b7ad2055b7ab3394da1e270cd1a7d84bfd",
-      "updated_at": "2026-12-02T18:16:06Z",
+      "updated_at": "2026-12-02T19:36:02Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -3833,7 +3833,7 @@
       "author": "saintwolf",
       "base": "main",
       "head_sha": "adeec387742f5786852472d5b6625d3ae3d3a8fe",
-      "updated_at": "2026-12-02T17:01:05Z",
+      "updated_at": "2026-12-02T19:36:08Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -3868,7 +3868,7 @@
       "author": "saintwolf",
       "base": "main",
       "head_sha": "4179a5a59e50520bab7f0be8b608a0e8625a2db1",
-      "updated_at": "2026-12-02T16:03:47Z",
+      "updated_at": "2026-12-02T19:36:14Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -3902,7 +3902,7 @@
       "author": "ArtuArtaza",
       "base": "main",
       "head_sha": "73a197aa1813b8b813e9bcd8a1fc786b8715ef14",
-      "updated_at": "2026-12-02T17:01:03Z",
+      "updated_at": "2026-12-02T19:36:19Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -3937,7 +3937,7 @@
       "author": "Royalflamejlh",
       "base": "main",
       "head_sha": "26f4331469fb1a1709e77607612f5d6176e59dca",
-      "updated_at": "2026-12-02T17:13:20Z",
+      "updated_at": "2026-12-02T19:36:25Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -4192,7 +4192,7 @@
       "author": "BBareth",
       "base": "main",
       "head_sha": "443ad6381509f78a63bffadf049c151e39c8cedd",
-      "updated_at": "2026-12-02T17:02:07Z",
+      "updated_at": "2026-12-02T19:36:37Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -4227,7 +4227,7 @@
       "author": "throny",
       "base": "main",
       "head_sha": "1d54e15edab452f794e814208f6806372b79e561",
-      "updated_at": "2026-12-02T18:43:02Z",
+      "updated_at": "2026-12-02T19:35:32Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -4292,7 +4292,7 @@
       "author": "Lakanya",
       "base": "main",
       "head_sha": "2e2d9320ae0d72e2e635eebfacb6a8913c0107a9",
-      "updated_at": "2026-12-02T14:12:05Z",
+      "updated_at": "2026-12-02T19:36:47Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -4328,7 +4328,7 @@
       "author": "Pipodi",
       "base": "main",
       "head_sha": "006d650e8742bfcf06e51dd82449262e3b0bca6b",
-      "updated_at": "2026-12-02T14:12:21Z",
+      "updated_at": "2026-12-02T19:36:52Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -4361,7 +4361,7 @@
       "author": "Pipodi",
       "base": "main",
       "head_sha": "ecac034d692345fdf7e13c24103f9cb1239a95ba",
-      "updated_at": "2026-12-02T14:12:25Z",
+      "updated_at": "2026-12-02T19:36:58Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -4426,7 +4426,7 @@
       "author": "Foniass",
       "base": "main",
       "head_sha": "d8c75c5c135a368f4ea46efe026dad572d3abe74",
-      "updated_at": "2026-12-02T14:13:09Z",
+      "updated_at": "2026-12-02T19:37:03Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -4459,7 +4459,7 @@
       "author": "Foniass",
       "base": "main",
       "head_sha": "b47d0eb8178579d635d54187438ce853d79b7f1a",
-      "updated_at": "2026-12-02T14:13:13Z",
+      "updated_at": "2026-12-02T19:37:10Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -4493,7 +4493,7 @@
       "author": "Foniass",
       "base": "main",
       "head_sha": "4afd8a55bd63e82cee8ac1d33a1941d78d50e456",
-      "updated_at": "2026-12-02T14:15:04Z",
+      "updated_at": "2026-12-02T19:37:16Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -4732,7 +4732,7 @@
       "author": "grahamster2",
       "base": "main",
       "head_sha": "494aa53dd1c45fb8f0487baa468ac1eec2eea909",
-      "updated_at": "2026-12-01T05:58:23Z",
+      "updated_at": "2026-12-02T19:37:45Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
