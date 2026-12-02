@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T10:20:20Z",
+  "generated_at": "2026-12-02T10:21:49Z",
   "counts": {
     "total_open_scanned": 966,
     "gate_passing_candidates": 532,
     "needing_tests": 184,
     "ready_to_merge": 77,
     "llm_cached": 184,
-    "llm_calls_this_run": 1
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -2980,7 +2980,7 @@
       "author": "b3IKK",
       "base": "main",
       "head_sha": "456c32dec710ae1bc53f511e4ef50cc5ed8f8778",
-      "updated_at": "2026-12-01T05:14:19Z",
+      "updated_at": "2026-12-02T10:19:59Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
