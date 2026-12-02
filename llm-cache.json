@@ -1364,6 +1364,20 @@
       "test_tier": 0,
       "testing_hint": "Docs-only change. Spot-check that the cited numbers match their source comments in #156, #187 and #214, and that the ratios (switch \u00f7 one window, DXIL size ratios) recompute from the tables."
     },
+    "3470:c2393f82f8f6fa9440f85bfc0a51224a23bc1066": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "standin.rs test edits (deferred-release assertions, new unref call) are described as a prerequisite in another PR but are included in this d",
+        "Any unknown XCL_* variable now changes the canonical v2 key, which invalidates existing prepared caches broadly; confirm this churn is inten",
+        "Two existing assertions were flipped to assert_ne, so the cache-neutral behavior for unknown diagnostics is intentionally reversed and needs"
+      ],
+      "test_tier": 1,
+      "testing_hint": "Verify that known operational XCL_* switches leave the prepared-cache settings key unchanged, while unknown XCL_* variables (e.g. XCL_TRACEX) change it. Run the shaders and standin unit tests."
+    },
     "3472:be8bce2d03a0d5ec485ed28ac236601f0d25f7fa": {
       "gpu_targets": [
         "nvidia",
@@ -2192,34 +2206,6 @@
       "test_tier": 2,
       "testing_hint": "With XCL_HW_RT_TRAVERSE unset, verify the shared descriptor heap shift (MEM_FIXED_END +9) causes no regressions in dynamic slice allocation or the 60s smoke run. With it set, confirm init_views builds the table without e"
     },
-    "3705:112374d1907e1d234a2cea4a9edd1eb1a83ca540": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Lowering is validated only by synthetic RDNA2 unit tests; no real GPURT traversal shader is shown to emit and validate correctly as DXIL",
-        "The visibility_of loop recognizer uses heuristic liveness and side-effect checks that could misclassify loops and miscompile traversal",
-        "PR metadata is inconsistent: it says 4 files and +1073/-3, but 18 files are listed"
-      ],
-      "test_tier": 3,
-      "testing_hint": "With the flag off, confirm default pipeline translation and cache keys are unchanged. With XCL_HW_RT_TRAVERSE=1, verify recognized traversal loops lower to valid DXIL RayQuery and that ray-traced output matches the softw"
-    },
-    "3707:912ff558e932264511f386eb8b7e97cbf7cf46e2": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Diff is truncated; the full module.rs spin_wait rewrite cannot be reviewed here.",
-        "Comment attributes a behavior to NVIDIA's compiler with no in-tree reproduction or reference.",
-        "Test skips DXC only after translate_compute runs, and the loop-back offset is a hand-computed magic constant."
-      ],
-      "test_tier": 3,
-      "testing_hint": "Build a split-wave64 compute PSO with the rendezvous and safe barrier under vkd3d-proton and confirm no dxil-spirv terminate, with the process running past the ~3.5 s mark. Also run the xcl split-wave and helper-free tes"
-    },
     "3711:69391983bf2d922061cec249ac7363a95604359c": {
       "gpu_targets": [
         "nvidia",
@@ -2379,6 +2365,19 @@
       ],
       "test_tier": 1,
       "testing_hint": "Confirm export-directory parsing with an ordinal Base near u32::MAX does not panic in debug or wrap in release, and that the new unit test and existing PE loader tests pass."
+    },
+    "706:a8561bdaf770bb03bf8c88ec866a948b6fe259d6": {
+      "gpu_targets": [
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "The vop3_source_and_output_modifiers test is cut off in the diff with an empty body, so it may not compile.",
+        "exp_text_matches_llvm reads tests/data/llvm-amdgpu/gfx10_exp.txt, an external corpus file; a missing file panics the test.",
+        "Disassembly text is embedded in translated HLSL comments, so existing DXIL cache entries will miss once on first run."
+      ],
+      "test_tier": 1,
+      "testing_hint": "Verify that xcl disasm prints EXP targets, off/enabled sources, done/compr/vm, and VINTRP attr/channel and p10/p20/p0 names. Run exp_text_matches_llvm and vintrp_attribute_and_channel."
     },
     "750:6569928c24d157bc0c03a8a6de655e2a94378c81": {
       "gpu_targets": [
