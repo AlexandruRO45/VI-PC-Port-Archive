@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T08:36:38Z",
+  "generated_at": "2026-12-02T08:39:11Z",
   "counts": {
     "total_open_scanned": 969,
-    "gate_passing_candidates": 536,
-    "needing_tests": 196,
+    "gate_passing_candidates": 537,
+    "needing_tests": 197,
     "ready_to_merge": 67,
-    "llm_cached": 196,
+    "llm_cached": 197,
     "llm_calls_this_run": 1
   },
   "items": [
@@ -1411,7 +1411,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "8b9d8dfe4c7a0a6d56ff94d7f2d9b25988f8dff3",
-      "updated_at": "2026-12-02T06:16:39Z",
+      "updated_at": "2026-12-02T08:35:40Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -2613,7 +2613,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "a69189b894a5e0127eb543de55c29836367b0e9d",
-      "updated_at": "2026-12-02T08:05:54Z",
+      "updated_at": "2026-12-02T08:36:34Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -2680,7 +2680,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "eafe8ae825202eeaccbb1c8da9757c6a788727c2",
-      "updated_at": "2026-12-02T06:24:40Z",
+      "updated_at": "2026-12-02T08:36:17Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -2713,7 +2713,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "685008d1e9a55eb744e1a8fe613af74600d2dfef",
-      "updated_at": "2026-12-02T04:59:18Z",
+      "updated_at": "2026-12-02T08:35:59Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -3402,6 +3402,38 @@
         "Diff is truncated before window_stats.rs body, so the claimed one-load cost when disabled is unverified.",
         "given() is called on hot GPU-view paths before any enabled check; confirm it returns immediately when off.",
         "sparse.rs upload path changed from drain() to iter()+clear(); confirm staged entries are not reused or lost on error paths."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3626,
+      "title": "D3D12.X: sRGB textures with unordered access are typeless on the PC",
+      "url": "https://github.com/xcl-dev/xcl/pull/3626",
+      "author": "CharlyRien",
+      "base": "main",
+      "head_sha": "3e7685b7ad2055b7ab3394da1e270cd1a7d84bfd",
+      "updated_at": "2026-12-02T08:27:35Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "With XCL_SRGB_TYPELESS=1, confirm sRGB single-sampled UAV textures are created TYPELESS with UNORM UAVs while SRVs and RTVs stay sRGB, and that BGRX is unchanged. Compare the hair pass against the unset baseline and chec",
+      "red_flags": [
+        "The live counter that guards table locks on resource release and view creation is described in the summary but does not appear in the diff.",
+        "THIRD_PARTY.md says the mapping was 'code written independently' while the code comments say it follows VIctory's GPL-3.0 resource.rs, so th",
+        "The hair see-through fix is asserted from the retail title but is not covered by any test in the diff; the change alters resource format for"
       ],
       "triaged_by": "claude-haiku-5-5"
     },

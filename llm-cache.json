@@ -1992,6 +1992,20 @@
       "test_tier": 1,
       "testing_hint": "Confirm the default (unset) still uses arrival counters for one-wave compute and mesh groups. With XCL_WAVE64_SPIN=0, check that exchanges are correct and that concurrent one-wave programs do not hang."
     },
+    "3626:3e7685b7ad2055b7ab3394da1e270cd1a7d84bfd": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "The live counter that guards table locks on resource release and view creation is described in the summary but does not appear in the diff.",
+        "THIRD_PARTY.md says the mapping was 'code written independently' while the code comments say it follows VIctory's GPL-3.0 resource.rs, so th",
+        "The hair see-through fix is asserted from the retail title but is not covered by any test in the diff; the change alters resource format for"
+      ],
+      "test_tier": 3,
+      "testing_hint": "With XCL_SRGB_TYPELESS=1, confirm sRGB single-sampled UAV textures are created TYPELESS with UNORM UAVs while SRVs and RTVs stay sRGB, and that BGRX is unchanged. Compare the hair pass against the unset baseline and chec"
+    },
     "3627:4e2d2887b4dedab58b3bdf6f5c8b1224980133f0": {
       "gpu_targets": [
         "nvidia",
