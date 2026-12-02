@@ -70,7 +70,8 @@ measurements and what is still wrong in the picture are in the [top-level README
 
 `scripts/play-d3d12.ps1` (through `d3d12/scripts/play-nvidia.ps1`) defaults to full precompilation before starting
 the title. `-PrecompileUsed` limits the warm-up to pipelines earlier runs drew with. `-NoPrecompile` skips both
-stages. The first full warm-up can take an hour or more. On NVIDIA, set Shader Cache Size to Unlimited.
+stages. The first full warm-up can take an hour or more. Parallel compiler processes can use several GB of system
+RAM. On NVIDIA, set Shader Cache Size to Unlimited.
 
 1. `leonida shaders <the title's shaders.rpf>` translates every shader into the cache with the settings of this
    start. That takes minutes the first time and after a change of the translator or of a setting a translation

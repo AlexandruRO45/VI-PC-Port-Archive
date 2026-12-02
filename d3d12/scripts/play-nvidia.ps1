@@ -915,6 +915,7 @@ if (-not $NoPrecompile) {
         } else {
             Write-Host 'Precompiling every pipeline recorded in earlier runs ...'
             Write-Host '  The first full warm-up can take an hour or more. On NVIDIA, set Shader Cache Size to Unlimited.'
+            Write-Host '  Parallel compilers can use several GB of system RAM. Use -PrecompileUsed for a smaller warm-up.'
         }
         $gone = @()
         if ($dxNoted -and (Test-Path $dxNoted)) {
