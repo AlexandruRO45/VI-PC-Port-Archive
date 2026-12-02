@@ -133,7 +133,7 @@ pub(super) fn validate(p: *mut c_void, size: usize, attr: u64) {
     if kind > 12 {
         report(E_INVALIDARG, c"XMem: invalid allocation memory type.");
     }
-    if exponent > 17 {
+    if exponent > 19 {
         report(E_INVALIDARG, c"XMem: invalid allocation alignment.");
     }
     if !p.addr().is_multiple_of(1 << exponent) {

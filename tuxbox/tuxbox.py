@@ -20,7 +20,7 @@ from project_tuxbox.game_log import game_log
 from project_tuxbox.launch_provenance import report_provider
 from project_tuxbox.graphics_profile import PROFILES, graphics_profile
 from project_tuxbox.host import Host, requires_offline
-from project_tuxbox.inspect import binary_file, image, launch_target, package, package_root
+from project_tuxbox.inspect import binary_file, image, launch_target, package, package_root, title_memory_profile
 from project_tuxbox.d3d12_status import d3d12_table
 from project_tuxbox.progress_map import library_table, shader_table, write_map
 from project_tuxbox.scarlett_prep import announce_programs, needs_preparation
@@ -83,6 +83,8 @@ def run_game(args, exe, host, package_dir, profile=None):
             if not args.keep_staged_provider:
                 stage_providers(exe, log.status)
             report_provider(exe, log.status, require_current=args.require_current_provider)
+            host.env["TUXBOX_TITLE_MEMORY_PROFILE"] = title_memory_profile(
+                package_dir, series_s=profile == PROFILES["series-s"])
             # Project Scarlett's recorded archive blocks launch for many minutes, so
             # a launch prepares it only when the translator or provider changed
             # since the last complete preparation. Without that, a cold run made

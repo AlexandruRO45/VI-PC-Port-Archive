@@ -1,4 +1,4 @@
-// Exercise the single-pool desktop XMem partition profile in a fresh process.
+// Check title PFN class boundaries and working-set accounting in a fresh process.
 #define WIN32_LEAN_AND_MEAN
 #include "xmem.h"
 #include <stdio.h>
@@ -39,10 +39,23 @@ int wmain(int argc, wchar_t** argv) {
     UINT64 bounds[4]={0x12345678,0,0,0x76543210}, pages[2]={0};
     SIZE_T count=2;
     CHECK(XMemGetPhysicalMemoryLayout(bounds+1));
-    CHECK(bounds[0]==0x12345678 && bounds[3]==0x76543210 && bounds[1]==bounds[2]);
-    CHECK(XMemAllocatePhysicalPages(0x20400000,&count,pages) && count==2);
+    CHECK(bounds[0]==0x12345678 && bounds[3]==0x76543210 && bounds[1]<=bounds[2]);
+    char profile[32]={0};
+    GetEnvironmentVariableA("TUXBOX_TITLE_MEMORY_PROFILE", profile, sizeof profile);
+    BOOL split=!lstrcmpA(profile, "series-x-advanced");
+    CHECK(bounds[2]-bounds[1]==(split ? (expected_title_limit(FALSE)-expected_title_limit(TRUE))/4096 : 0));
+    CHECK(XMemAllocatePhysicalPages(0x80,&count,pages) && count==2);
     CHECK(bounds[1]==pages[0] && pages[1]-pages[0]==16);
     CHECK(XMemFreePhysicalPages(count,pages));
+    CHECK(XMemAllocatePhysicalPages(0x280,&count,pages) && count==2);
+    CHECK(pages[0]>=bounds[2] && pages[1]-pages[0]==16);
+    XMEM_WORKING_SET_STATISTICS physical = {0};
+    CHECK(XMemGetWorkingSetStatistics(0x20000001,&physical));
+    CHECK(physical.GpuOptimalBandwidthUsed==2*65536 && physical.GameUsed==2*65536);
+    CHECK(XMemFreePhysicalPages(1,pages));
+    CHECK(XMemGetWorkingSetStatistics(0x20000001,&physical));
+    CHECK(physical.GpuOptimalBandwidthUsed==65536 && physical.GameUsed==65536);
+    CHECK(XMemFreePhysicalPages(1,pages+1));
     SetLastError(0x2233);
     CHECK(XMemTransferMemory(0,0) && GetLastError()==0x2233);
     CHECK(XMemTransferMemory(9,0));
@@ -57,7 +70,7 @@ int wmain(int argc, wchar_t** argv) {
     CHECK(XMemTransferMemory(0,transfer));
     CHECK(XMemGetWorkingSetStatistics(0x20000001,&after));
     CHECK(before.GameLimit==after.GameLimit && before.GameUsed==after.GameUsed);
-    CHECK(after.GameLimit==XMEM_TITLE_LIMIT_BYTES && after.GpuOptimalBandwidthLimit==XMEM_GPU_OPTIMAL_LIMIT_BYTES);
+    CHECK(after.GameLimit==expected_title_limit(FALSE) && after.GpuOptimalBandwidthLimit==expected_title_limit(TRUE));
     FILE* out=stdout;
     if (report && _wfopen_s(&out,argv[2],L"wb")) return 2;
     fprintf(out,"xmem-partitions PASS stable_cpu_pfns=2 budget_stable=1 ids=2 native_handles=%u\n",has_handle);

@@ -364,7 +364,7 @@ impl Pool {
             let info = shared_pages::region(va)?;
             shared_pages::isolate_page(va, &info)?;
             let page = &self.pages[&token];
-            page.section.map(page.offset, va)?;
+            page.section.map_range(page.offset, va, PAGE, self.view_protection(va))?;
             self.secondary_aliases.remove(&va);
             self.readonly_secondary_aliases.remove(&va);
         }

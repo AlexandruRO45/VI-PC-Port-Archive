@@ -1,9 +1,10 @@
-//! CPU virtual memory requests observed in Frosty's binned allocator.
+//! Translate Xbox virtual memory attributes onto host reservations and commits.
+mod regions;
 use core::{ffi::c_void, ptr};
+use regions::{Attributes, PAGES_2M, PAGES_64K, TAG};
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 use windows_sys::Win32::Foundation::{ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED, HANDLE};
-use windows_sys::Win32::System::Diagnostics::Debug::OutputDebugStringA;
 use windows_sys::Win32::System::Memory::{
     GetWriteWatch, MEM_COMMIT, MEM_RESERVE, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE, PAGE_EXECUTE_READ,
     PAGE_EXECUTE_READWRITE, PAGE_GUARD, PAGE_NOACCESS, PAGE_READONLY, PAGE_READWRITE, VirtualAlloc,
@@ -13,42 +14,30 @@ use windows_sys::Win32::System::SystemServices::{MEM_TOP_DOWN, MEM_WRITE_WATCH};
 
 // Guest graphics placements have the same host protection as ordinary heaps.
 // The extent is kept so the title ledger can release exactly what it charged.
-static PLACEMENTS: LazyLock<Mutex<HashMap<usize, usize>>> = LazyLock::new(Default::default);
+static PLACEMENTS: LazyLock<Mutex<HashMap<usize, (usize, u32, usize)>>> = LazyLock::new(Default::default);
 
-pub(super) fn allocate_placement(bytes: usize, alignment: usize) -> *mut c_void {
+pub(super) fn forget_heap_range(base: usize, bytes: usize) {
+    regions::forget(base, bytes);
+    super::title_memory::forget_virtual(base);
+}
+
+pub(super) fn allocate_placement(bytes: usize, alignment: usize, attributes: u64) -> *mut c_void {
     let mut bases = PLACEMENTS.lock().unwrap_or_else(|e| e.into_inner());
     if bases.try_reserve(1).is_err() {
         crate::set_last_error(windows_sys::Win32::Foundation::ERROR_NOT_ENOUGH_MEMORY);
         return ptr::null_mut();
     }
-    use windows_sys::Win32::System::Memory::{
-        MEM_ADDRESS_REQUIREMENTS, MEM_EXTENDED_PARAMETER, MEM_EXTENDED_PARAMETER_0, MEM_EXTENDED_PARAMETER_1,
-        MemExtendedParameterAddressRequirements, VirtualAlloc2,
-    };
     let Some(extent) = bytes.checked_next_multiple_of(alignment) else {
         crate::set_last_error(windows_sys::Win32::Foundation::ERROR_NOT_ENOUGH_MEMORY);
         return ptr::null_mut();
     };
-    let mut requirements = MEM_ADDRESS_REQUIREMENTS { Alignment: alignment, ..Default::default() };
-    let mut param = MEM_EXTENDED_PARAMETER {
-        Anonymous1: MEM_EXTENDED_PARAMETER_0 { _bitfield: MemExtendedParameterAddressRequirements as u64 },
-        Anonymous2: MEM_EXTENDED_PARAMETER_1 { Pointer: (&raw mut requirements).cast() },
-    };
-    // SAFETY: a new allocation at an address the OS picks; `param` points to `requirements`, locals that
-    // outlive the call.
+    // SAFETY: reserve new memory at an OS-selected address.
     let base = unsafe {
-        VirtualAlloc2(
-            windows_sys::Win32::System::Threading::GetCurrentProcess(),
-            ptr::null(),
-            extent,
-            MEM_COMMIT | MEM_RESERVE,
-            PAGE_READWRITE,
-            &raw mut param,
-            1,
-        )
+        allocate_range(ptr::null_mut(), extent, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE, alignment, usize::MAX)
     };
     if !base.is_null() {
-        bases.insert(base.addr(), extent);
+        forget_heap_range(base.addr(), extent);
+        bases.insert(base.addr(), (extent, super::allocation_kind(attributes), alignment));
         super::title_memory::charge(extent);
         super::title_memory::charge_optimal(extent);
     }
@@ -64,19 +53,21 @@ pub(super) unsafe fn free_placement(base: *mut c_void) {
     // SAFETY: `base` is a placement `allocate_placement` made (`# Safety`), title memory the title is done
     // with (the memory contract).
     if unsafe { VirtualFree(base, 0, MEM_RELEASE) } != 0
-        && let Some(extent) = bases.remove(&base.addr())
+        && let Some((extent, _, _)) = bases.remove(&base.addr())
     {
         super::title_memory::release(extent);
         super::title_memory::release_optimal(extent);
     }
 }
 
-// Direct CPU allocations own their tag until XMemFreeDefault releases them.
+// Direct allocations own their tag and page profile until XMemFreeDefault releases them.
 #[derive(Clone, Copy)]
 struct DirectAllocation {
     extent: usize,
     tag: u64,
-    optimal: bool,
+    kind: u32,
+    page: usize,
+    below_4gb: bool,
 }
 static DIRECT: LazyLock<Mutex<HashMap<usize, DirectAllocation>>> = LazyLock::new(Default::default);
 
@@ -84,113 +75,47 @@ fn direct_tag() -> u64 {
     if !super::options::TAG_DIRECT.load(std::sync::atomic::Ordering::Acquire) {
         return 0;
     }
-    // The query record contains the packed six-bit character values
-    // followed by the decoded four bytes in display order.
-    let fourcc = 0x586d5641;
-    (super::make_tag(fourcc) >> 40) | (u64::from(fourcc.swap_bytes()) << 32)
+    regions::query_tag(super::make_tag(u32::from_be_bytes(*b"XmVA")))
 }
 
-fn remember_direct(
-    allocations: &mut HashMap<usize, DirectAllocation>,
-    base: *mut c_void,
-    extent: usize,
-    optimal: bool,
-) {
+/// Page size governs the committed extent. Stronger address alignment restricts
+/// where the host places the reservation without increasing the backing charge.
+pub(super) fn allocate_direct(bytes: usize, attributes: u64) -> *mut c_void {
+    let kind = super::allocation_kind(attributes);
+    let page = match (attributes >> 14) & 3 {
+        2 => 2 << 20,
+        0 if kind == 0 => 4096,
+        _ => 64 << 10,
+    };
+    if page > 4096 && !super::options::can_demote_pages() {
+        crate::set_last_error(ERROR_NOT_SUPPORTED);
+        return ptr::null_mut();
+    }
+    let exponent = (attributes >> 24) & 31;
+    let requested_alignment = if exponent == 17 { 2 << 20 } else { 1 << exponent };
+    let alignment = requested_alignment.max(page).max(64 << 10);
+    let below_4gb = attributes & (1 << 33) != 0;
+    let Some(extent) = bytes.checked_next_multiple_of(page) else {
+        crate::set_last_error(windows_sys::Win32::Foundation::ERROR_NOT_ENOUGH_MEMORY);
+        return ptr::null_mut();
+    };
+    let mut allocations = DIRECT.lock().unwrap_or_else(|e| e.into_inner());
+    if allocations.try_reserve(1).is_err() {
+        crate::set_last_error(windows_sys::Win32::Foundation::ERROR_NOT_ENOUGH_MEMORY);
+        return ptr::null_mut();
+    }
+    let limit = if below_4gb { u32::MAX as usize } else { usize::MAX };
+    // SAFETY: reserve new memory at an OS-selected address.
+    let base =
+        unsafe { allocate_range(ptr::null_mut(), extent, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE, alignment, limit) };
     if !base.is_null() {
-        allocations.insert(base.addr(), DirectAllocation { extent, tag: direct_tag(), optimal });
+        forget_heap_range(base.addr(), extent);
+        allocations.insert(base.addr(), DirectAllocation { extent, tag: direct_tag(), kind, page, below_4gb });
         super::title_memory::charge(extent);
-        if optimal {
+        if kind != 0 {
             super::title_memory::charge_optimal(extent);
         }
     }
-}
-
-pub(super) fn allocate_direct(bytes: usize) -> *mut c_void {
-    allocate_direct_class(bytes, false)
-}
-
-fn allocate_direct_class(bytes: usize, optimal: bool) -> *mut c_void {
-    let Some(extent) = bytes.checked_next_multiple_of(4096) else {
-        crate::set_last_error(windows_sys::Win32::Foundation::ERROR_NOT_ENOUGH_MEMORY);
-        return ptr::null_mut();
-    };
-    let mut allocations = DIRECT.lock().unwrap_or_else(|e| e.into_inner());
-    if allocations.try_reserve(1).is_err() {
-        crate::set_last_error(windows_sys::Win32::Foundation::ERROR_NOT_ENOUGH_MEMORY);
-        return ptr::null_mut();
-    }
-    // SAFETY: a new allocation at an address the OS picks.
-    let base = unsafe { VirtualAlloc(ptr::null(), extent, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) };
-    remember_direct(&mut allocations, base, extent, optimal);
-    base
-}
-
-/// Commit ordinary host pages for a graphics or physical `XMemAllocDefault`.
-/// Graphics requests use at least 64 KiB pages. A 128 KiB alignment request
-/// uses a 2 MiB alignment. `below_4gb` keeps the block under the 4 GiB line.
-pub(super) fn allocate_device_pages(bytes: usize, attributes: u64) -> *mut c_void {
-    let kind = ((attributes >> 29) & 15) as u32;
-    let page_code = ((attributes >> 14) & 3) as u32;
-    let align_code = ((attributes >> 24) & 31) as u32;
-    let below_4gb = attributes & (1 << 33) != 0;
-    let graphics = matches!(kind, 1..=6 | 10..=12);
-    let physical = matches!(kind, 7..=9);
-    if (!graphics && !physical) || page_code > 2 {
-        crate::set_last_error(ERROR_INVALID_PARAMETER);
-        return ptr::null_mut();
-    }
-    let mut page = match page_code {
-        2 => 2 << 20,
-        1 => 64 << 10,
-        _ => 4 << 10,
-    };
-    if graphics && page < (64 << 10) || physical && page_code != 2 {
-        page = 64 << 10;
-    }
-    let mut alignment = if align_code == 0 { page } else { 1usize << align_code.min(31) };
-    if align_code == 0x11 {
-        alignment = 2 << 20;
-    }
-    alignment = alignment.max(page).max(0x10000);
-    let Some(extent) = bytes.checked_next_multiple_of(alignment) else {
-        crate::set_last_error(windows_sys::Win32::Foundation::ERROR_NOT_ENOUGH_MEMORY);
-        return ptr::null_mut();
-    };
-    if !below_4gb && alignment <= 0x10000 {
-        return allocate_direct_class(extent, true);
-    }
-    use windows_sys::Win32::System::Memory::{
-        MEM_ADDRESS_REQUIREMENTS, MEM_EXTENDED_PARAMETER, MEM_EXTENDED_PARAMETER_0, MEM_EXTENDED_PARAMETER_1,
-        MemExtendedParameterAddressRequirements, VirtualAlloc2,
-    };
-    let mut allocations = DIRECT.lock().unwrap_or_else(|e| e.into_inner());
-    if allocations.try_reserve(1).is_err() {
-        crate::set_last_error(windows_sys::Win32::Foundation::ERROR_NOT_ENOUGH_MEMORY);
-        return ptr::null_mut();
-    }
-    let mut requirements = MEM_ADDRESS_REQUIREMENTS {
-        Alignment: alignment,
-        HighestEndingAddress: if below_4gb { 0xFFFF_FFFF as *mut c_void } else { ptr::null_mut() },
-        ..Default::default()
-    };
-    let mut param = MEM_EXTENDED_PARAMETER {
-        Anonymous1: MEM_EXTENDED_PARAMETER_0 { _bitfield: MemExtendedParameterAddressRequirements as u64 },
-        Anonymous2: MEM_EXTENDED_PARAMETER_1 { Pointer: (&raw mut requirements).cast() },
-    };
-    // SAFETY: a new allocation at an address the OS picks; `param` points to `requirements`, locals that
-    // outlive the call.
-    let base = unsafe {
-        VirtualAlloc2(
-            windows_sys::Win32::System::Threading::GetCurrentProcess(),
-            ptr::null(),
-            extent,
-            MEM_COMMIT | MEM_RESERVE,
-            PAGE_READWRITE,
-            &raw mut param,
-            1,
-        )
-    };
-    remember_direct(&mut allocations, base, extent, true);
     base
 }
 
@@ -205,7 +130,7 @@ pub(super) fn release_direct(base: *mut c_void) -> bool {
     if unsafe { VirtualFree(base, 0, MEM_RELEASE) } != 0 {
         allocations.remove(&base.addr());
         super::title_memory::release(allocation.extent);
-        if allocation.optimal {
+        if allocation.kind != 0 {
             super::title_memory::release_optimal(allocation.extent);
         }
     }
@@ -329,8 +254,36 @@ pub unsafe extern "system" fn reset_write_watch(base: *const c_void, bytes: usiz
     unsafe { windows_sys::Win32::System::Memory::ResetWriteWatch(base, bytes) }
 }
 
-/// Query ordinary CPU image and private mappings whose backing is distinguishable
-/// from a translated graphics reservation.
+// Memory types select independent CPU cache and graphics page permissions.
+fn guest_protect(kind: u32) -> u32 {
+    PAGE_READWRITE
+        | match kind {
+            1 => 0x2400,
+            2 => 0x1400,
+            3 => 0x22000,
+            4 => 0x1000,
+            5 => 0x50400,
+            6 => 0x70000,
+            8 => 0x400,
+            9 => 0x200,
+            10 => 0x62000,
+            11 => 0x8000,
+            12 => 0x10400,
+            _ => 0,
+        }
+}
+
+fn heap_attributes(base: usize) -> Option<(u32, usize, bool, u64, usize)> {
+    if let Some(a) = DIRECT.lock().unwrap_or_else(|e| e.into_inner()).get(&base) {
+        return Some((a.kind, a.page, a.below_4gb, a.tag, a.extent));
+    }
+    if let Some(&(_, kind, page)) = PLACEMENTS.lock().unwrap_or_else(|e| e.into_inner()).get(&base) {
+        return Some((kind, page, false, 0, 0));
+    }
+    super::pools::arena_kind(base).map(|kind| (kind, 65536, false, 0, 0))
+}
+
+/// Query the host range together with the Xbox attributes of its backing.
 ///
 /// # Safety
 /// `information` must be null or point to 64 writable bytes, aligned for
@@ -341,7 +294,7 @@ pub unsafe extern "system" fn virtual_query(
     address: *const c_void,
     information: *mut VirtualInfo,
 ) -> i32 {
-    use windows_sys::Win32::System::Memory::{MEM_FREE, MEM_IMAGE, MEM_PRIVATE, VirtualQueryEx};
+    use windows_sys::Win32::System::Memory::{MEM_FREE, MEM_PRIVATE, VirtualQueryEx};
     if information.is_null() {
         crate::set_last_error(ERROR_INVALID_PARAMETER);
         return 0;
@@ -352,45 +305,74 @@ pub unsafe extern "system" fn virtual_query(
     if unsafe { VirtualQueryEx(process, address, &mut area, size_of::<MEMORY_BASIC_INFORMATION>()) } == 0 {
         return 0;
     }
-    // Both graphics placement and physical-page apertures are represented as
-    // private allocations on this host. Their Xbox flags cannot be inferred
-    // from the CPU protection of the individual queried page.
     use windows_sys::Win32::System::Threading::{GetCurrentProcessId, GetProcessId};
-    // SAFETY: both only read process identity; an invalid handle makes `GetProcessId` return 0.
+    // SAFETY: these functions only read process identity.
     let current = unsafe { GetProcessId(process) == GetCurrentProcessId() };
-    let ordinary_protect = matches!(
-        area.AllocationProtect & !PAGE_GUARD,
-        PAGE_READONLY | PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE
-    );
-    let writable_private = current
-        && area.Type == MEM_PRIVATE
-        && area.AllocationProtect == PAGE_READWRITE
-        && !PLACEMENTS.lock().unwrap_or_else(|e| e.into_inner()).contains_key(&area.AllocationBase.addr())
-        && !super::pools::is_arena(area.AllocationBase.addr());
-    let cpu_private = area.Type == MEM_PRIVATE && (ordinary_protect || writable_private);
-    let free = area.State == MEM_FREE && area.Protect == PAGE_NOACCESS;
-    if !(free || area.Type == MEM_IMAGE || cpu_private) {
-        crate::set_last_error(ERROR_NOT_SUPPORTED);
-        return 0;
-    }
     let Some(title_id) = super::partitions::title_partition_id() else { return 0 };
-    let direct = if current && area.Type == MEM_PRIVATE {
-        DIRECT.lock().unwrap_or_else(|e| e.into_inner()).get(&area.AllocationBase.addr()).copied()
-    } else {
-        None
-    };
+    if current && area.State == MEM_FREE {
+        super::title_memory::forget_free_range(area.BaseAddress.addr(), area.RegionSize);
+    }
+    let mut flags = u64::from(area.PartitionId == title_id);
+    let mut tag = 0;
     let mut state = area.State;
-    if writable_private {
-        // A read-only query of the host watch list distinguishes MEM_WRITE_WATCH
-        // from an ordinary PAGE_READWRITE allocation. Do not reset the list.
-        let mut address = ptr::null_mut();
+    let heap = (current && area.Type == MEM_PRIVATE).then(|| heap_attributes(area.AllocationBase.addr())).flatten();
+    if let Some((kind, page, low, direct_tag, extent)) = heap {
+        let graphics = matches!(kind, 1..=6 | 10..=12);
+        flags = if low && graphics {
+            7
+        } else if graphics {
+            3
+        } else {
+            1
+        };
+        state |= regions::page_bits(page);
+        area.AllocationProtect = guest_protect(kind);
+        if area.State == MEM_COMMIT {
+            area.Protect |= area.AllocationProtect & !0x1ff;
+            tag = direct_tag;
+            if tag != 0
+                && area.AllocationBase.addr() + extent == area.BaseAddress.addr() + area.RegionSize
+                && super::shared_pages::region(area.AllocationBase.addr()).is_ok_and(|first| first.RegionSize == extent)
+            {
+                area.BaseAddress = area.AllocationBase;
+                area.RegionSize = extent;
+            }
+            flags |= (tag & 0xffffff) << 40;
+        }
+    } else if let Some((end, attrs)) = current.then(|| regions::lookup(address.addr(), &area)).flatten() {
+        flags = attrs.flags & !TAG;
+        area.AllocationBase = attrs.base as _;
+        area.AllocationProtect = attrs.allocation_protect;
+        area.RegionSize = area.RegionSize.min(end - area.BaseAddress.addr());
+        state |= attrs.page;
+        if attrs.watch {
+            state |= MEM_WRITE_WATCH;
+        }
+        if area.State == MEM_COMMIT {
+            let mut tag_bits = attrs.flags & TAG;
+            if attrs.aperture {
+                let base = area.BaseAddress.addr();
+                if let Some((bits, end)) = super::physical_pages::mapped_tag(address.addr(), base + area.RegionSize) {
+                    tag_bits = bits;
+                    area.RegionSize = end - base;
+                }
+                area.Protect = attrs.protect;
+                area.Type = MEM_PRIVATE;
+            } else {
+                // VirtualProtect and one-shot PAGE_GUARD can change CPU access after allocation.
+                area.Protect |= attrs.protect & !0x1ff;
+            }
+            flags |= tag_bits;
+            tag = regions::query_tag(tag_bits);
+        }
+    } else if current && area.Type == MEM_PRIVATE && area.AllocationProtect == PAGE_READWRITE {
+        let mut page = ptr::null_mut();
         let mut count = 1;
         let mut granularity = 0;
         let previous = crate::last_error();
-        // SAFETY: the outputs are locals with room for the one address `count` allows; a region without a
-        // watch makes the call fail, which is the answer sought.
-        if unsafe { GetWriteWatch(0, area.BaseAddress, 4096, &mut address, &mut count, &mut granularity) } == 0 {
-            state |= 1 << 21;
+        // SAFETY: all outputs are valid for a single-address, non-resetting watch query.
+        if unsafe { GetWriteWatch(0, area.BaseAddress, 4096, &mut page, &mut count, &mut granularity) } == 0 {
+            state |= MEM_WRITE_WATCH;
         }
         crate::set_last_error(previous);
     }
@@ -404,12 +386,12 @@ pub unsafe extern "system" fn virtual_query(
         out.BaseAddress = area.BaseAddress;
         out.AllocationBase = area.AllocationBase;
         out.AllocationProtect = area.AllocationProtect;
-        out.RegionSize = direct.filter(|a| a.tag != 0).map_or(area.RegionSize, |a| a.extent);
+        out.RegionSize = area.RegionSize;
         out.State = state;
         out.Protect = area.Protect;
         out.Type = area.Type;
-        (*information).console_flags = u64::from(area.PartitionId == title_id);
-        (*information).console_tag = direct.map_or(0, |a| a.tag);
+        (*information).console_flags = flags;
+        (*information).console_tag = tag;
     }
     1
 }
@@ -428,13 +410,181 @@ pub unsafe extern "system" fn virtual_alloc(
     profile: u64,
     protect: u32,
 ) -> *mut c_void {
-    let mut info = Allocation::default();
-    // SAFETY: this export's `# Safety` is `virtual_alloc_inner`'s.
-    let result = unsafe { virtual_alloc_inner(address, bytes, allocation_type, profile, protect, &mut info) };
-    // A commit inside an existing reservation leaves the records alone.
-    if !result.is_null() && allocation_type & MEM_RESERVE != 0 {
-        super::physical_pages::record_allocation(result.addr(), bytes, info.aperture, profile);
-        super::physical_pages::tracking::allocated(result.addr(), bytes, info.provider_watch);
+    use windows_sys::Win32::Foundation::ERROR_INVALID_ADDRESS;
+    use windows_sys::Win32::System::Memory::{MEM_REPLACE_PLACEHOLDER, MEM_RESERVE_PLACEHOLDER};
+
+    let reserve = allocation_type & (MEM_RESERVE | MEM_REPLACE_PLACEHOLDER) != 0 || address.is_null();
+    let commit = allocation_type & MEM_COMMIT != 0;
+    let placeholder = allocation_type & MEM_RESERVE_PLACEHOLDER != 0;
+    let replace = allocation_type & MEM_REPLACE_PLACEHOLDER != 0;
+    let mappable = profile & 0x20 != 0;
+    let graphics = matches!(profile & 7, 3 | 7);
+    let explicit_watch = allocation_type & MEM_WRITE_WATCH != 0;
+    let mut page_bits = allocation_type & PAGES_64K;
+    let size_mode_valid = matches!(page_bits, 0 | PAGES_64K | PAGES_2M);
+    let allowed_types = MEM_RESERVE
+        | MEM_COMMIT
+        | MEM_WRITE_WATCH
+        | MEM_TOP_DOWN
+        | MEM_RESERVE_PLACEHOLDER
+        | MEM_REPLACE_PLACEHOLDER
+        | PAGES_64K;
+    let cpu_protect = protect & 0x1ff;
+    let gpu_access = protect & 0x1f800;
+    let cpu_valid = matches!(
+        cpu_protect & !PAGE_GUARD,
+        PAGE_NOACCESS | PAGE_READONLY | PAGE_READWRITE | PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE
+    ) && cpu_protect != (PAGE_NOACCESS | PAGE_GUARD)
+        && protect & 0x600 != 0x600;
+    let gpu_valid = if placeholder {
+        protect == PAGE_NOACCESS
+    } else if graphics {
+        gpu_access.count_ones() == 1
+    } else {
+        protect & !0x7ff == 0
+    };
+    if bytes == 0
+        || !size_mode_valid
+        || allocation_type & !allowed_types != 0
+        || allocation_type & (MEM_COMMIT | MEM_RESERVE) == 0
+        || !matches!(profile & 7, 1 | 3 | 7)
+        || !matches!(profile & 0x380, 0 | 0x80 | 0x180 | 0x280 | 0x380)
+        || profile & !(TAG | 0x73e7) != 0
+        || protect & !0x7ffff != 0
+        || !cpu_valid
+        || !gpu_valid
+        || (explicit_watch && !reserve)
+        || (placeholder && (commit || replace || mappable || page_bits != 0))
+        || (replace && address.is_null())
+        || (mappable && (!reserve || commit || page_bits == 0))
+    {
+        crate::set_last_error(ERROR_NOT_SUPPORTED);
+        return ptr::null_mut();
+    }
+    let existing = if reserve {
+        None
+    } else {
+        super::shared_pages::region(address.addr())
+            .ok()
+            .and_then(|host| regions::lookup(address.addr(), &host))
+            .map(|(_, attrs)| attrs)
+    };
+    if let Some(attrs) = existing {
+        if page_bits != 0 && page_bits != attrs.page {
+            crate::set_last_error(ERROR_INVALID_PARAMETER);
+            return ptr::null_mut();
+        }
+        page_bits = attrs.page;
+    }
+    let page = regions::page_bytes(page_bits);
+    let alignment = if placeholder || profile & 0x40 != 0 { 2 << 20 } else { page };
+    let granularity = if reserve { alignment.max(65536) } else { page };
+    let start = address.addr() & !(granularity - 1);
+    let Some(end) = address.addr().checked_add(bytes).and_then(|v| v.checked_next_multiple_of(page)) else {
+        crate::set_last_error(ERROR_INVALID_PARAMETER);
+        return ptr::null_mut();
+    };
+    let limit = if profile & 7 == 7 {
+        u32::MAX as usize
+    } else if profile & 0x7000 != 0 {
+        (1usize << (47 - ((profile >> 12) & 7))) - 1
+    } else {
+        usize::MAX
+    };
+    if end - 1 > limit
+        || (start == 0 && !address.is_null())
+        || (replace && (start != address.addr() || end - start != bytes))
+    {
+        crate::set_last_error(ERROR_INVALID_ADDRESS);
+        return ptr::null_mut();
+    }
+    let extent = end - start;
+    let aperture =
+        placeholder || mappable || (reserve && !commit && graphics && protect == 0x801 && page_bits == PAGES_64K);
+    let guest_watch = explicit_watch || (reserve && graphics && !aperture && super::options::auto_watch_available());
+    // These graphics heaps supply texture bytes to the D3D12 provider. A host-only
+    // watch lets it skip unchanged bytes without exposing dirty bits to the title.
+    let provider_watch = reserve
+        && commit
+        && !guest_watch
+        && cpu_protect == PAGE_READWRITE
+        && (graphics || (profile & 0x380 != 0 && page_bits != 0))
+        && super::physical_pages::tracking::plain_watch_flag() != 0;
+    let host_protect = if aperture { PAGE_NOACCESS } else { cpu_protect };
+    let mut kind = allocation_type & (MEM_TOP_DOWN | MEM_COMMIT | MEM_RESERVE);
+    if reserve {
+        kind |= MEM_RESERVE;
+    }
+    if aperture {
+        kind |= MEM_RESERVE_PLACEHOLDER;
+    } else if replace {
+        kind |= MEM_REPLACE_PLACEHOLDER;
+    }
+    if guest_watch || provider_watch {
+        kind |= MEM_WRITE_WATCH;
+    }
+    let allocate = |kind| {
+        // SAFETY: a supplied range belongs to the caller; the OS validates reservation/commit boundaries.
+        unsafe { allocate_range(start as _, extent, kind, host_protect, alignment, limit) }
+    };
+    let mut result =
+        if replace && mappable { super::shared_pages::replace_aperture(address, extent) } else { allocate(kind) };
+    let mut provider_watch = provider_watch;
+    if result.is_null() && provider_watch {
+        let first_error = crate::last_error();
+        result = allocate(kind & !MEM_WRITE_WATCH);
+        if result.is_null() {
+            crate::set_last_error(first_error);
+        } else {
+            super::physical_pages::tracking::plain_watch_refused();
+        }
+        provider_watch = false;
+    }
+    if !result.is_null() {
+        let effective_type = allocation_type | if reserve { MEM_RESERVE } else { 0 };
+        if reserve {
+            let cpu_view = (mappable && !graphics) || replace;
+            let aperture_info = aperture.then_some((extent, cpu_view));
+            super::physical_pages::record_allocation(
+                result.addr(),
+                extent,
+                aperture_info,
+                profile,
+                effective_type,
+                protect,
+            );
+            super::physical_pages::tracking::allocated(result.addr(), extent, provider_watch);
+        }
+        let flags = existing.map_or(profile, |a| a.flags);
+        let optimal = match flags & 0x380 {
+            0x280 | 0x380 => true,
+            0x80 | 0x180 => false,
+            _ => flags & 3 == 3,
+        };
+        super::title_memory::virtual_allocation(
+            result.addr(),
+            extent,
+            effective_type,
+            aperture || existing.is_some_and(|a| a.aperture),
+            optimal,
+        );
+        if let Ok(host) = super::shared_pages::region(result.addr()) {
+            let mut attrs = existing.unwrap_or(Attributes {
+                base: host.AllocationBase.addr(),
+                reservation_end: reserve.then_some(result.addr() + extent),
+                flags: profile & !TAG,
+                page: page_bits,
+                allocation_protect: if reserve { protect } else { host.AllocationProtect },
+                host_allocation_protect: host.AllocationProtect,
+                protect,
+                watch: guest_watch,
+                aperture,
+            });
+            attrs.flags = (attrs.flags & !TAG) | if commit { profile & TAG } else { 0 };
+            // CPU cache policy belongs to the reservation, including when a later commit omits it.
+            attrs.protect = (protect & !0x600) | (attrs.allocation_protect & 0x600);
+            regions::record(result.addr(), result.addr() + extent, attrs);
+        }
     }
     super::diagnostics::watch("XMemVirtualAlloc", result as usize, bytes, || {
         format!("requested={address:p} type={allocation_type:#x} profile={profile:#x} protect={protect:#x}")
@@ -442,131 +592,46 @@ pub unsafe extern "system" fn virtual_alloc(
     result
 }
 
-#[derive(Default)]
-struct Allocation {
-    provider_watch: bool,
-    /// The full placeholder extent and whether XMem prefers CPU views here.
-    aperture: Option<(usize, bool)>,
-}
-
 /// # Safety
-///
-/// As `XMemVirtualAlloc`: a non-null `address` must be a range the title may reserve or commit in this
-/// process.
-unsafe fn virtual_alloc_inner(
+/// A fixed-address commit or replacement must target memory owned by the caller.
+unsafe fn allocate_range(
     address: *mut c_void,
     bytes: usize,
-    allocation_type: u32,
-    profile: u64,
+    kind: u32,
     protect: u32,
-    info: &mut Allocation,
+    alignment: usize,
+    limit: usize,
 ) -> *mut c_void {
-    // GTA's startup heap requests a single committed read/write range with
-    // console page and cache attributes. Back its CPU accesses with ordinary
-    // host pages so the original base can also be released with VirtualFree.
-    if matches!(
-        (profile, allocation_type, protect),
-        (0x183 | 0x383, 0x2000_3000, 0x22004)
-            | (0x283, 0x2000_3000, 0x2004 | 0x2404)
-            | (0x181, 0x2040_3000, PAGE_READWRITE)
-            | (7, 0x2040_3000, 0x30004)
-    ) {
-        // The D3D12 provider reads textures the title places here. A write
-        // watch of XMem's own lets it skip the ones the title has not written.
-        let watch = super::physical_pages::tracking::plain_watch_flag();
-        // SAFETY: reserving fails on any range already in use, so this cannot touch existing memory; a
-        // non-null `address` is the title's to reserve (`# Safety`).
-        let mut base = unsafe { VirtualAlloc(address, bytes, MEM_RESERVE | MEM_COMMIT | watch, PAGE_READWRITE) };
-        if base.is_null() && watch != 0 {
-            let error = crate::last_error();
-            // SAFETY: reserving fails on any range already in use, so this cannot touch existing memory; a
-            // non-null `address` is the title's to reserve (`# Safety`).
-            base = unsafe { VirtualAlloc(address, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) };
-            if base.is_null() {
-                crate::set_last_error(error);
-            } else {
-                super::physical_pages::tracking::plain_watch_refused();
-            }
-        } else if !base.is_null() && watch != 0 {
-            info.provider_watch = true;
-        }
-        return base;
+    use windows_sys::Win32::System::Memory::{
+        MEM_ADDRESS_REQUIREMENTS, MEM_EXTENDED_PARAMETER, MEM_EXTENDED_PARAMETER_0, MEM_EXTENDED_PARAMETER_1,
+        MEM_REPLACE_PLACEHOLDER, MEM_RESERVE_PLACEHOLDER, MemExtendedParameterAddressRequirements, VirtualAlloc2,
+    };
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    let constrained = address.is_null() && (alignment > 65536 || limit != usize::MAX);
+    if !constrained && kind & (MEM_RESERVE_PLACEHOLDER | MEM_REPLACE_PLACEHOLDER) == 0 {
+        // SAFETY: the supplied range meets the caller's contract.
+        return unsafe { VirtualAlloc(address, bytes, kind, protect) };
     }
-    if (profile, allocation_type, protect) == (0x283, 0x2040_1000, 0x42404) {
-        // SAFETY: a commit inside the title's reservation (`# Safety`) only makes its pages usable (the
-        // memory contract).
-        return unsafe { VirtualAlloc(address, bytes, MEM_COMMIT, PAGE_READWRITE) };
-    }
-    // Frosty's BinnedAllocFromOS passes protection in its fifth argument.
-    // Large allocations in that routine also request top-down placement.
-    // Frosty's physical-page pool reserves an aperture, then backs individual
-    // 64 KiB pages as needed. The D3D12 placement uploader reads these CPU pages.
-    if allocation_type == 0x2040_2000
-        && matches!(
-            (profile, protect),
-            (3, 0x801) | (0x21, PAGE_READWRITE) | (0x23, 0x2004 | 0x2404 | 0x10404 | 0x22004)
+    let mut req = MEM_ADDRESS_REQUIREMENTS {
+        Alignment: alignment.max(65536),
+        HighestEndingAddress: if limit == usize::MAX { ptr::null_mut() } else { limit as _ },
+        ..Default::default()
+    };
+    let mut param = MEM_EXTENDED_PARAMETER {
+        Anonymous1: MEM_EXTENDED_PARAMETER_0 { _bitfield: MemExtendedParameterAddressRequirements as u64 },
+        Anonymous2: MEM_EXTENDED_PARAMETER_1 { Pointer: (&raw mut req).cast() },
+    };
+    // SAFETY: a fixed range meets the caller's contract. With an OS-selected address the
+    // optional requirements and parameter are valid for the duration of the call.
+    unsafe {
+        VirtualAlloc2(
+            GetCurrentProcess(),
+            address,
+            bytes,
+            kind,
+            protect,
+            if constrained { &raw mut param } else { ptr::null_mut() },
+            u32::from(constrained),
         )
-    {
-        // CPU physical pages and the GPU-only NOACCESS aperture both
-        // acquire backing later. A Windows placeholder supports both.
-        let Some(extent) = bytes.checked_next_multiple_of(super::shared_pages::PAGE) else {
-            crate::set_last_error(windows_sys::Win32::Foundation::ERROR_NOT_ENOUGH_MEMORY);
-            return ptr::null_mut();
-        };
-        info.aperture = Some((extent, (profile, protect) == (0x21, PAGE_READWRITE)));
-        return super::shared_pages::reserve(address, extent);
     }
-    if profile == 3 {
-        let host = match (allocation_type, protect) {
-            (0x2040_2000, 0x2404 | 0x10404) => Some((MEM_RESERVE, PAGE_NOACCESS)),
-            (0x2040_3000, 0x2404 | 0x10404) => Some((MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE)),
-            (0x2040_1000, 0x2404 | 0x10404) if !address.is_null() => Some((MEM_COMMIT, PAGE_READWRITE)),
-            _ => None,
-        };
-        if let Some((kind, protection)) = host {
-            let watch = kind & MEM_RESERVE != 0 && super::options::auto_watch_available();
-            // SAFETY: a non-null `address` is the title's to reserve or commit (`# Safety`): a reservation
-            // fails on memory in use, and a commit stays in the title's reservation (the memory contract).
-            return unsafe {
-                VirtualAlloc(address, bytes, if watch { kind | MEM_WRITE_WATCH } else { kind }, protection)
-            };
-        }
-    }
-    let operation = allocation_type & !MEM_TOP_DOWN;
-    let base_protect = protect & !PAGE_GUARD;
-    let guard_allowed = protect & PAGE_GUARD == 0 || base_protect != PAGE_NOACCESS;
-    let plain = guard_allowed
-        && matches!(
-            base_protect,
-            PAGE_NOACCESS | PAGE_READONLY | PAGE_READWRITE | PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE
-        )
-        && (operation == MEM_RESERVE || operation == MEM_COMMIT || operation == MEM_RESERVE | MEM_COMMIT);
-    let watched = (operation == MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH && protect == PAGE_READWRITE)
-        || (operation == MEM_RESERVE | MEM_WRITE_WATCH && protect == PAGE_NOACCESS);
-    // Reserving the aperture does not map a CPU page. GPU/cache attributes
-    // take effect on the eventual backing, while its host VA stays inaccessible.
-    if profile == 0x27 && allocation_type == 0x2040_6000 && protect & 0x3ff == PAGE_READWRITE {
-        info.aperture = Some((bytes, true));
-        return super::shared_pages::replace_aperture(address, bytes);
-    }
-    if profile == 7
-        && allocation_type == (MEM_RESERVE | windows_sys::Win32::System::Memory::MEM_RESERVE_PLACEHOLDER)
-        && protect == PAGE_NOACCESS
-    {
-        info.aperture = Some((bytes, false));
-        return super::shared_pages::reserve(address, bytes);
-    }
-    if profile != 1 || !(plain || watched) {
-        let description = format!(
-            "TuxBox: unsupported XMemVirtualAlloc address={address:p} bytes={bytes} type={allocation_type:#x} profile={profile:#x} protect={protect:#x}\0"
-        );
-        // SAFETY: `description` ends in a NUL (formatted above) and outlives the call.
-        unsafe { OutputDebugStringA(description.as_ptr()) };
-        crate::set_last_error(ERROR_NOT_SUPPORTED);
-        return ptr::null_mut();
-    }
-
-    // SAFETY: The caller supplies the address range. Windows validates the
-    // reservation, rounds to host page boundaries, and sets the last error on failure.
-    unsafe { VirtualAlloc(address, bytes, allocation_type, protect) }
 }

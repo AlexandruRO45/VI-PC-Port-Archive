@@ -20,6 +20,18 @@ class PackagePaths(unittest.TestCase):
             '<Executable Name="bin\\GAME.EXE" Id="one" TargetDeviceFamily="Scarlett"/>'
             '<Executable Name="bin\\Absent.exe" Id="two"/></ExecutableList></Game>')
 
+    def test_title_memory_mode_follows_console_and_manifest(self):
+        from project_tuxbox.inspect import title_memory_profile
+        self.assertEqual(title_memory_profile(None, series_s=False), "series-x-standard")
+        self.assertEqual(title_memory_profile(self.root, series_s=True), "series-s-standard")
+        config = self.root / "MicrosoftGame.Config"
+        config.write_text(config.read_text().replace("<ExecutableList>", "<VirtualMachine>"
+                          "<XboxAnacondaTitleMemory>Standard</XboxAnacondaTitleMemory>"
+                          "<XboxLockhartTitleMemory>Advanced</XboxLockhartTitleMemory>"
+                          "</VirtualMachine><ExecutableList>"))
+        self.assertEqual(title_memory_profile(self.root, series_s=False), "series-x-standard")
+        self.assertEqual(title_memory_profile(self.root, series_s=True), "series-s-advanced")
+
     def test_case_insensitive_nested_declaration_and_missing_entry(self):
         _, identity, rows = manifest(self.root)
         self.assertEqual(identity.get("Name"), "fixture")

@@ -19,8 +19,8 @@ fn failure(e: u32) -> i32 {
 }
 
 /// The Xbox driver returns the first title PFN and a topology boundary in
-/// 4 KiB units. They coincide in a single memory pool. TuxBox reserves the
-/// null 64 KiB region and starts its first CPU physical token at that boundary.
+/// 4 KiB units. They coincide in a single memory pool and are distinct on
+/// Series X in Advanced title memory mode.
 ///
 /// # Safety
 ///
@@ -32,7 +32,7 @@ unsafe extern "system" fn physical_layout(out: *mut [u64; 2]) -> i32 {
     }
     // SAFETY: `out` is non-null (checked above) and writable for two `u64`s (`# Safety`); the write is
     // unaligned.
-    unsafe { out.write_unaligned([TITLE_PAGE_STRIDE; 2]) };
+    unsafe { out.write_unaligned(super::physical_pages::physical_bounds()) };
     1
 }
 

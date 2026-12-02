@@ -2221,6 +2221,8 @@ VEX 128-bit and 256-bit AVX conversion, compare, flag-test, and aligned or unali
 
 VEX AVX scalar floating-point, half-register move, `vinsertps`/`vextractps`, and `vcomiss`/`vucomiss`/`vcomisd`/`vucomisd` forms (`vaddss`/`sd`, `vsubss`/`sd`, `vmulss`/`sd`, `vdivss`/`sd`, `vsqrtss`/`sd`, `vminss`/`sd`, `vmaxss`/`sd`, `vroundss`/`sd`, `vmovss`, `vmovhlps`/`lhps`/`lps`/`hps`/`lpd`, `vinsertps`, `vextractps`, `vcomiss`/`sd`, `vucomiss`/`sd`) are also lowered for `EncodingKind.VEX` while zeroing upper YMM bytes and rejecting EVEX encodings and MXCSR rounding mode. `cpu_aot_avx_scalar_fp` probes CPUID leaf 1 ECX bits 27 (`OSXSAVE`) and 28 (`AVX`) plus XCR0 XMM/YMM state before invoking the native fixture and exits 77 on hosts without AVX; on AVX-capable hosts it builds all 27 exports from MASM source (`tests/cpu/avx_scalar_fp.asm`), translates them, compares exact 32-byte/scalar outputs and all four ordering outcomes (`<`, `==`, `>`, unordered) against the native DLL, and checks that EVEX `vaddss` is rejected. Separate raw-bit checks cover quieting signaling NaNs for scalar round and the effect of DAZ on scalar min/max and round-down. In masked mode the COMI and UCOMI checks compare the MXCSR invalid flag for signaling and quiet NaNs. Run `cmake --build --preset dev --target cpu_avx_scalar_fp_lifted` and `ctest --preset dev --no-tests=error -R '^cpu_aot_avx_scalar_fp$' -V`.
 
+`cpu_aot_avx_round` ([lifter](../tools/cpu_avx_round_aot.py), [fixture](../tests/cpu/avx_round.asm), [check](../tests/cpu/avx_round_check.py)) provides a standalone bounded leaf lifter for VEX 128-bit and 256-bit `vroundps`/`vroundpd` and scalar `vroundss`/`vroundsd` using pure portable IEEE-754 integer bit arithmetic (`<cfenv>` live `std::fegetround()` when `imm8[2]=1`, `FE_INEXACT` suppression when `imm8[3]=1`, DAZ via `_mm_getcsr() & 0x0040u` flushing subnormal inputs to signed zero before rounding, `FE_INVALID` + payload-preserving quieting on `sNaN`, and `-0.0` sign preservation). Portable lifted, `/O2`, `ALTER_ROUND`, mutant, and rejection checks run unconditionally before `host_has_avx()` exit-77 gating; across `dev` and `release` (`/O2`) on an AVX-capable host, `2580` native, `2580` lifted, and `2494` `/O2` cases across `43` exports, `4896` MXCSR runs (covering all four rounding modes with DAZ off/on, including subnormals under `RD`/`RU` and `FE_INVALID` on `sNaN` vs `qNaN`), `ALTER_ROUND` divergence on `37` exports, `29` mutants, and `55+` rejections (`6` alt + `36` IR + `4` raw + `9` PE-patched + CLI) passed. Run `cmake --build --preset dev --target cpu_sse_fp_harness cpu_avx_round_original cpu_avx_round_original_lifted cpu_avx_round_altered cpu_avx_round_altered_lifted` and `ctest --preset dev --no-tests=error -R '^cpu_aot_avx_round$' -V`.
+
 The shared lowerer accepts legacy XMM packed compares (`cmpps` and `cmppd`), low and high 64-bit memory moves (`movlps`/`movhps` and `movlpd`/`movhpd`), and aligned XMM moves (`movaps`, `movapd` and `movdqa`). The compares use the low three immediate bits and the corresponding SSE intrinsic. Legacy memory compares and aligned moves enforce 16-byte alignment. Half moves access exactly eight bytes and preserve the other half of a destination register. `cpu_aot_sse2_packed_cvt` compares all 22 source-built exports with the native DLL. It includes register and memory packed-double comparisons and rejects a compare that writes nonvolatile XMM6. Separate controls verify packed conversions under round-down and round-toward-zero and scalar min with DAZ enabled. They restore the caller's MXCSR after the comparison. Run `cmake --build --preset dev --target cpu_sse2_packed_cvt_lifted` and `ctest --preset dev --no-tests=error -R '^cpu_aot_sse2_packed_cvt$' -V`.
 
 ## Recompiling a direct x64 call
@@ -15307,8 +15309,8 @@ native `lahf` execution on `CPUID.80000001H:ECX[0]` (returning exit code 77 when
 or branch target between the writer and `lahf`, in functions with indirect branches, and
 after any other flag writer (`inc`/`dec`/`neg`/`adc`/`sbb`/`clc`/`stc`/`cmc`/`and`/`or`/
 `xor`/`test`/shifts/`imul`, or memory-operand `add`/`cmp`); `sahf` outside the x87 profile,
-`pushf`/`popf`/`pushfq`/`popfq`, `setp`, disallowed prefixes, EVEX forms, and EIP-relative
-operands also reject.
+`setp`, disallowed prefixes, EVEX forms, and EIP-relative operands also reject (`pushf`/
+`popf`/`pushfq`/`popfq` are handled separately in the bounded flag-stack slice below).
 
 ```powershell
 cmake --build --preset dev --target cpu_integer_flags_original cpu_integer_flags_original_lifted cpu_integer_flags_altered cpu_integer_flags_altered_lifted cpu_integer_flags_controls
@@ -15334,6 +15336,67 @@ binding that replaces the flag writer, and 11 end-to-end PE-patched DLL rejectio
 
 Not covered by this experiment: `sahf`, `inc`/`dec`/`neg`/`adc`/`sbb`, `pushf`/`popf`/
 `pushfq`/`popfq`, cross-block flag flow into `lahf`, and title CPU code execution.
+
+## Integer PUSHF/PUSHFQ/POPF/POPFQ flag-stack slice
+
+[The shared query translator](../tools/ffx_version_query.py) lowers `pushf`, `pushfq`,
+`popf`, and `popfq` from `docs/coverage/x64_zen2.tsv` group `Integer` using bounded
+frame-stack tracking (`flag_stack_depths`) and path-sensitive definedness analysis
+(`flag_definedness`):
+
+- Stack-depth and frame-bounds discipline (`flag_stack_depths`): starts `rsp` at the top
+  of the private `frame` array (`FRAME_WORDS = 16`, `FLAG_STACK_LIMIT = 128` bytes), steps
+  `rsp` by `2` (`pushf`/`popf`) or `8` (`pushfq`/`popfq`), requires depth `0` at every
+  `ret`, call, indirect branch, and external exit, rejects underflow, overflow past `128`
+  bytes, mismatched depths at control-flow joins, disallowed instruction prefixes, explicit
+  `rsp` register writes/reads or `lea` aliases, and `[rsp + disp]` accesses outside the
+  pushed region.
+- Flag definedness, `DF=0` exit discipline, and unmodeled control-bit rejection (`flag_definedness`):
+  under the default `entry_state="defined"`, status flags start undefined while `DF` is assumed
+  clear (`false`) at function entry per the Windows x64 ABI and `NT`, `ID`, and `AC` are assumed
+  clear under this profile (with
+  opt-in `entry_state="canonical"` assuming defined entry status flags, tested in the suite);
+  `pushf`/`pushfq` require all six status flags (`CF`, `PF`, `AF`, `ZF`, `SF`, `OF`)
+  to be defined by `add`, `sub`, `cmp`, `popf`, or `popfq` on every incoming path; `popf`/`popfq`
+  restore all six status flags and track per-byte may-be-1 bitmasks across GP registers and stack
+  pushes/`[rsp]` edits, rejecting `popf` unless `TF` (`0x0100`) is proven clear and `popfq` unless
+  both `TF` and `AC` (`0x040100`) are proven clear, and refusing any `ret`, call, indirect branch, or
+  exit where `DF` may be `1`.
+- Ring-3 RFLAGS normalization: `popf` updates bits `0..15` (`CF`, `PF`, `AF`, `ZF`, `SF`,
+  `DF`, `OF`, `NT`) while keeping bit `1` and `IF` (`0x0202`) set, clearing `IOPL` and
+  reserved bits, and preserving upper bits (`ID`); `popfq` additionally updates `ID`
+  (bit `21`) and clears `RF`, `VM`, `VIF`, `VIP`, and bits `63:22`.
+
+```powershell
+cmake --build --preset dev --target cpu_integer_pushf_popf_original cpu_integer_pushf_popf_original_lifted cpu_integer_pushf_popf_altered_lifted cpu_integer_pushf_popf_controls
+ctest --preset dev --no-tests=error -R '^cpu_aot_integer_pushf_popf$' -V
+```
+
+### Measured results and open scope
+
+The [MASM fixture](../tests/cpu/integer_pushf_popf.asm) exports 24 functions covering `add`,
+`sub`, and `cmp` across 8-, 16-, 32-, and 64-bit forms into `pushf`/`pushfq`, `popf`/`popfq`
+into `lahf`, `setcc` (`setb`, `setl`, `sete`, `sets`, `seto`, `setp`), and `cld`/`std`/
+`movsb`, nested `pushfq`/`pushf`/`popf`/`popfq`, 16-bit `pushf` capturing `DF=1`/`NT=1`
+(`op_pushf_df_nt`), ring-3 RFLAGS bit normalization, and a discarded-read fault-ordering
+control (`op_discarded_read`).
+[The differential check](../tests/cpu/integer_pushf_popf_check.py) verifies 519 cases across
+the 23 differential exports bit-for-bit against both the native MASM DLL and an independent
+Python RFLAGS model with 32-byte pre/post buffer guards across `dev` and `release` (`/O2`)
+builds (seeing `CF`, `PF`, `AF`, `ZF`, `SF`, `DF`, `OF`, `NT`, and `ID` each take both `0`
+and `1`), alongside dead-read fault ordering (`op_discarded_read`), 4 `ALTER_IMM` divergence
+controls (`op_add8_al_pushf`: `21`, `op_add32_imm_pushfq`: `23`, `op_sub32_imm_pushf`: `30`,
+`op_cmp64_imm_pushfq`: `26`), 10 mutated-C++ controls (`ctrl_bit1_cleared`: `30`,
+`ctrl_if_cleared`: `30`, `ctrl_af_bit5`: `6`, `ctrl_pf_full_width`: `8`, `ctrl_df_ignored`:
+`3`, `ctrl_of_dropped`: `3`, `ctrl_id_dropped`: `4`, `ctrl_rsp_step_wrong`: `4`,
+`ctrl_pushf_df_dropped`: `3`, `ctrl_pushf_nt_dropped`: `3`), an output-mutation control,
+15 alternate-encoding/stack-edit and `entry_state` checks (plus a direct `flag_definedness`
+accept/reject pair for `btr [rsp], imm`), 52 unit rejection controls, four rejected host/profile
+controls (replaced flag producer, host-op register reset, `x87` alongside flag stack, and
+explicit `RSP` binding), and 13 end-to-end PE-patched DLL rejection controls.
+
+Not covered by this experiment: `sahf` outside the x87 profile, `TF`/`AC` trap semantics,
+and title CPU code execution.
 
 ## Lowering primitive topology 0x11 (rectangle list) to triangle list
 

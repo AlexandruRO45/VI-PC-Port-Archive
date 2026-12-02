@@ -359,12 +359,30 @@ def _recipe_fields(record):
 
 
 def _recipe_key(record):
-    """The shader-cache key the provider compiled `record` with, if it wrote one."""
+    """The shader-cache key the provider compiled `record` with, if it wrote one.
+
+    A host that runs the program differently asks for it under a suffixed key,
+    such as `<hash>_w32` from a 32-lane card (`runtime_shaders.HOST_REQUESTS`).
+    """
+    from .runtime_shaders import HOST_REQUESTS
+
+    suffixes = "|".join(re.escape(suffix) for suffix, _ in HOST_REQUESTS.values())
     for line in (record / "recipe.txt").read_text(encoding="ascii").splitlines():
         name, _, value = line.partition(" ")
-        if name == "key" and re.fullmatch(r"[a-f0-9]{64}", value.strip()):
+        if name == "key" and re.fullmatch(rf"[a-f0-9]{{64}}(?:{suffixes})?", value.strip()):
             return value.strip()
     return None
+
+
+def _host_flags(key):
+    """The translator flags of the host that asked for `key`, as a launch passes them."""
+    from .runtime_shaders import HOST_REQUESTS
+
+    # The longest suffix first: `_w32_f64` also ends in `_f64`.
+    for suffix, flags in sorted(HOST_REQUESTS.values(), key=lambda entry: -len(entry[0])):
+        if key and key.endswith(suffix):
+            return list(flags)
+    return []
 
 
 def _replayable(record):
@@ -609,7 +627,9 @@ def _current_translations(directory, work, cache=None, jobs=1):
         # Scratch files of its own, so records built together cannot collide.
         hlsl, profile = work / f"{index}.hlsl", work / f"{index}.profile"
         xshader, dxc, dxv = tools()
-        command = [str(xshader), str(guest)]
+        # Translated for the host that asked, or the program and its pipeline
+        # differ from the ones the launch looks up.
+        command = [str(xshader), str(guest), *_host_flags(_recipe_key(record))]
         if root.is_file():
             command += ["--root", str(root)]
         done = subprocess.run([*command, "--hlsl-out", str(hlsl), "--profile-out", str(profile)],

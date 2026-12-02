@@ -1321,6 +1321,19 @@ def verify(host, output, adapter, selected=None, samples=1, *, windows_dxc=None)
                   providers={"xcrdapi/xcrdapi.dll": ("DStorageGetFactory",)},
                   dependencies=("xmem-smoke/xmem.dll",))
         if "xmem" in selected:
+            # Each process loads XMem with its own launch profile. The parallel
+            # verifier takes a copy of the environment when queuing each gate.
+            previous_env = host.env
+            try:
+                for model, mode, title, optimal in (("x", "standard", 10208, 10208), ("x", "advanced", 13312, 10208),
+                                                    ("s", "standard", 7998, 7904), ("s", "advanced", 8572, 8032)):
+                    profile = f"series-{model}-{mode}"
+                    host.env = dict(previous_env, TUXBOX_TITLE_MEMORY_PROFILE=profile)
+                    check(f"xmem-budget-{profile}", "xmem-smoke/xmem-smoke.exe", ["--budget", "--report"],
+                          f"xmem-budget PASS title_mib={title} optimal_mib={optimal}",
+                          providers={"xmem-smoke/xmem.dll": ("XMemGetWorkingSetStatistics", "XMemVirtualAlloc")})
+            finally:
+                host.env = previous_env
             check("xmem-heaps", "xmem-smoke/xmem-smoke.exe", ["--heaps", "--report"],
                   r"xmem-heaps PASS title=1 private=4 invalid=2 pool-commits=2 pool-decommits=2 heap-callbacks=2 stats=1 dump=1 history=2 page-classes=3",
                   providers={"xmem-smoke/xmem.dll": ("XMemGetTitleHeap", "XMemCreateWin32Heap", "XMemAllocDefault", "XMemFreeDefault")})
@@ -1350,7 +1363,7 @@ def verify(host, output, adapter, selected=None, samples=1, *, windows_dxc=None)
                                  "WinHttpWebSocketCompleteUpgrade", "WinHttpCloseHandle",
                                  "WinHttpReceiveResponse", "WinHttpSetOption")})
             check("xmem-query", "xmem-smoke/xmem-smoke.exe", ["--query", "--report"],
-                  r"xmem-query PASS cpu=5 released=1 unsupported=3 guards=2 null=1",
+                  r"xmem-query PASS cpu graphics pages tags low32 placeholders guards",
                   providers={"xmem-smoke/xmem.dll": ("XMemVirtualQuery",)})
             check("xmem-default", "xmem-smoke/xmem-smoke.exe", ["--report"],
                   re.escape("xmem-default: PASS (allocator pairs 1/6 and 2/7, ordinary and 64 KiB allocations, "

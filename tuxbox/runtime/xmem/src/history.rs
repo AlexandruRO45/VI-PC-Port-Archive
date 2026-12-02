@@ -19,8 +19,7 @@ static WRITER: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
 static TIMER: AtomicIsize = AtomicIsize::new(0);
 static UPDATING: AtomicBool = AtomicBool::new(false);
 
-// The timer can overlap DLL teardown. Use only atomics, stack storage and the
-// title ledger here so DLL unload never waits on its own loader lock.
+// The timer can overlap DLL teardown. Skip the sample if a title allocation is in progress.
 /// The history timer's callback.
 ///
 /// # Safety
@@ -31,7 +30,10 @@ unsafe extern "system" fn sample(_: PTP_CALLBACK_INSTANCE, context: *mut c_void,
     if UPDATING.swap(true, Ordering::Acquire) {
         return;
     }
-    let snapshot = crate::title_memory::snapshot();
+    let Some(snapshot) = crate::title_memory::history_snapshot() else {
+        UPDATING.store(false, Ordering::Release);
+        return;
+    };
     let mut latest = [0u64; 15];
     latest[0] = snapshot.limit;
     latest[1] = snapshot.used;
@@ -100,6 +102,8 @@ unsafe fn start() {
 #[unsafe(no_mangle)]
 extern "system" fn DllMain(_: HINSTANCE, event: u32, reserved: *const c_void) -> i32 {
     if event == DLL_PROCESS_ATTACH {
+        // Initialize the profile before the timer may sample under DLL teardown.
+        crate::title_memory::has_bandwidth_classes();
         // SAFETY: process attach happens once, as `start` requires.
         unsafe { start() };
     } else if event == DLL_PROCESS_DETACH && reserved.is_null() {

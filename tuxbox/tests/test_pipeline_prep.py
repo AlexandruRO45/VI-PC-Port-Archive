@@ -166,6 +166,35 @@ class RecordedTranslations(unittest.TestCase):
             self.assertEqual((staged / "abc" / "cs.bin").read_bytes(), b"fresh")
             self.assertEqual(calls, {"target": "cs_6_6", "request": "b" * 64, "store": None})
 
+    def test_a_host_request_is_translated_for_that_host(self):
+        # A provider on a 32-lane card asks for `<hash>_w32`, translated with
+        # --wave32-host. Rebuilding it without the flag gives a different
+        # program, whose pipeline the launch never looks up.
+        for suffix, flags in (("", []), ("_w32", ["--wave32-host"]), ("_f64", ["--f64-host"]),
+                              ("_w32_f64", ["--wave32-host", "--f64-host"])):
+            with self.subTest(suffix=suffix), TemporaryDirectory() as temp:
+                directory, work = Path(temp) / "records", Path(temp) / "work"
+                directory.mkdir()
+                self.record(directory, recipe="compute\nkey " + "c" * 64 + suffix + "\n")
+                seen = {}
+
+                def translate(command, **options):
+                    seen["flags"] = [flag for flag in command if flag in ("--wave32-host", "--f64-host")]
+                    Path(command[command.index("--hlsl-out") + 1]).write_text("void main(){}", encoding="utf-8")
+                    Path(command[command.index("--profile-out") + 1]).write_text("cs_6_6", encoding="utf-8")
+                    return SimpleNamespace(returncode=0)
+
+                def compile_dxil(dxc, dxv, target, hlsl, output, store, request, stage):
+                    seen["request"] = request
+                    output.write_bytes(b"fresh")
+                    return b"fresh"
+
+                with patch.object(prep.subprocess, "run", side_effect=translate), \
+                     patch("project_tuxbox.shader_prep.compiler_tools", return_value=("xshader", "dxc", "dxv")), \
+                     patch("project_tuxbox.runtime_shaders.compile_dxil", side_effect=compile_dxil):
+                    prep._current_translations(directory, work, None)
+                self.assertEqual(seen, {"flags": flags, "request": "c" * 64 + suffix})
+
     def test_a_refused_compile_drops_the_record(self):
         with TemporaryDirectory() as temp:
             directory, work = Path(temp) / "records", Path(temp) / "work"

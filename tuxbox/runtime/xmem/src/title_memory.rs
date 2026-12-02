@@ -1,24 +1,37 @@
-//! One process-wide ledger for the console title partition.
-//!
-//! The Series X Advanced title mode documents 13,312 MiB of title memory. A
-//! desktop host has no memory partition, so this provider reports the memory it
-//! has handed to the title instead of host RAM or the process's whole commit.
-//! Every working-set, history and diagnostic consumer reads this snapshot.
+//! Process-wide accounting for allocations from the selected retail title partition.
 
+mod committed;
+
+use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// Documented Series X Advanced title memory: 13,312 MiB.
-///
-/// 13,312 MiB is 13,958,643,712 bytes. It is a title budget, not the host's
-/// physical memory.
-pub(super) const LIMIT: u64 = 13_958_643_712;
+pub(super) use committed::{forget_free_range, forget_virtual, tracks_virtual, virtual_allocation};
 
-/// Inferred GPU-optimal subset of [`LIMIT`]: 10,240 MiB.
-///
-/// The console split is not documented as a byte count, and the retail DLL
-/// reads it from kernel partition state. This value is inferred from the
-/// "10 GB at 560 GB/s" description, not measured on a console.
-pub(super) const GPU_LIMIT: u64 = 10_737_418_240;
+struct Budget {
+    title: u64,
+    optimal: u64,
+    bandwidth_classes: bool,
+}
+
+// Retail profiles from the GDK's "Configuring memory for your title and dev kit".
+// Standalone DLL callers get the GDK default memory mode on the Series X.
+static BUDGET: LazyLock<Budget> = LazyLock::new(|| {
+    let (title, optimal, bandwidth_classes) = match std::env::var("TUXBOX_TITLE_MEMORY_PROFILE").as_deref() {
+        Ok("series-s-standard") => (7998, 7904, false),
+        Ok("series-s-advanced") => (8572, 8032, false),
+        Ok("series-x-advanced") => (13312, 10208, true),
+        _ => (10208, 10208, false),
+    };
+    Budget { title: title << 20, optimal: optimal << 20, bandwidth_classes }
+});
+
+pub(super) fn has_bandwidth_classes() -> bool {
+    BUDGET.bandwidth_classes
+}
+
+pub(super) fn standard_bandwidth_bytes() -> u64 {
+    if BUDGET.bandwidth_classes { BUDGET.title - BUDGET.optimal } else { 0 }
+}
 
 static USED: AtomicU64 = AtomicU64::new(0);
 static PEAK: AtomicU64 = AtomicU64::new(0);
@@ -37,12 +50,30 @@ pub(super) struct Snapshot {
 }
 
 pub(super) fn snapshot() -> Snapshot {
+    let (bytes, optimal) = committed::current();
+    snapshot_with_virtual(bytes, optimal)
+}
+
+/// The timer is cancelled under the loader lock. Skip a busy sample so an
+/// interrupted allocation never keeps DLL teardown waiting for its mutex.
+pub(super) fn history_snapshot() -> Option<Snapshot> {
+    let (bytes, optimal) = committed::try_current()?;
+    Some(snapshot_with_virtual(bytes, optimal))
+}
+
+fn snapshot_with_virtual(bytes: u64, optimal: u64) -> Snapshot {
+    let used = USED.load(Ordering::Acquire).saturating_add(bytes);
+    raise_peak(used);
     Snapshot {
-        limit: LIMIT,
-        used: USED.load(Ordering::Acquire),
+        limit: BUDGET.title,
+        used,
         peak: PEAK.load(Ordering::Acquire),
-        gpu_limit: GPU_LIMIT,
-        gpu_used: GPU_USED.load(Ordering::Acquire),
+        gpu_limit: BUDGET.optimal,
+        gpu_used: if BUDGET.title == BUDGET.optimal {
+            used
+        } else {
+            GPU_USED.load(Ordering::Acquire).saturating_add(optimal)
+        },
         physical_pages: u32::try_from(PHYSICAL_PAGES.load(Ordering::Acquire)).unwrap_or(u32::MAX),
     }
 }
@@ -54,7 +85,7 @@ pub(super) fn charge(bytes: usize) {
         return;
     }
     let total = USED.fetch_add(bytes, Ordering::AcqRel).saturating_add(bytes);
-    raise_peak(total);
+    committed::check_peak(total);
 }
 
 /// Release bytes the title returned.

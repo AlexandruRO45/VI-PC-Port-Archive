@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 import unittest
 import zlib
 
-from project_tuxbox.inspect import binary_file, launch_target, manifest, package
+from project_tuxbox.inspect import binary_file, launch_target, manifest, package, title_memory_profile
 from project_tuxbox.symbols import lookup_symbols
 
 
@@ -43,10 +43,13 @@ def config_hive(executable):
     root = key("Game", 0xffffffff)
     group = key("Executable", root)
     entry = key("00000000", group)
-    for parent, child in ((root, group), (group, entry)):
-        index = allocate(struct.pack("<2sHII", b"lf", 1, child, 0))
-        struct.pack_into("<III", block, parent + 4 + 20, 1, 0, index)
+    vm = key("VirtualMachine", root)
+    for parent, children in ((root, [group, vm]), (group, [entry])):
+        index = allocate(struct.pack("<2sH", b"lf", len(children)) +
+                         b"".join(struct.pack("<II", child, 0) for child in children))
+        struct.pack_into("<III", block, parent + 4 + 20, len(children), 0, index)
     for parent, values in ((root, {"configVersion": 1, "TitleId": 0x213}),
+                           (vm, {"XboxAnacondaTitleMemory": "Advanced"}),
                            (entry, {"Name": executable, "Id": "Main", "TargetDeviceFamily": "Scarlett"})):
         pointers = [value(name, data) for name, data in values.items()]
         index = allocate(struct.pack(f"<{len(values)}I", *pointers))
@@ -69,6 +72,8 @@ class PackageBinaries(unittest.TestCase):
 
     def test_binary_only_declaration_and_missing_game(self):
         self.config.write_bytes(config_hive(r"Bin\Game.exe"))
+        self.assertEqual(title_memory_profile(self.root, series_s=False), "series-x-advanced")
+        self.assertEqual(title_memory_profile(self.root, series_s=True), "series-s-standard")
         nested = self.root / "data"
         nested.mkdir()
         (nested / "assets.BIN").write_bytes(b"unknown data")

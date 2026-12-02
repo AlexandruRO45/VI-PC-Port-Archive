@@ -6,15 +6,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use windows_sys::Win32::Foundation::{ERROR_INVALID_ADDRESS, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::System::Memory::{
     CreateFileMappingW, FILE_MAP_READ, FILE_MAP_WRITE, MEM_COMMIT, MEM_DECOMMIT, MEM_PRESERVE_PLACEHOLDER, MEM_RELEASE,
-    MEM_REPLACE_PLACEHOLDER, MEM_RESERVE, MEM_RESERVE_PLACEHOLDER, MEMORY_BASIC_INFORMATION,
-    MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile, MapViewOfFile3, PAGE_NOACCESS, PAGE_READWRITE, SEC_RESERVE,
-    UnmapViewOfFile, UnmapViewOfFile2, VirtualAlloc, VirtualAlloc2, VirtualFree, VirtualProtect, VirtualQuery,
+    MEM_REPLACE_PLACEHOLDER, MEM_RESERVE, MEMORY_BASIC_INFORMATION, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile,
+    MapViewOfFile3, PAGE_NOACCESS, PAGE_READWRITE, SEC_RESERVE, UnmapViewOfFile, UnmapViewOfFile2, VirtualAlloc,
+    VirtualAlloc2, VirtualFree, VirtualProtect, VirtualQuery,
 };
 use windows_sys::Win32::System::SystemServices::{MEM_COALESCE_PLACEHOLDERS, MEM_WRITE_WATCH};
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
 pub(super) const PAGE: usize = 65536;
 
+#[cfg(test)]
 pub(super) fn reserve(address: *const c_void, bytes: usize) -> *mut c_void {
     // SAFETY: a new placeholder reservation touches no existing memory; the call fails if any of the range is
     // in use.
@@ -23,7 +24,7 @@ pub(super) fn reserve(address: *const c_void, bytes: usize) -> *mut c_void {
             GetCurrentProcess(),
             address,
             bytes,
-            MEM_RESERVE | MEM_RESERVE_PLACEHOLDER,
+            MEM_RESERVE | windows_sys::Win32::System::Memory::MEM_RESERVE_PLACEHOLDER,
             PAGE_NOACCESS,
             ptr::null_mut(),
             0,
@@ -125,11 +126,12 @@ impl Section {
         Ok((h.as_raw_handle(), *committed))
     }
 
+    #[cfg(test)]
     pub(super) fn map(&self, offset: u64, address: usize) -> Result<(), u32> {
-        self.map_range(offset, address, PAGE)
+        self.map_range(offset, address, PAGE, PAGE_READWRITE)
     }
 
-    pub(super) fn map_range(&self, offset: u64, address: usize, bytes: usize) -> Result<(), u32> {
+    pub(super) fn map_range(&self, offset: u64, address: usize, bytes: usize, protection: u32) -> Result<(), u32> {
         let (handle, committed) = self.handle()?;
         // SAFETY: a view only replaces a placeholder at `address` (the call fails on anything else), which
         // holds nothing (the memory contract); `handle` is the open section.
@@ -141,7 +143,7 @@ impl Section {
                 offset,
                 bytes,
                 MEM_REPLACE_PLACEHOLDER,
-                PAGE_READWRITE,
+                protection,
                 ptr::null_mut(),
                 0,
             )
@@ -151,7 +153,7 @@ impl Section {
         }
         if !committed
             // SAFETY: commits the `bytes` of the view mapped just above.
-            && unsafe { VirtualAlloc(view.Value, bytes, MEM_COMMIT, PAGE_READWRITE) }.is_null()
+            && unsafe { VirtualAlloc(view.Value, bytes, MEM_COMMIT, protection) }.is_null()
         {
             let err = crate::last_error();
             unmap(address)?;

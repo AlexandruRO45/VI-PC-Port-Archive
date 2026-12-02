@@ -16,6 +16,8 @@ static int failure(int line, const char *check)
 }
 #define REQUIRE(check) do { if (!(check)) return failure(__LINE__, #check); } while (0)
 
+#include "alloc_contracts.h"
+
 static int app_local_provider(void)
 {
     wchar_t executable[MAX_PATH], dll[MAX_PATH];
@@ -29,6 +31,41 @@ static int app_local_provider(void)
     if (!exe_tail || !dll_tail || _wcsicmp(dll_tail + 1, L"xmem.dll")) return 0;
     *exe_tail = *dll_tail = 0;
     return _wcsicmp(executable, dll) == 0;
+}
+
+static int virtual_commit_budget(void)
+{
+    const SIZE_T page = 4096;
+    XMEM_WORKING_SET_STATISTICS stats = {0};
+    UINT64 free_before[7], free_after[7];
+    REQUIRE(XMemGetWorkingSetStatistics(XMEM_WORKING_SET_TITLE, &stats));
+    UINT64 used = stats.GameUsed;
+    REQUIRE(XMemGetFreePageStatistics(free_before));
+    BYTE *p = XMemVirtualAlloc(NULL, 4 * page, MEM_RESERVE, 1, PAGE_NOACCESS);
+    REQUIRE(p && XMemGetWorkingSetStatistics(XMEM_WORKING_SET_TITLE, &stats));
+    REQUIRE(stats.GameUsed == used);
+    REQUIRE(XMemVirtualAlloc(p + page, 2 * page, MEM_COMMIT, 1, PAGE_READWRITE) == p + page);
+    REQUIRE(XMemVirtualAlloc(p + 2 * page, 2 * page, MEM_COMMIT, 1, PAGE_READWRITE) == p + 2 * page);
+    REQUIRE(XMemGetWorkingSetStatistics(XMEM_WORKING_SET_TITLE, &stats));
+    REQUIRE(stats.GameUsed == used + 3 * page && stats.GameUsedPeak >= stats.GameUsed);
+    REQUIRE(XMemGetFreePageStatistics(free_after) && free_before[1] - free_after[1] == 3);
+    REQUIRE(VirtualFree(p + 2 * page, page, MEM_DECOMMIT));
+    REQUIRE(XMemGetWorkingSetStatistics(XMEM_WORKING_SET_TITLE, &stats) && stats.GameUsed == used + 2 * page);
+    REQUIRE(VirtualFree(p, 0, MEM_RELEASE));
+    BYTE *again = XMemVirtualAlloc(p, page, MEM_RESERVE | MEM_COMMIT, 1, PAGE_READWRITE);
+    REQUIRE(again == p);
+    REQUIRE(XMemGetWorkingSetStatistics(XMEM_WORKING_SET_TITLE, &stats) && stats.GameUsed == used + page);
+    REQUIRE(VirtualFree(again, 0, MEM_RELEASE));
+    REQUIRE(XMemGetFreePageStatistics(free_after) && free_after[1] == free_before[1]);
+    REQUIRE(XMemGetWorkingSetStatistics(XMEM_WORKING_SET_TITLE, &stats) && stats.GameUsed == used);
+    // A commit into a Win32 reservation owns only the pages that XMem committed.
+    p = VirtualAlloc(NULL, 4 * page, MEM_RESERVE, PAGE_READWRITE);
+    REQUIRE(p && VirtualAlloc(p, page, MEM_COMMIT, PAGE_READWRITE) == p);
+    REQUIRE(XMemVirtualAlloc(p + page + 1, page, MEM_COMMIT, 1, PAGE_READWRITE) == p + page);
+    REQUIRE(XMemGetWorkingSetStatistics(XMEM_WORKING_SET_TITLE, &stats) && stats.GameUsed == used + 2 * page);
+    REQUIRE(VirtualFree(p, 0, MEM_RELEASE));
+    REQUIRE(XMemGetFreePageStatistics(free_after) && free_after[1] == free_before[1]);
+    return 0;
 }
 
 static int working_set(void)
@@ -55,11 +92,11 @@ static int working_set(void)
     memset(&output, 0xa5, sizeof output);
     REQUIRE(XMemGetWorkingSetStatistics(XMEM_WORKING_SET_ALL, &output.stats));
     REQUIRE(output.guard_before == 0xa5a5a5a5a5a5a5a5ULL && output.guard_after == output.guard_before);
-    REQUIRE(output.stats.GameLimit == XMEM_TITLE_LIMIT_BYTES);
+    REQUIRE(output.stats.GameLimit == expected_title_limit(FALSE));
     REQUIRE(output.stats.GameUsed <= output.stats.GameLimit);
     REQUIRE(output.stats.GameUsedPeak >= output.stats.GameUsed);
-    // The GPU-optimal class is a subset of the title budget, not the same number.
-    REQUIRE(output.stats.GpuOptimalBandwidthLimit < output.stats.GameLimit);
+    // The bandwidth split is specific to the console and title mode.
+    REQUIRE(output.stats.GpuOptimalBandwidthLimit == expected_title_limit(TRUE));
     REQUIRE(output.stats.GpuOptimalBandwidthUsed <= output.stats.GpuOptimalBandwidthLimit);
     REQUIRE(!output.stats.ToolsLimit && !output.stats.ToolsUsed);
     REQUIRE(!output.stats.ToolsGpuOptimalBandwidthLimit && !output.stats.ToolsGpuOptimalBandwidthUsed);
@@ -71,7 +108,7 @@ static int working_set(void)
 
     // A combined selector fills both groups; an unselected group stays zero.
     REQUIRE(XMemGetWorkingSetStatistics(XMEM_WORKING_SET_TITLE | XMEM_WORKING_SET_STACK, &output.stats));
-    REQUIRE(output.stats.GameLimit == XMEM_TITLE_LIMIT_BYTES);
+    REQUIRE(output.stats.GameLimit == expected_title_limit(FALSE));
     REQUIRE(XMemGetWorkingSetStatistics(XMEM_WORKING_SET_STACK, &output.stats));
     REQUIRE(!output.stats.GameLimit && !output.stats.GameUsed && !output.stats.GpuOptimalBandwidthLimit);
 
@@ -157,10 +194,12 @@ static int virtual_reserve_commit(void)
         REQUIRE(VirtualFree(aperture, 0, MEM_RELEASE));
     }
     // The console interprets this flag pair as a larger page mode.
-    REQUIRE(!XMemVirtualAlloc(NULL, page, MEM_COMMIT | 0x20400000u, 1, PAGE_READWRITE) &&
-            GetLastError() == ERROR_NOT_SUPPORTED);
+    BYTE *anonymous = XMemVirtualAlloc(NULL, page, MEM_COMMIT | 0x20400000u, 1, PAGE_READWRITE);
+    REQUIRE(anonymous && VirtualFree(anonymous, 0, MEM_RELEASE));
     return 0;
 }
+
+#include "virtual_contract_test.h"
 
 static int virtual_query(void)
 {
@@ -174,11 +213,11 @@ static int virtual_query(void)
     HMODULE module = GetModuleHandleW(L"xmem.dll");
     REQUIRE(GetProcAddress(module, "XMemVirtualQuery") == GetProcAddress(module, MAKEINTRESOURCEA(36)));
     REQUIRE(VirtualAlloc(base + system.dwPageSize, system.dwPageSize, MEM_COMMIT, PAGE_READONLY));
-    BYTE sentinel[sizeof out]; memset(sentinel, 0xa5, sizeof sentinel);
     for (int i = 0; i < 2; ++i) {
         memset(&out, 0xa5, sizeof out);
-        REQUIRE(!XMemVirtualQuery(GetCurrentProcess(), base + i * system.dwPageSize, &out.info));
-        REQUIRE(GetLastError() == ERROR_NOT_SUPPORTED && !memcmp(&out, sentinel, sizeof out));
+        REQUIRE(XMemVirtualQuery(GetCurrentProcess(), base + i * system.dwPageSize, &out.info));
+        REQUIRE(out.info.memory.AllocationProtect == PAGE_NOACCESS && out.info.console_flags == 1);
+        REQUIRE(out.info.memory.State == (i ? MEM_COMMIT : MEM_RESERVE));
     }
     REQUIRE(!XMemVirtualQuery(GetCurrentProcess(), base, NULL));
     REQUIRE(GetLastError() == ERROR_INVALID_PARAMETER);
@@ -218,8 +257,8 @@ static int virtual_query(void)
         REQUIRE(VirtualFree(base,0,MEM_RELEASE));
     }
     void *placement = XMemAllocDefault(65536, XMEM_PLACEMENT_ATTRIBUTES);
-    REQUIRE(placement && !XMemVirtualQuery(GetCurrentProcess(),placement,&out.info));
-    REQUIRE(GetLastError() == ERROR_NOT_SUPPORTED);
+    REQUIRE(placement && XMemVirtualQuery(GetCurrentProcess(),placement,&out.info));
+    REQUIRE(out.info.memory.Protect == 0x2404 && out.info.memory.State == (MEM_COMMIT | 0x20400000));
     XMemFreeDefault(placement,XMEM_PLACEMENT_ATTRIBUTES);
     return 0;
 }
@@ -560,10 +599,9 @@ static int heap_diagnostics(void)
     REQUIRE(VirtualQuery(*history, &view, sizeof view) == sizeof view && view.Protect == PAGE_READONLY);
     for (int retry = 0; retry < 30 && !((const volatile UINT64 *)*history)[15]; ++retry) Sleep(100);
     // Both rows carry the same ledger limit; the host's own memory is not reported.
-    REQUIRE((*history)[0] == XMEM_TITLE_LIMIT_BYTES && (*history)[15] == XMEM_TITLE_LIMIT_BYTES);
+    REQUIRE((*history)[0] == expected_title_limit(FALSE) && (*history)[15] == expected_title_limit(FALSE));
     REQUIRE((*history)[1] <= (*history)[0] && (*history)[16] <= (*history)[15]);
-    // The GPU-optimal split is the provider's inferred value, not a console measurement.
-    REQUIRE((*history)[5] == XMEM_GPU_OPTIMAL_LIMIT_BYTES && (*history)[20] == XMEM_GPU_OPTIMAL_LIMIT_BYTES);
+    REQUIRE((*history)[5] == expected_title_limit(TRUE) && (*history)[20] == expected_title_limit(TRUE));
     XMemSetWin32HeapTrackingHooks(on_heap_alloc, NULL, on_heap_free);
     void *p = XMemAllocDefault(73, 0);
     REQUIRE(p && tracked_allocation == p);
@@ -586,7 +624,10 @@ static int heap_diagnostics(void)
     XMemDumpMemoryStats(dump, sizeof dump);
     REQUIRE(strstr(dump, "SYSTEM PERFORMANCE INFO") && strstr(dump, "CommittedPages: "));
     // The diagnostic dump prints the ledger's title limit in 4 KiB pages.
-    REQUIRE(strstr(dump, "CommitLimit: 3407872"));
+    char expected_limit[64];
+    snprintf(expected_limit, sizeof expected_limit, "CommitLimit: %llu", stats.GameLimit >> 12);
+    const char *partition = strstr(dump, "PARTITION CONFIG INFO");
+    REQUIRE(partition && strstr(partition, expected_limit));
     XMemDumpMemoryStats(small + 1, 5);
     REQUIRE(!memcmp(small, "1XXXX\0""789", sizeof small));
     return 0;
@@ -816,6 +857,8 @@ static int gpu_tile_holds_section_after_cpu_remap(void)
     return 0;
 }
 
+#include "cluster_contracts.h"
+
 static int physical_pages(void)
 {
     REQUIRE(!gpu_reservation_identity());
@@ -868,7 +911,7 @@ static int physical_pages(void)
     REQUIRE(!XMemMapPhysicalPages(base, 1, NULL) && page_state(base, MEM_COMMIT));
     REQUIRE(VirtualFree(base, 0, MEM_RELEASE) && page_state(base, MEM_FREE));
     REQUIRE(storage[0] == guard && storage[3] == guard);
-    REQUIRE(!XMemAllocatePhysicalPages(0x20000000, &count, tokens) && !count && GetLastError() == ERROR_NOT_SUPPORTED);
+    REQUIRE(!physical_cluster_contracts());
     return 0;
 }
 
@@ -921,6 +964,7 @@ static int scattered_pages(void)
 
 int wmain(int argc, wchar_t **argv)
 {
+    BOOL budget_only = argc >= 2 && !wcscmp(argv[1], L"--budget");
     BOOL pages_only = argc >= 2 && !wcscmp(argv[1], L"--pages");
     BOOL query_only = argc >= 2 && !wcscmp(argv[1], L"--query");
     BOOL tag_only = argc >= 2 && !wcscmp(argv[1], L"--tags");
@@ -930,16 +974,28 @@ int wmain(int argc, wchar_t **argv)
     BOOL cpu_profiles_only = argc >= 2 && !wcscmp(argv[1], L"--virtual-cpu");
     BOOL heap_only = argc >= 2 && !wcscmp(argv[1], L"--heap-profiles");
     BOOL heaps_only = argc >= 2 && !wcscmp(argv[1], L"--heaps");
-    if (pages_only || query_only || tag_only || hooks_only || watch_only || scatter_only || cpu_profiles_only || heap_only || heaps_only) { --argc; ++argv; }
+    if (budget_only || pages_only || query_only || tag_only || hooks_only || watch_only || scatter_only || cpu_profiles_only || heap_only || heaps_only) { --argc; ++argv; }
     if (!(argc == 1 || (argc == 3 && wcscmp(argv[1], L"--report") == 0))) {
-        fputs("usage: xmem-smoke.exe [--pages|--query|--tags|--hooks|--watch|--scatter|--virtual-cpu|--heap-profiles|--heaps] [--report FILE]\n", stderr);
+        fputs("usage: xmem-smoke.exe [--budget|--pages|--query|--tags|--hooks|--watch|--scatter|--virtual-cpu|--heap-profiles|--heaps] [--report FILE]\n", stderr);
         return 2;
     }
     if (argc == 3 && _wfopen_s(&report, argv[2], L"wb") != 0) return 2;
     REQUIRE(app_local_provider());
+    if (budget_only) {
+        REQUIRE(!virtual_commit_budget());
+        REQUIRE(!working_set());
+        XMEM_WORKING_SET_STATISTICS stats = {0};
+        REQUIRE(XMemGetWorkingSetStatistics(XMEM_WORKING_SET_TITLE, &stats));
+        FILE *out = report ? report : stdout;
+        fprintf(out, "xmem-budget PASS title_mib=%llu optimal_mib=%llu\n",
+                stats.GameLimit >> 20, stats.GpuOptimalBandwidthLimit >> 20);
+        return report && fclose(report);
+    }
     if (heaps_only) {
         REQUIRE(!title_and_private_heaps());
         REQUIRE(!allocator_pools());
+        REQUIRE(!alloc_cpu_contracts());
+        REQUIRE(!alloc_graphics_contracts());
         REQUIRE(!heap_diagnostics());
         const char result[] = "xmem-heaps PASS title=1 private=4 invalid=2 pool-commits=2 pool-decommits=2 heap-callbacks=2 stats=1 dump=1 history=2 page-classes=3\n";
         if (report && (fputs(result, report) == EOF || fclose(report))) return 2;
@@ -989,8 +1045,9 @@ int wmain(int argc, wchar_t **argv)
         return 0;
     }
     if (query_only) {
+        REQUIRE(!virtual_contract());
         REQUIRE(!virtual_query());
-        const char result[] = "xmem-query PASS cpu=5 released=1 unsupported=3 guards=2 null=1\n";
+        const char result[] = "xmem-query PASS cpu graphics pages tags low32 placeholders guards\n";
         if (report && (fputs(result, report) == EOF || fclose(report))) return 2;
         fputs(result, stdout);
         return 0;
@@ -1003,6 +1060,7 @@ int wmain(int argc, wchar_t **argv)
         fputs(result, stdout);
         return 0;
     }
+    REQUIRE(!virtual_commit_budget());
     REQUIRE(!working_set());
     REQUIRE(!virtual_reserve_commit());
     HMODULE module = GetModuleHandleW(L"xmem.dll");

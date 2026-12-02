@@ -200,10 +200,12 @@ fn process_heap_attributes(attributes: u64) -> bool {
     (attributes >> 29) & 0xf == 0 && attributes & 0x1f00_0000 <= 0x0400_0000 && attributes & 0xc000 == 0
 }
 
-fn device_memory(attributes: u64) -> bool {
-    // Graphics types 1..=6 and 10..=12, and physical types 7..=9.
-    // Page-size codes above 2 are not a host page class.
-    matches!((attributes >> 29) & 15, 1..=12) && (attributes >> 14) & 3 <= 2
+fn allocation_kind(attributes: u64) -> u32 {
+    ((attributes >> 29) & 15) as u32
+}
+
+fn supported_attributes(attributes: u64) -> bool {
+    allocation_kind(attributes) <= 12 && (attributes >> 14) & 3 <= 2 && (attributes >> 24) & 31 <= 19
 }
 
 /// Allocate guest memory with the selected backing. A null return denotes failure.
@@ -223,27 +225,17 @@ fn alloc_default_inner(bytes: usize, attributes: u64) -> *mut c_void {
         // SAFETY: The process heap is valid for this process; HeapAlloc checks the requested size.
         // SAFETY: the process heap lives as long as the process, as `heap::allocate` requires.
         attr if process_heap_attributes(attr) => unsafe { heap::allocate(GetProcessHeap(), bytes) },
-        PLACEMENT | AUDIO_PLACEMENT => virtual_memory::allocate_placement(bytes, 0x10000),
-        DISPLAY_PLACEMENT => virtual_memory::allocate_placement(bytes, 0x200000),
-        attr if pools::cpu_attributes(attr) && bytes <= 0x20000 => pools::allocate(bytes, attr),
-        attr if pools::cpu_attributes(attr) && attr & 0xc000 == 0x4000 => {
-            // Page-size selector 1 uses 64 KiB extents. A fresh host virtual
-            // reservation already satisfies the requested (at most 64 KiB) alignment.
-            if !options::can_demote_pages() {
-                crate::set_last_error(ERROR_NOT_SUPPORTED);
-                return ptr::null_mut();
-            }
-            let Some(extent) = bytes.checked_next_multiple_of(0x10000) else {
-                crate::set_last_error(windows_sys::Win32::Foundation::ERROR_NOT_ENOUGH_MEMORY);
-                return ptr::null_mut();
+        PLACEMENT | AUDIO_PLACEMENT => virtual_memory::allocate_placement(bytes, 0x10000, attributes),
+        DISPLAY_PLACEMENT => virtual_memory::allocate_placement(bytes, 0x200000, attributes),
+        attr if supported_attributes(attr) => {
+            let kind = allocation_kind(attr);
+            let result = if pools::eligible(kind, bytes, attr) {
+                pools::allocate(kind, bytes, attr)
+            } else {
+                virtual_memory::allocate_direct(bytes, attr)
             };
-            virtual_memory::allocate_direct(extent)
-        }
-        attr if pools::cpu_attributes(attr) && attr & 0xc000 == 0 => virtual_memory::allocate_direct(bytes),
-        attr if device_memory(attr) => {
-            let result = virtual_memory::allocate_device_pages(bytes, attr);
             static NOTED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-            if NOTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 4 {
+            if kind != 0 && NOTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 4 {
                 let line =
                     format!("TuxBox xmem: device allocation attributes={attr:#x} bytes={bytes} address={result:p}\0");
                 // SAFETY: `line` ends in a NUL (formatted above) and outlives the call.
@@ -285,9 +277,8 @@ pub unsafe extern "system" fn free_default(memory: *mut c_void, attributes: u64)
             // SAFETY: The caller supplies the reservation base; MEM_RELEASE requires size zero.
             unsafe { virtual_memory::free_placement(memory) };
         }
-        attr if pools::cpu_attributes(attr)
-            && (virtual_memory::release_direct(memory) || pools::release(memory.addr())) => {}
-        attr if device_memory(attr) && virtual_memory::release_direct(memory) => {}
+        attr if supported_attributes(attr)
+            && (virtual_memory::release_direct(memory) || pools::release(allocation_kind(attr), memory.addr())) => {}
         _ => crate::set_last_error(ERROR_NOT_SUPPORTED),
     }
 }

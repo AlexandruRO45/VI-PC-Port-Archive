@@ -7,12 +7,21 @@ use windows_sys::Win32::System::Memory::{MEM_RESERVE, PAGE_NOACCESS};
 pub(super) struct Aperture {
     pub(super) end: usize,
     pub(super) is_cpu: bool,
+    pub(super) clustered: bool,
+    pub(super) read_only: bool,
     gpu_id: u64,
 }
 
 /// A new reservation supersedes any old XMem apertures at the same address.
 /// Win32 VirtualFree can release them without going through XMem.
-pub(crate) fn record_allocation(base: usize, bytes: usize, aperture: Option<(usize, bool)>, profile: u64) {
+pub(crate) fn record_allocation(
+    base: usize,
+    bytes: usize,
+    aperture: Option<(usize, bool)>,
+    profile: u64,
+    allocation_type: u32,
+    protect: u32,
+) {
     let Some(end) = base.checked_add(aperture.map_or(bytes, |(extent, _)| extent)) else { return };
     let mut pool = POOL.lock().unwrap_or_else(|e| e.into_inner());
     let mut retired = Vec::new();
@@ -24,9 +33,12 @@ pub(crate) fn record_allocation(base: usize, bytes: usize, aperture: Option<(usi
         retired.push((lo, old.end));
     }
     if let Some((_, is_cpu)) = aperture {
-        // XMEM_GRAPHICS | XMEM_MAPPABLE. A CPU-intended canonical backing
-        // view is still GPU-addressable when the title requested both flags.
-        let gpu_id = if profile & 0x23 == 0x23
+        // Any graphics reservation is GPU address space, whether or not the
+        // CPU can map it (XMEM_MAPPABLE, 0x20). ProjectScarlett reserves its
+        // streamed GPU space as graphics only and fills it with queue page
+        // mappings alone. A CPU-intended canonical backing view with both
+        // flags is GPU-addressable too.
+        let gpu_id = if matches!(profile & 7, 3 | 7)
             && let Some(id) = pool.next_gpu_reservation.checked_add(1)
         {
             pool.next_gpu_reservation = id;
@@ -34,7 +46,9 @@ pub(crate) fn record_allocation(base: usize, bytes: usize, aperture: Option<(usi
         } else {
             0
         };
-        pool.aperture_kinds.insert(base, Aperture { end, is_cpu, gpu_id });
+        let clustered = allocation_type & 0x2040_0000 == 0x2000_0000;
+        let read_only = protect & 0xff == windows_sys::Win32::System::Memory::PAGE_READONLY;
+        pool.aperture_kinds.insert(base, Aperture { end, is_cpu, clustered, read_only, gpu_id });
     }
     drop(pool);
     if let Some(callback) = reset_callback() {

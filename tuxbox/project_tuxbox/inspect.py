@@ -155,7 +155,7 @@ def member(root, declared):
     return folder if folder.is_file() else None
 
 
-def manifest(root):
+def _manifest_data(root):
     config = member(root, "MicrosoftGame.config")
     if config is None:
         config = member(root, "microsoft_gameconfig.bin")
@@ -163,6 +163,7 @@ def manifest(root):
             raise ValueError("No MicrosoftGame.config or microsoft_gameconfig.bin in that directory")
         with config.open("rb") as stream:
             game_config = binary_game_config(stream)
+        vm = game_config["virtual_machine"]
         declarations = game_config["executables"]
         identity = ElementTree.Element("Identity", game_config["identity"])
     else:
@@ -172,6 +173,7 @@ def manifest(root):
         if game.tag.split("}")[-1] != "Game":
             raise ValueError("Expected a Game manifest")
         identity = game.find("{*}Identity")
+        vm = {node.tag.split("}")[-1]: node.text for node in game.findall("{*}VirtualMachine/*")}
         declarations = game.findall("{*}ExecutableList/{*}Executable")
     entries = []
     for exe in declarations:
@@ -181,7 +183,22 @@ def manifest(root):
         entries.append((name, exe.get("Id"), exe.get("TargetDeviceFamily"), member(root, name)))
     if not entries:
         raise ValueError("Manifest has no executable declarations")
+    return config, identity, entries, vm
+
+
+def manifest(root):
+    config, identity, entries, _ = _manifest_data(root)
     return config, identity, entries
+
+
+def title_memory_profile(root, *, series_s):
+    """Select the retail title partition declared for this console model."""
+    vm = _manifest_data(root)[3] if root is not None else {}
+    key = "XboxLockhartTitleMemory" if series_s else "XboxAnacondaTitleMemory"
+    mode = (vm.get(key) or "Standard").strip().casefold()
+    if mode not in ("standard", "advanced"):
+        raise ValueError(f"Unknown {key} mode {mode!r}")
+    return f"series-{'s' if series_s else 'x'}-{mode}"
 
 
 def package(root):

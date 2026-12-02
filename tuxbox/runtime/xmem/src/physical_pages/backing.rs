@@ -93,6 +93,7 @@ pub(super) struct ArenaSlab {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BackingOrigin {
+    IndependentSection(usize),
     PrivateView(usize),
     PrivateArena(usize),
     SharedSection,
@@ -118,7 +119,7 @@ pub(super) enum DeferredKind {
 }
 
 pub(super) struct HoldRecord {
-    tile_view: Option<Arc<shared_pages::TileView>>,
+    section_views: Vec<Arc<shared_pages::TileView>>,
     pub(super) arenas: Vec<Arc<PrivateArena>>,
     pub(super) pinned_views: Vec<usize>,
     /// Individual 64 KiB arena page addresses pinned by this hold.
@@ -129,6 +130,18 @@ pub(super) struct HoldRecord {
     /// memory with no CPU store. False for a short read or write by a caller
     /// that notes its own writes.
     pub(super) import: bool,
+}
+
+impl super::Page {
+    /// A writable view of the PFN independent of guest alias protections and lifetime.
+    fn writable_section_view(&mut self) -> Result<Arc<shared_pages::TileView>, u32> {
+        if let Some(view) = self.tile_view.upgrade() {
+            return Ok(view);
+        }
+        let view = Arc::new(self.section.tile_view(self.offset)?);
+        self.tile_view = Arc::downgrade(&view);
+        Ok(view)
+    }
 }
 
 fn failure(code: u32) -> i32 {
@@ -301,6 +314,7 @@ impl Pool {
         }
 
         let mut runs: Vec<BackingRun> = Vec::new();
+        let mut section_views = Vec::new();
         let mut last_origin: Option<BackingOrigin> = None;
         let mut pinned_views = Vec::new();
         let mut pinned_set = HashSet::new();
@@ -331,6 +345,13 @@ impl Pool {
                     }
                     (page_addr as u64, BackingOrigin::PrivateArena(arena_ptr))
                 }
+                PageBacking::SharedSection if self.view_protection(va) != PAGE_READWRITE => {
+                    let page = self.pages.get_mut(&token).expect("resolve_backings validated this PFN");
+                    let view = page.writable_section_view()?;
+                    let host = view.address;
+                    section_views.push(view);
+                    (host as u64, BackingOrigin::IndependentSection(host))
+                }
                 PageBacking::SharedSection => {
                     if pinned_set.insert(va) {
                         pinned_views.push(va);
@@ -350,7 +371,7 @@ impl Pool {
             last_origin = Some(origin);
         }
         let tokens = guest_tokens.into_iter().map(|(_, token)| token).collect();
-        Ok((runs, HoldRecord { tile_view: None, arenas, pinned_views, pinned_arena_pages, tokens, import: true }))
+        Ok((runs, HoldRecord { section_views, arenas, pinned_views, pinned_arena_pages, tokens, import: true }))
     }
 
     fn trace_backing_stats(&self) {
@@ -458,7 +479,7 @@ impl Pool {
 
     pub(super) fn release_hold(&mut self, id: u64) -> Option<Vec<Arc<PrivateArena>>> {
         let record = self.holds.remove(&id)?;
-        drop(record.tile_view);
+        drop(record.section_views);
         if record.import {
             // A watch over these pages is checked once more, and its rearm
             // finds them free of the import.
@@ -645,7 +666,7 @@ impl Pool {
             let offset = first_offset + u64::try_from(r_lo - run_base_va).expect("64-bit usize");
             if let Ok(info) = shared_pages::region(r_lo)
                 && shared_pages::isolate_range(r_lo, r_hi - r_lo, &info).is_ok()
-                && section.map_range(offset, r_lo, r_hi - r_lo).is_ok()
+                && section.map_range(offset, r_lo, r_hi - r_lo, self.view_protection(r_lo)).is_ok()
             {
                 self.views.insert(r_lo, r_hi);
                 restored_pages += (r_hi - r_lo) / PAGE;
@@ -726,20 +747,15 @@ unsafe fn acquire_contiguous(address: u64, bytes: u64, backing: *mut u64, hold: 
     if tile {
         let page = pool.pages.get_mut(&record.tokens[0]).expect("resolve_backings found this PFN under the pool lock");
         if matches!(page.backing, PageBacking::SharedSection) {
-            let view = match page.tile_view.upgrade() {
-                Some(view) => view,
-                None => match page.section.tile_view(page.offset) {
-                    Ok(view) => {
-                        let view = Arc::new(view);
-                        page.tile_view = Arc::downgrade(&view);
-                        view
-                    }
-                    Err(error) => return failure(error),
-                },
+            let view = match page.writable_section_view() {
+                Ok(view) => view,
+                Err(error) => return failure(error),
             };
             host = view.address as u64;
             record.pinned_views.clear();
-            record.tile_view = Some(view);
+            if record.section_views.is_empty() {
+                record.section_views.push(view);
+            }
         }
     }
     let cookie = match pool.commit_hold(record) {
@@ -809,7 +825,7 @@ impl Pool {
         let end = address + bytes;
         let mut runs: Vec<BackingRun> = Vec::new();
         let mut record = HoldRecord {
-            tile_view: None,
+            section_views: Vec::new(),
             arenas: Vec::new(),
             pinned_views: Vec::new(),
             pinned_arena_pages: Vec::new(),
@@ -827,6 +843,7 @@ impl Pool {
                 let (found, part) = self.resolve_backings(at, stop - at)?;
                 runs.try_reserve(found.len()).map_err(|_| ERROR_NOT_ENOUGH_MEMORY)?;
                 runs.extend(found);
+                record.section_views.extend(part.section_views);
                 record.arenas.extend(part.arenas);
                 record.pinned_views.extend(part.pinned_views);
                 record.pinned_arena_pages.extend(part.pinned_arena_pages);

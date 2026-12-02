@@ -46,10 +46,15 @@ __declspec(dllimport) BOOL WINAPI XMemResumeWriteWatch(void);
 #define XMEM_WORKING_SET_KERNEL_POOL 0x20000008u
 #define XMEM_WORKING_SET_CPU_PTE 0x20000010u
 #define XMEM_WORKING_SET_ALL 0x2000001Fu
-// The console's Advanced title budget: 13,312 MiB.
-#define XMEM_TITLE_LIMIT_BYTES 13958643712ULL
-// The provider's inferred GPU-optimal subset, not a console measurement.
-#define XMEM_GPU_OPTIMAL_LIMIT_BYTES 10737418240ULL
+// Retail title and GPU-optimal budgets in MiB for the selected console mode.
+static inline UINT64 expected_title_limit(BOOL optimal) {
+    char profile[32] = {0};
+    GetEnvironmentVariableA("TUXBOX_TITLE_MEMORY_PROFILE", profile, sizeof profile);
+    if (!lstrcmpA(profile, "series-s-standard")) return (optimal ? 7904ULL : 7998ULL) << 20;
+    if (!lstrcmpA(profile, "series-s-advanced")) return (optimal ? 8032ULL : 8572ULL) << 20;
+    if (!lstrcmpA(profile, "series-x-advanced")) return (optimal ? 10208ULL : 13312ULL) << 20;
+    return 10208ULL << 20;
+}
 typedef struct XMEM_WORKING_SET_STATISTICS {
     UINT64 GameLimit;
     UINT64 GameUsed;

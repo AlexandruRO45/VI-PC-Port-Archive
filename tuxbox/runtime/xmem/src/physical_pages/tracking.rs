@@ -420,6 +420,7 @@ impl Pool {
                 !self.gpu_aliases.contains(view)
                     && !self.view_holds.contains_key(view)
                     && self.private_span(*view).is_none()
+                    && self.view_protection(*view) == windows_sys::Win32::System::Memory::PAGE_READWRITE
             })
     }
 

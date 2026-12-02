@@ -15,11 +15,19 @@ The packaged D3D12 drivers also use 16-byte-aligned process heap allocations for
 
 Callers must supply the original attributes when releasing a live allocation. A zero-byte request returns null. Unknown attribute words return null with `ERROR_NOT_SUPPORTED`. For ordinary heap attributes, a null free is forwarded to the host heap; its console-specific error behavior remains unverified.
 
-Frosty requests `XMemGetWorkingSetStatistics` (ordinal 16) with selector `0x20000001` during static initialization. The provider answers every selector whose top nibble is 2 as the console's group bitmask. Its 120-byte result reports one process-wide title ledger: a 13,312 MiB limit, the memory the provider has handed to the title, a high-water peak, the live 64 KiB physical page count and an inferred 10,240 MiB GPU-optimal subset. The guest checks the limit, combined selectors, allocation and physical-page accounting.
+Frosty requests `XMemGetWorkingSetStatistics` (ordinal 16) with selector `0x20000001` during static initialization. The provider answers every selector whose top nibble is 2 as the console's group bitmask. The 120-byte result reports the title's memory and GPU-optimal limits, current usage, peak usage and live 64 KiB physical pages. The launcher reads the console-specific memory mode from the XML or binary package manifest. Standalone guests default to Series X Standard.
 
-Frosty's CPU binned allocator calls `XMemVirtualAlloc` (ordinal 31) with profile 1. The fourth argument selects the profile and the fifth supplies page protection. The provider maps reservation, commit and top-down placement to Windows. The guest checks that a committed page is writable and its reserved neighbors remain inaccessible. Console-specific GPU page flags still need a separate implementation. [Virtual memory provider](src/virtual_memory.rs)
+| Retail title mode | Title memory (MiB) | GPU-optimal memory (MiB) |
+| --- | ---: | ---: |
+| Series X Standard | 10,208 | 10,208 |
+| Series X Advanced | 13,312 | 10,208 |
+| Series S Standard | 7,998 | 7,904 |
+| Series S Advanced | 8,572 | 8,032 |
 
-Frosty reserves its physical-page apertures with `XMemVirtualAlloc` profile `0x23`. It allocates 64 KiB page tokens with flags `0x20400000`. Each batch uses a demand-committed host section. The same page can be mapped into multiple addresses, and CPU writes through one address are immediately visible through every alias. Releasing the physical token removes its active section views and restores the reservation for `VirtualFree`. [Title call sites and driver ABI](../../evidence/matrix-awakens/xmem-physical-pages.json) · [CPU page controls](../../evidence/providers/xmem-pages.json)
+
+Frosty's CPU binned allocator calls `XMemVirtualAlloc` (ordinal 31) with profile 1. The fourth argument selects the profile and the fifth supplies page protection. The provider maps reservation, commit and top-down placement to Windows. The guest checks that a committed page is writable and its reserved neighbors remain inaccessible. Tagged graphics queries report the guest page size, access flags and tag. The 32-bit graphics profile bounds the whole allocation below 4 GiB. [Virtual memory provider](src/virtual_memory.rs)
+
+Frosty reserves its physical-page apertures with `XMemVirtualAlloc` profile `0x23`. It allocates 64 KiB page tokens with flags `0x20400000`. Clustered batches supply 32 contiguous 64 KiB tiles per aligned 2 MiB cluster. A 2 MiB aperture maps one cluster head per guest page. Each batch uses a demand-committed host section. The same page can be mapped into multiple addresses, and CPU writes through one address are immediately visible through every alias. Releasing the physical token removes its active section views and restores the reservation for `VirtualFree`. [Title call sites and driver ABI](../../evidence/matrix-awakens/xmem-physical-pages.json) · [CPU page controls](../../evidence/providers/xmem-pages.json)
 
 The guest also exercises ordinary caller-owned Win32 reservations. Those use one live CPU mapping per token and preserve bytes during explicit unmap and remap. GPU page-table mapping and DirectStorage access still need separate controls. [CPU scatter controls](../../evidence/providers/xmem-scatter.json) · [Microsoft’s Xbox GPU mapping sample](https://learn.microsoft.com/en-us/samples/microsoft/xbox-gdk-samples/advancedesram/)
 
@@ -29,7 +37,7 @@ Allocator options control validation, direct allocation tags, heap notifications
 
 ## Allocation pools and diagnostics
 
-CPU allocation pools commit and retain memory in 4 MiB blocks. Setting hysteresis changes how many free blocks a pool keeps. Preallocation fills that cache, and allocation statistics report its size, high-water extent, commits and decommits. The free-page query reports the title ledger's remaining pages in the console's seven-word shape. The guest-facing history page retains eight working-set samples at half-second intervals from the same ledger. [Provider and reference controls](../../evidence/providers/xmem-pools-diagnostics.json)
+CPU and graphics allocation pools commit and retain memory in 4 MiB blocks. Setting hysteresis changes how many free blocks a pool keeps. Preallocation fills that cache, and allocation statistics report its size, high-water extent, commits and decommits. The free-page query reports the title ledger's remaining pages in the console's seven-word shape. The guest-facing history page retains eight working-set samples at half-second intervals from the same ledger. [Provider and reference controls](../../evidence/providers/xmem-pools-diagnostics.json)
 
 ## HTTP callbacks
 
@@ -58,4 +66,4 @@ WINEPREFIX="$HOME/.local/share/project-tuxbox/xmem-prefix" \
 PROTONPATH="/path/to/proton-directory" umu-run "$PWD/xmem-smoke.exe" --report xmem-result.txt
 ```
 
-A passing guest exits zero and writes `xmem-default: PASS (allocator pairs 1/6 and 2/7, ordinary and 64 KiB allocations, host working set v2, virtual reserve/commit)` to both stdout and the optional result file. To audit the binary boundary, run `llvm-readobj --coff-imports xmem-smoke.exe` and `llvm-readobj --coff-exports xmem.dll` in the same directory. Record native Windows and individual Proton providers separately. [UMU launch variables](https://github.com/Open-Wine-Components/umu-launcher#usage)
+A passing guest exits zero and writes `xmem-default: PASS (allocator pairs 1/6 and 2/7, ordinary and 64 KiB allocations, title ledger working set, virtual reserve/commit)` to both stdout and the optional result file. To audit the binary boundary, run `llvm-readobj --coff-imports xmem-smoke.exe` and `llvm-readobj --coff-exports xmem.dll` in the same directory. Record native Windows and individual Proton providers separately. [UMU launch variables](https://github.com/Open-Wine-Components/umu-launcher#usage)

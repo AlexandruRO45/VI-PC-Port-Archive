@@ -19,6 +19,7 @@ struct Pool {
     base: usize,
     blocks: Vec<Option<Block>>,
     target: u32,
+    graphics: bool,
     commits: u32,
     decommits: u32,
 }
@@ -47,6 +48,7 @@ impl Pool {
             if self.base == 0 {
                 return None;
             }
+            super::virtual_memory::forget_heap_range(self.base, ARENA);
         }
         let address = self.base + index * BLOCK;
         // SAFETY: block `index < ARENA / BLOCK` (checked above) lies inside this pool's own reservation.
@@ -60,6 +62,9 @@ impl Pool {
         }
         self.commits = self.commits.wrapping_add(1);
         super::title_memory::charge(BLOCK);
+        if self.graphics {
+            super::title_memory::charge_optimal(BLOCK);
+        }
         Some(index)
     }
 
@@ -77,6 +82,9 @@ impl Pool {
                     *block = None;
                     self.decommits = self.decommits.wrapping_add(1);
                     super::title_memory::release(BLOCK);
+                    if self.graphics {
+                        super::title_memory::release_optimal(BLOCK);
+                    }
                     excess -= 1;
                 }
             }
@@ -86,8 +94,10 @@ impl Pool {
 
 static POOLS: LazyLock<[Mutex<Pool>; 32]> = LazyLock::new(|| {
     std::array::from_fn(|index| {
+        let graphics = matches!(index & 15, 1..=6 | 10..=12);
         Mutex::new(Pool {
-            target: if matches!(index & 15, 1..=6 | 10..=12) { 16 } else { 2 },
+            graphics,
+            target: if graphics { 16 } else { 2 },
             base: 0,
             blocks: Vec::new(),
             commits: 0,
@@ -149,7 +159,7 @@ extern "system" fn preallocate(kind: u32, large: i32) -> i32 {
         return 0;
     };
     for _ in pool.empty_blocks()..pool.target as usize {
-        if kind != 0 {
+        if !pool_kind(kind) {
             crate::set_last_error(ERROR_NOT_SUPPORTED);
             return 0;
         }
@@ -199,22 +209,30 @@ unsafe extern "system" fn statistics(kind: u32, large: i32, out: *mut Statistics
     1
 }
 
-pub(super) fn is_arena(base: usize) -> bool {
-    LazyLock::get(&POOLS)
-        .is_some_and(|pools| pools.iter().any(|pool| pool.lock().unwrap_or_else(|e| e.into_inner()).base == base))
+pub(super) fn arena_kind(base: usize) -> Option<u32> {
+    if base == 0 {
+        return None;
+    }
+    (0_u32..)
+        .zip(LazyLock::get(&POOLS)?)
+        .find_map(|(index, pool)| (pool.lock().unwrap_or_else(|e| e.into_inner()).base == base).then_some(index % 16))
 }
 
-pub(super) fn cpu_attributes(attr: u64) -> bool {
-    (attr >> 29) & 15 == 0 && attr & (1 << 33) == 0 && ((attr >> 24) & 31) <= 16
+fn pool_kind(kind: u32) -> bool {
+    matches!(kind, 0..=6 | 10..=12)
 }
 
-pub(super) fn allocate(bytes: usize, attr: u64) -> *mut c_void {
+pub(super) fn eligible(kind: u32, bytes: usize, attr: u64) -> bool {
+    pool_kind(kind) && bytes <= 0x20000 && (attr >> 24) & 31 <= 16 && (attr >> 14) & 3 < 2 && attr & (1 << 33) == 0
+}
+
+pub(super) fn allocate(kind: u32, bytes: usize, attr: u64) -> *mut c_void {
     let exponent = ((attr >> 24) & 31) as u32;
     let large = bytes > 0xf00 || exponent > 12;
     let granularity = if large { 4096 } else { 256 };
     let alignment = granularity.max(1 << exponent);
     let length = bytes.next_multiple_of(granularity);
-    let mut pool = pool(0, i32::from(large)).expect("kind 0 is a valid pool");
+    let mut pool = pool(kind, i32::from(large)).expect("validated pool kind");
     let base = pool.base;
     for (index, block) in pool.blocks.iter_mut().enumerate() {
         let Some(block) = block else { continue };
@@ -240,9 +258,9 @@ pub(super) fn allocate(bytes: usize, attr: u64) -> *mut c_void {
     (pool.base + index * BLOCK) as *mut c_void
 }
 
-pub(super) fn release(address: usize) -> bool {
+pub(super) fn release(kind: u32, address: usize) -> bool {
     for large in [0, 1] {
-        let mut pool = pool(0, large).expect("kind 0 is a valid pool");
+        let mut pool = pool(kind, large).expect("validated pool kind");
         let Some(offset) = address.checked_sub(pool.base) else {
             continue;
         };

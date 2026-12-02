@@ -1003,3 +1003,16 @@ fn secondary_alias_read_succeeds_via_readonly_mirror_while_canonical_span_is_imp
     assert_ne!(unsafe { VirtualFree(cpu1, 0, MEM_RELEASE) }, 0);
     assert_ne!(unsafe { VirtualFree(cpu2, 0, MEM_RELEASE) }, 0);
 }
+
+#[test]
+fn a_graphics_reservation_the_cpu_cannot_map_is_still_gpu_address_space() {
+    // ProjectScarlett reserves its streamed GPU address space with the graphics
+    // profile alone and maps pages into it only from a queue. Without an ID,
+    // every one of those page mappings was refused.
+    let gpu = unsafe { virtual_alloc(ptr::null_mut(), 4 * PAGE, 0x2040_2000, 0x3, 0x801) };
+    assert!(!gpu.is_null(), "reserve failed: {}", unsafe { GetLastError() });
+    let page = u64::try_from(PAGE).unwrap();
+    let base = gpu.addr() as u64;
+    assert_ne!(super::super::reservations::query(base + page, page), 0);
+    assert_eq!(super::super::reservations::query(base, 4 * page), super::super::reservations::query(base + page, page));
+}
