@@ -42,9 +42,17 @@ if not defined PY_EXE (
   exit /b 1
 )
 rem One line, read whole before the launcher runs: an update that replaces this file cannot change what follows.
-"%PY_EXE%" %PY_ARG% -I "%~dp0tools\leonida_launcher.py" %* && exit /b 0 || (echo. & echo The launcher stopped with an error. Read the message above. & (if not defined LEONIDA_NO_PAUSE pause) & exit /b 1)
+"%PY_EXE%" %PY_ARG% -I "%~dp0tools\leonida_launcher.py" %* && exit /b 0 || (call :failed & call exit /b %%errorlevel%%)
 
 rem ---- Helpers (only reached by "call"; the script exits above) ----
+
+rem The launcher's exit code (git's or the build's with --update) is kept: read here, at the start of a line.
+:failed
+set "RC=%ERRORLEVEL%"
+echo.
+echo The launcher stopped with code %RC%. Read the message above.
+if not defined LEONIDA_NO_PAUSE pause
+exit /b %RC%
 
 rem The py launcher's versions, newest first, then python on PATH: the first that is 3.12 or newer and has Tk.
 :find_python
