@@ -309,7 +309,19 @@ class AdvancedOptionTests(unittest.TestCase):
 
     def test_frame_generation_off(self):
         self.assertEqual(launcher.switch_args(settings(no_frame_gen=True)), ["-NoFrameGen"])
-        self.assertEqual(launcher.switch_args(settings(no_frame_gen=True, frame_gen=2)), ["-FrameGen", "2"])
+        # Off in Settings wins over a multiplier saved earlier; FSR replaces DLSS's.
+        self.assertEqual(launcher.switch_args(settings(no_frame_gen=True, frame_gen=2)), ["-NoFrameGen"])
+        self.assertEqual(launcher.switch_args(settings(fsr_frame_gen=True, frame_gen=2)), ["-FsrFrameGen"])
+        self.assertEqual(launcher.switch_args(settings(frame_gen=2)), ["-FrameGen", "2"])
+
+    def test_frame_limit_goes_to_more_and_advanced_wins(self):
+        self.assertEqual(launcher.extra_variables(settings()), {})
+        self.assertEqual(launcher.extra_variables(settings(fg_limit="40")), {"LEONIDA_FG_LIMIT_FPS": "40"})
+        self.assertEqual(launcher.extra_variables(settings(fg_limit="40", advanced="LEONIDA_FG_LIMIT_FPS=28")),
+                         {"LEONIDA_FG_LIMIT_FPS": "28"})
+        self.assertEqual(launcher.normalise({"fg_limit": "999"})["fg_limit"], "")
+        text = (ROOT / "scripts" / "play-d3d12.ps1").read_text(encoding="utf-8")
+        self.assertIn("$FsrFrameGen", text)
 
     def test_new_settings_are_checked(self):
         got = launcher.normalise({"language": "xx", "dred": "yes", "advanced": 3, "no_frame_gen": 1})

@@ -1,8 +1,9 @@
 # The Mandy Launcher
 
-The Python launcher took the Mandy name and look of #3064 (the palette read off `assets/mandy.png`, that picture
-at the top of the rail, a generated gradient hero with palm fronds); the folders it reads and writes keep the
-Leonida names (`%APPDATA%\Leonida`, `%LOCALAPPDATA%\Leonida`), so no setting, cache or save moves.
+The Python launcher has the Mandy name and the look of the launcher mockup: an indigo palette with violet and pink,
+MANDY in the rail with the state, commit, card and driver under it, and a generated gradient hero. The folders it
+reads and writes keep the Leonida names (`%APPDATA%\Leonida`, `%LOCALAPPDATA%\Leonida`), so no setting, cache or
+save moves.
 
 A desktop window for the port, in the usual shape of a game launcher: a narrow navigation column on the left, a hero
 area with a big PLAY button, a status line and pages. It is Leonida's own design: no other company's name, logo, font
@@ -40,26 +41,30 @@ needs its line in every file, which `tests/test_leonida_launcher.py` checks (sam
   own messages: Starting, Building the runtime, Preparing shaders, Running, Exited with code N (a guess from the text;
   the log is the truth). Only one thing runs at a time: while it runs PLAY is replaced by Stop, which, after a
   confirmation, ends the process and everything it started (`taskkill /T /F`; on Linux the process group).
-- **Settings**: sections with switches and choices, saved with **Save** (or when the window closes):
-  - *Game*: the game folder (a picker, and a check that `game_scarlett_master.exe` is in it), the data folder
-    (empty = the script's default) and the mods folder.
-  - *Picture*: the console profile (Series X, the script's default, or `-SeriesS`), DLSS (off is `-NoDlss`), the
-    DLSS mode (`-Dlss quality|balanced|performance|ultra`, Auto = none), the rendered height (`-Resolution`, left
-    out with a DLSS mode) and `-Quality`.
-  - *Frame generation*: Off (`-NoFrameGen`), Auto (nothing passed: the runtime's own choice, 2x on RTX 40 and 50
-    with NVIDIA's files) or `-FrameGen 2` to `6`; `-SmoothMotion`.
-  - *Ray tracing*: hardware ray tracing only (`-HardwareRT`, a trial). Software ray tracing (`-RayTracing`) is no
-    longer offered; a software choice saved by an older launcher is dropped at the next Save or PLAY.
+- **Settings**: the page of the mockup (`leonida-notes`' launcher mockup, approved by OreoFR): cards in two columns
+  with switches, segmented choices and lists, a short line under some options and the longer text when the pointer
+  rests on one; saved with **Save** (or when the window closes):
+  - *Picture*: the profile (Series S is `-SeriesS`; Series X is the script's default), DLSS (off is `-NoDlss`), the
+    resolution (`-Resolution`, Default = none) and `-Quality`. A DLSS mode saved earlier is still passed.
+  - *Frame generation*: the mode, DLSS (nothing passed: the runtime's own choice, 2x on RTX 40 and 50 with NVIDIA's
+    files; a `-FrameGen` multiplier saved earlier is still passed), FSR (`-FsrFrameGen`) or Off (`-NoFrameGen`);
+    the frame limit, Auto (nothing passed: the runtime's followed limit), 30, 40, 60 or No limit
+    (`LEONIDA_FG_LIMIT_FPS` through `-More`); `-SmoothMotion`.
+  - *Ray tracing*: Off or Hardware (`-HardwareRT`, a trial). Software ray tracing (`-RayTracing`) is no longer
+    offered; a software choice saved by an older launcher is dropped at the next Save or PLAY.
   - *Shaders*: shader preparation (off is `-NoPrecompile`) and precompiling every pipeline (`-PrecompileAll`,
     which needs the preparation on and turns it on), with the note on NVIDIA's shader cache size.
-  - *General*: the language and the update check.
-  - *Diagnostics and advanced*: `-Log`, crash tracing (`LEONIDA_D3D12_DRED=1`), `-Capture`, and **Advanced
-    options**: `LEONIDA_*` variables as `NAME=value` separated by `;`, for when someone asks you to try one. A part
-    that is not such a pair is shown in red and not passed. With variables to pass, PLAY starts the script with
+  - *General, diagnostics & advanced*: the language, `-Log`, crash tracing (`LEONIDA_D3D12_DRED=1`), the update
+    check, and **Advanced options**: `LEONIDA_*` variables as `NAME=value` separated by `;`, for when someone asks
+    you to try one (they win over the frame limit above). A part that is not such a pair is shown in red and not
+    passed. With variables to pass, PLAY starts the script with
     `powershell -Command "& '...\play-d3d12.ps1' ... -More @{NAME='value'}"`, since `-File` cannot hand over a
     hashtable (`play-nvidia.ps1` clears inherited `LEONIDA_*` variables, so `-More` is the way in); every argument
     is single-quoted, a quote doubled.
+  - *Game folders* (not in the mockup, under its cards): the game folder (a picker, and a check that
+    `game_scarlett_master.exe` is in it), the data folder (empty = the script's default) and the mods folder.
 
+  `-Capture` and the DLSS mode have no control any more; a value saved earlier is still passed.
   On Linux only the game folder and Series X are used.
 - **Run in diagnostic mode** (Play, Settings and Tools): PLAY with `-Log` and `LEONIDA_D3D12_DRED=1`; when the game
   ends the logs folder opens, for the newest file to go with a report.
