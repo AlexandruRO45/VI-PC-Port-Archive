@@ -677,10 +677,7 @@ namespace Foxhound
             "VICTORY_KEEP_SHOWN=2", "VICTORY_QUEUE_SNAPSHOT=1",
         };
 
-        // Switches that do not change a shader's translation: left out of the stamp that decides
-        // whether the shaders are gone through again. (VICTORY_BVH_BUILDER is not among them: the
-        // shadow rays are translated by it, and the shader cache keys on it. Nor is VICTORY_HW_RT: its ray
-        // queries are to be translated in. So a change of the "Ray tracing" row goes through the shaders again.)
+        // Switches excluded from the shader preparation stamp in the usual rendering modes.
         public static readonly string[] NotOfShaders = {
             "VICTORY_DLSS", "VICTORY_DLSS_MODE", "VICTORY_DLSS_PRESET", "VICTORY_FRAMEGEN", "VICTORY_STREAMLINE_DIR", "VICTORY_FIDELITYFX_DIR", "VICTORY_VRAM_BUDGET_MB",
             "VICTORY_FRAME_INTERVAL_MS", "VICTORY_RECORD", "VICTORY_LOG", "VICTORY_GAME_DIR", "VICTORY_LEVELS_ON_DEMAND", "VICTORY_RIPE_BLOCKS",
@@ -699,6 +696,27 @@ namespace Foxhound
             "VICTORY_CARD_STEPS_ASIDE",
             "VICTORY_KEEP_SHOWN", "VICTORY_PRESSURE_RELATIVE", "VICTORY_QUEUE_SNAPSHOT", "VICTORY_TEXTURE_STAGE_MS",
         };
+
+        // At 5120x1440, the effective render size selects the stock or wide shadow tile layout.
+        static readonly string[] WideShadowSwitches = {
+            "VICTORY_DLSS", "VICTORY_DLSS_MODE", "VICTORY_FRAMEGEN", "VICTORY_STREAMLINE_DIR",
+            "VICTORY_FIDELITYFX_DIR", "VICTORY_FSR_UPSCALE", "VICTORY_FSR_FRAMEGEN", "VICTORY_FSR_VERSION",
+        };
+
+        public static string ShaderSwitchStamp(IDictionary<string, string> env)
+        {
+            string resolution;
+            bool wide = env.TryGetValue("VICTORY_NATIVE_ULTRAWIDE", out resolution) && resolution == "5120x1440";
+            List<string> parts = new List<string>();
+            foreach (KeyValuePair<string, string> p in env)
+            {
+                string key = p.Key.ToUpperInvariant();
+                if (Array.IndexOf(NotOfShaders, key) < 0 || (wide && Array.IndexOf(WideShadowSwitches, key) >= 0))
+                    parts.Add(p.Key + "=" + p.Value);
+            }
+            parts.Sort(StringComparer.Ordinal);
+            return string.Join(" ", parts.ToArray());
+        }
 
         public static bool SeriesS(Store s) { return s.Get("resolution", "1440") == "1080"; }
 
@@ -2409,15 +2427,11 @@ namespace Foxhound
                 // The shader tools load the same title profile as the run, from this executable.
                 toolEnv["VICTORY_TITLE_EXE"] = exe;
                 FileInfo layer = new FileInfo(Victory);
-                List<string> parts = new List<string>();
-                foreach (KeyValuePair<string, string> p in toolEnv)
-                    if (Array.IndexOf(Settings.NotOfShaders, p.Key.ToUpperInvariant()) < 0) parts.Add(p.Key + "=" + p.Value);
-                parts.Sort(StringComparer.Ordinal);
                 // The title profile decides translations too (its key is in the shader cache's): loading one
                 // or another makes the shaders translate ahead again.
                 string profileFile = Settings.ProfileLoaded ? Path.Combine(Settings.ProfileState.Substring(7), "profile.toml") : "";
                 string profileStamp = profileFile.Length > 0 && File.Exists(profileFile) ? Settings.ProfileState + " " + File.GetLastWriteTimeUtc(profileFile).Ticks : "no-profile";
-                string stamp = layer.Length + " " + layer.LastWriteTimeUtc.Ticks + " " + Path.GetDirectoryName(exe) + " " + profileStamp + " " + string.Join(" ", parts.ToArray());
+                string stamp = layer.Length + " " + layer.LastWriteTimeUtc.Ticks + " " + Path.GetDirectoryName(exe) + " " + profileStamp + " " + Settings.ShaderSwitchStamp(toolEnv);
                 string stampFile = Path.Combine(Store.Dir, "prepared.txt");
                 string before = File.Exists(stampFile) ? File.ReadAllText(stampFile) : "";
                 string prepLog = Path.Combine(Store.LogDir, "prepare.log");
