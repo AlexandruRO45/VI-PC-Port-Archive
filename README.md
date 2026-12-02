@@ -6,10 +6,9 @@ console shares it, so nothing is copied back and forth every frame.
 
 No game files in here. Bring your own dump.
 
-## Status (2026-11-27)
+## Status
 
-About 44 fps at 1080p (Series X profile, ray tracing off) on the one machine
-tested: Ryzen 9 5950X, 32 GB, RX 9070 XT, Arch, Wine 11.22.
+slow down on the pr's and issues this whole thing is being rewritten
 
 ## Run
 
@@ -41,6 +40,7 @@ Settings go after the mode, or in `run.conf`:
 | `VICTORY_PILLARBOX=1` | With `VICTORY_FULLSCREEN=1`, black bars on a screen that is not 16:9 (ultrawide); uses a little more VRAM |
 | `VICTORY_BVH_BUILDER=0` | No ray tracing |
 | `VICTORY_BVH_HARDWARE=0` | Ray tracing without the card's own node test |
+| `VICTORY_AMBIENT_ALPHA=1` | Dust and particles indoors: their light volume is held to this multiple of the light around, so the walls' sky light does not turn them into white specks and haze (0: the title's own) |
 | `VICTORY_PAGES=0` | Title memory stays where it starts, RAM or card |
 | `VICTORY_PAGE_PASS_MS`, `VICTORY_PAGE_MOVE_MB` | Paging interval and pass budget, default 400 ms and 32 MiB |
 | `VICTORY_PAGE_ADAPTIVE=1` | Adjust the discretionary page budget using migration time and render-thread present intervals |

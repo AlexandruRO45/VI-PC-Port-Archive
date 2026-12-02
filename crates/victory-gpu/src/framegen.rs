@@ -607,7 +607,7 @@ impl Presentation {
             return;
         }
         if let Some(g) = &self.generator {
-            let code = g.context.configure(&mut self.config(chain, false, [0; 2]));
+            let code = g.context.configure(&mut self.config(chain, false, [0; 4]));
             if code != OK {
                 PROXY_FAILED.store(true, Ordering::Release);
                 tracing::warn!(
@@ -628,7 +628,9 @@ impl Presentation {
         ARMED.store(false, Ordering::Relaxed);
     }
 
-    fn config(&self, chain: &IDXGISwapChain3, armed: bool, display: [u32; 2]) -> Configure {
+    /// `rect`: where the frame is in the back buffer (left, top, width,
+    /// height); the rest is black bars, which the generator leaves alone.
+    fn config(&self, chain: &IDXGISwapChain3, armed: bool, rect: [u32; 4]) -> Configure {
         let generator = self.generator.as_deref().filter(|_| armed);
         Configure {
             header: header(CONFIGURE),
@@ -647,27 +649,30 @@ impl Presentation {
             },
             flags: 0,
             only_generated: false,
-            rect: [0, 0, display[0] as i32, display[1] as i32],
+            rect: rect.map(|v| v as i32),
             id: self.next_id,
         }
     }
 
-    /// Before presenting `frame` at `display` size: the generator gets the
-    /// last submitted upscale's depth and motion, recorded into `list`,
-    /// which runs before the present. True if this present generates frames.
+    /// Before presenting `frame` in a back buffer of `display` size, the
+    /// frame at `rect` in it (left, top, width, height; black bars around):
+    /// the generator gets the last submitted upscale's depth and motion,
+    /// recorded into `list`, which runs before the present. True if this
+    /// present generates frames.
     pub(crate) fn prepare(
         &mut self,
         chain: &IDXGISwapChain3,
         device: &ID3D12Device,
         list: &HostList,
         display: [u32; 2],
+        rect: [u32; 4],
         frame: u64,
     ) -> bool {
         let Some(input) = take_inputs().filter(|i| {
             i.frame
                 .render
                 .into_iter()
-                .zip(display)
+                .zip([rect[2], rect[3]])
                 .all(|(r, d)| r > 0 && r <= d)
         }) else {
             self.disable(chain);
@@ -705,7 +710,7 @@ impl Presentation {
             // SAFETY: an open list and textures the inputs hold.
             unsafe { list.list.ResourceBarrier(&barriers) };
         }
-        let code = g.context.configure(&mut self.config(chain, true, display));
+        let code = g.context.configure(&mut self.config(chain, true, rect));
         if code != OK {
             tracing::warn!(code, "FidelityFX frame generation: configure failed");
             g.fail(code);
@@ -751,6 +756,7 @@ impl Presentation {
                 frame,
                 ?render,
                 ?screen,
+                ?rect,
                 "FidelityFX frame generation: first upscaled frame's depth and motion given to it"
             );
         }
@@ -982,16 +988,24 @@ impl UiPlane {
 }
 
 impl Presentation {
-    /// `plane` (in host state `state`), copied in `list` to a texture the
-    /// proxy composes over the coming frames; `None` for what it cannot
-    /// take, which leaves the interface to the composer.
+    /// `plane` (in host state `state`), copied in `list` to a texture of
+    /// the back buffer's `display` size that the proxy composes over the
+    /// coming frames. Scaled into `rect` (the frame's place, as in
+    /// [`Presentation::prepare`]) by `composer` (at its views `slot`) when it
+    /// does not fill the texture as it is (a 4K interface over a 1440p
+    /// frame, black bars); `None` for what it cannot take, which leaves the
+    /// interface to the composer.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn ui_plane(
         &mut self,
-        device: &ID3D12Device,
+        host: &crate::host::Host,
+        composer: Option<&mut crate::compose::Composer>,
+        slot: usize,
         list: &HostList,
         plane: &ID3D12Resource,
         state: D3D12_RESOURCE_STATES,
         display: [u32; 2],
+        rect: [u32; 4],
         scene: DXGI_FORMAT,
     ) -> Option<UiPlane> {
         use windows::Win32::Graphics::Direct3D12::*;
@@ -1006,8 +1020,12 @@ impl Presentation {
         };
         // SAFETY: a live resource.
         let desc = unsafe { plane.GetDesc() };
-        let fits =
-            [desc.Width as u32, desc.Height] == display && rgba8(desc.Format) && rgba8(scene);
+        let same_size = [desc.Width as u32, desc.Height] == display
+            && rect == [0, 0, display[0], display[1]];
+        let scaler = composer
+            .filter(|_| !same_size)
+            .zip(crate::compose::view(&desc));
+        let fits = (same_size || scaler.is_some()) && rgba8(desc.Format) && rgba8(scene);
         if !fits {
             static ONCE: std::sync::Once = std::sync::Once::new();
             let screen = display;
@@ -1021,11 +1039,13 @@ impl Presentation {
         let fresh = self.ui_texture.as_ref().is_none_or(|t| {
             // SAFETY: a live resource.
             let have = unsafe { t.GetDesc() };
-            (have.Width, have.Height) != (desc.Width, desc.Height)
+            [have.Width as u32, have.Height] != display
         });
         if fresh {
             let own = D3D12_RESOURCE_DESC {
                 Alignment: 0,
+                Width: u64::from(display[0]),
+                Height: display[1],
                 MipLevels: 1,
                 DepthOrArraySize: 1,
                 Format: DXGI_FORMAT_R8G8B8A8_UNORM,
@@ -1040,7 +1060,7 @@ impl Presentation {
             let mut texture: Option<ID3D12Resource> = None;
             // SAFETY: plain resource creation on our device.
             let made = unsafe {
-                device.CreateCommittedResource(
+                host.device.CreateCommittedResource(
                     &D3D12_HEAP_PROPERTIES {
                         Type: D3D12_HEAP_TYPE_DEFAULT,
                         ..Default::default()
@@ -1056,34 +1076,82 @@ impl Presentation {
                 tracing::warn!(error = %e, "FidelityFX frame generation: no texture for the interface plane");
                 return None;
             }
+            if !same_size {
+                let screen = display;
+                tracing::info!(plane = ?[desc.Width as u32, desc.Height], ?screen, ?rect,
+                    "FidelityFX frame generation: the interface plane is scaled to the frame");
+            }
             self.ui_texture = texture;
         }
         let own = self.ui_texture.clone()?;
         list.keep(&own);
-        let mut before = vec![crate::host::transition(
-            &own,
-            D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE,
-            D3D12_RESOURCE_STATE_COPY_DEST,
-        )];
-        let mut after = Vec::new();
-        if state != D3D12_RESOURCE_STATE_COPY_SOURCE {
-            before.push(crate::host::transition(
-                plane,
-                state,
-                D3D12_RESOURCE_STATE_COPY_SOURCE,
-            ));
-            after.push(crate::host::transition(
-                plane,
-                D3D12_RESOURCE_STATE_COPY_SOURCE,
-                state,
-            ));
-        }
-        // SAFETY: an open list; both textures live through it.
-        unsafe {
-            list.list.ResourceBarrier(&before);
-            list.list.CopyResource(&own, plane);
-            if !after.is_empty() {
-                list.list.ResourceBarrier(&after);
+        if let Some((composer, view)) = scaler {
+            let read = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+            let mut before = vec![crate::host::transition(
+                &own,
+                D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE,
+                D3D12_RESOURCE_STATE_RENDER_TARGET,
+            )];
+            let mut after = vec![crate::host::transition(
+                &own,
+                D3D12_RESOURCE_STATE_RENDER_TARGET,
+                D3D12_RESOURCE_STATE_COPY_DEST,
+            )];
+            if state != read {
+                before.push(crate::host::transition(plane, state, read));
+                after.push(crate::host::transition(plane, read, state));
+            }
+            // SAFETY: an open list; both textures live through it.
+            unsafe { list.list.ResourceBarrier(&before) };
+            let drawn = composer.resample(
+                host,
+                slot,
+                &list.list,
+                (plane, view),
+                &own,
+                (display[0], display[1]),
+                (rect[0], rect[1], rect[2], rect[3]),
+            );
+            // SAFETY: as above; the states return whether or not it was drawn.
+            unsafe { list.list.ResourceBarrier(&after) };
+            if let Err(e) = drawn {
+                // SAFETY: as above; back to the state the next frame expects.
+                unsafe {
+                    list.list.ResourceBarrier(&[crate::host::transition(
+                        &own,
+                        D3D12_RESOURCE_STATE_COPY_DEST,
+                        D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE,
+                    )])
+                };
+                tracing::warn!(error = %e, "FidelityFX frame generation: the interface plane was not scaled");
+                return None;
+            }
+        } else {
+            let mut before = vec![crate::host::transition(
+                &own,
+                D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE,
+                D3D12_RESOURCE_STATE_COPY_DEST,
+            )];
+            let mut after = Vec::new();
+            if state != D3D12_RESOURCE_STATE_COPY_SOURCE {
+                before.push(crate::host::transition(
+                    plane,
+                    state,
+                    D3D12_RESOURCE_STATE_COPY_SOURCE,
+                ));
+                after.push(crate::host::transition(
+                    plane,
+                    D3D12_RESOURCE_STATE_COPY_SOURCE,
+                    state,
+                ));
+            }
+            // SAFETY: an open list; both textures live through it.
+            unsafe {
+                list.list.ResourceBarrier(&before);
+                list.list.CopyResource(&own, plane);
+                if !after.is_empty() {
+                    list.list.ResourceBarrier(&after);
+                }
             }
         }
         let resource = Resource {

@@ -1168,6 +1168,11 @@ impl State {
                 continue;
             };
             self.targets.push(record.resource as usize);
+            // A drawn target of a kind copied back goes to title memory as
+            // one a shader writes through unordered access does
+            // ([`crate::texback`]): the phone camera's photo is drawn, and
+            // the title's CPU encodes it from memory (it stored zeros).
+            list.render_target_written(record.resource);
             #[cfg(feature = "diagnostics")]
             crate::capture::note_target(record.resource);
             views.push((Some(texture), record.desc()));
@@ -4198,7 +4203,7 @@ impl State {
     /// The stand-in for the indirect light after a dispatch of `p`
     /// (`crate::ambient`). Whether it recorded anything.
     fn ambient(&mut self, list: &HostList, p: &HostPipeline, role: crate::ambient::Role) -> bool {
-        use crate::ambient::{AIR, DEPTH, LIGHT, RADIANCE, Role, Views};
+        use crate::ambient::{AIR, ALPHA, DEPTH, LIGHT, RADIANCE, Role, Views};
         let Some(t) = p.stages.first().map(|s| s.translated()) else {
             return false;
         };
@@ -4261,6 +4266,7 @@ impl State {
             Role::Resolve => LIGHT,
             Role::Radiance => RADIANCE,
             Role::Air => AIR,
+            Role::Alpha => ALPHA,
             Role::Reflected => crate::ambient::REFLECTIONS,
             Role::ReflectedAlpha => crate::ambient::REFLECTIONS_ALPHA,
             _ => unreachable!(),
@@ -4283,7 +4289,7 @@ impl State {
         let volume = of.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D;
         if of.Format.0 != format
             || (seen.Width, seen.Height) != (of.Width, of.Height)
-            || volume != (role == Role::Air)
+            || volume != matches!(role, Role::Air | Role::Alpha)
         {
             once!(
                 ?role,

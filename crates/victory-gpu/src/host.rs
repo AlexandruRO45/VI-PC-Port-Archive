@@ -4988,9 +4988,22 @@ impl HostList {
     /// through unordered access: if it is of a kind copied back
     /// ([`crate::texback`]), the list copies it when it closes.
     pub(crate) fn texture_written(&self, resource: crate::object::This) {
-        if !crate::texback::wanted(resource) {
-            return;
+        if crate::texback::wanted(resource) {
+            self.register_texture_back(resource);
         }
+    }
+
+    /// A draw or clear writes title render target `resource`: if it is the
+    /// phone camera's photo target ([`crate::texback::render_target_wanted`]),
+    /// the list copies it when it closes. The title's CPU encodes the photo
+    /// from that texture's title memory.
+    pub(crate) fn render_target_written(&self, resource: crate::object::This) {
+        if crate::texback::render_target_wanted(resource) {
+            self.register_texture_back(resource);
+        }
+    }
+
+    fn register_texture_back(&self, resource: crate::object::This) {
         let mut deferred = self.deferred();
         if !deferred
             .back_wanted
@@ -5002,8 +5015,8 @@ impl HostList {
         }
     }
 
-    /// Before the list closes: the textures its shaders wrote that are copied
-    /// back go into read-back buffers ([`crate::texback::record`]).
+    /// Before the list closes: the textures it wrote that are copied back go
+    /// into read-back buffers ([`crate::texback::record`]).
     fn textures_back(&self) {
         const COPY_SOURCE: u32 = 0x800;
         let wanted = std::mem::take(&mut self.deferred().back_wanted);
@@ -7671,8 +7684,10 @@ impl Host {
             }
         }
         // With black bars the swap chain is the window's size and the frame
-        // is drawn into it; else the swap chain is the frame's size.
-        let fitted = (planes.is_none() && p.framegen.is_none() && crate::pillarbox::enabled())
+        // is drawn into it (by the scaler, or the composer with an interface
+        // plane); else the swap chain is the frame's size. Frame generation
+        // is told where the frame is and leaves the bars alone.
+        let fitted = crate::pillarbox::enabled()
             .then(|| crate::pillarbox::formats(&desc, format))
             .flatten()
             .and_then(|formats| {
@@ -7695,6 +7710,9 @@ impl Host {
         }
         let fitted = fitted.filter(|_| p.scaler.is_some());
         let (back_width, back_height) = fitted.map_or((width, height), |(client, _)| client);
+        // Where the frame goes in the back buffer: (left, top, width, height).
+        let frame_rect = crate::pillarbox::fit((width, height), (back_width, back_height));
+        let frame_rect_arr = [frame_rect.0, frame_rect.1, frame_rect.2, frame_rect.3];
         if (p.width, p.height, p.format) != (back_width, back_height, format) {
             if let Some(fg) = &mut p.framegen {
                 fg.disable(&p.swap_chain);
@@ -7786,7 +7804,14 @@ impl Host {
             copy.keep(texture);
             let list = &copy.list;
             let generated = p.framegen.as_mut().is_some_and(|fg| {
-                fg.prepare(&p.swap_chain, &self.device, copy, [width, height], frame)
+                fg.prepare(
+                    &p.swap_chain,
+                    &self.device,
+                    copy,
+                    [back_width, back_height],
+                    frame_rect_arr,
+                    frame,
+                )
             });
             // The proxy composes the interface over real and generated frames
             // alike, so it is not interpolated with the scene.
@@ -7795,11 +7820,14 @@ impl Host {
                 .and_then(|(over, over_state, ..)| {
                     copy.keep(over);
                     p.framegen.as_mut()?.ui_plane(
-                        &self.device,
+                        self,
+                        p.composer.as_mut(),
+                        slot.map_or(0, |i| i + 1),
                         copy,
                         over,
                         over_state,
-                        [width, height],
+                        [back_width, back_height],
+                        frame_rect_arr,
                         desc.Format,
                     )
                 });
@@ -7838,7 +7866,8 @@ impl Host {
                         list,
                         [(texture, base_fmt), (over, over_fmt)],
                         &back,
-                        (width, height),
+                        (back_width, back_height),
+                        frame_rect,
                     ) {
                         copy.close();
                         drop(back);
@@ -7996,13 +8025,9 @@ impl Host {
             };
             // With the interface composed by the frame generation proxy, the
             // panel goes on it too: on the back buffer it would be interpolated
-            // and drawn under the interface.
+            // and drawn under the interface. Either is the back buffer's size.
             let panel_target = ui.as_ref().map_or(&back, |u| u.texture());
-            let panel_size = if ui.is_some() {
-                (width, height)
-            } else {
-                (p.width, p.height)
-            };
+            let panel_size = (p.width, p.height);
             // The panel is laid out at the size it is drawn on, but reports
             // the title's frame: with black bars that is the frame, not the
             // window ([`crate::pillarbox`]).

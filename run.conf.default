@@ -65,6 +65,12 @@ VICTORY_BVH_BUILDER=1
 # Ray tracing with the card's own node test (0: without it).
 VICTORY_BVH_HARDWARE=
 
+# Dust and particles indoors: their light volume is held to this multiple of
+# the light around, so they are not lit by the open sky through the walls
+# (0: the title's own).
+# choices: 0|0.5|1|2|4
+VICTORY_AMBIENT_ALPHA=1
+
 # Title memory paging (0: memory stays where it starts, RAM or card).
 VICTORY_PAGES=
 
