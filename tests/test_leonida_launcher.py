@@ -302,6 +302,11 @@ class AdvancedOptionTests(unittest.TestCase):
         # Nothing to pass: the plain -File command, as before.
         self.assertIn("-File", launcher.play_command(settings(advanced="junk"), repo="R", windows=True))
 
+    def test_typographic_quotes_are_doubled(self):
+        # PowerShell ends a single-quoted string at U+2018-U+201B too.
+        self.assertEqual(launcher.ps_quote("Tony’s; x"), "'Tony’’s; x'")
+        self.assertEqual(launcher.ps_quote("a'b‘c"), "'a''b‘‘c'")
+
     def test_the_script_takes_more_as_a_table(self):
         text = (ROOT / "scripts" / "play-d3d12.ps1").read_text(encoding="utf-8")
         self.assertIn("[hashtable]$More", text)

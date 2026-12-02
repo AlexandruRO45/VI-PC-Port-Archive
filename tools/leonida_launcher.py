@@ -254,8 +254,9 @@ def extra_variables(settings: dict, extra: dict | None = None) -> dict:
 
 
 def ps_quote(text: str) -> str:
-    """`text` as a single-quoted PowerShell string (a quote inside is doubled)."""
-    return "'" + text.replace("'", "''") + "'"
+    """`text` as a single-quoted PowerShell string. Every quote inside is doubled: PowerShell takes the typographic
+    single quotes (U+2018 to U+201B) for ' too, so a folder named with one would end the string."""
+    return "'" + re.sub("['‘’‚‛]", lambda m: m.group() * 2, text) + "'"
 
 
 def play_command(settings: dict, repo: str = REPO, windows: bool = WINDOWS, chosen: list[str] | None = None,
@@ -876,6 +877,8 @@ def run_gui() -> int:
 
         def show(self):
             self.job = None
+            if not self.widget.winfo_exists():
+                return
             x, y = self.widget.winfo_pointerx() + int(14 * self.k), self.widget.winfo_pointery() + int(16 * self.k)
             self.window = tk.Toplevel(self.widget)
             self.window.wm_overrideredirect(True)
@@ -1486,6 +1489,9 @@ def run_gui() -> int:
                     canvas.yview_scroll(int(-event.delta / 120) or (-1 if event.delta > 0 else 1), "units")
             for name in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
                 self.root.bind_all(name, wheel)
+                # Tk's own Combobox binding steps a read-only list's value on the wheel: a player scrolling the page
+                # over Frame limit would change it without seeing. Replaced, so the wheel only scrolls.
+                self.root.bind_class("TCombobox", name, lambda _e: None)
             return inner
 
         def card(self, parent, row, column, title, icon, note=None, wide=False):
@@ -1595,7 +1601,10 @@ def run_gui() -> int:
             s = self.settings
 
             picture = self.card(inner, 1, 0, t("Picture"), "\u25a3", t("How the game is drawn and scaled."))
-            self.segmented(picture, "profile", "s" if s["series_s"] else "x", t("Profile"),
+            # Windows: Series X is the script's default and -SeriesS the choice; Linux: play-linux.sh is Series S
+            # unless --series-x.
+            profile = ("s" if s["series_s"] else "x") if WINDOWS else ("x" if s["series_x"] else "s")
+            self.segmented(picture, "profile", profile, t("Profile"),
                            [("s", "Series S"), ("x", "Series X")],
                            tip=t("Series X: 1080 to 1440 lines, the default. Series S: lighter, 720 lines taken to "
                                  "1080 by DLSS."))
@@ -1756,6 +1765,8 @@ def run_gui() -> int:
                     self.settings["series_s"] = value == "s"
                     if value == "s":
                         self.settings["series_x"] = False
+                    if not WINDOWS:
+                        self.settings["series_x"] = value == "x"
                 elif key == "fg_mode":
                     self.settings["no_frame_gen"] = value == "off"
                     self.settings["fsr_frame_gen"] = value == "fsr"
@@ -1777,9 +1788,9 @@ def run_gui() -> int:
                 self.saved_var.set(t("Could not save: {error}", error=exc))
             self.refresh_hint()
             if self.settings["language"] != self.language_shown:
-                STRINGS.clear()
-                STRINGS.update(load_strings(pick_language(self.settings["language"], system_language())))
                 if self.process is None:
+                    STRINGS.clear()
+                    STRINGS.update(load_strings(pick_language(self.settings["language"], system_language())))
                     self.build_all("Settings")
                 else:
                     messagebox.showinfo(t("Language"), t("The new language shows at the next start of the launcher."))

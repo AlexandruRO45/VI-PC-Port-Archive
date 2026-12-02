@@ -43,7 +43,7 @@ needs its line in every file, which `tests/test_leonida_launcher.py` checks (sam
   confirmation, ends the process and everything it started (`taskkill /T /F`; on Linux the process group).
 - **Settings**: the page of the launcher mockup OreoFR chose: cards in two columns
   with switches, segmented choices and lists, a short line under some options and the longer text when the pointer
-  rests on one; saved with **Save** (or when the window closes):
+  rests on one; saved with **Save** (PLAY saves too):
   - *Picture*: the profile (Series S is `-SeriesS`; Series X is the script's default), DLSS (off is `-NoDlss`), the
     resolution (`-Resolution`, Default = none) and `-Quality`. A DLSS mode saved earlier is still passed.
   - *Frame generation*: the mode, DLSS (nothing passed: the runtime's own choice, 2x on RTX 40 and 50 with NVIDIA's
