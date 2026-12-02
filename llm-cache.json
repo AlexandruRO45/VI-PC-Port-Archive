@@ -1360,13 +1360,6 @@
       "test_tier": 2,
       "testing_hint": "Verify QueryInterface succeeds for IDXGIDevice3/4 on the console device and that OfferResources1/ReclaimResources1 return the documented HRESULTs for empty, populated, and null-pointer inputs. Confirm the WARP COM test p"
     },
-    "3438:c55e582919bfeda195dcf3137771da39b01c9051": {
-      "gpu_targets": [],
-      "model": "claude-haiku-5-5",
-      "red_flags": [],
-      "test_tier": 0,
-      "testing_hint": "Confirm CONTRIBUTING.md renders with the new bullet in the Licence and provenance list, and that the PR template shows the new unchecked checkbox above 'What is in it' with placeholders intact."
-    },
     "3455:4dd6842738511d3de90b272d1f87aa745d165799": {
       "gpu_targets": [
         "nvidia",
@@ -1380,15 +1373,6 @@
       ],
       "test_tier": 3,
       "testing_hint": "Build the affected pixel shader pipeline on an RDNA2 GPU and confirm no amdxc64 null-read crash. Check that helper-lane pixel output matches the old quadOp form on both an NVIDIA and an AMD GPU."
-    },
-    "3456:bc5f7dac73dcd4366e575bbe21995d89578b9c0b": {
-      "gpu_targets": [],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "AGENTS.md says to link the originating PR, while CONTRIBUTING.md says to name it; the two files should use the same wording."
-      ],
-      "test_tier": 0,
-      "testing_hint": "Confirm the new bullets render under the Commits sections of both files and that the AGENTS.md and CONTRIBUTING.md wording matches the rule in #3174. No build or runtime tests apply."
     },
     "346:19ea0078abea3bd95356156601a8cdd2b51cd2c3": {
       "gpu_targets": [],
@@ -1604,19 +1588,6 @@
       ],
       "test_tier": 3,
       "testing_hint": "With XCL_WAVE64_LANE_LOOP unset, output should be unchanged. With =1 on a 32-lane GPU, a small split wave64 compute program should dispatch and match split-form results, and refusals should log and fall back."
-    },
-    "3562:913af192c7c67e82bfd2daa5d8c50fc48f7e5173": {
-      "gpu_targets": [
-        "nvidia"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Folded form's GPU time vs the split form is unmeasured; the cited port measured no clear gain",
-        "Ported from a GPL-3.0-or-later source; the header date and THIRD_PARTY entry need license and provenance review",
-        "Diff is truncated; the 1,157-line rewrite and fold_tests.rs could not be fully reviewed"
-      ],
-      "test_tier": 3,
-      "testing_hint": "With XCL_WAVE64_FOLD=1 on an NVIDIA GPU, confirm wave64 compute programs match the split form's output and do not hang at world start; with the flag unset, confirm output and cache keys are unchanged."
     },
     "3563:8a02160af1d6152099312b8988ba2ac361dd694e": {
       "gpu_targets": [

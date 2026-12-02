@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T12:03:43Z",
+  "generated_at": "2026-12-02T12:05:30Z",
   "counts": {
     "total_open_scanned": 968,
-    "gate_passing_candidates": 536,
-    "needing_tests": 167,
+    "gate_passing_candidates": 534,
+    "needing_tests": 164,
     "ready_to_merge": 89,
-    "llm_cached": 167,
+    "llm_cached": 164,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -1578,60 +1578,6 @@
         "The new test asserts an exact count of disassembly lines matching a text pattern, which is brittle to disassembler output changes.",
         "The PR description is truncated mid-sentence in the test file summary."
       ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3456,
-      "title": "Docs: keep the original author when carrying someone's commits",
-      "url": "https://github.com/xcl-dev/xcl/pull/3456",
-      "author": "rafaelfalcao11",
-      "base": "main",
-      "head_sha": "bc5f7dac73dcd4366e575bbe21995d89578b9c0b",
-      "updated_at": "2026-12-01T19:22:57Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 0,
-      "areas": [
-        "area:docs-ci"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "fromthemoonx"
-      ],
-      "disagrees": false,
-      "testing_hint": "Confirm the new bullets render under the Commits sections of both files and that the AGENTS.md and CONTRIBUTING.md wording matches the rule in #3174. No build or runtime tests apply.",
-      "red_flags": [
-        "AGENTS.md says to link the originating PR, while CONTRIBUTING.md says to name it; the two files should use the same wording."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3438,
-      "title": "Docs: no code or docs from leaked or NDA-only SDKs",
-      "url": "https://github.com/xcl-dev/xcl/pull/3438",
-      "author": "rafaelfalcao11",
-      "base": "main",
-      "head_sha": "c55e582919bfeda195dcf3137771da39b01c9051",
-      "updated_at": "2026-12-01T23:07:27Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 0,
-      "areas": [
-        "area:docs-ci"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "fromthemoonx"
-      ],
-      "disagrees": false,
-      "testing_hint": "Confirm CONTRIBUTING.md renders with the new bullet in the Licence and provenance list, and that the PR template shows the new unchecked checkbox above 'What is in it' with placeholders intact.",
-      "red_flags": [],
       "triaged_by": "claude-haiku-5-5"
     },
     {
@@ -3597,39 +3543,6 @@
         "Fabricated output on a foreign-owned display contradicts the DXGI adapter-output contract; the PR itself calls it non-contractual.",
         "Hard-coded [usize;19] vtable and raw transmute of vtable slots (e.g. slot 6, 7) are fragile against binding or layout changes.",
         "Diff is truncated mid-line in raw_call_enum_outputs and dxgi_device.rs description is cut off, so the full change cannot be reviewed."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3562,
-      "title": "Recompiler: a wave64 compute program folds into one 32-lane wave",
-      "url": "https://github.com/xcl-dev/xcl/pull/3562",
-      "author": "Royalflamejlh",
-      "base": "main",
-      "head_sha": "913af192c7c67e82bfd2daa5d8c50fc48f7e5173",
-      "updated_at": "2026-12-02T11:49:27Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": false,
-      "test_tier": 3,
-      "areas": [
-        "area:docs-ci",
-        "area:recompiler",
-        "area:shaders",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "With XCL_WAVE64_FOLD=1 on an NVIDIA GPU, confirm wave64 compute programs match the split form's output and do not hang at world start; with the flag unset, confirm output and cache keys are unchanged.",
-      "red_flags": [
-        "Folded form's GPU time vs the split form is unmeasured; the cited port measured no clear gain",
-        "Ported from a GPL-3.0-or-later source; the header date and THIRD_PARTY entry need license and provenance review",
-        "Diff is truncated; the 1,157-line rewrite and fold_tests.rs could not be fully reviewed"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
