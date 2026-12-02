@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T09:27:10Z",
+  "generated_at": "2026-12-02T09:34:31Z",
   "counts": {
     "total_open_scanned": 970,
     "gate_passing_candidates": 537,
@@ -1476,7 +1476,7 @@
       "author": "Pipodi",
       "base": "main",
       "head_sha": "ecac034d692345fdf7e13c24103f9cb1239a95ba",
-      "updated_at": "2026-12-01T19:12:59Z",
+      "updated_at": "2026-12-02T09:32:49Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
