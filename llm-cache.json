@@ -1348,6 +1348,20 @@
       "test_tier": 1,
       "testing_hint": "Run the compact-form literal test at 200 and 300 copies on both AMD and NVIDIA, and confirm compact and plain results match. Also confirm the one-word read test passes and fails without the fix."
     },
+    "3475:70ed9c603b013e6726461378c6c1123e00db61f8": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "MAX_TABLE_WORDS raised 12288 to 32768 on all GPUs; AMD build memory for the 16121-word program is unmeasured",
+        "Plan emission changes (two-word to one-word PC/literal reads, no literal tables when unused) alter shader output and need GPU validation",
+        "Doc comment changed to >=2 repeated-op split threshold; confirm this matches the intended behavior rather than just the code"
+      ],
+      "test_tier": 3,
+      "testing_hint": "Check that compact-form block-PC and literal reads match the plain form on both GPUs, that words() equals the emitted table sizes, and that the 16121-word program builds within memory at MAX_TABLE_WORDS 32768 on AMD."
+    },
     "3482:2b0ef63e5286e1b3f519940456cc096d36ff636c": {
       "gpu_targets": [
         "nvidia",

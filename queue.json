@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T13:42:29Z",
+  "generated_at": "2026-12-02T13:44:15Z",
   "counts": {
     "total_open_scanned": 962,
     "gate_passing_candidates": 532,
-    "needing_tests": 151,
+    "needing_tests": 152,
     "ready_to_merge": 82,
-    "llm_cached": 151,
-    "llm_calls_this_run": 0
+    "llm_cached": 152,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -1410,6 +1410,40 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3475,
+      "title": "Recompiler: compact block-PC table reads one word, and words() counts it",
+      "url": "https://github.com/xcl-dev/xcl/pull/3475",
+      "author": "Foniass",
+      "base": "main",
+      "head_sha": "70ed9c603b013e6726461378c6c1123e00db61f8",
+      "updated_at": "2026-12-02T13:42:27Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "fromthemoonx"
+      ],
+      "disagrees": false,
+      "testing_hint": "Check that compact-form block-PC and literal reads match the plain form on both GPUs, that words() equals the emitted table sizes, and that the 16121-word program builds within memory at MAX_TABLE_WORDS 32768 on AMD.",
+      "red_flags": [
+        "MAX_TABLE_WORDS raised 12288 to 32768 on all GPUs; AMD build memory for the 16121-word program is unmeasured",
+        "Plan emission changes (two-word to one-word PC/literal reads, no literal tables when unused) alter shader output and need GPU validation",
+        "Doc comment changed to >=2 repeated-op split threshold; confirm this matches the intended behavior rather than just the code"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3473,
       "title": "Recompiler: compact literal indices are read from one table word on AMD",
       "url": "https://github.com/xcl-dev/xcl/pull/3473",
@@ -1441,6 +1475,32 @@
         "The new test asserts an exact count of disassembly lines matching a text pattern, which is brittle to disassembler output changes.",
         "The PR description is truncated mid-sentence in the test file summary."
       ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3438,
+      "title": "Docs: no code or docs from leaked or NDA-only SDKs",
+      "url": "https://github.com/xcl-dev/xcl/pull/3438",
+      "author": "rafaelfalcao11",
+      "base": "main",
+      "head_sha": "7e19b3e1ba8c06abd55c1c88e96cfe28034766ae",
+      "updated_at": "2026-12-02T13:42:32Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:docs-ci"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "fromthemoonx"
+      ],
+      "disagrees": false,
+      "testing_hint": "Check that the new CONTRIBUTING.md bullet renders in the Licence and provenance list and that the PR template shows the new unchecked box above 'What is in it'. Confirm the description check still rejects an untouched te",
+      "red_flags": [],
       "triaged_by": "claude-haiku-5-5"
     },
     {
@@ -3166,30 +3226,6 @@
         "Names map grows with every folder seen and is never bounded or cleared.",
         "Test writes to a shared temp dir and cleans up only on success; a failed assert leaves the directory behind."
       ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3438,
-      "title": "Docs: no code or docs from leaked or NDA-only SDKs",
-      "url": "https://github.com/xcl-dev/xcl/pull/3438",
-      "author": "rafaelfalcao11",
-      "base": "main",
-      "head_sha": "7e19b3e1ba8c06abd55c1c88e96cfe28034766ae",
-      "updated_at": "2026-12-02T12:12:17Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 0,
-      "areas": [
-        "area:docs-ci"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Check that the new CONTRIBUTING.md bullet renders in the Licence and provenance list and that the PR template shows the new unchecked box above 'What is in it'. Confirm the description check still rejects an untouched te",
-      "red_flags": [],
       "triaged_by": "claude-haiku-5-5"
     },
     {
