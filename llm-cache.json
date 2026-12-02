@@ -2020,6 +2020,20 @@
       "test_tier": 2,
       "testing_hint": "Verify that the default 4-window memory layout is unchanged and that XboxBvhBuilder exports are only wrapped when view windows exist. Check that BLAS relocation marks referencing TLASes stale and that index format sizing"
     },
+    "3698:3b54c454553ab7f4749348564bed91291dc465ca": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Span now also feeds watch::note and gpu_times in production; the new IndirectDispatch kind may change watch ring or timing output.",
+        "Test hard-codes the COM vtable slot 9 and a fake pso value 0x1000, which is fragile.",
+        "Test asserts an exact sequence of span calls, so unrelated profiler changes could break it."
+      ],
+      "test_tier": 2,
+      "testing_hint": "With XCL_GPU_TIMES and XCL_GPU_PROFILE on, confirm a split program's ExecuteIndirect chain gets its own span, and that the chain still runs and closes correctly on both vendors."
+    },
     "750:6569928c24d157bc0c03a8a6de655e2a94378c81": {
       "gpu_targets": [
         "nvidia",

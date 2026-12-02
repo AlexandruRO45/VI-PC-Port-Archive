@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T15:33:41Z",
+  "generated_at": "2026-12-02T15:35:41Z",
   "counts": {
     "total_open_scanned": 960,
     "gate_passing_candidates": 528,
     "needing_tests": 170,
-    "ready_to_merge": 83,
-    "llm_cached": 169,
+    "ready_to_merge": 84,
+    "llm_cached": 170,
     "llm_calls_this_run": 1
   },
   "items": [
@@ -2490,37 +2490,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 2134,
-      "title": "Recompiler: include RMW destination reads in rdna2::vgpr_uses and sgpr_uses",
-      "url": "https://github.com/xcl-dev/xcl/pull/2134",
-      "author": "Decodere",
-      "base": "main",
-      "head_sha": "5ea738c9377b677733621fa33e85f11f386b962c",
-      "updated_at": "2026-12-02T07:47:13Z",
-      "goal": false,
-      "gpu_targets": [
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:recompiler"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "BBareth"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the gpu::rdna2 tests, including the three new rmw_* tests, plus the partition and mesh_wave suites. Confirm the RMW ops keep LANE_ID and mask taint, and that V_WRITELANE_B32 and plain MOV/MOVK ops do not gain VDST or",
-      "red_flags": [
-        "sgpr_uses uses a name prefix match (starts_with S_CMOV), which is broader than the listed opcodes; confirm no other S_CMOV* variant is miscl",
-        "mesh_wave test asserts fixed instruction-offset indices (e.g. [12]) that depend on encoding lengths and are fragile to encoder changes"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 2125,
       "title": "Docs: explain the NVIDIA driver-blob workaround under Wine",
       "url": "https://github.com/xcl-dev/xcl/pull/2125",
@@ -2635,6 +2604,37 @@
       "red_flags": [
         "WM_EXITSIZEMOVE no longer re-holds the cursor (cursor_hold returns None); the old code re-held it when focused, and the test asserts the new",
         "The attach path's GetForegroundWindow call is untested; the new test only covers the attach_activation mapping and cursor_hold."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3698,
+      "title": "D3D12.X: GPU profilers time a split program's ExecuteIndirect chain",
+      "url": "https://github.com/xcl-dev/xcl/pull/3698",
+      "author": "tiagonleal",
+      "base": "main",
+      "head_sha": "3b54c454553ab7f4749348564bed91291dc465ca",
+      "updated_at": "2026-12-02T15:27:58Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "With XCL_GPU_TIMES and XCL_GPU_PROFILE on, confirm a split program's ExecuteIndirect chain gets its own span, and that the chain still runs and closes correctly on both vendors.",
+      "red_flags": [
+        "Span now also feeds watch::note and gpu_times in production; the new IndirectDispatch kind may change watch ring or timing output.",
+        "Test hard-codes the COM vtable slot 9 and a fake pso value 0x1000, which is fragile.",
+        "Test asserts an exact sequence of span calls, so unrelated profiler changes could break it."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -2901,7 +2901,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "1de2334d6a257c081ed952f3169a2e874d326a04",
-      "updated_at": "2026-12-02T15:27:35Z",
+      "updated_at": "2026-12-02T15:32:41Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -5431,6 +5431,16 @@
       "checked_by": [
         "BBareth",
         "cj-tomlin"
+      ]
+    },
+    {
+      "number": 1202,
+      "title": "XGameRuntime: avoid signed overflow in XUserCompare",
+      "url": "https://github.com/xcl-dev/xcl/pull/1202",
+      "head_sha": "859e6ae0aaa7ceec963f8c0f7d50978558c52ce4",
+      "checked_by": [
+        "BBareth",
+        "Decodere"
       ]
     },
     {
