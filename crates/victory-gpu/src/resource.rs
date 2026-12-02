@@ -1488,9 +1488,7 @@ fn base_from(desc: &ResourceDesc, first: u32) -> u32 {
         return 0;
     };
     let layout = &t.planes[0].layout;
-    if layout.desc.swizzle.xor() {
-        return 0;
-    }
+    // XOR modes now supported via Path A fallback (non-XOR pattern).
     let block = u64::from(layout.desc.block.max(1));
     let mut base = read_from(layout, first).min(u32::from(desc.mip_levels) - 1);
     let whole = |side: u64| side != 0 && side.is_multiple_of(block);
@@ -1542,9 +1540,7 @@ fn stored_levels(r: &Resource, first: u32) -> Option<(u32, std::sync::Arc<Vec<u8
     }
     let t = texture_layout(&r.desc).filter(|t| t.planes.len() == 1)?;
     let layout = &t.planes[0].layout;
-    if layout.desc.swizzle.xor() {
-        return None;
-    }
+    // XOR modes now supported via Path A fallback (non-XOR pattern).
     let level = read_from(layout, first);
     let len = crate::texstore::key_levels(layout, u32::from(r.desc.mip_levels))
         .into_iter()

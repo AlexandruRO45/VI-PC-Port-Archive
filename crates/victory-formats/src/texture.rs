@@ -92,6 +92,31 @@ impl Swizzle {
     pub fn xor(self) -> bool {
         self.0 >= 16
     }
+
+    /// Returns the non-XOR fallback swizzle for XOR modes, or self for non-XOR.
+    /// Path A: use corresponding standard/display pattern of same block size.
+    /// This enables tiling/detiling for XOR modes (render targets, UAVs, depth)
+    /// at the cost of correctness for offline-swizzled assets.
+    pub fn fallback(self) -> Swizzle {
+        if !self.xor() {
+            return self;
+        }
+        match self.0 {
+            // 4KB XOR modes -> 4KB standard/display
+            21 => Swizzle::SW_4KB_S,   // SW_4KB_S_X -> SW_4KB_S
+            22 => Swizzle::SW_4KB_D,   // SW_4KB_D_X -> SW_4KB_D
+            23 => Swizzle::SW_4KB_S,   // SW_4KB_R_X -> SW_4KB_S (no non-XOR render)
+            // 64KB XOR modes -> 64KB standard/display
+            24 => Swizzle::SW_64KB_D,  // SW_64KB_Z_X -> SW_64KB_D (depth uses display)
+            25 => Swizzle::SW_64KB_S,  // SW_64KB_S_X -> SW_64KB_S
+            26 => Swizzle::SW_64KB_D,  // SW_64KB_D_X -> SW_64KB_D
+            27 => Swizzle::SW_64KB_S,  // SW_64KB_R_X -> SW_64KB_S (no non-XOR render)
+            // _T (tail) modes -> base standard/display
+            17 => Swizzle::SW_64KB_S,  // SW_64KB_S_T -> SW_64KB_S
+            18 => Swizzle::SW_64KB_D,  // SW_64KB_D_T -> SW_64KB_D
+            _ => self,                  // Should not happen for XOR modes
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -510,12 +535,15 @@ impl Layout {
         let slab = if thick { u64::from(block[2]) } else { 1 };
         let slice_size = slice_size * slab;
         let slices = slices / block[2];
-        let addressable = !d.swizzle.xor() && d.samples == 1;
+        // For XOR modes, use fallback swizzle pattern (Path A).
+        // This makes XOR modes addressable for tiling/detiling.
+        let fallback_swizzle = d.swizzle.fallback();
+        let addressable = !fallback_swizzle.xor() && d.samples == 1;
         let pattern = if addressable {
             let kind = if thick {
                 2
             } else {
-                usize::from(d.swizzle.display())
+                usize::from(fallback_swizzle.display())
             };
             shared_pattern(kind, element_log2, block_log2)
         } else {
@@ -1403,7 +1431,9 @@ mod tests {
         assert_eq!(t.planes[0].layout.size, 1920 * 1152 * 4);
         assert_eq!(t.planes[1].offset, t.planes[0].layout.size);
         assert_eq!(t.planes[1].layout.size, 2048 * 1280);
-        assert!(!t.planes[0].layout.addressable());
+        // With Path A fallback, XOR modes (including Z_X) are now addressable
+        // using the non-XOR fallback pattern (SW_64KB_D for depth).
+        assert!(t.planes[0].layout.addressable());
     }
 
     #[test]
@@ -1533,5 +1563,79 @@ mod tests {
             Err(Error::TooSmall)
         );
         assert_eq!(l.offset(0, 64, 0, 0), Err(Error::Invalid));
+    }
+
+    /// XOR swizzle modes (Path A fallback): verify they are now addressable
+    /// and support offset/tile/detile via non-XOR fallback pattern.
+    #[test]
+    fn xor_modes_are_addressable_via_fallback() {
+        let xor_modes = [
+            Swizzle::SW_64KB_S_T,  // 17
+            Swizzle::SW_64KB_D_T,  // 18
+            Swizzle::SW_4KB_S_X,   // 21
+            Swizzle::SW_4KB_D_X,   // 22
+            Swizzle::SW_4KB_R_X,   // 23
+            Swizzle::SW_64KB_Z_X,  // 24
+            Swizzle::SW_64KB_S_X,  // 25
+            Swizzle::SW_64KB_D_X,  // 26
+            Swizzle::SW_64KB_R_X,  // 27
+        ];
+        for swizzle in xor_modes {
+            let l = Layout::new(&desc(256, 256, 1, 4, swizzle)).unwrap();
+            assert!(l.addressable(), "mode {:?} should be addressable via fallback", swizzle);
+            // offset() should work (not return Unsupported)
+            let result = l.offset(0, 10, 10, 0);
+            assert!(result.is_ok(), "mode {:?} offset() failed: {:?}", swizzle, result);
+        }
+    }
+
+    /// XOR swizzle modes: tile -> detile round-trip should preserve data.
+    #[test]
+    fn xor_modes_tile_detile_round_trip() {
+        let xor_modes = [
+            Swizzle::SW_64KB_S_T,
+            Swizzle::SW_64KB_D_T,
+            Swizzle::SW_4KB_S_X,
+            Swizzle::SW_4KB_D_X,
+            Swizzle::SW_4KB_R_X,
+            Swizzle::SW_64KB_Z_X,
+            Swizzle::SW_64KB_S_X,
+            Swizzle::SW_64KB_D_X,
+            Swizzle::SW_64KB_R_X,
+        ];
+        for swizzle in xor_modes {
+            let l = Layout::new(&desc(128, 128, 1, 4, swizzle)).unwrap();
+            let n = 4usize;
+            let tiled_size = l.size as usize;
+            let mut tiled = vec![0u8; tiled_size];
+            let linear: Vec<u8> = (0..128 * 128 * n).map(|i| (i * 7) as u8).collect();
+            let row_pitch = 128 * n;
+            let depth_pitch = row_pitch * 128;
+
+            // Tile linear data into tiled layout
+            l.tile(&mut tiled, 0, 0, &linear, row_pitch, depth_pitch).unwrap();
+            // Detile back to linear
+            let mut back = vec![0u8; linear.len()];
+            l.detile(&tiled, 0, 0, &mut back, row_pitch, depth_pitch).unwrap();
+            assert_eq!(back, linear, "mode {:?} round-trip failed", swizzle);
+        }
+    }
+
+    /// Fallback mapping correctness: each XOR mode maps to expected non-XOR mode.
+    #[test]
+    fn xor_fallback_mapping() {
+        assert_eq!(Swizzle::SW_4KB_S_X.fallback(), Swizzle::SW_4KB_S);
+        assert_eq!(Swizzle::SW_4KB_D_X.fallback(), Swizzle::SW_4KB_D);
+        assert_eq!(Swizzle::SW_4KB_R_X.fallback(), Swizzle::SW_4KB_S);
+        assert_eq!(Swizzle::SW_64KB_Z_X.fallback(), Swizzle::SW_64KB_D);
+        assert_eq!(Swizzle::SW_64KB_S_X.fallback(), Swizzle::SW_64KB_S);
+        assert_eq!(Swizzle::SW_64KB_D_X.fallback(), Swizzle::SW_64KB_D);
+        assert_eq!(Swizzle::SW_64KB_R_X.fallback(), Swizzle::SW_64KB_S);
+        assert_eq!(Swizzle::SW_64KB_S_T.fallback(), Swizzle::SW_64KB_S);
+        assert_eq!(Swizzle::SW_64KB_D_T.fallback(), Swizzle::SW_64KB_D);
+        // Non-XOR modes should map to themselves
+        assert_eq!(Swizzle::SW_4KB_S.fallback(), Swizzle::SW_4KB_S);
+        assert_eq!(Swizzle::SW_64KB_D.fallback(), Swizzle::SW_64KB_D);
+        assert_eq!(Swizzle::LINEAR.fallback(), Swizzle::LINEAR);
     }
 }

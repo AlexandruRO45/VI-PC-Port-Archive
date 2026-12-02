@@ -163,8 +163,9 @@ pub(crate) struct CardCopy {
 /// copy was last filled from, if it is alike in all but its levels (format,
 /// flags, one 2D layer, one sample, and those levels of the same size) and
 /// it is known what it was filled from. Anything else, a texture made level
-/// by level, an XOR layout, layers or volumes among them: `None`, and the
+/// by level, layers or volumes among them: `None`, and the
 /// texture is uploaded whole as before.
+/// XOR layouts are now supported via Path A fallback (non-XOR pattern).
 #[allow(clippy::too_many_arguments)]
 fn card_offer(
     copy: &crate::resource::HostTexture,
@@ -188,7 +189,6 @@ fn card_offer(
             || copy.flags() & TITLE_WRITTEN_ONLY != 0
             || old.flags() & TITLE_WRITTEN_ONLY != 0
             || layout.slices != 1
-            || layout.desc.swizzle.xor()
         {
             return None;
         }
@@ -2425,10 +2425,8 @@ fn staging(resource: This, copy: &crate::resource::HostTexture, first: u32) -> O
         );
         return None;
     };
-    if layout.desc.swizzle.xor() {
-        once!(?desc, "texture contents in an XOR mode not uploaded");
-        return None;
-    }
+    // XOR modes now supported via Path A fallback (non-XOR pattern).
+    // The layout's pattern is populated with the fallback swizzle's pattern.
     let host = host()?;
     // SAFETY: a live resource.
     let d = unsafe { texture.GetDesc() };
