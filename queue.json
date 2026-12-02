@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T05:01:35Z",
+  "generated_at": "2026-12-02T05:05:25Z",
   "counts": {
     "total_open_scanned": 966,
     "gate_passing_candidates": 542,
@@ -4008,7 +4008,7 @@
       "author": "KDenKC",
       "base": "main",
       "head_sha": "590f06dbf169e3fd43a4bb606d8a6417bdde7c3f",
-      "updated_at": "2026-12-02T04:50:23Z",
+      "updated_at": "2026-12-02T05:00:52Z",
       "goal": false,
       "gpu_targets": [
         "amd"
