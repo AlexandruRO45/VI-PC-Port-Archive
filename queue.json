@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T00:53:17Z",
+  "generated_at": "2026-12-02T00:55:26Z",
   "counts": {
     "total_open_scanned": 936,
     "gate_passing_candidates": 503,
     "needing_tests": 170,
     "ready_to_merge": 55,
-    "llm_cached": 170,
+    "llm_cached": 169,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -254,7 +254,7 @@
       "author": "tippythetaidum",
       "base": "main",
       "head_sha": "cf84f9b37db1a0cd4aa0c4e9a7a4b46fd27d5373",
-      "updated_at": "2026-12-01T13:27:00Z",
+      "updated_at": "2026-12-02T00:53:57Z",
       "goal": true,
       "gpu_targets": [
         "nvidia",
@@ -321,7 +321,7 @@
       "author": "hajduzsolt",
       "base": "main",
       "head_sha": "7124a95392e1a6b99db7b3fc5763d1269606c5f3",
-      "updated_at": "2026-12-01T13:39:32Z",
+      "updated_at": "2026-12-02T00:54:03Z",
       "goal": true,
       "gpu_targets": [
         "nvidia",
@@ -343,39 +343,6 @@
       "red_flags": [
         "The static REPORTED flag limits the budget-exhaustion warning to once per process, so later fallbacks are silent in logs.",
         "The new test depends on private CopyScratchCache fields (active, marks, released) and a live D3D12 device, so it is coupled to internals and"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1400,
-      "title": "Textures: copy readable UMA bytes into owned memory",
-      "url": "https://github.com/xcl-dev/xcl/pull/1400",
-      "author": "hajduzsolt",
-      "base": "main",
-      "head_sha": "23da9be703ba710c5a6be61e3d40f9c62e43df83",
-      "updated_at": "2026-12-01T14:10:31Z",
-      "goal": true,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "fromthemoonx"
-      ],
-      "disagrees": false,
-      "testing_hint": "Verify that texture reads return owned copies that stay valid after UMA changes, and that uncommitted, sparse, and cross-window spans are rejected. Run the D3D12 texture upload/readback path plus a 60s smoke test.",
-      "red_flags": [
-        "uma_bytes signature changed from borrowed slice to Vec<u8>; callers outside this diff may not compile or may gain a per-call copy",
-        "Every texture read now allocates and copies via ReadProcessMemory, which may add significant overhead on hot paths",
-        "Test relies on a fixed sparse offset (base + 1<<32) assumed to be unmapped, which may depend on reservation layout"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -1568,6 +1535,38 @@
         "Diff is truncated; the batched and single build hooks and the postbuild path are not fully reviewable",
         "Calls the builder's prebuild function via transmute of a module-resolved address per build; a wrong RVA would be undefined behavior",
         "Postbuild write sizes use the local struct sizes, not the builder's real output sizes, so the covered range may be too small"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3512,
+      "title": "D3D12.X: warn when a root argument write runs past its parameter",
+      "url": "https://github.com/xcl-dev/xcl/pull/3512",
+      "author": "Pipodi",
+      "base": "main",
+      "head_sha": "006d650e8742bfcf06e51dd82449262e3b0bca6b",
+      "updated_at": "2026-12-01T21:13:28Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "fromthemoonx"
+      ],
+      "disagrees": false,
+      "testing_hint": "Trigger a root argument write that extends past its parameter's table and confirm one warning per distinct shape, capped at 8, with the expected offset and dword counts. Confirm the bytes written to the root arguments ar",
+      "red_flags": [
+        "The 'dwords written' field logs the full write length (bytes.len()/4), not the portion actually copied (write_end - at), so the message can ",
+        "The warning is unconditional with no env switch, so an overrunning title will always emit up to 8 warning lines per process."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
