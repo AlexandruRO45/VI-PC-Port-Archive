@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T18:43:23Z",
+  "generated_at": "2026-12-02T19:00:47Z",
   "counts": {
-    "total_open_scanned": 926,
-    "gate_passing_candidates": 494,
-    "needing_tests": 209,
-    "ready_to_merge": 2,
-    "llm_cached": 208,
-    "llm_calls_this_run": 0
+    "total_open_scanned": 928,
+    "gate_passing_candidates": 491,
+    "needing_tests": 206,
+    "ready_to_merge": 3,
+    "llm_cached": 206,
+    "llm_calls_this_run": 2
   },
   "items": [
     {
@@ -53,7 +53,7 @@
       "author": "fixgep",
       "base": "main",
       "head_sha": "c27fd113cd29aff672cc6f7febe43587bd15809b",
-      "updated_at": "2026-12-02T18:27:57Z",
+      "updated_at": "2026-12-02T18:47:06Z",
       "goal": true,
       "gpu_targets": [
         "nvidia",
@@ -66,7 +66,7 @@
         "area:d3d12"
       ],
       "safe_checks": 1,
-      "not_yet_checks": 1,
+      "not_yet_checks": 2,
       "checked_by": [
         "vasanex"
       ],
@@ -614,40 +614,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 3707,
-      "title": "Recompiler: write split-wave helpers into the entry, not as functions",
-      "url": "https://github.com/xcl-dev/xcl/pull/3707",
-      "author": "lucsoft",
-      "base": "main",
-      "head_sha": "886f9057a7ba3ed33c5b6418af62d51f68c336cf",
-      "updated_at": "2026-12-02T18:25:33Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": false,
-      "test_tier": 3,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 1,
-      "checked_by": [
-        "Edgaras0404"
-      ],
-      "disagrees": true,
-      "testing_hint": "Run a compute-heavy title that uses split-wave or safe group barriers for 60+ seconds and confirm no abort (exit 0x3) during compute PSO build. Also run the xcl DXIL unit tests on both NVIDIA and AMD.",
-      "red_flags": [
-        "Removed detailed structural assertions in split_lds_reads_meet_after_writes and replaced them with a weaker 'no helper function' check",
-        "New rendezvous test silently returns early via skip_test when DXC is unavailable, so it can pass without checking anything",
-        "Barrier-loop change relies on NVIDIA compiler behavior, but the bisect and smoke runs cited are on RX 7800 XT only"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 3691,
       "title": "D3D12.X: a texture placed over a GPU-owned one leaves it its tiles",
       "url": "https://github.com/xcl-dev/xcl/pull/3691",
@@ -711,40 +677,6 @@
       "red_flags": [
         "Test returns early via skip_test when wave32 or DXC is unavailable, so it can pass without executing the GPU checks",
         "Test coverage of the mix forms overlaps with pending #842, which changes to_f16 itself; the two PRs must be sequenced to avoid divergent rou"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3617,
-      "title": "D3D12.X: keep re-checking small textures in the unwatched upload range",
-      "url": "https://github.com/xcl-dev/xcl/pull/3617",
-      "author": "throny",
-      "base": "main",
-      "head_sha": "c92837900097f1495fe83b3ccb774eae151dbab8",
-      "updated_at": "2026-12-02T17:15:58Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:docs-ci"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 2,
-      "checked_by": [
-        "vasanex"
-      ],
-      "disagrees": true,
-      "testing_hint": "With XCL_UMA_DRIVER=mixed, confirm small textures are re-uploaded after CPU writes with XCL_UNWATCHED_RECHECK=1, and that default behavior is unchanged when the switch is unset. Watch frame time over a 60s run.",
-      "red_flags": [
-        "Root cause unconfirmed: the six re-uploaded textures are not shown to be the glyph atlas.",
-        "Whole-texture hashing of up to 4 MiB per entry, 8 MiB and 64 checks per frame, may add CPU and GPU readback cost.",
-        "Diff is truncated; the gpu_written handling in the recheck path has a comment saying it does not sustain checks, so its behavior is unclear."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -827,7 +759,7 @@
       "author": "ArtuArtaza",
       "base": "main",
       "head_sha": "12713ec6a4f0f87320f7ee7206d64796ec69421f",
-      "updated_at": "2026-12-02T14:12:41Z",
+      "updated_at": "2026-12-02T18:49:28Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -841,7 +773,7 @@
         "area:shaders"
       ],
       "safe_checks": 2,
-      "not_yet_checks": 1,
+      "not_yet_checks": 2,
       "checked_by": [
         "saintwolf",
         "tiagonleal"
@@ -2772,36 +2704,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 2644,
-      "title": "Scripts: match smoke report headers on their own lines",
-      "url": "https://github.com/xcl-dev/xcl/pull/2644",
-      "author": "luckyteagirl",
-      "base": "main",
-      "head_sha": "61920f94b93ff6cdcf4a1620999a4b6c79757eb2",
-      "updated_at": "2026-12-02T09:01:04Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 0,
-      "areas": [
-        "area:docs-ci",
-        "area:tests"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "Decodere"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run scripts/test_pr_check.py and confirm a title containing 'xcl-smoke v1' does not split a report, while two real headers in one fence still parse as separate blocks.",
-      "red_flags": [
-        "Header regex now accepts leading whitespace, a behavior change that no test covers.",
-        "Hardcoded 'v1' in the header pattern will conflict with the v2 rebase the description plans for #2010."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 2134,
       "title": "Recompiler: include RMW destination reads in rdna2::vgpr_uses and sgpr_uses",
       "url": "https://github.com/xcl-dev/xcl/pull/2134",
@@ -3256,7 +3158,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "4b77d6a701e41eb56aaf9391a49755c6c21e4ffb",
-      "updated_at": "2026-12-02T18:39:40Z",
+      "updated_at": "2026-12-02T18:47:46Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -3385,38 +3287,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 3645,
-      "title": "Recompiler: compact DXIL bitcode tables, types, and interned constants",
-      "url": "https://github.com/xcl-dev/xcl/pull/3645",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "253c0271ace11639d4d2d26cd2dd679aa2ac1f02",
-      "updated_at": "2026-12-02T18:26:42Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify the emitted DXIL bitcode still passes the DXC validator and the bitreader round-trip, including ArrayChar6 names and the Fixed-width overflow error path. Confirm the rodata and compute tests still pass.",
-      "red_flags": [
-        "Diff for core_tests.rs is cut off mid-string, and the description is truncated at the ty_w fitting item, so the full change set is unverifie",
-        "BitWriter::emit now masks overflowing values and defers the error to finish(), which panics instead of asserting; this changes failure behav",
-        "compute_omits_rodata test inputs were altered (added V_MOV_B32 and GLOBAL_STORE), which changes what the test covers"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 3642,
       "title": "D3D12.X: XCL_SHADER_MEM_STATS writes a placement table per allocation",
       "url": "https://github.com/xcl-dev/xcl/pull/3642",
@@ -3487,6 +3357,38 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3640,
+      "title": "D3D12.X: XCL_PIXEL_HISTORY follows two-pass mesh draws and names their arguments",
+      "url": "https://github.com/xcl-dev/xcl/pull/3640",
+      "author": "vasanex",
+      "base": "main",
+      "head_sha": "4908fa2ea019986d1378e4cf2b19ad12cf2c97cf",
+      "updated_at": "2026-12-02T17:31:36Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "With XCL_PIXEL_HISTORY set, confirm two-pass mesh draws (direct and indirect) appear in pixel history lines with group counts and root args. With it unset, confirm no change in frame output or timing, and that XCL_SKIP_P",
+      "red_flags": [
+        "pixel_history.rs is a new 942-line file, but the diff shows only its header comment, so the implementation cannot be reviewed from this text",
+        "Before/after readback copies run around every draw in the hot path when enabled, with a 64 MiB readback budget; overhead and memory impact a",
+        "graphics_bound and the indirect path now early-return on XCL_SKIP_PS, which changes draw counts and binding state for skipped draws"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3637,
       "title": "D3D12.X: log PresentX waits that time out; XCL_PRESENT_WAIT_MS",
       "url": "https://github.com/xcl-dev/xcl/pull/3637",
@@ -3546,6 +3448,40 @@
         "README says sparse lists/queues and every DRED-marked title list have names, but no sparse or title-list naming appears in the changed files",
         "SetName result on the texture upload queue is discarded with `let _ =`, so a failure to name it is silent.",
         "The new DRED name line depends on a device-removal path that is hard to reproduce, so the output change is only lightly covered by tests."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3633,
+      "title": "Shaders: keep pipeline libraries across changes and every runtime build",
+      "url": "https://github.com/xcl-dev/xcl/pull/3633",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "69c106e0cc4540890bfe47a5d3da1659a49c0265",
+      "updated_at": "2026-12-02T18:49:28Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": false,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci",
+        "area:recompiler",
+        "area:shaders"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Change a translator source, setting, or corpus and confirm the Pipelines log shows reused library entries with no new driver builds. Also verify window close and end_title flush runtime.plib cleanly.",
+      "red_flags": [
+        "Diff is truncated mid-hunk (end of real.rs hunk ends at an unfinished comment), so warm_library, state, and pso_corpus changes cannot be ful",
+        "end_title indexes flush_tids[0] and [1] from a 5 s flush and suspends threads with a 15 s watchdog budget; the timing and thread-keep logic ",
+        "runtime.plib write atomicity, corruption recovery after a crash, and the size-cap reset behavior are described in README but not shown in th"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -4194,7 +4130,7 @@
       "author": "throny",
       "base": "main",
       "head_sha": "1d54e15edab452f794e814208f6806372b79e561",
-      "updated_at": "2026-12-02T14:11:49Z",
+      "updated_at": "2026-12-02T18:43:02Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -6618,38 +6554,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 750,
-      "title": "D3D12.X: a stage the PC cannot run goes to the fallback without the driver",
-      "url": "https://github.com/xcl-dev/xcl/pull/750",
-      "author": "Lucasyudi",
-      "base": "main",
-      "head_sha": "6569928c24d157bc0c03a8a6de655e2a94378c81",
-      "updated_at": "2026-12-02T13:57:06Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12",
-        "area:shaders"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Create graphics PSOs with DXIL, SM5 DXBC, and non-PC (console) stage bytecode. Confirm non-PC pipelines reach the fallback with E_INVALIDARG without a driver call, and PC-valid pipelines still reach the driver.",
-      "red_flags": [
-        "has_non_pc_stage reads blob pointers via shader_bytes without a readability check on the blob memory, only on the desc struct",
-        "Parity with Windows driver behavior is asserted in the summary but not demonstrated; the change also skips driver calls that might previousl",
-        "runs_on_pc accepts any DXBC with SM5 code; confirm classify does not pass non-SM5 DXBC content as Kind::Dxbc"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 700,
       "title": "PE loader: skip export ordinals past u32::MAX (#691)",
       "url": "https://github.com/xcl-dev/xcl/pull/700",
@@ -6708,6 +6612,16 @@
     }
   ],
   "ready_to_merge": [
+    {
+      "number": 2644,
+      "title": "Scripts: match smoke report headers on their own lines",
+      "url": "https://github.com/xcl-dev/xcl/pull/2644",
+      "head_sha": "61920f94b93ff6cdcf4a1620999a4b6c79757eb2",
+      "checked_by": [
+        "Decodere",
+        "Pipodi"
+      ]
+    },
     {
       "number": 2674,
       "title": "Ignore whitespace in RDNA2 instruction flags",

@@ -894,16 +894,6 @@
       "test_tier": 1,
       "testing_hint": "Run the xcl log unit tests and confirm a single injected write or flush failure prints one stderr line and the run continues. Check that later failures stay silent."
     },
-    "2644:61920f94b93ff6cdcf4a1620999a4b6c79757eb2": {
-      "gpu_targets": [],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Header regex now accepts leading whitespace, a behavior change that no test covers.",
-        "Hardcoded 'v1' in the header pattern will conflict with the v2 rebase the description plans for #2010."
-      ],
-      "test_tier": 0,
-      "testing_hint": "Run scripts/test_pr_check.py and confirm a title containing 'xcl-smoke v1' does not split a report, while two real headers in one fence still parse as separate blocks."
-    },
     "2645:5310ccce9ff14d9e0faabb4b2af2b770c27b42ff": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
@@ -2062,20 +2052,6 @@
       "test_tier": 3,
       "testing_hint": "On a 32 GB and a 16 GB host, confirm eager translate-ahead pauses at the warm cap and that build-ahead stops when available RAM drops below XCL_PSO_AHEAD_MIN_PHYS_MB. Check that setting it to 0 restores the previous beha"
     },
-    "3617:c92837900097f1495fe83b3ccb774eae151dbab8": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Root cause unconfirmed: the six re-uploaded textures are not shown to be the glyph atlas.",
-        "Whole-texture hashing of up to 4 MiB per entry, 8 MiB and 64 checks per frame, may add CPU and GPU readback cost.",
-        "Diff is truncated; the gpu_written handling in the recheck path has a comment saying it does not sustain checks, so its behavior is unclear."
-      ],
-      "test_tier": 2,
-      "testing_hint": "With XCL_UMA_DRIVER=mixed, confirm small textures are re-uploaded after CPU writes with XCL_UNWATCHED_RECHECK=1, and that default behavior is unchanged when the switch is unset. Watch frame time over a 60s run."
-    },
     "3621:ac528d092ae0368dd4a56ddcd6044f6f2bd3d233": {
       "gpu_targets": [
         "amd"
@@ -2173,6 +2149,20 @@
       "test_tier": 3,
       "testing_hint": "With XCL_SHADER_MEM_STATS=1, XCL_HEAP_WINDOWS=1 and XCL_WINDOW_STATS set, confirm programs still compile and run, the per-line writer lists appear, and output matches a run without the switch."
     },
+    "3633:69c106e0cc4540890bfe47a5d3da1659a49c0265": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated mid-hunk (end of real.rs hunk ends at an unfinished comment), so warm_library, state, and pso_corpus changes cannot be ful",
+        "end_title indexes flush_tids[0] and [1] from a 5 s flush and suspends threads with a 15 s watchdog budget; the timing and thread-keep logic ",
+        "runtime.plib write atomicity, corruption recovery after a crash, and the size-cap reset behavior are described in README but not shown in th"
+      ],
+      "test_tier": 3,
+      "testing_hint": "Change a translator source, setting, or corpus and confirm the Pipelines log shows reused library entries with no new driver builds. Also verify window close and end_title flush runtime.plib cleanly."
+    },
     "3635:6c6c73b0d847c91dfb66fbf3a23c902012a86931": {
       "gpu_targets": [
         "nvidia",
@@ -2212,6 +2202,20 @@
       ],
       "test_tier": 2,
       "testing_hint": "Force a PresentX copy wait timeout (e.g. XCL_PRESENT_WAIT_MS=1) and confirm xcl.log shows the numbered warning. Without the variable, confirm the default 2000 ms wait is unchanged."
+    },
+    "3640:4908fa2ea019986d1378e4cf2b19ad12cf2c97cf": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "pixel_history.rs is a new 942-line file, but the diff shows only its header comment, so the implementation cannot be reviewed from this text",
+        "Before/after readback copies run around every draw in the hot path when enabled, with a 64 MiB readback budget; overhead and memory impact a",
+        "graphics_bound and the indirect path now early-return on XCL_SKIP_PS, which changes draw counts and binding state for skipped draws"
+      ],
+      "test_tier": 2,
+      "testing_hint": "With XCL_PIXEL_HISTORY set, confirm two-pass mesh draws (direct and indirect) appear in pixel history lines with group counts and root args. With it unset, confirm no change in frame output or timing, and that XCL_SKIP_P"
     },
     "3641:5b78630f9f7d3036c3b9392571c9d4eb81fb3410": {
       "gpu_targets": [
@@ -2253,20 +2257,6 @@
       ],
       "test_tier": 1,
       "testing_hint": "Run fma_mix_f16_results_default_to_round_to_nearest_even on a wave32-capable GPU with DXC present. Check that the mixlo and mixhi results match in both direct DXIL and HLSL, including 3075.0 giving 0x6A02 and 65520.0 giv"
-    },
-    "3645:253c0271ace11639d4d2d26cd2dd679aa2ac1f02": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Diff for core_tests.rs is cut off mid-string, and the description is truncated at the ty_w fitting item, so the full change set is unverifie",
-        "BitWriter::emit now masks overflowing values and defers the error to finish(), which panics instead of asserting; this changes failure behav",
-        "compute_omits_rodata test inputs were altered (added V_MOV_B32 and GLOBAL_STORE), which changes what the test covers"
-      ],
-      "test_tier": 1,
-      "testing_hint": "Verify the emitted DXIL bitcode still passes the DXC validator and the bitreader round-trip, including ArrayChar6 names and the Fixed-width overflow error path. Confirm the rodata and compute tests still pass."
     },
     "3646:7204890cdcfeeae509b53962da1df5c7a5320091": {
       "gpu_targets": [
@@ -2515,20 +2505,6 @@
       ],
       "test_tier": 3,
       "testing_hint": "With the flag off, confirm default pipeline translation and cache keys are unchanged. With XCL_HW_RT_TRAVERSE=1, verify recognized traversal loops lower to valid DXIL RayQuery and that ray-traced output matches the softw"
-    },
-    "3707:886f9057a7ba3ed33c5b6418af62d51f68c336cf": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Removed detailed structural assertions in split_lds_reads_meet_after_writes and replaced them with a weaker 'no helper function' check",
-        "New rendezvous test silently returns early via skip_test when DXC is unavailable, so it can pass without checking anything",
-        "Barrier-loop change relies on NVIDIA compiler behavior, but the bisect and smoke runs cited are on RX 7800 XT only"
-      ],
-      "test_tier": 3,
-      "testing_hint": "Run a compute-heavy title that uses split-wave or safe group barriers for 60+ seconds and confirm no abort (exit 0x3) during compute PSO build. Also run the xcl DXIL unit tests on both NVIDIA and AMD."
     },
     "700:95aab05e915c17e3076b7fa329a3f1e4c9cf1721": {
       "gpu_targets": [],
