@@ -1914,6 +1914,20 @@
       "test_tier": 2,
       "testing_hint": "On a 16-window UMA run, confirm overflow MEM_GRAPHICS and GPU-visible reservations in windows 12+ are readable by shaders, and that XCL_SPARSE_WINDOWS=3 and the default 4 both lay out as documented."
     },
+    "3654:29440ec740c65458b9421a107d78aac9a1a8cdbd": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Outlining is on by default, so it changes translated output for all shader stages, not just the paths the new tests cover.",
+        "Heap-window load and compute dispatch-piece logic depends on whole_entry_loads and shared_scalar_widths; the diff is truncated, so the full ",
+        "fmad lowering now routes non-compute f32 through a word helper, which changes instruction cost and could alter floating-point results."
+      ],
+      "test_tier": 3,
+      "testing_hint": "Compare shader output and rendering with XCL_DXIL_OUTLINE=0 against the default. Confirm translated DXIL passes DXC validation for compute, pixel, and mesh entries, and that the cache tag changes with the opt-out."
+    },
     "3659:5bfb227466149a342e2b1a4e10cfdc4f8aef495a": {
       "gpu_targets": [
         "nvidia",

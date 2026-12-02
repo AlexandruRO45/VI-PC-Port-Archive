@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T15:58:08Z",
+  "generated_at": "2026-12-02T15:59:50Z",
   "counts": {
     "total_open_scanned": 962,
-    "gate_passing_candidates": 529,
-    "needing_tests": 172,
+    "gate_passing_candidates": 530,
+    "needing_tests": 173,
     "ready_to_merge": 83,
-    "llm_cached": 172,
+    "llm_cached": 173,
     "llm_calls_this_run": 1
   },
   "items": [
@@ -2808,7 +2808,7 @@
       "author": "jeroenhaentjens",
       "base": "main",
       "head_sha": "4ede28030c87b1a36518b25f7924f7073b952ced",
-      "updated_at": "2026-12-02T11:28:26Z",
+      "updated_at": "2026-12-02T15:57:19Z",
       "goal": false,
       "gpu_targets": [
         "amd"
@@ -2959,6 +2959,38 @@
         "Diff is truncated, so trace_translucent's block and phi logic and the WARP tests cannot be fully reviewed from this view.",
         "State ops use FnAttrs::ReadOnly; the claim that they are never CSE'd or hoisted across Proceed depends on Proceed's memory effect being mode",
         "Header shows +941 lines while the description says 951; accel_struct also requires being called before other entry-block code, a fragile ord"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3654,
+      "title": "Recompiler: outline repeated direct-DXIL helpers into internal functions",
+      "url": "https://github.com/xcl-dev/xcl/pull/3654",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "29440ec740c65458b9421a107d78aac9a1a8cdbd",
+      "updated_at": "2026-12-02T15:46:56Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Compare shader output and rendering with XCL_DXIL_OUTLINE=0 against the default. Confirm translated DXIL passes DXC validation for compute, pixel, and mesh entries, and that the cache tag changes with the opt-out.",
+      "red_flags": [
+        "Outlining is on by default, so it changes translated output for all shader stages, not just the paths the new tests cover.",
+        "Heap-window load and compute dispatch-piece logic depends on whole_entry_loads and shared_scalar_widths; the diff is truncated, so the full ",
+        "fmad lowering now routes non-compute f32 through a word helper, which changes instruction cost and could alter floating-point results."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
