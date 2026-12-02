@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T21:37:18Z",
+  "generated_at": "2026-12-02T21:39:10Z",
   "counts": {
     "total_open_scanned": 888,
-    "gate_passing_candidates": 463,
-    "needing_tests": 202,
+    "gate_passing_candidates": 464,
+    "needing_tests": 203,
     "ready_to_merge": 3,
-    "llm_cached": 202,
-    "llm_calls_this_run": 0
+    "llm_cached": 203,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -3050,7 +3050,7 @@
       "author": "vasanex",
       "base": "main",
       "head_sha": "128eb1b5945f4a5e8535d370811afb60b91993d6",
-      "updated_at": "2026-12-02T20:52:13Z",
+      "updated_at": "2026-12-02T21:36:24Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -3899,6 +3899,39 @@
         "L0_UNSUPPORTED is a process-global sticky flag, set on any non-OOM error and never reset, so one failure disables spillover for all devices.",
         "Adapter refusal detection relies on string-matching HRESULT text (\"0x8007000E\") in error messages, which is fragile.",
         "FREE_L0_RES is hard-coded to 256 MiB and put_free_bufs clamps with a separate 256 MiB literal, so the free cap does not track XCL_TWO_PASS_L"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3613,
+      "title": "D3D12.X: system-memory sparse pools (#2987) give back heaps whose tiles are all free",
+      "url": "https://github.com/xcl-dev/xcl/pull/3613",
+      "author": "throny",
+      "base": "main",
+      "head_sha": "84646d4de8e5655c32a1a9b20e9b0d987adb4da1",
+      "updated_at": "2026-12-02T21:36:28Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:hle",
+        "area:memory"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run `a_system_memory_heap_with_all_tiles_free_is_given_back` and a 60s smoke with XCL_SPARSE_SYSMEM=1 and unset. Confirm sys_pool_bytes falls after tiles free, and that a retired heap waits for the sparse fence.",
+      "red_flags": [
+        "Adds `unsafe impl Send` for SysPools and global Mutex statics (SYS_POOLS, HOT) touched from several paths; lock ordering with take_tile is n",
+        "Retirement uses a 2-second wall-clock check plus the fence value, so timing-dependent behavior may be hard to test deterministically",
+        "Diff is truncated (pool_heap and submit-path changes unseen), and pool_bytes accounting now excludes SYS tiles, which may affect other calle"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
