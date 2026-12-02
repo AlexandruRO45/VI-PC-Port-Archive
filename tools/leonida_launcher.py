@@ -56,7 +56,7 @@ DEFAULTS: dict = {
     "hardware_rt": False,    # -HardwareRT (a trial, in place of -RayTracing)
     "smooth_motion": False,  # -SmoothMotion
     "precompile": True,      # off = -NoPrecompile
-    "precompile_all": False, # -PrecompileAll
+    "precompile_all": True, # off = -PrecompileUsed
     "series_x": False,       # -SeriesX
     "quality": False,        # -Quality
     "resolution": "",        # -Resolution <height>, empty = the default path
@@ -119,6 +119,8 @@ def normalise(data: object) -> dict:
             settings[key] = value if isinstance(value, str) else default
     if settings["series_s"]:
         settings["series_x"] = False
+    if not settings["precompile"]:
+        settings["precompile_all"] = False
     return settings
 
 
@@ -171,8 +173,8 @@ def switch_args(settings: dict) -> list[str]:
         args.append("-SmoothMotion")
     if not settings["precompile"]:
         args.append("-NoPrecompile")
-    elif settings["precompile_all"]:
-        args.append("-PrecompileAll")
+    elif not settings["precompile_all"]:
+        args.append("-PrecompileUsed")
     if settings["series_x"] and not settings["series_s"]:
         args.append("-SeriesX")
     if settings["quality"]:

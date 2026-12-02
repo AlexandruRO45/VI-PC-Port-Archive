@@ -52,8 +52,9 @@ needs its line in every file, which `tests/test_leonida_launcher.py` checks (sam
     (`LEONIDA_FG_LIMIT_FPS` through `-More`); `-SmoothMotion`.
   - *Ray tracing*: Off or Hardware (`-HardwareRT`, a trial). Software ray tracing (`-RayTracing`) is no longer
     offered; a software choice saved by an older launcher is dropped at the next Save or PLAY.
-  - *Shaders*: shader preparation (off is `-NoPrecompile`) and precompiling every pipeline (`-PrecompileAll`,
-    which needs the preparation on and turns it on), with the note on NVIDIA's shader cache size.
+  - *Shaders*: shader preparation (off is `-NoPrecompile`) and full pipeline precompilation; fresh settings enable
+    both, and turning the full one off with the preparation on passes `-PrecompileUsed`. Turning the full one on
+    turns the preparation on. With the note on NVIDIA's shader cache size.
   - *General, diagnostics & advanced*: the language, `-Log`, crash tracing (`LEONIDA_D3D12_DRED=1`), the update
     check, and **Advanced options**: `LEONIDA_*` variables as `NAME=value` separated by `;`, for when someone asks
     you to try one (they win over the frame limit above). A part that is not such a pair is shown in red and not
