@@ -1752,6 +1752,20 @@
       "test_tier": 2,
       "testing_hint": "Verify that a non-null ray-tracing SRV outside unified memory traverses as a miss through the empty BVH root, and that explicit null SRVs still take the null path. Run the new GPU regression on a wave64-capable AMD GPU."
     },
+    "3691:15771602068cc11b099ca32f512bf82b6fe6819a": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "The unmap guard now requires cpu_backed; confirm every non-GPU placed texture sets cpu_backed, or some sampled textures will stop being unma",
+        "The shadowed-sibling path gets the same cpu_backed guard, so stale tiles may remain on shadowed entries; the test checks only the written te",
+        "The new test depends on xg-computed sizes (64/128/256 sides) and the size-inequality assert; a sizing change in xg could break it for reason"
+      ],
+      "test_tier": 2,
+      "testing_hint": "Verify a GPU-owned render or UAV texture keeps its tiles when a sampled texture of another format and size is placed over its range, and that sampled-over-sampled placement still unmaps the older texture."
+    },
     "750:6569928c24d157bc0c03a8a6de655e2a94378c81": {
       "gpu_targets": [
         "nvidia",
