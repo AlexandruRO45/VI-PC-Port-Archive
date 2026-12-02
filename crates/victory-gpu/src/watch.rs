@@ -98,8 +98,12 @@ pub(crate) fn parts_written_into(pages: &[(usize, u64)], out: &mut Vec<u16>) {
     if pages.is_empty() {
         return;
     }
-    let j = journal();
-    out.extend(pages.iter().map(|&(page, taken)| j.parts_since(page, taken)));
+    if sharded() {
+        out.extend(pages.iter().map(|&(page, taken)| shard_read(shard_of(page)).parts_since(page, taken)));
+    } else {
+        let j = journal();
+        out.extend(pages.iter().map(|&(page, taken)| j.parts_since(page, taken)));
+    }
 }
 
 /// Numbers the askings; 0 is "never". Counted up with the journal held
@@ -250,6 +254,184 @@ static KEPT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(
 pub(crate) fn kept() -> bool {
     KEPT.load(std::sync::atomic::Ordering::Acquire)
 }
+
+// --- Sharded journal (`VICTORY_JOURNAL_SHARDS=1`) ---
+
+const SHARDS: usize = 16;
+
+fn shard_of(page: usize) -> usize {
+    page % SHARDS
+}
+
+fn sharded() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_JOURNAL_SHARDS").is_some_and(|v| v != "0"))
+}
+
+struct PageShard {
+    written: BTreeMap<usize, u64>,
+    written_fast: std::collections::HashMap<usize, u64, std::hash::BuildHasherDefault<PageHash>>,
+    parts: std::collections::HashMap<usize, [u64; PARTS], std::hash::BuildHasherDefault<PageHash>>,
+}
+
+impl PageShard {
+    const fn new() -> Self {
+        Self {
+            written: BTreeMap::new(),
+            written_fast: std::collections::HashMap::with_hasher(std::hash::BuildHasherDefault::new()),
+            parts: std::collections::HashMap::with_hasher(std::hash::BuildHasherDefault::new()),
+        }
+    }
+
+    fn note(&mut self, page: usize, parts: u16, now: u64) -> u64 {
+        let before = self.written.insert(page, now).unwrap_or(0);
+        self.written_fast.insert(page, now);
+        if parts == WHOLE || !parts_on() {
+            self.parts.remove(&page);
+            return before;
+        }
+        let all = self.parts.entry(page).or_insert([before; PARTS]);
+        for (k, at) in all.iter_mut().enumerate() {
+            if parts >> k & 1 != 0 {
+                *at = now;
+            }
+        }
+        before
+    }
+
+    fn parts_since(&self, page: usize, taken: u64) -> u16 {
+        match self.parts.get(&page) {
+            Some(all) => all.iter().enumerate().filter(|(_, at)| **at > taken).fold(0, |m, (k, _)| m | 1 << k),
+            None => WHOLE,
+        }
+    }
+}
+
+struct GlobalAhead {
+    ahead: Vec<(usize, usize)>,
+    ahead_asked: u64,
+    kept: bool,
+}
+
+static SHARD_LOCKS: [RwLock<PageShard>; SHARDS] = [const { RwLock::new(PageShard::new()) }; SHARDS];
+
+static GLOBAL_AHEAD: RwLock<GlobalAhead> = RwLock::new(GlobalAhead {
+    ahead: Vec::new(),
+    ahead_asked: 0,
+    kept: false,
+});
+
+fn shard_read(i: usize) -> std::sync::RwLockReadGuard<'static, PageShard> {
+    SHARD_LOCKS[i].read().unwrap_or_else(|e| e.into_inner())
+}
+
+fn shard_write(i: usize) -> std::sync::RwLockWriteGuard<'static, PageShard> {
+    SHARD_LOCKS[i].write().unwrap_or_else(|e| e.into_inner())
+}
+
+fn global_read() -> std::sync::RwLockReadGuard<'static, GlobalAhead> {
+    GLOBAL_AHEAD.read().unwrap_or_else(|e| e.into_inner())
+}
+
+fn global_write() -> std::sync::RwLockWriteGuard<'static, GlobalAhead> {
+    GLOBAL_AHEAD.write().unwrap_or_else(|e| e.into_inner())
+}
+
+fn sharded_note(page: usize, parts: u16, now: u64) -> u64 {
+    shard_write(shard_of(page)).note(page, parts, now)
+}
+
+fn sharded_ahead_contains(g: &GlobalAhead, first: usize, last: usize) -> bool {
+    let pos = g.ahead.partition_point(|&(a, _)| a <= first);
+    pos > 0 && g.ahead[pos - 1].1 >= last
+}
+
+fn sharded_written_in_into(first: usize, last: usize, out: &mut Vec<(usize, u64)>) {
+    out.clear();
+    if last.saturating_sub(first) <= 4 {
+        for page in first..last {
+            let s = shard_read(shard_of(page));
+            if let Some(&w) = s.written_fast.get(&page) {
+                out.push((page, w));
+            }
+        }
+    } else {
+        let mut touched = [false; SHARDS];
+        for page in first..last {
+            touched[shard_of(page)] = true;
+        }
+        for (i, _) in touched.iter().enumerate().filter(|(_, t)| **t) {
+            let s = shard_read(i);
+            out.extend(s.written.range(first..last).map(|(&p, &w)| (p, w)));
+        }
+        out.sort_unstable_by_key(|&(p, _)| p);
+    }
+}
+
+fn sharded_any_written_after(first: usize, last: usize, since: u64) -> bool {
+    if since == 0 {
+        return true;
+    }
+    if last.saturating_sub(first) <= 4 {
+        for page in first..last {
+            let s = shard_read(shard_of(page));
+            if s.written_fast.get(&page).is_some_and(|&w| w > since) {
+                return true;
+            }
+        }
+        false
+    } else {
+        let mut touched = [false; SHARDS];
+        for page in first..last {
+            touched[shard_of(page)] = true;
+        }
+        for (i, _) in touched.iter().enumerate().filter(|(_, t)| **t) {
+            let s = shard_read(i);
+            if s.written.range(first..last).any(|(_, &w)| w > since) {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+fn sharded_written_after_count(first: usize, last: usize, since: u64) -> usize {
+    if since == 0 {
+        return last.saturating_sub(first);
+    }
+    let mut count = 0;
+    if last.saturating_sub(first) <= 4 {
+        for page in first..last {
+            let s = shard_read(shard_of(page));
+            if s.written_fast.get(&page).is_some_and(|&w| w > since) {
+                count += 1;
+            }
+        }
+    } else {
+        let mut touched = [false; SHARDS];
+        for page in first..last {
+            touched[shard_of(page)] = true;
+        }
+        for (i, _) in touched.iter().enumerate().filter(|(_, t)| **t) {
+            let s = shard_read(i);
+            count += s.written.range(first..last).filter(|(_, w)| **w > since).count();
+        }
+    }
+    count
+}
+
+pub(crate) struct ShardedJournalRead {
+    ahead: Vec<(usize, usize)>,
+}
+
+impl ShardedJournalRead {
+    fn ahead_contains(&self, first: usize, last: usize) -> bool {
+        let pos = self.ahead.partition_point(|&(a, _)| a <= first);
+        pos > 0 && self.ahead[pos - 1].1 >= last
+    }
+}
+
+// --- End sharded journal ---
 
 fn journal() -> std::sync::RwLockReadGuard<'static, Journal> {
     if let Ok(j) = JOURNAL.try_read() {
@@ -564,7 +746,7 @@ pub(crate) fn ask_ahead(ranges: &[(usize, usize)]) {
     pieces.sort_unstable();
     // The submission's one asking stands ([`ask_once`]): what it does not
     // hold is left to `writes`.
-    if journal().kept {
+    if if sharded() { global_read().kept } else { journal().kept } {
         return;
     }
     // The runs asked about: pieces close together, with the pages between
@@ -594,12 +776,24 @@ pub(crate) fn ask_ahead(ranges: &[(usize, usize)]) {
     }
     note_hot(&written);
     merge_ahead(&mut asked);
-    let mut j = journal_mut();
-    j.ahead_asked = next_asking();
-    j.ahead = asked;
-    let now = j.ahead_asked;
-    for (page, parts) in written {
-        j.note(page, parts, now);
+    if sharded() {
+        let now = next_asking();
+        {
+            let mut g = global_write();
+            g.ahead_asked = now;
+            g.ahead = asked;
+        }
+        for (page, parts) in written {
+            sharded_note(page, parts, now);
+        }
+    } else {
+        let mut j = journal_mut();
+        j.ahead_asked = next_asking();
+        j.ahead = asked;
+        let now = j.ahead_asked;
+        for (page, parts) in written {
+            j.note(page, parts, now);
+        }
     }
 }
 
@@ -744,9 +938,16 @@ pub(crate) fn ask_ahead_done() {
     if kept() {
         return;
     }
-    let mut j = journal_mut();
-    if !j.kept {
-        j.ahead.clear();
+    if sharded() {
+        let mut g = global_write();
+        if !g.kept {
+            g.ahead.clear();
+        }
+    } else {
+        let mut j = journal_mut();
+        if !j.kept {
+            j.ahead.clear();
+        }
     }
 }
 
@@ -953,6 +1154,7 @@ pub(crate) fn ask_first(ranges: Vec<(usize, usize)>, guarded: Vec<(usize, usize)
             .name("victory-ask".into())
             .spawn(move || {
                 crate::cores::keep_helper_on_fast_cores("victory-ask");
+                crate::cores::pin_to_ccd("victory-ask");
                 // (The submitting thread waits for it: above normal as that thread is, unless
                 // `VICTORY_HELPER_PRIORITY` says what our helpers run at.)
                 if std::env::var_os("VICTORY_HELPER_PRIORITY").is_none() {
@@ -984,7 +1186,10 @@ pub(crate) fn ask_more(ranges: &[(usize, usize)]) -> bool {
     if !once() {
         return false;
     }
-    let held = {
+    let held = if sharded() {
+        let g = global_read();
+        g.kept.then(|| g.ahead.clone())
+    } else {
         let j = journal();
         j.kept.then(|| j.ahead.clone())
     };
@@ -1038,7 +1243,7 @@ fn ask_rest(ranges: &[(usize, usize)]) {
     // (Read, not taken: holding only its own pages ([`hold_pages`]), this
     // asking lets other threads ask meanwhile, and the journal goes on
     // answering them for what `ask_ahead` asked.)
-    let mut ahead = journal().ahead.clone();
+    let mut ahead = if sharded() { global_read().ahead.clone() } else { journal().ahead.clone() };
     merge_ahead(&mut ahead);
     // The ranges it asks about: those `ask_ahead` left, held until the
     // answers are in the journal.
@@ -1079,20 +1284,31 @@ fn ask_rest(ranges: &[(usize, usize)]) {
         merge_ahead(&mut ahead);
     }
     note_hot(&written);
-    let mut j = journal_mut();
-    // A number of its own, and the one this asking stands under: between
-    // the two parts another thread may have asked about a range of the
-    // second, copied it, and the title written it since. Under the first
-    // part's number that write was older than the copy, and never copied.
-    let now = next_asking();
-    j.ahead_asked = now;
-    for (page, parts) in written {
-        j.note(page, parts, now);
+    if sharded() {
+        let now = next_asking();
+        for (page, parts) in written {
+            sharded_note(page, parts, now);
+        }
+        let kept_val = !ahead.is_empty();
+        {
+            let mut g = global_write();
+            g.ahead_asked = now;
+            g.kept = kept_val;
+            g.ahead = ahead;
+        }
+        KEPT.store(kept_val, std::sync::atomic::Ordering::Release);
+    } else {
+        let mut j = journal_mut();
+        let now = next_asking();
+        j.ahead_asked = now;
+        for (page, parts) in written {
+            j.note(page, parts, now);
+        }
+        let kept_val = !ahead.is_empty();
+        j.kept = kept_val;
+        KEPT.store(kept_val, std::sync::atomic::Ordering::Release);
+        j.ahead = ahead;
     }
-    let kept = !ahead.is_empty();
-    j.kept = kept;
-    KEPT.store(kept, std::sync::atomic::Ordering::Release);
-    j.ahead = ahead;
 }
 
 /// The submission's one asking stands no longer: its refreshes are done,
@@ -1101,11 +1317,20 @@ pub(crate) fn ask_once_end() {
     if !kept() {
         return;
     }
-    let mut j = journal_mut();
-    if j.kept {
-        j.kept = false;
-        KEPT.store(false, std::sync::atomic::Ordering::Release);
-        j.ahead.clear();
+    if sharded() {
+        let mut g = global_write();
+        if g.kept {
+            g.kept = false;
+            KEPT.store(false, std::sync::atomic::Ordering::Release);
+            g.ahead.clear();
+        }
+    } else {
+        let mut j = journal_mut();
+        if j.kept {
+            j.kept = false;
+            KEPT.store(false, std::sync::atomic::Ordering::Release);
+            j.ahead.clear();
+        }
     }
 }
 
@@ -1116,21 +1341,37 @@ pub(crate) fn wrote(at: usize, len: usize) {
     if !kept() || len == 0 {
         return;
     }
-    let mut j = journal_mut();
-    if !j.kept || len == 0 {
-        return;
-    }
-    let now = next_asking();
-    // What is copied from now on counts as copied after these writes (fork
-    // PR 410): answers older than the writes in them made every refresh
-    // until the next asking copy the pages again.
-    j.ahead_asked = now;
-    for page in at / PAGE..at.saturating_add(len).div_ceil(PAGE) {
-        j.note(page, WHOLE, now);
-    }
-    for (_, others) in elsewhere(at, len) {
-        for other in others {
-            j.note(other / PAGE, WHOLE, now);
+    if sharded() {
+        {
+            let g = global_read();
+            if !g.kept {
+                return;
+            }
+        }
+        let now = next_asking();
+        global_write().ahead_asked = now;
+        for page in at / PAGE..at.saturating_add(len).div_ceil(PAGE) {
+            sharded_note(page, WHOLE, now);
+        }
+        for (_, others) in elsewhere(at, len) {
+            for other in others {
+                sharded_note(other / PAGE, WHOLE, now);
+            }
+        }
+    } else {
+        let mut j = journal_mut();
+        if !j.kept || len == 0 {
+            return;
+        }
+        let now = next_asking();
+        j.ahead_asked = now;
+        for page in at / PAGE..at.saturating_add(len).div_ceil(PAGE) {
+            j.note(page, WHOLE, now);
+        }
+        for (_, others) in elsewhere(at, len) {
+            for other in others {
+                j.note(other / PAGE, WHOLE, now);
+            }
         }
     }
 }
@@ -1171,8 +1412,20 @@ fn ask_run(pieces: &[(usize, usize)], asked: &mut Vec<(usize, usize)>, written: 
 /// it). `None` if the kernel would have to be asked.
 pub(crate) fn asked(start: usize, end: usize) -> Option<(u64, Vec<(usize, u64)>)> {
     let (first, last) = (start / PAGE, end.div_ceil(PAGE));
-    let j = journal();
-    j.ahead_contains(first, last).then(|| (j.ahead_asked, j.written_in(first, last)))
+    if sharded() {
+        let g = global_read();
+        if !sharded_ahead_contains(&g, first, last) {
+            return None;
+        }
+        let asked = g.ahead_asked;
+        drop(g);
+        let mut out = Vec::with_capacity(last.saturating_sub(first).min(16));
+        sharded_written_in_into(first, last, &mut out);
+        Some((asked, out))
+    } else {
+        let j = journal();
+        j.ahead_contains(first, last).then(|| (j.ahead_asked, j.written_in(first, last)))
+    }
 }
 
 /// The pages of `[start, end)` (whole pages) as last written, for pages
@@ -1190,44 +1443,52 @@ pub(crate) fn writes(start: usize, end: usize, guarded: bool) -> Option<(u64, Ve
 /// avoid per-call heap allocations on hot refresh paths.
 pub(crate) fn writes_into(start: usize, end: usize, guarded: bool, out: &mut Vec<(usize, u64)>) -> Option<u64> {
     out.clear();
-    // Guarding asks Windows about the pages and protects them: a lazy view
-    // is none to it yet. (Not so a view in the books alone, which is
-    // guarded there: [`use_soft_views`].)
     if guarded && soft().is_none() {
         materialize(start, end.saturating_sub(start));
     }
     let (first, last) = (start / PAGE, end.div_ceil(PAGE));
-    // Asked ahead with the submission's other ranges: the journal has it.
-    let ahead = |j: &Journal, out: &mut Vec<(usize, u64)>| -> Option<u64> {
-        if j.ahead_contains(first, last) {
-            j.written_in_into(first, last, out);
-            Some(j.ahead_asked)
+    let is_sharded = sharded();
+    let check_ahead = |out: &mut Vec<(usize, u64)>| -> Option<u64> {
+        if is_sharded {
+            let g = global_read();
+            if !sharded_ahead_contains(&g, first, last) {
+                return None;
+            }
+            let asked = g.ahead_asked;
+            drop(g);
+            sharded_written_in_into(first, last, out);
+            Some(asked)
         } else {
-            None
+            let j = journal();
+            if j.ahead_contains(first, last) {
+                j.written_in_into(first, last, out);
+                Some(j.ahead_asked)
+            } else {
+                None
+            }
         }
     };
-    if let Some(known) = ahead(&journal(), out) {
+    if let Some(known) = check_ahead(out) {
         return Some(known);
     }
-    // Read-only since an asking noted it: the bits first, then the journal.
     if guarded && published(start, end) {
         #[cfg(feature = "diagnostics")]
         {
             tally(2, 1);
             crate::faultbook::note(crate::faultbook::What::Known, first, last, 0);
         }
-        let j = journal();
-        j.written_in_into(first, last, out);
+        if is_sharded {
+            sharded_written_in_into(first, last, out);
+        } else {
+            journal().written_in_into(first, last, out);
+        }
         return Some(next_asking());
     }
-    // Asked, and the answer noted, with the range held: nothing else asks
-    // about any of it in between.
     let _range = Asking::hold(first, last);
-    if let Some(known) = ahead(&journal(), out) {
+    if let Some(known) = check_ahead(out) {
         return Some(known);
     }
     let mut guards_asked = false;
-    // (View memory read-only by our hand: the kernel would refuse.)
     let refused = guarded && light() && PROTECTED.any(first, last);
     let pages = match if refused { None } else { kernel_written(first, last) } {
         Some(pages) => pages,
@@ -1238,8 +1499,6 @@ pub(crate) fn writes_into(start: usize, end: usize, guarded: bool, out: &mut Vec
             }
             #[cfg(feature = "diagnostics")]
             let guarding = std::time::Instant::now();
-            // (Each block whole, but for the pages write faults opened alone,
-            // `VICTORY_GUARD_PAGES`.)
             let written = guard_parts(first * PAGE, last * PAGE);
             #[cfg(feature = "diagnostics")]
             {
@@ -1256,12 +1515,21 @@ pub(crate) fn writes_into(start: usize, end: usize, guarded: bool, out: &mut Vec
         }
     };
     if pages.is_empty() {
-        // Nothing to note: the others may go on reading.
-        let j = journal();
-        j.written_in_into(first, last, out);
+        if is_sharded {
+            sharded_written_in_into(first, last, out);
+        } else {
+            journal().written_in_into(first, last, out);
+        }
         return Some(next_asking());
     }
-    let now = {
+    let now = if is_sharded {
+        let now = next_asking();
+        for &(page, parts) in &pages {
+            sharded_note(page, parts, now);
+        }
+        sharded_written_in_into(first, last, out);
+        now
+    } else {
         let mut j = journal_mut();
         let now = next_asking();
         for &(page, parts) in &pages {
@@ -1270,9 +1538,6 @@ pub(crate) fn writes_into(start: usize, end: usize, guarded: bool, out: &mut Vec
         j.written_in_into(first, last, out);
         now
     };
-    // Noted: what the guards made clean of it is known by its bits from
-    // now on. (The range is still held: no other asking of any of it came
-    // between.)
     if guards_asked && light() {
         publish(&pages.iter().map(|p| p.0).collect::<Vec<_>>());
     }
@@ -1295,7 +1560,6 @@ pub(crate) fn writes_into(start: usize, end: usize, guarded: bool, out: &mut Vec
 /// new: the asking that found the writes has noted them.
 pub(crate) fn written_ranges_after(start: usize, end: usize, since: u64) -> Vec<(u64, u64)> {
     let (first, last) = (start / PAGE, end.div_ceil(PAGE));
-    let j = journal();
     let mut out: Vec<(u64, u64)> = Vec::with_capacity(last - first);
     let mut add = |page: usize| {
         let (a, b) = ((page * PAGE).max(start) - start, ((page + 1) * PAGE).min(end) - start);
@@ -1304,10 +1568,36 @@ pub(crate) fn written_ranges_after(start: usize, end: usize, since: u64) -> Vec<
             _ => out.push((a as u64, b as u64)),
         }
     };
-    if last.saturating_sub(first) <= 4 {
-        (first..last).filter(|page| j.written_fast.get(page).is_some_and(|&w| w > since)).for_each(&mut add);
+    if sharded() {
+        let mut pages: Vec<usize> = Vec::new();
+        if last.saturating_sub(first) <= 4 {
+            for page in first..last {
+                let s = shard_read(shard_of(page));
+                if s.written_fast.get(&page).is_some_and(|&w| w > since) {
+                    pages.push(page);
+                }
+            }
+        } else {
+            let mut touched = [false; SHARDS];
+            for page in first..last {
+                touched[shard_of(page)] = true;
+            }
+            for (i, _) in touched.iter().enumerate().filter(|(_, t)| **t) {
+                let s = shard_read(i);
+                pages.extend(s.written.range(first..last).filter(|(_, w)| **w > since).map(|(&p, _)| p));
+            }
+            pages.sort_unstable();
+        }
+        for page in pages {
+            add(page);
+        }
     } else {
-        j.written.range(first..last).filter(|(_, w)| **w > since).for_each(|(&page, _)| add(page));
+        let j = journal();
+        if last.saturating_sub(first) <= 4 {
+            (first..last).filter(|page| j.written_fast.get(page).is_some_and(|&w| w > since)).for_each(&mut add);
+        } else {
+            j.written.range(first..last).filter(|(_, w)| **w > since).for_each(|(&page, _)| add(page));
+        }
     }
     out
 }
@@ -1316,13 +1606,27 @@ pub(crate) fn written_ranges_after(start: usize, end: usize, since: u64) -> Vec<
 /// in the ordered map and the fast one). Entries never leave; at most one per
 /// 64 KiB page ever written.
 pub(crate) fn journal_entries() -> (usize, usize) {
-    let j = journal();
-    (j.written.len(), j.written_fast.len())
+    if sharded() {
+        let (mut a, mut b) = (0, 0);
+        for i in 0..SHARDS {
+            let s = shard_read(i);
+            a += s.written.len();
+            b += s.written_fast.len();
+        }
+        (a, b)
+    } else {
+        let j = journal();
+        (j.written.len(), j.written_fast.len())
+    }
 }
 
 pub(crate) fn pages_written_after(start: usize, end: usize, since: u64) -> (usize, usize) {
     let (first, last) = (start / PAGE, end.div_ceil(PAGE));
-    (journal().written_after_count(first, last, since), last.saturating_sub(first))
+    if sharded() {
+        (sharded_written_after_count(first, last, since), last.saturating_sub(first))
+    } else {
+        (journal().written_after_count(first, last, since), last.saturating_sub(first))
+    }
 }
 
 pub(crate) fn writes_since(start: usize, end: usize, since: u64, allow_guarded: bool) -> Option<(u64, bool, bool)> {
@@ -1330,11 +1634,27 @@ pub(crate) fn writes_since(start: usize, end: usize, since: u64, allow_guarded: 
         materialize(start, end.saturating_sub(start));
     }
     let (first, last) = (start / PAGE, end.div_ceil(PAGE));
-    {
-        let j = journal();
-        if j.ahead_contains(first, last) {
-            return Some((j.ahead_asked, j.any_written_after(first, last, since), false));
+    let is_sharded = sharded();
+    let check_ahead = || -> Option<(u64, bool)> {
+        if is_sharded {
+            let g = global_read();
+            if !sharded_ahead_contains(&g, first, last) {
+                return None;
+            }
+            let asked = g.ahead_asked;
+            drop(g);
+            Some((asked, sharded_any_written_after(first, last, since)))
+        } else {
+            let j = journal();
+            if j.ahead_contains(first, last) {
+                Some((j.ahead_asked, j.any_written_after(first, last, since)))
+            } else {
+                None
+            }
         }
+    };
+    if let Some((asked, any)) = check_ahead() {
+        return Some((asked, any, false));
     }
     if allow_guarded && published(start, end) {
         #[cfg(feature = "diagnostics")]
@@ -1342,15 +1662,16 @@ pub(crate) fn writes_since(start: usize, end: usize, since: u64, allow_guarded: 
             tally(2, 1);
             crate::faultbook::note(crate::faultbook::What::Known, first, last, 0);
         }
-        let j = journal();
-        return Some((next_asking(), j.any_written_after(first, last, since), true));
+        let any = if is_sharded {
+            sharded_any_written_after(first, last, since)
+        } else {
+            journal().any_written_after(first, last, since)
+        };
+        return Some((next_asking(), any, true));
     }
     let _range = Asking::hold(first, last);
-    {
-        let j = journal();
-        if j.ahead_contains(first, last) {
-            return Some((j.ahead_asked, j.any_written_after(first, last, since), false));
-        }
+    if let Some((asked, any)) = check_ahead() {
+        return Some((asked, any, false));
     }
     let mut guards_asked = false;
     let refused = allow_guarded && light() && PROTECTED.any(first, last);
@@ -1363,8 +1684,6 @@ pub(crate) fn writes_since(start: usize, end: usize, since: u64, allow_guarded: 
             }
             #[cfg(feature = "diagnostics")]
             let guarding = std::time::Instant::now();
-            // (Each block whole, but for the pages write faults opened alone,
-            // `VICTORY_GUARD_PAGES`.)
             let written = guard_parts(first * PAGE, last * PAGE);
             #[cfg(feature = "diagnostics")]
             {
@@ -1381,10 +1700,20 @@ pub(crate) fn writes_since(start: usize, end: usize, since: u64, allow_guarded: 
         }
     };
     if pages.is_empty() {
-        let j = journal();
-        return Some((next_asking(), j.any_written_after(first, last, since), guards_asked));
+        let any = if is_sharded {
+            sharded_any_written_after(first, last, since)
+        } else {
+            journal().any_written_after(first, last, since)
+        };
+        return Some((next_asking(), any, guards_asked));
     }
-    let (now, any_written) = {
+    let (now, any_written) = if is_sharded {
+        let now = next_asking();
+        for &(page, parts) in &pages {
+            sharded_note(page, parts, now);
+        }
+        (now, sharded_any_written_after(first, last, since))
+    } else {
         let mut j = journal_mut();
         let now = next_asking();
         for &(page, parts) in &pages {
@@ -1404,13 +1733,24 @@ pub(crate) fn writes_since(start: usize, end: usize, since: u64, allow_guarded: 
 /// taken whole, or 0) does not hold, as [`writes`] would answer with nothing
 /// asked: the submission's asking covers the range, or its blocks are known
 /// by their bits. `false` if something would have to be asked.
-pub(crate) struct JournalRead(std::sync::RwLockReadGuard<'static, Journal>);
+pub(crate) struct JournalRead(JournalReadInner);
 
-pub(crate) fn read_journal() -> JournalRead {
-    JournalRead(journal())
+enum JournalReadInner {
+    Single(std::sync::RwLockReadGuard<'static, Journal>),
+    Sharded(ShardedJournalRead),
 }
 
-/// Fast lock-free check when every page of the copy is already known to be at least `min_taken`.
+pub(crate) fn read_journal() -> JournalRead {
+    if sharded() {
+        let g = global_read();
+        JournalRead(JournalReadInner::Sharded(ShardedJournalRead {
+            ahead: g.ahead.clone(),
+        }))
+    } else {
+        JournalRead(JournalReadInner::Single(journal()))
+    }
+}
+
 pub(crate) fn nothing_new_min(j: &JournalRead, start: usize, end: usize, min_taken: u64) -> bool {
     let (first, last) = (start / PAGE, end.div_ceil(PAGE));
     let known = published(start, end);
@@ -1418,35 +1758,62 @@ pub(crate) fn nothing_new_min(j: &JournalRead, start: usize, end: usize, min_tak
     if known {
         crate::faultbook::note(crate::faultbook::What::Known, first, last, 1);
     }
-    let j = &*j.0;
-    if !known && !j.ahead_contains(first, last) {
-        return false;
-    }
-    if last.saturating_sub(first) <= 8 {
-        for page in first..last {
-            if let Some(&write) = j.written_fast.get(&page)
-                && write > min_taken
-            {
+    match &j.0 {
+        JournalReadInner::Single(guard) => {
+            let j = &**guard;
+            if !known && !j.ahead_contains(first, last) {
                 return false;
             }
+            if last.saturating_sub(first) <= 8 {
+                for page in first..last {
+                    if let Some(&write) = j.written_fast.get(&page)
+                        && write > min_taken
+                    {
+                        return false;
+                    }
+                }
+                true
+            } else {
+                j.written.range(first..last).all(|(_, &write)| write <= min_taken)
+            }
         }
-        true
-    } else {
-        j.written.range(first..last).all(|(_, &write)| write <= min_taken)
+        JournalReadInner::Sharded(sj) => {
+            if !known && !sj.ahead_contains(first, last) {
+                return false;
+            }
+            if last.saturating_sub(first) <= 8 {
+                for page in first..last {
+                    let s = shard_read(shard_of(page));
+                    if let Some(&write) = s.written_fast.get(&page) {
+                        if write > min_taken {
+                            return false;
+                        }
+                    }
+                }
+                true
+            } else {
+                let mut touched = [false; SHARDS];
+                for page in first..last {
+                    touched[shard_of(page)] = true;
+                }
+                for (i, _) in touched.iter().enumerate().filter(|(_, t)| **t) {
+                    let s = shard_read(i);
+                    if !s.written.range(first..last).all(|(_, &write)| write <= min_taken) {
+                        return false;
+                    }
+                }
+                true
+            }
+        }
     }
 }
 
 pub(crate) fn nothing_new_in(j: &JournalRead, start: usize, end: usize, base: usize, copied: &[u64], ranged: u64, all_taken: bool) -> bool {
     let (first, last) = (start / PAGE, end.div_ceil(PAGE));
-    // The bits first, then the journal, as in `writes`.
     let known = published(start, end);
     #[cfg(feature = "diagnostics")]
     if known {
         crate::faultbook::note(crate::faultbook::What::Known, first, last, 1);
-    }
-    let j = &*j.0;
-    if !known && !j.ahead_contains(first, last) {
-        return false;
     }
     let Some(taken) = first.checked_sub(base).and_then(|from| copied.get(from..last - base)) else {
         return false;
@@ -1454,17 +1821,55 @@ pub(crate) fn nothing_new_in(j: &JournalRead, start: usize, end: usize, base: us
     if !(all_taken || ranged != 0 || taken.iter().all(|&at| at != 0)) {
         return false;
     }
-    if last.saturating_sub(first) <= 8 {
-        for page in first..last {
-            if let Some(&write) = j.written_fast.get(&page)
-                && write > taken[page - first].max(ranged)
-            {
+    match &j.0 {
+        JournalReadInner::Single(guard) => {
+            let j = &**guard;
+            if !known && !j.ahead_contains(first, last) {
                 return false;
             }
+            if last.saturating_sub(first) <= 8 {
+                for page in first..last {
+                    if let Some(&write) = j.written_fast.get(&page)
+                        && write > taken[page - first].max(ranged)
+                    {
+                        return false;
+                    }
+                }
+                true
+            } else {
+                j.written.range(first..last).all(|(&page, &write)| write <= taken[page - first].max(ranged))
+            }
         }
-        true
-    } else {
-        j.written.range(first..last).all(|(&page, &write)| write <= taken[page - first].max(ranged))
+        JournalReadInner::Sharded(sj) => {
+            if !known && !sj.ahead_contains(first, last) {
+                return false;
+            }
+            if last.saturating_sub(first) <= 8 {
+                for page in first..last {
+                    let s = shard_read(shard_of(page));
+                    if let Some(&write) = s.written_fast.get(&page) {
+                        if write > taken[page - first].max(ranged) {
+                            return false;
+                        }
+                    }
+                }
+                true
+            } else {
+                let mut touched = [false; SHARDS];
+                for page in first..last {
+                    touched[shard_of(page)] = true;
+                }
+                for (i, _) in touched.iter().enumerate().filter(|(_, t)| **t) {
+                    let s = shard_read(i);
+                    for (&page, &write) in s.written.range(first..last) {
+                        if write > taken[page - first].max(ranged) {
+                            return false;
+                        }
+                    }
+                }
+                true
+            }
+        }
     }
 }
 
@@ -2974,7 +3379,6 @@ pub(crate) fn landed_beside(pages: &[usize], spans: &[(usize, usize)]) -> (u64, 
         }
     }
     {
-        let mut j = journal_mut();
         let now = next_asking();
         noted = now;
         let mut blocks: Vec<(usize, u16)> = Vec::with_capacity(spans.len());
@@ -2985,12 +3389,24 @@ pub(crate) fn landed_beside(pages: &[usize], spans: &[(usize, usize)]) -> (u64, 
                 _ => blocks.push((block, part)),
             }
         }
-        for (block, parts) in blocks {
-            before.push((block, j.note(block, parts, now)));
-        }
-        for (_, others) in &elsewhere {
-            for other in others {
-                j.note(other / PAGE, WHOLE, now);
+        if sharded() {
+            for (block, parts) in blocks {
+                before.push((block, sharded_note(block, parts, now)));
+            }
+            for (_, others) in &elsewhere {
+                for other in others {
+                    sharded_note(other / PAGE, WHOLE, now);
+                }
+            }
+        } else {
+            let mut j = journal_mut();
+            for (block, parts) in blocks {
+                before.push((block, j.note(block, parts, now)));
+            }
+            for (_, others) in &elsewhere {
+                for other in others {
+                    j.note(other / PAGE, WHOLE, now);
+                }
             }
         }
     }
@@ -3246,9 +3662,13 @@ pub(crate) fn guard_ahead(ranges: &[(usize, usize)]) {
         .map(|&(start, end)| (start / PAGE, end.div_ceil(PAGE)))
         .collect();
     {
-        // What the kernel answered stands in the journal.
-        let j = journal();
-        pieces.retain(|&(first, last)| !j.ahead_contains(first, last));
+        if sharded() {
+            let g = global_read();
+            pieces.retain(|&(first, last)| !sharded_ahead_contains(&g, first, last));
+        } else {
+            let j = journal();
+            pieces.retain(|&(first, last)| !j.ahead_contains(first, last));
+        }
     }
     if pieces.len() < 2 {
         return;
@@ -3279,12 +3699,18 @@ pub(crate) fn guard_ahead(ranges: &[(usize, usize)]) {
     }
     drop(g);
     if !written.is_empty() {
-        let mut j = journal_mut();
         let now = next_asking();
-        for &(page, parts) in &written {
-            j.note(page, parts, now);
+        if sharded() {
+            for &(page, parts) in &written {
+                sharded_note(page, parts, now);
+            }
+        } else {
+            let mut j = journal_mut();
+            for &(page, parts) in &written {
+                j.note(page, parts, now);
+            }
+            drop(j);
         }
-        drop(j);
         let blocks: Vec<usize> = written.iter().map(|&(page, _)| page).collect();
         publish(&blocks);
     }
@@ -3606,19 +4032,39 @@ fn unguard(g: &mut Guards, blocks: &[usize]) {
         // Opened whole: what faults noted of its pages goes.
         forget_pages(block);
     }
-    for &block in blocks {
+    // Contiguous blocks in one VirtualProtect call: fewer kernel round-trips.
+    let mut i = 0;
+    while i < blocks.len() {
+        let first = blocks[i];
+        let mut last = first + 1;
+        while i + 1 < blocks.len() && blocks[i + 1] == last {
+            last += 1;
+            i += 1;
+        }
+        i += 1;
+        let count = last - first;
         let mut old = 0;
-        // SAFETY: a block we made read-only.
-        unsafe {
-            if VirtualProtect((block * BLOCK) as *const _, BLOCK, PAGE_READWRITE, &mut old) != 0
-                && !matches!(old, PAGE_READONLY | PAGE_READWRITE)
-            {
-                // Not what we left there: the address is other memory's
-                // (code's, say), which keeps its protection.
-                VirtualProtect((block * BLOCK) as *const _, BLOCK, old, &mut old);
+        // SAFETY: contiguous blocks we made read-only.
+        let ok = unsafe {
+            VirtualProtect((first * BLOCK) as *const _, count * BLOCK, PAGE_READWRITE, &mut old) != 0
+        };
+        if ok && !matches!(old, PAGE_READONLY | PAGE_READWRITE) {
+            // SAFETY: as above.
+            unsafe { VirtualProtect((first * BLOCK) as *const _, count * BLOCK, old, &mut old) };
+        } else if !ok && count > 1 {
+            // The range spans two regions: fall back to per-block.
+            for block in first..last {
+                let mut old = 0;
+                unsafe {
+                    if VirtualProtect((block * BLOCK) as *const _, BLOCK, PAGE_READWRITE, &mut old) != 0
+                        && !matches!(old, PAGE_READONLY | PAGE_READWRITE)
+                    {
+                        VirtualProtect((block * BLOCK) as *const _, BLOCK, old, &mut old);
+                    }
+                }
             }
         }
-        PROTECTED.clear(block);
+        (first..last).for_each(|block| PROTECTED.clear(block));
     }
     #[cfg(feature = "diagnostics")]
     if !blocks.is_empty() {
@@ -4193,14 +4639,30 @@ pub fn title_memory_decommitted(at: usize, end: usize) {
             .collect()
     };
     let mut noted = 0u64;
-    {
+    if sharded() {
+        {
+            let g = global_read();
+            if !g.kept {
+                return;
+            }
+        }
+        let now = next_asking();
+        {
+            let mut g = global_write();
+            g.ahead_asked = g.ahead_asked.max(now);
+        }
+        for (a, b) in ranges {
+            for page in a..b {
+                sharded_note(page, WHOLE, now);
+                noted += 1;
+            }
+        }
+    } else {
         let mut j = journal_mut();
         if !j.kept {
             return;
         }
         let now = next_asking();
-        // (As in `wrote`: what is copied from now on counts as copied after
-        // this.)
         j.ahead_asked = j.ahead_asked.max(now);
         for (a, b) in ranges {
             for page in a..b {

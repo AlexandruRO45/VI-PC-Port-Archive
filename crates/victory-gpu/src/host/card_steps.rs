@@ -875,9 +875,11 @@ fn record(
     }
     let both = |b: &ID3D12Resource| dests.iter().any(|d| d.as_raw() == b.as_raw());
     let constants = source | D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER;
-    let mut barriers = vec![transition(between, dest, constants)];
-    barriers.extend(sources.iter().map(|b| transition(b, source, if both(b) { dest } else { common })));
-    let done: Vec<D3D12_RESOURCE_BARRIER> = dests.iter().map(|b| transition(b, dest, common)).collect();
+    let mut mid: Vec<(&ID3D12Resource, D3D12_RESOURCE_STATES, D3D12_RESOURCE_STATES)> =
+        vec![(between, dest, constants)];
+    mid.extend(sources.iter().map(|b| (*b, source, if both(b) { dest } else { common })));
+    let done: Vec<(&ID3D12Resource, D3D12_RESOURCE_STATES, D3D12_RESOURCE_STATES)> =
+        dests.iter().map(|b| (*b, dest, common)).collect();
     // SAFETY: an open list; live buffers, and the callers' ranges lie in
     // them. The buffers start in the common state (the list is the first of
     // its call) and are promoted by their first use.
@@ -894,18 +896,16 @@ fn record(
                 },
             }]);
         } else {
-            list.ResourceBarrier(&[transition(between, constants, dest)]);
+            buffer_barrier(list, between, constants, dest);
         }
         for &(buffer, offset, at, len) in reads {
             list.CopyBufferRegion(between, at, buffer, offset, len);
         }
-        list.ResourceBarrier(&barriers);
+        buffer_barriers(list, &mid);
         for &(buffer, offset, at, len) in writes {
             list.CopyBufferRegion(buffer, offset, between, at, len);
         }
-        if !done.is_empty() {
-            list.ResourceBarrier(&done);
-        }
+        buffer_barriers(list, &done);
     }
 }
 

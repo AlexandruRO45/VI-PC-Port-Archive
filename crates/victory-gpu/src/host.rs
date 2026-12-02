@@ -67,6 +67,9 @@ pub(crate) struct Host {
     /// With [`relay_copy`]: the card's copy queue and the list for it, made
     /// once ([`Host::relay_copying`]); `None` inside if they could not be.
     relay_copying: OnceLock<Option<(Prelude, ID3D12CommandQueue)>>,
+    /// With [`copy_ahead_on`]: a copy queue for buffer uploads, so the DMA
+    /// engine works in parallel with the drawing queue's rendering.
+    copy_ahead: OnceLock<Option<(Prelude, ID3D12CommandQueue, ID3D12Fence)>>,
 }
 
 // SAFETY: D3D12 devices, queues, fences and descriptor heaps are
@@ -1575,6 +1578,7 @@ fn create() -> windows::core::Result<Host> {
             fallback_view: OnceLock::new(),
             fallback_sampler: OnceLock::new(),
             relay_copying: OnceLock::new(),
+            copy_ahead: OnceLock::new(),
         })
     }
 }
@@ -2133,6 +2137,7 @@ fn record_away(work: PreludeWork) -> Recording {
             .name("victory-prelude".into())
             .spawn(move || {
                 crate::cores::keep_helper_on_fast_cores("victory-prelude");
+                crate::cores::pin_to_ccd("victory-prelude");
                 for (work, told) in jobs {
                     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         work.record().map_err(|e| e.to_string()).and_then(|()| work.list.cast::<ID3D12CommandList>().map_err(|e| e.to_string()))
@@ -3803,6 +3808,17 @@ fn relay_copy() -> bool {
     *ON.get_or_init(|| std::env::var_os("VICTORY_RELAY_COPY").is_some_and(|v| v == "1"))
 }
 
+/// `VICTORY_COPY_AHEAD=1`: buffer copies go to a dedicated copy queue whose
+/// DMA engine works in parallel with the drawing queue's rendering. The
+/// drawing queue waits on the copy fence before the compare/scatter shaders.
+fn copy_ahead_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_COPY_AHEAD").is_some_and(|v| v != "0"))
+}
+
+/// The copy queue's fence value, bumped each time it is submitted.
+static COPY_AHEAD_FENCE_VALUE: AtomicU64 = AtomicU64::new(0);
+
 /// Told when something joins [`LINE`], for the thread that lands flights
 /// ([`relay`]); [`LINE_MOVED`] stays the word for the thread that looks at
 /// what queues hold.
@@ -4150,6 +4166,7 @@ fn sender() {
     // SAFETY: this thread's own priority.
     unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL) };
     crate::cores::keep_on_fast_cores("victory-send");
+    crate::cores::pin_to_ccd("victory-send");
     // It does work the line of the title's submissions waits for.
     crate::queue::no_drain_here();
     let Some(host) = host() else {
@@ -6016,38 +6033,95 @@ impl Host {
                     // Every copy first, then one barrier call, then every
                     // pass: a wait between each copy and its pass had the
                     // card do them one after the other.
-                    let mut sent = Vec::new();
-                    let mut transitioned = AddressSet::default();
-                    if let Some(own) = &own {
-                        own.record(self, list, &dirty, |shadow| looks.as_ref().is_some_and(|l| l.hold(shadow)));
-                    }
-                    for (shadow, ranges) in &dirty {
-                        let Some((staging, before, _)) = shadow.card_sides() else {
-                            continue;
-                        };
-                        if own.is_none() {
-                            for &(a, b) in ranges {
-                                list.CopyBufferRegion(&shadow.buffer, a as u64, staging, a as u64, (b - a) as u64);
+                    //
+                    // VICTORY_COPY_AHEAD: copies go to a dedicated copy
+                    // queue; the drawing queue waits on its fence before
+                    // the barriers and dispatches.
+                    let copy_ahead = self.copy_ahead_queue();
+                    if let Some(((ca_alloc, ca_list), ca_queue, ca_fence)) = copy_ahead {
+                        ca_alloc.Reset()?;
+                        ca_list.Reset(ca_alloc, None)?;
+                        if let Some(own) = &own {
+                            own.record_copies(ca_list, &dirty);
+                        }
+                        for (shadow, ranges) in &dirty {
+                            if shadow.card_sides().is_none() {
+                                continue;
+                            }
+                            if own.is_none() {
+                                for &(a, b) in ranges {
+                                    let Some((staging, _, _)) = shadow.card_sides() else { continue };
+                                    ca_list.CopyBufferRegion(&shadow.buffer, a as u64, staging, a as u64, (b - a) as u64);
+                                }
                             }
                         }
-                        let bytes: u64 = ranges.iter().map(|&(a, b)| (b - a) as u64).sum();
-                        crate::shadow::CARD_STATS[0].fetch_add(bytes, Ordering::Relaxed);
-                        crate::shadow::CARD_STATS[1].fetch_add(ranges.len() as u64, Ordering::Relaxed);
-                        #[cfg(feature = "diagnostics")]
-                        traffic::moved(traffic::UP, shadow.span(), ranges.iter().copied());
-                        if own.is_none() && before.is_some() && !ranges.is_empty() {
-                            let raw = shadow.buffer.as_raw();
-                            if transitioned.insert(raw as usize) {
-                                sent.push(transition(
-                                    &shadow.buffer,
-                                    D3D12_RESOURCE_STATE_COPY_DEST,
-                                    D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
-                                ));
+                        ca_list.Close()?;
+                        let val = COPY_AHEAD_FENCE_VALUE.fetch_add(1, Ordering::Relaxed) + 1;
+                        ca_queue.ExecuteCommandLists(&[Some(ca_list.cast()?)]);
+                        ca_queue.Signal(ca_fence, val)?;
+                        self.queue.Wait(ca_fence, val)?;
+                        if let Some(own) = &own {
+                            own.record_dispatches(self, list, &dirty, |shadow| looks.as_ref().is_some_and(|l| l.hold(shadow)));
+                        }
+                        let mut sent = Vec::new();
+                        let mut transitioned = AddressSet::default();
+                        for (shadow, ranges) in &dirty {
+                            let Some((_, before, _)) = shadow.card_sides() else {
+                                continue;
+                            };
+                            let bytes: u64 = ranges.iter().map(|&(a, b)| (b - a) as u64).sum();
+                            crate::shadow::CARD_STATS[0].fetch_add(bytes, Ordering::Relaxed);
+                            crate::shadow::CARD_STATS[1].fetch_add(ranges.len() as u64, Ordering::Relaxed);
+                            #[cfg(feature = "diagnostics")]
+                            traffic::moved(traffic::UP, shadow.span(), ranges.iter().copied());
+                            if own.is_none() && before.is_some() && !ranges.is_empty() {
+                                let raw = shadow.buffer.as_raw();
+                                if transitioned.insert(raw as usize) {
+                                    sent.push(transition(
+                                        &shadow.buffer,
+                                        D3D12_RESOURCE_STATE_COPY_DEST,
+                                        D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                                    ));
+                                }
                             }
                         }
-                    }
-                    if !sent.is_empty() {
-                        list.ResourceBarrier(&sent);
+                        if !sent.is_empty() {
+                            list.ResourceBarrier(&sent);
+                        }
+                    } else {
+                        let mut sent = Vec::new();
+                        let mut transitioned = AddressSet::default();
+                        if let Some(own) = &own {
+                            own.record(self, list, &dirty, |shadow| looks.as_ref().is_some_and(|l| l.hold(shadow)));
+                        }
+                        for (shadow, ranges) in &dirty {
+                            let Some((staging, before, _)) = shadow.card_sides() else {
+                                continue;
+                            };
+                            if own.is_none() {
+                                for &(a, b) in ranges {
+                                    list.CopyBufferRegion(&shadow.buffer, a as u64, staging, a as u64, (b - a) as u64);
+                                }
+                            }
+                            let bytes: u64 = ranges.iter().map(|&(a, b)| (b - a) as u64).sum();
+                            crate::shadow::CARD_STATS[0].fetch_add(bytes, Ordering::Relaxed);
+                            crate::shadow::CARD_STATS[1].fetch_add(ranges.len() as u64, Ordering::Relaxed);
+                            #[cfg(feature = "diagnostics")]
+                            traffic::moved(traffic::UP, shadow.span(), ranges.iter().copied());
+                            if own.is_none() && before.is_some() && !ranges.is_empty() {
+                                let raw = shadow.buffer.as_raw();
+                                if transitioned.insert(raw as usize) {
+                                    sent.push(transition(
+                                        &shadow.buffer,
+                                        D3D12_RESOURCE_STATE_COPY_DEST,
+                                        D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                                    ));
+                                }
+                            }
+                        }
+                        if !sent.is_empty() {
+                            list.ResourceBarrier(&sent);
+                        }
                     }
                     let mut bound_batch: Option<bool> = None;
                     let batch_enabled = card_batch();
@@ -6450,6 +6524,39 @@ impl Host {
                 };
                 made.inspect_err(|e| {
                     tracing::warn!(error = %e, "no copy queue: what shaders wrote to the card's memory is fetched on the drawing queue");
+                })
+                .ok()
+            })
+            .as_ref()
+    }
+
+    /// With [`copy_ahead_on`]: a copy queue, allocator, list and fence for
+    /// buffer uploads. The DMA engine copies while the drawing queue renders.
+    fn copy_ahead_queue(&self) -> Option<&(Prelude, ID3D12CommandQueue, ID3D12Fence)> {
+        self.copy_ahead
+            .get_or_init(|| {
+                if !copy_ahead_on() {
+                    return None;
+                }
+                // SAFETY: plain object creation.
+                let made = unsafe {
+                    (|| -> windows::core::Result<(Prelude, ID3D12CommandQueue, ID3D12Fence)> {
+                        let allocator: ID3D12CommandAllocator =
+                            self.device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_COPY)?;
+                        let list: ID3D12GraphicsCommandList =
+                            self.device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_COPY, &allocator, None)?;
+                        list.Close()?;
+                        let queue: ID3D12CommandQueue = self.device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC {
+                            Type: D3D12_COMMAND_LIST_TYPE_COPY,
+                            Priority: D3D12_COMMAND_QUEUE_PRIORITY_HIGH.0,
+                            ..Default::default()
+                        })?;
+                        let fence: ID3D12Fence = self.device.CreateFence(0, D3D12_FENCE_FLAG_NONE)?;
+                        Ok(((allocator, list), queue, fence))
+                    })()
+                };
+                made.inspect_err(|e| {
+                    tracing::warn!(error = %e, "no copy-ahead queue (VICTORY_COPY_AHEAD)");
                 })
                 .ok()
             })
@@ -9704,15 +9811,16 @@ impl HostList {
     fn batches_common(&self) {
         let mut args = self.batch_args.lock().unwrap_or_else(|e| e.into_inner());
         let used = std::mem::take(&mut args.1).div_ceil(BATCHES) as usize;
-        let barriers: Vec<D3D12_RESOURCE_BARRIER> = args.0[..used]
-            .iter()
-            .map(|b| transition(b, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT, D3D12_RESOURCE_STATE_COMMON))
-            .collect();
-        if !barriers.is_empty() {
-            // SAFETY: an open list and live buffers this recording left in
-            // `INDIRECT_ARGUMENT`.
-            unsafe { self.list.ResourceBarrier(&barriers) };
+        if used == 0 {
+            return;
         }
+        let transitions: Vec<(&ID3D12Resource, D3D12_RESOURCE_STATES, D3D12_RESOURCE_STATES)> = args.0[..used]
+            .iter()
+            .map(|b| (b, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT, D3D12_RESOURCE_STATE_COMMON))
+            .collect();
+        // SAFETY: an open list and live buffers this recording left in
+        // `INDIRECT_ARGUMENT`.
+        unsafe { buffer_barriers(&self.list, &transitions) };
     }
 
     /// Moves `scratch` back to the common state if a clamp left it readable
@@ -9729,14 +9837,16 @@ impl HostList {
             }
             deferred.indirect_readable = 0;
         }
-        let barrier = transition(
-            scratch,
-            D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT,
-            D3D12_RESOURCE_STATE_COMMON,
-        );
         // SAFETY: an open list and a live buffer this recording left in
         // `INDIRECT_ARGUMENT`.
-        unsafe { self.list.ResourceBarrier(&[barrier]) };
+        unsafe {
+            buffer_barrier(
+                &self.list,
+                scratch,
+                D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT,
+                D3D12_RESOURCE_STATE_COMMON,
+            );
+        }
     }
 
     /// The state the list's indirect scratch buffer `scratch` is in at this
@@ -13961,6 +14071,143 @@ pub(crate) fn transition(
             }),
         },
     }
+}
+
+/// Whether the GPU and the user both opt into D3D12 Enhanced Barriers
+/// (`VICTORY_ENHANCED_BARRIERS=1`): narrower sync scopes let the GPU overlap
+/// more work around barrier points.
+pub(crate) fn enhanced_barriers() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        if !std::env::var_os("VICTORY_ENHANCED_BARRIERS").is_some_and(|v| v != "0") {
+            return false;
+        }
+        let Some(host) = host() else { return false };
+        let mut o = D3D12_FEATURE_DATA_D3D12_OPTIONS12::default();
+        // SAFETY: a feature structure of its size.
+        let ok = unsafe {
+            host.device.CheckFeatureSupport(
+                D3D12_FEATURE_D3D12_OPTIONS12,
+                (&raw mut o).cast(),
+                size_of::<D3D12_FEATURE_DATA_D3D12_OPTIONS12>() as u32,
+            )
+        };
+        let supported = ok.is_ok() && o.EnhancedBarriersSupported.as_bool();
+        if supported {
+            tracing::info!("enhanced barriers are on (VICTORY_ENHANCED_BARRIERS)");
+        } else {
+            tracing::warn!("VICTORY_ENHANCED_BARRIERS is set but the GPU does not support enhanced barriers");
+        }
+        supported
+    })
+}
+
+fn state_to_sync_access(state: D3D12_RESOURCE_STATES) -> (D3D12_BARRIER_SYNC, D3D12_BARRIER_ACCESS) {
+    #[allow(non_upper_case_globals)]
+    match state {
+        D3D12_RESOURCE_STATE_COMMON => (D3D12_BARRIER_SYNC_NONE, D3D12_BARRIER_ACCESS_COMMON),
+        D3D12_RESOURCE_STATE_COPY_DEST => (D3D12_BARRIER_SYNC_COPY, D3D12_BARRIER_ACCESS_COPY_DEST),
+        D3D12_RESOURCE_STATE_COPY_SOURCE => (D3D12_BARRIER_SYNC_COPY, D3D12_BARRIER_ACCESS_COPY_SOURCE),
+        D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE => (D3D12_BARRIER_SYNC_PIXEL_SHADING, D3D12_BARRIER_ACCESS_SHADER_RESOURCE),
+        D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE => (D3D12_BARRIER_SYNC_NON_PIXEL_SHADING, D3D12_BARRIER_ACCESS_SHADER_RESOURCE),
+        D3D12_RESOURCE_STATE_UNORDERED_ACCESS => (D3D12_BARRIER_SYNC_ALL_SHADING, D3D12_BARRIER_ACCESS_UNORDERED_ACCESS),
+        D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT => (D3D12_BARRIER_SYNC_EXECUTE_INDIRECT, D3D12_BARRIER_ACCESS_INDIRECT_ARGUMENT),
+        D3D12_RESOURCE_STATE_RENDER_TARGET => (D3D12_BARRIER_SYNC_RENDER_TARGET, D3D12_BARRIER_ACCESS_RENDER_TARGET),
+        D3D12_RESOURCE_STATE_DEPTH_WRITE => (D3D12_BARRIER_SYNC_DEPTH_STENCIL, D3D12_BARRIER_ACCESS_DEPTH_STENCIL_WRITE),
+        _ => (D3D12_BARRIER_SYNC_ALL, D3D12_BARRIER_ACCESS_COMMON),
+    }
+}
+
+/// A buffer transition as an enhanced barrier when `VICTORY_ENHANCED_BARRIERS`
+/// is on, otherwise the legacy `ResourceBarrier` path.
+///
+/// # Safety
+/// An open command list and a live buffer.
+pub(crate) unsafe fn buffer_barrier(
+    list: &ID3D12GraphicsCommandList,
+    resource: &ID3D12Resource,
+    before: D3D12_RESOURCE_STATES,
+    after: D3D12_RESOURCE_STATES,
+) {
+    if enhanced_barriers() {
+        if let Ok(list7) = list.cast::<ID3D12GraphicsCommandList7>() {
+            let (sync_before, access_before) = state_to_sync_access(before);
+            let (sync_after, access_after) = state_to_sync_access(after);
+            let barrier = D3D12_BUFFER_BARRIER {
+                SyncBefore: sync_before,
+                SyncAfter: sync_after,
+                AccessBefore: access_before,
+                AccessAfter: access_after,
+                pResource: std::mem::ManuallyDrop::new(Some(resource.clone())),
+                Offset: 0,
+                Size: u64::MAX,
+            };
+            // SAFETY: an open list and the caller's buffer.
+            unsafe {
+                list7.Barrier(&[D3D12_BARRIER_GROUP {
+                    Type: D3D12_BARRIER_TYPE_BUFFER,
+                    NumBarriers: 1,
+                    Anonymous: D3D12_BARRIER_GROUP_0 {
+                        pBufferBarriers: &barrier,
+                    },
+                }]);
+            }
+            return;
+        }
+    }
+    // SAFETY: an open list and the caller's buffer.
+    unsafe { list.ResourceBarrier(&[transition(resource, before, after)]) };
+}
+
+/// Multiple buffer transitions as enhanced barriers when
+/// `VICTORY_ENHANCED_BARRIERS` is on, otherwise the legacy path.
+///
+/// # Safety
+/// An open command list and live buffers.
+pub(crate) unsafe fn buffer_barriers(
+    list: &ID3D12GraphicsCommandList,
+    transitions: &[(&ID3D12Resource, D3D12_RESOURCE_STATES, D3D12_RESOURCE_STATES)],
+) {
+    if transitions.is_empty() {
+        return;
+    }
+    if enhanced_barriers() {
+        if let Ok(list7) = list.cast::<ID3D12GraphicsCommandList7>() {
+            let barriers: Vec<D3D12_BUFFER_BARRIER> = transitions
+                .iter()
+                .map(|(resource, before, after)| {
+                    let (sync_before, access_before) = state_to_sync_access(*before);
+                    let (sync_after, access_after) = state_to_sync_access(*after);
+                    D3D12_BUFFER_BARRIER {
+                        SyncBefore: sync_before,
+                        SyncAfter: sync_after,
+                        AccessBefore: access_before,
+                        AccessAfter: access_after,
+                        pResource: std::mem::ManuallyDrop::new(Some((*resource).clone())),
+                        Offset: 0,
+                        Size: u64::MAX,
+                    }
+                })
+                .collect();
+            // SAFETY: an open list and the callers' buffers.
+            unsafe {
+                list7.Barrier(&[D3D12_BARRIER_GROUP {
+                    Type: D3D12_BARRIER_TYPE_BUFFER,
+                    NumBarriers: barriers.len() as u32,
+                    Anonymous: D3D12_BARRIER_GROUP_0 {
+                        pBufferBarriers: barriers.as_ptr(),
+                    },
+                }]);
+            }
+            return;
+        }
+    }
+    let legacy: Vec<D3D12_RESOURCE_BARRIER> = transitions
+        .iter()
+        .map(|(resource, before, after)| transition(resource, *before, *after))
+        .collect();
+    // SAFETY: an open list and the callers' buffers.
+    unsafe { list.ResourceBarrier(&legacy) };
 }
 
 /// Every translated shader indexes the descriptor heaps directly (Shader
