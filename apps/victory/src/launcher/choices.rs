@@ -17,14 +17,15 @@ const BASE: Set = &[
     ("VICTORY_INDIRECT_BATCH", "2"),
     ("VICTORY_MAP_THREADS", "1"),
     ("VICTORY_TITLE_PRIORITIES", "0"),
-    ("VICTORY_CARD_AWAKE", "1"),
+    ("VICTORY_CARD_AWAKE", "0"),
+    ("VICTORY_PLANE_NOW", "0"),
     ("VICTORY_SHOW_AFTER", "1"),
     ("VICTORY_AMBIENT", "0.8"),
     ("VICTORY_TABLE_TEMPLATES", "0"),
     ("VICTORY_FRAME_INTERVAL_MS", "33.333"),
 ];
 const SAFE: Set = &[("VICTORY_UNDER_WIDE", "0"), ("VICTORY_LAND_ECHO", "0")];
-const NOT_SAFE: Set = &[("VICTORY_THIN", "1"), ("VICTORY_JOIN_PARTS", "8"), ("VICTORY_UPLOAD_AHEAD", "1")];
+const NOT_SAFE: Set = &[("VICTORY_THIN", "1"), ("VICTORY_UPLOAD_AHEAD", "1")];
 const RAY_TRACING: Set = &[("VICTORY_BVH_BUILDER", "1")];
 const BORDERLESS: Set = &[("VICTORY_BORDERLESS", "1")];
 const SKIP_INTRO: Set = &[("VICTORY_SKIP_BINK", "intro")];
@@ -65,7 +66,7 @@ const GPU_OPT: Set = &[
     ("VICTORY_SUBMIT_PREP", "full"),
 ];
 const FAST_SOFT: Set =
-    &[("VICTORY_INDIRECT_BATCH_WIDE", "1"), ("VICTORY_CLAMP_SCAN", "1"), ("VICTORY_JOIN_SEND", "1")];
+    &[("VICTORY_INDIRECT_BATCH_WIDE", "1"), ("VICTORY_CLAMP_SCAN", "1")];
 /// The script's `-Cbv` and `-Memory`, which the launcher does not offer.
 #[cfg(test)]
 const CBV: Set = &[("VICTORY_PORT_CBV", "1")];
@@ -411,7 +412,7 @@ mod tests {
         assert_eq!(s["VICTORY_FSR_4K"], "quality");
         assert_eq!(s["VICTORY_FSR_VERSION"], "4");
         assert_eq!(s["VICTORY_FSR_FRAMEGEN"], "1");
-        assert_eq!(s["VICTORY_JOIN_SEND"], "1");
+        assert!(!s.contains_key("VICTORY_JOIN_SEND"));
         assert_eq!(s["VICTORY_CARD_BUFFERS_MIN_MB"], "1");
         assert!(!s.contains_key("VICTORY_CARD_BUFFERS_MIN_KB"));
         assert!(!s.contains_key("VICTORY_LEGACY_MUL"));
