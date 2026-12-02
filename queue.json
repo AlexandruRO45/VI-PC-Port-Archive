@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T09:34:31Z",
+  "generated_at": "2026-12-02T09:37:25Z",
   "counts": {
     "total_open_scanned": 970,
     "gate_passing_candidates": 537,
-    "needing_tests": 192,
-    "ready_to_merge": 71,
-    "llm_cached": 192,
+    "needing_tests": 191,
+    "ready_to_merge": 72,
+    "llm_cached": 191,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -1104,40 +1104,6 @@
         "Unit test uses a local map rather than the static CHAINS, so the real build() insertion path is not directly exercised",
         "Test's ReenterOnDrop holds an Arc to its own map, creating a reference cycle that leaks in the test",
         "Assertion inside Drop can panic during drop; failure mode depends on test harness handling"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3611,
-      "title": "D3D12.X: an idle allocator's pool state goes before its last Release",
-      "url": "https://github.com/xcl-dev/xcl/pull/3611",
-      "author": "ArtuArtaza",
-      "base": "main",
-      "head_sha": "73a197aa1813b8b813e9bcd8a1fc786b8715ef14",
-      "updated_at": "2026-12-02T09:25:31Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:memory"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "fromthemoonx"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the new an_idle_allocators_books_go_before_its_last_release unit test and the existing release_probe tests. Then smoke-test command allocator create/release cycles, including address reuse across threads, to confirm ",
-      "red_flags": [
-        "before_last runs when the caller held the last reference, but release() can still return non-zero if another thread AddRefs in between. Book",
-        "The ended flag is a Cell captured by a closure in alloc_release, so the cleanup ordering depends on control flow that is hard to verify by i",
-        "Only a mock-based ordering test covers release_with_probe; no test exercises the real alloc_release path or the concurrent AddRef race."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -6693,6 +6659,7 @@
       "head_sha": "8b9d8dfe4c7a0a6d56ff94d7f2d9b25988f8dff3",
       "checked_by": [
         "Decodere",
+        "Foniass",
         "vasanex"
       ]
     },
@@ -6754,6 +6721,16 @@
       "checked_by": [
         "Decodere",
         "throny"
+      ]
+    },
+    {
+      "number": 3611,
+      "title": "D3D12.X: an idle allocator's pool state goes before its last Release",
+      "url": "https://github.com/xcl-dev/xcl/pull/3611",
+      "head_sha": "73a197aa1813b8b813e9bcd8a1fc786b8715ef14",
+      "checked_by": [
+        "Decodere",
+        "fromthemoonx"
       ]
     },
     {
