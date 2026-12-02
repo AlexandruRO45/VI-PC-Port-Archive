@@ -84,7 +84,7 @@ pub fn run(
         }
     }
     let bad = std::fs::read_to_string(&bad_file).unwrap_or_default();
-    let bad: HashSet<&str> = bad.lines().filter_map(|l| l.split(' ').next()).collect();
+    let bad = bad_under(&bad, &fingerprint);
     let early = std::fs::read_to_string(dir.join("early-pipelines.txt")).unwrap_or_default();
     let early: HashSet<&str> = early.lines().collect();
     // Those earlier runs drew with first, the others in no order (by key).
@@ -306,9 +306,19 @@ fn make(dir: &Path, these: &str, threads: usize) -> Result<()> {
     std::process::exit(0)
 }
 
+/// Keys of `warm-bad.txt` written under `fingerprint`, matching `library::bad`.
+fn bad_under<'a>(listed: &'a str, fingerprint: &str) -> HashSet<&'a str> {
+    let mark = format!("fingerprint={fingerprint}");
+    listed
+        .lines()
+        .filter(|l| l.split_whitespace().last() == Some(mark.as_str()))
+        .filter_map(|l| l.split_whitespace().next())
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::processes_and_threads;
+    use super::{bad_under, processes_and_threads};
 
     /// At most eight processes, fewer while others of this program run, as many
     /// at once as asked; `VICTORY_WARM_PROCESSES` wins.
@@ -320,5 +330,14 @@ mod tests {
         assert_eq!(processes_and_threads(4, 0, None), (4, 1));
         assert_eq!(processes_and_threads(21, 0, Some(21)), (21, 1));
         assert_eq!(processes_and_threads(0, 0, None), (1, 1));
+    }
+
+    #[test]
+    fn bad_under_filters_by_fingerprint() {
+        let listed = "aa11 hung for 180 s fingerprint=f00d\nbb22 hung for 180 s fingerprint=beef\ncc33 hung for 180 s\n";
+        let set = bad_under(listed, "f00d");
+        assert!(set.contains("aa11"));
+        assert!(!set.contains("bb22") && !set.contains("cc33"));
+        assert_eq!(set.len(), 1);
     }
 }
