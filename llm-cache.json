@@ -1174,20 +1174,6 @@
       "test_tier": 0,
       "testing_hint": "Run `python -m unittest discover -s scripts -p test_triage_pr.py` and confirm the feed query omits status:success, that rollups past 100 check runs are read, and that stderr warns when issueCount exceeds PRs read."
     },
-    "3281:b02b2c34f7ebec048158edb0b4872404efbfcd05": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "current_view takes the placement REGISTRY lock, so callers must not hold vram pages; deadlock risk if that ordering breaks",
-        "owned_parts and 3D or packed-mip tile splitting is complex; the diff is truncated so the full logic is not reviewable",
-        "Off-by-default path still routes through new push/push_part wrapper in plan_item; confirm identical behavior when own_tiles is None"
-      ],
-      "test_tier": 2,
-      "testing_hint": "With XCL_PAIR_PAGES=1, verify a sampled view placed over a live written texture keeps its texels after a neighbour placement; with it unset, confirm output matches main."
-    },
     "3282:ea91c5f450620540e29f9b05f1ed0e0a769561d6": {
       "gpu_targets": [
         "nvidia",

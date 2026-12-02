@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T16:21:26Z",
+  "generated_at": "2026-12-02T16:27:39Z",
   "counts": {
     "total_open_scanned": 958,
-    "gate_passing_candidates": 527,
-    "needing_tests": 170,
+    "gate_passing_candidates": 526,
+    "needing_tests": 169,
     "ready_to_merge": 83,
-    "llm_cached": 170,
-    "llm_calls_this_run": 1
+    "llm_cached": 169,
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -3411,7 +3411,7 @@
       "author": "kole07139",
       "base": "main",
       "head_sha": "ac528d092ae0368dd4a56ddcd6044f6f2bd3d233",
-      "updated_at": "2026-12-02T14:27:30Z",
+      "updated_at": "2026-12-02T16:21:30Z",
       "goal": false,
       "gpu_targets": [
         "amd"
@@ -3812,38 +3812,6 @@
         "Scope is broader than the reported case: with the switch on, every qualifying UAV texture moves to shared pages, not only the two in the rep",
         "Test expectations in xg.rs are values measured from a vendor layout DLL, which raises provenance and licensing questions",
         "Diff is truncated, so the remaining test coverage and the placements.rs test bodies could not be fully reviewed"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3281,
-      "title": "D3D12.X: XCL_PAIR_PAGES=1 caps a texture in a live one's memory to its pages",
-      "url": "https://github.com/xcl-dev/xcl/pull/3281",
-      "author": "Pipodi",
-      "base": "main",
-      "head_sha": "b02b2c34f7ebec048158edb0b4872404efbfcd05",
-      "updated_at": "2026-12-02T03:16:28Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:memory"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "With XCL_PAIR_PAGES=1, verify a sampled view placed over a live written texture keeps its texels after a neighbour placement; with it unset, confirm output matches main.",
-      "red_flags": [
-        "current_view takes the placement REGISTRY lock, so callers must not hold vram pages; deadlock risk if that ordering breaks",
-        "owned_parts and 3D or packed-mip tile splitting is complex; the diff is truncated so the full logic is not reviewable",
-        "Off-by-default path still routes through new push/push_part wrapper in plan_item; confirm identical behavior when own_tiles is None"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
