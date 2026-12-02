@@ -1,11 +1,11 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T00:19:45Z",
+  "generated_at": "2026-12-02T00:21:20Z",
   "counts": {
     "total_open_scanned": 936,
-    "gate_passing_candidates": 504,
-    "needing_tests": 171,
+    "gate_passing_candidates": 503,
+    "needing_tests": 170,
     "ready_to_merge": 53,
     "llm_cached": 170,
     "llm_calls_this_run": 0
@@ -376,40 +376,6 @@
         "uma_bytes signature changed from borrowed slice to Vec<u8>; callers outside this diff may not compile or may gain a per-call copy",
         "Every texture read now allocates and copies via ReadProcessMemory, which may add significant overhead on hot paths",
         "Test relies on a fixed sparse offset (base + 1<<32) assumed to be unmapped, which may depend on reservation layout"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2025,
-      "title": "Recompiler: nest the compact dispatch of big programs by default",
-      "url": "https://github.com/xcl-dev/xcl/pull/2025",
-      "author": "Pipodi",
-      "base": "main",
-      "head_sha": "30aaa283a1a60cf0b8ffead18b160c02eb4149fd",
-      "updated_at": "2026-12-01T21:09:53Z",
-      "goal": true,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12",
-        "area:docs-ci",
-        "area:recompiler",
-        "area:shaders"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Compile large compute programs (20k+ instructions) with XCL_COMPACT_CS and XCL_COMPACT_NEST set to 0, auto, and a power of two; confirm identical output, valid PSO creation, and the warm-settings key change.",
-      "red_flags": [
-        "Diff is truncated mid-function in compact.rs (nest_of), so the rest of the change cannot be reviewed.",
-        "README says some ~700-case programs build slower on RADV; the auto nesting threshold may regress those.",
-        "Compact table limit (MAX_TABLE_WORDS=8192) and fallback paths for oversized tables need driver-level validation on both vendors."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
