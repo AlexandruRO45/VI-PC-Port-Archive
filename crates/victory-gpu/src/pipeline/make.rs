@@ -384,6 +384,42 @@ pub(crate) fn waiting() -> u64 {
     WAITING.load(Ordering::Relaxed)
 }
 
+/// (UI supersampling) The host pipeline of `p`'s shaders and state for a
+/// draw into the 4K UI layer ([`GraphicsState::ui_overlay`]): made once per
+/// pipeline and shape (colour layer, depth layer), queued like the title's
+/// own, and kept for the run.
+pub(crate) fn ui_variant(p: &Arc<Pending>, rt: bool, dsv: bool) -> Option<&'static HostPipeline> {
+    let g = p.graphics.as_deref()?;
+    static MADE: Mutex<BTreeMap<(usize, bool, bool), &'static Arc<Pending>>> =
+        Mutex::new(BTreeMap::new());
+    let key = (Arc::as_ptr(p) as usize, rt, dsv);
+    let made: &'static Arc<Pending> = {
+        let mut made = MADE.lock().unwrap_or_else(|e| e.into_inner());
+        *made.entry(key).or_insert_with(|| {
+            let n = made_len_hint();
+            if n < 64 || n.is_power_of_two() {
+                tracing::info!(
+                    pipeline = ?p.shaders.iter().map(|s| s.hash.as_str()).collect::<Vec<_>>(),
+                    rt,
+                    dsv,
+                    so_far = n + 1,
+                    "UI pipeline made again for the 4K UI layer"
+                );
+            }
+            Box::leak(Box::new(Arc::new(Pending::new(
+                p.shaders.clone(),
+                Some(Box::new(g.ui_overlay(rt, dsv))),
+            ))))
+        })
+    };
+    ready(made)
+}
+
+fn made_len_hint() -> u64 {
+    static N: AtomicU64 = AtomicU64::new(0);
+    N.fetch_add(1, Ordering::Relaxed)
+}
+
 /// The host pipeline if it is made (or is made within the frame's budget);
 /// queues it on first use.
 pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {

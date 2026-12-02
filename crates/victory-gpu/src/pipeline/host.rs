@@ -295,6 +295,85 @@ fn host_blend(blend: &D3D12_BLEND_DESC, targets: &D3D12_RT_FORMAT_ARRAY) -> D3D1
 }
 
 impl GraphicsState {
+    /// (UI supersampling, after klbf-lab-sync's `with_ui_overlay`) The same
+    /// state drawing into the 4K UI layer: render target 0 as
+    /// `R16G16B16A16_FLOAT` (`rt`), depth as `D32_FLOAT_S8X24_UINT` (`dsv`,
+    /// where the title has depth), and alpha that accumulates coverage on a
+    /// transparent layer (`out.a = src.a + dst.a * (1 - src.a)`), so the layer
+    /// goes over the title's target with `rgb + dst * (1 - a)` as the draws
+    /// would have. Its [`GraphicsState::describe`] differs, so it has a name of
+    /// its own in the library.
+    pub(crate) fn ui_overlay(&self, rt: bool, dsv: bool) -> GraphicsState {
+        let names = self.names.clone();
+        let inputs: Vec<D3D12_INPUT_ELEMENT_DESC> = self
+            .inputs
+            .iter()
+            .zip(&names)
+            .map(|(e, name)| D3D12_INPUT_ELEMENT_DESC {
+                SemanticName: PCSTR(name.as_ptr().cast()),
+                ..*e
+            })
+            .collect();
+        let mut targets = self.targets;
+        let mut blend = self.blend;
+        if rt && targets.NumRenderTargets >= 1 {
+            targets.RTFormats[0] = DXGI_FORMAT_R16G16B16A16_FLOAT;
+            let t = &mut blend.RenderTarget[0];
+            if t.BlendEnable.as_bool() && t.BlendOp == D3D12_BLEND_OP_ADD {
+                match (t.SrcBlend, t.DestBlend) {
+                    (D3D12_BLEND_SRC_ALPHA, D3D12_BLEND_INV_SRC_ALPHA)
+                    | (D3D12_BLEND_ONE, D3D12_BLEND_INV_SRC_ALPHA) => {
+                        t.SrcBlendAlpha = D3D12_BLEND_ONE;
+                        t.DestBlendAlpha = D3D12_BLEND_INV_SRC_ALPHA;
+                        t.BlendOpAlpha = D3D12_BLEND_OP_ADD;
+                    }
+                    (D3D12_BLEND_SRC_ALPHA, D3D12_BLEND_ONE) | (D3D12_BLEND_ONE, D3D12_BLEND_ONE) => {
+                        // Additive light: adds to what is under it, covers nothing.
+                        t.SrcBlendAlpha = D3D12_BLEND_ZERO;
+                        t.DestBlendAlpha = D3D12_BLEND_ONE;
+                        t.BlendOpAlpha = D3D12_BLEND_OP_ADD;
+                    }
+                    _ => {}
+                }
+            } else if !t.BlendEnable.as_bool() {
+                // An opaque draw replaces the colour and covers what is under it,
+                // whatever alpha its shader writes.
+                t.BlendEnable = true.into();
+                t.SrcBlend = D3D12_BLEND_ONE;
+                t.DestBlend = D3D12_BLEND_ZERO;
+                t.BlendOp = D3D12_BLEND_OP_ADD;
+                t.SrcBlendAlpha = D3D12_BLEND_ONE;
+                t.DestBlendAlpha = D3D12_BLEND_ONE;
+                t.BlendOpAlpha = D3D12_BLEND_OP_MAX;
+                t.LogicOpEnable = false.into();
+            }
+            if t.BlendEnable.as_bool() {
+                t.RenderTargetWriteMask |= D3D12_COLOR_WRITE_ENABLE_ALPHA.0 as u8;
+            }
+        }
+        let depth_format = if dsv && self.depth_format.0 != 0 {
+            DXGI_FORMAT_D32_FLOAT_S8X24_UINT
+        } else {
+            self.depth_format
+        };
+        GraphicsState {
+            blend,
+            sample_mask: self.sample_mask,
+            rasterizer: self.rasterizer,
+            depth: self.depth,
+            depth_bounds: self.depth_bounds,
+            inputs,
+            names,
+            strip_cut: self.strip_cut,
+            topology: self.topology,
+            targets,
+            depth_format,
+            samples: self.samples,
+        }
+    }
+}
+
+impl GraphicsState {
     /// Whether the draws are a pass over the screen: no vertex input, no
     /// depth or stencil, a target. Such passes fill tables once; their shaders
     /// are few. (After Belobug/VIctory-Belobug-AMD 18e57db8.)

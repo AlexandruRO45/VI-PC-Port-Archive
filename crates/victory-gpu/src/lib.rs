@@ -32,6 +32,8 @@ pub(crate) mod descriptor;
 pub mod device;
 #[cfg(windows)]
 mod draw;
+#[cfg(windows)]
+mod ui_ss;
 pub(crate) mod dxgi;
 #[cfg(windows)]
 pub mod external;

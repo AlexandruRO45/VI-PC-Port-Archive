@@ -408,6 +408,19 @@ pub(crate) struct State {
     native_targets: crate::pipeline::host::Bound,
     viewports: Vec<D3D12_VIEWPORT>,
     scissors: Vec<RECT>,
+    /// The size of the bound target (one colour target, or the depth target
+    /// alone), for [`State::ui_scale`].
+    target_size: Option<(u32, u32)>,
+    /// The format of the one colour target bound (0 for none or several).
+    target_format: u32,
+    /// (UI supersampling, `crate::ui_ss`) The host list draws into the UI
+    /// layer: its colour, its depth.
+    ui_redirected: Option<(bool, bool)>,
+    /// (UI supersampling) The title's target the layer goes into at the end
+    /// of the pass, its format and size.
+    ui_pending: Option<(usize, u32, (u32, u32))>,
+    /// The UI scale the host list's viewports and scissors have.
+    applied_scale: Option<Option<(f32, f32, u32, u32)>>,
     blend: Option<[f32; 4]>,
     stencil: Option<u32>,
     depth_bounds: Option<[f32; 2]>,
@@ -1135,6 +1148,14 @@ impl State {
         let Some(host) = crate::host::host() else {
             return;
         };
+        // (UI supersampling) Another colour target: the UI layer goes into
+        // the one it was drawn for first.
+        if let Some((pending, _, _)) = self.ui_pending
+            && let Some(&first) = handles.first()
+            && crate::descriptor::rtv_record(first).map(|r| r.resource as usize) != Some(pending)
+        {
+            self.flush_ui(list);
+        }
         self.target_handles.clear();
         self.target_handles.extend_from_slice(handles);
         self.depth_handle = depth;
@@ -1186,12 +1207,38 @@ impl State {
             crate::capture::note_target(record.resource);
             Some((texture, record))
         });
+        let prev_scale = self.ui_scale();
+        self.target_format = match views.as_slice() {
+            [(Some(tex), desc)] => match desc.as_ref().map(|d| d.Format.0 as u32) {
+                Some(f) if f != 0 => f,
+                // SAFETY: a live host resource.
+                _ => unsafe { tex.GetDesc() }.Format.0 as u32,
+            },
+            _ => 0,
+        };
+        self.target_size = match views.as_slice() {
+            [(Some(tex), _)] => {
+                // SAFETY: a live host resource.
+                let d = unsafe { tex.GetDesc() };
+                Some((d.Width as u32, d.Height as u32))
+            }
+            [] => dsv.as_ref().map(|(tex, _)| {
+                // SAFETY: a live host resource.
+                let d = unsafe { tex.GetDesc() };
+                (d.Width as u32, d.Height as u32)
+            }),
+            _ => None,
+        };
         let now = (
             keys,
             dsv.as_ref()
                 .map(|(texture, record)| (texture.as_raw() as usize, record.key())),
         );
         if self.host_targets.as_ref() == Some(&now) {
+            if prev_scale != self.ui_scale() {
+                self.apply_viewports(list);
+                self.apply_scissors(list);
+            }
             return;
         }
         // Tests can construct a native pipeline directly through the device entry point.
@@ -1233,6 +1280,159 @@ impl State {
                 dsv.as_ref().map(std::ptr::from_ref),
             )
         };
+        self.ui_redirected = None;
+        if prev_scale != self.ui_scale() {
+            self.apply_viewports(list);
+            self.apply_scissors(list);
+        }
+    }
+
+    /// (UI supersampling) Whether this pass draws into the 4K UI layer: a
+    /// sub-4K UI pass ([`State::is_sub4k_ui_pass`]) into a target the layer
+    /// can go into, with a pipeline made from a state stream.
+    fn wants_ui_ss(&self) -> bool {
+        crate::ui_ss::on()
+            && (self.targets.is_empty() || crate::ui_ss::blendable(self.target_format))
+            && !crate::pipeline::is_native_graphics(self.pipeline as This)
+            && self.is_sub4k_ui_pass().is_some()
+    }
+
+    /// (UI supersampling) The host list draws into the UI layer for this
+    /// pass; its shape (colour, depth), or `None` without a layer.
+    fn ui_redirect(&mut self, list: &HostList) -> Option<(bool, bool)> {
+        let title = self.targets.first().copied().unwrap_or(0);
+        let (color, depth) = (title != 0, self.depth != 0);
+        if let Some((pending, _, _)) = self.ui_pending
+            && color
+            && pending != title
+        {
+            self.flush_ui(list);
+        }
+        let clear = color && self.ui_pending.is_none();
+        let (layer, layer_depth) = crate::ui_ss::begin(list, color, clear, depth)?;
+        if color
+            && self.ui_pending.is_none()
+            && let Some(size) = self.target_size
+        {
+            self.ui_pending = Some((title, self.target_format, size));
+        }
+        let shape = (layer.is_some(), layer_depth.is_some());
+        if self.ui_redirected != Some(shape) {
+            crate::ui_ss::bind(list, layer.as_ref(), layer_depth.as_ref());
+            self.ui_redirected = Some(shape);
+            // The host list's targets are the layer's now.
+            self.host_targets = None;
+            self.settled = (u64::MAX, 0, 0);
+        }
+        Some(shape)
+    }
+
+    /// (UI supersampling) The end of a UI pass: the layer filtered into the
+    /// title's target, and the host list put back as the title has it.
+    pub(crate) fn flush_ui(&mut self, list: &HostList) {
+        let pending = self.ui_pending.take();
+        if pending.is_none() && self.ui_redirected.is_none() {
+            return;
+        }
+        if let Some((title, format, size)) = pending
+            && let Some(target) = crate::resource::host_resource(title as This)
+        {
+            const RENDER_TARGET: u32 = 0x4;
+            crate::list::ensure_state(list, title as This, RENDER_TARGET);
+            crate::ui_ss::resolve(list, target, format, size);
+        }
+        self.ui_redirected = None;
+        self.replay(list);
+    }
+
+    /// (ported from the Windows tree klbf-lab-sync) With the UI kept at
+    /// 3840x2160 on a sub-4K 16:9 output (`victory-loader`'s resolution
+    /// sites), the title sets 3840x2160 viewports and scissors on a target
+    /// of the output's size and only its top-left part shows. Such a pass
+    /// (one colour target and/or the depth-stencil one the pause menu and
+    /// the map mask with, or the depth target alone) is the output's size
+    /// and has a viewport past it inside 3840x2160.
+    fn is_sub4k_ui_pass(&self) -> Option<(u32, u32)> {
+        let (out_w, out_h) = sub_4k_output()?;
+        if self.targets.len() > 1 || (self.targets.is_empty() && self.depth == 0) {
+            return None;
+        }
+        let (tw, th) = self.target_size?;
+        if (tw, th) != (out_w, out_h) {
+            return None;
+        }
+        let is_4k_ui = self.viewports.iter().any(|v| {
+            v.TopLeftX >= 0.0
+                && v.TopLeftY >= 0.0
+                && v.TopLeftX + v.Width <= 3840.5
+                && v.TopLeftY + v.Height <= 2160.5
+                && (v.TopLeftX + v.Width > tw as f32 + 1.0
+                    || v.TopLeftY + v.Height > th as f32 + 1.0)
+        });
+        is_4k_ui.then_some((tw, th))
+    }
+
+    /// The scale from the 4K UI space to the target, for such a pass.
+    fn ui_scale(&self) -> Option<(f32, f32, u32, u32)> {
+        if self.wants_ui_ss() {
+            return None;
+        }
+        let (tw, th) = self.is_sub4k_ui_pass()?;
+        once!(
+            target_w = tw,
+            target_h = th,
+            "UI 3840x2160 viewports and scissors scaled to the sub-4K target"
+        );
+        Some((tw as f32 / 3840.0, th as f32 / 2160.0, tw, th))
+    }
+
+    fn apply_viewports(&mut self, list: &HostList) {
+        self.applied_scale = Some(self.ui_scale());
+        if self.viewports.is_empty() {
+            return;
+        }
+        if let Some((sx, sy, _, _)) = self.ui_scale() {
+            let scaled: Vec<D3D12_VIEWPORT> = self
+                .viewports
+                .iter()
+                .map(|v| D3D12_VIEWPORT {
+                    TopLeftX: v.TopLeftX * sx,
+                    TopLeftY: v.TopLeftY * sy,
+                    Width: v.Width * sx,
+                    Height: v.Height * sy,
+                    ..*v
+                })
+                .collect();
+            crate::draw::viewports(list, &scaled);
+        } else {
+            crate::draw::viewports(list, &self.viewports);
+        }
+    }
+
+    fn apply_scissors(&mut self, list: &HostList) {
+        if self.scissors.is_empty() {
+            return;
+        }
+        if let Some((sx, sy, tw, th)) = self.ui_scale() {
+            let scaled: Vec<RECT> = self
+                .scissors
+                .iter()
+                .map(|r| {
+                    if r.left <= 0 && r.top <= 0 && r.right >= 3840 && r.bottom >= 2160 {
+                        RECT { left: 0, top: 0, right: tw as i32, bottom: th as i32 }
+                    } else {
+                        let left = ((r.left.max(0) as f32) * sx).floor() as i32;
+                        let top = ((r.top.max(0) as f32) * sy).floor() as i32;
+                        let right = (((r.right as f32) * sx).ceil() as i32).clamp(left, tw as i32);
+                        let bottom = (((r.bottom as f32) * sy).ceil() as i32).clamp(top, th as i32);
+                        RECT { left, top, right, bottom }
+                    }
+                })
+                .collect();
+            crate::draw::scissors(list, &scaled);
+        } else {
+            crate::draw::scissors(list, &self.scissors);
+        }
     }
 
     /// Viewports, scissors, the blend factor and the stencil reference: set
@@ -1242,15 +1442,19 @@ impl State {
         if let Some(v) = viewports.first() {
             crate::host::spans::viewport(v.Width as u32, v.Height as u32);
         }
+        let prev_scale = self.ui_scale();
         self.viewports.clear();
         self.viewports.extend_from_slice(viewports);
-        crate::draw::viewports(list, viewports);
+        self.apply_viewports(list);
+        if prev_scale != self.ui_scale() {
+            self.apply_scissors(list);
+        }
     }
 
     pub(crate) fn set_scissors(&mut self, list: &HostList, rects: &[RECT]) {
         self.scissors.clear();
         self.scissors.extend_from_slice(rects);
-        crate::draw::scissors(list, rects);
+        self.apply_scissors(list);
     }
 
     pub(crate) fn set_blend_factor(&mut self, list: &HostList, factor: Option<&[f32; 4]>) {
@@ -1292,12 +1496,13 @@ impl State {
             self.set_topology(list, self.topology);
         }
         self.host_targets = None;
+        self.target_size = None;
         if self.targets_set {
             let handles = std::mem::take(&mut self.target_handles);
             self.set_targets(list, &handles, self.depth_handle);
         }
         if !self.viewports.is_empty() {
-            crate::draw::viewports(list, &self.viewports);
+            self.apply_viewports(list);
         }
         if !self.scissors.is_empty() {
             let rects = std::mem::take(&mut self.scissors);
@@ -1603,7 +1808,25 @@ impl State {
         if crate::pipeline::is_skipped(self.pipeline as This) {
             return false;
         }
-        let Some(p) = self.draw_pipeline() else {
+        let ui = if !mesh && self.wants_ui_ss() {
+            self.ui_redirect(list)
+        } else {
+            if self.ui_redirected.is_some() || self.ui_pending.is_some() {
+                self.flush_ui(list);
+            }
+            None
+        };
+        // Viewports and scissors as this draw needs them (scaled, or the UI
+        // layer's own 4K ones).
+        if self.applied_scale != Some(self.ui_scale()) {
+            self.apply_viewports(list);
+            self.apply_scissors(list);
+        }
+        let p = match ui {
+            Some((rt, dsv)) => crate::pipeline::host_pipeline_ui(self.pipeline as This, rt, dsv),
+            None => self.draw_pipeline(),
+        };
+        let Some(p) = p else {
             self.probe(if indexed { "indexed" } else { "draw" });
             return false;
         };
@@ -1719,10 +1942,12 @@ impl State {
         if self.settled == (list.epoch(), self.depth, settled_state) {
             return true;
         }
-        for &t in &self.targets {
-            crate::list::ensure_state(list, t as This, RENDER_TARGET);
+        if !self.ui_redirected.is_some_and(|(color, _)| color) {
+            for &t in &self.targets {
+                crate::list::ensure_state(list, t as This, RENDER_TARGET);
+            }
         }
-        if self.depth != 0 {
+        if self.depth != 0 && !self.ui_redirected.is_some_and(|(_, depth)| depth) {
             // A depth texture shaders also write: what they wrote, first.
             list.twin_use(self.depth as This, false, true);
             crate::list::ensure_state(list, self.depth as This, state);
@@ -4040,6 +4265,9 @@ impl State {
 
     /// Runs a dispatch on the host.
     pub(crate) fn dispatch(&mut self, list: &HostList, x: u32, y: u32, z: u32, flags: u32) {
+        if self.ui_pending.is_some() || self.ui_redirected.is_some() {
+            self.flush_ui(list);
+        }
         #[cfg(feature = "diagnostics")]
         let began =
             crate::pipeline::is_builder(self.pipeline as This).then(crate::clock::Instant::now);
@@ -6112,6 +6340,23 @@ mod record_hash_tests {
             assert_eq!(few.to_vec(), (0..n).map(|i| n - i).collect::<Vec<_>>());
         }
     }
+}
+
+/// (ported from klbf-lab-sync) `VICTORY_OUTPUT` when it is a 16:9 (or
+/// narrower) size other than 3840x2160 and the UI is kept at 4K
+/// (`VICTORY_UI_4K` not 0): the size the title's 4K UI is scaled onto.
+pub(crate) fn sub_4k_output() -> Option<(u32, u32)> {
+    static OUT: std::sync::OnceLock<Option<(u32, u32)>> = std::sync::OnceLock::new();
+    *OUT.get_or_init(|| {
+        if std::env::var_os("VICTORY_UI_4K").is_some_and(|v| v == "0") {
+            return None;
+        }
+        let spec = std::env::var("VICTORY_OUTPUT").unwrap_or_else(|_| "2560x1440".into());
+        let (w, h) = spec.trim().split_once(['x', 'X'])?;
+        let (w, h): (u32, u32) = (w.trim().parse().ok()?, h.trim().parse().ok()?);
+        (w > 0 && h > 0 && (w, h) != (3840, 2160) && u64::from(w) * 9 == u64::from(h) * 16)
+            .then_some((w, h))
+    })
 }
 
 #[cfg(feature = "diagnostics")]

@@ -509,6 +509,26 @@ pub(crate) fn host_pipeline<'a>(this: This) -> Option<&'a host::HostPipeline> {
     make::ready(&p.host)
 }
 
+/// (UI supersampling) The host pipeline of `this` for a draw into the 4K UI
+/// layer (`crate::draw`); `None` for a pipeline made from the title's own
+/// stream of native state, which keeps drawing scaled.
+#[cfg(windows)]
+#[cfg(windows)]
+pub(crate) fn is_native_graphics(this: This) -> bool {
+    !this.is_null() && pipeline(this).native.is_some()
+}
+
+pub(crate) fn host_pipeline_ui<'a>(this: This, rt: bool, dsv: bool) -> Option<&'a host::HostPipeline> {
+    if this.is_null() {
+        return None;
+    }
+    let p = pipeline(this);
+    if p.native.is_some() {
+        return None;
+    }
+    make::ui_variant(&p.host, rt, dsv)
+}
+
 #[cfg(windows)]
 pub(crate) fn host_pipeline_for_dispatch<'a>(this: This) -> Option<&'a host::HostPipeline> {
     if this.is_null() {

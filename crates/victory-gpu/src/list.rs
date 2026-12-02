@@ -678,6 +678,9 @@ extern "system" fn list_type(this: This) -> u32 {
 }
 extern "system" fn close(this: This) -> HRESULT {
     let _called = crate::timeline::span("the title's Close");
+    // (UI supersampling) A UI pass still in the layer goes into its target.
+    #[cfg(windows)]
+    with_state(this, |list, state| state.flush_ui(list));
     #[cfg(windows)]
     if let Some(host) = host_list(this) {
         host.close();
@@ -941,6 +944,8 @@ pub(crate) static SELF_COPIES: std::sync::atomic::AtomicU64 = std::sync::atomic:
 
 extern "system" fn copy_resource(this: This, dst: This, src: This) {
     #[cfg(windows)]
+    with_state(this, |list, state| state.flush_ui(list));
+    #[cfg(windows)]
     {
         let Some(list) = host_list(this) else {
             return;
@@ -1035,6 +1040,8 @@ extern "system" fn copy_texture_region(
     src: *const CopyLocation,
     source_box: *const [u32; 6],
 ) {
+    #[cfg(windows)]
+    with_state(this, |list, state| state.flush_ui(list));
     #[cfg(windows)]
     {
         use windows::Win32::Graphics::Direct3D12::{D3D12_BOX, D3D12_TEXTURE_COPY_LOCATION};
@@ -1384,6 +1391,8 @@ extern "system" fn resolve(
     format: u32,
 ) {
     #[cfg(windows)]
+    with_state(this, |list, state| state.flush_ui(list));
+    #[cfg(windows)]
     if let Some(list) = host_list(this)
         && let (Some(to), Some((from, src_sub))) = (
             crate::resource::copy_target(dst),
@@ -1482,6 +1491,8 @@ extern "system" fn clear_rtv(
     rects: *const Rect,
 ) {
     #[cfg(windows)]
+    with_state(this, |list, state| state.flush_ui(list));
+    #[cfg(windows)]
     {
         let (Some(list), Some(record)) = (host_list(this), crate::descriptor::rtv_record(handle))
         else {
@@ -1576,6 +1587,21 @@ extern "system" fn clear_dsv(
                 rects,
             )
         };
+        // (UI supersampling) A depth-stencil target of the output's size:
+        // the UI layer's depth-stencil, which stands in for it, alike.
+        // SAFETY: a live host texture.
+        let d = unsafe { texture.GetDesc() };
+        let size = (d.Width as u32, d.Height as u32);
+        if crate::ui_ss::on() && Some(size) == crate::draw::sub_4k_output() {
+            crate::ui_ss::clear_depth(
+                list,
+                size,
+                D3D12_CLEAR_FLAGS(flags as i32 & 3),
+                depth,
+                stencil,
+                rects,
+            );
+        }
     }
     #[cfg(not(windows))]
     let _ = (this, handle, flags, depth, stencil, count, rects);
