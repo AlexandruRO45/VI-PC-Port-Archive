@@ -1,11 +1,11 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T14:15:55Z",
+  "generated_at": "2026-12-02T14:17:34Z",
   "counts": {
     "total_open_scanned": 957,
-    "gate_passing_candidates": 520,
-    "needing_tests": 150,
+    "gate_passing_candidates": 519,
+    "needing_tests": 149,
     "ready_to_merge": 83,
     "llm_cached": 149,
     "llm_calls_this_run": 0
@@ -982,7 +982,7 @@
       "author": "KDenKC",
       "base": "main",
       "head_sha": "01de8f39e9b36fbd82be093d66820f33ab032185",
-      "updated_at": "2026-12-02T12:27:15Z",
+      "updated_at": "2026-12-02T14:15:11Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -1244,7 +1244,7 @@
       "author": "Chrysana",
       "base": "main",
       "head_sha": "ae8050f16375a210d3a3f12f56293d039cfe54bc",
-      "updated_at": "2026-12-02T14:11:36Z",
+      "updated_at": "2026-12-02T14:14:41Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -4433,36 +4433,6 @@
         "The PR description is truncated mid-sentence, so the boot() ordering it relies on is not fully specified.",
         "The new test depends on XCL_PSO_AHEAD and XCL_DXIL_CACHE being read once per process, so it must stay the only test in its binary.",
         "used-shaders.txt shares the same gate, but the new test does not cover it and its effect is unmeasured on current main."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1097,
-      "title": "xcl run: report process memory under Wine",
-      "url": "https://github.com/xcl-dev/xcl/pull/1097",
-      "author": "Filip722",
-      "base": "main",
-      "head_sha": "6a57fd78574a967fc827a0ea0280cb616350f0ad",
-      "updated_at": "2026-12-02T10:42:14Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:d3d12",
-        "area:docs-ci",
-        "area:memory"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Under Wine on Linux, confirm the activity log and smoke summary show nonzero process commit that grows with the title. On native Windows and CrossOver, confirm the commit value is unchanged. Run the new commit_bytes unit",
-      "red_flags": [
-        "Linux detection calls transmute on a wine_get_host_version GetProcAddress result without validating its signature or ABI",
-        "The fallback depends on Wine's PagefileUsage semantics (anonymous resident plus swap), which are not verified in this change",
-        "The 0-on-private heuristic is only exercised by unit tests on the pure function, not by a Wine runtime check"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
