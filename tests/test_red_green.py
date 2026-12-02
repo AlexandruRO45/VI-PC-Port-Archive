@@ -466,6 +466,18 @@ class Mutation(unittest.TestCase):
         self.assertIn("mutations: nothing to undo: the diff changes no Rust or Python code outside its tests",
                       rg.report(r))
 
+    def test_code_only_in_added_files_has_nothing_to_undo_in_the_files_it_modifies(self):
+        repo = Repo(self)
+        repo.commit("base", {"README.md": "base\n"})
+        repo.git("switch", "-q", "-c", "pr")
+        repo.commit("new tool", {"tools/bar.py": "def two():\n    return 2\n", "tests/test_bar.py": Python.TEST})
+        code, r, _ = repo.run("--no-cargo", "--mutate")
+        self.assertEqual((code, r["verdict"]), (1, "red does not build"), r)
+        self.assertEqual((r["mutations"], r["added_not_mutated"]), ([], ["tools/bar.py"]))
+        text = rg.report(r)
+        self.assertIn("mutations: nothing to undo in the files it modifies: its code changes are in files it adds", text)
+        self.assertIn("not mutated, added by the pull request: tools/bar.py", text)
+
     def test_code_with_no_test_gone_red_is_not_mutated_and_said_so(self):
         repo = Repo(self)
         repo.commit("base", {"tools/bar.py": "def two():\n    return 2\n\n\ndef three():\n    return 3\n"})
