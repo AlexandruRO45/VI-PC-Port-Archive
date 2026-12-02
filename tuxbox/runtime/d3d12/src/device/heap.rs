@@ -1,7 +1,11 @@
 //! Device memory heaps and resources sharing their native GPU allocation.
 pub(in super::super) mod backing;
+mod gpu_tiles;
 mod import;
 mod pages;
+pub(crate) use backing::gpu_reservation;
+pub(super) use gpu_tiles::unbacked_reservation_page;
+pub(crate) use gpu_tiles::{GpuTile, gpu_buffer_for_recording, gpu_tile, supports_gpu_tiles, texture_page_buffer};
 mod shadow;
 mod virtual_place;
 pub(super) use import::ImportedHeap;
@@ -11,6 +15,7 @@ use import::import_with_commit;
 use import::trace_import_failure;
 pub(super) use pages::PagePools;
 pub(super) use pages::register_pages;
+pub(super) use shadow::is_guest_readable;
 pub(crate) use shadow::{has_shadow_imports, sync_shadow_imports};
 pub(super) use virtual_place::place_virtual;
 pub(super) use virtual_place::place_virtual_layout;
@@ -100,8 +105,8 @@ unsafe extern "system" fn unknown_query<N, S>(
 /// # Safety
 ///
 /// `slots` must be a static vtable matching `unknown_query::<(), T>`, `add_ref::<(), T>`, `release::<(), T>`.
-unsafe fn attach_heap_marker<T: 'static>(
-    heap: &ID3D12Heap,
+unsafe fn attach_marker<T: 'static>(
+    heap: &ID3D12Object,
     slots: &'static Slots<3>,
     guid: &GUID,
     state: T,
@@ -116,6 +121,56 @@ unsafe fn attach_heap_marker<T: 'static>(
     }
 }
 
+const BOUND_TILES: GUID = GUID::from_u128(0xf40658e3_c6f6_4793_ae2e_2d64354a353d);
+
+pub(crate) fn has_bound_tiles(native: &ID3D12Resource) -> bool {
+    let mut size = 0;
+    // SAFETY: a null data pointer queries the size without taking an interface reference.
+    let result = unsafe { native.GetPrivateData(&BOUND_TILES, &mut size, None) };
+    size as usize == size_of::<usize>()
+        && (result.is_ok() || result.is_err_and(|e| e.code() == windows::Win32::Graphics::Dxgi::DXGI_ERROR_MORE_DATA))
+}
+
+/// Native recording allocators can retain a reserved buffer after a guest
+/// resource is gone. Its bound tile heaps must survive with that reference.
+/// The marker owns the tile list alone, so it cannot own the resource itself.
+pub(crate) fn hold_gpu_tiles(
+    native: &ID3D12Resource,
+    tiles: &Arc<std::sync::Mutex<Vec<Option<GpuTile>>>>,
+) -> windows::core::Result<()> {
+    type Tiles = Arc<std::sync::Mutex<Vec<Option<GpuTile>>>>;
+    static SLOTS: Slots<3> = [
+        crate::slot!(unknown_query::<(), Tiles>),
+        crate::slot!(crate::proxy::add_ref::<(), Tiles>),
+        crate::slot!(crate::proxy::release::<(), Tiles>),
+    ];
+    // SAFETY: SLOTS is the IUnknown table for unit proxies holding Tiles.
+    unsafe { attach_marker(native, &SLOTS, &BOUND_TILES, Arc::clone(tiles)) }
+}
+
+// Driver-tiled images and buffers imported without sparse binding cannot
+// change their backing. Keep their ranges registered for the host resource's lifetime.
+pub(super) fn guard_fixed_resource(
+    device: &Device,
+    address: u64,
+    bytes: u64,
+    native: &ID3D12Resource,
+) -> windows::core::Result<()> {
+    if gpu_reservation(address, bytes) == 0 {
+        return Ok(());
+    }
+    type Guard = Arc<crate::commands::page_mapping::FixedPlacement>;
+    const FIXED: GUID = GUID::from_u128(0x684deb46_8174_404f_a9f8_16030b96a2af);
+    static SLOTS: Slots<3> = [
+        crate::slot!(unknown_query::<(), Guard>),
+        crate::slot!(crate::proxy::add_ref::<(), Guard>),
+        crate::slot!(crate::proxy::release::<(), Guard>),
+    ];
+    let guard = device.state.gpu_mappings.fixed_placement(address, bytes)?;
+    // SAFETY: SLOTS is the IUnknown table for unit proxies holding Guard.
+    unsafe { attach_marker(native, &SLOTS, &FIXED, guard) }
+}
+
 fn attach_heap_guard(heap: &ID3D12Heap, guard: &Arc<BackingGuard>) -> windows::core::Result<()> {
     static GUARD_SLOTS: Slots<3> = [
         crate::slot!(unknown_query::<(), Arc<BackingGuard>>),
@@ -123,7 +178,7 @@ fn attach_heap_guard(heap: &ID3D12Heap, guard: &Arc<BackingGuard>) -> windows::c
         crate::slot!(crate::proxy::release::<(), Arc<BackingGuard>>),
     ];
     // SAFETY: `GUARD_SLOTS` matches `Arc<BackingGuard>` unit proxies.
-    unsafe { attach_heap_marker(heap, &GUARD_SLOTS, &IMPORTED_BACKING, guard.clone()) }
+    unsafe { attach_marker(heap, &GUARD_SLOTS, &IMPORTED_BACKING, guard.clone()) }
 }
 
 fn attach_userptr_pin(heap: &ID3D12Heap, pin: super::placement::lazy::UserptrPin) -> windows::core::Result<()> {
@@ -133,7 +188,7 @@ fn attach_userptr_pin(heap: &ID3D12Heap, pin: super::placement::lazy::UserptrPin
         crate::slot!(crate::proxy::release::<(), super::placement::lazy::UserptrPin>),
     ];
     // SAFETY: `PIN_SLOTS` matches `UserptrPin` unit proxies.
-    unsafe { attach_heap_marker(heap, &PIN_SLOTS, &USERPTR_RANGE, pin) }
+    unsafe { attach_marker(heap, &PIN_SLOTS, &USERPTR_RANGE, pin) }
 }
 
 fn attach_import(resource: &ID3D12Resource, heap: &Arc<ImportedHeap>) -> windows::core::Result<()> {
@@ -313,7 +368,7 @@ pub(super) fn mark_committed(resource: &ID3D12Resource, flags: D3D12_HEAP_FLAGS)
     let _ = unsafe { resource.SetPrivateData(&COMMITTED, 1, Some(core::ptr::from_ref(&mark).cast())) };
 }
 
-fn committed(resource: &ID3D12Resource) -> bool {
+pub(crate) fn committed(resource: &ID3D12Resource) -> bool {
     let (mut size, mut mark) = (1u32, 0u8);
     // SAFETY: `resource` is live, and `size` and `mark` are locals the call fills, `size` saying one byte.
     unsafe { resource.GetPrivateData(&COMMITTED, &mut size, Some(core::ptr::from_mut(&mut mark).cast())) }.is_ok()
@@ -802,7 +857,10 @@ unsafe fn place_gpu_target(
             )
         });
         let footprint = address.checked_add(allocation.SizeInBytes).ok_or(E_INVALIDARG)?;
-        if validate_shared_range(address, footprint).is_err() && !backing::is_backed_range(address, footprint) {
+        if gpu_reservation(address, allocation.SizeInBytes) == 0
+            && validate_shared_range(address, footprint).is_err()
+            && !backing::is_backed_range(address, footprint)
+        {
             let base = address & !0xffff;
             let end = footprint.saturating_add(0xffff) & !0xffff;
             if !commit_guest_pages(base, end.saturating_sub(base))
@@ -843,6 +901,7 @@ unsafe fn place_gpu_target(
             )?
         };
         let resource: ID3D12Resource = resource.ok_or(E_POINTER)?;
+        guard_fixed_resource(device, address, allocation.SizeInBytes, &resource)?;
         // SAFETY: `resource` and `heap` are live; the resource takes its own reference to the heap.
         unsafe { resource.SetPrivateDataInterface(&IMPORTED_HEAP, &heap)? };
         if crate::diagnostics::display::enabled() && renderable && desc.Width >= 1920 {

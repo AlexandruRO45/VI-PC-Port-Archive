@@ -3,6 +3,19 @@ use super::digest::Hasher;
 use super::{Mip, same_mips};
 use windows::Win32::Graphics::Direct3D12::*;
 
+#[test]
+fn gpu_page_alias_validation_rejects_overlapping_writes_only_when_remapped() {
+    use super::remapped::{Span, conflicts};
+    let span = |from, to, mapped, write| Span { from, to, mapped, write };
+    let writer = span(0x1000, 0x3000, true, true);
+    assert!(conflicts(&mut [span(0x2000, 0x4000, false, false), writer]));
+    assert!(conflicts(&mut [span(0x2000, 0x4000, true, true), writer]));
+    assert!(conflicts(&mut [span(0x2000, 0x4000, true, false), span(0x1000, 0x3000, false, true)]));
+    assert!(!conflicts(&mut [span(0x3000, 0x4000, true, true), writer]));
+    assert!(!conflicts(&mut [span(0x2000, 0x4000, false, true), span(0x1000, 0x3000, false, false)]));
+    assert!(!conflicts(&mut [span(0x2000, 0x4000, true, false), span(0x1000, 0x3000, false, false)]));
+}
+
 fn mip(source: u64, end: u64) -> Mip {
     Mip {
         slice: 0,
@@ -235,4 +248,21 @@ fn placement_step_cost() {
         drop(texture);
         unsafe { VirtualFree(memory, 0, MEM_RELEASE).unwrap() };
     }
+}
+
+#[test]
+fn a_future_mapping_preserves_disjoint_byte_offsets_and_can_repeat_a_page() {
+    use super::remapped::{Span, conflicts, possible_pages};
+    let mut spans = Vec::new();
+    let mut add =
+        |range, mapped, write| possible_pages(range, |r| spans.push(Span { from: r.start, to: r.end, mapped, write }));
+    // The first four bytes and the final four of this texture use different tiles.
+    add(0x1fffc..0x20004, true, false);
+    add(0x91234..0x91238, false, true);
+    assert!(!conflicts(&mut spans));
+    possible_pages(0x90002..0x90003, |r| spans.push(Span { from: r.start, to: r.end, mapped: false, write: true }));
+    assert!(conflicts(&mut spans));
+    let mut repeated = Vec::new();
+    possible_pages(0x18000..0x28001, |r| repeated.push(Span { from: r.start, to: r.end, mapped: true, write: true }));
+    assert!(conflicts(&mut repeated));
 }

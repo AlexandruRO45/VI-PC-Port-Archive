@@ -56,7 +56,7 @@ unsafe fn instance_records(
         if unsafe { super::read_upload(owner, address, out) }.is_ok() {
             return Some("an upload buffer");
         }
-        crate::device::read_title_bytes(address, out).then_some("title memory")
+        super::gpu_memory(owner).read_bytes(address, out).then_some("title memory")
     };
     let mut records = vec![0u8; count * if indirect { 8 } else { INSTANCE }];
     let Some(place) = read(address, &mut records) else {
@@ -80,7 +80,7 @@ unsafe fn instance_records(
 ///
 /// # Safety
 /// `build` is the title's description, live for the call.
-unsafe fn expanded(build: &Build, alias: u64) -> Result<Vec<u8>, &'static str> {
+unsafe fn expanded(memory: &super::Buffers, build: &Build, alias: u64) -> Result<Vec<u8>, &'static str> {
     let inputs = &build.Inputs;
     // SAFETY: the title supplies the descriptions for the duration of the call.
     if inputs.Type != D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL || !unsafe { ray_build::valid(inputs) }
@@ -89,10 +89,10 @@ unsafe fn expanded(build: &Build, alias: u64) -> Result<Vec<u8>, &'static str> {
     }
     let packed = [build.SourceAccelerationStructureData, build.DestAccelerationStructureData, alias]
         .into_iter()
-        .find_map(title_geometry::structure_at)
+        .find_map(|address| title_geometry::structure_at(memory, address))
         .ok_or("the structure cannot be read")?;
     // SAFETY: `ray_build::valid` checked the layout and every pointer.
-    let geometry = unsafe { title_geometry::read(inputs) }?;
+    let geometry = unsafe { title_geometry::read(memory, inputs) }?;
     packed_structure::unpack(
         &packed,
         &|index, primitive| title_geometry::corners(&geometry, index, primitive),
@@ -122,7 +122,7 @@ pub(super) unsafe fn rehydrated(owner: &IUnknown, builds: &[Build], addresses: *
         heap.begun(build.DestAccelerationStructureData);
         heap.begun(alias);
         // SAFETY: as this function's.
-        let why = match unsafe { expanded(build, alias) } {
+        let why = match unsafe { expanded(super::gpu_memory(owner), build, alias) } {
             // The expansion is what the title has there, byte for byte: so is its length.
             Ok(bytes)
                 if heap.structure(
@@ -238,11 +238,14 @@ fn format(description: &D3D12_RAYTRACING_GEOMETRY_DESC) -> DXGI_FORMAT {
 
 /// The structure over the triangles the descriptions name, as title memory
 /// holds them now.
-fn structure_from(descriptions: &[D3D12_RAYTRACING_GEOMETRY_DESC]) -> Result<Vec<u8>, &'static str> {
+fn structure_from(
+    memory: &super::Buffers,
+    descriptions: &[D3D12_RAYTRACING_GEOMETRY_DESC],
+) -> Result<Vec<u8>, &'static str> {
     let mut geometry = Vec::new();
     for description in descriptions {
         // SAFETY: as in `format`.
-        geometry.push(title_geometry::triangles_of(unsafe { &description.Anonymous.Triangles })?);
+        geometry.push(title_geometry::triangles_of(memory, unsafe { &description.Anonymous.Triangles })?);
     }
     let parts: Vec<(&title_geometry::Geometry, u32)> = geometry
         .iter()
@@ -271,12 +274,12 @@ fn digest(bytes: &[u8]) -> u64 {
 /// GPU has changed its positions since the call, written anew. A reading
 /// whose build is no longer the last one at its address, or was built over,
 /// places nothing: the buffer checks that as it places (`structure_if_current`).
-fn look_again(heap: &ConsoleHeap, device: &ID3D12Device) {
+fn look_again(memory: &super::Buffers, heap: &ConsoleHeap, device: &ID3D12Device) {
     static READ: AtomicU64 = AtomicU64::new(0);
     static CHANGED: AtomicU64 = AtomicU64::new(0);
     static UNREADABLE: AtomicU64 = AtomicU64::new(0);
     for (destination, look) in heap.due() {
-        match structure_from(&look.geometry) {
+        match structure_from(memory, &look.geometry) {
             Ok(bytes) if digest(&bytes) == look.digest => {}
             Ok(bytes) => {
                 let placed =
@@ -318,7 +321,7 @@ pub(super) unsafe fn built(owner: Option<&IUnknown>, entries: &[Entry]) {
     let (heap, device) = unsafe { blas::console(owner) };
     let mode = built_mode();
     if mode == Built::Late {
-        look_again(heap, device);
+        look_again(super::gpu_memory(owner), heap, device);
     }
     for entry in entries {
         let build = &entry.build;
@@ -336,7 +339,7 @@ pub(super) unsafe fn built(owner: Option<&IUnknown>, entries: &[Entry]) {
         let floats = described.as_ref().is_ok_and(|descriptions| !descriptions.iter().all(|one| settled(format(one))));
         let bytes = match described.as_deref() {
             Ok(_) if floats && mode == Built::Settled => Err(UNSETTLED),
-            Ok(descriptions) => structure_from(descriptions),
+            Ok(descriptions) => structure_from(super::gpu_memory(owner), descriptions),
             Err(why) => Err(*why),
         };
         if floats

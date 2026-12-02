@@ -22,7 +22,7 @@ struct Context {
     ComPtr<ID3D12Fence> fence;
 
     explicit Context(const wchar_t* adapter) : device(create_device(adapter, selected)) {
-        const auto actual = device->GetAdapterLuid();
+        const auto actual = adapter_luid(device.Get());
         if (actual.LowPart != selected.AdapterLuid.LowPart || actual.HighPart != selected.AdapterLuid.HighPart)
             throw std::runtime_error("guest device adapter mismatch");
         D3D12_COMMAND_QUEUE_DESC desc{};

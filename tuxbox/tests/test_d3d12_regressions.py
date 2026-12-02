@@ -67,16 +67,12 @@ class D3D12RegressionTests(unittest.TestCase):
         self.assertTrue(validate("buffer-import-reject","10de:2704",0,negative+"\n"+record)[0])
         self.assertFalse(validate("buffer-import-reject","10de:2704",0,negative)[0])
 
-    def test_remap_requires_retirement_and_reimport(self):
-        line="d3d12-buffer-remap PASS pci=10de:2704 words=768/768 identical=1 replacement=1"
-        records=[("pool_open",1),("pool_open",2),("pool_hit",1)]+[("imported",i) for i in range(1,4)]
-        logs=[line]+[f"TuxBox d3d12_xs: buffer backing path={p} count={i} source=place_virtual_layout bytes=65536" for p,i in records]
-        logs.append("TuxBox d3d12_xs: page remap replaced imported range retired stale GPU import")
-        output="\n".join(logs)
-        self.assertTrue(validate("buffer-remap","10de:2704",0,output)[0])
-        self.assertFalse(validate("buffer-remap","10de:2704",0,"\n".join(logs[:-1]))[0])
-        self.assertFalse(validate("buffer-remap","10de:2704",0,output.replace("pool_open count=2","pool_hit count=2"))[0])
-        self.assertFalse(validate("buffer-remap","10de:2704",0,output+"\n"+logs[-1])[0])
+    def test_remap_requires_old_and_new_handles_and_a_reserved_cpu_address(self):
+        line = "d3d12-buffer-remap PASS pci=10de:2704 words=1024/1024 identical=1 replacement=1 cpu-reserved=1"
+        self.assertTrue(validate("buffer-remap", "10de:2704", 0, line)[0])
+        for field in ("words=1024/1024", "identical=1", "replacement=1", "cpu-reserved=1"):
+            with self.subTest(field=field):
+                self.assertFalse(validate("buffer-remap", "10de:2704", 0, line.replace(field, ""))[0])
 
     def test_unmap_released_must_keep_later_submits(self):
         line="d3d12-buffer-unmap PASS pci=1002:73df mode={} later-submits={}"

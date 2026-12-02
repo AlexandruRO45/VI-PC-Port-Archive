@@ -1,6 +1,7 @@
 //! Publish the GPU's texels to the original Xbox pages before the guest fence.
 use super::digest::Hasher;
 use super::{Contents, Digest, Mip, Texture, committed, lock};
+use crate::commands::page_mapping::{TexturePages, texture::TileBytes};
 use crate::device::heap::backing::{self, GuestRuns};
 use crate::submit_profile::{Step, Tally};
 use core::{mem::ManuallyDrop, ops::Range};
@@ -55,8 +56,15 @@ pub(super) struct Readback {
     spares: Arc<Spares>,
     share: bool,
     size: usize,
-    // One footprint offset per mip (including array slices) in the readback buffer.
-    textures: Vec<(Arc<Texture>, Vec<u64>)>,
+    textures: Vec<RecordedTexture>,
+}
+
+struct RecordedTexture {
+    texture: Arc<Texture>,
+    // One footprint offset per mip (including array slices).
+    offsets: Vec<u64>,
+    // Destination pages as bound for this GPU write.
+    pages: Option<Arc<TexturePages>>,
 }
 
 impl Parts {
@@ -179,7 +187,7 @@ impl Readback {
                 total = offset.checked_add(mip.bytes).ok_or(E_OUTOFMEMORY)?;
                 offsets.push(offset);
             }
-            textures.push((texture.clone(), offsets));
+            textures.push(RecordedTexture { texture: texture.clone(), offsets, pages: texture.mapped_pages() });
         }
         let size = usize::try_from(total).ok().filter(|&n| n <= isize::MAX as usize).ok_or(E_OUTOFMEMORY)?;
         let capacity = super::spares::rounded(total).ok_or(E_OUTOFMEMORY)?;
@@ -199,7 +207,7 @@ impl Readback {
             );
         }
         let Parts { list, buffer, .. } = &parts;
-        for (texture, offsets) in &textures {
+        for RecordedTexture { texture, offsets, .. } in &textures {
             for (level, &offset) in offsets.iter().enumerate() {
                 let mut footprint = texture.mips[level].footprint;
                 footprint.Offset = offset;
@@ -249,6 +257,19 @@ impl Readback {
         self.size as u64
     }
 
+    /// Read a diagnostic baseline through the mapping used by this recording.
+    pub(super) fn snapshot(&self, index: usize, address: u64, size: usize) -> Option<Vec<u8>> {
+        let mut bytes = Vec::new();
+        if let Some(pages) = &self.textures.get(index)?.pages {
+            bytes.try_reserve_exact(size).ok()?;
+            bytes.resize(size, 0);
+            pages.read(address, &mut bytes, super::remapped::read_original).ok()?;
+            Some(bytes)
+        } else {
+            snapshot(address, size, &mut bytes).ok()?.then_some(bytes)
+        }
+    }
+
     /// Hands `f` each mip read back, laid out as title memory: the texture's
     /// index, the texture, the level, the bytes, and which of them the image
     /// covers when that is not all. Called as `complete` is. Stores nothing.
@@ -262,7 +283,8 @@ impl Readback {
         unsafe { self.parts.buffer.Map(0, Some(&range), Some(&mut mapped))? };
         // SAFETY: as in `complete`.
         let data = unsafe { core::slice::from_raw_parts(mapped.cast::<u8>(), self.size) };
-        let result = self.textures.iter().enumerate().try_for_each(|(index, (texture, offsets))| {
+        let result = self.textures.iter().enumerate().try_for_each(|(index, record)| {
+            let RecordedTexture { texture, offsets, .. } = record;
             for (level, &offset) in offsets.iter().enumerate() {
                 let mip = &texture.mips[level];
                 let size = usize::try_from(mip.source.end - mip.source.start).expect("64-bit usize");
@@ -317,14 +339,14 @@ impl Readback {
         let data = unsafe { core::slice::from_raw_parts(mapped.cast::<u8>(), self.size) };
         let stats = super::readback_stats::enabled();
         let result = if let Some(threads) = parallel_threads(&self.textures, self.size) {
-            publish_parallel(&self.textures, threads, tally, |(texture, offsets), scratch, tally| {
-                publish_texture(texture, offsets, data, compare, stats, scratch, tally)
+            publish_parallel(&self.textures, threads, tally, |record, scratch, tally| {
+                publish_texture(record, data, compare, stats, scratch, tally)
             })
         } else {
             let mut scratch = Scratch::default();
-            self.textures.iter().try_for_each(|(texture, offsets)| {
-                publish_texture(texture, offsets, data, compare, stats, &mut scratch, tally)
-            })
+            self.textures
+                .iter()
+                .try_for_each(|record| publish_texture(record, data, compare, stats, &mut scratch, tally))
         };
         // SAFETY: no CPU writes were made to the GPU readback allocation.
         unsafe { self.parts.buffer.Unmap(0, Some(&D3D12_RANGE::default())) };
@@ -342,18 +364,19 @@ struct Scratch {
 
 /// Re-tiles and stores every mip of one texture read back into `data`.
 fn publish_texture(
-    texture: &Arc<Texture>,
-    offsets: &[u64],
+    record: &RecordedTexture,
     data: &[u8],
     compare: bool,
     stats: bool,
     scratch: &mut Scratch,
     tally: &mut Tally,
 ) -> Result<()> {
+    let RecordedTexture { texture, offsets, pages } = record;
     let Scratch { tiled, valid, guest } = scratch;
     // A deferred texture's pages are inaccessible: open them before reading
-    // or writing its title memory.
-    super::lazy::release(texture);
+    // or writing its title memory. Pages the title changed since deferral
+    // get its protection back after the write.
+    let _reopen = super::lazy::release(texture);
     let mut state = lock(&texture.contents);
     if state.published.is_empty() {
         state.published.try_reserve_exact(texture.mips.len()).map_err(|_| E_OUTOFMEMORY)?;
@@ -366,11 +389,11 @@ fn publish_texture(
         let size = usize::try_from(mip.source.end - mip.source.start).expect("64-bit usize");
         let element = mip.element_bytes as usize;
         let address = usize::try_from(texture.address + mip.source.start).expect("64-bit usize");
-        let mut region = query_region(address)?;
+        let mut region = if pages.is_none() { Some(query_region(address)?) } else { None };
         // There are no guest bytes to publish if a single unmapped
         // region covers this mip. Recheck on every publication, since
         // the guest can commit backing after creating the texture.
-        if region.0 - address >= size && !mapped_region(&region.1) {
+        if region.as_ref().is_some_and(|region| region.0 - address >= size && !mapped_region(&region.1)) {
             state.previous[level] = None;
             wrote = true;
             if stats {
@@ -385,7 +408,7 @@ fn publish_texture(
                     ..usize::try_from(offset + mip.bytes).expect("64-bit usize"),
             )
             .ok_or(E_INVALIDARG)?;
-        let texels = if compare {
+        let texels = if compare && pages.is_none() {
             let begin = tally.begin();
             let texels = digest_rows(mip, linear).ok_or(E_INVALIDARG)?;
             let same = title.hold(texture, level, &state, texels, guest)?;
@@ -431,7 +454,21 @@ fn publish_texture(
         tally.add(begin, Step::Retile, 1, size as u64);
         let valid = (!dense).then(|| (&valid[..], element));
         let begin = tally.begin();
-        let (baseline, outcome) = publish_mip(address, tiled, valid, &mut region, state.previous[level], guest)?;
+        let (baseline, outcome) = if let Some(pages) = pages {
+            publish_gpu_mip(pages, address as u64, tiled, valid)?;
+            // Aliased pages can overwrite earlier texels, and null pages
+            // discard them. Recheck the actual bytes before the next GPU use.
+            (None, super::readback_stats::Outcome::Changed)
+        } else {
+            publish_mip(
+                address,
+                tiled,
+                valid,
+                region.as_mut().expect("original backing"),
+                state.previous[level],
+                guest,
+            )?
+        };
         tally.add(begin, Step::Store, 1, size as u64);
         state.previous[level] = baseline;
         state.published[level] = texels.zip(baseline);
@@ -442,6 +479,9 @@ fn publish_texture(
     // These writes did not come from the title. The next use of any
     // texture over this memory checks it against the digest kept here.
     if wrote {
+        if pages.is_some() {
+            super::remapped::PUBLICATIONS.fetch_add(1, std::sync::atomic::Ordering::Release);
+        }
         texture.note_written();
     }
     Ok(())
@@ -458,7 +498,7 @@ const PARALLEL_BYTES: usize = 8 << 20;
 /// page at several addresses. So XMem's pages are compared where they lie on
 /// the host, and other memory by its title address.
 /// `TUXBOX_PARALLEL_PUBLICATION=0` keeps every batch on one thread.
-fn parallel_threads(textures: &[(Arc<Texture>, Vec<u64>)], bytes: usize) -> Option<usize> {
+fn parallel_threads(textures: &[RecordedTexture], bytes: usize) -> Option<usize> {
     if textures.len() < 4
         || bytes < PARALLEL_BYTES
         || std::env::var("TUXBOX_PARALLEL_PUBLICATION").as_deref() == Ok("0")
@@ -466,7 +506,10 @@ fn parallel_threads(textures: &[(Arc<Texture>, Vec<u64>)], bytes: usize) -> Opti
         return None;
     }
     let mut spans: Vec<(u64, u64, usize)> = Vec::new();
-    for (index, (texture, _)) in textures.iter().enumerate() {
+    for (index, RecordedTexture { texture, pages, .. }) in textures.iter().enumerate() {
+        if pages.is_some() {
+            return None; // Different VAs may publish into the same GPU page.
+        }
         let start = texture.mips.iter().map(|mip| mip.source.start).min()?;
         let end = texture.mips.iter().map(|mip| mip.source.end).max()?;
         let (start, end) = (texture.address.checked_add(start)?, texture.address.checked_add(end)?);
@@ -656,6 +699,39 @@ fn overlay(guest: &mut [u8], tiled: &[u8], valid: &[u64], element: usize) {
     }
 }
 
+fn publish_gpu_mip<T: TileBytes>(
+    pages: &TexturePages<T>,
+    address: u64,
+    tiled: &[u8],
+    valid: Option<(&[u64], usize)>,
+) -> Result<()> {
+    write_elements(tiled.len(), valid, |range| {
+        pages.write(address + range.start as u64, &tiled[range], |at, bytes| {
+            let address = usize::try_from(at).expect("64-bit usize");
+            let mut region = (0, MEMORY_BASIC_INFORMATION::default(), false);
+            write_mapped(address, bytes, 0..bytes.len(), &mut region)
+        })
+    })
+}
+
+/// Visit just the texels owned by this mip. Padding and packed neighbours
+/// can have a different owner even when they share a GPU page.
+fn write_elements(
+    size: usize,
+    valid: Option<(&[u64], usize)>,
+    mut write: impl FnMut(Range<usize>) -> Result<()>,
+) -> Result<()> {
+    let Some((valid, element)) = valid else { return write(0..size) };
+    let elements = size.div_ceil(element);
+    let mut first = next_bit(valid, 0, elements, true);
+    while first < elements {
+        let end = next_bit(valid, first, elements, false);
+        write(first * element..(end * element).min(size))?;
+        first = next_bit(valid, end, elements, true);
+    }
+    Ok(())
+}
+
 /// Write one detiled mip to title memory at `address` and return the new
 /// comparison baseline with what the publication did. `valid` marks the
 /// elements the GPU image covers when the mip has holes; without it every
@@ -687,24 +763,12 @@ fn publish_mip(
     // Coalesce adjacent texels in physical address order. Never write row
     // padding, partial-tile holes or neighbouring mips.
     let mut xmem = XmemPages::of(address, size);
-    let mut write = |range: Range<usize>| {
+    write_elements(size, valid, |range| {
         if xmem.as_mut().is_some_and(|pages| pages.write(address, tiled, range.clone())) {
             return Ok(());
         }
         write_mapped(address, tiled, range, region)
-    };
-    match valid {
-        None => write(0..size)?,
-        Some((valid, element)) => {
-            let elements = size.div_ceil(element);
-            let mut first = next_bit(valid, 0, elements, true);
-            while first < elements {
-                let end = next_bit(valid, first, elements, false);
-                write(first * element..end * element)?;
-                first = next_bit(valid, end, elements, true);
-            }
-        }
-    }
+    })?;
     // upload::refresh compares the entire physical mip. A whole mip now holds
     // the GPU's bytes, and a CPU write landing after this publication is the
     // title's, to be uploaded. A mip with holes takes its padding from guest

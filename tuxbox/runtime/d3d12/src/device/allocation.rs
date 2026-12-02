@@ -145,13 +145,13 @@ pub(super) fn valid_initial_texture_state(state: D3D12_RESOURCE_STATES, flags: D
     initial_barrier_layout(state).is_some()
 }
 
-/// One-shot legacy transition queue used only when a legacy state-based slot
+/// Initialization queue for sparse tile bindings and for legacy transitions when a slot
 /// (`CreateCommittedResource`, `CreatePlacedResource`, `CreateReservedResource`)
 /// creates a packed-UAV texture via `Create*Resource3/2(..., COMMON)` with a
 /// non-`COMMON` requested initial state. Keeping the resource on the legacy
 /// state timeline preserves native COPY-queue rules, implicit promotion/decay,
 /// and all legacy barrier types without custom barrier translation.
-pub(super) struct InitTransition {
+pub(crate) struct InitTransition {
     queue: ID3D12CommandQueue,
     allocator: ID3D12CommandAllocator,
     list: ID3D12GraphicsCommandList,
@@ -297,6 +297,61 @@ pub(super) fn map_reserved_tiles(
     runs: &[(ID3D12Heap, u32)],
 ) -> windows::core::Result<()> {
     with_init_transition(device, slot, |runner| runner.map_tiles(resource, runs))
+}
+
+/// Initialize a newly placed buffer before it can be returned or submitted
+/// on another queue. All tiles of a new reserved resource start unmapped.
+pub(crate) fn initialize_gpu_tiles(
+    device: &Device,
+    resource: &ID3D12Resource,
+    tiles: &[Option<super::GpuTile>],
+) -> windows::core::Result<()> {
+    if tiles.iter().all(Option::is_none) {
+        return Ok(());
+    }
+    let count = u32::try_from(tiles.len()).map_err(|_| windows::Win32::Foundation::E_INVALIDARG)?;
+    with_init_transition(&device.native, &device.state.init_transition, |runner| {
+        for (index, tile) in (0..count).zip(tiles) {
+            if tile.is_some() {
+                crate::commands::page_mapping::update_tile(
+                    &runner.queue,
+                    resource,
+                    index,
+                    tile.as_ref(),
+                    D3D12_TILE_MAPPING_FLAG_NONE,
+                );
+            }
+        }
+        runner.wait_for_queue()
+    })
+}
+
+pub(crate) fn reset_gpu_tiles(
+    device: &Device,
+    resource: &ID3D12Resource,
+    changes: &[(u32, Option<super::GpuTile>)],
+) -> windows::core::Result<()> {
+    reset_native_gpu_tiles(&device.native, &device.state.init_transition, resource, changes)
+}
+
+pub(crate) fn reset_native_gpu_tiles(
+    device: &ID3D12Device,
+    slot: &std::sync::Mutex<Option<InitTransition>>,
+    resource: &ID3D12Resource,
+    changes: &[(u32, Option<super::GpuTile>)],
+) -> windows::core::Result<()> {
+    with_init_transition(device, slot, |runner| {
+        for (index, tile) in changes {
+            crate::commands::page_mapping::update_tile(
+                &runner.queue,
+                resource,
+                *index,
+                tile.as_ref(),
+                D3D12_TILE_MAPPING_FLAG_NONE,
+            );
+        }
+        runner.wait_for_queue()
+    })
 }
 
 pub(super) fn packed_requirements(

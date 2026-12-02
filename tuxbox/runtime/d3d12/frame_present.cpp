@@ -251,6 +251,12 @@ void DisplayCheck::verify(ID3D12CommandQueue* queue, ID3D12Resource* source, UIN
             throw std::runtime_error("unsupported plane option was accepted");
         plane.options[4] = 0;
     }
+    // C callers need only initialize the fields. Leave nonzero bytes in the
+    // alignment gaps before the extension pointers and after the final flags.
+    if (token == 1)
+        plane.options[7] = plane.options[11] = 0xa5a5a5a5;
+    else
+        params.options[2] = params.options[6] = 0x5a5a5a5a;
     // Frosty's main thread owns the game window while a render thread presents.
     const auto submit = [&] {
         auto render = std::async(std::launch::async, [&] { return present(queue, count, &plane.prefix, &params); });

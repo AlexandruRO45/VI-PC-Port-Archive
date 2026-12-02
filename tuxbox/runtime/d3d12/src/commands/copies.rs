@@ -1,6 +1,22 @@
 //! Texture and resource copies.
 use super::*;
 
+impl Recording {
+    /// A committed buffer owns its storage. All other buffers may reach the
+    /// same physical page as a translated texture through a different VA.
+    pub(super) fn note_buffer_copy(&mut self, source: Option<&ID3D12Resource>, destination: Option<&ID3D12Resource>) {
+        self.buffer_copies.record(source, destination, |buffer| {
+            if device::committed_resource(buffer) {
+                copy_access::CopyStorage::Committed
+            } else if device::has_bound_tiles(buffer) {
+                copy_access::CopyStorage::Sparse
+            } else {
+                copy_access::CopyStorage::Untracked
+            }
+        });
+    }
+}
+
 /// # Safety
 ///
 /// `location` must be null or point to a copy location for the call, and `device` be the live guest device
@@ -8,7 +24,7 @@ use super::*;
 pub(super) unsafe fn copy_location<'a>(
     location: *const CopyLocation,
     device: *mut c_void,
-) -> Option<(CopyLocation, Option<&'a Arc<Texture>>)> {
+) -> Option<(CopyLocation, &'a device::Resource)> {
     // SAFETY: `location` is null or a copy location for this call (`# Safety`).
     let location = unsafe { location.as_ref() }?;
     if !matches!(location.kind, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX | D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT) {
@@ -55,7 +71,7 @@ pub(super) unsafe fn copy_location<'a>(
         }
         placed.Offset = placed.Offset.checked_add(base)?;
     }
-    Some((host, resource.state.placed()))
+    Some((host, resource))
 }
 
 /// # Safety
@@ -91,13 +107,17 @@ pub(super) unsafe extern "system" fn copy_texture(
         state.error = E_INVALIDARG;
         return;
     };
-    if let Err(error) = state.prepare_copy(destination, source) {
+    if let Err(error) = state.prepare_copy(destination.state.placed(), source.state.placed()) {
         state.error = error;
         return;
     }
     if dst.kind == D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT {
         state.record_unknown_write();
     }
+    state.note_buffer_copy(
+        (src.kind == D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT).then_some(&source.native),
+        (dst.kind == D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT).then_some(&destination.native),
+    );
     crate::diagnostics::display::copy(dst.resource);
     let native = state.native();
     // SAFETY: both locations name live native resources, held by their guest proxies through this call, and
@@ -158,6 +178,7 @@ pub(super) unsafe extern "system" fn copy_resource(list: &List, dst: *mut c_void
         } else {
             state.record_unknown_write();
         }
+        state.note_buffer_copy(Some(&src.native), Some(&dst.native));
         // SAFETY: both buffers are live native resources held by their guest proxies, and the list's native
         // list is open.
         unsafe { state.native().CopyBufferRegion(&dst.native, to, &src.native, from, size) };
@@ -180,6 +201,7 @@ pub(super) unsafe extern "system" fn copy_resource(list: &List, dst: *mut c_void
         return;
     }
     if d.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER {
+        state.note_buffer_copy(Some(&src.native), Some(&dst.native));
         if let Some(base) = dst.state.guest_address() {
             state.record_write(base, d.Width);
         } else {

@@ -428,17 +428,25 @@ pub unsafe extern "system" fn virtual_alloc(
     profile: u64,
     protect: u32,
 ) -> *mut c_void {
-    let mut provider_watch = false;
+    let mut info = Allocation::default();
     // SAFETY: this export's `# Safety` is `virtual_alloc_inner`'s.
-    let result = unsafe { virtual_alloc_inner(address, bytes, allocation_type, profile, protect, &mut provider_watch) };
+    let result = unsafe { virtual_alloc_inner(address, bytes, allocation_type, profile, protect, &mut info) };
     // A commit inside an existing reservation leaves the records alone.
     if !result.is_null() && allocation_type & MEM_RESERVE != 0 {
-        super::physical_pages::tracking::allocated(result.addr(), bytes, provider_watch);
+        super::physical_pages::record_allocation(result.addr(), bytes, info.aperture, profile);
+        super::physical_pages::tracking::allocated(result.addr(), bytes, info.provider_watch);
     }
     super::diagnostics::watch("XMemVirtualAlloc", result as usize, bytes, || {
         format!("requested={address:p} type={allocation_type:#x} profile={profile:#x} protect={protect:#x}")
     });
     result
+}
+
+#[derive(Default)]
+struct Allocation {
+    provider_watch: bool,
+    /// The full placeholder extent and whether XMem prefers CPU views here.
+    aperture: Option<(usize, bool)>,
 }
 
 /// # Safety
@@ -451,7 +459,7 @@ unsafe fn virtual_alloc_inner(
     allocation_type: u32,
     profile: u64,
     protect: u32,
-    provider_watch: &mut bool,
+    info: &mut Allocation,
 ) -> *mut c_void {
     // GTA's startup heap requests a single committed read/write range with
     // console page and cache attributes. Back its CPU accesses with ordinary
@@ -480,7 +488,7 @@ unsafe fn virtual_alloc_inner(
                 super::physical_pages::tracking::plain_watch_refused();
             }
         } else if !base.is_null() && watch != 0 {
-            *provider_watch = true;
+            info.provider_watch = true;
         }
         return base;
     }
@@ -505,15 +513,8 @@ unsafe fn virtual_alloc_inner(
             crate::set_last_error(windows_sys::Win32::Foundation::ERROR_NOT_ENOUGH_MEMORY);
             return ptr::null_mut();
         };
-        let base = super::shared_pages::reserve(address, extent);
-        if !base.is_null() {
-            super::physical_pages::record_aperture_kind(
-                base.addr(),
-                extent,
-                (profile, protect) == (0x21, PAGE_READWRITE),
-            );
-        }
-        return base;
+        info.aperture = Some((extent, (profile, protect) == (0x21, PAGE_READWRITE)));
+        return super::shared_pages::reserve(address, extent);
     }
     if profile == 3 {
         let host = match (allocation_type, protect) {
@@ -545,21 +546,15 @@ unsafe fn virtual_alloc_inner(
     // Reserving the aperture does not map a CPU page. GPU/cache attributes
     // take effect on the eventual backing, while its host VA stays inaccessible.
     if profile == 0x27 && allocation_type == 0x2040_6000 && protect & 0x3ff == PAGE_READWRITE {
-        let base = super::shared_pages::replace_aperture(address, bytes);
-        if !base.is_null() {
-            super::physical_pages::record_aperture_kind(base.addr(), bytes, true);
-        }
-        return base;
+        info.aperture = Some((bytes, true));
+        return super::shared_pages::replace_aperture(address, bytes);
     }
     if profile == 7
         && allocation_type == (MEM_RESERVE | windows_sys::Win32::System::Memory::MEM_RESERVE_PLACEHOLDER)
         && protect == PAGE_NOACCESS
     {
-        let base = super::shared_pages::reserve(address, bytes);
-        if !base.is_null() {
-            super::physical_pages::record_aperture_kind(base.addr(), bytes, false);
-        }
-        return base;
+        info.aperture = Some((bytes, false));
+        return super::shared_pages::reserve(address, bytes);
     }
     if profile != 1 || !(plain || watched) {
         let description = format!(

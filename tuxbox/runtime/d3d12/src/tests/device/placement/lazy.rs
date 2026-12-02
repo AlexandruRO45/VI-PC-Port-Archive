@@ -104,19 +104,12 @@ fn pin_userptr_keeps_pages_accessible_and_clears_existing_holds() {
     // Now test set_protection + release via Pages:
     {
         let mut state = lock(&STATE);
-        assert!(state.pages.protect(
-            addr..addr + PAGE,
-            |p| set_protection(p, PAGE_NOACCESS.0),
-            |p, old| {
-                let _ = set_protection(p, old);
-            },
-        ));
+        assert!(state.pages.protect(addr..addr + PAGE, |p| set_protection(p, PAGE_NOACCESS.0), set_protection));
     }
     assert_eq!(query(addr), PAGE_NOACCESS);
     // Release directly through `STATE` so the allocation cleans up cleanly.
-    lock(&STATE).pages.release(addr..addr + PAGE, |p, old| {
-        let _ = set_protection(p, old);
-    });
+    let reopen = lock(&STATE).pages.release(addr..addr + PAGE, set_protection);
+    assert!(reopen.is_empty(), "nothing changed the page while it was held");
     assert_eq!(query(addr), PAGE_READWRITE);
     unsafe { VirtualFree(base, 0, MEM_RELEASE) }.unwrap();
 }
@@ -146,9 +139,9 @@ mod pages {
             self.changes += 1;
             Some(self.protection.insert(page, NOACCESS).unwrap_or(READWRITE))
         }
-        fn restore(&mut self, page: u64, old: u32) {
+        fn restore(&mut self, page: u64, old: u32) -> Option<u32> {
             self.changes += 1;
-            self.protection.insert(page, old);
+            Some(self.protection.insert(page, old).unwrap_or(READWRITE))
         }
         fn at(&self, page: u64) -> u32 {
             *self.protection.get(&page).unwrap_or(&READWRITE)
@@ -198,6 +191,29 @@ mod pages {
         ));
         pages.release(0x5000..0x5000 + PAGE, |page, old| space.borrow_mut().restore(page, old));
         assert_eq!(space.borrow().at(0x5000), READONLY);
+    }
+
+    #[test]
+    fn a_page_the_title_reopened_while_held_is_handed_back_for_after_the_write() {
+        // The title closed a page, the texture was deferred over it, and the
+        // title opened the page again before the first access. The write-back
+        // must see the page as it was at deferral, closed, so it leaves it alone
+        // as an eager publication would; the title's protection is returned to
+        // be set again afterwards, not lost.
+        let (space, mut pages) = (RefCell::new(Space::default()), Pages::default());
+        space.borrow_mut().protection.insert(0x6000, NOACCESS);
+        assert!(pages.protect(
+            0x5000..0x8000,
+            |page| space.borrow_mut().protect(page),
+            |page, old| space.borrow_mut().restore(page, old)
+        ));
+        space.borrow_mut().protection.insert(0x6000, READWRITE);
+        let reopen = pages.release(0x5000..0x8000, |page, old| space.borrow_mut().restore(page, old));
+        assert_eq!(
+            (space.borrow().at(0x5000), space.borrow().at(0x6000), space.borrow().at(0x7000)),
+            (READWRITE, NOACCESS, READWRITE)
+        );
+        assert_eq!(reopen, vec![(0x6000, READWRITE)]);
     }
 
     #[test]

@@ -59,7 +59,7 @@ fn recently_read(texture: &Texture) -> bool {
 
 /// Whether a view in a narrowed reach joins the batch: its texture was read lately.
 pub(super) fn keep(texture: &Texture) -> bool {
-    let kept = recently_read(texture);
+    let kept = texture.has_page_table() || recently_read(texture);
     counted(kept, texture.size);
     kept
 }

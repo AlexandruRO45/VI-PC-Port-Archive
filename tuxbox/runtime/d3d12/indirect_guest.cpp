@@ -8,8 +8,6 @@
 
 namespace {
 using namespace frame_abi;
-constexpr std::array<UINT, 20> profile_20004{
-    0x20004, 0, UINT_MAX, 0, 0, 0, UINT_MAX, UINT_MAX, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
 using Pipeline = HRESULT (WINAPI*)(ID3D12Device*, const D3D12_COMPUTE_PIPELINE_STATE_DESC*,
                                    UINT, const void*, REFIID, void**);
 using SetRoot = void (WINAPI*)(ID3D12GraphicsCommandList*, ID3D12RootSignature*);
@@ -46,7 +44,7 @@ using compute_fixture::transition;
 
 std::string run(const wchar_t* requested, bool scarlett) {
     DXGI_ADAPTER_DESC1 selected{};
-    auto device = create_device(requested, selected, profile_20004.data(),
+    auto device = create_device(requested, selected, series_release_profile.data(),
                                 scarlett ? __uuidof(ID3D12Device11) : __uuidof(ID3D12Device));
     D3D12_ROOT_PARAMETER params[2]{};
     params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
@@ -72,7 +70,7 @@ std::string run(const wchar_t* requested, bool scarlett) {
         signature(device.Get(), 106, 12, nullptr, other) != E_NOTIMPL)
         throw std::runtime_error("unexpected result for unrecognized signature layout");
     DXGI_ADAPTER_DESC1 other_adapter{};
-    auto second = create_device(requested, other_adapter, profile_20004.data());
+    auto second = create_device(requested, other_adapter, series_release_profile.data());
     if (signature(second.Get(), 9, 104, root.Get(), other) != E_INVALIDARG)
         throw std::runtime_error("foreign ray root accepted");
     check(signature(second.Get(), 105, 12, nullptr, other), "second device signature");
@@ -125,7 +123,7 @@ std::string run(const wchar_t* requested, bool scarlett) {
     reject(compute.Get(), 1, nullptr, 0);
     reject(compute.Get(), 0, args.Get(), sizeof(records));
     reject(other.Get(), 0, nullptr, 0);
-    const auto flush = method<Flush>(list.Get(), 67);
+    const auto flush = method<Flush>(list.Get(), scarlett ? 69 : 67);
     auto reject_flush = [&](UINT mask, UINT64 va, UINT64 size, HRESULT expected_hr) {
         check(list->Reset(allocator.Get(), pipeline.Get()), "reset invalid cache flush list");
         flush(list.Get(), mask, va, size);
@@ -133,7 +131,7 @@ std::string run(const wchar_t* requested, bool scarlett) {
     };
     reject_flush(UINT_MAX, 0, 512, E_NOTIMPL);
     reject_flush(0x3000, UINT64_MAX - 255, 512, E_INVALIDARG);
-    const auto budget = method<ComputeBudget>(list.Get(), 96);
+    const auto budget = method<ComputeBudget>(list.Get(), scarlett ? 98 : 96);
     std::array<UINT, 6> budget_record{};
     budget_record.back() = 1;
     check(list->Reset(allocator.Get(), pipeline.Get()), "reset nondefault budget list");
@@ -141,7 +139,7 @@ std::string run(const wchar_t* requested, bool scarlett) {
     if (list->Close() != E_NOTIMPL) throw std::runtime_error("nondefault compute budget accepted");
     check(list->Reset(allocator.Get(), pipeline.Get()), "reset null budget list");
     budget(list.Get(), nullptr);
-    if (list->Close() != E_INVALIDARG) throw std::runtime_error("null compute budget accepted");
+    if (list->Close() != (scarlett ? S_OK : E_INVALIDARG)) throw std::runtime_error("unexpected null budget result");
     budget_record.back() = 0;
     check(list->Reset(allocator.Get(), pipeline.Get()), "reset compute list");
     list->CopyBufferRegion(out.Get(), 0, seed.Get(), 0, sizeof(expected));
@@ -209,8 +207,9 @@ std::string run(const wchar_t* requested, bool scarlett) {
     char receipt[256];
     std::snprintf(receipt, sizeof(receipt),
                   "d3d12-indirect PASS pci=%04x:%04x sdk=0x20004 device=41 list=%u words=64/64 "
-                  "counts=direct,one,zero flush=global,range,wake-up(0x3000:0+0xa30000),zero-length,global-range budget=default,rejected2 mesh=0x%08lx rays=0x%08lx",
-                  selected.VendorId, selected.DeviceId, scarlett ? 61u : 59u, static_cast<unsigned long>(mesh), static_cast<unsigned long>(ray));
+                  "counts=direct,one,zero flush=global,range,wake-up(0x3000:0+0xa30000),zero-length,global-range budget=default,%s mesh=0x%08lx rays=0x%08lx",
+                  selected.VendorId, selected.DeviceId, scarlett ? 61u : 59u, scarlett ? "null,rejected1" : "rejected2",
+                  static_cast<unsigned long>(mesh), static_cast<unsigned long>(ray));
     return receipt;
 }
 }

@@ -1,4 +1,4 @@
-// Guest-side declarations for the observed Xbox SDK 0x20002 profile.
+// Guest-side declarations for the supported Xbox SDK profiles.
 // Do not include runtime/provider headers here: the fixture is an ABI consumer.
 #pragma once
 #define WIN32_LEAN_AND_MEAN
@@ -20,6 +20,8 @@ namespace frame_abi {
 using Microsoft::WRL::ComPtr;
 inline constexpr std::array<UINT, 16> profile{
     0x20002, 0, 0xffffffff, 0, 0, 0, 0xffffffff, 0xffffffff, 0, 0, 0, 0, 0, 0, 0, 0};
+inline constexpr std::array<UINT, 20> series_release_profile{
+    0x20004, 0, UINT_MAX, 0, 0, 0, UINT_MAX, UINT_MAX, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
 
 inline void check(HRESULT hr, const char* operation) {
     if (FAILED(hr)) {
@@ -32,6 +34,11 @@ inline void check(HRESULT hr, const char* operation) {
 template<class Function, class Object>
 Function method(Object* object, size_t index) {
     return reinterpret_cast<Function>((*reinterpret_cast<void***>(object))[index]);
+}
+
+inline LUID adapter_luid(ID3D12Device* device) {
+    using GetLuid = LUID (WINAPI*)(ID3D12Device*);
+    return method<GetLuid>(device, 43)(device);
 }
 
 struct Plane { UINT64 token; UINT count; UINT padding; ID3D12Resource** resources; };

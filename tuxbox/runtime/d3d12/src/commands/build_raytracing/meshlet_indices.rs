@@ -21,20 +21,20 @@ const LIMIT: usize = 64 << 20;
 
 /// The bytes of `bytes` at `address` in this process, or None if any of them
 /// cannot be read.
-fn read(address: u64, bytes: usize) -> Option<Vec<u8>> {
+fn read(memory: &super::Buffers, address: u64, bytes: usize) -> Option<Vec<u8>> {
     if address == 0 || bytes == 0 || bytes > LIMIT {
         return None;
     }
     let mut out = vec![0u8; bytes];
     // The address is the one the title gives the GPU, which need not be
     // where its CPU wrote the data.
-    crate::device::read_title_bytes(address, &mut out).then_some(out)
+    memory.read_bytes(address, &mut out).then_some(out)
 }
 
 /// The decoded indices of the stream at `address`, which the build describes
 /// with `index_count` indices.
-pub(super) fn at(address: u64, index_count: u32) -> Option<Vec<u32>> {
-    decode(index_count, |offset, bytes| read(address.checked_add(offset as u64)?, bytes))
+pub(super) fn at(memory: &super::Buffers, address: u64, index_count: u32) -> Option<Vec<u32>> {
+    decode(index_count, |offset, bytes| read(memory, address.checked_add(offset as u64)?, bytes))
 }
 
 fn word(bytes: &[u8], offset: usize) -> Option<u32> {

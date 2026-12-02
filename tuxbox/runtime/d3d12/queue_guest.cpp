@@ -7,7 +7,43 @@ namespace {
 using namespace frame_abi;
 constexpr UINT bytes = 64;
 
-std::string run(const wchar_t* requested, bool) {
+std::string scarlett_queues(const wchar_t* requested) {
+    DXGI_ADAPTER_DESC1 selected{};
+    auto device = create_device(requested, selected, series_release_profile.data(), __uuidof(ID3D12Device11));
+    D3D12_COMMAND_QUEUE_DESC desc{};
+    desc.Type = D3D12_COMMAND_LIST_TYPE_COPY;
+    desc.Flags = D3D12_COMMAND_QUEUE_FLAG_DISABLE_GPU_TIMEOUT;
+    desc.NodeMask = 1;
+    ComPtr<ID3D12CommandQueue> queue;
+    check(device->CreateCommandQueue(&desc, IID_PPV_ARGS(&queue)), "Scarlett copy queue");
+    using Describe = void (WINAPI*)(ID3D12CommandQueue*, D3D12_COMMAND_QUEUE_DESC*);
+    struct Result { UINT before; D3D12_COMMAND_QUEUE_DESC desc; UINT after; };
+    Result result{};
+    std::memset(&result, 0xa5, sizeof(result));
+    method<Describe>(queue.Get(), 28)(queue.Get(), &result.desc);
+    if (result.before != 0xa5a5a5a5 || result.after != 0xa5a5a5a5 ||
+        std::memcmp(&result.desc, &desc, sizeof(desc)))
+        throw std::runtime_error("Scarlett GetDesc returned the wrong queue description");
+
+    using CreateX = HRESULT (WINAPI*)(ID3D12Device*, const UINT*, REFIID, void**);
+    auto create = method<CreateX>(device.Get(), 48);
+    constexpr UINT last_queue[]{5, 2, 3, 3};
+    for (UINT pipe = 0; pipe < 4; ++pipe) {
+        UINT compute[]{D3D12_COMMAND_LIST_TYPE_COMPUTE, 0, pipe, last_queue[pipe]};
+        check(create(device.Get(), compute, IID_PPV_ARGS(queue.ReleaseAndGetAddressOf())), "last compute queue");
+        ++compute[3];
+        void* rejected = device.Get();
+        if (create(device.Get(), compute, __uuidof(ID3D12CommandQueue), &rejected) != E_NOTIMPL || rejected)
+            throw std::runtime_error("out-of-range Scarlett compute queue accepted");
+    }
+    char receipt[100];
+    std::snprintf(receipt, sizeof(receipt), "d3d12-queue-desc PASS pci=%04x:%04x desc=1 pipes=4",
+                  selected.VendorId, selected.DeviceId);
+    return receipt;
+}
+
+std::string run(const wchar_t* requested, bool scarlett) {
+    if (scarlett) return scarlett_queues(requested);
     DXGI_ADAPTER_DESC1 selected{};
     auto device = create_device(requested, selected);
     ComPtr<ID3D12CommandQueue> direct, copy, compute;
@@ -78,5 +114,5 @@ std::string run(const wchar_t* requested, bool) {
 }
 
 int wmain(int argc, wchar_t** argv) {
-    return tuxbox_test::frame_main(argc, argv, "d3d12-queues", false, run);
+    return tuxbox_test::frame_main(argc, argv, "d3d12-queues", true, run, L"--scarlett", " [--scarlett]");
 }

@@ -36,6 +36,7 @@ EXPORTS
     XMemTransferMemory @34
     XMemVirtualAlloc @35
     XMemVirtualQuery @36
+    TuxBoxAcquireGpuTileBacking PRIVATE
     TuxBoxAcquirePhysicalAccess PRIVATE
     TuxBoxAcquirePhysicalBacking PRIVATE
     TuxBoxAcquirePhysicalBackingRuns PRIVATE
@@ -46,10 +47,12 @@ EXPORTS
     TuxBoxPrepareKernelWrite PRIVATE
     TuxBoxPhysicalMappingState PRIVATE
     TuxBoxPhysicalPageBytes PRIVATE
+    TuxBoxQueryGpuReservation PRIVATE
     TuxBoxRearmPhysicalWatch PRIVATE
     TuxBoxReleasePhysicalBacking PRIVATE
     TuxBoxScanPhysicalWrites PRIVATE
     TuxBoxSetBackingInvalidationCallback PRIVATE
+    TuxBoxSetGpuMappingResetCallback PRIVATE
     TuxBoxUnwatchPhysicalRange PRIVATE
     TuxBoxValidatePinnedPageMappings PRIVATE
     TuxBoxWatchHeldPages PRIVATE

@@ -147,20 +147,16 @@ existing regression runner with --xmem build/xmem-smoke/xmem.dll
 --case buffer-remap. The runner stages and fingerprints XMem alongside
 the GPU artifacts.
 
-Two physical pages contain independent patterns. Map A into the guest
-GPU aperture, create an imported buffer, repeat the same mapping and
-create a second view. Submit both copies before replacing A with B on
-queue slot 31, then immediately import the same VA again without a CPU
-fence wait. Read back the two pre-replacement copies and the new copy
-after queue completion. Keep the old resource references alive until
-the fence completes. Finally unmap the destination and release the
-physical pages.
+The current control registers two physical source pages with distinct patterns
+and reserves a CPU address for the GPU destination. Queue slot 31 maps the
+first page twice, with a view created after each mapping. Without a CPU fence
+wait, the guest submits reads through both views, replaces the mapping, and
+submits reads through the first view and a newly created view. All 1,024
+readback words must match their expected patterns. The CPU address must stay
+reserved after the first mapping, replacement, and final unmap.
 
-The control requires 768 exact words, one identical-map cache hit,
-two native opens, three imports, exactly one stale-import retirement
-and no device-local stand-ins. It exercises queue ordering, but does
-not force the driver to use the asynchronous worker path if the queue
-has already drained.
+The historical receipt below covers an earlier version of the control. It
+checked 768 words and the retirement of an old CPU-backed import.
 
 On RTX 4080, driver 615.78.8, Proton Experimental, the control passed
 on the original fix and again after rebuilding from main d94e4e5.

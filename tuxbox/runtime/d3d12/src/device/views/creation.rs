@@ -1,4 +1,5 @@
 //! Creating views and samplers in descriptor heaps.
+use super::super::shader_buffers::BufferUse;
 use super::*;
 
 /// Keep a new view's console buffer stride for heap-indexed IDXEN accesses:
@@ -34,6 +35,18 @@ pub(in super::super) unsafe extern "system" fn srv(
     // SAFETY: `object` is null or a live COM object (`# Safety`), and the owner is this device, as
     // `resource_proxy` requires.
     let proxy = unsafe { super::super::resource_proxy(object, identity(device).as_raw()) };
+    // Record the guest view before rebasing it into a native alias.
+    // SAFETY: desc is null or readable under the proxy contract.
+    let access = match unsafe { desc.as_ref() } {
+        Some(view) if view.ViewDimension == D3D12_SRV_DIMENSION_BUFFER => resource.and_then(|buffer_resource| {
+            // SAFETY: the SRV dimension selects the buffer member.
+            let buffer = unsafe { view.Anonymous.Buffer };
+            let prefix = proxy.and_then(|p| p.state.buffer_window()).map_or(0, |(off, _)| off);
+            BufferUse::elements(buffer_resource, prefix, buffer.FirstElement, buffer.NumElements, stride, false)
+        }),
+        None => resource.and_then(|r| BufferUse::whole(r, false)),
+        Some(_) => None,
+    };
     let mut alias = None;
     let mut byte_view = None;
     let mut adjusted;
@@ -114,7 +127,7 @@ pub(in super::super) unsafe extern "system" fn srv(
     let backing = alias
         .map(|(native, original)| DescriptorBacking::BufferAlias { native, original })
         .or_else(|| view_backing(proxy, resource, None, None));
-    device.state.imported_views.store(handle.ptr, backing);
+    device.state.imported_views.store(handle.ptr, DescriptorBacking::buffer(backing, access, None));
 }
 
 /// # Safety
@@ -145,6 +158,26 @@ pub(in super::super) unsafe extern "system" fn uav(
     // SAFETY: `counter` is null or a live COM object (`# Safety`), and the owner is this device, as
     // `resource_proxy` requires.
     let counter_window = unsafe { super::super::resource_proxy(counter, owner) }.and_then(|p| p.state.buffer_window());
+    // SAFETY: object and counter are null or live guest resources of this device.
+    let (native, counter_native) = unsafe { (resource(object, owner), resource(counter, owner)) };
+    // SAFETY: desc is null or readable under the proxy contract.
+    let (access, counter_access) = match unsafe { desc.as_ref() } {
+        Some(view) if view.ViewDimension == D3D12_UAV_DIMENSION_BUFFER => {
+            // SAFETY: the UAV dimension selects the buffer member.
+            let buffer = unsafe { view.Anonymous.Buffer };
+            let prefix = window.map_or(0, |(offset, _)| offset);
+            let counter_offset =
+                counter_window.map_or(0, |(offset, _)| offset).saturating_add(buffer.CounterOffsetInBytes);
+            (
+                native.and_then(|r| {
+                    BufferUse::elements(r, prefix, buffer.FirstElement, buffer.NumElements, stride, true)
+                }),
+                counter_native.and_then(|r| BufferUse::view(r, counter_offset, 4, true)),
+            )
+        }
+        None => (native.and_then(|r| BufferUse::whole(r, true)), None),
+        Some(_) => (None, None),
+    };
     let mut adjusted;
     let mut uav_alias = None;
     let mut byte_view = None;
@@ -265,7 +298,7 @@ pub(in super::super) unsafe extern "system" fn uav(
         .as_ref()
         .map(|(alias, original)| DescriptorBacking::BufferAlias { native: alias.clone(), original: original.clone() })
         .or_else(|| view_backing(proxy, buffer, counter_proxy, counter));
-    device.state.imported_views.store(handle.ptr, backing);
+    device.state.imported_views.store(handle.ptr, DescriptorBacking::buffer(backing, access, counter_access));
     if let Some(pair) =
         // SAFETY: `object` is null or a live COM object (`# Safety`), and the owner is this device, as
         // `resource_proxy` requires.

@@ -21,12 +21,16 @@ mod backing;
 mod copy_mappings;
 mod private_alias_veh;
 mod private_views;
+mod reservations;
+pub(super) use reservations::record_allocation;
 pub(crate) mod section_watch;
 pub(crate) mod tracking;
 use backing::{DeferredKind, HoldRecord, PageBacking};
 
 struct Page {
     section: Arc<Section>,
+    /// Tile imports of this PFN share one view independent of CPU mappings.
+    tile_view: std::sync::Weak<shared_pages::TileView>,
     offset: u64,
     aliases: usize,
     cpu_views: usize,
@@ -77,8 +81,8 @@ struct Pool {
     views: BTreeMap<usize, usize>,
     // Contiguous private anonymous views for single-CPU-view and GPU-alias pages.
     private_views: BTreeMap<usize, PrivateSpan>,
-    // Recorded aperture kinds (`true` = CPU-intended reservation via XMemVirtualAlloc).
-    aperture_kinds: BTreeMap<usize, (usize, bool)>,
+    aperture_kinds: BTreeMap<usize, reservations::Aperture>,
+    next_gpu_reservation: u64,
     // Secondary views left `PAGE_NOACCESS` until a CPU fault promotes to `SharedSection`.
     secondary_aliases: HashSet<usize>,
     // Secondary views temporarily populated as `PAGE_READONLY` on a read fault while
@@ -146,19 +150,6 @@ fn available_memory() -> Result<u64, u32> {
 
 pub(super) fn relinquished() -> u64 {
     RETURNED_TO_SYSTEM.load(Ordering::Acquire)
-}
-
-pub(super) fn record_aperture_kind(base: usize, bytes: usize, is_cpu: bool) {
-    let Some(end) = base.checked_add(bytes) else {
-        return;
-    };
-    let mut pool = POOL.lock().unwrap_or_else(|e| e.into_inner());
-    let overlapping: Vec<usize> =
-        pool.aperture_kinds.iter().filter(|&(&lo, &(hi, _))| lo < end && base < hi).map(|(&lo, _)| lo).collect();
-    for lo in overlapping {
-        pool.aperture_kinds.remove(&lo);
-    }
-    pool.aperture_kinds.insert(base, (end, is_cpu));
 }
 
 /// The bytes of physical pages the title holds, for the provider's memory log.
@@ -233,6 +224,7 @@ impl Pool {
                     saved: Vec::new(),
                     offset: (token - first) * PAGE as u64,
                     section: Arc::clone(&section),
+                    tile_view: std::sync::Weak::new(),
                     has_section_data: false,
                     backing: PageBacking::Unbacked,
                 },
@@ -270,10 +262,10 @@ impl Pool {
     }
 
     pub(super) fn is_cpu_aperture(&self, at: usize) -> bool {
-        let Some((&_lo, &(hi, is_cpu))) = self.aperture_kinds.range(..=at).next_back() else {
+        let Some((_, kind)) = self.aperture_kinds.range(..=at).next_back() else {
             return false;
         };
-        at < hi && is_cpu
+        at < kind.end && kind.is_cpu
     }
 
     // Try the placeholder operations themselves. This avoids keeping records
@@ -806,8 +798,8 @@ pub unsafe extern "system" fn free(count: usize, tokens: *const u64) -> i32 {
         live += page.aliases;
     }
     let _mutation = backing::MappingMutationGuard::enter();
+    let mut mapped = Vec::new();
     if live > 0 {
-        let mut mapped = Vec::new();
         if mapped.try_reserve_exact(live).is_err() {
             return failure(ERROR_NOT_ENOUGH_MEMORY);
         }
@@ -858,6 +850,9 @@ pub unsafe extern "system" fn free(count: usize, tokens: *const u64) -> i32 {
     }
     super::title_memory::release(count.saturating_mul(PAGE));
     super::title_memory::remove_pages(count);
+    drop(_mutation);
+    drop(pool);
+    reservations::reset_pages(mapped.into_iter().map(|(at, _)| at));
     1
 }
 
@@ -904,6 +899,7 @@ pub unsafe extern "system" fn map(address: *mut c_void, count: usize, tokens: *c
             }
             drop(_mutation);
             drop(pool);
+            reservations::reset_range(at, at + bytes);
             backing::notify_backing_invalidated(&invalidated);
             address
         }
@@ -1019,6 +1015,8 @@ pub unsafe extern "system" fn map_scatter(addresses: *const *mut c_void, count: 
     // ordinary-reservation pages without depending on array order. Preserve
     // their contents using the same snapshot/section paths as a normal unmap.
     if changes.is_empty() {
+        drop(pool);
+        reservations::reset_pages(input.iter().map(|va| va.addr()));
         return 1;
     }
     let _mutation = backing::MappingMutationGuard::enter();
@@ -1057,6 +1055,7 @@ pub unsafe extern "system" fn map_scatter(addresses: *const *mut c_void, count: 
     }
     drop(_mutation);
     drop(pool);
+    reservations::reset_pages(input.iter().map(|va| va.addr()));
     backing::notify_backing_invalidated(&invalidated);
     1
 }

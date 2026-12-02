@@ -136,7 +136,7 @@ pub(super) unsafe extern "system" fn update(
         poison(queue, error, "UpdateTileMappings");
         return;
     }
-    *submitted = true;
+    *submitted = super::page_mapping::QueueActivity::Work;
 }
 
 /// # Safety
@@ -188,7 +188,7 @@ pub(super) unsafe extern "system" fn copy(
         poison(queue, error, "CopyTileMappings");
         return;
     }
-    *submitted = true;
+    *submitted = super::page_mapping::QueueActivity::Work;
 }
 
 #[cfg(test)]

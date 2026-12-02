@@ -319,7 +319,10 @@ impl Pool {
         // an aperture the title reserved through XMem.
         let ours = self.private_span(at).map(|(lo, span)| (lo, span.end));
         let aperture = self.aperture(at).map(|(base, bytes)| (base, base + bytes)).or_else(|| {
-            self.aperture_kinds.range(..=at).next_back().and_then(|(&lo, &(end, _))| (at < end).then_some((lo, end)))
+            self.aperture_kinds
+                .range(..=at)
+                .next_back()
+                .and_then(|(&lo, kind)| (at < kind.end).then_some((lo, kind.end)))
         });
         let (range_lo, range_hi) = ours.or(aperture)?;
         let info = super::shared_pages::region(at).ok()?;
@@ -408,7 +411,8 @@ impl Pool {
     fn section_watchable(&self, token: u64, at: usize) -> bool {
         let Some(page) = self.pages.get(&token) else { return false };
         let views = self.views_of(token);
-        !views.is_empty()
+        page.tile_view.strong_count() == 0
+            && !views.is_empty()
             && views.len() == page.aliases
             && page.aliases == page.cpu_views
             && views.contains(&at)

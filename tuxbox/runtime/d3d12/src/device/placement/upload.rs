@@ -199,7 +199,11 @@ impl Transfer {
         let gpu = super::gpu_writes::begin();
         let mut check_queue = std::mem::take(&mut self.check_queue);
         check_queue.clear();
+        let publications = super::remapped::PUBLICATIONS.load(Ordering::Acquire);
         for texture in textures {
+            if publications != 0 {
+                texture.observe_publications(publications);
+            }
             // A deferred texture's pages fault on any access, so the title
             // cannot have written them since: an access publishes it first.
             if texture.deferred.load(std::sync::atomic::Ordering::Acquire) {

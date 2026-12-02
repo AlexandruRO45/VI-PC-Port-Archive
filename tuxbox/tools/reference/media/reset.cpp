@@ -27,13 +27,18 @@ extern "C" HRESULT WINAPI MFResetDXGIDeviceManagerX(IMFDXGIDeviceManager* manage
     ComPtr<ID3D12Device> media12, owner;
     HRESULT hr = device->QueryInterface(IID_PPV_ARGS(&media12));
     if (FAILED(hr)) return report("query D3D12", hr);
-    // D3D11On12 consumes desktop interfaces. Resolve the per-adapter D3D12
-    // device by the guest's LUID, so decoding and the game share allocations.
-    ComPtr<IDXGIFactory4> factory;
-    ComPtr<IDXGIAdapter1> adapter;
-    hr = CreateDXGIFactory1(IID_PPV_ARGS(&factory));
-    if (FAILED(hr)) return report("get DXGI factory", hr);
-    hr = factory->EnumAdapterByLuid(media12->GetAdapterLuid(), IID_PPV_ARGS(&adapter));
+    // D3D11On12 consumes desktop interfaces. The Xbox device exposes its
+    // adapter through IDXGIDevice; desktop D3D12 also identifies it by LUID.
+    ComPtr<IDXGIDevice> dxgi;
+    ComPtr<IDXGIAdapter> adapter;
+    if (SUCCEEDED(media12.As(&dxgi))) {
+        hr = dxgi->GetAdapter(&adapter);
+    } else {
+        ComPtr<IDXGIFactory4> factory;
+        hr = CreateDXGIFactory1(IID_PPV_ARGS(&factory));
+        if (FAILED(hr)) return report("get DXGI factory", hr);
+        hr = factory->EnumAdapterByLuid(media12->GetAdapterLuid(), IID_PPV_ARGS(&adapter));
+    }
     if (FAILED(hr)) return report("get game adapter", hr);
     hr = D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&owner));
     if (FAILED(hr)) return report("get desktop D3D12 device", hr);

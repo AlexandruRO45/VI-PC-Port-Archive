@@ -59,3 +59,27 @@ fn resolve_accepts_unknown_and_shared_formats_only() {
     assert!(resolve_format(DXGI_FORMAT_B4G4R4A4_UNORM));
     assert!(!resolve_format(DXGI_FORMAT(DXGI_FORMAT_B4G4R4A4_UNORM.0 + 1)));
 }
+
+#[test]
+fn draw_buffer_uses_include_stream_output_and_input_assembler_ranges() {
+    use crate::device::shader_buffers::{BufferUse, ShaderBuffers};
+    let mut graphics = super::super::recording::GraphicsState::default();
+    graphics.vertex_buffers[3] =
+        Some(D3D12_VERTEX_BUFFER_VIEW { BufferLocation: 0x2000, SizeInBytes: 96, StrideInBytes: 8 });
+    graphics.index_buffer =
+        Some(D3D12_INDEX_BUFFER_VIEW { BufferLocation: 0x3000, SizeInBytes: 16, ..Default::default() });
+    graphics.stream_output[1] = Some(D3D12_STREAM_OUTPUT_BUFFER_VIEW {
+        BufferLocation: 0x4100,
+        SizeInBytes: 1024,
+        BufferFilledSizeLocation: 0x6000,
+    });
+    let mut buffers = ShaderBuffers::default();
+    graphics.shader_buffers(&mut buffers);
+    let expected = [
+        BufferUse::new(0x2000, 96, false),
+        BufferUse::new(0x3000, 16, false),
+        BufferUse::new(0x4100, 1024, true),
+        BufferUse::new(0x6000, 4, true),
+    ];
+    assert!(buffers.uses.iter().copied().eq(expected));
+}

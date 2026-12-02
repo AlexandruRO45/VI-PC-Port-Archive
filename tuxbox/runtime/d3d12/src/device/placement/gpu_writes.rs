@@ -35,7 +35,6 @@
 //! next value of a counter when a refresh first sees it, and each texture
 //! remembers the counter at its last check. A check that began before a
 //! completion was seen has a lower value and is repeated.
-use super::super::heap::ImportedHeap;
 use core::ops::Range;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, Weak};
@@ -81,7 +80,7 @@ struct Writes {
     forgotten: u64,
     /// Imported buffers a write that names no range can reach, while their
     /// import lives.
-    writable: Vec<(Range<u64>, Reach, Weak<ImportedHeap>)>,
+    writable: Vec<(Range<u64>, Reach, Weak<dyn Send + Sync>)>,
     /// `writable` as sorted, disjoint ranges per reach, rebuilt when `stale`.
     unnamed: Vec<Range<u64>>,
     unordered: Vec<Range<u64>>,
@@ -160,14 +159,15 @@ pub(super) fn any_import_overlaps(range: &Range<u64>) -> bool {
 
 /// Notes an imported buffer at `range`, which the GPU can write for as long
 /// as `import` lives.
-pub(in super::super) fn writable(range: Range<u64>, reach: Reach, import: &Arc<ImportedHeap>) {
+pub(in super::super) fn writable<T: Send + Sync + 'static>(range: Range<u64>, reach: Reach, import: &Arc<T>) {
     with(|writes| {
         let writes = writes.get_or_insert_default();
         if writes.writable.len() >= 4096 && !writes.stale {
             // Drop the imports that have gone before the list grows further.
             writes.merge();
         }
-        writes.writable.push((range, reach, Arc::downgrade(import)));
+        let owner = Arc::downgrade(import);
+        writes.writable.push((range, reach, owner));
         writes.stale = true;
     })
 }
@@ -239,6 +239,12 @@ pub(super) fn written_since(range: &Range<u64>, seen: u64) -> bool {
                 .take_while(|batch| batch.done > seen)
                 .any(|batch| writes.wrote(batch, range))
     })
+}
+
+/// Pending buffer stores can reach a remapped texture through another VA.
+pub(super) fn completed() -> bool {
+    begin();
+    with(|writes| writes.as_ref().is_none_or(|writes| writes.in_flight.is_empty()))
 }
 
 #[cfg(test)]

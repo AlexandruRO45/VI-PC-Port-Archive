@@ -925,6 +925,23 @@ pub(super) type Splits = Vec<(usize, Arc<Segment>)>;
 
 /// # Safety
 ///
+/// Each entry must be a live, closed native command list of this queue's type.
+pub(super) unsafe fn run(queue: &Queue, lists: &[*mut c_void]) {
+    if !lists.is_empty() {
+        // SAFETY: `lists` holds live, closed native lists of this queue's type (`# Safety`), and the
+        // queue is live.
+        unsafe {
+            (queue.native.vtable().ExecuteCommandLists)(
+                queue.native.as_raw(),
+                u32::try_from(lists.len()).expect("a batch of command lists"),
+                lists.as_ptr(),
+            )
+        };
+    }
+}
+
+/// # Safety
+///
 /// `host` must hold live, closed native command lists of this queue's type.
 pub(super) unsafe fn submit(
     queue: &Queue,
@@ -932,19 +949,8 @@ pub(super) unsafe fn submit(
     splits: Splits,
     mut pending: PendingWaits,
 ) -> Result<()> {
-    let run = |lists: &[*mut c_void]| {
-        if !lists.is_empty() {
-            // SAFETY: `lists` holds live, closed native lists of this queue's type (`# Safety`), and the
-            // queue is live.
-            unsafe {
-                (queue.native.vtable().ExecuteCommandLists)(
-                    queue.native.as_raw(),
-                    u32::try_from(lists.len()).expect("a batch of command lists"),
-                    lists.as_ptr(),
-                )
-            };
-        }
-    };
+    // SAFETY: host and segment lists are live and closed on this queue's device.
+    let run = |lists: &[*mut c_void]| unsafe { run(queue, lists) };
     if splits.is_empty() {
         run(host);
         return Ok(());

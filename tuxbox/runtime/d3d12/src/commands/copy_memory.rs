@@ -362,6 +362,7 @@ fn record_copy(
     let native = state.native().clone();
     match (destination, source) {
         (Buffer { resource: to, offset: to_offset }, Buffer { resource: from, offset: from_offset }) => {
+            state.note_buffer_copy(Some(&from), Some(&to));
             super::raytracing::retain(state, &[&to, &from])?;
             if let Some(api) = state.enhanced_barriers().cloned()
                 && track_address_copy(
@@ -405,6 +406,7 @@ fn record_copy(
             }
         }
         (Buffer { resource: to, offset: to_offset }, Texture { resource: from, placed, offset }) => {
+            state.note_buffer_copy(None, Some(&to));
             if let Some(texture) = &placed {
                 state.prepare_copy(None, Some(texture)).map_err(windows::core::Error::from)?;
             }
@@ -421,6 +423,7 @@ fn record_copy(
             unsafe { native.CopyBufferRegion(&to, to_offset, &staging, 0, used) };
         }
         (Texture { resource: to, placed, offset }, Buffer { resource: from, offset: from_offset }) => {
+            state.note_buffer_copy(Some(&from), None);
             if let Some(texture) = &placed {
                 state.prepare_copy(Some(texture), None).map_err(windows::core::Error::from)?;
             }

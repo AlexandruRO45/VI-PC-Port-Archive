@@ -214,14 +214,16 @@ pub(super) unsafe extern "system" fn unordered_access<const COMPUTE: bool>(list:
 /// # Safety
 ///
 /// The proxy contract (`proxy` module docs).
-pub(super) unsafe extern "system" fn async_compute_budget(list: &List, budget: *const [u8; 24]) {
+pub(super) unsafe extern "system" fn compute_shader_limits<const OPTIONAL: bool>(list: &List, budget: *const [u8; 24]) {
     let mut state = recording(list);
     if !state.prepare_state() {
         return;
     }
-    // SAFETY: the Xbox caller supplies a readable 24-byte record for this call.
+    // SAFETY: the Xbox caller supplies null or a readable six-DWORD record.
     let Some(budget) = (unsafe { budget.as_ref() }) else {
-        state.error = E_INVALIDARG;
+        if !OPTIONAL {
+            state.error = E_INVALIDARG;
+        }
         return;
     };
     // SetAsyncComputeBudgetInternal passes six zero DWORDs at RVA 0x5765a97.
@@ -232,7 +234,7 @@ pub(super) unsafe extern "system" fn async_compute_budget(list: &List, budget: *
         return;
     }
     static FIRST: std::sync::Once = std::sync::Once::new();
-    crate::diagnostics::log_once(&FIRST, || "accepted default asynchronous compute budget (list slot 96)".into());
+    crate::diagnostics::log_once(&FIRST, || "accepted default asynchronous compute budget".into());
 }
 
 /// # Safety
@@ -430,6 +432,7 @@ pub(super) unsafe extern "system" fn copy_buffer(
     } else {
         state.record_unknown_write();
     }
+    state.note_buffer_copy(Some(&src.native), Some(&dst.native));
     // SAFETY: both native buffers belong to the list and contain the requested range.
     unsafe { state.native().CopyBufferRegion(&dst.native, dst_offset, &src.native, src_offset, bytes) };
 }

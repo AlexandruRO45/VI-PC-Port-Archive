@@ -11,7 +11,7 @@ use windows::Win32::Graphics::{
 use windows::core::{GUID, HRESULT, IUnknown, IUnknown_Vtbl, Interface, Result};
 
 #[repr(C)]
-pub(super) struct DxgiDevice {
+pub(crate) struct DxgiDevice {
     vtable: &'static IDXGIDevice1_Vtbl,
     reserved: usize,
     // Xbox inline descriptor helpers read this byte before choosing slot 24.
@@ -22,7 +22,10 @@ pub(super) struct DxgiDevice {
     pub(crate) descriptor_arenas: std::sync::Arc<super::descriptor_paging::Registry>,
     pub(super) pipeline_device: Option<ID3D12Device2>,
     pub(super) render_heaps: super::heap::RenderHeaps,
-    pub(super) page_pools: super::heap::PagePools,
+    pub(crate) page_pools: super::heap::PagePools,
+    pub(super) gpu_tiles: OnceLock<windows::Win32::Graphics::Direct3D12::D3D12_TILED_RESOURCES_TIER>,
+    pub(crate) gpu_mappings: crate::commands::page_mapping::Buffers,
+    pub(super) shader_imports: super::shader_buffers::Imports,
     pub(super) imported_views: std::sync::Arc<super::placement::DescriptorMap<super::views::DescriptorBacking>>,
     /// Console buffer strides of CBV/SRV/UAV views by native CPU handle, so
     /// copies into a paged heap carry them (see `descriptor_paging::strides`).
@@ -35,7 +38,7 @@ pub(super) struct DxgiDevice {
     pub(super) command_imports: std::sync::Mutex<super::views::CommandImports>,
     pub(super) blas: super::blas::Buffers,
     pub(super) media: super::media::Sources,
-    pub(super) placements: super::placement::Placements,
+    pub(crate) placements: super::placement::Placements,
     pub(super) emulate_stencil: OnceLock<bool>,
     packed_uav_native: OnceLock<(bool, bool)>,
     pub(super) init_transition: std::sync::Mutex<Option<super::allocation::InitTransition>>,
@@ -68,6 +71,9 @@ impl DxgiDevice {
             pipeline_device,
             render_heaps: Default::default(),
             page_pools: Default::default(),
+            gpu_mappings: Default::default(),
+            gpu_tiles: OnceLock::new(),
+            shader_imports: Default::default(),
             imported_views: Default::default(),
             view_strides: Default::default(),
             texture_addresses: Default::default(),

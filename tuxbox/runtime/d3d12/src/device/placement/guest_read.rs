@@ -134,6 +134,9 @@ impl Texture {
     /// under a host import, whose CPU side XMem still watches, is unwritten
     /// when the provider recorded no GPU write to its bytes either.
     pub(super) fn unwritten(&self, gpu: u64, tally: &mut Tally) -> bool {
+        if self.mapped_pages().is_some() {
+            return false;
+        }
         let Some(span) = self.mip_span() else { return false };
         let watch = self.watch.get_or_init(|| tracking::Watch::new(self.address + span.start, span.end - span.start));
         let Some(watch) = watch else { return false };
@@ -485,7 +488,7 @@ impl Texture {
         if tally.is_on() {
             self.note_profile(tally);
         }
-        if self.checked_this_frame() {
+        if self.check_gpu_pages(changes, spares, tally)? || self.checked_this_frame() {
             return Ok(None);
         }
         let in_place_ok = guarded_copy::available();
@@ -596,7 +599,7 @@ impl Texture {
         if tally.is_on() {
             self.note_profile(tally);
         }
-        if allow_cache && self.checked_this_frame() {
+        if self.check_gpu_pages(changes, spares, tally)? || (allow_cache && self.checked_this_frame()) {
             return Ok(());
         }
         let in_place_ok = guarded_copy::available();

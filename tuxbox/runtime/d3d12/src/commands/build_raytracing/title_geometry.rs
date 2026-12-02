@@ -93,24 +93,27 @@ pub(super) fn transform_from(bytes: &[u8]) -> Option<[f32; 12]> {
 }
 
 /// `bytes` of title memory at `address`, as its CPU sees them now.
-pub(super) fn title(address: u64, bytes: usize) -> Option<Vec<u8>> {
+pub(super) fn title(memory: &super::Buffers, address: u64, bytes: usize) -> Option<Vec<u8>> {
     if address == 0 || bytes > LIMIT {
         return None;
     }
     let mut out = vec![0u8; bytes];
-    (bytes == 0 || crate::device::read_title_bytes(address, &mut out)).then_some(out)
+    (bytes == 0 || memory.read_bytes(address, &mut out)).then_some(out)
 }
 
 /// The console structure at `address`, whole: its header gives its size.
 /// None when it cannot be read or is larger than a buffer is read for.
-pub(super) fn structure_at(address: u64) -> Option<Vec<u8>> {
-    let header = title(address, 64)?;
+pub(super) fn structure_at(memory: &super::Buffers, address: u64) -> Option<Vec<u8>> {
+    let header = title(memory, address, 64)?;
     let nodes = u32::from_le_bytes(header[4..8].try_into().ok()?) as usize;
-    title(address, nodes.checked_add(1)?.checked_mul(64)?)
+    title(memory, address, nodes.checked_add(1)?.checked_mul(64)?)
 }
 
 /// One geometry's triangles.
-pub(super) fn triangles_of(triangles: &D3D12_RAYTRACING_GEOMETRY_TRIANGLES_DESC) -> Result<Geometry, &'static str> {
+pub(super) fn triangles_of(
+    memory: &super::Buffers,
+    triangles: &D3D12_RAYTRACING_GEOMETRY_TRIANGLES_DESC,
+) -> Result<Geometry, &'static str> {
     let width = match triangles.IndexFormat {
         DXGI_FORMAT_R16_UINT => 2,
         DXGI_FORMAT_R32_UINT => 4,
@@ -119,12 +122,12 @@ pub(super) fn triangles_of(triangles: &D3D12_RAYTRACING_GEOMETRY_TRIANGLES_DESC)
     let indices = if triangles.IndexFormat == DXGI_FORMAT_UNKNOWN {
         None
     } else if triangles.IndexFormat.0.cast_unsigned() == meshlet_indices::FORMAT {
-        let indices = meshlet_indices::at(triangles.IndexBuffer, triangles.IndexCount)
+        let indices = meshlet_indices::at(memory, triangles.IndexBuffer, triangles.IndexCount)
             .ok_or("meshlet indices that do not decode")?;
         Some(indices)
     } else if width != 0 {
         let bytes = (triangles.IndexCount as usize).checked_mul(width).ok_or("too many indices")?;
-        let bytes = title(triangles.IndexBuffer, bytes).ok_or("indices that cannot be read")?;
+        let bytes = title(memory, triangles.IndexBuffer, bytes).ok_or("indices that cannot be read")?;
         Some(indices_from(&bytes, width))
     } else {
         return Err("an index format that is not read");
@@ -140,7 +143,7 @@ pub(super) fn triangles_of(triangles: &D3D12_RAYTRACING_GEOMETRY_TRIANGLES_DESC)
         Vec::new()
     } else if triangles.VertexFormat == DXGI_FORMAT_R32G32_FLOAT {
         let stride = packed_positions::stride(triangles.VertexBuffer.StrideInBytes);
-        packed_positions::at(start, vertices, stride).ok_or("packed positions that do not decode")?
+        packed_positions::at(memory, start, vertices, stride).ok_or("packed positions that do not decode")?
     } else if matches!(triangles.VertexFormat, DXGI_FORMAT_R32G32B32_FLOAT | DXGI_FORMAT_R32G32B32A32_FLOAT) {
         let stride = usize::try_from(triangles.VertexBuffer.StrideInBytes)
             .ok()
@@ -150,16 +153,16 @@ pub(super) fn triangles_of(triangles: &D3D12_RAYTRACING_GEOMETRY_TRIANGLES_DESC)
             .checked_mul(stride)
             .and_then(|span| span.checked_add(12))
             .ok_or("too many vertices")?;
-        let bytes = title(start, span).ok_or("positions that cannot be read")?;
+        let bytes = title(memory, start, span).ok_or("positions that cannot be read")?;
         positions_from(&bytes, stride, vertices as usize).ok_or("positions that cannot be read")?
     } else {
         return Err("a vertex format that is not read");
     };
     let transform = match triangles.Transform3x4 {
         0 => None,
-        address => {
-            Some(title(address, 48).as_deref().and_then(transform_from).ok_or("a transform that cannot be read")?)
-        }
+        address => Some(
+            title(memory, address, 48).as_deref().and_then(transform_from).ok_or("a transform that cannot be read")?,
+        ),
     };
     Ok(Geometry { positions, indices, transform })
 }
@@ -188,6 +191,7 @@ pub(super) unsafe fn description(
 /// # Safety
 /// `inputs` passed `ray_build::valid` and its descriptions are live.
 pub(super) unsafe fn read(
+    memory: &super::Buffers,
     inputs: &D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS,
 ) -> Result<Vec<Geometry>, &'static str> {
     let mut out = Vec::new();
@@ -199,7 +203,7 @@ pub(super) unsafe fn read(
             return Err("a geometry that is not triangles");
         }
         // SAFETY: the description's discriminant selects Triangles.
-        out.push(triangles_of(unsafe { &geometry.Anonymous.Triangles })?);
+        out.push(triangles_of(memory, unsafe { &geometry.Anonymous.Triangles })?);
     }
     Ok(out)
 }

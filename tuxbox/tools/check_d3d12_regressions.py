@@ -43,7 +43,7 @@ CASES = {
     "frame": ("xbox-frame", (), "xbox-frame", ("pixels=962/962",)),
     "indirect": ("d3d12-indirect", (), "d3d12-indirect", ("list=59", "words=64/64")),
     "indirect-scarlett": ("d3d12-indirect", ("--scarlett",), "d3d12-indirect", ("list=61", "words=64/64")),
-    "buffer-remap": ("d3d12-buffer-import", ("--remap",), "d3d12-buffer-remap", ("words=768/768", "identical=1", "replacement=1")),
+    "buffer-remap": ("d3d12-buffer-import", ("--remap",), "d3d12-buffer-remap", ("words=1024/1024", "identical=1", "replacement=1", "cpu-reserved=1")),
     "buffer-layout": ("d3d12-buffer-import", ("--layout",), "d3d12-buffer-layout", ("slot=133", "words=512/512", "VA-offsets=0,4")),
     "buffer-import": ("d3d12-buffer-import", (), "d3d12-buffer-import", ("pages=2", "words=1536/1536", "passes=2", "aliases=2")),
     "buffer-import-reject": ("d3d12-buffer-import", ("--reject",), "d3d12-buffer-import-reject", ("rejected=1",)),
@@ -116,11 +116,6 @@ def validate(case, adapter, status, output):
                     + [("imported", str(i)) for i in range(1,6)]
                     if case == "buffer-import" else [("strict_rejected", "1")])
         if sorted(records) != sorted(expected):
-            return False, passes[0]
-    if case == "buffer-remap":
-        records = re.findall(r"(?m)^(?:TuxBox d3d12_xs: )?buffer backing path=([a-z_]+) count=([0-9]+) source=place_virtual_layout bytes=65536$", output)
-        expected = [("pool_open","1"),("pool_open","2"),("pool_hit","1"),("imported","1"),("imported","2"),("imported","3")]
-        if sorted(records)!=sorted(expected) or output.count("retired stale GPU import")!=1:
             return False, passes[0]
     if case == "buffer-unmap-alive":
         # Whether later submits survive is a property of the host driver, so

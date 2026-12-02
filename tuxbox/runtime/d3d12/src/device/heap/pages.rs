@@ -40,7 +40,7 @@ pub(super) struct PieceHeap {
 // Registration returns an opaque cookie. Import the actual slices when a
 // resource uses them, so a large title arena doesn't pin untouched pages.
 #[derive(Default)]
-pub(in super::super) struct PagePools {
+pub(crate) struct PagePools {
     pub(super) pools: std::sync::Mutex<std::collections::HashMap<usize, Box<PagePool>>>,
     // Single-page imports outside every registered pool. Titles place many
     // resources on the same page: ProjectScarlett 1.0.2.1 imported one page
@@ -57,6 +57,16 @@ pub(in super::super) struct PagePools {
 }
 
 impl PagePools {
+    pub(crate) fn contains_range(&self, start: u64, end: u64) -> bool {
+        start < end
+            && self
+                .pools
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .values()
+                .any(|pool| pool.start <= start && end <= pool.end)
+    }
+
     pub(super) fn register(&self, start: u64, end: u64) -> usize {
         let pool = Box::new(PagePool { start, end, pages: PageCache::default() });
         let token = core::ptr::from_ref(pool.as_ref()).addr();
@@ -74,12 +84,24 @@ impl PagePools {
         pin_live: Arc<std::sync::atomic::AtomicBool>,
         source: &'static str,
         mirror: bool,
-        mut userptr_pin: Option<super::super::placement::lazy::UserptrPin>,
+        userptr_pin: Option<super::super::placement::lazy::UserptrPin>,
     ) -> windows::core::Result<Arc<PieceHeap>> {
         if mirror {
             let native = super::shadow::open_shadow_piece(device, address, bytes, pin_live, guard, source)?;
             return Ok(Arc::new(PieceHeap { native }));
         }
+        self.direct_piece(device, address, bytes, guard, source, userptr_pin)
+    }
+
+    pub(super) fn direct_piece(
+        &self,
+        device: &ID3D12Device13,
+        address: u64,
+        bytes: u64,
+        guard: &Arc<BackingGuard>,
+        source: &'static str,
+        mut userptr_pin: Option<super::super::placement::lazy::UserptrPin>,
+    ) -> windows::core::Result<Arc<PieceHeap>> {
         let mut open = || -> windows::core::Result<Arc<PieceHeap>> {
             // SAFETY: the range is title memory xmem holds for this import, and stays held while the heap
             // lives; the heap only references it.

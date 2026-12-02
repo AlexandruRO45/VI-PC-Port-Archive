@@ -63,14 +63,9 @@ fn extent(header: Option<Header>) -> u64 {
     }
 }
 
-/// Title memory as its CPU sees it; see `device::read_title_bytes`.
-fn read(address: u64, out: &mut [u8]) -> bool {
-    address != 0 && crate::device::read_title_bytes(address, out)
-}
-
-fn header_at(address: u64) -> Option<Header> {
+fn header_at(memory: &super::Buffers, address: u64) -> Option<Header> {
     let mut bytes = [0u8; 16];
-    read(address, &mut bytes).then(|| header(&bytes)).flatten()
+    (address != 0 && memory.read_bytes(address, &mut bytes)).then(|| header(&bytes)).flatten()
 }
 
 /// Decodes left for submission: the geometry could not be read when the
@@ -245,7 +240,8 @@ pub unsafe extern "system" fn rehydrate(
         let alias = if addresses.is_null() { 0 } else { unsafe { addresses.add(index).read_unaligned() } };
         // The title names the structure by the address the GPU uses. The CPU
         // may only be able to read it through the other view.
-        let used = header_at(dest).or_else(|| header_at(alias));
+        let memory = super::gpu_memory(owner);
+        let used = header_at(memory, dest).or_else(|| header_at(memory, alias));
         match plan(&state, owner, &device, entry, extent(used)) {
             Ok(plan) => planned.push((entry, plan)),
             Err((reason, code)) => skip(entry, reason, code),

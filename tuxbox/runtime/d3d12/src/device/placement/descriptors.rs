@@ -255,6 +255,15 @@ impl<T> DescriptorMap<PlacedView<T>> {
     }
 }
 impl<V: Clone> DescriptorMap<V> {
+    pub(in crate::device) fn visit(&self, ranges: &[Range<usize>], mut f: impl FnMut(&V)) {
+        let views = lock(&self.0);
+        for range in coalesce(ranges) {
+            for (_, view) in views.range(range) {
+                f(view);
+            }
+        }
+    }
+
     pub(crate) fn lookup(&self, handle: usize) -> Option<V> {
         lock(&self.0).get(&handle).cloned()
     }

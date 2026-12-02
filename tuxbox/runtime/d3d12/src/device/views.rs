@@ -81,6 +81,7 @@ pub(crate) struct TextureAddress {
     _render_heap: Option<std::sync::Arc<super::heap::RenderHeap>>,
     _title_memory: Option<super::title_memory::GuestMemory>,
     buffer_heap: Option<std::sync::Arc<super::heap::ImportedHeap>>,
+    pub(super) gpu_mapping: Option<std::sync::Arc<crate::commands::page_mapping::BufferMapping>>,
 }
 
 impl TextureAddress {
@@ -129,7 +130,7 @@ impl TextureAddress {
         buffer_offset: u64,
         buffer_heap: Option<std::sync::Arc<super::heap::ImportedHeap>>,
     ) -> std::sync::Arc<Self> {
-        let entry = std::sync::Arc::new(Self {
+        Self {
             base,
             buffer_offset,
             native: native.clone(),
@@ -139,9 +140,41 @@ impl TextureAddress {
             _render_heap: heap,
             depth,
             buffer_heap,
-        });
-        if base != 0 {
-            entry.registry.set(base, Some(&entry));
+            gpu_mapping: None,
+        }
+        .publish()
+    }
+
+    pub(super) fn mapped_buffer(
+        device: &Device,
+        native: &ID3D12Resource,
+        address: u64,
+        offset: u64,
+        mapping: std::sync::Arc<crate::commands::page_mapping::BufferMapping>,
+        publish: bool,
+    ) -> std::sync::Arc<Self> {
+        let entry = Self {
+            base: usize::try_from(address).expect("64-bit usize"),
+            buffer_offset: offset,
+            native: native.clone(),
+            registry: device.state.texture_addresses.clone(),
+            owns_address: false,
+            _title_memory: None,
+            _render_heap: None,
+            depth: None,
+            buffer_heap: None,
+            gpu_mapping: Some(mapping),
+        };
+        // A command-only buffer lives in its recording allocator. Publishing
+        // it would let another allocator borrow just its native resource and
+        // lose its page mapping when this recording is reset.
+        if publish { entry.publish() } else { std::sync::Arc::new(entry) }
+    }
+
+    fn publish(self) -> std::sync::Arc<Self> {
+        let entry = std::sync::Arc::new(self);
+        if entry.base != 0 {
+            entry.registry.set(entry.base, Some(&entry));
         }
         entry
     }
@@ -232,11 +265,55 @@ impl<T: HeldPages> CommandImports<T> {
 // An address-only descriptor can be the sole owner of its backing resource.
 #[derive(Clone)]
 pub(crate) enum DescriptorBacking {
-    ConstantBuffer { _address: Option<std::sync::Arc<TextureAddress>> },
-    Registered { _address: std::sync::Arc<TextureAddress>, _counter: Option<std::sync::Arc<TextureAddress>> },
-    BufferAlias { native: ID3D12Resource, original: std::sync::Arc<TextureAddress> },
-    Placed { _texture: std::sync::Arc<super::placement::Texture> },
-    Resource { _native: ID3D12Resource, _depth: Option<ID3D12Resource>, _counter: Option<ID3D12Resource> },
+    ConstantBuffer {
+        _address: Option<std::sync::Arc<TextureAddress>>,
+        access: Option<super::shader_buffers::BufferUse>,
+    },
+    ShaderBuffer {
+        owner: std::sync::Arc<DescriptorBacking>,
+        access: super::shader_buffers::BufferUse,
+        counter: Option<super::shader_buffers::BufferUse>,
+    },
+    Registered {
+        _address: std::sync::Arc<TextureAddress>,
+        _counter: Option<std::sync::Arc<TextureAddress>>,
+    },
+    BufferAlias {
+        native: ID3D12Resource,
+        original: std::sync::Arc<TextureAddress>,
+    },
+    Placed {
+        _texture: std::sync::Arc<super::placement::Texture>,
+    },
+    Resource {
+        _native: ID3D12Resource,
+        _depth: Option<ID3D12Resource>,
+        _counter: Option<ID3D12Resource>,
+    },
+}
+
+impl DescriptorBacking {
+    fn buffer(
+        owner: Option<Self>,
+        access: Option<super::shader_buffers::BufferUse>,
+        counter: Option<super::shader_buffers::BufferUse>,
+    ) -> Option<Self> {
+        owner.map(|owner| match access.or(counter) {
+            Some(used) => Self::ShaderBuffer { owner: std::sync::Arc::new(owner), access: used, counter },
+            None => owner,
+        })
+    }
+
+    pub(in crate::device) fn shader_uses(&self, uses: &mut super::shader_buffers::ShaderBuffers) {
+        match self {
+            Self::ShaderBuffer { access, counter, .. } => {
+                uses.uses.insert(*access);
+                uses.uses.extend(counter.iter().copied());
+            }
+            Self::ConstantBuffer { access, .. } => uses.uses.extend(access.iter().copied()),
+            Self::Registered { .. } | Self::BufferAlias { .. } | Self::Placed { .. } | Self::Resource { .. } => {}
+        }
+    }
 }
 
 pub(super) fn view_backing(
@@ -292,13 +369,16 @@ pub(crate) unsafe fn clear_buffer_alias(
 ) -> windows::core::Result<Option<ID3D12Resource>> {
     // SAFETY: the caller passes a live guest `Device` (`# Safety`).
     let device = unsafe { &*device.cast::<Device>() };
-    let Some(DescriptorBacking::BufferAlias { native, original }) = device.state.imported_views.lookup(cpu) else {
-        return Ok(None);
-    };
-    if !matches!(&resource.state.backing, super::Backing::Addressed(a, _) if std::sync::Arc::ptr_eq(a, &original)) {
+    let view = device.state.imported_views.lookup(cpu);
+    let mut backing = view.as_ref();
+    if let Some(DescriptorBacking::ShaderBuffer { owner, .. }) = backing {
+        backing = Some(owner);
+    }
+    let Some(DescriptorBacking::BufferAlias { native, original }) = backing else { return Ok(None) };
+    if !matches!(&resource.state.backing, super::Backing::Addressed(a, _) if std::sync::Arc::ptr_eq(a, original)) {
         return Err(windows::Win32::Foundation::E_INVALIDARG.into());
     }
-    Ok(Some(native))
+    Ok(Some(native.clone()))
 }
 
 /// The guest device owns the descriptor metadata for ordinary heaps and for

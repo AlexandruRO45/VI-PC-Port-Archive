@@ -729,8 +729,97 @@ static int physical_aliases(void)
     return 0;
 }
 
+typedef UINT64 (WINAPI *GpuReservation)(UINT64, UINT64);
+static GpuReservation gpu_reservation;
+static UINT64 mapping_address, mapping_size, mapping_id;
+static unsigned mapping_resets;
+
+static void WINAPI mapping_reset(UINT64 address, UINT64 bytes)
+{
+    mapping_address = address;
+    mapping_size = bytes;
+    mapping_id = gpu_reservation(address, bytes);
+    ++mapping_resets;
+}
+
+static int gpu_reservation_identity(void)
+{
+    typedef void (WINAPI *SetReset)(void (WINAPI *)(UINT64, UINT64));
+    HMODULE xmem = GetModuleHandleW(L"xmem.dll");
+    gpu_reservation = (GpuReservation)GetProcAddress(xmem, "TuxBoxQueryGpuReservation");
+    SetReset set_reset = (SetReset)GetProcAddress(xmem, "TuxBoxSetGpuMappingResetCallback");
+    REQUIRE(gpu_reservation && set_reset);
+    enum { page = 65536 };
+    BYTE *base = XMemVirtualAlloc(NULL, 3 * page, 0x20402000, 0x23, 0x2404);
+    REQUIRE(base);
+    UINT64 at = (UINT_PTR)base;
+    UINT64 id = gpu_reservation(at, 3 * page);
+    REQUIRE(id && gpu_reservation(at + page + 4, 7) == id);
+    REQUIRE(!gpu_reservation(at, 0) && !gpu_reservation(at + 2 * page, page + 1) && !gpu_reservation(UINT64_MAX, 1));
+    UINT64 token = 0;
+    SIZE_T count = 1;
+    set_reset(mapping_reset);
+    REQUIRE(XMemAllocatePhysicalPages(0x20400000, &count, &token) && count == 1);
+    REQUIRE(XMemMapPhysicalPages(base + page, 1, &token) == base + page);
+    REQUIRE(mapping_resets == 1 && mapping_address == at + page && mapping_size == page && mapping_id == id);
+    REQUIRE(gpu_reservation(at, 3 * page) == id && gpu_reservation(at + page, page) == id);
+    REQUIRE(XMemMapPhysicalPages(base + page, 1, NULL) == base + page);
+    REQUIRE(mapping_resets == 2 && mapping_id == id);
+    void *scatter[] = {base};
+    REQUIRE(XMemMapPhysicalPagesScatter(scatter, 1, &token));
+    REQUIRE(mapping_resets == 3 && mapping_address == at && mapping_size == page && mapping_id == id);
+    REQUIRE(XMemFreePhysicalPages(1, &token) && mapping_resets == 4 && mapping_id == id);
+    REQUIRE(VirtualFree(base, 0, MEM_RELEASE) && !gpu_reservation(at, page));
+    REQUIRE(XMemVirtualAlloc(base, 3 * page, 0x20402000, 0x23, 0x2404) == base);
+    UINT64 replacement = gpu_reservation(at, page);
+    REQUIRE(replacement && replacement != id && mapping_resets == 5 && mapping_id == replacement);
+    REQUIRE(VirtualFree(base, 0, MEM_RELEASE));
+    REQUIRE(XMemVirtualAlloc(base, 3 * page, MEM_RESERVE, 1, PAGE_NOACCESS) == base);
+    REQUIRE(!gpu_reservation(at, page) && mapping_resets == 6 && !mapping_id && VirtualFree(base, 0, MEM_RELEASE));
+    REQUIRE(XMemVirtualAlloc(base, 3 * page, 0x20402000, 0x21, PAGE_READWRITE) == base);
+    REQUIRE(!gpu_reservation(at, page) && VirtualFree(base, 0, MEM_RELEASE));
+    set_reset(NULL);
+    return 0;
+}
+
+static int gpu_tile_holds_section_after_cpu_remap(void)
+{
+    typedef BOOL (WINAPI *Acquire)(UINT64, UINT64, UINT64 *, UINT64 *);
+    typedef void (WINAPI *Release)(UINT64);
+    enum { page = 65536 };
+    HMODULE xmem = GetModuleHandleW(L"xmem.dll");
+    Acquire acquire = (Acquire)GetProcAddress(xmem, "TuxBoxAcquireGpuTileBacking");
+    Release release = (Release)GetProcAddress(xmem, "TuxBoxReleasePhysicalBacking");
+    REQUIRE(acquire && release);
+    UINT64 tokens[2], host[2] = {0}, holds[2] = {0};
+    SIZE_T count = 2;
+    BYTE *first = XMemVirtualAlloc(NULL, page, 0x20402000, 0x23, 0x2404);
+    BYTE *alias = XMemVirtualAlloc(NULL, page, 0x20402000, 0x23, 0x2404);
+    REQUIRE(first && alias && XMemAllocatePhysicalPages(0x20400000, &count, tokens) && count == 2);
+    REQUIRE(XMemMapPhysicalPages(first, 1, tokens) == first && XMemMapPhysicalPages(alias, 1, tokens) == alias);
+    first[13] = 17;
+    alias[13] = 23;
+    REQUIRE(first[13] == 23 && acquire((UINT_PTR)first, page, &host[0], &holds[0]));
+    REQUIRE(acquire((UINT_PTR)alias, page, &host[1], &holds[1]));
+    REQUIRE(XMemMapPhysicalPages(first, 1, NULL) == first && page_state(first, MEM_RESERVE));
+    REQUIRE(XMemMapPhysicalPages(first, 1, tokens + 1) == first);
+    first[13] = 42;
+    BYTE *tile = (BYTE *)(UINT_PTR)host[0];
+    REQUIRE(host[0] == host[1] && tile != first && tile != alias && tile[13] == 23);
+    release(holds[0]);
+    tile[13] = 47;
+    REQUIRE(first[13] == 42 && alias[13] == 47);
+    REQUIRE(XMemMapPhysicalPages(alias, 1, NULL) == alias && VirtualFree(alias, 0, MEM_RELEASE));
+    REQUIRE(XMemFreePhysicalPages(1, tokens) && tile[13] == 47);
+    release(holds[1]);
+    REQUIRE(XMemFreePhysicalPages(1, tokens + 1) && VirtualFree(first, 0, MEM_RELEASE));
+    return 0;
+}
+
 static int physical_pages(void)
 {
+    REQUIRE(!gpu_reservation_identity());
+    REQUIRE(!gpu_tile_holds_section_after_cpu_remap());
     enum { page = 65536 };
     const UINT64 flags = 0x20400000ULL, guard = 0xbfc3711234ULL;
     UINT64 storage[4] = {guard, 0, 0, guard}, *tokens = &storage[1];

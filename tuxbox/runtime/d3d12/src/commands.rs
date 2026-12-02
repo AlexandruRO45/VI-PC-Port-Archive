@@ -16,6 +16,8 @@
 
 mod barriers;
 mod copies;
+mod copy_access;
+pub(crate) use copy_access::BufferCopies;
 mod markers;
 mod present;
 mod recording;
@@ -32,7 +34,6 @@ use present::present;
 use submit::execute;
 use submit::execute_frame;
 use submit::queue_fence;
-use submit::reject;
 use submit::signal_x;
 use submit::translate_batch;
 
@@ -85,7 +86,13 @@ struct Recording {
     list_type: D3D12_COMMAND_LIST_TYPE,
     compact: bool,
     segments: Vec<Arc<memory_wait::Segment>>,
+    alias_segments: Vec<recording::AliasSegment>,
+    /// This recording needs one execution scope for split barriers or for
+    /// bundles whose accesses can depend on bindings inherited from the caller.
+    single_scope: bool,
     written_ranges: memory_wait::WrittenRanges,
+    buffer_copies: BufferCopies,
+    shader_buffers: device::shader_buffers::ShaderBuffers,
     /// Fence label writes and waits, for explaining a stalled wait.
     labels: Vec<memory_wait::Label>,
     /// The label writes of this recording, while they are still to be submitted:
@@ -212,8 +219,9 @@ struct QueueState {
     // ExecuteCommandLists is void. Report a rejected batch on the next fence
     // signal or present, and never signal completion for missing work.
     placement: placement::QueueAccess,
-    submission: Mutex<bool>, // Whether any native GPU operation has been submitted.
-    page_worker: OnceLock<page_mapping::Worker>,
+    submission: Mutex<page_mapping::QueueActivity>,
+    guest_gate: std::sync::atomic::AtomicU64,
+    page_retirement: OnceLock<page_mapping::Retirement>,
     wait_worker: OnceLock<memory_wait::Worker>,
     presentation: Presentation,
     retire_fence: OnceLock<RetireQueueFence>,
@@ -289,7 +297,11 @@ unsafe extern "system" fn reset(list: &List, allocator: *mut c_void, initial: *m
         state.labels.clear();
         state.label_writes = None;
         state.segments.clear();
+        state.alias_segments.clear();
+        state.single_scope = false;
         state.written_ranges.clear();
+        state.buffer_copies = BufferCopies::default();
+        state.shader_buffers = Default::default();
         state.scene_commands.clear();
         state.bindings = compute_bindings::Bindings::new(initial);
         state.predication = None;
@@ -579,8 +591,20 @@ unsafe extern "system" fn execute_indirect(
             format!("recorded ExecuteIndirect list={list:p} kind={} max_count={max_count}", signature.state.kind.0)
         });
     };
+    if max_count != 0 {
+        state.shader_buffers.uses.extend(device::shader_buffers::BufferUse::view(
+            &arguments.native,
+            argument_offset,
+            bytes,
+            false,
+        ));
+        if let Some(count) = count {
+            state.shader_buffers.uses.extend(device::shader_buffers::BufferUse::view(count, count_offset, 4, false));
+        }
+    }
     // Ray shader records can carry local descriptor tables.
     if signature.state.kind == D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH_RAYS {
+        state.shader_buffers.indirect |= max_count != 0;
         state.sample_heap();
     }
     let patched = signature.state.kind == D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH && count.is_some();
@@ -611,7 +635,8 @@ unsafe extern "system" fn dispatch_flagged(list: &List, x: u32, y: u32, z: u32, 
     unsafe { compute::dispatch_flagged(list, x, y, z, flags) }
 }
 
-static LIST_SLOTS: Slots<149> = {
+// Only entries with the same call ABI on both list profiles belong here.
+const COMMON_LIST_SLOTS: Slots<149> = {
     let mut slots = child_slots::<ID3D12GraphicsCommandList, ListData, 149>();
     slots[8] = crate::slot!(get_type);
     slots[9] = crate::slot!(close);
@@ -665,36 +690,34 @@ static LIST_SLOTS: Slots<149> = {
     slots[56] = crate::slot!(standard::set_marker);
     slots[57] = crate::slot!(standard::begin_event);
     slots[58] = crate::slot!(standard::end_event);
-    // Slots after EndEvent differ between Xbox generations. Keep traced
-    // assignments, including slot 59 and the slot 62 memory copy.
-    slots[59] = crate::slot!(execute_indirect);
-    // CopyMemoryToMemoryX; ProjectScarlett reads textures back through it
-    // (title RVA 0x979650). Device11 and extended lists copy this table.
     slots[62] = crate::slot!(copy_memory::copy_memory);
-    slots[67] = crate::slot!(flush_texture_cache);
-    slots[68] = crate::slot!(graphics::depth_bounds);
     slots[71] = crate::slot!(write_marker);
     slots[72] = crate::slot!(write_value64);
     slots[74] = crate::slot!(memory_wait::wait_value64);
     slots[80] = crate::slot!(dispatch_flagged);
+    slots[85] = crate::slot!(copy_texture);
+    slots[126] = crate::slot!(graphics::shading_rate);
+    slots[139] = crate::slot!(reset_extended);
+    slots[146] = crate::slot!(enhanced::barrier);
+    slots[148] = crate::slot!(list_memory::allocate_slot);
+    slots
+};
+
+static LIST_SLOTS: Slots<149> = {
+    let mut slots = COMMON_LIST_SLOTS;
+    slots[59] = crate::slot!(execute_indirect);
+    slots[67] = crate::slot!(flush_texture_cache);
+    slots[68] = crate::slot!(graphics::depth_bounds);
     slots[83] = crate::slot!(copy_texture);
     slots[84] = crate::slot!(copy_resource);
-    // GTA's texture uploader uses this entry for a placed footprint to a
-    // subresource, with the same trailing box and copy flags as slot 83.
-    slots[85] = crate::slot!(copy_texture);
-    slots[96] = crate::slot!(compute::async_compute_budget);
+    slots[96] = crate::slot!(compute::compute_shader_limits::<false>);
     slots[117] = crate::slot!(build_raytracing::single);
     slots[118] = crate::slot!(raytracing::postbuild);
     slots[119] = crate::slot!(raytracing::copy);
     slots[120] = crate::slot!(ray_dispatch::pipeline);
     slots[121] = crate::slot!(ray_dispatch::dispatch);
-    slots[126] = crate::slot!(graphics::shading_rate);
     slots[127] = crate::slot!(graphics::dispatch_mesh);
     slots[131] = crate::slot!(build_raytracing::batch);
-    slots[139] = crate::slot!(reset_extended);
-    slots[146] = crate::slot!(enhanced::barrier);
-    // XboxBvhBuilder's batched builds take descriptor memory from the list.
-    slots[148] = crate::slot!(list_memory::allocate_slot);
     slots
 };
 
@@ -714,10 +737,15 @@ unsafe extern "system" fn reset_extended(
     unsafe { reset(list, allocator, initial) }
 }
 
-// Device11 titles use the new raster-state slots even when requesting the
-// base graphics-list IID. The List6-only cache barriers remain separate.
+// NopX reserves padding in a console packet stream. TuxBox leaves the inline
+// packet bounds empty and records host commands, so there is no padding to emit.
+extern "system" fn nop(list: &List, _bytes: u32) {
+    recording(list).prepare_state();
+}
+
+// Device11 titles use the Scarlett table even for the base graphics-list IID.
 static DEVICE11_LIST_SLOTS: Slots<149> = {
-    let mut slots = LIST_SLOTS;
+    let mut slots = COMMON_LIST_SLOTS;
     // Scarlett's list adds InsertGpuMarker and InsertTimingMarker after
     // EndEvent (console ABI), so ExecuteIndirect moves from slot 59 to 61
     // and CopyMemoryToMemoryX (slot 62) follows it. ProjectScarlett calls it
@@ -727,12 +755,18 @@ static DEVICE11_LIST_SLOTS: Slots<149> = {
     slots[59] = crate::slot!(markers::insert_gpu_marker);
     slots[60] = crate::slot!(markers::insert_timing_marker);
     slots[61] = crate::slot!(execute_indirect);
-    slots[101] = crate::slot!(driver_hint);
+    slots[69] = crate::slot!(flush_texture_cache);
+    slots[70] = crate::slot!(graphics::depth_bounds);
+    slots[75] = crate::slot!(graphics::force_shader_depth_order);
+    slots[84] = crate::slot!(nop);
     // The entries below were traced under the older numbering (Frosty:
     // CopyResourceX 84, DXR 117 to 121, DispatchMesh 127), two lower than the
     // Scarlett layout of the console ABI. The functions and signatures are the
     // same, so a Scarlett title reaches them at these slots.
     slots[86] = crate::slot!(copy_resource);
+    slots[98] = crate::slot!(compute::compute_shader_limits::<true>);
+    slots[101] = crate::slot!(driver_hint);
+    slots[109] = crate::slot!(graphics::depth_bounds);
     slots[119] = crate::slot!(build_raytracing::single);
     slots[120] = crate::slot!(raytracing::postbuild);
     slots[121] = crate::slot!(raytracing::copy);
@@ -744,13 +778,15 @@ static DEVICE11_LIST_SLOTS: Slots<149> = {
     slots[131] = crate::slot!(extended_cache_barrier);
     slots[132] = crate::slot!(extended_cache_barrier);
     slots[133] = crate::slot!(build_raytracing::batch);
-    slots[70] = crate::slot!(graphics::depth_bounds);
-    slots[75] = crate::slot!(graphics::force_shader_depth_order);
     slots[142] = crate::slot!(graphics::sample_mask);
     slots
 };
 
 static EXTENDED_LIST_SLOTS: Slots<149> = DEVICE11_LIST_SLOTS;
+
+#[cfg(test)]
+#[path = "tests/commands/slots.rs"]
+mod slot_tests;
 
 /// # Safety
 ///
@@ -770,7 +806,6 @@ unsafe fn guest_list<'a>(object: *mut c_void, device: *mut c_void) -> Option<&'a
 struct PresentPlane {
     token: u64,
     resource_count: u32,
-    padding: u32,
     resources: *const *mut c_void,
 }
 
@@ -784,17 +819,26 @@ struct RetailPresentPlane {
     source_rects: *const RECT,
     destination: *const [f32; 4],
     color_space: u32,
-    remaining: [u32; 7],
+    scale_filter: u32,
+    extension_count: u32,
+    extensions: *const c_void,
+    flags: u32,
 }
 
 #[repr(C)]
+#[derive(Debug)]
 struct PresentParameters {
     immediate_threshold_percent: f32,
-    options: [u32; 7],
+    view_count: u32,
+    extension_count: u32,
+    extensions: *const c_void,
+    flags: u32,
 }
 
 const _: () = assert!(mem::size_of::<RetailPresentPlane>() == 72);
+const _: () = assert!(mem::offset_of!(RetailPresentPlane, extensions) == 56);
 const _: () = assert!(mem::size_of::<PresentParameters>() == 32);
+const _: () = assert!(mem::offset_of!(PresentParameters, extensions) == 16);
 
 static QUEUE_SLOTS: Slots<64> = {
     let mut slots = child_slots::<ID3D12CommandQueue, QueueState, 64>();
@@ -810,9 +854,19 @@ static QUEUE_SLOTS: Slots<64> = {
     slots[16] = crate::slot!(queries::frequency);
     slots[17] = crate::slot!(queries::calibrate);
     slots[23] = crate::slot!(signal_x);
-    slots[30] = crate::slot!(present);
+    slots[30] = crate::slot!(present::<false>);
     slots
 };
+
+/// # Safety
+///
+/// The queue is live and a non-null output points to writable descriptor storage.
+unsafe extern "system" fn queue_desc(queue: &Queue, out: *mut D3D12_COMMAND_QUEUE_DESC) {
+    if !out.is_null() {
+        // SAFETY: the native queue is live and the caller owns the output.
+        unsafe { out.write(queue.native.GetDesc()) };
+    }
+}
 
 static DEVICE11_QUEUE_SLOTS: Slots<64> = {
     let mut slots = child_slots::<ID3D12CommandQueue, QueueState, 64>();
@@ -836,8 +890,11 @@ static DEVICE11_QUEUE_SLOTS: Slots<64> = {
     slots[21] = crate::slot!(markers::begin_capture);
     slots[22] = crate::slot!(markers::end_capture);
     slots[25] = crate::slot!(signal_x);
-    slots[31] = crate::slot!(page_mapping::copy);
-    slots[32] = crate::slot!(present);
+    slots[28] = crate::slot!(queue_desc);
+    slots[29] = crate::slot!(page_mapping::copy);
+    slots[30] = crate::slot!(page_mapping::clear);
+    slots[31] = crate::slot!(page_mapping::copy_batch);
+    slots[32] = crate::slot!(present::<true>);
     slots[35] = crate::slot!(execute_frame);
     slots
 };
@@ -876,7 +933,11 @@ pub(crate) unsafe fn wrap_command_list(
             list_type,
             compact,
             segments: Vec::new(),
+            alias_segments: Vec::new(),
+            single_scope: false,
             written_ranges: memory_wait::WrittenRanges::default(),
+            buffer_copies: BufferCopies::default(),
+            shader_buffers: Default::default(),
             labels: Vec::new(),
             label_writes: None,
             timestamp_page: None,
@@ -967,8 +1028,9 @@ pub(crate) unsafe fn wrap_command_queue(
         // SAFETY: the queue is live; the call only reads its description.
         kind: unsafe { native.GetDesc() }.Type,
         placement: placement::QueueAccess::default(),
-        submission: Mutex::new(false),
-        page_worker: OnceLock::new(),
+        submission: Mutex::new(page_mapping::QueueActivity::Idle),
+        guest_gate: Default::default(),
+        page_retirement: OnceLock::new(),
         wait_worker: OnceLock::new(),
         presentation: Presentation::default(),
         retire_fence: OnceLock::new(),

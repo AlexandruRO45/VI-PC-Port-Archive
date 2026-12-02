@@ -1,6 +1,21 @@
 //! Resource barriers and cache flushes.
 use super::*;
 
+impl RecordedBarrier {
+    /// # Safety
+    ///
+    /// The type tag must identify the initialized barrier payload.
+    unsafe fn track_indirect(&self, order: &mut indirect_order::Order) {
+        // SAFETY: all variants start with the tag. Only transitions initialize
+        // the state fields at the end of the union.
+        unsafe {
+            if self.kind == D3D12_RESOURCE_BARRIER_TYPE_TRANSITION {
+                order.transition(self.kind, self.transition.flags, self.transition.after);
+            }
+        }
+    }
+}
+
 /// # Safety
 ///
 /// The proxy contract (`proxy` module docs).
@@ -9,6 +24,7 @@ pub(super) unsafe extern "system" fn transition(list: &List, count: u32, barrier
     if !state.prepare_state() || count == 0 {
         return;
     }
+    let had_commands = state.active.has_commands;
     state.active.has_commands = true;
     if barriers.is_null() {
         state.error = E_INVALIDARG;
@@ -18,6 +34,10 @@ pub(super) unsafe extern "system" fn transition(list: &List, count: u32, barrier
     // only after checking the union tag.
     // SAFETY: `barriers` was checked non-null and holds the title's `count` barriers (`# Safety`).
     let guest = unsafe { slice::from_raw_parts(barriers, count as usize) };
+    state.single_scope |= guest.iter().any(|barrier| {
+        barrier.Type == D3D12_RESOURCE_BARRIER_TYPE_TRANSITION && barrier.Flags != D3D12_RESOURCE_BARRIER_FLAG_NONE
+    });
+    let mut alias_switch = false;
     let cmd = state.native().clone();
     let indirect = core::cell::Cell::new(state.active.indirect);
     let result = translate_batch(
@@ -29,24 +49,28 @@ pub(super) unsafe extern "system" fn transition(list: &List, count: u32, barrier
                 // SAFETY: every arm of this union is plain data (integers or an optional interface pointer
                 // the title supplied), so reading the arm its type names is defined.
                 let alias = unsafe { &barrier.Anonymous.Aliasing };
-                let native = |guest: &Option<ID3D12Resource>| match guest {
-                    Some(object) => {
-                        // SAFETY: the object is null or a live COM object the title passed (`# Safety`), and
-                        // `parent(&list.parent)` is the list's live guest device (`commands` module docs), as
-                        // the lookup requires.
-                        unsafe { device::resource(object.as_raw(), parent(&list.parent)) }
-                            .map(Interface::as_raw)
-                            .ok_or(E_INVALIDARG)
-                    }
-                    None => Ok(ptr::null_mut()),
+                let operand = |guest: &Option<ID3D12Resource>| {
+                    let Some(object) = guest else { return Ok(AliasOperand::Other(ptr::null_mut())) };
+                    // SAFETY: the guest supplied a live resource of this list's device.
+                    let resource =
+                        unsafe { device::resource_proxy(object.as_raw(), parent(&list.parent)) }.ok_or(E_INVALIDARG)?;
+                    let host = resource.native.as_raw();
+                    Ok::<_, HRESULT>(
+                        if let Some(pages) = resource.state.placed().and_then(|texture| texture.queue_backing()) {
+                            AliasOperand::Texture { host, pages: pages.as_raw() }
+                        } else if matches!(&*resource.state, device::Backing::Addressed(_, desc) if desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER)
+                        {
+                            AliasOperand::Buffer(host)
+                        } else {
+                            AliasOperand::Other(host)
+                        },
+                    )
                 };
+                let (before, after, handoff) =
+                    alias_pair(operand(&alias.pResourceBefore)?, operand(&alias.pResourceAfter)?);
+                alias_switch |= handoff;
                 return Ok(RecordedBarrier {
-                    aliasing: AliasingBarrier {
-                        kind: barrier.Type,
-                        flags: barrier.Flags,
-                        before: native(&alias.pResourceBefore)?,
-                        after: native(&alias.pResourceAfter)?,
-                    },
+                    aliasing: AliasingBarrier { kind: barrier.Type, flags: barrier.Flags, before, after },
                 });
             }
             if barrier.Type == D3D12_RESOURCE_BARRIER_TYPE_UAV && barrier.Flags == D3D12_RESOURCE_BARRIER_FLAG_NONE {
@@ -163,15 +187,15 @@ pub(super) unsafe extern "system" fn transition(list: &List, count: u32, barrier
             }
             Ok(RecordedBarrier { transition: host })
         },
-        // SAFETY: each recorded barrier is a transition laid out as D3D12_RESOURCE_BARRIER naming a live
-        // native resource, and `cmd` is the open list.
+        // SAFETY: each host barrier has the initialized payload its type names.
+        // Its borrowed resources are live and `cmd` is open.
         |host, handoffs| unsafe {
             let mut handoffs = handoffs.into_iter().peekable();
             let mut first = 0;
             let submit = |run: &[RecordedBarrier]| {
                 let mut order = indirect.get();
                 for b in run {
-                    order.transition(b.kind, b.transition.flags, b.transition.after);
+                    b.track_indirect(&mut order);
                 }
                 indirect.set(order);
                 if !run.is_empty() {
@@ -198,6 +222,12 @@ pub(super) unsafe extern "system" fn transition(list: &List, count: u32, barrier
     state.active.indirect = indirect.get();
     if let Err(error) = result {
         state.error = error;
+    } else if alias_switch
+        && had_commands
+        && state.can_split_for_alias()
+        && let Err(error) = state.finish_alias_phase()
+    {
+        state.error = error.code();
     }
 }
 
@@ -368,3 +398,32 @@ pub(super) fn order_indirect_reads(state: &mut Recording) {
         "recorded a barrier ordering ExecuteIndirect arguments after earlier writes".to_string()
     });
 }
+
+/// The desktop image is a conversion of the guest pages. When the title
+/// switches between an image and a buffer, the resources that actually alias
+/// are the two buffers. Activating the desktop image can invalidate its texels.
+enum AliasOperand<T> {
+    Other(T),
+    Buffer(T),
+    Texture { host: T, pages: T },
+}
+
+impl<T> AliasOperand<T> {
+    fn host(self) -> T {
+        match self {
+            Self::Other(host) | Self::Buffer(host) | Self::Texture { host, .. } => host,
+        }
+    }
+}
+
+fn alias_pair<T>(before: AliasOperand<T>, after: AliasOperand<T>) -> (T, T, bool) {
+    match (before, after) {
+        (AliasOperand::Buffer(buffer), AliasOperand::Texture { pages, .. }) => (buffer, pages, true),
+        (AliasOperand::Texture { pages, .. }, AliasOperand::Buffer(buffer)) => (pages, buffer, true),
+        (before, after) => (before.host(), after.host(), false),
+    }
+}
+
+#[cfg(test)]
+#[path = "../tests/commands/barriers.rs"]
+mod tests;

@@ -43,7 +43,6 @@ pub(super) fn buffer_at(
     use windows::Win32::Foundation::E_INVALIDARG;
     use windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC;
     use windows::Win32::System::Memory::{MEM_COMMIT, MEMORY_BASIC_INFORMATION, VirtualQuery};
-    crate::commands::page_mapping::GPU_APERTURE.wait(address, bytes)?;
     if let Some(entry) = covering_buffer(device, address, bytes, stride, flags) {
         return Ok(Some(entry));
     }
@@ -57,6 +56,10 @@ pub(super) fn buffer_at(
     // address.
     if unsafe { VirtualQuery(Some(address as _), &mut region, size_of_val(&region)) } == 0 || region.State != MEM_COMMIT
     {
+        if super::super::gpu_reservation(address, bytes) != 0 {
+            // A guest GPU-only VA cannot be sent directly to a desktop GPU.
+            return Err(windows::Win32::Foundation::E_NOTIMPL.into());
+        }
         return if required { Err(E_INVALIDARG.into()) } else { Ok(None) };
     }
     let host = D3D12_RESOURCE_DESC {
@@ -251,12 +254,6 @@ pub(crate) unsafe fn root_view_address(
     use windows::Win32::Foundation::E_INVALIDARG;
     // SAFETY: the caller passes a live guest `Device` (`# Safety`).
     let device = unsafe { &*device_ptr.cast::<Device>() };
-    // The window is up to 8 MiB from the 4 MiB boundary at or below `address`.
-    // Sampling first binds one page, or reuses an import the pending remap retires.
-    if address != 0 {
-        let start = address & !(ROOT_VIEW_REACH - 1);
-        crate::commands::page_mapping::GPU_APERTURE.wait(start, 2 * ROOT_VIEW_REACH)?;
-    }
     if let Some(entry) = recorded_buffer(device, address, flags) {
         // SAFETY: the resource is live; the call only reads its GPU address.
         let host = unsafe { entry.native.GetGPUVirtualAddress() } + entry.offset(address);
@@ -440,7 +437,9 @@ pub(super) fn placed_view<'a>(
     // FirstElement advances by whole records. An alternate buffer placed on
     // the same XMem pages can supply the missing byte displacement.
     let base = address.base as u64;
-    let heap = address.buffer_heap.as_ref().expect("placed buffer retains its imported heap");
+    let heap = address.buffer_heap.as_ref().unwrap_or_else(|| {
+        fail_call(format_args!("reserved buffer with a displaced view needs byte-offset descriptor support"))
+    });
     let heap_base = (base - address.buffer_offset) & !65535;
     let (alias, extra) =
         heap.buffer_alias(&device.native, base - heap_base, width, element, flags).unwrap_or_else(|e| {
@@ -462,9 +461,6 @@ pub(in super::super) unsafe extern "system" fn address_srv(
     let stride = (desc.view.ViewDimension == D3D12_SRV_DIMENSION_BUFFER).then(|| buffer_stride(&desc.view)).flatten();
     super::creation::record_stride(device, &_write, handle, stride);
     check_destination(handle);
-    crate::commands::page_mapping::GPU_APERTURE
-        .wait(desc.address, 1)
-        .unwrap_or_else(|e| fail_call(format_args!("address SRV pending GPU mapping: {:?}", e.code())));
     let mut view = desc.view;
     let mut byte_view = None;
     let buffer_view =
@@ -548,7 +544,7 @@ pub(in super::super) unsafe extern "system" fn address_srv(
         })
     };
     let placed = if desc.address != 0 && existing.is_none() && imported.is_none() {
-        Some(device.state.placements.texture(&device.native, desc.address, resource_desc,
+        Some(device.state.placements.mapped_texture(device, desc.address, resource_desc,
             D3D12_RESOURCE_STATE_COMMON, None)
             .unwrap_or_else(|e| fail_call(format_args!("address-only texture SRV at {:#x}, {}x{} format={} layout={:#x} dimension={} slices={} mips={} samples={}/{} alignment={:#x} flags={:#x} view={}: {:?}", desc.address, resource_desc.Width, resource_desc.Height, resource_desc.Format.0, resource_desc.Layout.0, resource_desc.Dimension.0, resource_desc.DepthOrArraySize, resource_desc.MipLevels, resource_desc.SampleDesc.Count, resource_desc.SampleDesc.Quality, resource_desc.Alignment, resource_desc.Flags.0, view.ViewDimension.0, e.code()))))
     } else {
@@ -561,7 +557,18 @@ pub(in super::super) unsafe extern "system" fn address_srv(
             .cloned()
             .map(|address| DescriptorBacking::Registered { _address: address, _counter: None })
     });
-    device.state.imported_views.store(handle.ptr, owner);
+    let access = imported.as_ref().and_then(|entry| {
+        let stride = u64::from(buffer_stride(&desc.view)?);
+        // SAFETY: imported is only set for a buffer SRV.
+        let buffer = unsafe { desc.view.Anonymous.Buffer };
+        super::super::shader_buffers::BufferUse::view(
+            &entry.native,
+            entry.offset(desc.address).saturating_add(buffer.FirstElement.saturating_mul(stride)),
+            u64::from(buffer.NumElements) * stride,
+            false,
+        )
+    });
+    device.state.imported_views.store(handle.ptr, DescriptorBacking::buffer(owner, access, None));
     device.state.blas.views.store(handle.ptr, None);
     device.state.placements.views.set(handle.ptr, placed.as_ref(), false);
     let native = existing
@@ -631,9 +638,6 @@ pub(in super::super) unsafe extern "system" fn address_uav(
             desc.address, desc.counter_address, resource_desc.Dimension.0, desc.view.ViewDimension.0
         ));
     }
-    crate::commands::page_mapping::GPU_APERTURE
-        .wait(desc.address, 1)
-        .unwrap_or_else(|e| fail_call(format_args!("address UAV pending GPU mapping: {:?}", e.code())));
     let mut view = desc.view;
     // SAFETY: every arm of this union is plain data (integers or an optional interface pointer the title
     // supplied), so reading the arm its type names is defined.
@@ -694,10 +698,19 @@ pub(in super::super) unsafe extern "system" fn address_uav(
         view.Format = raw;
     }
     crate::diagnostics::display::texture_view(handle.ptr, None, None);
-    device
-        .state
-        .imported_views
-        .store(handle.ptr, Some(DescriptorBacking::Registered { _address: entry.clone(), _counter: None }));
+    device.state.imported_views.store(
+        handle.ptr,
+        DescriptorBacking::buffer(
+            Some(DescriptorBacking::Registered { _address: entry.clone(), _counter: None }),
+            super::super::shader_buffers::BufferUse::view(
+                &entry.native,
+                offset.saturating_add(buffer.FirstElement.saturating_mul(u64::from(stride))),
+                u64::from(buffer.NumElements) * u64::from(stride),
+                true,
+            ),
+            None,
+        ),
+    );
     device.state.blas.views.store(handle.ptr, None);
     device.state.placements.views.set(handle.ptr, None, true);
     if byte_view {

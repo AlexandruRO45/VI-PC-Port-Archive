@@ -208,6 +208,24 @@ pub(super) struct GraphicsState {
 }
 
 impl GraphicsState {
+    pub(super) fn shader_buffers(&self, buffers: &mut device::shader_buffers::ShaderBuffers) {
+        let mut add = |address, bytes, write| {
+            if address != 0 && bytes != 0 {
+                buffers.uses.insert(device::shader_buffers::BufferUse::new(address, bytes, write));
+            }
+        };
+        for view in self.vertex_buffers.iter().flatten() {
+            add(view.BufferLocation, u64::from(view.SizeInBytes), false);
+        }
+        if let Some(view) = self.index_buffer {
+            add(view.BufferLocation, u64::from(view.SizeInBytes), false);
+        }
+        for view in self.stream_output.iter().flatten() {
+            add(view.BufferLocation, view.SizeInBytes, true);
+            add(view.BufferFilledSizeLocation, 4, true);
+        }
+    }
+
     pub(super) fn clear(&mut self) {
         self.topology = None;
         self.index_buffer = None;
@@ -326,7 +344,75 @@ impl GraphicsState {
     }
 }
 
+/// A closed portion of the guest command list ending at a buffer/image barrier.
+/// Its accesses may be checked independently from later commands on every replay.
+pub(super) struct AliasSegment {
+    pub(super) native: ID3D12CommandList,
+    _allocator: ID3D12CommandAllocator,
+    pub(super) uses: placement::Phase,
+    pub(super) before_wait: usize,
+}
+
 impl Recording {
+    pub(super) fn tail_phase(&self) -> placement::Phase {
+        placement::Phase {
+            reads: self.placed_reads.clone(),
+            writes: self.placed_writes.clone(),
+            heaps: self.sampled_heaps.clone(),
+            read_heaps: self.read_heaps.clone(),
+            fed_heaps: self.fed_heaps.clone(),
+            bitmaps: heap_writes::HeapWrites::submitted(&self.heap_writes).into_iter().collect(),
+            buffers: self.shader_buffers.clone(),
+            copies: self.buffer_copies,
+        }
+    }
+
+    pub(super) fn can_split_for_alias(&self) -> bool {
+        self.can_split_mid_list() && self.segments.is_empty() && !self.single_scope
+    }
+
+    pub(super) fn finish_alias_phase(&mut self) -> windows::core::Result<()> {
+        self.alias_segments.try_reserve(1).map_err(|_| E_OUTOFMEMORY)?;
+        // Disjoint phases can run together in one native ExecuteCommandLists.
+        // A later address copy still needs to order its reads after this prefix.
+        let copy_writes = std::mem::take(&mut self.active.address_copy_writes);
+        let (native, allocator) = self.split_active()?;
+        self.active.address_copy_writes = copy_writes;
+        let uses = self.tail_phase();
+        self.alias_segments.push(AliasSegment {
+            native,
+            _allocator: allocator,
+            uses,
+            before_wait: self.segments.len(),
+        });
+        self.placed_reads.clear();
+        self.placed_writes.clear();
+        self.sampled_heaps.clear();
+        self.read_heaps.clear();
+        self.fed_heaps.clear();
+        self.shader_buffers = Default::default();
+        self.buffer_copies = Default::default();
+        // Each portion that records writes needs its own bitmap: a second
+        // clear cannot wipe the first portion's evidence during replay.
+        self.heap_writes = None;
+        Ok(())
+    }
+
+    pub(super) fn note_shader_buffers<const COMPUTE: bool>(&mut self) {
+        self.bindings.shader_buffers::<COMPUTE>(&mut self.shader_buffers);
+        if !COMPUTE {
+            self.graphics_state.shader_buffers(&mut self.shader_buffers);
+        }
+        if let Some(pred) = &self.predication {
+            self.shader_buffers.uses.extend(device::shader_buffers::BufferUse::view(
+                &pred.resource,
+                pred.offset,
+                8,
+                false,
+            ));
+        }
+    }
+
     pub(super) fn native(&self) -> &ID3D12GraphicsCommandList {
         &self.active.native
     }
@@ -528,6 +614,7 @@ impl Recording {
     }
 
     fn compute_dispatch_untimed(&mut self, list: &List, dispatch: impl FnOnce(&ID3D12GraphicsCommandList)) {
+        self.note_shader_buffers::<true>();
         self.record_unknown_write();
         let null_usage = self.bindings.null_usage.clone();
         let native = self.active.native.clone();
@@ -603,8 +690,8 @@ impl Recording {
         }
         self.sample_tables::<true>();
         if let Some(root) = self.bindings.sampler_root() {
-            // SAFETY: `list.native` is the open active list, as `dispatch_with_root` requires.
-            unsafe { self.bindings.dispatch_with_root(&list.native, root, dispatch) };
+            // SAFETY: the active native segment is open, as `dispatch_with_root` requires.
+            unsafe { self.bindings.dispatch_with_root(&self.active.native, root, dispatch) };
             return;
         }
         if self.bindings.scene_root().is_none() {
@@ -676,6 +763,7 @@ impl Recording {
     }
 
     fn draw_untimed(&mut self, list: &List, rasterizes: bool, draw: impl FnOnce(&ID3D12GraphicsCommandList)) {
+        self.note_shader_buffers::<false>();
         // Unlike a dispatch or a copy, a draw is not taken as a writer of
         // indirect arguments: a barrier before each indirect draw would end
         // the host's render pass every time.

@@ -97,7 +97,7 @@ fn a_geometry_is_read_through_the_addresses_its_description_gives() {
         (DXGI_FORMAT_R32G32B32_FLOAT, positions.as_ptr() as u64, 12, 1),
         transform.as_ptr() as u64,
     );
-    let geometry = triangles_of(&description).unwrap();
+    let geometry = triangles_of(&Default::default(), &description).unwrap();
     assert_eq!(geometry.corners(0), Some([[9.0, 10.0, 11.0], [0.0, 1.0, 2.0], [6.0, 7.0, 8.0]]));
     assert_eq!(geometry.transform, Some(transform));
 }
@@ -120,7 +120,7 @@ fn packed_positions_are_read_with_the_header_before_them() {
     bytes.extend((c << 16 | b >> 8).to_le_bytes());
     let description =
         described((DXGI_FORMAT_UNKNOWN, 0, 0), (DXGI_FORMAT_R32G32_FLOAT, bytes.as_ptr() as u64 + 32, 0x8008, 1), 0);
-    let geometry = triangles_of(&description).unwrap();
+    let geometry = triangles_of(&Default::default(), &description).unwrap();
     assert_eq!(geometry.positions, [[2.0, 4.0, 6.0]]);
 }
 
@@ -130,8 +130,8 @@ fn a_geometry_that_cannot_be_read_says_why() {
     let positions = [0f32; 9];
     let unread =
         described((DXGI_FORMAT_R16_UINT, 8, 3), (DXGI_FORMAT_R32G32B32_FLOAT, positions.as_ptr() as u64, 12, 3), 0);
-    assert_eq!(triangles_of(&unread).err(), Some("indices that cannot be read"));
+    assert_eq!(triangles_of(&Default::default(), &unread).err(), Some("indices that cannot be read"));
     let format =
         described((DXGI_FORMAT_UNKNOWN, 0, 0), (DXGI_FORMAT_R16G16B16A16_FLOAT, positions.as_ptr() as u64, 8, 3), 0);
-    assert_eq!(triangles_of(&format).err(), Some("a vertex format that is not read"));
+    assert_eq!(triangles_of(&Default::default(), &format).err(), Some("a vertex format that is not read"));
 }

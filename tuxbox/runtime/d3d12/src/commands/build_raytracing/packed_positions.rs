@@ -25,14 +25,14 @@ const RECORD: usize = 8;
 /// Larger vertex ranges are refused rather than read.
 const LIMIT: usize = 64 << 20;
 
-fn read(address: u64, bytes: usize) -> Option<Vec<u8>> {
+fn read(memory: &super::Buffers, address: u64, bytes: usize) -> Option<Vec<u8>> {
     if address == 0 || bytes == 0 || bytes > LIMIT {
         return None;
     }
     let mut out = vec![0u8; bytes];
     // The address is the one the title gives the GPU, which need not be
     // where its CPU wrote the data.
-    crate::device::read_title_bytes(address, &mut out).then_some(out)
+    memory.read_bytes(address, &mut out).then_some(out)
 }
 
 /// The stride the console builder uses for a title's `StrideInBytes`: the
@@ -43,11 +43,11 @@ pub(super) fn stride(title: u64) -> u64 {
 
 /// The positions of `count` records at `address`, `stride` (already
 /// masked, see `stride`) bytes apart.
-pub(super) fn at(address: u64, count: u32, stride: u64) -> Option<Vec<[f32; 3]>> {
-    let header = read(address.checked_sub(HEADER)?, usize::try_from(HEADER).expect("64-bit usize"))?;
+pub(super) fn at(memory: &super::Buffers, address: u64, count: u32, stride: u64) -> Option<Vec<[f32; 3]>> {
+    let header = read(memory, address.checked_sub(HEADER)?, usize::try_from(HEADER).expect("64-bit usize"))?;
     let stride = usize::try_from(stride).ok()?;
     let span = (count as usize).checked_sub(1)?.checked_mul(stride)?.checked_add(RECORD)?;
-    decode(&header, &read(address, span)?, count as usize, stride)
+    decode(&header, &read(memory, address, span)?, count as usize, stride)
 }
 
 fn word(bytes: &[u8], offset: usize) -> u32 {

@@ -45,6 +45,7 @@ Scenarios that run console shaders, such as `wave64-shader`, `mixed-lane` and th
 | Scenario | What it checks |
 | --- | --- |
 | `labels` | `Write32BitValueBottomOfPipeX` and `Write64BitValueBottomOfPipeX`, with and without a flush |
+| `queue-page-mappings` | Direct and DMA queues copy, clear and rebind pages of a live buffer. A recorded list reads the replacement mapping on replay. A swizzled texture reads and writes through the replacement physical page while its original CPU mapping and the texture padding retain their contents. On tier 2 and above, a texture placed during a gated remap sees the old page on an independent queue and the new page after release. A shader buffer and texture exchange writes across a fence, at a named aliasing barrier in one list, and across two lists in one submission. Replaying the closed list checks the updated pixels and physical page padding. Cleared pages read as zero and discard writes. |
 | `cross-queue` | The compute queue waits for a direct-queue label, writes a 64-bit payload and signals a reply. The direct queue waits for the reply and copies the payload for CPU readback. |
 | `cross-queue-late` | The compute queue waits for a label whose write the direct queue has recorded and submits six seconds later. The compute queue must not run before that write. |
 | `compute-frame` | `ExecuteCommandListsX` on a compute queue |

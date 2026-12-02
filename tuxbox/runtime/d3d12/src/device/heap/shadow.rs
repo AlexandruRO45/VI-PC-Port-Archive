@@ -251,7 +251,7 @@ pub(super) fn contains_mapped_pages(base: u64, size: u64) -> bool {
     saw_mapped
 }
 
-fn is_guest_readable(address: u64, size: usize) -> bool {
+pub(in crate::device) fn is_guest_readable(address: u64, size: usize) -> bool {
     let Some(end) = address.checked_add(size as u64) else {
         return false;
     };

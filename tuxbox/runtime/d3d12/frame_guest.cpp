@@ -176,7 +176,7 @@ std::string run(const wchar_t* adapter, bool present, const wchar_t* window_mode
     DXGI_ADAPTER_DESC1 selected{};
     auto device = create_device(adapter, selected);
     verify_device_contract(device.Get());
-    const auto actual = device->GetAdapterLuid();
+    const auto actual = adapter_luid(device.Get());
     if (actual.LowPart != selected.AdapterLuid.LowPart || actual.HighPart != selected.AdapterLuid.HighPart)
         throw std::runtime_error("created device is on a different adapter");
     verify_compute_queue(device.Get());

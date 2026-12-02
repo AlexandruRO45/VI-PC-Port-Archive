@@ -11,6 +11,24 @@ pub(super) unsafe extern "system" fn map_resource(
     data: Out,
 ) -> HRESULT {
     let host = &this.native;
+    if let Backing::Addressed(buffer, desc) = &this.state.backing
+        && buffer.gpu_mapping.is_some()
+    {
+        // Map addresses the original CPU reservation even when the GPU tile
+        // now points elsewhere. A GPU-only reservation has no CPU pointer.
+        if subresource != 0
+            // SAFETY: read is null or a readable range under the proxy contract.
+            || buffer_map_range(0, desc.Width, unsafe { read.as_ref() }).is_none()
+            || !heap::is_guest_readable(buffer.base as u64, usize::try_from(desc.Width).expect("64-bit usize"))
+        {
+            return E_INVALIDARG;
+        }
+        if !data.is_null() {
+            // SAFETY: data is writable for a pointer under the proxy contract.
+            unsafe { data.write(buffer.base as *mut c_void) };
+        }
+        return windows::Win32::Foundation::S_OK;
+    }
     if let Backing::Placed(texture) = &this.state.backing {
         // The host image is device memory; its contents live at the guest address.
         let Some(address) = texture.guest_pointer(subresource) else { return E_INVALIDARG };
@@ -73,6 +91,12 @@ pub(super) unsafe extern "system" fn map_resource(
 /// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn unmap_resource(this: &Resource, subresource: u32, written: *const D3D12_RANGE) {
     let host = &this.native;
+    if let Backing::Addressed(buffer, _) = &this.state.backing
+        && buffer.gpu_mapping.is_some()
+    {
+        // The CPU mapping belongs to XMem. Map did not map the native resource.
+        return;
+    }
     if let Some(texture) = this.state.placed() {
         if texture.guest_pointer(subresource).is_some()
             // SAFETY: `written` is null or the title's range (`# Safety`).

@@ -35,6 +35,16 @@ fn prefix(record: &[u32; RECORD_20004_DWORDS]) -> [u32; RECORD_20004_COMPARED] {
 }
 
 #[test]
+fn uninitialized_padding_is_skipped_during_profile_validation() {
+    use std::mem::MaybeUninit;
+
+    let mut words = prefix(&PROFILE_20004_DEFAULT).map(MaybeUninit::new);
+    words[3] = MaybeUninit::uninit();
+    words[4].write(1); // Reject the buffer address before reaching a host driver.
+    assert_eq!(create(words.as_ptr().cast()), E_NOTIMPL);
+}
+
+#[test]
 #[cfg_attr(miri, ignore = "calls D3D12CreateDevice, which Miri cannot emulate")]
 fn the_full_sdk_2_4_record_is_accepted() {
     assert_eq!(SDK_2_0_BYTES, 72);

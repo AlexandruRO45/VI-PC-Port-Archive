@@ -118,6 +118,7 @@ pub(super) enum DeferredKind {
 }
 
 pub(super) struct HoldRecord {
+    tile_view: Option<Arc<shared_pages::TileView>>,
     pub(super) arenas: Vec<Arc<PrivateArena>>,
     pub(super) pinned_views: Vec<usize>,
     /// Individual 64 KiB arena page addresses pinned by this hold.
@@ -349,7 +350,7 @@ impl Pool {
             last_origin = Some(origin);
         }
         let tokens = guest_tokens.into_iter().map(|(_, token)| token).collect();
-        Ok((runs, HoldRecord { arenas, pinned_views, pinned_arena_pages, tokens, import: true }))
+        Ok((runs, HoldRecord { tile_view: None, arenas, pinned_views, pinned_arena_pages, tokens, import: true }))
     }
 
     fn trace_backing_stats(&self) {
@@ -457,6 +458,7 @@ impl Pool {
 
     pub(super) fn release_hold(&mut self, id: u64) -> Option<Vec<Arc<PrivateArena>>> {
         let record = self.holds.remove(&id)?;
+        drop(record.tile_view);
         if record.import {
             // A watch over these pages is checked once more, and its rearm
             // finds them free of the import.
@@ -684,6 +686,28 @@ pub unsafe extern "system" fn acquire_physical_backing(
     backing: *mut u64,
     hold: *mut u64,
 ) -> i32 {
+    // SAFETY: both output pointers meet acquire_contiguous's contract.
+    unsafe { acquire_contiguous(address, bytes, backing, hold, false) }
+}
+
+/// Resolve one GPU tile. A section-backed page gets its own held view so a
+/// title can replace the CPU mapping while the GPU still uses the old PFN.
+///
+/// # Safety
+/// `backing` and `hold` must be writable 8-byte outputs.
+#[unsafe(export_name = "TuxBoxAcquireGpuTileBacking")]
+pub unsafe extern "system" fn acquire_gpu_tile(address: u64, bytes: u64, backing: *mut u64, hold: *mut u64) -> i32 {
+    if bytes != PAGE as u64 {
+        return failure(ERROR_INVALID_PARAMETER);
+    }
+    // SAFETY: both output pointers meet acquire_contiguous's contract.
+    unsafe { acquire_contiguous(address, bytes, backing, hold, true) }
+}
+
+/// # Safety
+/// Both output pointers must be null or writable. For a tile, bytes is one
+/// 64 KiB page.
+unsafe fn acquire_contiguous(address: u64, bytes: u64, backing: *mut u64, hold: *mut u64, tile: bool) -> i32 {
     if backing.is_null() || hold.is_null() {
         return failure(ERROR_INVALID_PARAMETER);
     }
@@ -691,12 +715,32 @@ pub unsafe extern "system" fn acquire_physical_backing(
         return failure(ERROR_INVALID_PARAMETER);
     };
     let mut pool = super::POOL.lock().unwrap_or_else(|e| e.into_inner());
-    let (runs, record) = match pool.resolve_backings(addr, len) {
+    let (runs, mut record) = match pool.resolve_backings(addr, len) {
         Ok(ok) => ok,
         Err(error) => return failure(error),
     };
     if runs.len() != 1 {
         return failure(ERROR_NOT_SUPPORTED);
+    }
+    let mut host = runs[0].address;
+    if tile {
+        let page = pool.pages.get_mut(&record.tokens[0]).expect("resolve_backings found this PFN under the pool lock");
+        if matches!(page.backing, PageBacking::SharedSection) {
+            let view = match page.tile_view.upgrade() {
+                Some(view) => view,
+                None => match page.section.tile_view(page.offset) {
+                    Ok(view) => {
+                        let view = Arc::new(view);
+                        page.tile_view = Arc::downgrade(&view);
+                        view
+                    }
+                    Err(error) => return failure(error),
+                },
+            };
+            host = view.address as u64;
+            record.pinned_views.clear();
+            record.tile_view = Some(view);
+        }
     }
     let cookie = match pool.commit_hold(record) {
         Ok(cookie) => cookie,
@@ -704,7 +748,7 @@ pub unsafe extern "system" fn acquire_physical_backing(
     };
     // SAFETY: `backing` and `hold` are non-null (checked above), aligned and writable (`# Safety`).
     unsafe {
-        backing.write_unaligned(runs[0].address);
+        backing.write_unaligned(host);
         hold.write_unaligned(cookie);
     }
     1
@@ -765,6 +809,7 @@ impl Pool {
         let end = address + bytes;
         let mut runs: Vec<BackingRun> = Vec::new();
         let mut record = HoldRecord {
+            tile_view: None,
             arenas: Vec::new(),
             pinned_views: Vec::new(),
             pinned_arena_pages: Vec::new(),
@@ -921,7 +966,7 @@ pub unsafe extern "system" fn classify_physical_range(
         let (kind, held) = match &page.backing {
             PageBacking::PrivateView(view) => (0, pool.view_holds.contains_key(view)),
             PageBacking::PrivateArena { arena, offset } => (1, pool.arena_page_has_hold(arena.base() + *offset)),
-            PageBacking::SharedSection => (2, pool.view_holds.contains_key(&va)),
+            PageBacking::SharedSection => (2, page.tile_view.strong_count() != 0 || pool.view_holds.contains_key(&va)),
             PageBacking::Unbacked => (3, false),
         };
         kinds[kind] += PAGE as u64;

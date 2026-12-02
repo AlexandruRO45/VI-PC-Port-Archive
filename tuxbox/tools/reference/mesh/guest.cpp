@@ -57,7 +57,8 @@ static void run(bool xbox, bool amplification, FILE* file) {
     ComPtr<IDXGIAdapter1> adapter;
     DXGI_ADAPTER_DESC1 gpu{};
     check(CreateDXGIFactory1(IID_PPV_ARGS(&factory)), "DXGI factory");
-    check(factory->EnumAdapterByLuid(owner->GetAdapterLuid(), IID_PPV_ARGS(&adapter)), "DXGI adapter");
+    const LUID luid = xbox ? frame_abi::adapter_luid(provider.Get()) : owner->GetAdapterLuid();
+    check(factory->EnumAdapterByLuid(luid, IID_PPV_ARGS(&adapter)), "DXGI adapter");
     check(adapter->GetDesc1(&gpu), "GPU description");
     if (!amplification)
         std::fprintf(file, "adapter=%04x:%04x\n", gpu.VendorId, gpu.DeviceId);

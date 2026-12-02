@@ -8,7 +8,7 @@ use crate::device::{blas, ray_build};
 use windows::Win32::Foundation::{E_INVALIDARG, E_NOTIMPL, E_OUTOFMEMORY};
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::System::{Diagnostics::Debug::ReadProcessMemory, Threading::GetCurrentProcess};
-use windows::core::{GUID, IUnknown, Result};
+use windows::core::{GUID, IUnknown, Interface, Result};
 
 mod box_tree;
 mod console;
@@ -19,6 +19,15 @@ mod packed_positions;
 mod packed_structure;
 pub(super) mod rehydrate;
 mod title_geometry;
+
+use super::page_mapping::Buffers;
+
+// Every owner passed by this module is the controlling guest device of its
+// recording (the commands module's owner rule).
+fn gpu_memory(owner: &IUnknown) -> &Buffers {
+    // SAFETY: a controlling guest device begins with its Device proxy.
+    unsafe { &(*owner.as_raw().cast::<crate::device::Device>()).state.gpu_mappings }
+}
 
 pub(crate) const LIST6: GUID = GUID::from_u128(0xc3827890_4024_474c_98cf_645b51dc4874);
 

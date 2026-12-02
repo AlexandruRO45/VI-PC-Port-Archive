@@ -195,6 +195,7 @@ impl Pool {
                 page.cpu_views -= 1;
             }
             if page.aliases == 0
+                && page.tile_view.strong_count() == 0
                 && !super::sections_only()
                 && page.has_section_data
                 && matches!(page.backing, PageBacking::SharedSection)

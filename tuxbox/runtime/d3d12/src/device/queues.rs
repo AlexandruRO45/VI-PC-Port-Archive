@@ -68,9 +68,9 @@ pub(super) unsafe extern "system" fn create_queue(
 #[repr(C)]
 pub(super) struct ComputeQueueDesc {
     pub(super) kind: D3D12_COMMAND_LIST_TYPE,
-    pub(super) options: u32,
+    pub(super) flags: u32,
+    pub(super) engine_or_pipe_index: u32,
     pub(super) queue_index: u32,
-    pub(super) engine_index: u32,
 }
 
 /// # Safety
@@ -91,8 +91,22 @@ pub(super) unsafe extern "system" fn create_queue_x(
     let Some(desc) = (unsafe { desc.as_ref() }) else {
         return E_INVALIDARG;
     };
-    if desc.kind != D3D12_COMMAND_LIST_TYPE_COMPUTE || desc.options != 0 || desc.queue_index > 3 {
-        return unsupported_queue(48, [desc.kind.0.cast_unsigned(), desc.options, desc.queue_index, desc.engine_index]);
+    // Scarlett has six compute queues on pipe 0, three on pipe 1 and four
+    // each on pipes 2 and 3. Older guest profiles keep their existing mapping.
+    let last_queue = match desc.engine_or_pipe_index {
+        0 => 5,
+        1 => 2,
+        _ => 3,
+    };
+    if desc.kind != D3D12_COMMAND_LIST_TYPE_COMPUTE
+        || desc.flags != 0
+        || desc.engine_or_pipe_index > 3
+        || (this.state.device11_queue && desc.queue_index > last_queue)
+    {
+        return unsupported_queue(
+            48,
+            [desc.kind.0.cast_unsigned(), desc.flags, desc.engine_or_pipe_index, desc.queue_index],
+        );
     }
     let native = D3D12_COMMAND_QUEUE_DESC {
         Type: D3D12_COMMAND_LIST_TYPE_COMPUTE,

@@ -76,8 +76,16 @@ pub(in crate::commands) fn imported(
     }
     // SAFETY: `owner` is a guest device (the owner rule, `commands` module docs), so its pointer is a live
     // `Device`, as `command_buffer_address_flags` requires.
-    let (buffer, native) =
-        unsafe { crate::device::command_buffer_address_flags(owner.as_raw(), address, bytes, flags) }?;
+    let existing = unsafe { crate::device::command_buffer_address_flags(owner.as_raw(), address, bytes, flags) };
+    if existing.is_err() && flags == D3D12_RESOURCE_FLAG_NONE && crate::device::gpu_reservation(address, bytes) != 0 {
+        // SAFETY: owner is the recording's controlling guest device.
+        let device = unsafe { &*owner.as_raw().cast::<crate::device::Device>() };
+        if let Some((holder, gpu)) = crate::device::gpu_buffer_for_recording(device, address, bytes, flags)? {
+            retain(state, &[&holder])?;
+            return Ok(Some(gpu));
+        }
+    }
+    let (buffer, native) = existing?;
     let Some(buffer) = buffer else { return Ok(None) };
     retain(state, &[&buffer])?;
     Ok(Some(native))
@@ -106,14 +114,14 @@ pub(super) fn vertices_named(indices: &[u8], width: u64) -> Option<u32> {
 
 /// As `vertices_named`, for the `bytes` of indices at `address` in title
 /// memory. None if they cannot be read.
-fn title_vertices_named(address: u64, bytes: u64, width: u64) -> Option<u32> {
+fn title_vertices_named(memory: &super::Buffers, address: u64, bytes: u64, width: u64) -> Option<u32> {
     if bytes > INDEX_LIMIT {
         return None;
     }
     let mut indices = vec![0u8; usize::try_from(bytes).expect("64-bit usize")];
     // The address is the one the title gives the GPU, which need not be
     // where its CPU wrote the indices.
-    crate::device::read_title_bytes(address, &mut indices).then(|| vertices_named(&indices, width)).flatten()
+    memory.read_bytes(address, &mut indices).then(|| vertices_named(&indices, width)).flatten()
 }
 
 fn vertex_bytes(format: DXGI_FORMAT) -> u64 {
@@ -155,20 +163,11 @@ impl Late {
     /// Decode from title memory as it is now. Nothing is written unless
     /// everything decodes.
     pub(in crate::commands) fn decode(&self, owner: &IUnknown) -> core::result::Result<(), &'static str> {
-        let title = |address, bytes| {
-            // SAFETY: `owner` is the list's controlling guest device.
-            unsafe {
-                crate::device::command_buffer_address_flags(owner.as_raw(), address, bytes, D3D12_RESOURCE_FLAG_NONE)
-            }
-            .is_ok_and(|(buffer, _)| buffer.is_some())
-        };
         let mut vertices = self.vertices;
         let mut indices = None;
         if let Some((address, count, buffer)) = &self.indices {
-            if !title(*address, 12) {
-                return Err("indices are not title memory");
-            }
-            let decoded = super::meshlet_indices::at(*address, *count).ok_or("indices do not decode")?;
+            let decoded = super::meshlet_indices::at(super::gpu_memory(owner), *address, *count)
+                .ok_or("indices do not decode")?;
             let used = decoded.iter().max().map_or(0, |last| last + 1);
             if used > vertices {
                 return Err("indices pass the vertex count");
@@ -178,11 +177,8 @@ impl Late {
         }
         let mut positions = None;
         if let Some((address, stride, buffer)) = &self.positions {
-            let header = address.checked_sub(super::packed_positions::HEADER).ok_or("no position header")?;
-            if !title(header, super::packed_positions::HEADER) {
-                return Err("positions are not title memory");
-            }
-            let decoded = super::packed_positions::at(*address, vertices, *stride).ok_or("positions do not decode")?;
+            let decoded = super::packed_positions::at(super::gpu_memory(owner), *address, vertices, *stride)
+                .ok_or("positions do not decode")?;
             positions = Some((buffer, decoded));
         }
         if let Some((buffer, decoded)) = indices {
@@ -251,10 +247,12 @@ pub(super) fn geometry_with(
                     triangles.IndexBuffer = address;
                     triangles.IndexFormat = DXGI_FORMAT_R32_UINT;
                 } else if decoded {
-                    // Only a stream in title memory can be read on the CPU at its address.
-                    imported(state, owner, triangles.IndexBuffer, 12, D3D12_RESOURCE_FLAG_NONE)?.ok_or(E_NOTIMPL)?;
-                    let indices =
-                        super::meshlet_indices::at(triangles.IndexBuffer, triangles.IndexCount).ok_or(E_NOTIMPL)?;
+                    let indices = super::meshlet_indices::at(
+                        super::gpu_memory(owner),
+                        triangles.IndexBuffer,
+                        triangles.IndexCount,
+                    )
+                    .ok_or(E_NOTIMPL)?;
                     let bytes: Vec<u8> = indices.iter().flat_map(|index| index.to_le_bytes()).collect();
                     // SAFETY: `owner` is the list's controlling guest device.
                     let buffer = unsafe { crate::device::blas::geometry_upload(owner, &bytes) }?;
@@ -279,7 +277,8 @@ pub(super) fn geometry_with(
                         // Read as they are when the build is recorded. A count
                         // never shrinks, so indices written later that stay
                         // within the title's VertexCount still fit.
-                        let named = title_vertices_named(triangles.IndexBuffer, bytes, width).ok_or(E_NOTIMPL)?;
+                        let named = title_vertices_named(super::gpu_memory(owner), triangles.IndexBuffer, bytes, width)
+                            .ok_or(E_NOTIMPL)?;
                         triangles.VertexCount = triangles.VertexCount.max(named);
                         pending.vertices = triangles.VertexCount;
                         triangles.IndexBuffer = native;
@@ -303,13 +302,13 @@ pub(super) fn geometry_with(
                     // with a header before them; both must be title memory.
                     // The title's stride carries high bits the builder ignores.
                     let stride = super::packed_positions::stride(vertices.StrideInBytes);
-                    let bytes = span(triangles.VertexCount.into(), stride, vertex_bytes(triangles.VertexFormat))
-                        .ok_or(E_INVALIDARG)?;
-                    let header = vertices.StartAddress.checked_sub(super::packed_positions::HEADER).ok_or(E_NOTIMPL)?;
-                    let whole = bytes.checked_add(super::packed_positions::HEADER).ok_or(E_INVALIDARG)?;
-                    imported(state, owner, header, whole, D3D12_RESOURCE_FLAG_NONE)?.ok_or(E_NOTIMPL)?;
-                    let positions = super::packed_positions::at(vertices.StartAddress, triangles.VertexCount, stride)
-                        .ok_or(E_NOTIMPL)?;
+                    let positions = super::packed_positions::at(
+                        super::gpu_memory(owner),
+                        vertices.StartAddress,
+                        triangles.VertexCount,
+                        stride,
+                    )
+                    .ok_or(E_NOTIMPL)?;
                     let bytes: Vec<u8> = positions.iter().flatten().flat_map(|v| v.to_le_bytes()).collect();
                     // SAFETY: `owner` is the list's controlling guest device.
                     let buffer = unsafe { crate::device::blas::geometry_upload(owner, &bytes) }?;

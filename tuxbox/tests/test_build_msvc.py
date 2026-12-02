@@ -53,6 +53,21 @@ class BuildMsvcTests(unittest.TestCase):
         self.assertIn("d3dcompiler.lib", inputs)
         self.assertIn("d3d12.lib", inputs)
 
+    def test_reference_ordinals_leave_unimplemented_slots_free(self):
+        # An ordinal-only title import must never resolve to a provider-private helper.
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            (directory / "d3d12_xs.def").write_text(
+                "LIBRARY d3d12_xs\nEXPORTS\n    GuestCall @1\n    Helper PRIVATE\n")
+            slots = {3: {"GuestCall"}, 4: {"Unimplemented"}, 5: set()}
+            with patch("project_tuxbox.inspect.export_table", return_value=(slots, set())):
+                result = build.d3d12_exports(directory, directory, directory / "reference.dll")
+            self.assertEqual(result.read_text().splitlines()[2:], ["    GuestCall @3", "    Helper @6 PRIVATE"])
+            self.assertEqual((directory / "function-ordinals.inc").read_text(), "#define ORD_GuestCall 3\n")
+
+            build.d3d12_exports(directory, directory, None)
+            self.assertEqual((directory / "function-ordinals.inc").read_text(), "#define ORD_GuestCall 1\n")
+
     def test_compile_passes_utf8_flag(self):
         tools = build.Toolchain.__new__(build.Toolchain)
         tools.compiler = ["cl"]

@@ -73,6 +73,7 @@ pub(super) unsafe extern "system" fn dispatch(list: &List, desc: *const D3D12_DI
     if state.bindings.has_tables::<true>() && !state.consume_tables::<true>("ray dispatch") {
         return;
     }
+    state.shader_buffers.indirect = true;
     state.sample_heap();
     state.record_unknown_write();
     let label = crate::diagnostics::gpu_trace::enabled().then(|| {

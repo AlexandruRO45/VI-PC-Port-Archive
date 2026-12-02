@@ -48,11 +48,21 @@ pub(crate) struct Presentation {
 }
 
 impl Presentation {
-    pub(crate) fn present(&self, queue: &ID3D12CommandQueue, layers: &[Layer]) -> HRESULT {
-        self.present_layers(queue, layers).unwrap_or_else(|error| error.code())
+    pub(crate) fn present(
+        &self,
+        queue: &ID3D12CommandQueue,
+        layers: &[Layer],
+        submit: impl FnOnce(ID3D12CommandList) -> Result<()>,
+    ) -> HRESULT {
+        self.present_layers(queue, layers, submit).unwrap_or_else(|error| error.code())
     }
 
-    fn present_layers(&self, queue: &ID3D12CommandQueue, layers: &[Layer]) -> Result<HRESULT> {
+    fn present_layers(
+        &self,
+        queue: &ID3D12CommandQueue,
+        layers: &[Layer],
+        submit: impl FnOnce(ID3D12CommandList) -> Result<()>,
+    ) -> Result<HRESULT> {
         if layers.is_empty() || layers.len() > MAX_LAYERS {
             return Err(E_INVALIDARG.into());
         }
@@ -92,7 +102,7 @@ impl Presentation {
             }
             None => session.insert(SwapChain::new(queue, &device, &desc)?),
         };
-        let status = chain.present(queue, &device, layers, &desc)?;
+        let status = chain.present(queue, &device, layers, &desc, submit)?;
         if status == S_OK {
             crate::diagnostics::presented(desc.Width, desc.Height);
         }
@@ -200,6 +210,7 @@ impl SwapChain {
         device: &ID3D12Device,
         layers: &[Layer],
         desc: &D3D12_RESOURCE_DESC,
+        submit: impl FnOnce(ID3D12CommandList) -> Result<()>,
     ) -> Result<HRESULT> {
         if let Some((failure, _)) = &self.failed_signal {
             return Err((*failure).into());
@@ -259,17 +270,20 @@ impl SwapChain {
                 sampler::due().then(|| sampler::record(&frame.list, source, D3D12_RESOURCE_STATE_COMMON)).flatten();
             frame.list.Close()?;
             frame.sources = layers.iter().map(|layer| layer.source.clone()).collect();
-            queue.ExecuteCommandLists(&[Some(ID3D12CommandList::clone(&frame.list))]);
+            let submitted = submit(ID3D12CommandList::clone(&frame.list));
+            // A later failure in placement tracking can follow a native
+            // ExecuteCommandLists. Retire the frame even on that error.
             if let Err(error) = queue.Signal(&self.fence, self.next) {
                 self.failed_signal = Some((error.code(), queue.clone()));
                 return Err(error);
             }
             frame.retire = self.next;
+            self.next = next_value;
+            submitted?;
             if let Some(sample) = sample {
-                wait_for(&self.fence, self.next)?;
+                wait_for(&self.fence, frame.retire)?;
                 sample.report("present");
             }
-            self.next = next_value;
             if let Some(worker) = &self.worker {
                 worker.submit();
                 return Ok(S_OK);

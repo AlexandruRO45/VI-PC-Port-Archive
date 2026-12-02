@@ -54,6 +54,7 @@ type Acquire = unsafe extern "system" fn(u64, u64, *mut u64, *mut u64) -> i32;
 type AcquireRuns = unsafe extern "system" fn(u64, u64, *mut BackingRun, *mut u32, *mut u64) -> i32;
 type Release = unsafe extern "system" fn(u64);
 type IsBacked = unsafe extern "system" fn(u64, u64) -> i32;
+type QueryGpuReservation = unsafe extern "system" fn(u64, u64) -> u64;
 type Classify = unsafe extern "system" fn(u64, u64, *mut [u64; CLASSIFY_KINDS]) -> i32;
 
 /// Kinds `TuxBoxClassifyPhysicalRange` reports, in its order: private CPU
@@ -69,9 +70,11 @@ pub(in super::super) const MAPPING_ACTIVE_MASK: u64 = 0xffff;
 #[derive(Clone, Copy)]
 pub(in super::super) struct Exports {
     acquire: Acquire,
+    acquire_tile: Option<Acquire>,
     acquire_runs: Option<AcquireRuns>,
     release: Release,
     is_backed: Option<IsBacked>,
+    reservation: Option<QueryGpuReservation>,
     classify: Option<Classify>,
     /// `TuxBoxAcquirePhysicalAccess`: runs under a hold that XMem does not
     /// take for a host import, for the provider's own short reads and writes.
@@ -87,9 +90,11 @@ impl Exports {
     pub(in super::super) fn new(acquire: Acquire, release: Release) -> Self {
         Self {
             acquire,
+            acquire_tile: None,
             acquire_runs: None,
             release,
             is_backed: None,
+            reservation: None,
             classify: None,
             access: None,
             mapping_state: None,
@@ -134,9 +139,11 @@ impl Exports {
     pub(in super::super) fn with_runs(acquire: Acquire, acquire_runs: AcquireRuns, release: Release) -> Self {
         Self {
             acquire,
+            acquire_tile: None,
             acquire_runs: Some(acquire_runs),
             release,
             is_backed: None,
+            reservation: None,
             classify: None,
             access: None,
             mapping_state: None,
@@ -162,11 +169,21 @@ fn lookup() -> Option<Exports> {
                 core::mem::transmute::<unsafe extern "system" fn() -> isize, SetInvalidationCallback>(register);
             set_cb(Some(crate::commands::page_mapping::retire_from_xmem));
         }
+        if let Some(register) = GetProcAddress(module, s!("TuxBoxSetGpuMappingResetCallback")) {
+            let set_cb: SetInvalidationCallback =
+                core::mem::transmute::<unsafe extern "system" fn() -> isize, SetInvalidationCallback>(register);
+            set_cb(Some(crate::commands::page_mapping::reset_from_xmem));
+        }
         Some(Exports {
             acquire: core::mem::transmute::<unsafe extern "system" fn() -> isize, Acquire>(acquire),
+            acquire_tile: GetProcAddress(module, s!("TuxBoxAcquireGpuTileBacking"))
+                .map(|symbol| core::mem::transmute::<unsafe extern "system" fn() -> isize, Acquire>(symbol)),
             acquire_runs,
             release: core::mem::transmute::<unsafe extern "system" fn() -> isize, Release>(release),
             is_backed,
+            reservation: GetProcAddress(module, s!("TuxBoxQueryGpuReservation")).map(|symbol| {
+                core::mem::transmute::<unsafe extern "system" fn() -> isize, QueryGpuReservation>(symbol)
+            }),
             classify,
             access: GetProcAddress(module, s!("TuxBoxAcquirePhysicalAccess"))
                 .map(|symbol| core::mem::transmute::<unsafe extern "system" fn() -> isize, AcquireRuns>(symbol)),
@@ -311,11 +328,40 @@ fn acquire_runs_list(
 
 /// Resolve `base..base + size` to contiguous or piece-wise host memory for the GPU.
 pub(super) fn acquire_backing(base: u64, size: u64) -> Result<AcquiredBacking> {
+    acquire_for(base, size, false)
+}
+
+/// Acquire the physical page itself so a subsequent XMem remap of the
+/// source VA cannot change what this GPU tile maps.
+pub(super) fn acquire_tile(base: u64) -> Result<AcquiredBacking> {
+    acquire_for(base, super::gpu_tiles::TILE_BYTES, true)
+}
+
+/// Compare GPU backing identities using the same held view as a mapped tile.
+/// A section-backed PFN can have a different host address in each CPU mapping.
+pub(in crate::device) fn gpu_page_identity(page: u64) -> Result<Option<(u64, Option<Hold>)>> {
+    match acquire_tile(page) {
+        Ok(AcquiredBacking::Contiguous(backing)) => {
+            if backing.hold.is_none() && super::unbacked_reservation_page(page) {
+                Ok(None)
+            } else {
+                Ok(Some((backing.address, backing.hold)))
+            }
+        }
+        Ok(AcquiredBacking::Scattered { .. }) => Err(E_INVALIDARG.into()),
+        Err(error) if error.code() == HRESULT::from_win32(ERROR_INVALID_ADDRESS.0) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn acquire_for(base: u64, size: u64, tile: bool) -> Result<AcquiredBacking> {
     let identity = || AcquiredBacking::Contiguous(Backing { address: base, hold: None });
     let Some(exports) = exports() else { return Ok(identity()) };
+    let acquire =
+        if tile { exports.acquire_tile.ok_or(windows::Win32::Foundation::E_NOTIMPL)? } else { exports.acquire };
     let (mut address, mut cookie) = (0u64, 0u64);
     // SAFETY: both outputs are writable locals.
-    if unsafe { (exports.acquire)(base, size, &mut address, &mut cookie) } != 0 {
+    if unsafe { acquire(base, size, &mut address, &mut cookie) } != 0 {
         let hold = Hold { release: exports.release, cookie };
         if address == 0 || !address.is_multiple_of(65536) {
             return Err(E_INVALIDARG.into());
@@ -328,7 +374,8 @@ pub(super) fn acquire_backing(base: u64, size: u64) -> Result<AcquiredBacking> {
     if error == ERROR_NOT_FOUND {
         return Ok(identity());
     }
-    if error == ERROR_NOT_SUPPORTED
+    if !tile
+        && error == ERROR_NOT_SUPPORTED
         && let Some(acquire_runs) = exports.acquire_runs
     {
         return acquire_runs_list(acquire_runs, exports.release, base, size, false)
@@ -526,6 +573,13 @@ pub(in super::super) fn is_backed_range(start: u64, end: u64) -> bool {
     matches!(acquired_runs(page_start, page_end - page_start), Ok(Some(_)))
 }
 
+/// Identity of the live XMem reservation that owns this GPU-mappable range.
+pub(crate) fn gpu_reservation(address: u64, bytes: u64) -> u64 {
+    let Some(query) = exports().and_then(|exports| exports.reservation) else { return 0 };
+    // SAFETY: the XMem query takes two integers and only inspects its reservation map.
+    unsafe { query(address, bytes) }
+}
+
 /// Why guest bytes could not be read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in super::super) enum Unread {
@@ -536,7 +590,7 @@ pub(in super::super) enum Unread {
     At(u64),
 }
 
-fn read_host(host: u64, dst: &mut [u8]) -> core::result::Result<(), Unread> {
+pub(super) fn read_host(host: u64, dst: &mut [u8]) -> core::result::Result<(), Unread> {
     let mut got = 0usize;
     // SAFETY: ReadProcessMemory fails instead of faulting on an inaccessible address, and writes at most
     // `dst.len()` bytes into `dst`, with `got` a local.

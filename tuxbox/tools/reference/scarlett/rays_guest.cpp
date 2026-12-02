@@ -814,7 +814,7 @@ int wmain(int argc, wchar_t** argv) {
             return failed ? 1 : 0;
         }
         Fixture f(argv[1]);
-        LUID luid = f.dev->GetAdapterLuid();
+        LUID luid = frame_abi::adapter_luid(f.dev.Get());
         ComPtr<IDXGIFactory4> factory;
         ComPtr<IDXGIAdapter1> adapter;
         DXGI_ADAPTER_DESC1 desc{};

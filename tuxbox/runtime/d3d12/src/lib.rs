@@ -150,10 +150,16 @@ pub unsafe extern "system" fn create_device(
         // SAFETY: The caller provides a complete record for the selected version.
         0x20002 => (unsafe { params.cast::<[u32; 16]>().read_unaligned() }) == PROFILE_20002,
         0x20004 => {
-            // SAFETY: SDK 2.0 and SDK 2.4 both define these 18 DWORDs. The
-            // version DWORD already matched, so the caller passed a 0x20004
-            // record and not an unknown one.
-            let record = unsafe { params.cast::<[u32; RECORD_20004_COMPARED]>().read_unaligned() };
+            let record = std::array::from_fn(|word| {
+                // The 64-bit tessellation buffer address starts at byte 16.
+                // The preceding four padding bytes can be uninitialized.
+                if word == 3 {
+                    return 0;
+                }
+                // SAFETY: the version selects the common 72-byte prefix, and this
+                // word is part of an initialized field within that prefix.
+                unsafe { params.cast::<u32>().add(word).read_unaligned() }
+            });
             accepts_20004(&record)
         }
         _ => false,

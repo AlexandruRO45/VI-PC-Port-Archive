@@ -19,6 +19,11 @@ void check_flags() {
 }
 
 void check_queue(ID3D12Device* device) {
+    const UINT nodes = device->GetNodeCount();
+    const HRESULT reason = device->GetDeviceRemovedReason();
+    if (nodes != 1 || reason != S_OK)
+        throw std::runtime_error("healthy device reported node count " + std::to_string(nodes) +
+                                 " and removal status " + std::to_string(reason));
     D3D12_COMMAND_QUEUE_DESC desc{};
     desc.Type = D3D12_COMMAND_LIST_TYPE_COMPUTE;
     ComPtr<ID3D12CommandQueue> queue;
@@ -85,8 +90,9 @@ void check_seventy_two_byte_record(IDXGIAdapter1* adapter, const LUID& expected)
         VirtualFree(base, 0, MEM_RELEASE);
         throw std::runtime_error("guard the 72-byte record");
     }
+    // Leave a nonzero pattern in the padding before the first GPU address.
     const std::array<UINT, 18> record{
-        0x20004, 0, UINT_MAX, 0, 0, 0, UINT_MAX, UINT_MAX, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0};
+        0x20004, 0, UINT_MAX, 0xa5a5a5a5, 0, 0, UINT_MAX, UINT_MAX, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0};
     auto* bytes = base + page - sizeof record;
     std::memcpy(bytes, record.data(), sizeof record);
     ComPtr<ID3D12Device> device;
@@ -94,13 +100,13 @@ void check_seventy_two_byte_record(IDXGIAdapter1* adapter, const LUID& expected)
     VirtualFree(base, 0, MEM_RELEASE);
     check(status, "72-byte 0x20004 factory");
     if (!device) throw std::runtime_error("72-byte record returned no device");
-    const LUID actual = device->GetAdapterLuid();
+    const LUID actual = adapter_luid(device.Get());
     if (actual.LowPart != expected.LowPart || actual.HighPart != expected.HighPart)
         throw std::runtime_error("72-byte record returned another adapter");
 }
 
 void check_dxgi(ComPtr<ID3D12Device>& device, IDXGIAdapter1* selected) {
-    const LUID luid = device->GetAdapterLuid();
+    const LUID luid = adapter_luid(device.Get());
     ID3D12Device* original = device.Get();
     ComPtr<IUnknown> expected;
     check(device.As(&expected), "D3D device identity");
@@ -155,6 +161,9 @@ std::string run(const wchar_t* requested, bool) {
         0x20004, 0, UINT_MAX, 0, 0, 0, UINT_MAX, UINT_MAX, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
     ComPtr<ID3D12Device> direct, standard;
     check(D3D12XboxCreateDevice(adapter.Get(), params.data(), IID_PPV_ARGS(&direct)), "0x20004 factory");
+    using SetDebugFilter = HRESULT (WINAPI *)(ID3D12Device*, UINT, UINT);
+    if (method<SetDebugFilter>(direct.Get(), 69)(direct.Get(), 1, 0) != E_NOTIMPL)
+        throw std::runtime_error("release device debug filter result");
     using Deserialize = HRESULT (WINAPI *)(ID3D12Device*, const void*, REFIID, void**);
     std::array<UINT64, 9> serialized{};
     void* pipeline = direct.Get();
@@ -167,9 +176,9 @@ std::string run(const wchar_t* requested, bool) {
     check(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&standard)), "standard factory");
     check_dxgi(standard, adapter.Get());
     check_queue(standard.Get());
-    const LUID actual = direct->GetAdapterLuid();
+    const LUID actual = adapter_luid(direct.Get());
     check_seventy_two_byte_record(adapter.Get(), actual);
-    const LUID other = standard->GetAdapterLuid();
+    const LUID other = adapter_luid(standard.Get());
     if (actual.LowPart != other.LowPart || actual.HighPart != other.HighPart)
         throw std::runtime_error("factory adapter mismatch");
     ComPtr<IDXGIFactory4> factory4;

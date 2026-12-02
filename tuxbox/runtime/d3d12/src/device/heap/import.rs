@@ -197,6 +197,7 @@ pub(in super::super) fn import_buffer_with_heap(
     // import takes its hold.
     super::super::placement::held_pages_watchable(|| super::super::host_profile::quiet_imports(device));
     let import = import_buffer(device, address, desc, state, source)?;
+    guard_fixed_resource(device, address, desc.Width, &import.0)?;
     // The GPU can write this memory with no CPU store for a write watch to
     // see, so a placed texture over these bytes goes by the provider's
     // records. How far they reach depends on who asked: only a buffer placed
@@ -209,6 +210,13 @@ pub(in super::super) fn import_buffer_with_heap(
         _ => Reach::Unnamed,
     };
     writable(address..address.saturating_add(desc.Width), reach, &import.1);
+    device.state.shader_imports.add(
+        &import.0,
+        address,
+        desc.Width,
+        unordered,
+        crate::device::shader_buffers::Backing::Fixed(Arc::downgrade(&import.1)),
+    );
     Ok(import)
 }
 
@@ -357,6 +365,11 @@ pub(super) fn import_with_commit(
     match import_buffer_with_heap(device, address, desc, state, source) {
         Ok(import) => Ok(import),
         Err(error) => {
+            // GPU-mappable reservations have an independent CPU mapping. An
+            // unsuccessful GPU import must not commit an unmapped CPU page.
+            if gpu_reservation(address, desc.Width) != 0 {
+                return Err(error);
+            }
             let base = address & !0xffff;
             let offset = address - base;
             // Match the native import's size/alignment query. Do not commit
@@ -445,6 +458,7 @@ pub(super) fn buffer_standin(
         return Err(error);
     }
     let native = device_buffer(device, desc, state)?;
+    guard_fixed_resource(device, address, desc.Width, &native)?;
     trace_buffer_path("device_standin", &FALLBACK, source, desc.Width);
     static DEVICE: std::sync::Once = std::sync::Once::new();
     crate::diagnostics::log_once(&DEVICE, || {

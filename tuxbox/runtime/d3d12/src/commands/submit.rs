@@ -25,6 +25,90 @@ pub(super) fn translate_batch<T: Default, G, C>(
     submit(host, context)
 }
 
+/// Submit guest lists together until the next private transfer. Each private
+/// copy requires its own execute scope for the raw buffer and scratch to decay.
+fn interleaved<T: Copy>(
+    guest: &[T],
+    copies: impl Iterator<Item = (usize, T)> + Clone,
+    mut run: impl FnMut(&[T]),
+) -> windows::core::Result<()> {
+    let mut start = 0;
+    for (at, _) in copies.clone() {
+        if at < start || at > guest.len() {
+            return Err(windows::core::Error::from_hresult(E_INVALIDARG));
+        }
+        start = at;
+    }
+    start = 0;
+    for (at, copy) in copies {
+        if start < at {
+            run(&guest[start..at]);
+        }
+        run(std::slice::from_ref(&copy));
+        start = at;
+    }
+    if start < guest.len() {
+        run(&guest[start..]);
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+struct ListUses {
+    all: Option<placement::Phase>,
+    phases: Vec<placement::Phase>,
+    /// Closed prefixes paired with the index of their original guest list.
+    prefixes: Vec<(usize, ID3D12CommandList)>,
+    needs_single_scope: bool,
+}
+
+impl ListUses {
+    fn include(&mut self, mut next: placement::Phase, keep_phase: bool) -> Result<(), HRESULT> {
+        if keep_phase {
+            self.phases.try_reserve(1).map_err(|_| E_OUTOFMEMORY)?;
+            self.phases.push(next.clone());
+        }
+        let Some(all) = &mut self.all else {
+            self.all = Some(next);
+            return Ok(());
+        };
+        all.reads.try_reserve(next.reads.len()).map_err(|_| E_OUTOFMEMORY)?;
+        all.writes.try_reserve(next.writes.len()).map_err(|_| E_OUTOFMEMORY)?;
+        all.reads.append(&mut next.reads);
+        all.writes.append(&mut next.writes);
+        all.heaps.append(&mut next.heaps);
+        all.read_heaps.append(&mut next.read_heaps);
+        all.fed_heaps.append(&mut next.fed_heaps);
+        all.bitmaps.append(&mut next.bitmaps);
+        all.copies.extend(next.copies);
+        all.buffers.extend(&next.buffers);
+        Ok(())
+    }
+}
+
+/// Preserve native execution order even if validation needs no transfers.
+/// Prefixes and the original tails can still run in one native execute scope.
+fn expand_prefixes<T: Copy>(
+    tails: &[T],
+    prefixes: impl ExactSizeIterator<Item = (usize, T)>,
+) -> Result<Vec<T>, HRESULT> {
+    let count = tails.len().checked_add(prefixes.len()).ok_or(E_OUTOFMEMORY)?;
+    u32::try_from(count).map_err(|_| E_OUTOFMEMORY)?;
+    let mut expanded = Vec::new();
+    expanded.try_reserve_exact(count).map_err(|_| E_OUTOFMEMORY)?;
+    let mut begin = 0;
+    for (at, prefix) in prefixes {
+        if at < begin || at >= tails.len() {
+            return Err(E_INVALIDARG);
+        }
+        expanded.extend_from_slice(&tails[begin..at]);
+        expanded.push(prefix);
+        begin = at;
+    }
+    expanded.extend_from_slice(&tails[begin..]);
+    Ok(expanded)
+}
+
 pub(super) fn reject(queue: &Queue, error: HRESULT) {
     let _ = queue.state.placement.error.compare_exchange(S_OK.0, error.0, Ordering::AcqRel, Ordering::Acquire);
     let text = rejection_text(queue.state.kind, error);
@@ -121,7 +205,7 @@ unsafe fn execute_locked(queue: &Queue, count: u32, lists: *const *mut c_void, f
     use crate::submit_profile::{Stage, start, time};
     let kind = queue.state.kind.0;
     let mut submitted = time(kind, Stage::Lock, || queue.state.submission.lock().unwrap_or_else(|e| e.into_inner()));
-    *submitted = true;
+    let mut previous = std::mem::replace(&mut *submitted, super::page_mapping::QueueActivity::Work);
     let dropped = queue.state.placement.error.load(Ordering::Acquire) < 0;
     if count == 0 || (dropped && lists.is_null()) {
         return;
@@ -137,6 +221,14 @@ unsafe fn execute_locked(queue: &Queue, count: u32, lists: *const *mut c_void, f
         unsafe { forget_label_writes(queue, guest) };
         return;
     }
+    // SAFETY: parent is the controlling guest device retained by this queue.
+    let device = unsafe { &*parent(&queue.parent).cast::<device::Device>() };
+    if let Err(error) = device.state.gpu_mappings.refresh(device) {
+        reject(queue, error.code());
+        // SAFETY: guest entries satisfy the slot contract and the batch did not execute.
+        unsafe { forget_label_writes(queue, guest) };
+        return;
+    }
     // Mirrors exist only when a constant-buffer or address-SRV import failed.
     // The count is zero for every boot that has not hit that path.
     crate::device::snapshot_cbv_mirrors();
@@ -147,12 +239,9 @@ unsafe fn execute_locked(queue: &Queue, count: u32, lists: *const *mut c_void, f
     // A guest Reset can replace the tail of a split recording. Hold every
     // such tail through ExecuteCommandLists just as each wait owns its prefix.
     let mut tails = Vec::new();
-    let mut list_index = 0;
+    let mut list_index = 0usize;
     let trace_samples = std::cell::RefCell::new(Vec::new());
-    // Shader-visible ranges the batch reads without being able to write them.
-    let read_views = std::cell::RefCell::new(Vec::new());
-    let fed_views = std::cell::RefCell::new(Vec::new());
-    let heap_write_uses = std::cell::RefCell::new(Vec::new());
+    let tracks_textures = device.state.gpu_mappings.tracks_textures();
     // Arenas whose index map the batch's programs read.
     let indexed = std::cell::RefCell::new(Vec::<std::sync::Arc<device::descriptor_paging::Arena>>::new());
     // The lists in this batch that write or wait on fence labels.
@@ -171,15 +260,13 @@ unsafe fn execute_locked(queue: &Queue, count: u32, lists: *const *mut c_void, f
     let result = translate_batch(
         guest,
         (
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
+            ListUses::default(),
             Vec::new(),
             memory_wait::Splits::new(),
             memory_wait::WrittenRanges::default(),
             device::descriptor_paging::PendingSubmissions::new(),
         ),
-        |&item, (textures, writes, shader_views, scene_lists, splits, batch_writes, pending)| {
+        |&item, (uses, scene_lists, splits, batch_writes, pending)| {
             // SAFETY: each entry is null or a live COM object (`# Safety`), and `parent(&queue.parent)` is
             // the queue's live guest device (`commands` module docs), as `guest_list` requires.
             let list = unsafe { guest_list(item, parent(&queue.parent)) }.ok_or(E_INVALIDARG)?;
@@ -221,28 +308,31 @@ unsafe fn execute_locked(queue: &Queue, count: u32, lists: *const *mut c_void, f
                 use std::fmt::Write;
                 let _ = write!(batch.borrow_mut(), " {:#x}", ptr::from_ref(list).addr());
             }
+            let keep_phases = tracks_textures && (guest.len() > 1 || !state.alias_segments.is_empty());
+            let first = list_index.checked_add(uses.prefixes.len()).ok_or(E_OUTOFMEMORY)?;
             splits.try_reserve(state.segments.len()).map_err(|_| E_OUTOFMEMORY)?;
-            for segment in &state.segments {
+            for (wait, segment) in state.segments.iter().enumerate() {
                 if segment.can_elide(device_key, batch_writes) {
                     memory_wait::note_elided();
                 } else {
-                    splits.push((list_index, segment.clone()));
+                    let prefixes = state.alias_segments.partition_point(|prefix| prefix.before_wait <= wait);
+                    splits.push((first.checked_add(prefixes).ok_or(E_OUTOFMEMORY)?, segment.clone()));
                 }
             }
+            uses.needs_single_scope |=
+                state.single_scope || !state.scene_commands.is_empty() || state.active_queries != 0;
+            uses.prefixes.try_reserve(state.alias_segments.len()).map_err(|_| E_OUTOFMEMORY)?;
+            for segment in &state.alias_segments {
+                uses.prefixes.push((list_index, segment.native.clone()));
+                uses.include(segment.uses.clone(), keep_phases)?;
+            }
+            uses.include(state.tail_phase(), keep_phases)?;
             batch_writes.extend_from(&state.written_ranges);
             list_index += 1;
             if !state.scene_commands.is_empty() {
                 scene_lists.try_reserve(1).map_err(|_| E_OUTOFMEMORY)?;
                 scene_lists.push(list);
             }
-            textures.try_reserve(state.placed_reads.len()).map_err(|_| E_OUTOFMEMORY)?;
-            textures.extend(state.placed_reads.iter().cloned());
-            writes.try_reserve(state.placed_writes.len()).map_err(|_| E_OUTOFMEMORY)?;
-            writes.extend(state.placed_writes.iter().cloned());
-            shader_views.extend(state.sampled_heaps.iter().cloned());
-            read_views.borrow_mut().extend(state.read_heaps.iter().cloned());
-            fed_views.borrow_mut().extend(state.fed_heaps.iter().cloned());
-            heap_write_uses.borrow_mut().extend(super::heap_writes::HeapWrites::submitted(&state.heap_writes));
             trace_samples.borrow_mut().extend(state.trace_samples.iter().cloned());
             if let Some(batch) = state.gpu_timer.as_ref().and_then(|timer| timer.batch(timestamp_frequency)) {
                 let mut timing = timing.borrow_mut();
@@ -255,13 +345,23 @@ unsafe fn execute_locked(queue: &Queue, count: u32, lists: *const *mut c_void, f
             }
             Ok(state.native().as_raw())
         },
-        |host, (mut textures, mut writes, shader_views, scene_lists, splits, batch_writes, mut pending)| {
+        |tails, (mut uses, scene_lists, splits, batch_writes, mut pending)| {
+            let expanded;
+            let host = if uses.prefixes.is_empty() {
+                tails
+            } else {
+                expanded = expand_prefixes(tails, uses.prefixes.iter().map(|(at, list)| (*at, list.as_raw())))?;
+                &expanded
+            };
+            let phases = if uses.needs_single_scope || !splits.is_empty() { &[][..] } else { &uses.phases[..] };
+            let all = uses.all.as_mut().ok_or(E_INVALIDARG)?;
             // Follow records the title copied into a mapped heap since the last
             // batch, before the views its programs can read are gathered.
             for arena in indexed.borrow().iter() {
                 arena.refresh_index_map();
             }
             let holds = (!splits.is_empty()).then(|| placement::held::Waits::new(splits.len().into()));
+            let label_gate = holds.is_some();
             let waits = holds.clone();
             let placement = start();
             let mut tally = crate::submit_profile::Tally::new();
@@ -272,15 +372,20 @@ unsafe fn execute_locked(queue: &Queue, count: u32, lists: *const *mut c_void, f
                     parent(&queue.parent),
                     &queue.native,
                     &queue.state.placement,
-                    &mut textures,
-                    &mut writes,
-                    &shader_views,
-                    &read_views.borrow(),
-                    &fed_views.borrow(),
-                    &heap_write_uses.borrow(),
+                    &mut all.reads,
+                    &mut all.writes,
+                    &all.heaps,
+                    &all.read_heaps,
+                    &all.fed_heaps,
+                    &all.bitmaps,
+                    all.copies,
+                    &all.buffers,
+                    phases,
                     holds,
+                    || super::page_mapping::guest_gate_open(queue),
+                    || previous.retired(queue),
                     &mut tally,
-                    || {
+                    |handoffs| {
                         placement.stop(kind, Stage::Placement);
                         let pending_waits = memory_wait::PendingWaits::new(waits, splits.len());
                         // Placement dependencies are settled. Publish scene writes and
@@ -299,7 +404,16 @@ unsafe fn execute_locked(queue: &Queue, count: u32, lists: *const *mut c_void, f
                         }
                         let retire =
                             if !pending.is_empty() { Some(queue.state.retire_fence(&queue.native)?) } else { None };
-                        time(kind, Stage::Host, || memory_wait::submit(queue, host, splits, pending_waits))?;
+                        time(kind, Stage::Host, || {
+                            if handoffs.is_empty() {
+                                return memory_wait::submit(queue, host, splits, pending_waits);
+                            }
+                            if !splits.is_empty() {
+                                return Err(windows::core::Error::from_hresult(E_INVALIDARG));
+                            }
+                            let copies = handoffs.iter().map(|handoff| (handoff.at, handoff.list.as_raw()));
+                            interleaved(host, copies, |lists| memory_wait::run(queue, lists))
+                        })?;
                         let mut completed_fence: Option<(ID3D12Fence, u64)> = None;
                         if let Some(rf) = retire {
                             let val = rf.next.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
@@ -375,6 +489,9 @@ unsafe fn execute_locked(queue: &Queue, count: u32, lists: *const *mut c_void, f
                 )
             };
             tally.finish();
+            if result.is_ok() && label_gate {
+                super::page_mapping::note_guest_gate(queue).map_err(|e| e.code())?;
+            }
             result.map_err(|error| error.code())
         },
     );
@@ -426,7 +543,7 @@ pub(super) unsafe extern "system" fn queue_fence<const WAIT: bool>(
 /// `fence` must be null or a live COM object, as for `Signal` and `Wait` (the proxy contract).
 unsafe fn queue_fence_locked<const WAIT: bool>(queue: &Queue, fence: *mut c_void, value: u64) -> HRESULT {
     let mut submitted = queue.state.submission.lock().unwrap_or_else(|e| e.into_inner());
-    *submitted = true;
+    *submitted = super::page_mapping::QueueActivity::Work;
     let hr = HRESULT(queue.state.placement.error.load(Ordering::Acquire));
     if hr.is_err() {
         return hr;
@@ -447,9 +564,25 @@ unsafe fn queue_fence_locked<const WAIT: bool>(queue: &Queue, fence: *mut c_void
             &native
         }
     };
+    if !WAIT {
+        // SAFETY: owner is the controlling device retained by the queue.
+        let device = unsafe { &*owner.cast::<device::Device>() };
+        if device.state.gpu_mappings.tracks_textures() {
+            match super::page_mapping::checkpoint(queue) {
+                Ok(value) => *submitted = super::page_mapping::QueueActivity::Checkpoint(value),
+                Err(error) => return error.code(),
+            }
+        }
+    }
     let method = if WAIT { queue.native.vtable().Wait } else { queue.native.vtable().Signal };
     // SAFETY: `method` is the queue's own Signal or Wait, called on its live native with a live native fence.
     let status = unsafe { method(queue.native.as_raw(), fence.as_raw(), value) };
+    if WAIT
+        && status.is_ok()
+        && let Err(error) = super::page_mapping::note_guest_gate(queue)
+    {
+        return error.code();
+    }
     if status.is_ok() {
         let _ = queue_trace::note(
             &queue.native,

@@ -141,6 +141,26 @@ std::string run(const wchar_t* requested, bool) {
             "frame events leaked between devices");
     count = 1;
     require(query(other.Get(), first, display, &count, stat.data) == S_FALSE && count == 0, "statistics leaked between devices");
+    // The Series queue takes full plane records even without optional present parameters.
+    auto series = create_device(requested, selected, series_release_profile.data(), __uuidof(ID3D12Device11));
+    ComPtr<ID3D12CommandQueue> series_queue;
+    check(series->CreateCommandQueue(&desc, IID_PPV_ARGS(&series_queue)), "Series present queue");
+    ComPtr<ID3D12Resource> series_image;
+    check(series->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &image, D3D12_RESOURCE_STATE_PRESENT,
+                                          nullptr, IID_PPV_ARGS(&series_image)), "Series display surface");
+    auto* resource = series_image.Get();
+    struct FullPlane { Plane prefix; UINT options[12]; };
+    FullPlane planes[2]{{{0, 1, 0, &resource}, {}}, {{0, 1, 0, &resource}, {}}};
+    static_assert(sizeof(FullPlane) == 72);
+    auto present = method<Present>(series_queue.Get(), 32);
+    planes[0].options[4] = 1; // Unsupported color space.
+    require(present(series_queue.Get(), 1, &planes[0].prefix, nullptr) == E_NOTIMPL,
+            "Series PresentX ignored the plane color space without parameters");
+    planes[0].options[4] = 0;
+    require(present(series_queue.Get(), 2, &planes[0].prefix, nullptr) == S_OK, "two Series planes without parameters");
+    struct Parameters { float threshold; UINT view_count; UINT options[6]; } single_view{0, 1, {}};
+    planes[0].options[5] = 1; // A requested upscaling filter is ignored on Series.
+    require(present(series_queue.Get(), 1, &planes[0].prefix, &single_view) == S_OK, "one explicit Series view");
     char receipt[160];
     std::snprintf(receipt, sizeof(receipt),
                   "d3d12-frame-events PASS pci=%04x:%04x slots=78,79,80,81 tokens=2 timeout=S_FALSE flip=1 detached=1 stats=2",

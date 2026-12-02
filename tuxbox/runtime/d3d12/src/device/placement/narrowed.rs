@@ -113,9 +113,7 @@ pub(super) fn complete(readback: &Readback, held: &Held) {
     let result: Result<()> = readback.images(|index, texture, level, tiled, valid| {
         let mip = &texture.mips[level];
         let verdict = judge(tiled, valid, held[index][level], || {
-            let mut memory = Vec::new();
-            let address = texture.address + mip.source.start;
-            super::writeback::snapshot(address, tiled.len(), &mut memory).ok()?.then_some(memory)
+            readback.snapshot(index, texture.address + mip.source.start, tiled.len())
         });
         match verdict {
             Verdict::Same => _ = MIPS.fetch_add(1, Ordering::Relaxed),

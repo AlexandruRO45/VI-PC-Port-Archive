@@ -47,7 +47,10 @@ pub(in super::super) unsafe extern "system" fn cbv(
             }
         }
     }
-    device.state.imported_views.store(handle.ptr, Some(DescriptorBacking::ConstantBuffer { _address: owner }));
+    let access = aligned.filter(|desc| desc.BufferLocation != 0 && desc.SizeInBytes != 0).map(|desc| {
+        super::super::shader_buffers::BufferUse::new(desc.BufferLocation, u64::from(desc.SizeInBytes), false)
+    });
+    device.state.imported_views.store(handle.ptr, Some(DescriptorBacking::ConstantBuffer { _address: owner, access }));
     // SAFETY: the native device is live, the view is a local, and `handle` the title's descriptor.
     unsafe { device.native.CreateConstantBufferView(aligned.as_ref().map(core::ptr::from_ref), handle) };
 }
@@ -180,6 +183,7 @@ pub(super) fn cbv_mirror(
     let Some(buffer) = native else {
         return Err(windows::Win32::Foundation::E_FAIL.into());
     };
+    super::super::heap::guard_fixed_resource(device, address, u64::from(guest_bytes), &buffer)?;
     crate::device::charges::committed(&device.native, &buffer, &heap, crate::device::charges::Category::Mirror);
     let mut mapped = core::ptr::null_mut();
     let unread = D3D12_RANGE { Begin: 0, End: 0 };
@@ -198,6 +202,7 @@ pub(super) fn cbv_mirror(
             "CBV mirror {address:#x} guest={guest_bytes} desktop={desktop_bytes} copied={copied}"
         ));
     }
+    device.state.shader_imports.add_mirror(&mirror.buffer, address, u64::from(guest_bytes), &mirror);
     cbv_mirrors().lock().unwrap_or_else(|error| error.into_inner()).push(mirror.clone());
     mirror_count().fetch_add(1, Ordering::Release);
     Ok(mirror)
@@ -325,6 +330,7 @@ pub(super) fn srv_mirror(
     let Some(buffer) = native else {
         return Err(windows::Win32::Foundation::E_FAIL.into());
     };
+    super::super::heap::guard_fixed_resource(device, address, bytes, &buffer)?;
     crate::device::charges::committed(&device.native, &buffer, &heap, crate::device::charges::Category::Mirror);
     let mut mapped = core::ptr::null_mut();
     let unread = D3D12_RANGE { Begin: 0, End: 0 };
@@ -343,6 +349,7 @@ pub(super) fn srv_mirror(
     if NOTED.fetch_add(1, Ordering::Relaxed) < 4 {
         crate::diagnostics::log(&format!("SRV mirror {address:#x} bytes={bytes} copied={copied}"));
     }
+    device.state.shader_imports.add_mirror(&mirror.buffer, address, bytes, &mirror);
     srv_mirrors().lock().unwrap_or_else(|error| error.into_inner()).push(mirror);
     mirror_count().fetch_add(1, Ordering::Release);
     Ok(TextureAddress::at(device, &buffer, usize::try_from(address).expect("64-bit usize"), false, None))

@@ -177,10 +177,20 @@ def d3d12_exports(src, out, reference):
         except pefile.PEFormatError as error:
             raise ValueError(f"{reference.name}: {error}") from error
         ordinals = {name: ordinal for ordinal, names in slots.items() for name in names}
+        private_ordinal = max(slots, default=0) + 1
     entries, identifiers, functions = [], [], []
     for line in lines[2:]:
         symbol, ordinal, *flags = line.split()
         name = symbol.partition("=")[0]
+        if ordinal == "PRIVATE":
+            # Keep provider-only exports out of the guest's ordinal space,
+            # including slots for reference functions we have not implemented.
+            if reference is not None:
+                if private_ordinal > 65535:
+                    raise ValueError(f"{reference.name} leaves no ordinal above its exports for {name}")
+                entries.append(f"    {symbol} @{private_ordinal} PRIVATE")
+                private_ordinal += 1
+            continue
         if reference is not None:
             slot = ordinals.get(name)
             if slot is None:

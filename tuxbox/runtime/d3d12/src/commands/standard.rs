@@ -207,6 +207,18 @@ pub(super) unsafe extern "system" fn copy_tiles(
         state.error = error;
         return;
     }
+    // A reserved tile resource can itself be a sparse guest buffer.
+    // SAFETY: the guest proxy retains the live native resource.
+    let tiled_buffer =
+        (unsafe { tiled.native.GetDesc() }.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER).then_some(&tiled.native);
+    let to_linear = flags.contains(D3D12_TILE_COPY_FLAG_SWIZZLED_TILED_RESOURCE_TO_LINEAR_BUFFER);
+    let to_tiled = flags.contains(D3D12_TILE_COPY_FLAG_LINEAR_BUFFER_TO_SWIZZLED_TILED_RESOURCE);
+    if !to_tiled {
+        state.note_buffer_copy(tiled_buffer, Some(&buffer.native));
+    }
+    if !to_linear {
+        state.note_buffer_copy(Some(&buffer.native), tiled_buffer);
+    }
     if flags.contains(D3D12_TILE_COPY_FLAG_SWIZZLED_TILED_RESOURCE_TO_LINEAR_BUFFER) {
         if let Some(base) = buffer.state.guest_address() {
             state.record_write(base.saturating_add(guest_offset), bytes);
@@ -438,6 +450,9 @@ fn adopt_bundle(parent_state: &mut Recording, bundle: &Recording) -> Result<(), 
     parent_state.trace_samples.try_reserve(bundle.trace_samples.len()).map_err(|_| E_OUTOFMEMORY)?;
     parent_state.trace_samples.extend(bundle.trace_samples.iter().cloned());
     parent_state.written_ranges.extend_from(&bundle.written_ranges);
+    parent_state.buffer_copies.extend(bundle.buffer_copies);
+    parent_state.note_shader_buffers::<false>();
+    parent_state.shader_buffers.extend(&bundle.shader_buffers);
     Ok(())
 }
 
@@ -482,6 +497,9 @@ pub(super) unsafe extern "system" fn execute_bundle(list: &List, bundle: *mut c_
         return;
     }
     state.bundle_executed = true;
+    // A bundle can draw to the parent's targets and through inherited tables.
+    // Its recorded accesses alone cannot describe a buffer/image handoff.
+    state.single_scope = true;
     // SAFETY: the bundle's native list is live and closed, and this list's native list is open.
     unsafe { state.native().ExecuteBundle(bundle_state.native()) };
 }

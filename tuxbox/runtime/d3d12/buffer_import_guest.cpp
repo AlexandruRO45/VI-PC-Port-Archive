@@ -208,11 +208,16 @@ std::string remap(const wchar_t* requested, bool) {
         Range range{kind,index,1};Batch batch{address,1,&range};
         check(copy(queue.Get(),1,&batch,reinterpret_cast<UINT64>(source),2,0),"queue page mapping");
     };
-    change(0,0);
-    if(dest[0]!=source[0])throw std::runtime_error("initial CPU alias differs");
     SIZE_T pool=0;
-    check(method<Register>(device.Get(),74)(device.Get(),address,1,&pool),"register destination");
+    check(method<Register>(device.Get(),74)(device.Get(),reinterpret_cast<UINT64>(source),2,&pool),"register source");
     if(!pool)throw std::runtime_error("zero pool");
+    auto check_reserved=[&](){
+        MEMORY_BASIC_INFORMATION info{};
+        if(!VirtualQuery(dest,&info,sizeof(info))||info.State!=MEM_RESERVE)
+            throw std::runtime_error("GPU page mapping changed the CPU reservation");
+    };
+    change(0,0);
+    check_reserved();
     using Layout=HRESULT(WINAPI*)(ID3D12Device*,UINT64,const D3D12_RESOURCE_DESC*,D3D12_BARRIER_LAYOUT,const D3D12_CLEAR_VALUE*,REFIID,void**);
     D3D12_RESOURCE_DESC desc{};
     desc.Dimension=D3D12_RESOURCE_DIMENSION_BUFFER;desc.Width=page;
@@ -228,7 +233,7 @@ std::string remap(const wchar_t* requested, bool) {
     auto old=make();
     change(0,0);
     auto alias=make();
-    auto readback=compute_fixture::buffer(device.Get(),D3D12_HEAP_TYPE_READBACK,3*words*4,D3D12_RESOURCE_STATE_COPY_DEST);
+    auto readback=compute_fixture::buffer(device.Get(),D3D12_HEAP_TYPE_READBACK,4*words*4,D3D12_RESOURCE_STATE_COPY_DEST);
     std::array<ComPtr<ID3D12CommandAllocator>,2> allocators;
     std::array<ComPtr<ID3D12GraphicsCommandList>,2> lists;
     auto submit=[&](UINT index,ID3D12Resource* first,ID3D12Resource* second){
@@ -237,40 +242,45 @@ std::string remap(const wchar_t* requested, bool) {
         check(method<CreateList>(device.Get(),73)(device.Get(),list_desc,allocators[index].Get(),nullptr,IID_PPV_ARGS(&lists[index])),"remap list");
         auto list=lists[index].Get();
         list->CopyBufferRegion(readback.Get(),index*2*words*4,first,0,words*4);
-        if(second)list->CopyBufferRegion(readback.Get(),words*4,second,0,words*4);
+        list->CopyBufferRegion(readback.Get(),(index*2+1)*words*4,second,0,words*4);
         check(list->Close(),"close remap list");
         ID3D12CommandList* batch[]{list};queue->ExecuteCommandLists(1,batch);
     };
     submit(0,old.Get(),alias.Get());
     change(0,1);
-    // No CPU fence wait here: the import must observe the queued replacement.
+    // The first read precedes the remap. Both the existing and new handles must see the replacement.
     auto current=make();
-    if(dest[0]!=source[page/4])throw std::runtime_error("replacement CPU alias differs");
-    submit(1,current.Get(),nullptr);
+    submit(1,old.Get(),current.Get());
     ComPtr<ID3D12Fence> fence;
     check(device->CreateFence(0,D3D12_FENCE_FLAG_NONE,IID_PPV_ARGS(&fence)),"remap fence");
     using Signal=HRESULT(WINAPI*)(ID3D12CommandQueue*,ID3D12Fence*,UINT64);
     auto signal=method<Signal>(queue.Get(),16);
     check(signal(queue.Get(),fence.Get(),1),"remap signal");
     compute_fixture::wait_for_fence(fence.Get(),1);
-    D3D12_RANGE range{0,3*words*4},empty{};void* ptr{};
+    D3D12_RANGE range{0,4*words*4},empty{};void* ptr{};
     check(readback->Map(0,&range,&ptr),"remap readback");
     const auto actual=static_cast<const UINT*>(ptr);
     bool equal=true;
-    for(UINT i=0;i<words;++i)equal &= actual[i]==source[i]&&actual[words+i]==source[i]&&actual[2*words+i]==source[page/4+i];
+    for(UINT i=0;i<words;++i){
+        const UINT first=0x12340000u+i, replacement=0x98760000u+i*7;
+        equal &= actual[i]==first && actual[words+i]==first;
+        equal &= actual[2*words+i]==replacement && actual[3*words+i]==replacement;
+    }
     readback->Unmap(0,&empty);
     if(!equal)throw std::runtime_error("remap readback differs");
+    check_reserved();
     for(auto& list:lists)list.Reset();
     for(auto& allocator:allocators)allocator.Reset();
     old.Reset();alias.Reset();current.Reset();
-    method<Unregister>(device.Get(),75)(device.Get(),pool);
     change(2,0);
     check(signal(queue.Get(),fence.Get(),2),"unmap signal");
     compute_fixture::wait_for_fence(fence.Get(),2);
+    check_reserved();
+    method<Unregister>(device.Get(),75)(device.Get(),pool);
     if(map(source,2,nullptr)!=source||!free_pages(2,tokens)||!VirtualFree(source,0,MEM_RELEASE)||!VirtualFree(dest,0,MEM_RELEASE))
         throw std::runtime_error("release physical pages");
     char receipt[160];
-    std::snprintf(receipt,sizeof(receipt),"d3d12-buffer-remap PASS pci=%04x:%04x words=768/768 identical=1 replacement=1",selected.VendorId,selected.DeviceId);
+    std::snprintf(receipt,sizeof(receipt),"d3d12-buffer-remap PASS pci=%04x:%04x words=1024/1024 identical=1 replacement=1 cpu-reserved=1",selected.VendorId,selected.DeviceId);
     return receipt;
 }
 

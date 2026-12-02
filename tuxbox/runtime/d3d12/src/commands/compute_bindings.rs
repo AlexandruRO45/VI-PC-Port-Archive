@@ -269,6 +269,29 @@ impl Bindings {
         }
     }
 
+    pub(super) fn shader_buffers<const COMPUTE: bool>(&self, used: &mut crate::device::shader_buffers::ShaderBuffers) {
+        use crate::device::shader_buffers::BufferUse;
+        let mut record = |view| {
+            let (address, bytes, write) = match view {
+                BufferView::Cbv(va) => (va, 65536, false),
+                BufferView::Srv(va) => (va, u64::MAX, false),
+                BufferView::Uav(va) => (va, u64::MAX, true),
+            };
+            if address != 0 {
+                used.uses.insert(BufferUse::new(address, bytes, write));
+            }
+        };
+        if COMPUTE {
+            for arg in self.compute_args.values() {
+                if let Argument::Buffer(view) = arg {
+                    record(*view);
+                }
+            }
+        } else {
+            self.graphics_buffers.values().copied().for_each(record);
+        }
+    }
+
     pub(super) fn buffer<const COMPUTE: bool>(&mut self, slot: u32, view: BufferView) {
         if COMPUTE {
             self.compute_args.insert(slot, Argument::Buffer(view));

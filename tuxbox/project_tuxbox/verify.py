@@ -46,7 +46,7 @@ BUILT_SUITES = {
                   ("runtime/dxc", "build.py", "Cargo.lock")),
 }
 # The scenarios of `lanes.exe --selftest`, one gate each.
-LANES_SCENARIOS = ("labels", "cross-queue", "cross-queue-late", "compute-frame", "skipped-command", "copy-memory", "shared-texture",
+LANES_SCENARIOS = ("labels", "queue-page-mappings", "cross-queue", "cross-queue-late", "compute-frame", "skipped-command", "copy-memory", "shared-texture",
                    "indirect-dispatch", "gpu-indirect-dispatch", "gpu-indirect-order", "mesh-signature",
                    "dispatch-wait", "direct-copy-wait", "texture-readback", "texture-publication", "placed-depth-uav", "xg-texture",
                    "ray-tracing-builder", "ray-tracing-guest-memory", "ray-tracing-packed-update", "ray-tracing-index-range", "ray-tracing-rehydrate",
@@ -1387,6 +1387,9 @@ def verify(host, output, adapter, selected=None, samples=1):
             if name in selected:
                 check(name, f"d3d12-smoke/{name}.exe", [*gpu_args, "--report"],
                       rf"{name} PASS pci={pci} {expected}", providers=frame_provider, device_factory="xbox")
+        if "d3d12-queues" in selected:
+            check("d3d12-queue-desc", "d3d12-smoke/d3d12-queues.exe", ["--scarlett", *gpu_args, "--report"],
+                  rf"d3d12-queue-desc PASS pci={pci} desc=1 pipes=4", providers=frame_provider, device_factory="xbox")
         if "d3d12-stream" in selected:
             check("d3d12-stream", "d3d12-smoke/d3d12-draw.exe", ["--stream", *gpu_args, "--report"],
                   rf"d3d12-stream PASS pci={pci} slot=86 bytes=712 indices=16,32 half-red-blue=18 magenta=18 blue=220 rejected=4",
@@ -1668,6 +1671,7 @@ GATE_LABELS = {
     "guest-present": "Xbox PresentX and two screen-verified frames",
     "lanes-xbox-replay": "Lanes Xbox imports, course, board readback and gameplay replay",
     "lanes-overlay": "TuxBox's performance panel on screen over Lanes",
+    "lanes-selftest-queue-page-mappings": "Direct and DMA queue mappings of a live buffer, with independent CPU pages",
     "lanes-selftest-labels": "Bottom-of-pipe label writes with and without a flush",
     "lanes-selftest-cross-queue": "Compute and direct queues waiting on each other's labels",
     "lanes-selftest-cross-queue-late": "A compute queue held for a label whose recorded write is submitted six seconds later",

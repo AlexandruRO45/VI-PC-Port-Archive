@@ -25,11 +25,12 @@ pub(in super::super) unsafe extern "system" fn place_virtual(
     if address == 0 {
         return E_INVALIDARG;
     }
-    if let Err(error) = GPU_APERTURE.wait(address, 1) {
-        return error.code();
-    }
     let state = super::super::host_state(initial, desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER);
     if desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER && clear.is_null() {
+        // SAFETY: the output was validated above.
+        if let Some(status) = unsafe { place_sparse_buffer(device, address, desc, state, out) } {
+            return status;
+        }
         let native = import_or_back(device, address, desc, state, "place_virtual");
         // SAFETY: `RESOURCE` is the table for resource proxies with this state, and `out` was checked above
         // (the proxy contract).
@@ -53,7 +54,7 @@ pub(in super::super) unsafe extern "system" fn place_virtual(
         .state
         .placements
         // SAFETY: `clear` is null or the title's clear value (the proxy contract).
-        .texture(&device.native, address, desc, state, unsafe { clear.as_ref() });
+        .mapped_texture(device, address, desc, state, unsafe { clear.as_ref() });
     match result {
         Ok(texture) => {
             let native = texture.native.clone();
@@ -104,9 +105,6 @@ pub(in super::super) unsafe extern "system" fn place_virtual_layout(
     }
     // SAFETY: `desc` is null or the title's resource description (the proxy contract).
     let Some(desc) = (unsafe { desc.as_ref() }) else { return E_INVALIDARG };
-    if let Err(error) = GPU_APERTURE.wait(address, 1) {
-        return error.code();
-    }
     if address != 0
         && desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER
         && super::super::placement::console_layout(desc.Layout.0)
@@ -141,7 +139,7 @@ pub(in super::super) unsafe extern "system" fn place_virtual_layout(
         };
         // SAFETY: `clear` is null or the title's clear value (the proxy contract).
         let texture =
-            match device.state.placements.texture(&device.native, address, desc, state, unsafe { clear.as_ref() }) {
+            match device.state.placements.mapped_texture(device, address, desc, state, unsafe { clear.as_ref() }) {
                 Ok(texture) => texture,
                 Err(error) => return error.code(),
             };
@@ -183,6 +181,10 @@ pub(in super::super) unsafe extern "system" fn place_virtual_layout(
             )
         });
         return E_NOTIMPL;
+    }
+    // SAFETY: the output was validated above.
+    if let Some(status) = unsafe { place_sparse_buffer(device, address, desc, D3D12_RESOURCE_STATE_COMMON, out) } {
+        return status;
     }
     let mut host = *desc;
     host.Flags = D3D12_RESOURCE_FLAGS(host.Flags.0 & !0x2_0000);
@@ -298,5 +300,26 @@ pub(in super::super) unsafe extern "system" fn place_virtual_layout(
             super::super::ResourceState::from(super::super::Backing::Addressed(buffer, *desc)),
             out,
         )
+    }
+}
+
+/// # Safety
+///
+/// `out` must be writable for a resource proxy.
+unsafe fn place_sparse_buffer(
+    device: &Device,
+    address: u64,
+    desc: &D3D12_RESOURCE_DESC,
+    state: D3D12_RESOURCE_STATES,
+    out: Out,
+) -> Option<HRESULT> {
+    match gpu_tiles::sparse_buffer(device, address, desc, state, true) {
+        // Hosts without a usable sparse import keep their original placement;
+        // its fixed range guard rejects incompatible live remaps.
+        Ok(None) => None,
+        Err(e) if e.code() == E_NOTIMPL => None,
+        Err(e) => Some(e.code()),
+        // SAFETY: RESOURCE is the resource table and the caller validated out.
+        Ok(Some((native, state))) => Some(unsafe { wrap_pageable(Ok(native), &RESOURCE, device, state, out) }),
     }
 }

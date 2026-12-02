@@ -13,6 +13,7 @@ extern "C" {
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <iterator>
 #include <vector>
 #include "course_shader.h"
@@ -49,7 +50,7 @@ constexpr UINT kWaveAllocSentinel = 0xdeadbeefu;
 
 // Xbox command-list and queue slots (GDK gen9/d3d12_xs.h).
 constexpr size_t slot_copy_memory = 62, slot_write32 = 71, slot_write64 = 72, slot_wait64 = 74,
-                 slot_dispatch_flagged = 80, slot_copy_texture = 83, slot_build = 119,
+                 slot_dispatch_flagged = 80, slot_nop = 84, slot_copy_texture = 85, slot_build = 119,
                  slot_emit_sizes = 120, slot_dispatch_mesh = 129, slot_sync_top = 131, slot_sync_bottom = 132;
 constexpr size_t slot_compute_root = 33, device_create_compute = 62, device_create_stream = 86;
 constexpr size_t slot_bind_heaps = 32, slot_compute_table = 35, queue_wait = 17;
@@ -59,6 +60,7 @@ constexpr size_t slot_execute_indirect = 61, slot_root_constants = 39, slot_root
 constexpr size_t queue_signal = 16, queue_copy_mappings = 31, queue_execute_frame = 35, device_place = 44, device_create_list = 73;
 
 using CopyMemory_ = void (WINAPI*)(ID3D12GraphicsCommandList*, UINT64, UINT64, UINT64, UINT);
+using Nop = void (WINAPI*)(ID3D12GraphicsCommandList*, UINT);
 using Write32 = void (WINAPI*)(ID3D12GraphicsCommandList*, UINT64, UINT, UINT, UINT);
 using Write64 = void (WINAPI*)(ID3D12GraphicsCommandList*, UINT64, UINT64, UINT, UINT);
 using Wait64 = void (WINAPI*)(ID3D12GraphicsCommandList*, UINT64, D3D12_COMPARISON_FUNC, UINT64, UINT);
@@ -169,6 +171,8 @@ struct Queue {
     }
 };
 
+#include "queue_page_mappings.h"
+
 void expect_value(const Memory& memory, size_t offset, UINT64 value, const char* what) {
     const UINT64 found = memory.read64(offset);
     if (found != value) {
@@ -181,6 +185,7 @@ void expect_value(const Memory& memory, size_t offset, UINT64 value, const char*
 
 // Both bottom-of-pipe writes store ordinary values, with or without a flush.
 void labels(ID3D12Device* device) {
+    if (device->GetNodeCount() != 1) throw std::runtime_error("expected one Scarlett node");
     Memory memory(65536);
     Queue direct(device, D3D12_COMMAND_LIST_TYPE_DIRECT);
     direct.write32(memory.address(0), 0x12345678);
@@ -189,6 +194,7 @@ void labels(ID3D12Device* device) {
     direct.write64(memory.address(24), 42, 0x100);
     direct.submit();
     direct.finish("label writes");
+    check(device->GetDeviceRemovedReason(), "device after label writes");
     expect_value(memory, 0, 0x12345678, "32-bit write");
     expect_value(memory, 8, 7, "32-bit write with a flush");
     expect_value(memory, 16, 0x1122334455667788ull, "64-bit write");
@@ -313,8 +319,12 @@ void copy_memory(ID3D12Device* device) {
         memory.base[destination + i] = 0xee;
     }
     Queue direct(device, D3D12_COMMAND_LIST_TYPE_DIRECT);
+    // Scarlett's NopX adds padding to a console command stream. Commands on
+    // either side must execute normally when TuxBox records a desktop list.
+    method<Nop>(direct.list.Get(), slot_nop)(direct.list.Get(), 4);
     method<CopyMemory_>(direct.list.Get(), slot_copy_memory)(
         direct.list.Get(), memory.address(destination), memory.address(source), bytes, 0);
+    method<Nop>(direct.list.Get(), slot_nop)(direct.list.Get(), 16);
     direct.submit();
     direct.finish("memory copy");
     if (std::memcmp(memory.base + source, memory.base + destination, bytes))
@@ -4195,9 +4205,7 @@ void meshlet_indices(BYTE* stream, const std::vector<std::array<UINT16, 3>>& mes
 }
 
 // Title memory as a console title maps it: the same physical pages at one
-// address for its CPU and, through the queue, at another for the GPU. The
-// provider gives the GPU's address a copy of the pages as they were when it
-// was mapped, so bytes the CPU writes afterwards are not seen there.
+// address for its CPU and, through the queue, at another for the GPU.
 struct TwoViews {
     static constexpr SIZE_T pages = 2, page = 65536;
     UINT64 tokens[pages]{};
@@ -6250,6 +6258,7 @@ struct Scenario {
 };
 constexpr Scenario scenarios[] = {
     {L"labels", labels},
+    {L"queue-page-mappings", queue_page_mappings},
     {L"cross-queue", cross_queue},
     {L"cross-queue-late", cross_queue_late},
     {L"compute-frame", compute_frame},
@@ -6372,7 +6381,7 @@ std::string narrow(const wchar_t* text) {
 }
 }
 
-const wchar_t* const selftest_scenarios[] = {L"labels",            L"cross-queue",      L"cross-queue-late", L"compute-frame",
+const wchar_t* const selftest_scenarios[] = {L"labels", L"queue-page-mappings",            L"cross-queue",      L"cross-queue-late", L"compute-frame",
                                              L"skipped-command",   L"copy-memory",      L"direct-copy-wait", L"shared-texture", L"shared-view",
                                              L"indirect-dispatch", L"gpu-indirect-dispatch", L"gpu-indirect-order",
                                              L"branch-chain", L"mesh-signature", L"mesh-signature-none",

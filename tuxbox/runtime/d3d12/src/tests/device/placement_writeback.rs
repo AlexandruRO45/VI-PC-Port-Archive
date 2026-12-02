@@ -11,6 +11,32 @@ const PAGE: usize = 4096;
 /// Allocation type that records CPU writes for GetWriteWatch.
 const MEM_WRITE_WATCH: VIRTUAL_ALLOCATION_TYPE = VIRTUAL_ALLOCATION_TYPE(0x0020_0000);
 
+#[test]
+fn remapped_publication_preserves_padding_and_discards_null_writes() {
+    use crate::commands::page_mapping::TexturePages;
+    use std::sync::Mutex;
+    struct Page(Mutex<[u8; 8]>);
+    impl crate::commands::page_mapping::texture::TileBytes for &Page {
+        fn read(&self, offset: u64, bytes: &mut [u8]) -> windows::core::Result<()> {
+            bytes.copy_from_slice(&self.0.lock().unwrap()[offset as usize..][..bytes.len()]);
+            Ok(())
+        }
+        fn write(&self, offset: u64, bytes: &[u8]) -> windows::core::Result<()> {
+            self.0.lock().unwrap()[offset as usize..][..bytes.len()].copy_from_slice(bytes);
+            Ok(())
+        }
+    }
+    let pfn = Page(Mutex::new([9; 8]));
+    let pages = TexturePages::new(0xfffc..0x10008, [(0, None), (0x10000, Some(&pfn))]);
+    let tiled = [5; 12];
+    // Six two-byte elements. The third and fifth elements are padding.
+    super::publish_gpu_mip(&pages, 0xfffc, &tiled, Some((&[0b101011], 2))).unwrap();
+    assert_eq!(*pfn.0.lock().unwrap(), [9, 9, 5, 5, 9, 9, 5, 5]);
+    // A packed neighbour owns just the other two texels in this same page.
+    super::publish_gpu_mip(&pages, 0x10000, &[7; 8], Some((&[0b0101], 2))).unwrap();
+    assert_eq!(*pfn.0.lock().unwrap(), [7, 7, 5, 5, 7, 7, 5, 5]);
+}
+
 struct Pages(*mut u8);
 
 impl Pages {

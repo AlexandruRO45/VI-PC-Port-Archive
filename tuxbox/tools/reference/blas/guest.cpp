@@ -105,9 +105,7 @@ static std::vector<char> read_file(const char* path) {
 }
 
 static void same_adapter(ID3D12Device* owner, ID3D12Device* guest) {
-    LUID guest_id{}, host_id = owner->GetAdapterLuid();
-    using Adapter = LUID* (WINAPI*)(ID3D12Device*, LUID*);
-    method<Adapter>(guest, 43)(guest, &guest_id);
+    const LUID guest_id = frame_abi::adapter_luid(guest), host_id = owner->GetAdapterLuid();
     if (std::memcmp(&guest_id, &host_id, sizeof(host_id)))
         throw std::runtime_error("Xbox and desktop tests require the same adapter");
 }

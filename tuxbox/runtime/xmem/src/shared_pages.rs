@@ -68,6 +68,21 @@ pub(super) struct Section {
     handle: OnceLock<(OwnedHandle, bool)>,
 }
 
+/// A view of a single physical page, allocated independently of the title's
+/// reservations. The mapped view keeps the section alive even after its
+/// last guest token and file mapping handle have been released.
+pub(super) struct TileView {
+    pub(super) address: usize,
+}
+
+impl Drop for TileView {
+    fn drop(&mut self) {
+        // SAFETY: tile_view created this map, and every GPU user held an Arc
+        // that kept it live until that import was released.
+        unsafe { UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS { Value: self.address as _ }) };
+    }
+}
+
 impl Section {
     pub(super) fn new(count: usize) -> Self {
         Self { bytes: count as u64 * PAGE as u64, handle: OnceLock::new() }
@@ -143,6 +158,26 @@ impl Section {
             return Err(err);
         }
         Ok(())
+    }
+
+    pub(super) fn tile_view(&self, offset: u64) -> Result<TileView, u32> {
+        let (handle, committed) = self.handle()?;
+        // SAFETY: offset names a 64 KiB page in this section. The OS selects
+        // a fresh address and the TileView owns the resulting mapping.
+        let view = unsafe {
+            MapViewOfFile(handle, FILE_MAP_WRITE, (offset >> 32) as u32, (offset & 0xffff_ffff) as u32, PAGE)
+        };
+        if view.Value.is_null() {
+            return Err(crate::last_error());
+        }
+        let tile = TileView { address: view.Value.addr() };
+        if !committed
+            // SAFETY: this commits exactly the one page in the new section view.
+            && unsafe { VirtualAlloc(view.Value, PAGE, MEM_COMMIT, PAGE_READWRITE) }.is_null()
+        {
+            return Err(crate::last_error());
+        }
+        Ok(tile)
     }
 
     /// Copy `len` bytes to `offset` in this section through a temporary view.

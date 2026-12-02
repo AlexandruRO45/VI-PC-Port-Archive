@@ -50,6 +50,11 @@ pub(crate) mod format;
 pub(crate) mod frame_events;
 mod graphics;
 mod heap;
+pub(crate) use allocation::{InitTransition, initialize_gpu_tiles, reset_gpu_tiles, reset_native_gpu_tiles};
+pub(crate) use heap::{
+    GpuTile, gpu_buffer_for_recording, gpu_reservation, gpu_tile, hold_gpu_tiles, supports_gpu_tiles,
+    texture_page_buffer,
+};
 pub(crate) mod host_profile;
 pub(crate) mod indirect;
 pub(crate) mod late_pipeline;
@@ -63,12 +68,14 @@ mod ray_compile;
 mod ray_pipeline;
 pub(crate) mod rectangle;
 mod reserved;
+pub(crate) mod shader_buffers;
 mod shader_cache;
 mod state_object;
 pub(crate) mod stencil;
 mod stream;
 mod title_memory;
 mod views;
+pub(crate) use heap::{committed as committed_resource, has_bound_tiles};
 pub(crate) use heap::{has_shadow_imports, sync_shadow_imports};
 
 /// Read title memory as the title's CPU sees it. A page of XMem physical
@@ -84,7 +91,7 @@ pub(crate) use views::{
     linear_resource, root_view_address, snapshot_cbv_mirrors,
 };
 
-type Device = Proxy<ID3D12Device, dxgi::DxgiDevice>;
+pub(crate) type Device = Proxy<ID3D12Device, dxgi::DxgiDevice>;
 pub(crate) enum Backing {
     Native,
     ConsoleLayout(D3D12_TEXTURE_LAYOUT, D3D12_RESOURCE_FLAGS),
@@ -451,14 +458,20 @@ unsafe extern "system" fn create_fence(
     }
 }
 
-// The guest base slot uses a hidden LUID output pointer after the receiver.
-/// # Safety
-///
-/// The proxy contract (`proxy` module docs).
-unsafe extern "system" fn adapter_luid(this: &Device, result: *mut LUID) -> *mut LUID {
-    // SAFETY: `result` is the title's writable LUID (`# Safety`), and the call only reads the adapter's LUID.
-    unsafe { result.write(this.native.GetAdapterLuid()) };
-    result
+// The provider exposes one guest node and accepts node masks for that node.
+extern "system" fn node_count(_: &Device) -> u32 {
+    1
+}
+
+extern "system" fn device_removed_reason(this: &Device) -> HRESULT {
+    // SAFETY: the proxy owns the native device throughout this query.
+    unsafe { (this.native.vtable().GetDeviceRemovedReason)(this.native.as_raw()) }
+}
+
+// The Series function table returns the eight-byte LUID in RAX.
+extern "system" fn adapter_luid(this: &Device) -> LUID {
+    // SAFETY: the proxy owns the native device throughout this query.
+    unsafe { this.native.GetAdapterLuid() }
 }
 
 const _: () = assert!(size_of::<ListDesc>() == 16 && size_of::<ComputeQueueDesc>() == 16);
@@ -489,9 +502,10 @@ pub(crate) unsafe fn set_dispose_callback(
     HRESULT(0)
 }
 
-// The desktop driver manages its own hardware policy. Console tuning hints
-// have no required result or output object.
-extern "system" fn set_driver_hint(_: &Device, _: u32, _: u32) {}
+// Release Series drivers do not implement the validation driver's error filters.
+extern "system" fn set_debug_error_filter(_: &Device, _: u32, _: u32) -> HRESULT {
+    E_NOTIMPL
+}
 
 /// # Safety
 ///
@@ -535,6 +549,7 @@ static DEVICE: Slots<160> = {
     let mut slots = object_slots::<ID3D12Device, dxgi::DxgiDevice, 160>();
     slots[0] = crate::slot!(dxgi::query);
     slots[2] = crate::slot!(release_device);
+    slots[7] = crate::slot!(node_count);
     slots[8] = crate::slot!(create_queue);
     slots[9] = crate::slot!(create_allocator);
     slots[13] = crate::slot!(features::query);
@@ -558,6 +573,7 @@ static DEVICE: Slots<160> = {
     slots[34] = crate::slot!(reserved::make_resident);
     slots[35] = crate::slot!(reserved::evict);
     slots[36] = crate::slot!(create_fence);
+    slots[37] = crate::slot!(device_removed_reason);
     slots[38] = crate::slot!(allocation::footprints);
     slots[39] = crate::slot!(queries::create_heap);
     slots[41] = crate::slot!(indirect::create_signature);
@@ -571,7 +587,7 @@ static DEVICE: Slots<160> = {
     slots[61] = crate::slot!(views::sampler_x);
     slots[62] = crate::slot!(compute::create_pipeline_x);
     slots[67] = crate::slot!(compute::deserialize_pipeline_x);
-    slots[69] = crate::slot!(set_driver_hint);
+    slots[69] = crate::slot!(set_debug_error_filter);
     slots[70] = crate::slot!(views::address_srv);
     slots[71] = crate::slot!(views::address_uav);
     slots[73] = crate::slot!(create_list_x);
