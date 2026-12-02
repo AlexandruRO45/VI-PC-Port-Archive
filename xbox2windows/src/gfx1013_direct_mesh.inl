@@ -876,6 +876,15 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
         return full_exec || (exec_skip && !exec_skip->per_lane && exec_skip->guard==lane_active &&
             !wave_active.empty());
     };
+    auto vcc_changed=[](const Edge &entry,const auto &regs) {
+        for (auto r:{106u,107u,vcc_words,vcc_words+1,vcc_nonempty}) {
+            const auto old=entry.regs.find(r), now=regs.find(r);
+            const auto a=old==entry.regs.end() ? std::string_view{} : std::string_view(old->second);
+            const auto b=now==regs.end() ? std::string_view{} : std::string_view(now->second);
+            if (a!=b) return true;
+        }
+        return false;
+    };
     unsigned mask_generation=0x1000000;
     auto merge_edges=[&](const Edge &first, const string &l, const string &r, const string &limit=string{}) {
         auto phi=[&](const string &a,const string &b) {
@@ -1080,6 +1089,10 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
                 // A SALU write was made by each active wave. Inactive lanes
                 // skipped that invocation; deny later reads of changed scalar
                 // definitions. Vector values keep their actual incoming edge.
+                if (vcc_changed(exec_skip->entry,alu.graphics_registers)) {
+                    alu.write(106,{}); alu.write(107,{});
+                    state[106]={}; state[107]={};
+                }
                 for (unsigned r=0;r<=128;++r) {
                     auto now=alu.graphics_registers.find(r), old=exec_skip->entry.regs.find(r);
                     if (now!=alu.graphics_registers.end() && (old==exec_skip->entry.regs.end() || now->second!=old->second)) {
@@ -1128,6 +1141,10 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
                 // A scalar literal in a nonempty wave may be written even
                 // for its inactive lanes. Refuse later numeric use unless a
                 // subsequent definition overwrites it. VCC is wave-wide too.
+                if (vcc_changed(branch->entry,first.regs) || vcc_changed(branch->entry,alu.graphics_registers)) {
+                    alu.write(106,{}); alu.write(107,{});
+                    state[106]={}; state[107]={};
+                }
                 for (unsigned r=0;r<=128;++r) {
                     const auto old=branch->entry.regs.find(r);
                     const auto differs=[&](const auto &regs) {
@@ -1422,36 +1439,40 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
                     return a.location==target-32 && a.usage==6 && a.flags==3;
                 });
                 if (packed!=attributes.end()) {
-                    // A single packed PARAM carries the leading half element
-                    // of each row, rounded up to whole source dwords.
-                    const ShaderSemantic *first=nullptr, *second=nullptr;
-                    if (std::count_if(attributes.begin(),attributes.end(),[](const auto &a) { return a.flags&3; })==1) {
-                        for (const auto &s:reflected->output_signature) {
-                            if (s.system || s.component!=6) continue;
-                            const bool unclaimed=std::none_of(attributes.begin(),attributes.end(),
-                                [&](const auto &a) { return a.row==s.row; });
-                            const ShaderSemantic **part=s.row==packed->row ? &first :
-                                s.row>packed->row && unclaimed ? &second : nullptr;
-                            if (!part) continue;
-                            if (*part) refuse(pc,"ambiguous packed mesh signature row");
-                            *part=&s;
-                        }
+                    constexpr auto unproven="unproven packed mesh signature rows";
+                    if (std::any_of(attributes.begin(),attributes.end(),[&](const auto &a) {
+                            return &a!=&*packed && (a.location==packed->location || a.row==packed->row);
+                        }))
+                        refuse(pc,unproven);
+                    const bool sole_packed=std::count_if(attributes.begin(),attributes.end(),
+                        [](const auto &a) { return a.flags&3; })==1;
+                    const auto &signature=reflected->output_signature;
+                    std::vector<const ShaderSemantic *> rows;
+                    // The output record identifies the first row. Only a sole
+                    // packed PARAM can claim later rows with no output record.
+                    for (const auto &s:signature) {
+                        const bool tail=!s.system && s.row>packed->row &&
+                            std::none_of(attributes.begin(),attributes.end(),[&](const auto &a) { return a.row==s.row; });
+                        if (s.row!=packed->row && !tail) continue;
+                        if (s.system || s.component!=6 || (tail && !sole_packed) ||
+                            std::count_if(signature.begin(),signature.end(),[&](const auto &r) { return r.row==s.row; })!=1)
+                            refuse(pc,unproven);
+                        rows.push_back(&s);
                     }
-                    if (!first || !second || std::count_if(reflected->output_signature.begin(),
-                        reflected->output_signature.end(),[&](const auto &s) {
-                            return s.row==first->row || s.row==second->row;
-                        })!=2 || !position || position_scope!=lane_active ||
+                    std::sort(rows.begin(),rows.end(),[](const auto *a,const auto *b) { return a->row<b->row; });
+                    if (rows.empty() || rows.front()->row!=packed->row || !position || position_scope!=lane_active ||
                         !parameter_exports.insert(target).second)
-                        refuse(pc,"unproven pair of packed mesh signature rows");
+                        refuse(pc,unproven);
                     graphics.pc=pc;
                     unsigned dword=0;
                     guarded(vertex_count,[&] {
-                        for (const auto *s:{first,second}) {
-                            unsigned width=0;
-                            for (; width<4 && (s->mask & (1u<<width)); ++width) {}
-                            if (!width || s->mask!=(1u<<width)-1 || dword+(width+1)/2>4)
-                                refuse(pc,"unsupported packed mesh signature channels");
+                        for (const auto *s:rows) {
+                            // DXIL columns are relative to the signature element's
+                            // first component. Guest rows begin at a fresh DWORD.
                             const auto id=graphics.row(false,s->name,s->index,0,9,s->row,s->mask,2);
+                            const auto width=ir.outputs[id].width;
+                            if (dword+(width+1)/2>4)
+                                refuse(pc,"unsupported packed mesh signature channels");
                             for (unsigned c=0;c<width;++c) {
                                 const unsigned at=dword+c/2;
                                 if (!(channels & (1u<<at))) refuse(pc,"packed mesh export omits a signature channel");
@@ -1742,9 +1763,9 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
                 else {
                     auto lo=alu.graphics_registers.find(vcc_words), hi=alu.graphics_registers.find(vcc_words+1);
                     if (lo==alu.graphics_registers.end() || lo->second.empty() ||
-                        hi==alu.graphics_registers.end() || hi->second.empty())
-                        refuse(jump.pc,"mesh VCC branch lacks a proven guest whole-wave mask");
-                    value=ir.binary("or",lo->second,hi->second);
+                        (!layout.wave32 && (hi==alu.graphics_registers.end() || hi->second.empty())))
+                        refuse(jump.pc,"VCC branch without a whole-wave mask");
+                    value=layout.wave32 ? lo->second : ir.binary("or",lo->second,hi->second);
                 }
             }
             if (vcc || !group_uniform_value(value)) group_flow=false;
@@ -1944,9 +1965,12 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
             auto pred=alu.comparison(i);
             if (!full_exec) pred=ir.value("and i1 "+pred+", "+lane_active);
             const auto bit=ir.value("zext i1 "+pred+" to i32");
+            string count_limit;
             if (i.name=="v_cmp_gt_u32" && !i.subword &&
-                i.src[0]<106 && linear_threads.count(alu.operand32(i,i.src[1])))
-                lane_limits.emplace(bit,alu.operand32(i,i.src[0]));
+                i.src[0]<106 && linear_threads.count(alu.operand32(i,i.src[1]))) {
+                count_limit=alu.operand32(i,i.src[0]);
+                lane_limits.emplace(bit,count_limit);
+            }
             string uniform_pred;
             if (!i.subword) {
                 const auto lhs=uniform(alu.operand32(i,i.src[0])), rhs=uniform(alu.operand32(i,i.src[1]));
@@ -1965,6 +1989,13 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
                         const auto word=full_exec ? (j && layout.wave32 ? "0" : "4294967295") : exec_value[j];
                         if (!word.empty()) alu.write(vcc_words+j,alu.select(uniform_pred,word,"0"));
                     }
+                } else if (full_exec && !count_limit.empty() && uniform(count_limit)==count_limit) {
+                    // With full guest EXEC, a lane-linear count reaches this
+                    // wave iff its first thread is below the clamped limit.
+                    const auto capped=alu.select(alu.cmp("ult",count_limit,to_string(layout.threads)),
+                                                count_limit,to_string(layout.threads));
+                    const auto base=ir.binary("sub",thread,wave_lane);
+                    alu.write(vcc_nonempty,ir.value("zext i1 "+alu.cmp("ugt",capped,base)+" to i32"));
                 }
                 next[106].type=next[107].type=Symbol::Type::unbound;
             } else {
@@ -2219,23 +2250,36 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
             wave_active=narrowed[0].empty() || narrowed[1].empty() ? string{} :
                 alu.cmp("ne",ir.binary("or",narrowed[0],narrowed[1]),"0");
             alu.write(128,wave_active.empty() ? string{} : ir.value("zext i1 "+wave_active+" to i32"));
-        } else if ((i.name=="s_or_b64" || i.name=="s_and_b64" || i.name=="s_andn2_b64") &&
+        } else if ((i.name=="s_or_b64" || i.name=="s_and_b64" || i.name=="s_andn2_b64" ||
+                    (i.name=="s_xor_b64" && i.dst==106)) &&
                    (i.dst<=106 || i.dst==126) && !(i.dst&1)) {
-            auto lane_bit=[&](unsigned src) {
-                if (src==126 && (full_exec || !lane_active.empty()))
-                    return full_exec ? string("1") : ir.value("zext i1 "+lane_active+" to i32");
-                return alu.graphics_lane_mask(i,state,src,"unproven mesh mask operand");
-            };
             auto mask_word=[&](unsigned src,unsigned j) -> string {
                 if (src==126) return full_exec ? (j && layout.wave32 ? "0" : "4294967295") : exec_value[j];
+                if (i.dst==106 && (src==128 || src==193)) return src==128 ? "0" : "4294967295";
                 if (src==106) src=vcc_words;
                 auto v=alu.graphics_registers.find(src+j);
                 return v==alu.graphics_registers.end() ? string{} : v->second;
             };
+            auto lane_bit=[&](unsigned src) {
+                if (src==126 && (full_exec || !lane_active.empty()))
+                    return full_exec ? string("1") : ir.value("zext i1 "+lane_active+" to i32");
+                if (i.dst==106) {
+                    if (src==128 || src==193) return string(src==128 ? "0" : "1");
+                    if (src<=104 && !(src&1) && state[src].type!=Symbol::Type::lane_mask &&
+                        state[src].type!=Symbol::Type::uniform_mask) {
+                        const auto lo=mask_word(src,0), hi=mask_word(src,1);
+                        if (!lo.empty() && !hi.empty() && uniform(lo)==lo && uniform(hi)==hi) {
+                            const auto half=alu.select(alu.cmp("ult",wave_lane,"32"),lo,hi);
+                            return ir.binary("and",ir.binary("lshr",half,ir.binary("and",wave_lane,"31")),"1");
+                        }
+                    }
+                }
+                return alu.graphics_lane_mask(i,state,src,"unproven mesh mask operand");
+            };
             const auto a=lane_bit(i.src[0]),b=lane_bit(i.src[1]);
             auto combine=[&](const string &x,const string &y,bool lane) {
                 if (x.empty() || y.empty()) return string{};
-                return ir.binary(i.name=="s_or_b64" ? "or" : "and",x,i.name=="s_andn2_b64" ?
+                return ir.binary(i.name=="s_or_b64" ? "or" : i.name=="s_xor_b64" ? "xor" : "and",x,i.name=="s_andn2_b64" ?
                                  ir.binary("xor",y,lane ? "1" : "4294967295") : y);
             };
             const auto lo=combine(mask_word(i.src[0],0),mask_word(i.src[1],0),false);
@@ -2277,7 +2321,10 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
                 exec_value[0]=lo; exec_value[1]=hi;
             } else if (i.dst==106) {
                 alu.write(106,bit);
-                alu.write(vcc_words,lo); alu.write(vcc_words+1,hi); alu.write(vcc_nonempty,any);
+                alu.write(vcc_words,lo); alu.write(vcc_words+1,hi);
+                // VCCZ sees only VCC_LO in wave32. The B64 operation's
+                // SCC still tests both words.
+                alu.write(vcc_nonempty,layout.wave32 && !lo.empty() ? lo : any);
                 state[106].type=lo.empty()?Symbol::Type::unbound:Symbol::Type::unknown;
                 state[107].type=hi.empty()?Symbol::Type::unbound:Symbol::Type::unknown;
             } else {
@@ -2312,6 +2359,14 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
             keep_bounded_partials();
             wave_active.clear(); lane_active.clear();
             exec_value[0].clear(); exec_value[1].clear();
+        } else if (i.name=="s_mov_b64" && i.dst==106 && i.src[0]==126 &&
+                   (full_exec || !lane_active.empty())) {
+            alu.write(106,full_exec ? "1" : ir.value("zext i1 "+lane_active+" to i32"));
+            alu.write(vcc_words,full_exec ? "4294967295" : exec_value[0]);
+            alu.write(vcc_words+1,full_exec ? (layout.wave32 ? "0" : "4294967295") : exec_value[1]);
+            if (exec_nonempty_known())
+                alu.write(vcc_nonempty,wave_active.empty() ? "1" : ir.value("zext i1 "+wave_active+" to i32"));
+            state[106]={}; state[107]={};
         } else if (i.name=="s_mov_b64" && i.dst==106 && (i.src[0]==128 || i.src[0]==193)) {
             const bool set=i.src[0]==193;
             auto value=set ? "4294967295" : "0";
@@ -2351,7 +2406,8 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
                 bit=ir.binary("and",ir.binary("lshr",half,ir.binary("and",wave_lane,"31")),"1");
             }
             alu.write(106,bit); alu.write(vcc_words,lo); alu.write(vcc_words+1,hi);
-            alu.write(vcc_nonempty,lo.empty() || hi.empty() ? string{} : ir.binary("or",lo,hi));
+            alu.write(vcc_nonempty,layout.wave32 ? lo :
+                      lo.empty() || hi.empty() ? string{} : ir.binary("or",lo,hi));
             state=next;
         } else if (i.name=="s_mov_b64" && i.dst<=104 && !(i.dst&1) && i.src[0]==126 &&
                    (full_exec || !lane_active.empty())) {
@@ -2416,6 +2472,10 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
             // NULL discards the scalar move; MOV does not write SCC.
         } else if (i.name=="s_mov_b32" && i.dst==124) {
             allocation_word=constant32(i,i.src[0]);
+        } else if (i.name=="s_mov_b32" && (i.dst==106 || i.dst==107)) {
+            // A partial write invalidates both representations of the pair.
+            alu.write(106,{}); alu.write(107,{});
+            state[106]={}; state[107]={};
         } else if (i.name=="s_movk_i32" && i.dst<106) {
             alu.arithmetic(i,state);
             state=transfer(i, state, !layout.wave32, true, false, true);

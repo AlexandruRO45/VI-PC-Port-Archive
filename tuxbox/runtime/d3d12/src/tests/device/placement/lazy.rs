@@ -194,14 +194,25 @@ mod pages {
     }
 
     #[test]
-    fn a_page_the_title_reopened_while_held_is_handed_back_for_after_the_write() {
-        // The title closed a page, the texture was deferred over it, and the
-        // title opened the page again before the first access. The write-back
-        // must see the page as it was at deferral, closed, so it leaves it alone
-        // as an eager publication would; the title's protection is returned to
-        // be set again afterwards, not lost.
+    fn a_page_closed_by_the_title_refuses_deferral() {
         let (space, mut pages) = (RefCell::new(Space::default()), Pages::default());
         space.borrow_mut().protection.insert(0x6000, NOACCESS);
+        assert!(!pages.protect(
+            0x5000..0x8000,
+            |page| space.borrow_mut().protect(page),
+            |page, old| space.borrow_mut().restore(page, old)
+        ));
+        assert_eq!(
+            (space.borrow().at(0x5000), space.borrow().at(0x6000), space.borrow().at(0x7000)),
+            (READWRITE, NOACCESS, READWRITE)
+        );
+        assert!(!pages.covers(0x5000) && !pages.covers(0x6000) && !pages.covers(0x7000));
+    }
+
+    #[test]
+    fn a_page_the_title_reopened_while_held_is_handed_back_for_after_the_write() {
+        let (space, mut pages) = (RefCell::new(Space::default()), Pages::default());
+        space.borrow_mut().protection.insert(0x6000, READONLY);
         assert!(pages.protect(
             0x5000..0x8000,
             |page| space.borrow_mut().protect(page),
@@ -211,7 +222,7 @@ mod pages {
         let reopen = pages.release(0x5000..0x8000, |page, old| space.borrow_mut().restore(page, old));
         assert_eq!(
             (space.borrow().at(0x5000), space.borrow().at(0x6000), space.borrow().at(0x7000)),
-            (READWRITE, NOACCESS, READWRITE)
+            (READWRITE, READONLY, READWRITE)
         );
         assert_eq!(reopen, vec![(0x6000, READWRITE)]);
     }

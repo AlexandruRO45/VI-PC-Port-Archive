@@ -4,7 +4,8 @@
 // the colour. The entry constants (cbuffer entry : register(b0)) are visible to both stages, because
 // the translated vertex stage reads ud0, the rectangle-list switch; they are all 0 here (plain
 // triangles) unless the caller passes four words. The target is R32G32B32A32_FLOAT, so the readback is the raw words the pixel stage
-// exported.
+// exported. With srv_words, root parameter 1 is a root SRV at t0 over an upload buffer that holds those
+// words, for a pixel stage that loads scalars from a root address.
 #include "desktop_gpu.h"
 
 #include <cstdint>
@@ -34,18 +35,21 @@ std::vector<char> read_blob(const char* path)
 void check_startup_flat_param(ID3D12Device* device, const char* vertex_path, const char* pixel_path,
                               std::uint32_t* words, UINT width, UINT height,
                               D3D12_CULL_MODE cull, BOOL front_ccw, UINT vertices,
-                              const std::uint32_t* constants)
+                              const std::uint32_t* constants, const std::uint32_t* srv_words, UINT srv_count)
 {
     const auto vs = read_blob(vertex_path);
     const auto ps = read_blob(pixel_path);
 
-    D3D12_ROOT_PARAMETER param{};
-    param.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-    param.Constants = {0, 0, entry_constants};
-    param.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+    D3D12_ROOT_PARAMETER params[2]{};
+    params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+    params[0].Constants = {0, 0, entry_constants};
+    params[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+    params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+    params[1].Descriptor = {0, 0};
+    params[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
     D3D12_ROOT_SIGNATURE_DESC rs{};
-    rs.NumParameters = 1;
-    rs.pParameters = &param;
+    rs.NumParameters = srv_count ? 2 : 1;
+    rs.pParameters = params;
     ComPtr<ID3DBlob> signature, errors;
     if (FAILED(D3D12SerializeRootSignature(&rs, D3D_ROOT_SIGNATURE_VERSION_1, &signature, &errors)))
         throw std::runtime_error(errors ? static_cast<const char*>(errors->GetBufferPointer())
@@ -93,12 +97,24 @@ void check_startup_flat_param(ID3D12Device* device, const char* vertex_path, con
     const auto rtv = rtvs->GetCPUDescriptorHandleForHeapStart();
     device->CreateRenderTargetView(target.Get(), nullptr, rtv);
 
+    ComPtr<ID3D12Resource> srv;
+    if (srv_count) {
+        srv = make_buffer(device, srv_count * sizeof(*srv_words), D3D12_HEAP_TYPE_UPLOAD,
+                          D3D12_RESOURCE_STATE_GENERIC_READ);
+        void* bytes = nullptr;
+        const D3D12_RANGE no_reads{0, 0};
+        check(srv->Map(0, &no_reads, &bytes), "Map flat parameter root SRV");
+        std::memcpy(bytes, srv_words, srv_count * sizeof(*srv_words));
+        srv->Unmap(0, nullptr);
+    }
+
     ComputeCommands commands(device, pipeline.Get(), D3D12_COMMAND_LIST_TYPE_DIRECT);
     auto* list = commands.list.Get();
     list->ClearRenderTargetView(rtv, clear.Color, 0, nullptr);
     list->SetGraphicsRootSignature(root.Get());
     const std::uint32_t zeros[entry_constants] = {0, 0, 0, 0};
     list->SetGraphicsRoot32BitConstants(0, entry_constants, constants ? constants : zeros, 0);
+    if (srv) list->SetGraphicsRootShaderResourceView(1, srv->GetGPUVirtualAddress());
     const D3D12_VIEWPORT viewport{0, 0, static_cast<float>(width), static_cast<float>(height), 0, 1};
     const D3D12_RECT scissor{0, 0, static_cast<LONG>(width), static_cast<LONG>(height)};
     list->RSSetViewports(1, &viewport);

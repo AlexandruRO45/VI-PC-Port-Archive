@@ -43,19 +43,22 @@ A warm launch reached player selection in 69 s. Cold launches take many minutes,
 
 ## Keeping EXEC per lane
 
-The biggest driver cost found in translated compute programs is EXEC (and VCC) kept as a whole-wave ballot mask. This is a project of its own; no code for it exists yet. The numbers are from December 2, 2026: user-mode instructions counted around `vkCreateComputePipelines` on NVIDIA 620.73.04 and RADV, repeatable to 0.01%. The variants below were diagnostics that change behaviour, not candidate fixes.
+The biggest driver cost found in translated compute programs comes with EXEC (and VCC) kept as a whole-wave ballot mask. This is a project of its own; nothing for it is on main. The numbers are from December 2, 2026: user-mode instructions counted around `vkCreateComputePipelines` on NVIDIA 620.73.04 and RADV, repeatable to 0.01%. The variants below were diagnostics that change behaviour, not candidate fixes.
 
 - Giving every ballot the lane's own bit instead: 37% fewer driver instructions on `3149924417ed` (`CS_RTShadowTrace32TemporalHQ`), 51% fewer on `9ec0b9248745` and `c272b9f9d489`, and 12% fewer on `a22caddec227`. On RADV, `3149924417ed` went from 27.7 s to 2.9 s.
 - Replacing only the ballots whose result is read just for the lane's own bit (30-47% of them, and exact for those) gave 3-7% on NVIDIA and nothing on RADV. The cost is in the reads that need the whole mask: branches on `exec != 0` that are the same for every lane, and mask arithmetic.
 - A ballot plus a branch on it costs about 6.9 M driver instructions per block, against 1.9 M for a per-lane bool. `WaveActiveAnyTrue` in place of `ballot != 0` costs NVIDIA twice as much.
 - Keep predicated writes as selects. Turning runs of them into `if` blocks made NVIDIA 15-21% slower. On RADV the cost of `3149924417ed` is mostly selects inside loops: 24.5 s, or 5.8 s without them.
 
-Plan:
+Findings since (December 2, 2026):
 
-1. **Count.** For each mask register (EXEC, VCC, saved-mask SGPR pairs) in the corpus, sort every read into the lane's own bit, whole-wave tests (`s_cbranch_execz`/`execnz`, `exec != 0`), and whole-mask values (counts, lane reads of a mask, stores, compares with another mask). Rank programs by the driver time the whole-mask reads would save.
-2. **Analyse.** Do a dataflow pass over the instruction list. It marks a mask as per-lane when every value derived from it, through `s_and`/`s_or`/`s_andn2` and saves and restores across control flow, reaches only the lane's own reads.
-3. **Emit.** Hold such a mask as a per-lane `bool`, and build the ballot once, at the first read that needs the whole mask. A whole-wave branch that only skips lane-local work can become a per-lane guard, unless the skipped region holds a wave operation, a barrier or a group-memory exchange.
-4. **Verify.** Run the `lockstep`, `mask-ballots`, `paired-wave64` and lane-sweep GPU checks, and the `shader_harness.py execute` comparison on every changed recorded program, on an AMD card and an NVIDIA card. Run a driver instruction-count A/B on the slow programs above.
+- The whole-mask form is the `resolve_wave32` translation of 32-thread groups. 4,257 of the recorded requests translate this way, most of them in families of near-identical programs. The largest are 2.5-4.5 MB of HLSL, with up to 3,900 ballots and 1,500 whole-wave branches each.
+- A per-lane `bool` beside every mask, derived exactly (the lane's bit of `ballot(c)` is `c`, of `a & b` is `bit(a) && bit(b)`, and so on), with every own-bit read taken from it and the ballot kept for whole-mask reads, does not help: NVIDIA driver instructions −5% on `3149924417ed`, −1.5% on `9ec0b9248745`, and +53% on `a22caddec227`. The lane-mask representation is not where the cost is.
+- What the inexact variants remove is the predication. Dropping every select on EXEC cut driver wall time by 42% on `9ec0b9248745` and 37% on `c272b9f9d489` on NVIDIA, and on RADV took `3149924417ed` from 24.5 s to 1.9 s.
+- Count driver cycles or wall time, not only instructions. Loading fixed-binding buffers and textures unconditionally instead of under `if (EXEC)` cut NVIDIA driver instructions by 6.5-8% on the three programs above, but cycles and wall time did not move, and RADV moved 0-4%. It is not worth doing.
+- An exact per-write analysis (local branch `per-lane-exec-wip`) drops the select only where no lane EXEC leaves out can later read the old value. It frees 6% of the writes in `9ec0b9248745` and 4% in `a22caddec227`, for −4% and −1% NVIDIA driver wall time, and adds about 20 s of translation per program. The writes it keeps are genuinely needed: values computed inside an `if` and read after it by lanes that skipped it, and whole-wave sections (`s_or_saveexec` with −1). The gain from dropping every select came from dropping selects the program needs, so an exact rewrite cannot reach it.
+
+Status: parked. None of the exact levers tried (per-lane masks, unguarded loads, selects by liveness) gives more than a few percent of driver time. A further lead would have to make the needed predicated writes cheaper for the drivers to compile, not fewer.
 
 ## Pipeline and driver caches
 

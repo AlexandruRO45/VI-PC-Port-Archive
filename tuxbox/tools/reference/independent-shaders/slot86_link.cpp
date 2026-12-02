@@ -58,7 +58,7 @@ void draw(ID3D12Device* device,ID3D12CommandQueue* queue,ID3D12RootSignature* ro
     transition(list.Get(),target.Get(),D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_COPY_SOURCE);
     D3D12_TEXTURE_COPY_LOCATION from{},to{};from.pResource=target.Get();from.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
     to.pResource=out.Get();to.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;to.PlacedFootprint={0,{d.Format,side,side,1,pitch}};
-    method<Copy>(list.Get(),83)(list.Get(),&to,0,0,0,&from,nullptr,0);
+    method<Copy>(list.Get(),85)(list.Get(),&to,0,0,0,&from,nullptr,0);
     check(list->Close(),"close");ID3D12CommandList* batch[]{list.Get()};queue->ExecuteCommandLists(1,batch);
     ComPtr<ID3D12Fence> fence;check(device->CreateFence(0,D3D12_FENCE_FLAG_NONE,IID_PPV_ARGS(&fence)),"fence");
     check(method<Signal>(queue,16)(queue,fence.Get(),1),"signal");wait_for_fence(fence.Get(),1);

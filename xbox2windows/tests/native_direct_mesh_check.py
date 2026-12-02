@@ -859,7 +859,7 @@ def main():
             result = subprocess.run([compiler, sdk, root/'cache', 'gfx1013-container-ms', guest, out],
                                     capture_output=True, text=True)
             if component != 6:
-                assert result.returncode and 'unproven pair of packed mesh signature rows' in result.stderr
+                assert result.returncode and 'unproven packed mesh signature rows' in result.stderr
                 assert not out.exists()
             else:
                 assert result.returncode == 0, result.stderr
@@ -1066,7 +1066,7 @@ def main():
         wave_range = [0xb0140003, 0xbe8c047e, 0x7da80014, 0xbf880000 | len(wave_body)]
         run('scalar-buffer-vcc-under-wave-skip', flat[:8]+words[:3]+wave_range+wave_body+[0xbefe040c]+program)
 
-        vcc_refusal = 'mesh VCC branch lacks a proven guest whole-wave mask'
+        vcc_refusal = 'VCC branch without a whole-wave mask'
         lane_id = program[3:5]  # v0 = mbcnt_lo(-1, 0)
         compare_lane = [0x7d880014]  # v_cmp_gt_u32_e32 vcc, s20, v0
         run('lane-vcc-branch', copy_root+lane_id+compare_lane+choose_output+controlled, vcc_refusal)
@@ -1889,7 +1889,7 @@ def main():
         stale_vcc_skip = [0xbeea04c1, 0x7da40081, 0xbf880000 | len(stale_vcc_body), *stale_vcc_body, 0xbefe04c1]
         run('saveexec-vcc-stale-branch-after-join',
             program[3:7] + stale_vcc_skip + program[:3] + program[7:],
-            'mesh VCC branch lacks a proven guest whole-wave mask')
+            vcc_refusal)
 
         inner_compare = 0x7d080014  # v_cmp_gt_i32 vcc, s20, v0
         inner_head = [inner_compare, 0xbe9a246a]  # s_and_saveexec_b64 s[26:27], vcc
@@ -2349,7 +2349,7 @@ def main():
             'mesh branch target splits instruction')
         # This branch skips a whole NOP, but entry has no VCC definition.
         run('unproven-vcc-branch', [0xbf860001, 0xbf800000]+program,
-            'mesh VCC branch lacks a proven guest whole-wave mask')
+            vcc_refusal)
         # s_load_dwordx4 s[12:15], s[106:107], 0xb20
         run('scalar-memory-base-out-of-range', [0xf4080335, 0xfa000b20]+program,
             'unsupported mesh scalar memory address')

@@ -1517,9 +1517,20 @@ unsigned long pixel_extent(const char* text)
     return *end == '\0' && value >= 1 && value <= 64 ? static_cast<unsigned long>(value) : 0;
 }
 
-bool validate_pixel_words_args(int, char** argv)
+static std::vector<std::uint32_t> parse_hex_words(std::string_view text);
+
+// The optional root SRV of --startup-pixel-words: 1..64 comma-separated hex words.
+static std::vector<std::uint32_t> pixel_srv_words(int argc, char** argv)
 {
-    return pixel_extent(argv[5]) != 0 && pixel_extent(argv[6]) != 0;
+    auto words = argc == 9 ? parse_hex_words(argv[8]) : std::vector<std::uint32_t>{};
+    if (words.size() > 64) words.clear();
+    return words;
+}
+
+bool validate_pixel_words_args(int argc, char** argv)
+{
+    return pixel_extent(argv[5]) != 0 && pixel_extent(argv[6]) != 0 &&
+           (argc != 9 || !pixel_srv_words(argc, argv).empty());
 }
 
 bool validate_raster_args(int argc, char** argv)
@@ -1532,7 +1543,8 @@ bool validate_raster_args(int argc, char** argv)
 // --startup-pixel-words <vs.cso> <ps.cso> <width> <height> <expected.bin>: draws a full-screen pair over a
 // width x height R32G32B32A32_FLOAT target (tests/startup_flat_param.cpp; a discarded pixel keeps the clear
 // value -1.0) and compares every pixel's four words with the file: width * height * 4 little-endian words,
-// row by row. Reports the first differing pixel and the number of differing pixels.
+// row by row. Reports the first differing pixel and the number of differing pixels. An optional sixth argument,
+// 1..64 comma-separated hex words, is bound as a root SRV at t0 for a pixel stage that loads a root address.
 OperationResult run_startup_pixel_words(const OperationContext& ctx)
 {
     const unsigned long width = pixel_extent(ctx.argv[5]), height = pixel_extent(ctx.argv[6]);
@@ -1549,7 +1561,9 @@ OperationResult run_startup_pixel_words(const OperationContext& ctx)
         check_startup_flat_param(ctx.device, ctx.argv[3], ctx.argv[4], pixels.data(), UINT(width), UINT(height),
                                 cull, winding == "ccw", 6);
     } else {
-        check_startup_flat_param(ctx.device, ctx.argv[3], ctx.argv[4], pixels.data(), UINT(width), UINT(height));
+        const auto srv = pixel_srv_words(ctx.argc, ctx.argv);
+        check_startup_flat_param(ctx.device, ctx.argv[3], ctx.argv[4], pixels.data(), UINT(width), UINT(height),
+                                 D3D12_CULL_MODE_NONE, FALSE, 3, nullptr, srv.data(), UINT(srv.size()));
     }
     unsigned long differing = 0;
     for (unsigned long y = 0; y < height; ++y) {
@@ -1784,7 +1798,7 @@ const OperationSpec kOperations[] = {
     {"--startup-sharedexp-target", 3, 3, nullptr, kNoGate, run_startup_sharedexp_target},
     {"--startup-flat-param", 6, 7, nullptr, kNoGate, run_startup_flat_param},
     {"--startup-entry-words", 7, 7, nullptr, kNoGate, run_startup_entry_words},
-    {"--startup-pixel-words", 8, 8, validate_pixel_words_args, kNoGate, run_startup_pixel_words},
+    {"--startup-pixel-words", 8, 9, validate_pixel_words_args, kNoGate, run_startup_pixel_words},
     {"--raster-reference", 10, 10, validate_raster_args, kNoGate, run_startup_pixel_words},
     {"--startup-pixel-dump", 8, 8, validate_pixel_words_args, kGateShaderWave, run_startup_pixel_dump},
     // <cso> <groups 1|2> <UAV bytes> <out.bin>: whole raw UAV after one dispatch (#775 GVN parity).
@@ -2134,6 +2148,13 @@ int run_self_test()
     for (const char* bad : {"", "8x4", "4junk", "4.5", "0", "65", "-1", "999999999999999999999"}) {
         if (!check_extent(bad, "4", CliAction::usage_error) || !check_extent("8", bad, CliAction::usage_error)) return 1;
     }
+    const auto check_srv = [&](const char* words, CliAction action) {
+        return check_cli({"offscreen_check", "warp", "--startup-pixel-words", "vs", "ps", "8", "2", "ref", words},
+                         action);
+    };
+    if (!check_srv("3f800000", CliAction::operation) || !check_srv("1,2,ffffffff", CliAction::operation) ||
+        !check_srv("", CliAction::usage_error) || !check_srv("1,,2", CliAction::usage_error) ||
+        !check_srv("100000000", CliAction::usage_error)) return 1;
     const auto check_raster = [&](const char* width, const char* cull, const char* winding, CliAction action) {
         return check_cli({"offscreen_check", "warp", "--raster-reference", "vs", "ps", width, "4", "ref",
                           cull, winding}, action);

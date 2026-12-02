@@ -602,6 +602,25 @@ struct GraphicsMaskRegions {
             i.dst >= 256 && !i.dpp_control && i.name.find("lane") == Name::npos &&
             i.name.find("mbcnt") == Name::npos && i.name.find("_co_") == Name::npos;
     }
+    // Scalar work that runs once per wave whatever EXEC holds: a scalar load
+    // (the decoder admits only loads) or SALU on ordinary SGPRs and constants.
+    // Nothing reads or writes EXEC, VCC, M0 or the PC, or indexes registers.
+    // A call, fork or join writes the PC and stays out.
+    static bool wave_scalar(const Inst &i) {
+        if (i.enc == Encoding::Smem) return i.dst + memory_count(i) <= 106;
+        if (i.enc != Encoding::Sop1 && i.enc != Encoding::Sop2 && i.enc != Encoding::Sopk && i.enc != Encoding::Sopc)
+            return false;
+        for (const char *special : {"exec", "movrel", "pc", "reg", "wqm", "rfe", "loop", "vskip", "waitcnt",
+                                    "call", "branch", "fork", "join"})
+            if (i.name.find(special) != Name::npos) return false;
+        const bool wide = i.name.find("64") != Name::npos;
+        auto data = [wide](unsigned r) {
+            return (r <= 105 && !(wide && r == 105)) || (r >= 128 && r <= 248) || r == 255;
+        };
+        const unsigned width = scalar_width(i);
+        return (i.enc == Encoding::Sopc || (width && i.dst + width <= 106)) &&
+            (i.enc == Encoding::Sopk || (data(i.src[0]) && (i.enc == Encoding::Sop1 || data(i.src[1]))));
+    }
     static void skip_proven(Inst &skip) {
         skip.enc = Encoding::Sopp;
         skip.op = 0;
@@ -873,15 +892,25 @@ struct GraphicsMaskRegions {
                 middle+1<code.size() && code[middle+1].branch() && code[middle+1].op==8 &&
                 code[middle+1].target()>code[middle+1].next && !lane_branches.count(code[middle+1].pc))
                 else_skip=&code[middle+1];
-            const size_t end=else_skip ? p.at.at(else_skip->target()) : middle;
+            const size_t join=else_skip ? p.at.at(else_skip->target()) : middle;
+            // A one-armed skip may land on scalar work before the restore. The
+            // wave runs it on both paths, as scalar work ignores EXEC.
+            size_t end=join;
+            if (!else_skip)
+                while (end<code.size() && (wave_scalar(code[end]) || code[end].name=="s_waitcnt" ||
+                       code[end].name=="s_nop" || code[end].name=="s_clause")) ++end;
+            if (end==code.size()) continue;
             const auto &restore=code[end];
-            const unsigned parent=restore.src[0];
-            if (restore.name!="s_mov_b64" || restore.dst!=126 || parent>104 || (parent&1) ||
+            // EXEC | parent is the parent too: no arm adds a lane outside it.
+            const bool merge_or=!else_skip && restore.name=="s_or_b64" &&
+                (restore.src[0]==126)!=(restore.src[1]==126);
+            const unsigned parent=restore.src[merge_or && restore.src[0]==126 ? 1 : 0];
+            if ((restore.name!="s_mov_b64" && !merge_or) || restore.dst!=126 || parent>104 || (parent&1) ||
                 (else_skip && code[middle].src[0]!=parent)) continue;
             const bool cmpx=mask.enc==Encoding::Vopc && mask.dst==126 && mask.name.substr(0,7)=="v_cmpx_" &&
                 !mask.scale && !mask.clamp && !mask.subword && mask.name.find("class")==Name::npos;
             const bool saved=mask.name=="s_and_saveexec_b64" && mask.dst==parent;
-            if (!cmpx && !saved) continue;
+            if (!cmpx && (!saved || end!=join || merge_or)) continue;
             auto clobbers=[&](const Inst &op,unsigned reg) {
                 const unsigned width=scalar_width(op);
                 return width && op.dst<reg+2 && reg<op.dst+width;
@@ -917,7 +946,7 @@ struct GraphicsMaskRegions {
             if (!closed) continue;
             std::set<unsigned> dead{128}, then_dead;
             unsigned inner=UINT_MAX, inner_begin=0, inner_else=0;
-            for (size_t j=k+2;closed && j<end;++j) {
+            for (size_t j=k+2;closed && j<join;++j) {
                 if (else_skip && j==middle) {
                     // The THEN arm's scalar results are not available to ELSE lanes.
                     then_dead=dead;
@@ -948,7 +977,7 @@ struct GraphicsMaskRegions {
                 }
                 const auto width=scalar_width(op);
                 // A readfirstlane stays only if its source is proven wave-uniform when lowered.
-                const bool scalar=(op.enc==Encoding::Smem && op.op>=8 && op.dst+width<=106) ||
+                const bool scalar=wave_scalar(op) ||
                     (op.name=="s_mov_b32" && op.dst<=105 && op.src[0]!=126 && op.src[0]!=127) ||
                     (op.name=="v_readfirstlane_b32" && op.dst<=105 && !op.dpp_control) ||
                     (op.enc==Encoding::Vopc && op.dst<=106 && !op.dpp_control && op.name.substr(0,6)=="v_cmp_");
@@ -958,7 +987,10 @@ struct GraphicsMaskRegions {
                 if (scalar)
                     for (unsigned r=op.dst;r<op.dst+width;++r) dead.insert(r);
             }
-            if (!closed || inner!=UINT_MAX || (else_skip && inner_begin)) continue;
+            // The tail must leave the saved pair intact for the restore.
+            for (size_t j=join;closed && j<end;++j)
+                closed=!clobbers(code[j],parent);
+            if (!closed || inner!=UINT_MAX || (inner_begin && (else_skip || end!=join || merge_or))) continue;
             if (record_anchor!=UINT_MAX) vertex_anchors.insert(record_anchor);
             if (chain_bit) {
                 vertex_mask_compares.insert(chain.compares.begin(),chain.compares.end());
@@ -981,8 +1013,15 @@ struct GraphicsMaskRegions {
                 branch_merges.emplace(code[middle].pc,predicate);
                 expired[code[middle].pc].insert(then_dead.begin(),then_dead.end());
             }
-            branch_merges.emplace(restore.pc,predicate);
-            expired[restore.pc].insert(dead.begin(),dead.end());
+            // Scalars the arm wrote are undefined from the join. The tail's own
+            // loads and SALU results then stay live past the restore.
+            branch_merges.emplace(code[join].pc,predicate);
+            expired[code[join].pc].insert(dead.begin(),dead.end());
+            if (end!=join) {
+                scalar_tail_merges.insert(code[join].pc);
+                branch_merges.emplace(restore.pc,predicate);
+            }
+            if (merge_or) expired[restore.pc].insert(128);
         }
     }
     void vertex_scalar_tails(const Program &p, const std::multimap<unsigned,unsigned> &entries) {
@@ -1640,31 +1679,12 @@ void emit_graphics_loops(GraphicsStage &g, const Program &program, const std::ma
     for (const auto &[label, block] : blocks)
         for (auto target : block.successors)
             preds[target].push_back(label);
-    unsigned last_loop_edge=0;
-    for (const auto &i:program.code)
-        if (i.branch() && i.target()<=i.pc) last_loop_edge=i.pc;
-    // After all loop back edges, interpolation can still use untouched
-    // entry barycentrics. Its P1/P2 pair must stay inside the same block.
-    auto entry_barycentric=[&](size_t at) {
-        const auto &read=program.code[at];
-        if (!g.pixel || read.pc<=last_loop_edge || ((read.a>>16)&3)>=2) return false;
-        const unsigned src=read.a&255;
-        for (size_t k=0;k<at;++k) {
-            const auto &i=program.code[k];
-            if (i.name=="v_nop") continue;
-            if (i.enc==Encoding::Interp && ((i.a>>18)&255)==src) return false;
-            if ((i.enc==Encoding::Image || i.enc==Encoding::Mubuf) && i.dst<=src && src<i.dst+4)
-                return false;
-            if (i.enc==Encoding::Lds && (i.b>>24)<=src && src<(i.b>>24)+4)
-                return false;
-            if (i.dst>=256) {
-                const unsigned dst=i.dst-256;
-                const unsigned width=i.name.find("64")==Name::npos ? 1 : 2;
-                if (dst<=src && src<dst+width) return false;
-            }
-        }
-        return true;
-    };
+    constexpr auto entry_input_refusal = "looping graphics shader uses an entry input operation after a branch";
+    using Vgprs = std::bitset<256>;
+    std::map<unsigned, Vgprs> written, reaching;
+    struct BarycentricRead { unsigned block, pc, src; };
+    std::vector<BarycentricRead> barycentric_reads;
+    Vgprs barycentric_sources;
     for (const auto &[label, block] : blocks) {
         g.exported.clear();
         g.partial.clear();
@@ -1681,9 +1701,20 @@ void emit_graphics_loops(GraphicsStage &g, const Program &program, const std::ma
                 continue;
             if (i.enc == Encoding::Export && !block.successors.empty())
                 refuse(i.pc, "looping graphics shader exports before its exit block");
-            if ((i.enc == Encoding::Interp || i.enc == Encoding::Fetch) && (label || !preds[label].empty()) &&
-                !(i.enc==Encoding::Interp && entry_barycentric(k)))
-                refuse(i.pc, "looping graphics shader uses an entry input operation after a branch");
+            if ((i.enc == Encoding::Interp || i.enc == Encoding::Fetch) && (label || !preds[label].empty())) {
+                const unsigned op = (i.a >> 16) & 3;
+                if (!g.pixel || i.enc != Encoding::Interp || op == 3)
+                    refuse(i.pc, entry_input_refusal);
+                // MOV selects an immutable flat attribute. P1 and P2 read
+                // different entry VGPRs and each needs its own clobber check.
+                if (op < 2) {
+                    const unsigned src = i.a & 255;
+                    if (g.overwritten_inputs.count(256 + src))
+                        refuse(i.pc, entry_input_refusal);
+                    barycentric_reads.push_back({label, i.pc, src});
+                    barycentric_sources.set(src);
+                }
+            }
             emit(i, program.before[k]);
         }
         if (!g.partial.empty())
@@ -1710,10 +1741,38 @@ void emit_graphics_loops(GraphicsStage &g, const Program &program, const std::ma
             else lane_conditions.emplace(branch->second.first,cond);
             ir.body << "  br i1 " << cond << ", label %g" << last.target() << ", label %g" << last.next << "\n";
         }
+        if (g.pixel)
+            for (unsigned r : g.overwritten_inputs)
+                if (r >= 256 && r < 512)
+                    written[label].set(r - 256);
         exits.emplace(label, std::move(alu.graphics_registers));
         body.emplace(label, ir.body.str());
         ir.body.str({});
     }
+    // Propagate actual VGPR writes along the emitted CFG, including back
+    // edges. A write later in the read's own block matters only if it can
+    // reach that block again. In-block prefixes were checked during lowering.
+    std::deque<unsigned> work;
+    for (auto &[label, vgprs] : written) {
+        vgprs &= barycentric_sources;
+        if (vgprs.any())
+            work.push_back(label);
+    }
+    while (!work.empty()) {
+        const unsigned label = work.front();
+        work.pop_front();
+        const auto outgoing = reaching[label] | written[label];
+        for (unsigned next : blocks.at(label).successors) {
+            auto &incoming = reaching[next];
+            if ((outgoing & ~incoming).any()) {
+                incoming |= outgoing;
+                work.push_back(next);
+            }
+        }
+    }
+    for (const auto &read : barycentric_reads)
+        if (reaching[read.block].test(read.src))
+            refuse(read.pc, entry_input_refusal);
     if (!exports)
         refuse(0, "graphics loop has no reachable exit");
     alu.graphics_input = std::move(entry_input);
