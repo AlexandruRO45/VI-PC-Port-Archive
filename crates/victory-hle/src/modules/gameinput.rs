@@ -494,8 +494,12 @@ fn merged(a: PadState, b: PadState) -> PadState {
 /// when a pad was switched on, it showed its controller-disconnected screen
 /// until the pad was off again. It also keeps a pad the host lists twice (its
 /// own slot and a remapper's) from being two players.
+fn parse_one_pad(value: Option<&std::ffi::OsStr>) -> bool {
+    value.is_none_or(|v| v != "0")
+}
+
 fn one_pad() -> bool {
-    std::env::var_os("VICTORY_ONE_PAD").is_some_and(|v| v == "1")
+    parse_one_pad(std::env::var_os("VICTORY_ONE_PAD").as_deref())
 }
 
 #[repr(C)]
@@ -1857,7 +1861,7 @@ mod host {
             let mut down = scripted();
             #[cfg(not(feature = "diagnostics"))]
             let mut down = Vec::new();
-            if focused() {
+            if focused() && !victory_core::menu::is_open() {
                 // Left/right modifier keys only, as devices report them; no
                 // mouse buttons (below 0x08).
                 let held: Vec<u8> = (0x08..=0xFE_u8)
@@ -1909,6 +1913,10 @@ mod host {
                 return PadState::default();
             };
 
+            // The settings menu is open: the title gets no mouse.
+            if victory_core::menu::is_open() {
+                return PadState::default();
+            }
             let key_down = |vk: i32| {
                 // SAFETY: plain async key state query.
                 unsafe { GetAsyncKeyState(vk) < 0 }
@@ -2708,5 +2716,13 @@ mod tests {
         host.lock().unwrap().pads[0] = None;
         hub.poll();
         assert_eq!(host.lock().unwrap().mouse_active_log.last(), Some(&true));
+    }
+
+    #[test]
+    fn one_pad_is_on_by_default_and_disabled_only_by_zero() {
+        use std::ffi::OsStr;
+        assert!(parse_one_pad(None));
+        assert!(parse_one_pad(Some(OsStr::new("1"))));
+        assert!(!parse_one_pad(Some(OsStr::new("0"))));
     }
 }

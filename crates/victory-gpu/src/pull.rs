@@ -36,19 +36,90 @@ const PIECE: usize = 4 << 20;
 /// copies off for the run (its thread's buffer is never used again).
 const LONGEST_MS: u32 = 2000;
 
-/// Turned on by a copy that did not end in time.
+/// Turned on by a copy that did not end in time, or by copies that turned
+/// out no faster than the processor's reads.
 static OFF: AtomicBool = AtomicBool::new(false);
 
 /// Since the start: bytes read by copies of the card, and their
 /// microseconds, waits included.
 pub(crate) static PULLED: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 
-/// Whether reads of the card's memory go by its copies (`VICTORY_CARD_PULL=0`:
-/// by the processor, as before).
+/// How fast the processor read the card's memory when unified memory was
+/// loaded (`crate::um`'s `calibrate_reads`, the faster of its two ways), in
+/// MB/s; 0 when it was not measured.
+pub(crate) static CARD_READ_MB_S: AtomicU64 = AtomicU64::new(0);
+
+/// Processor reads of the card's memory at least this fast are left to the
+/// processor. Where it reads them at 2,266-2,409 MB/s (streaming loads; RX
+/// 9070 XT, Ryzen 7 7800X3D, resizable BAR), waiting for a copy of the card's
+/// costs more than the read it replaces: `copy_ms` 14.2 a frame by copies
+/// against 2.0 by the processor, same save and place, six minutes each. The
+/// card's copies are for reads at ~100 MB/s (the RX 7900 XTX above).
+const FAST_MB_S: u64 = 1000;
+
+/// Copies must move at least this many times faster than the processor's
+/// reads to be worth their GPU time. On an RX 9070 XT with ray tracing on,
+/// the card's copies read 41-79 MB/s where the processor read 76-97.
+const WORTH_IT: u64 = 2;
+
+/// Bytes of copies to watch before judging whether they earn their keep.
+const JUDGE_AFTER: u64 = 64 << 20;
+
+/// Whether reads of the card's memory go by its copies: `VICTORY_CARD_PULL=0`
+/// never (by the processor, as before), `=1` always; unset, only where the
+/// processor reads the card's memory slower than [`FAST_MB_S`].
 fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_CARD_PULL").is_none_or(|v| v != "0"))
-        && !OFF.load(Ordering::Relaxed)
+    *ON.get_or_init(|| match std::env::var("VICTORY_CARD_PULL").as_deref() {
+        Ok("0") => false,
+        Ok("1") => true,
+        _ => {
+            let speed = CARD_READ_MB_S.load(Ordering::Relaxed);
+            let fast = speed >= FAST_MB_S;
+            tracing::info!(
+                read_mb_s = speed,
+                "title memory on the card is read by {} (VICTORY_CARD_PULL=0 or 1 to choose)",
+                if fast {
+                    "the processor: it reads the card's memory fast here"
+                } else {
+                    "copies of the card's own"
+                }
+            );
+            !fast
+        }
+    }) && !OFF.load(Ordering::Relaxed)
+}
+
+/// Whether copies at `copy_mb_s` are clearly faster than processor reads at
+/// `cpu_mb_s`; an unmeasured processor speed leaves the choice alone.
+fn worth_it(copy_mb_s: u64, cpu_mb_s: u64) -> bool {
+    cpu_mb_s == 0 || copy_mb_s >= cpu_mb_s.saturating_mul(WORTH_IT)
+}
+
+/// Turns copies off for the run once they have moved enough bytes to judge
+/// and are not clearly faster than the processor's reads. This catches a
+/// busy card, as with ray tracing, where copies are no faster than the BAR.
+fn judge_copies() {
+    let cpu_mb_s = CARD_READ_MB_S.load(Ordering::Relaxed);
+    if cpu_mb_s == 0 || cpu_mb_s >= FAST_MB_S {
+        return;
+    }
+    let bytes = PULLED[0].load(Ordering::Relaxed);
+    let micros = PULLED[1].load(Ordering::Relaxed);
+    if bytes < JUDGE_AFTER || micros == 0 {
+        return;
+    }
+    let copy_mb_s = bytes / micros; // bytes/us == MB/s
+    if worth_it(copy_mb_s, cpu_mb_s) {
+        return;
+    }
+    if !OFF.swap(true, Ordering::Relaxed) {
+        tracing::warn!(
+            copy_mb_s,
+            cpu_mb_s,
+            "the card's copies of title memory are no faster than the processor's: it reads it from now on"
+        );
+    }
 }
 
 /// A copy queue of our own, beside the host's: a copy waits for nothing the
@@ -259,6 +330,7 @@ pub(crate) fn read(src: usize, dst: *mut u8, len: usize) -> bool {
     }
     PULLED[0].fetch_add(len as u64, Ordering::Relaxed);
     PULLED[1].fetch_add(started.elapsed().as_micros() as u64, Ordering::Relaxed);
+    judge_copies();
     true
 }
 
@@ -287,6 +359,15 @@ fn pieces(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Copies are kept only where they are clearly faster than the
+    /// processor's reads; an unmeasured speed leaves them alone.
+    #[test]
+    fn copies_are_kept_only_where_clearly_faster() {
+        assert!(worth_it(5_700, 100));
+        assert!(!worth_it(50, 90));
+        assert!(worth_it(0, 0));
+    }
 
     /// Title memory on the card read back by the card's copies holds what was
     /// written there, at lengths that cut and do not cut [`PIECE`], and how

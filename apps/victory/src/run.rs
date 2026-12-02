@@ -51,13 +51,48 @@ pub fn run(
     use victory_hle::{HleResolver, HostPolicy};
     use victory_loader::{BindReport, UnimplementedPolicy, WithTitleDlls};
 
+    // lsfg-vk (frame generation layer, on when run.sh was given LSFGVK_PROFILE or LSFG_PROCESS) for this
+    // process alone. The Windows-side environment set here is what Wine hands our children (pipeline
+    // workers, probes): their Vulkan devices have no swapchain (lsfg-vk 1.0 refuses those) and the layer
+    // would change their native pipeline key (`native_id`). This process's own Unix environment, which the
+    // Vulkan loader and the layer read, is left as it was.
+    if ["LSFGVK_PROFILE", "LSFG_PROCESS"].iter().any(|k| std::env::var_os(k).is_some()) {
+        // SAFETY: the first thing `run` does, before any thread of ours is started.
+        unsafe {
+            std::env::set_var("DISABLE_LSFGVK", "1");
+            std::env::set_var("DISABLE_LSFG", "1");
+            std::env::remove_var("LSFGVK_PROFILE");
+            std::env::remove_var("LSFG_PROCESS");
+            std::env::set_var("VICTORY_LSFG", "1");
+        }
+    }
     if execute {
         check_cpu_features()?;
     }
     // A title that relaunched itself: the old process must be gone first.
     victory_hle::modules::lifecycle::wait_for_previous();
     let cfg = victory_core::Config::load()?;
-    let fsr = fsr_4k::FsrPreset::requested()?;
+    victory_core::menu::clear_attention();
+    let mut fsr = fsr_4k::FsrPreset::requested()?;
+    // A switch that can't work here is turned off for this run, and the menu
+    // marks it, instead of the game not starting.
+    if fsr.is_some() && !matches!(console, Console::SeriesX) {
+        victory_core::menu::needs_attention(
+            "VICTORY_FSR_4K",
+            "FSR 4 needs the Series X profile (CONSOLE=series-x)",
+        );
+        // SAFETY: nothing else is running yet; the title has not started.
+        unsafe { std::env::set_var("VICTORY_FSR_4K", "0") };
+        fsr = None;
+    } else if fsr.is_some() && cfg.fidelityfx_dir.is_none() {
+        victory_core::menu::needs_attention(
+            "VICTORY_FSR_4K",
+            "amd_fidelityfx_upscaler_dx12.dll not found (run ./setup.sh fsr4)",
+        );
+        // SAFETY: as above.
+        unsafe { std::env::set_var("VICTORY_FSR_4K", "0") };
+        fsr = None;
+    }
     let original = std::fs::read(exe).with_context(|| format!("reading {}", exe.display()))?;
     let mut prepared = victory_loader::prepare(&original)?;
     let hash = prepared.original_hash.to_hex();
@@ -73,10 +108,6 @@ pub fn run(
         victory_hle::known_pipelines::prepare_start()?;
     }
     let image = if let Some(preset) = fsr {
-        anyhow::ensure!(
-            matches!(console, Console::SeriesX),
-            "FSR requires Series X mode"
-        );
         let output = fsr_4k::requested_output()?;
         fsr_4k::prepare_fsr(&mut prepared, preset, output)?;
         let dir = cfg.fidelityfx_dir.as_deref().context(
@@ -109,7 +140,13 @@ pub fn run(
         // the title's own upscaling at its own sizes, on any console
         // profile; on Series S that is the title's 720p -> 1080p FSR, whose
         // console programs are translated otherwise.
-        if std::env::var("VICTORY_FSR_HOST").is_ok_and(|v| v.trim() == "1") {
+        let host_fsr = std::env::var("VICTORY_FSR_HOST").is_ok_and(|v| v.trim() == "1");
+        if host_fsr && cfg.fidelityfx_dir.is_none() {
+            victory_core::menu::needs_attention(
+                "VICTORY_FSR_HOST",
+                "amd_fidelityfx_upscaler_dx12.dll not found (run ./setup.sh fsr4)",
+            );
+        } else if host_fsr {
             let dir = cfg.fidelityfx_dir.as_deref().context(
                 "VICTORY_FSR_HOST requires amd_fidelityfx_upscaler_dx12.dll. Set VICTORY_FIDELITYFX_DIR or [paths].fidelityfx_dir to its folder.",
             )?;
@@ -306,6 +343,14 @@ pub fn run(
                 victory_loader::resolution::apply_ui_plane(image.base(), size, (3840, 2160))
             }
         };
+    }
+    // The title's LOD and culling settings (VICTORY_LOD_SCALE,
+    // VICTORY_SMALL_CULL, VICTORY_VEHICLE_LOD_BIAS; each off without it).
+    #[cfg(windows)]
+    if execute {
+        let size = image.info().size_of_image as usize;
+        // SAFETY: the image stays mapped and nothing of it has run yet.
+        unsafe { victory_loader::detail::apply_asked(image.base(), size) };
     }
     if !execute {
         println!("not executing (pass --execute to start the title)");

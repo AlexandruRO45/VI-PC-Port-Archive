@@ -563,6 +563,13 @@ pub(in crate::modules) fn window_message(
         wm::WM_KILLFOCUS | wm::WM_ENTERSIZEMOVE => release(hwnd),
         wm::WM_LBUTTONDOWN | wm::WM_RBUTTONDOWN => {
             WANTED.store(true, Relaxed);
+            let relock = {
+                let state = lock(&CAPTURE);
+                state.window == hwnd as usize && state.motion.last_raw.is_none()
+            };
+            if relock {
+                release(hwnd);
+            }
             acquire(hwnd);
         }
         wm::WM_MOUSEMOVE => {
