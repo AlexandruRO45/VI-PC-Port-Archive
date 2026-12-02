@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T20:02:53Z",
+  "generated_at": "2026-12-02T20:04:32Z",
   "counts": {
     "total_open_scanned": 889,
-    "gate_passing_candidates": 477,
-    "needing_tests": 206,
+    "gate_passing_candidates": 479,
+    "needing_tests": 208,
     "ready_to_merge": 3,
-    "llm_cached": 206,
-    "llm_calls_this_run": 1
+    "llm_cached": 208,
+    "llm_calls_this_run": 2
   },
   "items": [
     {
@@ -2783,6 +2783,67 @@
         "WM_EXITSIZEMOVE no longer re-holds the cursor after a move loop when the window has focus; the old handler did, and the new test asserts Non",
         "The new test covers only the cursor_hold and attach_activation helpers, not attach's GetForegroundWindow path.",
         "WM_ACTIVATE with WA_ACTIVE now holds without the foreground check the other arms keep, a behavior change not called out in the summary."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3720,
+      "title": "D3D12.X: an aliasing barrier goes with each UAV barrier for all resources",
+      "url": "https://github.com/xcl-dev/xcl/pull/3720",
+      "author": "vasanex",
+      "base": "main",
+      "head_sha": "383ff24c28b7627013c32ff5035537e162ce985f",
+      "updated_at": "2026-12-02T20:02:41Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": false,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Confirm every UAV barrier for all resources is now followed by one NULL/NULL aliasing barrier, without duplicates when the title already sends one. Run the new GPU test a_title_uav_barrier_orders_buffers_over_the_same_me",
+      "red_flags": [
+        "Adds an extra aliasing barrier to every UAV-all barrier for all titles, with no measured cost on AMD or other GPUs.",
+        "The ordering claim rests on a 40-of-40 observation on one NVIDIA GPU; the non-fresh GPU test depends on timing and may be flaky.",
+        "emit_uav_barrier_pc now sends two barriers in one call, and the aliasing barrier is emitted even when no memory-window buffers are involved."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3719,
+      "title": "D3D12.X: a DRED list without a command history reports no operations",
+      "url": "https://github.com/xcl-dev/xcl/pull/3719",
+      "author": "vasanex",
+      "base": "main",
+      "head_sha": "128eb1b5945f4a5e8535d370811afb60b91993d6",
+      "updated_at": "2026-12-02T20:02:36Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the dred_tests unit tests, then trigger a device-removal DRED report with a non-null history and one with a null history. Confirm the null case logs no operations and does not crash, and the non-null case shows the w",
+      "red_flags": [
+        "from_raw_parts trusts BreadcrumbCount from the GPU-written DRED node; a bad count could read out of bounds",
+        "The history slice is built twice in the same closure (ops and history vec), duplicating the null check and read"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
