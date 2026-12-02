@@ -1,9 +1,6 @@
 {
- "closed": {
-  "247": "2026-12-02T19:37:26Z",
-  "350": "2026-12-02T19:37:34Z"
- },
- "closed_etag": "\"4f0ace2e1b959c243b87712da185e1acc913b96e29c51ce695818dc151eacf8e\"",
+ "closed": {},
+ "closed_etag": "\"f824461315dd6c0e461e2df1746dd817cc7a855467c998d89cb74988cba6d17d\"",
  "posts": {
   "1013/amd-prs": {
    "hash": "5993246db95410f2",
@@ -412,6 +409,12 @@
    "id": "1577072496157401192",
    "missing_runs": 0,
    "posted_at": "2026-11-30T21:23:03Z"
+  },
+  "247/amd-prs": {
+   "hash": "9fbc2b1ebb5a32ab",
+   "id": "1577771104586432644",
+   "missing_runs": 0,
+   "posted_at": "2026-12-02T19:39:05Z"
   },
   "2488/any-prs": {
    "hash": "ad151783efd1330f",
@@ -1000,6 +1003,12 @@
    "id": "1577755493307515152",
    "missing_runs": 0,
    "posted_at": "2026-12-02T18:37:02Z"
+  },
+  "350/amd-prs": {
+   "hash": "bffa06b70e7eaace",
+   "id": "1577771105907769517",
+   "missing_runs": 0,
+   "posted_at": "2026-12-02T19:39:05Z"
   },
   "3505/amd-prs": {
    "hash": "dda931759a2614ba",
