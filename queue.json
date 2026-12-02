@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T06:25:55Z",
+  "generated_at": "2026-12-02T06:47:05Z",
   "counts": {
     "total_open_scanned": 978,
     "gate_passing_candidates": 544,
@@ -632,7 +632,7 @@
       "author": "ArtuArtaza",
       "base": "main",
       "head_sha": "4dd6842738511d3de90b272d1f87aa745d165799",
-      "updated_at": "2026-12-01T20:54:15Z",
+      "updated_at": "2026-12-02T06:43:41Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
