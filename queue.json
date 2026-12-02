@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T14:38:06Z",
+  "generated_at": "2026-12-02T14:41:37Z",
   "counts": {
     "total_open_scanned": 956,
-    "gate_passing_candidates": 517,
-    "needing_tests": 153,
+    "gate_passing_candidates": 519,
+    "needing_tests": 155,
     "ready_to_merge": 82,
-    "llm_cached": 153,
-    "llm_calls_this_run": 1
+    "llm_cached": 155,
+    "llm_calls_this_run": 3
   },
   "items": [
     {
@@ -1632,40 +1632,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 2766,
-      "title": "Recompiler: skip scalar-load analysis for direct compact emission",
-      "url": "https://github.com/xcl-dev/xcl/pull/2766",
-      "author": "KOLESNiii",
-      "base": "main",
-      "head_sha": "2e146f94038bb19b1acaab3a4313feceea39d513",
-      "updated_at": "2026-12-01T08:54:41Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "BBareth"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the recompiler unit tests, including scalar_load_compact_reload_comparison. Confirm that compute and kernel DXIL for compact-plan programs is byte-identical to the pre-change output.",
-      "red_flags": [
-        "Test pulls in code from external PR #2805 with a co-author credit; check provenance and license before merging.",
-        "Test is env-gated and writes DXIL files to disk; a 32k-instruction benchmark fixture with timing asserts may be flaky or slow in CI.",
-        "Hardcoded reload counts (128, 120) and CFG sizes couple the test tightly to current analysis internals."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 2686,
       "title": "Ignore rotated runtime reports",
       "url": "https://github.com/xcl-dev/xcl/pull/2686",
@@ -2960,6 +2926,107 @@
         "README says sparse lists/queues and every DRED-marked title list have names, but no sparse or title-list naming appears in the changed files",
         "SetName result on the texture upload queue is discarded with `let _ =`, so a failure to name it is silent.",
         "The new DRED name line depends on a device-removal path that is hard to reproduce, so the output change is only lightly covered by tests."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3633,
+      "title": "Shaders: keep pipeline libraries across changes and every runtime build",
+      "url": "https://github.com/xcl-dev/xcl/pull/3633",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "034e7146aa0962051035c9e1bbe2c258123b75f1",
+      "updated_at": "2026-12-02T14:29:18Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci",
+        "area:recompiler",
+        "area:shaders"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify a second launch loads prepared and runtime libraries instead of rebuilding, and that a changed setting or corpus keeps unchanged entries. Check the Pipelines log line and runtime.plib flush at shutdown.",
+      "red_flags": [
+        "Diff is truncated mid-test; the remaining test changes and the pipeline_library/pipeline_stats implementations are not visible for review.",
+        "Runtime library bytes are held in RAM and each flush writes a full temporary copy, so memory and commit overhead can reach 1-2x file size up",
+        "Name-based reuse depends on the hash covering every input that affects the driver blob; a missed input could load a mismatched pipeline with"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3628,
+      "title": "xcl run: the crash report places every register in the title's memory",
+      "url": "https://github.com/xcl-dev/xcl/pull/3628",
+      "author": "Royalflamejlh",
+      "base": "main",
+      "head_sha": "67ac04a23a28dc35c24bee96d696dedc9d295b22",
+      "updated_at": "2026-12-02T14:39:40Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci",
+        "area:hle",
+        "area:memory"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Force an unhandled exception with a register pointing into a memory window that has no page events, and confirm the crash log gives its region, page and counters. Run a short smoke with XCL_WINDOW_STATS set and check upl",
+      "red_flags": [
+        "sparse.rs changes drain(..) to iter() plus clear() after submit, so staged entries are now retained on failure and the upload path behaviour",
+        "want_view now calls window_stats::given for every non-view address; confirm this costs nothing when XCL_WINDOW_STATS is off",
+        "Crash-path code uses try_lock on kernelx and uma state; the diff is truncated, so the lock and unsafe handling could not be fully checked"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3627,
+      "title": "D3D12.X: XCL_WINDOW_STATS logs each memory window's traffic",
+      "url": "https://github.com/xcl-dev/xcl/pull/3627",
+      "author": "Royalflamejlh",
+      "base": "main",
+      "head_sha": "4b7c148bc2b8c66a896e24b4cf91efe8bac092fa",
+      "updated_at": "2026-12-02T14:39:38Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci",
+        "area:memory"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run a D3D12 title with XCL_WINDOW_STATS=1 and check that per-window lines and out-of-window path lines appear every second with plausible counts. Confirm that a run without the variable logs nothing extra and shows no sl",
+      "red_flags": [
+        "Diff is truncated, so window_stats.rs (the bulk of the change) could not be reviewed for correctness.",
+        "sparse.rs upload path changes drain(..) to iter() with a later clear(); verify staged data is not reused or lost when submit_dirty_batch fai",
+        "want_view now calls window_stats::given() on the out-of-view path; confirm it is fully gated so the off-by-default cost claim holds."
       ],
       "triaged_by": "claude-haiku-5-5"
     },

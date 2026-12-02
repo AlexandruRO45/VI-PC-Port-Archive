@@ -1004,20 +1004,6 @@
       "test_tier": 2,
       "testing_hint": "Start the title and confirm the log states the TdrDelay/TdrLevel values in effect. After a DEVICE_HUNG or DEVICE_RESET removal, confirm the log reports whether a Display 4101 event was found."
     },
-    "2766:2e146f94038bb19b1acaab3a4313feceea39d513": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Test pulls in code from external PR #2805 with a co-author credit; check provenance and license before merging.",
-        "Test is env-gated and writes DXIL files to disk; a 32k-instruction benchmark fixture with timing asserts may be flaky or slow in CI.",
-        "Hardcoded reload counts (128, 120) and CFG sizes couple the test tightly to current analysis internals."
-      ],
-      "test_tier": 1,
-      "testing_hint": "Run the recompiler unit tests, including scalar_load_compact_reload_comparison. Confirm that compute and kernel DXIL for compact-plan programs is byte-identical to the pre-change output."
-    },
     "2791:442775d9b55a25341799a622b3bfb36ca9fe8b6c": {
       "gpu_targets": [
         "nvidia",
@@ -1636,6 +1622,48 @@
       ],
       "test_tier": 3,
       "testing_hint": "With XCL_SRGB_TYPELESS=1, confirm sRGB single-sampled UAV textures are created TYPELESS with UNORM UAVs while SRVs and RTVs stay sRGB, and that BGRX is unchanged. Compare the hair pass against the unset baseline and chec"
+    },
+    "3627:4b7c148bc2b8c66a896e24b4cf91efe8bac092fa": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated, so window_stats.rs (the bulk of the change) could not be reviewed for correctness.",
+        "sparse.rs upload path changes drain(..) to iter() with a later clear(); verify staged data is not reused or lost when submit_dirty_batch fai",
+        "want_view now calls window_stats::given() on the out-of-view path; confirm it is fully gated so the off-by-default cost claim holds."
+      ],
+      "test_tier": 2,
+      "testing_hint": "Run a D3D12 title with XCL_WINDOW_STATS=1 and check that per-window lines and out-of-window path lines appear every second with plausible counts. Confirm that a run without the variable logs nothing extra and shows no sl"
+    },
+    "3628:67ac04a23a28dc35c24bee96d696dedc9d295b22": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "sparse.rs changes drain(..) to iter() plus clear() after submit, so staged entries are now retained on failure and the upload path behaviour",
+        "want_view now calls window_stats::given for every non-view address; confirm this costs nothing when XCL_WINDOW_STATS is off",
+        "Crash-path code uses try_lock on kernelx and uma state; the diff is truncated, so the lock and unsafe handling could not be fully checked"
+      ],
+      "test_tier": 2,
+      "testing_hint": "Force an unhandled exception with a register pointing into a memory window that has no page events, and confirm the crash log gives its region, page and counters. Run a short smoke with XCL_WINDOW_STATS set and check upl"
+    },
+    "3633:034e7146aa0962051035c9e1bbe2c258123b75f1": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated mid-test; the remaining test changes and the pipeline_library/pipeline_stats implementations are not visible for review.",
+        "Runtime library bytes are held in RAM and each flush writes a full temporary copy, so memory and commit overhead can reach 1-2x file size up",
+        "Name-based reuse depends on the hash covering every input that affects the driver blob; a missed input could load a mismatched pipeline with"
+      ],
+      "test_tier": 3,
+      "testing_hint": "Verify a second launch loads prepared and runtime libraries instead of rebuilding, and that a changed setting or corpus keeps unchanged entries. Check the Pipelines log line and runtime.plib flush at shutdown."
     },
     "3635:6c6c73b0d847c91dfb66fbf3a23c902012a86931": {
       "gpu_targets": [
