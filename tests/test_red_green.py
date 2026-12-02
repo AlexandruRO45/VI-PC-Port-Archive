@@ -325,6 +325,72 @@ class Mutation(unittest.TestCase):
         # The sleeping process was stopped with the test's: left running, it would hold the output pipe for 120 s.
         self.assertLess(time.monotonic() - start, 60)
 
+    def test_a_hunk_that_cannot_be_put_back_stops_the_mutations_and_says_where(self):
+        # The test writes over the code it tests when it finds it wrong, so the undone hunk no longer applies back.
+        base = ("def two():\n    return 1\n" + "".join(f"# padding line {i}\n" for i in range(10))
+                + "\ndef spare():\n    return 5\n")
+        test = Python.TEST.replace(
+            "    def test_two(self):\n",
+            "    def test_two(self):\n        if bar.two() != 2:\n"
+            "            with open(bar.__file__, 'w', encoding='utf-8', newline='\\n') as f:\n"
+            "                f.write('def two():\\n    return 3\\n')\n")
+        repo = Repo(self)
+        repo.commit("base", {"tools/bar.py": base})
+        repo.git("switch", "-q", "-c", "pr")
+        repo.commit("fix", {"tools/bar.py": base.replace("return 1", "return 2").replace("return 5", "return 6"),
+                            "tests/test_bar.py": test})
+        code, r, _ = repo.run("--no-cargo", "--mutate")
+        self.assertEqual((code, r["verdict"]), (0, "red then green"), r)
+        self.assertEqual([(m["line"], m["result"]) for m in r["mutations"]], [(2, "caught")])
+        stop = r["mutations_stopped"]
+        self.assertEqual((stop["file"], stop["line"], stop["untried"]), ("tools/bar.py", 2, 1), stop)
+        self.assertIn("could not put the hunk back", stop["why"])
+        self.assertIn("mutations stopped at tools/bar.py:2: git apply could not put the hunk back", rg.report(r))
+        self.assertIn("hunks not tried: 1", rg.report(r))
+        tree = os.path.join(repo.dir, ".git", "red-green", "tree")
+        status = subprocess.run(["git", "status", "--porcelain"], cwd=tree, capture_output=True, text=True).stdout
+        self.assertEqual(status, "")
+
+    def test_a_test_only_pull_request_has_nothing_to_undo(self):
+        repo = Repo(self)
+        repo.commit("base", {"tools/bar.py": "def two():\n    return 2\n"})
+        repo.git("switch", "-q", "-c", "pr")
+        repo.commit("test", {"tests/test_bar.py": Python.TEST})
+        code, r, _ = repo.run("--no-cargo", "--mutate")
+        # The verdict and exit code are those of any test that passes on both.
+        self.assertEqual((code, r["verdict"]), (1, "no red"), r)
+        self.assertEqual(r["mutations"], [])
+        self.assertEqual(r["mutations_not_run"], "nothing to undo: the diff changes no Rust or Python code outside its "
+                                                 "tests")
+        self.assertIn("mutations: nothing to undo: the diff changes no Rust or Python code outside its tests",
+                      rg.report(r))
+
+    def test_code_with_no_test_gone_red_is_not_mutated_and_said_so(self):
+        repo = Repo(self)
+        repo.commit("base", {"tools/bar.py": "def two():\n    return 2\n\n\ndef three():\n    return 3\n"})
+        repo.git("switch", "-q", "-c", "pr")
+        repo.commit("change", {"tools/bar.py": "def two():\n    return 2\n\n\ndef three():\n    return 4\n",
+                               "tests/test_bar.py": Python.TEST})
+        code, r, _ = repo.run("--no-cargo", "--mutate")
+        self.assertEqual((code, r["verdict"]), (1, "no red"), r)
+        self.assertEqual(r["mutations"], [])
+        self.assertIn("mutations: not run: no test went red then green", rg.report(r))
+
+    def test_files_the_pull_request_adds_are_listed_as_not_mutated(self):
+        repo = Repo(self)
+        repo.commit("base", {"tools/bar.py": "def two():\n    return 1\n"})
+        repo.git("switch", "-q", "-c", "pr")
+        repo.commit("fix", {"tools/helper.py": "def value():\n    return 2\n",
+                            "tools/bar.py": "from helper import value\n\n\ndef two():\n    return value()\n",
+                            "tests/test_bar.py": Python.TEST})
+        code, r, _ = repo.run("--no-cargo", "--mutate")
+        self.assertEqual((code, r["verdict"]), (0, "red then green"), r)
+        self.assertEqual([(m["file"], m["result"]) for m in r["mutations"]],
+                         [("tools/bar.py", "caught"), ("tools/bar.py", "caught")])
+        # helper.py holds the change and is never undone: the report says so rather than read as full coverage.
+        self.assertEqual(r["added_not_mutated"], ["tools/helper.py"])
+        self.assertIn("not mutated, added by the pull request: tools/helper.py", rg.report(r))
+
     def test_no_mutation_without_the_option(self):
         repo = Repo(self)
         repo.commit("base", {"tools/bar.py": "def two():\n    return 1\n"})
@@ -332,6 +398,7 @@ class Mutation(unittest.TestCase):
         repo.commit("fix", {"tools/bar.py": "def two():\n    return 2\n", "tests/test_bar.py": Python.TEST})
         _code, r, _ = repo.run("--no-cargo")
         self.assertIsNone(r["mutations"])
+        self.assertNotIn("mutations", rg.report(r))
 
 
 class CompilerCrash(unittest.TestCase):

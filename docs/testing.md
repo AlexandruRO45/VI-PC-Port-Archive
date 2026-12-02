@@ -164,6 +164,13 @@ python -I scripts/red_green.py <pull request number>
   then green fails, `not caught` when they all still pass, `does not build`, or `does not apply` (`main` moved those
   lines since). It tries at most `--mutate-max` hunks (10). A `not caught` hunk is code no new test looks at; it
   does not change the verdict.
+- Files the pull request adds are not mutated: undoing one would delete it, which only shows that something uses it.
+  The report lists them (`not mutated, added by the pull request`), so a fix whose code sits in a new file is not
+  read as covered. When no hunk is undone, the report says why: `nothing to undo` when the pull request changes no
+  Rust or Python code outside its tests (a test-only one, whose `no red` then says nothing against its test), or
+  `not run` when no test went red then green. A hunk that cannot be put back (a test wrote into the code) stops the
+  mutations, and the report names that hunk and the reason. `--json` has these in `mutations_not_run`,
+  `mutations_stopped` and `added_not_mutated`.
 - Each command of a mutated run (`cargo test`, one Python test file) is stopped with the processes it started after
   `--mutate-timeout` seconds (600), and the hunk is `caught by timeout`: the undone code made a test hang, or the
   build took longer than that (raise the option for a crate that builds slowly).
