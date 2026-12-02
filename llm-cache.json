@@ -1749,6 +1749,20 @@
       "test_tier": 2,
       "testing_hint": "With XCL_UMA_DRIVER=mixed, confirm small textures are re-uploaded after CPU writes with XCL_UNWATCHED_RECHECK=1, and that default behavior is unchanged when the switch is unset. Watch frame time over a 60s run."
     },
+    "3620:c30b3f677be684f20a3fd9412cb9a043b63cc9d0": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated, so the rest of alloc_pool_heap and its callers cannot be fully verified.",
+        "Retired-pool selection now skips L0 pools when not spilling, which may leave them stranded and grow retained heaps.",
+        "Any non-OOM CreateHeap error permanently disables L0 for the process, and the spilled-MiB log counts all pools rather than L0 pools."
+      ],
+      "test_tier": 2,
+      "testing_hint": "With XCL_L0_VRAM_MARGIN_MB unset, confirm behavior is unchanged. With it set, verify sparse and sampled-only pools spill to L0 only near budget, and that the spill logs and retired-pool reuse behave correctly over a 60s "
+    },
     "3621:cdb365bd6bc70ca0b55b6dcec6828aa22d0fb2ae": {
       "gpu_targets": [
         "amd"

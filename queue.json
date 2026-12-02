@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T11:07:45Z",
+  "generated_at": "2026-12-02T11:09:37Z",
   "counts": {
     "total_open_scanned": 967,
-    "gate_passing_candidates": 534,
-    "needing_tests": 170,
+    "gate_passing_candidates": 535,
+    "needing_tests": 171,
     "ready_to_merge": 88,
-    "llm_cached": 170,
-    "llm_calls_this_run": 0
+    "llm_cached": 171,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -3470,6 +3470,38 @@
         "Diff is truncated, so the full test body and its completion are unverified",
         "New test re-execs the test binary per case and depends on OnceLock and env vars, which may be fragile or slow in CI",
         "collapse_enabled() duplicates the env parsing and only changes visibility; the stated cache-key fix is not verified by the visible diff"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3620,
+      "title": "D3D12.X: opt-in XCL_L0_VRAM_MARGIN_MB spills sparse and sampled texture pools to L0",
+      "url": "https://github.com/xcl-dev/xcl/pull/3620",
+      "author": "saintwolf",
+      "base": "main",
+      "head_sha": "c30b3f677be684f20a3fd9412cb9a043b63cc9d0",
+      "updated_at": "2026-12-02T11:06:33Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:memory"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "With XCL_L0_VRAM_MARGIN_MB unset, confirm behavior is unchanged. With it set, verify sparse and sampled-only pools spill to L0 only near budget, and that the spill logs and retired-pool reuse behave correctly over a 60s ",
+      "red_flags": [
+        "Diff is truncated, so the rest of alloc_pool_heap and its callers cannot be fully verified.",
+        "Retired-pool selection now skips L0 pools when not spilling, which may leave them stranded and grow retained heaps.",
+        "Any non-OOM CreateHeap error permanently disables L0 for the process, and the spilled-MiB log counts all pools rather than L0 pools."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
