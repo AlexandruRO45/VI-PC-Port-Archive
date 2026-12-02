@@ -16,6 +16,34 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # Formatting only: no build, so it answers in a minute on its own runner.
+  fmt:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      # The version pinned in rust-toolchain.toml (rustfmt is among its components).
+      - run: rustup toolchain install
+      - name: rustfmt
+        run: cargo fmt --all --check
+
+  # The parts that are not Rust: the launcher and the fault-book script.
+  tools:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      # The .NET Framework C# compiler that Windows has, as for the release.
+      - name: Launcher
+        shell: pwsh
+        run: .\scripts\build-launcher.ps1
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Fault-book tests
+        working-directory: scripts
+        run: python -m unittest -v test_faultbook
+
   check:
     runs-on: windows-latest
     timeout-minutes: 60
