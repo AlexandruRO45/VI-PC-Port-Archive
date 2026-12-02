@@ -2700,10 +2700,7 @@ class Gen:
                     or_m |= bit
         elif m:
             kind = m.group(1)
-            try:
-                args = [int(x) for x in m.group(2).split(",")[1:]] if m.group(2) else []
-            except ValueError:
-                raise Unsupported("swizzle modifier") from None
+            args = [int(x) for x in m.group(2).split(",")[1:]] if m.group(2) else []
         else:
             # Raw 16-bit DS_SWIZZLE_B32 offset (RDNA2 ISA): llvm-mc prints numeric offset:N when QDMode bits 13:8
             # are non-zero (e.g. 0x81e4 -> offset:33252) and omits offset: when it is 0. Measured across all 65,536
