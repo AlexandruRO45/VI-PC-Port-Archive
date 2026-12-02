@@ -233,7 +233,8 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
         std::array<string,3> triangle;
         const bool staged=!export_scratch.indices.empty();
         for (unsigned c=0;c<3;++c) {
-            triangle[c]=ir.binary("and",ir.binary("lshr",packed,to_string(10*c)),staged ? "1023" : "511");
+            // The tenth bit of each packed index is an edge flag.
+            triangle[c]=ir.binary("and",ir.binary("lshr",packed,to_string(10*c)),"511");
             const auto out_of_range=alu.cmp("uge",triangle[c],vertex_count);
             if (!staged) {
                 culled=ir.value("or i1 "+culled+", "+out_of_range);
@@ -289,6 +290,11 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
     struct MaskState { bool full; string lane,wave,lo,hi; decltype(alu.graphics_registers) regs; std::set<unsigned> partial; };
     std::map<unsigned,MaskState> saved_exec;
     std::map<string,Edge> before_narrowing;
+    // One CMPX narrowing an open lane skip's guard, with no EXECZ: the registers when it ran (all exact
+    // for the guard's lanes) and, per register, the value merged per lane against them since (see the
+    // EXEC restore). A merged value is exact only in the register it was merged into, not in a copy.
+    struct SkipNarrowing { unsigned skip; string lane; decltype(alu.graphics_registers) regs; std::map<unsigned,string> merged; };
+    std::optional<SkipNarrowing> skip_narrowing;
     auto saved_mask=[&](unsigned source)->const MaskState * {
         if (source>104 || (source&1)) return nullptr;
         const auto &lo=state[source], &hi=state[source+1];
@@ -587,7 +593,11 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
             if (op.enc==Encoding::Smem) {
                 for (unsigned j=0;j<memory_count(op);++j) writes.insert(op.dst+j);
             } else if (scalar && op.dst<=107) {
-                writes.insert(op.dst); writes.insert(op.dst+1);
+                // A 32-bit SALU result writes one SGPR. Lane masks (compares, b64 forms) and anything else
+                // still count as a pair.
+                const bool salu=op.enc==Encoding::Sop1 || op.enc==Encoding::Sop2 || op.enc==Encoding::Sopk;
+                writes.insert(op.dst);
+                if (!salu || name.find("64")!=string::npos) writes.insert(op.dst+1);
             }
         }
         if (mask_copy_at && !outer.contains_child)
@@ -1288,6 +1298,7 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
                 before_partial[j]=partial_writes.count(vec_dst+j)!=0;
             }
         }
+        const string lane_at_start=lane_active;
         const bool export_cmp=i.name=="v_cmpx_gt_i32" && allocated && i.src[0]<106 && full_exec &&
             (alu.read(i.src[0])==vertex_count || alu.read(i.src[0])==primitive_count);
         if ((i.name=="v_cmpx_gt_u32" || export_cmp) && full_exec && !branch && !exec_skip && i.enc==Encoding::Vopc && !i.wide && !i.subword && !i.dpp_control &&
@@ -1353,6 +1364,17 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
                    !i.scale && !i.clamp && (full_exec || !lane_active.empty())) {
             // Unsigned less-than. EXEC is replaced with the per-lane predicate;
             // VCC and an e64 SGPR destination stay unused.
+            const auto before=lane_active;
+            auto pred=alu.comparison(i);
+            lane_active=full_exec ? pred : ir.value("and i1 "+before+", "+pred);
+            mask_parent[lane_active]=before;
+            full_exec=false; wave_active.clear(); exec_value[0].clear();exec_value[1].clear();
+        } else if ((i.name=="v_cmpx_lg_f32" || i.name=="v_cmpx_gt_f32" || i.name=="v_cmpx_gt_u32") &&
+                   !branch && !i.dpp_control && !i.subword && !i.abs && !i.neg &&
+                   !i.scale && !i.clamp && (full_exec || !lane_active.empty())) {
+            // The same EXEC-only narrowing as v_cmpx_lt_u32. The shared compare gives
+            // lg as an ordered fcmp one and gt as ogt, so a NaN lane leaves EXEC.
+            // The lane-linear v_cmpx_gt_u32 count form above is matched first.
             const auto before=lane_active;
             auto pred=alu.comparison(i);
             lane_active=full_exec ? pred : ir.value("and i1 "+before+", "+pred);
@@ -1952,12 +1974,29 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
             saved_exec[pc]={full_exec,lane_active,wave_active,exec_value[0],exec_value[1],alu.graphics_registers,partial_writes};
         } else if (i.name=="s_mov_b64" && i.dst==126 && i.src[0]<=104 && !(i.src[0]&1)) {
             const auto mask=saved_mask(i.src[0]);
-            if (exec_skip && !diamond_exec_restore &&
+            // The guard restored after one CMPX narrowed it inside the skip: each register is either
+            // unchanged since that CMPX or merged per lane against its value then.
+            const bool narrowed_restore=exec_skip && !branch && skip_narrowing && skip_narrowing->lane==lane_active &&
+                skip_narrowing->skip==exec_skip->start &&
+                mask && !mask->full && mask->lane==exec_skip->guard && mask->wave==exec_skip->wave_guard;
+            if (exec_skip && !diamond_exec_restore && !narrowed_restore &&
                 !((closed_nested_skip || after_diamond_join) && mask && !mask->full && mask->lane==exec_skip->guard &&
                   mask->wave==exec_skip->wave_guard))
                 refuse(pc,"mesh EXEC write inside a lane-skip block");
             if (!mask) refuse(pc,"mesh EXEC restore lacks a still-valid reaching mask");
-            if (mask->lane!=lane_active) {
+            if (narrowed_restore) {
+                std::set<unsigned> remaining;
+                for (auto r:partial_writes) {
+                    const auto &now=alu.graphics_registers.at(r);
+                    const auto at=skip_narrowing->regs.find(r);
+                    const auto merged=skip_narrowing->merged.find(r);
+                    if ((at!=skip_narrowing->regs.end() && !at->second.empty() && at->second==now) ||
+                        (merged!=skip_narrowing->merged.end() && merged->second==now)) remaining.insert(r);
+                    else alu.write(r,{});
+                }
+                partial_writes=std::move(remaining);
+                skip_narrowing.reset();
+            } else if (mask->lane!=lane_active) {
                 auto at_narrow=before_narrowing.find(mask->lane);
                 const auto &regs=at_narrow==before_narrowing.end() ? mask->regs : at_narrow->second.regs;
                 const auto &valid=at_narrow==before_narrowing.end() ? mask->partial : at_narrow->second.partial;
@@ -2013,7 +2052,9 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
             const auto sum=ir.binary("add",lo,hi);
             alu.write(i.dst,sum);
             alu.write(128,ir.value("zext i1 "+alu.cmp("ne",sum,"0")+" to i32"));
-        } else if (i.name=="s_bfe_u32" || i.name=="s_min_u32") {
+        } else if (i.name=="s_bfe_u32" || i.name=="s_min_u32" || i.name=="s_bfe_i32" ||
+                   i.name=="s_not_b32" || i.name=="s_brev_b32") {
+            // The shared scalar ALU lowers each one, SCC included (s_brev_b32 leaves it unchanged).
             if (i.dst==126 || i.dst==127) refuse(pc,"mesh scalar write to EXEC");
             if (i.dst==106 || i.dst==107) refuse(pc,"mesh scalar write to VCC");
             alu.arithmetic(i,state);
@@ -2103,13 +2144,15 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
                     i.name=="v_mad_f32" ||
                     i.name=="v_mul_lo_u32" || i.name=="v_mul_hi_u32" || i.name=="v_mac_f32" || i.name=="v_mul_legacy_f32" || i.name=="v_sub_f32" ||
                     i.name=="v_subrev_f32" || i.name=="v_fmac_f32" || i.name=="v_fmaak_f32" ||
-                    i.name=="v_rsq_f32" || i.name=="v_rcp_f32" || i.name=="v_sqrt_f32" ||
-                    i.name=="v_fma_mixlo_f16" || i.name=="v_fma_mixhi_f16" || i.name=="v_fma_mix_f32" || i.name=="v_pack_b32_f16" ||
+                    i.name=="v_rsq_f32" || i.name=="v_rcp_f32" || i.name=="v_rcp_iflag_f32" || i.name=="v_sqrt_f32" ||
+                    i.name=="v_ashrrev_i32" || i.name=="v_fma_mixlo_f16" || i.name=="v_fma_mixhi_f16" || i.name=="v_fma_mix_f32" || i.name=="v_pack_b32_f16" ||
                     i.name=="v_sin_f32" || i.name=="v_cos_f32" ||
                     i.name.substr(0,15)=="v_cvt_f32_ubyte" || i.name=="v_min_u32" || i.name=="v_max_f32" ||
                     i.name=="v_mad_u32_u24" || i.name=="v_add3_u32" || i.name=="v_bfe_u32" || i.name=="v_mov_b32" || i.name=="v_add_nc_u32" || i.name=="v_sub_nc_u32" || i.name=="v_subrev_nc_u32" || i.name=="v_add_co_ci_u32" || i.name=="v_lshlrev_b32" ||
-                    i.name=="v_lshrrev_b32" || i.name=="v_or_b32" || i.name=="v_or3_b32" || i.name=="v_and_b32" ||
+                    i.name=="v_lshrrev_b32" || i.name=="v_or_b32" || i.name=="v_or3_b32" || i.name=="v_and_or_b32" ||
+                    i.name=="v_and_b32" ||
                     i.name=="v_xor_b32" || i.name=="v_lshl_add_u32" || i.name=="v_cvt_f32_u32" || i.name=="v_cvt_f32_i32" ||
+                    i.name=="v_cvt_f16_f32" ||
                     i.name=="v_mul_f32" || i.name=="v_add_f32" || i.name=="v_fma_f32" || i.name=="v_bfm_b32" ||
                     i.name=="v_bcnt_u32_b32")) {
             const bool flat=i.name=="v_lshl_add_u32" && alu.operand32(i,i.src[0])==wave_number &&
@@ -2124,6 +2167,8 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
                 pair || i.name=="v_mul_legacy_f32" || i.name=="v_bfm_b32" || i.name=="v_bcnt_u32_b32" ? 2 :
                 i.name=="v_trunc_f32" || i.name=="v_fract_f32" || i.name=="v_cos_f32" ||
                 i.name.substr(0,15)=="v_cvt_f32_ubyte" ? 1 : 0;
+            // v_cvt_f16_f32 keeps the destination's high half, so its single
+            // source cannot prove the merged word uniform on its own.
             const auto uniform_source=[&](unsigned r) {
                 if (r==106 || r==107 || r==126 || r==127 || r==251 || r==252) return false;
                 if (constant32(i,r)) return true;
@@ -2180,7 +2225,35 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
                 alu.record_graphics_bits(value,bits);
                 if (!u.empty()) active_uniform[value]={lane_active,u};
                 partial_writes.erase(vec_dst+j);
+            } else if (skip_narrowing && skip_narrowing->lane==lane_active && exec_skip && !branch &&
+                       skip_narrowing->skip==exec_skip->start &&
+                       !before_vec[j].empty() && before_partial[j] && !value_limits.count(before_vec[j]) &&
+                       alu.graphics_registers.at(vec_dst+j)!=before_vec[j] &&
+                       [&] {
+                           const auto merged=skip_narrowing->merged.find(vec_dst+j);
+                           if (merged!=skip_narrowing->merged.end() && merged->second==before_vec[j]) return true;
+                           const auto at=skip_narrowing->regs.find(vec_dst+j);
+                           return at!=skip_narrowing->regs.end() && at->second==before_vec[j];
+                       }()) {
+                // The old value is exact for the guard's lanes, so the merge is too; it stays partial
+                // against full EXEC.
+                auto &value=alu.graphics_registers.at(vec_dst+j);
+                auto u=uniform(value);
+                const auto bits=alu.graphics_bits(value)&alu.graphics_bits(before_vec[j]);
+                value=alu.select(lane_active,value,before_vec[j]);
+                alu.record_graphics_bits(value,bits);
+                if (!u.empty()) active_uniform[value]={lane_active,u};
+                skip_narrowing->merged[vec_dst+j]=value;
             }
+        }
+        // A skip opened under the narrowed mask ends the straight-line region; its close is not a merge.
+        if (iname=="s_cbranch_execz") skip_narrowing.reset();
+        // A CMPX narrowing the open skip's guard starts a region the restore above can close.
+        if (iname.rfind("v_cmpx",0)==0 && exec_skip && !branch && lane_at_start==exec_skip->guard &&
+            lane_active!=lane_at_start) {
+            const auto parent=mask_parent.find(lane_active);
+            if (parent!=mask_parent.end() && parent->second==lane_at_start)
+                skip_narrowing=SkipNarrowing{exec_skip->start,lane_active,alu.graphics_registers,{}};
         }
         if (result_bound && *result_bound<UINT32_MAX && i.dst<106) {
             auto it=alu.graphics_registers.find(i.dst);

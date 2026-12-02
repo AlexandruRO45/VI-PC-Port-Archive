@@ -1,0 +1,2 @@
+# Coverage-only dispatch selection and publication gates in .github/workflows/windows.yml.
+tests/ci_coverage_mode_check.py

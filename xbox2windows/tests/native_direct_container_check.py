@@ -39,11 +39,11 @@ def compute(code, threads=32, table=False, root_descriptor=False, wave32=True, u
     return pack(body)
 
 
-def pack(body, extra=()):
+def pack(body, extra=(), *, program_version=0):
     raw = b"FSSM" + struct.pack("<IQ", 0x101, len(body)) + body
     compressed = zlib.compress(raw)
     blob = b"XBCH" + struct.pack("<IQQ", 3, len(compressed), len(raw)) + compressed
-    part = bytes(24) + b"XDAT" + words(1, 0, 13, 48, len(blob)) + blob
+    part = words(program_version) + bytes(20) + b"XDAT" + words(1, 0, 13, 48, len(blob)) + blob
     chunks = [(b"DXIL", part), *extra]
     table = []
     data = b""

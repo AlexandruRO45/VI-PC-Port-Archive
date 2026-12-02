@@ -318,8 +318,6 @@ def encodings():
     negatives = {
         'global_store_byte v1, v10, s[4:5]': encode_global(0x18, 0, 1, 4, data=10),
         'global_store_short v1, v10, s[4:5]': encode_global(0x1a, 0, 1, 4, data=10),
-        'global_load_ubyte_d16 v20, v1, s[4:5]': encode_global(0x20, 20, 1, 4),
-        'global_load_short_d16 v20, v1, s[4:5]': encode_global(0x24, 20, 1, 4),
         'global_atomic_add v1, v10, s[4:5]': encode_global(0x32, 0, 1, 4, data=10),
         'global_load_dword v20, v1, s[4:5] offset:2': encode_global(0x0c, 20, 1, 4, offset=2),
         'global_load_ubyte v20, v1, s[4:5] offset:1': encode_global(0x08, 20, 1, 4, offset=1),
@@ -373,8 +371,6 @@ def main(compiler, replay, sdk):
         negatives = [
             (encode_global(0x18, 0, 1, 4, data=10), 'only DWORD loads and stores with a scalar address pair'),
             (encode_global(0x1a, 0, 1, 4, data=10), 'only DWORD loads and stores with a scalar address pair'),
-            (encode_global(0x20, 20, 1, 4), 'only DWORD loads and stores with a scalar address pair'),
-            (encode_global(0x24, 20, 1, 4), 'only DWORD loads and stores with a scalar address pair'),
             (encode_global(0x32, 0, 1, 4, data=10), 'only DWORD loads and stores with a scalar address pair'),
             (encode_global(0x0c, 20, 1, 4, offset=2), 'global load at an unaligned immediate offset'),
             (encode_global(0x08, 20, 1, 0x7d), 'VGPR address pair is not a root buffer offset'),
@@ -393,7 +389,7 @@ def main(compiler, replay, sdk):
         _, policy = compile_words(encode_global(0x0a, 20, 1, 4, offset=16, glc=1, slc=1, dlc=1) + [0xbf810000])
         if policy.returncode != 0:
             raise AssertionError((policy.stdout, policy.stderr))
-        print('refused: byte/short stores, _d16 loads, an atomic, a DWORD load at offset 2, saddr 125/127, '
+        print('refused: byte/short stores, an atomic, a DWORD load at offset 2, saddr 125/127, '
               'lds, flat and scratch segments, a non-root base, a replaced high half and an advanced pointer; '
               'glc slc dlc accepted')
 

@@ -15,8 +15,8 @@ enum class GpuStage;
 struct GuestShaderStage;
 class UnsupportedComputeShader : public std::runtime_error {
   public:
-    explicit UnsupportedComputeShader(const std::string& message, const char* code = nullptr)
-        : std::runtime_error(message), code(code) {}
+    explicit UnsupportedComputeShader(const std::string& message, const char* reason_code = nullptr)
+        : std::runtime_error(message), code(reason_code) {}
     const char* code;
 };
 enum class ComputeViewKind {
@@ -89,11 +89,11 @@ inline bool compute_uav(ComputeViewKind kind) {
            exact_texture_uav_channels(kind) || compute_buffer_uav(kind);
 }
 struct ComputeViewBinding {
-    ComputeViewKind kind;
-    unsigned root_parameter;
-    unsigned byte_offset;
-    unsigned shader_register;
-    unsigned required_bytes;
+    ComputeViewKind kind = ComputeViewKind::buffer_srv;
+    unsigned root_parameter = 0;
+    unsigned byte_offset = 0;
+    unsigned shader_register = 0;
+    unsigned required_bytes = 0;
     unsigned array_count = 1, array_position = 0;
     unsigned image_dimension = 1; // ISA dimension field; 1 denotes Texture2D.
     enum class ScalarTable { unknown, reflected_cbv, declared_cbv, srv };
@@ -104,8 +104,8 @@ bool apply_reflected_table_use(ComputeViewBinding &binding, const GuestShaderSta
                                std::optional<unsigned> packed_sgpr = {});
 void apply_scalar_table_layout(ComputeViewBinding &binding, const D3D12_ROOT_DESCRIPTOR_TABLE1 &table);
 struct ComputeSampler {
-    std::array<unsigned, 4> words;
-    bool explicit_lod;
+    std::array<unsigned, 4> words{};
+    bool explicit_lod = false;
     bool comparison = false;
 };
 struct ComputeConstants {
@@ -133,8 +133,9 @@ struct GraphicsConstantLayout {
     }
 };
 struct GraphicsLinkage {
-    std::string name;
-    unsigned index, row, first, width, component, used, kind, interpolation;
+    std::string name{};
+    unsigned index = 0, row = 0, first = 0, width = 0;
+    unsigned component = 0, used = 0, kind = 0, interpolation = 0;
 };
 struct MeshHeapRead {
     unsigned root_parameter, dword, mask; // R32_UINT SRV at (root constant & mask).
@@ -242,8 +243,8 @@ struct MeshRootMapping {
 };
 MeshRootMapping derive_mesh_root_mapping(const D3D12_ROOT_SIGNATURE_DESC1 &root);
 struct MeshStageLayout {
-    unsigned threads, max_vertices, max_primitives, topology, group_stride;
-    bool wave32;
+    unsigned threads = 0, max_vertices = 0, max_primitives = 0, topology = 0, group_stride = 0;
+    bool wave32 = false;
     std::vector<MeshRootInput> root_inputs{};
     std::optional<unsigned> resource_heap_sgpr{};
     bool validate_uint_heap_reads{};

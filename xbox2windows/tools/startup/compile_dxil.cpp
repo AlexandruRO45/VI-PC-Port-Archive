@@ -16,6 +16,7 @@
 #include <charconv>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <future>
 #include <map>
@@ -178,6 +179,10 @@ static x2w::NativeComputeShader translate_raw_mesh(const std::string& source,
         layout.root_inputs = std::move(mapping.inputs);
         layout.resource_heap_sgpr = mapping.resource_heap_sgpr;
     }
+#if defined(_MSC_VER)
+    // C4996: these diagnostic switches only read the CRT environment.
+    #pragma warning(suppress: 4996)
+#endif
     if (std::getenv("X2W_MESH_DUMP_LAYOUT")) {
         const unsigned heap = layout.resource_heap_sgpr ? *layout.resource_heap_sgpr : 0;
         std::fprintf(stderr, "mesh layout heap_sgpr=%u inputs=%zu\n", heap, layout.root_inputs.size());
@@ -394,6 +399,9 @@ static std::optional<std::string> compile_one(x2w::ShaderDxilCompiler& compiler,
     }
     // Test-only observation point: the DXIL text (or the HLSL source for the
     // profiles that still emit HLSL) exactly as it reaches the compiler.
+#if defined(_MSC_VER)
+    #pragma warning(suppress: 4996) // Read-only CRT environment lookup.
+#endif
     if (const char *dump=std::getenv("X2W_DUMP_SHADER_IR")) {
         std::ofstream file(dump,std::ios::binary);
         file << source;
@@ -796,7 +804,8 @@ static int run_refusals(int argc, wchar_t** argv) {
         std::string mesh_layout_display;
         if (mesh_layout) {
             const auto utf8 = mesh_layout->u8string();
-            mesh_layout_display.assign(utf8.begin(), utf8.end());
+            // Preserve the UTF-8 bytes returned as char8_t by C++20.
+            mesh_layout_display.assign(reinterpret_cast<const char*>(utf8.data()), utf8.size());
         }
         if (json) {
             auto write_json_sec = [](std::ostream& os, const Section& sec) {

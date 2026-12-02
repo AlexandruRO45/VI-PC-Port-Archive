@@ -207,9 +207,11 @@ struct SectionPage {
         section = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0,
                                      static_cast<DWORD>(tile_bytes), nullptr);
         if (!section) return HRESULT_FROM_WIN32(GetLastError());
-        canonical = static_cast<std::uint32_t*>(MapViewOfFile(section, FILE_MAP_WRITE, 0, 0, tile_bytes));
+        canonical = static_cast<std::uint32_t*>(MapViewOfFile(section, FILE_MAP_ALL_ACCESS, 0, 0, tile_bytes));
         if (!canonical) return HRESULT_FROM_WIN32(GetLastError());
-        const HRESULT result = device->OpenExistingHeapFromFileMapping(section, IID_PPV_ARGS(&heap));
+        // OpenExistingHeapFromFileMapping can leave the section committed after exit (#2234), so the heap
+        // is opened on the mapped view. The destructor releases the heap before it unmaps the view.
+        const HRESULT result = device->OpenExistingHeapFromAddress(canonical, IID_PPV_ARGS(&heap));
         if (FAILED(result)) return result;
         auto desc = buffer_desc();
         desc.Width = tile_bytes;

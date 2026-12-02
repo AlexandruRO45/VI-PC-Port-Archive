@@ -91,6 +91,13 @@ first failed check. Explicit committed buffer SRVs use their registered D3D12
 resource. Verified GPU-backed views can span more than 16 MiB up to the
 desktop raw SRV limit.
 
+Indexed raw loads in either stage use a reflected table SRV with a dword-aligned
+record stride up to 2,048 bytes. The runtime checks the live buffer's stride
+against the reflected stride and binds the complete record range as a raw SRV.
+`ctest --preset dev --no-tests=error -R '^startup_mesh86_indexed_raw_' -V`
+checks exact pixels with both native buffer descriptors and structured view
+tokens, plus clear-only results for stride mismatches and missing backing.
+
 A local runtime sample created and selected four desktop Mesh PSOs and
 observed their direct dispatch calls. All sampled scene dispatches stopped at
 resource binding. One needed a 128-byte root SRV with no mapped backing. The

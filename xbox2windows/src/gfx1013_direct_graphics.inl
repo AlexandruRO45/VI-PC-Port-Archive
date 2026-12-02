@@ -340,8 +340,8 @@ struct GraphicsStage {
             auto id = row(true, "SV_Position", 0, 3, 9, s.row, s.mask, conservative ? 5 : 4);
             auto parity = [&](unsigned channel) {
                 auto pos = alu.ir.value("bitcast i32 " + load(id, channel) + " to float");
-                auto pixel = alu.ir.invoke("float", "unary.f32", 27, {{"float", pos}}, "nounwind readnone");
-                return alu.ir.binary("and", alu.ir.value("fptosi float " + pixel + " to i32"), "1");
+                auto pixel_coord = alu.ir.invoke("float", "unary.f32", 27, {{"float", pos}}, "nounwind readnone");
+                return alu.ir.binary("and", alu.ir.value("fptosi float " + pixel_coord + " to i32"), "1");
             };
             auto x = parity(0), y = parity(1);
             auto lane = alu.ir.binary("or", x, alu.ir.binary("shl", y, "1"));

@@ -609,9 +609,23 @@ bool translate_compute_natively(ComputeTranslation& tr, ID3D12Device* device)
             const bool texture_output = four_channel || channels;
             const bool packed_x = view.kind == Kind::packed_d16_x_uav;
             const bool half_typed = packed_x || view.kind == Kind::half_buffer_uav;
-            // A comparison sample reads its 2D texture through the same kind of view as a plain one.
-            const bool texture_input = (view.kind == Kind::texture_srv || view.kind == Kind::comparison_texture_srv) &&
-                                       view.image_dimension == 1;
+            // Bind the same texture SRV dimensions that format_compute_runtime_manifest publishes
+            // (1D/2D/2D-array/3D, 2D/2D-array comparison, D16 sample, and cube as TextureCubeArray).
+            auto srv_dimension = D3D12_SRV_DIMENSION_UNKNOWN;
+            if (view.kind == Kind::texture_srv || view.kind == Kind::d16_sample_srv) {
+                switch (view.image_dimension) {
+                case 0: srv_dimension = D3D12_SRV_DIMENSION_TEXTURE1D; break;
+                case 1: srv_dimension = D3D12_SRV_DIMENSION_TEXTURE2D; break;
+                case 2: srv_dimension = D3D12_SRV_DIMENSION_TEXTURE3D; break;
+                case 5: srv_dimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY; break;
+                }
+            } else if (view.kind == Kind::comparison_texture_srv) {
+                if (view.image_dimension == 1) srv_dimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+                else if (view.image_dimension == 5) srv_dimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
+            } else if (view.kind == Kind::cube_sample_srv && view.image_dimension == 3) {
+                srv_dimension = D3D12_SRV_DIMENSION_TEXTURECUBE;
+            }
+            const bool texture_input = srv_dimension != D3D12_SRV_DIMENSION_UNKNOWN;
             const bool atomic = view.kind == Kind::indexed_atomic_uav;
             // buffer_load_format_* / buffer_store_format_*: a UINT view of 32-bit components, as `srv/uav <i> typed`.
             const bool typed = (view.kind == Kind::typed_buffer_srv || view.kind == Kind::typed_buffer_uav) &&
@@ -639,7 +653,7 @@ bool translate_compute_natively(ComputeTranslation& tr, ID3D12Device* device)
                              texture_input || texture_output});
             auto& slot = slots.back();
             slot.uav_dimension = dimension;
-            if (texture_input) slot.srv_dimension = D3D12_SRV_DIMENSION_TEXTURE2D;  // the only input dimension bound here
+            if (texture_input) slot.srv_dimension = srv_dimension;
             if (channels)
                 slot.channels = channels;
             slot.half_typed_bytes = half_typed ? view.required_bytes : 0;

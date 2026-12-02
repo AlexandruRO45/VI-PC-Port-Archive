@@ -50,6 +50,18 @@ def assert_export_column(text, value, column):
                      rf"float {re.escape(back['back'])},", text), text
 
 
+def _sop2(op, dst, src0, src1):
+    return 0x80000000 | ((op & 0x7F) << 23) | ((dst & 0x7F) << 16) | ((src1 & 0xFF) << 8) | (src0 & 0xFF)
+
+
+def _sopc(op, src0, src1):
+    return 0xBF000000 | ((op & 0x7F) << 16) | ((src1 & 0xFF) << 8) | (src0 & 0xFF)
+
+
+def _sop1_literal(op, dst, value):
+    return [_sop1(op, dst, 255), value & 0xFFFFFFFF]
+
+
 def _inline_u32(value):
     if 0 <= value <= 64:
         return 128 + value
@@ -104,6 +116,16 @@ def _v_mov_b32(dst, src):
     return (63 << 25) | ((dst & 0xFF) << 17) | (1 << 9) | (src & 0x1FF)
 
 
+
+def _vop1(op, dst, src):
+    return (63 << 25) | ((dst & 0xFF) << 17) | ((op & 0xFF) << 9) | (src & 0x1FF)
+
+
+def _vop3(op, dst, src0, src1, src2):
+    return [0xD4000000 | ((op & 0x3FF) << 16) | (dst & 0xFF),
+            (src0 & 0x1FF) | ((src1 & 0x1FF) << 9) | ((src2 & 0x1FF) << 18)]
+
+
 def _vopc(opcode, src0, vsrc1):
     return (62 << 25) | ((opcode & 0xFF) << 17) | ((vsrc1 & 0xFF) << 9) | (src0 & 0x1FF)
 
@@ -115,6 +137,19 @@ def v_cmpx_lt_u32_words(program, src0, vsrc1, prepare=()):
         0xBE96047E,  # s_mov_b64 s[22:23], exec
         *prepare,
         _vopc(0xD1, src0, vsrc1),  # v_cmpx_lt_u32
+        0xBF880001,  # s_cbranch_execz +1
+        0x7E020282,  # v_mov_b32 v1, 2
+        0xBEFE0416,  # s_mov_b64 exec, s[22:23]
+    ]
+    return program[:7] + body + program[7:]
+
+
+def v_cmpx_words(program, compare, prepare=()):
+    # Like v_cmpx_lt_u32_words, for any VOPC (or VOP3) CMPX encoding.
+    body = [
+        0xBE96047E,  # s_mov_b64 s[22:23], exec
+        *prepare,
+        *compare,
         0xBF880001,  # s_cbranch_execz +1
         0x7E020282,  # v_mov_b32 v1, 2
         0xBEFE0416,  # s_mov_b64 exec, s[22:23]
@@ -140,6 +175,59 @@ def assert_cmpx_ne(text, predicate):
               rf'\[ {re.escape(chosen["chosen"])}, %mesh_done\d+ \]')
     assert re.search(rf'{value} = {joined}\n', text), text
     assert_position_x(text, joined)
+
+
+
+def assert_export_column(text, value, column):
+    """A 32-bit SSA value reaches one POS0 column through uitofp and bitcasts."""
+    value_re = r'%[\w.]+'
+    as_float = re.search(rf'(?P<float>{value_re}) = uitofp i32 {re.escape(value)} to float\n', text)
+    assert as_float, text
+    bits = re.search(rf'(?P<bits>{value_re}) = bitcast float {re.escape(as_float["float"])} to i32\n', text)
+    assert bits, text
+    back = re.search(rf'(?P<back>{value_re}) = bitcast i32 {re.escape(bits["bits"])} to float\n', text)
+    assert back, text
+    assert re.search(rf'call void @dx\.op\.storeVertexOutput\.f32\(i32 171, i32 \d+, i32 0, i8 {column}, '
+                     rf'float {re.escape(back["back"])},', text), text
+
+
+def assert_scalar_export(text, result):
+    """SCC = (D != 0) drives POS0.y while the scalar result D drives POS0.x."""
+    value = r'%[\w.]+'
+    nonzero = re.search(rf'(?P<nonzero>{value}) = icmp ne i32 {re.escape(result)}, 0\n', text)
+    assert nonzero, text
+    scc = re.search(rf'(?P<scc>{value}) = zext i1 {re.escape(nonzero["nonzero"])} to i32\n', text)
+    assert scc, text
+    take = re.search(rf'(?P<take>{value}) = icmp ne i32 {re.escape(scc["scc"])}, 0\n', text)
+    assert take, text
+    chosen = re.search(rf'(?P<chosen>{value}) = select i1 {re.escape(take["take"])}, i32 1, i32 0\n', text)
+    assert chosen, text
+    assert_export_column(text, result, 0)
+    assert_export_column(text, chosen['chosen'], 1)
+
+
+def assert_half_narrowing(text, source):
+    """The shared nearest-even binary16 narrowing and the destination merge."""
+    value = r'%[\w.]+'
+    head = re.search(
+        rf'(?P<shift>{value}) = lshr i32 {source}, 16\n'
+        rf'\s*(?P<sign>{value}) = and i32 (?P=shift), 32768\n'
+        rf'\s*(?P<mag>{value}) = and i32 {source}, 2147483647\n'
+        rf'\s*(?P<exp>{value}) = lshr i32 (?P=mag), 23\n'
+        rf'\s*(?P<frac>{value}) = and i32 (?P=mag), 8388607\n', text)
+    assert head, text
+    tail = re.search(
+        rf'(?P<over>{value}) = icmp ugt i32 {re.escape(head["exp"])}, 142\n'
+        rf'\s*(?P<inf>{value}) = select i1 (?P=over), i32 31744, i32 {value}\n'
+        rf'\s*(?P<nan>{value}) = icmp ugt i32 {re.escape(head["mag"])}, 2139095040\n'
+        rf'\s*(?P<quiet_shift>{value}) = lshr i32 {re.escape(head["frac"])}, 13\n'
+        rf'\s*(?P<quiet>{value}) = or i32 (?P=quiet_shift), 32256\n'
+        rf'\s*(?P<narrow>{value}) = select i1 (?P=nan), i32 (?P=quiet), i32 (?P=inf)\n'
+        rf'\s*(?P<half>{value}) = or i32 (?P=narrow), {re.escape(head["sign"])}\n'
+        rf'\s*(?P<keep>{value}) = and i32 {value}, -65536\n'
+        rf'\s*(?P<result>{value}) = or i32 (?P=half), (?P=keep)\n', text)
+    assert tail, text
+    assert_export_column(text, tail['result'], 0)
 
 
 def check_profile_writer(folder, archive, profile, blob):
@@ -312,6 +400,18 @@ def main():
         text = run('v-mad-f32', program[:5] + program[6:7] + mad + program[7:])
         assert re.search(r'fmul float', text) and re.search(r'fadd float', text), text
         assert '@dx.op.tertiary.f32' not in text, text
+        # VOP2 0x18: v_ashrrev_i32 v1, 2, v0 shifts v0 right by 2, keeping the sign (ashr, not lshr).
+        text = run('v-ashrrev-i32', program[:5] + program[6:7] + [0x30020082] + program[7:])
+        shifted = re.search(rf'(?P<amount>{value}) = and i32 2, 31\n\s*(?P<out>{value}) = ashr i32 {value}, (?P=amount)\n', text)
+        assert shifted, text
+        assert_position_x(text, rf'ashr i32 {value}, {re.escape(shifted["amount"])}')
+        # VOP1 0x2b: v_rcp_iflag_f32 v1, v0 is the same reciprocal as v_rcp_f32; the flag only
+        # changes IEEE exception reporting, which DXIL does not expose.
+        text = run('v-rcp-iflag-f32', program[:5] + program[6:7] + [0x7e025700] + program[7:])
+        reciprocal = re.search(rf'(?P<rcp>{value}) = fdiv float 1\.000000e\+00, {value}\n', text)
+        assert reciprocal, text
+        # The reciprocal's bits are v1, which the fixture converts and exports as X.
+        assert_position_x(text, rf'bitcast float {re.escape(reciprocal["rcp"])} to i32')
         # Pack the thread ID, the inline constant 2 and the sign-extended immediate in s7.
         pack_position = [0xb0078000, 0xd7720001, 256 | (130 << 9) | (7 << 18)]
         text = run('v-or3-b32', program[:5] + program[6:7] + pack_position + program[7:])
@@ -358,6 +458,29 @@ def main():
         signed = v_cmpx_lt_u32_words(program, 256, 2, (_v_mov_b32(2, _inline_u32(2)),))
         signed[9] = _vopc(0x91, 256, 2)  # v_cmpx_lt_i32 v0, v2 stays refused
         run('v-cmpx-lt-i32-refused', signed, 'unsupported mesh instruction or EXEC state: v_cmpx_lt_i32')
+        # v_cmpx_gt_u32 outside the lane-linear count form narrows EXEC per lane with icmp ugt.
+        assert_cmpx_ne(run('v-cmpx-gt-u32-lanes', v_cmpx_words(
+            program, [_vopc(0xD4, 256, 2)], (_v_mov_b32(2, _inline_u32(2)),))), rf'icmp ugt i32 {lane}, 2')
+        assert_cmpx_ne(run('v-cmpx-gt-u32-unsigned', v_cmpx_words(
+            program, [_vopc(0xD4, _inline_u32(0xFFFFFFFF), 2)], (_v_mov_b32(2, _inline_u32(0)),))),
+            rf'icmp ugt i32 {_ir_u32(0xFFFFFFFF)}, 0')
+        assert_cmpx_ne(run('v-cmpx-gt-u32-empty', v_cmpx_words(program, [_vopc(0xD4, 256, 0)])),
+                       rf'icmp ugt i32 (?P<same>{lane}), (?P=same)')
+        run('v-cmpx-gt-i32-refused', v_cmpx_words(program, [_vopc(0x94, 256, 0)]),
+            'unsupported mesh instruction or EXEC state: v_cmpx_gt_i32')
+        # v_cmpx_gt_f32 1.0, v2 (VOPC 0x14) and v_cmpx_lg_f32 1.0, v2 (0x15) are ordered:
+        # a NaN in v2 fails both, so that lane leaves EXEC.
+        half = (_v_mov_b32(2, 240),)  # v_mov_b32 v2, 0.5
+        nan = (_v_mov_b32(2, 255), 0x7FC00000)  # v_mov_b32 v2, quiet NaN
+        for name, opcode, predicate in (('gt', 0x14, 'ogt'), ('lg', 0x15, 'one')):
+            for case, prepare in (('half', half), ('nan', nan)):
+                text = run(f'v-cmpx-{name}-f32-{case}', v_cmpx_words(program, [_vopc(opcode, 242, 2)], prepare))
+                assert_cmpx_ne(text, rf'fcmp {predicate} float {lane}, {lane}')
+                assert not re.search(r'fcmp u\w+ float', text), text
+        # |v2| on the VOP3 form stays refused: the shared compare ignores float modifiers.
+        abs_lg = [0xD415026A, 242 | (258 << 9)]  # v_cmpx_lg_f32 vcc, 1.0, |v2|
+        run('v-cmpx-lg-f32-abs', v_cmpx_words(program, abs_lg, half),
+            'unsupported mesh instruction or EXEC state: v_cmpx_lg_f32')
         # Two scalar tests select either EXEC or zero. Their OR still gives
         # every active lane the same bit for CNDMASK and READFIRSTLANE.
         wave = [0x9396ff03, 0x40018]  # s_bfe_u32 s22, s3, 0x40018
@@ -443,11 +566,15 @@ def main():
         run('mesh-replaces-bounded-vgpr', prefix + overwrite + wider + program[3:])
         # POS and indices may be exported from an EXEC arm that skips
         # directly to ENDPGM. The group must reconverge before emitting indices.
-        outputs = program[5:-1]
+        flagged_program = program.copy()
+        flagged_program[14] = 0x20280600  # Indices 0, 1, 2 with all three edge flags set.
+        outputs = flagged_program[5:-1]
         mask_outputs = [0xb0140003, 0x7d880014, 0xbe8e246a, 0xbf880000 | len(outputs)]
         text = run('mesh-masked-outputs', flat + guarded_alloc + mask_outputs + outputs + program[-1:])
         assert '@meshPositionWritten' in text and '@meshPackedIndices' in text
         assert text.index('call void @dx.op.storeVertexOutput') < text.index('call void @dx.op.emitIndices')
+        assert len(re.findall(r'= and i32 %[\w.]+, 511\b', text)) == 3, text
+        assert not re.search(r'= and i32 %[\w.]+, 1023\b', text), text
         from native_direct_container_check import pack, signature_rows, words as isa_words
         record = 112
         io = record + 84
@@ -558,7 +685,45 @@ def main():
         xor = re.search(r'(%[\w.]+) = xor i32 -2, -1\n', text)
         assert xor, text
         assert_position_x(text, r'and i32 ' + re.escape(xor[1]) + ',')
+        # s_not_b32, s_brev_b32 and s_bfe_i32 on the same s20 = -2 go through the shared scalar ALU.
+        movk = 0xb014fffe  # s_movk_i32 s20, 0xfffe
+        use = 0x36020015   # v_and_b32 v1, s21, v0
+        text = run('scalar-not', program[:5] + [movk, 0xbe950714, use] + program[6:])  # s_not_b32 s21, s20
+        inverted = re.search(r'(%[\w.]+) = xor i32 -2, -1\n', text)
+        assert inverted, text
+        assert_position_x(text, r'and i32 ' + re.escape(inverted[1]) + ',')
+        text = run('scalar-brev', program[:5] + [movk, 0xbe950b14, use] + program[6:])  # s_brev_b32 s21, s20
+        reversed_bits = re.search(r'(%[\w.]+) = call i32 @dx\.op\.unary\.i32\(i32 30, i32 -2\)', text)
+        assert reversed_bits, text
+        assert_position_x(text, r'and i32 ' + re.escape(reversed_bits[1]) + ',')
+        # s_bfe_i32 s21, s20, 0x80004: 8 bits from bit 4, sign-extended (an arithmetic shift, not a logical one).
+        text = run('scalar-bfe-i32', program[:5] + [movk, 0x9415ff14, 0x00080004, use] + program[6:])
+        signed = re.search(r'(?P<shifted>%[\w.]+) = ashr i32 -2, %[\w.]+\n.*?'
+                           r'(?P<up>%[\w.]+) = shl i32 (?P=shifted), (?P<pad>%[\w.]+)\n'
+                           r'\s*%[\w.]+ = ashr i32 (?P=up), (?P=pad)\n', text, re.S)
+        assert signed and not re.search(r'= lshr i32 -2,', text), text
+        # SCC: s_cmp_eq_u32 s20, 0 sets it, then s_cselect_b32 s21, 1, 0 reads it after the op.
+        # s_brev_b32 leaves the compare's SCC; s_not_b32 replaces it with (result != 0).
+        compare, cselect = 0xbf068014, 0x85158081
+        text = run('scalar-brev-keeps-scc', program[:5] + [movk, compare, 0xbe960b14,  # s_brev_b32 s22, s20
+                                                          cselect, use] + program[6:])
+        kept_scc = re.search(r'(?P<cmp>%[\w.]+) = icmp eq i32 -2, 0\n\s*(?P<scc>%[\w.]+) = zext i1 (?P=cmp) to i32\n.*?'
+                             r'(?P<test>%[\w.]+) = icmp ne i32 (?P=scc), 0\n\s*'
+                             r'(?P<pick>%[\w.]+) = select i1 (?P=test), i32 1, i32 0\n', text, re.S)
+        assert kept_scc, text
+        assert_position_x(text, r'and i32 ' + re.escape(kept_scc['pick']) + ',')
+        text = run('scalar-not-sets-scc', program[:5] + [movk, compare, 0xbe960714,  # s_not_b32 s22, s20
+                                                         cselect, use] + program[6:])
+        not_scc = re.search(r'(?P<not>%[\w.]+) = xor i32 -2, -1\n.*?'
+                            r'(?P<nz>%[\w.]+) = icmp ne i32 (?P=not), 0\n\s*(?P<scc>%[\w.]+) = zext i1 (?P=nz) to i32\n.*?'
+                            r'(?P<test>%[\w.]+) = icmp ne i32 (?P=scc), 0\n\s*'
+                            r'(?P<pick>%[\w.]+) = select i1 (?P=test), i32 1, i32 0\n', text, re.S)
+        assert not_scc, text
+        assert_position_x(text, r'and i32 ' + re.escape(not_scc['pick']) + ',')
         for scalar_k_case, scalar_k_word, scalar_k_reason in (
+            ('scalar-not-exec', 0xbefe0714, 'mesh scalar write to EXEC'),    # s_not_b32 exec_lo, s20
+            ('scalar-brev-vcc', 0xbeea0b14, 'mesh scalar write to VCC'),     # s_brev_b32 vcc_lo, s20
+            ('scalar-not-vcc-hi', 0xbeeb0714, 'mesh scalar write to VCC'),   # s_not_b32 vcc_hi, s20
             ('scalar-movk-vcc', 0xb06afffe, 'unsupported mesh instruction or EXEC state: s_movk_i32'),
             ('scalar-movk-exec', 0xb07efffe, 'unsupported mesh instruction or EXEC state: s_movk_i32'),
             ('scalar-movk-m0', 0xb07cfffe, 'unsupported mesh instruction or EXEC state: s_movk_i32'),
@@ -566,6 +731,34 @@ def main():
             ('scalar-xor-vcc', 0x896ac114, 'unsupported mesh instruction or EXEC state: s_xor_b32'),
         ):
             run(scalar_k_case, program[:5] + [scalar_k_word] + program[5:], '+0x14: ' + scalar_k_reason)
+        # VOP3 v_and_or_b32 v1, v0, s20, s21 is (S0 & S1) | S2 through the
+        # shared three-source rule; s20 is 0x0000ffff and s21 0x00ff0000.
+        and_or = program[:5] + [
+            *_sop1_literal(3, 20, 0x0000FFFF), *_sop1_literal(3, 21, 0x00FF0000),
+            *_vop3(0x371, 1, 256, 20, 21)] + program[6:]
+        text = run('v-and-or-b32', and_or)
+        masked = re.search(r'(?P<low>%[\w.]+) = and i32 (?P<value>%[\w.]+), 65535\n'
+                           r'\s*(?P<result>%[\w.]+) = or i32 (?P=low), 16711680\n', text)
+        assert masked, text
+        assert_export_column(text, masked['result'], 0)
+        run('v-and-or-b32-unproven', program[:5] + [
+            *_sop1_literal(3, 20, 0x0000FFFF), *_vop3(0x371, 1, 256, 20, 24)] + program[6:],
+            '+0x1c: unbound numeric SGPR s24')
+        # v_cvt_f16_f32 narrows with the shared nearest-even integer conversion
+        # and keeps the destination's high half; POS0.x exports the whole word.
+        for name, source, bits in (
+            ('v-cvt-f16-f32-normal', 242, '1065353216'),     # 1.0f
+            ('v-cvt-f16-f32-zero', 128, '0'),                # 0.0f
+            ('v-cvt-f16-f32-negative', 245, '-1073741824'),  # -2.0f
+        ):
+            words = program[:6] + [_vop1(1, 3, source), _vop1(0x0A, 1, 259)] + program[6:]
+            assert_half_narrowing(run(name, words), bits)
+        run('v-cvt-f16-f32-unproven-source',
+            program[:6] + [_vop1(1, 3, 242), _vop1(0x0A, 1, 280)] + program[6:],
+            '+0x1c: unproven mesh entry register 280')
+        run('v-cvt-f16-f32-unproven-destination',
+            program[:6] + [_vop1(1, 3, 242), _vop1(0x0A, 5, 259)] + program[6:],
+            '+0x1c: unproven mesh entry register 261')
         # The three primitive slots are 9-bit indices with the edge flag in
         # bit 9. 0x20280600 encodes (0,1,2) with all three edge flags set.
         edge = program.copy()
@@ -996,6 +1189,17 @@ def main():
              'mesh SAVEEXEC else arm is not vector-only'),
         ):
             saveexec_skip(name, saveexec_open(then, other), f'+0x{at:x}: {reason}')
+        # A 32-bit scalar write in the then arm writes one SGPR: the else arm may read its neighbour.
+        text = saveexec_skip('saveexec-then-b32-neighbour',
+                             [0xbe9e0383] +  # s_mov_b32 s30, 3
+                             saveexec_open([0xbe9d0387, 0x7e02021d],  # s_mov_b32 s29, 7; v_mov_b32_e32 v1, s29
+                                           [0x7e02021e]))             # v_mov_b32_e32 v1, s30
+        assert re.search(r'= phi i32 \[ 7, %mesh_then_end\d+ \], \[ 3, %mesh_else_end\d+ \]', text), text
+        # A 64-bit one still writes both.
+        saveexec_skip('saveexec-then-b64-pair',
+                      [0xbe9e0383] + saveexec_open([0xbe9e0480],    # s_mov_b64 s[30:31], 0
+                                                   [0x7e02021f]),   # v_mov_b32_e32 v1, s31
+                      '+0x40: mesh SAVEEXEC else arm reads a scalar the then arm writes')
         no_inverse = saveexec_open(then_v1, else_v1)
         no_inverse[5] = 0xbf800000  # s_nop 0 in place of the inverse
         saveexec_skip('saveexec-no-inverse', no_inverse, '+0x2c: mesh SAVEEXEC else arm lacks the saved-mask inverse')
@@ -1435,6 +1639,41 @@ def main():
                     0xbe970382)                           # s_mov_b32 s23, 2
         assert 'storeVertexOutput' in run('bounded-export-root-branch', bounded(v=merged(0xbf068015)))  # s21 == 0
         run('bounded-export-wave-branch', bounded(v=merged(0xbf068016)), lane_range)  # s22 == 0
+
+        # Inside the vertex skip, the title saves EXEC, narrows it with one CMPX and no EXECZ, runs
+        # straight-line VALU work and restores the saved vertex mask. Every register is exact for the
+        # vertex lanes when the CMPX runs, so a write under the narrowed mask is merged per lane with
+        # the old value and the restore keeps it. v10 is then read and written under the vertex mask.
+        lane_skip_exec = 'mesh EXEC write inside a lane-skip block'
+        def narrowed(region, restore=0xbefe0426, after=(0x061414f2,)):  # v_add_f32 v10, 1.0, v10
+            body = ([0xbea6047e,                          # s_mov_b64 s[38:39], exec (the vertex mask)
+                     0x7e1402f2,                          # v_mov_b32 v10, 1.0
+                     0x7daa0080] + list(region) +         # v_cmpx_ne_u32 0, v0
+                    [restore] + list(after))              # s_mov_b64 exec, s[38:39]
+            return (count_setup[:4] + [0x8717ff15, 0x3, 0xbf068017, 0x85221780, 0xbea30381, 0x8f1c8616,
+                                       0xd7650000, 0x000038c1, 0xd7660000, 0x000200c1] +
+                    [0x7da80017, 0xbf880000 | len(body)] + body +  # v_cmpx_gt_u32 s23, v0; the vertex skip
+                    [0xbefe04c1] + allocate + [0x7d280022, 0xbf880002,
+                                               0xf8000201, 0x0000000a,  # exp param0 v10
+                                               0xbefe04c1] + program[3:])
+        base = run('skip-narrow-empty', narrowed([]))
+        text = run('skip-narrow-merge', narrowed([0x061414f2]))  # v_add_f32 v10, 1.0, v10 under v0 != 0
+        assert 'storeVertexOutput' in text and text.count('select ') == base.count('select ') + 1, text
+        # A register first written under the narrowed mask has no value for thread 0 at the restore.
+        run('skip-narrow-new-register', narrowed([0x7e1602f4],                 # v_mov_b32 v11, 2.0
+                                                  after=(0x0614150b,)),        # v_add_f32 v10, v11, v10
+            'graphics register undefined on an incoming path: 267')
+        # A merged value is exact only in the register it was merged into: a copy of it is not.
+        run('skip-narrow-merged-copy', narrowed([0x061414f2, 0x7e16030a],     # v_mov_b32 v11, v10
+                                                 after=(0x0614150b,)),         # v_add_f32 v10, v11, v10
+            'graphics register undefined on an incoming path: 267')
+        # The same register merged again stays exact.
+        text = run('skip-narrow-merge-twice', narrowed([0x061414f2, 0x061414f2]))
+        assert 'storeVertexOutput' in text and text.count('select ') == base.count('select ') + 2, text
+        # A second narrowing is not merged against the vertex mask, so its restore stays refused.
+        run('skip-narrow-twice', narrowed([0x7daa0080, 0x061414f2]), lane_skip_exec)
+        # So is a restore of a mask saved under the narrowed EXEC.
+        run('skip-narrow-inner-save', narrowed([0xbea8047e, 0x061414f2], restore=0xbefe0428), lane_skip_exec)
 
         layout.write_text('mesh1 128 3 1 2 128 64\ntable 16 0')
         run('mistyped-root',words+controlled,'root parameter kind')

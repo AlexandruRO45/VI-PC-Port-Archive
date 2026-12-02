@@ -100,6 +100,15 @@ def patch_root(module, root):
 
 # ---------------------------------------------------------------- real repo
 
+def _direct_export_source(rel_path, symbol):
+    for lineno, line in enumerate(
+        (ROOT / rel_path).read_text(encoding="utf-8").splitlines(), 1
+    ):
+        if "__declspec(dllexport)" in line and symbol in line:
+            return f"{rel_path}:{lineno}"
+    raise AssertionError(f"{symbol} export not found in {rel_path}")
+
+
 def test_real_catalogs():
     modules = [stem + ".dll" for stem in DEFAULT_DEFS]
     modules += ["xgameruntime.dll", "unknown.dll", "XMem.DLL", "xmem.dll"]
@@ -221,7 +230,9 @@ def test_real_catalogs():
     check(d3d12.lookup("x2w_d3d12_compute_census").status == "unmeasured",
           "d3d12_xs direct export is unmeasured")
     check(d3d12.lookup("x2w_d3d12_compute_census").source
-          == "src/startup_stubs/d3d12_compute_dispatch.inl:1744",
+          == _direct_export_source(
+              "src/startup_stubs/d3d12_compute_dispatch.inl",
+              "x2w_d3d12_compute_census"),
           "d3d12_xs direct export source is the included file")
     check(d3d12.lookup("NoSuchExport").status == "absent",
           "d3d12_xs absent name")
@@ -270,7 +281,9 @@ def test_export_coverage():
          "src/xmem_shim.def:15", None),
         ("d3d12_xs.dll", "x2w_d3d12_compute_census", "unmeasured",
          "d3d12_xs.dll", "shim",
-         "src/startup_stubs/d3d12_compute_dispatch.inl:1744", None),
+         _direct_export_source(
+             "src/startup_stubs/d3d12_compute_dispatch.inl",
+             "x2w_d3d12_compute_census"), None),
         ("d3d12_xs.dll", "IID_ID3D12Device", "implemented", "d3d12_xs.dll",
          "shim", "src/d3d12_xs_shim.def:13", "src/d3d12_xs_iids.cpp:1"),
         ("xgameruntime.dll", "XUserAddAsync", "implemented",

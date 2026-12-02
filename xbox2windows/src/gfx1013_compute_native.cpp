@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <iomanip>
@@ -328,7 +329,7 @@ Inst decode(const string &bytes, unsigned pc,bool direct=false, bool graphics=fa
         const unsigned segment = (a >> 14) & 3;
         const bool dword_load = i.op >= 12 && i.op <= 15;
         const bool dword_store = i.op >= 0x1c && i.op <= 0x1f;
-        const bool subdword_load = i.op >= 8 && i.op <= 11;
+        const bool subdword_load = (i.op >= 8 && i.op <= 11) || (i.op >= 0x20 && i.op <= 0x25);
         if (segment != 2)
             refuse(pc, "direct flat or scratch memory is not a global root access");
         if (a & 0x2000u)
@@ -664,6 +665,11 @@ static void clear_vector_spills(const Inst &i, State &s) {
         } else if (i.name == "buffer_load_format" || i.name.substr(0, 8) == "tbuffer_")
             s.clear_spills(256 + i.dst, (i.op & 3) + 1);
         else if (i.name == "global_load_dword" ||
+                 i.name == "global_load_ubyte" || i.name == "global_load_sbyte" ||
+                 i.name == "global_load_ushort" || i.name == "global_load_sshort" ||
+                 i.name == "global_load_ubyte_d16" || i.name == "global_load_ubyte_d16_hi" ||
+                 i.name == "global_load_sbyte_d16" || i.name == "global_load_sbyte_d16_hi" ||
+                 i.name == "global_load_short_d16" || i.name == "global_load_short_d16_hi" ||
                  (i.name.substr(0, 14) == "buffer_atomic_" && (i.a & 0x4000)))
             s.clear_spills(256 + i.dst);
         break;

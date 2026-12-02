@@ -2,6 +2,10 @@
 // 32-bit word per wave. Ordinary vector writes retain their old value on inactive lanes.
 inline bool mesh_partial_zero()
 {
+#if defined(_MSC_VER)
+    // C4996: keep the existing read-only CRT environment lookup without allocating a copy.
+    #pragma warning(suppress: 4996)
+#endif
     const char* value=std::getenv("X2W_MESH57_PARTIAL_ZERO");
     return value && value[0]=='1';
 }
@@ -379,9 +383,12 @@ struct DirectCompute {
             if (flags & (128u << j))
                 write(user++, group_intrinsic("groupId.i32", 94, j));
         if (flags & 1024) {
-            if (wave64) wave = ir.binary("lshr", wave, "1");
-            auto info = ir.binary("or", ir.binary("shl", wave, "20"), to_string(wave64 ? threads / 64 : (threads + 31) / 32));
-            write(user, ir.binary("or", info, select(cmp("eq", wave, "0"), "2147483648", "0")));
+            const unsigned wave_width = wave64 || narrow_wave64 ? 64 : 32;
+            const unsigned wave_count = (threads + wave_width - 1) / wave_width;
+            auto guest_wave = wave64 ? ir.binary("lshr", wave, "1") : wave;
+            // gfx1013 reads the wave ID from TG_SIZE[11:6], which is the lane base in wave64.
+            auto info = ir.binary("or", ir.binary("shl", guest_wave, "6"), to_string(wave_count));
+            write(user, ir.binary("or", info, select(cmp("eq", guest_wave, "0"), "2147483648", "0")));
         }
         initialize_constants();
     }
@@ -708,13 +715,18 @@ struct DirectCompute {
         }
     }
     void global_subdword_load(const Inst &i, const State &s) {
-        // GFX10 opcodes 8..11: ubyte, sbyte, ushort, sshort. One VGPR is written. The byte (width 1) or
-        // halfword (width 2) is extracted from the aligned DWORD at addr & ~3. A halfword at addr & 3 == 3
-        // straddles two DWORDs: its low byte is byte 3 of the first DWORD and its high byte is byte 0 of
-        // the next DWORD, whose load runs only on a cross-DWORD lane; the result is still selected to 0
-        // when the wrap guard fails, so that load needs no extra guard of its own.
-        const unsigned width = i.op == 8 || i.op == 9 ? 1u : 2u;
-        const bool sign_extend = i.op == 9 || i.op == 11;
+        // GFX10 opcodes 8..11 (ubyte, sbyte, ushort, sshort) and 0x20..0x25 (ubyte/sbyte/short _d16/_d16_hi).
+        // One VGPR is written. The byte (width 1) or halfword (width 2) is extracted from the aligned DWORD at
+        // addr & ~3. A halfword at addr & 3 == 3 straddles two DWORDs: its low byte is byte 3 of the first DWORD
+        // and its high byte is byte 0 of the next DWORD, whose load runs only on a cross-DWORD lane; the result
+        // is still selected to 0 when the wrap guard fails, so that load needs no extra guard of its own.
+        // For _d16 / _d16_hi, the loaded 16-bit value (zero- or sign-extended to 16 bits) replaces the low or
+        // high half of v_dst while preserving the untouched 16-bit half.
+        const bool d16 = i.op >= 0x20 && i.op <= 0x25;
+        const bool d16_hi = d16 && (i.op & 1u) != 0;
+        const unsigned width = (i.op == 8 || i.op == 9 || (i.op >= 0x20 && i.op <= 0x23)) ? 1u : 2u;
+        const bool sign_extend = i.op == 9 || i.op == 11 || i.op == 0x22 || i.op == 0x23;
+        const string old_dst = d16 ? read(256 + i.dst) : string{};
         string handle, aligned, in_range, addr;
         global_root(i, s, false, width, handle, aligned, in_range, true, addr);
         const bool uav_load = s.at((i.b >> 16) & 127).index_mask == 1;
@@ -752,6 +764,11 @@ struct DirectCompute {
         }
         if (!in_range.empty())
             value = select(in_range, value, "0");
+        if (d16) {
+            const auto half = ir.binary("and", value, "65535");
+            value = d16_hi ? ir.binary("or", ir.binary("and", old_dst, "65535"), ir.binary("shl", half, "16"))
+                           : ir.binary("or", ir.binary("and", old_dst, "4294901760"), half);
+        }
         vector_write(256 + i.dst, value);
     }
     void global_store(const Inst &i, const State &s) {
@@ -781,7 +798,9 @@ struct DirectCompute {
     }
     void memory(const Inst &i, const State &s) {
         if (i.name == "global_load_ubyte" || i.name == "global_load_sbyte" || i.name == "global_load_ushort" ||
-            i.name == "global_load_sshort") {
+            i.name == "global_load_sshort" || i.name == "global_load_ubyte_d16" || i.name == "global_load_ubyte_d16_hi" ||
+            i.name == "global_load_sbyte_d16" || i.name == "global_load_sbyte_d16_hi" ||
+            i.name == "global_load_short_d16" || i.name == "global_load_short_d16_hi") {
             global_subdword_load(i, s);
             return;
         }
@@ -1944,7 +1963,7 @@ struct DirectCompute {
         }
         if (fmac)
             words[2] = read(i.dst);
-        auto lane = [&](unsigned selectors, unsigned negate) {
+        auto packed_lane = [&](unsigned selectors, unsigned negate) {
             auto operand = [&](unsigned j) {
                 auto bits = (selectors & (1u << j)) ? ir.binary("lshr", words[j], "16")
                                                     : ir.binary("and", words[j], "65535");
@@ -1972,8 +1991,8 @@ struct DirectCompute {
         };
         // In VOP3P, NEG_HI occupies the ABS field and OP_SEL_HI[2] lives in word 0.
         // VOP2 v_pk_fmac_f16 runs low halves (pair 0) and high halves (pair 1) with no modifiers.
-        auto low = lane(fmac ? 0u : ((i.a >> 11) & 7u), fmac ? 0u : i.neg);
-        auto high = lane(fmac ? 7u : (((i.b >> 27) & 3u) | ((i.a >> 12) & 4u)), fmac ? 0u : i.abs);
+        auto low = packed_lane(fmac ? 0u : ((i.a >> 11) & 7u), fmac ? 0u : i.neg);
+        auto high = packed_lane(fmac ? 7u : (((i.b >> 27) & 3u) | ((i.a >> 12) & 4u)), fmac ? 0u : i.abs);
         vector_write(i.dst, ir.binary("or", low, ir.binary("shl", high, "16")));
     }
     bool float_alu(const Inst &i, const string *permuted = nullptr) {
@@ -3965,7 +3984,7 @@ struct DirectCompute {
             }
             return signed_int ? ir.binary("xor", bits, "32768") : bits;
         };
-        auto lane = [&](unsigned selectors, unsigned negate) {
+        auto packed_lane = [&](unsigned selectors, unsigned negate) {
             auto x = half(a, selectors & 1), y = half(b, selectors & 2);
             if (floating && (negate & 1u))
                 x = ir.binary("xor", x, "32768");
@@ -3986,7 +4005,7 @@ struct DirectCompute {
             }
             return result;
         };
-        auto low = lane((i.a >> 11) & 3, i.neg), high = lane((i.b >> 27) & 3, i.abs);
+        auto low = packed_lane((i.a >> 11) & 3, i.neg), high = packed_lane((i.b >> 27) & 3, i.abs);
         vector_write(i.dst, ir.binary("or", low, ir.binary("shl", high, "16")));
         return true;
     }
@@ -4203,7 +4222,7 @@ struct DirectCompute {
                               : ir.binary("ashr", ir.binary("shl", word, "16"), "16");
                 return hi ? ir.binary("lshr", word, "16") : ir.binary("and", word, "65535");
             };
-            auto lane = [&](bool hi_out) {
+            auto packed_lane = [&](bool hi_out) {
                 const bool sel_a = hi_out ? ((i.b >> 27) & 1) != 0 : ((i.a >> 11) & 1) != 0;
                 const bool sel_b = hi_out ? ((i.b >> 28) & 1) != 0 : ((i.a >> 12) & 1) != 0;
                 const bool sel_c = hi_out ? ((i.a >> 14) & 1) != 0 : ((i.a >> 13) & 1) != 0;
@@ -4222,7 +4241,7 @@ struct DirectCompute {
                 }
                 return ir.binary("and", res, "65535");
             };
-            auto lo = lane(false), hi = lane(true);
+            auto lo = packed_lane(false), hi = packed_lane(true);
             vector_write(i.dst, ir.binary("or", lo, ir.binary("shl", hi, "16")));
             return;
         }
@@ -4699,7 +4718,7 @@ struct DirectCompute {
                               : ir.binary("ashr", ir.binary("shl", word, "16"), "16");
                 return hi ? ir.binary("lshr", word, "16") : ir.binary("and", word, "65535");
             };
-            auto lane = [&](bool hi_out) {
+            auto packed_lane = [&](bool hi_out) {
                 const bool sel_a = hi_out ? ((i.b >> 27) & 1) != 0 : ((i.a >> 11) & 1) != 0;
                 const bool sel_b = hi_out ? ((i.b >> 28) & 1) != 0 : ((i.a >> 12) & 1) != 0;
                 auto x = half(a, sel_a, i.clamp && sign);
@@ -4717,7 +4736,7 @@ struct DirectCompute {
                 }
                 return ir.binary("and", res, "65535");
             };
-            auto lo = lane(false), hi = lane(true);
+            auto lo = packed_lane(false), hi = packed_lane(true);
             vector_write(i.dst, ir.binary("or", lo, ir.binary("shl", hi, "16")));
             return;
         }
@@ -4762,7 +4781,7 @@ struct DirectCompute {
             if (i.enc != Encoding::Mix || i.clamp || (i.a & 0x2700) || (i.b >> 29) || i.src[2])
                 refuse(i.pc, "unsupported packed 16-bit shift operand modifiers");
             auto a = operand32(i, i.src[0]), b = operand32(i, i.src[1]);
-            auto lane = [&](bool hi_out) {
+            auto packed_lane = [&](bool hi_out) {
                 const bool sel_a = hi_out ? ((i.b >> 27) & 1) != 0 : ((i.a >> 11) & 1) != 0;
                 const bool sel_b = hi_out ? ((i.b >> 28) & 1) != 0 : ((i.a >> 12) & 1) != 0;
                 auto amt = ir.binary("and", sel_a ? ir.binary("lshr", a, "16") : a, "15");
@@ -4776,7 +4795,7 @@ struct DirectCompute {
                     return ir.binary("lshr", val, amt);
                 return ir.binary("and", ir.binary("shl", val, amt), "65535");
             };
-            auto lo = lane(false), hi = lane(true);
+            auto lo = packed_lane(false), hi = packed_lane(true);
             vector_write(i.dst, ir.binary("or", lo, ir.binary("shl", hi, "16")));
             return;
         }

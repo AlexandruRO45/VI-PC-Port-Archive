@@ -26,10 +26,19 @@ if(WIN32)
              CONTENT "#define X2W_NATIVE_SHADER_REVISION \"${native_shader_revision}\"\n")
         target_include_directories(x2w_shader_compiler PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
         target_include_directories(x2w_shader_compiler PUBLIC src)
-        target_compile_features(x2w_shader_compiler PUBLIC cxx_std_17)
+        target_compile_features(x2w_shader_compiler PUBLIC cxx_std_17 PRIVATE cxx_std_20)
         target_link_libraries(x2w_shader_compiler PRIVATE bcrypt d3d12)
         add_executable(compile_dxil tools/startup/compile_dxil.cpp)
+        target_compile_features(compile_dxil PRIVATE cxx_std_20)
         target_link_libraries(compile_dxil PRIVATE x2w_shader_compiler)
+        if(MSVC)
+            target_compile_options(x2w_shader_compiler PRIVATE /W4 /permissive-)
+            target_compile_options(compile_dxil PRIVATE /W4 /permissive-)
+            # Add translation units once they build cleanly at /W4. The target check
+            # keeps the same sources' standalone fixture builds outside this ratchet.
+            set_property(SOURCE src/gfx1013_isa.cpp src/gfx1013_vertex_id.cpp
+                APPEND PROPERTY COMPILE_OPTIONS "$<$<STREQUAL:$<TARGET_PROPERTY:NAME>,x2w_shader_compiler>:/WX>")
+        endif()
         set_target_properties(compile_dxil x2w_shader_compiler PROPERTIES
             MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
     endif()
@@ -2360,8 +2369,12 @@ set(pixel_vs_linear "${CMAKE_CURRENT_BINARY_DIR}/pixel_aot_vs_linear.h")
 add_custom_command(OUTPUT "${pixel_vs_linear}" COMMAND "${DXC_EXECUTABLE}" -T vs_6_0 -E main -D PIXEL_MIP_LINEAR=1
     -Fh "${pixel_vs_linear}" -Vn pixel_aot_vs_linear "${CMAKE_CURRENT_SOURCE_DIR}/tests/pixel_aot_vs.hlsl"
     DEPENDS tests/pixel_aot_vs.hlsl VERBATIM)
+set(pixel_vs_flat "${CMAKE_CURRENT_BINARY_DIR}/pixel_aot_vs_flat.h")
+add_custom_command(OUTPUT "${pixel_vs_flat}" COMMAND "${DXC_EXECUTABLE}" -T vs_6_0 -E main -D PIXEL_FLAT_ATTR=1
+    -Fh "${pixel_vs_flat}" -Vn pixel_aot_vs_flat "${CMAKE_CURRENT_SOURCE_DIR}/tests/pixel_aot_vs.hlsl"
+    DEPENDS tests/pixel_aot_vs.hlsl VERBATIM)
 target_sources(offscreen_check PRIVATE tests/pixel_aot_render.cpp tests/pixel_compare_render.cpp "${pixel_vs}"
-    "${pixel_vs_linear}")
+    "${pixel_vs_linear}" "${pixel_vs_flat}")
 target_sources(offscreen_check PRIVATE tests/desktop_gpu.cpp tests/mesh_entry_draw.cpp tests/mesh_shadow_draw.cpp)
 add_executable(meshlet_builder_check tests/meshlet_builder_check.cpp src/meshlet_builder.cpp)
 target_include_directories(meshlet_builder_check PRIVATE src)
@@ -4005,6 +4018,9 @@ if(EXISTS "${INTAKE_PYTHON}")
     # A copy of a plain constant scalar register still assigns at run time and drops its constant at a join.
     add_test(NAME startup_gfx2hlsl_const_copy_join COMMAND "${INTAKE_PYTHON}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/startup_gfx2hlsl_const_copy_join_check.py")
+    # s_and_b64 on numeric SGPR pairs sets SCC from all 64 bits (or is refused); a real lane mask keeps its lowering.
+    add_test(NAME startup_gfx2hlsl_salu64_scc_witness COMMAND "${INTAKE_PYTHON}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/startup_gfx2hlsl_salu64_scc_witness_check.py")
     # v_pack_b32_f16 with op_sel and the neg/abs source modifiers, evaluated against a bit reference.
     add_test(NAME startup_gfx2hlsl_pack_b32_f16 COMMAND "${INTAKE_PYTHON}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/startup_gfx2hlsl_pack_b32_f16_check.py")
@@ -11996,6 +12012,9 @@ if(EXISTS "${INTAKE_PYTHON}")
         "${CMAKE_SOURCE_DIR}/tests/compat_report_cli_check.py")
     add_test(NAME form_coverage COMMAND "${INTAKE_PYTHON}" -B
         "${CMAKE_SOURCE_DIR}/tests/form_coverage_check.py")
+    add_test(NAME ci_coverage_mode COMMAND "${INTAKE_PYTHON}" -B
+        "${CMAKE_SOURCE_DIR}/tests/ci_coverage_mode_check.py")
+    set_tests_properties(ci_coverage_mode PROPERTIES TIMEOUT 60)
     add_test(NAME gpu_report_format COMMAND "${INTAKE_PYTHON}" -B
         "${CMAKE_SOURCE_DIR}/tests/gpu_report_format_check.py")
     add_test(NAME hardware_reports COMMAND "${INTAKE_PYTHON}" -B

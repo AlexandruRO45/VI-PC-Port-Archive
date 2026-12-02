@@ -1,6 +1,7 @@
 #include "bvh_fixture.h"
 #include "desktop_gpu.h"
 #include "pixel_aot_vs.h"
+#include "pixel_aot_vs_flat.h"
 #include "pixel_aot_vs_linear.h"
 #include "startup_stubs/translated_sampler_bindings.h"
 #include <algorithm>
@@ -160,7 +161,8 @@ struct Extent {
 void draw_verified(ID3D12Device* device, const char* path, const std::vector<PixelInput>& levels,
                    Extent base, UINT firstResident, const std::vector<MipDraw>& draws, const char* capture,
                    ID3D12Resource* gpuConstants = nullptr, const char* rawReadback = nullptr,
-                   ID3D12RootSignature* rootOverride = nullptr, const char* vsPath = nullptr)
+                   ID3D12RootSignature* rootOverride = nullptr, const char* vsPath = nullptr,
+                   bool flatAttr = false)
 {
     const auto& input = levels.front();
     ComPtr<ID3D12Resource> uploadedConstants;
@@ -182,9 +184,11 @@ void draw_verified(ID3D12Device* device, const char* path, const std::vector<Pix
     const bool titleMemory = !input.titleRanges.empty();
     ComPtr<ID3D12RootSignature> root;
     std::vector<char> vsFile;
-    D3D12_SHADER_BYTECODE vs = input.linearMips
-        ? D3D12_SHADER_BYTECODE{pixel_aot_vs_linear, sizeof(pixel_aot_vs_linear)}
-        : D3D12_SHADER_BYTECODE{pixel_aot_vs, sizeof(pixel_aot_vs)};
+    D3D12_SHADER_BYTECODE vs = flatAttr
+        ? D3D12_SHADER_BYTECODE{pixel_aot_vs_flat, sizeof(pixel_aot_vs_flat)}
+        : input.linearMips
+            ? D3D12_SHADER_BYTECODE{pixel_aot_vs_linear, sizeof(pixel_aot_vs_linear)}
+            : D3D12_SHADER_BYTECODE{pixel_aot_vs, sizeof(pixel_aot_vs)};
     if (vsPath) {
         // A comparison gather compiles its pixel stage with FXC ps_5_1 too, which needs a matching
         // vs_5_1 blob instead of the embedded DXC vertex shader.
@@ -194,6 +198,8 @@ void draw_verified(ID3D12Device* device, const char* path, const std::vector<Pix
         vs = {vsFile.data(), vsFile.size()};
     }
     // The title root signature has its own point sampler.
+    if (flatAttr && input.linearMips)
+        throw std::runtime_error("The flat attribute vertex shader is not available with the mip-linear sampler");
     if (titleMemory && input.linearMips)
         throw std::runtime_error("The mip-linear sampler is not available with title memory");
     if (rootOverride)
@@ -560,12 +566,13 @@ void draw_verified(ID3D12Device* device, const char* path, const std::vector<Pix
 void draw_verified(ID3D12Device* device, const char* path, const std::vector<PixelInput>& levels,
                    UINT firstResident, UINT sampledLevel, const char* capture,
                    ID3D12Resource* gpuConstants = nullptr, const char* rawReadback = nullptr,
-                   ID3D12RootSignature* rootOverride = nullptr, const char* vsPath = nullptr)
+                   ID3D12RootSignature* rootOverride = nullptr, const char* vsPath = nullptr,
+                   bool flatAttr = false)
 {
     const auto& top = levels.front();
     draw_verified(device, path, levels, {top.width << firstResident, top.height << firstResident},
                   firstResident, {{sampledLevel, levels.at(sampledLevel).scale}}, capture, gpuConstants, rawReadback,
-                  rootOverride, vsPath);
+                  rootOverride, vsPath, flatAttr);
 }
 
 ComPtr<ID3D12Resource> produce_pixel_constants(ID3D12Device* device, const char* path)
@@ -607,7 +614,8 @@ ComPtr<ID3D12Resource> produce_pixel_constants(ID3D12Device* device, const char*
 }
 
 static void check_pixel(ID3D12Device* device, const char* path, bool swapRB, const char* reference,
-                        UINT8 writeMask, ID3D12Resource* gpuConstants, const char* rawReadback = nullptr)
+                        UINT8 writeMask, ID3D12Resource* gpuConstants, const char* rawReadback = nullptr,
+                        bool flatAttr = false)
 {
     PixelInput input{8, 8, 8, DXGI_FORMAT_R8G8B8A8_UNORM};
     input.writeMask = writeMask;
@@ -668,13 +676,13 @@ static void check_pixel(ID3D12Device* device, const char* path, bool swapRB, con
     }
     std::vector<PixelInput> levels;
     levels.push_back(std::move(input));
-    draw_verified(device, path, levels, 0, 0, nullptr, gpuConstants, rawReadback);
+    draw_verified(device, path, levels, 0, 0, nullptr, gpuConstants, rawReadback, nullptr, nullptr, flatAttr);
 }
 
 void check_translated_pixel(ID3D12Device* device, const char* path, bool swapRB, const char* reference,
-                            UINT8 writeMask, const char* rawReadback)
+                            UINT8 writeMask, const char* rawReadback, bool flatAttr)
 {
-    check_pixel(device, path, swapRB, reference, writeMask, nullptr, rawReadback);
+    check_pixel(device, path, swapRB, reference, writeMask, nullptr, rawReadback, flatAttr);
 }
 
 void check_compute_to_pixel(ID3D12Device* device, const char* compute, const char* pixel,

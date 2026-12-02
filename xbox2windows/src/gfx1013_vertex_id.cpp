@@ -129,10 +129,10 @@ class VertexProgram {
         const unsigned count = (op & 0xfffff000) == 0xe03c2000 ? 3 : 2;
         const unsigned dest = (args >> 8) & 255;
         if (dest + count > values.size()) fail("vertex load destination range");
-        const auto address =
+        const auto vertex_address =
             temporary(operand(256 + (args & 255)) + " * ud3 + " + std::to_string(op & 4095) + "u");
         for (unsigned i = 0; i < count; ++i)
-            assign(dest + i, resource + ".Load(" + address + "+" + std::to_string(4 * i) + "u)");
+            assign(dest + i, resource + ".Load(" + vertex_address + "+" + std::to_string(4 * i) + "u)");
     }
     bool buffer_instruction(Word op) {
         const auto dest = (op >> 16) & 127, src = op & 255;

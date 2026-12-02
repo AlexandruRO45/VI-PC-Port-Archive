@@ -1506,13 +1506,13 @@ def check_lane_mask_copy_of_data_clears_tag():
     refused('s_load through s14', lambda: translate('A', code=splice_words(mask_copy)).hlsl_cs())
 
 
-def check_lane_mask_pair_copy_of_data_stays_refused():
-    """A 64-bit copy of plain data (root constants s[4:5]) is lowered as a mask copy (the lane bit only), so its low word
-    must not be read as a number in a multi-thread group: the store would write 1, not the root constant."""
+def check_lane_mask_pair_copy_of_data_is_whole_word():
+    """A 64-bit copy of plain data (root constants s[4:5]) copies both words, not the lane bit of a mask, so its low word
+    is read as the number it holds in a multi-thread group, like the 32-bit copy of the same word."""
     copy = bytes.fromhex('040494be')    # s_mov_b64 s[20:21], s[4:5]
     use = bytes.fromhex('14020a7e')     # v_mov_b32 v5, s20
-    refused('is a lane mask', lambda: translate('A', code=splice_words(copy, use), group=(2, 1, 1)).hlsl_cs())
-    # a 32-bit copy of the same plain word is a full-word copy and stays readable
+    assert 'v5 = s20' in translate('A', code=splice_words(copy, use), group=(2, 1, 1)).hlsl_cs()
+    # a 32-bit copy of the same plain word is a full-word copy too
     word = bytes.fromhex('040394be')    # s_mov_b32 s20, s4
     assert 'v5 = s20' in translate('A', code=splice_words(word, use), group=(2, 1, 1)).hlsl_cs()
 
@@ -1949,7 +1949,7 @@ def check_controls():
     check_lane_mask_high_word()
     check_lane_mask_compare_pair()
     check_lane_mask_copy_of_data_clears_tag()
-    check_lane_mask_pair_copy_of_data_stays_refused()
+    check_lane_mask_pair_copy_of_data_is_whole_word()
     check_lane_mask_wqm_keeps_tag()
     check_lane_mask_single_thread_group()
     check_lane_mask_high_word_copy_and_overwrite()
@@ -2160,6 +2160,42 @@ def check_controls():
     SPLICE['s_branch 2'] = '020082bf'
     refused('s_branch inside a block s_cbranch_execz skips per lane: branch out of the block', lambda: translate(
         'A', code=splice(*enter, 's_cbranch_execz 1', 's_branch 2', *leave)).hlsl_cs())
+    # Wave-level if/else: s_and_saveexec_b32 + s_cbranch_execz L_else, s_branch L_join at end of then,
+    # and s_mov_b32 exec_lo, sN at L_else (with optional s_andn2_b32 sN, sN, exec_lo in then).
+    SPLICE.update({'s_and_saveexec_b32 s21, vcc_lo': '6a3c95be', 's_cbranch_execz 3': '030088bf',
+                   'v_mov_b32 v5, 0': '800a007e', 's_nop 0': '000080bf',
+                   'v_mov_b32 v5, 1': '810a007e', 's_mov_b32 s21, 0': '800395be'})
+    hlsl_else = translate('A', code=splice(
+        *enter[:3], 's_and_saveexec_b32 s21, vcc_lo', 's_cbranch_execz 3', 'v_mov_b32 v5, 0',
+        's_nop 0', 's_branch 2', 's_mov_b32 exec_lo, s21', 'v_mov_b32 v5, 1',
+        *leave)).hlsl_cs()
+    assert 'v5' in hlsl_else, hlsl_else
+    # Scalar-only else arm (e.g. phi moves) with EXEC restored at L_join.
+    SPLICE['s_branch 1'] = '010082bf'
+    hlsl_scalar_else = translate('A', code=splice(
+        *enter[:3], 's_and_saveexec_b32 s21, vcc_lo', 's_cbranch_execz 3', 'v_mov_b32 v5, 0',
+        's_nop 0', 's_branch 1', 's_nop 0', 's_mov_b32 exec_lo, s21',
+        'v_mov_b32 v5, 1', *leave[1:])).hlsl_cs()
+    assert 'v5' in hlsl_scalar_else, hlsl_scalar_else
+    # External scalar s_cbranch_scc0 before guard jumping into else_arm (not into then), with EXEC restored at join.
+    SPLICE['s_cbranch_scc0 6'] = '060084bf'
+    hlsl_ext_else = translate('A', code=splice(
+        *enter[:3], 's_cbranch_scc0 6', 's_and_saveexec_b32 s21, vcc_lo', 's_cbranch_execz 3',
+        'v_mov_b32 v5, 0', 's_nop 0', 's_branch 2', 's_mov_b32 exec_lo, s21',
+        'v_mov_b32 v5, 1', 's_mov_b32 exec_lo, s21', *leave[1:])).hlsl_cs()
+    assert 'v5' in hlsl_ext_else, hlsl_ext_else
+    # Negative control: external scalar jump into then arm is still refused.
+    SPLICE['s_cbranch_scc0 2'] = '020084bf'
+    refused('s_branch inside a block s_cbranch_execz skips per lane: branch out of the block', lambda: translate(
+        'A', code=splice(
+            *enter[:3], 's_cbranch_scc0 2', 's_and_saveexec_b32 s21, vcc_lo', 's_cbranch_execz 3',
+            'v_mov_b32 v5, 0', 's_nop 0', 's_branch 2', 's_mov_b32 exec_lo, s21',
+            'v_mov_b32 v5, 1', 's_mov_b32 exec_lo, s21', *leave[1:])).hlsl_cs())
+    refused('s_mov_b32 inside a block s_cbranch_execz skips per lane: definition of s21', lambda: translate(
+        'A', code=splice(
+            *enter[:3], 's_and_saveexec_b32 s21, vcc_lo', 's_cbranch_execz 3', 'v_mov_b32 v5, 0',
+            's_mov_b32 s21, 0', 's_branch 2', 's_mov_b32 exec_lo, s21', 'v_mov_b32 v5, 1',
+            *leave)).hlsl_cs())
     refused('v_cmp_gt_u32_e32 inside a block s_cbranch_execz skips per lane: definition of vcc', lambda: translate(
         'A', code=splice(*enter, 's_cbranch_execz 1', 'v_cmp_gt_u32 vcc_lo, 1, v0', *leave,
                          's_cbranch_vccz 1', 'v_mov_b32 v5, s20')).hlsl_cs())

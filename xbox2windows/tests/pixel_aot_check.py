@@ -3655,14 +3655,16 @@ def pixel_batch_statuses(result, count):
     return statuses
 
 
-def run_pixel_batch_statuses(renderer, backend, shader, paths):
-    command = [renderer, backend, "--check-pixel-batch", shader, *paths]
+def run_pixel_batch_statuses(renderer, backend, shader, paths, *, flat=False):
+    operation = "--check-pixel-flat-batch" if flat else "--check-pixel-batch"
+    command = [renderer, backend, operation, shader, *paths]
     result = subprocess.run(command, capture_output=True, text=True)
     return pixel_batch_statuses(result, len(paths)), result
 
 
-def run_pixel_batch(renderer, backend, shader, cases):
-    statuses, result = run_pixel_batch_statuses(renderer, backend, shader, [path for path, _ in cases])
+def run_pixel_batch(renderer, backend, shader, cases, *, flat=False):
+    statuses, result = run_pixel_batch_statuses(renderer, backend, shader, [path for path, _ in cases],
+                                                flat=flat)
     expected = [status for _, status in cases]
     if statuses != expected:
         raise AssertionError(f"Expected {expected}, got {statuses}\n{result.stdout}\n{result.stderr}")
@@ -9865,7 +9867,9 @@ def check_interp_mov_draw(directory, compiler, renderer, backend):
     source.write_text(original, encoding="ascii")
     compile_shader(compiler, source, shader)
     case = write_case(directory / "interp_mov.case", bytearray(256), INTERP_MOV_VALUES)
-    result = run_pixel_batch(renderer, backend, shader, [(case, "pass")])
+    # Only this draw needs the flat p0 input, so it uses the PIXEL_FLAT_ATTR vertex shader;
+    # every other pipeline keeps the default two-field vertex output (#3693).
+    result = run_pixel_batch(renderer, backend, shader, [(case, "pass")], flat=True)
     for line in result.stdout.splitlines():
         if line.startswith(("backend=", "adapter=", "driver=", "debug_errors=")):
             print(line)
@@ -9875,7 +9879,7 @@ def check_interp_mov_draw(directory, compiler, renderer, backend):
         assert mutated != original, label
         source.write_text(mutated, encoding="ascii")
         compile_shader(compiler, source, shader)
-        wrong = subprocess.run([renderer, backend, "--check-pixel-case", shader, case],
+        wrong = subprocess.run([renderer, backend, "--check-pixel-flat-case", shader, case],
                                capture_output=True, text=True)
         if wrong.returncode != 1 or "pixel_mismatch" not in wrong.stderr:
             raise AssertionError(f"v_interp_mov_f32 mutation '{label}' escaped detection\n{wrong.stderr}")

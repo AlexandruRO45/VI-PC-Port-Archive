@@ -28,6 +28,8 @@ import struct
 import sys
 import tempfile
 
+from native_dpp_mirror_check import vop2
+from native_scalar_lds_check import scalar, sop1
 import startup_compute_dispatch_texture_check as T
 import startup_gfx2hlsl_compute_check as C
 from startup_compute_dispatch_check import lines
@@ -86,45 +88,91 @@ def program(kind):
     return code
 
 
-def check(directory, consumer, dxc, kind, adapter):
+def native_program(kind):
+    _, dim, coordinates, _, _, _ = KINDS[kind]
+    # 32-byte aligned table entries (output at byte 32, texture at byte 64) for the direct C++ frontend.
+    words = [
+        sop1(3, 20, 6), sop1(3, 21, 128),          # s[20:21] = table 1 base
+        0xf408080a, 0xfa000020,                    # s_load_dwordx4 s[32:35], s[20:21], 0x20 (output)
+        0xf40c060a, 0xfa000040,                    # s_load_dwordx8 s[24:31], s[20:21], 0x40 (texture)
+        0xbf8cc07f,                                # s_waitcnt lgkmcnt(0)
+        scalar(0x26, 8, 8, 131),                   # s8 = 3 * group.y
+        scalar(0x26, 9, 9, 134),                   # s9 = 6 * group.z
+        scalar(0, 11, 7, 8), scalar(0, 11, 11, 9), # s11 = flat group index
+        scalar(0x26, 11, 11, 152),                 # s11 = 24 * flat group index
+        vop2(0x25, 11, 11, 0),                     # v11 = 24 * flat_group + lane
+        vop2(0x1a, 11, 130, 11),                   # v_lshlrev_b32 v11, 2, v11 (byte offset)
+    ]
+    if dim == '1D':
+        center = struct.unpack('<I', struct.pack('<f', (coordinates[0] + 0.5) / 8))[0]
+        words += [
+            sop1(3, 16, 128), sop1(3, 17, 128), sop1(3, 18, 128), sop1(3, 19, 128),  # all-zero sampler s[16:19]
+            0x7e1002ff, center,                    # v_mov_b32 v8, center
+            0xf09c0100, 0x00860c08,                # image_sample_lz v12, v8, s[24:31], s[16:19] dmask:0x1 dim:1D
+        ]
+    else:
+        for i, coord in enumerate(coordinates):
+            words.append(0x7e000280 | ((8 + i) << 17) | coord)  # v_mov_b32 v(8+i), coord
+        words += [0xf0000100 | (DIM_FIELD[dim] << 3), 0x00060c08]  # image_load v12, v[8:10], s[24:31] dmask:0x1
+    words += [
+        0xbf8c3f70,                                # s_waitcnt vmcnt(0)
+        0xe0701000, 0x80080c0b,                    # buffer_store_dword v12, v11, s[32:35], 0 offen
+        0xbf810000,                                # s_endpgm
+    ]
+    return struct.pack('<%dI' % len(words), *words)
+
+
+def check(directory, consumer, dxc, kind, adapter, native=False):
     name, dim, coordinates, value, refusal, line = KINDS[kind]
     assert texel(kind, coordinates) == value, (kind, texel(kind, coordinates))
     cache, base = prepare(directory)
     env = dict(base, X2W_D3D12_LIST_NOOP='1', X2W_D3D12_DEBUG='1')
+    if native:
+        sdk = str(Path(dxc).parent if Path(dxc).is_file() else Path(dxc))
+        env['X2W_NATIVE_SHADERS'] = sdk
+        env['X2W_NATIVE_SHADERS_ONLY'] = '1'
+        env['X2W_TEST_RECORDS32'] = '1'
     if adapter == 'hardware':
         env['X2W_TEST_DISPATCH_HARDWARE'] = '1'
     (directory / 'compute_root').write_bytes(C.root_blob(table_range=True))
     env['X2W_TEST_COMPUTE_ROOT'] = str(directory / 'compute_root')
     _, _, rsrc2, group, groups = C.CASES['A']
     assert groups == (3, 2, 2) and (C.KEY, C.STRIDE) == (0x01234567, 0x9e3779b9), 'the consumer hard-codes case A'
-    code = program(kind)
+    code = native_program(kind) if native else program(kind)
     (directory / 'program').write_bytes(code)
     (directory / 'data').write_bytes(DATA)
-    (directory / 'state').write_bytes(state_a(group, rsrc2))
+    (directory / 'state').write_bytes(state_a((24, 1, 1) if native else group, rsrc2))
     bits = struct.unpack('<I', struct.pack('<f', value))[0]
     written = 24 * 3 * 2 * 2  # threads per group times groups; the words past them keep the sentinel
     untouched, plain = [C.SENTINEL] * C.WORDS, C.expected('A')
     assert plain[written:] == untouched[written:]
-    expected = [word ^ bits for word in plain[:written]] + plain[written:]
+    expected = ([bits] * written + untouched[written:]) if native else (
+        [word ^ bits for word in plain[:written]] + plain[written:])
     layout = '<%dI' % C.WORDS
     mode = 'dispatch-texdim-' + kind
 
-    got, result = T.run(directory, consumer, env, mode, layout)
-    assert got == untouched, 'a Dispatch without a translation wrote the output'
-    assert len(lines(result, 'Dispatch(3, 2, 2) refused: no translation')) == 1, result.stderr[-3000:]
-    key = int(lines(result, 'x2w-draw compute request')[0].split()[3], 16)
-    T.translate(cache, dxc, key)
-    manifest = cache / f'{key:016x}.txt'
-    original = manifest.read_text()
-    assert line in original.splitlines() and 'srv 0 buf table 1 0' in original.splitlines(), original
+    manifest = original = None
+    if not native:
+        got, result = T.run(directory, consumer, env, mode, layout)
+        assert got == untouched, 'a Dispatch without a translation wrote the output'
+        assert len(lines(result, 'Dispatch(3, 2, 2) refused: no translation')) == 1, result.stderr[-3000:]
+        key = int(lines(result, 'x2w-draw compute request')[0].split()[3], 16)
+        T.translate(cache, dxc, key)
+        manifest = cache / f'{key:016x}.txt'
+        original = manifest.read_text()
+        assert line in original.splitlines() and 'srv 0 buf table 1 0' in original.splitlines(), original
 
     got, result = T.run(directory, consumer, env, mode, layout)
     wrong = [i for i in range(C.WORDS) if got[i] != expected[i]]
     assert not wrong, '%s: word=%d got=%08x expected=%08x (%d words differ)\n%s' % (
         kind, wrong[0], got[wrong[0]], expected[wrong[0]], len(wrong), result.stderr[-3000:])
     assert len(lines(result, 'Dispatch(3, 2, 2) translated')) == 1, result.stderr[-3000:]
+    if native:
+        assert lines(result, 'translated natively:'), result.stderr[-3000:]
+        assert not list(cache.glob('????????????????.txt'))
     layer = T.clean(result)
-    assert sum(a != b for a, b in zip(got, plain)) == written, 'the texel must change every written word'
+    if not native:
+        assert sum(a != b for a, b in zip(got, plain)) == written, 'the texel must change every written word'
 
     def refused(label, control_mode, reason):
         got, result = T.run(directory, consumer, env, control_mode, layout)
@@ -138,6 +186,12 @@ def check(directory, consumer, dxc, kind, adapter):
     refused('view dimension', mode + '-mismatch', f'an input texture view is not {refusal}')
     refused('no description', mode + '-undescribed', f'an input {refusal} texture has no recorded view description')
     refused('view does not fit', mode + '-clamped', 'an input texture view does not fit its texture')
+
+    if native:
+        print(f'{adapter} (native): {kind}: {C.WORDS} words match the texel {value} ({written} written words changed); '
+              f'view of another dimension, no description and a view that does not fit are each refused with the output '
+              f'untouched; debug layer: {layer}', flush=True)
+        return
 
     # Mutants: the dimension is the manifest's. The title's view is of this kind, so another name must be refused.
     for other in ('tex2d', 'tex1d' if kind != '1d' else 'tex3d'):
@@ -154,14 +208,17 @@ def check(directory, consumer, dxc, kind, adapter):
           f'another dimension are each refused with the output untouched; debug layer: {layer}', flush=True)
 
 
-def main(consumer, dxc, adapter):
+def main(consumer, dxc, adapter, native=False):
     with tempfile.TemporaryDirectory() as temporary:
         for kind in KINDS:
-            check(Path(temporary) / kind, consumer, dxc, kind, adapter)
-    print(f'startup_compute_dispatch_texture_dims: PASS on {adapter}')
+            check(Path(temporary) / kind, consumer, dxc, kind, adapter, native=native)
+    print(f'startup_compute_dispatch_texture_dims{" (native)" if native else ""}: PASS on {adapter}')
 
 
 if __name__ == '__main__':
-    if len(sys.argv) != 4 or sys.argv[3] not in ('warp', 'hardware'):
+    if len(sys.argv) == 4 and sys.argv[3] in ('warp', 'hardware'):
+        main(*sys.argv[1:])
+    elif len(sys.argv) == 5 and sys.argv[3] == 'hardware' and sys.argv[4] == 'native':
+        main(*sys.argv[1:4], native=True)
+    else:
         sys.exit(__doc__)
-    main(*sys.argv[1:])

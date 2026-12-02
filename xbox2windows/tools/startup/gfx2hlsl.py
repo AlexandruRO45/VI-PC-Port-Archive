@@ -1063,10 +1063,12 @@ def smem_mods(mods):
 # Multiply, fused multiply-add (including the literal form), reciprocal, log2, ceil and median of three use
 # only local arithmetic. Move copies its input bits. None reads a lane ID or another lane.
 UNIFORM_VALU = frozenset((
-    'v_cvt_u32_f32', 'v_cvt_i32_f32', 'v_cvt_f32_u32', 'v_cvt_f32_ubyte0', 'v_cvt_off_f32_i4',
+    'v_cvt_u32_f32', 'v_cvt_i32_f32', 'v_cvt_f32_u32', 'v_cvt_f32_i32', 'v_cvt_f32_ubyte0', 'v_cvt_off_f32_i4',
     'v_cvt_pk_u16_u32', 'v_cvt_pk_i16_i32',
-    'v_mul_f32', 'v_fma_f32', 'v_fmaak_f32', 'v_rcp_f32', 'v_log_f32', 'v_ceil_f32',
-    'v_med3_f32', 'v_mov_b32',
+    'v_add_f32', 'v_sub_f32', 'v_subrev_f32', 'v_mul_f32', 'v_fma_f32', 'v_fmaak_f32', 'v_fmamk_f32',
+    'v_mad_f32', 'v_madak_f32', 'v_madmk_f32', 'v_rcp_f32', 'v_rcp_iflag_f32', 'v_rsq_f32', 'v_sqrt_f32',
+    'v_exp_f32', 'v_log_f32', 'v_floor_f32', 'v_ceil_f32', 'v_trunc_f32', 'v_fract_f32', 'v_rndne_f32',
+    'v_sin_f32', 'v_cos_f32', 'v_min_f32', 'v_max_f32', 'v_min3_f32', 'v_max3_f32', 'v_med3_f32', 'v_mov_b32',
     # Pure 32-bit integer ALU: each lane computes the result from its own sources only, so equal sources give
     # equal results in every lane (no carry-out, no lane ID, no cross-lane read).
     'v_add_nc_u32', 'v_sub_nc_u32', 'v_subrev_nc_u32', 'v_add_nc_i32', 'v_sub_nc_i32',
@@ -3363,7 +3365,9 @@ class Stage:
                             and target in index and index[target] <= b for latch, target in jumps):
                         reason = 'loop exit crosses a backward s_cbranch_scc0'
                     elif not (inner == 's_cbranch_scc0' and exit_index > t and
-                              self.execz_scalar_exit(b, i, t, exit_index, effects, live_in, into)):
+                              self.execz_scalar_exit(b, i, t, exit_index, effects, live_in, into)) and not (
+                              inner == 's_branch' and
+                              self.execz_else_branch(b, i, t, exit_index, index, into, effects)):
                         reason = 'branch out of the block'
                 elif may & EXEC_KEYS and (entered or i in before and
                                           not EXEC_SUBSET <= clear_after(inner, inner_asm, may, before[i])):
@@ -3376,6 +3380,73 @@ class Stage:
                 if reason:
                     refused.setdefault(at, '%s inside a block s_cbranch_execz skips per lane: %s' % (inner, reason))
         return refused
+
+    def execz_else_branch(self, guard, branch, else_idx, join_idx, index, into, effects):
+        """Accept a wave-level if/else where `s_branch L_join` at the end of `then` skips `else`."""
+        if guard == 0 or branch != else_idx - 1 or join_idx <= else_idx or guard in into:
+            return False
+        save_name, save_ops, save_mods = parse(self.ins[guard - 1][3])
+        if save_mods or len(save_ops) < 2:
+            return False
+        if save_name == 's_and_saveexec_b32' and re.fullmatch(r's\d+', save_ops[0]):
+            saved = {save_ops[0]}
+            restore_op, restore_dst = 's_mov_b32', ('exec_lo', 'exec')
+        elif save_name == 's_and_saveexec_b64':
+            saved = scalar_tokens(save_ops[0])
+            if not saved:
+                return False
+            restore_op, restore_dst = 's_mov_b64', ('exec',)
+        else:
+            return False
+        rest_name, rest_ops, rest_mods = parse(self.ins[else_idx][3])
+        else_restores = (
+            rest_name == restore_op and not rest_mods and len(rest_ops) == 2
+            and rest_ops[0] in restore_dst and rest_ops[1] == save_ops[0]
+        )
+        if not else_restores:
+            join_name, join_ops, join_mods = parse(self.ins[join_idx][3])
+            join_restores = (
+                join_name == restore_op and not join_mods and len(join_ops) == 2
+                and join_ops[0] in restore_dst and join_ops[1] == save_ops[0]
+            )
+            if not join_restores:
+                return False
+            # Scalar-only else arm (e.g. phi moves) before restoring EXEC at join_idx.
+            for k in range(else_idx, join_idx):
+                op = self.ins[k][2]
+                if (op.startswith(EXECZ_REFUSED) or op.startswith(('s_cbranch', 's_branch'))
+                        or effects[k][2] & EXEC_KEYS):
+                    return False
+        andn2_op = 's_andn2_b32' if save_name == 's_and_saveexec_b32' else 's_andn2_b64'
+        exec_src = ('exec_lo', 'exec') if save_name == 's_and_saveexec_b32' else ('exec',)
+        for k in range(guard + 1, else_idx):
+            if effects[k][2] & saved:
+                kn, kops, kmods = parse(self.ins[k][3])
+                if not (kn == andn2_op and not kmods and len(kops) == 3
+                        and kops[0] == save_ops[0] and kops[1] == save_ops[0] and kops[2] in exec_src):
+                    return False
+        if not into.get(else_idx) or any(not (guard <= src < else_idx) for src in into[else_idx]):
+            return False
+        if any(src <= guard or src >= join_idx for k in range(guard + 1, else_idx)
+               for src in into.get(k, ())):
+            return False
+        for k in range(else_idx + 1, join_idx):
+            for src in into.get(k, ()):
+                if src >= join_idx:
+                    return False
+                if src < guard:
+                    if self.ins[src][2] not in ('s_cbranch_scc0', 's_cbranch_scc1'):
+                        return False
+                    if (any(effects[m][0] & saved for m in range(k, join_idx))
+                            or not (effects[join_idx][2] & EXEC_KEYS)):
+                        return False
+        for k in range(else_idx, join_idx):
+            op, asm = self.ins[k][2], self.ins[k][3]
+            if op.startswith(('s_cbranch', 's_branch')):
+                target = index.get(int(parse(asm)[1][0].split('_')[1], 16), -1)
+                if not (else_idx <= target <= join_idx):
+                    return False
+        return True
 
     def execz_scalar_exit(self, guard, branch, join, target, effects, live_in, into):
         """Prove the straight b32 lane-exhaustion exit and its shared scalar run before restoring EXEC (#2645 T3).
@@ -5193,8 +5264,8 @@ class Stage:
         if MASK_COPY_SALU_RE.match(base) and not base.startswith('s_wqm') and not (low or high):
             # (s_wqm is a no-op in _lower(): it writes nothing, so the old mask stays in its destination.)
             # a 32-bit copy of plain data: the destination no longer holds a lane mask, whatever an earlier path or join
-            # left. A 64-bit pair copy keeps its tag: scalar() lowers every b64 move as a mask copy (the lane bit only),
-            # so the truncated word must stay refused as numeric data.
+            # left. A 64-bit op of plain pairs is computed on both words by scalar() (numeric_pair_sources), whose
+            # set_s already ended any tag of the destination pair; a pair this test does not clear is left as it was.
             for tok in destinations(base, ops):
                 r = reg_range(tok)
                 if r and r[0] == 's' and r[2] == r[1]:
@@ -6316,6 +6387,22 @@ class Stage:
                 if self.tracks_uniformity():
                     self.varying_s.add(d + 1)
             return None
+        if pair and self.numeric_pair_sources(ops[1:]):
+            # No source is a lane mask (vcc, exec, a compare, carry or saveexec result, or a copy of one), so the
+            # pairs are plain 64-bit numbers. Each 32-bit half of a bitwise op or a move depends only on the same half
+            # of its sources: both words are computed, and SCC is (the 64-bit result != 0), not the low word's bit.
+            if d % 2 or dst[2] != d + 1 or dst[2] > 105:
+                raise Unsupported('%s destination %s is not an even SGPR pair' % (base, ops[0]))
+            words = [self.numeric_pair_words(base, tok) for tok in ops[1:]]
+            # The halves read only the same half of each source, and pairs are even-aligned, so writing the low
+            # word first cannot change what the high word reads.
+            self.set_s(d, text.format(*[w[0] for w in words]))
+            self.set_s(d + 1, text.format(*[w[1] for w in words]))
+            if scc:
+                self.set_scc('(s%d | s%d) != 0' % (d, d + 1))
+            if hasattr(self, 'heap_index'):
+                self.mark_heap_index(base, d, srcs, syms)
+            return None
         if is_mask:
             expr = '(%s) & 1' % expr
         if base == 's_mov_b64':
@@ -6348,6 +6435,34 @@ class Stage:
         elif pair:
             self.set_s(d + 1, self.S(high) if high is not None else '0u', uniform=high_uniform)
         return None
+
+    def numeric_pair_sources(self, toks):
+        """True when no 64-bit source operand is a lane mask: not vcc/exec, and no register of an SGPR pair holds a
+        mask's low word (self.masks) or a wave64 mask's high word (self.mask_high)."""
+        masks, high = getattr(self, 'masks', ()), getattr(self, 'mask_high', ())
+        for tok in toks:
+            tok = tok.strip()
+            if self.is_lane_mask(tok):
+                return False
+            r = reg_range(tok)
+            if r and r[0] == 's' and any(n in masks or n in high for n in range(r[1], r[2] + 1)):
+                return False
+        return True
+
+    def numeric_pair_words(self, base, tok):
+        """(low, high) uint expressions of a plain 64-bit scalar source: an even SGPR pair, null, or an inline integer
+        (sign-extended to 64 bits). A literal or a float constant is refused: its 64-bit meaning is not modelled."""
+        r = reg_range(tok)
+        if r and r[0] == 's':
+            if r[1] % 2 or r[2] != r[1] + 1 or r[2] > 105:
+                raise Unsupported('%s source %s is not an even SGPR pair' % (base, tok))
+            return self.S(r[1]), self.S(r[2])
+        if tok == 'null':
+            return '0x00000000u', '0x00000000u'
+        if re.fullmatch(r'-?\d+', tok):
+            value = int(tok)
+            return '0x%08xu' % (value & 0xffffffff), '0x%08xu' % (0xffffffff if value < 0 else 0)
+        raise Unsupported('%s 64-bit operand %s: only SGPR pairs, null and inline integers are modelled' % (base, tok))
 
     def heap_word_offset(self, tok, sym):
         """(param, word, scale, add) when tok, whose symbol before this instruction is sym, holds root constant word
@@ -13160,12 +13275,20 @@ def pipeline_key(vs_code, ps_code, root_blob, layout=b'', ps_inputs=None, slot57
     return fnv(slot57_entry, key) if slot57_entry else key
 
 
-def compute_key(cs_code, data, root_blob, desc, state_a=b'', state_b=b''):
+COMPUTE_REVISION = b'x2w-startup-shader-29cs'
+# A string, not a bytes literal: shader_cache_revision.py reads the translator's current compute revision from
+# its b'x2w-startup-shader-<n>cs' literal and must keep seeing COMPUTE_REVISION alone. The runtime still accepts
+# revision-28 archives (src/shader_compute_request.cpp read_compute_request).
+COMPUTE_REVISION_28 = 'x2w-startup-shader-28cs'.encode('ascii')
+
+
+def compute_key(cs_code, data, root_blob, desc, state_a=b'', state_b=b'', *, revision=COMPUTE_REVISION):
     """The runtime key of a device slot 67 compute request (req_<key>.c67, .data, .root, .desc, .sa, .sb): the
     graphics revision followed by "cs", then each part preceded by its length as a little-endian u64: the code,
     the words 7-8 blob, the root signature, the 12 description words with their pointers zeroed and the two
-    state blocks."""
-    key = fnv(b'x2w-startup-shader-29cs')
+    state blocks. revision names the hash revision: the current one by default, revision 28 when replaying an
+    older archive."""
+    key = fnv(revision)
     for part in (cs_code, data, root_blob, desc, state_a, state_b):
         key = fnv(part, fnv(struct.pack('<Q', len(part)), key))
     return key
@@ -13198,7 +13321,10 @@ def load_compute_request(out_dir, key, refusals=None, *, pipeline_type=ComputePi
     for ext, word in (('.c67', 6), ('.data', 8), ('.sa', 2), ('.sb', 4)):
         if len(parts[ext]) != words[word]:
             raise Unsupported('compute request %s is %d bytes, the description says %d' % (ext, len(parts[ext]), words[word]))
-    if compute_key(parts['.c67'], parts['.data'], parts['.root'], desc, parts['.sa'], parts['.sb']) != key:
+    # Match new captures and keep revision-28 archives replayable, as read_compute_request does.
+    if all(compute_key(parts['.c67'], parts['.data'], parts['.root'], desc, parts['.sa'], parts['.sb'],
+                       revision=revision) != key
+           for revision in (COMPUTE_REVISION, COMPUTE_REVISION_28)):
         raise Unsupported('compute request files do not match the key in their name')
     code = parts['.c67']
     if not code or len(code) % 4:

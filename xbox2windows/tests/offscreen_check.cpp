@@ -460,7 +460,7 @@ bool validate_compute_mesh_texture_fallback_args(int argc, char** argv)
 }
 
 template<class AfterCase>
-OperationResult run_readback_batch(const OperationContext& ctx, AfterCase after_case)
+OperationResult run_readback_batch(const OperationContext& ctx, AfterCase after_case, bool flatAttr = false)
 {
     const std::string_view operation(ctx.argv[2]);
     const bool pairs = operation == "--check-pixel-pairs";
@@ -479,7 +479,8 @@ OperationResult run_readback_batch(const OperationContext& ctx, AfterCase after_
                 if (!program.pipeline) program = load_compute_store_program(ctx.device, shader);
                 check_compute_store_reference(ctx.device, program, ctx.argv[i]);
             } else {
-                check_translated_pixel(ctx.device, shader, false, ctx.argv[i]);
+                check_translated_pixel(ctx.device, shader, false, ctx.argv[i],
+                                       D3D12_COLOR_WRITE_ENABLE_ALL, nullptr, flatAttr);
             }
             after_case(index);
         } catch (const ReadbackMismatch& e) {
@@ -501,6 +502,11 @@ OperationResult run_readback_batch(const OperationContext& ctx, AfterCase after_
 OperationResult run_check_batch(const OperationContext& ctx)
 {
     return run_readback_batch(ctx, [](int) {});
+}
+
+OperationResult run_check_pixel_flat_batch(const OperationContext& ctx)
+{
+    return run_readback_batch(ctx, [](int) {}, true);
 }
 
 OperationResult run_pixel_batch_debug_control(const OperationContext& ctx)
@@ -853,6 +859,13 @@ OperationResult run_check_pixel_case(const OperationContext& ctx)
 {
     check_translated_pixel(ctx.device, ctx.argv[3], false, ctx.argv[4], D3D12_COLOR_WRITE_ENABLE_ALL,
                            ctx.argc == 6 ? ctx.argv[5] : nullptr);
+    return {OutcomeKind::pass, nullptr};
+}
+
+OperationResult run_check_pixel_flat_case(const OperationContext& ctx)
+{
+    check_translated_pixel(ctx.device, ctx.argv[3], false, ctx.argv[4], D3D12_COLOR_WRITE_ENABLE_ALL,
+                           ctx.argc == 6 ? ctx.argv[5] : nullptr, true);
     return {OutcomeKind::pass, nullptr};
 }
 
@@ -1731,6 +1744,7 @@ OperationResult run_serve(const OperationContext& ctx);
 const OperationSpec kOperations[] = {
     {"--serve", 3, 3, nullptr, kNoGate, run_serve},
     {"--check-pixel-batch", 5, kUnboundedArgc, nullptr, kNoGate, run_check_batch},
+    {"--check-pixel-flat-batch", 5, kUnboundedArgc, nullptr, kNoGate, run_check_pixel_flat_batch},
     {"--check-pixel-pairs", 5, kUnboundedArgc, validate_pixel_pairs_args, kNoGate, run_check_batch},
     {"--pixel-batch-debug-control", 7, 7, nullptr, kNoGate, run_pixel_batch_debug_control},
     {"--pixel-batch-removal-control", 7, 7, nullptr, kNoGate, run_pixel_batch_removal_control},
@@ -1810,6 +1824,7 @@ const OperationSpec kOperations[] = {
     {"--check-pixel-gather", 5, 5, nullptr, kNoGate, run_check_pixel_gather},
     {"--check-pixel-compare-gather", 6, 7, nullptr, kNoGate, run_check_pixel_compare_gather},
     {"--check-pixel-case", 5, 6, nullptr, kNoGate, run_check_pixel_case},
+    {"--check-pixel-flat-case", 5, 6, nullptr, kNoGate, run_check_pixel_flat_case},
     {"--check-pixel-case-rg", 5, 5, nullptr, kNoGate, run_check_pixel_case_rg},
     {"--compute-to-pixel", 6, 7, nullptr, kNoGate, run_compute_to_pixel},
     {"--check-pixel-attribute", 5, 5, nullptr, kNoGate, run_check_pixel_attribute},
@@ -2166,6 +2181,10 @@ int run_self_test()
         return 1;
     if (!check_cli({"offscreen_check", "warp", "--check-pixel", "a.cso", "invalid"}, CliAction::usage_error,
                    "Unknown GPU operation or invalid arguments: --check-pixel")) return 1;
+    if (!check_cli({"offscreen_check", "warp", "--check-pixel-flat-case", "a.cso"}, CliAction::usage_error,
+                   "Unknown GPU operation or invalid arguments: --check-pixel-flat-case")) return 1;
+    if (!check_cli({"offscreen_check", "warp", "--check-pixel-flat-batch", "a.cso"}, CliAction::usage_error,
+                   "Unknown GPU operation or invalid arguments: --check-pixel-flat-batch")) return 1;
     if (!check_cli({"offscreen_check", "warp", "--mesh-entry", "a", "b", "c", "invalid"}, CliAction::usage_error,
                    "Unknown GPU operation or invalid arguments: --mesh-entry")) return 1;
     if (!check_cli({"offscreen_check", "warp", "--mesh-amplified", "as", "ms", "ps"}, CliAction::usage_error,
@@ -2186,6 +2205,10 @@ int run_self_test()
     if (!check_cli({"offscreen_check", "warp", "out.bmp"}, CliAction::draw)) return 1;
     if (!check_cli({"offscreen_check", "hardware", "out.bmp", "vs.cso", "ps.cso"}, CliAction::draw)) return 1;
     if (!check_cli({"offscreen_check", "warp", "--check-pixel", "a.cso", "bgra"}, CliAction::operation)) return 1;
+    if (!check_cli({"offscreen_check", "warp", "--check-pixel-flat-case", "a.cso", "a.case"},
+                   CliAction::operation)) return 1;
+    if (!check_cli({"offscreen_check", "warp", "--check-pixel-flat-batch", "a.cso", "a.case"},
+                   CliAction::operation)) return 1;
     if (!check_cli({"offscreen_check", "warp", "--mesh-indexed-fallback", "cs", "vs", "ps", "fixture"},
                    CliAction::operation)) return 1;
     if (!check_cli({"offscreen_check", "warp", "--spirv-compare-sampler", "a.dxil", "5", "ref.bin"},

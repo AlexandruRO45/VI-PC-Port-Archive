@@ -6,6 +6,14 @@ on:
   pull_request:
     branches: [main, cpp-migration]
   workflow_dispatch:
+    inputs:
+      coverage_only:
+        description: 'Run only the fixtures that record instruction coverage'
+        type: boolean
+        default: false
+
+env:
+  COVERAGE_ONLY: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.coverage_only == 'true' }}
 
 concurrency:
   group: windows-checks-${{ github.event_name }}-${{ github.event.pull_request.number || (github.event_name == 'workflow_dispatch' && github.run_id) || github.ref }}
@@ -492,6 +500,13 @@ jobs:
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
             if (Get-Command sccache -CommandType Application -ErrorAction SilentlyContinue) { sccache --show-stats }
             ctest --preset pr --no-tests=error --output-junit "$PWD/out/test-results.xml"
+          } elseif ($env:COVERAGE_ONLY -eq 'true') {
+            cmake --build --preset dev
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            if (Get-Command sccache -CommandType Application -ErrorAction SilentlyContinue) { sccache --show-stats }
+            # Only the fixtures that write form_coverage records: the chart also measures x64, so
+            # a shader-only run would report a lower x64 figure. -E keeps the hardware variants out.
+            ctest --preset dev --no-tests=error --parallel 4 -E '_hardware$' -R '^(cpu_|pixel_aot_|compute_store_aot_|mesh_entry_aot_)' --output-junit "$PWD/out/test-results.xml"
           } else {
             cmake --build --preset dev
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -508,7 +523,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           ctest --preset dev --no-tests=error -R '^native_dxil_llvm_ident_controls$'
       - name: Require the SPIR-V bridge WARP tests
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && env.COVERAGE_ONLY != 'true' }}
         shell: pwsh
         run: ./out/pe-env/Scripts/python.exe -B tests/spirv_window/require_warp_results.py out/test-results.xml
       - name: Draw the coverage dashboard
@@ -528,7 +543,7 @@ jobs:
           if-no-files-found: error
           overwrite: true
       - name: Build and smoke-test the standalone GPU check
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && env.COVERAGE_ONLY != 'true'
         shell: pwsh
         run: .\tools\package-gpu-check.ps1
       - name: Upload verified GPU check
@@ -542,7 +557,9 @@ jobs:
           if-no-files-found: error
   build-and-test-release:
     name: Build and test on Windows at /O2
-    if: github.event_name != 'pull_request'
+    if: >-
+      github.event_name != 'pull_request' &&
+      !(github.event_name == 'workflow_dispatch' && github.event.inputs.coverage_only == 'true')
     runs-on: windows-2025
     timeout-minutes: 30
     env:
@@ -634,6 +651,8 @@ jobs:
     name: Publish the coverage chart
     needs: [build-and-test, build-and-test-release]
     if: >-
+      !cancelled() && needs.build-and-test.result == 'success' &&
+      (needs.build-and-test-release.result == 'success' || needs.build-and-test-release.result == 'skipped') &&
       github.repository == 'R0Y00/Xbox2Windows' && github.ref == 'refs/heads/main' &&
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-24.04

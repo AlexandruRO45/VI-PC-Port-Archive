@@ -66,16 +66,21 @@ x2w_startup::ComPtr<ID3D12RootSignature> make_native_mesh86_root(
         for (UINT i = 0; i < target.views.size(); ++i) {
             const auto& view = target.views[i];
             const bool image = view.kind == Kind::texture_srv || view.kind == Kind::comparison_texture_srv;
+            const bool indexed_raw = view.kind == Kind::indexed_raw_srv;
             const bool scalar = view.kind == Kind::buffer_srv || view.kind == Kind::raw_vector_srv ||
-                view.kind == Kind::byte_window_srv || view.kind == Kind::root_buffer_srv;
+                view.kind == Kind::byte_window_srv || view.kind == Kind::root_buffer_srv || indexed_raw;
             require(view.shader_register == i && view.root_parameter < guest.size() && (image || scalar) &&
                     (!image || view.image_dimension == 0 || view.image_dimension == 1 || view.image_dimension == 5),
                     "unsupported native Mesh86 SRV shape");
             const auto type = guest[view.root_parameter].type;
-            require(type == D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE ? !(view.byte_offset & 31) :
-                    !image && !view.byte_offset && (type == D3D12_ROOT_PARAMETER_TYPE_SRV ||
-                                                   type == D3D12_ROOT_PARAMETER_TYPE_CBV),
+            const bool table = type == D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+            require(table ? !(view.byte_offset & 31) :
+                    !image && !indexed_raw && !view.byte_offset && (type == D3D12_ROOT_PARAMETER_TYPE_SRV ||
+                                                                   type == D3D12_ROOT_PARAMETER_TYPE_CBV),
                     "invalid native Mesh86 SRV source");
+            require(!indexed_raw || (view.array_count == 1 && view.required_bytes &&
+                    !(view.required_bytes % 4) && view.required_bytes <= 2048),
+                    "invalid native Mesh86 indexed raw SRV record stride");
         }
         const UINT count = static_cast<UINT>(target.views.size());
         const bool map = pixel ? shader.pixel_texture_heap_slot_map : shader.mesh_texture_heap_slot_map;
@@ -309,9 +314,9 @@ IndirectBufferView mesh86_material_buffer(Wrapper* self, const Pass& pass, const
             const auto offset = address - reinterpret_cast<u64>(range.owner->own().title_memory);
             const auto width = backing->GetDesc().Width;
             if (offset < width && width - offset <= UINT_MAX) {
-                const UINT words[]{static_cast<UINT>(address), static_cast<UINT>(address >> 32),
-                                   static_cast<UINT>(width - offset), 0};
-                if (auto resolved = indirect_table_buffer(self, words, false, &reason); resolved.resource) return resolved;
+                const UINT placed_words[]{static_cast<UINT>(address), static_cast<UINT>(address >> 32),
+                                          static_cast<UINT>(width - offset), 0};
+                if (auto resolved = indirect_table_buffer(self, placed_words, false, &reason); resolved.resource) return resolved;
             }
         }
         // A committed buffer has title memory but is never in the placement index, so the two
@@ -423,6 +428,12 @@ const char* bind_native_mesh86(Wrapper* self, Pass& pass, ID3D12GraphicsCommandL
                 const char* reason = nullptr;
                 UINT words[8]{};
                 const auto view = mesh86_material_buffer(self, pass, source, reason, words);
+                if (!reason && source.kind == Kind::indexed_raw_srv) {
+                    if (view.stride != source.required_bytes)
+                        reason = "indexed raw SRV record stride mismatch";
+                    else if (view.bytes > UINT_MAX || view.bytes % source.required_bytes)
+                        reason = "indexed raw SRV size is invalid for its record stride";
+                }
                 if (!reason && view.bytes < source.required_bytes) reason = "material buffer is smaller than the shader's minimum read";
                 if (!reason) reason = buffer(slot, view);
                 if (reason) {

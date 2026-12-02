@@ -4,14 +4,14 @@
 
 namespace x2w {
 struct LocalDataAccess {
-    unsigned offset, address, data0, data1, destination, count;
-    unsigned pair_words; // Width of each independently offset element; zero for a single address.
-    bool read, stride64, return_old;
-    const char *atomic_ir, *atomic_hlsl;
-    bool subtract, compare_exchange;
-    unsigned store_bits;
-    unsigned read_bits, read_destination_shift;
-    bool read_signed, read_d16;
+    unsigned offset = 0, address = 0, data0 = 0, data1 = 0, destination = 0, count = 0;
+    unsigned pair_words = 0; // Width of each independently offset element; zero for a single address.
+    bool read = false, stride64 = false, return_old = false;
+    const char *atomic_ir = nullptr, *atomic_hlsl = nullptr;
+    bool subtract = false, compare_exchange = false;
+    unsigned store_bits = 0;
+    unsigned read_bits = 0, read_destination_shift = 0;
+    bool read_signed = false, read_d16 = false;
     unsigned byte_offset(unsigned element) const {
         if (!pair_words) return offset + 4 * element;
         unsigned encoded = (offset >> (8 * (element / pair_words))) & 255;

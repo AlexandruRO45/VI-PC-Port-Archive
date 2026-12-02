@@ -179,32 +179,41 @@ def check_compiler(compile_dxil, sdk):
     print('startup_compute_dispatch_cube compile: PASS')
 
 
-def check(compile_dxil, consumer, sdk, work, adapter):
+def check(compile_dxil, consumer, sdk, work, adapter, native=False):
     cache, env = prepare_case(work, adapter)
-    env.pop('X2W_NATIVE_SHADERS', None)
-    env.pop('X2W_NATIVE_SHADERS_ONLY', None)
+    if native:
+        env['X2W_NATIVE_SHADERS'] = sdk
+        env['X2W_NATIVE_SHADERS_ONLY'] = '1'
+    else:
+        env.pop('X2W_NATIVE_SHADERS', None)
+        env.pop('X2W_NATIVE_SHADERS_ONLY', None)
     (work / 'program').write_bytes(program())
     (work / 'state').write_bytes(STATE)
     untouched, want = [SENTINEL] * WORDS, expected()
     assert want != untouched
 
-    got, result = dispatch(work, consumer, env, MODE, probe=True)
-    check_words(got, untouched, 'before translation')
-    assert len(lines(result, 'Dispatch(3, 2, 2) refused: no translation')) == 1, result.stderr[-3000:]
-    [request] = cache.glob('req_*.c67')
-    key = request.stem.removeprefix('req_')
-    manifest, original = publish(compile_dxil, sdk, cache, key)
-    if adapter == 'warp':
-        hlsl_program(sdk, cache, key)
+    manifest = original = None
+    if not native:
+        got, result = dispatch(work, consumer, env, MODE, probe=True)
+        check_words(got, untouched, 'before translation')
+        assert len(lines(result, 'Dispatch(3, 2, 2) refused: no translation')) == 1, result.stderr[-3000:]
+        [request] = cache.glob('req_*.c67')
+        key = request.stem.removeprefix('req_')
+        manifest, original = publish(compile_dxil, sdk, cache, key)
+        if adapter == 'warp':
+            hlsl_program(sdk, cache, key)
 
     got, result = dispatch(work, consumer, env, MODE)
     check_words(got, want, 'cube samples')
     assert len(lines(result, 'Dispatch(3, 2, 2) translated')) == 1 and not lines(result, 'refused'), result.stderr[-3000:]
+    if native:
+        assert lines(result, 'translated natively:'), result.stderr[-3000:]
+        assert not list(cache.glob('????????????????.txt'))
     errors = [line for line in lines(result, 'x2w-d3d12-debug ') if ' sev=0 ' in line or ' sev=1 ' in line]
     assert not errors, errors[0]
     layers = lines(result, 'x2w-d3d12 debug layer: ')
     assert layers and '0x00000000' in layers[0], ('debug layer not enabled', layers)
-    print(f'{adapter}: {GROUPS * LANES} cube samples (24 distinct texels) match the D3D face mapping; '
+    print(f'{adapter}{" (native)" if native else ""}: {GROUPS * LANES} cube samples (24 distinct texels) match the D3D face mapping; '
           'debug layer: enabled, no error message', flush=True)
 
     def refused(label, mode, reason):
@@ -219,6 +228,11 @@ def check(compile_dxil, consumer, sdk, work, adapter):
     refused('2D array view', MODE + '-array', REJECTED)
     refused('no description', MODE + '-undescribed', 'an input cube texture has no recorded view description')
     refused('view does not fit', MODE + '-twelve', 'an input texture view does not fit its texture')
+
+    if native:
+        print(f'{adapter} (native): a TEXTURE2DARRAY view, no description and a view on twelve slices '
+              'are each refused with the output untouched', flush=True)
+        return
 
     # Mutants: the dimension is the manifest's. The title's view is a cube, so another name must be refused.
     assert original.count(INPUT_LINE) == 1
@@ -236,13 +250,13 @@ def check(compile_dxil, consumer, sdk, work, adapter):
           f'tex2d or texcube are each refused with the output untouched', flush=True)
 
 
-def main(compile_dxil, consumer, renderer, sdk, adapter):
+def main(compile_dxil, consumer, renderer, sdk, adapter, native=False):
     if adapter == 'hardware':
         wave = render(renderer, adapter, '--shader-wave32')
         assert wave.returncode == 0, wave.stdout + wave.stderr
     with TemporaryDirectory() as directory:
-        check(compile_dxil, consumer, sdk, Path(directory) / adapter, adapter)
-    print(f'startup_compute_dispatch_cube: PASS on {adapter}')
+        check(compile_dxil, consumer, sdk, Path(directory) / adapter, adapter, native=native)
+    print(f'startup_compute_dispatch_cube{" (native)" if native else ""}: PASS on {adapter}')
 
 
 if __name__ == '__main__':
@@ -250,5 +264,7 @@ if __name__ == '__main__':
         check_compiler(*sys.argv[2:])
     elif len(sys.argv) == 6 and sys.argv[5] in ('warp', 'hardware'):
         main(*sys.argv[1:])
+    elif len(sys.argv) == 7 and sys.argv[5] == 'hardware' and sys.argv[6] == 'native':
+        main(*sys.argv[1:6], native=True)
     else:
         sys.exit(__doc__)
