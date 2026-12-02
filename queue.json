@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T22:19:00Z",
+  "generated_at": "2026-12-02T22:21:23Z",
   "counts": {
     "total_open_scanned": 885,
-    "gate_passing_candidates": 463,
-    "needing_tests": 194,
-    "ready_to_merge": 13,
-    "llm_cached": 194,
-    "llm_calls_this_run": 2
+    "gate_passing_candidates": 462,
+    "needing_tests": 192,
+    "ready_to_merge": 12,
+    "llm_cached": 192,
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -3542,7 +3542,7 @@
       "author": "vasanex",
       "base": "main",
       "head_sha": "4ecff80a7c07ac9d95899b99438dc27de730a0c7",
-      "updated_at": "2026-12-02T22:17:21Z",
+      "updated_at": "2026-12-02T22:17:38Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -4295,38 +4295,6 @@
         "Production path is unchanged: forget() on a busy fake id still marks retire_when_free, so sweep_release_owners can still release a fake id i",
         "drop_synthetic_for_test removes backings and user entries without the release path, which could hide leaks in bind.rs tests.",
         "PR description is truncated mid-sentence in the alloc_pool.rs section, so the full intended change is unverifiable from the excerpt."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3470,
-      "title": "Shaders: fail safe on unknown cache settings",
-      "url": "https://github.com/xcl-dev/xcl/pull/3470",
-      "author": "bmjask",
-      "base": "main",
-      "head_sha": "c2393f82f8f6fa9440f85bfc0a51224a23bc1066",
-      "updated_at": "2026-12-02T20:45:22Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:d3d12",
-        "area:shaders"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify that known operational XCL_* switches leave the prepared-cache settings key unchanged, while unknown XCL_* variables (e.g. XCL_TRACEX) change it. Run the shaders and standin unit tests.",
-      "red_flags": [
-        "standin.rs test edits (deferred-release assertions, new unref call) are described as a prerequisite in another PR but are included in this d",
-        "Any unknown XCL_* variable now changes the canonical v2 key, which invalidates existing prepared caches broadly; confirm this churn is inten",
-        "Two existing assertions were flipped to assert_ne, so the cache-neutral behavior for unknown diagnostics is intentionally reversed and needs"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -6087,39 +6055,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 706,
-      "title": "Shaders: xcl disasm prints EXP targets and VINTRP attributes (#664)",
-      "url": "https://github.com/xcl-dev/xcl/pull/706",
-      "author": "milas6669",
-      "base": "main",
-      "head_sha": "a8561bdaf770bb03bf8c88ec866a948b6fe259d6",
-      "updated_at": "2026-12-02T19:41:57Z",
-      "goal": false,
-      "gpu_targets": [
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:recompiler"
-      ],
-      "safe_checks": 2,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "saintwolf",
-        "throny"
-      ],
-      "disagrees": false,
-      "testing_hint": "Verify that xcl disasm prints EXP targets, off/enabled sources, done/compr/vm, and VINTRP attr/channel and p10/p20/p0 names. Run exp_text_matches_llvm and vintrp_attribute_and_channel.",
-      "red_flags": [
-        "The vop3_source_and_output_modifiers test is cut off in the diff with an empty body, so it may not compile.",
-        "exp_text_matches_llvm reads tests/data/llvm-amdgpu/gfx10_exp.txt, an external corpus file; a missing file panics the test.",
-        "Disassembly text is embedded in translated HLSL comments, so existing DXIL cache entries will miss once on first run."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 700,
       "title": "PE loader: skip export ordinals past u32::MAX (#691)",
       "url": "https://github.com/xcl-dev/xcl/pull/700",
@@ -6335,17 +6270,6 @@
         "brainhay5",
         "saintwolf",
         "tiagonleal"
-      ]
-    },
-    {
-      "number": 3652,
-      "title": "Recompiler: signal Partner::Spin exit bit (0x4000_0000) in @xcl.spin.wait",
-      "url": "https://github.com/xcl-dev/xcl/pull/3652",
-      "head_sha": "4b77d6a701e41eb56aaf9391a49755c6c21e4ffb",
-      "checked_by": [
-        "Foniass",
-        "tiagonleal",
-        "vasanex"
       ]
     }
   ]
