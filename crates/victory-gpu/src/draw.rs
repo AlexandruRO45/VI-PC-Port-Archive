@@ -3022,7 +3022,8 @@ impl State {
                 continue;
             };
             n[1] += 1;
-            let placed = crate::descriptor::host::placed_texture_growing(&view);
+            // Whole: what a bake reads is baked for good.
+            let placed = crate::descriptor::host::placed_texture_whole(&view);
             let resource = match placed.as_deref().or(Some(&view)) {
                 Some(&View::Shader(resource, _)) => resource as This,
                 _ => continue,
