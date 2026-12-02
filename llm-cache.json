@@ -2289,6 +2289,20 @@
       "test_tier": 2,
       "testing_hint": "Run XCL_DRED=1 over repeated sessions exercising sparse upload/readback, texture uploads, and present, and confirm no XCL thread freeze. Check that DRED breadcrumb buffers are still released."
     },
+    "3725:ad7c0a897110adad4fa038f7051f6020c8f018ef": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "The test added at the end of the diff is truncated mid-statement, so its assertions are not visible.",
+        "The description cites a budget test on a distinct view size, but no such test appears in the diff.",
+        "Paged entries depend on page_map being re-resolved outside the TEXTURES lock. An unmapped entry is removed only from STREAM_RECHECK, so its "
+      ],
+      "test_tier": 2,
+      "testing_hint": "Verify that a late write into a moved physical page of a paged texture queues a re-upload, and that partial uploads no longer trigger whole uploads every 4 frames. Check the 32-per-frame cap."
+    },
     "3727:7d99466f5ec5feaa94843440e111c096e9c170fd": {
       "gpu_targets": [
         "nvidia",
