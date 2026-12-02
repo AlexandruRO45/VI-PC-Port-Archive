@@ -2522,6 +2522,20 @@
       "test_tier": 3,
       "testing_hint": "Verify that concurrent first-frame two-pass ExecuteIndirect(DispatchMesh) submits on a cold cache no longer crash in SetPipelineState, and that the new cache race unit test passes."
     },
+    "3718:1c7886ce2b52ab3a8e522f06e3ff96f601d52c65": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "MADE cache lock is released and re-taken between the hit read and the update, so concurrent views of the same address can race on the cached",
+        "xg::Texture::new is rebuilt inside cap_of on every SRV hit where the mip changes, adding per-call cost on a hot path",
+        "Only one unit test covers the capped extent; no coverage for the MADE hit or reactivation sync path that the review changes introduced"
+      ],
+      "test_tier": 3,
+      "testing_hint": "Verify that textures viewed via CreateShaderResourceViewAtX with MostDetailedMip>0 or ResourceMinLODClamp>0 show correct albedo, normal, and poster content across repeated runs, with no black surfaces. Also run the cappe"
+    },
     "3719:128eb1b5945f4a5e8535d370811afb60b91993d6": {
       "gpu_targets": [
         "nvidia",

@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T20:38:57Z",
+  "generated_at": "2026-12-02T20:40:42Z",
   "counts": {
     "total_open_scanned": 894,
-    "gate_passing_candidates": 483,
-    "needing_tests": 214,
+    "gate_passing_candidates": 482,
+    "needing_tests": 213,
     "ready_to_merge": 3,
-    "llm_cached": 212,
-    "llm_calls_this_run": 0
+    "llm_cached": 213,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -2945,6 +2945,38 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3718,
+      "title": "D3D12.X: bound CreateShaderResourceViewAtX textures to resident mips",
+      "url": "https://github.com/xcl-dev/xcl/pull/3718",
+      "author": "Lakanya",
+      "base": "main",
+      "head_sha": "1c7886ce2b52ab3a8e522f06e3ff96f601d52c65",
+      "updated_at": "2026-12-02T20:27:03Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:hle"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify that textures viewed via CreateShaderResourceViewAtX with MostDetailedMip>0 or ResourceMinLODClamp>0 show correct albedo, normal, and poster content across repeated runs, with no black surfaces. Also run the cappe",
+      "red_flags": [
+        "MADE cache lock is released and re-taken between the hit read and the update, so concurrent views of the same address can race on the cached",
+        "xg::Texture::new is rebuilt inside cap_of on every SRV hit where the mip changes, adding per-call cost on a hot path",
+        "Only one unit test covers the capped extent; no coverage for the MADE hit or reactivation sync path that the review changes introduced"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3711,
       "title": "D3D12.X: keep first scale_indirect_pipeline entry alive across races",
       "url": "https://github.com/xcl-dev/xcl/pull/3711",
@@ -3369,41 +3401,6 @@
         "1- and 2-byte HLSL path reads one dword per element, so a 2-byte element straddling a dword boundary (s&3==3) appears to be read incorrectly",
         "Diff is truncated mid-function in compile_shaders and the summary is cut off, so the full shader and dispatch logic cannot be reviewed.",
         "Shader compilation and PSO creation run off-thread with a static SHADERS/DISPATCHES state; the fallback and ordering guarantees before CopyT"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3650,
-      "title": "Recompiler: simplify direct DXIL binary16, D16, and buffer store lowering",
-      "url": "https://github.com/xcl-dev/xcl/pull/3650",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "4f39cd191811eace5ebd31f3adb8f613b7a9cd9d",
-      "updated_at": "2026-12-02T19:35:55Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 2,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "Foniass",
-        "vasanex"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the new half-conversion, unsigned-conversion, and PKRTZ unit tests, then check formatted and partial-dword buffer stores at unaligned offsets and sizes 1 to 16 bytes, including dynamic-format stores, against the pre-",
-      "red_flags": [
-        "Diff is truncated mid-function in for_store_words, so the full store loop and its guard logic cannot be reviewed.",
-        "Commit 1 drops NaN and zero guards in cvt_u32 and f16_rtz while claiming unchanged semantics; the edge cases need explicit verification.",
-        "Depends on PR #2289, which is reported as conflicting on main; the size savings are unverified across the claimed 329 shaders."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -4011,41 +4008,6 @@
         "Diff is truncated, so window_stats.rs (the bulk of the change) could not be reviewed for correctness.",
         "sparse.rs upload path changes drain(..) to iter() with a later clear(); verify staged data is not reused or lost when submit_dirty_batch fai",
         "want_view now calls window_stats::given() on the out-of-view path; confirm it is fully gated so the off-by-default cost claim holds."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3626,
-      "title": "D3D12.X: sRGB textures with unordered access are typeless on the PC",
-      "url": "https://github.com/xcl-dev/xcl/pull/3626",
-      "author": "CharlyRien",
-      "base": "main",
-      "head_sha": "3e7685b7ad2055b7ab3394da1e270cd1a7d84bfd",
-      "updated_at": "2026-12-02T19:36:02Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12",
-        "area:docs-ci"
-      ],
-      "safe_checks": 2,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "AAsobu",
-        "fromthemoonx"
-      ],
-      "disagrees": false,
-      "testing_hint": "With XCL_SRGB_TYPELESS=1, check that sRGB UAV-written hair keeps its volume and that SRVs/RTVs still sample and render with sRGB conversion. Confirm BGRX sRGB textures lose the UAV flag as before, and that the unset defa",
-      "red_flags": [
-        "Diff is truncated mid-function (pc_uav_linear_format / device_format_supports_uav), so the full change cannot be reviewed.",
-        "The summary describes a live counter that keeps table locks off resource release and view creation, but no such code appears in the shown di",
-        "THIRD_PARTY.md says the mapping was 'code written independently', yet device_x.rs states it follows VIctory's resource.rs under GPL-3.0; the"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
