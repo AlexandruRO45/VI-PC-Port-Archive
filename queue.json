@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T03:07:50Z",
+  "generated_at": "2026-12-02T03:09:21Z",
   "counts": {
-    "total_open_scanned": 943,
+    "total_open_scanned": 946,
     "gate_passing_candidates": 518,
     "needing_tests": 176,
     "ready_to_merge": 63,
-    "llm_cached": 175,
+    "llm_cached": 176,
     "llm_calls_this_run": 1
   },
   "items": [
@@ -2605,6 +2605,37 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3637,
+      "title": "D3D12.X: log PresentX waits that time out; XCL_PRESENT_WAIT_MS",
+      "url": "https://github.com/xcl-dev/xcl/pull/3637",
+      "author": "vasanex",
+      "base": "main",
+      "head_sha": "c6ca11965fb133634c7a291ebc1880b8ec2aeb7b",
+      "updated_at": "2026-12-02T03:07:50Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Force a PresentX copy wait timeout (e.g. XCL_PRESENT_WAIT_MS=1) and confirm xcl.log shows the numbered warning. Without the variable, confirm the default 2000 ms wait is unchanged.",
+      "red_flags": [
+        "Warning counter is a process-wide static, not per-Presenter, so counts span presenter instances",
+        "XCL_PRESENT_WAIT_MS accepts large values that can block PresentX on the calling thread for that long"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3633,
       "title": "Shaders: keep pipeline libraries across changes and every runtime build",
       "url": "https://github.com/xcl-dev/xcl/pull/3633",
@@ -4288,33 +4319,6 @@
       "red_flags": [
         "A new baseline with no existing file inherits NamedTemporaryFile's 0600 mode instead of the umask default, a silent permission change",
         "The new test calls a run() helper that is not in the visible diff; confirm it is defined in the test module"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2644,
-      "title": "Scripts: match smoke report headers on their own lines",
-      "url": "https://github.com/xcl-dev/xcl/pull/2644",
-      "author": "luckyteagirl",
-      "base": "main",
-      "head_sha": "61920f94b93ff6cdcf4a1620999a4b6c79757eb2",
-      "updated_at": "2026-12-01T08:33:02Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 0,
-      "areas": [
-        "area:docs-ci",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run scripts/test_pr_check.py and confirm a title containing 'xcl-smoke v1' no longer ends the block, while two reports in one fence still parse as separate blocks.",
-      "red_flags": [
-        "New test asserts only that no problems are reported; it does not check that the block's fields were parsed."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
