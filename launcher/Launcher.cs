@@ -855,8 +855,11 @@ namespace Foxhound
             foreach (string raw in s.Get("extra", "").Split('\n'))
             {
                 string line = raw.Trim();
+                // Lines copied from a .cmd file: "set NAME=VALUE" is NAME=VALUE (it was read as the name
+                // "VICTORY_SET NAME" and did nothing, silently); "rem ..." and ":: ..." are comments.
+                if (line.StartsWith("set ", StringComparison.OrdinalIgnoreCase)) line = line.Substring(4).TrimStart();
                 int eq = line.IndexOf('=');
-                if (eq <= 0 || line.StartsWith("#")) continue;
+                if (eq <= 0 || line.StartsWith("#") || line.StartsWith("::") || line.StartsWith("rem ", StringComparison.OrdinalIgnoreCase)) continue;
                 string name = line.Substring(0, eq).Trim();
                 if (!name.StartsWith("VICTORY_", StringComparison.OrdinalIgnoreCase)) name = "VICTORY_" + name;
                 env[name.ToUpperInvariant()] = line.Substring(eq + 1).Trim();
