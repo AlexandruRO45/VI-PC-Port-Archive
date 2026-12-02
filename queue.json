@@ -1,11 +1,11 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T02:59:47Z",
+  "generated_at": "2026-12-02T03:01:31Z",
   "counts": {
     "total_open_scanned": 942,
-    "gate_passing_candidates": 519,
-    "needing_tests": 177,
+    "gate_passing_candidates": 522,
+    "needing_tests": 180,
     "ready_to_merge": 63,
     "llm_cached": 174,
     "llm_calls_this_run": 0
@@ -141,6 +141,39 @@
         "Test file diff is truncated, so the full batching assertions could not be reviewed",
         "may_use_lds pre-scan heuristic (DS op classification, GDS check) gates batching; a miss could expand XCL_X_SLOT into LDS",
         "Single first_lane(exec) call is shared across the batch; correctness depends on no batched instruction writing EXEC"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2293,
+      "title": "kernelx: physical pages as section slices that can be mapped at many addresses",
+      "url": "https://github.com/xcl-dev/xcl/pull/2293",
+      "author": "adiologydev",
+      "base": "main",
+      "head_sha": "03ceddb0be3d06287ca21ae800dbb0d7f98049e7",
+      "updated_at": "2026-12-01T07:45:54Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Pipodi"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the 7 new sections.rs unit tests on Windows 10 1803+ and confirm a page mapped at two addresses shows one value. Check that placeholder cleanup leaves no leaked address space.",
+      "red_flags": [
+        "Diff is truncated mid-test (\"asse\"), so the test bodies are incomplete in this copy.",
+        "reserve(Some(at)) can leak a placeholder when the address is taken and the returned pointer differs from the requested one.",
+        "Module is unused (dead_code allowed), so runtime risk is low but the unsafe Send/Sync impls and placeholder APIs are untested in-game."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -849,41 +882,6 @@
       "red_flags": [
         "XApuGetResultCount's return value and total out-parameter semantics changed; verify no existing caller relies on the old meaning",
         "The wrap test writes internal counters directly through the lock, so it depends on the private XApuResults layout"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1601,
-      "title": "D3D12.X: guard disk_stores removal on ShaderCacheSession SetDeleteOnDestroy",
-      "url": "https://github.com/xcl-dev/xcl/pull/1601",
-      "author": "b3IKK",
-      "base": "main",
-      "head_sha": "0003178b8c8bd642a8916b4687e8698a5afe99cc",
-      "updated_at": "2026-12-01T06:14:22Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:shaders"
-      ],
-      "safe_checks": 3,
-      "not_yet_checks": 1,
-      "checked_by": [
-        "Pipodi",
-        "brainhay5",
-        "thehollowedone"
-      ],
-      "disagrees": true,
-      "testing_hint": "Run the new stale_delete_on_destroy_does_not_evict_newer_disk_store test and confirm the shader cache entry written by s3 remains findable after stale s2 is dropped. Also confirm the owning session still clears its disk_",
-      "red_flags": [
-        "No test covers the positive path where the current Arc is the owner and the entry should still be removed.",
-        "Test relies on unsafe raw COM pointer handling and shared global disk_stores state, so it may interfere with other tests run in parallel."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -2193,39 +2191,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 3016,
-      "title": "Tests: list_x GPU fixtures use the XCL_ADAPTER adapter",
-      "url": "https://github.com/xcl-dev/xcl/pull/3016",
-      "author": "KDenKC",
-      "base": "main",
-      "head_sha": "4a9158b8914b0f3e7cc0845c276b7f4c20b41a7d",
-      "updated_at": "2026-12-01T16:34:40Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 0,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "fromthemoonx"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the list_x tests with XCL_ADAPTER set to each present adapter and confirm the printed 'list_x fixture adapter' line matches it. Confirm a named but absent adapter skips rather than fails.",
-      "red_flags": [
-        "The diff is truncated, so not every changed fixture call site could be verified.",
-        "A named adapter that is absent produces a skip, which could hide missing GPU coverage in CI.",
-        "The PR relies on the test-only label to skip the smoke pair even though list_x.rs is counted as a runtime file."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 2791,
       "title": "Tests: add AMD vs NVIDIA D3D12 tiling, budget, and pipeline memory parity suite",
       "url": "https://github.com/xcl-dev/xcl/pull/2791",
@@ -3111,6 +3076,71 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3563,
+      "title": "Recompiler: split wave64 halves skip the exchange at local votes and uniform first-lane reads",
+      "url": "https://github.com/xcl-dev/xcl/pull/3563",
+      "author": "Royalflamejlh",
+      "base": "main",
+      "head_sha": "8a02160af1d6152099312b8988ba2ac361dd694e",
+      "updated_at": "2026-12-02T02:11:15Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": false,
+      "test_tier": 3,
+      "areas": [
+        "area:docs-ci",
+        "area:recompiler",
+        "area:shaders"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Compare wave64 compute and mesh shader output with XCL_WAVE64_IDIOMS=0 against the default build, covering programs with execz-guarded lane work and readfirstlane of uniform values. Outputs should match exactly.",
+      "red_flags": [
+        "Diff is truncated, so the uniform first-lane logic and its tests are not reviewable from the provided text",
+        "Header says +693 lines for idioms.rs but the summary says 677 lines",
+        "Site-count reduction was measured on a tree with other unmerged PRs, not on this branch"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3562,
+      "title": "Recompiler: a wave64 compute program folds into one 32-lane wave",
+      "url": "https://github.com/xcl-dev/xcl/pull/3562",
+      "author": "Royalflamejlh",
+      "base": "main",
+      "head_sha": "913af192c7c67e82bfd2daa5d8c50fc48f7e5173",
+      "updated_at": "2026-12-02T02:11:18Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": false,
+      "test_tier": 3,
+      "areas": [
+        "area:docs-ci",
+        "area:recompiler",
+        "area:shaders",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "With XCL_WAVE64_FOLD=1 on an NVIDIA GPU, confirm wave64 compute programs match the split form's output and do not hang at world start; with the flag unset, confirm output and cache keys are unchanged.",
+      "red_flags": [
+        "Folded form's GPU time vs the split form is unmeasured; the cited port measured no clear gain",
+        "Ported from a GPL-3.0-or-later source; the header date and THIRD_PARTY entry need license and provenance review",
+        "Diff is truncated; the 1,157-line rewrite and fold_tests.rs could not be fully reviewed"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3562,
       "title": "Recompiler: a wave64 compute program folds into one 32-lane wave",
       "url": "https://github.com/xcl-dev/xcl/pull/3562",
@@ -3207,6 +3237,37 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3556,
+      "title": "Shaders: under Wine a pipeline loaded from its blob keeps that blob",
+      "url": "https://github.com/xcl-dev/xcl/pull/3556",
+      "author": "Royalflamejlh",
+      "base": "main",
+      "head_sha": "a91ccd9e80029935ecad4a5fe7a96be88f15aafa",
+      "updated_at": "2026-12-02T01:56:41Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:shaders"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Under Wine with VKD3D_CONFIG=pipeline_library_app_cache, confirm a pipeline loaded from its blob keeps the full blob after the offline pass, and that a following pass does not recompile it. Check the Windows path still t",
+      "red_flags": [
+        "Blob parsing hardcodes the VKB\\x05 magic, the 48-byte header, and chunk kind values (<=6, payload kinds <=3) without a visible spec; a vkd3d",
+        "Under-Wine gating is applied via util::under_wine() at the call site, but the new test calls handed_back directly, so the build_with_blob in",
+        "Unwalkable blobs return None and are silently treated as misses, so a format mismatch fails quietly into full recompiles with no logging or "
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3507,
       "title": "D3D12.X: under Wine the driver blob cache answers a missing name from a listing",
       "url": "https://github.com/xcl-dev/xcl/pull/3507",
@@ -3268,6 +3329,33 @@
         "Diff and description are truncated mid-sentence, so the GPU test body and remaining file changes can't be fully reviewed.",
         "Default-on change to compute LDS layout affects all LDS-using compute programs; out-of-bounds or clamp edge cases need coverage.",
         "Performance figures come from one GPU and one title over a limited window and are not independently verified."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3310,
+      "title": "DirectStorage: requests with swizzle modes 1\u00964 are interleaved on the CPU",
+      "url": "https://github.com/xcl-dev/xcl/pull/3310",
+      "author": "Foniass",
+      "base": "main",
+      "head_sha": "cf735734a83ceef280d408d981d64afad0c1499d",
+      "updated_at": "2026-12-01T22:45:54Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:directstorage"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify swizzle modes 1-4 interleave into 16/32 KiB groups in the documented stream order, that non-multiple destinations return E_DESTINATION_SIZE, and that modes above 4 return E_DECOMPRESSION. Confirm the layouts again",
+      "red_flags": [
+        "Group layouts are derived from mode names only and were not checked against a real title, console output, or reference data.",
+        "execute() slices unpacked[..n] without a length check; a short zlib or BCPack output could panic instead of returning an error."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -3880,6 +3968,34 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 2672,
+      "title": "Resolve relative smoke launcher path",
+      "url": "https://github.com/xcl-dev/xcl/pull/2672",
+      "author": "luckyteagirl",
+      "base": "main",
+      "head_sha": "da683503aab15e09aef38dc6183b8709e843b3ca",
+      "updated_at": "2026-12-01T08:38:54Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:docs-ci",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the new relative-path regression script from the repo root and confirm smoke.ps1 with `-Xcl .\\xcl.cmd` after Push-Location launches the fixture launcher and reports the expected frame and PresentX counts.",
+      "red_flags": [
+        "The regression asserts an exact smoke output string, so it will break if the smoke summary format changes.",
+        "The test is Windows-only (.cmd launcher, powershell.exe/pwsh.exe) and may not run in non-Windows CI."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 2669,
       "title": "Read saved coverage reports with JSON encoding detection",
       "url": "https://github.com/xcl-dev/xcl/pull/2669",
@@ -4406,38 +4522,6 @@
       "red_flags": [
         "retire_overlapping now takes the STREAM_RECHECK lock after releasing TEXTURES; lock ordering against other STREAM_RECHECK users is not evide",
         "Several changed lines (e.g. the retire_range destructuring and the test's address tuple) appear to exceed standard rustfmt width"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2566,
-      "title": "Diagnostics: label translated pipelines in PIX captures",
-      "url": "https://github.com/xcl-dev/xcl/pull/2566",
-      "author": "mokkamokacaffe",
-      "base": "main",
-      "head_sha": "7f108b8d0378be39cfa6b546d87c5fe465743056",
-      "updated_at": "2026-12-01T08:23:08Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:docs-ci"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "With XCL_PIX=1, confirm a PIX capture shows 'xcl <stage> <hash>' markers matching XCL shader dumps, and that XCL_DRED fault attribution and breadcrumb indices are unchanged.",
-      "red_flags": [
-        "XCL_PIX=1 alone now enables the DRED label tracking path, coupling the two diagnostics and changing DRED state under PIX-only runs",
-        "Marker-text test only checks the local helper with a hardcoded string; the real label path and PIX capture visibility are untested",
-        "Unexplained extra text.clone() and rewrapped doc comment in dred.rs; the new marker path is not validated against NVIDIA/AMD marker recordin"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5472,7 +5556,7 @@
       "author": "heretic1321",
       "base": "main",
       "head_sha": "19ea0078abea3bd95356156601a8cdd2b51cd2c3",
-      "updated_at": "2026-12-01T03:08:07Z",
+      "updated_at": "2026-12-02T02:59:41Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
