@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T19:48:02Z",
+  "generated_at": "2026-12-02T19:50:46Z",
   "counts": {
     "total_open_scanned": 885,
-    "gate_passing_candidates": 473,
-    "needing_tests": 201,
+    "gate_passing_candidates": 475,
+    "needing_tests": 205,
     "ready_to_merge": 3,
-    "llm_cached": 201,
-    "llm_calls_this_run": 2
+    "llm_cached": 205,
+    "llm_calls_this_run": 4
   },
   "items": [
     {
@@ -372,6 +372,39 @@
       "red_flags": [
         "The new test silently passes on adapters without sparse pages, so it may never execute on some test machines",
         "Adds a per-call Vec allocation for homes in a hot physical page read/write path"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1763,
+      "title": "Tests: generate RDNA2 programs for compile-time measurements (#1269)",
+      "url": "https://github.com/xcl-dev/xcl/pull/1763",
+      "author": "BetterJdue",
+      "base": "main",
+      "head_sha": "0f257d19e5b3950ebf00b61090ab78d25fc45ea4",
+      "updated_at": "2026-12-02T19:39:49Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 0,
+      "areas": [
+        "area:tests"
+      ],
+      "safe_checks": 2,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "saintwolf",
+        "tiagonleal"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the 7 CPU-only compile_bench tests and confirm the 24 knob combinations translate fully with structured control flow on and off, with wave32 and wave64 both covered.",
+      "red_flags": [
+        "main.rs diff is truncated mid-expression (ends at `.next().un`), so the test file as shown will not compile",
+        "Knob-to-disassembly counting checks depend on exact instruction forms; a tester should confirm the expected counts match the encoder output"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -3358,7 +3391,7 @@
       "author": "vasanex",
       "base": "main",
       "head_sha": "11d7ddd0c5cb6d3d0cced65efde33cccf303ae5c",
-      "updated_at": "2026-12-02T19:42:58Z",
+      "updated_at": "2026-12-02T19:46:43Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -5410,6 +5443,37 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 2549,
+      "title": "D3D12.X: a reused spare keeps the allocator of deferred work still on the GPU",
+      "url": "https://github.com/xcl-dev/xcl/pull/2549",
+      "author": "tiagonleal",
+      "base": "main",
+      "head_sha": "72843a1d4d9f2194cee4a1ab41d397e84ba13554",
+      "updated_at": "2026-12-02T19:40:08Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify a split that reuses a spare keeps its deferred-segment allocator alive while the GPU runs it (Wait64 then deferred dispatch), and releases it once the GPU is done. Run the two new list_x tests.",
+      "red_flags": [
+        "Both new tests skip without a GPU, so they may pass without exercising the path on CI",
+        "Tests check raw COM refcounts via vtable calls, which is fragile against unrelated reference changes",
+        "Commit text is truncated mid-word ('releas'), so the release behavior is only partly documented"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 2548,
       "title": "D3D12.X: Reset and CreateCommandList do not wait for a compute pipeline still being built",
       "url": "https://github.com/xcl-dev/xcl/pull/2548",
@@ -6002,6 +6066,34 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 1303,
+      "title": "PE loader: decode the AVX masked stores a Rosetta 2 fault cannot resume",
+      "url": "https://github.com/xcl-dev/xcl/pull/1303",
+      "author": "Lucasyudi",
+      "base": "main",
+      "head_sha": "b558ec333047102add1ba3c5ec38c594cd25c087",
+      "updated_at": "2026-12-02T19:41:09Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [],
+      "safe_checks": 2,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "coolpersonnn",
+        "saintwolf"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the unit tests `instruction_lengths` and `decodes_the_masked_stores`, and check that `decode` returns the correct kind, width, registers, and memory operand for each of the four VEX 66.0F38 masked-store forms.",
+      "red_flags": [
+        "The diff is cut off mid-function in `decode`, so the displayed code does not show its full tail handling or return path.",
+        "`insn_len` is a hand-written x86-64 length decoder with many opcode-specific branches; a wrong length would misplace patch sites, and the li"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 1218,
       "title": "kernelx: the title's LoadLibrary of a system DLL takes its own reference",
       "url": "https://github.com/xcl-dev/xcl/pull/1218",
@@ -6426,6 +6518,36 @@
         "has_non_pc_stage reads blob pointers via shader_bytes without a readability check on the blob memory, only on the desc struct",
         "Parity with Windows driver behavior is asserted in the summary but not demonstrated; the change also skips driver calls that might previousl",
         "runs_on_pc accepts any DXBC with SM5 code; confirm classify does not pass non-SM5 DXBC content as Kind::Dxbc"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 700,
+      "title": "PE loader: skip export ordinals past u32::MAX (#691)",
+      "url": "https://github.com/xcl-dev/xcl/pull/700",
+      "author": "towiice",
+      "base": "main",
+      "head_sha": "95aab05e915c17e3076b7fa329a3f1e4c9cf1721",
+      "updated_at": "2026-12-02T19:42:03Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 2,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "BBareth",
+        "brainhay5"
+      ],
+      "disagrees": false,
+      "testing_hint": "Confirm export-directory parsing with an ordinal Base near u32::MAX does not panic in debug or wrap in release, and that the new unit test and existing PE loader tests pass.",
+      "red_flags": [
+        "Names loop after the change is not shown in the diff; check that name entries whose index falls past the break point do not reference missin",
+        "Unit test covers only one Base value and two functions; no release-build run is evidenced for the wrap case."
       ],
       "triaged_by": "claude-haiku-5-5"
     },

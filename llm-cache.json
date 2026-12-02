@@ -223,6 +223,16 @@
       "test_tier": 1,
       "testing_hint": "Run gpu_cmp_16_ignores_op_sel in wave32 and wave64 and confirm existing v_cmp_class_f16 op_sel tests still pass. Compare results against gfx1036 hardware for op_sel variants on f16, u16 and i16 compares."
     },
+    "1303:b558ec333047102add1ba3c5ec38c594cd25c087": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "The diff is cut off mid-function in `decode`, so the displayed code does not show its full tail handling or return path.",
+        "`insn_len` is a hand-written x86-64 length decoder with many opcode-specific branches; a wrong length would misplace patch sites, and the li"
+      ],
+      "test_tier": 1,
+      "testing_hint": "Run the unit tests `instruction_lengths` and `decodes_the_masked_stores`, and check that `decode` returns the correct kind, width, registers, and memory operand for each of the four VEX 66.0F38 masked-store forms."
+    },
     "1306:5b4069cdf0c1bb53886dca234ff9ef6888638fa2": {
       "gpu_targets": [
         "nvidia",
@@ -404,6 +414,19 @@
       ],
       "test_tier": 2,
       "testing_hint": "Run the translation_error_tests unit tests. In a load run, confirm a new-kind failure (e.g. a compute PSO HRESULT) is logged and appears in report.json after 40 same-kind refusals, and that the total stays at or below 12"
+    },
+    "1763:0f257d19e5b3950ebf00b61090ab78d25fc45ea4": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "main.rs diff is truncated mid-expression (ends at `.next().un`), so the test file as shown will not compile",
+        "Knob-to-disassembly counting checks depend on exact instruction forms; a tester should confirm the expected counts match the encoder output"
+      ],
+      "test_tier": 0,
+      "testing_hint": "Run the 7 CPU-only compile_bench tests and confirm the 24 knob combinations translate fully with structured control flow on and off, with wave32 and wave64 both covered."
     },
     "1764:d767c52379225c99e8dbbd6188410c8a39c93c4a": {
       "gpu_targets": [
@@ -742,6 +765,20 @@
       ],
       "test_tier": 2,
       "testing_hint": "Confirm Reset and CreateCommandList return promptly while a compute pipeline is still building, and that the following dispatch defers to submit. Run the new no-wait test and the KickoffX re-bind regression test."
+    },
+    "2549:72843a1d4d9f2194cee4a1ab41d397e84ba13554": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Both new tests skip without a GPU, so they may pass without exercising the path on CI",
+        "Tests check raw COM refcounts via vtable calls, which is fragile against unrelated reference changes",
+        "Commit text is truncated mid-word ('releas'), so the release behavior is only partly documented"
+      ],
+      "test_tier": 2,
+      "testing_hint": "Verify a split that reuses a spare keeps its deferred-segment allocator alive while the GPU runs it (Wait64 then deferred dispatch), and releases it once the GPU is done. Run the two new list_x tests."
     },
     "2550:22d48190f24f1c560b2c16263678b8fe5405858e": {
       "gpu_targets": [
@@ -2457,6 +2494,16 @@
       ],
       "test_tier": 3,
       "testing_hint": "With the flag off, confirm default pipeline translation and cache keys are unchanged. With XCL_HW_RT_TRAVERSE=1, verify recognized traversal loops lower to valid DXIL RayQuery and that ray-traced output matches the softw"
+    },
+    "700:95aab05e915c17e3076b7fa329a3f1e4c9cf1721": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Names loop after the change is not shown in the diff; check that name entries whose index falls past the break point do not reference missin",
+        "Unit test covers only one Base value and two functions; no release-build run is evidenced for the wrap case."
+      ],
+      "test_tier": 1,
+      "testing_hint": "Confirm export-directory parsing with an ordinal Base near u32::MAX does not panic in debug or wrap in release, and that the new unit test and existing PE loader tests pass."
     },
     "750:6569928c24d157bc0c03a8a6de655e2a94378c81": {
       "gpu_targets": [
