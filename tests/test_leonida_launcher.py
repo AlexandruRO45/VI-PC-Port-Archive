@@ -218,6 +218,13 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(status["kind"], "zip")
         self.assertIn("git clone", launcher.update_note(status))
 
+    def test_the_count_is_one_per_merged_pull_request(self):
+        # rev-list answers 9 for every commit, 2 for the first-parent ones: the launcher shows 2.
+        git = FakeGit({"rev-list": (0, lambda a: "2" if "--first-parent" in a else "9")})
+        with tempfile.TemporaryDirectory() as tmp:
+            status = launcher.update_status(self.repo(tmp), git)
+        self.assertEqual((status["kind"], status["behind"]), ("behind", 2))
+
     def test_behind_counts_the_new_commits_after_a_fetch(self):
         git = FakeGit({"rev-list": (0, "3\n")})
         with tempfile.TemporaryDirectory() as tmp:

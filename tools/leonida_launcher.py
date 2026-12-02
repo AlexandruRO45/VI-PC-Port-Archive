@@ -344,7 +344,9 @@ def update_status(repo: str = REPO, git=_git, fetch: bool = True) -> dict:
             done = git(repo, "fetch", "--quiet")
             if done.returncode != 0:
                 return {"kind": "error", "behind": 0, "detail": (done.stderr or done.stdout).strip()[:300]}
-        count = git(repo, "rev-list", "--count", "HEAD..@{u}")
+        # First-parent only: one per pull request merged (or commit pushed) on the followed branch, the same as the
+        # lines of "what is new", not every commit inside each pull request.
+        count = git(repo, "rev-list", "--first-parent", "--count", "HEAD..@{u}")
         if count.returncode == 0 and count.stdout.strip().isdigit() and int(count.stdout.strip()):
             log = git(repo, "log", "--first-parent", "-n", str(CHANGES_READ), "--format=%h%x1f%s%x1f%b%x1e",
                       "HEAD..@{u}")
