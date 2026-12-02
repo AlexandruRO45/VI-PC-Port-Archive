@@ -4,8 +4,10 @@ if(TARGET compile_dxil AND TARGET native_store_replay AND
         "${CMAKE_SOURCE_DIR}/tests/native_scc_liveness_check.py" controls
         "$<TARGET_FILE:compile_dxil>" "${DXC_BIN_DIR}")
     set_tests_properties(native_scc_liveness_controls PROPERTIES TIMEOUT 60)
-    add_test(NAME native_scc_liveness_hardware COMMAND "${INTAKE_PYTHON}" -B
-        "${CMAKE_SOURCE_DIR}/tests/native_scc_liveness_check.py" hardware
-        "$<TARGET_FILE:native_store_replay>" "${DXC_BIN_DIR}")
-    set_tests_properties(native_scc_liveness_hardware PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
+    foreach(backend IN ITEMS warp hardware)
+        add_test(NAME native_scc_liveness_${backend} COMMAND "${INTAKE_PYTHON}" -B
+            "${CMAKE_SOURCE_DIR}/tests/native_scc_liveness_check.py" ${backend}
+            "$<TARGET_FILE:native_store_replay>" "${DXC_BIN_DIR}")
+        set_tests_properties(native_scc_liveness_${backend} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
+    endforeach()
 endif()

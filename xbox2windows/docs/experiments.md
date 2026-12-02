@@ -24,6 +24,10 @@ ctest --preset dev --no-tests=error -V -R '^startup_native_graphics_draw_(hardwa
 State block A bit 20 of dword 4 selects the guest wave size.
 [Capture inference and hardware fixture](experiments/native-slot67-wave-size.md)
 
+## Partial final waves in direct compute
+
+[Lane mapping, refusals and readback fixtures](experiments/native-compute-partial-final-wave.md)
+
 ## Plain binary16 arithmetic in direct compute
 
 VOP2 and VOP3 add, sub, subrev and mul use binary32 arithmetic and an integer nearest-even conversion back
@@ -18422,6 +18426,24 @@ ctest --preset dev --no-tests=error -j1 -R '^(native_pixel_raw_uav_(warp|hardwar
 ```
 
 Repeat with the release preset. The source-built shader pair goes through request publication, native DXIL, actual PSO/draw and GPU readback. The fixture checks full buffer and color-target contents, nonzero/short/end views, decoy and invalid descriptors; the validator also checks alignment and bounds. Local RX 7900 XT/WARP Debug and Release runs passed 54 cases (3,456 DWORDs and 1,728 pixels); the independent review over main 886a5a28 reproduced the same counts on RTX 4060 Laptop and WARP with the D3D12 debug layer enabled and zero errors. Actual title rendering impact is not established.
+
+## Boolean SOP1 saveexec regions
+
+[The pixel shader translator](../tools/pixel_aot.py) now opens its structured
+EXEC region from the nine remaining boolean SOP1 saveexec spellings
+(`s_andn1`, `s_andn2`, `s_nand`, `s_nor`, `s_or`, `s_orn1`, `s_orn2`, `s_xnor`
+and `s_xor` `_saveexec_b32`/`_b64`), for 18 new gfx1013 and RDNA 2 forms.  The
+RDNA 2 section 12.3 equations, the LLVM 15 gfx10 opcodes, the reduced entry-mask
+predicate, the close/else/skip handling and the exact refusals are in
+[boolean SOP1 saveexec regions](experiments/sop1-saveexec-family.md).  The
+existing `s_and_saveexec_b32/b64` path is unchanged, and the wrexec, getpc,
+rfe and swappc forms stay refused.
+
+```powershell
+python -B tests/pixel_aot_check.py
+python -B tests/form_coverage_check.py
+ctest --preset dev --no-tests=error -R '^pixel_aot_saveexec_family_' -V
+```
 
 ## Native pixel raw DWORD atomic add
 

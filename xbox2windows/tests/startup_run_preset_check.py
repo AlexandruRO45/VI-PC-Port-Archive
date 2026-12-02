@@ -14,6 +14,7 @@ import io
 import itertools
 import json
 import re
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -78,6 +79,8 @@ for os_name, console, gpu in combos:
     check(s["env"].get("X2W_HIDE_TITLE_WINDOW") == "1", f"{where}: the title's own window is hidden")
     host = "linux" if os_name == "linux" else "windows"
     cmd = rp.build_command(host, s, pkg / "stage" / "t.exe", pkg, pkg / "log", pkg / "storage")
+    corpus_flag = "--interface-corpus" if host == "linux" else "-InterfaceCorpus"
+    check("interface_corpus" not in s["run"] and corpus_flag not in cmd, f"{where}: no shared interface corpus")
     if host == "linux":
         check(cmd[1].endswith("run.sh") and "--render" in cmd, f"{where}: run.sh command")
         check(s["env"].get("X2W_XMEM_SHARED_VIEWS") == "1", f"{where}: shared views on Linux")
@@ -257,6 +260,19 @@ with tempfile.TemporaryDirectory() as tmp:
           and f"\n  mount: subst G: {package.resolve()}\n" in printed
           and "X2W_PRESET_CHECK_CALLER=1 (from the caller's shell)" in printed, "--print output")
     check(not (Path(tmp) / "runs").exists(), "--print creates nothing")
+
+    for host, flag in (("win11", "-InterfaceCorpus"), ("linux", "--interface-corpus")):
+        args = ["--package", str(package), "--console", "s", "--gpu", "amd", "--os", host, "--print",
+                "--runs", str(Path(tmp) / "runs")]
+        corpus = str(Path(tmp) / "reviewed interfaces")
+        for value in ("", corpus):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = rp.main([*args, "--set", f"interface_corpus={value}"])
+            command = next((line for line in out.getvalue().splitlines() if line.startswith("  command: ")), "")
+            passed = subprocess.list2cmdline([flag, value]) in command if value else flag not in command
+            check(code == 0 and command and passed, f"{host}: --print interface corpus {value!r}")
+        check(not (Path(tmp) / "runs").exists(), f"{host}: --print with an interface corpus creates nothing")
 
     # A run with the child start replaced: the environment it gets and what settings.json records.
     mini_path = Path(tmp) / "mini.json"

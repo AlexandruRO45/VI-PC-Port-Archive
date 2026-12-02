@@ -1,3 +1,54 @@
+static void mesh_offen_raw_load(DirectCompute &alu, const Inst &i, const State &state, unsigned count) {
+    if (i.dst + count > 256)
+        refuse(i.pc, "direct buffer data overflow");
+    const unsigned base = ((i.b >> 16) & 31) * 4;
+    const auto &low = state.at(base);
+    string handle;
+    if (low.type == Symbol::Type::root_address) {
+        if (!alu.raw_root_descriptor(state, base))
+            refuse(i.pc, "unsupported raw root buffer descriptor or offset");
+        // Mesh86 materializes the guest root address as a bounded raw SRV.
+        // A short view can still provide the first DWORDs of a vector load.
+        handle = alu.root_buffer_handle(low.value, 4);
+    } else {
+        if (low.type != Symbol::Type::descriptor)
+            refuse(i.pc, "unproven mesh raw buffer descriptor");
+        const auto kind = state.at(base+1).type == Symbol::Type::zero_stride_word ?
+            ComputeViewKind::byte_window_srv : ComputeViewKind::raw_vector_srv;
+        handle = alu.resource(i, state, base, kind, 4);
+    }
+
+    auto &ir = alu.ir;
+    auto address = alu.read(256 + (i.b & 255));
+    string no_wrap = "true";
+    const auto add_offset = [&](const string &offset) {
+        const auto sum = ir.binary("add", address, offset);
+        const auto fits = alu.cmp("uge", sum, address);
+        no_wrap = no_wrap == "true" ? fits : ir.value("and i1 " + no_wrap + ", " + fits);
+        address = sum;
+    };
+    if (i.a & 0xfff)
+        add_offset(to_string(i.a & 0xfff));
+    if ((i.b >> 24) != 128)
+        add_offset(alu.operand32(i, i.b >> 24));
+    const auto aligned = ir.binary("and", address, "4294967292");
+
+    const auto dimensions = alu.texture_dimensions(handle, "undef");
+    const auto bytes = ir.value("extractvalue %dx.types.Dimensions " + dimensions + ", 0");
+    const auto inside = alu.cmp("ult", aligned, bytes);
+    const auto valid = no_wrap == "true" ? inside : ir.value("and i1 " + no_wrap + ", " + inside);
+    const auto available = ir.binary("sub", bytes, aligned);
+    const auto result = alu.load_buffer(handle, alu.select(valid, aligned, bytes), true, count);
+    // Raw vector reads check bounds per DWORD. Keep the in-range prefix of a
+    // read at the end of a view, and zero each unavailable component.
+    for (unsigned j = 0; j < count; ++j) {
+        const auto fits = alu.cmp("uge", available, to_string(4*(j+1)));
+        const auto in_bounds = ir.value("and i1 " + valid + ", " + fits);
+        const auto word = ir.value("extractvalue %dx.types.ResRet.i32 " + result + ", " + to_string(j));
+        alu.vector_write(256 + i.dst + j, alu.select(in_bounds, word, "0"));
+    }
+}
+
 // RDNA2 merged-wave mesh entry, GS_ALLOC_REQ and EXP encoding. The slot-57
 // exchange proof is also described in tools/startup/gfx2hlsl.py:mesh_skeleton.
 // The desktop MS writes lane-indexed vertices and triangle indices directly.
@@ -94,7 +145,13 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
         state[*heap]={Symbol::Type::table,compute_resource_heap};
     }
     alu.initialize_constants();
-    struct RootBits { unsigned param, dword, mask, shift; };
+    // Proofs belong to reaching SSA values, so moves (including a proven
+    // uniform READFIRSTLANE) keep the proof and an overwrite loses it.
+    struct RootBits {
+        MeshHeapRead selector;
+        string root;
+        bool scaled{};
+    };
     std::map<string,RootBits> root_values;
     std::map<unsigned,RootBits> heap_fetches;
     std::set<string> heap_entry_offsets;
@@ -143,9 +200,61 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
         ir.body<<"  br label %meshTokenMissEnd"<<tag<<"\nmeshTokenMissEnd"<<tag<<":\n";
         return alu.select(valid,ir.binary("add",base,id),null);
     };
-    for (const auto &block : emitter.result.constants)
-        for (unsigned j=0;j<block.count;++j)
-            root_values.emplace(alu.read(block.first_sgpr+j),RootBits{block.root_parameter,j,~0u,0});
+    if (layout.validate_uint_heap_reads) {
+        for (const auto &block : emitter.result.constants)
+            for (unsigned j=0;j<block.count;++j) {
+                const auto root_word=alu.read(block.first_sgpr+j);
+                root_values.emplace(root_word,RootBits{{block.root_parameter,j,~0u},root_word});
+            }
+    }
+    constexpr unsigned max_heap_slot=~0u >> 5;
+    auto root_bits=[&](const Inst &i) -> std::optional<RootBits> {
+        if (root_values.empty() || i.enc!=Encoding::Sop2 || i.dst>=106) return {};
+        const bool commutative=i.name=="s_and_b32" || i.name=="s_mul_i32" ||
+                               i.name=="s_add_u32" || i.name=="s_or_b32";
+        if (!commutative && i.name!="s_lshl_b32" && i.name!="s_lshr_b32" && i.name!="s_bfe_u32")
+            return {};
+        const unsigned src=commutative && constant32(i,i.src[0]) ? 1 : 0;
+        const auto imm=constant32(i,i.src[1-src]);
+        if (!imm || i.src[src]>=106) return {};
+        const auto reg=alu.graphics_registers.find(i.src[src]);
+        if (reg==alu.graphics_registers.end()) return {};
+        const auto bits=root_values.find(reg->second);
+        if (bits==root_values.end()) return {};
+
+        auto out=bits->second;
+        auto &selector=out.selector;
+        if (out.scaled) {
+            if ((i.name!="s_add_u32" && i.name!="s_or_b32") || (*imm&31)) return {};
+            const auto base=*imm >> 5;
+            // OR is an addition when the constant sets no possible selector
+            // bits and the existing selector has no additive base.
+            if (i.name=="s_or_b32" && (selector.base || (base&selector.mask))) return {};
+            if (uint64_t{base}+selector.mask+selector.base>max_heap_slot) return {};
+            selector.base+=base;
+        } else if (i.name=="s_lshr_b32" || i.name=="s_bfe_u32") {
+            const bool extract=i.name=="s_bfe_u32";
+            const unsigned shift=extract ? (*imm&31) : *imm;
+            const unsigned width=(*imm>>16)&127;
+            if (shift>31-selector.shift || (extract && (!width || width>=32))) return {};
+            selector.shift+=shift;
+            // Keep an unmasked value ineligible for scaling until AND or BFE
+            // supplies a mask. A logical right shift alone does not qualify.
+            if (selector.mask!=~0u) selector.mask>>=shift;
+            if (extract) selector.mask&=((1u<<width)-1)&(~0u>>selector.shift);
+        } else if (i.name=="s_and_b32") {
+            if (*imm!=~0u) selector.mask&=*imm&(~0u>>selector.shift);
+        } else if ((i.name=="s_lshl_b32" && *imm==5) || (i.name=="s_mul_i32" && *imm==32)) {
+            if (selector.mask>max_heap_slot) return {};
+            out.scaled=true;
+        } else return {};
+        return out;
+    };
+    auto scalar_arithmetic=[&](const Inst &i) {
+        const auto bits=root_bits(i);
+        alu.arithmetic(i,state);
+        if (bits) root_values.emplace(alu.read(i.dst),*bits);
+    };
     std::set<string> uniform_values;
     string exec_value[2], wave_active, lane_active;
     std::map<string,std::pair<string,string>> active_uniform, mask_uniform;
@@ -432,19 +541,80 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
         }
         return arm;
     };
+    // cmpx: for a region opened by an EXEC copy and a later CMPX (see match_cmpx_child), the CMPX's address.
     struct SaveExecShape {
-        unsigned saved, then_begin, alternate, else_begin=0, join=0, reset=0, end=0;
+        unsigned saved, then_begin, alternate, else_begin=0, join=0, reset=0, end=0, cmpx=0;
         bool contains_child=false;
         std::set<unsigned> then_writes{}, gap_writes{};
     };
     std::map<unsigned,SaveExecShape> saveexec_shapes;
-    auto match_saveexec=[&](const Inst &i,unsigned boundary,bool can_join_skip) {
+    // CMPX address -> address of the EXEC copy that opens its region.
+    std::map<unsigned,unsigned> cmpx_children;
+    // Inside a SAVEEXEC then arm: s_mov_b64 sX, exec, straight-line work that leaves EXEC, sX and control
+    // flow alone, one CMPX, s_cbranch_execz L and s_mov_b64 exec, sX at L. Each lane runs the work, then the
+    // instructions up to L only if the compare holds: the same if-only region s_and_saveexec_b64 sX, cmp
+    // would open, except that a CMPX leaves SCC alone.
+    // The EXECZ may instead skip to the end of an if-only enclosing arm (chain_ok), leaving the copy unrestored:
+    // the rest of the arm is then the region, and the enclosing restore ends both. With an else arm the inverse
+    // would read the narrowed EXEC, so that form needs the enclosing arm to have none.
+    auto match_cmpx_child=[&](const Inst &save,unsigned boundary,bool chain_ok)->std::optional<SaveExecShape> {
+        const unsigned saved=save.dst;
+        if (save.name!="s_mov_b64" || save.src[0]!=126 || saved>104 || (saved&1)) return {};
+        const auto writes_saved=[&](const Inst &op) {
+            const auto hits=[&](unsigned r,unsigned n) { return r<=saved+1 && saved<r+n; };
+            if (op.enc==Encoding::Smem) return hits(op.dst,memory_count(op));
+            const bool scalar=op.enc==Encoding::Sop1 || op.enc==Encoding::Sop2 || op.enc==Encoding::Sopk ||
+                op.enc==Encoding::Vop1 || op.enc==Encoding::Vop3 || op.enc==Encoding::Vopc;
+            const auto carry=carry_destination(op);
+            return (scalar && op.dst<=107 && hits(op.dst,2)) || (carry && hits(*carry,2));
+        };
+        for (unsigned at=save.next;at<boundary;) {
+            const auto op=decode(code,at,true,true);
+            const string name(op.name);
+            if (op.next<=at || op.next>boundary) return {};
+            if (name.rfind("v_cmpx",0)==0) {
+                const auto skip=decode(code,op.next,true,true);
+                if (skip.name!="s_cbranch_execz" || skip.target()<=skip.next || skip.target()>boundary) return {};
+                if (skip.target()==boundary) {
+                    if (!chain_ok) return {};
+                    SaveExecShape shape{saved,skip.next,boundary};
+                    shape.join=shape.end=boundary;
+                    shape.cmpx=at;
+                    return shape;
+                }
+                const auto reset=decode(code,skip.target(),true,true);
+                if (reset.name!="s_mov_b64" || reset.dst!=126 || reset.src[0]!=saved || reset.next>boundary) return {};
+                SaveExecShape shape{saved,skip.next,skip.target()};
+                shape.join=shape.reset=skip.target();
+                shape.end=reset.next;
+                shape.cmpx=at;
+                return shape;
+            }
+            if (op.branch() || op.dst==126 || op.dst==127 || name.find("exec")!=string::npos || writes_saved(op) ||
+                std::any_of(op.src.begin(),op.src.end(),[](unsigned s) { return s==126 || s==127 || s==252; }))
+                return {};
+            at=op.next;
+        }
+        return {};
+    };
+    // Indexed by the branch PC, so an edge cannot enter the test after the AND.
+    std::map<unsigned,unsigned> saveexec_vcc_tests;
+    auto match_saveexec=[&](const Inst &i,unsigned boundary,bool can_join_skip,bool can_share_exit,bool parent_has_inverse=false) {
         if (i.dst>104 || (i.dst&1) || i.src[0]>106 || (i.src[0]&1))
             refuse(i.pc,"unsupported mesh SAVEEXEC operands");
         const auto a=decode(code,i.next,true,true);
-        if (a.name!="s_cbranch_execz" || a.target()<=a.next || a.target()>=boundary)
+        if (a.name!="s_cbranch_execz" || a.target()<=a.next || a.target()>boundary ||
+            (a.target()==boundary && can_join_skip))
             refuse(i.pc,"mesh SAVEEXEC then arm lacks an EXECZ skip");
+        if (a.target()==boundary && !can_share_exit)
+            refuse(i.pc,parent_has_inverse ?
+                "nested mesh SAVEEXEC cannot share exit with an enclosing inverse" :
+                "nested mesh SAVEEXEC cannot share exit without a direct parent restore");
         SaveExecShape shape{i.dst,a.next,a.target()};
+        if (shape.alternate==boundary) {
+            shape.join=shape.end=boundary;
+            return shape;
+        }
         const auto pair=[&](const Inst &op) {
             return (op.src[0]==126 && op.src[1]==i.dst) || (op.src[0]==i.dst && op.src[1]==126);
         };
@@ -508,7 +678,7 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
         // Parse only complete regions, innermost first for scalar clobbers.
         // Their inverse, EXECZ and restore words are never visited as arm instructions.
         struct ArmScan { unsigned start, at; };
-        const auto &outer=saveexec_shapes.emplace(head.pc,match_saveexec(head,end,true)).first->second;
+        const auto &outer=saveexec_shapes.emplace(head.pc,match_saveexec(head,end,true,false)).first->second;
         std::vector<ArmScan> arms{{head.pc,outer.then_begin}};
         std::optional<unsigned> scalar_branch, mask_copy_at;
         while (!arms.empty()) {
@@ -553,10 +723,31 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
             if (op.next<=at || op.next>shape.alternate)
                 refuse(at,"mesh SAVEEXEC then arm splits an instruction");
             if (op.name=="s_and_saveexec_b64") {
-                const auto &child=saveexec_shapes.emplace(at,match_saveexec(op,shape.alternate,false)).first->second;
+                // A direct parent restore discards the child's EXEC. An inverse
+                // would use it and route the child's inactive lanes into the else arm.
+                const bool can_share_exit=shape.reset==shape.alternate &&
+                    decode(code,shape.reset,true,true).name=="s_mov_b64";
+                const auto child_shape=match_saveexec(op,shape.alternate,false,can_share_exit,shape.else_begin!=0);
+                const auto &child=saveexec_shapes.emplace(at,child_shape).first->second;
                 shape.contains_child=true;
                 scan.at=child.end;
                 arms.push_back({at,child.then_begin});
+                continue;
+            }
+            // The EXEC copy opening a CMPX region. The work up to the CMPX runs under this arm's EXEC and
+            // is scanned as part of it; the CMPX then enters the region's own arm.
+            if (const auto cmpx_child=match_cmpx_child(op,shape.alternate,!shape.else_begin)) {
+                saveexec_shapes.insert_or_assign(at,*cmpx_child);
+                cmpx_children[cmpx_child->cmpx]=at;
+                shape.contains_child=true;
+                writes.insert(op.dst); writes.insert(op.dst+1);
+                scan.at=op.next;
+                continue;
+            }
+            if (const auto child_at=cmpx_children.find(at); child_at!=cmpx_children.end()) {
+                const auto child_start=child_at->second;
+                scan.at=saveexec_shapes.at(child_start).end;
+                arms.push_back({child_start,saveexec_shapes.at(child_start).then_begin});
                 continue;
             }
             scan.at=op.next;
@@ -564,8 +755,24 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
             const bool scalar=op.enc==Encoding::Sop1 || op.enc==Encoding::Sop2 || op.enc==Encoding::Sopk ||
                 op.enc==Encoding::Vop1 || op.enc==Encoding::Vop3 || op.enc==Encoding::Vopc;
             const auto mask_reg=op.src[0]==126 ? op.src[1] : op.src[0];
+            const bool and_exec=op.src[0]==126 || op.src[1]==126;
+            const bool vcc_test=op.dst==106 && and_exec &&
+                ((name=="s_and_b64" && mask_reg<=104 && !(mask_reg&1)) ||
+                 (layout.wave32 && name=="s_and_b32" && mask_reg<106));
+            if (vcc_test) {
+                const auto jump=decode(code,op.next,true,true);
+                if (jump.name!="s_cbranch_vccnz" && jump.name!="s_cbranch_vccz")
+                    refuse(at,"mesh SAVEEXEC VCC test requires an immediate VCC branch");
+                if (jump.target()<=jump.next || jump.target()>shape.alternate)
+                    refuse(jump.pc,"mesh SAVEEXEC VCC branch must jump forward within the then arm");
+                if (!scalar_branch) scalar_branch=jump.pc;
+                saveexec_vcc_tests.emplace(jump.pc,mask_reg);
+                writes.insert(106); writes.insert(107);
+                scan.at=jump.next;
+                continue;
+            }
             const bool mask_copy=name=="s_and_b64" && op.dst<=104 && !(op.dst&1) && mask_reg<=106 &&
-                !(mask_reg&1) && (op.src[0]==126 || op.src[1]==126);
+                !(mask_reg&1) && and_exec;
             if (mask_copy && !mask_copy_at) mask_copy_at=at;
             const auto carry=carry_destination(op);
             if ((scalar && (op.dst==126 || op.dst==127)) || (carry && (*carry==125 || *carry==126 || *carry==127)) ||
@@ -861,15 +1068,27 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
                 alu.write(r,{});
                 if (r<state.size()) state[r].type=Symbol::Type::unbound;
             }
-            if (auto shape=saveexec_shapes.find(branch->start); shape!=saveexec_shapes.end() && shape->second.reset)
+            const auto closed=saveexec_shapes.find(branch->start);
+            if (closed!=saveexec_shapes.end() && closed->second.reset)
                 pending_saveexec_restore=branch->start;
+            // A nested SAVEEXEC or CMPX region that runs to the end of its enclosing arm
+            // joins where that arm ends, without a local restore of its own.
+            const bool shared_exit=closed!=saveexec_shapes.end() && !closed->second.reset && !closed->second.else_begin;
+            const bool chain_cmpx=shared_exit && closed->second.cmpx;
             branch.reset();
             if (!branch_parents.empty()) {
                 branch=std::move(branch_parents.back());
                 branch_parents.pop_back();
             }
             // A join at the skip end is followed by the skip close, not by a saved-mask restore.
-            diamond_joined=!join_at_skip_end;
+            diamond_joined=!join_at_skip_end && !shared_exit;
+            // The enclosing arm ends here too: visit this address again to close it.
+            if (shared_exit) {
+                if (!branch || (pc!=branch->alternate && pc!=branch->join))
+                    refuse(pc,chain_cmpx ? "mesh CMPX region outlives its enclosing arm" :
+                                           "nested mesh SAVEEXEC outlives its enclosing arm");
+                continue;
+            }
         }
         if (join_at_skip_end && close_skip()) continue;
         if (pending_saveexec_restore) {
@@ -1389,20 +1608,42 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
             exec_skip=Skip{pc,i.target(),save_edge(),wave_active.empty(),lane_active,wave_active};
             ir.body<<"  br i1 "<<(wave_active.empty() ? lane_active : wave_active)<<", label %mesh_work"<<pc<<", label %mesh_empty"<<pc
                    <<"\nmesh_empty"<<pc<<":\n  br label %mesh_resume"<<pc<<"\nmesh_work"<<pc<<":\n";
-        } else if (i.name=="s_cbranch_scc0" || i.name=="s_cbranch_scc1" ||
+        } else if ((branch && saveexec_vcc_tests.count(i.next)) ||
+                   i.name=="s_cbranch_scc0" || i.name=="s_cbranch_scc1" ||
                    i.name=="s_cbranch_vccz" || i.name=="s_cbranch_vccnz") {
-            const auto other=i.target();
-            if ((branch && branch->lane_else) || (!full_exec && !exec_skip) || allocated || other<=i.next || other>=code.size() ||
-                (exec_skip && other>exec_skip->end))
-                refuse(pc,"unsupported mesh scalar branch destination");
-            for (unsigned at=i.next;at<other;) {
+            const auto test=saveexec_vcc_tests.find(i.next);
+            const bool masked_vcc=branch && saveexec_shapes.count(branch->start) && test!=saveexec_vcc_tests.end();
+            const auto jump=masked_vcc ? decode(code,i.next,true,true) : i;
+            if (saveexec_vcc_tests.count(pc) || (masked_vcc && forward.count(jump.pc)))
+                refuse(jump.pc,"mesh scalar branch enters a SAVEEXEC VCC test");
+            const auto other=jump.target();
+            // A paired VCC test stays within its validated then arm, including
+            // after allocation or when that arm is followed by an else arm.
+            if ((!masked_vcc && (allocated || (branch && branch->lane_else))) || (!full_exec && !exec_skip) ||
+                other<=jump.next || other>=code.size() || (exec_skip && other>exec_skip->end))
+                refuse(jump.pc,"unsupported mesh scalar branch destination");
+            for (unsigned at=jump.next;at<other;) {
                 const auto next=at+gfx1013::instruction(code,at).size;
-                if (next<=at || next>other) refuse(pc,"mesh branch target splits instruction");
+                if (next<=at || next>other) refuse(jump.pc,"mesh branch target splits instruction");
                 at=next;
             }
-            const bool vcc=i.name=="s_cbranch_vccz" || i.name=="s_cbranch_vccnz";
+            const bool vcc=jump.name=="s_cbranch_vccz" || jump.name=="s_cbranch_vccnz";
             string value;
-            if (!vcc) value=alu.read(128);
+            if (masked_vcc) {
+                constexpr auto failure="mesh SAVEEXEC VCC branch requires a wave-uniform mask";
+                const auto src=test->second;
+                value=alu.graphics_lane_mask(i,state,src,failure);
+                if (state[src].type!=Symbol::Type::uniform_mask) {
+                    const auto proof=mask_uniform.find(value);
+                    if (proof==mask_uniform.end() || !covered_by(lane_active,proof->second.first)) refuse(pc,failure);
+                }
+                // The arm is reached with nonempty EXEC. Its wave-wide AND is
+                // nonempty exactly when the proven uniform mask bit is set.
+                alu.write(128,value);
+                alu.write(106,{}); alu.write(107,{});
+                alu.write(vcc_words,{}); alu.write(vcc_words+1,{}); alu.write(vcc_nonempty,{});
+                state[106].type=state[107].type=Symbol::Type::unbound;
+            } else if (!vcc) value=alu.read(128);
             else {
                 auto nonempty=alu.graphics_registers.find(vcc_nonempty);
                 if (nonempty!=alu.graphics_registers.end() && !nonempty->second.empty()) value=nonempty->second;
@@ -1410,14 +1651,18 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
                     auto lo=alu.graphics_registers.find(vcc_words), hi=alu.graphics_registers.find(vcc_words+1);
                     if (lo==alu.graphics_registers.end() || lo->second.empty() ||
                         hi==alu.graphics_registers.end() || hi->second.empty())
-                        refuse(pc,"mesh VCC branch lacks a proven guest whole-wave mask");
+                        refuse(jump.pc,"mesh VCC branch lacks a proven guest whole-wave mask");
                     value=ir.binary("or",lo->second,hi->second);
                 }
             }
             if (vcc || !group_uniform_value(value)) group_flow=false;
-            auto take=alu.cmp(i.name=="s_cbranch_scc0" || i.name=="s_cbranch_vccz" ? "eq" : "ne",value,"0");
-            const auto edge=arrive(other), fall="mesh_fall"+to_string(pc);
+            auto take=alu.cmp(jump.name=="s_cbranch_scc0" || jump.name=="s_cbranch_vccz" ? "eq" : "ne",value,"0");
+            const auto edge=arrive(other), fall="mesh_fall"+to_string(jump.pc);
             ir.body<<"  br i1 "<<take<<", label %"<<edge<<", label %"<<fall<<"\n"<<fall<<":\n";
+            if (masked_vcc) {
+                pc=jump.next;
+                continue;
+            }
         } else if (i.name=="s_branch" && (!branch || !branch->lane_else) && i.target()>=i.next && i.target()<code.size() &&
                    (!exec_skip || i.target()<=exec_skip->end)) {
             const auto target=i.target();
@@ -1477,7 +1722,7 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
                     refuse(pc,"unsupported mesh heap descriptor address");
                 const auto bytes=alu.operand32(i,offset_reg);
                 const auto bits=root_values.find(bytes);
-                if (bits!=root_values.end() && bits->second.shift==5)
+                if (bits!=root_values.end() && bits->second.scaled)
                     heap_fetches[pc]=bits->second;
                 else if (layout.heap_tokens && heap_entry_offsets.count(bytes))
                     token_fetches[pc]=bytes;
@@ -1507,6 +1752,13 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
             }
             state=next;
         } else if (i.name=="buffer_load_format" && i.op==0 && (full_exec || exec_skip) &&
+                   ((i.a&0x3ffff)==0x2000 || (i.a&0x3ffff)==0) &&
+                   state[((i.b>>16)&31)*4].type==Symbol::Type::descriptor) {
+            // A V# read whole from a bound descriptor table: the shared typed-buffer SRV path checks the
+            // table binding and all four descriptor words, as it does for vertex and pixel shaders.
+            alu.memory(i,state);
+            if (!full_exec) partial_writes.insert(256+i.dst);
+        } else if (i.name=="buffer_load_format" && i.op==0 && (full_exec || exec_skip) &&
                    ((i.a&0x3ffff)==0x2000 || (i.a&0x3ffff)==0)) {
             const auto base=((i.b>>16)&31)*4;
             const auto sym=state[base];
@@ -1525,13 +1777,12 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
                 descriptor=heap_token_slot(token->second);
                 uniform_slot=true;
             } else {
-                const auto guard=heap_fetches.at(sym.definition);
-                const auto entry=std::find_if(root_values.begin(),root_values.end(),[&](const auto &x) {
-                    return x.second.param==guard.param && x.second.dword==guard.dword && !x.second.shift && x.second.mask==~0u;
-                });
-                if (entry==root_values.end()) refuse(pc,"missing mesh heap selector");
-                emitter.result.mesh_heap_reads.push_back({guard.param,guard.dword,guard.mask});
-                descriptor=ir.binary("and",entry->first,to_string(guard.mask));
+                const auto &bits=heap_fetches.at(sym.definition);
+                const auto &selector=bits.selector;
+                emitter.result.mesh_heap_reads.push_back(selector);
+                const auto word=selector.shift ? ir.binary("lshr",bits.root,to_string(selector.shift)) : bits.root;
+                descriptor=ir.binary("and",word,to_string(selector.mask));
+                if (selector.base) descriptor=ir.binary("add",descriptor,to_string(selector.base));
             }
             ir.features|=0x40000000;
             const auto handle=ir.heap_handle(descriptor,10,261,false,!uniform_slot); // TypedBuffer, one U32 component.
@@ -1587,11 +1838,14 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
             alu.formatted_byte_load(i,state,window);
             if (!full_exec) for (unsigned j=0;j<=i.op;++j) partial_writes.insert(256+i.dst+j);
         } else if (i.name=="buffer_load_dword" && (full_exec || exec_skip)) {
-            alu.memory(i,state);
-            if (!full_exec) {
-                constexpr unsigned counts[]{1,2,4,3};
-                for (unsigned j=0;j<counts[i.op&3];++j) partial_writes.insert(256+i.dst+j);
-            }
+            constexpr unsigned counts[]{1,2,4,3};
+            const unsigned count=counts[i.op&3];
+            if ((i.a&0x3000)==0x1000)
+                mesh_offen_raw_load(alu,i,state,count);
+            else
+                alu.memory(i,state);
+            if (!full_exec)
+                for (unsigned j=0;j<count;++j) partial_writes.insert(256+i.dst+j);
         } else if (i.enc==Encoding::Vopc && i.name.substr(0,6)=="v_cmp_" && i.dst<=106 &&
                    !i.dpp_control && !i.scale && !i.clamp && (full_exec || !lane_active.empty())) {
             auto next=transfer(i, state, !layout.wave32, true, false, true);
@@ -1733,6 +1987,41 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
                                   (i.name=="s_mov_b64" && i.src[0]<=104 && !(i.src[0]&1))))) {
             // An open skip cannot execute a write for lanes outside its guard.
             refuse(pc,"mesh EXEC write inside a lane-skip block");
+        } else if (branch && exec_skip && cmpx_children.count(pc) &&
+                   saveexec_shapes.count(cmpx_children.at(pc)) && saveexec_shapes.at(cmpx_children.at(pc)).cmpx==pc) {
+            // The CMPX of an EXEC copy region inside a SAVEEXEC then arm (match_cmpx_child): an if-only
+            // diamond on the compare, nested in this arm, closed by the copy's restore.
+            const auto start=cmpx_children.at(pc);
+            const auto &shape=saveexec_shapes.at(start);
+            const string name(i.name);
+            const bool dword=name.size()>4 && (name.compare(name.size()-4,4,"_u32")==0 ||
+                name.compare(name.size()-4,4,"_i32")==0 || name.compare(name.size()-4,4,"_f32")==0);
+            if (i.enc!=Encoding::Vopc || i.wide || i.subword || i.dpp_control || !dword)
+                refuse(pc,"unsupported mesh CMPX in a SAVEEXEC then arm");
+            if (full_exec || lane_active.empty() || !branch->masks)
+                refuse(pc,"mesh CMPX region needs an exact enclosing arm");
+            const auto mask=saved_mask(shape.saved);
+            if (mask!=&saved_exec.at(start) || mask->full || mask->lane!=lane_active || mask->wave!=wave_active)
+                refuse(pc,"mesh CMPX region lacks its copied EXEC");
+            if (const auto edge=forward.upper_bound(pc); edge!=forward.end() && edge->first<shape.end)
+                refuse(pc,"mesh scalar branch enters a SAVEEXEC region");
+            const auto take=alu.comparison(i);
+            const ExecMask parent{lane_active,wave_active,{exec_value[0],exec_value[1]}};
+            // A CMPX publishes no lane mask register, so the arm's EXEC words stay unknown.
+            ExecMask then_mask;
+            then_mask.lane=ir.value("and i1 "+parent.lane+", "+take);
+            mask_parent[then_mask.lane]=parent.lane;
+            branch_parents.push_back(std::move(*branch));
+            branch=Diamond{start,shape.alternate,shape.join,save_edge(),{},false,false,0};
+            branch->masks=SaveExecMasks{parent,ExecMask{}};
+            for (auto r : shape.then_writes) if (r<=107) branch->scalar_clobbers.insert(r);
+            // The CMPX leaves SCC alone, but scalar work in the arm may not, and runs on one path only.
+            branch->scalar_clobbers.insert(128);
+            ir.body<<"  br i1 "<<take<<", label %mesh_then"<<start<<", label %mesh_else"<<start
+                   <<"\nmesh_then"<<start<<":\n";
+            apply_exec(then_mask);
+            pc=shape.then_begin;
+            continue;
         } else if (i.name=="s_and_saveexec_b64" && exec_skip) {
             if (full_exec || lane_active.empty() || (branch && !branch->masks))
                 refuse(pc,"mesh SAVEEXEC diamond needs one open lane skip");
@@ -1788,9 +2077,14 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
             alu.write(1024+pc,ir.value("zext i1 "+parent.lane+" to i32"));
             alu.write(128,{});
             if (branch) branch_parents.push_back(std::move(*branch));
-            branch=Diamond{pc,shape.alternate,shape.join,save_edge(),{},false,!shape.reset,shape.else_begin};
+            branch=Diamond{pc,shape.alternate,shape.join,save_edge(),{},false,shape.join==exec_skip->end,shape.else_begin};
             branch->masks=std::move(masks);
             for (auto r : shape.then_writes) if (r<=107) branch->scalar_clobbers.insert(r);
+            if (shape.then_writes.count(106) || shape.then_writes.count(107)) {
+                branch->scalar_clobbers.insert(vcc_words);
+                branch->scalar_clobbers.insert(vcc_words+1);
+                branch->scalar_clobbers.insert(vcc_nonempty);
+            }
             branch->scalar_clobbers.insert(128);
             ir.body<<"  br i1 "<<take<<", label %mesh_then"<<pc<<", label %mesh_else"<<pc
                    <<"\nmesh_then"<<pc<<":\n";
@@ -1916,7 +2210,7 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
                    i.name=="s_cmp_gt_i32" || i.name=="s_cmp_lt_i32" || i.name=="s_cmp_ge_i32" || i.name=="s_cmp_eq_u32" || i.name=="s_cmp_eq_i32" || i.name=="s_cmp_lg_u32" || i.name=="s_cmp_ge_u32" || i.name=="s_cmp_lg_i32" || i.name=="s_cmp_gt_u32" || i.name=="s_cmp_le_u32" || i.name=="s_cselect_b32") {
             if (i.dst==126 || i.dst==127) refuse(pc,"mesh scalar write to EXEC");
             if (i.dst==106 || i.dst==107) refuse(pc,"mesh scalar write to VCC");
-            alu.arithmetic(i,state);
+            scalar_arithmetic(i);
         } else if (raw==0xbefe04c1) {
             full_exec=true;
             export_limit.clear();
@@ -2057,7 +2351,7 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
             // The shared scalar ALU lowers each one, SCC included (s_brev_b32 leaves it unchanged).
             if (i.dst==126 || i.dst==127) refuse(pc,"mesh scalar write to EXEC");
             if (i.dst==106 || i.dst==107) refuse(pc,"mesh scalar write to VCC");
-            alu.arithmetic(i,state);
+            scalar_arithmetic(i);
         } else if (i.name=="v_readfirstlane_b32" && i.dst<106 && i.src[0]==261 && !exchanged_group.empty() && full_exec) {
             alu.write(i.dst,exchanged_group);
         } else if (i.name=="v_readfirstlane_b32" && i.dst<106 && (full_exec || exec_skip) &&
@@ -2084,17 +2378,10 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
                                            a,shift ? ir.binary("and",b,"31") : b);
                 if (i.name=="s_lshl_b32" && a==wave_number && constant32(i,i.src[1])==(layout.wave32 ? 5u : 6u))
                     wave_bases.insert(value);
-                const auto bits=root_values.find(a);
                 const auto imm=constant32(i,i.src[1]);
                 if (i.name=="s_lshl_b32" && imm && *imm>=5 && *imm<32)
                     heap_entry_offsets.insert(value);
-                if (bits!=root_values.end() && imm && !bits->second.shift) {
-                    auto out=bits->second;
-                    if (i.name=="s_and_b32") { out.mask&=*imm; root_values.emplace(value,out); }
-                    if (i.name=="s_lshl_b32" && *imm==5 && out.mask<=0x7ffffffu) {
-                        out.shift=5; root_values.emplace(value,out);
-                    }
-                }
+                if (const auto bits=root_bits(i)) root_values.emplace(value,*bits);
                 const auto next=transfer(i, state, !layout.wave32, true, false, true);
                 alu.write(i.dst,value);
                 state[i.dst]=next[i.dst];

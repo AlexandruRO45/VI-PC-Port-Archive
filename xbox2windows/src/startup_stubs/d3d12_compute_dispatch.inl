@@ -1,8 +1,8 @@
 // Translated compute programs at Dispatch (list slot 14). A device slot 67 pipeline is a placeholder that keeps
 // the key of its published request; gfx2hlsl.py --pending answers the request with <key>.txt (`stage cs`) and
-// <key>.cs.cso. Bound from the compute tables recorded by slot 35 and compute root SRVs recorded by slot 43: raw
+// <key>.cs.cso. Bound from compute tables (slot 35), root SRVs (slot 43) and root UAVs (slot 45): raw
 // buffers (`srv <i> buf table <param> <byte>` and `srv <i> buf root <param>` inputs, `uav <i> table <param> <byte>`
-// outputs, `uav <i> bufhalf table <param> <byte> bytes <stride>` for typed half stores, or
+// or `uav <i> root <param>` outputs, `uav <i> bufhalf table <param> <byte> bytes <stride>` for typed half stores, or
 // `uav <i> packed_d16_x table <param> <byte>` for a one-component packed D16 store; `srv <i> typed table
 // <param> <byte> bytes <n>` inputs and `uav <i> typed table <param> <byte> bytes <n>` outputs use a UINT view of
 // 32-bit components)
@@ -437,6 +437,11 @@ const char* load_compute_translation(ComputeTranslation& tr, ID3D12Device* devic
             tr.srvs.push_back({c, d, false, true, a, b, x, y});
         else if (std::sscanf(line.c_str(), "uav %u table %d %d%n", &i, &a, &b, &used) == 3 && whole() && i == tr.uavs.size())
             tr.uavs.push_back({a, b});
+        else if (std::sscanf(line.c_str(), "uav %2u root %2d%n", &i, &a, &used) == 2 && whole() &&
+                 i == tr.uavs.size() && a >= 0 && a < 16) {
+            tr.uavs.push_back({a, 0});
+            tr.uavs.back().root = true;
+        }
         else if (std::sscanf(line.c_str(), "uav %u atomic table %d %d%n", &i, &a, &b, &used) == 3 && whole() &&
                  i == tr.uavs.size()) {
             tr.uavs.push_back({a, b});
@@ -560,6 +565,7 @@ bool translate_compute_natively(ComputeTranslation& tr, ID3D12Device* device)
         tr.srvs.clear();
         tr.uavs.clear();
         tr.samplers = {};  // a published manifest read next numbers its sampler lines from 0
+        tr.sampler_heap_bytes = 0;
         tr.root.Reset();
         tr.pipeline.Reset();
         count_native_compute_refusal(reason);
@@ -590,23 +596,48 @@ bool translate_compute_natively(ComputeTranslation& tr, ID3D12Device* device)
         for (const auto& block : program.constants)
             for (unsigned word = 0; word < block.count; ++word)
                 tr.uds.push_back({static_cast<int>(block.root_parameter), static_cast<int>(word)});
-        for (unsigned srv : program.stride_srvs) {
-            const bool present = std::any_of(program.bindings.begin(), program.bindings.end(), [srv](const auto& view) {
-                return view.kind == x2w::ComputeViewKind::raw_vector_srv && view.shader_register == srv;
+        for (const auto& source : program.stride_sources) {
+            const auto kind = source.writable ? x2w::ComputeViewKind::raw_buffer_uav : x2w::ComputeViewKind::raw_vector_srv;
+            const bool present = std::any_of(program.bindings.begin(), program.bindings.end(), [&](const auto& view) {
+                return view.kind == kind && view.shader_register == source.shader_register && view.array_count == 1;
             });
-            if (!present) throw std::runtime_error("descriptor stride source is not a bound SRV");
+            if (!present) throw std::runtime_error("descriptor stride source has no matching fixed raw buffer view");
             ComputeTranslation::Slot slot{};
-            slot.a = static_cast<int>(srv);
-            slot.source = ComputeTranslation::input_stride;
+            slot.a = static_cast<int>(source.shader_register);
+            slot.source = source.writable ? ComputeTranslation::output_stride : ComputeTranslation::input_stride;
             tr.uds.push_back(slot);
+        }
+        // Directly indexed sampler heap (#3076): one heap_sampler binding records the span in bytes
+        // the program reads (whole 16-byte title entries below the fallback entry 2047) and is not a
+        // view register. Extract it before sorting and checking SRV/UAV registers.
+        for (auto at = program.bindings.begin(); at != program.bindings.end();) {
+            if (at->kind != x2w::ComputeViewKind::heap_sampler) {
+                ++at;
+                continue;
+            }
+            if (tr.sampler_heap_bytes || at->root_parameter != x2w::compute_sampler_heap ||
+                at->shader_register != 0 || at->array_count != 1 || !at->required_bytes ||
+                at->required_bytes % x2w_startup::title_sampler_stride ||
+                at->required_bytes > x2w_startup::title_sampler_stride * x2w_startup::translated_sampler_fallback)
+                throw std::runtime_error("a sampler heap span that is not 16-byte entries below the fallback");
+            tr.sampler_heap_bytes = at->required_bytes;
+            at = program.bindings.erase(at);
         }
         std::sort(program.bindings.begin(), program.bindings.end(),
                   [](const auto& a, const auto& b) { return a.shader_register < b.shader_register; });
         for (const auto& view : program.bindings) {
+            if (view.kind == x2w::ComputeViewKind::root_buffer_uav) {
+                if (!x2w::runtime_root_buffer_uav(view) || view.root_parameter >= 16 || view.shader_register != tr.uavs.size())
+                    throw std::runtime_error("root buffer UAV shape is not bound for a natively translated program");
+                tr.uavs.push_back({static_cast<int>(view.root_parameter), 0});
+                tr.uavs.back().root = true;
+                continue;
+            }
             using Kind = x2w::ComputeViewKind;
             const unsigned channels = x2w::exact_texture_uav_channels(view.kind);
             const bool four_channel = view.kind == Kind::texture_uav || view.kind == Kind::half4_texture_uav;
-            const bool texture_output = four_channel || channels;
+            const bool uint_texture_output = view.kind == Kind::uint_texture_uav;
+            const bool texture_output = four_channel || channels || uint_texture_output;
             const bool packed_x = view.kind == Kind::packed_d16_x_uav;
             const bool half_typed = packed_x || view.kind == Kind::half_buffer_uav;
             // Bind the same texture SRV dimensions that format_compute_runtime_manifest publishes
@@ -630,6 +661,11 @@ bool translate_compute_natively(ComputeTranslation& tr, ID3D12Device* device)
             // buffer_load_format_* / buffer_store_format_*: a UINT view of 32-bit components, as `srv/uav <i> typed`.
             const bool typed = (view.kind == Kind::typed_buffer_srv || view.kind == Kind::typed_buffer_uav) &&
                                x2w::typed_dword_view_bytes(view.required_bytes);
+            // One root SRV descriptor read from the start, as `srv <i> buf root <param>`; root CBVs stay refused.
+            const bool root_srv = view.kind == Kind::root_buffer_srv && view.byte_offset == 0 &&
+                                  !view.requires_identity_dst_sel &&
+                                  view.scalar_table != x2w::ComputeViewBinding::ScalarTable::declared_cbv &&
+                                  view.scalar_table != x2w::ComputeViewBinding::ScalarTable::reflected_cbv;
             const bool output = texture_output || view.kind == Kind::raw_buffer_uav || half_typed || atomic ||
                                 view.kind == Kind::typed_buffer_uav;
             auto dimension = D3D12_UAV_DIMENSION_UNKNOWN;
@@ -638,12 +674,12 @@ bool translate_compute_natively(ComputeTranslation& tr, ID3D12Device* device)
                 case 0: if (four_channel) dimension = D3D12_UAV_DIMENSION_TEXTURE1D; break;
                 case 1: dimension = D3D12_UAV_DIMENSION_TEXTURE2D; break;
                 case 2: dimension = D3D12_UAV_DIMENSION_TEXTURE3D; break;
-                case 5: dimension = D3D12_UAV_DIMENSION_TEXTURE2DARRAY; break;
+                case 5: if (!uint_texture_output) dimension = D3D12_UAV_DIMENSION_TEXTURE2DARRAY; break;
                 }
             }
             auto& slots = output ? tr.uavs : tr.srvs;
             const bool supported = view.kind == Kind::raw_buffer_uav || half_typed || view.kind == Kind::raw_vector_srv ||
-                                   x2w::accepts_cbv_window(view.kind) || texture_input || atomic || typed ||
+                                   x2w::accepts_cbv_window(view.kind) || texture_input || atomic || typed || root_srv ||
                                    dimension != D3D12_UAV_DIMENSION_UNKNOWN;
             if (!supported || view.array_count != 1 ||
                 view.root_parameter >= 16 || view.shader_register != slots.size())
@@ -652,6 +688,7 @@ bool translate_compute_natively(ComputeTranslation& tr, ID3D12Device* device)
             slots.push_back({static_cast<int>(view.root_parameter), static_cast<int>(view.byte_offset),
                              texture_input || texture_output});
             auto& slot = slots.back();
+            slot.root = root_srv;
             slot.uav_dimension = dimension;
             if (texture_input) slot.srv_dimension = srv_dimension;
             if (channels)
@@ -660,6 +697,7 @@ bool translate_compute_natively(ComputeTranslation& tr, ID3D12Device* device)
             slot.typed_bytes = typed ? view.required_bytes : 0;
             slot.packed_d16_x = packed_x;
             slot.atomic = atomic;
+            slot.atomic_uint_texture = uint_texture_output;
             // An MTBUF byte window needs identity channel order, as on the published route (identity_dst_sel).
             slot.requires_identity_dst_sel = view.requires_identity_dst_sel;
             if (x2w::accepts_cbv_window(view.kind))
@@ -927,6 +965,56 @@ IndirectBufferView compute_root_srv_buffer(Wrapper* self, const Pass& pass, int 
     return {native, offset, bytes, 0, false};
 }
 
+// A guest root UAV supplies only an address. Use the uniquely aliased resource tail as the bounded raw view.
+const char* compute_root_uav_buffer(Wrapper* self, const Pass& pass, int param, IndirectBufferView& view)
+{
+    const auto* params = pass.compute_root_wrapper ? root_info(pass.compute_root_wrapper) : nullptr;
+    if (!params || param < 0 || static_cast<std::size_t>(param) >= params->size() ||
+        static_cast<std::size_t>(param) >= pass.compute_root_uavs.size() ||
+        (*params)[param].type != D3D12_ROOT_PARAMETER_TYPE_UAV)
+        return "a compute root output is not an unordered access view parameter";
+    if (!(pass.compute_root_uav_set & (u64{1} << param)))
+        return "a compute root UAV was not set since the compute root";
+    const u64 address = pass.compute_root_uavs[param];
+    if (!address) return "a compute root UAV has a null address";
+    constexpr u64 alignment = D3D12_RAW_UAV_SRV_BYTE_ALIGNMENT;
+    if (address % alignment) return "a compute root UAV address is not 16-byte aligned";
+    auto* device = self->own().list_device;
+    const auto first = placed_buffer_range(device, address, 4);
+    if (first.reject) return "a compute root UAV range overlaps or crosses active placements";
+    if (!first.owner) return "a compute root UAV is outside any placed buffer";
+    if (!first.alias) return "a compute root UAV is in a placed buffer that does not alias title memory";
+    if (!InterlockedCompareExchange(&first.owner->own().refs, 0, 0))
+        return "a compute root UAV's resource is released";
+    const auto* info = resource_info(first.owner);
+    if (!info || info->initial_state != D3D12_RESOURCE_STATE_COMMON)
+        return "a compute root UAV's resource was not created in the common state";
+    const u64 base = reinterpret_cast<u64>(first.owner->own().title_memory);
+    if (!base || address < base || address - base >= info->bytes)
+        return "a compute root UAV range is outside its placement";
+    const u64 offset = address - base;
+    if (offset % alignment) return "a compute root UAV range is not 16-byte aligned in its resource";
+    const u64 bytes = info->bytes - offset;
+    if (!bytes || bytes % 4) return "a compute root UAV range is not whole dwords";
+    if (bytes / 4 > (u64{1} << D3D12_REQ_BUFFER_RESOURCE_TEXEL_COUNT_2_TO_EXP))
+        return "a compute root UAV range exceeds the D3D12 buffer view element limit";
+    const auto placed = placed_buffer_range(device, address, bytes);
+    if (placed.reject || placed.owner != first.owner || placed.alias != first.alias)
+        return "a compute root UAV range overlaps or crosses active placements";
+    const auto desc = placed.alias->GetDesc();
+    if (desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER || offset >= desc.Width || bytes > desc.Width - offset)
+        return "a compute root UAV range is outside its desktop buffer";
+    if (!(desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS))
+        return "a compute root UAV buffer has no unordered access";
+    bool writable = false;
+    x2w_local::outside_run_breaks([&] {
+        writable = x2w_local::committed_writable(reinterpret_cast<const void*>(address), static_cast<std::size_t>(bytes));
+    });
+    if (!writable) return "a compute root UAV range is not writable title memory";
+    view = {placed.alias, offset, bytes, 0, false};
+    return nullptr;
+}
+
 // A slot-19 token identifies a view, not a four-dword gfx1013 buffer descriptor.
 struct ComputeTokenOutput {
     ID3D12Resource* resource{};
@@ -1123,6 +1211,19 @@ const char* record_translated_dispatch(Wrapper* self, const TranslatedDispatch& 
             views[i] = {view.resource, view.offset, view.bytes, !view.upload};
             views[i].stride = view.stride;
             std::memcpy(views[i].words, words, sizeof(views[i].words));
+            continue;
+        }
+        if (output && slot.root) {
+            IndirectBufferView view{};
+            reason = compute_root_uav_buffer(self, pass, slot.a, view);
+            for (const auto& ud : tr->uds)
+                if (ud.source >= ComputeTranslation::output_word3 && ud.a == static_cast<int>(i - inputs) && !reason)
+                    reason = "a compute root UAV has no original ISA descriptor words for entry constants";
+            for (std::size_t input = 0; input < inputs && !reason; ++input)
+                if (views[input].resource == view.resource) reason = "an output buffer is also an input";
+            if (!reason && !retain_with_recording(self, x2w_startup::ComPtr<ID3D12Resource>(view.resource)))
+                reason = "a compute root UAV's resource could not be retained with the recording";
+            views[i] = {view.resource, view.offset, view.bytes, true};
             continue;
         }
         if (slot.word_param >= 0) {

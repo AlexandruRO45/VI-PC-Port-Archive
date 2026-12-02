@@ -1126,8 +1126,9 @@ bool run(ID3D12Device* device, ID3D12Device* guest, ID3D12RootSignature* writer_
     const D3D12_DESCRIPTOR_HEAP_DESC heap_desc{heap_kind, target_count,
                                               D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0};
     ComPtr<ID3D12DescriptorHeap> heap;
-    check((cached_depth_only ? guest : device)->CreateDescriptorHeap(&heap_desc, IID_PPV_ARGS(&heap)),
-        "create attachment heap");
+    if (target_count)
+        check((cached_depth_only ? guest : device)->CreateDescriptorHeap(&heap_desc, IID_PPV_ARGS(&heap)),
+            "create attachment heap");
     std::vector<D3D12_CPU_DESCRIPTOR_HANDLE> rtvs;
     D3D12_CPU_DESCRIPTOR_HANDLE native_dsv{};
     D3D12_CPU_DESCRIPTOR_HANDLE rtv{};
@@ -1135,7 +1136,7 @@ bool run(ID3D12Device* device, ID3D12Device* guest, ID3D12RootSignature* writer_
         using GetCpu = UINT64(WINAPI*)(IUnknown*, void*);
         rtv.ptr = slot<GetCpu>(heap.Get(), 9)(heap.Get(), nullptr);
         native_dsv = native_object<ID3D12DescriptorHeap>(device, guest, heap.Get())->GetCPUDescriptorHandleForHeapStart();
-    } else {
+    } else if (heap) {
         rtv = heap->GetCPUDescriptorHandleForHeapStart();
     }
     for (UINT i = 0; i < target_count; ++i) {
@@ -1153,6 +1154,7 @@ bool run(ID3D12Device* device, ID3D12Device* guest, ID3D12RootSignature* writer_
         rtv.ptr += device->GetDescriptorHandleIncrementSize(heap_kind);
     }
     ComPtr<ID3D12Resource> fixed_depth;
+    const bool fixed_stencil = fixed_profile && fixed_profile->depth_format == DXGI_FORMAT_D32_FLOAT_S8X24_UINT;
     ComPtr<ID3D12DescriptorHeap> fixed_depth_heap;
     D3D12_CPU_DESCRIPTOR_HANDLE fixed_dsv{}, desktop_fixed_dsv{};
     if (fixed_profile && fixed_profile->depth_format != DXGI_FORMAT_UNKNOWN) {
@@ -1161,7 +1163,7 @@ bool run(ID3D12Device* device, ID3D12Device* guest, ID3D12RootSignature* writer_
         desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
         D3D12_CLEAR_VALUE initial_depth{};
         initial_depth.Format = desc.Format;
-        initial_depth.DepthStencil = {0.25f, 3};
+        initial_depth.DepthStencil = {0.25f, static_cast<UINT8>(fixed_stencil ? 3 : 0)};
         fixed_depth = resource(device, desc, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON, &initial_depth);
         const D3D12_DESCRIPTOR_HEAP_DESC descriptors{D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 1};
         check(guest->CreateDescriptorHeap(&descriptors,IID_PPV_ARGS(&fixed_depth_heap)), "create fixture DSV heap");
@@ -1292,9 +1294,12 @@ bool run(ID3D12Device* device, ID3D12Device* guest, ID3D12RootSignature* writer_
         const UINT bound_targets = target_count - (refusal == Refusal::mesh_attachment_count ? 1 : 0);
         slot<Targets>(wrapped, 50)(wrapped, bound_targets, rtvs.data(), FALSE, fixed_depth ? &fixed_dsv : nullptr);
         if (fixed_depth) {
-            list->ClearDepthStencilView(desktop_fixed_dsv, D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL, 0.25f, 3, 0, nullptr);
-            using StencilRef = void(WINAPI*)(IUnknown*,UINT);
-            slot<StencilRef>(wrapped,24)(wrapped,7);
+            const auto flags = fixed_stencil ? D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL : D3D12_CLEAR_FLAG_DEPTH;
+            list->ClearDepthStencilView(desktop_fixed_dsv, flags, 0.25f, fixed_stencil ? 3 : 0, 0, nullptr);
+            if (fixed_stencil) {
+                using StencilRef = void(WINAPI*)(IUnknown*,UINT);
+                slot<StencilRef>(wrapped,24)(wrapped,7);
+            }
         }
     }
     std::vector<ComPtr<ID3D12Resource>> fixed_textures;
@@ -1631,14 +1636,15 @@ bool run(ID3D12Device* device, ID3D12Device* guest, ID3D12RootSignature* writer_
         }
     }
     if (fixed_depth) {
+        const UINT plane_count = fixed_stencil ? 2 : 1;
         const auto desc = fixed_depth->GetDesc();
         D3D12_PLACED_SUBRESOURCE_FOOTPRINT planes[2]{};
         UINT64 row_sizes[2]{};
-        device->GetCopyableFootprints(&desc, 0, 2, 0, planes, nullptr, row_sizes, &bytes);
+        device->GetCopyableFootprints(&desc, 0, plane_count, 0, planes, nullptr, row_sizes, &bytes);
         const auto rb = make_buffer(device, bytes, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
         ComputeCommands copy(device, kept_direct_queue(device), nullptr);
         transition(copy.list.Get(), fixed_depth.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE);
-        for (UINT plane=0; plane<2; ++plane) {
+        for (UINT plane=0; plane<plane_count; ++plane) {
             D3D12_TEXTURE_COPY_LOCATION src{fixed_depth.Get(),D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,{}};
             src.SubresourceIndex=plane;
             D3D12_TEXTURE_COPY_LOCATION dst{rb.Get(),D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,{}};
@@ -1655,17 +1661,17 @@ bool run(ID3D12Device* device, ID3D12Device* guest, ID3D12RootSignature* writer_
                     y*planes[plane].Footprint.RowPitch+x*row_sizes[plane]/width;
             };
             float z; std::memcpy(&z,texel(0),sizeof(z));
-            const auto stencil=*texel(1);
+            const auto stencil = fixed_stencil ? *texel(1) : 0;
             const bool hit=fixed_mesh_pixels==1 && x==2 && y==0;
-            if (z!=(hit?0.5f:0.25f) || stencil!=(hit?7:3)) {
+            if (z!=(hit?0.5f:0.25f) || (fixed_stencil && stencil!=(hit?7:3))) {
                 std::fprintf(stderr,"%s: depth/stencil (%u,%u) got %.3f/%u, row sizes %llu/%llu\n",label,x,y,z,stencil,row_sizes[0],row_sizes[1]);
                 match=false;
             }
         }
         rb->Unmap(0,&untouched);
         if (!match) return false;
-        std::printf("%s: 8 depth/stencil texels matched, selected pixel %.2f/%u\n",
-            label,fixed_mesh_pixels==1?0.5:0.25,fixed_mesh_pixels==1?7:3);
+        std::printf("%s: 8 texels matched across %u planes, selected depth %.2f\n",
+            label, plane_count, fixed_mesh_pixels==1 ? 0.5 : 0.25);
     }
     return true;
 }
@@ -2579,9 +2585,10 @@ bool fixed_mesh_create_contract(ID3D12Device* guest)
 }  // namespace
 
 static int native_fixed_mesh_fixture(ID3D12Device* device, ID3D12Device* guest, ID3D12RootSignature* writer,
-                                     const std::wstring& log_path)
+                                     const std::wstring& log_path, bool warp)
 {
     const bool outcomes = GetEnvironmentVariableA("X2W_TEST_NATIVE_MESH57_OUTCOMES", nullptr, 0) != 0;
+    const bool depth_only = GetEnvironmentVariableA("X2W_TEST_NATIVE_MESH57_DEPTH_ONLY", nullptr, 0) != 0;
     const bool mrt = GetEnvironmentVariableA("X2W_TEST_NATIVE_MESH57_MRT", nullptr, 0) != 0;
     char allocation_mode[16]{};
     const bool guarded_allocation = GetEnvironmentVariableA("X2W_TEST_NATIVE_MESH57_GUARDED_ALLOC",
@@ -2716,6 +2723,7 @@ static int native_fixed_mesh_fixture(ID3D12Device* device, ID3D12Device* guest, 
             0xf0800f08,0x00e50005,0xbeb43a34,0xbf85fff7,0xbefe043c,
             0xf800180f,0x03020100,0xbf810000};
     }
+    if (depth_only) ps.clear();
     const auto ms_size = ms.size()*sizeof(UINT), ps_size = ps.size()*sizeof(UINT);
     const std::array<UINT, 2> expected_a{0x12345678, 0x9abcdef0};
     const bool masked = GetEnvironmentVariableA("X2W_TEST_NATIVE_MESH57_MASK", nullptr, 0) != 0;
@@ -2804,13 +2812,21 @@ static int native_fixed_mesh_fixture(ID3D12Device* device, ID3D12Device* guest, 
         profile.depth.FrontFace = profile.depth.BackFace = {
             D3D12_STENCIL_OP_KEEP, D3D12_STENCIL_OP_KEEP, D3D12_STENCIL_OP_REPLACE, D3D12_COMPARISON_FUNC_ALWAYS};
     }
+    if (depth_only) {
+        profile.targets = {};
+        profile.depth = {};
+        profile.depth.DepthEnable = TRUE;
+        profile.depth.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
+        profile.depth.DepthFunc = D3D12_COMPARISON_FUNC_GREATER_EQUAL;
+        profile.depth_format = DXGI_FORMAT_D32_FLOAT;
+    }
     {
         std::ofstream out(cache / name, std::ios::binary);
         const auto put = [&](const void* data, size_t n) { out.write(static_cast<const char*>(data), n); };
         put(&profile, sizeof(profile));
         if (varying) {
             const UINT position_x = (compare_vcc || waterfall) ? 1u<<8 : 0;
-            const x2w_startup::Mesh57PixelEntry entry{position_x,position_x,64};
+            const x2w_startup::Mesh57PixelEntry entry{position_x,position_x,depth_only ? 0u : 64u};
             put(&entry,sizeof(entry));
             if (constants) {
                 const x2w_startup::Mesh57ConstantEntry mapping{12,4,1};
@@ -2829,7 +2845,7 @@ static int native_fixed_mesh_fixture(ID3D12Device* device, ID3D12Device* guest, 
         put(state_b.data(), sizeof(state_b));
         put(blob->GetBufferPointer(), blob->GetBufferSize());
         put(ms.data(), ms_size);
-        put(ps.data(), ps_size);
+        if (ps_size) put(ps.data(), ps_size);
         if (!out)
             return 1;
     }
@@ -2841,7 +2857,7 @@ static int native_fixed_mesh_fixture(ID3D12Device* device, ID3D12Device* guest, 
     fields[0] = reinterpret_cast<UINT64>(root.Get());
     fields[1] = reinterpret_cast<UINT64>(state_a.data());
     fields[3] = reinterpret_cast<UINT64>(state_b.data());
-    fields[5] = reinterpret_cast<UINT64>(ps.data());
+    fields[5] = ps_size ? reinterpret_cast<UINT64>(ps.data()) : 0;
     fields[13] = reinterpret_cast<UINT64>(ms.data());
     const auto create = [&] {
         ComPtr<IUnknown> pso;
@@ -2852,11 +2868,29 @@ static int native_fixed_mesh_fixture(ID3D12Device* device, ID3D12Device* guest, 
         return pso;
     };
     if (outcomes) {
+        // The mesh-only creation reaches the profile lookup with an empty PS span.
         fields[5] = fields[6] = 0;
         create();
         fields[5] = reinterpret_cast<UINT64>(ps.data());
         fields[6] = ps_size;
     }
+    const auto log_file = std::filesystem::path(log_path);
+    const auto has_native_pso = [&](IUnknown* candidate) {
+        return bool(native_object<ID3D12PipelineState>(device, guest, candidate, true));
+    };
+    const auto logged_refusal = [&](std::uintmax_t offset, const char* reason) {
+        char expected[180];
+        std::snprintf(expected, sizeof(expected), "x2w-render native slot57 mesh %016llx refused: %s", key, reason);
+        std::ifstream log(log_file, std::ios::binary);
+        log.seekg(static_cast<std::streamoff>(offset));
+        std::string line;
+        while (std::getline(log, line)) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            if (line == expected) return true;
+        }
+        std::fprintf(stderr, "fixed mesh profile: missing appended log line '%s'\n", expected);
+        return false;
+    };
     const auto pso = create();
     const auto expect_log_line = [&](const char* text) {
         std::ifstream log{std::filesystem::path(log_path)};
@@ -2891,45 +2925,61 @@ static int native_fixed_mesh_fixture(ID3D12Device* device, ID3D12Device* guest, 
         std::printf("native fixed mesh compare mask: reviewed stage pair linked and created a color PSO\n");
     fields[15] = 1; // Same stages and root, unreviewed fixed pipeline state.
     const auto mismatched = create();
-    {
-        char expected[128];
-        std::snprintf(expected, sizeof(expected),
-                      "x2w-render native slot57 mesh %016llx refused: profile input bytes differ: normalized descriptor content",
-                      key);
-        std::ifstream log{std::filesystem::path(log_path)};
-        std::string line;
-        while (std::getline(log, line) && line != expected) {}
-        if (!log) {
-            std::fprintf(stderr, "unreviewed fixed mesh state: missing log line '%s'\n", expected);
-            return 1;
-        }
-    }
-    // 64 more fixed states without a profile. Only the two profiles above may be opened.
-    for (UINT64 extra = 2; extra < 66; ++extra) {
+    if (!logged_refusal(0, "profile input bytes differ: normalized descriptor content")) return 1;
+    // Additional fixed states have no profile. Only the two profiles above may be opened.
+    const UINT extra_limit = depth_only ? 3 : 66;
+    const auto absent_profile_offset = std::filesystem::file_size(log_file);
+    for (UINT64 extra = 2; extra < extra_limit; ++extra) {
         fields[15] = extra;
-        create();
-    }
-    if (outcomes) {
-        const char* prefix = "x2w-render native slot57 preparation:";
-        const auto line = render_totals_line(guest, log_path, prefix);
-        const auto expected = std::string(prefix) +
-            " disabled 0 ps_absent 1 unsupported_stage_or_descriptor 0 missing_creation_root_or_state 0"
-            " profile_absent 64 profile_open_failed 0 profile_rejected_header 0 profile_rejected_pixel_entry 0"
-            " profile_rejected_version 0 profile_rejected_constants 0 profile_rejected_root_mapping 0"
-            " profile_rejected_view_count 0 profile_rejected_view_entries 0 profile_rejected_view_mapping 0"
-            " profile_rejected_heap_mapping 0 profile_rejected_input_length 0 profile_rejected_input_content 1"
-            " profile_rejected_trailing_bytes 0 profile_rejected_attachment_state 0 profile_rejected_creation_root 0"
-            " profile_rejected_exception 0 lowering_reached 1 lowering_refused 0 pipeline_refused 0 ready 1";
-        if (line != expected) {
-            std::fprintf(stderr, "expected preparation totals:\n%s\nreceived:\n%s\n", expected.c_str(), line.c_str());
+        const auto missing = create();
+        if (depth_only && (has_native_pso(missing.Get()) || !logged_refusal(absent_profile_offset, "depth-only profile absent")))
             return 1;
+    }
+    if (outcomes || depth_only) {
+        const auto expect_outcomes = [&](const char* label, int unsupported_count, int ps_uncaptured = 0) {
+            const char* prefix = "x2w-render native slot57 preparation:";
+            const auto line = render_totals_line(guest, log_path, prefix);
+            const auto expected = std::string(prefix) +
+                " disabled 0 ps_uncaptured " + std::to_string(ps_uncaptured) +
+                " unsupported_stage_or_descriptor " + std::to_string(unsupported_count) +
+                " missing_creation_root_or_state 0 profile_absent " + (depth_only ? "1" : "65") +
+                " profile_open_failed 0 profile_rejected_header 0 profile_rejected_pixel_entry 0"
+                " profile_rejected_version 0 profile_rejected_constants 0 profile_rejected_root_mapping 0"
+                " profile_rejected_view_count 0 profile_rejected_view_entries 0 profile_rejected_view_mapping 0"
+                " profile_rejected_heap_mapping 0 profile_rejected_input_length 0 profile_rejected_input_content 1"
+                " profile_rejected_trailing_bytes 0 profile_rejected_attachment_state 0 profile_rejected_creation_root 0"
+                " profile_rejected_exception 0" +
+                (depth_only && warp ? " lowering_reached 0 lowering_refused 0 pipeline_refused 1 ready 0"
+                                    : " lowering_reached 1 lowering_refused 0 pipeline_refused 0 ready 1");
+            if (line == expected) return true;
+            std::fprintf(stderr, "%s: expected preparation totals:\n%s\nreceived:\n%s\n",
+                         label, expected.c_str(), line.c_str());
+            return false;
+        };
+        if (depth_only) {
+            if (!expect_outcomes("depth-only creation", 0)) return 1;
+        } else {
+            fields[15] = 0;
+            const auto ps_pointer = fields[5];
+            // Retain the PS length and the rest of the reviewed descriptor.
+            fields[5] = 0;
+            create();
+            if (!expect_outcomes("null PS pointer with nonzero length", 1)) return 1;
+            fields[5] = 1; // Nonzero address in the unreadable low 64 KiB.
+            create();
+            if (!expect_outcomes("uncaptured PS with nonzero pointer and length", 2)) return 1;
+            fields[5] = ps_pointer;
+            fields[6] = 0;
+            create();
+            fields[6] = ps_size;
+            if (!expect_outcomes("nonzero PS pointer with zero length", 2, 1)) return 1;
         }
     }
     fields[15] = 1;
     LONG lookups = -1, opens = -1;
     x2w_d3d12_mesh57_profile_stats(&lookups, &opens);
     std::printf("native fixed mesh profile lookups %ld, opens %ld (2 profiles, 2000 other cache files)\n", lookups, opens);
-    if (lookups != 66 || opens != 2)
+    if (lookups != static_cast<LONG>(extra_limit) + (outcomes ? 1 : 0) || opens != 2)
         return 1;
     // Reuse the indexed profile filename with the original descriptor after checking lookup counts.
     fields[15] = 0;
@@ -2940,7 +2990,6 @@ static int native_fixed_mesh_fixture(ID3D12Device* device, ID3D12Device* guest, 
         if (!file.read(original_profile.data(), original_profile.size()))
             return 1;
     }
-    const auto log_file = std::filesystem::path(log_path);
     const auto write_profile = [&](const char* data, size_t size) {
         std::ofstream file(profile_path, std::ios::binary | std::ios::trunc);
         file.write(data, size);
@@ -2954,27 +3003,60 @@ static int native_fixed_mesh_fixture(ID3D12Device* device, ID3D12Device* guest, 
             std::fprintf(stderr, "could not write malformed fixed mesh profile\n");
             return false;
         }
-        create();
+        const auto refused = create();
         if (!write_profile(original_profile.data(), original_profile.size())) {
             std::fprintf(stderr, "could not restore original fixed mesh profile\n");
             return false;
         }
 
-        char expected[160];
-        std::snprintf(expected, sizeof(expected),
-                      "x2w-render native slot57 mesh %016llx refused: %s", key, reason);
-        std::ifstream log(log_file, std::ios::binary);
-        log.seekg(static_cast<std::streamoff>(log_offset));
-        std::string line;
-        while (std::getline(log, line)) {
-            if (!line.empty() && line.back() == '\r')
-                line.pop_back();
-            if (line == expected)
-                return true;
-        }
-        std::fprintf(stderr, "malformed fixed mesh profile: missing appended log line '%s'\n", expected);
-        return false;
+        return logged_refusal(log_offset, reason) && (!depth_only || !has_native_pso(refused.Get()));
     };
+    if (depth_only) {
+        if (has_native_pso(pso.Get()) == warp || has_native_pso(mismatched.Get())) {
+            std::fprintf(stderr, "depth-only fixture: unexpected native PSO availability\n");
+            return 1;
+        }
+        const auto reject = [&](const x2w_startup::Mesh57Profile& state, const char* reason) {
+            auto input = original_profile;
+            std::memcpy(input.data(), &state, sizeof(state));
+            return check_profile_refusal(input.data(), input.size(), reason);
+        };
+        auto color = profile;
+        color.targets.NumRenderTargets = 1;
+        color.targets.RTFormats[0] = format;
+        auto read_only = profile;
+        read_only.depth.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
+        auto typeless = profile;
+        typeless.depth_format = DXGI_FORMAT_R32_TYPELESS;
+        if (!reject(color, "depth-only profile has color targets") ||
+            !reject(read_only, "depth-only profile requires enabled depth writes") ||
+            !reject(typeless, "depth-only profile requires a typed DSV format")) return 1;
+        // A nonzero pointer with zero PS length is malformed, even with a reviewed depth profile.
+        fields[5] = reinterpret_cast<UINT64>(ms.data());
+        const auto malformed = create();
+        fields[5] = 0;
+        if (has_native_pso(malformed.Get())) return 1;
+        if (warp) {
+            if (!logged_refusal(0, "depth-only mesh requires a physical adapter")) return 1;
+        } else {
+            D3D12_INDIRECT_ARGUMENT_DESC arg{};
+            arg.Type = D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH_MESH;
+            D3D12_COMMAND_SIGNATURE_DESC desc{sizeof(D3D12_DISPATCH_MESH_ARGUMENTS), 1, &arg, 0};
+            ComPtr<ID3D12CommandSignature> signature;
+            check(guest->CreateCommandSignature(&desc, nullptr, IID_PPV_ARGS(&signature)), "depth-only mesh signature");
+            const auto work = writer_pipeline(device, writer, "write_one_mesh_group");
+            const auto verify = [&](IUnknown* pipeline, bool draws, const char* label) {
+                return run(device, guest, writer, work.Get(), root.Get(), pipeline, signature.Get(), DrawKind::mesh,
+                    false, draws ? Refusal::none : Refusal::mesh_pending, label, nullptr, false, nullptr,
+                    false, false, 0, false, false, nullptr, nullptr, false, draws ? 1 : 2, &profile);
+            };
+            if (!verify(pso.Get(), true, "depth-only native fixed mesh") ||
+                !verify(mismatched.Get(), false, "depth-only fixed mesh with changed state")) return 1;
+        }
+        DeleteFileW(log_path.c_str());
+        std::filesystem::remove_all(cache);
+        return 0;
+    }
     if (!check_profile_refusal(original_profile.data(), sizeof(profile) - 1, "invalid profile header"))
         return 1;
     const bool constants_only = constants && !buffers;
@@ -3318,7 +3400,7 @@ int main(int argc, char** argv) try
         return ok ? 0 : 1;
     }
     if (mesh && GetEnvironmentVariableA("X2W_TEST_NATIVE_MESH57", nullptr, 0))
-        return native_fixed_mesh_fixture(device.Get(), guest.Get(), writer.Get(), log_path);
+        return native_fixed_mesh_fixture(device.Get(), guest.Get(), writer.Get(), log_path, warp);
     wchar_t mesh86_dir[MAX_PATH]{};
     if (mesh && GetEnvironmentVariableW(L"X2W_MESH86_FIXTURE_DIR", mesh86_dir, MAX_PATH)) {
         const bool depth_only = GetEnvironmentVariableA("X2W_MESH86_FIXTURE_DEPTH", nullptr, 0) != 0;
@@ -3653,6 +3735,22 @@ int main(int argc, char** argv) try
         if (!dispatch(pair.Get(), root.Get(), "mesh with PS") ||
             !dispatch(depth.Get(), root.Get(), "mesh with no PS") ||
             !dispatch(pair.Get(), root.Get(), "repeat mesh with PS")) return 1;
+        // Requests are written by the background publisher (request_publisher.h), .m57 last as the ready marker.
+        // Wait, bounded, for both complete requests and no part still in its temporary name before the exact checks.
+        const auto complete_requests = [&cache] {
+            unsigned markers = 0;
+            for (const auto& file : std::filesystem::directory_iterator(cache)) {
+                if (file.path().extension() == ".tmp") return ~0u;
+                if (file.path().extension() == ".m57") ++markers;
+            }
+            return markers;
+        };
+        const ULONGLONG wait_start = GetTickCount64();
+        while (complete_requests() != 2 && GetTickCount64() - wait_start < 10000) Sleep(10);
+        if (complete_requests() != 2) {
+            std::puts("FAIL: the two slot 57 requests were not complete within 10 s");
+            return 1;
+        }
         unsigned requests = 0, with_ps = 0, files = 0;
         const auto matches = [](const std::filesystem::path& path, const void* bytes, std::size_t size) {
             std::ifstream stream(path, std::ios::binary);

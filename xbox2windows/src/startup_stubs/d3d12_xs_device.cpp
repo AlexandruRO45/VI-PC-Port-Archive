@@ -14,6 +14,7 @@
 #define X2W_TRAP_MODULE_ID 7
 #include "startup_stubs/indexed_resource_list.h"
 #include "startup_stubs/indirect_cross_list_copy.h"
+#include "startup_stubs/mesh86_typed_vsharp.h"
 #include "startup_stubs/trap.h"
 #include "x2w_build_rev.h"
 #include "xmem_page_batch.h"
@@ -53,6 +54,7 @@
 #include <optional>
 #include "startup_stubs/derived_blend.h"
 #include "startup_stubs/placement_publish.h"
+#include "startup_stubs/request_publisher.h"
 #include "startup_stubs/resource_address_index.h"
 #include "startup_stubs/placed_build.h"
 #include "startup_stubs/placed_buffer_range.h"
@@ -3524,6 +3526,8 @@ struct Pass {
     x2w_root_constants::Store compute_constants;  // compute root constants (slots 37 and 39)
     std::array<u64, 64> compute_root_srvs{};      // title address of each compute root SRV (slot 43)
     u64 compute_root_srv_set = 0;                 // bit per compute root parameter set by slot 43 since slot 33 / Reset
+    std::array<u64, 64> compute_root_uavs{};      // title address of each compute root UAV (slot 45)
+    u64 compute_root_uav_set = 0;                 // bit per compute root parameter set by slot 45 since slot 33 / Reset
     Wrapper* compute_root_wrapper = nullptr;      // compute root signature last set by slot 33
     D3D12_VERTEX_BUFFER_VIEW vb[8] = {};
     PlacedVertexView placed_vb[8] = {};
@@ -3919,6 +3923,8 @@ void reset_list_dynamic_state(Wrapper* self)
     clear_draw_sampler_snapshot(self);
     pass_of(self).compute_root_srvs.fill(0);
     pass_of(self).compute_root_srv_set = 0;
+    pass_of(self).compute_root_uavs.fill(0);
+    pass_of(self).compute_root_uav_set = 0;
     pass_of(self).stencil_reference = 0;
     pass_of(self).viewport_set = false;
     pass_of(self).scissor_set = false;
@@ -4035,6 +4041,8 @@ void __stdcall list_compute_root(Wrapper* self, void* root)
         pass.compute_constants.clear();
         pass.compute_root_srvs.fill(0);
         pass.compute_root_srv_set = 0;
+        pass.compute_root_uavs.fill(0);
+        pass.compute_root_uav_set = 0;
     }
     pass.compute_root_wrapper = w;
     const bool real = w && w->own().kind == root_signature_kind && w->own().real && !root_heap_flags(w);
@@ -5448,6 +5456,17 @@ void __stdcall list_compute_upload_srv(Wrapper* self, UINT parameter, UINT64 add
     if (gpu && !(gpu % D3D12_RAW_UAV_SRV_BYTE_ALIGNMENT)) {
         bind_compute_root_view(pass, list, parameter, D3D12_ROOT_PARAMETER_TYPE_SRV, gpu);
         if (parameter < 32) pass.compute_srv_bound |= 1u << parameter;
+    }
+}
+
+// List slot 45 (desktop 41 + 4). Keep the title address for translated compute.
+void __stdcall list_compute_root_uav(Wrapper* self, UINT parameter, u64 address)
+{
+    if (!recording(self)) return;
+    auto& pass = pass_of(self);
+    if (pass.compute_root_wrapper && parameter < pass.compute_root_uavs.size()) {
+        pass.compute_root_uavs[parameter] = address;
+        pass.compute_root_uav_set |= u64{1} << parameter;
     }
 }
 
@@ -8991,6 +9010,9 @@ HRESULT __stdcall queue_present(Wrapper* self, UINT planes, const void* plane_pa
         char mesh57_line[1536];
         mesh57_outcome_line(mesh57_line);
         log("%s", mesh57_line);
+        char mesh_request_line[256];
+        mesh_request_publisher_line(mesh_request_line);
+        if (mesh_request_line[0]) log("%s", mesh_request_line);
     }
     if (render_mode() && frame % 300 == 0) {
         // Slot-61 calls since the start, by outcome, then by signature kind (zero kinds left out).
@@ -9232,6 +9254,7 @@ void build_tables()
         list_typed[34] = reinterpret_cast<ListTyped>(&list_graphics_root);
         list_typed[43] = reinterpret_cast<ListTyped>(&list_compute_upload_srv);
         list_typed[44] = reinterpret_cast<ListTyped>(&list_root_srv);
+        list_typed[45] = reinterpret_cast<ListTyped>(&list_compute_root_uav);
         list_typed[42] = reinterpret_cast<ListTyped>(&list_root_cbv);
         list_typed[50] = reinterpret_cast<ListTyped>(&list_targets);
         list_typed[13] = reinterpret_cast<ListTyped>(&list_draw_indexed);

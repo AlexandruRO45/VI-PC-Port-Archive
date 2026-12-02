@@ -1,10 +1,12 @@
 """Index source-built native containers and replay their raw runtime form."""
 import pathlib
+import shutil
 import subprocess
 import sys
 import tempfile
 
 from native_direct_container_check import patched_pixel, publish, vertex, words
+from startup_run_ps1_check import OLDER_CACHE, RUN_PS1, run_case
 
 
 def main(compiler, sdk):
@@ -18,7 +20,7 @@ def main(compiler, sdk):
 
     with tempfile.TemporaryDirectory() as tmp:
         base = pathlib.Path(tmp)
-        library, cache, requests = (base / s for s in ("library", "cache", "requests"))
+        library, cache, requests = (base / s for s in ("reviewed interfaces", "cache", "requests"))
         library.mkdir()
         # The old raw reader has no PS state for this scalar branch. Exact
         # native programs recover the full stage ABI from the catalog.
@@ -39,6 +41,13 @@ def main(compiler, sdk):
         batch(requests, base / "bare", expected="verified stage interface")
         install = ("--index-graphics-interfaces", library, cache)
         run(*install)
+        shell = shutil.which("powershell") or shutil.which("pwsh")
+        if sys.platform == "win32" and shell:
+            launcher = RUN_PS1.read_text(encoding="utf-8")
+            launch_options = dict(work=base, translate=True, switches=["-FakeUser"], absolute_build=True,
+                                  cache_files=OLDER_CACHE, interface_corpus=library, interface_compiler=compiler)
+            problems = run_case(shell, launcher, 7, **launch_options)
+            assert not problems, problems
         for name, hit in (("cold",0), ("warm",1)):
             assert f"frontend_cache_hit={hit}" in batch(requests, base / name)
         run(sdk,cache,"gfx1013-container-pair",vertex_file,base/"vertex.cso",pixel_file,base/"pixel.cso")
@@ -67,6 +76,9 @@ def main(compiler, sdk):
         (library/"broken.cdxil").write_bytes(b"bad")
         assert subprocess.run([compiler,*install],capture_output=True).returncode
         assert subprocess.run([compiler,*install,"--jobs","3"],capture_output=True).returncode
+        if sys.platform == "win32" and shell:
+            problems = run_case(shell, launcher, 0, expect_catalog_error=True, **launch_options)
+            assert not problems, problems
         batch(requests,base/"retained")
 
         # Two reflected parameter rows. The fixed PS uses P1/P2 for x

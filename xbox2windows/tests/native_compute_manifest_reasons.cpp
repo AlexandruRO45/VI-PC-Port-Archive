@@ -41,6 +41,13 @@ int main() {
     }
 
     using K = ComputeViewKind;
+    auto root_uav = base();
+    root_uav.bindings[1] = view(K::root_buffer_uav, 0, 2);
+    const auto root_manifest = format_compute_runtime_manifest(root_uav);
+    if (!root_manifest || root_manifest->find("\nuav 0 root 2\n") == std::string::npos) {
+        std::puts("FAIL root UAV manifest");
+        ++failures;
+    }
     const struct {
         const char *expected;
         std::function<void(NativeComputeShader &)> change;
@@ -51,13 +58,22 @@ int main() {
         {"more than 32 user data words", [](auto &p) {
              p.constants.assign(4, {0, 0, 8});
              p.bindings[0].kind = K::raw_vector_srv;
-             p.stride_srvs = {0};
+             p.stride_sources = {{0, false}};
          }},
         {"resource heap view", [](auto &p) { p.bindings.push_back(view(K::heap_buffer_srv, 1, compute_resource_heap)); }},
         {"sampler heap", [](auto &p) { p.bindings.push_back(view(K::heap_sampler, 1, compute_sampler_heap)); }},
         {"view above root parameter 15", [](auto &p) { p.bindings[1].root_parameter = 16; }},
         {"SRV registers not contiguous", [](auto &p) { p.bindings[0].shader_register = 1; }},
         {"UAV registers not contiguous", [](auto &p) { p.bindings[1].shader_register = 1; }},
+        {"UAV kind root_buffer_uav", [](auto &p) { p.bindings[1].kind = K::root_buffer_uav; }},
+        {"UAV kind root_buffer_uav array", [](auto &p) {
+             p.bindings[1] = view(K::root_buffer_uav, 0);
+             p.bindings[1].array_count = 2;
+         }},
+        {"UAV kind root_buffer_uav", [](auto &p) {
+             p.bindings[1] = view(K::root_buffer_uav, 0);
+             p.bindings[1].scalar_table = ComputeViewBinding::ScalarTable::srv;
+         }},
         {"SRV kind root_buffer_srv", [](auto &p) {  // non-zero byte offset (base binding has offset 64)
              p.bindings[0].kind = K::root_buffer_srv;
          }},
@@ -84,7 +100,7 @@ int main() {
         {"stride words from a view that is not one raw vector SRV", [](auto &p) {
              p.bindings[0].kind = K::root_buffer_srv;
              p.bindings[0].byte_offset = 0;
-             p.stride_srvs = {0};
+             p.stride_sources = {{0, false}};
          }},
         {"SRV kind texture_srv cube", [](auto &p) {
              p.bindings[0].kind = K::texture_srv;
@@ -170,7 +186,7 @@ int main() {
              for (unsigned r = 1; r < 9; ++r)
                  p.bindings.push_back(view(K::raw_buffer_uav, r, 2, 32 * r));
          }},
-        {"stride words from a view that is not one raw vector SRV", [](auto &p) { p.stride_srvs = {0}; }},
+        {"stride words from a view that is not one raw vector SRV", [](auto &p) { p.stride_sources = {{0, false}}; }},
     };
     for (const auto &c : cases) {
         auto program = base();

@@ -100,6 +100,11 @@ struct ComputeViewBinding {
     ScalarTable scalar_table = ScalarTable::unknown;
     bool requires_identity_dst_sel = false;
 };
+inline bool runtime_root_buffer_uav(const ComputeViewBinding &binding) {
+    return binding.kind == ComputeViewKind::root_buffer_uav && binding.byte_offset == 0 &&
+           binding.array_count == 1 && binding.array_position == 0 && !binding.requires_identity_dst_sel &&
+           binding.scalar_table == ComputeViewBinding::ScalarTable::unknown;
+}
 bool apply_reflected_table_use(ComputeViewBinding &binding, const GuestShaderStage &stage,
                                std::optional<unsigned> packed_sgpr = {});
 void apply_scalar_table_layout(ComputeViewBinding &binding, const D3D12_ROOT_DESCRIPTOR_TABLE1 &table);
@@ -138,7 +143,8 @@ struct GraphicsLinkage {
     unsigned component = 0, used = 0, kind = 0, interpolation = 0;
 };
 struct MeshHeapRead {
-    unsigned root_parameter, dword, mask; // R32_UINT SRV at (root constant & mask).
+    unsigned root_parameter, dword, mask;
+    unsigned shift{}, base{}; // R32_UINT SRV at ((root constant >> shift) & mask) + base.
 };
 // Formatted mesh reads of heap buffers chosen by GPU data, checked through view tokens (MeshStageLayout::heap_tokens).
 // The title keeps a 32-byte view token at the descriptor address of a registered view: word 0 heap_token_magic,
@@ -151,6 +157,11 @@ inline constexpr unsigned heap_token_r32_uint_buffer = 16;
 struct MeshHeapTokens {
     unsigned token_srv, kinds_srv, miss_uav, reads;
 };
+struct ComputeStrideSource {
+    unsigned shader_register;
+    bool writable;
+};
+
 struct NativeComputeShader {
     std::vector<PixelHeapSpan> pixel_heap_spans;
     std::vector<MeshHeapRead> mesh_heap_reads;
@@ -163,8 +174,8 @@ struct NativeComputeShader {
     std::optional<MeshHeapTokens> mesh_heap_tokens;
     std::vector<GraphicsLinkage> inputs, outputs;
     std::vector<ComputeConstants> constants;
-    // Additional b0 words, after root constants, read from these bound SRVs.
-    std::vector<unsigned> stride_srvs;
+    // Additional b0 words, after root constants, read from these bound buffer views.
+    std::vector<ComputeStrideSource> stride_sources;
     std::string hlsl, dxil_ir;
     std::vector<ComputeViewBinding> bindings;
     std::vector<ComputeSampler> samplers;

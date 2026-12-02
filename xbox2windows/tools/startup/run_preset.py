@@ -3,7 +3,7 @@
 
     python -B tools/startup/run_preset.py --package <package root> --console x|s --gpu nvidia|amd [--os win11|win10|linux]
 
-The settings come from tools/startup/run_presets.json, not from the command line: its `base` layer, then
+The shared settings come from tools/startup/run_presets.json: its `base` layer, then
 the chosen `os`, `console` and `gpu` layers, each overriding the one before. The launcher
   - finds the executable named in the package's MicrosoftGame.config,
   - stages it with the other PE files of its folder in <run>/stage (hard links where the volume allows, copies
@@ -20,6 +20,7 @@ The child starts from the caller's environment. X2W_* and WINE* values set there
 recorded in settings.json (`inherited_env`); an env value of null removes the variable, also when the caller set it.
 
 --print shows the merged settings and the command without staging or starting anything.
+Use --set interface_corpus=DIR to supply a reviewed local shader corpus for one run.
 """
 from __future__ import annotations
 
@@ -50,6 +51,7 @@ OPTIONS = {
     "input_script": ("-InputScript", "--input-script", "value"),
     "capture_every": ("-CaptureEvery", "--capture-every", "value"),
     "shader_cache": ("-ShaderCache", "--shader-cache", "value"),
+    "interface_corpus": ("-InterfaceCorpus", "--interface-corpus", "value"),
     "build_dir": ("-BuildDir", "--build-dir", "value"),
     "suspend_others": ("-SuspendOthers", "--suspend-others", "value"),
     "render": ("-Render", "--render", "switch"),

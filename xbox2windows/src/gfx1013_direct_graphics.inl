@@ -646,17 +646,27 @@ struct GraphicsMaskRegions {
     }
     // A forward EXECZ shortcut over read-only work can become a lane-local
     // arm when its scalar outputs are unavailable after the restore. This
-    // also keeps helper lanes in the original quad at reconvergence.
+    // also keeps helper lanes in the original quad at reconvergence. A CMPX
+    // if/else takes the same rules in both arms, split on the compare bit.
     void pixel_readonly_arms(Program &p,const std::multimap<unsigned,unsigned> &entries) {
         auto &code=p.code;
         for (size_t k=0;k+2<code.size();++k) {
             const auto &mask=code[k];
             const auto &skip=code[k+1];
             if (!skip.branch() || skip.op!=8 || skip.target()<=skip.next || lane_branches.count(skip.pc)) continue;
-            const size_t end=p.at.at(skip.target());
+            // The skip may land on an ELSE arm, EXEC = parent & ~EXEC, with its
+            // own EXECZ skip to the restore. A lane takes exactly one arm.
+            const size_t middle=p.at.at(skip.target());
+            const Inst *else_skip=nullptr;
+            if (code[middle].name=="s_andn2_b64" && code[middle].dst==126 && code[middle].src[1]==126 &&
+                middle+1<code.size() && code[middle+1].branch() && code[middle+1].op==8 &&
+                code[middle+1].target()>code[middle+1].next && !lane_branches.count(code[middle+1].pc))
+                else_skip=&code[middle+1];
+            const size_t end=else_skip ? p.at.at(else_skip->target()) : middle;
             const auto &restore=code[end];
             const unsigned parent=restore.src[0];
-            if (restore.name!="s_mov_b64" || restore.dst!=126 || parent>104 || (parent&1)) continue;
+            if (restore.name!="s_mov_b64" || restore.dst!=126 || parent>104 || (parent&1) ||
+                (else_skip && code[middle].src[0]!=parent)) continue;
             const bool cmpx=mask.enc==Encoding::Vopc && mask.dst==126 && mask.name.substr(0,7)=="v_cmpx_" &&
                 !mask.scale && !mask.clamp && !mask.subword && mask.name.find("class")==Name::npos;
             const bool saved=mask.name=="s_and_saveexec_b64" && mask.dst==parent;
@@ -704,11 +714,18 @@ struct GraphicsMaskRegions {
             }
             bool closed=true;
             for (auto it=entries.upper_bound(mask.pc);it!=entries.end() && it->first<=restore.pc;++it)
-                if (it->second!=skip.pc) closed=false;
+                if (it->second!=skip.pc && !(else_skip && it->second==else_skip->pc && it->first==restore.pc))
+                    closed=false;
             if (!closed) continue;
-            std::set<unsigned> dead{128};
+            std::set<unsigned> dead{128}, then_dead;
             unsigned inner=UINT_MAX, inner_begin=0, inner_else=0;
             for (size_t j=k+2;closed && j<end;++j) {
+                if (else_skip && j==middle) {
+                    // The THEN arm's scalar results are not available to ELSE lanes.
+                    then_dead=dead;
+                    ++j;
+                    continue;
+                }
                 const auto &op=code[j];
                 if (op.branch() || carry_destination(op) || clobbers(op,parent)) {
                     closed=false;
@@ -732,8 +749,10 @@ struct GraphicsMaskRegions {
                     continue;
                 }
                 const auto width=scalar_width(op);
+                // A readfirstlane stays only if its source is proven wave-uniform when lowered.
                 const bool scalar=(op.enc==Encoding::Smem && op.op>=8 && op.dst+width<=106) ||
                     (op.name=="s_mov_b32" && op.dst<=105 && op.src[0]!=126 && op.src[0]!=127) ||
+                    (op.name=="v_readfirstlane_b32" && op.dst<=105 && !op.dpp_control) ||
                     (op.enc==Encoding::Vopc && op.dst<=106 && !op.dpp_control && op.name.substr(0,6)=="v_cmp_");
                 closed=(scalar && !inner_begin) || local_alu(op) || op.enc==Encoding::Mix ||
                     (op.enc==Encoding::Image && (op.op==0 || op.op==0x27)) ||
@@ -741,7 +760,7 @@ struct GraphicsMaskRegions {
                 if (scalar)
                     for (unsigned r=op.dst;r<op.dst+width;++r) dead.insert(r);
             }
-            if (!closed || inner!=UINT_MAX) continue;
+            if (!closed || inner!=UINT_MAX || (else_skip && inner_begin)) continue;
             if (record_anchor!=UINT_MAX) vertex_anchors.insert(record_anchor);
             if (compare) {
                 vertex_mask_compares.insert(compare->pc);
@@ -757,6 +776,13 @@ struct GraphicsMaskRegions {
             branch_saves.emplace(mask.pc,predicate);
             lane_branches.emplace(skip.pc,std::make_pair(predicate,false));
             pixel_readonly_branches.insert(skip.pc);
+            if (else_skip) {
+                // A lane that ran THEN leaves at the ELSE skip; the others run ELSE.
+                lane_branches.emplace(else_skip->pc,std::make_pair(predicate,true));
+                pixel_readonly_branches.insert(else_skip->pc);
+                branch_merges.emplace(code[middle].pc,predicate);
+                expired[code[middle].pc].insert(then_dead.begin(),then_dead.end());
+            }
             branch_merges.emplace(restore.pc,predicate);
             expired[restore.pc].insert(dead.begin(),dead.end());
         }
@@ -2820,7 +2846,7 @@ NativeComputeShader lower_graphics(GuestShaderStage &stage, unsigned first_srv =
             // can replace an overlapping source. An FMAC also reads its dst.
             bool uniform_vertex = false;
             auto rule = alu_rules.find(i.name);
-            if (!pixel && !alu.ir.loop_dependencies && alu.graphics_predicate.empty() &&
+            if (!alu.ir.loop_dependencies && alu.graphics_predicate.empty() &&
                 !i.subword && GraphicsMaskRegions::local_alu(i) && rule != alu_rules.end()) {
                 auto uniform = [&](unsigned r) {
                     if (scalar_operand(r)) return true;

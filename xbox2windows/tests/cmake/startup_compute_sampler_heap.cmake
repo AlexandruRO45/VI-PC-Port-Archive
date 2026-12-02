@@ -10,3 +10,13 @@ if(TARGET startup_stream_consumer AND TARGET compile_dxil AND EXISTS "${INTAKE_P
         set_tests_properties(startup_compute_dispatch_sampler_heap_${adapter} PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
     endforeach()
 endif()
+# The same program translated in-process (X2W_NATIVE_SHADERS, X2W_NATIVE_SHADERS_ONLY=1), as a default run does (#3076).
+if(TARGET startup_stream_consumer AND TARGET compile_dxil AND TARGET x2w_shader_compiler AND EXISTS "${INTAKE_PYTHON}"
+        AND EXISTS "${DXC_BIN_DIR}/dxcompiler.dll" AND EXISTS "${DXC_BIN_DIR}/dxil.dll" AND EXISTS "${DXC_BIN_DIR}/dxc.exe")
+    foreach(adapter IN ITEMS warp hardware)
+        add_test(NAME startup_compute_dispatch_sampler_heap_native_${adapter} COMMAND "${INTAKE_PYTHON}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/startup_compute_sampler_heap_check.py" "$<TARGET_FILE:startup_stream_consumer>"
+            "$<TARGET_FILE:compile_dxil>" "${DXC_BIN_DIR}" ${adapter} native)
+        set_tests_properties(startup_compute_dispatch_sampler_heap_native_${adapter} PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
+    endforeach()
+endif()

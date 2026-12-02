@@ -37,9 +37,11 @@ param(
     [switch]$TraceCalls,                       # also break on runtime and movie-player calls (--trace-calls 1; slows the process)
     [double]$CaptureEvery = 0,                 # --capture-every: save the title window as window_<sss>s.png every N seconds (0 = off)
     [ValidateSet(0, 1)] [int]$SuspendOthers = 1, # --suspend-others: 0 = don't hold other threads while a hook steps (faster, can miss traced calls)
-    [switch]$TraceApi                          # log runtime provider method calls (X2W_TRACE_API)
+    [switch]$TraceApi,                         # log runtime provider method calls (X2W_TRACE_API)
+    [string]$InterfaceCorpus = ""             # with -Render: index reviewed guest shader containers into the shader cache
 )
 $ErrorActionPreference = "Stop"
+if ($InterfaceCorpus -and -not $Render) { throw "-InterfaceCorpus requires -Render." }
 $repo = Resolve-Path (Join-Path $PSScriptRoot "..\..")
 $runDir = Split-Path -Parent (Resolve-Path $Exe)
 $buildRoot = if ([System.IO.Path]::IsPathRooted($BuildDir)) { $BuildDir } else { Join-Path $repo $BuildDir }
@@ -77,10 +79,20 @@ if ($Render) {
     if ($FreshShaderCache) {
         $cachePath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ShaderCache)
         & $python -B $revisionTool $cachePath --fresh | ForEach-Object { Write-Host $_ }
+        if ($InterfaceCorpus -and $LASTEXITCODE -ne 0) { throw "Could not prepare a fresh shader cache for -InterfaceCorpus." }
     }
     New-Item -ItemType Directory -Force $ShaderCache | Out-Null
     $env:X2W_D3D12_RENDER = "1"; $env:X2W_DRAW_NULL_IDENTITY = "1"
     $env:X2W_SHADER_CACHE = (Resolve-Path $ShaderCache).Path
+    if ($InterfaceCorpus) {
+        $indexer = Join-Path $buildRoot "compile_dxil.exe"
+        try {
+            & $indexer --index-graphics-interfaces $InterfaceCorpus $env:X2W_SHADER_CACHE
+            if ($LASTEXITCODE -ne 0) { throw "compile_dxil.exe exited with code $LASTEXITCODE." }
+        } catch {
+            throw "Native graphics interface catalog install failed: $_"
+        }
+    }
     if (-not $Translate) {
         if (-not $NativeShaders) { $NativeShaders = $env:X2W_NATIVE_SHADERS }
         $dxcDirFile = Join-Path $buildRoot "x2w-dxc-dir.txt"

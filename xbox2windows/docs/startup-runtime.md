@@ -1119,6 +1119,46 @@ print the same results and write the same failures as one, an unexpected transla
 `startup_run_ps1` checks that `-Translate` starts the watcher on the cache and stops it together
 with a child process.
 
+### Native graphics interface catalog in runs
+
+The native graphics translator uses the catalog to look up reflected stage interfaces for
+matching raw shader requests. A request that needs a reflected vertex and pixel interface
+must match both stages.
+
+To build a corpus from your own local package, pass its shader archive to the extractor.
+Replace `<archive>` with the archive path and `<dir>` with the local output directory.
+
+```text
+python -B tools/extract_shaders.py "<archive>" --format dxbc --stage vertex pixel mesh --output-dir "<dir>"
+```
+
+The extractor writes `.dxbc` containers under `<dir>`. Review the output and rename the
+compatible guest containers from `.dxbc` to `.cdxil`, the only extension the indexer reads.
+The corpus and seeded cache contain copies of your own shader data and must stay local without
+ever being committed, attached, or uploaded. See [CONTRIBUTING.md](../CONTRIBUTING.md).
+
+With `-Render`, pass `-InterfaceCorpus 'D:\reviewed-interfaces'` to `run.ps1`. Under Wine, pass
+`--render --interface-corpus /path/to/reviewed-interfaces` to `run.sh`. Both launchers index
+the corpus into the selected shader cache after any fresh-cache rotation and before the
+watcher or debugger starts. An install failure stops the run. The shared preset can also
+install the corpus in native shader mode.
+
+```powershell
+python -B tools/startup/run_preset.py --package 'D:\package' --console x --gpu nvidia `
+    --set translate=false --set 'interface_corpus=D:\reviewed-interfaces'
+```
+
+Add `--print` to see the generated launcher command. The launchers use `compile_dxil.exe`
+from the selected build directory. To install the same catalog manually, pass the cache
+directory that the run will use:
+
+```powershell
+.\out\build\release\compile_dxil.exe --index-graphics-interfaces 'D:\reviewed-interfaces' 'out\startup\shader_cache'
+```
+
+Check the install command's output for `indexed_graphics_containers=<count>` and the
+selected cache for `interfaces/library/catalog` and its `.index` and `.stage` files.
+
 ### Translating compute programs in the stand-in
 
 With `X2W_NATIVE_SHADERS=<directory of dxcompiler.dll and dxil.dll>` (`run.ps1 -Render -NativeShaders <dir>`),
@@ -1865,6 +1905,7 @@ ctest --preset dev --no-tests=error -R '^startup_hook_(window|overlap)$' -V
 | `X2W_D3D12_RELEASE_RETIRED=1` | opt-in, effective with `X2W_D3D12_RENDER=1` only (the list handlers that record holds exist only there): frees the desktop object of a released committed 2D texture of one narrow class once no recorded list, submission or release-time fence refers to it ([details](#d3d12-resource-budget)). Unset, nothing changes |
 | `X2W_D3D12_INLINE_DESCRIPTORS=1` | opt-in: leaves byte +0x18 of the guest device at 0, so the title writes constant buffer views and copies CBV/SRV/UAV descriptors itself instead of calling device slots 17 and 24 (sampler copies still arrive through slot 24); with `X2W_D3D12_RELEASE_RETIRED=1`, a retired resource is then freed once its release fences pass ([details](#d3d12-inline-descriptors)). Unset, nothing changes |
 | `X2W_D3D12_NO_VISIBLE_HEAP_MIRROR=1` | negative control only: title view and sampler heaps created shader-visible get no CPU-only mirror. By default every view, sampler and copy the stand-in writes into a shader-visible range goes to the mirror first and is copied from there, and copies and `ClearUnorderedAccessView*` read a visible descriptor from the mirror, because desktop D3D12 reads those only from CPU-only heaps (debug layer message 654; a driver fault on a GTX 1060, #3558). The switch restores the direct read |
+| `X2W_SYNC_MESH_REQUESTS=1` | negative control only: mesh pipeline creations write their requests themselves, under the path's lock, before they answer: slot 57 (`req_<key>.ps57`, `.root`, `.m57`, and `.s57` with `X2W_MESH57_CAPTURE_STATE=1`) and slot 86 (`.ps86`, `.root`, `.stream86`, `.m86`). By default a creation queues its request and returns; one background thread writes the parts in order (`src/startup_stubs/request_publisher.h`). A key is queued once per process, at most 64 MiB of parts wait at a time (a request past that is dropped; slot 57 keeps its stages and queues it again on a later call, slot 86 asks again in a later run), and what is still queued is written at module unload for at most 2 s. The periodic `x2w-render mesh request publisher:` line counts queued, repeated, written, failed and dropped requests. On a GTX 1060 a title creating thousands of mesh pipelines waited on these writes one creation at a time: about 7 slot 86 creations a second, and a 45 s gap in presents while title threads queued on the slot 57 request lock. `ctest --preset dev --no-tests=error -R '^startup_request_publisher'` (the inline control must fail) |
 | `X2W_D3D12_RELEASE_RETIRED_VIEWS=1` | legacy diagnostic. Logs that clearing live slots is disabled and enables the existing retirement breakdown when base retirement and budgets are on ([details](#d3d12-resource-budget)) |
 | `X2W_D3D12_AGILITY=<dir>` | opt-in: the stand-ins select the Agility SDK `D3D12Core.dll` in `<dir>` before the first D3D12 device of the process (Windows Developer Mode only; `<dir>` on the executable's drive). Unset, the in-box runtime stays and nothing is read ([details](#d3d12-agility-sdk-runtime)) |
 | `X2W_D3D12_RETIRE_REASONS=1` | diagnostic only, effective with `X2W_D3D12_RELEASE_RETIRED=1` and `X2W_D3D12_BUDGET=1`: adds one `x2w-retire held:` line to the heartbeat that counts final-released resources whose desktop object is still alive, by reason ([details](#d3d12-resource-budget)). Unset, nothing is recorded |

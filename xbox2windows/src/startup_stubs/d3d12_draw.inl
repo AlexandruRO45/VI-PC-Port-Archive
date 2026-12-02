@@ -590,6 +590,93 @@ bool publish_shader_request(u64 key, const wchar_t* ext, const void* data, std::
     return exists;
 }
 
+// Mesh pipeline requests (slot 57 and slot 86) are written on one background thread (request_publisher.h), so a title
+// that creates thousands of mesh pipelines does not wait on a probe, a temporary file and a rename per request part,
+// one creation at a time. At most mesh_request_publish_limit bytes of copied parts wait; a request past that is
+// dropped and counted, and the title asks for it again in a later run. X2W_SYNC_MESH_REQUESTS=1 (negative control)
+// writes them on the creating thread, as before.
+constexpr std::size_t mesh_request_publish_limit = std::size_t{64} << 20;
+
+bool sync_mesh_requests()
+{
+    static const bool on = x2w_local::env_on("X2W_SYNC_MESH_REQUESTS");
+    return on;
+}
+
+bool write_mesh_request_part(void*, u64 key, const wchar_t* extension, const void* data, std::size_t bytes)
+{
+    return publish_shader_request(key, extension, data, bytes);
+}
+
+// The cache directory, read once when the publisher is made, so the unload writer reads no environment variable.
+wchar_t mesh_request_dir[MAX_PATH];
+
+// Made on first use and never destroyed: the drain below runs at module unload, after function-local statics are gone.
+x2w_startup::RequestPublisher* volatile mesh_request_instance;
+
+x2w_startup::RequestPublisher& mesh_request_publisher()
+{
+    static auto* publisher = [] {
+        const DWORD n = GetEnvironmentVariableW(L"X2W_SHADER_CACHE", mesh_request_dir, MAX_PATH);
+        if (!n || n >= MAX_PATH) mesh_request_dir[0] = 0;
+        auto* made = new x2w_startup::RequestPublisher(write_mesh_request_part, nullptr, mesh_request_publish_limit);
+        mesh_request_instance = made;
+        return made;
+    }();
+    return *publisher;
+}
+
+// The unload writer: a temporary file of its own and a rename, without the cache index (whose lock a terminated
+// thread may hold) or anything else that locks. A part already on disk is left as it is.
+bool write_mesh_request_part_at_exit(void*, u64 key, const wchar_t* extension, const void* data, std::size_t bytes)
+{
+    if (!mesh_request_dir[0]) return false;
+    wchar_t path[MAX_PATH], temporary[MAX_PATH];
+    if (swprintf(path, MAX_PATH, L"%s\\req_%016llx%s", mesh_request_dir, key, extension) < 0 ||
+        swprintf(temporary, MAX_PATH, L"%s.%lu.exit.tmp", path, GetCurrentProcessId()) < 0)
+        return false;
+    if (GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES) return true;
+    HANDLE file = CreateFileW(temporary, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return false;
+    DWORD written = 0;
+    const bool complete = WriteFile(file, data, static_cast<DWORD>(bytes), &written, nullptr) && written == bytes;
+    CloseHandle(file);
+    if (complete && MoveFileExW(temporary, path, 0)) return true;
+    DeleteFileW(temporary);
+    return GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES;
+}
+
+// At module unload, write what is still queued, for at most two seconds, so a short run (a fixture) leaves its
+// requests on disk. Nothing is made here when no request was queued.
+struct MeshRequestDrain {
+    ~MeshRequestDrain()
+    {
+        if (auto* publisher = mesh_request_instance) publisher->drain(2000, write_mesh_request_part_at_exit);
+    }
+} mesh_request_drain;
+
+// Publishes the parts of one request in order: queued, or written now under X2W_SYNC_MESH_REQUESTS=1. False when the
+// request was dropped (queued) or a part could not be written (sync).
+bool publish_mesh_request(u64 key, const x2w_startup::RequestPublisher::Part* parts, std::size_t count)
+{
+    if (!sync_mesh_requests()) return mesh_request_publisher().enqueue(key, parts, count);
+    for (std::size_t i = 0; i < count; ++i)
+        if (!publish_shader_request(key, parts[i].extension, parts[i].data, parts[i].bytes)) return false;
+    return true;
+}
+
+void mesh_request_publisher_line(char (&line)[256])
+{
+    line[0] = 0;
+    auto* publisher = mesh_request_instance;
+    if (!publisher) return;
+    const auto s = publisher->stats();
+    if (!s.queued && !s.dropped) return;
+    std::snprintf(line, sizeof(line),
+        "x2w-render mesh request publisher: queued %lld repeated %lld written %lld failed %lld dropped %lld pending %zu (%zu KiB, high water %zu KiB)",
+        s.queued, s.repeated, s.written, s.failed, s.dropped, s.pending, s.pending_bytes >> 10, s.high_water_bytes >> 10);
+}
+
 bool native_shaders_only()
 {
     static const bool enabled = [] {
@@ -1067,13 +1154,19 @@ void request_slot57_mesh(Wrapper* pipeline, const std::vector<RootParameter>* bo
         std::memcpy(packed.data() + sizeof(key), lengths, sizeof(lengths));
         for (const auto* bytes : {&desc, &info->state_a, &info->state_b})
             packed.insert(packed.end(), bytes->begin(), bytes->end());
-        if (!publish_shader_request(variant, L".s57", packed.data(), packed.size()))
+        const x2w_startup::RequestPublisher::Part state{L".s57", packed.data(), packed.size()};
+        if (!publish_mesh_request(variant, &state, 1))
             log("x2w-draw fixed mesh state %016llx could not be published", variant);
     }
     const unsigned char none = 0;
-    if (written.count(key) || (publish_shader_request(key, L".ps57", pixel.empty() ? &none : pixel.data(), pixel.size()) &&
-        publish_shader_request(key, L".root", root_blob.data(), root_blob.size()) &&
-        publish_shader_request(key, L".m57", mesh.data(), mesh.size()))) {
+    // The parts are copied into the publisher's queue (or written now with X2W_SYNC_MESH_REQUESTS=1); a dropped
+    // request keeps its stages, so a later call queues it again.
+    const x2w_startup::RequestPublisher::Part parts[]{
+        {L".ps57", pixel.empty() ? &none : pixel.data(), pixel.size()},
+        {L".root", root_blob.data(), root_blob.size()},
+        {L".m57", mesh.data(), mesh.size()},
+    };
+    if (written.count(key) || publish_mesh_request(key, parts, std::size(parts))) {
         const bool first = written.insert(key).second;
         static LONG logged;
         if (first && first_calls(logged, 12))

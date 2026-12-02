@@ -1,7 +1,7 @@
 """Publish a single root SRV program natively and dispatch it through the stand-in (#3224).
 
 usage: startup_compute_root_srv_native_check.py <compile_dxil> <startup_stream_consumer>
-       <dxc directory> <warp|hardware>
+       <dxc directory> <warp|hardware> [native]
        startup_compute_root_srv_native_check.py compile <compile_dxil> <dxc directory>
        startup_compute_root_srv_native_check.py
            (no arguments: pure-Python controls for the program and its manifest)
@@ -80,6 +80,10 @@ ROOT_CBV_REASON = "unsupported startup runtime manifest bindings: SRV kind root_
 CAPABILITY_REFUSALS = (
     "pipeline creation failed (adapter has no 32-lane waves)",
     "pipeline creation failed (adapter shader model below 6.6)",
+)
+NATIVE_CAPABILITY_REFUSALS = (
+    "the adapter has no 32-lane waves",
+    "the adapter reports shader model below 6.6",
 )
 
 NATIVE_GROUP = (8, 4, 1)
@@ -271,12 +275,71 @@ def check(compile_dxil, consumer, sdk, work, adapter):
     return True
 
 
-def main(compile_dxil, consumer, sdk, adapter):
+def check_live_native(consumer, sdk, work, adapter):
+    """Exercise `translate_compute_natively` directly (X2W_NATIVE_SHADERS_ONLY=1, no published manifest)."""
+    cache, env = setup_native_case(work, adapter=adapter, uav_imm=0x20)
+    env.update(X2W_NATIVE_SHADERS=str(sdk), X2W_NATIVE_SHADERS_ONLY="1")
+
+    expected = reference(two_srvs=False, offset0=0)
+    got, result = run(work, consumer, env, "dispatch-root-srv-records32")
+    for capability in NATIVE_CAPABILITY_REFUSALS:
+        if lines(result, f"not translated natively: {capability}"):
+            assert got == [SENTINEL] * WORDS and len(lines(result, "Dispatch(3, 3, 1) refused: no translation")) == 1, (
+                result.stderr[-3000:])
+            print(f"single root SRV (native): dispatch skipped ({capability})")
+            return False
+    assert not [p for p in cache.glob("*.txt") if p.name != "revision.txt"] and not list(cache.glob("*.cs.cso")), (
+        list(cache.iterdir()))
+    assert lines(result, "translated natively: 3 entry values, 1 inputs, 1 outputs (frontend live)"), result.stderr[-3000:]
+    assert len(lines(result, "Dispatch(3, 3, 1) translated")) == 1, result.stderr[-3000:]
+    debug = clean(result)
+    assert got == expected, (sum(a != b for a, b in zip(got, expected)), result.stderr[-3000:])
+    print(f"single root SRV (native): all {len(got)} output words match the CPU model; debug: {debug}")
+
+    # Plain layout has no UAV descriptor at table byte 32 -> refused at bind time, not "no translation".
+    got, result = run(work, consumer, env, "dispatch-root-srv")
+    assert got == [SENTINEL] * WORDS
+    refusal = lines(result, "Dispatch(3, 2, 2) refused:")
+    assert len(refusal) == 1 and "no translation" not in refusal[0], (refusal, result.stderr[-3000:])
+    no_debug_errors(result)
+    print("single root SRV (native): plain layout without byte-32 descriptor refuses cleanly")
+
+    # Wrong root parameter kind control: param 2 declared as root CBV (type 2) stays refused natively.
+    cbv_dir = work / "wrong-kind-cbv"
+    _, cbv_env = setup_native_case(cbv_dir, param2_type=2, adapter=adapter, uav_imm=0x20)
+    cbv_env.update(X2W_NATIVE_SHADERS=str(sdk), X2W_NATIVE_SHADERS_ONLY="1")
+    got, result = run(cbv_dir, consumer, cbv_env, "dispatch-root-srv-records32")
+    assert got == [SENTINEL] * WORDS
+    assert lines(result, "not translated natively: view kind 10 is not bound for a natively translated program"), (
+        result.stderr[-3000:])
+    assert len(lines(result, "Dispatch(3, 3, 1) refused: no translation")) == 1, result.stderr[-3000:]
+    no_debug_errors(result)
+    print("single root SRV (native): root CBV at param 2 stays refused natively")
+
+    # Unaligned table entry control: byte-16 UAV load stays refused natively.
+    unaligned_dir = work / "unaligned-uav"
+    _, unaligned_env = setup_native_case(unaligned_dir, adapter=adapter, uav_imm=0x10)
+    unaligned_env.update(X2W_NATIVE_SHADERS=str(sdk), X2W_NATIVE_SHADERS_ONLY="1")
+    got, result = run(unaligned_dir, consumer, unaligned_env, "dispatch-root-srv-records32")
+    assert got == [SENTINEL] * WORDS
+    assert lines(result, f"not translated natively: {UNALIGNED_REASON}") or any(
+        UNALIGNED_REASON in line for line in lines(result, "not translated natively:")), result.stderr[-3000:]
+    assert len(lines(result, "Dispatch(3, 3, 1) refused: no translation")) == 1, result.stderr[-3000:]
+    no_debug_errors(result)
+    print("single root SRV (native): unaligned byte-16 table entry stays refused natively")
+    return True
+
+
+def main(compile_dxil, consumer, sdk, adapter, native=False):
     with tempfile.TemporaryDirectory() as temporary:
-        if not check(compile_dxil, consumer, sdk, Path(temporary), adapter):
-            print(f"startup_compute_root_srv_native: SKIP on {adapter} (no 32-lane waves or shader model below 6.6)")
+        ok = check_live_native(consumer, sdk, Path(temporary), adapter) if native else check(
+            compile_dxil, consumer, sdk, Path(temporary), adapter)
+        if not ok:
+            label = "startup_compute_root_srv_live_native" if native else "startup_compute_root_srv_native"
+            print(f"{label}: SKIP on {adapter} (no 32-lane waves or shader model below 6.6)")
             return 77
-    print(f"startup_compute_root_srv_native: PASS on {adapter}")
+    label = "startup_compute_root_srv_live_native" if native else "startup_compute_root_srv_native"
+    print(f"{label}: PASS on {adapter}")
     return 0
 
 
@@ -285,7 +348,7 @@ if __name__ == "__main__":
         controls()
     elif len(sys.argv) == 4 and sys.argv[1] == "compile":
         check_compiler(sys.argv[2], sys.argv[3])
-    elif len(sys.argv) == 5 and sys.argv[4] in ("warp", "hardware"):
-        sys.exit(main(*sys.argv[1:]))
+    elif len(sys.argv) in (5, 6) and sys.argv[4] in ("warp", "hardware") and (len(sys.argv) == 5 or sys.argv[5] == "native"):
+        sys.exit(main(*sys.argv[1:5], native=len(sys.argv) == 6))
     else:
         sys.exit(__doc__)

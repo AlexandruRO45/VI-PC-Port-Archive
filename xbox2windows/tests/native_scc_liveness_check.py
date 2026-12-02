@@ -19,7 +19,7 @@ here never silently breaks native_direct_container.
 
 controls mode compiles pass and refusal programs with compile_dxil against
 a root whose descriptor slot has no stride metadata, so a live SCC at the
-field refuses and a dead SCC compiles. hardware mode replays one shader
+field refuses and a dead SCC compiles. hardware and warp modes replay one shader
 with stride 0 and stride 4 and checks every output and guard word.
 """
 
@@ -46,9 +46,7 @@ SENTINEL = 0x69696969
 GUARD_WORDS, OUTPUT_WORDS = 8, 2064
 ENDPGM = 0xBF810000
 SA = struct.pack("<7I", 0, 0, 0, 32 | 1 << 16, 1, 0, 0x80 | 6 << 1)
-ROOT_SIG = ('DescriptorTable(SRV(t0,numDescriptors={srv}),'
-            'UAV(u0,numDescriptors={uav},offset={srv})),'
-            'RootConstants(num32BitConstants=1,b0)')
+ROOT_SIG = 'DescriptorTable(SRV(t0),{middle},UAV(u0)),RootConstants(num32BitConstants=1,b0)'
 
 # Census of uses_scc_after() as fixed. These sets are the expected values
 # the no-arg audit compares the parsed C++ against; they were read off
@@ -783,16 +781,17 @@ def controls(cli, sdk, work, root1, root2):
     return 0
 
 
-def hardware(replay, sdk, work, root2):
+def replay_readback(replay, sdk, work, root2, backend):
     (work / "requests").mkdir(exist_ok=True)
     (work / "cache").mkdir(exist_ok=True)
     marker = write_request(work / "requests", hardware_program(), root2, SA)
     readback = work / "readback.bin"
     metadata = work / "stride.txt"
+    mode = "--direct-warp" if backend == "warp" else "--direct"
     for stride in (0, 4):
         metadata.write_text(str(stride), encoding="ascii")
         result = subprocess.run([replay, sdk, marker, work / "cache", "0", readback,
-                                 "--direct", metadata], capture_output=True, text=True)
+                                 mode, metadata], capture_output=True, text=True)
         if result.returncode == 77:
             print(result.stderr.strip())
             return 77
@@ -806,14 +805,15 @@ def hardware(replay, sdk, work, root2):
         actual = list(struct.unpack(f"<{OUTPUT_WORDS}I", readback.read_bytes()))
         assert actual == expected, next(
             (i, a, b) for i, (a, b) in enumerate(zip(actual, expected)) if a != b)
-        print(f"hardware: stride {stride}: 16 output words and all guards match in both groups")
+        print(f"{backend}: stride {stride}: 16 output words and all guards match in both groups")
     return 0
 
 
 def root_bytes(work, dxc, srv_count):
     source = work / f"root{srv_count}.hlsl"
     root = work / f"root{srv_count}.bin"
-    source.write_text(f'#define RS "{ROOT_SIG.format(srv=srv_count, uav=3 - srv_count)}"\n',
+    middle = "SRV(t1)" if srv_count == 2 else "CBV(b1)"
+    source.write_text(f'#define RS "{ROOT_SIG.format(middle=middle)}"\n',
                       encoding="ascii")
     subprocess.run([dxc, "-T", "rootsig_1_1", "-E", "RS", source, "-Fo", root], check=True)
     return root.read_bytes()
@@ -827,8 +827,8 @@ def main(mode, tool, sdk):
         root2 = root_bytes(work, dxc, 2)
         if mode == "controls":
             return controls(tool, sdk, work, root1, root2)
-        if mode == "hardware":
-            return hardware(tool, sdk, work, root2)
+        if mode in ("hardware", "warp"):
+            return replay_readback(tool, sdk, work, root2, mode)
         raise SystemExit(f"unknown mode {mode}")
 
 

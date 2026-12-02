@@ -15,6 +15,12 @@ if(TARGET compile_dxil AND TARGET offscreen_check AND EXISTS "${INTAKE_PYTHON}" 
             "${checker}" runtime "$<TARGET_FILE:compile_dxil>" "${DXC_BIN_DIR}"
             "$<TARGET_FILE:offscreen_check>" "$<TARGET_FILE:startup_stream_consumer>" hardware)
         set_tests_properties(native_image_atomic_runtime_hardware PROPERTIES TIMEOUT 90 SKIP_RETURN_CODE 77)
+        if(TARGET x2w_shader_compiler)
+            add_test(NAME native_image_atomic_runtime_native_hardware COMMAND "${INTAKE_PYTHON}" -B
+                "${checker}" runtime_native "$<TARGET_FILE:compile_dxil>" "${DXC_BIN_DIR}"
+                "$<TARGET_FILE:offscreen_check>" "$<TARGET_FILE:startup_stream_consumer>" hardware)
+            set_tests_properties(native_image_atomic_runtime_native_hardware PROPERTIES TIMEOUT 90 SKIP_RETURN_CODE 77)
+        endif()
     endif()
     unset(checker)
 endif()

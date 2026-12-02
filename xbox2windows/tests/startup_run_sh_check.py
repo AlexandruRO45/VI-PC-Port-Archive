@@ -57,6 +57,9 @@ CONFIG_ONE_LINE = "<Game><titleid>X2WTEST</titleid><TitleId>SECOND</TitleId><siz
 # Stands in for wine: "$WINE" python.exe -B script.py args... runs script.py (a Z: path) on the
 # host Python and passes the other arguments as they are, so the stubs see Windows spellings.
 WINE_STUB = r"""#!/usr/bin/env bash
+if [ "${2:-}" = --index-graphics-interfaces ]; then
+    exec "$X2W_CHECK_PYTHON" "$@"
+fi
 shift
 args=()
 for arg in "$@"; do
@@ -66,6 +69,21 @@ for arg in "$@"; do
     args+=("$arg")
 done
 exec "$X2W_CHECK_PYTHON" "${args[@]}"
+"""
+INDEX_STUB = r"""
+import json
+import os
+import sys
+from pathlib import Path
+
+here = Path(__file__).resolve().parent.parent / "tools" / "startup"
+cache = Path(sys.argv[3][2:].replace("\\", "/"))
+here.joinpath("index.json").write_text(json.dumps([*sys.argv, cache.is_dir()]), encoding="utf-8")
+if os.environ.get("X2W_CHECK_INDEX_FAIL"):
+    sys.exit(9)
+library = cache / "interfaces" / "library"
+library.mkdir(parents=True)
+(library / "catalog").touch()
 """
 ENV_PREFIXES = ("X2W_", "WINE", "VKD3D", "XDG_RUNTIME_DIR", "PULSE_SERVER")
 # A zombie counts as gone: it no longer runs, it only waits for its parent to collect it.
@@ -98,6 +116,8 @@ from pathlib import Path
 
 {alive}
 here = Path(__file__)
+if (here.parents[2] / "cache" / "interfaces" / "library" / "catalog").is_file():
+    here.with_name("catalog-at-debugger.flag").touch()
 here.with_name("argv.json").write_text(json.dumps(sys.argv[1:]), encoding="utf-8")
 here.with_name("env.json").write_text(json.dumps({{k: v for k, v in os.environ.items()
                                                    if k.startswith({prefixes!r})}}), encoding="utf-8")
@@ -139,6 +159,8 @@ import signal
 signal.signal(signal.SIGTERM, signal.SIG_IGN)  # inherited by the child as ignored
 child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
 here = Path(__file__)
+if (here.parents[2] / "cache" / "interfaces" / "library" / "catalog").is_file():
+    here.with_name("catalog-at-watch.flag").touch()
 here.with_name("watch_env.json").write_text(json.dumps({{k: v for k, v in os.environ.items()
                                                          if k.startswith({prefixes!r})}}), encoding="utf-8")
 here.with_name("watch.json").write_text(json.dumps([os.getpid(), child.pid] + sys.argv[1:]), encoding="utf-8")
@@ -168,7 +190,7 @@ def read_json(path):
 
 def run_case(script, code, work, switches=(), passed=(), env_extra=None, drive_data=False, config=CONFIG,
              translate=False, stop=None, drive_log=False, log_slash=False, expect_env=None, expect_warnings=None,
-             expect_exit=None, cache_files=None, expect_moved=False):
+             expect_exit=None, cache_files=None, expect_moved=False, expect_catalog=False):
     """Run one copy of the script on a stub that exits with `code`; return what is wrong."""
     root = Path(tempfile.mkdtemp(dir=work)).resolve()
     startup = root / "tools" / "startup"
@@ -192,6 +214,8 @@ def run_case(script, code, work, switches=(), passed=(), env_extra=None, drive_d
     wine.write_text(WINE_STUB, encoding="utf-8")
     wine.chmod(0o755)
     (root / "bld").mkdir()
+    indexer = root / "bld" / "compile_dxil.exe"
+    indexer.write_text(INDEX_STUB, encoding="utf-8")
     for dll in DLLS:
         (root / "bld" / f"{dll}.dll").write_bytes(b"")
     sdk = root / "native dxc"
@@ -262,6 +286,8 @@ def run_case(script, code, work, switches=(), passed=(), env_extra=None, drive_d
     if expect_exit is not None:  # a refused run must not reach the debugger
         if (startup / "argv.json").exists():
             found.append(f"{label}: the debugger ran although run.sh refused the run")
+        if (startup / "watch.json").exists():
+            found.append(f"{label}: the watcher ran although run.sh refused the run")
         if not any(expect_warnings[0] in w for w in warnings):
             found.append(f"{label}: missing message {expect_warnings[0]!r}, got {warnings}")
         return found
@@ -277,8 +303,19 @@ def run_case(script, code, work, switches=(), passed=(), env_extra=None, drive_d
         found.append(f"{label}: warnings {warnings}, expected {expect_warnings}")
     if expect_moved:
         moved = [p for p in root.iterdir() if p.name.startswith("cache.old-")]
-        if len(moved) != 1 or not (moved[0] / REQUEST).is_file() or list((root / "cache").iterdir()):
+        want_files = ["interfaces"] if expect_catalog else []
+        if (len(moved) != 1 or not (moved[0] / REQUEST).is_file()
+                or sorted(p.name for p in (root / "cache").iterdir()) != want_files):
             found.append(f"{label}: --fresh-shader-cache did not move the old cache aside ({moved})")
+    indexed = read_json(startup / "index.json")
+    if expect_catalog:
+        want_index = [str(indexer), "--index-graphics-interfaces", win(root / "reviewed interfaces"), win(root / "cache"), True]
+        if indexed != want_index:
+            found.append(f"{label}: the indexer received {indexed}, expected {want_index}")
+        if not all((startup / f"catalog-at-{name}.flag").is_file() for name in ("watch", "debugger")):
+            found.append(f"{label}: the catalog was missing when the watcher or debugger started")
+    elif indexed is not None:
+        found.append(f"{label}: the indexer ran with no --interface-corpus")
     if stop == "term" and not debugger_done:
         found.append(f"{label}: run.sh ended before the debugger finished")
     if drive_log:
@@ -397,6 +434,17 @@ CASES = [
     # --fresh-shader-cache moves the old cache aside, so the run starts empty and does not warn.
     dict(code=7, translate=True, cache_files=OLDER_CACHE, switches=["--fresh-shader-cache"], expect_moved=True,
          expect_warnings=[FAKE_USER_WARNING, MOVED_NOTE]),
+    dict(code=7, translate=True, cache_files=OLDER_CACHE, expect_moved=True, expect_catalog=True,
+         switches=["--fresh-shader-cache", "--interface-corpus", "reviewed interfaces"],
+         expect_warnings=[FAKE_USER_WARNING, MOVED_NOTE]),
+    dict(code=0, translate=True, switches=["--interface-corpus", "reviewed interfaces"],
+         env_extra={"X2W_CHECK_INDEX_FAIL": "1"}, expect_exit=1,
+         expect_warnings=["native graphics interface catalog install failed"]),
+    dict(code=0, translate=True, switches=["--fresh-shader-cache", "--interface-corpus", "reviewed interfaces"],
+         env_extra={"X2W_HOST_PYTHON": "false"}, expect_exit=1,
+         expect_warnings=["could not prepare a fresh shader cache for --interface-corpus"]),
+    dict(code=0, switches=["--interface-corpus", "reviewed interfaces"], expect_exit=64,
+         expect_warnings=["--interface-corpus requires --render"]),
     dict(code=7, translate=True, stop="int"),
     dict(code=7, translate=True, stop="term"),
 ]
@@ -426,6 +474,11 @@ def drop_line(script, text):
 
 
 def mutants_of(script):
+    install_at = script.index('    if [ -n "$interface_corpus" ]; then\n        if ! "$wine"')
+    install_end = script.index('    if [ -z "$translate" ]; then', install_at)
+    install = script[install_at:install_end]
+    before_fresh = replace(replace(script, install, ""), '    if [ -n "$fresh_cache" ]; then',
+                           install + '    if [ -n "$fresh_cache" ]; then')
     return {
         "exit with head's status": replace(script, "exit $debugger_exit", "exit"),
         "fixed exit 0": replace(script, "exit $debugger_exit", "exit 0"),
@@ -443,6 +496,18 @@ def mutants_of(script):
         "no hide warning": replace(script, '    echo "WARNING: --hide-title-window', '    : "WARNING: --hide-title-window'),
         "no revision warning": replace(script, '        echo "WARNING: $note" >&2', '        : "WARNING: $note"'),
         "fresh cache kept": replace(script, '    if [ -n "$fresh_cache" ]; then', '    if false; then'),
+        "no catalog install": replace(script, install, ""),
+        "unconditional catalog install": replace(script, install, install.replace('if [ -n "$interface_corpus" ]; then', 'if true; then')),
+        "catalog install before fresh cache": before_fresh,
+        "catalog install after debugger": replace(replace(script, install, ""), 'debugger_exit=$?\n',
+                                                  'debugger_exit=$?\n' + install),
+        "catalog corpus path changed": replace(script, '"$(win_path "$interface_corpus")"', '"$interface_corpus"'),
+        "catalog after a failed cache rotation": replace(script, '            if [ -n "$interface_corpus" ]; then',
+                                                         '            if false; then'),
+        "catalog failure ignored": replace(script, '            exit 1\n        fi\n    fi\n    if [ -z "$translate" ]; then',
+                                           '            :\n        fi\n    fi\n    if [ -z "$translate" ]; then'),
+        "catalog without render allowed": replace(script, 'if [ -n "$interface_corpus" ] && [ -z "$render" ]; then',
+                                                  'if false; then'),
         "log through the raw path": replace(script, 'log_host=$(host_path "$log")', 'log_host=$log'),
         "cache through the raw path": replace(script, 'mkdir -p "$(host_path "$shader_cache")"', 'mkdir -p "$shader_cache"'),
         "trailing separator kept": drop_line(script, "do log=${log%?}; done"),

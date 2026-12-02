@@ -843,7 +843,10 @@ WAVE32_LINES = (
     (r"s_wqm_b64 exec, exec", "s_wqm_b32 exec_lo, exec_lo"),
     (r"s_and_b64 exec, exec, s\[50:51\]", "s_and_b32 exec_lo, exec_lo, s50"),
     (r"s_mov_b64 s\[(\d+):\d+\], exec", r"s_mov_b32 s\1, exec_lo"),
-    (r"s_and_saveexec_b64 s\[(\d+):\d+\], vcc", r"s_and_saveexec_b32 s\1, vcc_lo"),
+    (r"s_(and|or|xor|andn2|orn2|nand|nor|xnor|andn1|orn1)_saveexec_b64 s\[(\d+):\d+\], vcc",
+     r"s_\1_saveexec_b32 s\2, vcc_lo"),
+    (r"s_(and|or|xor|andn2|orn2|nand|nor|xnor|andn1|orn1)_saveexec_b64 s\[(\d+):\d+\], s\[(\d+):\d+\]",
+     r"s_\1_saveexec_b32 s\2, s\3"),
     (r"s_or_b64 exec, exec, s\[(\d+):\d+\]", r"s_or_b32 exec_lo, exec_lo, s\1"),
     (r"s_mov_b64 exec, s\[(\d+):\d+\]", r"s_mov_b32 exec_lo, s\1"),
     (r"s_andn2_b64 exec, s\[(\d+):\d+\], exec", r"s_andn2_b32 exec_lo, s\1, exec_lo"),
@@ -1051,6 +1054,321 @@ def check_wave32_cmpx_refusals():
     expect_value_error(translate_w32, changed(at, "s_mov_b32 s60, 0"),
                        "Masked scalar ALU overwrites the saved execution pair")
     translate_w32(changed(at, "s_mov_b32 s61, 0"))
+
+
+# The boolean SOP1 saveexec family (RDNA 2 section 12.3, LLVM 15 SOPInstructions.td).  Every form saves
+# the old EXEC into its destination and writes EXEC = op(S0, old EXEC), with SCC = (EXEC != 0) and no VCC
+# write.  A region opens only from the known entry mask, so old EXEC is one for every abstract lane and the
+# new lane predicate is the reduced bit below.  s_and_saveexec keeps its original path; the other nine
+# spellings share the same region machinery and lower like their reduced predicate.  The explicit path is
+# the ISA equation itself with old EXEC = 1.
+SAVEEXEC_NEW_OPS = tuple(op for op in pixel_aot.SAVEEXEC_BOOL_OPS if op != "and")
+
+
+def saveexec_combine(op, source, old_exec):
+    """The explicit RDNA 2 bitwise operation on one lane bit."""
+    if op == "and":
+        return source & old_exec
+    if op == "or":
+        return source | old_exec
+    if op == "xor":
+        return source ^ old_exec
+    if op == "andn2":
+        return source & (old_exec ^ 1)
+    if op == "orn2":
+        return source | (old_exec ^ 1)
+    if op == "nand":
+        return (source & old_exec) ^ 1
+    if op == "nor":
+        return (source | old_exec) ^ 1
+    if op == "xnor":
+        return (source ^ old_exec) ^ 1
+    if op == "andn1":
+        return (source ^ 1) & old_exec
+    if op == "orn1":
+        return (source ^ 1) | old_exec
+    raise AssertionError(op)
+
+
+def saveexec_lane(op, source):
+    """The new EXEC bit from the full 64-bit equation at entry EXEC = all ones.
+
+    The pixel references call this function, so they do not repeat a reduced table.  In particular
+    `orn2` is `S | ~EXEC`, which is the source at the entry mask, and `nor` is `~(S | EXEC)`, which is
+    zero there.  The `old = 0` row is different and is not the row a region opens from.
+    """
+    return bool(saveexec_full(op, int(bool(source)), (1 << 64) - 1) & 1)
+
+
+def saveexec_full(op, source, old_exec):
+    """The explicit 64-bit ISA equation, used to pin the per-lane reduction."""
+    mask = (1 << 64) - 1
+    if op == "and":
+        value = source & old_exec
+    elif op == "or":
+        value = source | old_exec
+    elif op == "xor":
+        value = source ^ old_exec
+    elif op == "andn2":
+        value = source & (old_exec ^ mask)
+    elif op == "orn2":
+        value = source | (old_exec ^ mask)
+    elif op == "nand":
+        value = (source & old_exec) ^ mask
+    elif op == "nor":
+        value = (source | old_exec) ^ mask
+    elif op == "xnor":
+        value = (source ^ old_exec) ^ mask
+    elif op == "andn1":
+        value = (source ^ mask) & old_exec
+    elif op == "orn1":
+        value = (source ^ mask) | old_exec
+    else:
+        raise AssertionError(op)
+    return value & mask
+
+
+SAVEEXEC_OPENER = "s_and_saveexec_b64 s[60:61], vcc"
+
+
+def saveexec_program(op, width=64, restore=MASKED_OR_RESTORE, *, skip=False, else_region_=False):
+    """A source-built masked region with its opener changed to s_<op>_saveexec_b64/b32."""
+    if else_region_:
+        lines = [line for _, line in else_region("saveexec", restore, "none")]
+    elif skip:
+        opener = f"s_{op}_saveexec_b64 s[60:61], vcc"
+        program = [(offset, opener if line == SAVEEXEC_OPENER else line)
+                   for offset, line in masked_skip(restore)]
+        return to_wave32(program) if width == 32 else program
+    else:
+        lines = masked_region(restore)
+    opener = f"s_{op}_saveexec_b64 s[60:61], vcc"
+    program = [opener if line == SAVEEXEC_OPENER else line for line in lines]
+    return to_wave32(program) if width == 32 else program
+
+
+def saveexec_translate(program, width):
+    return translate_w32(program) if width == 32 else translate(program)
+
+
+def saveexec_pixels(op, threshold, inner=(0.25, 0.75)):
+    pixels = []
+    for g in MASKED_RAMP:
+        for r in MASKED_RAMP:
+            x = single(r / 255)
+            active = saveexec_lane(op, x < threshold)
+            pixels.append((x, inner[0] if active else single(g / 255),
+                           inner[1] if active else single(128 / 255), 1))
+    return pixels
+
+
+def saveexec_else_pixels(op, threshold):
+    outer_b = single(128 / 255)
+    pixels = []
+    for g in MASKED_RAMP:
+        for r in MASKED_RAMP:
+            x = single(r / 255)
+            if saveexec_lane(op, x < threshold):
+                pixels.append((x, 0.25, 0.75, 1))
+            else:
+                pixels.append((x, 0.5, outer_b, single(0.5 * outer_b)))
+    return pixels
+
+
+def check_saveexec_family_controls():
+    """The nine new saveexec spellings reduce to the explicit boolean path and keep the old refusals."""
+    assert set(SAVEEXEC_NEW_OPS) == set(pixel_aot.SAVEEXEC_BOOL_OPS) - {"and"}
+    assert len(SAVEEXEC_NEW_OPS) == 9
+    # The reduced predicate equals the ISA equation with old EXEC = 1 for every source bit.
+    for op in pixel_aot.SAVEEXEC_BOOL_OPS:
+        values = [saveexec_combine(op, source, 1) for source in (0, 1)]
+        kind, expression = pixel_aot.saveexec_region(op, "lane_cond_xyz")
+        evaluated = [eval(expression.replace("lane_cond_xyz", str(source)).replace("(!", "(not ")
+                          .replace("true", "True").replace("false", "False")) for source in (False, True)]
+        assert evaluated == values, (op, kind, expression, evaluated, values)
+        constant = values[0] == values[1]
+        assert kind == (("true" if values[0] else "false") if constant else "var"), (op, kind, values)
+    # Pin the reduction against the full 64-bit equation with several masks, not only one bit.
+    entry = (1 << 64) - 1
+    for source in (0, 1, 0x8000000000000001, 0x0F0F00F2A5A50003, 0xFFFFFFFFFFFFFFFF):
+        for op in pixel_aot.SAVEEXEC_BOOL_OPS:
+            full = saveexec_full(op, source, entry)
+            for bit in (0, 1, 7, 31, 32, 63):
+                assert bool((full >> bit) & 1) == saveexec_lane(op, bool((source >> bit) & 1)), (op, source, bit)
+    # The complemented forms negate the old EXEC.  At the entry mask ORN2 keeps the source and NOR is
+    # zero; at old EXEC = 0 the same equations give all ones and ~source.  These two rows are the exact
+    # reason the region uses `orn2 = var c` and `nor = false`, not the old=0 row.
+    for source in (0, 0x0F0F00F2A5A50003, 0xFFFFFFFFFFFFFFFF):
+        assert saveexec_full("orn2", source, entry) == source
+        assert saveexec_full("nor", source, entry) == 0
+        assert saveexec_full("orn2", source, 0) == entry
+        assert saveexec_full("nor", source, 0) == (source ^ entry)
+    # b32 and b64 lower to the same HLSL for every spelling, with both closes.  The wave32 profile is
+    # required for the b32 spellings and is not required for the b64 ones.
+    for op in SAVEEXEC_NEW_OPS:
+        for restore in (MASKED_OR_RESTORE, MASKED_MOV_RESTORE):
+            wave64 = saveexec_translate(saveexec_program(op, 64, restore), 64)
+            wave32 = saveexec_translate(saveexec_program(op, 32, restore), 32)
+            assert wave64 == wave32, (op, restore)
+            expect_value_error(translate, saveexec_program(op, 32, restore),
+                               "32-bit execution mask save requires a validated wave32 guest profile")
+    # Equality classes: forms with the same reduced predicate lower to the same HLSL.
+    for group in (("and", "orn2", "xnor"), ("or", "orn1"), ("andn2", "nor"),
+                  ("andn1", "xor", "nand")):
+        reference = saveexec_translate(saveexec_program(group[0]), 64)
+        for op in group[1:]:
+            assert saveexec_translate(saveexec_program(op), 64) == reference, (group, op)
+    # The all-lane region keeps the inner values without selects; the empty region restores every outer
+    # value, and the inverted regions merge with the negated comparison.
+    for op in ("or", "orn1"):
+        source = translate(saveexec_program(op))
+        assert not any(line.lstrip().startswith("precise float alu") and "_v13 = (" in line
+                       for line in source.splitlines())
+    for op in ("andn2", "nor"):
+        source = translate(saveexec_program(op))
+        assert "return float4(sample16.x, sample16.y, sample16.z, sample16.w);" in source
+    for op in ("xor", "andn1", "nand"):
+        source = translate(saveexec_program(op))
+        assert any("_v13 = ((!" in line for line in source.splitlines()), (op, source)
+    # A register first defined inside an all-lane region is defined afterwards; in a masked or empty
+    # region it stays conditional.
+    def new_register(op):
+        return uncompressed_export(["v_cmp_lt_f32_e64 vcc_lo, v12, s44",
+                                    f"s_{op}_saveexec_b64 s[60:61], vcc", "v_mov_b32_e32 v30, s45",
+                                    MASKED_MOV_RESTORE, "v_add_f32_e32 v13, v30, s45"])
+    translate(new_register("or"))
+    for op in ("and", "xor", "andn2", "nand"):
+        expect_value_error(translate, new_register(op), "Read of a register defined only on the masked path")
+    # If/else: an all-lane then arm keeps its values, an empty then arm takes the else values, and a
+    # variable predicate joins both arms.  The wave32 twin lowers identically.
+    for op in ("or", "xor", "andn2", "and"):
+        program = saveexec_program(op, else_region_=True)
+        wave32 = saveexec_program(op, 32, else_region_=True)
+        assert saveexec_translate(program, 64) == saveexec_translate(wave32, 32), op
+    assert "return float4(sample16.x, alu" in translate(saveexec_program("or", else_region_=True))
+    assert "return float4(sample16.x, alu25, sample16.z, alu26);" in translate(
+        saveexec_program("andn2", else_region_=True))
+    # A skip lands on the matching restore in both widths.  It changes the instruction indices, so compare
+    # acceptance rather than HLSL text; the draw mode covers the skipped body.
+    for op in ("xor", "or"):
+        saveexec_translate(saveexec_program(op, 64, skip=True), 64)
+        saveexec_translate(saveexec_program(op, 32, skip=True), 32)
+    # SCC is written from the new EXEC and VCC is untouched.  A reader of SCC after the close is refused;
+    # a v_cndmask that reads the original VCC still lowers.
+    for op in SAVEEXEC_NEW_OPS:
+        program = uncompressed_export(["v_cmp_lt_f32_e64 vcc_lo, v12, s44", "v_mov_b32_e32 v20, 1.0",
+                                       f"s_{op}_saveexec_b64 s[60:61], vcc", "v_mov_b32_e32 v13, s45",
+                                       MASKED_MOV_RESTORE, "v_cndmask_b32_e32 v13, 0, v20, vcc_lo"])
+        translate(program)
+        expect_value_error(translate, uncompressed_export([
+            "s_cmp_eq_u32 s44, s45", "v_cmp_lt_f32_e64 vcc_lo, v12, s44",
+            f"s_{op}_saveexec_b64 s[60:61], vcc", "v_mov_b32_e32 v13, s45", MASKED_MOV_RESTORE,
+            "s_cmov_b64 s[44:45], s[46:47]"]), "Conditional move requires a tracked SCC")
+    # Exact operand refusals, kept by name.
+    for op in SAVEEXEC_NEW_OPS:
+        expect_value_error(translate, saveexec_program(op, 32),
+                           "32-bit execution mask save requires a validated wave32 guest profile")
+        for source in ("vcc_lo", "s62", "0x1", "-s[52:53]", "s[52:53]|s[54:55]"):
+            expect_value_error(translate, uncompressed_export([
+                "v_cmp_lt_f32_e64 vcc_lo, v12, s44",
+                f"s_{op}_saveexec_b64 s[60:61], {source}", "v_mov_b32_e32 v13, s45",
+                MASKED_MOV_RESTORE]), "Unsupported execution mask save")
+        expect_value_error(translate, uncompressed_export([
+            "v_cmp_lt_f32_e64 vcc_lo, v12, s44",
+            f"s_{op}_saveexec_b64 s[61:62], vcc", "v_mov_b32_e32 v13, s45",
+            MASKED_MOV_RESTORE]), "Invalid 64-bit scalar register pair")
+        expect_value_error(translate_w32, uncompressed_export([
+            "v_cmp_lt_f32_e64 vcc_lo, v12, s44",
+            f"s_{op}_saveexec_b32 s60, s[52:53]", "v_mov_b32_e32 v13, s45",
+            "s_mov_b32 exec_lo, s60"]), "Unsupported execution mask save")
+        expect_value_error(translate_w32, uncompressed_export([
+            "v_cmp_lt_f32_e64 vcc_lo, v12, s44",
+            f"s_{op}_saveexec_b32 s60, 0x1", "v_mov_b32_e32 v13, s45",
+            "s_mov_b32 exec_lo, s60"]), "Unsupported execution mask save")
+        expect_value_error(translate_w32, uncompressed_export([
+            "v_cmp_lt_f32_e64 vcc_lo, v12, s44",
+            f"s_{op}_saveexec_b32 exec_lo, vcc_lo", "v_mov_b32_e32 v13, s45",
+            "s_mov_b32 exec_lo, s60"]), "Unsupported execution mask save")
+        # Mixed widths: the b32 fixture is refused without its profile and the wave32 close is not a
+        # wave64 region spelling (and vice versa).
+        b32 = saveexec_program(op, 32)
+        expect_value_error(translate, b32, "32-bit execution mask save requires a validated wave32 guest profile")
+        # A pending scalar load overlapping the saved pair is refused before the region opens.
+        expect_value_error(translate, uncompressed_export([
+            *REGION_LOAD_PREFIX, "v_cmp_lt_f32_e64 vcc_lo, v12, s44",
+            "s_buffer_load_dword s60, s[68:71], 0x20",
+            f"s_{op}_saveexec_b64 s[60:61], vcc", "v_mov_b32_e32 v13, s45",
+            MASKED_MOV_RESTORE]), "Unsupported execution mask save")
+        # Unmodelled neighbours stay refused.
+        for line in (f"s_{op}_wrexec_b64 s[60:61], vcc",
+                     f"s_{op}_wrexec_b32 s60, vcc_lo"):
+            expect_value_error(translate, uncompressed_export([line]), "Unsupported instruction")
+    for line in ("s_getpc_b64 s[60:61]", "s_rfe_b64 s[60:61]", "s_swappc_b64 s[60:61], s[62:63]"):
+        expect_value_error(translate, uncompressed_export([line]), "Unsupported instruction")
+    # The source may be an SGPR pair holding the comparison, as for s_and_saveexec_b64.
+    translate(uncompressed_export([
+        "v_cmp_lt_f32_e64 s[52:53], v12, s44", "s_xor_saveexec_b64 s[60:61], s[52:53]",
+        "v_mov_b32_e32 v13, s45", MASKED_MOV_RESTORE]))
+    # A translation mutation that swaps OR and XOR must change the emitted predicate.
+    baseline = translate(saveexec_program("or"))
+    with patch.dict(pixel_aot.SAVEEXEC_LANE, {"or": ("var", "(!{cond})")}):
+        assert translate(saveexec_program("or")) != baseline
+
+
+def check_saveexec_family_draw(directory, compiler, renderer, backend):
+    """Draw every new saveexec operator in wave64 and wave32, with mixed, full and empty masks."""
+    source = directory / "saveexec-family.hlsl"
+    shader = directory / "saveexec-family.cso"
+    constants = bytearray(256)
+    for op in SAVEEXEC_NEW_OPS:
+        for width in (64, 32):
+            program = saveexec_program(op, width)
+            source.write_text(saveexec_translate(program, width), encoding="ascii")
+            compile_shader(compiler, source, shader)
+            cases = []
+            for threshold in (0.5, 10.0, -1.0):
+                struct.pack_into("<4f", constants, 12, threshold, 0.25, 0.75, 0.0)
+                case = directory / f"saveexec-{op}-w{width}-{len(cases)}.case"
+                write_case(case, constants, saveexec_pixels(op, threshold))
+                cases.append((case, "pass"))
+            run_pixel_batch(renderer, backend, shader, cases)
+    # Both closes on the conditional forms.
+    for op in ("xor", "and", "andn1"):
+        for width in (64, 32):
+            for restore in (MASKED_MOV_RESTORE, MASKED_OR_RESTORE):
+                program = saveexec_program(op, width, restore)
+                source.write_text(saveexec_translate(program, width), encoding="ascii")
+                compile_shader(compiler, source, shader)
+                struct.pack_into("<4f", constants, 12, 0.5, 0.25, 0.75, 0.0)
+                case = directory / f"saveexec-close-{op}-w{width}-{'mov' if restore == MASKED_MOV_RESTORE else 'or'}.case"
+                write_case(case, constants, saveexec_pixels(op, 0.5))
+                run_pixel_batch(renderer, backend, shader, [(case, "pass")])
+    # An if/else on a representative of each reduced class.
+    for op in ("and", "xor", "or", "andn2"):
+        for width in (64, 32):
+            program = saveexec_program(op, width, else_region_=True)
+            source.write_text(saveexec_translate(program, width), encoding="ascii")
+            compile_shader(compiler, source, shader)
+            cases = []
+            for threshold in (0.5, 10.0, -1.0):
+                struct.pack_into("<4f", constants, 12, threshold, 0.25, 0.75, 0.5)
+                case = directory / f"saveexec-else-{op}-w{width}-{len(cases)}.case"
+                write_case(case, constants, saveexec_else_pixels(op, threshold))
+                cases.append((case, "pass"))
+            run_pixel_batch(renderer, backend, shader, cases)
+    # Operator mutation: replacing each opener by its dual must change the mixed-mask image.  The
+    # corresponding fixture stays the correct one, so every mutant is a mismatch.
+    dual = {"and": "or", "or": "and", "xor": "xnor", "xnor": "xor", "andn2": "orn2",
+            "orn2": "andn2", "nand": "nor", "nor": "nand", "andn1": "orn1", "orn1": "andn1"}
+    struct.pack_into("<4f", constants, 12, 0.5, 0.25, 0.75, 0.0)
+    for op in SAVEEXEC_NEW_OPS:
+        mutant = saveexec_program(dual[op], 64)
+        source.write_text(translate(mutant), encoding="ascii")
+        compile_shader(compiler, source, shader)
+        case = directory / f"saveexec-mutant-{op}.case"
+        write_case(case, constants, saveexec_pixels(op, 0.5))
+        run_pixel_batch(renderer, backend, shader, [(case, "mismatch")])
+
 
 # Uniform skips (issue #1413): a forward s_cbranch_scc0/scc1 on a tracked scalar compare jumps over a block of
 # vector ALU. The flag in constant word 6 (s47) decides per draw whether the block runs. The block writes v13 and
@@ -23396,6 +23714,7 @@ _CONTROL_SUBCHECKS = (
     "check_masked_mov_close_controls",
     "check_masked_else_controls",
     "check_wave32_region_controls",
+    "check_saveexec_family_controls",
     "check_scc_skip_controls",
     "check_scc_diamond_controls",
     "check_scall_controls",
@@ -32525,7 +32844,7 @@ def main():
                     "draw-sad",
                     "draw-int16-vop3", "draw-int16-ternary", "draw-compressed-export", "draw-uncompressed-export",
                     "draw-uncompressed-integer-export",
-                    "draw-title-loads", "draw-ds-swizzle", "draw-exec-regions", "draw-cmpx-regions", "draw-cmpx-e64", "draw-cmpx-sdwa", "draw-scc-skip", "draw-s-call",
+                    "draw-title-loads", "draw-ds-swizzle", "draw-exec-regions", "draw-saveexec-family", "draw-cmpx-regions", "draw-cmpx-e64", "draw-cmpx-sdwa", "draw-scc-skip", "draw-s-call",
                     "draw-region-body", "draw-region-waits", "draw-region-scalar-alu", "draw-region-scalar-load", "draw-div-fmas",
                     "draw-cmp64", "draw-cmp-f64", "draw-shift64",
                     "draw-f16-arith", "draw-f16-round", "draw-f16-rcp-sqrt", "draw-f16-dpp-unary", "draw-f16-dpp-unary-rest", "draw-f16-rsq-exp", "draw-f16-log-trig", "draw-f16-minmax3", "draw-f16-fmac-ldexp", "draw-f16-cvt-int16", "draw-f16-to-int16", "draw-flat-scratch", "draw-smem-pointers", "draw-sopk-hwreg", "draw-sopp-round-mode", "draw-sopp-terminals",
@@ -32584,6 +32903,7 @@ def main():
                         "draw-title-loads": check_title_load_draws,
                         "draw-ds-swizzle": check_ds_swizzle_draw,
                         "draw-exec-regions": check_masked_draw,
+                        "draw-saveexec-family": check_saveexec_family_draw,
                         "draw-scc-skip": check_scc_skip_draw,
                         "draw-s-call": check_scall_draw,
                         "draw-cmpx-regions": check_cmpx_draw,

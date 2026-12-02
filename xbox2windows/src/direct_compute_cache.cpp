@@ -103,9 +103,11 @@ Bytes encode(const NativeComputeShader &program) {
         for (unsigned n : {c.root_parameter, c.first_sgpr, c.count})
             word(out, n);
     word(out, program.sampler_heap);
-    word(out, static_cast<unsigned>(program.stride_srvs.size()));
-    for (unsigned srv : program.stride_srvs)
-        word(out, srv);
+    word(out, static_cast<unsigned>(program.stride_sources.size()));
+    for (const auto& source : program.stride_sources) {
+        word(out, source.shader_register);
+        word(out, source.writable);
+    }
     word(out, static_cast<uint32_t>(program.samplers.size()));
     for (const auto &s : program.samplers) {
         for (auto n : s.words)
@@ -158,7 +160,7 @@ NativeComputeShader decode(std::string_view bytes) {
     shader.sampler_heap = in.count(1) != 0;
     n = in.count(32);
     for (unsigned j = 0; j < n; ++j)
-        shader.stride_srvs.push_back(in.count(31));
+        shader.stride_sources.push_back({in.count(31), in.count(1) != 0});
     n = in.count(2048);
     for (unsigned j = 0; j < n; ++j) {
         ComputeSampler sampler{};
@@ -1068,7 +1070,7 @@ std::optional<std::string> format_compute_runtime_manifest(const NativeComputeSh
             return refuse("more than 8 root constants in one root parameter");
         ud_count += block.count;
     }
-    ud_count += static_cast<unsigned>(program.stride_srvs.size());
+    ud_count += static_cast<unsigned>(program.stride_sources.size());
     if (ud_count > 32)
         return refuse("more than 32 user data words");
 
@@ -1165,6 +1167,8 @@ std::optional<std::string> format_compute_runtime_manifest(const NativeComputeSh
             if (b.kind == ComputeViewKind::raw_buffer_uav) {
                 uav_lines << "uav " << b.shader_register << " table " << b.root_parameter << ' ' << b.byte_offset
                           << '\n';
+            } else if (runtime_root_buffer_uav(b)) {
+                uav_lines << "uav " << b.shader_register << " root " << b.root_parameter << '\n';
             } else if (b.kind == ComputeViewKind::half_buffer_uav && b.array_count == 1 &&
                        (b.required_bytes == 2 || b.required_bytes == 4 || b.required_bytes == 8)) {
                 uav_lines << "uav " << b.shader_register << " bufhalf table " << b.root_parameter << ' '
@@ -1234,11 +1238,15 @@ std::optional<std::string> format_compute_runtime_manifest(const NativeComputeSh
     for (const auto &block : program.constants)
         for (unsigned j = 0; j < block.count; ++j)
             out << "udsrc " << ud_index++ << " rootconst " << block.root_parameter << ' ' << j << '\n';
-    for (unsigned srv : program.stride_srvs) {
-        if (srv >= srv_count || sorted[srv].kind != ComputeViewKind::raw_vector_srv ||
-            sorted[srv].array_count != 1)
-            return refuse("stride words from a view that is not one raw vector SRV");
-        out << "udsrc " << ud_index++ << " stride " << srv << '\n';
+    for (const auto& source : program.stride_sources) {
+        const auto reg = source.shader_register;
+        const auto kind = source.writable ? ComputeViewKind::raw_buffer_uav : ComputeViewKind::raw_vector_srv;
+        if (reg >= (source.writable ? uav_count : srv_count) ||
+            sorted[(source.writable ? srv_count : 0) + reg].kind != kind ||
+            sorted[(source.writable ? srv_count : 0) + reg].array_count != 1)
+            return refuse(source.writable ? "stride words from a view that is not one raw buffer UAV"
+                                          : "stride words from a view that is not one raw vector SRV");
+        out << "udsrc " << ud_index++ << (source.writable ? " uav_stride " : " stride ") << reg << '\n';
     }
     out << srv_lines.str() << uav_lines.str() << sampler_lines.str();
     if (sampler_heap_bytes)

@@ -17,6 +17,7 @@ CASES = (
     ((4, 1, 1), True),
     ((12, 1, 1), True),
     ((32, 1, 1), True),
+    ((36, 1, 1), True),
     ((64, 1, 1), False),
     ((96, 1, 1), True),
     ((128, 1, 1), False),
@@ -203,13 +204,19 @@ def main(cli, sdk, *render_args):
             dxc = Path(sdk) / 'dxc.exe'
             for group, wave32 in CASES:
                 shaders = compile_pair(cli, sdk, work, group, wave32)
-                for shader, dimensions in zip(shaders, ((math.prod(group), 1, 1), group)):
+                threads, width = math.prod(group), 32 if wave32 else 64
+                if threads > width and threads % width:
+                    padded = (threads + width - 1) // width * width
+                    dimensions = ((padded, 1, 1),) * 2
+                else:
+                    dimensions = ((threads, 1, 1), group)
+                for shader, expected_group in zip(shaders, dimensions):
                     dump = subprocess.check_output([dxc, '-dumpbin', shader], text=True, timeout=30)
-                    expected = '; NumThreads=(' + ','.join(map(str, dimensions)) + ')'
+                    expected = '; NumThreads=(' + ','.join(map(str, expected_group)) + ')'
                     actual = next((line for line in dump.splitlines() if line.startswith('; NumThreads=')), '')
                     assert actual == expected, (shader.name, expected, actual)
             for group, reason in (
-                ((36, 1, 1), 'partial final wave in multi-wave group'),
+                ((38, 1, 1), 'implicit derivatives require a pixel stage'),
                 ((6, 1, 1), 'implicit derivatives require a pixel stage'),
             ):
                 _, run = compile_shader(cli, sdk, work, group, True, True)

@@ -13,7 +13,7 @@ struct NativeComputePipeline {
     Microsoft::WRL::ComPtr<ID3D12PipelineState> state;
     std::vector<ComputeViewBinding> bindings;
     std::vector<ComputeConstants> constants;
-    std::vector<unsigned> stride_srvs;
+    std::vector<ComputeStrideSource> stride_sources;
     unsigned srv_count = 0;
     unsigned uav_count = 0;
     unsigned constant_words = 0, atomic_views = 0;

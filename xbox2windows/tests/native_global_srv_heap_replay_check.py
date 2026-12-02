@@ -280,6 +280,11 @@ with tempfile.TemporaryDirectory(prefix="x2w_global_srv_") as scratch:
         # v_mov_b32 v3, s24: the stride is used as a number
         "stride_read": (words_list[:after_wait] + [0x9398ff15, 0x000e0010, 0x7e060218] + words_list[after_wait:],
                         "unbound numeric SGPR s24"),
+        # s_mov_b32 s25, src_scc consumes the status of the GPU-selected stride extraction.
+        "stride_scc": (words_list[:after_wait] + [0x9398ff15, 0x000e0010, 0xbe9903fd] + words_list[after_wait:],
+                       "numeric SCC from a symbolic descriptor field"),
+        "stride_compare": (words_list[:after_wait] + [0x9398ff15, 0x000e0010, 0xbf068018] + words_list[after_wait:],
+                           "numeric SCC from a symbolic descriptor field"),
         # s_and_b32 s25, s21, 0xc000fffe: not the mask that clears the stride
         "window_wrong_mask": (window([0xc000fffe if w == 0xc000ffff else w for w in rewrite]), "unbound numeric SGPR s21"),
         # a second heap load s_load_dwordx4 s[32:35], s[2:3], s17 and word 0 from it (s_mov_b32 s24, s32)

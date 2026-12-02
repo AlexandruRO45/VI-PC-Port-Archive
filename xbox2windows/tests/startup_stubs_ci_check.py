@@ -23,7 +23,8 @@ A full-suite invocation is a ``ctest`` line carrying ``--parallel`` or
 ``--output-junit``. That excludes the separate focused step that runs
 ``ctest --preset dev -R '^native_dxil_llvm_ident_controls$'``: it is an
 extra check on top of the full run, not a replacement for it, so its
-``-R`` is not a regression.
+``-R`` is not a regression. The explicit coverage-only branch is also
+excluded from the full-suite audit, provided it is limited to workflow dispatch.
 
 Usage: startup_stubs_ci_check.py [--build-dir DIR] [--ctest PATH]
 
@@ -56,6 +57,9 @@ CMAKELISTS = "CMakeLists.txt"
 PRESETS = "CMakePresets.json"
 STUB_CHECK = "tests/startup_stub_check.py"
 TARGET = "startup_stubs"
+COVERAGE_BRANCH = "} elseif ($env:COVERAGE_ONLY -eq 'true') {"
+COVERAGE_GATE = ("COVERAGE_ONLY: ${{ github.event_name == 'workflow_dispatch' && "
+                 "github.event.inputs.coverage_only == 'true' }}")
 
 # Non-PR Windows jobs and the full-suite preset each must run.
 EXPECTED_PRESET = {
@@ -259,7 +263,19 @@ def _check_workflow(root, failures, notes):
             notes.append("job 'build-and-test-release' is not gated to "
                          "non-PR events by a job-level if; check its steps")
         main_lines = []
+        coverage_indent = None
         for line_no, line in lines:
+            stripped = line.strip()
+            indent = len(line) - len(line.lstrip())
+            if job == "build-and-test" and stripped == COVERAGE_BRANCH:
+                if not any(entry.strip() == COVERAGE_GATE for entry in text.splitlines()):
+                    _fail(failures, "coverage-only branch is not gated to workflow_dispatch")
+                coverage_indent = indent
+                continue
+            if coverage_indent is not None:
+                if not stripped or indent > coverage_indent:
+                    continue
+                coverage_indent = None
             if "ctest" not in line or "--preset" not in line:
                 continue
             if "--parallel" not in line and "--output-junit" not in line:
@@ -354,9 +370,10 @@ MUTATIONS = [
      "add_test(NAME startup_stubs", "",
      "no add_test(NAME startup_stubs"),
     ("typo dev preset name in workflow", WORKFLOW,
-     "ctest --preset dev --no-tests=error --parallel 4",
-     "ctest --preset deev --no-tests=error --parallel 4",
+     DEV_LINE, DEV_LINE.replace("--preset dev", "--preset deev"),
      "has no ctest --preset dev invocation"),
+    ("ungate the coverage-only branch", WORKFLOW, COVERAGE_GATE,
+     "COVERAGE_ONLY: true", "coverage-only branch is not gated to workflow_dispatch"),
     ("widen release -E to exclude everything", WORKFLOW, RELEASE_LINE,
      RELEASE_LINE.replace("-E '_hardware$'", "-E '.*'"),
      "has -E '.*' which excludes startup_stubs"),

@@ -4557,6 +4557,20 @@ def open_cmpx_region(index, lines, expr, pair, width, pending, sample_dest, vect
             "arm_outstanding": (set(pending), dict(sample_dest))}
 
 
+def saveexec_region(op, condition):
+    """The lane predicate and kind of s_<op>_saveexec_bN from a tracked comparison.
+
+    The caller has already proved the entry mask, so the saved EXEC bit is one
+    for every abstract lane and the new bit is `op(source, 1)`.  The mapping is
+    the RDNA 2 section 12.3 formula reduced at old EXEC = 1: AND, ORN2 and XNOR
+    keep the source, XOR/NAND/ANDN1 invert it, OR/ORN1 are always
+    active and ANDN2/NOR are never active.  Keep the `and` spelling identical
+    to the previous implementation so existing regions lower byte for byte.
+    """
+    kind, pattern = SAVEEXEC_LANE[op]
+    return kind, pattern.format(cond=condition)
+
+
 def cmpx_save_pair(saved, region, mask, scalar):
     """The pair and width of a v_cmpx EXEC save, refusing a missing save or a non-entry mask."""
     if (region is not None or mask != "entry" or saved is None
@@ -4796,6 +4810,32 @@ REGION_SALU_DEST = re.compile(r"s_(?:mov_b32|movk_i32|add_i32|mul_i32|cselect_b3
 # Stage 1 of issue #987: scalar instructions that leave every tracked register and counter unchanged may also sit
 # in a region, because skipping them with the whole wave (s_cbranch_execz) or running them changes nothing.
 REGION_NOP = re.compile(r"s_nop (?:0x[0-9a-f]+|\d+)")
+# The boolean SOP1 saveexec family.  RDNA 2 section 12.3 defines every form as
+# D = old EXEC; EXEC = f(S0, old EXEC); SCC = (EXEC != 0), with the source and
+# old EXEC read before D is written.  LLVM 15 spells the gfx10 opcodes exactly
+# as these names (SOPInstructions.td, SOP1_Real_gfx10).  A structured region
+# opens only from the known entry mask, where every abstract lane's old EXEC
+# bit is one, so the new bit is the value below.  `cond` names the HLSL lane
+# predicate that replaces the old EXEC: true means every lane still runs and
+# false means no lane runs.  The operand order matters: the RDNA 2 equations are
+# ANDN2 = S0 & ~EXEC and ORN2 = S0 | ~EXEC, so at old EXEC = 1 they reduce to 0
+# and S0.  The plain SOP2 s_andn2_b64/s_orn2_b64 use the other order (EXEC is
+# the first operand) and must not be used here.  The same reading is written in
+# tests/native_saveexec_wrexec_check.py, whose combine_bits negates the old exec
+# for the complemented forms, and in docs/experiments/sop1-saveexec-family.md.
+SAVEEXEC_BOOL_OPS = ("and", "or", "xor", "andn2", "orn2", "nand", "nor", "xnor", "andn1", "orn1")
+SAVEEXEC_LANE = {
+    "and": ("var", "{cond}"),
+    "or": ("true", "true"),
+    "xor": ("var", "(!{cond})"),
+    "andn2": ("false", "false"),
+    "orn2": ("var", "{cond}"),
+    "nand": ("var", "(!{cond})"),
+    "nor": ("false", "false"),
+    "xnor": ("var", "{cond}"),
+    "andn1": ("var", "(!{cond})"),
+    "orn1": ("true", "true"),
+}
 # Stage 3 of issue #987: scalar loads run whatever the execution mask, so the constant and pointer loads the
 # translator already lowers may sit in a region. Group 1 is a single destination SGPR, groups 2 and 3 a range.
 REGION_SLOAD = re.compile(
@@ -5217,6 +5257,7 @@ def lower(instructions, texture_sgpr, interp_sgpr, sampler, constant_descriptor=
         if (region is None or pair != region["save"]
                 or (region["skip"] is not None and region["skip"] != i)):
             raise ValueError("Unexpected execution mask restore")
+        lane = region.get("lane", "var")
         if region["else"] is not None:
             # Join of an if/else (issue #1315): each register takes its then-arm value where the condition holds
             # and its else-arm value elsewhere, the pre-region value standing in for an arm that did not write it.
@@ -5225,6 +5266,23 @@ def lower(instructions, texture_sgpr, interp_sgpr, sampler, constant_descriptor=
             for dst in [*region["written"], *(d for d in else_written if d not in region["written"])]:
                 outer = region["written"][dst] if dst in region["written"] else else_written[dst]
                 in_then, in_else = dst in region["then"], dst in else_written
+                if lane != "var":
+                    # A constant lane predicate makes one arm unconditional and the other dead.  Keep the
+                    # values of the live arm without a select, and leave a register that no live arm defines
+                    # conditionally undefined.  Scalar instructions still run in a dead arm; their values
+                    # are handled below.
+                    live = in_then if lane == "true" else in_else
+                    value = region["then"][dst] if lane == "true" and in_then else outer
+                    if lane == "false" and in_else:
+                        value = dict.get(vector, dst)
+                    defined = live or outer is not MISSING
+                    if not defined or dst in vector.conditional:
+                        vector.conditional.add(dst)
+                        continue
+                    if not isinstance(value, str) or value in ("bary_i", "bary_j"):
+                        raise ValueError("Masked region rewrites a register without a numeric value")
+                    vector[dst] = value
+                    continue
                 if dst in vector.conditional or (outer is MISSING and not (in_then and in_else)):
                     vector.conditional.add(dst)
                     continue
@@ -5235,17 +5293,35 @@ def lower(instructions, texture_sgpr, interp_sgpr, sampler, constant_descriptor=
                 lines.append(f"    precise float alu{i}_{dst} = ({region['cond']} ? {then_value} : {else_value});")
                 vector[dst] = f"alu{i}_{dst}"
                 join_f64_word(vector[dst], then_value, else_value)
-        for dst, outer in ({} if region["else"] is not None else region["written"]).items():
-            if outer is MISSING or dst in vector.conditional:
-                vector.conditional.add(dst)
-                continue
-            if not isinstance(outer, str) or outer in ("bary_i", "bary_j"):
-                raise ValueError("Masked region rewrites a register without a numeric value")
-            inner = vector[dst]
-            lines.append(f"    precise float alu{i}_{dst} = ({region['cond']} ? {inner} : {outer});")
-            vector[dst] = f"alu{i}_{dst}"
-            join_f64_word(vector[dst], inner, outer)
-        if region["skip"] is not None:
+        if region["else"] is None:
+            for dst, outer in region["written"].items():
+                if lane == "true":
+                    # Every lane ran the arm, so its inner value is the value after the region.  A register
+                    # that was already conditional stays conditional (the conservative rule shared with
+                    # the variable case).
+                    if dst in vector.conditional:
+                        vector.conditional.add(dst)
+                    continue
+                if lane == "false":
+                    # No lane ran the arm.  A pre-region value survives; a register first defined inside
+                    # remains undefined and reads of it are refused.
+                    if outer is MISSING or dst in vector.conditional:
+                        vector.conditional.add(dst)
+                        continue
+                    if not isinstance(outer, str) or outer in ("bary_i", "bary_j"):
+                        raise ValueError("Masked region rewrites a register without a numeric value")
+                    vector[dst] = outer
+                    continue
+                if outer is MISSING or dst in vector.conditional:
+                    vector.conditional.add(dst)
+                    continue
+                if not isinstance(outer, str) or outer in ("bary_i", "bary_j"):
+                    raise ValueError("Masked region rewrites a register without a numeric value")
+                inner = vector[dst]
+                lines.append(f"    precise float alu{i}_{dst} = ({region['cond']} ? {inner} : {outer});")
+                vector[dst] = f"alu{i}_{dst}"
+                join_f64_word(vector[dst], inner, outer)
+        if region["skip"] is not None and lane != "true":
             # A wave that skipped the final arm never ran its waits. An earlier skip already joined at the transition.
             before_pending, before_samples = region["arm_outstanding"]
             pending.update(before_pending)
@@ -5253,7 +5329,12 @@ def lower(instructions, texture_sgpr, interp_sgpr, sampler, constant_descriptor=
         vector.masked = False
         vector.reads.clear()
         scalar.masked = False
-        scalar.conditional.update(region["scalar_written"])
+        if lane == "var" or (lane == "false" and region["skip"] is not None):
+            scalar.conditional.update(region["scalar_written"])
+        else:
+            # An s_or/orn1 region runs every lane and an s_andn2/nor region with no skip runs its scalar
+            # instructions whatever EXEC says.  Their writes are therefore not conditional.
+            scalar.conditional.difference_update(region["scalar_written"])
         if region["scc_written"]:
             scc = None
 
@@ -5648,44 +5729,57 @@ def lower(instructions, texture_sgpr, interp_sgpr, sampler, constant_descriptor=
             mask = "entry"
             wqm_width = None
             scc = None
-        elif line.startswith("s_and_saveexec_b32 "):
-            # The wave32 masked-if: exec_lo is the whole EXEC of a wave32 guest, so saving it into one SGPR and
-            # ANDing it with a single-register lane condition opens the same per-lane region as
-            # s_and_saveexec_b64. Only a validated wave32 profile admits it; the compare that wrote the condition
-            # is tracked the same way in both profiles. A save into the condition register itself is refused,
-            # since the order of that read and write is not modelled.
+        elif line.startswith(tuple(f"s_{op}_saveexec_b32 " for op in SAVEEXEC_BOOL_OPS)):
+            # The wave32 masked-if family: exec_lo is the whole EXEC of a wave32 guest, so saving it into one
+            # SGPR and combining it with a single-register lane condition opens the same per-lane region as the
+            # 64-bit family.  Only a validated wave32 profile admits these spellings; the compare that wrote the
+            # condition is tracked the same way in both profiles.  A save into the condition register itself is
+            # refused, since the order of that read and write is not modelled.
             if not guest_wave32:
                 raise ValueError("32-bit execution mask save requires a validated wave32 guest profile")
-            if not (m := match(r"s_and_saveexec_b32 (s\d+), (vcc_lo|s\d+)")):
+            if not (m := match(rf"s_({'|'.join(SAVEEXEC_BOOL_OPS)})_saveexec_b32 (s\d+), (vcc_lo|s\d+)")):
                 raise ValueError("Unsupported execution mask save")
-            save = [sgpr_name(m[1])]
-            regs = lane_mask(m[2])
+            op, saved_reg, source = m.groups()
+            save = [sgpr_name(saved_reg)]
+            regs = lane_mask(source)
             condition = scalar.get(regs[0])
-            if (m[1] == m[2] or region is not None or mask != "entry" or pending.intersection(save)
+            if (saved_reg == source or region is not None or mask != "entry" or pending.intersection(save)
+                    or sample_dest.keys() & set(save)
                     or not isinstance(condition, tuple) or condition[0] != "condition"
                     or [scalar.get(r) for r in regs] != [(*condition[:2], 0, 1)]):
                 raise ValueError("Unsupported execution mask save")
             scalar[save[0]] = ("exec_saved",)
-            region = {"save": save, "cond": condition[1], "written": {}, "skip": None, "start": i, "arm_start": i,
+            lane, predicate = saveexec_region(op, condition[1])
+            region = {"save": save, "cond": predicate, "lane": lane, "written": {}, "skip": None,
+                      "start": i, "arm_start": i,
                       "else": None, "then": {}, "else_written": {}, "else_undefined": set(), "skipped": False,
                       "scalar_written": set(), "scc_written": False, "opener": "saveexec", "width": 32,
                       "arm_outstanding": (set(pending), dict(sample_dest))}
             vector.masked = True
             scalar.masked = True
             scc = None
-        elif m := match(r"s_and_saveexec_b64 (s\[\d+:\d+\]), (vcc|s\[\d+:\d+\])"):
+        elif line.startswith(tuple(f"s_{op}_saveexec_b64 " for op in SAVEEXEC_BOOL_OPS)) and not (
+                m := match(rf"s_({'|'.join(SAVEEXEC_BOOL_OPS)})_saveexec_b64 (s\[\d+:\d+\]), (vcc|s\[\d+:\d+\])")):
+            raise ValueError("Unsupported execution mask save")
+        elif m := match(rf"s_({'|'.join(SAVEEXEC_BOOL_OPS)})_saveexec_b64 (s\[\d+:\d+\]), (vcc|s\[\d+:\d+\])"):
             # A masked-if from a known full entry mask: the source must hold a tracked
-            # comparison, whose lanes select which registers the region may rewrite.
-            pair = sgpr_pair(m[1])
-            regs = lane_mask(m[2])
+            # comparison, whose lanes select which registers the region may rewrite.  The RDNA 2 formula is
+            # D = EXEC; EXEC = f(S0, EXEC); SCC = (EXEC != 0), so every form writes the saved pair and SCC and
+            # leaves VCC alone.  `saveexec_region` reduces f at the known entry mask.
+            op, saved_pair, source = m.groups()
+            pair = sgpr_pair(saved_pair)
+            regs = lane_mask(source)
             condition = scalar.get(regs[0])
             if (region is not None or mask != "entry" or pending.intersection(pair)
+                    or sample_dest.keys() & set(pair)
                     or not isinstance(condition, tuple) or condition[0] != "condition"
                     or [scalar.get(r) for r in regs]
                         != [(*condition[:2], j, len(regs)) for j in range(len(regs))]):
                 raise ValueError("Unsupported execution mask save")
             scalar[pair[0]] = scalar[pair[1]] = ("exec_saved",)
-            region = {"save": pair, "cond": condition[1], "written": {}, "skip": None, "start": i, "arm_start": i, "else": None, "then": {}, "else_written": {},
+            lane, predicate = saveexec_region(op, condition[1])
+            region = {"save": pair, "cond": predicate, "lane": lane, "written": {}, "skip": None,
+                      "start": i, "arm_start": i, "else": None, "then": {}, "else_written": {},
                       "else_undefined": set(), "skipped": False,
                       "scalar_written": set(), "scc_written": False, "opener": "saveexec", "width": 64,
                       "arm_outstanding": (set(pending), dict(sample_dest))}
@@ -5877,15 +5971,17 @@ def lower(instructions, texture_sgpr, interp_sgpr, sampler, constant_descriptor=
             if ((sgpr_pair(m[1]) if m[1] else [m[2]]) != region["save"] or region["else"] is not None
                     or (region["skip"] is not None and region["skip"] != i)):
                 raise ValueError("Unexpected execution mask else transition")
+            lane = region.get("lane", "var")
             region["then"] = {dst: dict.get(vector, dst) for dst in region["written"]}
             for dst, outer in region["written"].items():
                 if outer is MISSING:
                     region["else_undefined"].add(dst)
                 else:
                     vector[dst] = outer
-            if region["skip"] is not None:
+            if region["skip"] is not None and lane != "true":
                 # A wave that skipped the then arm did not run its scalar writes or its waits before the else arm:
-                # what was outstanding at the opener may still be outstanding here.
+                # what was outstanding at the opener may still be outstanding here.  An always-active region
+                # (s_or/orn1) never takes the skip, so its waits and scalar writes did run.
                 scalar.conditional.update(region["scalar_written"])
                 before_pending, before_samples = region["arm_outstanding"]
                 pending.update(before_pending)

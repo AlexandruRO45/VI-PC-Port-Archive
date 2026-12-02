@@ -36,6 +36,9 @@ record = [sys.argv[1:], os.environ.get("X2W_TRACE_API"), os.environ.get("X2W_NAT
           os.environ.get("X2W_TITLE_ID"), os.environ.get("X2W_STORAGE_MB"),
           os.environ.get("X2W_NATIVE_SHADERS_ONLY"), os.environ.get("X2W_XAPU_TYPED_COMPLETIONS")]
 Path(__file__).with_name("debugger.json").write_text(json.dumps(record), encoding="utf-8")
+cache = os.environ.get("X2W_SHADER_CACHE")
+if cache and (Path(cache) / "interfaces" / "library" / "catalog").is_file():
+    Path(__file__).with_name("catalog-at-debugger.flag").touch()
 # Under -Translate, wait until the watcher stub has started so run.ps1 cannot stop it before then.
 watch = Path(__file__).with_name("watch.json")
 deadline = time.monotonic() + 30
@@ -71,6 +74,8 @@ from pathlib import Path
 
 child = None if {early_exit} else subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
 record = Path(__file__).with_name("watch.json")
+if (Path(sys.argv[2]) / "interfaces" / "library" / "catalog").is_file():
+    record.with_name("catalog-at-watch.flag").touch()
 temp = record.with_suffix(".tmp")
 temp.write_text(json.dumps([os.getpid(), child.pid if child else None] + sys.argv[1:]), encoding="utf-8")
 temp.replace(record)
@@ -151,13 +156,15 @@ REVISION_PHRASES = ("was written by stand-ins of revision graphics x2w-startup-s
 
 def run_case(shell, script, code, work, translate=False, switches=(), passed=(), fake_user_env=False,
              early_exit=False, trace_api_env=None, absolute_build=False, missing_build=False, emit_stderr=False,
-             missing_python=False, real_log_error=False, native=False, manifest="absent", cache_files=None):
+             missing_python=False, real_log_error=False, native=False, manifest="absent", cache_files=None,
+             interface_corpus=None, interface_compiler=None, expect_catalog_error=False):
     """Run one copy of the script on a stub that exits with `code`; return what is wrong.
 
     `switches` are extra run.ps1 switches and `passed` the debugger arguments they must add.
     `translate` exercises -Render -Translate and requires the watcher to stop with its child.
     With `early_exit` the watcher has no child and exits before the debugger finishes.
     `native` passes -Render -NativeShaders <dir>: the stand-in gets the directory and no watcher starts.
+    The native interface library fixture supplies a compiler and synthetic corpus for a fresh-cache install.
     This checks the log head and debugger exit code. The live watcher case checks worker cleanup.
     """
     root = Path(tempfile.mkdtemp(dir=work)).resolve()
@@ -205,6 +212,7 @@ def run_case(shell, script, code, work, translate=False, switches=(), passed=(),
     env.pop("X2W_FAKE_USER", None)
     env.pop("X2W_NATIVE_SHADERS", None)
     env.pop("X2W_NATIVE_SHADERS_ONLY", None)
+    env.pop("X2W_SHADER_CACHE", None)
     env.pop("X2W_XAPU_TYPED_COMPLETIONS", None)
     if trace_api_env is None:
         env.pop("X2W_TRACE_API", None)
@@ -235,6 +243,9 @@ def run_case(shell, script, code, work, translate=False, switches=(), passed=(),
     if translate:
         command += ["-Render", "-Translate", "-ShaderCache", "cache"]
         (startup / "translate.flag").write_bytes(b"")
+    if interface_corpus is not None:
+        shutil.copyfile(interface_compiler, build / "compile_dxil.exe")
+        command += ["-InterfaceCorpus", str(interface_corpus), "-FreshShaderCache"]
     # A surviving watcher can keep a capture pipe open after PowerShell exits.
     # Capture to files so we can check the watcher's PID as soon as the shell exits.
     with (tempfile.TemporaryFile(mode="w+", errors="replace", dir=root) as stdout,
@@ -247,6 +258,13 @@ def run_case(shell, script, code, work, translate=False, switches=(), passed=(),
         stderr.seek(0)
         printed = [line.strip() for line in stdout if line.strip()]
         error_text = stderr.read().strip()
+    if expect_catalog_error:
+        found = []
+        if out.returncode == 0 or (startup / "debugger.json").exists() or (startup / "watch.json").exists():
+            found.append("an invalid interface corpus did not stop the run")
+        if "Native graphics interface catalog install failed" not in error_text:
+            found.append(f"missing catalog install failure message (stderr: {error_text!r})")
+        return found
     if missing_python:
         return (["missing Python returned success"] if out.returncode == 0 else []) + (
             ["missing Python launched debugger"] if (startup / "debugger.json").exists() else [])
@@ -264,7 +282,19 @@ def run_case(shell, script, code, work, translate=False, switches=(), passed=(),
     summary = Path(str(log) + ".out")
     summary_lines = [line.strip() for line in decode(summary.read_bytes()).splitlines() if line.strip()] if summary.is_file() else []
     want_output = summary_lines[:HEAD_LINES] if emit_stderr else STUB_LINES[:HEAD_LINES]
-    if cache_files is not None:
+    if interface_corpus is not None:
+        library = root / "cache" / "interfaces" / "library"
+        if not ((library / "catalog").is_file() and list(library.glob("*.index")) and list(library.glob("*.stage"))):
+            found.append("the catalog was not installed in the selected cache")
+        moved = list(root.glob("cache.old-*"))
+        if len(moved) != 1 or not (moved[0] / "revision.txt").is_file() or (root / "cache" / "revision.txt").exists():
+            found.append("the old cache was not rotated before installing the catalog")
+        if not all((startup / f"catalog-at-{name}.flag").exists() for name in ("watch", "debugger")):
+            found.append("the catalog was missing when the watcher or debugger started")
+        if "indexed_graphics_containers=2" not in printed:
+            found.append("the indexer did not report the two installed containers")
+        printed = [line for line in printed if line in STUB_LINES]
+    elif cache_files is not None:
         # One warning with both revisions and the fixes; PowerShell may wrap it, so compare without whitespace.
         flat = re.sub(r"\s", "", " ".join(printed))
         missing = [phrase for phrase in REVISION_PHRASES if re.sub(r"\s", "", phrase) not in flat]
@@ -389,6 +419,23 @@ def text_problems(script):
         found.append("missing -TraceApi environment opt-in before launch")
     if not re.search(r"\$env:X2W_NATIVE_SHADERS\s*=", before):
         found.append("missing -NativeShaders directory hand-over before launch")
+    install = re.search(
+        r'^if \(\$InterfaceCorpus\) \{\n\$indexer = Join-Path \$buildRoot "compile_dxil\.exe"\ntry \{\n'
+        r'& \$indexer --index-graphics-interfaces \$InterfaceCorpus \$env:X2W_SHADER_CACHE\n'
+        r'if \(\$LASTEXITCODE -ne 0\) \{ throw [^\n]+ \}\n\} catch \{\n'
+        r'throw "Native graphics interface catalog install failed:', before, re.M)
+    if not re.search(r'^\[string\]\s*\$InterfaceCorpus\s*=\s*""', before, re.M) or not install:
+        found.append("missing opt-in catalog install into the selected cache or failure handling")
+    else:
+        fresh = before.find('$cachePath --fresh |')
+        selected = before.find('$env:X2W_SHADER_CACHE =')
+        watcher = before.find('Start-Process -FilePath $python')
+        if not 0 <= fresh < selected < install.start() < watcher:
+            found.append("the catalog install must follow fresh-cache handling and precede the watcher and debugger")
+    if 'if ($InterfaceCorpus -and -not $Render) { throw ' not in before:
+        found.append("an explicit catalog install must require rendering")
+    if 'if ($InterfaceCorpus -and $LASTEXITCODE -ne 0) { throw ' not in before:
+        found.append("a failed fresh-cache rotation must stop an explicit catalog install")
     if not WATCH_CLEANUP.search("\n".join(after)):
         found.append("tree cleanup lacks taskkill /T, the live-watcher guard or the local Continue scope")
     return found
@@ -455,6 +502,26 @@ def shell_failures(shell, script, tmp):
         for removed in (' -and -not $translator.HasExited', '$ErrorActionPreference = "Continue"', '/T '):
             if not text_problems(script.replace(removed, '')):
                 failures.append(f"text: removing {removed.strip()} escaped the cleanup check")
+        install_at = script.index("    if ($InterfaceCorpus) {")
+        install_end = script.index("    if (-not $Translate) {", install_at)
+        install = script[install_at:install_end]
+        before_fresh = script.replace(install, "").replace("    if ($FreshShaderCache) {", install + "    if ($FreshShaderCache) {")
+        catalog_mutants = {
+            "interface corpus defaults to a path": script.replace('$InterfaceCorpus = ""', '$InterfaceCorpus = "local"'),
+            "no catalog install": script.replace(install, ""),
+            "unconditional catalog install": script.replace("if ($InterfaceCorpus) {", "if ($Render) {"),
+            "catalog install before fresh cache": before_fresh,
+            "catalog cache argument changed": script.replace("$InterfaceCorpus $env:X2W_SHADER_CACHE",
+                                                            "$InterfaceCorpus $ShaderCache"),
+            "catalog failure ignored": script.replace(
+                'if ($LASTEXITCODE -ne 0) { throw "compile_dxil.exe exited with code $LASTEXITCODE." }', ""),
+            "catalog without render allowed": script.replace("if ($InterfaceCorpus -and -not $Render) {", "if ($false) {"),
+            "catalog after a failed cache rotation": script.replace("if ($InterfaceCorpus -and $LASTEXITCODE -ne 0) {",
+                                                                   "if ($false) {"),
+        }
+        for label, mutant in catalog_mutants.items():
+            if mutant == script or not text_problems(mutant):
+                failures.append(f"text: mutant '{label}' was not detected")
     return failures
 
 

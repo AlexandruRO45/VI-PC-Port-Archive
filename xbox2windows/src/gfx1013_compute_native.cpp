@@ -737,7 +737,8 @@ static bool heap_offset_address(const State &s, unsigned base) {
 // source table/slot identity. Numeric consumption still requires real bits.
 // heap_window: the direct path under HeapViewContract::raw_buffer or raw_and_typed_dword also rewrites a
 // descriptor loaded from the GPU-selected heap slot (its words keep the load pc).
-static std::optional<Symbol> byte_descriptor_field(const Inst &i, const State &s, bool heap_window = false) {
+static std::optional<Symbol> byte_descriptor_field(const Inst &i, const State &s, bool heap_window = false,
+                                                  bool direct_compute = false) {
     using T = Symbol::Type;
     // s_bitset1_b32 <high>, 16 sets the same bit as s_or_b32 <high>, 0x10000 below. Unlike s_or, it leaves SCC alone.
     if (i.name == "s_bitset1_b32" && i.dst <= 105) {
@@ -758,8 +759,18 @@ static std::optional<Symbol> byte_descriptor_field(const Inst &i, const State &s
         v.offset &= ~31u;
         return v;
     };
-    if (i.name == "s_bfe_u32" && component(a, 1) && b.type == T::constant && b.value == 0xe0010)
-        return field(a, T::stride);
+    if (i.name == "s_bfe_u32" && b.type == T::constant && b.value == 0xe0010) {
+        if (component(a, 1))
+            return field(a, T::stride);
+        // A table offset selected by an SGPR has no fixed dispatch stride.
+        // Keep its provenance so a later numeric SCC read reports that refusal.
+        if (direct_compute && a.type == T::indexed_descriptor && a.value != compute_resource_heap &&
+            a.offset % 32 == 4) {
+            auto out = field(a, T::stride);
+            if (!out.definition) out.definition = ~0u;
+            return out;
+        }
+    }
     if (i.name == "s_mul_i32") {
         if (a.type == T::byte_stride) std::swap(a,b);
         if (component(a, 2) && b == field(a,T::byte_stride)) return field(a, T::byte_count);
@@ -833,7 +844,7 @@ State transfer(const Inst &i, State s, bool wave64, bool graphics, bool heap_win
         s.scc = {Symbol::Type::heap_carry, compute_resource_heap, 0, 0, i.pc};
     } else if (direct && !graphics && carry.type == Symbol::Type::heap_carry && heap_offset_carry(i)) {
         set(i.dst, carry);
-    } else if (auto field = byte_descriptor_field(i,s,heap_window)) {
+    } else if (auto field = byte_descriptor_field(i,s,heap_window,direct && !graphics)) {
         set(i.dst,*field);
     } else if (i.enc == Encoding::FixedSetup) {
         for (unsigned r = i.dst; r < i.dst + i.op && r < s.size(); ++r) s[r] = {};
@@ -2034,13 +2045,14 @@ static NativeComputeShader translate_program(const ComputeRequest &request, unsi
             if (symbol.type == Symbol::Type::descriptor)
                 compiler.read_write_raw_views.emplace(symbol.value, symbol.offset);
         }
-        if (threads % (wave64 ? 64 : 32))
-            for (const auto &i : program.code)
-                if (i.name == "v_readlane_b32" || i.name == "v_writelane_b32")
-                    DirectCompute::validate_lane_shape(i, static_cast<unsigned>(threads), wave64 ? 64 : 32);
-        if (threads > 32 && threads % 32)
-            refuse(entry, "partial final wave in multi-wave group");
-        if (wave64 && threads % 64) refuse(entry, "wave64 exchange requires complete guest waves");
+        const unsigned width = wave64 ? 64 : 32;
+        if (threads % width)
+            for (size_t k = 0; k < program.code.size(); ++k) {
+                const auto &i = program.code[k];
+                if (program.reached[k] && (i.name == "v_readlane_b32" || i.name == "v_writelane_b32"))
+                    DirectCompute::validate_lane_shape(i, static_cast<unsigned>(threads % width), width);
+            }
+        if (wave64 && threads < 64) refuse(entry, "wave64 exchange requires complete guest waves");
         if (wave64 && threads > 64) {
             const auto &code = program.code;
             const bool branches = std::any_of(code.begin(), code.end(),
@@ -2050,6 +2062,7 @@ static NativeComputeShader translate_program(const ComputeRequest &request, unsi
                        i.name == "v_readfirstlane_b32" || i.name == "v_readlane_b32" || i.name == "s_barrier";
             });
             if (branches && synchronizes) {
+                if (threads % 64) refuse(entry, "partial wave64 requires converged group control flow");
                 if (!packed_state) refuse(entry, "multi-wave64 exchange requires converged group control flow");
                 compiler.virtual_waves = static_cast<unsigned>(threads / 64);
             }

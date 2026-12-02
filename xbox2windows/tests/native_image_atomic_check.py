@@ -143,13 +143,16 @@ def hardware(cli, sdk, work, renderer, adapter):
                 print(f'{op} with GLC cleared: {rejected.stderr.strip()}')
 
 
-def runtime(cli, sdk, work, renderer, consumer, adapter):
+def runtime(cli, sdk, work, renderer, consumer, adapter, *, native=False):
     wave = render(renderer, adapter, '--shader-wave32')
     assert wave.returncode == 0, (wave.stdout, wave.stderr)
     print(wave.stdout, end='')
     cache, env = prepare(work)
     env.update(X2W_D3D12_LIST_NOOP='1', X2W_D3D12_DEBUG='1', X2W_TEST_DISPATCH_HARDWARE='1')
     env.pop('X2W_NATIVE_SHADERS', None)
+    env.pop('X2W_NATIVE_SHADERS_ONLY', None)
+    if native:
+        env.update(X2W_NATIVE_SHADERS=str(sdk), X2W_NATIVE_SHADERS_ONLY='1')
     root = work / 'compute_root'
     root.write_bytes(root_blob(3, table_range=True))
     env['X2W_TEST_COMPUTE_ROOT'] = str(root)
@@ -164,18 +167,24 @@ def runtime(cli, sdk, work, renderer, consumer, adapter):
     initial = [0x10f00000 + i for i in range(WIDTH * 8)]
     expected = initial.copy()
     expected[6 * WIDTH + 5] += 32  # 16 active lanes per group, two groups.
-    got, result = run_consumer(work, consumer, env, 'texture-store-atomic', '<256I')
-    assert got == initial and lines(result, 'refused: no translation'), result.stderr[-3000:]
-    requests = lines(result, 'x2w-draw compute request')
-    assert len(requests) == 1, result.stderr[-3000:]
-    key = requests[0].split()[3]
+    if not native:
+        got, result = run_consumer(work, consumer, env, 'texture-store-atomic', '<256I')
+        assert got == initial and lines(result, 'refused: no translation'), result.stderr[-3000:]
+        requests = lines(result, 'x2w-draw compute request')
+        assert len(requests) == 1, result.stderr[-3000:]
+        key = requests[0].split()[3]
 
-    compiled = subprocess.run([cli, sdk, work / 'compiler-cache', 'gfx1013-direct-cs@0',
-                               '--requests', cache, cache], capture_output=True, text=True, timeout=30)
-    manifest = cache / f'{key}.txt'
-    assert compiled.returncode == 0 and manifest.is_file(), (compiled.stdout, compiled.stderr)
-    assert 'uav 0 tex2d uint table 1 64 channels 1' in manifest.read_text().splitlines()
+        compiled = subprocess.run([cli, sdk, work / 'compiler-cache', 'gfx1013-direct-cs@0',
+                                   '--requests', cache, cache], capture_output=True, text=True, timeout=30)
+        manifest = cache / f'{key}.txt'
+        assert compiled.returncode == 0 and manifest.is_file(), (compiled.stdout, compiled.stderr)
+        assert 'uav 0 tex2d uint table 1 64 channels 1' in manifest.read_text().splitlines()
     got, result = run_consumer(work, consumer, env, 'texture-store-atomic', '<256I')
+    if native:
+        assert not [p for p in cache.glob('*.txt') if p.name != 'revision.txt'] and not list(cache.glob('*.cs.cso')), (
+            list(cache.iterdir()))
+        assert lines(result, 'translated natively: 3 entry values, 0 inputs, 1 outputs (frontend live)'), (
+            result.stderr[-3000:])
     wrong = next((i for i, pair in enumerate(zip(got, expected, strict=True)) if pair[0] != pair[1]), None)
     assert wrong is None, (wrong, got[wrong], expected[wrong], result.stderr[-3000:])
     assert lines(result, 'Dispatch(2, 1, 1) translated'), result.stderr[-3000:]
@@ -183,10 +192,41 @@ def runtime(cli, sdk, work, renderer, consumer, adapter):
     got, result = run_consumer(work, consumer, env, 'texture-store', '<1024H')
     assert got == [0x5000 + i for i in range(1024)], result.stderr[-3000:]
     assert lines(result, 'refused: an image atomic requires an R32_UINT UAV'), result.stderr[-3000:]
+    if native:
+        # 3D R32_UINT image atomic through the in-process native binding path:
+        # FirstWSlice=1 with z=1 writes physical slice 2 at (5, 6), leaving slices 0, 1, 3, 4, 5 untouched.
+        code3d = program_words('add', sparse=True, contend=True, resource=24, dim=2)
+        code3d[:3] = [0xBE8C0307, 0xBE8D0380, 0xF40C0606, 0xFA000040, 0x7E140281]  # v_mov_b32 v10, 1 (z=1)
+        (work / 'program').write_bytes(words(*code3d))
+        slices = 6
+        slice_words = WIDTH * 8
+        initial3d = [0x10f00000 + i for i in range(slices * slice_words)]
+        expected3d = initial3d.copy()
+        expected3d[2 * slice_words + 6 * WIDTH + 5] += 32  # FirstWSlice(1) + z(1) = physical slice 2
+        got3d, result3d = run_consumer(work, consumer, env, 'texture-volume-atomic', f'<{slices * slice_words}I')
+        assert not [p for p in cache.glob('*.txt') if p.name != 'revision.txt'] and not list(cache.glob('*.cs.cso')), (
+            list(cache.iterdir()))
+        assert lines(result3d, 'translated natively: 3 entry values, 0 inputs, 1 outputs (frontend live)'), (
+            result3d.stderr[-3000:])
+        assert lines(result3d, 'Dispatch(2, 1, 1) translated'), result3d.stderr[-3000:]
+        wrong3d = next((i for i, pair in enumerate(zip(got3d, expected3d, strict=True)) if pair[0] != pair[1]), None)
+        assert wrong3d is None, (wrong3d, hex(got3d[wrong3d]), hex(expected3d[wrong3d]), result3d.stderr[-3000:])
+        layer3d = clean(result3d)
+        # 3D slice-range refusal control: WSize=6 at FirstWSlice=1 exceeds mip-1 depth 6 -> all 6 slices untouched.
+        bad3d, bad_res3d = run_consumer(work, consumer, env, 'texture-volume-atomic-bad-w', f'<{slices * slice_words}I')
+        assert bad3d == initial3d and lines(bad_res3d, 'Dispatch(2, 1, 1) refused:'), bad_res3d.stderr[-3000:]
+        print(f'In-process native DXIL matched 2D (256 words) and 3D slice 2 ({slices * slice_words} words, '
+              f'neighbors 0,1,3,4,5 unchanged, bad-w refused); debug layer {layer} / {layer3d}')
+        return
     print(f'Published DXIL matched all 256 words and the float UAV stayed unchanged; debug layer {layer}')
+
+
+def runtime_native(cli, sdk, work, renderer, consumer, adapter):
+    runtime(cli, sdk, work, renderer, consumer, adapter, native=True)
 
 
 if __name__ == '__main__':
     mode, cli, sdk, *args = sys.argv[1:]
     with tempfile.TemporaryDirectory() as temp:
-        {'controls': controls, 'hardware': hardware, 'runtime': runtime}[mode](cli, sdk, Path(temp), *args)
+        {'controls': controls, 'hardware': hardware, 'runtime': runtime, 'runtime_native': runtime_native}[mode](
+            cli, sdk, Path(temp), *args)

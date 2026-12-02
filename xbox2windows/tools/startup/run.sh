@@ -29,7 +29,7 @@ set -uo pipefail
 usage() {
     echo "usage: run.sh --exe EXE --data DIR --log DIR [--seconds 120] [--build-dir out/build/release]" >&2
     echo "       [--memory-gib 14] [--continue-asserts 0] [--assert-sites 0] [--input-script S] [--storage DIR]" >&2
-    echo "       [--shader-cache out/startup/shader_cache] [--console 0|1] [--render] [--fake-user]" >&2
+    echo "       [--shader-cache out/startup/shader_cache] [--interface-corpus DIR] [--console 0|1] [--render] [--fake-user]" >&2
     echo "       [--gpu-mirror] [--host-cpu] [--translate] [--startup-below-40] [--trace-calls]" >&2
     echo "       [--hide-title-window] [--capture-every S] [--fresh-shader-cache] [--suspend-others 0|1]" >&2
     exit 64
@@ -38,12 +38,12 @@ usage() {
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 here="$repo/tools/startup"
 exe="" data="" log="" seconds=120 build_dir=out/build/release memory_gib=14 continue_asserts=0 assert_sites=0
-input_script="" storage="" shader_cache=out/startup/shader_cache console=1 capture_every=0 suspend_others=1
+input_script="" storage="" shader_cache=out/startup/shader_cache interface_corpus="" console=1 capture_every=0 suspend_others=1
 render="" fake_user="" gpu_mirror="" host_cpu="" translate="" below_40="" trace_calls="" hide_title="" fresh_cache=""
 while [ $# -gt 0 ]; do
     case $1 in
         --exe|--data|--log|--seconds|--build-dir|--memory-gib|--continue-asserts|--assert-sites|--input-script|--storage|\
-        --shader-cache|--console|--capture-every|--suspend-others)
+        --shader-cache|--interface-corpus|--console|--capture-every|--suspend-others)
             [ $# -ge 2 ] || usage
             case $1 in
                 --exe) exe=$2 ;; --data) data=$2 ;; --log) log=$2 ;; --seconds) seconds=$2 ;;
@@ -53,6 +53,7 @@ while [ $# -gt 0 ]; do
                 --input-script) input_script=$2 ;;          # X2W_INPUT_SCRIPT, e.g. "4@70" = A at 70 s
                 --storage) storage=$2 ;;                    # X2W_STORAGE_PATH: persistent local storage root
                 --shader-cache) shader_cache=$2 ;; --console) console=$2 ;;
+                --interface-corpus) interface_corpus=$2 ;;  # with --render: reviewed guest shader containers
                 --capture-every) capture_every=$2 ;;        # window_<sss>s.png every N seconds (0 = off)
                 --suspend-others) suspend_others=$2 ;;      # 0 = don't hold other threads while a hook steps
             esac
@@ -71,6 +72,10 @@ while [ $# -gt 0 ]; do
     esac
 done
 [ -n "$exe" ] && [ -n "$data" ] && [ -n "$log" ] || usage
+if [ -n "$interface_corpus" ] && [ -z "$render" ]; then
+    echo "run.sh: --interface-corpus requires --render" >&2
+    exit 64
+fi
 case $suspend_others in 0|1) ;; *) echo "run.sh: --suspend-others takes 0 or 1" >&2; exit 64 ;; esac
 [ -n "${WINEPREFIX:-}" ] || { echo "run.sh: set WINEPREFIX (docs/non-windows-hosts.md)" >&2; exit 64; }
 [ -n "${X2W_WIN_PYTHON:-}" ] || { echo "run.sh: set X2W_WIN_PYTHON to a Windows python.exe (docs/wine.md)" >&2; exit 64; }
@@ -156,12 +161,23 @@ if [ -n "$fresh_cache" ] && [ -z "$render" ]; then
 fi
 if [ -n "$render" ]; then
     if [ -n "$fresh_cache" ]; then
-        "$host_python" -B "$here/shader_cache_revision.py" "$(host_path "$shader_cache")" --fresh >&2
+        if ! "$host_python" -B "$here/shader_cache_revision.py" "$(host_path "$shader_cache")" --fresh >&2; then
+            if [ -n "$interface_corpus" ]; then
+                echo "run.sh: could not prepare a fresh shader cache for --interface-corpus" >&2
+                exit 1
+            fi
+        fi
     fi
     mkdir -p "$(host_path "$shader_cache")"
     export X2W_D3D12_RENDER=1 X2W_DRAW_NULL_IDENTITY=1
     X2W_SHADER_CACHE=$(win_path "$shader_cache")
     export X2W_SHADER_CACHE
+    if [ -n "$interface_corpus" ]; then
+        if ! "$wine" "$build_dir/compile_dxil.exe" --index-graphics-interfaces "$(win_path "$interface_corpus")" "$X2W_SHADER_CACHE"; then
+            echo "run.sh: native graphics interface catalog install failed (compile_dxil.exe)" >&2
+            exit 1
+        fi
+    fi
     if [ -z "$translate" ]; then
         native_shaders=${X2W_NATIVE_SHADERS:-}
         if [ -z "$native_shaders" ] && [ -f "$build_dir/x2w-dxc-dir.txt" ]; then

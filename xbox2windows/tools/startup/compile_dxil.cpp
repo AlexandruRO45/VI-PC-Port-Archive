@@ -209,8 +209,9 @@ static void report_mesh86_bindings(const x2w::NativeComputeShader& shader, std::
             report << " array_count=" << binding.array_count << " array_position=" << binding.array_position;
         report << '\n';
     }
-    for (const auto srv : shader.stride_srvs)
-        report << "requires_srv_stride b0 word=" << word++ << " t" << srv << '\n';
+    for (const auto& source : shader.stride_sources)
+        report << (source.writable ? "requires_uav_stride" : "requires_srv_stride")
+               << " b0 word=" << word++ << (source.writable ? " u" : " t") << source.shader_register << '\n';
 }
 
 static std::optional<std::string> compile_one(x2w::ShaderDxilCompiler& compiler, std::wstring profile,
@@ -295,8 +296,12 @@ static std::optional<std::string> compile_one(x2w::ShaderDxilCompiler& compiler,
     if(mesh){
         auto mesh_ir=[&](x2w::NativeComputeShader shader) {
             if (mesh_texture_heap) report_mesh86_bindings(shader,report);
-            for (const auto &read : shader.mesh_heap_reads)
-                report<<"requires_heap_r32_uint root="<<read.root_parameter<<" dword="<<read.dword<<" mask="<<read.mask<<'\n';
+            for (const auto &read : shader.mesh_heap_reads) {
+                report<<"requires_heap_r32_uint root="<<read.root_parameter<<" dword="<<read.dword<<" mask="<<read.mask;
+                if (read.shift) report<<" shift="<<read.shift;
+                if (read.base) report<<" base="<<read.base;
+                report<<'\n';
+            }
             if (shader.mesh_texture_heap_slot_map)
                 report<<"requires_mesh_texture1d_heap_slot_map t0,space1 stride=16 null=record0 slot_n=record_n_plus_1\n";
             if (const auto &tokens=shader.mesh_heap_tokens)

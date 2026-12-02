@@ -96,7 +96,8 @@ struct Mesh86Request {
     std::vector<unsigned char> ms, ps, stream;
 };
 
-bool mesh86_hardware_depth()
+// A mesh-only depth fixture removed the device on WARP. Both mesh paths use this guard.
+bool mesh_hardware_depth()
 {
     x2w_startup::ComPtr<IDXGIFactory4> factory;
     x2w_startup::ComPtr<IDXGIAdapter1> adapter;
@@ -265,15 +266,27 @@ ID3D12PipelineState* try_cached_mesh86(const D3D12_PIPELINE_STATE_STREAM_DESC& d
     auto key = fnv_bytes(revision, sizeof(revision) - 1);
     for (const auto* part : {&request.ms, &request.ps, &root_blob, &request.stream}) key = fnv_part(*part, key);
     static SRWLOCK lock = SRWLOCK_INIT;
-    x2w_startup::ExclusiveNoteLock guard(lock);
     const unsigned char none = 0;
-    if (!publish_shader_request(key, L".ps86", request.ps.empty() ? &none : request.ps.data(), request.ps.size()) ||
-        !publish_shader_request(key, L".root", root_blob.data(), root_blob.size()) ||
-        !publish_shader_request(key, L".stream86", request.stream.data(), request.stream.size()) ||
-        !publish_shader_request(key, L".m86", request.ms.data(), request.ms.size())) {
-        std::snprintf(why, why_size, "slot86 mesh request %016llx publication failed", key);
-        return nullptr;
+    const x2w_startup::RequestPublisher::Part parts[]{
+        {L".ps86", request.ps.empty() ? &none : request.ps.data(), request.ps.size()},
+        {L".root", root_blob.data(), root_blob.size()},
+        {L".stream86", request.stream.data(), request.stream.size()},
+        {L".m86", request.ms.data(), request.ms.size()},
+    };
+    if (sync_mesh_requests()) {
+        // X2W_SYNC_MESH_REQUESTS=1: every creation writes its request under the lock, as before the publisher.
+        x2w_startup::ExclusiveNoteLock guard(lock);
+        for (const auto& part : parts)
+            if (!publish_shader_request(key, part.extension, part.data, part.bytes)) {
+                std::snprintf(why, why_size, "slot86 mesh request %016llx publication failed", key);
+                return nullptr;
+            }
+    } else {
+        // The request is written on the publisher's thread; until the translator answers it the creation below finds
+        // no marker and reports it pending, the same answer a creation gave while its own write was in progress.
+        publish_mesh_request(key, parts, std::size(parts));
     }
+    x2w_startup::ExclusiveNoteLock guard(lock);
     published_key = key;
     const auto* params = root_info(request.root);
     // Only the resource heap can be indexed, and only through a published heap-buffer window (bind_mesh86_heap). The
@@ -377,7 +390,7 @@ ID3D12PipelineState* try_cached_mesh86(const D3D12_PIPELINE_STATE_STREAM_DESC& d
         std::snprintf(why, why_size, "slot86 mesh request %016llx: cache key, stage or bytecode mismatch", key);
         return nullptr;
     }
-    if (!ps && !mesh86_hardware_depth()) {
+    if (!ps && !mesh_hardware_depth()) {
         std::snprintf(why, why_size, "slot86 mesh request %016llx: depth-only requires a physical adapter", key);
         return nullptr;
     }

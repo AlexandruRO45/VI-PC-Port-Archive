@@ -33,9 +33,10 @@ x2w_startup::ComPtr<ID3D12RootSignature> make_native_mesh86_root(
     plan.mesh_heap = ms.mesh_heap_reads;
     plan.pixel_heap = ps.pixel_heap_spans;
     for (const auto& read : plan.mesh_heap) {
+        const auto last = UINT64{read.base} + read.mask;
         require(read.root_parameter < guest.size() && read.dword < guest[read.root_parameter].constants_count &&
-                read.dword < 8 && read.mask < 1024, "unsupported MS typed heap selector");
-        plan.heap_prefix = (std::max)(plan.heap_prefix, read.mask + 1);
+                read.dword < 8 && read.shift < 32 && last < 1024, "unsupported MS typed heap selector");
+        plan.heap_prefix = (std::max)(plan.heap_prefix, static_cast<UINT>(last) + 1);
     }
     plan.view_count = plan.heap_prefix;
     const auto stage = [&](NativeMesh86Bindings::Stage& target, const x2w::NativeComputeShader& shader, UINT stage_index) {
@@ -43,7 +44,10 @@ x2w_startup::ComPtr<ID3D12RootSignature> make_native_mesh86_root(
         const auto visibility = pixel ? D3D12_SHADER_VISIBILITY_PIXEL : D3D12_SHADER_VISIBILITY_MESH;
         target.constants = shader.constants;
         target.views = shader.bindings;
-        target.strides = shader.stride_srvs;
+        for (const auto& source : shader.stride_sources) {
+            require(!source.writable, "unexpected Mesh86 writable stride source");
+            target.strides.push_back(source.shader_register);
+        }
         UINT words = static_cast<UINT>(target.strides.size());
         for (const auto& entry : target.constants) {
             require(entry.root_parameter < guest.size() && entry.count && entry.count <= 8 &&
@@ -69,14 +73,16 @@ x2w_startup::ComPtr<ID3D12RootSignature> make_native_mesh86_root(
             const bool indexed_raw = view.kind == Kind::indexed_raw_srv;
             const bool scalar = view.kind == Kind::buffer_srv || view.kind == Kind::raw_vector_srv ||
                 view.kind == Kind::byte_window_srv || view.kind == Kind::root_buffer_srv || indexed_raw;
-            require(view.shader_register == i && view.root_parameter < guest.size() && (image || scalar) &&
+            // buffer_load_format_x from a V# in a descriptor table: one 32-bit component per element.
+            const bool typed = view.kind == Kind::typed_buffer_srv && view.required_bytes == 4;
+            require(view.shader_register == i && view.root_parameter < guest.size() && (image || scalar || typed) &&
                     (!image || view.image_dimension == 0 || view.image_dimension == 1 || view.image_dimension == 5),
                     "unsupported native Mesh86 SRV shape");
             const auto type = guest[view.root_parameter].type;
             const bool table = type == D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
             require(table ? !(view.byte_offset & 31) :
-                    !image && !indexed_raw && !view.byte_offset && (type == D3D12_ROOT_PARAMETER_TYPE_SRV ||
-                                                                   type == D3D12_ROOT_PARAMETER_TYPE_CBV),
+                    !image && !indexed_raw && !typed && !view.byte_offset &&
+                    (type == D3D12_ROOT_PARAMETER_TYPE_SRV || type == D3D12_ROOT_PARAMETER_TYPE_CBV),
                     "invalid native Mesh86 SRV source");
             require(!indexed_raw || (view.array_count == 1 && view.required_bytes &&
                     !(view.required_bytes % 4) && view.required_bytes <= 2048),
@@ -401,6 +407,25 @@ const char* bind_native_mesh86(Wrapper* self, Pass& pass, ID3D12GraphicsCommandL
         buffer_states.emplace_back(view.resource, view.upload);
         return nullptr;
     };
+    // A buffer_load_format_x source, from a heap slot or a table: an R32_UINT view of 4-byte elements.
+    // A raw V# must address elements linearly, and a table V# must also name a 32-bit data format (see
+    // mesh86_typed_vsharp.h), so the R32_UINT view returns the same dword the guest format load would.
+    const auto typed_dword = [&](UINT slot, const UINT (&words)[8], bool table = false) -> const char* {
+        Mesh86Texture typed;
+        if (words[0] == view_token_magic &&
+            (!mesh86_texture(words, typed) || typed.view.ViewDimension != D3D12_SRV_DIMENSION_BUFFER ||
+             typed.view.Format != DXGI_FORMAT_R32_UINT || typed.view.Buffer.Flags || typed.view.Buffer.StructureByteStride))
+            return "native Mesh86 typed buffer slot is not R32_UINT";
+        if (words[0] != view_token_magic && !x2w_startup::mesh86_typed_identity_map(words[3]))
+            return "native Mesh86 typed buffer descriptor uses another component map";
+        if (words[0] != view_token_magic && !x2w_startup::mesh86_typed_linear(words[1], words[3]))
+            return "native Mesh86 typed buffer descriptor is swizzled or adds the thread ID";
+        if (table && words[0] != view_token_magic && !x2w_startup::mesh86_typed_dword_format(words[3]))
+            return "native Mesh86 typed buffer descriptor is not a 32-bit format";
+        const auto view = indirect_table_buffer(self, words, false, nullptr, 16u << 20, 4, true);
+        if (view.stride != 4) return "native Mesh86 typed buffer view has the wrong stride";
+        return buffer(slot, view, true);
+    };
     const auto image = [&](Mesh86Texture& texture) {
         if (!mesh86_realize_texture(self, pass, texture)) return false;
         return !texture.resource || !texture_states.insert(texture.resource).second ||
@@ -424,6 +449,12 @@ const char* bind_native_mesh86(Wrapper* self, Pass& pass, ID3D12GraphicsCommandL
                 else if (!mesh86_texture(words, texture) || texture.view.ViewDimension != dim || !image(texture))
                     return "native Mesh86 material texture does not resolve to the expected SRV";
                 descriptors[slot] = {texture.resource, texture.view};
+            } else if (source.kind == Kind::typed_buffer_srv) {
+                UINT words[8];
+                if (!mesh86_read_record(pass.view_tables[source.root_parameter], source.byte_offset, words))
+                    return "native Mesh86 typed buffer descriptor is outside its table";
+                if (const char* reason = typed_dword(slot, words, true)) return reason;
+                strides[source.shader_register] = 4;
             } else {
                 const char* reason = nullptr;
                 UINT words[8]{};
@@ -475,20 +506,12 @@ const char* bind_native_mesh86(Wrapper* self, Pass& pass, ID3D12GraphicsCommandL
         }
     }
     for (const auto& selector : plan.mesh_heap) {
-        const UINT slot = pass.constants[selector.root_parameter][selector.dword] & selector.mask;
+        const UINT word = pass.constants[selector.root_parameter][selector.dword];
+        const UINT slot = ((word >> selector.shift) & selector.mask) + selector.base;
         UINT words[8];
         if (slot >= pass.mesh_heap_slots || !mesh86_read_record(pass.title_view_heap, UINT64{slot} * 32, words))
             return "native Mesh86 typed buffer slot is outside the bound heap";
-        Mesh86Texture typed;
-        if (words[0] == view_token_magic &&
-            (!mesh86_texture(words, typed) || typed.view.ViewDimension != D3D12_SRV_DIMENSION_BUFFER ||
-             typed.view.Format != DXGI_FORMAT_R32_UINT || typed.view.Buffer.Flags || typed.view.Buffer.StructureByteStride))
-            return "native Mesh86 typed buffer slot is not R32_UINT";
-        if (words[0] != view_token_magic && (words[3] & 0xfffu) != 0xfacu)
-            return "native Mesh86 typed buffer descriptor uses another component map";
-        const auto view = indirect_table_buffer(self, words, false, nullptr, 16u << 20, 4, true);
-        if (view.stride != 4) return "native Mesh86 typed buffer view has the wrong stride";
-        if (const char* reason = buffer(slot, view, true)) return reason;
+        if (const char* reason = typed_dword(slot, words)) return reason;
     }
     const auto add_image = [&](Mesh86Texture& texture) {
         if (descriptors.size() >= D3D12_MAX_SHADER_VISIBLE_DESCRIPTOR_HEAP_SIZE_TIER_1) return no_index;

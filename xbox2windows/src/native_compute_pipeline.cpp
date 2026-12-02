@@ -49,7 +49,7 @@ NativeComputePipeline create_native_compute_pipeline(ID3D12Device *device, Shade
     }
     pipeline.uav_count = counts[1];
     pipeline.constants = std::move(program.constants);
-    pipeline.stride_srvs = std::move(program.stride_srvs);
+    pipeline.stride_sources = std::move(program.stride_sources);
     for (const auto &block : pipeline.constants)
         pipeline.constant_words += block.count;
     pipeline.srv_count = counts[0];
@@ -69,7 +69,7 @@ NativeComputePipeline create_native_compute_pipeline(ID3D12Device *device, Shade
     D3D12_DESCRIPTOR_RANGE ranges[2]{};
     for (const auto &b : pipeline.bindings)
         pipeline.atomic_views += b.kind == ComputeViewKind::indexed_atomic_uav;
-    const auto b0_words = pipeline.constant_words + static_cast<unsigned>(pipeline.stride_srvs.size());
+    const auto b0_words = pipeline.constant_words + static_cast<unsigned>(pipeline.stride_sources.size());
     if (unsigned(bool(counts[0])) + unsigned(bool(counts[1])) + b0_words +
         2 * pipeline.atomic_views > D3D12_MAX_ROOT_COST)
         throw UnsupportedComputeShader("indexed atomic view metadata exceeds root parameter budget");
@@ -121,7 +121,7 @@ void NativeComputePipeline::bind(ID3D12GraphicsCommandList *list, ID3D12Descript
         throw std::runtime_error("compute root constants missing");
     if (atomic.size() != atomic_views)
         throw std::runtime_error("indexed atomic view metadata missing");
-    if (strides.size() != stride_srvs.size())
+    if (strides.size() != stride_sources.size())
         throw std::runtime_error("compute descriptor stride metadata missing");
     const bool views = srv_count || uav_count || heap_indexed;
     if (sampler_heap_indexed) {

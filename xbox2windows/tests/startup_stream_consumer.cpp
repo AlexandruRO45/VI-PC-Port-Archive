@@ -287,6 +287,9 @@ static int dispatch_slot67(IDXGIAdapter* adapter, void* device, const std::strin
     const bool pixel = mode.rfind("dispatch-indirect-pixel-", 0) == 0;
     const bool write_zero = mode == "dispatch-indirect-pixel-zero";
     const bool root_srv = mode.rfind("dispatch-root-srv", 0) == 0;
+    const bool root_uav = mode.rfind("dispatch-root-uav", 0) == 0;
+    static constexpr UINT sentinel = 0xc5c5c5c5u;
+    constexpr UINT guard_words = 32;
     const UINT groups = mode == "dispatch-indirect-zero" || write_zero || mode == "dispatch-indirect-pixel-omit" ? 0u :
                         mode == "dispatch-indirect-2" || mode == "dispatch-indirect-pixel-2" ? 2u : 5u;
     const SIZE_T mem_bytes = heap_waterfall ? 0x60000 : long_run ? 0x28000 + long_records * sizeof(UINT) :
@@ -297,8 +300,9 @@ static int dispatch_slot67(IDXGIAdapter* adapter, void* device, const std::strin
     UINT* const buffer2 = memory + 0x20000 / sizeof(UINT);
     for (UINT i = 0; i < words; ++i) {
         buffers[0][i] = 0x8b02a7f1u + i * 0x413b1u;
-        buffers[1][i] = 0xc5c5c5c5u;
+        buffers[1][i] = sentinel;
     }
+    if (root_uav) std::fill_n(buffers[1] + words, guard_words, sentinel);
     UINT fields[2][3] = {{4, long_run ? long_records : words, 0}, {4, words, 0}};
     const auto from_file = [](const char* variable, void* data, std::streamsize bytes) {
         char path[MAX_PATH];
@@ -314,7 +318,8 @@ static int dispatch_slot67(IDXGIAdapter* adapter, void* device, const std::strin
     void* placed[2]{};
     UINT descriptors[2][4]{};
     for (int i = 0; i < 2; ++i) {
-        const D3D12_RESOURCE_DESC desc{D3D12_RESOURCE_DIMENSION_BUFFER, 0, words * sizeof(UINT), 1, 1, 1, DXGI_FORMAT_UNKNOWN, {1, 0},
+        const UINT64 width = words * sizeof(UINT) - (i && mode == "dispatch-root-uav-partial-dword" ? 1u : 0u);
+        const D3D12_RESOURCE_DESC desc{D3D12_RESOURCE_DIMENSION_BUFFER, 0, width, 1, 1, 1, DXGI_FORMAT_UNKNOWN, {1, 0},
             D3D12_TEXTURE_LAYOUT_ROW_MAJOR, i ? D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS : D3D12_RESOURCE_FLAG_NONE};
         const auto state = i && mode == "dispatch-output-state" ? D3D12_RESOURCE_STATE_UNORDERED_ACCESS : D3D12_RESOURCE_STATE_COMMON;
         if (FAILED(static_cast<HRESULT>(invoke(device, 133, word(buffers[i]), word(&desc), state, 0,
@@ -339,6 +344,16 @@ static int dispatch_slot67(IDXGIAdapter* adapter, void* device, const std::strin
         }
     }
     const UINT64 between = reinterpret_cast<UINT64>(memory) + (long_run ? 0x28000 : 0x8000);
+    auto* const root_uav_decoy = reinterpret_cast<UINT*>(between);
+    if (root_uav) std::fill_n(root_uav_decoy, words, sentinel);
+    if (mode == "dispatch-root-uav-copied" || mode == "dispatch-root-uav-overlap") {
+        const D3D12_RESOURCE_DESC desc{D3D12_RESOURCE_DIMENSION_BUFFER, 0, 64, 1, 1, 1, DXGI_FORMAT_UNKNOWN,
+            {1, 0}, D3D12_TEXTURE_LAYOUT_ROW_MAJOR, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS};
+        void* other = nullptr;
+        const auto* address = mode == "dispatch-root-uav-copied" ? root_uav_decoy : buffers[1] + 64;
+        if (FAILED(static_cast<HRESULT>(invoke(device, 133, word(address), word(&desc), D3D12_RESOURCE_STATE_COMMON, 0,
+                word(&__uuidof(ID3D12Resource)), word(&other))))) return 71;
+    }
     void* placed2 = nullptr;
     if (root_srv) {
         for (UINT i = 0; i < words; ++i) buffer2[i] = 0x3c6ef372u + i * 0x19660du;
@@ -845,6 +860,24 @@ static int dispatch_slot67(IDXGIAdapter* adapter, void* device, const std::strin
         if (reinterpret_cast<const UINT*>(backing)[0] != token_magic) return 82;
         std::memcpy(reinterpret_cast<void*>(cpu), backing, sampler_stride);
     }
+    if (root_uav && mode != "dispatch-root-uav-unset") {
+        UINT64 address = reinterpret_cast<UINT64>(buffers[1] + 4);
+        if (mode == "dispatch-root-uav-null") address = 0;
+        else if (mode == "dispatch-root-uav-unaligned") address += 4;
+        else if (mode == "dispatch-root-uav-unplaced" || mode == "dispatch-root-uav-copied") address = between;
+        else if (mode == "dispatch-root-uav-past-end") address = reinterpret_cast<UINT64>(buffers[1] + words);
+        else if (mode == "dispatch-root-uav-no-access") address = reinterpret_cast<UINT64>(buffers[0]);
+        invoke(list, 45, 0, address);
+        if (mode == "dispatch-root-uav-root-changed") {
+            invoke(list, 33, word(slot67_other_root));
+            invoke(list, 33, word(slot67_root));
+        } else if (mode == "dispatch-root-uav-same-root") {
+            invoke(list, 33, word(slot67_root));
+        } else if (mode == "dispatch-root-uav-reset") {
+            if (FAILED(static_cast<HRESULT>(invoke(list, 9))) || FAILED(static_cast<HRESULT>(invoke(list, 139, word(allocator))))) return 74;
+            bind();
+        }
+    }
     if (root_srv && mode != "dispatch-root-srv-unset") {
         UINT64 addr0 = reinterpret_cast<UINT64>(buffers[0]);
         UINT64 addr1 = reinterpret_cast<UINT64>(buffer2);
@@ -879,9 +912,11 @@ static int dispatch_slot67(IDXGIAdapter* adapter, void* device, const std::strin
         if (FAILED(static_cast<HRESULT>(invoke(list, 9))) || FAILED(static_cast<HRESULT>(invoke(list, 139, word(allocator))))) return 74;
         bind();
     }
-    if (mode != "dispatch-missing-word") invoke(list, 37, 0, constants[0], 0);
-    invoke(list, 40, 0, 2, word(graphics), 0);
-    invoke(list, 39, 0, 1, word(&constants[1]), 1);
+    if (!root_uav) {
+        if (mode != "dispatch-missing-word") invoke(list, 37, 0, constants[0], 0);
+        invoke(list, 40, 0, 2, word(graphics), 0);
+        invoke(list, 39, 0, 1, word(&constants[1]), 1);
+    }
     if (mode == "dispatch-root-changed") invoke(list, 33, word(slot67_other_root));
     if (mode == "dispatch-root-changed" || mode == "dispatch-same-root") invoke(list, 33, word(slot67_root));
     if (mode == "dispatch-reset") {
@@ -903,7 +938,7 @@ static int dispatch_slot67(IDXGIAdapter* adapter, void* device, const std::strin
                               mode == "dispatch-heap-word-past" ? at : mode == "dispatch-heap-word-placed" ? words * 4 : bytes, 0};
         std::memcpy(reinterpret_cast<void*>(cpu + 96), view, sizeof(view));
     }
-    invoke(list, 35, 1, table_gpu + (heap_waterfall && !heap_short ? 128u : 0u));
+    if (!root_uav) invoke(list, 35, 1, table_gpu + (heap_waterfall && !heap_short ? 128u : 0u));
     if (change_table_root) {
         invoke(list, 33, word(slot67_other_root));
         invoke(list, 33, word(slot67_root));
@@ -934,6 +969,7 @@ static int dispatch_slot67(IDXGIAdapter* adapter, void* device, const std::strin
     else if (heap_waterfall) invoke(list, 14, 1, 1, 1);
     else if (mode == "dispatch-reference-2" || mode == "dispatch-reference-5")
         invoke(list, 14, mode == "dispatch-reference-2" ? 2 : 5, 1, 1);
+    else if (root_uav) invoke(list, 14, 1, 1, 1);
     else if (mode == "dispatch-root-srv-records32") invoke(list, 14, 3, 3, 1);
     else if (mode != "dispatch-none" && mode != "dispatch-root-srv-none")
         invoke(list, 14, 3, full_wave ? 3 : 2, full_wave ? 1 : 2);
@@ -960,6 +996,10 @@ static int dispatch_slot67(IDXGIAdapter* adapter, void* device, const std::strin
     if (indirect && !pixel && !record.check_record(groups)) return 80;
     for (UINT i = 0; i < words; ++i)
         if (buffers[0][i] != input[i]) return 79;  // the input must stay as written
+    if (root_uav &&
+        (!std::all_of(root_uav_decoy, root_uav_decoy + words, [](UINT value) { return value == sentinel; }) ||
+         !std::all_of(buffers[1] + words, buffers[1] + words + guard_words, [](UINT value) { return value == sentinel; })))
+        return 79;
     if (long_run) {
         UINT first[words];
         std::memcpy(first, buffers[1], sizeof(first));
@@ -1108,12 +1148,14 @@ static int texture_slot67(IDXGIAdapter* adapter, void* device, const std::string
     const bool zero_w = mode == "texture-volume-native-zero-w";
     const bool native_inputs = mode == "texture-volume-native-inputs" || zero_w;
     const bool volume = sampled || native_inputs || mode == "texture-volume" || mode == "texture-volume-bad-w" ||
-                        mode == "texture-exact-volume";
+                        mode == "texture-exact-volume" || mode == "texture-volume-atomic" ||
+                        mode == "texture-volume-atomic-bad-w";
     const bool line = mode == "texture-line" || mode == "texture-line-bad-mip";
     const UINT first_mip = volume || line ? 1 : 0;
     const UINT height = line ? 1 : 8;
     const bool fp32 = volume || line || mode == "texture-array" || mode == "texture-array-2d";
-    const bool atomic_uint = mode == "texture-store-atomic";
+    const bool atomic_uint = mode == "texture-store-atomic" || mode == "texture-volume-atomic" ||
+                             mode == "texture-volume-atomic-bad-w";
     const UINT layers = volume || mode == "texture-array" || mode == "texture-array-d16" ||
                         mode == "texture-exact-array" ? 6 : 1;
     const UINT subresources = volume ? 1 : layers;
@@ -1167,10 +1209,12 @@ static int texture_slot67(IDXGIAdapter* adapter, void* device, const std::string
                     row[x] = 0x30000000u + (layer * height + y) * row_words + x;
             }
     } else if (atomic_uint) {
-        auto* words = static_cast<UINT*>(memory);
-        for (UINT y = 0; y < height; ++y)
-            for (UINT x = 0; x < width; ++x)
-                words[y * pitch / sizeof(UINT) + x] = 0x10f00000u + y * width + x;
+        for (UINT layer = 0; layer < layers; ++layer)
+            for (UINT y = 0; y < height; ++y) {
+                auto* row = reinterpret_cast<UINT*>(static_cast<char*>(memory) + offset(layer, 0) + y * pitch);
+                for (UINT x = 0; x < width; ++x)
+                    row[x] = 0x10f00000u + (layer * height + y) * width + x;
+            }
     } else if (fp32) {
         for (UINT layer = 0; layer < layers; ++layer)
             for (UINT i = 0; i < slice_bytes / 4; ++i)
@@ -1235,7 +1279,8 @@ static int texture_slot67(IDXGIAdapter* adapter, void* device, const std::string
     if (volume) {
         view.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE3D;
         // At mip 1 the depth is six. The bad count fits only if the binder uses the base mip's depth.
-        view.Texture3D = {first_mip, 1, mode == "texture-volume-bad-w" ? layers : ~0u};
+        const bool bad_w = mode == "texture-volume-bad-w" || mode == "texture-volume-atomic-bad-w";
+        view.Texture3D = {first_mip, 1, bad_w ? layers : ~0u};
         if (zero_w) view.Texture3D.WSize = 0;
     } else if (line) {
         view.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE1D;
@@ -1606,6 +1651,21 @@ int main(int argc, char** argv)
     }
     if (argc == 9 && std::strcmp(argv[4], "slot67") == 0 && std::strncmp(argv[8], "texture", 7) == 0)
         return create_slot67(device, argv[5], argv[6], argv[7], argv[8]) ? texture_slot67(adapter.Get(), device, argv[8]) : 10;
+    if (argc == 9 && std::strcmp(argv[4], "slot67") == 0 && std::strcmp(argv[8], "sampler-heap-probe") == 0) {
+        Microsoft::WRL::ComPtr<ID3D12Device> desktop;
+        if (FAILED(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&desktop)))) return 77;
+        D3D12_FEATURE_DATA_SHADER_MODEL model{D3D_SHADER_MODEL_6_6};
+        D3D12_FEATURE_DATA_D3D12_OPTIONS options{};
+        if (FAILED(desktop->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, &model, sizeof(model))) ||
+            model.HighestShaderModel < D3D_SHADER_MODEL_6_6 ||
+            FAILED(desktop->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, &options, sizeof(options))) ||
+            options.ResourceBindingTier < D3D12_RESOURCE_BINDING_TIER_3) {
+            std::printf("adapter lacks shader model 6.6 or resource binding tier 3 (tier %d)\n",
+                        static_cast<int>(options.ResourceBindingTier));
+            return 77;
+        }
+        return 0;
+    }
     if (argc == 9 && std::strcmp(argv[4], "slot67") == 0 && std::strncmp(argv[8], "sampler-heap", 12) == 0)
         return create_slot67(device, argv[5], argv[6], argv[7], argv[8]) ? sampler_heap_slot67(device, argv[8]) : 10;
     if ((argc == 8 || argc == 9) && std::strcmp(argv[4], "slot67") == 0)

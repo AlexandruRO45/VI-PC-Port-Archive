@@ -64,11 +64,10 @@ struct DirectCompute {
         {0x7510, 0x4b2c}, {0x76a3, 0x4b5e}, {0x7909, 0x4bab}, {0x7910, 0x4bac},
         {0x7aa3, 0x4bde},
     };
-    static void validate_lane_shape(const Inst &i, unsigned threads, unsigned width) {
+    static void validate_lane_shape(const Inst &i, unsigned tail, unsigned width) {
         const auto constant = constant32(i, i.src[1]);
-        const auto remaining = threads % width;
-        if (((i.src[1] <= 105 || (width == 32 && i.src[1] == 107)) && threads % 32) ||
-            (constant && remaining && (*constant & (width - 1)) >= remaining))
+        if (i.src[1] <= 105 || (width == 32 && i.src[1] == 107) ||
+            (constant && (*constant & (width - 1)) >= tail))
             refuse(i.pc, "lane read/write needs full waves");
     }
     Emit &analysis;
@@ -76,6 +75,7 @@ struct DirectCompute {
     DxilModule ir;
     std::set<unsigned> allocated;
     string lane, lane_bit, half_index, upper_half, exchange_base;
+    string valid_exec_lo, valid_exec_hi;
     unsigned exchange_words = 0;
     unsigned virtual_waves = 0;
     bool uses_exchange = false;
@@ -224,7 +224,15 @@ struct DirectCompute {
     string active() {
         if (graphics_input)
             return "true";
-        return cmp("ne", ir.binary("and", wave64 ? select(upper_half, read(127), read(126)) : read(126), lane_bit), "0");
+        return cmp("ne", ir.binary("and", lane_exec(), lane_bit), "0");
+    }
+    string exec_word(unsigned reg, const string &valid) {
+        auto bits = read(reg);
+        return valid.empty() ? bits : ir.binary("and", bits, valid);
+    }
+    string lane_exec() {
+        auto low = exec_word(126, valid_exec_lo);
+        return wave64 ? select(upper_half, exec_word(127, valid_exec_hi), low) : low;
     }
     void vector_write(unsigned r, const string &value, const string &sampled_float = {}) {
         if (graphics_input && graphics_predicate.empty())
@@ -325,14 +333,17 @@ struct DirectCompute {
         if (src >= 193 && src <= 208) return "4294967295";
         refuse(i.pc, "unsupported wave64 scalar pair");
     }
-    void initialize(unsigned user, unsigned flags, unsigned x, unsigned y, unsigned z) {
-        unsigned threads = x * y * z;
+    void initialize(unsigned user, unsigned flags, unsigned x, unsigned y, unsigned z, unsigned host_threads) {
+        const unsigned threads = x * y * z;
+        const bool padded = host_threads != threads;
         complete_compute_quads = threads % 4 == 0;
+        ir.uses_wave = true;
         if (!virtual_waves) {
             lane = ir.invoke("i32", "waveGetLaneIndex", 111, {}, "nounwind readnone");
             lane_bit = ir.binary("shl", "1", lane);
         }
-        write(126, ballot("true"));
+        if (!padded)
+            write(126, ballot("true"));
         if (!wave64) {
             write(127, "0");
             // s107 is ordinary scalar data in wave32; a VCC pair read sees zero until it is written.
@@ -345,11 +356,11 @@ struct DirectCompute {
             auto flat = ir.invoke("i32", "flattenedThreadIdInGroup.i32", 96, {}, "nounwind readnone");
             auto first =
                 ir.invoke("i32", "waveActiveOp.i32", 119, {{"i32", flat}, {"i8", "2"}, {"i8", "1"}}, "nounwind");
-            if (threads == 64)
+            if (host_threads == 64)
                 wave = ir.value("zext i1 " + cmp("ne", first, "0") + " to i32");
             else {
-                ir.globals << "@waveStarts = internal addrspace(3) global [" << threads << " x i32] undef, align 4\n";
-                auto ptr = shared_address("waveStarts", threads, flat);
+                ir.globals << "@waveStarts = internal addrspace(3) global [" << host_threads << " x i32] undef, align 4\n";
+                auto ptr = shared_address("waveStarts", host_threads, flat);
                 auto leader = ir.value("zext i1 " + cmp("eq", first, flat) + " to i32");
                 ir.body << "  store i32 " << leader << ", i32 addrspace(3)* " << ptr << ", align 4\n";
                 barrier();
@@ -357,7 +368,7 @@ struct DirectCompute {
                            "  %rank = phi i32 [0, %entry], [%sum, %count]\n";
                 auto more = cmp("ult", "%idx", first);
                 ir.body << "  br i1 " << more << ", label %count, label %rankDone\ncount:\n";
-                auto addr = shared_address("waveStarts", threads, "%idx");
+                auto addr = shared_address("waveStarts", host_threads, "%idx");
                 auto flag = ir.value("load i32, i32 addrspace(3)* " + addr + ", align 4");
                 ir.body << "  %sum = add i32 %rank, " << flag
                         << "\n  %step = add i32 %idx, 1\n  br label %rankLoop\nrankDone:\n";
@@ -366,12 +377,28 @@ struct DirectCompute {
         }
         if (wave64) {
             if (!virtual_waves) {
-                exchange_words = threads / 32;
+                exchange_words = host_threads / 32;
                 half_index = wave;
                 exchange_base = ir.binary("and", wave, "4294967294");
                 upper_half = cmp("ne", ir.binary("and", wave, "1"), "0");
             }
-            write(127, "4294967295");
+            if (!padded)
+                write(127, "4294967295");
+        }
+        const unsigned width = wave64 ? 64 : 32;
+        const auto guest_wave = wave64 && (padded || (flags & 1024)) ? ir.binary("lshr", wave, "1") : wave;
+        if (padded) {
+            // Both halves of a guest wave get the same masks. Padded lanes
+            // participate in host barriers and scratch exchange, but never
+            // execute guest vector effects, even after a scalar EXEC write.
+            const uint64_t tail_mask = (uint64_t{1} << (threads % width)) - 1;
+            const auto last = cmp("eq", guest_wave, to_string(threads / width));
+            valid_exec_lo = select(last, to_string(static_cast<uint32_t>(tail_mask)), "4294967295");
+            write(126, valid_exec_lo);
+            if (wave64) {
+                valid_exec_hi = select(last, to_string(tail_mask >> 32), "4294967295");
+                write(127, valid_exec_hi);
+            }
         }
         auto logical = ir.binary("add", ir.binary("mul", wave, "32"), lane);
         write(256, ir.binary("urem", logical, to_string(x)));
@@ -385,7 +412,6 @@ struct DirectCompute {
         if (flags & 1024) {
             const unsigned wave_width = wave64 || narrow_wave64 ? 64 : 32;
             const unsigned wave_count = (threads + wave_width - 1) / wave_width;
-            auto guest_wave = wave64 ? ir.binary("lshr", wave, "1") : wave;
             // gfx1013 reads the wave ID from TG_SIZE[11:6], which is the lane base in wave64.
             auto info = ir.binary("or", ir.binary("shl", guest_wave, "6"), to_string(wave_count));
             write(user, ir.binary("or", info, select(cmp("eq", guest_wave, "0"), "2147483648", "0")));
@@ -630,6 +656,18 @@ struct DirectCompute {
         ir.body << "  br label %atomicEnd" << tag << "\natomicEnd" << tag << ":\n";
     }
     #include "gfx1013_compute_mtbuf.inl"
+
+    static bool raw_root_descriptor(const State &s, unsigned base) {
+        const auto &low = s.at(base);
+        const auto &high = s.at(base+1);
+        const auto &format = s.at(base+3);
+        const bool stride_one = high == Symbol{Symbol::Type::root_stride_one_high,low.value,1};
+        const bool byte_bounds = format == Symbol{Symbol::Type::constant,0x31016fac};
+        // A finite guest bound would need an additional per-access check.
+        return !low.offset && s.at(base+2) == Symbol{Symbol::Type::constant,0xffffffff} &&
+               ((stride_one && (byte_bounds || format == Symbol{Symbol::Type::constant,0x11014fac})) ||
+                (byte_bounds && high == Symbol{Symbol::Type::root_address,low.value,1}));
+    }
 
     string root_buffer_handle(unsigned parameter, unsigned span) {
         auto &bindings = analysis.result.bindings;
@@ -1025,22 +1063,7 @@ struct DirectCompute {
         }
         if (!store && raw && s.at(base).type == Symbol::Type::root_address) {
             const auto &low = s.at(base);
-            // Byte-stride V#, unbounded NUM_RECORDS, raw OFFEN access.
-            // A shorter guest bound needs its own per-access bounds check.
-            const bool stride_one=s.at(base+1)==Symbol{Symbol::Type::root_stride_one_high,low.value,1} &&
-                                  s.at(base+3)==Symbol{Symbol::Type::constant,0x11014fac};
-            // With IDXEN clear, the original zero-stride, byte-count V#
-            // also reads exactly the OFFEN byte window of its root SRV.
-            const bool byte_bounds=s.at(base+1)==Symbol{Symbol::Type::root_address,low.value,1} &&
-                                   s.at(base+3)==Symbol{Symbol::Type::constant,0x31016fac};
-            const bool stride_one_byte=s.at(base+1)==Symbol{Symbol::Type::root_stride_one_high,low.value,1} &&
-                                       s.at(base+3)==Symbol{Symbol::Type::constant,0x31016fac};
-            // OFFEN is mandatory and its 12-bit immediate offset is added to the
-            // address below. IDXEN (bit 13) never reaches this check: the raw
-            // load decoder refuses it, so only OFFEN has to be tested here.
-            if (low.offset || (!stride_one && !byte_bounds && !stride_one_byte) ||
-                !(s.at(base+2) == Symbol{Symbol::Type::constant, 0xffffffff}) ||
-                (i.a & 0x1000) != 0x1000 || (i.b >> 24) != 128)
+            if (!raw_root_descriptor(s, base) || !(i.a & 0x1000) || (i.b >> 24) != 128)
                 refuse(i.pc, "unsupported raw root buffer descriptor or offset");
             h = root_buffer_handle(low.value, 4*n);
         } else {
@@ -1634,7 +1657,14 @@ struct DirectCompute {
         }
     }
     void local_memory(const Inst &i, unsigned words) {
-        if (((i.a >> 18) & 255) == 0x3e && virtual_waves) {
+        const unsigned opcode = (i.a >> 18) & 255;
+        if (!valid_exec_lo.empty()) {
+            if (opcode == 0x3e)
+                refuse(i.pc, "ds_append is unsupported with a partial final wave");
+            if (opcode == 0x35 || opcode == 0xb2 || opcode == 0xb3)
+                refuse(i.pc, "DS lane permutation is unsupported with a partial final wave");
+        }
+        if (opcode == 0x3e && virtual_waves) {
             const unsigned offset = i.a & 65535;
             if ((i.a & 0x30000) || (i.b & 0xffffff) || offset % 4 || offset / 4 >= words)
                 refuse(i.pc, "invalid local append counter");
@@ -3883,54 +3913,91 @@ struct DirectCompute {
         }
         return scc_live[program.at.at(definition.next)];
     }
+    static bool stride_field(const Symbol &symbol) {
+        return symbol.type == Symbol::Type::stride || symbol.type == Symbol::Type::byte_stride;
+    }
+    static bool stride_compare(const Inst &i) {
+        return (i.enc == Encoding::Sopc && i.op < 12) ||
+               (i.enc == Encoding::Sopk && i.name.substr(0, 7) == "s_cmpk_");
+    }
+    const string &descriptor_stride(const Inst &i, const Symbol &field) const {
+        const auto bound = descriptor_strides.find({field.value, field.offset});
+        if (!stride_field(field) || field.definition || bound == descriptor_strides.end())
+            refuse(i.pc, "numeric SCC from a symbolic descriptor field");
+        return bound->second;
+    }
+    string compare_operand(const Inst &i, const State &state, unsigned reg) {
+        const auto field = source(i, reg, state);
+        if (!stride_field(field))
+            return operand32(i, reg);
+        const auto &stride = descriptor_stride(i, field);
+        return field.type == Symbol::Type::stride ? stride : select(cmp("eq", stride, "0"), "1", stride);
+    }
     void prepare_descriptor_strides() {
         const auto &p = analysis.program;
         const auto &layout = analysis.layout;
-        std::map<std::pair<unsigned,unsigned>,size_t> sources;
-        for (size_t n = 0; n < p.code.size(); ++n) {
-            if (!p.reached[n]) continue;
-            const auto &i = p.code[n];
-            const auto field = byte_descriptor_field(i,p.before[n],heap_window);
-            if (!field || (field->type != Symbol::Type::stride && field->type != Symbol::Type::byte_stride) ||
-                field->definition || field->value >= layout.NumParameters || !uses_scc_after(i))
-                continue;
-            const auto &parameter = layout.pParameters[field->value];
+        std::map<std::pair<unsigned,unsigned>, std::pair<bool, size_t>> sources;
+        const auto add_source = [&](const Symbol &field, size_t n) {
+            if (!stride_field(field) || field.definition || field.value >= layout.NumParameters)
+                return;
+            const auto &parameter = layout.pParameters[field.value];
             if (parameter.ParameterType != D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE ||
                 parameter.ShaderVisibility != D3D12_SHADER_VISIBILITY_ALL)
-                continue;
-            // The runtime provides the stride only for a fixed buffer SRV.
+                return;
             const auto &table = parameter.DescriptorTable;
-            const auto slot = field->offset / 32;
+            const auto slot = field.offset / 32;
             uint64_t next = 0;
-            unsigned srvs = 0, other = 0;
+            const D3D12_DESCRIPTOR_RANGE1 *owner = nullptr;
             for (unsigned j = 0; j < table.NumDescriptorRanges; ++j) {
                 const auto &range = table.pDescriptorRanges[j];
                 const uint64_t start = range.OffsetInDescriptorsFromTableStart == D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND
                     ? next : range.OffsetInDescriptorsFromTableStart;
                 next = start + range.NumDescriptors;
                 if (start <= slot && slot < next) {
-                    if (range.RangeType == D3D12_DESCRIPTOR_RANGE_TYPE_SRV) ++srvs;
-                    else ++other;
+                    if (owner) return;
+                    owner = &range;
                 }
             }
-            if (srvs == 1 && !other)
-                sources.try_emplace({field->value,field->offset},n);
+            if (!owner || (owner->RangeType != D3D12_DESCRIPTOR_RANGE_TYPE_SRV &&
+                           owner->RangeType != D3D12_DESCRIPTOR_RANGE_TYPE_UAV))
+                return;
+            const auto key = std::make_pair(field.value, field.offset);
+            const bool writable = owner->RangeType == D3D12_DESCRIPTOR_RANGE_TYPE_UAV || read_write_raw_views.count(key);
+            sources.try_emplace(key, writable, n);
+        };
+        for (size_t n = 0; n < p.code.size(); ++n) {
+            if (!p.reached[n]) continue;
+            const auto &i = p.code[n];
+            const auto &state = p.before[n];
+            if (const auto field = byte_descriptor_field(i, state, heap_window, true);
+                field && stride_field(*field) && uses_scc_after(i))
+                add_source(*field, n);
+            if (stride_compare(i)) {
+                if (i.enc == Encoding::Sopk)
+                    add_source(source(i, i.dst, state), n);
+                else
+                    for (auto reg : {i.src[0], i.src[1]})
+                        add_source(source(i, reg, state), n);
+            }
         }
-        for (const auto &[source, n] : sources) {
-            const auto [root, offset] = source;
-            if (read_write_raw_views.count(source)) continue;
+        for (const auto &[slot, origin] : sources) {
+            const auto [root, offset] = slot;
+            const auto [writable, n] = origin;
             State descriptor;
-            for (unsigned j=0; j<4; ++j)
-                descriptor[j] = {Symbol::Type::descriptor,root,offset+4*j};
-            analysis.binding(p.code[n],descriptor,0,4,ComputeViewKind::raw_vector_srv,4);
-            analysis.result.stride_srvs.push_back(analysis.result.bindings.back().shader_register);
-            descriptor_strides.try_emplace(source);
+            for (unsigned j = 0; j < 4; ++j)
+                descriptor[j] = {Symbol::Type::descriptor, root, offset + 4 * j};
+            const auto kind = writable ? ComputeViewKind::raw_buffer_uav : ComputeViewKind::raw_vector_srv;
+            analysis.binding(p.code[n], descriptor, 0, 4, kind, 4);
+            analysis.result.stride_sources.push_back({analysis.result.bindings.back().shader_register, writable});
+            descriptor_strides.try_emplace(slot);
+            if (writable)
+                read_write_raw_views.insert(slot);
         }
         if (!descriptor_strides.empty()) {
             size_t words = descriptor_strides.size();
             for (const auto &block : analysis.result.constants) words += block.count;
             if (words > 32)
-                refuse(p.code.front().pc,"descriptor stride metadata exceeds the 32-word compute entry layout");
+                refuse(p.code.front().pc, "descriptor stride metadata exceeds the 32-word compute entry layout");
         }
     }
     string saturated_add(const string &a, const string &b, bool sign) {
@@ -4523,7 +4590,7 @@ struct DirectCompute {
             vector_write(i.dst + 1, hi);
             return;
         }
-        if (auto field = byte_descriptor_field(i,state,heap_window)) {
+        if (auto field = byte_descriptor_field(i, state, heap_window, compute)) {
             if (compute)
                 for (auto src : {i.src[0], i.src[1]})
                     if (src == 106 || src == 107)
@@ -4538,17 +4605,14 @@ struct DirectCompute {
             } else if (field->type == Symbol::Type::byte_oob || field->type == Symbol::Type::root_stride_one_high)
                 write(128, "1");
             else if (n != "s_mul_i32" && uses_scc_after(i)) {
-                const auto stride = descriptor_strides.find({field->value,field->offset});
-                if (stride == descriptor_strides.end() || field->definition ||
-                    (field->type != Symbol::Type::stride && field->type != Symbol::Type::byte_stride))
-                    refuse(i.pc, "numeric SCC from a symbolic descriptor field");
+                const auto &stride = descriptor_stride(i, *field);
                 string condition;
                 if (field->type == Symbol::Type::stride)
-                    condition = cmp("ne",stride->second,"0");
+                    condition = cmp("ne",stride,"0");
                 else if (source(i,i.src[0],state).type == Symbol::Type::stride)
-                    condition = cmp("ugt",stride->second,"1");
+                    condition = cmp("ugt",stride,"1");
                 else
-                    condition = cmp("ult",stride->second,"1");
+                    condition = cmp("ult",stride,"1");
                 write(128,ir.value("zext i1 " + condition + " to i32"));
             }
             if (graphics_input) write(i.dst, {});
@@ -4848,7 +4912,8 @@ struct DirectCompute {
         if ((i.subword && i.enc != Encoding::Vop1 && i.enc != Encoding::Vop2) || ((i.abs || i.neg) && !select_mods) || i.clamp || i.scale)
             refuse(i.pc, "direct ALU operand modifiers");
         auto val = [&](unsigned j) {
-            auto value = !j && permuted ? *permuted : operand32(i, i.src[j]);
+            auto value = !j && permuted ? *permuted : compute && stride_compare(i)
+                ? compare_operand(i, state, i.src[j]) : operand32(i, i.src[j]);
             if (select_mods && (i.abs & (1u << j))) value = ir.binary("and", value, "2147483647");
             if (select_mods && (i.neg & (1u << j))) value = ir.binary("xor", value, "2147483648");
             return i.subword && j < 2 ? subword(value, i.src_select[j], i.src_sext[j]) : value;
@@ -4893,7 +4958,7 @@ struct DirectCompute {
             return;
         }
         if (i.enc == Encoding::Sopk && (n.substr(0, 7) == "s_cmpk_" || n == "s_addk_i32" || n == "s_mulk_i32")) {
-            auto a = operand32(i, i.dst);
+            auto a = compute && stride_compare(i) ? compare_operand(i, state, i.dst) : operand32(i, i.dst);
             auto immediate = to_string(n.find("_u32") != n.npos ? Word(uint16_t(i.a)) : Word(int16_t(i.a)));
             if (n.substr(0, 7) == "s_cmpk_") {
                 write(128, ir.value("zext i1 " + comparison(i, a, immediate) + " to i32"));
@@ -4997,15 +5062,16 @@ struct DirectCompute {
             if (compute && (i.dpp_control || (i.wide && (i.a & 0x7800u))))
                 refuse(i.pc, "readfirstlane modifiers");
             // Guest EXEC selects the first lane, even if it is not physical lane zero.
-            auto low = read(126);
-            auto mask = wave64 ? select(upper_half, read(127), low) : low;
+            auto low = exec_word(126, valid_exec_lo);
+            const auto high = wave64 ? exec_word(127, valid_exec_hi) : string{};
+            auto mask = wave64 ? select(upper_half, high, low) : low;
             auto first = ir.invoke("i32", "unaryBits.i32", 32, {{"i32", mask}}, "nounwind readnone");
             first = select(cmp("eq", mask, "0"), "0", first);
             auto value = ir.invoke("i32", "waveReadLaneAt.i32", 117, {{"i32", val(0)}, {"i32", first}}, "nounwind");
             if (wave64) {
                 // Each half answers with its own lane 0 for an empty word, so an empty EXEC keeps the lower half's guest lane 0.
                 auto candidates = exchange_halves(value);
-                value = select(cmp("ne", low, "0"), candidates[0], select(cmp("ne", read(127), "0"), candidates[1], candidates[0]));
+                value = select(cmp("ne", low, "0"), candidates[0], select(cmp("ne", high, "0"), candidates[1], candidates[0]));
             }
             write(i.dst, value);
             return;
@@ -5905,7 +5971,7 @@ struct DirectCompute {
         // Assume DPP's inactive-source rule: FI bypasses the guest EXEC test.
         // Otherwise an inactive source yields zero with BOUND_CTRL or preserves D.
         if (!fi) {
-            auto exec = wave64 ? select(upper_half, read(127), read(126)) : read(126);
+            auto exec = lane_exec();
             auto source_bit = ir.binary("shl", "1", source_lane);
             auto source_usable = cmp("ne", ir.binary("and", exec, source_bit), "0");
             value = select(source_usable, value, bound_zero ? "0" : read(i.dst));
@@ -5960,7 +6026,7 @@ struct DirectCompute {
         auto src = operand32(i, i.src[0]);
         auto word = ir.invoke("i32", "waveReadLaneAt.i32", 117, {{"i32",src},{"i32",source_lane}}, "nounwind");
         if (!i.dpp_fetch_inactive) {
-            auto exec = wave64 ? select(upper_half, read(127), read(126)) : read(126);
+            auto exec = lane_exec();
             auto source_enabled = cmp("ne", ir.binary("and", exec, ir.binary("shl", "1", source_lane)), "0");
             source_usable = source_usable.empty() ? source_enabled
                           : ir.value("and i1 " + source_usable + ", " + source_enabled);
@@ -6141,6 +6207,12 @@ struct DirectCompute {
         write(128, ir.value("zext i1 " + cmp("ne", ir.binary("or", result_lo, result_hi), "0") + " to i32"));
     }
     NativeComputeShader lower(unsigned entry, unsigned user, unsigned flags, unsigned x, unsigned y, unsigned z) {
+        const unsigned threads = x * y * z;
+        const unsigned width = wave64 ? 64 : 32;
+        // Use full physical waves. DXIL does not give us a fixed assignment
+        // of flat group indices to wave lanes. Rank the full physical waves,
+        // then reconstruct guest coordinates and mask the padded tail.
+        const unsigned host_threads = threads > width ? ((threads + width - 1) / width) * width : threads;
         const unsigned lds_words = ((flags >> 15) & 511) * 128;
         const bool uses_lds = std::any_of(analysis.program.code.begin(), analysis.program.code.end(),
                                           [](const Inst &i) { return i.enc == Encoding::Lds; });
@@ -6218,7 +6290,7 @@ struct DirectCompute {
         if (virtual_waves) for (const auto &i : p.code)
             if (i.name == "s_barrier") labels.insert(i.next);
         if (virtual_waves) start_virtual_group(labels);
-        initialize(user, flags, x, y, z);
+        initialize(user, flags, x, y, z, host_threads);
         ir.body << "  br label %pc" << entry << "\n";
         for (size_t k = 0; k < p.code.size(); ++k) {
             const auto &i = p.code[k];
@@ -6271,6 +6343,8 @@ struct DirectCompute {
             else if (i.enc == Encoding::Lds)
                 local_memory(i, lds_words);
             else if (i.name == "s_barrier") {
+                if (host_threads != threads && conditional)
+                    refuse(i.pc, "partial final wave barrier requires converged group control flow");
                 if (virtual_waves) yield_virtual_wave(to_string(i.next | 0x80000000u));
                 else barrier(writes_uavs ? 11 : 9);
             }
@@ -6302,8 +6376,15 @@ struct DirectCompute {
             }
         }
         auto &r = analysis.result;
+        for (const auto &binding : r.bindings)
+            if (binding.kind != ComputeViewKind::raw_buffer_uav &&
+                read_write_raw_views.count({binding.root_parameter, binding.byte_offset}) &&
+                descriptor_strides.count({binding.root_parameter, binding.byte_offset}))
+                refuse(entry, "numeric SCC from a symbolic descriptor field");
         r.instruction_count = unsigned(p.code.size());
-        const unsigned rank_words = !virtual_waves && x * y * z > 64 ? x * y * z : 0;
+        if (host_threads != threads && uses_exchange && conditional)
+            refuse(entry, "partial wave64 requires converged group control flow");
+        const unsigned rank_words = !virtual_waves && host_threads > 64 ? host_threads : 0;
         if ((uses_lds ? lds_words : 0) + rank_words + (uses_exchange ? exchange_words : 0) > 8192)
             refuse(entry, "combined shared storage exceeds 32 KiB");
         // SM 6.6 forms consecutive linear quads for 1D groups. In 2D it forms
@@ -6313,7 +6394,7 @@ struct DirectCompute {
         if (compute_derivatives)
             ir.validator_minor = 8;
         r.dxil_ir = virtual_waves ? ir.finish_compute(64, 1, 1)
-                   : compute_derivatives ? ir.finish_compute(x * y * z, 1, 1)
+                   : compute_derivatives || host_threads != threads ? ir.finish_compute(host_threads, 1, 1)
                    : ir.finish_compute(x, y, z);
         return std::move(r);
     }

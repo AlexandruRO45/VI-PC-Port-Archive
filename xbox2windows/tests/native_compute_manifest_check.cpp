@@ -107,7 +107,7 @@ int main() {
             bindings.insert(bindings.begin() + place, heap_binding(1088));
             auto p = program(std::move(bindings));
             p.constants.push_back({0, 0, 2});
-            p.stride_srvs = {0};
+            p.stride_sources = {{0, false}};
             expect_text(place == 0 ? "stride source, heap binding first"
                         : place == 1 ? "stride source, heap binding between" : "stride source, heap binding last", p,
                         "x2w-manifest 2\nstage cs\ngroup 32 1 1\nud 3\nudsrc 0 rootconst 0 0\nudsrc 1 rootconst 0 1\n"
