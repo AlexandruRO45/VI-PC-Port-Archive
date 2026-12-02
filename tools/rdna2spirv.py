@@ -509,20 +509,30 @@ class Unsupported(Exception):
     pass
 
 
-def modifier_bits(mod):
+def _modifier_bits(mod):
     """The bits of a bracketed modifier (``op_sel:[...]``, ``op_sel_hi:[...]``, ``neg_lo:[...]``): one per
-    source, then the destination bit.
-
-    A value that is not a bit is a modifier the translator cannot read (a listing the disassembler printed
-    differently, or a hand-written one with a typo in it): refuse the listing by name instead of failing on
-    it, the way the listing with no operands at all is refused."""
+    source, then the destination bit. None when the modifier cannot be read (a listing the disassembler
+    printed differently, or a hand-written one with a typo in it)."""
     try:
         body = mod.split("[", 1)[1]
         if not body.endswith("]"):
-            raise ValueError(body)
+            return None
         return [int(x) for x in body.rstrip("]").split(",")]
     except (IndexError, ValueError):
+        return None
+
+
+def modifier_bits(mod):
+    """The bits of a bracketed modifier, read in one place.
+
+    A value that is not a number is a modifier the translator cannot read: refuse the listing by name
+    instead of failing on it, the way the listing with no operands at all is refused. The analyses that
+    only look at a modifier (``_permlane_preserves_dst``, ``_is_float_consumer_of``) read it through
+    ``_modifier_bits`` and answer conservatively instead."""
+    bits = _modifier_bits(mod)
+    if bits is None:
         raise Unsupported(f"modifier {mod}") from None
+    return bits
 
 
 class Gen:
@@ -20171,9 +20181,8 @@ def _permlane_preserves_dst(bop, mods):
         return False
     sel = next((m for m in mods if m.startswith("op_sel:")), None)
     if sel is not None:
-        try:
-            bits = [int(x) for x in sel.split("[")[1].rstrip("]").split(",")]
-        except (IndexError, ValueError):
+        bits = _modifier_bits(sel)
+        if bits is None:
             return True
         if (len(bits) >= 1 and bits[0]) or (len(bits) >= 2 and bits[1]):
             return False
@@ -20269,10 +20278,10 @@ def _is_float_consumer_of(ins, regs, d16):
     mods = ins.get("mods", ())
     if bop in ("v_fma_mix_f32", "v_fma_mixlo_f16", "v_fma_mixhi_f16"):
         selhi = next((m for m in mods if m.startswith("op_sel_hi:")), "op_sel_hi:[0,0,0]")
-        try:
-            hb = ([int(x) for x in selhi.split("[")[1].rstrip("]").split(",")] + [0, 0, 0])[:3]
-        except (IndexError, ValueError):
+        hb = _modifier_bits(selhi)
+        if hb is None:
             return False
+        hb = (hb + [0, 0, 0])[:3]
         f16_srcs, f32_srcs = set(), set()
         for i in range(3):
             if 1 + i < len(a):

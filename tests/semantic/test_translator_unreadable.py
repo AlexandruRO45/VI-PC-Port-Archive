@@ -16,8 +16,9 @@ import unittest
 
 import support
 
-# The translator under test; support puts the repository's tools/ on the path.
+# The translator and the listing parser under test; support puts the repository's tools/ on the path.
 rdna2spirv = support.rdna2spirv
+import shader_ir  # noqa: E402  (the path is set by support)
 
 # The seed of the sweep: the same run every time, so a failure is the same failure.
 SEED = 20261202
@@ -38,11 +39,21 @@ def fssm(threads=64, wave64=False, user_sgprs=4):
 
 
 def replace_operand(line, index, text):
-    """The instruction line with the operand at `index` replaced by `text` (the comment is kept)."""
+    """The instruction line with its `index`-th operand replaced by `text` (the comment is kept).
+
+    The operands are the ones the parser sees: a modifier (``op_sel:[...]`` and the like) is not an
+    operand, and the text of a modifier must not be cut in half."""
     code, sep, comment = line.partition(";")
-    parts = code.split(",")
-    parts[index] = " " + text
-    return ",".join(parts) + sep + comment
+    fields = code.split(maxsplit=1)
+    rest = fields[1] if len(fields) > 1 else ""
+    operands = [a.strip() for a in shader_ir.split_args(shader_ir.MODWORDS.sub("", rest)) if a.strip()]
+    if len(operands) <= index:
+        return None
+    first = operands[index]
+    at = code.find(first, code.index(fields[0]) + len(fields[0]))
+    if at < 0:
+        return None
+    return code[:at] + text + code[at + len(first):] + sep + comment
 
 
 class UnreadableListing(unittest.TestCase):
@@ -100,14 +111,14 @@ class UnreadableListing(unittest.TestCase):
         refused = 0
         for stem, data, header in seeds:
             lines = data.decode("utf-8", "replace").splitlines()
-            # the instructions with at least one operand (a line without a comma has none)
-            with_operands = [i for i, ln in enumerate(lines) if ln.startswith("\t") and "," in ln.split(";")[0]]
+            # the instructions with at least one operand (the parser's own split says so)
+            with_operands = [i for i, ln in enumerate(lines)
+                             if ln.startswith("\t") and replace_operand(ln, 0, UNREADABLE) is not None]
             if not with_operands:
                 continue
             index = with_operands[rnd.randrange(len(with_operands))]
             line = lines[index]
-            operand = len(line.split(";")[0].split(",")) - 1
-            mutant = "\n".join(lines[:index] + [replace_operand(line, operand, UNREADABLE)] + lines[index + 1:])
+            mutant = "\n".join(lines[:index] + [replace_operand(line, 0, UNREADABLE)] + lines[index + 1:])
             with self.assertRaises(rdna2spirv.Unsupported) as cm:
                 support.translate_listing(stem, mutant.encode("utf-8"), fssm=header)
             self.assertIn("operand not understood", str(cm.exception))
