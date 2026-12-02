@@ -162,7 +162,7 @@ Together they took short drives at the Recommended settings on the tested PC fro
 
 ## Widescreen displays
 
-Series X offers 3440x1440, 3840x1080 and 5120x1440. A matching title profile provides the widescreen patches. The scene size after upscaler scaling determines whether the extra memory patches apply. At 5120x1440, use Quality or a lower render scale to stay within the 4096-pixel scene width limit. [Widescreen profile entries](docs/title-profile-format.md#widescreen-output)
+Series X offers 3440x1440, 3840x1080 and 5120x1440. A matching title profile provides the widescreen patches. The scene size after upscaler scaling determines whether the extra memory patches apply. [Widescreen profile entries](docs/title-profile-format.md#widescreen-output)
 
 ## Title profiles
 

@@ -1370,6 +1370,33 @@ fn bfe_signed_and_unsigned_match_rdna2() {
 }
 
 #[test]
+fn wide_shadow_tile_coordinates_round_trip_through_scalar_and_vector_readers() {
+    let cases = [[319, 89, 0xa55a_0000, 0], [511, 127, 0xffff_0000, 0], [0; 4]];
+    let writer = [
+        sop2(0x1e, 6, 1, 128 + 9), // s_lshl_b32
+        sop2(0x10, 6, 6, 0),       // s_or_b32
+        sop2(0x10, 6, 6, 2),
+    ];
+    let shader = build_valu_cs(&[writer.as_slice(), &[vop1(0x001, 0, sgpr(6))]].concat());
+    run_cases(&shader, &cases, |backend, _, [x, y, flags, _], got| {
+        assert_eq!(got, flags | (y << 9) | x, "{backend}: packed tile");
+    });
+
+    for (field, offset, width) in [(0, 0, 9), (1, 9, 7)] {
+        let scalar = [sop2(0x27, 7, 6, 255), (u32::from(width) << 16) | u32::from(offset),
+            vop1(0x001, 0, sgpr(7))];
+        let [lo, hi] = vop3(0x148, 0, vgpr(5), 128 + offset, 128 + width);
+        let vector = [vop1(0x001, 5, sgpr(6)), lo, hi];
+        for (reader, code) in [("scalar", scalar), ("vector", vector)] {
+            let shader = build_valu_cs(&[writer.as_slice(), &code].concat());
+            run_cases(&shader, &cases, |backend, _, args, got| {
+                assert_eq!(got, args[field], "{backend}: {reader} tile coordinate {field}");
+            });
+        }
+    }
+}
+
+#[test]
 fn f16_omod_applies_before_clamp() {
     // VOP3 v_add_f16 (0x132 = 0x100 + VOP2 0x32): v0 = (v1 + v2) * omod [clamp]
     let mul2 = build_valu_cs(&vop3_mod(0x132, 0, vgpr(1), vgpr(2), 0, 0, 0, 1, false));

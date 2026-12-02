@@ -64,7 +64,8 @@ pub fn run(
 ) -> Result<()> {
     let dir = folder()?;
     // The same title profile as the run (see `title_profile`).
-    crate::title_profile::load_configured(&[]);
+    let given = crate::title_profile::load_configured(&[]);
+    crate::run::prepare_shader_profile(given.as_deref())?;
     if let Some(these) = these {
         return make(&dir, &these, threads.unwrap_or(1));
     }

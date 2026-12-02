@@ -60,6 +60,10 @@ pub(crate) fn counts() -> (u64, u64) {
 /// what it was told of the host. Not our executable: a rebuild of anything
 /// else used to translate every shader again.
 fn build() -> [u8; 32] {
+    build_for_shadow_layout(victory_shader::emit::wide_shadow_tiles())
+}
+
+fn build_for_shadow_layout(wide: bool) -> [u8; 32] {
     // The view heap's null slot differs by host GPU: a translation cached
     // without the clamp must not be served (`host_settings` below).
     crate::descriptor::host::probe_view_limit();
@@ -164,6 +168,7 @@ fn build() -> [u8; 32] {
     });
     let mut hash = blake3::Hasher::new();
     hash.update(fixed);
+    hash.update(&[u8::from(wide)]);
     // What the translator was told of the host, and what that decides: whether atomic
     // subtractions are loops among it (`VICTORY_ATOMIC_SUB_LOOP`, else the host's vendor).
     for value in victory_shader::emit::host_settings() {
@@ -457,6 +462,11 @@ fn decode(bytes: &[u8]) -> Option<HostShader> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn wide_shadow_tiles_have_a_separate_cache_key() {
+        assert_ne!(super::build_for_shadow_layout(false), super::build_for_shadow_layout(true));
+    }
+
     use super::*;
 
     fn shader() -> HostShader {

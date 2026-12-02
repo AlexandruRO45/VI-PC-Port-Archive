@@ -99,6 +99,17 @@ pub(super) fn scanout_bytes(output: (u32, u32)) -> Result<u32> {
     Ok(u32::try_from((surface_bytes(output)? * 2).next_multiple_of(2 << 20))?)
 }
 
+pub(super) fn wide_shadow_scene((width, height): (u32, u32)) -> Result<bool> {
+    if width <= 4096 {
+        return Ok(false);
+    }
+    anyhow::ensure!(
+        width <= 8192 && (1..=2048).contains(&height),
+        "the {width}x{height} scene exceeds the wide directional-shadow tiles (8192x2048)"
+    );
+    Ok(true)
+}
+
 #[cfg(windows)]
 pub(super) fn requested_output() -> Option<Output> {
     let wide = std::env::var("VICTORY_NATIVE_ULTRAWIDE").ok();
@@ -174,6 +185,7 @@ pub(super) struct PlannedOutput {
     runs: Vec<(u64, Vec<u8>)>,
     array: Option<(u32, u32)>,
     pub scene: (u32, u32),
+    pub wide_shadow: bool,
     pub upscaler: Option<victory_hle::streamline::Mode>,
 }
 
@@ -207,7 +219,15 @@ pub(super) fn plan_output(
         let (w, h, scale) = preset.scene();
         ((w, h), scale)
     };
-    anyhow::ensure!(scene.0 <= 4096, "the {}x{} scene exceeds the 4096-pixel directional-shadow limit; select a lower render scale", scene.0, scene.1);
+    let wide_shadow = wide_shadow_scene(scene)?;
+    if wide_shadow {
+        anyhow::ensure!(
+            profile.wide_shadow_tiles_ready(),
+            "the {}x{} scene needs directional-shadow tiles with checked writers and readers from the title profile",
+            scene.0,
+            scene.1
+        );
+    }
 
     let output = Values::default()
         .u32("output_width", width)
@@ -233,7 +253,11 @@ pub(super) fn plan_output(
         };
         let rva = u32::try_from(place("wide_scene_array_rva")?)?;
         let bytes = u32::try_from(place("wide_scene_array_bytes")?)?;
-        let minimum = place("wide_scene_commit_bytes")?;
+        let minimum = place(if preset == Output::Superwide1440 {
+            "wide_target_commit_bytes"
+        } else {
+            "wide_scene_commit_bytes"
+        })?;
         anyhow::ensure!(
             minimum != 0,
             "the wide display commit budget must be positive"
@@ -247,6 +271,9 @@ pub(super) fn plan_output(
             );
         }
         groups.push(("wide_scene_pool", &memory));
+        if preset == Output::Superwide1440 {
+            groups.push(("wide_target_heap", &memory));
+        }
         Some((rva, bytes))
     } else {
         None
@@ -257,6 +284,7 @@ pub(super) fn plan_output(
         runs,
         array,
         scene,
+        wide_shadow,
         upscaler: route,
     })
 }
@@ -345,16 +373,17 @@ mod tests {
     }
 
     #[test]
-    fn selects_native_ultrawide_presets() {
+    fn selects_shadow_tiles_for_the_rendered_scene() {
         assert_eq!(Output::ultrawide(Some("1")), Some(Output::Ultrawide));
         assert_eq!(
             Output::ultrawide(Some("3840x1080")),
             Some(Output::Superwide1080)
         );
-        assert_eq!(
-            Output::ultrawide(Some("5120x1440")),
-            Some(Output::Superwide1440)
-        );
+        assert!(!wide_shadow_scene(Output::Superwide1080.size()).unwrap());
+        assert!(wide_shadow_scene(Output::Superwide1440.size()).unwrap());
+        assert!(!wide_shadow_scene((4096, 1440)).unwrap());
+        assert!(wide_shadow_scene((8192, 2048)).unwrap());
+        assert!(wide_shadow_scene((8193, 1440)).is_err());
     }
 
     #[cfg(windows)]
@@ -400,7 +429,7 @@ mod tests {
         let file = section.file_offset as usize;
         let rva = section.rva;
         let mut profile = format!("format = 1\n[image]\nblake3 = \"{}\"\n", image.original_hash.to_hex());
-        for (i, group) in ["native_output", "scene_scale", "upscaler_path", "wide_scene_pool"].iter().enumerate() {
+        for (i, group) in ["native_output", "scene_scale", "upscaler_path", "wide_scene_pool", "wide_target_heap"].iter().enumerate() {
             writeln!(
                 profile,
                 "[[patch]]\ngroup = \"{group}\"\noffset = {}\nstock = \"{:02x}\"\nreplace = \"{:02x}\"",
@@ -412,29 +441,40 @@ mod tests {
             ("wide_scene_array_rva", image.info.size_of_image),
             ("wide_scene_array_bytes", 4096),
             ("wide_scene_commit_bytes", 1),
+            ("wide_target_commit_bytes", 2),
         ] {
             writeln!(profile, "[[place]]\nname = \"{name}\"\nvalue = {value}").unwrap();
         }
+        for (i, role) in ["writer", "scalar_reader", "vector_reader"].into_iter().enumerate() {
+            writeln!(
+                profile,
+                "[[shader]]\nrole = \"wide_shadow_tiles.{role}\"\ndigest = \"{i:032x}\"\n\
+                 [[code_patch]]\nrole = \"wide_shadow_tiles\"\ndigest = \"{i:032x}\"\n\
+                 offset = 0\nexpect = \"00\"\nreplace = \"01\"",
+            ).unwrap();
+        }
         let wide_budget = victory_profile::Profile::parse(&profile, Path::new("."), image.original_hash.as_bytes()).unwrap();
 
-        for (output, mode, pool) in [
-            (Output::Standard, None, false),
-            (Output::Ultrawide, None, false),
-            (Output::Ultrawide, Some(Mode::Dlaa), true),
-            (Output::Superwide1080, None, true),
-            (Output::Superwide1440, Some(Mode::Quality), false),
+        for (output, mode, pool, heap) in [
+            (Output::Standard, None, false, false),
+            (Output::Ultrawide, None, false, false),
+            (Output::Ultrawide, Some(Mode::Dlaa), true, false),
+            (Output::Superwide1080, None, true, false),
+            (Output::Superwide1440, Some(Mode::Quality), false, false),
+            (Output::Superwide1440, None, true, true),
         ] {
             let profile = if pool { &wide_budget } else { &stock_budget };
             let plan = plan_output(output, mode, profile, &image, false).unwrap();
             let writes = |i: u32| plan.runs.iter().any(|(at, _)| *at == u64::from(rva + i));
             assert_eq!(plan.array, pool.then_some((image.info.size_of_image, 4096)), "{output:?}, {mode:?}");
             assert_eq!(writes(3), pool, "{output:?}, {mode:?}");
+            assert_eq!(writes(4), heap, "{output:?}, {mode:?}");
         }
     }
 
     #[cfg(windows)]
     #[test]
-    fn refused_upscaling_does_not_fall_back_to_a_scene_above_the_shadow_limit() {
+    fn refusing_upscaling_rechecks_the_effective_scene_for_shadow_patches() {
         use std::path::Path;
         use victory_hle::streamline::Mode;
 
@@ -450,6 +490,7 @@ mod tests {
             "native_output",
             "scene_scale",
             "wide_scene_pool",
+            "wide_target_heap",
         ]
         .iter()
         .enumerate()
@@ -463,7 +504,7 @@ mod tests {
         for (name, value) in [
             ("wide_scene_array_rva", image.info.size_of_image),
             ("wide_scene_array_bytes", 4096),
-            ("wide_scene_commit_bytes", 1),
+            ("wide_target_commit_bytes", 1),
         ] {
             profile.push_str(&format!("[[place]]\nname = \"{name}\"\nvalue = {value}\n"));
         }
@@ -485,7 +526,7 @@ mod tests {
                 .err()
                 .unwrap()
                 .to_string()
-                .contains("5120x1440 scene exceeds the 4096-pixel directional-shadow limit")
+                .contains("5120x1440 scene needs directional-shadow tiles")
         );
     }
 }

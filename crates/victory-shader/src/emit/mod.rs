@@ -661,6 +661,16 @@ fn translate_plain(container: &[u8]) -> Result<HostShader, ShaderError> {
     )
 }
 
+static WIDE_SHADOW_TILES: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+pub fn set_wide_shadow_tiles(wide: bool) {
+    let _ = WIDE_SHADOW_TILES.set(wide);
+}
+
+pub fn wide_shadow_tiles() -> bool {
+    WIDE_SHADOW_TILES.get().copied().unwrap_or(false)
+}
+
 fn prepare(container: &[u8]) -> Result<Prepared<'_>, ShaderError> {
     let c = Container::parse(container)?;
     let dxil = c
@@ -691,6 +701,9 @@ fn prepare(container: &[u8]) -> Result<Prepared<'_>, ShaderError> {
                 profile_roles::patch(&c.digest, role, &mut native.code);
             }
         }
+    }
+    if wide_shadow_tiles() && let Some(profile) = victory_profile::get() {
+        profile_roles::patch_wide_shadow_tiles(profile, &c.digest, native.stage, &mut native.code)?;
     }
     let p = crate::spill::build(&native)?;
     // Step P0 of hardware ray tracing: what the programs that trace rays hold (logging only).

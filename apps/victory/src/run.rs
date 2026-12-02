@@ -103,6 +103,25 @@ pub(crate) fn title_executable(given: &Path) -> Result<std::path::PathBuf> {
 }
 
 #[cfg(windows)]
+pub(crate) fn prepare_shader_profile(given: Option<&Path>) -> Result<()> {
+    if display::requested_output() != Some(display::Output::Superwide1440) {
+        return Ok(());
+    }
+    let exe = title_executable(given.context("5120x1440 shader preparation needs the title executable")?)?;
+    let bytes = std::fs::read(&exe).with_context(|| format!("reading {}", exe.display()))?;
+    let mut image = victory_loader::prepare(&bytes)?;
+    let profile = victory_profile::get().context("5120x1440 shader preparation needs a matching title profile")?;
+    let asked = victory_hle::streamline::Asked::from_env().map_err(anyhow::Error::msg)?;
+    let (_, route) = display::requested_upscaler(&asked);
+    let plan = display::plan_with_fallback(
+        display::Output::Superwide1440, route, profile, &image, false,
+    )?;
+    plan.apply(&mut image)?;
+    victory_shader::emit::set_wide_shadow_tiles(plan.wide_shadow);
+    Ok(())
+}
+
+#[cfg(windows)]
 pub fn run(
     exe: &Path,
     unimplemented: Unimplemented,
@@ -166,6 +185,7 @@ pub fn run(
     let profile = victory_profile::get();
     let preset = display::requested_output();
     let explicit = preset.is_some_and(display::Output::is_superwide);
+    let mut wide_shadow = false;
     let cache_dir = |prepared: &victory_loader::PreparedImage| {
         let key = blake3::hash(&prepared.bytes);
         cfg.cache_subdir(&format!("images/{key}"))
@@ -198,6 +218,7 @@ pub fn run(
                     std::env::set_var("VICTORY_OUTPUT_SIZE", format!("{width}x{height}"));
                     std::env::set_var("VICTORY_NATIVE_1440P", "1");
                 }
+                wide_shadow = plan.wide_shadow;
                 victory_hle::set_native_wide_output(preset.is_wide());
                 Some(cache_dir(&prepared)?)
             }
@@ -226,6 +247,7 @@ pub fn run(
     } else {
         cfg.cache_subdir("images")?
     };
+    victory_shader::emit::set_wide_shadow_tiles(wide_shadow);
     victory_hle::modules::d3d12x::use_shader_cache(cfg.cache_subdir("shaders")?);
     let image = victory_loader::load(&prepared, &images)?;
     // The program is mapped from the copy `load` wrote: the file's bytes

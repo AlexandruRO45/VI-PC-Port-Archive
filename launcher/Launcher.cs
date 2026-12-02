@@ -562,7 +562,7 @@ namespace Foxhound
                 new Opt("resolution", "Resolution", false, "1440",
                     Array.ConvertAll(Resolutions, r => r.Value),
                     Array.ConvertAll(Resolutions, r => r.Label),
-                    "Series S uses less memory and outputs 1080p. Series X offers 1440p, ultrawide and stock 4K. The 32:9 modes need a matching title profile. At 5120x1440 use Quality or a lower render scale."),
+                    "Series S uses less memory and outputs 1080p. Series X offers 1440p, ultrawide and stock 4K. The 32:9 modes need a matching title profile for output and any larger scene buffers."),
                 new Opt("dlss", "DLSS", false, "balanced",
                     new string[] { "off", "dlaa", "quality", "balanced", "performance", "ultraperformance" },
                     new string[] { "Off (the program's own upscaling)", "DLAA (scene at full size)", "Quality (scene at 67%)", "Balanced (scene at 58%)", "Performance (scene at 50%)", "Ultra Performance (scene at 33%)" },

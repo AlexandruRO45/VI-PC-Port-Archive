@@ -3,7 +3,8 @@
 //! patches of a program's code applied before it is translated. Without a profile no program
 //! plays a role and none is patched: the translation is the same for every title.
 
-use victory_profile::{CodePatch, ShaderId};
+use crate::{HwStage, ShaderError};
+use victory_profile::{CodePatch, Profile, ShaderId, WIDE_SHADOW_TILES};
 
 /// Programs of groups of 64 that take the wave-wide form on a 32-lane host.
 pub(super) const SCENE_KERNEL_64: &str = "scene_kernel_64";
@@ -61,6 +62,19 @@ pub(super) fn patch(digest: &[u8; 16], role: &str, code: &mut [u8]) -> bool {
     !patches.is_empty() && apply(patches, code)
 }
 
+pub(super) fn patch_wide_shadow_tiles(
+    profile: &Profile,
+    digest: &[u8; 16],
+    stage: HwStage,
+    code: &mut [u8],
+) -> Result<(), ShaderError> {
+    let patches = profile.code_patches(WIDE_SHADOW_TILES, ShaderId::Digest(*digest));
+    if !patches.is_empty() && (stage != HwStage::Cs || !apply(patches, code)) {
+        return Err(ShaderError::Malformed("wide shadow tile patches did not match the compute program"));
+    }
+    Ok(())
+}
+
 fn apply(patches: &[CodePatch], code: &mut [u8]) -> bool {
     let fits = |p: &CodePatch| {
         let at = p.offset as usize;
@@ -96,6 +110,27 @@ mod tests {
         // Past the end, or of another length: none.
         assert!(!apply(&[p(3, &[3, 4], &[0, 0])], &mut code));
         assert!(!apply(&[p(0, &[0], &[1, 1])], &mut code));
+    }
+
+    #[test]
+    fn wide_shadow_tile_patch_refuses_the_program_when_stock_bytes_do_not_match() {
+        let text = format!(
+            "format = 1\n[image]\nblake3 = \"{}\"\n\
+             [[code_patch]]\nrole = \"{WIDE_SHADOW_TILES}\"\ndigest = \"{:032x}\"\n\
+             offset = 0\nexpect = \"0001\"\nreplace = \"0909\"\n\
+             [[code_patch]]\nrole = \"{WIDE_SHADOW_TILES}\"\ndigest = \"{:032x}\"\n\
+             offset = 2\nexpect = \"0203\"\nreplace = \"0808\"\n",
+            "0".repeat(64), 0, 0
+        );
+        let profile = Profile::parse(&text, std::path::Path::new("."), &[0; 32]).unwrap();
+        let mut code = [0, 1, 2, 4];
+        assert!(patch_wide_shadow_tiles(&profile, &[0; 16], HwStage::Cs, &mut code).is_err());
+        assert_eq!(code, [0, 1, 2, 4]);
+        patch_wide_shadow_tiles(&profile, &[1; 16], HwStage::Cs, &mut code).unwrap();
+        assert_eq!(code, [0, 1, 2, 4]);
+        code[3] = 3;
+        patch_wide_shadow_tiles(&profile, &[0; 16], HwStage::Cs, &mut code).unwrap();
+        assert_eq!(code, [9, 9, 8, 8]);
     }
 
     #[test]

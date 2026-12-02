@@ -12,7 +12,7 @@
 //! differ is skipped whole; a table whose hash differs is refused. Each
 //! refusal is said once, with file names and hashes, never title words.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -21,6 +21,13 @@ pub const FORMAT: u32 = 1;
 
 /// The name of a profile file.
 pub const FILE: &str = "profile.toml";
+
+pub const WIDE_SHADOW_TILES: &str = "wide_shadow_tiles";
+const WIDE_SHADOW_ROLES: [&str; 3] = [
+    "wide_shadow_tiles.writer",
+    "wide_shadow_tiles.scalar_reader",
+    "wide_shadow_tiles.vector_reader",
+];
 
 /// The roles a shader can play for the engine. A role names what the engine
 /// does with the shader, never what the title calls it. Families end in `.`:
@@ -47,13 +54,20 @@ pub const ROLES: &[&str] = &[
     "cull_census",
     "ambient.",
     "water.",
+    WIDE_SHADOW_TILES,
+    WIDE_SHADOW_ROLES[0],
+    WIDE_SHADOW_ROLES[1],
+    WIDE_SHADOW_ROLES[2],
     "pass.",
 ];
 
 /// The roles that decide how a shader is translated: they, and the code
 /// patches, make the profile's [`Profile::translation_key`].
-pub const TRANSLATOR_ROLES: &[&str] =
-    &["scene_kernel_64", "wave_wide", "wave_wide_refused", "meet_lowering", "tile_list_append", "tiled_light_writers", "tile_list_local_plain", "shadow_rays", "lds_unbounded"];
+pub const TRANSLATOR_ROLES: &[&str] = &[
+    "scene_kernel_64", "wave_wide", "wave_wide_refused", "meet_lowering",
+    "tile_list_append", "tiled_light_writers", "tile_list_local_plain", "shadow_rays",
+    "lds_unbounded", WIDE_SHADOW_ROLES[0], WIDE_SHADOW_ROLES[1], WIDE_SHADOW_ROLES[2],
+];
 
 /// Whether `role` is one the engine knows ([`ROLES`]).
 pub fn known_role(role: &str) -> bool {
@@ -525,12 +539,35 @@ impl Profile {
         self.code.get(&(role.to_string(), id)).map_or(&[], Vec::as_slice)
     }
 
-    /// A digest of what in the profile decides how shaders are translated
-    /// (the shaders of [`TRANSLATOR_ROLES`] and every code patch), for the
-    /// shader cache's key: a profile that changes a translation makes the
-    /// cached one stale, one that changes only other roles does not. Bytes
-    /// written explicitly (a tag a kind of entry, fixed widths, lengths in
-    /// front of strings and byte runs), with the format number first.
+    /// Whether every declared wide shadow writer and reader has checked patches.
+    pub fn wide_shadow_tiles_ready(&self) -> bool {
+        let mut declared = HashSet::new();
+        for role in WIDE_SHADOW_ROLES {
+            let ids = self.shaders(role);
+            if ids.is_empty() || ids.iter().any(|&id| !matches!(id, ShaderId::Digest(_))) {
+                return false;
+            }
+            declared.extend(ids);
+        }
+        let mut patched = HashSet::new();
+        for ((role, id), patches) in &self.code {
+            if role != WIDE_SHADOW_TILES {
+                continue;
+            }
+            let mut ranges: Vec<_> = patches.iter().map(|patch| {
+                let start = u64::from(patch.offset);
+                (start, start + patch.expect.len() as u64)
+            }).collect();
+            ranges.sort_unstable();
+            if ranges.windows(2).any(|pair| pair[0].1 > pair[1].0) {
+                return false;
+            }
+            patched.insert(id);
+        }
+        declared == patched
+    }
+
+    /// A digest of the translator roles and code patches, with the format number first.
     pub fn translation_key(&self) -> [u8; 32] {
         fn id_bytes(id: &ShaderId) -> Vec<u8> {
             match *id {
@@ -547,6 +584,9 @@ impl Profile {
         h.update(&FORMAT.to_le_bytes());
         for &role in TRANSLATOR_ROLES {
             let mut ids: Vec<Vec<u8>> = self.shaders(role).iter().map(id_bytes).collect();
+            if ids.is_empty() && WIDE_SHADOW_ROLES.contains(&role) {
+                continue;
+            }
             ids.sort();
             h.update(b"S");
             run(&mut h, role.as_bytes());
@@ -918,6 +958,32 @@ blake3 = "{}"
         // Expect and replace of different lengths refuse the profile.
         let uneven = text.replacen("replace = \"05060708\"", "replace = \"0506\"", 1);
         assert!(matches!(Profile::parse(&uneven, dir.path(), &hash), Err(Refused::Entry(_))));
+    }
+
+    #[test]
+    fn wide_shadow_tiles_require_checked_patches_for_all_declared_roles() {
+        use std::fmt::Write;
+
+        let (dir, _, hash, text) = setup();
+        let mut selectors = String::new();
+        let mut patches = String::new();
+        for (i, role) in WIDE_SHADOW_ROLES.into_iter().enumerate() {
+            writeln!(selectors, "[[shader]]\nrole = \"{role}\"\ndigest = \"{i:032x}\"").unwrap();
+            writeln!(patches, "[[code_patch]]\nrole = \"{WIDE_SHADOW_TILES}\"\ndigest = \"{i:032x}\"\noffset = 0\nexpect = \"00\"\nreplace = \"01\"").unwrap();
+        }
+        let parse = |extra: &str| Profile::parse(&format!("{text}\n{extra}"), dir.path(), &hash).unwrap();
+        let complete = format!("{selectors}{patches}");
+        let ready = parse(&complete);
+        assert!(ready.wide_shadow_tiles_ready());
+        assert!(!parse(&patches).wide_shadow_tiles_ready());
+        let missing_class = complete.replace(WIDE_SHADOW_ROLES[2], "pass.0");
+        assert!(!parse(&missing_class).wide_shadow_tiles_ready());
+        assert_ne!(parse(&missing_class).translation_key(), ready.translation_key());
+        assert!(!parse(&format!("{complete}{patches}")).wide_shadow_tiles_ready());
+        let unpatched = format!("{complete}[[shader]]\nrole = \"{}\"\ndigest = \"{:032x}\"\n", WIDE_SHADOW_ROLES[0], 3);
+        assert!(!parse(&unpatched).wide_shadow_tiles_ready());
+        let unexpected_patch = patches.replacen(&format!("{:032x}", 2), &format!("{:032x}", 3), 1);
+        assert!(!parse(&format!("{selectors}{unexpected_patch}")).wide_shadow_tiles_ready());
     }
 
     #[test]

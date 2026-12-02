@@ -64,17 +64,18 @@ pub(crate) fn bcpack_tables() -> Result<Vec<u8>, String> {
 /// [`load`] for the shader commands: `VICTORY_TITLE_EXE`, else the first
 /// folder they are given to search, else the configured title folder.
 /// Without any, none.
-pub(crate) fn load_configured(paths: &[PathBuf]) {
+pub(crate) fn load_configured(paths: &[PathBuf]) -> Option<PathBuf> {
     // `VICTORY_TITLE_EXE` (the launcher sets it): the executable itself, so
     // that a folder of several needs no guess.
     let given = std::env::var_os("VICTORY_TITLE_EXE")
         .map(PathBuf::from)
         .or_else(|| paths.first().cloned())
         .or_else(|| victory_core::Config::load().ok().and_then(|cfg| cfg.game_dir));
-    match given {
-        Some(given) => load(&given),
+    match &given {
+        Some(given) => load(given),
         None => victory_profile::install(None),
     }
+    given
 }
 
 /// `victory title-profile status|install`, for the launcher: one line each.

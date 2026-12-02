@@ -423,7 +423,11 @@ pub fn precompile(paths: Vec<PathBuf>, jobs: Option<usize>) -> Result<()> {
     let paths = crate::default_paths(paths)?;
     // The same title profile as the run: what it says of shaders decides
     // their translations, and so the shader cache's key.
-    crate::title_profile::load_configured(&paths);
+    let given = crate::title_profile::load_configured(&paths);
+    #[cfg(windows)]
+    crate::run::prepare_shader_profile(given.as_deref())?;
+    #[cfg(not(windows))]
+    let _ = given;
     let threads =
         jobs.unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get()));
     let started = std::time::Instant::now();

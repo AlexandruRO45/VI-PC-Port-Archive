@@ -111,10 +111,11 @@ The launcher offers 3440x1440, 3840x1080 and 5120x1440. Set `VICTORY_NATIVE_ULTR
 | `native_output` and `scene_scale` | Every native output. |
 | `native_viewport` | Optional additional settings viewport patch for native output. |
 | `wide_scene_pool` | The effective scene has more pixels than 2560x1440. The profile supplies checked pool size and relocation patches. |
+| `wide_target_heap` | 5120x1440 output with an effective scene above that pixel count. The profile supplies checked heap size and total budget patches. |
 
-For the wide scene pool, `wide_scene_array_rva` must equal the original image size and `wide_scene_array_bytes` must be positive and at most 1 MiB. The loader reserves a writable, zero-filled section at that RVA. Supply `wide_scene_commit_bytes` as the minimum available Windows commit in bytes. The engine compares the scene after upscaler scaling. At 3440x1440 without an upscaler, the scene is 2408x1008.
+For the wide scene pool, `wide_scene_array_rva` must equal the original image size and `wide_scene_array_bytes` must be positive and at most 1 MiB. The loader reserves a writable, zero-filled section at that RVA. Supply `wide_scene_commit_bytes` for the pool alone and `wide_target_commit_bytes` when the target heap also applies. Each gives the minimum available Windows commit in bytes. The engine compares the scene after upscaler scaling. At 3440x1440 without an upscaler, the scene is 2408x1008.
 
-A rendered scene wider than 4096 pixels is refused. At 5120x1440 output, select an upscaler mode such as Quality that keeps the scene within this limit.
+A scene wider than 4096 pixels requires the wide directional-shadow tile layout. List every affected compute shader by digest in `[[shader]]` records for `wide_shadow_tiles.writer`, `wide_shadow_tiles.scalar_reader` and `wide_shadow_tiles.vector_reader`. Each role needs at least one shader. Supply matching, non-overlapping `[[code_patch]]` records under the role `wide_shadow_tiles` for all listed digests. The launcher checks coverage before selecting the layout, and translation refuses a listed shader if its expected bytes do not match. The shader cache keys this layout separately.
 
 ## Refusals
 

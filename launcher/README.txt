@@ -73,8 +73,8 @@ Settings
 --------
 Resolution       1080p class = Series S profile (lightest);
                  1440p, 3440x1440, 3840x1080, 5120x1440 or 4K = Series X profile.
-                 The 32:9 presets need a matching title profile. At 5120x1440,
-                 use Quality or a lower render scale.
+                 The 32:9 presets need a matching title profile for output and any
+                 larger scene buffers.
 DLSS             Off / DLAA / Quality / Balanced / Performance. NVIDIA RTX,
                  needs the Streamline folder.
 FSR upscaling    Off / FSR (FSR 4 where the driver offers it, else 3.1) /
