@@ -761,11 +761,12 @@ def memory_note(series_x: bool, commit_limit: int | None, total_phys: int | None
     if not series_x or commit_limit is None or commit_limit >= SERIES_X_COMMIT_BYTES:
         return None
     if short:
-        return t("Series X needs about 59 GB of RAM + page file, this PC has {limit} GB: expect stutters",
+        return t("Series X needs about 59 GB of memory (RAM + page file), this PC has {limit} GB: expect stutters",
                  limit=gb(commit_limit))
-    return t("This PC: {ram} GB of RAM, {limit} GB of RAM + page file (commit limit). The Series X profile needs "
-             "about 59 GB: expect stutters and frame generation cutting in and out. Use Series S, or a fixed page "
-             "file that brings it to about {target} GB.", ram=gb(total_phys), limit=gb(commit_limit),
+    return t("This PC: {ram} GB of RAM, {limit} GB of memory with the page file. The Series X profile alone needs "
+             "about 59 GB, whatever the DLSS and ray tracing settings: expect stutters and frame generation cutting "
+             "in and out. Use Series S, or a fixed page file that brings it to about {target} GB.",
+             ram=gb(total_phys), limit=gb(commit_limit),
              target=COMMIT_TARGET_GB)
 
 
@@ -2101,7 +2102,7 @@ def run_gui() -> int:
             picture.next_row += 1
             self.vars["profile"].trace_add("write", lambda *_: self.refresh_memory())
             self.refresh_memory()
-            self.toggle(picture, "dlss", "DLSS", t("Off stretches the picture"),
+            self.toggle(picture, "dlss", "DLSS", t("When off, the picture is stretched"),
                         t("NVIDIA's upscaler (its files come from Tools). Off: the picture is stretched instead."))
             # The DLSS mode (-Dlss): on the Series X profile DLSS makes the picture only with one; Auto passes none.
             self.select(picture, "dlss_mode", s["dlss_mode"], t("DLSS mode"),
@@ -2113,7 +2114,9 @@ def run_gui() -> int:
             self.select(picture, "resolution", s["resolution"], t("Resolution"),
                         [("", t("Default"))] + [(r, r) for r in RESOLUTIONS if r],
                         tip=t("Lines the game renders. Left out with a DLSS mode."))
-            self.toggle(picture, "quality", t("Quality"), t("Slower"), t("The game's higher settings; slower."))
+            self.toggle(picture, "quality", t("Steady bodies"), t("Fewer stretched bodies, slower"),
+                        t("Fewer stretched or jumping bodies (the relay's first stage, no steps on the card); slower. "
+                          "Not a picture-quality setting."))
             self.card_end(picture)
 
             frames = self.card(inner, 1, 1, t("Frame generation"), t("More frames shown per frame rendered"))
