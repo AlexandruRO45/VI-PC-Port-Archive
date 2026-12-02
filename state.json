@@ -1,8 +1,6 @@
 {
- "closed": {
-  "3234": "2026-12-02T20:30:39Z"
- },
- "closed_etag": "\"f7b31c5348167ae8f52e441e148a4ae9b4c34dcc83d6c50bb87ddba2609b810f\"",
+ "closed": {},
+ "closed_etag": "\"52afebee0f6ae1a15ddff73ae060450297baca8900fd46b93d13a46d7f7bef2b\"",
  "posts": {
   "1013/amd-prs": {
    "hash": "5993246db95410f2",
