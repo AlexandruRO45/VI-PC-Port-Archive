@@ -68,6 +68,13 @@ const MAX_PARTS: usize = 256;
 
 impl<'a> Container<'a> {
     pub fn parse(data: &'a [u8]) -> Result<Self, ShaderError> {
+        Self::parse_with_size(data).map(|(container, _)| container)
+    }
+
+    /// Parses a container and returns its declared byte length. `data` may
+    /// contain bytes after the container, as when a shader is embedded in a
+    /// larger file or followed by another container.
+    pub fn parse_with_size(data: &'a [u8]) -> Result<(Self, usize), ShaderError> {
         if data.len() < HEADER_SIZE || &data[0..4] != b"DXBC" {
             return Err(ShaderError::NotDxbc);
         }
@@ -101,11 +108,14 @@ impl<'a> Container<'a> {
                 data: body,
             });
         }
-        Ok(Container {
-            digest,
-            version,
-            parts,
-        })
+        Ok((
+            Container {
+                digest,
+                version,
+                parts,
+            },
+            total,
+        ))
     }
 
     pub fn part(&self, fourcc: FourCC) -> Option<&Part<'a>> {
@@ -168,6 +178,17 @@ mod tests {
         assert_eq!(c.part(FourCC::SFI0).unwrap().data, &[1, 2, 3, 4]);
         assert_eq!(c.part(FourCC::HASH).unwrap().data.len(), 20);
         assert!(c.part(FourCC::DXIL).is_none());
+    }
+
+    #[test]
+    fn parse_with_size_excludes_trailing_bytes() {
+        let container = build(&[(FourCC::SFI0, &[1, 2, 3, 4])]);
+        let mut data = container.clone();
+        data.extend_from_slice(b"trailing bytes");
+
+        let (parsed, size) = Container::parse_with_size(&data).unwrap();
+        assert_eq!(size, container.len());
+        assert_eq!(parsed.part(FourCC::SFI0).unwrap().data, &[1, 2, 3, 4]);
     }
 
     #[test]

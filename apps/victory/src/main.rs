@@ -12,8 +12,8 @@ mod inspect;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod replay;
 mod run;
-mod title_profile;
 mod shader;
+mod title_profile;
 mod translate;
 #[cfg(windows)]
 mod warm;
@@ -83,6 +83,9 @@ enum Command {
         /// Also list the decoded native instructions (implies --verbose).
         #[arg(long)]
         disasm: bool,
+        /// Write a versioned JSON report to stdout.
+        #[arg(long)]
+        json: bool,
     },
     /// Run every shader found (containers, SGD5 files) through the
     /// translator and report what it cannot handle yet.
@@ -261,7 +264,8 @@ fn main() -> Result<()> {
             paths,
             verbose,
             disasm,
-        } => shader::run(paths, verbose || disasm, disasm),
+            json,
+        } => shader::run(paths, verbose || disasm, disasm, json),
         Command::Translate {
             paths,
             validate,
@@ -271,11 +275,17 @@ fn main() -> Result<()> {
             warm,
         } => {
             // `VICTORY_VIEW_LIMIT=<null slot>`: translate as on a host whose view heap is capped
-            if let Some(n) = std::env::var("VICTORY_VIEW_LIMIT").ok().and_then(|v| v.parse().ok()) {
+            if let Some(n) = std::env::var("VICTORY_VIEW_LIMIT")
+                .ok()
+                .and_then(|v| v.parse().ok())
+            {
                 victory_shader::emit::set_view_heap_limit(n);
             }
             // `VICTORY_HOST_WAVE=32`: translate as for a GPU whose waves are at most 32 lanes
-            if let Some(n) = std::env::var("VICTORY_HOST_WAVE").ok().and_then(|v| v.parse().ok()) {
+            if let Some(n) = std::env::var("VICTORY_HOST_WAVE")
+                .ok()
+                .and_then(|v| v.parse().ok())
+            {
                 victory_shader::emit::set_host_max_wave(n);
             }
             if let Some(file) = warm {
@@ -285,9 +295,14 @@ fn main() -> Result<()> {
         }
         Command::Shaders { paths, jobs } => translate::precompile(paths, jobs),
         #[cfg(windows)]
-        Command::Warm { jobs, limit, again, used, these, threads } => {
-            warm::run(jobs, limit, again, used, these, threads)
-        }
+        Command::Warm {
+            jobs,
+            limit,
+            again,
+            used,
+            these,
+            threads,
+        } => warm::run(jobs, limit, again, used, these, threads),
         Command::Run {
             exe,
             unimplemented,
@@ -309,7 +324,11 @@ fn main() -> Result<()> {
         #[cfg(windows)]
         Command::Caches { delete } => caches::run(delete),
         #[cfg(windows)]
-        Command::UpscalerCheck { output, device, present } => {
+        Command::UpscalerCheck {
+            output,
+            device,
+            present,
+        } => {
             let size = output
                 .split_once(['x', 'X'])
                 .and_then(|(w, h)| Some([w.trim().parse().ok()?, h.trim().parse().ok()?]))
