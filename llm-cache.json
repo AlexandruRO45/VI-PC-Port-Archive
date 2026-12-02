@@ -1174,6 +1174,20 @@
       "test_tier": 0,
       "testing_hint": "Run `python -m unittest discover -s scripts -p test_triage_pr.py` and confirm the feed query omits status:success, that rollups past 100 check runs are read, and that stderr warns when issueCount exceeds PRs read."
     },
+    "3281:223b5658593a98f57113e356c2d4b3750533f5b8": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated; the full cap in place_on_pages and the owned_parts tile-splitting logic in texture_upload could not be fully reviewed.",
+        "Capping changes texture upload planning (own_tiles), so it touches the texel upload path, not only placement bookkeeping.",
+        "Overlaps XCL_ALIAS_COPY (#3094); enabling both is redundant, so their interaction needs testing."
+      ],
+      "test_tier": 2,
+      "testing_hint": "With XCL_PAIR_PAGES=1, confirm a sampled R9G9B9E5 view placed over an R32_UINT target reads non-zero texels after the neighbour is placed. With the switch off, confirm behaviour matches main."
+    },
     "3282:ea91c5f450620540e29f9b05f1ed0e0a769561d6": {
       "gpu_targets": [
         "nvidia",
@@ -1357,20 +1371,6 @@
       ],
       "test_tier": 2,
       "testing_hint": "With XCL_UMA_WINDOWS=16, confirm windows 0..3 are sparse and the coherent window is 4. Check XCL_SPARSE_WINDOWS=3 and =8 apply, and that 4- and 8-window layouts still use 3."
-    },
-    "3527:7c10aff751f42c451947639bc427562d53138494": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Diff is truncated; the rest of transitions_of, note_discards, and the depth_uav/device_x/real.rs/sharded.rs changes could not be reviewed.",
-        "note_created now records every non-buffer texture at creation even when no barrier group is used, and LAST.update drops the COUNTS gate, whi",
-        "Partial-plane legacy transitions now set the state to unknown, so later barriers from the undefined layout silently move nothing for that te"
-      ],
-      "test_tier": 2,
-      "testing_hint": "Verify no debug layer errors 538/527 when a render target or depth buffer created in COMMON is drawn or cleared before its first barrier, and that barrier-heavy titles run a 60s smoke clean."
     },
     "3546:ae8050f16375a210d3a3f12f56293d039cfe54bc": {
       "gpu_targets": [

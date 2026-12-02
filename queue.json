@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T16:52:30Z",
+  "generated_at": "2026-12-02T16:58:58Z",
   "counts": {
     "total_open_scanned": 958,
     "gate_passing_candidates": 524,
     "needing_tests": 167,
     "ready_to_merge": 83,
     "llm_cached": 167,
-    "llm_calls_this_run": 0
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -53,7 +53,7 @@
       "author": "hajduzsolt",
       "base": "main",
       "head_sha": "23da9be703ba710c5a6be61e3d40f9c62e43df83",
-      "updated_at": "2026-12-02T16:44:41Z",
+      "updated_at": "2026-12-02T16:54:51Z",
       "goal": true,
       "gpu_targets": [
         "nvidia",
@@ -66,7 +66,7 @@
         "area:d3d12"
       ],
       "safe_checks": 1,
-      "not_yet_checks": 1,
+      "not_yet_checks": 2,
       "checked_by": [
         "fromthemoonx"
       ],
@@ -188,7 +188,7 @@
       "author": "throny",
       "base": "main",
       "head_sha": "c92837900097f1495fe83b3ccb774eae151dbab8",
-      "updated_at": "2026-12-02T16:47:03Z",
+      "updated_at": "2026-12-02T16:55:11Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -202,7 +202,7 @@
         "area:docs-ci"
       ],
       "safe_checks": 1,
-      "not_yet_checks": 1,
+      "not_yet_checks": 2,
       "checked_by": [
         "vasanex"
       ],
@@ -3169,7 +3169,7 @@
       "author": "Royalflamejlh",
       "base": "main",
       "head_sha": "757086799551c770b5952ffcbe69ca8b47b072bf",
-      "updated_at": "2026-12-02T16:30:31Z",
+      "updated_at": "2026-12-02T16:53:47Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -3625,37 +3625,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 3527,
-      "title": "D3D12.X: a new texture leaves the undefined layout from its creation state",
-      "url": "https://github.com/xcl-dev/xcl/pull/3527",
-      "author": "afpruivo",
-      "base": "main",
-      "head_sha": "7c10aff751f42c451947639bc427562d53138494",
-      "updated_at": "2026-12-02T15:45:26Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify no debug layer errors 538/527 when a render target or depth buffer created in COMMON is drawn or cleared before its first barrier, and that barrier-heavy titles run a 60s smoke clean.",
-      "red_flags": [
-        "Diff is truncated; the rest of transitions_of, note_discards, and the depth_uav/device_x/real.rs/sharded.rs changes could not be reviewed.",
-        "note_created now records every non-buffer texture at creation even when no barrier group is used, and LAST.update drops the COUNTS gate, whi",
-        "Partial-plane legacy transitions now set the state to unknown, so later barriers from the undefined layout silently move nothing for that te"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 3507,
       "title": "D3D12.X: under Wine the driver blob cache answers a missing name from a listing",
       "url": "https://github.com/xcl-dev/xcl/pull/3507",
@@ -3748,6 +3717,38 @@
         "Scope is broader than the reported case: with the switch on, every qualifying UAV texture moves to shared pages, not only the two in the rep",
         "Test expectations in xg.rs are values measured from a vendor layout DLL, which raises provenance and licensing questions",
         "Diff is truncated, so the remaining test coverage and the placements.rs test bodies could not be fully reviewed"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3281,
+      "title": "D3D12.X: XCL_PAIR_PAGES=1 caps a texture in a live one's memory to its pages",
+      "url": "https://github.com/xcl-dev/xcl/pull/3281",
+      "author": "Pipodi",
+      "base": "main",
+      "head_sha": "223b5658593a98f57113e356c2d4b3750533f5b8",
+      "updated_at": "2026-12-02T16:40:52Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:memory"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "With XCL_PAIR_PAGES=1, confirm a sampled R9G9B9E5 view placed over an R32_UINT target reads non-zero texels after the neighbour is placed. With the switch off, confirm behaviour matches main.",
+      "red_flags": [
+        "Diff is truncated; the full cap in place_on_pages and the owned_parts tile-splitting logic in texture_upload could not be fully reviewed.",
+        "Capping changes texture upload planning (own_tiles), so it touches the texel upload path, not only placement bookkeeping.",
+        "Overlaps XCL_ALIAS_COPY (#3094); enabling both is redundant, so their interaction needs testing."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
