@@ -197,5 +197,7 @@
   "Git not installed": "Git no instalado",
   "No branch to follow": "Ninguna rama seguida",
   "Update check failed": "Comprobación fallida",
-  "Checked {time}": "Comprobado a las {time}"
+  "Checked {time}": "Comprobado a las {time}",
+  "Capture": "Captura",
+  "F9 saves a frame (-Capture).": "F9 guarda un fotograma (-Capture)."
 }

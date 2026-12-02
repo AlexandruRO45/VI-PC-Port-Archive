@@ -1395,7 +1395,8 @@ def run_gui() -> int:
             # once it started, so a start that failed leaves a change to count as one the next time.
             if self.process is not None:
                 self.diagnostic = diagnostic
-                self.settings["last_switches"] = json.dumps(args)
+                # The options of a normal PLAY: a diagnostic start's -Log must not count as chosen at the next one.
+                self.settings["last_switches"] = json.dumps(switch_args(self.settings))
                 try:
                     save_settings(self.settings)
                 except OSError:
@@ -1760,6 +1761,7 @@ def run_gui() -> int:
             self.toggle(diag, "log", t("Log to a file"), tip=t("Writes the game's output to the logs folder (-Log)."))
             self.toggle(diag, "dred", t("Crash tracing (DRED)"), t("Names what the GPU was doing when it stopped"),
                         t("When the graphics card stops the game, the log says what it was doing."))
+            self.toggle(diag, "capture", t("Capture"), t("F9 saves a frame (-Capture)."))
             self.toggle(diag, "check_updates", t("Check for updates at start"),
                         tip=t("Asks git whether this copy is behind (git fetch)."))
             line = tk.Frame(diag, bg=PANEL)

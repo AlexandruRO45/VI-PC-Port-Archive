@@ -197,5 +197,7 @@
   "Git not installed": "Git non installé",
   "No branch to follow": "Aucune branche suivie",
   "Update check failed": "Vérification échouée",
-  "Checked {time}": "Vérifié à {time}"
+  "Checked {time}": "Vérifié à {time}",
+  "Capture": "Capture",
+  "F9 saves a frame (-Capture).": "F9 enregistre une image (-Capture)."
 }
