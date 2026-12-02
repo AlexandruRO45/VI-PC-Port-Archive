@@ -230,7 +230,7 @@ if ($Fast -or $Cbv) {
     # 041610: 29.0 against 27.8 fps median, the submit thread 29-30 against 32-33 ms a frame).
     $settings.VICTORY_TITLE_SUBMIT_MERGE = '1'
     # (With -SoftPages only: they came with the builds whose streaming was reworked, after 11:55.)
-    if ($SoftPages) { $settings.VICTORY_INDIRECT_BATCH_WIDE = '1'; $settings.VICTORY_CLAMP_SCAN = '1'; $settings.VICTORY_JOIN_SEND = '1' }
+    if ($SoftPages) { $settings.VICTORY_INDIRECT_BATCH_WIDE = '1'; $settings.VICTORY_CLAMP_SCAN = '1' }
     if ($Build -eq 'diag') { $settings.VICTORY_D3D12_DRED = 'faults' }
 }
 if ($Cbv) { $settings.VICTORY_PORT_CBV = '1' }
