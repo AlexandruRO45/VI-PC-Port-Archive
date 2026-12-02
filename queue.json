@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T04:17:08Z",
+  "generated_at": "2026-12-02T04:22:48Z",
   "counts": {
     "total_open_scanned": 964,
-    "gate_passing_candidates": 539,
-    "needing_tests": 198,
+    "gate_passing_candidates": 541,
+    "needing_tests": 200,
     "ready_to_merge": 63,
-    "llm_cached": 198,
-    "llm_calls_this_run": 0
+    "llm_cached": 200,
+    "llm_calls_this_run": 2
   },
   "items": [
     {
@@ -2603,6 +2603,71 @@
       "red_flags": [
         "Per-component to_lowercase uses full Unicode lowercasing (e.g. \u0130 expands to two code points), which may not match NTFS simple case-folding; ",
         "Case-insensitive matching splits root_lc on '\\' without handling empty components, so roots with repeated separators may behave unexpectedly"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3656,
+      "title": "Recompiler: direct-DXIL Wave64 native ms_6_6 mesh translator and packed PS ISG1/MS OSG1",
+      "url": "https://github.com/xcl-dev/xcl/pull/3656",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "eafe8ae825202eeaccbb1c8da9757c6a788727c2",
+      "updated_at": "2026-12-02T04:09:01Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "With XCL_NATIVE_MESH=1, verify 64- and 128-thread mesh shaders render identically to the HLSL fallback, with no hangs on Blackwell ms_6_6. Also check that PS ISG1 / MS OSG1 packing links correctly.",
+      "red_flags": [
+        "Changes signature row sort order in sig_part for all shaders, not only the new path; existing DXIL output may change",
+        "Stacked on unmerged #3327; the diff and summary are truncated, so the full change set cannot be reviewed",
+        "Relies on a 28 KiB TGSM budget and barrier-region analysis that need stress testing on real mesh workloads"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3654,
+      "title": "Recompiler: outline repeated direct-DXIL helpers into internal functions",
+      "url": "https://github.com/xcl-dev/xcl/pull/3654",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "03d8adeb89ab1492a718ff3bc07f3bf86355cbd3",
+      "updated_at": "2026-12-02T04:12:10Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Confirm generated DXIL validates and that graphics and compute shaders render identically before and after, especially default f16 conversion rounding and split compute dispatches.",
+      "red_flags": [
+        "Stacked on unmerged #3645 and will be rebased later, so the base diff is not yet stable.",
+        "Default f16 conversion now uses a helper with an added rounding step, a behavioral change in shader output.",
+        "Summary says 15 files but the changed-file list has 17, and the diff is truncated."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
