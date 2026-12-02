@@ -30,6 +30,18 @@ AFTERMATH = "LEONIDA_AFTERMATH"
 README = REPO / "scripts" / "windows-boot" / "README.md"
 
 
+def short_path(path):
+    """The 8.3 short spelling of an existing path (GetShortPathNameW), or the path as given where there is none."""
+    import ctypes
+    from ctypes import wintypes
+    get = ctypes.WinDLL("kernel32", use_last_error=True).GetShortPathNameW
+    get.argtypes = [wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD]
+    get.restype = wintypes.DWORD
+    size = get(str(path), None, 0)
+    buffer = ctypes.create_unicode_buffer(size or 1)
+    return buffer.value if size and get(str(path), buffer, size) < size else str(path)
+
+
 @unittest.skipUnless(sys.platform == "win32" and POWERSHELL, "boot.ps1 is a Windows PowerShell script")
 class BootJournalSeedTest(unittest.TestCase):
     def setUp(self):
@@ -159,6 +171,26 @@ class BootJournalSeedTest(unittest.TestCase):
         (self.runtime / "pipeline_cache.d").mkdir()
         lines = self.env_lines(runtime="port\\gta6rt.exe", command_in=str(self.tmp))
         self.assertEqual(os.path.normcase(lines.get(SEED, "")), os.path.normcase(str(self.runtime / "pipeline_cache.d")))
+
+    def short_tmp(self):
+        """self.tmp spelled with 8.3 names, as %TEMP% is on the GitHub runner (C:\\Users\\RUNNER~1\\...)."""
+        short = short_path(self.tmp)
+        if os.path.normcase(short) == os.path.normcase(str(self.tmp)):
+            self.skipTest("this volume makes no 8.3 short names")
+        return short
+
+    def test_a_short_runtime_path_gives_the_same_seed(self):
+        (self.runtime / "pipeline_cache.d").mkdir()
+        runtime = os.path.join(self.short_tmp(), "port")
+        lines = self.env_lines(runtime=os.path.join(runtime, "gta6rt.exe"))
+        self.assertEqual(os.path.normcase(lines.get(SEED, "")), os.path.normcase(os.path.join(runtime, "pipeline_cache.d")))
+
+    def test_a_relative_runtime_from_a_short_shell_location_gives_the_same_seed(self):
+        (self.runtime / "pipeline_cache.d").mkdir()
+        shell = self.short_tmp()
+        lines = self.env_lines(runtime="port\\gta6rt.exe", command_in=shell)
+        self.assertEqual(os.path.normcase(lines.get(SEED, "")),
+                         os.path.normcase(os.path.join(shell, "port", "pipeline_cache.d")))
 
     def test_device_fault_default_leaves_the_journal_names_alone(self):
         self.assertEqual(self.env_lines().get(DEVICE_FAULT), "2")
