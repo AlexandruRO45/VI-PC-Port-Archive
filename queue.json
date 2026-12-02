@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T04:04:47Z",
+  "generated_at": "2026-12-02T04:06:45Z",
   "counts": {
     "total_open_scanned": 957,
     "gate_passing_candidates": 532,
     "needing_tests": 191,
     "ready_to_merge": 63,
     "llm_cached": 191,
-    "llm_calls_this_run": 1
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -3059,7 +3059,7 @@
       "author": "Royalflamejlh",
       "base": "main",
       "head_sha": "bc55ba1fed22c0a59a645472f6267c6153a9494c",
-      "updated_at": "2026-12-02T03:00:33Z",
+      "updated_at": "2026-12-02T04:04:53Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
