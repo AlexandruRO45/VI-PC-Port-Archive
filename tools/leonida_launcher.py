@@ -45,6 +45,7 @@ DEFAULTS: dict = {
     "mods_dir": "",
     "dlss": True,            # off = -NoDlss
     "ray_tracing": False,    # -RayTracing
+    "hardware_rt": False,    # -HardwareRT (a trial, in place of -RayTracing)
     "smooth_motion": False,  # -SmoothMotion
     "precompile": True,      # off = -NoPrecompile
     "precompile_all": False, # -PrecompileAll
@@ -138,7 +139,9 @@ def switch_args(settings: dict) -> list[str]:
         args += ["-Dlss", settings["dlss_mode"]]
     if settings["frame_gen"]:
         args += ["-FrameGen", str(settings["frame_gen"])]
-    if settings["ray_tracing"]:
+    if settings.get("hardware_rt"):
+        args.append("-HardwareRT")
+    elif settings["ray_tracing"]:
         args.append("-RayTracing")
     if settings["smooth_motion"]:
         args.append("-SmoothMotion")
@@ -681,6 +684,7 @@ def run_gui() -> int:
             options.columnconfigure(1, weight=1)
             checks = (("dlss", "DLSS (off = -NoDlss: the picture is stretched)"),
                       ("ray_tracing", "Ray tracing (-RayTracing, slower)"),
+                      ("hardware_rt", "Hardware ray tracing (-HardwareRT, a trial)"),
                       ("smooth_motion", "Smooth Motion (-SmoothMotion, RTX 40 and 50)"),
                       ("precompile", "Prepare shaders before starting (off = -NoPrecompile)"),
                       ("series_x", "Series X profile (-SeriesX, much slower)"),
