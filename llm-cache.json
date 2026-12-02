@@ -1809,33 +1809,6 @@
       "test_tier": 2,
       "testing_hint": "Run the texture upload and title texture GPU tests together repeatedly, including the placed-texture test beside the unaligned-level test. Confirm no reclaim or poisoned-lock failures appear."
     },
-    "3637:52bbcc38f2fd74ac0c9a37928698064efeaf7195": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "A 60000 ms cap lets PresentX hold the presenter lock for up to a minute, which can stall queue release; check for hangs at the cap.",
-        "The timeout counter is a process-wide static, so counts are shared across presenters and are not per-device."
-      ],
-      "test_tier": 2,
-      "testing_hint": "Force a PresentX copy wait to time out and confirm the warning appears with a count that follows the first-eight-then-doubling pattern. Set XCL_PRESENT_WAIT_MS to a few values and confirm the logged limit and the 60000 m"
-    },
-    "3638:17f57574d0d4c1cebaae15ab3e43a51f675edf8a": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "report_now (watchdog) now blocks on RECORDS.lock() via write_unlogged instead of try_lock, so a stuck holder can hang the watchdog report.",
-        "cpu_counts reads a title-supplied address through dstorage::read_own in unsafe code, and takes kernelx::mirrors locks on the command recordi",
-        "The sparse.rs change is truncated in the description (\"only tries the spar\"), so its behavior cannot be verified from the PR text."
-      ],
-      "test_tier": 2,
-      "testing_hint": "With XCL_INDIRECT_CPU=1, confirm out-of-range ExecuteIndirect lines gain the CPU-side fields and stay correct under load. With it unset, confirm log output is unchanged and no extra reads occur."
-    },
     "3640:4908fa2ea019986d1378e4cf2b19ad12cf2c97cf": {
       "gpu_targets": [
         "nvidia",

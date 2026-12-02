@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T22:22:41Z",
+  "generated_at": "2026-12-02T22:27:31Z",
   "counts": {
     "total_open_scanned": 885,
-    "gate_passing_candidates": 462,
-    "needing_tests": 191,
+    "gate_passing_candidates": 460,
+    "needing_tests": 189,
     "ready_to_merge": 12,
-    "llm_cached": 191,
+    "llm_cached": 189,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -3468,70 +3468,6 @@
         "pixel_history.rs is a new 942-line file, but the diff shows only its header comment, so the implementation cannot be reviewed from this text",
         "Before/after readback copies run around every draw in the hot path when enabled, with a 64 MiB readback budget; overhead and memory impact a",
         "graphics_bound and the indirect path now early-return on XCL_SKIP_PS, which changes draw counts and binding state for skipped draws"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3638,
-      "title": "D3D12.X: XCL_INDIRECT_CPU=1 logs the CPU's counts next to bad indirect counts",
-      "url": "https://github.com/xcl-dev/xcl/pull/3638",
-      "author": "vasanex",
-      "base": "main",
-      "head_sha": "17f57574d0d4c1cebaae15ab3e43a51f675edf8a",
-      "updated_at": "2026-12-02T21:44:36Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:docs-ci",
-        "area:memory"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "With XCL_INDIRECT_CPU=1, confirm out-of-range ExecuteIndirect lines gain the CPU-side fields and stay correct under load. With it unset, confirm log output is unchanged and no extra reads occur.",
-      "red_flags": [
-        "report_now (watchdog) now blocks on RECORDS.lock() via write_unlogged instead of try_lock, so a stuck holder can hang the watchdog report.",
-        "cpu_counts reads a title-supplied address through dstorage::read_own in unsafe code, and takes kernelx::mirrors locks on the command recordi",
-        "The sparse.rs change is truncated in the description (\"only tries the spar\"), so its behavior cannot be verified from the PR text."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3637,
-      "title": "D3D12.X: log PresentX waits that time out; XCL_PRESENT_WAIT_MS",
-      "url": "https://github.com/xcl-dev/xcl/pull/3637",
-      "author": "vasanex",
-      "base": "main",
-      "head_sha": "52bbcc38f2fd74ac0c9a37928698064efeaf7195",
-      "updated_at": "2026-12-02T21:08:31Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:docs-ci"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Force a PresentX copy wait to time out and confirm the warning appears with a count that follows the first-eight-then-doubling pattern. Set XCL_PRESENT_WAIT_MS to a few values and confirm the logged limit and the 60000 m",
-      "red_flags": [
-        "A 60000 ms cap lets PresentX hold the presenter lock for up to a minute, which can stall queue release; check for hangs at the cap.",
-        "The timeout counter is a process-wide static, so counts are shared across presenters and are not per-device."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
