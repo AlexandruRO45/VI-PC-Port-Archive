@@ -6980,7 +6980,7 @@ impl Host {
             {
                 cuts.push(at);
                 cuts.sort_unstable();
-            }                                               
+            }
             if let Some((heaps, made)) = to_send {
                 // The value is given now, and the flight joins the line
                 // when this returns: the next submission sees what it
