@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T20:01:15Z",
+  "generated_at": "2026-12-02T20:02:53Z",
   "counts": {
     "total_open_scanned": 889,
-    "gate_passing_candidates": 476,
-    "needing_tests": 205,
+    "gate_passing_candidates": 477,
+    "needing_tests": 206,
     "ready_to_merge": 3,
-    "llm_cached": 205,
-    "llm_calls_this_run": 0
+    "llm_cached": 206,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -2787,6 +2787,38 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3718,
+      "title": "D3D12.X: bound CreateShaderResourceViewAtX textures to resident mips",
+      "url": "https://github.com/xcl-dev/xcl/pull/3718",
+      "author": "Lakanya",
+      "base": "main",
+      "head_sha": "ae76c681f6b5e0ff1bf595f53132557aba8f692b",
+      "updated_at": "2026-12-02T20:00:21Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:hle"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify streamed 2D textures made via CreateShaderResourceViewAtX with MostDetailedMip>0 or ResourceMinLODClamp>0 render correctly, with no black neighbouring albedo, normal, or poster textures across repeated runs. Also ",
+      "red_flags": [
+        "Diff is truncated mid-sentence in the summary; the title_textures Entry/Due extent wiring and the xg.rs resident_mip_bytes body are not full",
+        "with_resident_cap and sync_srv_at definitions are not in the shown diff, so cap propagation cannot be verified",
+        "MADE cache keyed by (va, desc) without first_mip/cap; a hit with a different cap relies on sync_srv_at to update extent"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3711,
       "title": "D3D12.X: keep first scale_indirect_pipeline entry alive across races",
       "url": "https://github.com/xcl-dev/xcl/pull/3711",
@@ -2858,7 +2890,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "69ac2d73b2d2a1339c480e6fe21999e2b7e0ac6d",
-      "updated_at": "2026-12-02T16:00:55Z",
+      "updated_at": "2026-12-02T20:00:03Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -2923,7 +2955,7 @@
       "author": "BBareth",
       "base": "main",
       "head_sha": "deb903fd3f3d87286a4d7e00fc523e70b40d4dd7",
-      "updated_at": "2026-12-02T19:58:50Z",
+      "updated_at": "2026-12-02T20:00:20Z",
       "goal": false,
       "gpu_targets": [
         "amd"
