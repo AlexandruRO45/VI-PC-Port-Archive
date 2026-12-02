@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T22:09:45Z",
+  "generated_at": "2026-12-02T22:11:17Z",
   "counts": {
     "total_open_scanned": 887,
     "gate_passing_candidates": 465,
@@ -2709,7 +2709,7 @@
       "author": "b3IKK",
       "base": "main",
       "head_sha": "7124d1efab59ad2cadbecee8c95a356dfa6188b4",
-      "updated_at": "2026-12-02T17:13:26Z",
+      "updated_at": "2026-12-02T22:09:11Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
