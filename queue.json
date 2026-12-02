@@ -1,12 +1,12 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T16:09:11Z",
+  "generated_at": "2026-12-02T16:11:01Z",
   "counts": {
     "total_open_scanned": 958,
     "gate_passing_candidates": 524,
-    "needing_tests": 168,
-    "ready_to_merge": 81,
+    "needing_tests": 167,
+    "ready_to_merge": 83,
     "llm_cached": 167,
     "llm_calls_this_run": 0
   },
@@ -1130,42 +1130,6 @@
         "Uses undocumented NtQuerySystemInformation class 144 via raw-dylib linking and reads its struct by pointer cast.",
         "Job-limit detection can't see limits on outer jobs of nested jobs, so growth may be counted wrongly there.",
         "Summary text is truncated mid-measurement, so the claimed 1.7 GB reading and its context can't be verified from the PR."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3486,
-      "title": "Recompiler: flat heap reads outside the windows take the null view",
-      "url": "https://github.com/xcl-dev/xcl/pull/3486",
-      "author": "KDenKC",
-      "base": "main",
-      "head_sha": "87c10e692424c5f212cadb99b88df0fb6b3f5e14",
-      "updated_at": "2026-12-02T14:12:49Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:memory",
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "Pipodi"
-      ],
-      "disagrees": false,
-      "testing_hint": "With XCL_HEAP_FLAT=1, confirm compute and scalar heap reads past num_records or under false EXEC take the MEM_NULL_LOAD view and return zeros, not window 0 data. Check the shared_heap null UAV write order.",
-      "red_flags": [
-        "Stacked on unmerged #3349; the null view is only a buffer once that lands, so this is not standalone-testable on main",
-        "Diff is truncated in the console_heap.rs hunk; the full shared_heap write order cannot be verified from the provided text",
-        "DXC-dependent test returns early via skip_test when DXC is absent, so the scalar flat-read assertion may silently not run"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -2744,7 +2708,7 @@
       "author": "jeroenhaentjens",
       "base": "main",
       "head_sha": "84fba57feeff5d39f1fec6c1aa06647851d624a3",
-      "updated_at": "2026-12-02T13:33:34Z",
+      "updated_at": "2026-12-02T16:07:42Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -6072,6 +6036,26 @@
       "checked_by": [
         "Decodere",
         "fromthemoonx"
+      ]
+    },
+    {
+      "number": 3614,
+      "title": "D3D12.X: spill overflow two-pass UAV buffers to L0 system memory",
+      "url": "https://github.com/xcl-dev/xcl/pull/3614",
+      "head_sha": "4179a5a59e50520bab7f0be8b608a0e8625a2db1",
+      "checked_by": [
+        "jsalzy",
+        "vasanex"
+      ]
+    },
+    {
+      "number": 3615,
+      "title": "D3D12.X: cap eager translate-ahead backlog and gate build-ahead on physical RAM",
+      "url": "https://github.com/xcl-dev/xcl/pull/3615",
+      "head_sha": "adeec387742f5786852472d5b6625d3ae3d3a8fe",
+      "checked_by": [
+        "fromthemoonx",
+        "jsalzy"
       ]
     },
     {
