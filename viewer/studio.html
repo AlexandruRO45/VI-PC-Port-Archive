@@ -983,7 +983,9 @@ function renderAccordionList() {
     const matchesCat = (activeCategory === 'ALL' || m.category === activeCategory);
     const matchesSearch = !modelSearchQuery ||
       m.name.toLowerCase().includes(modelSearchQuery) ||
-      (m.category && m.category.toLowerCase().includes(modelSearchQuery)) ||
+      // The category as shown (catNames of the chosen language) and the server's name both match.
+      (m.category && (m.category.toLowerCase().includes(modelSearchQuery) ||
+        categoryLabel(m.category).toLowerCase().includes(modelSearchQuery))) ||
       (m.folder && m.folder.toLowerCase().includes(modelSearchQuery));
     return matchesCat && matchesSearch;
   });
