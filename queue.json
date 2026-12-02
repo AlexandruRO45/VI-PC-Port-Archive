@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T22:36:43Z",
+  "generated_at": "2026-12-02T22:41:48Z",
   "counts": {
     "total_open_scanned": 885,
-    "gate_passing_candidates": 462,
-    "needing_tests": 191,
+    "gate_passing_candidates": 463,
+    "needing_tests": 192,
     "ready_to_merge": 12,
-    "llm_cached": 191,
-    "llm_calls_this_run": 3
+    "llm_cached": 192,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -2690,6 +2690,39 @@
         "WM_EXITSIZEMOVE no longer re-holds the cursor after a move loop when the window has focus; the old handler did, and the new test asserts Non",
         "The new test covers only the cursor_hold and attach_activation helpers, not attach's GetForegroundWindow path.",
         "WM_ACTIVATE with WA_ACTIVE now holds without the foreground check the other arms keep, a behavior change not called out in the summary."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3734,
+      "title": "D3D12.X: retain reserved backing through the final tile mapping",
+      "url": "https://github.com/xcl-dev/xcl/pull/3734",
+      "author": "jeroenhaentjens",
+      "base": "main",
+      "head_sha": "ec06277bd366db39b2861941cceb0bc529a59d84",
+      "updated_at": "2026-12-02T22:40:23Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci",
+        "area:memory"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run a reserved-texture workload with XCL_LATE_RELEASE=0 and default, confirming tile backing is not freed before the final NULL mapping fence completes. Check that queue-marker retry and the WARP failed-signal case don't",
+      "red_flags": [
+        "Diff is truncated mid-function in drain_known, so the final call site and lock handling cannot be fully verified",
+        "Seal/end_seal revision and lock-released signalling logic is intricate; ordering and rollback on failed signals need careful review",
+        "Fence value overflow guard changed to reject u64::MAX, which can stall release batches if reached"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
