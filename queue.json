@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T04:11:48Z",
+  "generated_at": "2026-12-02T04:13:45Z",
   "counts": {
     "total_open_scanned": 964,
-    "gate_passing_candidates": 537,
-    "needing_tests": 196,
+    "gate_passing_candidates": 539,
+    "needing_tests": 198,
     "ready_to_merge": 63,
-    "llm_cached": 193,
-    "llm_calls_this_run": 0
+    "llm_cached": 198,
+    "llm_calls_this_run": 5
   },
   "items": [
     {
@@ -2892,6 +2892,44 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3642,
+      "title": "D3D12.X: XCL_SHADER_MEM_STATS writes a placement table per allocation",
+      "url": "https://github.com/xcl-dev/xcl/pull/3642",
+      "author": "Royalflamejlh",
+      "base": "main",
+      "head_sha": "5653fd690ba50154b354a9551da29da13683fb89",
+      "updated_at": "2026-12-02T04:10:40Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:directstorage",
+        "area:docs-ci",
+        "area:hle",
+        "area:memory",
+        "area:recompiler",
+        "area:shaders",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "With XCL_SHADER_MEM_STATS=1, confirm placement_<n>.tsv appears per window line and at exit, with plausible GPU access counts and suggestions. Also confirm runs with the switch off are unchanged.",
+      "red_flags": [
+        "Changes every shader translation (extra atomic per counted store, 16 MB buffer), so all pipelines recompile with the switch on",
+        "Exit table is skipped if another thread holds the counts or allocations; the skip path needs checking for silent data loss",
+        "Diff is truncated in review; allocation-release and address-reuse handling in the placement logic is not fully visible"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3641,
       "title": "D3D12.X: XCL_MESH_RECORDS reads back a mesh draw's records",
       "url": "https://github.com/xcl-dev/xcl/pull/3641",
@@ -3117,6 +3155,117 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3631,
+      "title": "D3D12.X: XCL_SHADER_MEM_STATS keeps each page's last storing programs",
+      "url": "https://github.com/xcl-dev/xcl/pull/3631",
+      "author": "Royalflamejlh",
+      "base": "main",
+      "head_sha": "044997138ecba18fbead6d2a19dec15505408315",
+      "updated_at": "2026-12-02T04:10:58Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:directstorage",
+        "area:docs-ci",
+        "area:hle",
+        "area:memory",
+        "area:recompiler",
+        "area:shaders",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "With XCL_HEAP_WINDOWS=1, XCL_WINDOW_STATS and XCL_SHADER_MEM_STATS=1, confirm writer lines list up to four [SHADER] hashes per page, newest first. Confirm the crash report shows them and that the switch-off path is uncha",
+      "red_flags": [
+        "Diff and summary are truncated; the listed test name is cut off, so full test coverage cannot be verified.",
+        "Per-store atomic exchange on the shader hot path, and every pipeline is recompiled while the switch is on; the performance cost is unmeasure",
+        "XCL's own CPU-write writer tracking is kept without a switch, a default-on behavior change in the crash path and memory footprint."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3630,
+      "title": "D3D12.X: XCL_SHADER_MEM_STATS counts shader accesses through the windows",
+      "url": "https://github.com/xcl-dev/xcl/pull/3630",
+      "author": "Royalflamejlh",
+      "base": "main",
+      "head_sha": "5b16d60680b9ae0a614000dd93e666f9d6913ae6",
+      "updated_at": "2026-12-02T04:10:37Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:directstorage",
+        "area:docs-ci",
+        "area:hle",
+        "area:memory",
+        "area:recompiler",
+        "area:shaders",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "With XCL_SHADER_MEM_STATS=1, XCL_HEAP_WINDOWS=1 and XCL_WINDOW_STATS set, confirm the window lines show plausible GPU read/write deltas and the outside line lists off-window pages. With the flag off, confirm translation ",
+      "red_flags": [
+        "Stacked on unmerged PRs #3627-#3629; the diff alone does not build or review cleanly without them",
+        "501 changed lines, over the ~400 target; diff is truncated so the lower_mem.rs instrumentation cannot be fully reviewed",
+        "Adds an 8 MB shader-visible counter buffer and per-access atomics into every translated program when enabled, which may affect shader perfor"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3629,
+      "title": "Memory: crash reports list XCL's own last writes to the registers' pages",
+      "url": "https://github.com/xcl-dev/xcl/pull/3629",
+      "author": "Royalflamejlh",
+      "base": "main",
+      "head_sha": "53f2c1fd9129212a1c49378a96a7f0e4fe98abad",
+      "updated_at": "2026-12-02T04:10:36Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:directstorage",
+        "area:docs-ci",
+        "area:hle",
+        "area:memory"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Trigger an unhandled exception with a register pointing into title memory and confirm the log lists recent XCL writes to that 64 KiB page, newest first. Also check XCL_WINDOW_STATS output and a 60s smoke run for slowdown",
+      "red_flags": [
+        "Lock-free 16,384-entry ring with overwrite-while-written logic; slot consistency under concurrent writers needs careful review and stress te",
+        "record() is always on and sits on hot write paths (page maps, copies, GPU-view writes), so per-write cost needs measurement.",
+        "want_view now calls window_stats::given on every address outside views even when stats are disabled; confirm it returns immediately."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3628,
       "title": "xcl run: the crash report places every register in the title's memory",
       "url": "https://github.com/xcl-dev/xcl/pull/3628",
@@ -3147,6 +3296,39 @@
         "Diff is truncated; the window_stats hooks in sparse.rs and bind.rs cannot be fully reviewed.",
         "Changes the staged-upload path from drain to iter plus clear, which alters buffer ownership and needs checking.",
         "Adds stats calls on the hot bind and upload paths; confirm the disabled-path cost is negligible."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3627,
+      "title": "D3D12.X: XCL_WINDOW_STATS logs each memory window's traffic",
+      "url": "https://github.com/xcl-dev/xcl/pull/3627",
+      "author": "Royalflamejlh",
+      "base": "main",
+      "head_sha": "4e2d2887b4dedab58b3bdf6f5c8b1224980133f0",
+      "updated_at": "2026-12-02T04:10:34Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci",
+        "area:memory"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run with XCL_WINDOW_STATS unset and set to 1 for a 60s smoke. Confirm per-window and outside-window lines appear when set, none when unset, and frame timing is unchanged.",
+      "red_flags": [
+        "Diff is truncated before window_stats.rs body, so the claimed one-load cost when disabled is unverified.",
+        "given() is called on hot GPU-view paths before any enabled check; confirm it returns immediately when off.",
+        "sparse.rs upload path changed from drain() to iter()+clear(); confirm staged entries are not reused or lost on error paths."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -4229,63 +4411,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 2684,
-      "title": "Resolve relative game path in smoke runs",
-      "url": "https://github.com/xcl-dev/xcl/pull/2684",
-      "author": "luckyteagirl",
-      "base": "main",
-      "head_sha": "a9d11d6c6f85367c10c77e3b5275987405b50904",
-      "updated_at": "2026-12-01T08:42:40Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 0,
-      "areas": [
-        "area:docs-ci",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run scripts/test-smoke-relative-game.tests.ps1 and confirm relative -Game values ('.\\Game With Spaces' and '.') produce the same title hash as the absolute path.",
-      "red_flags": [
-        "Absolute-path regex does not cover drive-relative (C:foo) or extended (\\\\?\\) paths, which may be resolved incorrectly.",
-        "Test finally block calls Resolve-Path on $fixture, which throws if setup failed before the directory was created.",
-        "Stand-in launcher checks %~2 for the game path; this must match the argument order smoke.ps1 actually passes."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2681,
-      "title": "Ignore commented GDK table rows",
-      "url": "https://github.com/xcl-dev/xcl/pull/2681",
-      "author": "luckyteagirl",
-      "base": "main",
-      "head_sha": "499738640791d2c65e6822fe04d100271f8547b0",
-      "updated_at": "2026-12-01T08:42:08Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 0,
-      "areas": [
-        "area:docs-ci",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run scripts/test_gdk_table_comments.py and confirm commented and block-commented API rows are excluded while active rows and the quoted-slash row remain in the generated table.",
-      "red_flags": [
-        "Comment stripping uses a single regex; an unterminated quote in active code could change how later comment markers are matched, and the test",
-        "The Source URL is read from the raw input before stripping, so a commented-out Source line would still be picked up; worth confirming this i"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 2681,
       "title": "Ignore commented GDK table rows",
       "url": "https://github.com/xcl-dev/xcl/pull/2681",
@@ -5314,38 +5439,6 @@
         "Correctness depends on a fixed 64-entry ended window; if more than 64 buffers end between GetState and the lookup, a stale raw token can sti",
         "destroy_voice clears the ended ring without checking whether decoded buffer-end callbacks are still in flight.",
         "The ABA test's allocator-reuse assertion is probabilistic; the guarantee comes from holding the allocation, not from the test."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2316,
-      "title": "Recompiler: emit direct quad ops for quad-local PS swizzles and DPP",
-      "url": "https://github.com/xcl-dev/xcl/pull/2316",
-      "author": "saintwolf",
-      "base": "main",
-      "head_sha": "a4b2c195bf3fd7c5f13baec79c06fa489b8eb342",
-      "updated_at": "2026-12-01T07:48:52Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "In pixel shaders, confirm quad-local ds_swizzle/DPP reads lower to quadOp or quadReadLaneAt with no WaveReadLaneAt, and that VS still emits WaveReadLaneAt. Verify GPU parity against HLSL on wave32 hardware.",
-      "red_flags": [
-        "GPU parity test skips without a wave32 GPU or DXC, so the wave64 path gets only IR-level checks",
-        "Diff is truncated; the remainder of gpu_ps_direct_quad_swizzle_and_dpp_match_hlsl is unverified",
-        "Changes DCE-sensitive lowering across both wave modes; the quadOp/QuadReadLaneAt call-count assertions depend on exact disassembly text"
       ],
       "triaged_by": "claude-haiku-5-5"
     },

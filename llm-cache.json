@@ -2061,6 +2061,20 @@
       "test_tier": 1,
       "testing_hint": "Confirm the default (unset) still uses arrival counters for one-wave compute and mesh groups. With XCL_WAVE64_SPIN=0, check that exchanges are correct and that concurrent one-wave programs do not hang."
     },
+    "3627:4e2d2887b4dedab58b3bdf6f5c8b1224980133f0": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated before window_stats.rs body, so the claimed one-load cost when disabled is unverified.",
+        "given() is called on hot GPU-view paths before any enabled check; confirm it returns immediately when off.",
+        "sparse.rs upload path changed from drain() to iter()+clear(); confirm staged entries are not reused or lost on error paths."
+      ],
+      "test_tier": 2,
+      "testing_hint": "Run with XCL_WINDOW_STATS unset and set to 1 for a 60s smoke. Confirm per-window and outside-window lines appear when set, none when unset, and frame timing is unchanged."
+    },
     "3628:bc55ba1fed22c0a59a645472f6267c6153a9494c": {
       "gpu_targets": [
         "nvidia",
@@ -2074,6 +2088,48 @@
       ],
       "test_tier": 2,
       "testing_hint": "Force an unhandled exception with registers pointing into a sparse window, a view, and a graphics reservation; confirm one line per 64 KiB page with region and counters. Also check that uploads and writebacks run unchang"
+    },
+    "3629:53f2c1fd9129212a1c49378a96a7f0e4fe98abad": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Lock-free 16,384-entry ring with overwrite-while-written logic; slot consistency under concurrent writers needs careful review and stress te",
+        "record() is always on and sits on hot write paths (page maps, copies, GPU-view writes), so per-write cost needs measurement.",
+        "want_view now calls window_stats::given on every address outside views even when stats are disabled; confirm it returns immediately."
+      ],
+      "test_tier": 2,
+      "testing_hint": "Trigger an unhandled exception with a register pointing into title memory and confirm the log lists recent XCL writes to that 64 KiB page, newest first. Also check XCL_WINDOW_STATS output and a 60s smoke run for slowdown"
+    },
+    "3630:5b16d60680b9ae0a614000dd93e666f9d6913ae6": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Stacked on unmerged PRs #3627-#3629; the diff alone does not build or review cleanly without them",
+        "501 changed lines, over the ~400 target; diff is truncated so the lower_mem.rs instrumentation cannot be fully reviewed",
+        "Adds an 8 MB shader-visible counter buffer and per-access atomics into every translated program when enabled, which may affect shader perfor"
+      ],
+      "test_tier": 3,
+      "testing_hint": "With XCL_SHADER_MEM_STATS=1, XCL_HEAP_WINDOWS=1 and XCL_WINDOW_STATS set, confirm the window lines show plausible GPU read/write deltas and the outside line lists off-window pages. With the flag off, confirm translation "
+    },
+    "3631:044997138ecba18fbead6d2a19dec15505408315": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff and summary are truncated; the listed test name is cut off, so full test coverage cannot be verified.",
+        "Per-store atomic exchange on the shader hot path, and every pipeline is recompiled while the switch is on; the performance cost is unmeasure",
+        "XCL's own CPU-write writer tracking is kept without a switch, a default-on behavior change in the crash path and memory footprint."
+      ],
+      "test_tier": 3,
+      "testing_hint": "With XCL_HEAP_WINDOWS=1, XCL_WINDOW_STATS and XCL_SHADER_MEM_STATS=1, confirm writer lines list up to four [SHADER] hashes per page, newest first. Confirm the crash report shows them and that the switch-off path is uncha"
     },
     "3633:05c33e918be5a8caeb857f135de449e01f67b483": {
       "gpu_targets": [
@@ -2170,6 +2226,20 @@
       ],
       "test_tier": 3,
       "testing_hint": "With XCL_PIXEL_HISTORY and XCL_MESH_RECORDS set, check that xcl.log gets record-count and triangle lines for direct two-pass mesh draws. With them unset, check that draws and timing are unchanged."
+    },
+    "3642:5653fd690ba50154b354a9551da29da13683fb89": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Changes every shader translation (extra atomic per counted store, 16 MB buffer), so all pipelines recompile with the switch on",
+        "Exit table is skipped if another thread holds the counts or allocations; the skip path needs checking for silent data loss",
+        "Diff is truncated in review; allocation-release and address-reuse handling in the placement logic is not fully visible"
+      ],
+      "test_tier": 3,
+      "testing_hint": "With XCL_SHADER_MEM_STATS=1, confirm placement_<n>.tsv appears per window line and at exit, with plausible GPU access counts and suggestions. Also confirm runs with the switch off are unchanged."
     },
     "3643:a28f48f69852da151cfe4a0a7f07e9d0ea1593e1": {
       "gpu_targets": [
