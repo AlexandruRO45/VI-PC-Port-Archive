@@ -2024,17 +2024,32 @@ namespace Foxhound
         {
             string exe = store.Get("game_exe", "");
             if (exe.Length == 0 || !File.Exists(exe)) { status.Text = "Choose the game folder first."; return; }
+            string chosen;
             using (OpenFileDialog d = new OpenFileDialog())
             {
                 d.Title = "Title profile (profile.toml, with its table files beside it)";
                 d.Filter = "Title profile|profile.toml|TOML files|*.toml";
                 if (d.ShowDialog(this) != DialogResult.OK) return;
-                string answer = AskVictory("title-profile install \"" + d.FileName + "\" \"" + exe + "\"");
-                if (answer.StartsWith("loaded ")) status.Text = "Title profile: loaded.";
-                else if (answer.StartsWith("other-version ")) status.Text = "Title profile: for another version of the game, not loaded.";
-                else status.Text = "Title profile: not loaded (" + answer + ").";
+                chosen = d.FileName;
             }
-            CheckProfile();
+            // (The install hashes the game's executable and copies the profile's tables: asked on a thread of
+            // its own, as the check is, so that the window answers meanwhile.)
+            profileBox.Text = "installing...";
+            System.Threading.ThreadPool.QueueUserWorkItem(delegate
+            {
+                string answer = AskVictory("title-profile install \"" + chosen + "\" \"" + exe + "\"");
+                try
+                {
+                    BeginInvoke((Action)delegate
+                    {
+                        if (answer.StartsWith("loaded ")) status.Text = "Title profile: loaded.";
+                        else if (answer.StartsWith("other-version ")) status.Text = "Title profile: for another version of the game, not loaded.";
+                        else status.Text = "Title profile: not loaded (" + answer + ").";
+                        CheckProfile();
+                    });
+                }
+                catch (InvalidOperationException) { }
+            });
         }
 
         // One line from victory.exe (title-profile commands), or why there is none.
@@ -2045,14 +2060,43 @@ namespace Foxhound
                 using (Process p = new Process())
                 {
                     p.StartInfo = Info(Victory, arguments, here, new Dictionary<string, string>());
-                    // (Its errors read as they come, so that a full pipe of them cannot hold up its output.)
-                    p.ErrorDataReceived += delegate { };
+                    List<string> said = new List<string>();
+                    List<string> reasons = new List<string>();
+                    object gate = new object();
+                    // (Both of its pipes are read as they come. Reading the output to its end held this thread
+                    // until the process was gone, so the bound below could never come: a victory.exe that stalled
+                    // -- a game on a network share, say -- left the row at "checking..." for good.)
+                    p.OutputDataReceived += delegate(object sender, DataReceivedEventArgs e)
+                    {
+                        if (e.Data == null) return;
+                        lock (gate) { said.Add(e.Data); }
+                    };
+                    p.ErrorDataReceived += delegate(object sender, DataReceivedEventArgs e)
+                    {
+                        if (e.Data == null) return;
+                        lock (gate) { reasons.Add(e.Data); }
+                    };
                     p.Start();
+                    p.BeginOutputReadLine();
                     p.BeginErrorReadLine();
-                    string output = p.StandardOutput.ReadToEnd();
-                    if (!p.WaitForExit(60000)) return "victory.exe did not answer";
-                    foreach (string line in output.Split('\n'))
-                        if (line.Trim().Length > 0) return line.Trim();
+                    if (!p.WaitForExit(60000))
+                    {
+                        EndProcess(p);
+                        return "victory.exe did not answer";
+                    }
+                    // (The last of its output arrives after it is gone.)
+                    p.WaitForExit();
+                    int code = p.ExitCode;
+                    lock (gate)
+                    {
+                        foreach (string line in said)
+                            if (line.Trim().Length > 0) return line.Trim();
+                        // (It failed without answering: the first thing it said on its error pipe is why.
+                        // Its notes go there too (its log), so a run that ended well says nothing here.)
+                        if (code != 0)
+                            foreach (string line in reasons)
+                                if (line.Trim().Length > 0) return line.Trim();
+                    }
                     return "victory.exe gave no answer";
                 }
             }
