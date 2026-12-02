@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T18:16:09Z",
+  "generated_at": "2026-12-02T18:17:54Z",
   "counts": {
     "total_open_scanned": 958,
-    "gate_passing_candidates": 523,
-    "needing_tests": 155,
+    "gate_passing_candidates": 524,
+    "needing_tests": 156,
     "ready_to_merge": 83,
-    "llm_cached": 155,
+    "llm_cached": 156,
     "llm_calls_this_run": 1
   },
   "items": [
@@ -89,7 +89,7 @@
       "author": "papasmurph0",
       "base": "main",
       "head_sha": "0117b92df882ded62dda4060a4f0444499ee4c2d",
-      "updated_at": "2026-12-02T18:14:12Z",
+      "updated_at": "2026-12-02T18:15:42Z",
       "goal": true,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -186,7 +186,7 @@
       "author": "vasanex",
       "base": "main",
       "head_sha": "1f2fc846902c927a8f995bc88723e980c0e9c3a4",
-      "updated_at": "2026-12-02T18:08:15Z",
+      "updated_at": "2026-12-02T18:15:12Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -219,7 +219,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "4dc1389b58fac2e1e07bdbb440168089c139f4f6",
-      "updated_at": "2026-12-02T18:11:30Z",
+      "updated_at": "2026-12-02T18:15:17Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -393,7 +393,7 @@
       "author": "Foniass",
       "base": "main",
       "head_sha": "2b0ef63e5286e1b3f519940456cc096d36ff636c",
-      "updated_at": "2026-12-02T18:12:05Z",
+      "updated_at": "2026-12-02T18:16:25Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -949,7 +949,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "5bfb227466149a342e2b1a4e10cfdc4f8aef495a",
-      "updated_at": "2026-12-02T18:02:59Z",
+      "updated_at": "2026-12-02T18:16:17Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -982,7 +982,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "1de2334d6a257c081ed952f3169a2e874d326a04",
-      "updated_at": "2026-12-02T18:03:33Z",
+      "updated_at": "2026-12-02T18:14:28Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -1215,7 +1215,7 @@
       "author": "Foniass",
       "base": "main",
       "head_sha": "70ed9c603b013e6726461378c6c1123e00db61f8",
-      "updated_at": "2026-12-02T14:13:17Z",
+      "updated_at": "2026-12-02T18:15:33Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -2941,6 +2941,44 @@
         "Enabling the switch re-translates every pipeline and adds a 16 MB buffer plus an atomic exchange per counted store, which may affect timing ",
         "The crash filter now calls writers_of and register_lines during exception handling; a fault or lock in that path could hide the original cra",
         "The diff is truncated, so the lower.rs, lower_window.rs and shader_mem.rs changes could not be fully reviewed."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3630,
+      "title": "D3D12.X: XCL_SHADER_MEM_STATS counts shader accesses through the windows",
+      "url": "https://github.com/xcl-dev/xcl/pull/3630",
+      "author": "Royalflamejlh",
+      "base": "main",
+      "head_sha": "2ef753d95fab97e16c86671de8c9b95c3cab80f4",
+      "updated_at": "2026-12-02T16:47:00Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:directstorage",
+        "area:docs-ci",
+        "area:hle",
+        "area:memory",
+        "area:recompiler",
+        "area:shaders",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "With XCL_SHADER_MEM_STATS=1 and heap windows on, confirm XCL_WINDOW_STATS lines show GPU reads/writes per window and outside-window pages. With it off, confirm no stats are emitted and translation output is unchanged.",
+      "red_flags": [
+        "Diff is truncated before lower_mem.rs and later files, so the count_access and window_at changes cannot be fully reviewed.",
+        "Description says the fault slot scheme follows a GPL-3.0 project's GPU memory tracker; check license compatibility before merging.",
+        "Flag changes every translation and cache key, forcing full shader recompilation and longer driver compile times for all pipelines."
       ],
       "triaged_by": "claude-haiku-5-5"
     },

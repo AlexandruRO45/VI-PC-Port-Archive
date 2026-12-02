@@ -1566,6 +1566,20 @@
       "test_tier": 2,
       "testing_hint": "Force an unhandled exception with a register pointing into title memory and confirm the crash log lists recent XCL writes to that 64 KiB page, newest first. Run a 60s smoke test with and without XCL_WINDOW_STATS to check"
     },
+    "3630:2ef753d95fab97e16c86671de8c9b95c3cab80f4": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated before lower_mem.rs and later files, so the count_access and window_at changes cannot be fully reviewed.",
+        "Description says the fault slot scheme follows a GPL-3.0 project's GPU memory tracker; check license compatibility before merging.",
+        "Flag changes every translation and cache key, forcing full shader recompilation and longer driver compile times for all pipelines."
+      ],
+      "test_tier": 3,
+      "testing_hint": "With XCL_SHADER_MEM_STATS=1 and heap windows on, confirm XCL_WINDOW_STATS lines show GPU reads/writes per window and outside-window pages. With it off, confirm no stats are emitted and translation output is unchanged."
+    },
     "3631:757086799551c770b5952ffcbe69ca8b47b072bf": {
       "gpu_targets": [
         "nvidia",
