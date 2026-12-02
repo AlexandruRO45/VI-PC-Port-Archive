@@ -71,7 +71,7 @@ DEFAULTS: dict = {
     "adapter": "",           # -Adapter <part of the card's name, or #index>
     "last_switches": "",     # switch_args at the last PLAY, as JSON: only the ones changed since are -Chosen
     "background": "",        # the picture behind PLAY in launcher/; "" = background.* in config_dir()
-    "check_updates": True,   # at start: is the clone behind its upstream (git fetch)
+    "check_updates": True,   # kept for older files; the check runs at every start whatever it says
     "language": "",          # the window's language, "" = the system's (system_language)
     "dred": False,           # crash tracing: LEONIDA_D3D12_DRED=1 (names what the card was doing when it stopped)
     "advanced": "",          # LEONIDA_* variables for -More, "NAME=value" separated by ; or new lines
@@ -1020,8 +1020,10 @@ def run_gui() -> int:
             self.build_all("Play")
             self.read_rail()
             self.pump()
-            if self.settings["check_updates"]:
-                self.check_updates()
+            # At every start, whatever an older launcher saved: players with the old "Check for updates at start"
+            # unticked never saw an update. The check runs off the window's thread; without git or network the
+            # Updates card says so.
+            self.check_updates()
             self.tick_updates()
 
         def px(self, n):
@@ -1885,8 +1887,6 @@ def run_gui() -> int:
             self.toggle(diag, "dred", t("Crash tracing (DRED)"), t("Names what the GPU was doing when it stopped"),
                         t("When the graphics card stops the game, the log says what it was doing."))
             self.toggle(diag, "capture", t("Capture"), t("F9 saves a frame (-Capture)."))
-            self.toggle(diag, "check_updates", t("Check for updates at start"),
-                        tip=t("Asks git whether this copy is behind (git fetch)."))
             line = tk.Frame(diag, bg=PANEL)
             line.grid(row=diag.next_row, column=0, columnspan=2, sticky="ew", padx=px(16), pady=(px(8), 0))
             diag.next_row += 1

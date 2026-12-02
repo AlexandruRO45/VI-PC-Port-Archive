@@ -97,7 +97,7 @@ needs its line in every file, which `tests/test_leonida_launcher.py` checks (sam
   first), duplicate a container under a new name, delete (the folder is moved to `save-backups\deleted`, not erased),
   export and import a single blob, and a read-only hex and strings viewer. All of them are refused while the game
   is running.
-- **Updates**: at start (unless **Check for updates at start** is off in Settings) the launcher runs `git fetch` in
+- **Updates**: at every start the launcher runs `git fetch` in
   its own folder and, when the clone is behind the branch it follows, lists the new commits in the Play page's
   Updates card (`git log --first-parent HEAD..@{u}`) with an **Update Mandy** button. Update runs `git pull --ff-only` (it stops, changing nothing, if local
   changes or another branch are in the way), then rebuilds the runtime when `d3d12/` changed. A copy downloaded as
