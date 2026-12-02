@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T15:25:49Z",
+  "generated_at": "2026-12-02T15:29:27Z",
   "counts": {
     "total_open_scanned": 960,
-    "gate_passing_candidates": 525,
-    "needing_tests": 168,
+    "gate_passing_candidates": 526,
+    "needing_tests": 169,
     "ready_to_merge": 82,
-    "llm_cached": 168,
-    "llm_calls_this_run": 3
+    "llm_cached": 169,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -2607,6 +2607,38 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3697,
+      "title": "D3D12.X: hw_rt registry and DXR geometry translation",
+      "url": "https://github.com/xcl-dev/xcl/pull/3697",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "b1bd0a4426bd3906ef38eb1ec4718ef11b1965d4",
+      "updated_at": "2026-12-02T15:15:03Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:hle"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify that the default 4-window memory layout is unchanged and that XboxBvhBuilder exports are only wrapped when view windows exist. Check that BLAS relocation marks referencing TLASes stale and that index format sizing",
+      "red_flags": [
+        "Summary says nothing calls the module yet, but bvh_builder.rs adds live export hooks gated on view windows, which changes runtime behavior.",
+        "Stated ~970 lines conflicts with the 1126-line bvh_builder.rs in the changed files; diff is truncated, so the full scope is unverified.",
+        "Typeless-to-UINT index canonicalization and XCL_RAYTRACING gating are claimed but not visible in the shown diff; index_elem_bytes only compu"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3692,
       "title": "Recompiler: sort BVH box hits as the instruction does",
       "url": "https://github.com/xcl-dev/xcl/pull/3692",
@@ -2837,7 +2869,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "1de2334d6a257c081ed952f3169a2e874d326a04",
-      "updated_at": "2026-12-02T15:00:18Z",
+      "updated_at": "2026-12-02T15:27:35Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -3163,7 +3195,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "034e7146aa0962051035c9e1bbe2c258123b75f1",
-      "updated_at": "2026-12-02T14:29:18Z",
+      "updated_at": "2026-12-02T15:26:37Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",

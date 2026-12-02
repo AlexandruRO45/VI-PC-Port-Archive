@@ -2008,6 +2008,20 @@
       "test_tier": 1,
       "testing_hint": "Run box_sort_key_and_exchange_order and gpu_bvh_box_sort_key_and_exchange_order, then confirm the HLSL and DXIL box-sort paths return the same child order when the ray origin is inside several boxes."
     },
+    "3697:b1bd0a4426bd3906ef38eb1ec4718ef11b1965d4": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Summary says nothing calls the module yet, but bvh_builder.rs adds live export hooks gated on view windows, which changes runtime behavior.",
+        "Stated ~970 lines conflicts with the 1126-line bvh_builder.rs in the changed files; diff is truncated, so the full scope is unverified.",
+        "Typeless-to-UINT index canonicalization and XCL_RAYTRACING gating are claimed but not visible in the shown diff; index_elem_bytes only compu"
+      ],
+      "test_tier": 2,
+      "testing_hint": "Verify that the default 4-window memory layout is unchanged and that XboxBvhBuilder exports are only wrapped when view windows exist. Check that BLAS relocation marks referencing TLASes stale and that index format sizing"
+    },
     "750:6569928c24d157bc0c03a8a6de655e2a94378c81": {
       "gpu_targets": [
         "nvidia",
