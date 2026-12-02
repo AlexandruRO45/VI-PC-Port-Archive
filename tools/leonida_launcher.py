@@ -7,8 +7,7 @@ runtime, open folders) and About. Settings are kept in a JSON file under the use
 (%APPDATA%\\Leonida\\launcher.json, ~/.config/leonida/launcher.json).
 
 Standard library only (Tkinter for the window). Its look is the launcher mockup's: indigo, violet and pink, drawn by the
-window itself. No picture files, no artwork of the game, no company logos;
-the hero picture is the newest screenshot the user has made, read at run time, else a generated gradient.
+window itself. No picture files, no artwork of the game, no company logos.
 
     python -I tools/leonida_launcher.py           (Windows: Launcher.bat)
     python3 tools/leonida_launcher.py             (Linux)
@@ -328,11 +327,13 @@ def _git(repo: str, *args: str, timeout: float = 60) -> subprocess.CompletedProc
 
 
 def update_status(repo: str = REPO, git=_git, fetch: bool = True) -> dict:
-    """Whether this copy can be updated and how far behind it is.
+    """Whether this copy can be updated, how far behind it is and what the new commits are.
 
     `kind` is "zip" (no .git: downloaded as an archive), "nogit" (git is not installed), "noupstream" (the branch
     follows nothing), "error" (the fetch failed, `detail` says why), "behind" (`behind` new commits upstream) or
-    "current". `git` runs `git -C repo <args>` and returns a CompletedProcess (replaced in the tests).
+    "current". A "behind" status also has `changes` (parse_changes: what the new first-parent commits are, newest
+    first; empty when git log failed). `git` runs `git -C repo <args>` and returns a CompletedProcess (replaced in the
+    tests).
     """
     if not os.path.exists(os.path.join(repo, ".git")):
         return {"kind": "zip", "behind": 0}
@@ -344,6 +345,12 @@ def update_status(repo: str = REPO, git=_git, fetch: bool = True) -> dict:
             if done.returncode != 0:
                 return {"kind": "error", "behind": 0, "detail": (done.stderr or done.stdout).strip()[:300]}
         count = git(repo, "rev-list", "--count", "HEAD..@{u}")
+        if count.returncode == 0 and count.stdout.strip().isdigit() and int(count.stdout.strip()):
+            log = git(repo, "log", "--first-parent", "-n", str(CHANGES_READ), "--format=%h%x1f%s%x1f%b%x1e",
+                      "HEAD..@{u}")
+            changes = parse_changes(log.stdout) if log.returncode == 0 else []
+        else:
+            changes = []
     except FileNotFoundError:
         return {"kind": "nogit", "behind": 0}
     except subprocess.TimeoutExpired:
@@ -351,7 +358,44 @@ def update_status(repo: str = REPO, git=_git, fetch: bool = True) -> dict:
     if count.returncode != 0 or not count.stdout.strip().isdigit():
         return {"kind": "error", "behind": 0, "detail": (count.stderr or count.stdout).strip()[:300]}
     behind = int(count.stdout.strip())
-    return {"kind": "behind" if behind else "current", "behind": behind}
+    if behind:
+        return {"kind": "behind", "behind": behind, "changes": changes}
+    return {"kind": "current", "behind": 0}
+
+
+CHANGES_READ = 50   # first-parent commits read for "what is new"
+MERGE_SUBJECT = re.compile(r"^Merge pull request #(\d+) from \S+")
+
+
+def parse_changes(text: str) -> list[dict]:
+    """The new commits from `git log --first-parent --format=%h%x1f%s%x1f%b%x1e`, newest first, as {title, pr, hash}.
+    A merge of a pull request ("Merge pull request #N from owner/branch") is named by the first line of its body, the
+    pull request's title, with pr = N; any other commit by its subject, pr = None."""
+    changes = []
+    for record in text.split("\x1e"):
+        record = record.strip("\r\n")
+        if not record.strip():
+            continue
+        parts = record.split("\x1f")
+        if len(parts) < 2:
+            continue
+        commit, subject = parts[0].strip(), parts[1].strip()
+        body = parts[2] if len(parts) > 2 else ""
+        title, pr = subject, None
+        merge = MERGE_SUBJECT.match(subject)
+        if merge:
+            pr = int(merge.group(1))
+            lines = [line.strip() for line in body.splitlines() if line.strip()]
+            if lines:
+                title = lines[0]
+        changes.append({"title": title, "pr": pr, "hash": commit})
+    return changes
+
+
+def change_line(change: dict, limit: int = 70) -> str:
+    """One line of "what is new": "#3097 Compare on the sender thread", cut with an ellipsis past `limit`."""
+    text = (f"#{change['pr']} " if change.get("pr") else "") + change.get("title", "")
+    return text if len(text) <= limit else text[:limit - 1].rstrip() + "\u2026"
 
 
 def update_note(status: dict) -> str:
@@ -425,62 +469,6 @@ def captures_dir() -> str:
 def screenshot_dirs(repo: str = REPO) -> list[str]:
     """Where the runtime saves pictures: the F4 menu's screenshots (next to the exe) and F9 captures."""
     return [os.path.join(repo, "d3d12", "target", "diag", "screenshots"), captures_dir()]
-
-
-def newest_picture(folders: list[str], limit: int = 2000) -> str | None:
-    """The newest PNG under `folders` (read at run time; nothing is copied anywhere)."""
-    best, best_time, seen = None, -1.0, 0
-    for folder in folders:
-        for root, _dirs, files in os.walk(folder):
-            for name in files:
-                if not name.lower().endswith(".png"):
-                    continue
-                seen += 1
-                if seen > limit:
-                    return best
-                path = os.path.join(root, name)
-                try:
-                    stamp = os.path.getmtime(path)
-                except OSError:
-                    continue
-                if stamp > best_time:
-                    best, best_time = path, stamp
-    return best
-
-
-# A screenshot larger than this is not decoded for the picture behind PLAY: Tk reads it on the window's own thread.
-HERO_MAX_BYTES = 12 * 1024 * 1024
-PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
-
-
-def hero_candidate(folders: list[str], limit: int = 2000, max_bytes: int = HERO_MAX_BYTES) -> str | None:
-    """The newest PNG under `folders` that is small enough to show and starts as a PNG does; None if there is none.
-    Run off the window's thread: the folders can hold thousands of files."""
-    found: list[tuple[float, str]] = []
-    seen = 0
-    for folder in folders:
-        for root, _dirs, files in os.walk(folder):
-            for name in files:
-                if not name.lower().endswith(".png"):
-                    continue
-                seen += 1
-                if seen > limit:
-                    break
-                path = os.path.join(root, name)
-                try:
-                    info = os.stat(path)
-                except OSError:
-                    continue
-                if 0 < info.st_size <= max_bytes:
-                    found.append((info.st_mtime, path))
-    for _stamp, path in sorted(found, reverse=True)[:8]:
-        try:
-            with open(path, "rb") as f:
-                if f.read(8) == PNG_SIGNATURE:
-                    return path
-        except OSError:
-            continue
-    return None
 
 
 # ---------------------------------------------------------------- languages
@@ -922,9 +910,9 @@ def run_gui() -> int:
             self.diagnostic = False
             self.lines: queue.Queue = queue.Queue()
             self.state = "Ready"
-            self.hero_image = None
-            self.hero_seq = 0
             self.update_seen: dict | None = None
+            self.checking = False            # an update check is running
+            self.last_check: float | None = None
             self.rail_seen = ""
             # Tk sizes fonts in points, which follow the screen's scale; sizes in pixels go through px().
             self.k = max(1.0, root.winfo_fpixels("1i") / 96.0)
@@ -944,6 +932,7 @@ def run_gui() -> int:
             self.pump()
             if self.settings["check_updates"]:
                 self.check_updates()
+            self.tick_updates()
 
         def px(self, n):
             return int(n * self.k)
@@ -981,8 +970,7 @@ def run_gui() -> int:
             self.build_saves()
             self.build_tools()
             self.build_about()
-            if self.update_seen is not None:
-                self.show_update(self.update_seen)
+            self.render_updates()
             self.show(page)
 
         # ---- look
@@ -1067,8 +1055,11 @@ def run_gui() -> int:
             self.rail_dot = tk.Label(state, text="\u25cf", bg=NAV, fg=MUTED, font=("Segoe UI", 8))
             self.rail_dot.pack(side="left")
             self.rail_state = tk.StringVar(value="")
-            tk.Label(state, textvariable=self.rail_state, bg=NAV, fg=MUTED, font=("Segoe UI", 8),
-                     anchor="w").pack(side="left", padx=(px(4), 0))
+            tk.Label(state, textvariable=self.rail_state, bg=NAV, fg=MUTED, font=("Segoe UI", 8), anchor="w",
+                     justify="left", wraplength=px(130)).pack(side="left", padx=(px(4), 0))
+            self.rail_checked = tk.StringVar(value="")
+            tk.Label(foot, textvariable=self.rail_checked, bg=NAV, fg=MUTED, font=("Segoe UI", 8),
+                     anchor="w").pack(fill="x")
             self.rail_info = tk.StringVar(value=self.rail_seen)
             tk.Label(foot, textvariable=self.rail_info, bg=NAV, fg=MUTED, font=("Segoe UI", 8), anchor="w",
                      justify="left", wraplength=px(145)).pack(fill="x")
@@ -1109,8 +1100,6 @@ def run_gui() -> int:
                 self.refresh_mods()
             if name == "Saves":
                 self.refresh_saves()
-            if name == "Play":
-                self.refresh_hero()
 
         def title(self, parent, text, row=0, note=None):
             ttk.Label(parent, text=text, font=("Segoe UI", 20, "bold")).grid(row=row, column=0, columnspan=3,
@@ -1121,121 +1110,215 @@ def run_gui() -> int:
 
         # ---- Play
         def build_play(self):
+            """The Play page as cards: PLAY with the state and the game folder, the updates (state, last check, what
+            is new) beside it, and the output under both."""
             px = self.px
             page = self.pages["Play"]
-            page.columnconfigure(0, weight=1)
-            page.rowconfigure(1, weight=1)
-            self.hero = tk.Canvas(page, height=px(300), bg=BG, highlightthickness=0)
-            self.hero.grid(row=0, column=0, sticky="ew")
-            self.hero.bind("<Configure>", lambda _e: self.draw_hero())
-            # PLAY (Stop while something runs) is drawn on the banner itself: a rounded pill in the violet-to-pink
-            # gradient, lighter under the pointer.
+            page.columnconfigure(0, weight=1, uniform="play")
+            page.columnconfigure(1, weight=1, uniform="play")
+            page.rowconfigure(2, weight=1)
+            tk.Frame(page, bg=BG, height=px(22)).grid(row=0, column=0, columnspan=2)
+
+            play = self.card(page, 1, 0, t("Play"), "\u25b6", t("Runs your own copy of GTA VI. Unofficial."))
+            self.play_canvas = tk.Canvas(play, bg=PANEL, highlightthickness=0, width=px(260), height=px(64))
+            self.play_canvas.grid(row=play.next_row, column=0, columnspan=2, sticky="w", padx=px(16),
+                                  pady=(px(8), px(10)))
+            play.next_row += 1
+            # PLAY (Stop while something runs): a rounded pill in the violet-to-pink gradient, lighter under the
+            # pointer.
             self.button_hover = False
-            self.hero.tag_bind("button", "<Button-1>", lambda _e: self.stop() if self.process else self.play())
-            self.hero.tag_bind("button", "<Enter>", lambda _e: self.hover_button(True))
-            self.hero.tag_bind("button", "<Leave>", lambda _e: self.hover_button(False))
-            # Beside PLAY, only when the clone is behind its upstream: how many new commits, and the Update button.
-            self.update_box = tk.Frame(self.hero, bg=NAV, highlightthickness=1, highlightbackground=PINK)
-            self.update_title = tk.StringVar()
-            tk.Label(self.update_box, textvariable=self.update_title, bg=NAV, fg=ACCENT,
-                     font=("Segoe UI", 12, "bold"), anchor="w").pack(side="left", padx=(px(14), px(10)), pady=px(10))
-            ttk.Button(self.update_box, text=t("Update"), command=self.update).pack(side="left", padx=(0, px(10)),
-                                                                                    pady=px(8))
-            self.update_item = self.hero.create_window(px(340), px(236), window=self.update_box, anchor="sw",
-                                                       state="hidden")
+            self.play_canvas.tag_bind("button", "<Button-1>", lambda _e: self.stop() if self.process else self.play())
+            self.play_canvas.tag_bind("button", "<Enter>", lambda _e: self.hover_button(True))
+            self.play_canvas.tag_bind("button", "<Leave>", lambda _e: self.hover_button(False))
             self.status_var = tk.StringVar(value=t(self.state))
-            bar = tk.Frame(page, bg=PANEL)
-            bar.grid(row=2, column=0, sticky="ew")
-            tk.Label(bar, textvariable=self.status_var, bg=PANEL, fg=TEXT, font=("Segoe UI", 10, "bold"),
-                     anchor="w").pack(side="left", padx=px(18), pady=px(9))
+            tk.Label(play, textvariable=self.status_var, bg=PANEL, fg=TEXT, font=("Segoe UI", 10, "bold"),
+                     anchor="w", justify="left", wraplength=px(420)).grid(row=play.next_row, column=0, columnspan=2,
+                                                                          sticky="ew", padx=px(16))
+            play.next_row += 1
             self.hint_var = tk.StringVar()
-            tk.Label(bar, textvariable=self.hint_var, bg=PANEL, fg=MUTED, anchor="e").pack(side="right", padx=px(18))
-            # What the update check found when there is no update to offer (update_note: a zip copy, no git, a
-            # failed check), in the bar; an update itself is shown beside PLAY.
-            self.update_var = tk.StringVar()
-            tk.Label(bar, textvariable=self.update_var, bg=PANEL, fg=MUTED, anchor="w",
-                     wraplength=px(520), justify="left").pack(side="left", padx=(0, px(8)))
-            box = tk.Frame(page, bg=BG)
-            box.grid(row=1, column=0, sticky="nsew", padx=px(24), pady=(px(16), px(12)))
+            tk.Label(play, textvariable=self.hint_var, bg=PANEL, fg=MUTED, font=("Segoe UI", 8), anchor="w",
+                     justify="left", wraplength=px(420)).grid(row=play.next_row, column=0, columnspan=2, sticky="ew",
+                                                              padx=px(16), pady=(px(2), 0))
+            play.next_row += 1
+            # What PLAY passes, so a player sees the options before starting (Settings changes them).
+            self.options_var = tk.StringVar()
+            options = tk.Label(play, textvariable=self.options_var, bg=PANEL, fg=MUTED, font=("Consolas", 8),
+                               anchor="w", justify="left", wraplength=px(420))
+            options.grid(row=play.next_row, column=0, columnspan=2, sticky="ew", padx=px(16), pady=(px(8), px(14)))
+            options.bind("<Configure>", lambda e: e.widget.configure(wraplength=max(px(160), e.width - 4)))
+            play.next_row += 1
+            self.draw_button()
+
+            news = self.card(page, 1, 1, t("Updates"), "\u21bb")
+            self.update_body = tk.Frame(news, bg=PANEL)
+            self.update_body.grid(row=news.next_row, column=0, columnspan=2, sticky="nsew", padx=px(16),
+                                  pady=(px(6), px(14)))
+            self.update_body.columnconfigure(0, weight=1)
+            news.next_row += 1
+
+            out = self.card(page, 2, 0, t("Output"), "\u2261", wide=True)
+            out.grid_configure(pady=(0, px(22)))
+            buttons = tk.Frame(out, bg=PANEL)
+            buttons.grid(row=0, column=1, sticky="e", padx=px(16), pady=(px(10), 0))
+            ttk.Button(buttons, text=t("Run in diagnostic mode"), command=self.play_diagnostic).pack(side="left")
+            ttk.Button(buttons, text=t("Copy my info"), command=self.copy_info).pack(side="left", padx=(px(8), 0))
+            box = tk.Frame(out, bg=PANEL)
+            box.grid(row=out.next_row, column=0, columnspan=2, sticky="nsew", padx=px(16), pady=(px(8), px(14)))
+            out.rowconfigure(out.next_row, weight=1)
             box.columnconfigure(0, weight=1)
-            box.rowconfigure(1, weight=1)
-            head = tk.Frame(box, bg=BG)
-            head.grid(row=0, column=0, columnspan=2, sticky="ew")
-            ttk.Label(head, text=t("Output"), style="Muted.TLabel").pack(side="left")
-            ttk.Button(head, text=t("Copy my info"), command=self.copy_info).pack(side="right")
-            ttk.Button(head, text=t("Run in diagnostic mode"),
-                       command=self.play_diagnostic).pack(side="right", padx=(0, px(8)))
-            self.log = tk.Text(box, bg=NAV, fg=TEXT, insertbackground=TEXT, relief="flat", wrap="word",
-                               font=("Consolas" if WINDOWS else "monospace", 9), state="disabled", height=8,
-                               highlightthickness=1, highlightbackground=LINE)
+            box.rowconfigure(0, weight=1)
+            self.log = tk.Text(box, bg=FIELD, fg=TEXT, insertbackground=TEXT, relief="flat", wrap="word",
+                               font=("Consolas" if WINDOWS else "monospace", 9), state="disabled", height=6,
+                               highlightthickness=1, highlightbackground=LINE, padx=px(8), pady=px(6))
             scroll = ttk.Scrollbar(box, orient="vertical", command=self.log.yview)
             self.log.configure(yscrollcommand=scroll.set)
-            self.log.grid(row=1, column=0, sticky="nsew", pady=(px(6), 0))
-            scroll.grid(row=1, column=1, sticky="ns", pady=(px(6), 0))
+            self.log.grid(row=0, column=0, sticky="nsew")
+            scroll.grid(row=0, column=1, sticky="ns")
             self.refresh_hint()
 
-        def refresh_hero(self):
-            """Looks for the newest screenshot off the window's thread; set_hero shows it when found."""
-            self.hero_seq += 1
-            seq = self.hero_seq
-
-            def work():
-                try:
-                    path = hero_candidate(screenshot_dirs())
-                except Exception:   # a folder that cannot be read leaves the gradient
-                    path = None
-                self.lines.put(("hero", seq, path))
-            threading.Thread(target=work, daemon=True).start()
-
-        def set_hero(self, seq, path):
-            if seq != self.hero_seq:
-                return
-            image = None
-            if path:
-                try:
-                    image = tk.PhotoImage(file=path)
-                    factor = max(1, image.width() // max(1, self.hero.winfo_width() or self.px(1100)))
-                    if factor > 1:
-                        image = image.subsample(factor, factor)
-                except Exception:   # a picture Tk cannot read leaves the gradient
-                    image = None
-            self.hero_image = image
-            self.draw_hero()
-
-        def draw_hero(self):
-            canvas = self.hero
-            canvas.delete("art")
-            width = max(canvas.winfo_width(), 200)
-            height = int(canvas["height"])
-            if self.hero_image is not None:
-                canvas.create_image(width // 2, height // 2, image=self.hero_image, tags="art")
-                canvas.create_rectangle(0, 0, width, height, fill=NAV, stipple="gray50", outline="", tags="art")
+        def render_updates(self):
+            """The Updates card and the rail's state, from update_seen, checking and last_check (they outlive a
+            rebuild of the window)."""
+            px = self.px
+            body = self.update_body
+            for child in body.winfo_children():
+                child.destroy()
+            status = self.update_seen or {}
+            kind = status.get("kind")
+            if kind == "behind":
+                colour, head = WARN, t("{n} update(s) available", n=status["behind"])
+            elif kind == "current":
+                colour, head = OK, t("Up to date")
+            elif kind == "noupstream":
+                colour, head = MUTED, t("No branch to follow")
+            elif kind:
+                colour, head = DANGER, update_note(status) or t("Could not check for updates")
             else:
-                canvas.create_rectangle(0, 0, width, height, fill=BG, outline="", tags="art")
-            canvas.create_text(self.px(40), self.px(56), text="MANDY", fill=TEXT, anchor="w",
-                               font=("Segoe UI", 44, "bold"), tags="art")
-            canvas.create_text(self.px(42), self.px(112), text=t("Runs your own copy of GTA VI. Unofficial."),
-                               fill=TEXT, anchor="w", font=("Segoe UI", 12), tags="art")
-            canvas.tag_lower("art")
-            self.draw_button()
+                colour, head = MUTED, t("Not checked yet")
+            top = tk.Frame(body, bg=PANEL)
+            top.grid(row=0, column=0, sticky="ew")
+            tk.Label(top, text="\u25cf", bg=PANEL, fg=colour, font=("Segoe UI", 9)).pack(side="left", anchor="n")
+            tk.Label(top, text=head, bg=PANEL, fg=TEXT, font=("Segoe UI", 10, "bold"), anchor="w", justify="left",
+                     wraplength=px(300)).pack(side="left", padx=(px(6), 0), fill="x")
+            line = tk.Frame(body, bg=PANEL)
+            line.grid(row=1, column=0, sticky="ew", pady=(px(4), px(6)))
+            self.last_check_var = tk.StringVar(value=self.last_check_text())
+            tk.Label(line, textvariable=self.last_check_var, bg=PANEL, fg=MUTED, font=("Segoe UI", 8),
+                     anchor="w").pack(side="left")
+            check = ttk.Button(line, text=t("Check now"), command=lambda: self.check_updates(fetch=True))
+            check.pack(side="right")
+            if self.checking:
+                check.state(["disabled"])
+            changes = status.get("changes") or [] if kind == "behind" else []
+            row = 2
+            if changes:
+                tk.Label(body, text=t("What is new:"), bg=PANEL, fg=MUTED, font=("Segoe UI", 8), anchor="w").grid(
+                    row=row, column=0, sticky="ew", pady=(px(4), px(2)))
+                row += 1
+                lines = []
+                for change in changes[:6]:
+                    label = tk.Label(body, text="", bg=PANEL, fg=TEXT, font=("Segoe UI", 9), anchor="w")
+                    label.grid(row=row, column=0, sticky="ew")
+                    lines.append((label, "\u2022 " + change_line(change, limit=200)))
+                    row += 1
+                self.fit_lines(body, lines)
+                more = status["behind"] - min(6, len(changes))
+                if more > 0:
+                    tk.Label(body, text=t("+ {n} more", n=more), bg=PANEL, fg=MUTED, font=("Segoe UI", 8),
+                             anchor="w").grid(row=row, column=0, sticky="ew")
+                    row += 1
+            if kind == "behind":
+                holder = tk.Frame(body, bg=PANEL)
+                holder.grid(row=row, column=0, sticky="w", pady=(px(10), 0))
+                GradientButton(holder, t("Update Mandy"), self.update, self.k, bg=PANEL).pack(side="left")
+            self.render_rail()
+
+        def render_rail(self):
+            """The update state at the bottom of the rail, in step with the Updates card, and when it was checked."""
+            status = self.update_seen or {}
+            kind = status.get("kind")
+            if self.checking:
+                colour, text = MUTED, t("Checking ...")
+            elif kind == "behind":
+                colour, text = WARN, t("{n} update(s) available", n=status["behind"])
+            elif kind == "current":
+                colour, text = OK, t("Up to date")
+            elif kind == "zip":
+                colour, text = MUTED, t("Zip copy: no updates")
+            elif kind == "nogit":
+                colour, text = MUTED, t("Git not installed")
+            elif kind == "noupstream":
+                colour, text = MUTED, t("No branch to follow")
+            elif kind == "error":
+                colour, text = DANGER, t("Update check failed")
+            else:
+                colour, text = MUTED, t("Not checked yet")
+            self.rail_state.set(text)
+            self.rail_dot.configure(fg=colour)
+            self.rail_checked.set(t("Checked {time}", time=time.strftime("%H:%M", time.localtime(self.last_check)))
+                                  if self.last_check is not None and not self.checking else "")
+
+        def fit_lines(self, body, lines):
+            """Each line cut with an ellipsis to the width the card gives it, again when the window is resized."""
+            import tkinter.font as tkfont
+            font = tkfont.Font(family="Segoe UI", size=9)
+
+            def fit(_event=None):
+                room = body.winfo_width() - self.px(4)
+                if room <= 1:
+                    return
+                for label, text in lines:
+                    shown = text
+                    if font.measure(shown) > room:
+                        while shown and font.measure(shown + "\u2026") > room:
+                            shown = shown[:-1]
+                        shown = shown.rstrip() + "\u2026"
+                    label.configure(text=shown)
+            for label, text in lines:
+                label.configure(text=text)
+            body.bind("<Configure>", fit)
+            body.after_idle(fit)
+
+        def last_check_text(self):
+            if self.checking:
+                return t("Checking ...")
+            if self.last_check is None:
+                return ""
+            ago = time.time() - self.last_check
+            when = time.strftime("%H:%M", time.localtime(self.last_check))
+            if ago < 60:
+                since = t("just now")
+            elif ago < 3600:
+                since = t("{n} min ago", n=int(ago // 60))
+            else:
+                since = t("{n} h ago", n=int(ago // 3600))
+            return t("Last check: {time} ({since})", time=when, since=since)
+
+        def tick_updates(self):
+            """Keeps "Last check: ... (n min ago)" current."""
+            try:
+                self.last_check_var.set(self.last_check_text())
+            except (AttributeError, tk.TclError):
+                pass
+            self.root.after(30000, self.tick_updates)
 
         def hover_button(self, inside):
             self.button_hover = inside
-            self.hero.configure(cursor="hand2" if inside else "")
+            self.play_canvas.configure(cursor="hand2" if inside else "")
             self.draw_button()
 
         def draw_button(self):
             """The pill: one vertical line a pixel wide per column, cut to the rounded ends, so the gradient keeps
-            round corners on any background. No shadow: a stippled one shows as dots."""
-            canvas, px = self.hero, self.px
+            round corners. No shadow: a stippled one shows as dots."""
+            canvas, px = self.play_canvas, self.px
             canvas.delete("button")
             running = self.process is not None
-            text = ("■  " + t("Stop")) if running else ("▶  " + t("PLAY"))
+            text = ("\u25a0  " + t("Stop")) if running else ("\u25b6  " + t("PLAY"))
             left, right = (DANGER, "#dc2626") if running else (VIOLET, PINK)
             if self.button_hover:
                 left, right = blend(left, "#ffffff", 0.15), blend(right, "#ffffff", 0.15)
-            w, h = px(250), px(62)
-            x0, y0 = px(40), px(250) - h
+            w, h = px(250), px(60)
+            x0, y0 = 0, px(2)
             r = h / 2
             for i in range(w):
                 cx = i + 0.5
@@ -1248,9 +1331,17 @@ def run_gui() -> int:
                 colour = blend(left, right, i / max(1, w - 1))
                 canvas.create_line(x0 + i, y0 + dy, x0 + i, y0 + h - dy, fill=colour, tags="button")
             canvas.create_text(x0 + w // 2, y0 + h // 2, text=text, fill=ON_ACCENT,
-                               font=("Segoe UI", 17, "bold"), tags="button")
+                               font=("Segoe UI", 16, "bold"), tags="button")
+
+        def refresh_options(self):
+            try:
+                args = switch_args(self.settings) + [f"{k}={v}" for k, v in extra_variables(self.settings).items()]
+                self.options_var.set(t("Options: {switches}", switches=" ".join(args) or t("the defaults")))
+            except (AttributeError, tk.TclError):
+                pass
 
         def refresh_hint(self):
+            self.refresh_options()
             if self.process is not None:
                 self.hint_var.set("")
             elif not game_exe_present(self.settings["game_dir"]):
@@ -1345,9 +1436,6 @@ def run_gui() -> int:
                     if kind == "update":
                         self.show_update(value)
                         continue
-                    if kind == "hero":
-                        self.set_hero(process, value)
-                        continue
                     if kind == "info":
                         self.show_info(value)
                         continue
@@ -1389,7 +1477,6 @@ def run_gui() -> int:
             self.button_hover = False
             self.draw_button()
             self.refresh_hint()
-            self.refresh_hero()
 
         # ---- what to send when asking for help
         def copy_info(self):
@@ -1419,6 +1506,11 @@ def run_gui() -> int:
 
         # ---- updates
         def check_updates(self, fetch=True):
+            if self.checking:
+                return
+            self.checking = True
+            self.render_updates()
+
             def work():
                 try:
                     status = update_status(REPO, fetch=fetch)
@@ -1429,14 +1521,9 @@ def run_gui() -> int:
 
         def show_update(self, status):
             self.update_seen = status
-            behind = status.get("kind") == "behind"
-            if status.get("kind") in ("behind", "current"):
-                self.rail_state.set(t("Update available") if behind else t("Up to date"))
-                self.rail_dot.configure(fg=WARN if behind else OK)
-            if behind:
-                self.update_title.set(t("Update available: {n} new commit(s)", n=status["behind"]))
-            self.hero.itemconfigure(self.update_item, state="normal" if behind else "hidden")
-            self.update_var.set("" if behind else update_note(status))
+            self.checking = False
+            self.last_check = time.time()
+            self.render_updates()
 
         def update(self):
             if not messagebox.askokcancel(t("Update Mandy"), t(

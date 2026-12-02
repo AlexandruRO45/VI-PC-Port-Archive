@@ -190,19 +190,6 @@ class ModsAndPicturesTests(unittest.TestCase):
             self.assertFalse(launcher.list_mods(tmp)[0][0]["enabled"])
             self.assertEqual(launcher.list_mods(os.path.join(tmp, "missing")), ([], []))
 
-    def test_newest_picture(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            old, new = Path(tmp, "a", "old.png"), Path(tmp, "b", "new.png")
-            old.parent.mkdir()
-            new.parent.mkdir()
-            old.write_bytes(b"x")
-            new.write_bytes(b"x")
-            Path(tmp, "note.txt").write_bytes(b"x")
-            os.utime(old, (1000, 1000))
-            os.utime(new, (2000, 2000))
-            self.assertEqual(launcher.newest_picture([tmp]), str(new))
-            self.assertIsNone(launcher.newest_picture([os.path.join(tmp, "none")]))
-
 
 class FakeGit:
     """`git -C repo <args>` answered from a table of the first argument; records each call."""
@@ -239,6 +226,29 @@ class UpdateTests(unittest.TestCase):
         self.assertIn(("fetch", "--quiet"), git.calls)
         self.assertIn("3 new commit", launcher.update_note(status))
         self.assertEqual(launcher.update_note({"kind": "current", "behind": 0}), "")
+
+    def test_behind_lists_what_is_new(self):
+        log = ("abc1234\x1fMerge pull request #3097 from OreoFR/feat/compare-on-sender\x1f"
+               "d3d12 host: compare on the sender thread\n\nlonger text\n\x1e\n"
+               "def5678\x1fdocs: a fix straight on main\x1f\x1e\n")
+        git = FakeGit({"rev-list": (0, "2\n"), "log": (0, log)})
+        with tempfile.TemporaryDirectory() as tmp:
+            status = launcher.update_status(self.repo(tmp), git)
+        self.assertEqual(status["changes"], [
+            {"title": "d3d12 host: compare on the sender thread", "pr": 3097, "hash": "abc1234"},
+            {"title": "docs: a fix straight on main", "pr": None, "hash": "def5678"}])
+        log_call = [c for c in git.calls if c[0] == "log"][0]
+        self.assertIn("--first-parent", log_call)
+        self.assertEqual(log_call[-1], "HEAD..@{u}")
+        self.assertEqual(launcher.change_line(status["changes"][0]), "#3097 d3d12 host: compare on the sender thread")
+        self.assertEqual(launcher.change_line(status["changes"][1]), "docs: a fix straight on main")
+        self.assertEqual(len(launcher.change_line({"title": "x" * 200, "pr": None}, limit=40)), 40)
+        # A merge without a body keeps its subject; a log that fails leaves the list empty, still behind.
+        self.assertEqual(launcher.parse_changes("a1\x1fMerge pull request #5 from x/y\x1f\x1e")[0]["title"],
+                         "Merge pull request #5 from x/y")
+        with tempfile.TemporaryDirectory() as tmp:
+            failed = launcher.update_status(self.repo(tmp), FakeGit({"rev-list": (0, "4\n"), "log": (128, "")}))
+        self.assertEqual((failed["kind"], failed["behind"], failed["changes"]), ("behind", 4, []))
 
     def test_a_failed_fetch_or_no_upstream_is_said_not_raised(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -439,23 +449,6 @@ class HelpInfoTests(unittest.TestCase):
     def test_version_of_a_zip_copy(self):
         with tempfile.TemporaryDirectory() as tmp:
             self.assertEqual(launcher.leonida_version(tmp), "zip copy")
-
-
-class HeroTests(unittest.TestCase):
-    def test_big_or_broken_pictures_are_skipped(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            good = Path(tmp, "good.png")
-            good.write_bytes(launcher.PNG_SIGNATURE + b"x" * 10)
-            os.utime(good, (1000, 1000))
-            broken = Path(tmp, "broken.png")
-            broken.write_bytes(b"not a png")
-            os.utime(broken, (2000, 2000))
-            big = Path(tmp, "big.png")
-            big.write_bytes(launcher.PNG_SIGNATURE + b"x" * 100)
-            os.utime(big, (3000, 3000))
-            self.assertEqual(launcher.hero_candidate([tmp], max_bytes=50), str(good))
-            self.assertEqual(launcher.hero_candidate([tmp], max_bytes=500), str(big))
-            self.assertIsNone(launcher.hero_candidate([os.path.join(tmp, "none")]))
 
 
 class LauncherBatTests(unittest.TestCase):

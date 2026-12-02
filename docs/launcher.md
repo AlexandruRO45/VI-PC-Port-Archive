@@ -1,15 +1,13 @@
 # The Mandy Launcher
 
 The Python launcher has the Mandy name and the look of the launcher mockup: an indigo palette with violet and pink,
-MANDY in the rail with the state, commit, card and driver under it, and a generated gradient hero. The folders it
+MANDY in the rail with the update state, commit, card and driver under it, and cards on every page. The folders it
 reads and writes keep the Leonida names (`%APPDATA%\Leonida`, `%LOCALAPPDATA%\Leonida`), so no setting, cache or
 save moves.
 
-A desktop window for the port, in the usual shape of a game launcher: a narrow navigation column on the left, a hero
-area with a big PLAY button, a status line and pages. It is Leonida's own design: no other company's name, logo, font
-or artwork, and no game assets in the repository. The hero shows the newest screenshot you have taken (read at run
-time from the runtime's `screenshots` folder next to `leonida.exe`, else `%LOCALAPPDATA%\Leonida\captures`), or a
-generated gradient. It is not an official product.
+A desktop window for the port, in the usual shape of a game launcher: a narrow navigation column on the left and
+pages of cards. It is Leonida's own design: no other company's name, logo, font or artwork, no picture files, and no
+game assets in the repository. It is not an official product.
 
 ## Starting it
 
@@ -21,9 +19,9 @@ generated gradient. It is not an official product.
 - Linux: `python3 tools/leonida_launcher.py` (needs Tkinter: the `python3-tk` package).
 
 Standard library only (`tools/leonida_launcher.py`). The window tells Windows it draws at the screen's own scale, so
-its text is sharp at 125-200 %; sizes in pixels follow that scale. The newest screenshot behind PLAY is looked for
-off the window's thread, and one over 12 MB or not a PNG is skipped, so a big screenshots folder cannot hold the
-window white while it opens. An error in a button's code is written into the output box instead of being lost.
+its text is sharp at 125-200 %; sizes in pixels follow that scale. Nothing slow runs on the window's thread before
+it first draws (no picture is read at all; git and the card's name are read by workers), so it cannot open white.
+An error in a button's code is written into the output box instead of being lost.
 
 ## Languages
 
@@ -35,12 +33,22 @@ needs its line in every file, which `tests/test_leonida_launcher.py` checks (sam
 
 ## Pages
 
-- **Play**: PLAY runs `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\play-d3d12.ps1 -Game <folder>
-  -Data <folder>` plus the switches chosen in Settings (on Linux `scripts/play-linux.sh <folder>/game_scarlett_master.exe`,
-  with `--series-x` if chosen). The script's output goes into the log box. The state line reads a few of the script's
-  own messages: Starting, Building the runtime, Preparing shaders, Running, Exited with code N (a guess from the text;
-  the log is the truth). Only one thing runs at a time: while it runs PLAY is replaced by Stop, which, after a
-  confirmation, ends the process and everything it started (`taskkill /T /F`; on Linux the process group).
+- **Play**: three cards.
+  - *Play*: the PLAY pill runs `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\play-d3d12.ps1 -Game
+    <folder> -Data <folder>` plus the switches chosen in Settings (on Linux `scripts/play-linux.sh
+    <folder>/game_scarlett_master.exe`, with `--series-x` if chosen). Under it: the state, the game folder (or where
+    to choose it) and the options PLAY passes. The state reads a few of the script's own messages: Starting,
+    Building the runtime, Preparing shaders, Running (a guess from the text; the log is the truth); at the end it says
+    the game closed, closed right after starting (with what to send), or stopped with an error code. Only one thing
+    runs at a time: while it runs PLAY becomes Stop, which, after a confirmation, ends the process and everything it
+    started (`taskkill /T /F`; on Linux the process group).
+  - *Updates*: up to date, how many updates there are, or why it cannot tell (a zip copy, no git, no branch to
+    follow, a failed fetch); the time of the last check with **Check now**; what is new, one line per new commit on
+    the followed branch's first-parent line (a merged pull request is named `#N` and its title), six at most and
+    "+ n more"; and **Update Mandy** when there is something to take.
+  - *Output*: the script's output, with **Run in diagnostic mode** and **Copy my info**.
+
+  The rail shows the same update state at its bottom, with the time of the last check.
 - **Settings**: the page of the launcher mockup OreoFR chose: cards in two columns
   with switches, segmented choices and lists, a short line under some options and the longer text when the pointer
   rests on one; saved with **Save** (PLAY saves too):
@@ -83,8 +91,8 @@ needs its line in every file, which `tests/test_leonida_launcher.py` checks (sam
   export and import a single blob, and a read-only hex and strings viewer. All of them are refused while the game
   is running.
 - **Updates**: at start (unless **Check for updates at start** is off in Settings) the launcher runs `git fetch` in
-  its own folder and, when the clone is behind the branch it follows, says how many new commits there are on the
-  Play page with an **Update** button. Update runs `git pull --ff-only` (it stops, changing nothing, if local
+  its own folder and, when the clone is behind the branch it follows, lists the new commits in the Play page's
+  Updates card (`git log --first-parent HEAD..@{u}`) with an **Update Mandy** button. Update runs `git pull --ff-only` (it stops, changing nothing, if local
   changes or another branch are in the way), then rebuilds the runtime when `d3d12/` changed. A copy downloaded as
   a zip has no `.git`: the launcher says so, and updating means a `git clone` of the repository instead.
 - **Tools**: update Leonida (as above), fetch NVIDIA's DLSS files (`d3d12\Get-NVIDIA-DLSS.cmd`, after a confirmation: about 70 MB from NVIDIA's
@@ -102,7 +110,8 @@ window. Unknown or mistyped keys are ignored.
 `python -I tests/test_leonida_saves.py` does the same for the Saves page on fake save trees. `python -I tests/test_leonida_launcher.py` covers the parts without a window: reading and writing the settings, the
 command line each option produces (checked against the switch names in `scripts/play-d3d12.ps1`), the advanced
 options and their quoting, the translations (every text of the window in every language), the language choice, the
-driver number, Copy my info, the mod list, the newest-picture search and the Python offer of `Launcher.bat`.
+driver number, Copy my info, the mod list, what is new upstream (the pull requests' titles) and the Python offer of
+`Launcher.bat`.
 
 ## Saves: what the bytes are, and what is not edited
 
