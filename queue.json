@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T04:08:37Z",
+  "generated_at": "2026-12-02T04:10:12Z",
   "counts": {
-    "total_open_scanned": 957,
+    "total_open_scanned": 959,
     "gate_passing_candidates": 534,
     "needing_tests": 193,
     "ready_to_merge": 63,
     "llm_cached": 193,
-    "llm_calls_this_run": 2
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -356,7 +356,7 @@
       "author": "fixgep",
       "base": "main",
       "head_sha": "c27fd113cd29aff672cc6f7febe43587bd15809b",
-      "updated_at": "2026-12-01T20:59:12Z",
+      "updated_at": "2026-12-02T04:08:39Z",
       "goal": true,
       "gpu_targets": [
         "nvidia",
