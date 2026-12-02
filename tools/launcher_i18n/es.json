@@ -280,5 +280,7 @@
   "set by the launcher script": "definido por el script de arranque",
   "{n} other entries of the field kept as typed": "{n} otra(s) entrada(s) del campo, conservada(s) tal cual",
   "{n} set": "{n} definida(s)",
-  "{shown} of {total} shown": "{shown} de {total} mostradas"
+  "{shown} of {total} shown": "{shown} de {total} mostradas",
+  "Type only the value: the name is already on the row. Empty = not set (the runtime's default).": "Escribe solo el valor: el nombre ya está en la fila. Vacío = sin definir (el valor por defecto del runtime).",
+  "value": "valor"
 }

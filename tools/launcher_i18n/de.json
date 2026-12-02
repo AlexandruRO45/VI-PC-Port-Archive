@@ -280,5 +280,7 @@
   "set by the launcher script": "vom Startskript gesetzt",
   "{n} other entries of the field kept as typed": "{n} weitere(r) Eintrag/Einträge des Felds unverändert behalten",
   "{n} set": "{n} gesetzt",
-  "{shown} of {total} shown": "{shown} von {total} angezeigt"
+  "{shown} of {total} shown": "{shown} von {total} angezeigt",
+  "Type only the value: the name is already on the row. Empty = not set (the runtime's default).": "Gib nur den Wert ein: Der Name steht schon in der Zeile. Leer = nicht gesetzt (Standard der Laufzeit).",
+  "value": "Wert"
 }

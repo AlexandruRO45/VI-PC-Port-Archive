@@ -308,6 +308,42 @@ def read_switches(repo: str = REPO) -> list[dict] | None:
         return None
 
 
+HINT_LIMIT = 40   # the longest placeholder a value field shows, "…" included
+
+
+def value_hint(name: str, description: str) -> str:
+    """The placeholder of `name`'s value field: the format the description gives after `NAME=` (`<seconds>,<switch>`,
+    `<folder>`, `<n>`), up to the first space or the colon that ends it, without the punctuation of the sentence
+    around it; at most HINT_LIMIT characters, cut with "…". "" when the description names no value."""
+    match = re.search(r"(?<![A-Za-z0-9_])" + re.escape(name) + r"=((?:<[^<>\n]{1,40}>|\S)+)", description or "")
+    if not match:
+        return ""
+    hint = match.group(1)
+    if len(hint) > 1 and hint[0] == hint[-1] and hint[0] in "\"'":
+        hint = hint[1:-1]
+    hint = re.sub(r"\.{4,}$", "", hint)    # "1...." : the end of the sentence after an ellipsis
+    while hint:
+        last = hint[-1]
+        if last in ":;,":
+            hint = hint[:-1]
+        elif last == "." and not hint.endswith(".."):
+            hint = hint[:-1]
+        elif last == ")" and hint.count(")") > hint.count("("):
+            hint = hint[:-1]
+        else:
+            break
+    hint = hint.strip("*`")
+    if len(hint) > HINT_LIMIT:
+        hint = hint[:HINT_LIMIT - 1].rstrip() + "…"
+    return hint
+
+
+def plain_description(text: str) -> str:
+    """A description as the window shows it: the markdown switches.md kept in a cell (`**shown**`, a stray backtick)
+    dropped. The stored text keeps it."""
+    return (text or "").replace("**", "").replace("`", "")
+
+
 def advanced_value_problem(value: str) -> str:
     """Why `value` cannot go into the advanced options ("" when it can): a double quote would end the -Command
     argument (parse_advanced refuses it too), and `;` or a new line would split the pair in two."""
@@ -1398,7 +1434,8 @@ def run_gui() -> int:
             self.missing = not self.switches
             self.by_name = {r["name"]: r for r in self.switches}
             self.names = set(self.by_name)
-            self.hay = [(r["name"] + " " + r["text"]).lower() for r in self.switches]
+            self.hay = [(r["name"] + " " + plain_description(r["text"])).lower() for r in self.switches]
+            self.hints = {r["name"]: value_hint(r["name"], r["text"]) for r in self.switches}
             self.values: dict = {}    # name -> the value shown ("" = not set)
             self.edited: set = set()  # names changed here since the last Apply
             self.seen_text = None     # the field's text the values were read from
@@ -1412,6 +1449,7 @@ def run_gui() -> int:
             self.filter_ms = 0.0
             import tkinter.font as tkfont
             self.desc_font = tkfont.Font(family="Segoe UI", size=8)
+            self.hint_font = tkfont.Font(family="Consolas", size=9)
 
             win = self.win = tk.Toplevel(app.root)
             win.title(t("Advanced mode") + " · Mandy")
@@ -1422,7 +1460,7 @@ def run_gui() -> int:
             win.minsize(min(px(720), width), min(px(480), height))
             win.protocol("WM_DELETE_WINDOW", self.close)
             win.columnconfigure(0, weight=1)
-            win.rowconfigure(3, weight=1)
+            win.rowconfigure(4, weight=1)
 
             head = tk.Frame(win, bg=BG)
             head.grid(row=0, column=0, sticky="ew", padx=px(24), pady=(px(20), px(12)))
@@ -1455,7 +1493,7 @@ def run_gui() -> int:
             link.bind("<Leave>", lambda _e: link.configure(fg=link_fg))
 
             bar = tk.Frame(win, bg=BG)
-            bar.grid(row=2, column=0, sticky="ew", padx=px(24), pady=(0, px(10)))
+            bar.grid(row=2, column=0, sticky="ew", padx=px(24), pady=(0, px(6)))
             self.search = tk.StringVar()
             tk.Label(bar, text=t("Search"), bg=BG, fg=MUTED, font=("Segoe UI", 9), padx=0).pack(side="left")
             self.search_entry = tk.Entry(bar, textvariable=self.search, bg=FIELD, fg=TEXT, insertbackground=TEXT,
@@ -1484,8 +1522,13 @@ def run_gui() -> int:
             self.shown_var = tk.StringVar()
             tk.Label(bar, textvariable=self.shown_var, bg=BG, fg=FAINT, font=("Segoe UI", 8)).pack(side="right")
 
+            # What a value field takes: the value alone, an empty one leaves the name out.
+            tk.Label(win, text=t("Type only the value: the name is already on the row. Empty = not set (the "
+                                 "runtime's default)."), bg=BG, fg=MUTED, font=("Segoe UI", 8), anchor="w",
+                     padx=0).grid(row=3, column=0, sticky="ew", padx=px(24), pady=(0, px(6)))
+
             box = tk.Frame(win, bg=PANEL, highlightthickness=1, highlightbackground=LINE)
-            box.grid(row=3, column=0, sticky="nsew", padx=px(24))
+            box.grid(row=4, column=0, sticky="nsew", padx=px(24))
             box.columnconfigure(0, weight=1)
             box.rowconfigure(0, weight=1)
             self.area = tk.Frame(box, bg=PANEL)
@@ -1496,7 +1539,7 @@ def run_gui() -> int:
                                   wraplength=px(600))
 
             foot = tk.Frame(win, bg=BG)
-            foot.grid(row=4, column=0, sticky="ew", padx=px(24), pady=(px(10), px(18)))
+            foot.grid(row=5, column=0, sticky="ew", padx=px(24), pady=(px(10), px(18)))
             foot.columnconfigure(0, weight=1)
             self.count_var = tk.StringVar()
             self.count_label = tk.Label(foot, textvariable=self.count_var, bg=BG, fg=TEXT, font=("Segoe UI", 10),
@@ -1691,6 +1734,14 @@ def run_gui() -> int:
             row.entry = tk.Entry(control, textvariable=row.text_var, bg=FIELD, fg=TEXT, insertbackground=TEXT,
                                  relief="flat", font=("Consolas", 9), highlightthickness=1, highlightbackground=LINE,
                                  highlightcolor=EDGE)
+            # The placeholder: a label laid over the empty entry, never its text, so it cannot become a value.
+            row.hint = tk.Label(row.entry, text="", bg=FIELD, fg=FAINT, font=self.hint_font, padx=0, pady=0,
+                                cursor="xterm")
+            row.hint_text = ""
+            row.focused = False
+            row.hint.bind("<Button-1>", lambda _e: (row.entry.focus_set(), row.entry.icursor("end")))
+            row.entry.bind("<FocusIn>", lambda _e: self.entry_focus(row, True), add="+")
+            row.entry.bind("<FocusOut>", lambda _e: self.entry_focus(row, False), add="+")
             row.bool_var = tk.BooleanVar()
             row.switch = tk.Frame(control, bg=PANEL)
             row.toggle = Toggle(row.switch, row.bool_var, self.k)
@@ -1704,7 +1755,7 @@ def run_gui() -> int:
             row.placed = False
             row.text_var.trace_add("write", lambda *_: self.typed(row))
             row.bool_var.trace_add("write", lambda *_: self.flipped(row))
-            for widget in row.paint + [row.entry, row.mark]:
+            for widget in row.paint + [row.entry, row.hint, row.mark]:
                 widget.bind("<Enter>", lambda _e: self.hover(row, True), add="+")
                 widget.bind("<Leave>", lambda _e: self.left(row), add="+")
             for widget in (row.title, row.desc):
@@ -1725,6 +1776,16 @@ def run_gui() -> int:
                 else:
                     high = mid - 1
             return text[:low].rstrip() + "…", True
+
+        def fit_hint(self, hint):
+            """The placeholder cut with "…" to the value field's width (a long one would be clipped silently)."""
+            room = self.app.px(self.CONTROL_W) - self.app.px(12)
+            if self.hint_font.measure(hint) <= room:
+                return hint
+            hint = hint.rstrip("…")
+            while hint and self.hint_font.measure(hint + "…") > room:
+                hint = hint[:-1]
+            return hint.rstrip() + "…"
 
         def render(self):
             """Fills the pool's rows from the filtered list, from self.first on."""
@@ -1775,7 +1836,7 @@ def run_gui() -> int:
                 if switch["findings"]:
                     meta.append(t("in findings.md"))
                 row.meta.configure(text="  ·  ".join(meta))
-                text, row.cut = self.fit(switch["text"] or t("No comment in the code."))
+                text, row.cut = self.fit(plain_description(switch["text"]) or t("No comment in the code."))
                 row.desc.configure(text=text)
                 mode = "switch" if switch["kind"] in (KIND_OFF_UNLESS_SET, KIND_ON_UNLESS_ZERO) else "entry"
                 if mode != row.mode:
@@ -1789,6 +1850,11 @@ def run_gui() -> int:
             if row.mode == "entry":
                 if row.text_var.get() != value:
                     row.text_var.set(value)
+                hint = self.hints.get(name) or t("value")
+                if hint != row.hint_text:
+                    row.hint_text = hint
+                    row.hint.configure(text=self.fit_hint(hint))
+                self.show_hint(row)
             else:
                 on = value != "0" if switch["kind"] == KIND_ON_UNLESS_ZERO else bool(value) and value != "0"
                 if row.bool_var.get() != on:
@@ -1807,7 +1873,22 @@ def run_gui() -> int:
                     state += " · " + t("default")
                 row.state.configure(text=state, fg=TEXT if value else MUTED)
 
+        def show_hint(self, row):
+            """The placeholder shows while the entry is empty and does not have the focus."""
+            show = row.mode == "entry" and not row.text_var.get() and not row.focused
+            if show and not row.hint.winfo_manager():
+                # Where the entry starts its text: inside its border and focus ring.
+                inset = int(row.entry.cget("borderwidth")) + int(row.entry.cget("highlightthickness"))
+                row.hint.place(x=inset, rely=0.5, anchor="w")
+            elif not show and row.hint.winfo_manager():
+                row.hint.place_forget()
+
+        def entry_focus(self, row, inside):
+            row.focused = inside
+            self.show_hint(row)
+
         def typed(self, row):
+            self.show_hint(row)
             if self.filling or row.name is None:
                 return
             value = row.text_var.get()
@@ -1907,7 +1988,8 @@ def run_gui() -> int:
             self.tip_window = tk.Toplevel(self.win)
             self.tip_window.wm_overrideredirect(True)
             self.tip_window.configure(bg=LINE)
-            tk.Label(self.tip_window, text=self.switches_by(row.name)["text"], bg=PANEL2, fg=TEXT, justify="left",
+            tip = plain_description(self.switches_by(row.name)["text"])
+            tk.Label(self.tip_window, text=tip, bg=PANEL2, fg=TEXT, justify="left",
                      font=("Segoe UI", 9), wraplength=self.app.px(420), padx=self.app.px(10),
                      pady=self.app.px(7)).pack(padx=1, pady=1)
             self.tip_window.wm_geometry(f"+{x}+{y}")

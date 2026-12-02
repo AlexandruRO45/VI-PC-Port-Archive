@@ -682,6 +682,41 @@ class AdvancedModeTests(unittest.TestCase):
         # Removing a pair whose value parse_advanced refuses is allowed: that is how it gets fixed.
         self.assertEqual(launcher.merge_advanced('LEONIDA_Q="a"b"', {"LEONIDA_Q": ""}), "")
 
+    def test_the_value_hint_is_the_format_after_the_name(self):
+        hint = launcher.value_hint
+        self.assertEqual(hint("LEONIDA_AB", "LEONIDA_AB=<seconds>,<switch>[,<switch>..]: turns each switch on, then "
+                                            "off, every <seconds>"), "<seconds>,<switch>[,<switch>..]")
+        self.assertEqual(hint("LEONIDA_CAPTURE", "Saves frames to LEONIDA_CAPTURE=<folder>, one file each."),
+                         "<folder>")
+        self.assertEqual(hint("LEONIDA_FG_LIMIT_FPS", "LEONIDA_FG_LIMIT_FPS=<n>: Reflex holds the frames **shown** to "
+                                                      "n a second"), "<n>")
+        # A space inside <...> belongs to the format; a colon inside the format stays.
+        self.assertEqual(hint("LEONIDA_TELEPORT", "LEONIDA_TELEPORT=<delay s>,<x>,<y>,<z> moves the player"),
+                         "<delay s>,<x>,<y>,<z>")
+        self.assertEqual(hint("LEONIDA_POKE", "LEONIDA_POKE=<rva>:<byte>,... writes bytes"), "<rva>:<byte>,...")
+        self.assertEqual(hint("LEONIDA_ASPECT", "LEONIDA_ASPECT=21:9|32:9|<decimal>|auto: the ratio"),
+                         "21:9|32:9|<decimal>|auto")
+        # The sentence's own punctuation is not part of it.
+        self.assertEqual(hint("LEONIDA_X", "(set LEONIDA_X=1). Then"), "1")
+        self.assertEqual(hint("LEONIDA_X", "LEONIDA_X=flag|off) picks"), "flag|off")
+        self.assertEqual(hint("LEONIDA_X", "LEONIDA_X=<0..1>.... sharper"), "<0..1>")
+        self.assertEqual(hint("LEONIDA_X", 'LEONIDA_X="<s>:<command>;..." runs'), "<s>:<command>;...")
+        # Another name that ends the same, or no NAME= at all: no hint.
+        self.assertEqual(hint("LEONIDA_AB", "LEONIDA_FG_AB=1 does"), "")
+        self.assertEqual(hint("LEONIDA_X", "Reads LEONIDA_X once at start."), "")
+        self.assertEqual(hint("LEONIDA_X", ""), "")
+        long = hint("LEONIDA_X", "LEONIDA_X=<time constant in ms>[,<jump factor>[,<floor>]] smooths")
+        self.assertEqual(len(long), launcher.HINT_LIMIT)
+        self.assertTrue(long.startswith("<time constant in ms>[,") and long.endswith("…"), long)
+
+    def test_the_shown_description_drops_markdown(self):
+        text = "LEONIDA_FG_LIMIT_FPS=<n>: Reflex holds the frames **shown** to n a `second`"
+        self.assertEqual(launcher.plain_description(text), "LEONIDA_FG_LIMIT_FPS=<n>: Reflex holds the frames shown "
+                                                           "to n a second")
+        self.assertEqual(launcher.plain_description(""), "")
+        rows = launcher.parse_switches("## s\n| `LEONIDA_FG_LIMIT_FPS` | see the code | no | no | no | x | a **b** |\n")
+        self.assertEqual(rows[0]["text"], "a **b**")   # what is stored keeps it
+
     def test_edits_reach_more_and_the_default_command_is_unchanged(self):
         default = launcher.play_command(settings(), repo="R", windows=True)
         self.assertEqual(default, ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
