@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T18:39:38Z",
+  "generated_at": "2026-12-02T18:41:25Z",
   "counts": {
-    "total_open_scanned": 927,
+    "total_open_scanned": 926,
     "gate_passing_candidates": 495,
     "needing_tests": 209,
     "ready_to_merge": 2,
     "llm_cached": 209,
-    "llm_calls_this_run": 3
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -18,7 +18,7 @@
       "author": "philip-roy-jones",
       "base": "main",
       "head_sha": "ba5a1207830b11a9ae2a79c58a1d84f958ab3c11",
-      "updated_at": "2026-12-01T07:14:04Z",
+      "updated_at": "2026-12-02T18:40:07Z",
       "goal": true,
       "gpu_targets": [
         "nvidia",
@@ -681,6 +681,40 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3644,
+      "title": "Recompiler: round v_fma_mixlo / mixhi f16 results to nearest-even",
+      "url": "https://github.com/xcl-dev/xcl/pull/3644",
+      "author": "bobosneefdev",
+      "base": "main",
+      "head_sha": "f454c28121602832e1587253077915733eedc261",
+      "updated_at": "2026-12-02T18:39:45Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 2,
+      "not_yet_checks": 1,
+      "checked_by": [
+        "Decodere",
+        "fromthemoonx"
+      ],
+      "disagrees": true,
+      "testing_hint": "Run fma_mix_f16_results_default_to_round_to_nearest_even on a wave32-capable GPU with DXC present. Check that the mixlo and mixhi results match in both direct DXIL and HLSL, including 3075.0 giving 0x6A02 and 65520.0 giv",
+      "red_flags": [
+        "Test returns early via skip_test when wave32 or DXC is unavailable, so it can pass without executing the GPU checks",
+        "Test coverage of the mix forms overlaps with pending #842, which changes to_f16 itself; the two PRs must be sequenced to avoid divergent rou"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3617,
       "title": "D3D12.X: keep re-checking small textures in the unwatched upload range",
       "url": "https://github.com/xcl-dev/xcl/pull/3617",
@@ -1162,7 +1196,7 @@
       "author": "Decodere",
       "base": "main",
       "head_sha": "749629981cd551596b3a4111510ed508187e2d80",
-      "updated_at": "2026-12-02T18:37:18Z",
+      "updated_at": "2026-12-02T18:39:15Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -3222,7 +3256,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "4b77d6a701e41eb56aaf9391a49755c6c21e4ffb",
-      "updated_at": "2026-12-02T18:02:19Z",
+      "updated_at": "2026-12-02T18:39:40Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -3379,40 +3413,6 @@
         "Diff for core_tests.rs is cut off mid-string, and the description is truncated at the ty_w fitting item, so the full change set is unverifie",
         "BitWriter::emit now masks overflowing values and defers the error to finish(), which panics instead of asserting; this changes failure behav",
         "compute_omits_rodata test inputs were altered (added V_MOV_B32 and GLOBAL_STORE), which changes what the test covers"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3644,
-      "title": "Recompiler: round v_fma_mixlo / mixhi f16 results to nearest-even",
-      "url": "https://github.com/xcl-dev/xcl/pull/3644",
-      "author": "bobosneefdev",
-      "base": "main",
-      "head_sha": "f454c28121602832e1587253077915733eedc261",
-      "updated_at": "2026-12-02T18:37:53Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 2,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "Decodere",
-        "fromthemoonx"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run fma_mix_f16_results_default_to_round_to_nearest_even on a wave32-capable GPU with DXC present. Check that the mixlo and mixhi results match in both direct DXIL and HLSL, including 3075.0 giving 0x6A02 and 65520.0 giv",
-      "red_flags": [
-        "Test returns early via skip_test when wave32 or DXC is unavailable, so it can pass without executing the GPU checks",
-        "Test coverage of the mix forms overlaps with pending #842, which changes to_f16 itself; the two PRs must be sequenced to avoid divergent rou"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
