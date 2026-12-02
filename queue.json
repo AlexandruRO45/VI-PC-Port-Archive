@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T20:44:15Z",
+  "generated_at": "2026-12-02T20:46:01Z",
   "counts": {
     "total_open_scanned": 894,
-    "gate_passing_candidates": 483,
+    "gate_passing_candidates": 482,
     "needing_tests": 215,
     "ready_to_merge": 3,
     "llm_cached": 215,
-    "llm_calls_this_run": 2
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -614,13 +614,47 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3707,
+      "title": "Recompiler: write split-wave helpers into the entry, not as functions",
+      "url": "https://github.com/xcl-dev/xcl/pull/3707",
+      "author": "lucsoft",
+      "base": "main",
+      "head_sha": "912ff558e932264511f386eb8b7e97cbf7cf46e2",
+      "updated_at": "2026-12-02T20:35:21Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": false,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 2,
+      "checked_by": [
+        "Chrysana"
+      ],
+      "disagrees": true,
+      "testing_hint": "Build a split-wave64 compute PSO with the rendezvous and safe barrier under vkd3d-proton and confirm no dxil-spirv terminate, with the process running past the ~3.5 s mark. Also run the xcl split-wave and helper-free tes",
+      "red_flags": [
+        "Diff is truncated; the full module.rs spin_wait rewrite cannot be reviewed here.",
+        "Comment attributes a behavior to NVIDIA's compiler with no in-tree reproduction or reference.",
+        "Test skips DXC only after translate_compute runs, and the loop-back offset is a hand-computed magic constant."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3703,
       "title": "DirectStorage: Reuse queue worker scratch for DirectStorage memory inputs",
       "url": "https://github.com/xcl-dev/xcl/pull/3703",
       "author": "bmjask",
       "base": "main",
       "head_sha": "7660d1b3f879ebdc9f454c114c93312a6b98849e",
-      "updated_at": "2026-12-02T20:42:32Z",
+      "updated_at": "2026-12-02T20:43:35Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -1360,7 +1394,7 @@
       "author": "Longno242",
       "base": "main",
       "head_sha": "b0a128c7503de9c7f2283e6e315a9ead9045f7a1",
-      "updated_at": "2026-12-01T05:08:43Z",
+      "updated_at": "2026-12-02T20:45:11Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -1378,35 +1412,6 @@
       "testing_hint": "Run the xcl pe unit tests, confirming the new high-section import test passes and existing import parsing tests are unchanged. Check that a hint/name RVA of 0xFFFFFFFE is rejected rather than read from the DOS header.",
       "red_flags": [
         "Both checked_add failure and cstr_at failure map to BadRva(hn), which hides the specific cause in error reporting"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1212,
-      "title": "PE loader: bound the TLS callback array walk to the image",
-      "url": "https://github.com/xcl-dev/xcl/pull/1212",
-      "author": "Longno242",
-      "base": "main",
-      "head_sha": "54ae876d011117193aaf4046a50315439df78ea5",
-      "updated_at": "2026-12-02T19:09:36Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 2,
-      "checked_by": [
-        "saintwolf"
-      ],
-      "disagrees": true,
-      "testing_hint": "Confirm the new unit test rejects a TLS AddressOfCallbacks at SizeOfImage-4 without leaving the module registered. Also confirm a normal DLL with a zero-terminated callback list still loads with its callbacks intact.",
-      "red_flags": [
-        "The 256-entry cap branch ('not terminated within MAX') has no test coverage.",
-        "The test hardcodes header offsets (0x58, 0x70, 0x200) and a tiny_dll layout, so it is brittle to layout changes."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -1511,7 +1516,7 @@
       "author": "bmjask",
       "base": "main",
       "head_sha": "2fe4985512ffea690ff9b7b657e4b7736a403cce",
-      "updated_at": "2026-12-02T20:42:49Z",
+      "updated_at": "2026-12-02T20:43:33Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -1546,7 +1551,7 @@
       "author": "bmjask",
       "base": "main",
       "head_sha": "a276a5617b7c102da616ff01dbbb03d6266a00b6",
-      "updated_at": "2026-12-02T20:42:45Z",
+      "updated_at": "2026-12-02T20:43:31Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -2989,7 +2994,7 @@
       "author": "bmjask",
       "base": "main",
       "head_sha": "630afdac479e44095356b32d466b7cf32b4d09c5",
-      "updated_at": "2026-12-02T20:33:51Z",
+      "updated_at": "2026-12-02T20:43:36Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
