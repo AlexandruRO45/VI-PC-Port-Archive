@@ -1606,20 +1606,6 @@
       "test_tier": 3,
       "testing_hint": "Verify texture download publish into reserved, free, and lazily-committed pages completes without hanging the fence, and that mapped-page downloads write only changed bytes to current homes. Confirm read-only or guarded "
     },
-    "3553:5800b721b3c7ae0e1fe80afa5bb4b86777c8a959": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Fix is gated to AMD under Wine, but the new MappingUnmarked stop path and upload_all outcome change run on all GPUs",
-        "Stacked on unmerged #3566; the diff is truncated mid-upload_all, so the full error handling cannot be verified",
-        "Test-only FORCE_ON static and tracked() hooks add cfg(test) branches to production code paths"
-      ],
-      "test_tier": 3,
-      "testing_hint": "On AMD under Wine, compare XCL_LIVE_RESERVED=1 and =0 for reserved-texture creation during long frames, checking for no page faults or device removal. On NVIDIA, confirm the texture upload path shows no regression."
-    },
     "3561:c15bcb17228dbdd787a81d8e71b5b40cbccca4f7": {
       "gpu_targets": [
         "nvidia"

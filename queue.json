@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T11:25:14Z",
+  "generated_at": "2026-12-02T11:26:56Z",
   "counts": {
     "total_open_scanned": 968,
     "gate_passing_candidates": 535,
     "needing_tests": 169,
     "ready_to_merge": 88,
-    "llm_cached": 169,
+    "llm_cached": 168,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -975,6 +975,40 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 823,
+      "title": "Recompiler: translate f64 division ops (v_div_scale/fmas/fixup_f64)",
+      "url": "https://github.com/xcl-dev/xcl/pull/823",
+      "author": "mastrr9",
+      "base": "main",
+      "head_sha": "66d892164d14eb091f175c2763574d02e348fd2e",
+      "updated_at": "2026-12-02T03:00:54Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 2,
+      "checked_by": [
+        "saintwolf"
+      ],
+      "disagrees": true,
+      "testing_hint": "Run div_f64_translates and gpu_div_f64 in both wave32 and wave64 modes and confirm bit-exact results against CPU division, especially denormal, overflow, and special-case pairs.",
+      "red_flags": [
+        "Diff is truncated mid-expression in div_f64 (`&& `), so the test helper may not compile as shown.",
+        "div_d depends on approximate driver f64 division and a comment cites RADV wave64 lowering, so results may vary across drivers.",
+        "v_div_scale_f64 leaves operands unscaled, so correctness relies on the div_d fallback for many ranges; these paths need dedicated coverage."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 803,
       "title": "Recompiler: v_swaprel_b32 indexes the destination with M0[25:16]",
       "url": "https://github.com/xcl-dev/xcl/pull/803",
@@ -1114,6 +1148,41 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3627,
+      "title": "D3D12.X: XCL_WINDOW_STATS logs each memory window's traffic",
+      "url": "https://github.com/xcl-dev/xcl/pull/3627",
+      "author": "Royalflamejlh",
+      "base": "main",
+      "head_sha": "4e2d2887b4dedab58b3bdf6f5c8b1224980133f0",
+      "updated_at": "2026-12-02T11:15:14Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci",
+        "area:memory"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Decodere"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run with XCL_WINDOW_STATS unset and set to 1 for a 60s smoke. Confirm per-window and outside-window lines appear when set, none when unset, and frame timing is unchanged.",
+      "red_flags": [
+        "Diff is truncated before window_stats.rs body, so the claimed one-load cost when disabled is unverified.",
+        "given() is called on hot GPU-view paths before any enabled check; confirm it returns immediately when off.",
+        "sparse.rs upload path changed from drain() to iter()+clear(); confirm staged entries are not reused or lost on error paths."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3610,
       "title": "Tests: the Discord mirror tests pass on Windows",
       "url": "https://github.com/xcl-dev/xcl/pull/3610",
@@ -1139,40 +1208,6 @@
       "red_flags": [
         "The diff does not show an `import io` in test_discord_mirror.py; confirm it exists or the new setUp will raise NameError.",
         "Patching sys.stdout for every test may hide output from code that binds its stream at import time; confirm the log really goes through the p"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3553,
-      "title": "D3D12.X: hand the title reserved textures with live page tables",
-      "url": "https://github.com/xcl-dev/xcl/pull/3553",
-      "author": "lucsoft",
-      "base": "main",
-      "head_sha": "5800b721b3c7ae0e1fe80afa5bb4b86777c8a959",
-      "updated_at": "2026-12-01T22:34:50Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12",
-        "area:memory"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "Foniass"
-      ],
-      "disagrees": false,
-      "testing_hint": "On AMD under Wine, compare XCL_LIVE_RESERVED=1 and =0 for reserved-texture creation during long frames, checking for no page faults or device removal. On NVIDIA, confirm the texture upload path shows no regression.",
-      "red_flags": [
-        "Fix is gated to AMD under Wine, but the new MappingUnmarked stop path and upload_all outcome change run on all GPUs",
-        "Stacked on unmerged #3566; the diff is truncated mid-upload_all, so the full error handling cannot be verified",
-        "Test-only FORCE_ON static and tracked() hooks add cfg(test) branches to production code paths"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -3247,39 +3282,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 3627,
-      "title": "D3D12.X: XCL_WINDOW_STATS logs each memory window's traffic",
-      "url": "https://github.com/xcl-dev/xcl/pull/3627",
-      "author": "Royalflamejlh",
-      "base": "main",
-      "head_sha": "4e2d2887b4dedab58b3bdf6f5c8b1224980133f0",
-      "updated_at": "2026-12-02T11:15:14Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:docs-ci",
-        "area:memory"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run with XCL_WINDOW_STATS unset and set to 1 for a 60s smoke. Confirm per-window and outside-window lines appear when set, none when unset, and frame timing is unchanged.",
-      "red_flags": [
-        "Diff is truncated before window_stats.rs body, so the claimed one-load cost when disabled is unverified.",
-        "given() is called on hot GPU-view paths before any enabled check; confirm it returns immediately when off.",
-        "sparse.rs upload path changed from drain() to iter()+clear(); confirm staged entries are not reused or lost on error paths."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 3626,
       "title": "D3D12.X: sRGB textures with unordered access are typeless on the PC",
       "url": "https://github.com/xcl-dev/xcl/pull/3626",
@@ -3567,7 +3569,7 @@
       "author": "Royalflamejlh",
       "base": "main",
       "head_sha": "8a02160af1d6152099312b8988ba2ac361dd694e",
-      "updated_at": "2026-12-02T02:11:15Z",
+      "updated_at": "2026-12-02T11:25:13Z",
       "goal": false,
       "gpu_targets": [
         "nvidia"
@@ -3696,7 +3698,7 @@
       "author": "KDenKC",
       "base": "main",
       "head_sha": "87c10e692424c5f212cadb99b88df0fb6b3f5e14",
-      "updated_at": "2026-12-02T11:23:29Z",
+      "updated_at": "2026-12-02T11:23:41Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
