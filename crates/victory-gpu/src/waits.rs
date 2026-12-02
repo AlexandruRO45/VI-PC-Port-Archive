@@ -177,6 +177,39 @@ pub(crate) unsafe fn record(list: &ID3D12GraphicsCommandList7, barrier: &D3D12_G
     }
 }
 
+/// Orders stores to any guest alias before the hardware BVH instruction.
+/// The experiment keeps a global dependency between all shader stages, but
+/// omits native acceleration-structure build scopes. The title's builder
+/// runs as compute and accesses the same bytes via UAVs.
+#[cfg(windows)]
+pub(crate) fn bvh(list: &crate::host::HostList) {
+    static SHADER_ONLY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let shader_only = *SHADER_ONLY.get_or_init(|| {
+        crate::switch::on("VICTORY_BVH_SHADER_BARRIER")
+            && [
+                "VICTORY_FSR_HOST",
+                "VICTORY_FSR_4K",
+                "VICTORY_FIDELITYFX_FRAMEGEN",
+            ]
+            .iter()
+            .all(|name| std::env::var_os(name).is_none_or(|v| v.is_empty() || v == "0"))
+    });
+    if shader_only && let Some(l) = list.list.precise() {
+        let barrier = D3D12_GLOBAL_BARRIER {
+            SyncBefore: D3D12_BARRIER_SYNC_ALL_SHADING,
+            SyncAfter: D3D12_BARRIER_SYNC_ALL_SHADING,
+            AccessBefore: D3D12_BARRIER_ACCESS_UNORDERED_ACCESS,
+            AccessAfter: D3D12_BARRIER_ACCESS_UNORDERED_ACCESS,
+        };
+        // SAFETY: an open list. Both scopes cover unordered reads and
+        // writes through any alias, including direct and indirect shaders.
+        unsafe { record(l, &barrier) };
+    } else {
+        // SAFETY: an open list. The legacy barrier has a null resource.
+        unsafe { list.list.ResourceBarrier(&[crate::indirect::uav_barrier()]) };
+    }
+}
+
 #[cfg(all(windows, feature = "diagnostics"))]
 #[derive(Clone, Copy)]
 pub(crate) enum Count {

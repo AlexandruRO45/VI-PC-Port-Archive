@@ -1886,13 +1886,7 @@ impl State {
                 #[cfg(feature = "diagnostics")]
                 BURST_PARTS[1].fetch_add(readying.elapsed().as_nanos() as u64, Ordering::Relaxed);
                 if uses_card {
-                    let barrier = D3D12_RESOURCE_BARRIER {
-                        Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
-                        ..Default::default()
-                    };
-                    // SAFETY: an open list; global UAV barrier flushes BVH builder writes
-                    // before hardware image_bvh64_intersect_ray reads raw title addresses.
-                    unsafe { l.ResourceBarrier(&[barrier]) };
+                    crate::waits::bvh(list);
                 }
                 match ready {
                     Some(ready) => Some(ready),

@@ -89,6 +89,13 @@ for the default passes and `VICTORY_SHADER_OPT=191` to add the experimental
 pass. The shader cache keys include this setting. Compare the same capture
 with warm pipelines and check both the resulting image and GPU frame time.
 
+### Try shader-scoped BVH barriers
+
+Set `VICTORY_BVH_SHADER_BARRIER=1` to use enhanced global shader scopes for
+the hardware node-test barrier. It falls back to the legacy barrier when
+enhanced barriers are unavailable or host FidelityFX is requested.
+This experiment is off by default and needs validation on the target GPUs.
+
 ### Compare an Xbox frame with a Victory recording
 
 The diagnostics build can compare the images in a completed `VICTORY_RECORD`
