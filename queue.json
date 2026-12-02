@@ -1,12 +1,12 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T18:19:35Z",
+  "generated_at": "2026-12-02T18:21:18Z",
   "counts": {
-    "total_open_scanned": 958,
-    "gate_passing_candidates": 523,
+    "total_open_scanned": 957,
+    "gate_passing_candidates": 522,
     "needing_tests": 156,
-    "ready_to_merge": 83,
+    "ready_to_merge": 82,
     "llm_cached": 156,
     "llm_calls_this_run": 0
   },
@@ -286,7 +286,7 @@
       "author": "throny",
       "base": "main",
       "head_sha": "24a84ca327cdbed51c37f2622585b2ea89d77336",
-      "updated_at": "2026-12-02T17:25:36Z",
+      "updated_at": "2026-12-02T18:18:30Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -450,6 +450,38 @@
         "MAX_TABLE_WORDS raised 12288 to 32768 on all GPUs; AMD build memory for the 16121-word program is unmeasured",
         "Plan emission changes (two-word to one-word PC/literal reads, no literal tables when unused) alter shader output and need GPU validation",
         "Doc comment changed to >=2 repeated-op split threshold; confirm this matches the intended behavior rather than just the code"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3384,
+      "title": "D3D12.X: answer IDXGIDevice3 and IDXGIDevice4 on console device shim",
+      "url": "https://github.com/xcl-dev/xcl/pull/3384",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "ef25f34c224d579eca78cad660268d727bc97b4e",
+      "updated_at": "2026-12-02T18:18:21Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 1,
+      "checked_by": [
+        "Foniass"
+      ],
+      "disagrees": true,
+      "testing_hint": "Verify QueryInterface succeeds for IDXGIDevice3/4 on the console device and that OfferResources1/ReclaimResources1 return the documented HRESULTs for empty, populated, and null-pointer inputs. Confirm the WARP COM test p",
+      "red_flags": [
+        "Vtable array grows from 17 to 20 slots; any COM layout mismatch would break existing callers, so verify slot order against the DXGI headers",
+        "ReclaimResources1 returns E_INVALIDARG for null resources but E_POINTER for null results, and OfferResources1 does not validate the priority"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -1266,38 +1298,6 @@
       "disagrees": false,
       "testing_hint": "Check that the new CONTRIBUTING.md bullet renders in the Licence and provenance list and that the PR template shows the new unchecked box above 'What is in it'. Confirm the description check still rejects an untouched te",
       "red_flags": [],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3384,
-      "title": "D3D12.X: answer IDXGIDevice3 and IDXGIDevice4 on console device shim",
-      "url": "https://github.com/xcl-dev/xcl/pull/3384",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "ef25f34c224d579eca78cad660268d727bc97b4e",
-      "updated_at": "2026-12-02T02:44:33Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "Foniass"
-      ],
-      "disagrees": false,
-      "testing_hint": "Verify QueryInterface succeeds for IDXGIDevice3/4 on the console device and that OfferResources1/ReclaimResources1 return the documented HRESULTs for empty, populated, and null-pointer inputs. Confirm the WARP COM test p",
-      "red_flags": [
-        "Vtable array grows from 17 to 20 slots; any COM layout mismatch would break existing callers, so verify slot order against the DXGI headers",
-        "ReclaimResources1 returns E_INVALIDARG for null resources but E_POINTER for null results, and OfferResources1 does not validate the priority"
-      ],
       "triaged_by": "claude-haiku-5-5"
     },
     {
@@ -3122,7 +3122,7 @@
       "author": "Royalflamejlh",
       "base": "main",
       "head_sha": "8ca2df9d1df03d4c373d6ad5783d73681dfcb557",
-      "updated_at": "2026-12-02T15:22:31Z",
+      "updated_at": "2026-12-02T18:18:42Z",
       "goal": false,
       "gpu_targets": [
         "nvidia"
@@ -4984,16 +4984,6 @@
       "checked_by": [
         "BBareth",
         "cj-tomlin"
-      ]
-    },
-    {
-      "number": 1202,
-      "title": "XGameRuntime: avoid signed overflow in XUserCompare",
-      "url": "https://github.com/xcl-dev/xcl/pull/1202",
-      "head_sha": "859e6ae0aaa7ceec963f8c0f7d50978558c52ce4",
-      "checked_by": [
-        "BBareth",
-        "Decodere"
       ]
     },
     {
