@@ -1680,15 +1680,16 @@ pub(crate) fn title_fills(this: This) -> bool {
     !this.is_null() && fills(&resource(this).desc)
 }
 
-/// Whether texture `this` had its host copy let go at least once
-/// ([`let_go_idle`]).
+/// Whether texture `this` had its host copy let go ([`let_go_idle`]) and
+/// it is not made again since.
 #[cfg(windows)]
 pub(crate) fn was_let_go(this: This) -> bool {
     !this.is_null()
         && resource(this)
             .host
-            .gone
+            .let_go_ms
             .load(std::sync::atomic::Ordering::Relaxed)
+            != 0
 }
 
 /// Whether `this` is a texture whose host copy is not made yet (and may
@@ -1834,7 +1835,8 @@ fn hosted_for(this: This, make: bool, fit: Option<(u32, &std::cell::Cell<bool>)>
             }
             KINDS[4].fetch_add(1, Relaxed);
             KINDS[5].fetch_add(host.bytes, Relaxed);
-            if crate::vram::remade_soon(r.host.let_go_ms.load(Relaxed), crate::host::now_ms()) {
+            // (Once: a copy that grows after it is no coming back.)
+            if crate::vram::remade_soon(r.host.let_go_ms.swap(0, Relaxed), crate::host::now_ms()) {
                 crate::vram::REMADE_SOON[0].fetch_add(1, Relaxed);
                 crate::vram::REMADE_SOON[1].fetch_add(host.bytes, Relaxed);
             }
@@ -5884,6 +5886,12 @@ float4 lit() : SV_Target { return 1.0; }
         let lease = texture_at(at, &desc).unwrap();
         let r = resource(lease.this());
         assert_eq!(host_copy(lease.this()).unwrap().base, 0);
+        // Let go as `take_idle` does.
+        use std::sync::atomic::Ordering::Relaxed;
+        r.host.gone.store(true, Relaxed);
+        r.host
+            .let_go_ms
+            .store(crate::host::now_ms().max(1), Relaxed);
         r.host.made.lock().unwrap_or_else(|e| e.into_inner()).take();
         assert!(come_back_small(r));
         let mut view = [0u32; 16];
@@ -5891,6 +5899,26 @@ float4 lit() : SV_Target { return 1.0; }
         view[10] = at as u32;
         view[11] = (at >> 32) as u32;
         (lease, crate::descriptor::View::Placed(false, desc, view))
+    }
+
+    /// A texture let go counts as such (`crate::vram`'s slots after a
+    /// let-go, copies remade soon) until its copy is made again, not after:
+    /// the growth of a copy that came back small is no second coming back.
+    #[cfg(windows)]
+    #[test]
+    fn a_texture_made_again_is_no_longer_let_go() {
+        if crate::host::host().is_none() {
+            return;
+        }
+        let (lease, _) = let_go_to_come_back_small();
+        let texture = lease.this();
+        assert!(was_let_go(texture));
+        assert!(host_copy(texture).unwrap().base > 0);
+        assert!(!was_let_go(texture));
+        // Grown: made again, still not a texture let go.
+        want_level(texture, 0);
+        assert_eq!(host_copy(texture).unwrap().base, 0);
+        assert!(!was_let_go(texture));
     }
 
     /// Slice 2b: a texture a bake reads comes back whole: what a bake reads
