@@ -1344,6 +1344,9 @@ def run_gui() -> int:
                                  pady=int(4 * k), cursor="hand2", highlightthickness=1)
                 label.pack(side="left", padx=(1 if index == 0 else 0, 1), pady=1)
                 label.bind("<Button-1>", lambda _e, v=value: self.active and var.set(v))
+                # Hover: an unchosen button's text brightens while the pointer is on it (a recolour, nothing drawn).
+                label.bind("<Enter>", lambda _e, v=value: self.hover(v, True), add="+")
+                label.bind("<Leave>", lambda _e, v=value: self.hover(v, False), add="+")
                 self.labels[value] = label
             var.trace_add("write", lambda *_: self.draw())
             self.draw()
@@ -1356,6 +1359,10 @@ def run_gui() -> int:
                 for label in self.labels.values():
                     label.configure(cursor="hand2" if flag else "arrow")
                 self.draw()
+
+        def hover(self, value, inside):
+            if self.active and value != self.var.get():
+                self.labels[value].configure(fg=TEXT if inside else MUTED)
 
         def draw(self):
             current = self.var.get()
@@ -2929,15 +2936,23 @@ def run_gui() -> int:
             self.menu_note_for(key)
             return self.controls[key]
 
-        def select(self, card, key, value, label, options, small=None, tip=None, width=12):
-            """A drop-down list; `options` are (value, label) and collect_settings reads the value back."""
+        def select(self, card, key, value, label, options, small=None, tip=None, width=12, buttons=False):
+            """A drop-down list; `options` are (value, label) and collect_settings reads the value back. With
+            `buttons`, the same choice as a row of buttons (Segmented), for a short list whose every label fits
+            beside the option's name in every language, at the window's default and minimum width. Either way the
+            variable holds the shown label and `choices` maps it back, so the rules and the settings read it alike."""
             names = dict(options)
             var = tk.StringVar(value=names.get(value, options[0][1]))
             self.vars[key] = var
             self.choices[key] = {text: v for v, text in options}
-            self.controls[key] = self.option(card, label, small, lambda parent: ttk.Combobox(
-                parent, textvariable=var, state="readonly", width=width, values=[text for _v, text in options]),
-                tip)
+            texts = [text for _v, text in options]
+            if buttons:
+                def make(parent):
+                    return Segmented(parent, var, [(text, text) for text in texts], self.k)
+            else:
+                def make(parent):
+                    return ttk.Combobox(parent, textvariable=var, state="readonly", width=width, values=texts)
+            self.controls[key] = self.option(card, label, small, make, tip)
             self.menu_note_for(key)
             return self.controls[key]
 
@@ -3015,7 +3030,7 @@ def run_gui() -> int:
             # Fit is the script's own with -Aspect: nothing is passed for it, unless "fit" was saved as such.
             fit = "fit" if s["present_scale"] == "fit" else ""
             self.select(picture, "present_scale", s["present_scale"], t("Picture in the window"),
-                        [(fit, t("Fit")), ("stretch", t("Stretch"))], small=t("With a window shape"), width=10,
+                        [(fit, t("Fit")), ("stretch", t("Stretch"))], small=t("With a window shape"), buttons=True,
                         tip=t("Fit: the 16:9 picture centred, black bars beside it. Stretch: it fills the window "
                               "(-PresentScale). Only with a window shape."))
             self.toggle(picture, "quality", t("Steady bodies"), t("Fewer stretched bodies, slower"),
@@ -3093,7 +3108,7 @@ def run_gui() -> int:
             detected = LANGUAGE_NAMES[pick_language("", system_language())]
             self.select(diag, "language", s["language"], t("Language"),
                         [("", t("Auto ({language})", language=detected))] + list(LANGUAGE_NAMES.items()),
-                        tip=t("The launcher's language. Automatic follows Windows."), width=18)
+                        tip=t("The launcher's language. Automatic follows Windows."), buttons=True)
             # -Adapter (play-nvidia.ps1, LEONIDA_ADAPTER): the cards Windows has drivers for, by name.
             self.select(diag, "adapter", s["adapter"], t("Graphics card"),
                         adapter_options(display_adapters(), s["adapter"]), small=t("On a PC with more than one"),
