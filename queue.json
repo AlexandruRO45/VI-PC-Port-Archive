@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T21:04:17Z",
+  "generated_at": "2026-12-02T21:05:58Z",
   "counts": {
     "total_open_scanned": 887,
-    "gate_passing_candidates": 463,
-    "needing_tests": 203,
+    "gate_passing_candidates": 461,
+    "needing_tests": 201,
     "ready_to_merge": 3,
-    "llm_cached": 202,
-    "llm_calls_this_run": 1
+    "llm_cached": 201,
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -1616,44 +1616,6 @@
       "red_flags": [
         "Diff is truncated: the body of gpu_bvh_box_sort_key_and_exchange_order is cut off, so its assertions cannot be reviewed.",
         "Sort key and exchange order come from a third-party GPL-3.0 project's hardware measurements, not independent verification on this repo's tes"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3653,
-      "title": "Memory: cover overflow MEM_GRAPHICS reservations in trailing view windows",
-      "url": "https://github.com/xcl-dev/xcl/pull/3653",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "1de2334d6a257c081ed952f3169a2e874d326a04",
-      "updated_at": "2026-12-02T19:34:38Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:docs-ci",
-        "area:hle",
-        "area:memory",
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "Foniass"
-      ],
-      "disagrees": false,
-      "testing_hint": "On a 16-window UMA run, confirm overflow MEM_GRAPHICS and GPU-visible reservations in windows 12+ are readable by shaders, and that XCL_SPARSE_WINDOWS=3 and the default 4 both lay out as documented.",
-      "red_flags": [
-        "Diff is truncated mid-hunk at the views.0.ins line, so the trailing view-window bookkeeping cannot be fully reviewed.",
-        "The recomp test now returns early via skip_test when the coherent window is not 3, which can silently reduce coverage.",
-        "Overflow reservations draw from the shared XCL_MIRROR_MB pool (default 4096 MiB) that also backs the 24 GiB GPU view; large asks may starve "
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -3670,37 +3632,6 @@
         "CpuSide::text takes the blocking CPU_SIDE lock, which report_now's watchdog path also reaches; this may conflict with the stated goal of not",
         "sent_state and cpu_counts run on the command-list recording path under the flag, adding lock and memory-read cost there.",
         "The unit test body is truncated in the diff, so its assertions on sent, changed, two-chunk, unmapped and unreadable cases cannot be verified"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3637,
-      "title": "D3D12.X: log PresentX waits that time out; XCL_PRESENT_WAIT_MS",
-      "url": "https://github.com/xcl-dev/xcl/pull/3637",
-      "author": "vasanex",
-      "base": "main",
-      "head_sha": "52bbcc38f2fd74ac0c9a37928698064efeaf7195",
-      "updated_at": "2026-12-02T20:25:37Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:docs-ci"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the new unit test, then set XCL_PRESENT_WAIT_MS to a small value on a PresentX-heavy run. Check that the timeout warning appears at counts 1-8 then 16, 32, and so on, and that the startup log shows the wait in effect",
-      "red_flags": [
-        "Timeout counter is process-global and only counts frame presents; non-frame timeouts are not logged.",
-        "Raising the wait toward the 60000 ms cap holds the presenter lock for that long, which can stall queue release."
       ],
       "triaged_by": "claude-haiku-5-5"
     },

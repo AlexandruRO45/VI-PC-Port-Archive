@@ -2106,20 +2106,6 @@
       "test_tier": 3,
       "testing_hint": "Verify that a half exiting early sets bit 30 and its partner's @xcl.spin.wait bails on the first poll, while convergent exchanges still complete. Check that the early-exit dispatch median stays under 2 ms."
     },
-    "3653:1de2334d6a257c081ed952f3169a2e874d326a04": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Diff is truncated mid-hunk at the views.0.ins line, so the trailing view-window bookkeeping cannot be fully reviewed.",
-        "The recomp test now returns early via skip_test when the coherent window is not 3, which can silently reduce coverage.",
-        "Overflow reservations draw from the shared XCL_MIRROR_MB pool (default 4096 MiB) that also backs the 24 GiB GPU view; large asks may starve "
-      ],
-      "test_tier": 2,
-      "testing_hint": "On a 16-window UMA run, confirm overflow MEM_GRAPHICS and GPU-visible reservations in windows 12+ are readable by shaders, and that XCL_SPARSE_WINDOWS=3 and the default 4 both lay out as documented."
-    },
     "3659:5bfb227466149a342e2b1a4e10cfdc4f8aef495a": {
       "gpu_targets": [
         "nvidia",
