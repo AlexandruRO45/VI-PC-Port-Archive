@@ -136,6 +136,18 @@ const CELL: u64 = crate::um::CELL as u64 / PAGE;
 const WALKED: usize = 1 << 14;
 const WALKED_FOR: u64 = 900;
 
+// Keep a named structure warm over several passes of the page worker.
+const BUILT_HEAT_MS: u64 = 1_000;
+
+fn recent_built_heat() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("VICTORY_BVH_RECENT_HEAT"))
+}
+
+fn heat_walked(recent_only: bool, built: bool, named_ms: u64, now_ms: u64) -> bool {
+    !recent_only || !built || now_ms.saturating_sub(named_ms) <= BUILT_HEAT_MS
+}
+
 pub(crate) fn in_place() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("VICTORY_BVH_IN_PLACE").is_some_and(|v| v == "1"))
@@ -225,6 +237,8 @@ struct Held {
 struct Walked {
     len: u64,
     frame: u64,
+    /// Renewed by command recording, never by validating the stored header.
+    named_ms: u64,
     built: bool,
 }
 
@@ -274,6 +288,7 @@ struct Memory {
     heaps: HashMap<usize, (u32, u32, usize, usize)>,
     /// The frame the faults were last read in.
     frame: u64,
+    frame_ms: u64,
     /// Pages asked for this frame that are not the title's memory.
     refused: std::collections::HashSet<u64>,
     named: Box<[u64]>,
@@ -376,6 +391,7 @@ impl Memory {
             faulted: 0,
             heaps: HashMap::new(),
             frame: u64::MAX,
+            frame_ms: 0,
             refused: Default::default(),
             named: vec![0; (1 << 37) / PAGE as usize / 64].into_boxed_slice(),
             walked: HashMap::new(),
@@ -763,6 +779,7 @@ impl Memory {
         let frame = self.frame;
         if let Some(walked) = self.walked.get_mut(&address) {
             walked.frame = frame;
+            walked.named_ms = self.frame_ms;
             walked.built |= built;
             return;
         }
@@ -771,7 +788,15 @@ impl Memory {
         }
         let len = VIEW;
         crate::um::heat(address, len);
-        self.walked.insert(address, Walked { len, frame, built });
+        self.walked.insert(
+            address,
+            Walked {
+                len,
+                frame,
+                named_ms: self.frame_ms,
+                built,
+            },
+        );
         self.walked_order.push(address);
     }
 
@@ -804,8 +829,11 @@ impl Memory {
                 }
             }
         }
+        let recent_only = recent_built_heat();
         for (&address, walked) in &self.walked {
-            crate::um::heat(address, walked.len);
+            if heat_walked(recent_only, walked.built, walked.named_ms, self.frame_ms) {
+                crate::um::heat(address, walked.len);
+            }
         }
     }
 
@@ -1564,6 +1592,9 @@ pub(crate) fn ready(
     let frame = crate::frame::current();
     if m.frame != frame {
         m.frame = frame;
+        if recent_built_heat() {
+            m.frame_ms = crate::host::now_ms();
+        }
         m.refused.clear();
         m.named.fill(0);
         let timed = crate::texture::action_memory::on().then(crate::clock::Instant::now);
@@ -2019,7 +2050,21 @@ mod tests {
     }
 
     #[test]
+    fn residency_hints_expire_only_for_built_entries_in_the_experiment() {
+        for now in [0, 3, 10, 10 + BUILT_HEAT_MS, 11 + BUILT_HEAT_MS, u64::MAX] {
+            for built in [false, true] {
+                assert!(heat_walked(false, built, 10, now));
+            }
+            assert!(heat_walked(true, false, 10, now));
+            assert_eq!(heat_walked(true, true, 10, now), now <= 10 + BUILT_HEAT_MS);
+        }
+        let now = 11 + BUILT_HEAT_MS;
+        assert!(heat_walked(true, true, now, now));
+    }
+
+    #[test]
     fn a_packed_structure_is_known_by_its_header() {
+
         let header = |version: u32, nodes: u32| u64::from(version) | u64::from(nodes) << 32;
         assert_eq!(packed_len(header(0x8102_0006, 0x9a1a)), Some(0x9a1b * 64));
         // Unpacked, a top level, another version, no size, too big.
