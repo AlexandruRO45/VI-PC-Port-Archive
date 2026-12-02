@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T01:34:55Z",
+  "generated_at": "2026-12-02T01:36:36Z",
   "counts": {
     "total_open_scanned": 936,
-    "gate_passing_candidates": 501,
-    "needing_tests": 162,
-    "ready_to_merge": 61,
-    "llm_cached": 162,
-    "llm_calls_this_run": 0
+    "gate_passing_candidates": 503,
+    "needing_tests": 163,
+    "ready_to_merge": 62,
+    "llm_cached": 163,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -141,6 +141,39 @@
         "Test file diff is truncated, so the full batching assertions could not be reviewed",
         "may_use_lds pre-scan heuristic (DS op classification, GDS check) gates batching; a miss could expand XCL_X_SLOT into LDS",
         "Single first_lane(exec) call is shared across the batch; correctness depends on no batched instruction writing EXEC"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2426,
+      "title": "D3D12.X: a create that fails on a lost device keeps the driver's blob",
+      "url": "https://github.com/xcl-dev/xcl/pull/2426",
+      "author": "Digit4w",
+      "base": "main",
+      "head_sha": "f607b7803f5b1c28a89a8192ff5347a1f03ba956",
+      "updated_at": "2026-12-02T01:33:34Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "AAsobu"
+      ],
+      "disagrees": false,
+      "testing_hint": "Verify that a failed PSO create with a driver blob keeps the blob in memory and on disk for device-lost, OOM, and other codes, and evicts it only for E_INVALIDARG, ADAPTER_NOT_FOUND, or DRIVER_VERSION_MISMATCH. Confirm e",
+      "red_flags": [
+        "The mesh-pass test near the end of the diff is truncated: it has no assertions and no closing braces, so it cannot run as written.",
+        "The summary is cut off mid-sentence, and the stale_cached_pso_refusal helper it relies on is not in this diff.",
+        "Behaviour changes for any non-listed failure code (e.g. E_FAIL), which now keeps the blob; this needs checking against the intended scope."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5485,6 +5518,16 @@
       "checked_by": [
         "Foniass",
         "tiagonleal"
+      ]
+    },
+    {
+      "number": 3385,
+      "title": "D3D12.X: sanitize descriptor heap flags and NodeMask on CreateDescriptorHeap",
+      "url": "https://github.com/xcl-dev/xcl/pull/3385",
+      "head_sha": "3f3c02abc382394f24f69b6b164887c6daeabcca",
+      "checked_by": [
+        "Foniass",
+        "vasanex"
       ]
     },
     {
