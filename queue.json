@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T20:04:32Z",
+  "generated_at": "2026-12-02T20:06:05Z",
   "counts": {
-    "total_open_scanned": 889,
+    "total_open_scanned": 890,
     "gate_passing_candidates": 479,
     "needing_tests": 208,
     "ready_to_merge": 3,
-    "llm_cached": 208,
-    "llm_calls_this_run": 2
+    "llm_cached": 207,
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -3605,40 +3605,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 3633,
-      "title": "Shaders: keep pipeline libraries across changes and every runtime build",
-      "url": "https://github.com/xcl-dev/xcl/pull/3633",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "e39ea9ffde0abac537334badf445558b4a06addf",
-      "updated_at": "2026-12-02T19:26:18Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": false,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12",
-        "area:docs-ci",
-        "area:recompiler",
-        "area:shaders"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run a prepared title twice on the same driver and confirm the second run imports prepared and runtime libraries with no driver builds. Check the 'Pipelines:' log line and that runtime.plib is flushed on shutdown.",
-      "red_flags": [
-        "Diff and description are truncated mid-sentence; pipeline_library.rs, warm_library.rs and the receipt logic are not fully visible for review",
-        "end_title leaves flush threads unsuspended after a 5 s timeout, so a flush can still run during shutdown and touch the D3D12 library lock.",
-        "Runtime library is held in RAM with 1-2x commit overhead at the 2048 MiB default cap, which risks memory pressure on large titles."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 3631,
       "title": "D3D12.X: XCL_SHADER_MEM_STATS keeps each page's last storing programs",
       "url": "https://github.com/xcl-dev/xcl/pull/3631",
@@ -5438,6 +5404,36 @@
       "red_flags": [
         "The summary says the logger keeps trying to flush after failure, but the tests only assert one flush attempt and do not check later retries.",
         "Tests cover only the injected-writer helpers, not the global WRITE_FAILED path in write() or flush() or the real stderr output."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2623,
+      "title": "XGameRuntime: forward every IID of a forwarding class through its own clone (#2399)",
+      "url": "https://github.com/xcl-dev/xcl/pull/2623",
+      "author": "kotekompotek",
+      "base": "main",
+      "head_sha": "41e715e5d39fc51ecd0c2227efbf232b67686294",
+      "updated_at": "2026-12-02T19:38:26Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 2,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "coolpersonnn",
+        "saintwolf"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the xcl unit tests, including a_forwarding_class_answers_with_a_per_iid_clone. Confirm XGameUi queries return a per-IID clone, the shared Obj keeps pc empty, and repeat queries return the same clone.",
+      "red_flags": [
+        "Concurrent-query refcount race is claimed but not exercised; the new test checks only the single-threaded clone identity and empty shared pc",
+        "Known IIDs of forwarding classes now skip pc_object on the shared Obj; confirm forward_alias_obj builds pc for each clone and no other code "
       ],
       "triaged_by": "claude-haiku-5-5"
     },
