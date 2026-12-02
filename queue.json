@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T04:36:47Z",
+  "generated_at": "2026-12-02T04:42:00Z",
   "counts": {
     "total_open_scanned": 966,
-    "gate_passing_candidates": 539,
-    "needing_tests": 198,
+    "gate_passing_candidates": 540,
+    "needing_tests": 199,
     "ready_to_merge": 63,
-    "llm_cached": 198,
-    "llm_calls_this_run": 0
+    "llm_cached": 199,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -2749,7 +2749,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "032557e79bcc68a45846b55c8dac91f216dff8f6",
-      "updated_at": "2026-12-02T04:30:49Z",
+      "updated_at": "2026-12-02T04:36:59Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -2844,7 +2844,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "0e5223e618ee902090440bba046f114dd15a7a13",
-      "updated_at": "2026-12-02T04:30:46Z",
+      "updated_at": "2026-12-02T04:35:54Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -2906,7 +2906,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "bc47921593dd57fb16cb30bad78c4a256f7640a7",
-      "updated_at": "2026-12-02T04:31:10Z",
+      "updated_at": "2026-12-02T04:37:12Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -3123,6 +3123,38 @@
       "red_flags": [
         "Warning counter is a process-wide static, not per-Presenter, so counts span presenter instances",
         "XCL_PRESENT_WAIT_MS accepts large values that can block PresentX on the calling thread for that long"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3635,
+      "title": "D3D12.X: DRED lines name the list and its queue",
+      "url": "https://github.com/xcl-dev/xcl/pull/3635",
+      "author": "vasanex",
+      "base": "main",
+      "head_sha": "a4c50da1a2306833873d14900c9213190f6310f2",
+      "updated_at": "2026-12-02T04:32:54Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Force a device removal with XCL_DRED=1 and check that an unfinished list with a debug name or a named queue gets the extra 'that list is named' line, and that unnamed lists produce no extra line. Confirm the texture uplo",
+      "red_flags": [
+        "Reads pCommandQueueDebugNameW via to_string() on a raw pointer during device-removal handling; validity and null-termination after removal a",
+        "The name lookup for the list itself (the 'name' variable) is not in the diff, so its source and lifetime are unverified.",
+        "README claims every title list marked for DRED has a name; no code in the diff establishes this."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -3440,7 +3472,7 @@
       "author": "Royalflamejlh",
       "base": "main",
       "head_sha": "ede473ab207b34a348dce798c66eca5744268ae7",
-      "updated_at": "2026-12-02T04:33:53Z",
+      "updated_at": "2026-12-02T04:39:45Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",

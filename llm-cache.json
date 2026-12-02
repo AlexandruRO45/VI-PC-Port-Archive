@@ -2145,6 +2145,20 @@
       "test_tier": 3,
       "testing_hint": "Change a translator source, setting, or staged corpus, then relaunch: only missing pipeline names should build, and the Pipelines log line should show prepared-library hits. Confirm runtime.plib is written on window clos"
     },
+    "3635:a4c50da1a2306833873d14900c9213190f6310f2": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Reads pCommandQueueDebugNameW via to_string() on a raw pointer during device-removal handling; validity and null-termination after removal a",
+        "The name lookup for the list itself (the 'name' variable) is not in the diff, so its source and lifetime are unverified.",
+        "README claims every title list marked for DRED has a name; no code in the diff establishes this."
+      ],
+      "test_tier": 2,
+      "testing_hint": "Force a device removal with XCL_DRED=1 and check that an unfinished list with a debug name or a named queue gets the extra 'that list is named' line, and that unnamed lists produce no extra line. Confirm the texture uplo"
+    },
     "3637:c6ca11965fb133634c7a291ebc1880b8ec2aeb7b": {
       "gpu_targets": [
         "nvidia",
