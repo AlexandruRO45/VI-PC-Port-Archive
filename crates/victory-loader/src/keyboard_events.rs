@@ -707,6 +707,19 @@ fn bound_axis_value(source: u32, flags: u32) -> f32 {
     }
 }
 
+/// Native arrow keys are the four digital D-pad directions, not movement
+/// actions.  Sending these sources directly avoids resolving an active
+/// context-specific action that happens to be bound to a stick axis.
+fn arrow_dpad_source(key: u32) -> Option<u32> {
+    match key {
+        0x26 => Some(0x3000), // Up
+        0x28 => Some(0x3001), // Down
+        0x25 => Some(0x3002), // Left
+        0x27 => Some(0x3003), // Right
+        _ => None,
+    }
+}
+
 /// Chord/combo binding entry vtable (`0x1465B4E00`, e.g. `INPUT_SPECIAL_ABILITY` = `L3 + R3`,
 /// `INPUT_SELECT_ITEM_WHEEL` = `RB + DDown`): ALL pad sources in `desc` must be held together.
 const CHORD_ENTRY_VTABLE: usize = 0x65b_4e00;
@@ -787,10 +800,15 @@ unsafe fn translate(me: &Relay, e: &Event) {
         if e.kind == 7 {
             map.refresh();
         }
-        let Some((_, play, menu)) = map.entries.iter().find(|(k, _, _)| *k == key) else {
+        if let Some((_, play, menu)) = map.entries.iter().find(|(k, _, _)| *k == key) {
+            (play.clone(), menu.clone())
+        } else if arrow_dpad_source(key).is_some() {
+            // Arrow keys are a fixed controller D-pad mapping; unlike normal
+            // keys they do not need an action-list entry to resolve.
+            (Vec::new(), Vec::new())
+        } else {
             return;
         };
-        (play.clone(), menu.clone())
     };
     let base = IMAGE.load(Ordering::Relaxed);
     // SAFETY (both): the title's action array and its objects, read only.
@@ -840,6 +858,14 @@ unsafe fn translate(me: &Relay, e: &Event) {
         unsafe { (me.handler)(me.object, &ev) };
     };
     let mut held = HELD.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(source) = arrow_dpad_source(key) {
+        match e.kind {
+            7 => apply_press_many(&mut held, key, &[(source, false, 1.0)], send),
+            11 => apply_release(&mut held, key, send),
+            _ => {}
+        }
+        return;
+    }
     // Handle Vertex Walk meta-actions (on-foot speed scaling for LX/LY).
     if !in_menu && !in_veh {
         if actions.first().copied() == Some(WALK_TOGGLE) {
@@ -1317,6 +1343,29 @@ mod tests {
         assert_eq!(map[3].0, 0x82);
         assert_eq!(map[4].0, 0x74);
         assert_eq!(map.len(), 5);
+    }
+
+    #[test]
+    fn arrows_always_use_the_dpad_sources() {
+        assert_eq!(arrow_dpad_source(0x26), Some(0x3000));
+        assert_eq!(arrow_dpad_source(0x28), Some(0x3001));
+        assert_eq!(arrow_dpad_source(0x25), Some(0x3002));
+        assert_eq!(arrow_dpad_source(0x27), Some(0x3003));
+        assert_eq!(arrow_dpad_source(b'W' as u32), None);
+
+        let mut held = Vec::new();
+        let mut events = Vec::new();
+        let mut emit = |s, k, v| events.push((s, k, v));
+        apply_press(
+            &mut held,
+            0x26,
+            arrow_dpad_source(0x26).unwrap(),
+            false,
+            1.0,
+            &mut emit,
+        );
+        apply_release(&mut held, 0x26, &mut emit);
+        assert_eq!(events, vec![(0x3000, 7, 1.0), (0x3000, 11, 0.0)]);
     }
 
     #[test]
