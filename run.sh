@@ -115,6 +115,12 @@ avail=$((avail+${kept:-0}))
 # On 16 GiB hosts, keeping 8 GiB free leaves a ~2-4 GiB MemoryMax that forces
 # immediate swapping or fails shaders/warm; default to 2 GiB unless set.
 keep_free=${KEEP_FREE:-$(( total <= 18432 ? 2048 : 8192 ))}
+# Series X's 6,236 MiB streaming heap is pinned RAM here and the title fills it
+# at once: on 16 GiB hosts that leaves ~150 MiB free in play. Default to Series
+# S's 3,977 MiB there unless set (6236: the title's own).
+if [ "$mode" = play ] && [ "${CONSOLE:-series-x}" = series-x ] && (( total <= 18432 )); then
+  export VICTORY_TILE_HEAP_MB=${VICTORY_TILE_HEAP_MB:-3977}
+fi
 cap=$((avail-keep_free))
 if (( cap < 2048 )); then
   if [ "$mode" != play ]; then echo "not enough free memory: $avail MiB available"; exit 1; fi

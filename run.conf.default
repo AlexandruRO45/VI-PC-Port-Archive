@@ -31,7 +31,8 @@ CONSOLE=series-x
 
 # Series X streaming heap in MiB (the title's 6236; Series S has 3977). It is
 # pinned RAM here: smaller fits a 16 GB PC, at the cost of more streaming.
-# choices: 3977|4500|5000|5500
+# Unset: 3977 with 16 GB of RAM or less, else the title's own.
+# choices: 3977|4500|5000|5500|6236
 VICTORY_TILE_HEAP_MB=
 
 # Output size. With FSR 4: 3840x2160 unless set.

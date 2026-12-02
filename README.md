@@ -49,6 +49,7 @@ Settings go after the mode, or in `run.conf`:
 | `VICTORY_CARD_PULL=0` | The CPU reads title memory on the card itself; `1`: always by the card's copies. Unset, copies only where the CPU reads it under 1000 MB/s (the log's `unified memory: the CPU reads` line says how fast) |
 | `VICTORY_PAGES_SEEN=1` | Also move to the card title pages it was only shown, never read hot (off: they filled VRAM at 8 MB/s) |
 | `KEEP_FREE=4096` | MiB of RAM left to the rest of the system (default 8192); the game gets what is available less this, and stutters under 12 GiB |
+| `VICTORY_TILE_HEAP_MB=3977` | Series X streaming heap in MiB (the title's 6236). It is pinned RAM: with 16 GB of RAM or less it defaults to 3977, Series S's size, which leaves ~1.5 GB free in play instead of ~150 MB. `6236` keeps the title's own |
 | `VICTORY_FSR_4K=performance` | FSR 4 (quality, balanced or performance) to `VICTORY_OUTPUT`, 4K unless set, after `./setup.sh fsr4` |
 | `VICTORY_FIDELITYFX_FRAMEGEN=1` | AMD frame generation (FSR 3.1) on top of `VICTORY_FSR_4K`. An interface the title presents on a plane of its own stays sharp; otherwise it is interpolated with the scene |
 | `VICTORY_UI_PLANE=3840x2160` | Separate 4K HUD plane, including with host FSR |
@@ -91,6 +92,10 @@ Presets do not change `VICTORY_OUTPUT`; choose the output size separately.
 
 `potato` and `low` trade visible LOD and shadow pop for frame time; `medium`
 is the first profile that keeps tree and foliage detail close to stock.
+
+Presets change detail and card memory, not system RAM: the title asks for the
+same memory on every preset (about 12 GB on Series X). With 16 GB of RAM,
+Series X's streaming heap is made smaller instead (`VICTORY_TILE_HEAP_MB`).
 
 Example in-world results on an **RX 9070 XT 16 GB, Ryzen 7 7800X3D, 32 GB,
 1920×1080** setup, from 3–5 minute runs. These are rough: the route and sample
