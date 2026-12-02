@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T19:04:11Z",
+  "generated_at": "2026-12-02T19:06:09Z",
   "counts": {
     "total_open_scanned": 928,
     "gate_passing_candidates": 491,
     "needing_tests": 206,
     "ready_to_merge": 3,
-    "llm_cached": 206,
+    "llm_cached": 205,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -545,6 +545,41 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 1552,
+      "title": "D3D12.X: XCL_BACKGROUND_COMPILES=0 stops the driver's second compiles",
+      "url": "https://github.com/xcl-dev/xcl/pull/1552",
+      "author": "Digit4w",
+      "base": "main",
+      "head_sha": "9367bf02fdc9b5342a1ab22235e67bc72a4890b6",
+      "updated_at": "2026-12-02T17:13:41Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:shaders",
+        "area:tests"
+      ],
+      "safe_checks": 2,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Parakeet-Wheat",
+        "brainhay5"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run with XCL_BACKGROUND_COMPILES=0 and check the log reports background compiles off, or the refusal reason. Confirm unset behaviour is unchanged and the second compile disappears on NVIDIA in Developer Mode.",
+      "red_flags": [
+        "The GPU test returns silently on refusal and only prints, so the set/unset path is not asserted on hardware that refuses.",
+        "Any refusal equal to DXGI_ERROR_SDK_COMPONENT_MISSING is labelled as Developer Mode-only; that mapping is assumed, not verified."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 1542,
       "title": "Recompiler: keep BVH box intersection loops rolled",
       "url": "https://github.com/xcl-dev/xcl/pull/1542",
@@ -982,40 +1017,6 @@
         "Round-trip test only checks self-consistency with the crate's own sampler_d3d12 decoder, not the RDNA2 hardware S# layout.",
         "Point mip is encoded as 1 and linear as 2, a hardware-facing mapping change that needs validation against the ISA spec.",
         "The WARP test spawns a child process via env var and re-invokes the current exe, which is fragile; the diff is truncated mid-test."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3119,
-      "title": "D3D12.X: DRED's VA 0 output follows the device state it comes with",
-      "url": "https://github.com/xcl-dev/xcl/pull/3119",
-      "author": "Raul-Paiva",
-      "base": "main",
-      "head_sha": "efb879063f590a6c8725486bda8264d45a09c577",
-      "updated_at": "2026-12-02T18:29:00Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:tests"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 1,
-      "checked_by": [
-        "fromthemoonx"
-      ],
-      "disagrees": true,
-      "testing_hint": "Run the new dred_tests unit tests, then force a device removal with XCL_DRED set to 1 and to pagefault. Check that the VA 0 log line and the breadcrumb and page-fault status lines match the DRED device state.",
-      "red_flags": [
-        "Diff and summary are truncated mid-sentence (the last log line and the HRESULT note are cut off), so the final log_device_removed body canno",
-        "Summary says 'wording only, no behaviour change', but VA 0 lines are now suppressed for state 7 and split by device state, which changes log",
-        "Tests assert exact log strings, so any future wording change will break them"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
