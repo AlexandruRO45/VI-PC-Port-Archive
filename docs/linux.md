@@ -110,6 +110,36 @@ unless you add the `x86_64-pc-windows-msvc` Rust target or pass a prebuilt stati
 `-DLEONIDA_XMA2_DECODER_LIB=<path>`, built yourself from this checkout's `runtime/xma_decoder` with the command in
 [runtime/xma_decoder/README.md](../runtime/xma_decoder/README.md).
 
+### Which Wine
+
+Both runtimes keep the title's graphics memory write-watched (`MEM_WRITE_WATCH`;
+`d3d12/crates/leonida-hle/src/modules/xmem.rs`) and ask Windows each frame which pages the title wrote. Wine has two
+ways to answer:
+
+- **In the kernel**: userfaultfd's asynchronous write protection and the `PAGEMAP_SCAN` ioctl, from Linux 6.7. The
+  kernel marks a page written without leaving it. Upstream Wine has it from 11.0 (`dlls/ntdll/unix/virtual.c`), and
+  Proton's Wine has it too. When the kernel lacks it, Wine falls back to signals by itself.
+- **With signals**: Wine 9.0 and 10.0, or any Wine on a kernel older than 6.7. Every watched page is made read-only
+  at each reset, and the first write to it after that is a `SIGSEGV` that Wine handles before the title's code goes on.
+
+Measured with `scripts/write_watch_bench.c` (it builds a small Windows program; the command is in its header) and a
+native Linux program that does the same through userfaultfd (not kept in the repository). Both ran on a 4-core cloud VM, Linux 6.18, over 256 MiB
+and 1 GiB of our own memory, in three runs:
+
+| Per page | Wine 9.0 (Ubuntu 24.04), signals | the kernel's write watch (what Wine 11 and Proton use) |
+|---|---|---|
+| first write after a reset | 2.3-3.8 us | 0.7-0.85 us |
+| a later write | 0.02-0.03 us | 0.02-0.04 us |
+| a read-only page opened by an exception handler (the runtime's guards) | 5-10 us | - |
+
+A frame that first writes some thousands of pages pays the difference on the title's threads. How many it writes
+was not measured under Wine. Bare metal handles faults faster than this VM, so these figures are an upper bound for
+both columns.
+
+`scripts/play-linux.sh` says so in one line when its `wine` is older than 11 and its `ntdll.so` has no `PAGEMAP_SCAN`,
+or when the kernel is older than 6.7. It still starts the game. `LEONIDA_WINE_CHECK=0` leaves the line out. Ubuntu
+24.04 ships Wine 9.0 and Debian 13 ships 10.0. There, put Proton's `files/bin` or a Wine 11 build first on `PATH`.
+
 ### Why there is no native Linux `gta6rt`
 
 A native (ELF) loader is not a matter of build flags:

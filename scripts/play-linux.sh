@@ -41,6 +41,51 @@ for dll in d3d12.dll d3d12core.dll; do
 done
 command -v wine >/dev/null 2>&1 || { echo "Wine is needed (your distribution's wine package, or Proton's)" >&2; exit 1; }
 
+# The title's graphics memory is write-watched (MEM_WRITE_WATCH). Wine 11.0 and Proton's Wine track those writes in
+# the kernel (userfaultfd and PAGEMAP_SCAN, Linux 6.7 or newer); older Wine, or an older kernel, takes a signal at the
+# first write to every watched page after each reset, some 3 times the cost (docs/linux.md, "Which Wine"). Said once,
+# never fatal; LEONIDA_WINE_CHECK=0 leaves it out.
+# Prints "kernel", "signals" or "unknown" for the Wine at $1 whose `wine --version` is $2, on kernel release $3. The
+# kernel path is there when Wine is 11 or newer, or when its ntdll.so names PAGEMAP_SCAN (Proton's Wine 10 has it).
+write_watch_kind() {
+    wine_bin=$(readlink -f "$1" 2>/dev/null || echo "$1")
+    wine_root=$(dirname "$(dirname "$wine_bin")")
+    ntdll=
+    for candidate in "$wine_root"/lib/wine/x86_64-unix/ntdll.so "$wine_root"/lib64/wine/x86_64-unix/ntdll.so \
+        "$wine_root"/lib/x86_64-linux-gnu/wine/x86_64-unix/ntdll.so; do
+        if [ -f "$candidate" ]; then ntdll=$candidate; break; fi
+    done
+    wine_major=$(echo "$2" | sed -n 's/^wine-\([0-9][0-9]*\)\..*/\1/p')
+    kernel_major=$(echo "$3" | sed -n 's/^\([0-9][0-9]*\)\.\([0-9][0-9]*\).*/\1/p')
+    kernel_minor=$(echo "$3" | sed -n 's/^\([0-9][0-9]*\)\.\([0-9][0-9]*\).*/\2/p')
+    if [ -n "$wine_major" ] && [ "$wine_major" -ge 11 ]; then
+        wine_has=yes
+    elif [ -n "$ntdll" ] && grep -q -a PAGEMAP_SCAN "$ntdll"; then
+        wine_has=yes
+    elif [ -n "$ntdll" ] || [ -n "$wine_major" ]; then
+        wine_has=no
+    else
+        wine_has=unknown
+    fi
+    if [ "$wine_has" = no ]; then
+        echo signals
+    elif [ "$wine_has" = unknown ] || [ -z "$kernel_major" ]; then
+        echo unknown
+    elif [ "$kernel_major" -gt 6 ] || { [ "$kernel_major" -eq 6 ] && [ "$kernel_minor" -ge 7 ]; }; then
+        echo kernel
+    else
+        echo signals
+    fi
+}
+if [ "${LEONIDA_WINE_CHECK:-1}" != 0 ]; then
+    wine_version=$(wine --version 2>/dev/null || true)
+    if [ "$(write_watch_kind "$(command -v wine)" "$wine_version" "$(uname -r)")" = signals ]; then
+        echo "Leonida: this Wine (${wine_version:-unknown}) on Linux $(uname -r) watches the title's memory with a" \
+             "signal per page; Wine 11 or Proton on Linux 6.7+ does it in the kernel, faster (docs/linux.md," \
+             "\"Which Wine\")" >&2
+    fi
+fi
+
 data=${XDG_DATA_HOME:-$HOME/.local/share}/leonida
 export WINEPREFIX=${LEONIDA_WINEPREFIX:-$data/prefix}
 export WINEARCH=win64
