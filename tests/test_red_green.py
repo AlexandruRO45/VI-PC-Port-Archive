@@ -379,28 +379,18 @@ class Mutation(unittest.TestCase):
         self.assertEqual([(m["line"], m["result"]) for m in r["mutations"]], [(2, "caught"), (15, "not caught")])
         self.assertLess(time.monotonic() - start, 20)
 
-    def test_a_hunk_that_cannot_be_put_back_stops_the_mutations_and_says_where(self):
-        # The test writes over the code it tests when it finds it wrong, so the undone hunk no longer applies back.
-        base = ("def two():\n    return 1\n" + "".join(f"# padding line {i}\n" for i in range(10))
-                + "\ndef spare():\n    return 5\n")
-        test = Python.TEST.replace(
-            "    def test_two(self):\n",
-            "    def test_two(self):\n        if bar.two() != 2:\n"
-            "            with open(bar.__file__, 'w', encoding='utf-8', newline='\\n') as f:\n"
-            "                f.write('def two():\\n    return 3\\n')\n")
-        repo = Repo(self)
-        repo.commit("base", {"tools/bar.py": base})
-        repo.git("switch", "-q", "-c", "pr")
-        repo.commit("fix", {"tools/bar.py": base.replace("return 1", "return 2").replace("return 5", "return 6"),
-                            "tests/test_bar.py": test})
+    def test_a_test_that_dirties_the_tree_does_not_change_the_next_hunk(self):
+        # When it finds two() wrong, the test writes into a tracked file that it also checks. Each mutation starts from
+        # the green tree, so the second hunk (settled(), which no test looks at) is not caught for that.
+        repo = self.bar_repo("        flag = os.path.join(tools, 'flag.txt')\n"
+                             "        if bar.two() != 2:\n"
+                             "            with open(flag, 'w', encoding='utf-8', newline='\\n') as f:\n"
+                             "                f.write('dirty\\n')\n"
+                             "        with open(flag, encoding='utf-8') as f:\n"
+                             "            self.assertEqual(f.read(), 'clean\\n')\n", {"tools/flag.txt": "clean\n"})
         code, r, _ = repo.run("--no-cargo", "--mutate")
         self.assertEqual((code, r["verdict"]), (0, "red then green"), r)
-        self.assertEqual([(m["line"], m["result"]) for m in r["mutations"]], [(2, "caught")])
-        stop = r["mutations_stopped"]
-        self.assertEqual((stop["file"], stop["line"], stop["untried"]), ("tools/bar.py", 2, 1), stop)
-        self.assertIn("could not put the hunk back", stop["why"])
-        self.assertIn("mutations stopped at tools/bar.py:2: git apply could not put the hunk back", rg.report(r))
-        self.assertIn("hunks not tried: 1", rg.report(r))
+        self.assertEqual([(m["line"], m["result"]) for m in r["mutations"]], [(2, "caught"), (15, "not caught")])
         tree = os.path.join(repo.dir, ".git", "red-green", "tree")
         status = subprocess.run(["git", "status", "--porcelain"], cwd=tree, capture_output=True, text=True).stdout
         self.assertEqual(status, "")

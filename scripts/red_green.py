@@ -544,10 +544,6 @@ def report(r: dict) -> str:
             out.append(f"mutations ({len(r['mutations'])} hunks undone one at a time): "
                        + ", ".join(f"{n} {k}" for k, n in sorted(counts.items())))
             out += [f"  {m['file']}:{m['line']}: {m['result']}" for m in r["mutations"]]
-        stop = r.get("mutations_stopped")
-        if stop:
-            out.append(f"mutations stopped at {stop['file']}:{stop['line']}: {stop['why']}; "
-                       f"hunks not tried: {stop['untried']}")
         if r.get("added_not_mutated"):
             out.append("not mutated, added by the pull request: " + ", ".join(r["added_not_mutated"]))
     out.append(f"verdict: {r['verdict']}")
@@ -627,18 +623,21 @@ def check(repo: Path, work: Path, a, base: str, base_commit: str, head: str, mer
             print("red_green: red side...", file=sys.stderr)
             red = side(tree, crates, py_files, a.cargo, target)
 
-    green, green_why = None, None
+    green, green_why, green_commit = None, None, None
     checkout(repo, tree, base_commit)
     git(tree, "merge", "--no-commit", "--no-ff", head, env=env, check=False)
     stuck = conflicts(tree)
     if stuck:
         green_why = "not constructible: the pull request conflicts with the base in " + ", ".join(stuck)
     else:
+        if a.mutate:  # the merge as it is now, before a test can write into the tree: each mutation starts from it
+            green_commit = git(tree, "commit-tree", git(tree, "write-tree"), "-p", base_commit, "-p", head,
+                               "-m", f"red_green: {head[:12]} merged", env=env)
         print("red_green: green side...", file=sys.stderr)
         green = side(tree, crates, py_files, a.cargo, target)
     rows = compare(red, green)
     # With --mutate, `mutations` is a list (empty when no hunk was undone, and `mutations_not_run` says why).
-    mutations, not_run, stopped, added = None, None, None, None
+    mutations, not_run, added = None, None, None
     if a.mutate:
         hunks, added, mutations = code_hunks(repo, merge_base, head), code_files(repo, merge_base, head, "A"), []
         if green is None:
@@ -650,14 +649,14 @@ def check(repo: Path, work: Path, a, base: str, base_commit: str, head: str, mer
             not_run = "not run: no test went red then green, so none can catch a hunk"
         else:
             print("red_green: mutations...", file=sys.stderr)
-            mutations, stopped = mutate(tree, hunks[:a.mutate_max], rows["red_to_green"], crates, py_files, a.cargo,
-                                        target, a.mutate_timeout)
+            mutations = mutate(tree, green_commit, hunks[:a.mutate_max], rows["red_to_green"], crates, py_files,
+                               a.cargo, target, a.mutate_timeout)
     checkout(repo, tree, base_commit)
 
     return {"base": base, "base_commit": base_commit, "head": a.pr, "head_commit": head, "merge_base": merge_base,
             "red_files": red_files, "red_why": red_why, "green_why": green_why, "crates": crates,
             "python_files": py_files, "red": red, "green": green, "rows": rows, "mutations": mutations,
-            "mutations_not_run": not_run, "mutations_stopped": stopped, "added_not_mutated": added,
+            "mutations_not_run": not_run, "added_not_mutated": added,
             "verdict": verdict(red_why, green_why, red, green, rows)}
 
 
@@ -705,14 +704,16 @@ def code_hunks(repo: Path, merge_base: str, head: str) -> list[tuple[str, int, s
     return out
 
 
-def mutate(tree: Path, hunks: list[tuple[str, int, str]], targets: list[str], crates: list[str], py_files: list[str],
-           cargo: str, target: Path, timeout: float) -> tuple[list[dict], dict | None]:
+def mutate(tree: Path, green: str, hunks: list[tuple[str, int, str]], targets: list[str], crates: list[str],
+           py_files: list[str], cargo: str, target: Path, timeout: float) -> list[dict]:
     """Undoes each code hunk alone on the green tree and runs the tests again: a hunk is caught when one of the tests
-    that went red then green fails, or caught by timeout when a command runs past `timeout` seconds. Stops at a hunk
-    that cannot be put back (a test wrote into the code): the second value says where and why."""
+    that went red then green fails, or caught by timeout when a command runs past `timeout` seconds. Each one starts
+    from the commit `green`, reset and cleaned, so what a test wrote into the tree changes no other."""
     results = []
     for path, line, patch in hunks:
         entry = {"file": path, "line": line, "result": None}
+        git(tree, "reset", "--hard", "-q", green)
+        git(tree, "clean", "-fdq")
         undo = run(["git", "apply", "-R", "--unidiff-zero", "-"], tree, data=patch.encode())
         if undo.returncode != 0:
             entry["result"] = "does not apply"
@@ -730,12 +731,7 @@ def mutate(tree: Path, hunks: list[tuple[str, int, str]], targets: list[str], cr
         else:
             entry["result"] = "not caught"
         results.append(entry)
-        back = run(["git", "apply", "--unidiff-zero", "-"], tree, data=patch.encode())
-        if back.returncode != 0:
-            why = back.stderr.decode("utf-8", "replace").strip().splitlines()
-            return results, {"file": path, "line": line, "untried": len(hunks) - len(results),
-                             "why": "git apply could not put the hunk back" + (f" ({why[-1]})" if why else "")}
-    return results, None
+    return results
 
 
 if __name__ == "__main__":
