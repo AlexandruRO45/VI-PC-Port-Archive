@@ -76,7 +76,7 @@ struct Totals {
     native_errors: ErrorCounts,
     decoded: usize,
     instructions: usize,
-    unnamed: BTreeMap<(String, u16), UnnamedOpcode>,
+    unnamed: BTreeMap<OpcodeKey, UnnamedOpcode>,
     decode_errors: ErrorCounts,
     files_with_shaders: usize,
 }
@@ -87,9 +87,15 @@ struct UnnamedOpcode {
     example: Option<OpcodeExample>,
 }
 
-struct OpcodeExample {
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct OpcodeKey {
+    encoding: String,
+    opcode: u16,
     stage: HwStage,
     wave64: bool,
+}
+
+struct OpcodeExample {
     hash: String,
     offset: usize,
 }
@@ -405,20 +411,13 @@ pub fn run(paths: Vec<PathBuf>, verbose: bool, disasm: bool, json_output: bool) 
                                         for instruction in
                                             instructions.iter().filter(|i| i.name().is_none())
                                         {
-                                            let key = (
-                                                format!("{:?}", instruction.encoding),
-                                                instruction.opcode,
+                                            record_unnamed_opcode(
+                                                &mut t,
+                                                instruction,
+                                                native_program.stage,
+                                                native_program.wave64,
+                                                short_hash,
                                             );
-                                            let occurrence = t.unnamed.entry(key).or_default();
-                                            occurrence.occurrences += 1;
-                                            if occurrence.example.is_none() {
-                                                occurrence.example = Some(OpcodeExample {
-                                                    stage: native_program.stage,
-                                                    wave64: native_program.wave64,
-                                                    hash: short_hash.to_owned(),
-                                                    offset: instruction.offset,
-                                                });
-                                            }
                                         }
                                         if disasm && !json_output {
                                             listing.extend(instructions.iter().map(
@@ -625,24 +624,47 @@ fn opcode_rows(t: &Totals) -> Vec<Value> {
     });
     opcodes
         .into_iter()
-        .map(|((encoding, opcode), stat)| {
+        .map(|(key, stat)| {
             let example = stat.example.as_ref().map(|example| {
                 json!({
                     "shader_hash": example.hash,
-                    "stage": format!("{:?}", example.stage),
-                    "wave_mode": wave_mode(example.wave64),
+                    "stage": format!("{:?}", key.stage),
+                    "wave_mode": wave_mode(key.wave64),
                     "instruction_offset": example.offset,
                 })
             });
             json!({
-                "encoding": encoding,
-                "opcode": opcode,
-                "opcode_hex": format!("{opcode:#x}"),
+                "encoding": key.encoding,
+                "opcode": key.opcode,
+                "opcode_hex": format!("{:#x}", key.opcode),
                 "occurrences": stat.occurrences,
                 "example": example,
             })
         })
         .collect()
+}
+
+fn record_unnamed_opcode(
+    totals: &mut Totals,
+    instruction: &Instruction,
+    stage: HwStage,
+    wave64: bool,
+    hash: &str,
+) {
+    let key = OpcodeKey {
+        encoding: format!("{:?}", instruction.encoding),
+        opcode: instruction.opcode,
+        stage,
+        wave64,
+    };
+    let occurrence = totals.unnamed.entry(key).or_default();
+    occurrence.occurrences += 1;
+    if occurrence.example.is_none() {
+        occurrence.example = Some(OpcodeExample {
+            hash: hash.to_owned(),
+            offset: instruction.offset,
+        });
+    }
 }
 
 fn write_json_report(
@@ -785,6 +807,7 @@ fn format_instruction(i: &Instruction, wave64: bool) -> String {
 mod tests {
     use super::*;
     use std::collections::{BTreeSet, HashSet};
+    use victory_shader::gfx10::Encoding;
 
     fn synthetic_container(fourcc: FourCC, body: &[u8]) -> Vec<u8> {
         let part_offset = 0x24usize;
@@ -801,6 +824,31 @@ mod tests {
         bytes.extend_from_slice(&(body.len() as u32).to_le_bytes());
         bytes.extend_from_slice(body);
         bytes
+    }
+
+    fn stored_deflate(payload: &[u8]) -> Vec<u8> {
+        let len = u16::try_from(payload.len()).unwrap();
+        let mut stream = vec![0x01];
+        stream.extend_from_slice(&len.to_le_bytes());
+        stream.extend_from_slice(&(!len).to_le_bytes());
+        stream.extend_from_slice(payload);
+        stream
+    }
+
+    fn synthetic_sgd5_record(payload: &[u8]) -> Vec<u8> {
+        let name = b"CS_Synthetic";
+        let deflate = stored_deflate(payload);
+        let record_size = u32::try_from(12 + deflate.len()).unwrap();
+        let mut file = sgd5::MAGIC.to_vec();
+        file.push((name.len() + 1) as u8);
+        file.extend_from_slice(name);
+        file.extend_from_slice(&[0, 0x3c]);
+        file.extend_from_slice(&record_size.to_le_bytes());
+        file.extend_from_slice(&0x000D_DCE7u32.to_le_bytes());
+        file.extend_from_slice(&record_size.to_le_bytes());
+        file.extend_from_slice(&u32::try_from(payload.len()).unwrap().to_le_bytes());
+        file.extend_from_slice(&deflate);
+        file
     }
 
     #[test]
@@ -884,6 +932,22 @@ mod tests {
     }
 
     #[test]
+    fn packed_source_is_bounded_and_hashed_as_declared_container() {
+        let container = synthetic_container(FourCC::SFI0, b"packed payload");
+        let mut unpacked = container.clone();
+        unpacked.extend_from_slice(b"record trailing bytes");
+        let archive = synthetic_sgd5_record(&unpacked);
+
+        let packed = sources(&archive)
+            .into_iter()
+            .find(|source| matches!(source, Source::Packed(_)))
+            .expect("synthetic SGD5 record");
+        let bytes = packed.bytes().expect("valid packed DXBC container");
+        assert_eq!(bytes.as_ref(), container.as_slice());
+        assert_eq!(blake3::hash(&bytes), blake3::hash(&container));
+    }
+
+    #[test]
     fn dxil_error_categories_retain_parser_context() {
         let error = ShaderError::Malformed("missing DXIL magic");
         assert_eq!(error_category(&error), "malformed");
@@ -928,25 +992,68 @@ mod tests {
     #[test]
     fn opcode_coverage_examples_include_context() {
         let mut totals = Totals::default();
-        totals.unnamed.insert(
-            ("Sop1".to_owned(), 7),
-            UnnamedOpcode {
-                occurrences: 3,
-                example: Some(OpcodeExample {
-                    stage: HwStage::Vs,
-                    wave64: false,
-                    hash: "0123456789abcdef".to_owned(),
-                    offset: 0x24,
-                }),
-            },
+        let instruction = Instruction::new(0x24, Encoding::Sop1, 7, vec![7]);
+        record_unnamed_opcode(
+            &mut totals,
+            &instruction,
+            HwStage::Vs,
+            false,
+            "0123456789abcdef",
         );
         let rows = opcode_rows(&totals);
-        assert_eq!(rows[0]["occurrences"], 3);
+        assert_eq!(rows[0]["occurrences"], 1);
         assert_eq!(rows[0]["encoding"], "Sop1");
         assert_eq!(rows[0]["opcode"], 7);
         assert_eq!(rows[0]["example"]["stage"], "Vs");
         assert_eq!(rows[0]["example"]["wave_mode"], "wave32");
         assert_eq!(rows[0]["example"]["shader_hash"], "0123456789abcdef");
         assert_eq!(rows[0]["example"]["instruction_offset"], 0x24);
+    }
+
+    #[test]
+    fn opcode_coverage_counts_vertex_wave32_and_compute_wave64_separately() {
+        let mut totals = Totals::default();
+        let instruction = Instruction::new(0x40, Encoding::Sop1, u16::MAX, vec![0]);
+        assert!(instruction.name().is_none());
+        record_unnamed_opcode(
+            &mut totals,
+            &instruction,
+            HwStage::Vs,
+            false,
+            "0123456789abcdef",
+        );
+        record_unnamed_opcode(
+            &mut totals,
+            &instruction,
+            HwStage::Vs,
+            false,
+            "0123456789abcdef",
+        );
+        record_unnamed_opcode(
+            &mut totals,
+            &instruction,
+            HwStage::Cs,
+            true,
+            "fedcba9876543210",
+        );
+
+        let rows = opcode_rows(&totals);
+        assert_eq!(rows.len(), 2);
+        let vertex = rows
+            .iter()
+            .find(|row| row["example"]["stage"] == "Vs")
+            .unwrap();
+        let compute = rows
+            .iter()
+            .find(|row| row["example"]["stage"] == "Cs")
+            .unwrap();
+        assert_eq!(vertex["encoding"], "Sop1");
+        assert_eq!(vertex["opcode"], u16::MAX);
+        assert_eq!(vertex["example"]["wave_mode"], "wave32");
+        assert_eq!(vertex["occurrences"], 2);
+        assert_eq!(compute["encoding"], "Sop1");
+        assert_eq!(compute["opcode"], u16::MAX);
+        assert_eq!(compute["example"]["wave_mode"], "wave64");
+        assert_eq!(compute["occurrences"], 1);
     }
 }
