@@ -717,6 +717,7 @@ fn upscaler() -> &'static Upscaler {
         let var = |k: &str| std::env::var(k).ok().map(|v| v.trim().to_ascii_lowercase());
         let fsr = |scale, name, short| Upscaler { scale, name, short };
         match var("VICTORY_FSR_4K").as_deref() {
+            Some("nativeaa" | "native-aa" | "aa") => fsr(1.0, "FSR 4 Native AA", "FSR4 AA"),
             Some("quality") => fsr(2.0 / 3.0, "FSR 4 Quality", "FSR4 Q"),
             Some("balanced") => fsr(1.0 / 1.7, "FSR 4 Balanced", "FSR4 B"),
             Some("performance") => fsr(0.5, "FSR 4 Performance", "FSR4 P"),
