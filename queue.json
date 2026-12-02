@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T10:56:14Z",
+  "generated_at": "2026-12-02T10:57:52Z",
   "counts": {
     "total_open_scanned": 967,
     "gate_passing_candidates": 535,
-    "needing_tests": 177,
-    "ready_to_merge": 84,
-    "llm_cached": 177,
+    "needing_tests": 176,
+    "ready_to_merge": 85,
+    "llm_cached": 176,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -1205,39 +1205,6 @@
       "red_flags": [
         "The diff does not show an `import io` in test_discord_mirror.py; confirm it exists or the new setUp will raise NameError.",
         "Patching sys.stdout for every test may hide output from code that binds its stream at import time; confirm the log really goes through the p"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3594,
-      "title": "D3D12.X: under Wine read a few resident pages of the title's in one read",
-      "url": "https://github.com/xcl-dev/xcl/pull/3594",
-      "author": "Royalflamejlh",
-      "base": "main",
-      "head_sha": "26f4331469fb1a1709e77607612f5d6176e59dca",
-      "updated_at": "2026-12-02T10:47:15Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:shaders"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "throny"
-      ],
-      "disagrees": false,
-      "testing_hint": "Verify that Wine-path reads of up to 16 resident pages return the correct bytes, and that a range containing a guard page still falls back to region reads with the guard left intact. Confirm the new test passes on Window",
-      "red_flags": [
-        "The working-set check and the ReadProcessMemory call are separate steps, so a page's protection could change between them (e.g. by another t",
-        "The fast path is gated on a 16-page constant shared with pages_readable; changing one silently changes the other."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -6402,6 +6369,16 @@
       "title": "Recompiler: pixel shaders run through execz skips with EXEC 0 on NVIDIA",
       "url": "https://github.com/xcl-dev/xcl/pull/3591",
       "head_sha": "f6a07c8729885abef3b3bfec4bcda36ec28d1223",
+      "checked_by": [
+        "Decodere",
+        "throny"
+      ]
+    },
+    {
+      "number": 3594,
+      "title": "D3D12.X: under Wine read a few resident pages of the title's in one read",
+      "url": "https://github.com/xcl-dev/xcl/pull/3594",
+      "head_sha": "26f4331469fb1a1709e77607612f5d6176e59dca",
       "checked_by": [
         "Decodere",
         "throny"
