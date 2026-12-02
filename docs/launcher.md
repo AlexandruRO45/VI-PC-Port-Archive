@@ -38,8 +38,9 @@ needs its line in every file, which `tests/test_leonida_launcher.py` checks (sam
   - *Play*: the PLAY pill runs `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\play-d3d12.ps1 -Game
     <folder> -Data <folder>` plus the switches chosen in Settings (on Linux `scripts/play-linux.sh
     <folder>/game_scarlett_master.exe`, with `--series-x` if chosen). Under it: the state, the game folder (or where
-    to choose it), the options PLAY passes and what the in-game F1 menu saved (below). The state reads a few of
-    the script's own messages: Starting, Building the runtime, Preparing shaders, Running (a guess from the text;
+    to choose it), a one-line warning while the saved profile is Series X and the commit limit is under 64 GiB
+    (as in Settings, below), the options PLAY passes and what the in-game F1 menu saved (below). The state reads a
+    few of the script's own messages: Starting, Building the runtime, Preparing shaders, Running (a guess from the text;
     the log is the truth); at the end it says the game closed, closed right after starting (with what to send), or
     stopped with an error code. Only one thing runs at a time: while it runs PLAY becomes Stop, which, after a
     confirmation, ends the process and everything it started (`taskkill /T /F`; on Linux the process group).
@@ -56,6 +57,13 @@ needs its line in every file, which `tests/test_leonida_launcher.py` checks (sam
   - *Picture*: the profile (Series S is `-SeriesS`; Series X is the script's default), DLSS (off is `-NoDlss`), the
     DLSS mode (`-Dlss quality|balanced|performance|ultra`, Auto = none; on Series X DLSS makes the picture only with
     one), the resolution (`-Resolution`, Default = none, left out with a DLSS mode) and `-Quality`.
+    With Series X chosen and Windows' commit limit (RAM + page file, `GlobalMemoryStatusEx`) under 64 GiB, a
+    warning-coloured line under the profile gives the PC's RAM and limit: the profile commits about 59 GB, so
+    expect stutters and frame generation cutting in and out (every frame over 100 ms resets it); it suggests
+    Series S or a fixed page file that brings the limit to about 80 GB, and the pointer on it shows the steps
+    (`sysdm.cpl` > Advanced > Performance Settings > Advanced > Virtual memory > Custom size) with a size for
+    this PC. It follows the profile control before Save, blocks nothing and changes no switch. The page-file steps
+    and the measurements are in [d3d12/docs/windows-memory.md](../d3d12/docs/windows-memory.md).
   - *Frame generation*: the mode, DLSS (nothing passed: the runtime's own choice, 2x on RTX 40 and 50 with NVIDIA's
     files; a `-FrameGen` multiplier saved earlier is still passed), FSR (`-FsrFrameGen`) or Off (`-NoFrameGen`);
     the frame limit, Auto (nothing passed: the runtime's followed limit), 30, 40, 60 or No limit
@@ -88,8 +96,8 @@ needs its line in every file, which `tests/test_leonida_launcher.py` checks (sam
   ends the logs folder opens, for the newest file to go with a report.
 - **Copy my info** (the same three places): puts on the clipboard what a report needs and shows it first: the
   Leonida commit and its date, each graphics card with its driver (NVIDIA's own number, 621.47, from the Windows one,
-  32.0.16.2147), Python, Tk and Windows versions, the switches and variables PLAY passes, and whether the game folder
-  holds the game. No folder names: they can carry the user's name.
+  32.0.16.2147), Python, Tk and Windows versions, the RAM and Windows' commit limit, the switches and variables PLAY
+  passes, and whether the game folder holds the game. No folder names: they can carry the user's name.
 - **Mods**: the `mods\*\mod.json` of the mods folder (this repository's `mods` unless changed), with the enabled flag
   written back as the mod manager does it (`tools/leonida_mods.py`); a button opens that manager.
 - **Saves**: the D3D12 runtime's saves under the data folder, `<data>\data\7952987A\saves\<user id>\<configuration>\<Name>~<FNV-1a 64

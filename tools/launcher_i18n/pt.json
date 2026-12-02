@@ -234,5 +234,10 @@
   "Console": "Console",
   "Graphics card": "Placa de vídeo",
   "Stats panel (F3)": "Painel de estatísticas (F3)",
-  "Crash breadcrumbs": "Rastros de falha"
+  "Crash breadcrumbs": "Rastros de falha",
+  "Series X needs about 59 GB of RAM + page file, this PC has {limit} GB: expect stutters": "O Series X precisa de cerca de 59 GB de RAM + arquivo de paginação, este PC tem {limit} GB: espere travadas",
+  "This PC: {ram} GB of RAM, {limit} GB of RAM + page file (commit limit). The Series X profile needs about 59 GB: expect stutters and frame generation cutting in and out. Use Series S, or a fixed page file that brings it to about {target} GB.": "Este PC: {ram} GB de RAM, {limit} GB de RAM + arquivo de paginação (limite de confirmação). O perfil Series X precisa de cerca de 59 GB: espere travadas e a geração de quadros falhando de vez em quando. Use o Series S, ou um arquivo de paginação fixo que leve esse total a cerca de {target} GB.",
+  "Fixed page file: Win+R, sysdm.cpl > Advanced > Performance Settings > Advanced > Virtual memory > Change. Untick the automatic size, choose Custom size, then Set, OK and restart Windows.": "Arquivo de paginação fixo: Win+R, sysdm.cpl > Avançado > Desempenho: Configurações > Avançado > Memória virtual > Alterar. Desmarque o gerenciamento automático, escolha Tamanho personalizado, depois Definir, OK e reinicie o Windows.",
+  "Here: {mb} MB as initial and maximum size (RAM + page file: about {target} GB).": "Aqui: {mb} MB como tamanho inicial e máximo (RAM + arquivo de paginação: cerca de {target} GB).",
+  "More in d3d12/docs/windows-memory.md.": "Mais em d3d12/docs/windows-memory.md."
 }

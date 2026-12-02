@@ -527,6 +527,65 @@ class HelpInfoTests(unittest.TestCase):
             self.assertEqual(launcher.leonida_version(tmp), "zip copy")
 
 
+class MemoryNoteTests(unittest.TestCase):
+    GIB = 1 << 30
+
+    def test_only_series_x_under_the_threshold_gets_a_note(self):
+        low, ram = 58 * self.GIB, 32 * self.GIB
+        self.assertIsNone(launcher.memory_note(False, low, ram))
+        self.assertIsNone(launcher.memory_note(False, low, ram, short=True))
+        note = launcher.memory_note(True, low, ram)
+        self.assertIn("32 GB of RAM", note)
+        self.assertIn("58 GB", note)
+        self.assertIn("59 GB", note)
+        self.assertIn("Series S", note)
+        self.assertIn("80 GB", note)
+        self.assertIn("58 GB", launcher.memory_note(True, low, ram, short=True))
+        self.assertIsNone(launcher.memory_note(True, launcher.SERIES_X_COMMIT_BYTES, ram))
+        self.assertIsNotNone(launcher.memory_note(True, launcher.SERIES_X_COMMIT_BYTES - 1, ram))
+        self.assertIsNone(launcher.memory_note(True, 80 * self.GIB, 48 * self.GIB))
+        self.assertIsNone(launcher.memory_note(True, None, ram))
+        self.assertIsNone(launcher.memory_note(True, None, None, short=True))
+        self.assertEqual(launcher.SERIES_X_COMMIT_BYTES, 64 * self.GIB)
+
+    def test_the_page_file_steps_name_a_size_when_the_ram_is_known(self):
+        steps = launcher.page_file_steps(32 * self.GIB)
+        self.assertIn("sysdm.cpl", steps)
+        self.assertIn("49152 MB", steps)          # 80 - 32 GB
+        self.assertIn("50176 MB", launcher.page_file_steps(int(31.9 * self.GIB)))   # rounded up to a whole GB
+        self.assertNotIn(" MB as initial", launcher.page_file_steps(None))
+        self.assertIn("windows-memory.md", launcher.page_file_steps(None))
+
+    @unittest.skipUnless(os.name == "nt", "GlobalMemoryStatusEx is Windows'")
+    def test_commit_limit_is_read_on_windows(self):
+        limit, ram = launcher.commit_limit_bytes(), launcher.physical_memory_bytes()
+        self.assertIsInstance(limit, int)
+        self.assertGreater(limit, 0)
+        self.assertIsInstance(ram, int)
+        self.assertGreaterEqual(limit, ram // 2)
+
+    def test_nothing_is_read_off_windows(self):
+        self.assertIsNone(launcher.commit_limit_bytes(windows=False))
+        self.assertIsNone(launcher.physical_memory_bytes(windows=False))
+
+    def test_the_note_never_changes_the_play_command(self):
+        saved = launcher.commit_limit_bytes
+        try:
+            launcher.commit_limit_bytes = lambda *a, **k: 58 * self.GIB
+            command = launcher.play_command(settings(), repo="R", windows=True)
+        finally:
+            launcher.commit_limit_bytes = saved
+        self.assertEqual(command, ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+                                   os.path.join("R", "scripts", "play-d3d12.ps1"), "-Game", "D:/Games/GTA"])
+        self.assertNotIn("-SeriesS", launcher.switch_args(settings()))
+
+    def test_info_names_the_ram_and_the_commit_limit(self):
+        text = launcher.info_text(settings(), "abc", [], "3.12", "8.6", "Windows 11",
+                                  (58 * self.GIB, 32 * self.GIB))
+        self.assertIn("Memory: 32.0 GB RAM, commit limit (RAM + page file) 58.0 GB", text)
+        self.assertIn("Memory: ? GB RAM", launcher.info_text(settings(), "abc", [], "3.12", "8.6", "Linux"))
+
+
 class LauncherBatTests(unittest.TestCase):
     def test_it_looks_for_tk_and_offers_the_same_python_as_build(self):
         launcher_bat = (ROOT / "Launcher.bat").read_text(encoding="ascii").splitlines()

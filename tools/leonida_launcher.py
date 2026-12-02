@@ -696,10 +696,96 @@ def rail_version(repo: str = REPO, git=_git) -> str:
     return f"{name} {commit.stdout.strip()}".strip()
 
 
+# ---------------------------------------------------------------- Windows' commit limit (RAM + page file)
+
+GIB = 1 << 30
+# The Series X profile commits about 59 GB in all: 58.8 GB measured in an open-world run on a 48 GB PC, where a
+# 52.8 GB commit limit (automatic page file) fell short and a fixed 32 GB page file (79.8 GB limit) left 0 seconds
+# under pressure (d3d12/docs/windows-memory.md, "Fixed page file sizing for the Series X profile"). 64 GiB leaves
+# room for Windows and the applications left open. Below it, long frames are likely, and every frame over 100 ms
+# resets DLSS frame generation. Series S has no such total measured (that page only has one cutscene's peak, with
+# gameplay unverified), so it gets no note.
+SERIES_X_COMMIT_BYTES = 64 * GIB
+COMMIT_TARGET_GB = 80   # what the note suggests reaching: the measured 79.8 GB limit
+
+
+def _memory_status(windows: bool = WINDOWS):
+    """GlobalMemoryStatusEx's answer, or None off Windows or when the call fails."""
+    if not windows:
+        return None
+    try:
+        import ctypes
+
+        class MEMORYSTATUSEX(ctypes.Structure):
+            _fields_ = [("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong),
+                        ("ullTotalPhys", ctypes.c_ulonglong), ("ullAvailPhys", ctypes.c_ulonglong),
+                        ("ullTotalPageFile", ctypes.c_ulonglong), ("ullAvailPageFile", ctypes.c_ulonglong),
+                        ("ullTotalVirtual", ctypes.c_ulonglong), ("ullAvailVirtual", ctypes.c_ulonglong),
+                        ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
+        status = MEMORYSTATUSEX()
+        status.dwLength = ctypes.sizeof(MEMORYSTATUSEX)
+        if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+            return None
+        return status
+    except (OSError, AttributeError, ImportError):
+        return None
+
+
+def commit_limit_bytes(windows: bool = WINDOWS) -> int | None:
+    """Windows' current commit limit in bytes (GlobalMemoryStatusEx's ullTotalPageFile: RAM plus the page file, the
+    second figure of Task Manager's "Committed"); None off Windows or when it cannot be read."""
+    status = _memory_status(windows)
+    if status is None or not status.ullTotalPageFile:
+        return None
+    return int(status.ullTotalPageFile)
+
+
+def physical_memory_bytes(windows: bool = WINDOWS) -> int | None:
+    """The PC's usable RAM in bytes (ullTotalPhys, read by the same call); None off Windows or when it cannot be
+    read."""
+    status = _memory_status(windows)
+    if status is None or not status.ullTotalPhys:
+        return None
+    return int(status.ullTotalPhys)
+
+
+def gb(n: int | None, digits: int = 0) -> str:
+    """Bytes as Windows' GB (GiB, as Task Manager counts them); "?" when unknown."""
+    return "?" if n is None else f"{n / GIB:.{digits}f}"
+
+
+def memory_note(series_x: bool, commit_limit: int | None, total_phys: int | None, short: bool = False) -> str | None:
+    """The warning for a commit limit too low for the Series X profile: the long one under Settings' Profile, the
+    `short` one on the Play card. None with Series S, a limit of SERIES_X_COMMIT_BYTES or more, or an unknown limit.
+    Only a warning: PLAY and its command stay the same."""
+    if not series_x or commit_limit is None or commit_limit >= SERIES_X_COMMIT_BYTES:
+        return None
+    if short:
+        return t("Series X needs about 59 GB of RAM + page file, this PC has {limit} GB: expect stutters",
+                 limit=gb(commit_limit))
+    return t("This PC: {ram} GB of RAM, {limit} GB of RAM + page file (commit limit). The Series X profile needs "
+             "about 59 GB: expect stutters and frame generation cutting in and out. Use Series S, or a fixed page "
+             "file that brings it to about {target} GB.", ram=gb(total_phys), limit=gb(commit_limit),
+             target=COMMIT_TARGET_GB)
+
+
+def page_file_steps(total_phys: int | None) -> str:
+    """How to set a fixed page file, for the note's tooltip, with the size that brings RAM + page file to about
+    COMMIT_TARGET_GB (rounded up to a whole GB) when the RAM is known."""
+    steps = t("Fixed page file: Win+R, sysdm.cpl > Advanced > Performance Settings > Advanced > Virtual memory > "
+              "Change. Untick the automatic size, choose Custom size, then Set, OK and restart Windows.")
+    if total_phys:
+        mb = max(1024, -(-(COMMIT_TARGET_GB * GIB - total_phys) // GIB) * 1024)
+        steps += "\n" + t("Here: {mb} MB as initial and maximum size (RAM + page file: about {target} GB).",
+                          mb=mb, target=COMMIT_TARGET_GB)
+    return steps + "\n" + t("More in d3d12/docs/windows-memory.md.")
+
+
 def info_text(settings: dict, version: str, cards: list[tuple[str, str]], python: str, tk_version: str,
-              system: str) -> str:
+              system: str, memory: tuple = (None, None)) -> str:
     """What "Copy my info" puts on the clipboard, to paste when asking for help: the Mandy commit, the cards and
-    drivers, Python, Windows and the options PLAY passes. No folder names: they can carry the user's name."""
+    drivers, Windows, the RAM and commit limit (`memory`: commit_limit_bytes, physical_memory_bytes), Python and the
+    options PLAY passes. No folder names: they can carry the user's name."""
     lines = ["Mandy launcher info", f"Mandy: {version}"]
     for name, driver in cards or [("unknown", "")]:
         shown = driver
@@ -707,6 +793,8 @@ def info_text(settings: dict, version: str, cards: list[tuple[str, str]], python
             shown = f"{nvidia_driver(driver)} ({driver})"
         lines.append(f"GPU: {name}" + (f", driver {shown}" if shown else ""))
     lines.append(f"System: {system}")
+    limit, phys = memory
+    lines.append(f"Memory: {gb(phys, 1)} GB RAM, commit limit (RAM + page file) {gb(limit, 1)} GB")
     lines.append(f"Python: {python}, Tk {tk_version}")
     lines.append("Options: " + (" ".join(switch_args(settings)) or "(defaults)"))
     extra = extra_variables(settings)
@@ -1099,6 +1187,10 @@ def run_gui() -> int:
             self.choices: dict = {}   # a drop-down's shown text -> its value, by setting
             self.controls: dict = {}  # the Settings control of a setting, for apply_rules
             self.menu_notes: dict = {}  # the "F1 menu: <value>" label under a control, by setting
+            # Windows' commit limit and RAM (commit_limit_bytes, physical_memory_bytes: one quick call each), read
+            # again at every build; refresh_memory warns from them.
+            self.memory = (commit_limit_bytes(), physical_memory_bytes())
+            self.memory_line = self.profile_memory = None
             self.nav_buttons: dict = {}
             self.current = ""
             self.style()
@@ -1277,6 +1369,15 @@ def run_gui() -> int:
             tk.Label(play, textvariable=self.hint_var, bg=PANEL, fg=MUTED, font=("Segoe UI", 8), anchor="w",
                      justify="left", wraplength=px(420)).grid(row=play.next_row, column=0, columnspan=2, sticky="ew",
                                                               padx=px(16), pady=(px(4), 0))
+            play.next_row += 1
+            # One line while the saved profile is Series X and Windows' commit limit is under what it needs
+            # (memory_note); refresh_hint shows or hides it. A warning only: PLAY stays as it is.
+            self.memory_line = tk.Label(play, text="", bg=PANEL, fg=WARN, font=("Segoe UI", 8), anchor="w",
+                                        justify="left", wraplength=px(420))
+            self.memory_line.grid(row=play.next_row, column=0, columnspan=2, sticky="ew", padx=px(16),
+                                  pady=(px(4), 0))
+            self.memory_line.bind("<Configure>", lambda e: e.widget.configure(wraplength=max(px(160), e.width - 4)))
+            Tip([self.memory_line], page_file_steps(self.memory[1]), self.k)
             play.next_row += 1
             # What PLAY passes, so a player sees the options before starting (Settings changes them).
             self.options_var = tk.StringVar()
@@ -1597,8 +1698,32 @@ def run_gui() -> int:
             except (AttributeError, tk.TclError):
                 pass
 
+        def refresh_memory(self):
+            """The commit-limit warnings: Play's line from the saved profile, Settings' note from the Profile control
+            as it is now (so it follows a switch between S and X before Save)."""
+            limit, phys = self.memory
+            # Windows: Series X unless -SeriesS (the script's default); Linux: --series-x only when chosen.
+            saved_x = not self.settings["series_s"] if WINDOWS else self.settings["series_x"]
+            line = getattr(self, "memory_line", None)
+            if line is not None:
+                text = memory_note(saved_x, limit, phys, short=True)
+                line.configure(text=text or "")
+                if text:
+                    line.grid()
+                else:
+                    line.grid_remove()
+            note = getattr(self, "profile_memory", None)
+            if note is not None and "profile" in self.vars:
+                text = memory_note(self.vars["profile"].get() == "x", limit, phys)
+                note.configure(text=text or "")
+                if text:
+                    note.grid()
+                else:
+                    note.grid_remove()
+
         def refresh_hint(self):
             self.refresh_options()
+            self.refresh_memory()
             if self.process is not None:
                 self.hint_var.set("")
             elif not game_exe_present(self.settings["game_dir"]):
@@ -1747,7 +1872,8 @@ def run_gui() -> int:
                 try:
                     text = info_text(settings, leonida_version(), graphics_cards(),
                                      f"{platform.python_version()} ({platform.architecture()[0]})", tk_version,
-                                     f"{platform.system()} {platform.release()} ({platform.version()})")
+                                     f"{platform.system()} {platform.release()} ({platform.version()})",
+                                     (commit_limit_bytes(), physical_memory_bytes()))
                 except Exception as exc:
                     text = f"Mandy launcher info\n(could not be read: {exc})\n"
                 self.lines.put(("info", None, text))
@@ -1963,6 +2089,18 @@ def run_gui() -> int:
                            [("s", "Series S"), ("x", "Series X")],
                            tip=t("Series X: 1080 to 1440 lines, the default. Series S: lighter, 720 lines taken to "
                                  "1080 by DLSS."))
+            # Under the profile, while Series X is chosen and Windows' commit limit is under what it needs
+            # (memory_note): a warning, nothing is blocked. The pointer on it shows how to set a fixed page file.
+            self.profile_memory = tk.Label(picture, text="", bg=PANEL, fg=WARN, anchor="w", justify="left",
+                                           font=("Segoe UI", 8), wraplength=px(300), padx=0)
+            self.profile_memory.grid(row=picture.next_row, column=0, columnspan=2, sticky="ew", padx=px(16),
+                                     pady=(0, px(6)))
+            self.profile_memory.bind("<Configure>",
+                                     lambda e: e.widget.configure(wraplength=max(px(160), e.width - 4)))
+            Tip([self.profile_memory], page_file_steps(self.memory[1]), self.k)
+            picture.next_row += 1
+            self.vars["profile"].trace_add("write", lambda *_: self.refresh_memory())
+            self.refresh_memory()
             self.toggle(picture, "dlss", "DLSS", t("Off stretches the picture"),
                         t("NVIDIA's upscaler (its files come from Tools). Off: the picture is stretched instead."))
             # The DLSS mode (-Dlss): on the Series X profile DLSS makes the picture only with one; Auto passes none.
