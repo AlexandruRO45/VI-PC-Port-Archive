@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T21:30:18Z",
+  "generated_at": "2026-12-02T21:31:47Z",
   "counts": {
     "total_open_scanned": 887,
-    "gate_passing_candidates": 464,
-    "needing_tests": 204,
+    "gate_passing_candidates": 463,
+    "needing_tests": 203,
     "ready_to_merge": 3,
-    "llm_cached": 204,
+    "llm_cached": 203,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -1420,7 +1420,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "69391983bf2d922061cec249ac7363a95604359c",
-      "updated_at": "2026-12-02T21:28:55Z",
+      "updated_at": "2026-12-02T21:29:14Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -3049,7 +3049,7 @@
       "author": "vasanex",
       "base": "main",
       "head_sha": "383ff24c28b7627013c32ff5035537e162ce985f",
-      "updated_at": "2026-12-02T20:47:53Z",
+      "updated_at": "2026-12-02T21:29:11Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -3860,38 +3860,6 @@
         "Diff is truncated mid-function (pc_uav_linear_format / device_format_supports_uav), so the full change cannot be reviewed.",
         "The summary describes a live counter that keeps table locks off resource release and view creation, but no such code appears in the shown di",
         "THIRD_PARTY.md says the mapping was 'code written independently', yet device_x.rs states it follows VIctory's resource.rs under GPL-3.0; the"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3617,
-      "title": "D3D12.X: keep re-checking small textures in the unwatched upload range",
-      "url": "https://github.com/xcl-dev/xcl/pull/3617",
-      "author": "throny",
-      "base": "main",
-      "head_sha": "412e11e93adb0f2bef3674b68e58790c6841b1f5",
-      "updated_at": "2026-12-02T19:19:35Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:docs-ci"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "With XCL_UMA_DRIVER=mixed, confirm control-hint glyph text stays complete with XCL_UNWATCHED_RECHECK=1. With the switch off, confirm behavior and presents/s match main in a smoke run.",
-      "red_flags": [
-        "Per-frame whole-texture reads in GPU_UPLOAD memory are GPU copies XCL waits on, up to 64 per frame; possible stalls.",
-        "Glyph-atlas link is unverified (the PR says the six re-uploaded textures are not confirmed as the atlas); fix rests on one run.",
-        "Performance claim (3.00 vs 3.0-3.2 presents/s) comes from a single 900 s run on one GPU."
       ],
       "triaged_by": "claude-haiku-5-5"
     },

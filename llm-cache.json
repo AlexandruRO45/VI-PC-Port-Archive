@@ -1859,20 +1859,6 @@
       "test_tier": 3,
       "testing_hint": "On a 32 GB and a 16 GB host, confirm eager translate-ahead pauses at the warm cap and that build-ahead stops when available RAM drops below XCL_PSO_AHEAD_MIN_PHYS_MB. Check that setting it to 0 restores the previous beha"
     },
-    "3617:412e11e93adb0f2bef3674b68e58790c6841b1f5": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Per-frame whole-texture reads in GPU_UPLOAD memory are GPU copies XCL waits on, up to 64 per frame; possible stalls.",
-        "Glyph-atlas link is unverified (the PR says the six re-uploaded textures are not confirmed as the atlas); fix rests on one run.",
-        "Performance claim (3.00 vs 3.0-3.2 presents/s) comes from a single 900 s run on one GPU."
-      ],
-      "test_tier": 2,
-      "testing_hint": "With XCL_UMA_DRIVER=mixed, confirm control-hint glyph text stays complete with XCL_UNWATCHED_RECHECK=1. With the switch off, confirm behavior and presents/s match main in a smoke run."
-    },
     "3621:ac528d092ae0368dd4a56ddcd6044f6f2bd3d233": {
       "gpu_targets": [
         "amd"
