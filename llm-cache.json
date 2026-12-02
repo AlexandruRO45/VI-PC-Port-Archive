@@ -1620,20 +1620,6 @@
       "test_tier": 3,
       "testing_hint": "On AMD under Wine, compare XCL_LIVE_RESERVED=1 and =0 for reserved-texture creation during long frames, checking for no page faults or device removal. On NVIDIA, confirm the texture upload path shows no regression."
     },
-    "3556:a91ccd9e80029935ecad4a5fe7a96be88f15aafa": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Blob parsing hardcodes the VKB\\x05 magic, the 48-byte header, and chunk kind values (<=6, payload kinds <=3) without a visible spec; a vkd3d",
-        "Under-Wine gating is applied via util::under_wine() at the call site, but the new test calls handed_back directly, so the build_with_blob in",
-        "Unwalkable blobs return None and are silently treated as misses, so a format mismatch fails quietly into full recompiles with no logging or "
-      ],
-      "test_tier": 3,
-      "testing_hint": "Under Wine with VKD3D_CONFIG=pipeline_library_app_cache, confirm a pipeline loaded from its blob keeps the full blob after the offline pass, and that a following pass does not recompile it. Check the Windows path still t"
-    },
     "3561:c15bcb17228dbdd787a81d8e71b5b40cbccca4f7": {
       "gpu_targets": [
         "nvidia"
@@ -2050,20 +2036,6 @@
       ],
       "test_tier": 3,
       "testing_hint": "With XCL_NATIVE_MESH=1, verify 64- and 128-thread mesh shaders render identically to the HLSL fallback, with no hangs on Blackwell ms_6_6. Also check that PS ISG1 / MS OSG1 packing links correctly."
-    },
-    "3662:a69189b894a5e0127eb543de55c29836367b0e9d": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Diff is truncated mid-statement in uma.rs (views.0.ins...), so the reserve_runtime change cannot be fully verified.",
-        "Default 16-window sparse count changes from 3 to 4, altering VA layout for all 16-window users, not only the BVH path.",
-        "New test returns early via skip_test when the coherent window is not 3, which can silently hide regressions."
-      ],
-      "test_tier": 3,
-      "testing_hint": "Run the 16-window layout (XCL_HEAP_WINDOWS=1 XCL_UMA_WINDOWS=16) and confirm BVH builds produce non-empty acceleration structures, with the default 4-window layout unchanged. Also check that XCL_SPARSE_WINDOWS parses and"
     },
     "3685:01de8f39e9b36fbd82be093d66820f33ab032185": {
       "gpu_targets": [

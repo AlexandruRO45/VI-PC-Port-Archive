@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T11:04:20Z",
+  "generated_at": "2026-12-02T11:05:57Z",
   "counts": {
     "total_open_scanned": 967,
     "gate_passing_candidates": 534,
-    "needing_tests": 173,
-    "ready_to_merge": 86,
-    "llm_cached": 173,
+    "needing_tests": 171,
+    "ready_to_merge": 87,
+    "llm_cached": 171,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -1171,39 +1171,6 @@
       "red_flags": [
         "The diff does not show an `import io` in test_discord_mirror.py; confirm it exists or the new setUp will raise NameError.",
         "Patching sys.stdout for every test may hide output from code that binds its stream at import time; confirm the log really goes through the p"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3556,
-      "title": "Shaders: under Wine a pipeline loaded from its blob keeps that blob",
-      "url": "https://github.com/xcl-dev/xcl/pull/3556",
-      "author": "Royalflamejlh",
-      "base": "main",
-      "head_sha": "a91ccd9e80029935ecad4a5fe7a96be88f15aafa",
-      "updated_at": "2026-12-02T10:54:37Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:shaders"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "throny"
-      ],
-      "disagrees": false,
-      "testing_hint": "Under Wine with VKD3D_CONFIG=pipeline_library_app_cache, confirm a pipeline loaded from its blob keeps the full blob after the offline pass, and that a following pass does not recompile it. Check the Windows path still t",
-      "red_flags": [
-        "Blob parsing hardcodes the VKB\\x05 magic, the 48-byte header, and chunk kind values (<=6, payload kinds <=3) without a visible spec; a vkd3d",
-        "Under-Wine gating is applied via util::under_wine() at the call site, but the new test calls handed_back directly, so the build_with_blob in",
-        "Unwalkable blobs return None and are silently treated as misses, so a format mismatch fails quietly into full recompiles with no logging or "
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -2939,42 +2906,6 @@
         "Map entries are never removed, so each cached device stays alive for the process lifetime; confirm this is acceptable.",
         "The test's early returns via skip_test can hide a missing WARP or GPU path, so a passing run may not exercise the check.",
         "The test's CreateCommandList and CreateCommandAllocator calls use unwrap, so driver failures panic instead of reporting a clear error."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3662,
-      "title": "D3D12.X: hook XboxBvhBuilder builds and ask for every range whole in GPU views",
-      "url": "https://github.com/xcl-dev/xcl/pull/3662",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "a69189b894a5e0127eb543de55c29836367b0e9d",
-      "updated_at": "2026-12-02T09:15:42Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12",
-        "area:docs-ci",
-        "area:hle",
-        "area:memory",
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the 16-window layout (XCL_HEAP_WINDOWS=1 XCL_UMA_WINDOWS=16) and confirm BVH builds produce non-empty acceleration structures, with the default 4-window layout unchanged. Also check that XCL_SPARSE_WINDOWS parses and",
-      "red_flags": [
-        "Diff is truncated mid-statement in uma.rs (views.0.ins...), so the reserve_runtime change cannot be fully verified.",
-        "Default 16-window sparse count changes from 3 to 4, altering VA layout for all 16-window users, not only the BVH path.",
-        "New test returns early via skip_test when the coherent window is not 3, which can silently hide regressions."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -6254,6 +6185,16 @@
       "checked_by": [
         "Foniass",
         "fromthemoonx"
+      ]
+    },
+    {
+      "number": 3556,
+      "title": "Shaders: under Wine a pipeline loaded from its blob keeps that blob",
+      "url": "https://github.com/xcl-dev/xcl/pull/3556",
+      "head_sha": "a91ccd9e80029935ecad4a5fe7a96be88f15aafa",
+      "checked_by": [
+        "Decodere",
+        "throny"
       ]
     },
     {
