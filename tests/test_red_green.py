@@ -407,20 +407,26 @@ class Mutation(unittest.TestCase):
         self.assertEqual(r["verdict"], "red then green", r)
         self.assertEqual([(m["line"], m["result"]) for m in r["mutations"]], [(2, "caught"), (15, "caught by timeout")])
         self.assertIn("mutations (2 hunks undone one at a time): 1 caught, 1 caught by timeout", rg.report(r))
-        # The sleeping process was stopped with the test's: left running, it would hold the output pipe for 120 s.
+        # The run did not wait for the sleeping process.
         self.assertLess(time.monotonic() - start, 60)
 
     def test_a_process_left_behind_does_not_hold_a_mutated_run(self):
         # Undone alone, the fix makes the test leave a process behind that outlives it with its output; the test still
-        # fails, so the hunk is caught, as soon as the test ends and not when the timeout runs out. (Kept in T, so
-        # that no ResourceWarning cuts the test's line in the verbose output.)
-        repo = self.bar_repo("        if bar.two() != 2 and bar.settled():\n"
-                             "            T.left = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'])\n")
+        # fails, so the hunk is caught, as soon as the test ends and not when the timeout runs out. The process left
+        # behind is stopped then: 5 s later, it would write a file beside the work tree. (Kept in T, so that no
+        # ResourceWarning cuts the test's line in the verbose output.)
+        repo = self.bar_repo(
+            "        if bar.two() != 2 and bar.settled():\n"
+            "            mark = os.path.join(os.path.dirname(os.path.dirname(tools)), 'left-behind')\n"
+            "            T.left = subprocess.Popen([sys.executable, '-c', 'import sys, time; time.sleep(5); "
+            "open(sys.argv[1], \"w\").close()', mark])\n")
         start = time.monotonic()
         _code, r, _ = repo.run("--no-cargo", "--mutate", "--mutate-timeout", "20")
         self.assertEqual(r["verdict"], "red then green", r)
         self.assertEqual([(m["line"], m["result"]) for m in r["mutations"]], [(2, "caught"), (15, "not caught")])
         self.assertLess(time.monotonic() - start, 20)
+        time.sleep(6)  # it started before the run ended
+        self.assertFalse(os.path.exists(os.path.join(repo.dir, ".git", "red-green", "left-behind")))
 
     def test_a_test_that_dirties_the_tree_does_not_change_the_next_hunk(self):
         # When it finds two() wrong, the test writes into a tracked file that it also checks. Each mutation starts from
