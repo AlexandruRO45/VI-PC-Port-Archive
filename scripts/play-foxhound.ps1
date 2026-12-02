@@ -17,8 +17,9 @@
 #
 # Build first (README). Run from a normal window, not as administrator. Each run writes a log to
 # %LOCALAPPDATA%\victory\logs. Every VICTORY_... switch is described in a comment where the code reads it.
+[CmdletBinding(DefaultParameterSetName = 'Play')]
 param(
-    [Parameter(Mandatory)][string]$Exe,
+    [Parameter(Mandatory, ParameterSetName = 'Play', Position = 0)][string]$Exe,
     [ValidateSet('diag', 'release')][string]$Build = 'release',
     [switch]$SeriesS,
     # 1440: output and scene 2560x1440 (Series X, the image is patched); 3440: output and scene 3440x1440
@@ -33,8 +34,19 @@ param(
     [ValidateRange(1, 1000)][int]$Fps = 0,
     [switch]$PrepareOnly,
     [switch]$NoPrepare,
-    [hashtable]$More = @{}
+    [hashtable]$More = @{},
+    [string]$Language,
+    [ValidateRange(0, 2147483647)][int]$PrecompileJobs,
+    [Parameter(Mandatory, ParameterSetName = 'Help')][switch]$Help
 )
+if (-not $Language) { $Language = $More['VICTORY_MENU_LANGUAGE'] }
+. (Join-Path $PSScriptRoot 'locale.ps1') -Language $Language
+if ($Help) { Write-Output (Get-FoxhoundText 'script.play_help'); return }
+if (-not $PSBoundParameters.ContainsKey('PrecompileJobs')) {
+    $savedJobs = 0
+    if ([int]::TryParse((Get-FoxhoundSetting 'precompile_jobs'), [Globalization.NumberStyles]::None,
+        [Globalization.CultureInfo]::InvariantCulture, [ref]$savedJobs)) { $PrecompileJobs = $savedJobs }
+}
 $repo = Split-Path $PSScriptRoot -Parent
 $settings = @{
     # Submission and copy machinery
@@ -89,30 +101,32 @@ if ($Dlss -ne 'off') {
         $settings.VICTORY_DLSS = '1'; $settings.VICTORY_DLSS_MODE = $Dlss; $settings.VICTORY_STREAMLINE_DIR = $sl
         if ($FrameGen) { $settings.VICTORY_FRAMEGEN = '1' }
     } else {
-        Write-Host "No NVIDIA Streamline in $sl (set VICTORY_STREAMLINE_DIR, see README): running without DLSS."
+        Write-Host (Get-FoxhoundText 'script.streamline_missing' $sl)
     }
 }
 if ($Fps -gt 0) { $settings.VICTORY_FRAME_INTERVAL_US = [string][int][math]::Round(1000000 / $Fps) }
-foreach ($k in $More.Keys) { $settings[$k] = $More[$k] }
+foreach ($k in $More.Keys) { if ($k -ne 'VICTORY_MENU_LANGUAGE') { $settings[$k] = $More[$k] } }
 $console = if ($SeriesS) { 'series-s' } else { 'series-x' }
 
 $victory = Join-Path $repo "target\$Build\victory.exe"
-if (-not (Test-Path $victory)) { Write-Host "No $victory. Build it first (README)."; return }
-if (-not (Test-Path -LiteralPath $Exe)) { Write-Host "No $Exe."; return }
+if (-not (Test-Path $victory)) { Write-Host (Get-FoxhoundText 'script.runner_missing' $victory); return }
+if (-not (Test-Path -LiteralPath $Exe)) { Write-Host (Get-FoxhoundText 'script.game_missing' $Exe); return }
 # A folder in place of the executable: the one .exe in it (of several, the one whose name begins with 'game').
 if (Test-Path -LiteralPath $Exe -PathType Container) {
     $found = @(Get-ChildItem -LiteralPath $Exe -Filter *.exe -File)
     if ($found.Count -gt 1) { $found = @($found | Where-Object Name -like 'game*') }
-    if ($found.Count -ne 1) { Write-Host "$Exe is a folder without one clear executable: give the program's .exe."; return }
+    if ($found.Count -ne 1) { Write-Host (Get-FoxhoundText 'script.game_ambiguous' $Exe); return }
     $Exe = $found[0].FullName
 }
 # Switches left over in this window are cleared; path settings stay (victory.toml gives them otherwise).
-$paths = 'VICTORY_CONFIG', 'VICTORY_GAME_DIR', 'VICTORY_CACHE_DIR', 'VICTORY_DATA_DIR', 'VICTORY_STREAMLINE_DIR'
+$paths = 'VICTORY_CONFIG', 'VICTORY_GAME_DIR', 'VICTORY_CACHE_DIR', 'VICTORY_DATA_DIR', 'VICTORY_STREAMLINE_DIR', 'VICTORY_MENU_LANGUAGE'
 Get-ChildItem Env:VICTORY_* -ErrorAction SilentlyContinue | Where-Object { $_.Name -notin $paths } | ForEach-Object { Remove-Item "Env:$($_.Name)" }
 foreach ($k in $settings.Keys) { Set-Item "Env:$k" $settings[$k] }
 
 $logs = Join-Path $env:LOCALAPPDATA 'victory\logs'; New-Item -ItemType Directory -Force $logs | Out-Null
 if (-not $NoPrepare) {
+    $workers = @()
+    if ($PrecompileJobs -gt 0) { $workers = @('--jobs', [string]$PrecompileJobs) }
     # The tools cannot ask the card as a run does: NVIDIA and Intel cards run waves of 32 lanes, AMD cards the
     # console's 64 (no setting). With several cards the run uses the fast one, which an NVIDIA card is taken to be.
     $cards = @(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | ForEach-Object Name)
@@ -125,19 +139,27 @@ if (-not $NoPrepare) {
         $stamp = "$($exeInfo.Length) $($exeInfo.LastWriteTimeUtc.Ticks) $env:VICTORY_HOST_WAVE " + (($settings.GetEnumerator() | Sort-Object Name | ForEach-Object { "$($_.Name)=$($_.Value)" }) -join ' ')
         $stampFile = Join-Path $env:LOCALAPPDATA "victory\prepared-$Build.txt"
         if ((Get-Content $stampFile -Raw -ErrorAction SilentlyContinue) -ne $stamp) {
-            Write-Host 'Translating the program''s shaders (once per build: a few minutes, up to 15 on a first install; it uses the processor, not the card)...'
-            & $victory shaders (Split-Path -Parent $Exe) 2>&1 | ForEach-Object { $l = "$_"; if ($l -match '^\d+ shaders in the cache') { Write-Host "  $l" } elseif ($l -notmatch '^\d{4}-\d\d-\d\dT') { $l } } | Select-Object -Last 3
+            Write-Host (Get-FoxhoundText 'script.translating_shaders')
+            Invoke-FoxhoundNative $victory (@('shaders', (Split-Path -Parent $Exe)) + $workers) 2>&1 | ForEach-Object {
+                $line = "$_"
+                if ($line -match '^\d+ shaders in the cache') { Write-Host "  $line" }
+                elseif ($line -notmatch '^\d{4}-\d\d-\d\dT') { $line }
+            } | Select-Object -Last 3
             if ($LASTEXITCODE -eq 0) { [IO.File]::WriteAllText($stampFile, $stamp) }
         }
-        Write-Host 'Compiling the pipelines earlier runs asked for (seconds, or minutes after a new build or driver)...'
-        & $victory warm 2>&1 | ForEach-Object { $l = "$_"; if ($l -match '^\d+ of \d+') { Write-Host "  $l" } elseif ($l -notmatch '^\d{4}-\d\d-\d\dT') { $l } } | Select-Object -Last 2
+        Write-Host (Get-FoxhoundText 'script.compiling_pipelines')
+        Invoke-FoxhoundNative $victory (@('warm') + $workers) 2>&1 | ForEach-Object {
+            $line = "$_"
+            if ($line -match '^\d+ of \d+') { Write-Host "  $line" }
+            elseif ($line -notmatch '^\d{4}-\d\d-\d\dT') { $line }
+        } | Select-Object -Last 2
     } finally { Pop-Location; Remove-Item Env:VICTORY_HOST_WAVE -ErrorAction SilentlyContinue }
 }
 if ($PrepareOnly) { return }
 $log = Join-Path $logs ('foxhound-{0:yyyyMMdd-HHmmss}.log' -f (Get-Date))
 $writer = [IO.StreamWriter]::new($log, $false, [Text.UTF8Encoding]::new($false)); $writer.AutoFlush = $true
 $writer.WriteLine("# console=$console build=$Build switches: " + (($settings.GetEnumerator() | Sort-Object Name | ForEach-Object { "$($_.Name)=$($_.Value)" }) -join ' '))
-Write-Host "Log: $log"
+Write-Host (Get-FoxhoundText 'script.log_path' $log)
 Push-Location $repo   # victory.toml is read from here
-try { & $victory run $Exe --console $console --execute 2>&1 | ForEach-Object { $line = "$_"; $writer.WriteLine($line); $line } }
+try { Invoke-FoxhoundNative $victory @('run', $Exe, '--console', $console, '--execute') 2>&1 | ForEach-Object { $line = "$_"; $writer.WriteLine($line); $line } }
 finally { Pop-Location; $writer.Dispose() }

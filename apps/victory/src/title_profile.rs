@@ -4,6 +4,8 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::i18n::{text, tr};
+
 /// The title's executable for `given`: itself, or the one executable in a
 /// folder (the launcher and `victory run <folder>` give the folder).
 pub(crate) fn executable(given: &Path) -> anyhow::Result<PathBuf> {
@@ -25,14 +27,14 @@ pub(crate) fn profile_for(given: &Path) -> Option<victory_profile::Profile> {
     let exe = match executable(given) {
         Ok(exe) => exe,
         Err(e) => {
-            eprintln!("no title profile: {e}");
+            eprintln!("{}", tr!("cli.title_profile.unavailable", e));
             return None;
         }
     };
     match hash_file(&exe) {
         Ok(hash) => victory_profile::find(exe.parent(), &hash),
         Err(e) => {
-            eprintln!("the executable {} could not be read for its title profile ({e}): none", exe.display());
+            eprintln!("{}", tr!("cli.title_profile.unreadable_exe", exe.display(), e));
             None
         }
     }
@@ -96,7 +98,8 @@ pub(crate) fn command(action: crate::ProfileAction) -> anyhow::Result<()> {
         }
         crate::ProfileAction::Install { profile, exe } => {
             let (_, hash) = hashed(&exe)?;
-            let base = std::env::var_os("LOCALAPPDATA").ok_or_else(|| anyhow::anyhow!("LOCALAPPDATA is not set"))?;
+            let base = std::env::var_os("LOCALAPPDATA")
+                .ok_or_else(|| anyhow::anyhow!(text("cli.error.no_local_appdata")))?;
             let into = PathBuf::from(base).join("foxhound").join("profiles").join(victory_profile::hex_of(&hash));
             match victory_profile::install_file(&profile, &hash, &into) {
                 Ok(dir) => println!("loaded {}", dir.display()),

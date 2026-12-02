@@ -5,9 +5,11 @@ use anyhow::{Context, Result};
 use victory_pe::implib::ImportLibrary;
 use victory_pe::{ImageInfo, layout};
 
+use crate::i18n::tr;
+
 pub fn run(file: &Path, list_imports: bool, list_exports: bool) -> Result<()> {
-    let data = std::fs::read(file).with_context(|| format!("reading {}", file.display()))?;
-    let info = ImageInfo::parse(&data).with_context(|| format!("parsing {}", file.display()))?;
+    let data = std::fs::read(file).with_context(|| tr!("cli.error.reading", file.display()))?;
+    let info = ImageInfo::parse(&data).with_context(|| tr!("cli.error.parsing", file.display()))?;
 
     println!("file           {}", file.display());
     println!("file size      {} bytes", data.len());
@@ -100,9 +102,9 @@ pub fn run(file: &Path, list_imports: bool, list_exports: bool) -> Result<()> {
 }
 
 pub fn lib_exports(lib: &Path, list: bool) -> Result<()> {
-    let data = std::fs::read(lib).with_context(|| format!("reading {}", lib.display()))?;
+    let data = std::fs::read(lib).with_context(|| tr!("cli.error.reading", lib.display()))?;
     let parsed =
-        ImportLibrary::parse(&data).with_context(|| format!("parsing {}", lib.display()))?;
+        ImportLibrary::parse(&data).with_context(|| tr!("cli.error.parsing", lib.display()))?;
     let mut by_dll: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for i in &parsed.imports {
         by_dll

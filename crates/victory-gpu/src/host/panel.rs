@@ -17,6 +17,7 @@ use windows::Win32::Graphics::Dxgi::Common::*;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_F3};
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
+use super::statistics_text::{Labels, statistics};
 use super::{Host, HostList, transition};
 
 /// How often the numbers change.
@@ -114,8 +115,11 @@ const fn glyph(c: u8) -> [u8; 7] {
 }
 
 /// The box's size in pixels, a dot being `scale` of them each way.
-const fn size(scale: u32) -> (u32, u32) {
-    ((COLUMNS * CELL.0 + 2 * RIM) * scale, (LINES * CELL.1 + 2 * RIM) * scale)
+fn size(scale: u32) -> (u32, u32) {
+    let text = statistics();
+    let line_height = text.font.as_ref().map_or(CELL.1, |font| font.line_height);
+    let width = text.panel_width.max(COLUMNS * CELL.0);
+    ((width + 2 * RIM) * scale, (LINES * line_height + 2 * RIM) * scale)
 }
 
 /// Pixels to a dot for a picture that high: a 720-line screenshot of it
@@ -222,15 +226,6 @@ fn recording_ns() -> u64 {
     0
 }
 
-/// The line of the recording time (diagnostics build) and the copies back.
-fn recording_line(recording_ms: f64, copy_back_ms: f64) -> String {
-    if cfg!(feature = "diagnostics") {
-        format!("RECORDING {recording_ms:.0} MS  COPY BACK {copy_back_ms:.1}")
-    } else {
-        format!("COPY BACK {copy_back_ms:.1} MS")
-    }
-}
-
 /// This process's memory in bytes: in physical memory now, and committed.
 pub(super) fn process_memory() -> (u64, u64) {
     use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
@@ -243,22 +238,46 @@ pub(super) fn process_memory() -> (u64, u64) {
 
 /// The text. `c`: [`Counters`] per frame, `ms` a frame's time, `worst` the
 /// longest frame's, `cost` what this takes of a frame, in microseconds.
-fn text(c: &[f64; COUNTERS], ms: f64, worst: f64, cost: f64, host: &Host) -> Vec<String> {
-    let gb = |bytes: u64| bytes as f64 / (1u64 << 30) as f64;
-    let (working, private) = process_memory();
-    let [budget, used, _, shared] = host.video_memory().unwrap_or_default();
+fn text(
+    labels: &Labels,
+    c: &[f64; COUNTERS],
+    ms: f64,
+    worst: f64,
+    cost: f64,
+    [working, private, budget, used, shared]: [f64; 5],
+) -> Vec<String> {
+    let Labels {
+        frame, longest, draws, dropped, submit_busy, waits_for_gpu, gpu_busy, idle_behind_us,
+        recording, copy_back, mb_up, textures, back, ram, in_memory, vram, shared: shared_label,
+        this_panel, us_a_frame, ..
+    } = labels;
     let idle = (c[1] / 1e3).min(ms);
+    let recording_ms = c[9] / 1e6;
+    let copy_back_ms = c[5] / 1e3;
+    let recording_line = if cfg!(feature = "diagnostics") {
+        format!("{recording} {recording_ms:.0} MS  {copy_back} {copy_back_ms:.1}")
+    } else {
+        format!("{copy_back} {copy_back_ms:.1} MS")
+    };
     vec![
-        format!("FPS {:.1}  FRAME {ms:.1} MS  LONGEST {worst:.0}", 1e3 / ms.max(0.001)),
-        format!("DRAWS {:.0}  DROPPED {:.0}", c[10], c[8]),
-        format!("SUBMIT BUSY {:.1}  WAITS FOR GPU {:.1}", c[0] / 1e3, c[3] / 1e3),
-        format!("GPU BUSY {:.1}  IDLE BEHIND US {:.1}", ms - idle, c[2] / 1e3),
-        recording_line(c[9] / 1e6, c[5] / 1e3),
-        format!("MB UP {:.0}  TEXTURES {:.0}  BACK {:.0}", c[7] / 1e6, c[4] / 1e6, c[6] / 1e6),
-        format!("RAM {:.1} GB  IN MEMORY {:.1}", gb(private), gb(working)),
-        format!("VRAM {:.1}/{:.1} GB  SHARED {:.1}", gb(used), gb(budget), gb(shared)),
-        format!("THIS PANEL {:.0} US A FRAME", cost),
+        format!("FPS {:.1}  {frame} {ms:.1} MS  {longest} {worst:.0}", 1e3 / ms.max(0.001)),
+        format!("{draws} {:.0}  {dropped} {:.0}", c[10], c[8]),
+        format!("{submit_busy} {:.1}  {waits_for_gpu} {:.1}", c[0] / 1e3, c[3] / 1e3),
+        format!("{gpu_busy} {:.1}  {idle_behind_us} {:.1}", ms - idle, c[2] / 1e3),
+        recording_line,
+        format!("{mb_up} {:.0}  {textures} {:.0}  {back} {:.0}", c[7] / 1e6, c[4] / 1e6, c[6] / 1e6),
+        format!("{ram} {private:.1} GB  {in_memory} {working:.1}"),
+        format!("{vram} {used:.1}/{budget:.1} GB  {shared_label} {shared:.1}"),
+        format!("{this_panel} {:.0} {us_a_frame}", cost),
     ]
+}
+
+pub(super) fn width_sample(labels: &Labels) -> Vec<String> {
+    let mut counters = [9_999_900.0; COUNTERS];
+    for index in [4, 6, 7, 9] {
+        counters[index] *= 1e3;
+    }
+    text(labels, &counters, 9999.9, 9999.0, 9999.0, [999.9; 5])
 }
 
 /// The buffers of a box that size and format.
@@ -309,7 +328,11 @@ impl Buffers {
 
     fn write(&mut self, lines: &[String]) {
         let Some(colours) = colours(self.format) else { return };
-        let picture = painted(lines, self.scale, colours, self.pitch as usize);
+        let picture = if let Some(font) = &statistics().font {
+            font.painted(lines, size(self.scale), self.scale, RIM, colours, self.pitch as usize)
+        } else {
+            painted(lines, self.scale, colours, self.pitch as usize)
+        };
         self.turn = (self.turn + 1) % UPLOADS;
         // SAFETY: a mapped upload buffer of the picture's size, which the card read a second or more ago.
         unsafe { std::ptr::copy_nonoverlapping(picture.as_ptr(), self.uploads[self.turn].1, picture.len()) };
@@ -379,7 +402,17 @@ impl Panel {
         let c = counters.since(self.before, frames);
         self.before = counters;
         let cost = self.cost.as_secs_f64() * 1e6 / frames;
-        self.lines = text(&c, elapsed.as_secs_f64() * 1e3 / frames, self.worst, cost, host);
+        let (working, private) = process_memory();
+        let [budget, used, _, shared] = host.video_memory().unwrap_or_default();
+        let gb = |bytes: u64| bytes as f64 / (1u64 << 30) as f64;
+        self.lines = text(
+            &statistics().labels,
+            &c,
+            elapsed.as_secs_f64() * 1e3 / frames,
+            self.worst,
+            cost,
+            [working, private, budget, used, shared].map(gb),
+        );
         self.changed = true;
         (self.since, self.frames, self.worst) = (now, 0, 0.0);
         self.cost = now.elapsed();

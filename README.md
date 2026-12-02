@@ -170,8 +170,10 @@ releases hold none (see [docs/asset-policy.md](docs/asset-policy.md)); a profile
 - **Loading one:** the launcher's **Load title profile…** button. Choose the `profile.toml`; the layer checks it
   against your program's executable and installs it under `%LOCALAPPDATA%\foxhound\profiles`. A profile for another
   version of the program is refused and the launcher says so.
-- **Without one** the layer runs, but options that need a profile are greyed, and textures in the console's packed
-  format (BCPack) are not decoded (the log says so once).
+- **Without one** the layer runs. Series S can use its built-in upscaler route for DLSS, FSR and frame generation
+  at the game's stock render size. The frame-rate setting still controls the layer's clock. Custom render and output
+  sizes, the Series X upscaler route and changes to the game's own frame-rate limit require a matching profile.
+  Textures in the console's packed format (BCPack) need their tables to decode (the log says so once).
 - For developers: `VICTORY_TITLE_PROFILE_DIR` names a profile folder, and `VICTORY_BCPACK_TABLES` a table file (it
   wins over the profile's). The format is in [docs/title-profile-format.md](docs/title-profile-format.md).
 
@@ -367,9 +369,28 @@ You need about 30 minutes and 10 GB of free disk space.
 
 Without the launcher: `cargo build --release --locked -p victory`, then
 `.\scripts\play-foxhound.ps1 -Exe <the program's folder or .exe>` (`-Dlss off|dlaa|quality|balanced|performance|ultraperformance`,
-`-FrameGen`, `-SeriesS`, `-Build diag`, `-More @{VICTORY_X='1'}`, `-PrepareOnly`, `-NoPrepare`). The diagnostics
+`-FrameGen`, `-SeriesS`, `-Build diag`, `-More @{VICTORY_X='1'}`, `-PrepareOnly`, `-NoPrepare`, `-PrecompileJobs <count>`). The diagnostics
 build (frame timelines, captures, GPU timing): `cargo build --locked --profile diag -p victory --features diagnostics`.
 Check DLSS without a program: `target\release\victory.exe upscaler-check --device` (`--present` for frame generation).
+
+**Precompile workers** applies to shader translation and pipeline precompilation. Choose **Automatic** to use each
+tool's default or enter a positive whole number. PowerShell uses the saved setting unless `-PrecompileJobs` is
+supplied. Pass `-PrecompileJobs 0` to use the tool defaults for that run.
+
+### Language
+
+Choose **Language** in the launcher to use English, Simplified Chinese, or the Windows display language.
+The Rust CLI accepts `--language zh-CN`. For PowerShell help, run
+`.\scripts\play-foxhound.ps1 -Help -Language zh-CN`. Set `VICTORY_MENU_LANGUAGE` to select
+the language in CMD or override the saved setting for scripts and the CLI. The FPS, shader-cache
+and pipeline progress lines stay in English so existing tools can read them.
+
+The F3 statistics panel and the on-screen frame-rate counter use the language selected at game start.
+Changing language in the F1 menu updates the launcher immediately and the statistics after a game restart.
+
+To add a language, add a UTF-8 JSON file in [locales](locales) with a language tag, display name,
+optional aliases and translated messages. Keep the message keys and numbered placeholders.
+Missing messages use English. Rebuild to bundle the language in the launcher and CLI.
 
 ## Contributing
 

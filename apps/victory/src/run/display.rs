@@ -11,6 +11,8 @@
 use anyhow::Result;
 use victory_formats::texture::{Dimension, Swizzle, Texture, TextureDesc};
 
+use crate::i18n::tr;
+
 pub(super) const WIDTH: u32 = 2560;
 pub(super) const HEIGHT: u32 = 1440;
 /// The 3440x1440 ultrawide output, the same height a step wider.
@@ -66,7 +68,7 @@ pub(super) fn scanout_bytes(width: u32, height: u32) -> Result<u32> {
         samples: 1,
         swizzle: Swizzle::SW_64KB_D_X,
     })
-    .map_err(|error| anyhow::anyhow!("scanout layout for a {width}x{height} output: {error:?}"))?;
+    .map_err(|error| anyhow::anyhow!(tr!("cli.error.scanout_layout", width, height, format_args!("{error:?}"))))?;
     Ok(u32::try_from((texture.size.next_multiple_of(64 * 1024) * 2).next_multiple_of(2 << 20))?)
 }
 

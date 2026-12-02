@@ -5308,6 +5308,7 @@ impl Drop for ProfClose<'_> {
 mod fps;
 mod mark;
 mod panel;
+pub(crate) mod statistics_text;
 mod place;
 pub(crate) mod present_aside;
 mod send;

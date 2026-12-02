@@ -17,6 +17,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
 
+use crate::i18n::tr;
+
 /// Whether `name` (a folder or file directly in `shaders`) is another build's.
 fn others(name: &str, current: &str, dir: bool) -> bool {
     if dir {
@@ -57,9 +59,7 @@ pub fn run(delete: bool) -> Result<()> {
     let (cache, data) = (canon(&cfg.cache_dir), canon(&cfg.data_dir));
     ensure!(
         !data.starts_with(&cache) && !cache.starts_with(&data),
-        "the cache folder {} and the data folder {} overlap: nothing is removed",
-        cache.display(),
-        data.display()
+        tr!("cli.error.cache_data_overlap", cache.display(), data.display())
     );
     let Ok(entries) = std::fs::read_dir(&root) else {
         println!("total 0 0");

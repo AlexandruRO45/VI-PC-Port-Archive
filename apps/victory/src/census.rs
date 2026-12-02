@@ -9,6 +9,8 @@ use victory_hle::{HleResolver, HostPolicy};
 use victory_loader::Provenance;
 use victory_pe::{ImageInfo, ImportSymbol};
 
+use crate::i18n::text;
+
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 enum FunctionKey {
     Name(String),
@@ -52,7 +54,7 @@ pub fn run(paths: Vec<PathBuf>, strict: bool, list_missing: bool) -> Result<()> 
             let entry = match entry {
                 Ok(entry) => entry,
                 Err(error) if error.depth() == 0 => {
-                    return Err(error).context("cannot scan census input");
+                    return Err(error).context(text("cli.error.scan_census"));
                 }
                 Err(error) => {
                     failed.push(error.to_string());

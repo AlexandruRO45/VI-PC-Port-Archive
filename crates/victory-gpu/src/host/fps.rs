@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 
+use super::statistics_text::statistics;
 use super::{Host, HostList};
 
 const EVERY: Duration = Duration::from_millis(500);
@@ -45,9 +46,13 @@ const fn glyph(c: u8) -> [u8; 7] {
 
 fn size(scale: u32) -> (u32, u32) {
     (
-        (COLUMNS * CELL.0 + 2 * RIM) * scale,
-        (LINES * CELL.1 + 2 * RIM) * scale,
+        (statistics().fps_width.max(COLUMNS * CELL.0) + 2 * RIM) * scale,
+        (LINES * line_height() + 2 * RIM) * scale,
     )
+}
+
+fn line_height() -> u32 {
+    statistics().font.as_ref().map_or(CELL.1, |font| font.line_height)
 }
 
 fn scale(height: u32) -> u32 {
@@ -140,7 +145,11 @@ impl Buffers {
         let Some(colours) = colours(self.format) else {
             return;
         };
-        let picture = painted(lines, self.scale, colours, self.pitch as usize);
+        let picture = if let Some(font) = &statistics().font {
+            font.painted(lines, size(self.scale), self.scale, RIM, colours, self.pitch as usize)
+        } else {
+            painted(lines, self.scale, colours, self.pitch as usize)
+        };
         self.turn = (self.turn + 1) % UPLOADS;
         // SAFETY: this upload slot is not used by the GPU after its rotation.
         unsafe {
@@ -186,7 +195,7 @@ impl Overlay {
             last: Instant::now(),
             frames: 0,
             generated: None,
-            lines: vec!["NATIVE   0 FPS".to_owned()],
+            lines: vec![format!("{}   0 FPS", statistics().labels.native)],
             changed: true,
             buffers: None,
             failed: false,
@@ -216,15 +225,18 @@ impl Overlay {
                 (total.saturating_sub(before) as f64) / (now - at).as_secs_f64()
             })
         });
+        let labels = &statistics().labels;
         self.lines.clear();
         self.lines.push(format!(
-            "NATIVE {:>3} FPS",
+            "{} {:>3} FPS",
+            labels.native,
             native_fps.round().clamp(0.0, 999.0) as u32
         ));
         if let Some(generated_fps) = generated_fps {
             let shown_fps = native_fps + generated_fps;
             self.lines.push(format!(
-                "FG {:>3} FPS",
+                "{} {:>3} FPS",
+                labels.fg,
                 shown_fps.round().clamp(0.0, 999.0) as u32
             ));
         }
@@ -277,7 +289,7 @@ impl Overlay {
             self.changed = false;
         }
         let (overlay_width, _) = size(scale);
-        let overlay_height = (2 * RIM + self.lines.len() as u32 * CELL.1) * scale;
+        let overlay_height = (2 * RIM + self.lines.len() as u32 * line_height()) * scale;
         let from = D3D12_TEXTURE_COPY_LOCATION {
             // SAFETY: the location borrows the upload resource; its owner
             // remains in `buffers` for the whole submission.

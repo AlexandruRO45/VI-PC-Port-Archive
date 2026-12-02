@@ -71,6 +71,7 @@ stick press, arrow keys = d-pad.
 
 Settings
 --------
+Language         Follow Windows, English or Simplified Chinese.
 Resolution       1080p class = Series S profile (lightest);
                  1440p, 3440x1440 or 4K = Series X profile.
 DLSS             Off / DLAA / Quality / Balanced / Performance. NVIDIA RTX,
@@ -86,6 +87,7 @@ VRAM limit       The most video memory the layer plans with. Auto = what
                  Windows reports for your card.
 Texture loading  All detail loaded (12 GB or more) / detail on demand.
 Frame rate       The program's own 30 fps / 40 / 60 (experimental).
+Precompile workers Automatic, or a positive number for shader and pipeline preparation.
 Process priority Normal / above normal / high.
 Further switches One NAME=value a line; see the repository's README.
 

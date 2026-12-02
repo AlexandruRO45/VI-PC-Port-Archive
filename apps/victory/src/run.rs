@@ -2,6 +2,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 
+use crate::i18n::{text, tr};
 use crate::{Console, Unimplemented};
 
 #[path = "run/display.rs"]
@@ -20,10 +21,7 @@ fn check_cpu_features_with(has_avx2: bool, skip_env: Option<&str>) -> Result<()>
     if has_avx2 || skip_cpu_check(skip_env) {
         return Ok(());
     }
-    anyhow::bail!(
-        "this CPU does not support AVX2, which Xbox Series titles require; \
-         set {SKIP_CPU_CHECK_ENV}=1 to bypass this check (for example under CPU emulation such as Intel SDE)"
-    );
+    anyhow::bail!(tr!("cli.error.avx2", SKIP_CPU_CHECK_ENV));
 }
 
 /// Pre-flight check before executing title code: Xbox Series binaries are
@@ -63,13 +61,13 @@ fn changed_copy(exe: &Path, image: &str) -> String {
         })
         .find(|p| std::fs::read(p).is_ok_and(|bytes| blake3::hash(&bytes).to_hex().as_str() == image));
     match stock {
-        Some(stock) => format!(
-            "{} is not the unchanged retail executable: it was changed in place (for example by an FPS patch). The unchanged one is {}: copy it back over the changed one, or choose the 1080p class or DLSS off. (For more than 30 fps use the launcher's frame-rate setting.)",
+        Some(stock) => tr!(
+            "cli.error.modified_exe_with_backup",
             exe.display(),
             stock.display()
         ),
-        None => format!(
-            "{} is not the unchanged retail executable of the supported version (another build, or changed in place, for example by an FPS patch). 1440p output and DLSS need the unchanged file: restore it, or choose the 1080p class or DLSS off.",
+        None => tr!(
+            "cli.error.modified_exe",
             exe.display()
         ),
     }
@@ -77,11 +75,11 @@ fn changed_copy(exe: &Path, image: &str) -> String {
 
 pub(crate) fn title_executable(given: &Path) -> Result<std::path::PathBuf> {
     if !given.is_dir() {
-        anyhow::ensure!(given.exists(), "{} does not exist: give the title's executable, or the folder it is in", given.display());
+        anyhow::ensure!(given.exists(), tr!("cli.error.missing_exe", given.display()));
         return Ok(given.to_path_buf());
     }
     let mut exes: Vec<std::path::PathBuf> = std::fs::read_dir(given)
-        .with_context(|| format!("listing {}", given.display()))?
+        .with_context(|| tr!("cli.error.listing", given.display()))?
         .filter_map(|e| e.ok().map(|e| e.path()))
         .filter(|p| p.is_file() && p.extension().is_some_and(|x| x.eq_ignore_ascii_case("exe")))
         .collect();
@@ -94,11 +92,8 @@ pub(crate) fn title_executable(given: &Path) -> Result<std::path::PathBuf> {
     }
     match exes.as_slice() {
         [one] => Ok(one.clone()),
-        [] => anyhow::bail!(
-            "{} is a folder with no executable in it: give the title's executable, or the folder it is in",
-            given.display()
-        ),
-        _ => anyhow::bail!("{} is a folder with {} executables in it: give the title's own", given.display(), exes.len()),
+        [] => anyhow::bail!(tr!("cli.error.no_exe_in_folder", given.display())),
+        _ => anyhow::bail!(tr!("cli.error.many_exes_in_folder", given.display(), exes.len())),
     }
 }
 
@@ -116,6 +111,7 @@ pub fn run(
 
     if execute {
         check_cpu_features()?;
+        victory_hle::localize_statistics(crate::i18n::text);
     }
     // A title that relaunched itself: the old process must be gone first.
     victory_hle::modules::lifecycle::wait_for_previous();
@@ -142,34 +138,42 @@ pub fn run(
     let fsr_path = std::env::var_os("VICTORY_FSR_PATH").is_some_and(|v| v == "1");
     let upscaler = (available.dlss || available.framegen || available.fsr_upscale || fsr_path).then_some(asked.mode);
     if fsr_path && !asked.any() {
-        println!("upscaling      the title's own FidelityFX at the {} scale (VICTORY_FSR_PATH=1)", asked.mode.name());
+        println!("{}", tr!("cli.run.fsr_path", asked.mode.name()));
     }
     if asked.any() {
-        println!(
-            "upscaling      {}, frame generation {}{}",
-            if available.dlss {
-                "DLSS on"
-            } else if available.fsr_upscale {
-                "AMD FSR in DLSS's place"
-            } else if asked.dlss {
-                "DLSS asked, not available"
-            } else {
-                "DLSS off"
-            },
-            if available.framegen { "on" } else if asked.framegen { "asked, not available" } else { "off" },
-            upscaler.map(|m| format!(", scene at the {} scale ({})", m.name(), m.scale())).unwrap_or_default()
-        );
+        let upscaling = if available.dlss {
+            text("cli.run.dlss_on")
+        } else if available.fsr_upscale {
+            text("cli.run.fsr_instead_of_dlss")
+        } else if asked.dlss {
+            text("cli.run.dlss_unavailable")
+        } else {
+            text("cli.run.dlss_off")
+        };
+        let framegen = if available.framegen {
+            text("cli.run.upscaler_on")
+        } else if asked.framegen {
+            text("cli.run.upscaler_unavailable")
+        } else {
+            text("cli.run.upscaler_off")
+        };
+        let scene = upscaler
+            .map(|m| tr!("cli.run.upscaler_scene", m.name(), m.scale()))
+            .unwrap_or_default();
+        println!("{}", tr!("cli.run.upscaler", upscaling, framegen, scene));
     }
     // A folder in place of the executable: the title's executable in it (reading a folder
     // as a file fails with "Access is denied", which says nothing of the mistake).
     let found = title_executable(exe)?;
     let exe = found.as_path();
-    let original = std::fs::read(exe).with_context(|| format!("reading {}", exe.display()))?;
+    let original = std::fs::read(exe).with_context(|| tr!("cli.error.reading", exe.display()))?;
     let mut prepared = victory_loader::prepare(&original)?;
     let hash = prepared.original_hash.to_hex();
     match victory_profile::get() {
-        Some(p) if p.image() == prepared.original_hash.as_bytes() => println!("build          the title profile's ({hash})"),
-        _ => println!("build          {hash}"),
+        Some(p) if p.image() == prepared.original_hash.as_bytes() => {
+            println!("{}", tr!("cli.run.profile_build", hash));
+        }
+        _ => println!("{}", tr!("cli.run.build", hash)),
     }
 
     // A 1440p-tall output instead of the program's own (the title profile's
@@ -195,7 +199,7 @@ pub fn run(
         || std::env::var("VICTORY_NATIVE_1440P").as_deref() == Ok("1");
     let native = native_asked && with_groups(&["native_output", "scene_scale"]).is_some();
     if native_asked && !native {
-        println!("display        a 1440p-tall output needs a title profile with it (docs/title-profile-format.md): the program's own output");
+        println!("{}", text("cli.run.native_profile_required"));
     }
     // A group whose stock bytes are not there: often the executable was
     // changed in place (`changed_copy`).
@@ -211,9 +215,9 @@ pub fn run(
     };
     let scale_values = |scale: f32| victory_profile::Values::default().f32("scene_scale", scale);
     let upscaler_route = with_groups(&["upscaler_path", "scene_scale"]);
-    let no_route = "the upscaler route needs a title profile with it (docs/title-profile-format.md)";
+    let no_route = text("cli.run.upscaler_profile_required");
     let images = if let (true, Some(p)) = (native, profile) {
-        anyhow::ensure!(matches!(console, Console::SeriesX), "1440p output needs the Series X profile");
+        anyhow::ensure!(matches!(console, Console::SeriesX), text("cli.error.series_x_required"));
         let (width, height) = match named {
             Some(size) => size,
             None if ultrawide => (display::ULTRAWIDE_WIDTH, display::HEIGHT),
@@ -221,7 +225,7 @@ pub fn run(
         };
         let wide_or_named = ultrawide || named.is_some();
         if upscaler.is_some() && render_1080p && !wide_or_named {
-            println!("display        VICTORY_RENDER_1080P is left out: VICTORY_DLSS_MODE sets the scene's size");
+            println!("{}", text("cli.run.native_override"));
         }
         let (w, h, render_scale) = display::scene_for(width, height, render_1080p && upscaler.is_none() && !wide_or_named);
         let output = victory_profile::Values::default()
@@ -245,7 +249,7 @@ pub fn run(
             Some((mode, Ok(runs))) => {
                 victory_loader::patch_groups::write_prepared(&runs, &mut prepared);
                 let [rw, rh] = mode.render_size([width, height]);
-                println!("display        {width}x{height} SDR, scene {rw}x{rh} through the title's FidelityFX path ({})", mode.name());
+                println!("{}", tr!("cli.run.native_fsr", width, height, rw, rh, mode.name()));
                 let profile = match named {
                     Some((nw, nh)) => format!("{nw}x{nh}"),
                     None if ultrawide => "ultrawide".to_string(),
@@ -255,12 +259,12 @@ pub fn run(
             }
             other => {
                 if let Some((_, Err(e))) = other {
-                    println!("upscaling      the title's FidelityFX path was not patched in: {e}");
+                    println!("{}", tr!("cli.run.fsr_patch_failed", e));
                 }
                 let scale = scale_values(render_scale);
                 match victory_loader::patch_groups::apply_prepared(p, &[("native_output", &output), ("scene_scale", &scale)], &mut prepared) {
                     Ok(_) => {
-                        println!("display        {width}x{height} SDR, scene {w}x{h}");
+                        println!("{}", tr!("cli.run.native", width, height, w, h));
                         let sub = match named {
                             Some((nw, nh)) => format!("images/native-{nw}x{nh}-sdr"),
                             None if ultrawide => "images/native-ultrawide-sdr".to_string(),
@@ -270,7 +274,7 @@ pub fn run(
                         Some(cfg.cache_subdir(&sub)?)
                     }
                     Err(e) => {
-                        println!("display        the 1440p-tall output was not patched in, the program's own output instead: {:#}", refused(e));
+                        println!("{}", tr!("cli.run.native_patch_failed", format_args!("{:#}", refused(e))));
                         None
                     }
                 }
@@ -299,11 +303,11 @@ pub fn run(
         };
         match applied {
             Ok(()) => {
-                println!("display        the title's output, scene at {} of it through its FidelityFX path ({})", mode.scale(), mode.name());
+                println!("{}", tr!("cli.run.title_fsr", mode.scale(), mode.name()));
                 cfg.cache_subdir(&format!("images/upscaler-{}", mode.name()))?
             }
             Err(e) => {
-                println!("upscaling      the title's FidelityFX path was not patched in: {e}");
+                println!("{}", tr!("cli.run.fsr_patch_failed", e));
                 cfg.cache_subdir("images")?
             }
         }
@@ -321,11 +325,8 @@ pub fn run(
     drop(original);
     victory_hle::runtime::set_main_image(image.base());
     victory_hle::runtime::set_image_path(image.base(), exe);
-    println!(
-        "mapped at      {:#x} (preferred {:#x})",
-        image.base(),
-        image.info().image_base
-    );
+    println!("{}", tr!("cli.run.mapped", format_args!("{:#x}", image.base()),
+        format_args!("{:#x}", image.info().image_base)));
     let resolver = HleResolver::new(if strict {
         HostPolicy::none()
     } else {
@@ -341,12 +342,8 @@ pub fn run(
         .unwrap_or_default();
     let title = victory_hle::runtime::Title::from_manifest(&manifest);
     let storage = cfg.data_subdir(&format!("{:08X}/storage", title.id))?;
-    println!(
-        "title          {:08X}, storage {} ({} MB)",
-        title.id,
-        storage.display(),
-        title.storage_bytes >> 20
-    );
+    println!("{}", tr!("cli.run.storage", format_args!("{:08X}", title.id),
+        storage.display(), title.storage_bytes >> 20));
     // The console's fixed drives: the package as `G:`, temporary files `T:`.
     victory_hle::modules::files::mount_at('G', title_dir);
     let temp = cfg.data_subdir(&format!("{:08X}/temp", title.id))?;
@@ -356,10 +353,10 @@ pub fn run(
         Console::SeriesX => victory_hle::console::Console::SeriesX,
         Console::SeriesS => victory_hle::console::Console::SeriesS,
     });
-    println!("console        {}", victory_hle::console::current().name());
+    println!("{}", tr!("cli.run.console_name", victory_hle::console::current().name()));
     let dlls = victory_loader::load_title_dlls(image.info(), title_dir, &images, &wanted)?;
     for (name, dll) in &dlls {
-        println!("title dll      {name} at {:#x}", dll.base());
+        println!("{}", tr!("cli.run.dll", name, format_args!("{:#x}", dll.base())));
         let path = victory_loader::file_in(title_dir, name).unwrap_or_else(|| title_dir.join(name));
         victory_hle::runtime::set_image_path(dll.base(), &path);
     }
@@ -372,21 +369,17 @@ pub fn run(
     let mapped: Vec<&str> = dlls.iter().map(|(name, _)| name.as_str()).collect();
     let absent = absent_title_dlls(&imported, &mapped, &wanted);
     if !absent.is_empty() {
-        let message = format!(
-            "{} not in {}, and neither the host nor VIctory provides {}: the package is \
-             incomplete; copy every file of the package next to the executable",
+        let message = tr!(
+            "cli.run.absent_dlls",
             absent.join(", "),
-            title_dir.display(),
-            if absent.len() == 1 { "it" } else { "them" },
+            title_dir.display()
         );
-        println!("missing dlls   {message}");
+        println!("{}", tr!("cli.run.missing_dlls", message));
         // None of their imports can be bound, so the title stops at its first
         // call into one, early in its start (#930), with nothing saying why.
         // Stubs only if asked for.
         if execute && matches!(unimplemented, Unimplemented::Trap) {
-            anyhow::bail!(
-                "the title's own DLLs are missing: {message} (`--unimplemented zero` runs it anyway)"
-            );
+            anyhow::bail!(tr!("cli.error.missing_dlls", message));
         }
     }
 
@@ -399,15 +392,9 @@ pub fn run(
         dlls: &dlls,
     };
     let show = |name: &str, report: BindReport| {
-        println!(
-            "bound          {name}: {} hle, {} host, {} title, {} missing",
-            report.hle,
-            report.host,
-            report.title,
-            report.missing.len()
-        );
+        println!("{}", tr!("cli.run.bound", name, report.hle, report.host, report.title, report.missing.len()));
         for m in &report.missing {
-            println!("  missing      {}!{}", m.dll, m.symbol);
+            println!("{}", tr!("cli.run.missing_import", m.dll, m.symbol));
         }
     };
     for (name, dll) in &dlls {
@@ -454,7 +441,7 @@ pub fn run(
         }
     }
     if !execute {
-        println!("not executing (pass --execute to start the title)");
+        println!("{}", text("cli.run.not_executing"));
         return Ok(());
     }
     victory_loader::report_crashes();
@@ -479,8 +466,8 @@ pub fn run(
     let main = unsafe { Arc::new(image).spawn_main(dlls)? };
     let code = main
         .join()
-        .map_err(|_| anyhow::anyhow!("title main thread panicked"))??;
-    println!("title exited with {code}");
+        .map_err(|_| anyhow::anyhow!(text("cli.error.main_thread")))??;
+    println!("{}", tr!("cli.run.exited", code));
     Ok(())
 }
 
@@ -774,10 +761,7 @@ impl LateDlls {
                     dlls: &new,
                 };
                 for (name, dll) in &new {
-                    println!(
-                        "title dll      {name} at {:#x} (loaded by the title)",
-                        dll.base()
-                    );
+                    println!("{}", tr!("cli.run.late_dll", name, format_args!("{:#x}", dll.base())));
                     show(name, dll.bind_imports(&resolver, self.policy)?);
                     let path = victory_loader::file_in(&self.title_dir, name).unwrap_or_else(|| self.title_dir.join(name));
                     set_image_path(dll.base(), &path);
@@ -791,7 +775,7 @@ impl LateDlls {
                 let attached = unsafe { dll.attach() };
                 attached
                     .err()
-                    .map(|e| (i, e.context(format!("attaching {name}"))))
+                    .map(|e| (i, e.context(tr!("cli.error.attaching", name))))
             });
             let Some((i, error)) = failed else {
                 return Ok(new.last().map(|(_, dll)| dll.base()));
@@ -949,5 +933,5 @@ mod cpu_check_tests {
 
 #[cfg(not(windows))]
 pub fn run(_: &Path, _: Unimplemented, _: bool, _: bool, _: Console) -> Result<()> {
-    anyhow::bail!("running titles requires Windows")
+    anyhow::bail!(text("cli.error.requires_windows"))
 }
