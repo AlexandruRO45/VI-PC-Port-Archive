@@ -1,11 +1,11 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T04:10:12Z",
+  "generated_at": "2026-12-02T04:11:48Z",
   "counts": {
-    "total_open_scanned": 959,
-    "gate_passing_candidates": 534,
-    "needing_tests": 193,
+    "total_open_scanned": 964,
+    "gate_passing_candidates": 537,
+    "needing_tests": 196,
     "ready_to_merge": 63,
     "llm_cached": 193,
     "llm_calls_this_run": 0
@@ -4229,6 +4229,63 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 2684,
+      "title": "Resolve relative game path in smoke runs",
+      "url": "https://github.com/xcl-dev/xcl/pull/2684",
+      "author": "luckyteagirl",
+      "base": "main",
+      "head_sha": "a9d11d6c6f85367c10c77e3b5275987405b50904",
+      "updated_at": "2026-12-01T08:42:40Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:docs-ci",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run scripts/test-smoke-relative-game.tests.ps1 and confirm relative -Game values ('.\\Game With Spaces' and '.') produce the same title hash as the absolute path.",
+      "red_flags": [
+        "Absolute-path regex does not cover drive-relative (C:foo) or extended (\\\\?\\) paths, which may be resolved incorrectly.",
+        "Test finally block calls Resolve-Path on $fixture, which throws if setup failed before the directory was created.",
+        "Stand-in launcher checks %~2 for the game path; this must match the argument order smoke.ps1 actually passes."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2681,
+      "title": "Ignore commented GDK table rows",
+      "url": "https://github.com/xcl-dev/xcl/pull/2681",
+      "author": "luckyteagirl",
+      "base": "main",
+      "head_sha": "499738640791d2c65e6822fe04d100271f8547b0",
+      "updated_at": "2026-12-01T08:42:08Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:docs-ci",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run scripts/test_gdk_table_comments.py and confirm commented and block-commented API rows are excluded while active rows and the quoted-slash row remain in the generated table.",
+      "red_flags": [
+        "Comment stripping uses a single regex; an unterminated quote in active code could change how later comment markers are matched, and the test",
+        "The Source URL is read from the raw input before stripping, so a commented-out Source line would still be picked up; worth confirming this i"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 2681,
       "title": "Ignore commented GDK table rows",
       "url": "https://github.com/xcl-dev/xcl/pull/2681",
@@ -5257,6 +5314,38 @@
         "Correctness depends on a fixed 64-entry ended window; if more than 64 buffers end between GetState and the lookup, a stale raw token can sti",
         "destroy_voice clears the ended ring without checking whether decoded buffer-end callbacks are still in flight.",
         "The ABA test's allocator-reuse assertion is probabilistic; the guarantee comes from holding the allocation, not from the test."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2316,
+      "title": "Recompiler: emit direct quad ops for quad-local PS swizzles and DPP",
+      "url": "https://github.com/xcl-dev/xcl/pull/2316",
+      "author": "saintwolf",
+      "base": "main",
+      "head_sha": "a4b2c195bf3fd7c5f13baec79c06fa489b8eb342",
+      "updated_at": "2026-12-01T07:48:52Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "In pixel shaders, confirm quad-local ds_swizzle/DPP reads lower to quadOp or quadReadLaneAt with no WaveReadLaneAt, and that VS still emits WaveReadLaneAt. Verify GPU parity against HLSL on wave32 hardware.",
+      "red_flags": [
+        "GPU parity test skips without a wave32 GPU or DXC, so the wave64 path gets only IR-level checks",
+        "Diff is truncated; the remainder of gpu_ps_direct_quad_swizzle_and_dpp_match_hlsl is unverified",
+        "Changes DCE-sensitive lowering across both wave modes; the quadOp/QuadReadLaneAt call-count assertions depend on exact disassembly text"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
