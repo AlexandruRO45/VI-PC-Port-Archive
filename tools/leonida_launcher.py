@@ -612,13 +612,15 @@ def run_gui() -> int:
             except ValueError as exc:
                 messagebox.showwarning("Play", str(exc))
                 return
-            # The options this start passes, for the next one to tell a changed option from one passed again.
-            self.settings["last_switches"] = json.dumps(args)
-            try:
-                save_settings(self.settings)
-            except OSError:
-                pass
             self.run(command, "the game", "Starting")
+            # The options this start passed, for the next one to tell a changed option from one passed again; only
+            # once it started, so a start that failed leaves a change to count as one the next time.
+            if self.process is not None:
+                self.settings["last_switches"] = json.dumps(args)
+                try:
+                    save_settings(self.settings)
+                except OSError:
+                    pass
 
         def run(self, command, what, state):
             if self.process is not None:

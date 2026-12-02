@@ -108,7 +108,7 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(launcher.chosen_switches(now, "not json"), [])
 
     def test_play_command_names_the_chosen_switches(self):
-        s = settings(game_dir="C:\g", frame_gen=2)
+        s = settings(game_dir=r"C:\g", frame_gen=2)
         command = launcher.play_command(s, repo="R", windows=True, chosen=["FrameGen"])
         self.assertEqual(command[command.index("-Chosen") + 1], "FrameGen")
         none = launcher.play_command(s, repo="R", windows=True, chosen=[])
