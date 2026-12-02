@@ -1,7 +1,7 @@
 //! The settings of the in-game menu (F1; off with `VICTORY_MENU=0`): the ones the
-//! README lists for `run.conf`. The menu edits a file of `NAME=value` lines
-//! (`VICTORY_MENU_FILE`, `local/menu.conf` under `run.sh`) that `run.sh`
-//! sources after `run.conf`; every setting takes effect at the next start.
+//! README lists for `run.conf`. The menu shows and edits that file itself
+//! (`VICTORY_MENU_FILE`): a line that is set shows its value, a commented or
+//! missing one is not set. Every setting takes effect at the next start.
 
 use std::path::Path;
 
@@ -58,15 +58,33 @@ pub fn parse_defs(text: &str) -> Vec<Setting> {
 /// The rows below the settings.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Action {
-    /// Save, close the game and start it again.
+    /// Whether the benchmark runs with ray tracing: Left/Right.
+    BenchMode,
+    /// How long the benchmark runs (Left/Right); Enter saves and restarts as
+    /// one.
+    BenchStart,
+    /// Save, and start the game again with the settings.
     Restart,
     /// Save and close the game.
     Quit,
 }
 
+/// The rows below the settings, in order.
+const ACTIONS: [Action; 4] = [
+    Action::BenchMode,
+    Action::BenchStart,
+    Action::Restart,
+    Action::Quit,
+];
+
+/// The lengths a benchmark can be given, in minutes.
+const BENCH_MINUTES: [u32; 5] = [5, 10, 20, 30, 60];
+
 impl Action {
     pub fn label(self) -> &'static str {
         match self {
+            Action::BenchMode => "Benchmark mode",
+            Action::BenchStart => "Start benchmark",
             Action::Restart => "Save settings and restart game",
             Action::Quit => "Quit game",
         }
@@ -74,32 +92,56 @@ impl Action {
 
     pub fn help(self) -> &'static str {
         match self {
+            Action::BenchMode => {
+                "Left/Right: benchmark with ray tracing or without it. Results are saved in local/benchmark/."
+            }
+            Action::BenchStart => {
+                "Left/Right: length. Enter: runs it (pressing Enter itself at first), then restarts. Results and a 4K screenshot are saved in local/benchmark/<date>/."
+            }
             Action::Restart => "Enter: closes the game and starts it again with the settings.",
             Action::Quit => "Enter: closes the game. The settings are already saved.",
         }
     }
 }
 
-/// The file whose presence at exit asks `run.sh` to start the game again,
-/// next to the menu's own file.
-pub fn restart_flag(menu_file: &Path) -> std::path::PathBuf {
-    menu_file.with_file_name("restart")
+/// `text` broken at spaces into at most `lines` lines of `width` characters;
+/// the last takes what is left (the drawing cuts it).
+pub fn wrap(text: &str, width: usize, lines: usize) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for word in text.split_whitespace() {
+        let full = out.len() >= lines;
+        match out.last_mut() {
+            Some(line) if full || line.chars().count() + 1 + word.chars().count() <= width => {
+                line.push(' ');
+                line.push_str(word);
+            }
+            _ => out.push(word.to_owned()),
+        }
+    }
+    out
 }
 
-/// The file the game lists the settings it turned off in, next to the
-/// menu's own file: `NAME=reason` lines, rewritten at every start.
-pub fn attention_file(menu_file: &Path) -> std::path::PathBuf {
-    menu_file.with_file_name("attention")
+/// The file whose presence at exit asks `run.sh` to start the game again, in
+/// the menu's state folder (`VICTORY_MENU_STATE`).
+pub fn restart_flag(state: &Path) -> std::path::PathBuf {
+    state.join("restart")
 }
 
-fn menu_file() -> Option<std::path::PathBuf> {
-    std::env::var_os("VICTORY_MENU_FILE").map(Into::into)
+/// The file the game lists the settings it turned off in: `NAME=reason`
+/// lines, rewritten at every start.
+pub fn attention_file(state: &Path) -> std::path::PathBuf {
+    state.join("attention")
+}
+
+/// Where the restart flag and the attention list go.
+pub fn state_dir() -> Option<std::path::PathBuf> {
+    std::env::var_os("VICTORY_MENU_STATE").map(Into::into)
 }
 
 /// Forgets the settings turned off by an earlier start.
 pub fn clear_attention() {
-    if let Some(file) = menu_file() {
-        let _ = std::fs::remove_file(attention_file(&file));
+    if let Some(state) = state_dir() {
+        let _ = std::fs::remove_file(attention_file(&state));
     }
 }
 
@@ -107,10 +149,10 @@ pub fn clear_attention() {
 /// said on the console, and listed for the menu to mark.
 pub fn needs_attention(name: &str, reason: &str) {
     eprintln!("VIctory: {name} is off: {reason}");
-    let Some(file) = menu_file() else { return };
+    let Some(state) = state_dir() else { return };
     let line = format!("{name}={}\n", reason.replace(['\n', '\r'], " "));
-    let path = attention_file(&file);
-    let _ = std::fs::create_dir_all(path.parent().unwrap_or(Path::new(".")));
+    let path = attention_file(&state);
+    let _ = std::fs::create_dir_all(&state);
     let mut text = std::fs::read_to_string(&path).unwrap_or_default();
     text.push_str(&line);
     let _ = std::fs::write(path, text);
@@ -137,9 +179,10 @@ pub fn set_open(open: bool) {
     OPEN.store(open, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// Whether the menu is enabled (on unless `VICTORY_MENU=0`).
+/// Whether the menu is enabled: unless `VICTORY_MENU=0`, and not in a
+/// benchmark run, whose settings must not be saved as the user's.
 pub fn enabled() -> bool {
-    std::env::var("VICTORY_MENU").map_or(true, |v| v.trim() != "0")
+    !crate::bench::running() && std::env::var("VICTORY_MENU").map_or(true, |v| v.trim() != "0")
 }
 
 /// The menu's state: a value (or none) for each setting, and the selected
@@ -150,37 +193,34 @@ pub struct Menu {
     /// Settings the game turned off at this start, and why.
     pub attention: Vec<(String, String)>,
     pub selected: usize,
+    /// The benchmark asked for: without ray tracing, and which of the
+    /// lengths.
+    bench_without_rt: bool,
+    bench_length: usize,
 }
 
 impl Menu {
-    /// The values in `conf` (`NAME=value` lines), else those the process was
-    /// started with; none: the setting's default applies.
-    pub fn new(settings: Vec<Setting>, conf: &str, env: impl Fn(&str) -> Option<String>) -> Menu {
-        let parsed = parse(&settings, conf);
-        let values = settings
-            .iter()
-            .map(|s| {
-                parsed
-                    .iter()
-                    .find(|(n, _)| *n == s.name)
-                    .map(|(_, v)| v.clone())
-                    .or_else(|| env(&s.name).filter(|v| !v.is_empty()))
-            })
-            .collect();
+    /// The values set in `conf`, the text of `run.conf`; a setting it does
+    /// not set has none, and its default applies.
+    pub fn new(settings: Vec<Setting>, conf: &str) -> Menu {
+        let values = settings.iter().map(|s| set_in(conf, &s.name)).collect();
         Menu {
             settings,
             values,
             attention: Vec::new(),
             selected: 0,
+            bench_without_rt: false,
+            bench_length: 0,
         }
     }
 
-    /// `defs`: the text of `run.conf.default`; `file`: the menu's own file.
-    pub fn load(defs: &Path, file: &Path) -> Menu {
+    /// `defs`: `run.conf.default`; `conf`: `run.conf`; `state`: the folder of
+    /// the attention list.
+    pub fn load(defs: &Path, conf: &Path, state: &Path) -> Menu {
         let defs = std::fs::read_to_string(defs).unwrap_or_default();
-        let conf = std::fs::read_to_string(file).unwrap_or_default();
-        let mut menu = Menu::new(parse_defs(&defs), &conf, |n| std::env::var(n).ok());
-        menu.attention = read_attention(&attention_file(file));
+        let conf = std::fs::read_to_string(conf).unwrap_or_default();
+        let mut menu = Menu::new(parse_defs(&defs), &conf);
+        menu.attention = read_attention(&attention_file(state));
         menu
     }
 
@@ -195,15 +235,58 @@ impl Menu {
 
     /// The rows: each setting, then the actions.
     pub fn rows(&self) -> usize {
-        self.settings.len() + 2
+        self.settings.len() + ACTIONS.len()
     }
 
     /// The action the selected row is, if it is not a setting.
     pub fn action(&self) -> Option<Action> {
-        match self.selected.checked_sub(self.settings.len()) {
-            Some(0) => Some(Action::Restart),
-            Some(_) => Some(Action::Quit),
-            None => None,
+        self.action_at(self.selected)
+    }
+
+    pub fn action_at(&self, row: usize) -> Option<Action> {
+        ACTIONS.get(row.checked_sub(self.settings.len())?).copied()
+    }
+
+    /// The lines as drawn, top to bottom: a row, or a blank line (before the
+    /// benchmark rows, and before restart and quit).
+    pub fn lines(&self) -> Vec<Option<usize>> {
+        let mut lines = Vec::new();
+        for row in 0..self.rows() {
+            if matches!(
+                self.action_at(row),
+                Some(Action::BenchMode | Action::Restart)
+            ) {
+                lines.push(None);
+            }
+            lines.push(Some(row));
+        }
+        lines
+    }
+
+    /// What is chosen on an action row that takes a value.
+    pub fn action_value(&self, action: Action) -> Option<String> {
+        match action {
+            Action::BenchMode if self.bench_without_rt => Some("ray tracing off".into()),
+            Action::BenchMode => Some("ray tracing on".into()),
+            Action::BenchStart => Some(match BENCH_MINUTES[self.bench_length] {
+                60 => "1 h".into(),
+                m => format!("{m} min"),
+            }),
+            Action::Restart | Action::Quit => None,
+        }
+    }
+
+    /// What Enter does on the selected row: nothing, or leave the game, with
+    /// what the restart flag is to say (none: no restart).
+    pub fn enter(&self) -> Option<Option<String>> {
+        match self.action()? {
+            Action::BenchMode => None,
+            Action::BenchStart => {
+                let rt = if self.bench_without_rt { "nort" } else { "rt" };
+                Some(Some(format!("{rt}:{}", BENCH_MINUTES[self.bench_length])))
+            }
+            Action::Restart => Some(Some(String::new())),
+            Action::Quit => Some(None),
         }
     }
 
@@ -220,7 +303,14 @@ impl Menu {
     /// "not set" sits before the first and after the last.
     pub fn change(&mut self, step: i32) {
         let Some(setting) = self.settings.get(self.selected) else {
-            // The action row takes no value.
+            match self.action() {
+                Some(Action::BenchMode) => self.bench_without_rt = !self.bench_without_rt,
+                Some(Action::BenchStart) => {
+                    let n = BENCH_MINUTES.len() as i32;
+                    self.bench_length = (self.bench_length as i32 + step).rem_euclid(n) as usize;
+                }
+                _ => {}
+            }
             return;
         };
         let at = match &self.values[self.selected] {
@@ -254,36 +344,82 @@ impl Menu {
         }
     }
 
-    /// The file's text: a line for each setting that has a value.
-    pub fn conf(&self) -> String {
-        self.settings
-            .iter()
-            .zip(&self.values)
-            .filter_map(|(s, v)| v.as_ref().map(|v| format!("{}={v}\n", s.name)))
-            .collect()
+    /// `conf` with the lines of the settings whose value differs from what it
+    /// sets changed; every other line is kept as it is.
+    pub fn apply(&self, conf: &str) -> String {
+        let mut lines: Vec<String> = conf.lines().map(str::to_owned).collect();
+        for (setting, value) in self.settings.iter().zip(&self.values) {
+            if set_in(conf, &setting.name) != *value {
+                edit(&mut lines, &setting.name, value.as_deref());
+            }
+        }
+        lines.iter().map(|l| format!("{l}\n")).collect()
     }
 
+    /// Writes the changes to `run.conf`, by way of a file next to it.
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
+        let old = match std::fs::read_to_string(path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            read => read?,
+        };
+        let new = self.apply(&old);
+        if new == old {
+            return Ok(());
         }
-        std::fs::write(path, self.conf())
+        let aside = path.with_extension("conf.new");
+        std::fs::write(&aside, new)?;
+        std::fs::rename(aside, path)
     }
 }
 
-/// `NAME=value` lines of the known settings (anything else is ignored, so a
-/// hand-edited file can't make `run.sh` run what the menu doesn't list).
-fn parse(settings: &[Setting], conf: &str) -> Vec<(String, String)> {
-    conf.lines()
-        .filter_map(|l| l.trim().split_once('='))
-        .filter(|(n, v)| {
-            settings.iter().any(|s| s.name == *n)
-                && !v.is_empty()
-                && v.chars()
-                    .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
-        })
-        .map(|(n, v)| (n.to_owned(), v.to_owned()))
-        .collect()
+/// The name and the value's text of a line that sets a variable.
+fn assignment(line: &str) -> Option<(&str, &str)> {
+    let line = line.trim();
+    if line.starts_with('#') {
+        return None;
+    }
+    line.strip_prefix("export ").unwrap_or(line).split_once('=')
+}
+
+/// What `conf` sets `name` to (its last line for it): none if no line does,
+/// or the value is not a plain word the menu can show.
+fn set_in(conf: &str, name: &str) -> Option<String> {
+    let (_, value) = conf
+        .lines()
+        .rev()
+        .filter_map(assignment)
+        .find(|(n, _)| *n == name)?;
+    let value = value.split(" #").next().unwrap_or_default().trim();
+    let value = ['"', '\'']
+        .iter()
+        .find_map(|&q| value.strip_prefix(q)?.strip_suffix(q))
+        .unwrap_or(value);
+    let plain = value
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
+    (!value.is_empty() && plain).then(|| value.to_owned())
+}
+
+/// Sets `name` in `lines` (its last line that sets it, else its commented
+/// `#NAME=` line, else a new one), or comments out every line that does.
+fn edit(lines: &mut Vec<String>, name: &str, value: Option<&str>) {
+    let sets = |l: &String| assignment(l).is_some_and(|(n, _)| n == name);
+    let Some(value) = value else {
+        for line in lines.iter_mut().filter(|l| sets(l)) {
+            line.insert(0, '#');
+        }
+        return;
+    };
+    let new = format!("{name}={value}");
+    let commented = format!("#{name}=");
+    let at = lines
+        .iter()
+        .rposition(sets)
+        .or_else(|| lines.iter().position(|l| l.starts_with(&commented)));
+    match at {
+        Some(at) => lines[at] = new,
+        None => lines.push(new),
+    }
 }
 
 #[cfg(test)]
@@ -292,12 +428,8 @@ mod tests {
 
     const DEFS: &str = "# header\n\n# Warm up.\n# More.\nVICTORY_WARM=\n\n# Size.\n# choices: a|b\nVICTORY_OUTPUT=a\nbad name=1\nMUTE=\n";
 
-    fn none(_: &str) -> Option<String> {
-        None
-    }
-
     fn menu(conf: &str) -> Menu {
-        Menu::new(parse_defs(DEFS), conf, none)
+        Menu::new(parse_defs(DEFS), conf)
     }
 
     #[test]
@@ -344,20 +476,34 @@ mod tests {
     }
 
     #[test]
-    fn the_file_round_trips_and_wins_over_the_environment() {
-        let env = |n: &str| (n == "MUTE").then(|| "1".to_owned());
-        let m = Menu::new(parse_defs(DEFS), "VICTORY_OUTPUT=b\nMUTE=0\n", env);
+    fn the_values_are_those_run_conf_sets() {
+        let m = menu("GAME=/x\n#MUTE=1\nVICTORY_OUTPUT=a\nexport VICTORY_OUTPUT=\"b\" # big\n");
         assert_eq!(m.value(1), Some("b"));
-        assert_eq!(m.value(2), Some("0"));
-        assert_eq!(m.conf(), "VICTORY_OUTPUT=b\nMUTE=0\n");
-        let m = Menu::new(parse_defs(DEFS), "", env);
-        assert_eq!(m.value(2), Some("1"));
+        assert_eq!(m.value(2), None);
+        assert_eq!(m.value(0), None);
     }
 
     #[test]
-    fn unknown_names_and_odd_values_are_dropped() {
-        let m = menu("EVIL=1\nMUTE=$(rm -rf ~)\nVICTORY_WARM=0\n");
-        assert_eq!(m.conf(), "VICTORY_WARM=0\n");
+    fn saving_changes_only_the_lines_of_changed_settings() {
+        let conf = "GAME=/a b\n# Warm.\n#VICTORY_WARM=\nVICTORY_OUTPUT=a\nOTHER=$HOME\n";
+        let mut m = menu(conf);
+        assert_eq!(m.apply(conf), conf);
+        m.change(1);
+        m.down();
+        m.reset();
+        m.down();
+        m.change(-1);
+        assert_eq!(
+            m.apply(conf),
+            "GAME=/a b\n# Warm.\nVICTORY_WARM=0\n#VICTORY_OUTPUT=a\nOTHER=$HOME\nMUTE=1\n"
+        );
+    }
+
+    #[test]
+    fn a_value_the_menu_cannot_show_is_left_alone() {
+        let conf = "MUTE=$(date)\nEVIL=1\n";
+        assert_eq!(menu(conf).value(2), None);
+        assert_eq!(menu(conf).apply(conf), conf);
     }
 
     #[test]
@@ -365,35 +511,63 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("victory-menu-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("menu.conf");
-        std::fs::write(attention_file(&file), "MUTE=needs a sound card\nOTHER=x\n").unwrap();
+        std::fs::write(attention_file(&dir), "MUTE=needs a sound card\nOTHER=x\n").unwrap();
         let defs = dir.join("defs");
         std::fs::write(&defs, DEFS).unwrap();
-        let m = Menu::load(&defs, &file);
+        let m = Menu::load(&defs, &file, &dir);
         assert_eq!(m.attention_for(2), Some("needs a sound card"));
         assert_eq!(m.attention_for(0), None);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
+    fn the_benchmark_rows_choose_what_enter_starts() {
+        let mut m = menu("");
+        assert_eq!(m.enter(), None);
+        m.selected = m.settings.len();
+        assert_eq!(m.enter(), None);
+        m.change(1);
+        m.down();
+        m.change(-1);
+        assert_eq!(m.action_value(Action::BenchStart).as_deref(), Some("1 h"));
+        assert_eq!(m.enter(), Some(Some("nort:60".into())));
+        m.change(1);
+        m.change(1);
+        assert_eq!(m.enter(), Some(Some("nort:10".into())));
+        m.down();
+        assert_eq!(m.enter(), Some(Some(String::new())));
+        m.down();
+        assert_eq!(m.enter(), Some(None));
+        let blanks: Vec<usize> = (0..m.lines().len())
+            .filter(|&i| m.lines()[i].is_none())
+            .collect();
+        assert_eq!(blanks, [3, 6]);
+    }
+
+    #[test]
+    fn descriptions_break_into_lines() {
+        assert_eq!(wrap("one two three", 7, 2), ["one two", "three"]);
+        assert_eq!(
+            wrap("one two three four five", 7, 2),
+            ["one two", "three four five"]
+        );
+        assert!(wrap("", 7, 2).is_empty());
+    }
+
+    #[test]
     fn selection_wraps() {
         let mut m = menu("");
-        m.up();
-        assert_eq!(m.action(), Some(Action::Quit));
-        m.up();
-        assert_eq!(m.action(), Some(Action::Restart));
-        m.change(1);
+        for action in ACTIONS.iter().rev() {
+            m.up();
+            assert_eq!(m.action(), Some(*action));
+        }
         m.reset();
-        assert_eq!(m.conf(), "");
+        assert_eq!(m.apply(""), "");
         m.up();
         assert_eq!(m.selected, 2);
-        m.down();
-        m.down();
-        m.down();
+        (0..5).for_each(|_| m.down());
         assert_eq!(m.selected, 0);
         assert_eq!(m.action(), None);
-        assert_eq!(
-            restart_flag(Path::new("local/menu.conf")),
-            Path::new("local/restart")
-        );
+        assert_eq!(restart_flag(Path::new("local")), Path::new("local/restart"));
     }
 }

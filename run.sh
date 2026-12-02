@@ -1,4 +1,6 @@
 #!/bin/bash
+# The environment as given, for restarts: nothing set below is carried over.
+mapfile -d '' given < <(env -0)
 source "$(dirname "$(readlink -f "$0")")/env.sh"
 mode=$1; shift
 case "$mode" in
@@ -61,6 +63,21 @@ fi
 unset MLFG_UPGRADE FSR_FG_WATERMARK || true
 export RADV_PERFTEST="${RADV_PERFTEST:+$RADV_PERFTEST,}nosam"
 if [ "${MUTE:-0}" = 1 ]; then source "$root/tools/mute.sh"; mute; fi
+# The menu used to keep its settings in local/menu.conf, over run.conf: put
+# them in run.conf, once.
+if [ -f "$root/local/menu.conf" ]; then
+  touch "$root/run.conf"
+  cp "$root/run.conf" "$root/local/run.conf.before-menu"
+  [ -z "$(tail -c1 "$root/run.conf")" ] || echo >> "$root/run.conf"
+  while IFS='=' read -r name value; do
+    [[ $name =~ ^[A-Za-z0-9_]+$ && $value =~ ^[A-Za-z0-9._-]+$ ]] && grep -q "^$name=" "$root/run.conf.default" || continue
+    if grep -q "^$name=" "$root/run.conf"; then sed -i "s|^$name=.*|$name=$value|" "$root/run.conf"
+    elif grep -q "^#$name=" "$root/run.conf"; then sed -i "0,/^#$name=.*/s//$name=$value/" "$root/run.conf"
+    else echo "$name=$value" >> "$root/run.conf"; fi
+  done < "$root/local/menu.conf"
+  mv "$root/local/menu.conf" "$root/local/menu.conf.moved"
+  echo "Moved the menu's settings from local/menu.conf into run.conf."
+fi
 # Re-apply user overrides from run.conf (so VICTORY_* settings in run.conf stick),
 # then apply explicit CLI VAR=value arguments on top.
 if [ -f "$root/run.conf" ]; then
@@ -68,14 +85,25 @@ if [ -f "$root/run.conf" ]; then
   source "$root/run.conf"
   set +a
 fi
-export VICTORY_MENU_FILE=$(win "$root/local/menu.conf") VICTORY_MENU_DEFS=$(win "$root/run.conf.default")
-if [ -f "$root/local/menu.conf" ]; then
-  # The in-game menu's settings (F1): plain NAME=value lines only.
-  while IFS= read -r line; do
-    [[ $line =~ ^[A-Za-z0-9_]+=[A-Za-z0-9._-]+$ ]] && export "$line"
-  done < "$root/local/menu.conf"
-fi
+# The in-game menu (F1) shows and edits run.conf; its restart flag and notes go in local/.
+export VICTORY_MENU_FILE=$(win "$root/run.conf") VICTORY_MENU_STATE=$(win "$root/local") VICTORY_MENU_DEFS=$(win "$root/run.conf.default")
 for kv in "$@"; do case "$kv" in *=*) export "$kv";; esac; done
+# The menu's benchmark (or VICTORY_BENCH=rt|nort here): PortWatch's settings
+# (https://portwatch-vi.xyz/lab/#report) over the user's for this run only.
+bench=
+if [ "$mode" = play ] && [[ ${VICTORY_BENCH:-} =~ ^(rt|nort)$ ]]; then
+  bench=$VICTORY_BENCH
+  unset VICTORY_FIDELITYFX_FRAMEGEN VICTORY_FSR_HOST VICTORY_UI_PLANE VICTORY_RENDER_SCALE VICTORY_PILLARBOX \
+    VICTORY_LOD_SCALE VICTORY_SMALL_CULL VICTORY_VEHICLE_LOD_BIAS VICTORY_QUAD_GUARD VICTORY_BVH_HARDWARE \
+    VICTORY_PLACED_COPIED VICTORY_KEEP_GPU_WRITTEN VICTORY_WARM LSFGVK_PROFILE LSFG_PROCESS
+  export CONSOLE=series-x VICTORY_FSR_4K=quality VICTORY_OUTPUT=3840x2160 VICTORY_SKIP_BINK=1 VICTORY_PANEL=full
+  export VICTORY_BVH_BUILDER=$([ "$bench" = rt ] && echo 1 || echo 0)
+  export VICTORY_BENCH_MINUTES=${VICTORY_BENCH_MINUTES:-5}
+  benchdir=$root/local/benchmark/$(date +%Y%m%d-%H%M%S)-$bench
+  mkdir -p "$benchdir"
+  export VICTORY_BENCH_DIR=$(win "$benchdir")
+  echo "Benchmark (ray tracing $([ "$bench" = rt ] && echo on || echo off)): the game closes itself after $VICTORY_BENCH_MINUTES min of frames. Results: $benchdir"
+fi
 # lsfg-vk (Lossless Scaling frame generation, a Vulkan layer) only when asked for, by naming the profile
 # (lsfg-vk 2.x: LSFGVK_PROFILE=<profile name>) or the entry (lsfg-vk 1.0: LSFG_PROCESS=<exe name>) in the
 # environment, run.conf or as an argument. victory.exe keeps it off in its pipeline workers (run.rs).
@@ -117,10 +145,26 @@ rm -f "$root/local/restart"
 systemd-run --user --scope --collect -q --unit "um-$mode-$$" -p "MemoryMax=${cap}M" -p MemorySwapMax=2G -- \
   unshare -rnm --propagation private "$root/tools/play-wine.sh" "$exe" "${args[@]}"
 code=$?
+next=
 if [ -f "$root/local/restart" ]; then
-  # The in-game menu asked for a restart with the settings it saved.
+  # The in-game menu asked for a restart: with the settings it saved, or as a
+  # benchmark over them (the flag then says rt:MINUTES or nort:MINUTES).
+  next=$(cat "$root/local/restart")
   rm -f "$root/local/restart"
-  echo "Restarting with the menu's settings..."
+  again=1
+else
+  again=
+fi
+if [ -n "$bench" ] && [ -z "$again" ]; then
+  "$root/tools/bench-results.sh" "$benchdir" "$bench" "$code" "$root"
+  # Back to the user's own settings, unless the run was closed by hand.
+  if [ -f "$benchdir/bench_stats.txt" ] || (( code != 0 )); then again=1; fi
+fi
+if [ -n "$again" ]; then
+  args=()
+  for kv in "$@"; do case "$kv" in VICTORY_BENCH=*|VICTORY_BENCH_MINUTES=*) ;; *) args+=("$kv");; esac; done
+  [[ $next =~ ^(rt|nort):([0-9]+)$ ]] && args+=("VICTORY_BENCH=${BASH_REMATCH[1]}" "VICTORY_BENCH_MINUTES=${BASH_REMATCH[2]}")
+  echo "Restarting the game..."
   # Let the old session give its memory back first: the RAM cap of the next
   # one is taken from what is available now. Wait for its unit to end, then
   # until available memory has stopped growing (at most 60 s).
@@ -137,6 +181,6 @@ if [ -f "$root/local/restart" ]; then
     sleep 1
   done
   sleep 3
-  exec "$0" "$mode" "$@"
+  exec env -i "${given[@]}" "$root/run.sh" "$mode" "${args[@]}"
 fi
 exit $code
