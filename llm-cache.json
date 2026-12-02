@@ -1222,6 +1222,20 @@
       "test_tier": 2,
       "testing_hint": "With XCL_FRAME_PERIOD=1, confirm SetFrameIntervalX periodicity 0 or above 4 returns E_INVALIDARG and that a GPU-bound title's frames in flight stay within the periodicity. Also confirm default behaviour is unchanged with"
     },
+    "3169:e3a81f9141e68facc14ffba92567310220affd7f": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated, so the full graphics_from_other_processes body and the mesh/two-pass call sites cannot be fully verified.",
+        "Store into the pipeline library is no longer gated on `cacheable`, which changes behavior for non-cacheable pipelines.",
+        "Unknown vendor (failed GetDesc) fails closed for static-sampler pipelines, which may cost recompile time on affected adapters."
+      ],
+      "test_tier": 3,
+      "testing_hint": "On NVIDIA, verify a tone map with static linear samplers renders the same from a fresh process as in-process, with no banding. Confirm AMD and unknown-vendor adapters still load disk blobs and library entries as before."
+    },
     "316:a9ce85eaf70e082b55b3b0180755e39c5a79418c": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
@@ -2124,20 +2138,6 @@
       ],
       "test_tier": 1,
       "testing_hint": "Confirm the DXIL translation output is unchanged for the sweep shaders, especially loop-phi signature dependencies and unsigned compare endpoint folds. Run the recompiler unit tests, including split_epilogue_clamps_lds_t"
-    },
-    "3648:0e5223e618ee902090440bba046f114dd15a7a13": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Unit test uses a local map rather than the static CHAINS, so the real build() insertion path is not directly exercised",
-        "Test's ReenterOnDrop holds an Arc to its own map, creating a reference cycle that leaks in the test",
-        "Assertion inside Drop can panic during drop; failure mode depends on test harness handling"
-      ],
-      "test_tier": 2,
-      "testing_hint": "Verify that replacing an existing dispatch chain entry (same PSO key) does not deadlock and that tail PSO release still works in a D3D12.X smoke run. Confirm the new unit test passes."
     },
     "3650:4f39cd191811eace5ebd31f3adb8f613b7a9cd9d": {
       "gpu_targets": [

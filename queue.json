@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T09:44:20Z",
+  "generated_at": "2026-12-02T09:45:49Z",
   "counts": {
     "total_open_scanned": 970,
-    "gate_passing_candidates": 536,
+    "gate_passing_candidates": 537,
     "needing_tests": 189,
-    "ready_to_merge": 73,
+    "ready_to_merge": 74,
     "llm_cached": 189,
-    "llm_calls_this_run": 0
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -1071,39 +1071,6 @@
         "Lod_min references {tw1}, which is not defined in the shown block; it appears to be an unbound variable that will fail to compile or read th",
         "The S# word indices (w[1], w[2]) and the T# MIN_LOD bit ranges are hardcoded and rely on the layout described in comments; a mismatch would ",
         "The test diff is cut off mid-function (the helper ends at a doc comment), so the new test coverage cannot be fully verified from the provide"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3648,
-      "title": "D3D12.X: drop replaced dispatch chain outside CHAINS mutex",
-      "url": "https://github.com/xcl-dev/xcl/pull/3648",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "0e5223e618ee902090440bba046f114dd15a7a13",
-      "updated_at": "2026-12-02T09:08:25Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "vasanex"
-      ],
-      "disagrees": false,
-      "testing_hint": "Verify that replacing an existing dispatch chain entry (same PSO key) does not deadlock and that tail PSO release still works in a D3D12.X smoke run. Confirm the new unit test passes.",
-      "red_flags": [
-        "Unit test uses a local map rather than the static CHAINS, so the real build() insertion path is not directly exercised",
-        "Test's ReenterOnDrop holds an Arc to its own map, creating a reference cycle that leaks in the test",
-        "Assertion inside Drop can panic during drop; failure mode depends on test harness handling"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -4666,6 +4633,38 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3169,
+      "title": "D3D12.X: no disk driver blob for a graphics pipeline with static samplers on NVIDIA",
+      "url": "https://github.com/xcl-dev/xcl/pull/3169",
+      "author": "KDenKC",
+      "base": "main",
+      "head_sha": "e3a81f9141e68facc14ffba92567310220affd7f",
+      "updated_at": "2026-12-02T09:44:23Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "On NVIDIA, verify a tone map with static linear samplers renders the same from a fresh process as in-process, with no banding. Confirm AMD and unknown-vendor adapters still load disk blobs and library entries as before.",
+      "red_flags": [
+        "Diff is truncated, so the full graphics_from_other_processes body and the mesh/two-pass call sites cannot be fully verified.",
+        "Store into the pipeline library is no longer gated on `cacheable`, which changes behavior for non-cacheable pipelines.",
+        "Unknown vendor (failed GetDesc) fails closed for static-sampler pipelines, which may cost recompile time on affected adapters."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3128,
       "title": "D3D12.X: ExecuteIndirect checks of a run of draws share one pass",
       "url": "https://github.com/xcl-dev/xcl/pull/3128",
@@ -6696,6 +6695,16 @@
       "checked_by": [
         "fromthemoonx",
         "jsalzy"
+      ]
+    },
+    {
+      "number": 3648,
+      "title": "D3D12.X: drop replaced dispatch chain outside CHAINS mutex",
+      "url": "https://github.com/xcl-dev/xcl/pull/3648",
+      "head_sha": "0e5223e618ee902090440bba046f114dd15a7a13",
+      "checked_by": [
+        "Foniass",
+        "vasanex"
       ]
     }
   ]
