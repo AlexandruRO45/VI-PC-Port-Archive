@@ -10,6 +10,7 @@ import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
@@ -280,6 +281,24 @@ class Python(unittest.TestCase):
                                                      "tests/test_bar.py::test_bar.T.test_two_in_a_child"])
         self.assertEqual([(m["file"], m["result"]) for m in r["mutations"]], [("tools/bar.py", "caught")])
 
+    def test_bytecode_it_cannot_remove_stops_the_run_with_the_tree_put_back(self):
+        repo = Repo(self)
+        repo.commit("base", {".gitignore": "__pycache__/\n", "tools/bar.py": "def two():\n    return 1\n"})
+        repo.git("switch", "-q", "-c", "pr")
+        repo.commit("fix", {"tools/bar.py": "def two():\n    return 2\n", "tests/test_bar.py": self.TEST})
+        self.assertEqual(repo.run("--no-cargo")[1]["verdict"], "red then green")
+        tree = os.path.join(repo.dir, ".git", "red-green", "tree")
+        cache = os.path.join(tree, "tools", "__pycache__")
+        os.makedirs(cache, exist_ok=True)
+        block_removal(self, cache)
+        code, r, err = repo.run("--no-cargo")
+        self.assertEqual((code, r), (2, None), err)
+        self.assertIn("cannot remove", err)
+        self.assertIn(os.path.join("tools", "__pycache__"), err)
+        # The red side had begun: the tree is back on the base all the same.
+        status = subprocess.run(["git", "status", "--porcelain"], cwd=tree, capture_output=True, text=True).stdout
+        self.assertEqual(status, "")
+
 
 def link_dir(test, link, target):
     """A directory junction on Windows (no privilege needed), a symbolic link elsewhere; removed at the end of `test`
@@ -290,6 +309,34 @@ def link_dir(test, link, target):
     else:
         os.symlink(target, link, target_is_directory=True)
         test.addCleanup(os.unlink, link)
+
+
+def deny_listing(test, folder):
+    """Takes away the right to list `folder` (a deny entry for Everyone on Windows, mode 0 elsewhere) until the end of
+    `test`."""
+    if os.name == "nt":
+        subprocess.run(["icacls", folder, "/deny", "*S-1-1-0:(RD)"], check=True, capture_output=True)
+        test.addCleanup(subprocess.run, ["icacls", folder, "/remove:d", "*S-1-1-0"], check=True, capture_output=True)
+    else:
+        if os.geteuid() == 0:
+            test.skipTest("root lists any folder")
+        os.chmod(folder, 0)
+        test.addCleanup(os.chmod, folder, 0o700)
+
+
+def block_removal(test, folder):
+    """Keeps `folder` from being removed until the end of `test`: a file in it held open on Windows, the folder
+    read-only elsewhere."""
+    path = os.path.join(folder, "held.pyc")
+    if os.name == "nt":
+        held = open(path, "wb")
+        test.addCleanup(held.close)
+    else:
+        if os.geteuid() == 0:
+            test.skipTest("root removes any file")
+        open(path, "wb").close()
+        os.chmod(folder, 0o500)
+        test.addCleanup(os.chmod, folder, 0o700)
 
 
 class DropBytecode(unittest.TestCase):
@@ -314,6 +361,23 @@ class DropBytecode(unittest.TestCase):
     def test_a_link_named_pycache_is_left_alone(self):
         link_dir(self, os.path.join(self.tree, "__pycache__"), os.path.join(self.outside, "__pycache__"))
         self.check()
+
+    def test_a_folder_it_cannot_list_is_skipped(self):
+        locked = os.path.join(self.tree, "locked")
+        os.makedirs(os.path.join(locked, "__pycache__"))
+        deny_listing(self, locked)
+        self.check()
+
+
+@unittest.skipUnless(os.name == "nt", "job objects are Windows'")
+class Job(unittest.TestCase):
+    def test_a_job_object_that_cannot_be_joined_is_said_once(self):
+        err = io.StringIO()
+        with mock.patch.object(rg._KERNEL32, "AssignProcessToJobObject", return_value=0), \
+                mock.patch.object(rg, "_JOB_WARNED", False, create=True), redirect_stderr(err):
+            runs = [rg.run_output([sys.executable, "-c", "print(1)"], Path(ROOT), timeout=60) for _ in range(2)]
+        self.assertEqual([(code, out.strip()) for code, out in runs], [(0, "1"), (0, "1")])
+        self.assertEqual(err.getvalue().count("no Windows job object"), 1, err.getvalue())
 
 
 class Mutation(unittest.TestCase):
@@ -352,6 +416,28 @@ class Mutation(unittest.TestCase):
         for where, result in (("test", "caught by timeout"), ("build", "timed out building")):
             _code, r, _ = repo.run("--mutate", "--mutate-timeout", "5", "--cargo", hang_stub(repo, where))
             self.assertEqual([(m["line"], m["result"]) for m in r["mutations"]], [(2, "caught"), (17, result)], where)
+
+    def test_a_test_stopped_running_outweighs_a_build_stopped(self):
+        # Undone alone, the second hunk makes cargo hang in its build and a Python test hang while running: the hunk
+        # is caught by timeout, since a test did hang.
+        watch = ("import os, time, unittest\n\n\nclass T(unittest.TestCase):\n    def test_lib(self):\n"
+                 "        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))\n"
+                 "        with open(os.path.join(root, 'd3d12', 'crates', 'foo', 'src', 'lib.rs'), encoding='utf-8') as f:\n"
+                 "            text = f.read()\n"
+                 "        if '    2\\n' in text and '    5\\n' in text:\n"
+                 "            time.sleep(120)\n")
+        repo = Repo(self)
+        repo.commit("base", {"d3d12/crates/foo/Cargo.toml": '[package]\nname = "foo"\n',
+                             "d3d12/crates/foo/src/lib.rs": self.BASE})
+        repo.git("switch", "-q", "-c", "pr")
+        repo.commit("fix", {"tests/test_watch.py": watch,
+                            "d3d12/crates/foo/src/lib.rs": self.BASE.replace("    1\n", "    2\n").replace(
+                                "    5\n", "    6\n").replace(
+                                "fn value_is_one() {\n        assert_eq!(super::value(), 1);",
+                                "fn value_is_two() {\n        assert_eq!(super::value(), 2);")})
+        _code, r, _ = repo.run("--mutate", "--mutate-timeout", "5", "--cargo", hang_stub(repo, "build"))
+        self.assertEqual(r["verdict"], "red then green", r)
+        self.assertEqual([(m["line"], m["result"]) for m in r["mutations"]], [(2, "caught"), (17, "caught by timeout")])
 
     def test_a_hunk_that_only_deletes_a_test_is_not_mutated(self):
         # The pull request also deletes an obsolete test: a hunk of test code only, like the one that renames the
@@ -514,6 +600,7 @@ class Mutation(unittest.TestCase):
         for args, why in ((["--mutate", "--mutate-max", "0"], "--mutate-max"),
                           (["--mutate", "--mutate-timeout", "0"], "--mutate-timeout"),
                           (["--mutate", "--mutate-timeout", "nan"], "--mutate-timeout"),
+                          (["--mutate", "--mutate-timeout", "inf"], "--mutate-timeout"),
                           (["--mutate-max", "3"], "--mutate"), (["--mutate-timeout", "60"], "--mutate")):
             err = io.StringIO()
             with redirect_stderr(err), self.assertRaises(SystemExit) as stop:

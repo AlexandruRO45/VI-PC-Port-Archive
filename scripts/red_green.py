@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import shutil
@@ -81,25 +82,33 @@ if os.name == "nt":
     _KERNEL32.CloseHandle.argtypes = (wintypes.HANDLE,)
 
 
+_JOB_WARNED = False  # job_of() says once that it has no job object
+
+
 def job_of(p: subprocess.Popen):
     """On Windows, a job object holding `p`, or None. The processes `p` starts join it, and closing it stops every
     process in it (JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE): a process that outlives `p` is stopped with the job, where
     `taskkill /T` no longer finds it once `p` has ended. A process `p` starts before it joins (its first instants)
-    stays out."""
+    stays out. Without one, it says so on stderr once."""
+    global _JOB_WARNED
     job = _KERNEL32.CreateJobObjectW(None, None)
-    if not job:
-        return None
     limits = _JobLimits(limit_flags=0x2000)  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-    handle = _KERNEL32.OpenProcess(0x0101, False, p.pid)  # PROCESS_TERMINATE | PROCESS_SET_QUOTA
+    handle = job and _KERNEL32.OpenProcess(0x0101, False, p.pid)  # PROCESS_TERMINATE | PROCESS_SET_QUOTA
     # 9: JobObjectExtendedLimitInformation
     joined = (handle and _KERNEL32.SetInformationJobObject(job, 9, ctypes.byref(limits), ctypes.sizeof(limits))
               and _KERNEL32.AssignProcessToJobObject(job, handle))
+    error = ctypes.get_last_error()
     if handle:
         _KERNEL32.CloseHandle(handle)
-    if not joined:
+    if joined:
+        return job
+    if job:
         _KERNEL32.CloseHandle(job)
-        return None
-    return job
+    if not _JOB_WARNED:
+        _JOB_WARNED = True
+        print(f"red_green: no Windows job object for the mutated runs (error {error}): a process one leaves behind "
+              "is not stopped", file=sys.stderr)
+    return None
 
 
 def stop_all(p: subprocess.Popen, job) -> None:
@@ -424,18 +433,26 @@ def drop_bytecode(tree: Path) -> None:
     time and size it records still match (an undone change of the same size within the same second) or when it is an
     unchecked-hash one, and `git clean` keeps them (they are ignored). An option of the run's own Python, such as
     `-X pycache_prefix`, would not reach the processes its tests start. Links (symbolic links, and junctions, which
-    `is_symlink()` does not see) are neither followed nor removed: what they point at is not the tree's."""
+    `is_symlink()` does not see) are neither followed nor removed: what they point at is not the tree's. A folder it
+    cannot list is skipped: Python cannot import from it either. A `__pycache__` it cannot remove stops the run."""
     folders, todo = [], [tree]
     while todo:
-        with os.scandir(todo.pop()) as entries:
-            for e in entries:
-                if not e.is_dir(follow_symlinks=False) or e.is_symlink():
-                    continue
-                if getattr(e.stat(follow_symlinks=False), "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
-                    continue  # a junction (Windows)
-                (folders if e.name == "__pycache__" else todo).append(e.path)
+        try:
+            with os.scandir(todo.pop()) as entries:
+                for e in entries:
+                    if not e.is_dir(follow_symlinks=False) or e.is_symlink():
+                        continue
+                    if getattr(e.stat(follow_symlinks=False), "st_file_attributes", 0) \
+                            & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                        continue  # a junction (Windows)
+                    (folders if e.name == "__pycache__" else todo).append(e.path)
+        except OSError:
+            continue
     for folder in folders:
-        shutil.rmtree(folder)
+        try:
+            shutil.rmtree(folder)
+        except OSError as e:
+            raise Failure(f"cannot remove {folder}, whose bytecode could run instead of the code: {e}") from None
 
 
 def python_tests(tree: Path, files: list[str], timeout: float | None) -> dict:
@@ -473,8 +490,10 @@ def side(tree: Path, crates: list[str], py_files: list[str], cargo: str, target:
         result["tests"].update(part["tests"])
         if part["no_build"]:
             result["no_build"].append(part["no_build"])
-        for key in ("compiler_crashed", "rerun_after", "timed_out"):
+        for key in ("compiler_crashed", "rerun_after"):
             result[key] = result[key] or part.get(key)
+        if part.get("timed_out") and result["timed_out"] != "running":  # a test stopped running outweighs a build
+            result["timed_out"] = part["timed_out"]
     return result
 
 
@@ -588,8 +607,8 @@ def main(argv: list[str] | None = None) -> int:
         p.error("--mutate-max and --mutate-timeout go with --mutate")
     if a.mutate_max is not None and a.mutate_max < 1:
         p.error("--mutate-max must be 1 or more")
-    if a.mutate_timeout is not None and not a.mutate_timeout > 0:  # NaN too
-        p.error("--mutate-timeout must be more than 0 seconds")
+    if a.mutate_timeout is not None and not (math.isfinite(a.mutate_timeout) and a.mutate_timeout > 0):
+        p.error("--mutate-timeout must be a number of seconds above 0")
     a.mutate_max = 10 if a.mutate_max is None else a.mutate_max
     a.mutate_timeout = 600.0 if a.mutate_timeout is None else a.mutate_timeout
     try:
@@ -615,6 +634,14 @@ def main(argv: list[str] | None = None) -> int:
         os.close(fd)
         try:
             result = check(repo, work, a, base, base_commit, head, merge_base)
+        except Failure:
+            # Stopped midway (a side, a mutation): the tree goes back on the base, as at the end of a run.
+            if (work / "tree" / ".git").exists():
+                try:
+                    checkout(repo, work / "tree", base_commit)
+                except Failure:
+                    pass
+            raise
         finally:
             lock.unlink(missing_ok=True)
     except Failure as e:

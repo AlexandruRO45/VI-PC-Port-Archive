@@ -164,9 +164,10 @@ python -I scripts/red_green.py <pull request number>
   outside the tests and `#[cfg(test)]` code) and runs the tests again. A hunk is `caught` when a test that went red
   then green fails, `not caught` when they all still pass, `does not build` when those tests no longer run,
   `compiler crashed` when the compiler crashed twice, or `does not apply` when `main` moved those lines since. Each
-  mutation starts from the green tree, reset and cleaned, so what a test writes into the tree changes no other. It tries at most `--mutate-max` hunks (10) and lists the others as `not tried, past
-  --mutate-max` (`mutations_skipped` in `--json`). A `not caught` hunk is code no new test looks at; it does not
-  change the verdict.
+  mutation starts from the green tree, reset and cleaned, so what a test writes into the tree changes no other. It
+  tries at most `--mutate-max` hunks (10) and lists the others as `not tried, past --mutate-max`
+  (`mutations_skipped` in `--json`). A `not caught` hunk is code no new test looks at; it does not change the
+  verdict.
 - Files the pull request adds are not mutated: undoing one would delete it, which only shows that something uses it.
   The report lists them (`not mutated, added by the pull request`), so a fix whose code sits in a new file is not
   read as covered. When no hunk is undone, the report says why: `nothing to undo` when the pull request changes no
