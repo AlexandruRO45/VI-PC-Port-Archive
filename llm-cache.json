@@ -223,17 +223,6 @@
       "test_tier": 1,
       "testing_hint": "Run gpu_cmp_16_ignores_op_sel in wave32 and wave64 and confirm existing v_cmp_class_f16 op_sel tests still pass. Compare results against gfx1036 hardware for op_sel variants on f16, u16 and i16 compares."
     },
-    "1303:b558ec333047102add1ba3c5ec38c594cd25c087": {
-      "gpu_targets": [],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Diff is truncated mid-function in decode(); the rest of decode and the unit test bodies are not visible for review.",
-        "insn_len is a hand-written x86 length decoder with many range matches; it needs checking against a reference decoder.",
-        "Only decoding is changed and nothing calls it yet, so the Rosetta fault behavior it targets is not exercised by this PR."
-      ],
-      "test_tier": 1,
-      "testing_hint": "Run the crate unit tests instruction_lengths and decodes_the_masked_stores. Confirm insn_len returns correct lengths for known encodings and decode recovers size, width, registers and memory operand for all four store fo"
-    },
     "1306:5b4069cdf0c1bb53886dca234ff9ef6888638fa2": {
       "gpu_targets": [
         "nvidia",
@@ -415,19 +404,6 @@
       ],
       "test_tier": 2,
       "testing_hint": "Run the translation_error_tests unit tests. In a load run, confirm a new-kind failure (e.g. a compute PSO HRESULT) is logged and appears in report.json after 40 same-kind refusals, and that the total stays at or below 12"
-    },
-    "1763:0f257d19e5b3950ebf00b61090ab78d25fc45ea4": {
-      "gpu_targets": [
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "The main.rs diff is truncated mid-statement, so the full test set and its assertions cannot be reviewed.",
-        "Loop and if branch offsets are hand-computed in dwords and bytes; a mismatch would only show up in the disassembly checks.",
-        "Generated code uses random literal values and register indices; translation coverage depends on the recompiler accepting all of them."
-      ],
-      "test_tier": 0,
-      "testing_hint": "Confirm the seven CPU-only generator tests pass, including the disassembly checks for operation count, branch targets, nesting depth and EXEC instructions per wave size. Confirm all 24 knob combinations translate."
     },
     "1764:d767c52379225c99e8dbbd6188410c8a39c93c4a": {
       "gpu_targets": [
@@ -766,20 +742,6 @@
       ],
       "test_tier": 2,
       "testing_hint": "Confirm Reset and CreateCommandList return promptly while a compute pipeline is still building, and that the following dispatch defers to submit. Run the new no-wait test and the KickoffX re-bind regression test."
-    },
-    "2549:72843a1d4d9f2194cee4a1ab41d397e84ba13554": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Tests need a real GPU and rely on 5s fence waits; they skip without one, so CI may not exercise them.",
-        "Tests use raw vtable slot calls and AddRef/Release refcount assertions, which are fragile across COM layout or driver changes.",
-        "allocator_in_flight is queried under the LISTS lock in split_recording; check for lock-ordering or blocking concerns in alloc_pool."
-      ],
-      "test_tier": 2,
-      "testing_hint": "Verify that a split reusing a spare keeps its deferred first-segment allocator while the GPU still runs it, and releases it once done. Run the two new list_x tests, then a smoke run with a Wait64 before a deferred dispat"
     },
     "2550:22d48190f24f1c560b2c16263678b8fe5405858e": {
       "gpu_targets": [
@@ -2013,6 +1975,20 @@
       "test_tier": 1,
       "testing_hint": "Run the shader cache identity tests, then confirm a cache filled by a default run is missed under XCL_RDNA_FLOAT=0 or XCL_WATERFALL_COLLAPSE=0, and that default-run identities are unchanged."
     },
+    "3626:3e7685b7ad2055b7ab3394da1e270cd1a7d84bfd": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated mid-function (pc_uav_linear_format / device_format_supports_uav), so the full change cannot be reviewed.",
+        "The summary describes a live counter that keeps table locks off resource release and view creation, but no such code appears in the shown di",
+        "THIRD_PARTY.md says the mapping was 'code written independently', yet device_x.rs states it follows VIctory's resource.rs under GPL-3.0; the"
+      ],
+      "test_tier": 3,
+      "testing_hint": "With XCL_SRGB_TYPELESS=1, check that sRGB UAV-written hair keeps its volume and that SRVs/RTVs still sample and render with sRGB conversion. Confirm BGRX sRGB textures lose the UAV flag as before, and that the unset defa"
+    },
     "3627:4b7c148bc2b8c66a896e24b4cf91efe8bac092fa": {
       "gpu_targets": [
         "nvidia",
@@ -2123,6 +2099,19 @@
       ],
       "test_tier": 2,
       "testing_hint": "Run the texture upload and title texture GPU tests together repeatedly, including the placed-texture test beside the unaligned-level test. Confirm no reclaim or poisoned-lock failures appear."
+    },
+    "3637:11d7ddd0c5cb6d3d0cced65efde33cccf303ae5c": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Timeout warning is logged on every occurrence with no rate limit, so a stalled title could flood xcl.log.",
+        "The counter is a process-wide static rather than per-presenter, so it is not reset per device or session."
+      ],
+      "test_tier": 2,
+      "testing_hint": "Force a PresentX copy wait to time out and confirm the warning appears with an incrementing count. Set XCL_PRESENT_WAIT_MS to a valid, invalid, and over-60000 value and confirm the logged wait and clamping."
     },
     "3638:3d9f2251a6705093d1899c28be4559843d1664f3": {
       "gpu_targets": [
@@ -2468,16 +2457,6 @@
       ],
       "test_tier": 3,
       "testing_hint": "With the flag off, confirm default pipeline translation and cache keys are unchanged. With XCL_HW_RT_TRAVERSE=1, verify recognized traversal loops lower to valid DXIL RayQuery and that ray-traced output matches the softw"
-    },
-    "700:95aab05e915c17e3076b7fa329a3f1e4c9cf1721": {
-      "gpu_targets": [],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "The later name-table loop is not shown in the diff; confirm names that reference a skipped index are handled and do not panic or map to a wr",
-        "The test checks a single hand-built fixture with fixed offsets (rva+40), so it is brittle to layout changes."
-      ],
-      "test_tier": 1,
-      "testing_hint": "Run the new export_ordinals_past_u32_max_are_skipped test and the rest of the pe.rs unit tests in both debug and release. Confirm no panic occurs and that no entry maps to ordinal 0."
     },
     "750:6569928c24d157bc0c03a8a6de655e2a94378c81": {
       "gpu_targets": [

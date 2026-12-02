@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T19:46:15Z",
+  "generated_at": "2026-12-02T19:48:02Z",
   "counts": {
     "total_open_scanned": 885,
-    "gate_passing_candidates": 472,
-    "needing_tests": 203,
+    "gate_passing_candidates": 473,
+    "needing_tests": 201,
     "ready_to_merge": 3,
-    "llm_cached": 203,
+    "llm_cached": 201,
     "llm_calls_this_run": 2
   },
   "items": [
@@ -372,39 +372,6 @@
       "red_flags": [
         "The new test silently passes on adapters without sparse pages, so it may never execute on some test machines",
         "Adds a per-call Vec allocation for homes in a hot physical page read/write path"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1763,
-      "title": "Tests: generate RDNA2 programs for compile-time measurements (#1269)",
-      "url": "https://github.com/xcl-dev/xcl/pull/1763",
-      "author": "BetterJdue",
-      "base": "main",
-      "head_sha": "0f257d19e5b3950ebf00b61090ab78d25fc45ea4",
-      "updated_at": "2026-12-02T19:39:49Z",
-      "goal": true,
-      "gpu_targets": [
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 0,
-      "areas": [
-        "area:tests"
-      ],
-      "safe_checks": 2,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "saintwolf",
-        "tiagonleal"
-      ],
-      "disagrees": false,
-      "testing_hint": "Confirm the seven CPU-only generator tests pass, including the disassembly checks for operation count, branch targets, nesting depth and EXEC instructions per wave size. Confirm all 24 knob combinations translate.",
-      "red_flags": [
-        "The main.rs diff is truncated mid-statement, so the full test set and its assertions cannot be reviewed.",
-        "Loop and if branch offsets are hand-computed in dwords and bytes; a mismatch would only show up in the disassembly checks.",
-        "Generated code uses random literal values and register indices; translation coverage depends on the recompiler accepting all of them."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -2924,7 +2891,7 @@
       "author": "KDenKC",
       "base": "main",
       "head_sha": "01de8f39e9b36fbd82be093d66820f33ab032185",
-      "updated_at": "2026-12-02T19:35:48Z",
+      "updated_at": "2026-12-02T19:45:57Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -3385,6 +3352,37 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3637,
+      "title": "D3D12.X: log PresentX waits that time out; XCL_PRESENT_WAIT_MS",
+      "url": "https://github.com/xcl-dev/xcl/pull/3637",
+      "author": "vasanex",
+      "base": "main",
+      "head_sha": "11d7ddd0c5cb6d3d0cced65efde33cccf303ae5c",
+      "updated_at": "2026-12-02T19:42:58Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Force a PresentX copy wait to time out and confirm the warning appears with an incrementing count. Set XCL_PRESENT_WAIT_MS to a valid, invalid, and over-60000 value and confirm the logged wait and clamping.",
+      "red_flags": [
+        "Timeout warning is logged on every occurrence with no rate limit, so a stalled title could flood xcl.log.",
+        "The counter is a process-wide static rather than per-presenter, so it is not reset per device or session."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3635,
       "title": "D3D12.X: DRED lines name the list and its queue",
       "url": "https://github.com/xcl-dev/xcl/pull/3635",
@@ -3625,6 +3623,41 @@
         "Diff is truncated, so window_stats.rs (the bulk of the change) could not be reviewed for correctness.",
         "sparse.rs upload path changes drain(..) to iter() with a later clear(); verify staged data is not reused or lost when submit_dirty_batch fai",
         "want_view now calls window_stats::given() on the out-of-view path; confirm it is fully gated so the off-by-default cost claim holds."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3626,
+      "title": "D3D12.X: sRGB textures with unordered access are typeless on the PC",
+      "url": "https://github.com/xcl-dev/xcl/pull/3626",
+      "author": "CharlyRien",
+      "base": "main",
+      "head_sha": "3e7685b7ad2055b7ab3394da1e270cd1a7d84bfd",
+      "updated_at": "2026-12-02T19:36:02Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci"
+      ],
+      "safe_checks": 2,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "AAsobu",
+        "fromthemoonx"
+      ],
+      "disagrees": false,
+      "testing_hint": "With XCL_SRGB_TYPELESS=1, check that sRGB UAV-written hair keeps its volume and that SRVs/RTVs still sample and render with sRGB conversion. Confirm BGRX sRGB textures lose the UAV flag as before, and that the unset defa",
+      "red_flags": [
+        "Diff is truncated mid-function (pc_uav_linear_format / device_format_supports_uav), so the full change cannot be reviewed.",
+        "The summary describes a live counter that keeps table locks off resource release and view creation, but no such code appears in the shown di",
+        "THIRD_PARTY.md says the mapping was 'code written independently', yet device_x.rs states it follows VIctory's resource.rs under GPL-3.0; the"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5377,37 +5410,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 2549,
-      "title": "D3D12.X: a reused spare keeps the allocator of deferred work still on the GPU",
-      "url": "https://github.com/xcl-dev/xcl/pull/2549",
-      "author": "tiagonleal",
-      "base": "main",
-      "head_sha": "72843a1d4d9f2194cee4a1ab41d397e84ba13554",
-      "updated_at": "2026-12-02T19:40:08Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify that a split reusing a spare keeps its deferred first-segment allocator while the GPU still runs it, and releases it once done. Run the two new list_x tests, then a smoke run with a Wait64 before a deferred dispat",
-      "red_flags": [
-        "Tests need a real GPU and rely on 5s fence waits; they skip without one, so CI may not exercise them.",
-        "Tests use raw vtable slot calls and AddRef/Release refcount assertions, which are fragile across COM layout or driver changes.",
-        "allocator_in_flight is queried under the LISTS lock in split_recording; check for lock-ordering or blocking concerns in alloc_pool."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 2548,
       "title": "D3D12.X: Reset and CreateCommandList do not wait for a compute pipeline still being built",
       "url": "https://github.com/xcl-dev/xcl/pull/2548",
@@ -6000,35 +6002,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 1303,
-      "title": "PE loader: decode the AVX masked stores a Rosetta 2 fault cannot resume",
-      "url": "https://github.com/xcl-dev/xcl/pull/1303",
-      "author": "Lucasyudi",
-      "base": "main",
-      "head_sha": "b558ec333047102add1ba3c5ec38c594cd25c087",
-      "updated_at": "2026-12-02T19:41:09Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [],
-      "safe_checks": 2,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "coolpersonnn",
-        "saintwolf"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the crate unit tests instruction_lengths and decodes_the_masked_stores. Confirm insn_len returns correct lengths for known encodings and decode recovers size, width, registers and memory operand for all four store fo",
-      "red_flags": [
-        "Diff is truncated mid-function in decode(); the rest of decode and the unit test bodies are not visible for review.",
-        "insn_len is a hand-written x86 length decoder with many range matches; it needs checking against a reference decoder.",
-        "Only decoding is changed and nothing calls it yet, so the Rosetta fault behavior it targets is not exercised by this PR."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 1218,
       "title": "kernelx: the title's LoadLibrary of a system DLL takes its own reference",
       "url": "https://github.com/xcl-dev/xcl/pull/1218",
@@ -6453,36 +6426,6 @@
         "has_non_pc_stage reads blob pointers via shader_bytes without a readability check on the blob memory, only on the desc struct",
         "Parity with Windows driver behavior is asserted in the summary but not demonstrated; the change also skips driver calls that might previousl",
         "runs_on_pc accepts any DXBC with SM5 code; confirm classify does not pass non-SM5 DXBC content as Kind::Dxbc"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 700,
-      "title": "PE loader: skip export ordinals past u32::MAX (#691)",
-      "url": "https://github.com/xcl-dev/xcl/pull/700",
-      "author": "towiice",
-      "base": "main",
-      "head_sha": "95aab05e915c17e3076b7fa329a3f1e4c9cf1721",
-      "updated_at": "2026-12-02T19:42:03Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 2,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "BBareth",
-        "brainhay5"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the new export_ordinals_past_u32_max_are_skipped test and the rest of the pe.rs unit tests in both debug and release. Confirm no panic occurs and that no entry maps to ordinal 0.",
-      "red_flags": [
-        "The later name-table loop is not shown in the diff; confirm names that reference a skipped index are handled and do not panic or map to a wr",
-        "The test checks a single hand-built fixture with fixed offsets (rva+40), so it is brittle to layout changes."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
