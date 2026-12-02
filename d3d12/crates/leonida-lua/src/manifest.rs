@@ -79,8 +79,8 @@ pub fn inside(root: &Path, name: &str) -> Result<PathBuf, String> {
     let path = root.join(rel);
     // A link or junction inside the folder must not lead out of it.
     let canon_root = std::fs::canonicalize(root).map_err(|e| format!("the mod's folder: {e}"))?;
-    // The deepest entry there is, a link counted as one even when its target is missing (which
-    // `exists` would skip, letting a write make that target): a link to nothing does not resolve.
+    // The deepest entry that is there, a link counted even when its target is missing:
+    // canonicalising a link to nothing fails, and that is a refusal.
     let mut probe = path.as_path();
     while std::fs::symlink_metadata(probe).is_err() {
         probe = probe.parent().ok_or("no such folder")?;

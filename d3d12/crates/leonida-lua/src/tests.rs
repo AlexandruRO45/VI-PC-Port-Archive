@@ -1050,9 +1050,10 @@ fn a_directory_link_out_of_the_mods_folder_is_not_a_module_and_not_a_script() {
 #[test]
 fn a_link_to_nothing_is_not_written_through() {
     // A link inside the mod's folder whose target is missing: the old check walked past it to the
-    // folder that holds it, and `write_file` then made the target, out of the mod's folder. A file
-    // link needs rights on Windows; a junction (to a missing folder) needs none, so that case runs
-    // there too.
+    // folder that holds it, and `write_file` then made the target, out of the mod's folder. The
+    // file link is the case that escaped; it needs rights on Windows, so it runs only where links
+    // can be made. The junction (to a missing folder, no rights needed) never escaped (the write
+    // failed later, in `create_dir_all`): it pins that `inside()` itself refuses it.
     let dir = folder(&[(
         "a",
         JSON,
