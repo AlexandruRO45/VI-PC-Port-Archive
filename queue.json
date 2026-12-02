@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T09:37:25Z",
+  "generated_at": "2026-12-02T09:38:58Z",
   "counts": {
     "total_open_scanned": 970,
     "gate_passing_candidates": 537,
-    "needing_tests": 191,
-    "ready_to_merge": 72,
-    "llm_cached": 191,
+    "needing_tests": 190,
+    "ready_to_merge": 73,
+    "llm_cached": 190,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -1432,38 +1432,6 @@
       "red_flags": [
         "The 'dwords written' field logs the full write length (bytes.len()/4), not the portion actually copied (write_end - at), so the message can ",
         "The warning is unconditional with no env switch, so an overrunning title will always emit up to 8 warning lines per process."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3511,
-      "title": "Tests: a root constants write past the last parameter keeps the part that fits",
-      "url": "https://github.com/xcl-dev/xcl/pull/3511",
-      "author": "Pipodi",
-      "base": "main",
-      "head_sha": "ecac034d692345fdf7e13c24103f9cb1239a95ba",
-      "updated_at": "2026-12-02T09:32:49Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 0,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "fromthemoonx"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the new bind.rs tests (a_write_past_the_last_parameter..., four_constants_at_the_last_of_three_views...). Confirm that only the 3 dwords that fit are kept, that the three root views are unchanged, and that compute an",
-      "red_flags": [
-        "Root signature blob is hand-encoded as a fixed 30-word array; a layout or count error would fail silently or mislead.",
-        "Fixed fake list and root-signature pointers (0x7100_0F31-0x7100_0F37) could collide with other tests if the address scheme changes."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -6640,6 +6608,16 @@
       "checked_by": [
         "Foniass",
         "brainhay5"
+      ]
+    },
+    {
+      "number": 3511,
+      "title": "Tests: a root constants write past the last parameter keeps the part that fits",
+      "url": "https://github.com/xcl-dev/xcl/pull/3511",
+      "head_sha": "ecac034d692345fdf7e13c24103f9cb1239a95ba",
+      "checked_by": [
+        "Decodere",
+        "fromthemoonx"
       ]
     },
     {

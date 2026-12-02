@@ -1588,19 +1588,6 @@
       "test_tier": 3,
       "testing_hint": "Run the new gradient comparison tests on the GPU runner and confirm each draw selects the expected mip, including infinite and NaN gradient cases. Confirm draw_on_multi and the shared-queue path still pass."
     },
-    "3511:ecac034d692345fdf7e13c24103f9cb1239a95ba": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Root signature blob is hand-encoded as a fixed 30-word array; a layout or count error would fail silently or mislead.",
-        "Fixed fake list and root-signature pointers (0x7100_0F31-0x7100_0F37) could collide with other tests if the address scheme changes."
-      ],
-      "test_tier": 0,
-      "testing_hint": "Run the new bind.rs tests (a_write_past_the_last_parameter..., four_constants_at_the_last_of_three_views...). Confirm that only the 3 dwords that fit are kept, that the three root views are unchanged, and that compute an"
-    },
     "3512:006d650e8742bfcf06e51dd82449262e3b0bca6b": {
       "gpu_targets": [
         "nvidia",
