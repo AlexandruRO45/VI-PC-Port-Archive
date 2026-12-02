@@ -3622,10 +3622,10 @@ impl CardPlan {
     }
 }
 
-/// What a submission does for copies in the card's memory.
 /// Whether the compare of a submission sent ahead is recorded by the sender thread
-/// (`LEONIDA_COMPARE_ON_SENDER=1`, off by default; only with `LEONIDA_SUBMIT_SENDER`, whose sender
-/// sends the compare anyway, and A/B-able in one run with `LEONIDA_AB=<s>,LEONIDA_COMPARE_ON_SENDER`).
+/// (`LEONIDA_COMPARE_ON_SENDER=1`, off by default; only where submissions are sent ahead by the sender
+/// thread, [`Host::send_late`], which sends the compare anyway; A/B-able in one run with
+/// `LEONIDA_AB=<s>,LEONIDA_COMPARE_ON_SENDER`).
 /// The submitting thread is the frame's wall: recording the compare took it 0.87 ms a frame in the
 /// world (timeline at 420 s, Series S, RTX 4070 Laptop, 2026-12-02), and the sender worked 2.5 to
 /// 3 ms of a 35 ms frame. What the compare reads is settled on the submitting thread as before
@@ -3647,6 +3647,42 @@ struct PendingCompare {
     passes: Vec<ComparePass>,
 }
 
+/// The compare's commands, between its list's reset and its close, for both paths: on the submitting thread
+/// ([`Host::card_before`]) and on the sender ([`PendingCompare::record`]).
+///
+/// # Safety
+/// `list` is open for recording; the buffers the passes and `differs` name are alive until it has run.
+unsafe fn record_compare_passes(
+    list: &ID3D12GraphicsCommandList,
+    root: &ID3D12RootSignature,
+    pso: &ID3D12PipelineState,
+    differs: u64,
+    passes: &[ComparePass],
+) {
+    // SAFETY: as the function's contract says.
+    unsafe {
+        // What the submission's shaders wrote, first.
+        list.ResourceBarrier(&[D3D12_RESOURCE_BARRIER {
+            Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
+            Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
+            Anonymous: D3D12_RESOURCE_BARRIER_0 {
+                UAV: std::mem::ManuallyDrop::new(D3D12_RESOURCE_UAV_BARRIER {
+                    pResource: std::mem::ManuallyDrop::new(None),
+                }),
+            },
+        }]);
+        list.SetComputeRootSignature(root);
+        list.SetPipelineState(pso);
+        list.SetComputeRootUnorderedAccessView(3, differs);
+        for pass in passes {
+            list.SetComputeRootShaderResourceView(1, pass.buffer);
+            list.SetComputeRootUnorderedAccessView(2, pass.hashes);
+            card_pass(list, &pass.span, pass.size, pass.at, pass.mode);
+            CARD_PASSES[2].fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
 impl PendingCompare {
     /// Records the compare as [`Host::card_before`] does on the submitting thread.
     fn record(self) -> ID3D12CommandList {
@@ -3658,24 +3694,7 @@ impl PendingCompare {
             (|| -> windows::core::Result<ID3D12CommandList> {
                 allocator.Reset()?;
                 list.Reset(allocator, None)?;
-                list.ResourceBarrier(&[D3D12_RESOURCE_BARRIER {
-                    Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
-                    Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
-                    Anonymous: D3D12_RESOURCE_BARRIER_0 {
-                        UAV: std::mem::ManuallyDrop::new(D3D12_RESOURCE_UAV_BARRIER {
-                            pResource: std::mem::ManuallyDrop::new(None),
-                        }),
-                    },
-                }]);
-                list.SetComputeRootSignature(&self.root);
-                list.SetPipelineState(&self.pso);
-                list.SetComputeRootUnorderedAccessView(3, self.differs);
-                for pass in &self.passes {
-                    list.SetComputeRootShaderResourceView(1, pass.buffer);
-                    list.SetComputeRootUnorderedAccessView(2, pass.hashes);
-                    card_pass(list, &pass.span, pass.size, pass.at, pass.mode);
-                    CARD_PASSES[2].fetch_add(1, Ordering::Relaxed);
-                }
+                record_compare_passes(list, &self.root, &self.pso, self.differs, &self.passes);
                 list.Close()?;
                 list.cast()
             })()
@@ -3687,6 +3706,7 @@ impl PendingCompare {
     }
 }
 
+/// What a submission does for copies in the card's memory.
 struct CardPlan {
     ranges: Vec<CardRange>,
     /// The compare, run after the submission's lists.
@@ -6943,19 +6963,6 @@ impl Host {
                     list.Reset(allocator, None)?;
                     let stamp = ownstamps::begin(self, list, ownstamps::Kind::Compare);
                     plan.stamps.extend(stamp);
-                    // What the submission's shaders wrote, first.
-                    list.ResourceBarrier(&[D3D12_RESOURCE_BARRIER {
-                        Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
-                        Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
-                        Anonymous: D3D12_RESOURCE_BARRIER_0 {
-                            UAV: std::mem::ManuallyDrop::new(D3D12_RESOURCE_UAV_BARRIER {
-                                pResource: std::mem::ManuallyDrop::new(None),
-                            }),
-                        },
-                    }]);
-                    list.SetComputeRootSignature(&work.root);
-                    list.SetPipelineState(&work.pso);
-                    list.SetComputeRootUnorderedAccessView(3, work.differs.0.GetGPUVirtualAddress());
                     let passes = plan.ranges.iter().filter(|r| r.compared).filter_map(|r| {
                         let (Some((_, Some(before), _)), size) = (r.shadow.card_sides(), r.shadow.card_hash_size()) else {
                             return None;
@@ -6971,12 +6978,8 @@ impl Host {
                             mode: if flown && !r.picked { 2 } else { 1 },
                         })
                     });
-                    for pass in joined_compares(passes, compare_join()) {
-                        list.SetComputeRootShaderResourceView(1, pass.buffer);
-                        list.SetComputeRootUnorderedAccessView(2, pass.hashes);
-                        card_pass(list, &pass.span, pass.size, pass.at, pass.mode);
-                        CARD_PASSES[2].fetch_add(1, Ordering::Relaxed);
-                    }
+                    let passes = joined_compares(passes, compare_join());
+                    record_compare_passes(list, &work.root, &work.pso, work.differs.0.GetGPUVirtualAddress(), &passes);
                     ownstamps::end(self, list, stamp);
                     list.Close()?;
                     list.cast()
