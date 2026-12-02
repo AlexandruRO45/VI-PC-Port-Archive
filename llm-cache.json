@@ -2203,6 +2203,20 @@
       "test_tier": 2,
       "testing_hint": "Force a PresentX copy wait timeout (e.g. XCL_PRESENT_WAIT_MS=1) and confirm xcl.log shows the numbered warning. Without the variable, confirm the default 2000 ms wait is unchanged."
     },
+    "3638:3d9f2251a6705093d1899c28be4559843d1664f3": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated mid-assert at the end of the new unit test, so the test as shown does not compile.",
+        "report_now (watchdog path) still locks CPU_SIDE via CpuSide::text, which the description says must not block the watchdog.",
+        "CPU_SIDE allocates 65536 slots lazily under a global Mutex on every recorded check when the env var is set."
+      ],
+      "test_tier": 2,
+      "testing_hint": "With XCL_INDIRECT_CPU=1, out-of-range ExecuteIndirect lines should gain the CPU-side counts and sent state, and unset output should be unchanged. Also run the indirect_guard and sparse unit tests."
+    },
     "3640:4908fa2ea019986d1378e4cf2b19ad12cf2c97cf": {
       "gpu_targets": [
         "nvidia",

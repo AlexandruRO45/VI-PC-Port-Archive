@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T19:30:52Z",
+  "generated_at": "2026-12-02T19:32:31Z",
   "counts": {
     "total_open_scanned": 927,
-    "gate_passing_candidates": 494,
-    "needing_tests": 207,
+    "gate_passing_candidates": 495,
+    "needing_tests": 208,
     "ready_to_merge": 3,
-    "llm_cached": 207,
-    "llm_calls_this_run": 0
+    "llm_cached": 208,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -3416,6 +3416,39 @@
         "pixel_history.rs is a new 942-line file, but the diff shows only its header comment, so the implementation cannot be reviewed from this text",
         "Before/after readback copies run around every draw in the hot path when enabled, with a 64 MiB readback budget; overhead and memory impact a",
         "graphics_bound and the indirect path now early-return on XCL_SKIP_PS, which changes draw counts and binding state for skipped draws"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3638,
+      "title": "D3D12.X: XCL_INDIRECT_CPU=1 logs the CPU's counts next to bad indirect counts",
+      "url": "https://github.com/xcl-dev/xcl/pull/3638",
+      "author": "vasanex",
+      "base": "main",
+      "head_sha": "3d9f2251a6705093d1899c28be4559843d1664f3",
+      "updated_at": "2026-12-02T19:30:05Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci",
+        "area:memory"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "With XCL_INDIRECT_CPU=1, out-of-range ExecuteIndirect lines should gain the CPU-side counts and sent state, and unset output should be unchanged. Also run the indirect_guard and sparse unit tests.",
+      "red_flags": [
+        "Diff is truncated mid-assert at the end of the new unit test, so the test as shown does not compile.",
+        "report_now (watchdog path) still locks CPU_SIDE via CpuSide::text, which the description says must not block the watchdog.",
+        "CPU_SIDE allocates 65536 slots lazily under a global Mutex on every recorded check when the env var is set."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
