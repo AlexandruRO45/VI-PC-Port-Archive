@@ -2001,20 +2001,6 @@
       "test_tier": 1,
       "testing_hint": "Run the xcl DXIL unit and WARP tests for ray_query; confirm the validator accepts RayQuery at SM 6.5+ and accel-struct SRVs at 6.6+, and that default runtime output is unchanged."
     },
-    "3662:a65c38b16bb4bb8bd68c7985c73509fe03de6a37": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Diff is truncated, so the hook bodies, GetProcAddress ordinal handling, and range-sizing logic could not be fully reviewed",
-        "Asking every batch range whole may commit substantially more GPU view memory on the 16-window layout; no bound or budget is shown",
-        "PR text cites a bisect to a different PR and stacked-PR context despite claiming to be standalone; line counts also differ between the heade"
-      ],
-      "test_tier": 2,
-      "testing_hint": "Run with XCL_HEAP_WINDOWS=1 XCL_UMA_WINDOWS=16 and confirm batched BVH builds and rehydrates complete with no zeroed geometry or lost scratch. On the default 4-window layout, confirm behavior and VRAM use are unchanged."
-    },
     "3680:84fba57feeff5d39f1fec6c1aa06647851d624a3": {
       "gpu_targets": [
         "nvidia",
@@ -2082,20 +2068,6 @@
       "test_tier": 1,
       "testing_hint": "Run box_sort_key_and_exchange_order and gpu_bvh_box_sort_key_and_exchange_order, then confirm the HLSL and DXIL box-sort paths return the same child order when the ray origin is inside several boxes."
     },
-    "3697:b1bd0a4426bd3906ef38eb1ec4718ef11b1965d4": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Summary says nothing calls the module yet, but bvh_builder.rs adds live export hooks gated on view windows, which changes runtime behavior.",
-        "Stated ~970 lines conflicts with the 1126-line bvh_builder.rs in the changed files; diff is truncated, so the full scope is unverified.",
-        "Typeless-to-UINT index canonicalization and XCL_RAYTRACING gating are claimed but not visible in the shown diff; index_elem_bytes only compu"
-      ],
-      "test_tier": 2,
-      "testing_hint": "Verify that the default 4-window memory layout is unchanged and that XboxBvhBuilder exports are only wrapped when view windows exist. Check that BLAS relocation marks referencing TLASes stale and that index format sizing"
-    },
     "3698:9f20551018fa19eb7ddac78cdc54e1f389b90b44": {
       "gpu_targets": [
         "nvidia",
@@ -2110,20 +2082,6 @@
       "test_tier": 2,
       "testing_hint": "Run the new chained-dispatch unit test and confirm one IndirectDispatch span sits between the neighbouring timed calls with none when bind fails. Then check XCL_GPU_TIMES attribution on a split-program frame."
     },
-    "3700:3620d76522ae28985d4f0d982b3afd16732adbda": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Diff is truncated, so the full host DXR recording, barrier, and late_release fence logic could not be reviewed",
-        "Hardcoded DXGI index-format range (53..=59) and on-the-fly view-window range requests on the 16-window layout change behavior even when XCL_",
-        "Very large change (+1612 lines) stacked on two unmerged PRs; the late_release GPU-fence retirement of native AS buffers is a lifetime risk"
-      ],
-      "test_tier": 3,
-      "testing_hint": "With XCL_HW_RT=1, verify WARP DXR 1.1 BLAS/TLAS builds, rehydrates and copies match expected results. With it unset (and on the 16-window layout), confirm no extra hooks fire and output is unchanged."
-    },
     "3703:7660d1b3f879ebdc9f454c114c93312a6b98849e": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
@@ -2134,34 +2092,6 @@
       ],
       "test_tier": 1,
       "testing_hint": "Verify memory-source and file-source DirectStorage requests up to and above 64 KiB return correct bytes, overlapping source/destination copies keep snapshot semantics, and a failed read leaves the destination unchanged."
-    },
-    "3704:69ac2d73b2d2a1339c480e6fe21999e2b7e0ac6d": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Diff is truncated; the hw_rt_table state machine and ray_query codegen could not be fully reviewed",
-        "Shared heap layout change (+9 fixed descriptors) affects all dynamic slice offsets even when the feature is off",
-        "Stacked PR with a commit-range note; confirm only the intended commit lands"
-      ],
-      "test_tier": 2,
-      "testing_hint": "With XCL_HW_RT_TRAVERSE unset, verify the shared descriptor heap shift (MEM_FIXED_END +9) causes no regressions in dynamic slice allocation or the 60s smoke run. With it set, confirm init_views builds the table without e"
-    },
-    "3705:1f488ac7c3ce247b23a6a0b9a54092f105aee9ab": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Emits new DXIL for recognized loops; the PR says the emission is unverified, so validation coverage is needed before enabling.",
-        "Loop and descriptor recognition relies on hardcoded values (GPURT_DESC_W3 0x890003ff, register numbering), which may be fragile across GPURT",
-        "Tests mutate global state via set_traverse_for_tests behind a static mutex, which risks cross-test interference if other tests read the flag"
-      ],
-      "test_tier": 3,
-      "testing_hint": "With XCL_HW_RT=1 and XCL_HW_RT_TRAVERSE unset, output should match the baseline. With TRAVERSE=1, recognized compute traversal loops should lower to native RayQuery, and graphics caches should be reused while compute cac"
     },
     "3711:69391983bf2d922061cec249ac7363a95604359c": {
       "gpu_targets": [
