@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T16:35:53Z",
+  "generated_at": "2026-12-02T16:41:04Z",
   "counts": {
     "total_open_scanned": 958,
     "gate_passing_candidates": 525,
@@ -4619,7 +4619,7 @@
       "author": "HumanlyDev",
       "base": "main",
       "head_sha": "54387a46ad1fa4463ac70b90abf2f2fb52daf046",
-      "updated_at": "2026-12-01T07:28:32Z",
+      "updated_at": "2026-12-02T16:39:13Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
