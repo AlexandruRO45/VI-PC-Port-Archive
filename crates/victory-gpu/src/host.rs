@@ -2279,6 +2279,23 @@ fn landable(line: &[Option<u64>], completed: u64) -> usize {
 
 #[cfg(test)]
 mod relay_tests {
+    #[test]
+    fn send_ahead_limit_keeps_the_old_default_and_caps_overrides() {
+        for value in [
+            None,
+            Some(""),
+            Some("off"),
+            Some("255"),
+            Some("513"),
+            Some("-1"),
+        ] {
+            assert_eq!(super::list_limit(value), 256);
+        }
+        for limit in 256..=512 {
+            assert_eq!(super::list_limit(Some(&limit.to_string())), limit);
+        }
+    }
+
     use super::landable;
 
     /// Two flights and what follows each: nothing of the second lands
@@ -2305,7 +2322,20 @@ mod relay_tests {
 /// The most host lists in the air before the flights are settled: their dynamic
 /// descriptor slots, upload memory and scratch chunks are held until then, and
 /// a frame's lists held all at once ran the slots out before (run 45).
-const LATE_MOST: usize = 256;
+const DEFAULT_LATE_MOST: usize = 256;
+const MAX_LATE_MOST: usize = 512;
+
+fn list_limit(value: Option<&str>) -> usize {
+    value
+        .and_then(|value| value.parse::<usize>().ok())
+        .filter(|limit| (DEFAULT_LATE_MOST..=MAX_LATE_MOST).contains(limit))
+        .unwrap_or(DEFAULT_LATE_MOST)
+}
+
+fn late_most() -> usize {
+    static MOST: OnceLock<usize> = OnceLock::new();
+    *MOST.get_or_init(|| list_limit(std::env::var("VICTORY_LATE_MOST").ok().as_deref()))
+}
 
 struct PlacedFlight {
     number: u64,
@@ -2467,7 +2497,7 @@ struct Sent {
 ///    bottom-of-pipe write is known to satisfy, at an address a flight may
 ///    write ([`late_met`]);
 /// 4. the title blocks on a fence without an event;
-/// 5. the flights hold [`LATE_MOST`] host lists.
+/// 5. the flights hold [`late_most()`] host lists.
 ///
 /// The present is none of them: the copy to the back buffer is sent as a
 /// flight of its own (`Host::execute_own`, a list of its own for each
@@ -3048,7 +3078,7 @@ fn late_threads() {
             fail(format_args!("no thread to reset the lists of submissions sent ahead: {e}"));
         }
         tracing::info!(
-            most = LATE_MOST,
+            most = late_most(),
             "submissions are sent to the card without a wait for each, and landed by a thread of its own"
         );
     });
@@ -3189,7 +3219,7 @@ fn late_line(frames: f64) {
         ms[WHY_READ],
         waits[WHY_RUN],
         ms[WHY_RUN],
-        LATE_MOST,
+        late_most(),
         waits[WHY_MOST],
         ms[WHY_MOST],
         waits[WHY_FENCE],
@@ -3883,6 +3913,7 @@ impl Host {
             return;
         };
         let sizes = crate::memory::asked_sizes(order.iter().map(|&i| lists[i].host()));
+        let limit = late_most();
         let most = {
             let mut line = line();
             let Line {
@@ -3906,7 +3937,7 @@ impl Host {
                     .into_iter()
                     .map(|(at, what, bytes)| Late::Write(at, what, bytes)),
             );
-            *flying >= LATE_MOST
+            *flying >= limit
         };
         LATE_SENT[0].fetch_add(1, Ordering::Relaxed);
         RELAY_MOVED.notify_one();
@@ -3914,7 +3945,7 @@ impl Host {
             self.settle(WHY_READ);
         } else if most {
             // Until there are fewer, not until there are none.
-            relay_wait(WHY_MOST, |line| line.lists < LATE_MOST);
+            relay_wait(WHY_MOST, |line| line.lists < limit);
         } else {
             LINE_MOVED.notify_one();
         }

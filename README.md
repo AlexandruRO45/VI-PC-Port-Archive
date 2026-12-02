@@ -36,6 +36,7 @@ Settings go after the mode, or in `run.conf`:
 | `CONSOLE=series-s` | Series S profile |
 | `VICTORY_OUTPUT=2560x1440` | Output size: 1280x720, 1664x936, 1920x1080, 2560x1440 or 3840x2160. 2560x1440 by default; with FSR 4, 3840x2160 unless set |
 | `VICTORY_FULLSCREEN=1` | Borderless full screen |
+| `VICTORY_LATE_MOST=512` | Experimental submission backlog limit, 256 by default. Compare list-cap waits, GPU queue gaps and frame times. A larger limit holds more descriptors, upload data and scratch memory in flight |
 | `VICTORY_FULLSCREEN_RES=2560x1440` | Its size, if not the screen's |
 | `VICTORY_PILLARBOX=1` | With `VICTORY_FULLSCREEN=1`, black bars on a screen that is not 16:9 (ultrawide); uses a little more VRAM |
 | `VICTORY_BVH_BUILDER=0` | No ray tracing |
