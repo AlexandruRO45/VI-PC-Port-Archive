@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T09:38:58Z",
+  "generated_at": "2026-12-02T09:40:44Z",
   "counts": {
     "total_open_scanned": 970,
-    "gate_passing_candidates": 537,
-    "needing_tests": 190,
+    "gate_passing_candidates": 536,
+    "needing_tests": 189,
     "ready_to_merge": 73,
-    "llm_cached": 190,
+    "llm_cached": 189,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -4473,39 +4473,6 @@
         "Stale positive entries: names deleted by another process stay in the set until the next relist, so load tries to open a missing file.",
         "Names map grows with every folder seen and is never bounded or cleared.",
         "Test writes to a shared temp dir and cleans up only on success; a failed assert leaves the directory behind."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3478,
-      "title": "Recompiler: direct compute LDS is the block the program declares",
-      "url": "https://github.com/xcl-dev/xcl/pull/3478",
-      "author": "Foniass",
-      "base": "main",
-      "head_sha": "39f4df5416a4bb108ac1fb1fe708b292f590ac4d",
-      "updated_at": "2026-12-02T07:48:24Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12",
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run compute dispatches that use LDS, including barrier and split-wave groups, with XCL_DECLARED_LDS on and off. Confirm results match and that disk-cache entries for the two modes stay separate.",
-      "red_flags": [
-        "Diff and description are truncated mid-sentence, so the GPU test body and remaining file changes can't be fully reviewed.",
-        "Default-on change to compute LDS layout affects all LDS-using compute programs; out-of-bounds or clamp edge cases need coverage.",
-        "Performance figures come from one GPU and one title over a limited window and are not independently verified."
       ],
       "triaged_by": "claude-haiku-5-5"
     },

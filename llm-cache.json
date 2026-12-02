@@ -1476,20 +1476,6 @@
       "test_tier": 1,
       "testing_hint": "Run the compact-form literal test at 200 and 300 copies on both AMD and NVIDIA, and confirm compact and plain results match. Also confirm the one-word read test passes and fails without the fix."
     },
-    "3478:39f4df5416a4bb108ac1fb1fe708b292f590ac4d": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Diff and description are truncated mid-sentence, so the GPU test body and remaining file changes can't be fully reviewed.",
-        "Default-on change to compute LDS layout affects all LDS-using compute programs; out-of-bounds or clamp edge cases need coverage.",
-        "Performance figures come from one GPU and one title over a limited window and are not independently verified."
-      ],
-      "test_tier": 3,
-      "testing_hint": "Run compute dispatches that use LDS, including barrier and split-wave groups, with XCL_DECLARED_LDS on and off. Confirm results match and that disk-cache entries for the two modes stay separate."
-    },
     "3479:f9935af1647917d02a585dcdf160af0a5755d988": {
       "gpu_targets": [
         "nvidia",
