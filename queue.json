@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T03:04:04Z",
+  "generated_at": "2026-12-02T03:06:05Z",
   "counts": {
     "total_open_scanned": 942,
-    "gate_passing_candidates": 520,
-    "needing_tests": 175,
+    "gate_passing_candidates": 516,
+    "needing_tests": 174,
     "ready_to_merge": 63,
-    "llm_cached": 173,
-    "llm_calls_this_run": 0
+    "llm_cached": 174,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -4230,61 +4230,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 2646,
-      "title": "Scripts: let local PR checks use an upstream main ref",
-      "url": "https://github.com/xcl-dev/xcl/pull/2646",
-      "author": "luckyteagirl",
-      "base": "main",
-      "head_sha": "0076516606324eb898d50f29cc7b5f1a06bd4450",
-      "updated_at": "2026-12-01T08:33:34Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 0,
-      "areas": [
-        "area:docs-ci",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the local PR checker with --local and with --main-ref upstream/main against a commit that is only on upstream/main, and confirm the default origin/main behavior is unchanged. Then run scripts/test_pr_check.py.",
-      "red_flags": [
-        "New test shells out to the git binary and needs a writable temp directory and a git on PATH"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2645,
-      "title": "Scripts: replace coverage baselines atomically",
-      "url": "https://github.com/xcl-dev/xcl/pull/2645",
-      "author": "luckyteagirl",
-      "base": "main",
-      "head_sha": "5310ccce9ff14d9e0faabb4b2af2b770c27b42ff",
-      "updated_at": "2026-12-01T08:33:18Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 0,
-      "areas": [
-        "area:docs-ci",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the coverage gate tests and confirm that a failed baseline replacement leaves the previous file intact and cleans up temp files, and that a retry succeeds. On POSIX, confirm the existing baseline's mode is kept.",
-      "red_flags": [
-        "A new baseline with no existing file inherits NamedTemporaryFile's 0600 mode instead of the umask default, a silent permission change",
-        "The new test calls a run() helper that is not in the visible diff; confirm it is defined in the test module"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 2645,
       "title": "Scripts: replace coverage baselines atomically",
       "url": "https://github.com/xcl-dev/xcl/pull/2645",
@@ -5241,6 +5186,33 @@
         "The PR description is truncated mid-sentence, so the boot() ordering it relies on is not fully specified.",
         "The new test depends on XCL_PSO_AHEAD and XCL_DXIL_CACHE being read once per process, so it must stay the only test in its binary.",
         "used-shaders.txt shares the same gate, but the new test does not cover it and its effect is unmeasured on current main."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1077,
+      "title": "VFS: protect game folders on network shares from direct writes (#961)",
+      "url": "https://github.com/xcl-dev/xcl/pull/1077",
+      "author": "mahfuzinam0045-spec",
+      "base": "main",
+      "head_sha": "b028903ed838bcc1ac669dc2045fc177939aab06",
+      "updated_at": "2026-12-02T03:02:38Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the vfs unit tests, including unc_game_root_protects_game_folder_from_writes. On Windows with a real UNC share, confirm writes through the absolute UNC game path go to the overlay, and that unrelated UNC paths still ",
+      "red_flags": [
+        "Prefix matching depends on game_root_lc, data_root_lc, and own_roots_lc being normalized the same way as the lowercased input; trailing sepa",
+        "The test builds UNC roots with Path::new on backslash literals, so it only exercises the intended path on Windows."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
