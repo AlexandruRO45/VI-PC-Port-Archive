@@ -974,6 +974,14 @@ if ($Capture) {
     Write-Host "F9 saves a frame to $env:LEONIDA_CAPTURE"
 }
 $runArgs = @('run', "`"$Exe`"", '--execute', '--console', $console)
+$start = @{
+    FilePath = $leonida
+    ArgumentList = $runArgs
+    NoNewWindow = $true
+    Wait = $true
+    PassThru = $true
+    ErrorAction = 'Stop'
+}
 Push-Location $root   # leonida.toml is looked for here
 try {
     if ($Log) {
@@ -981,10 +989,11 @@ try {
         New-Item -ItemType Directory -Force $logs | Out-Null
         Get-ChildItem $logs -Filter 'play-*.log' | Sort-Object LastWriteTime -Descending | Select-Object -Skip 4 | Remove-Item -ErrorAction SilentlyContinue
         Write-Host "log: $logs\play-$stamp.log"
-        $process = Start-Process -FilePath $leonida -ArgumentList $runArgs -NoNewWindow -Wait -PassThru `
-            -RedirectStandardError "$logs\play-$stamp.log" -ErrorAction Stop
-    } else {
-        $process = Start-Process -FilePath $leonida -ArgumentList $runArgs -NoNewWindow -Wait -PassThru -ErrorAction Stop
+        $start.RedirectStandardError = "$logs\play-$stamp.log"
     }
+    $process = Start-Process @start
+} catch {
+    Write-Error "Could not start the runtime. $($_.Exception.Message)" -ErrorAction Continue
+    exit 1
 } finally { Pop-Location }
 exit $process.ExitCode

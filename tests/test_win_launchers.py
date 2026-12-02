@@ -337,6 +337,7 @@ class RuntimeExitTests(unittest.TestCase):
         root = Path(tmp.name)
         self.launcher = root / "scripts" / "play-d3d12.ps1"
         self.nvidia = root / "d3d12" / "scripts" / NVIDIA_LAUNCHER.name
+        self.preset = self.nvidia.with_name("play-X-2160p.ps1")
         runtime = root / "d3d12" / "target" / "diag" / "leonida.exe"
         self.game = root / "synthetic title"
         self.title = self.game / "game_scarlett_master.exe"
@@ -345,13 +346,17 @@ class RuntimeExitTests(unittest.TestCase):
             folder.mkdir(parents=True)
         shutil.copyfile(ROOT / "scripts" / self.launcher.name, self.launcher)
         shutil.copyfile(NVIDIA_LAUNCHER, self.nvidia)
+        shutil.copyfile(NVIDIA_LAUNCHER.with_name(self.preset.name), self.preset)
+        agility = runtime.parent / "D3D12" / "D3D12Core.dll"
+        agility.parent.mkdir()
+        agility.touch()
         self.title.touch()
         self.env = {name: value for name, value in os.environ.items() if not name.upper().startswith("LEONIDA_")}
         self.env.update(TEST_RUNTIME=str(runtime), LOCALAPPDATA=str(root))
 
-    def play(self, direct: bool, *args: str) -> subprocess.CompletedProcess[str]:
-        script_args = ([str(self.nvidia), "-Exe", str(self.title), "-NoSmoothMotion"] if direct else
-                       [str(self.launcher), "-Game", str(self.game), "-Data", str(self.data)])
+    def play(self, script: Path, *args: str) -> subprocess.CompletedProcess[str]:
+        script_args = ([str(self.launcher), "-Game", str(self.game), "-Data", str(self.data)] if script == self.launcher
+                       else [str(script), "-Exe", str(self.title), "-NoSmoothMotion"])
         return subprocess.run(
             [*self.powershell, "-File", *script_args, "-NoDlss", "-NoFrameGen", "-NoPrecompile", *args],
             env=self.env, capture_output=True, text=True, errors="replace", timeout=30,
@@ -371,17 +376,19 @@ public class FakeRuntime {
 '@
 """
         subprocess.run([*self.powershell, "-Command", compile_stub], env=self.env, check=True, timeout=60)
-        for direct, log, status, extra in (
-            (False, False, 23, ()),
-            (False, True, -1073740791, ()),  # 0xC0000409, as a signed Process.ExitCode
-            (True, False, 23, ("-MenuRestart",)),
-            (True, True, 23, ()),
-            (False, True, 0, ()),
+        for script, log, status, extra in (
+            (self.launcher, False, 23, ()),
+            (self.launcher, True, -1073740791, ()),  # 0xC0000409, as a signed Process.ExitCode
+            (self.nvidia, False, 23, ("-MenuRestart",)),
+            (self.nvidia, True, 23, ()),
+            (self.launcher, True, 0, ()),
+            (self.preset, False, 23, ()),
         ):
             self.env["TEST_RUNTIME_EXIT"] = str(status)
-            result = self.play(direct, "-SeriesX", "-Resolution", "2160", *extra, *(["-Log"] if log else []))
+            resolution = [] if script == self.preset else ["-SeriesX", "-Resolution", "2160"]
+            result = self.play(script, *resolution, *extra, *(["-Log"] if log else []))
             self.assertEqual(result.returncode, status & 0xFFFFFFFF,
-                             f"{direct=} {log=} {status=} {extra=}\n{result.stdout}{result.stderr}")
+                             f"{script.name} {log=} {status=} {extra=}\n{result.stdout}{result.stderr}")
             if log:
                 logfile, = (Path(line.removeprefix("log: ")) for line in result.stdout.splitlines()
                             if line.startswith("log: "))
@@ -390,16 +397,25 @@ public class FakeRuntime {
             else:
                 self.assertIn("synthetic runtime ran", result.stderr)
 
+    def test_spawn_failure_returns_nonzero(self) -> None:
+        Path(self.env["TEST_RUNTIME"]).write_text("not a runnable executable\n", encoding="utf-8", newline="\n")
+        for script in (self.nvidia, self.launcher, self.preset):
+            for logging in ([], ["-Log"]):
+                with self.subTest(script=script.name, logging=logging):
+                    result = self.play(script, *logging)
+                    self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                    self.assertIn("Could not start the runtime", result.stderr)
+
     def test_explicit_height_validation_fails_without_starting_the_runtime(self) -> None:
         Path(self.env["TEST_RUNTIME"]).touch()
-        for direct in (False, True):
-            series_s = [] if direct else ["-SeriesS"]
-            rejected = self.play(direct, *series_s, "-Resolution", "2160")
-            self.assertEqual(rejected.returncode, 1, f"{direct=}\n{rejected.stdout}{rejected.stderr}")
+        for script in (self.launcher, self.nvidia):
+            series_s = ["-SeriesS"] if script == self.launcher else []
+            rejected = self.play(script, *series_s, "-Resolution", "2160")
+            self.assertEqual(rejected.returncode, 1, f"{script.name}\n{rejected.stdout}{rejected.stderr}")
             self.assertIn("That console outputs 1080p: 2160p is above it.", rejected.stdout)
             self.assertEqual(rejected.stderr, "")
-            preview = self.play(direct, "-SeriesX", "-Resolution", "2160", "-DryRun")
-            self.assertEqual(preview.returncode, 0, f"{direct=}\n{preview.stdout}{preview.stderr}")
+            preview = self.play(script, "-SeriesX", "-Resolution", "2160", "-DryRun")
+            self.assertEqual(preview.returncode, 0, f"{script.name}\n{preview.stdout}{preview.stderr}")
             self.assertIn("LEONIDA_RENDER_SCALE=1", preview.stdout)
             self.assertEqual(preview.stderr, "")
 
