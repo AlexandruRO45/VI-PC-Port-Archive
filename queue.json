@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T09:22:18Z",
+  "generated_at": "2026-12-02T09:27:10Z",
   "counts": {
     "total_open_scanned": 970,
     "gate_passing_candidates": 537,
     "needing_tests": 192,
     "ready_to_merge": 71,
     "llm_cached": 192,
-    "llm_calls_this_run": 4
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -1114,7 +1114,7 @@
       "author": "ArtuArtaza",
       "base": "main",
       "head_sha": "73a197aa1813b8b813e9bcd8a1fc786b8715ef14",
-      "updated_at": "2026-12-02T01:00:44Z",
+      "updated_at": "2026-12-02T09:25:31Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
