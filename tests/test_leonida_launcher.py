@@ -295,6 +295,132 @@ class UpdateTests(unittest.TestCase):
         self.assertFalse(launcher.normalise({"check_updates": False})["check_updates"])
 
 
+class OutputPumpTests(unittest.TestCase):
+    """Issue #3175: with -Log off the runtime's stderr comes through the pipe, and the window's pump drained the whole
+    queue in one turn with one insert per line, so the window stopped answering clicks while it caught up."""
+
+    def queued(self, items):
+        lines = launcher.queue.Queue()
+        for item in items:
+            lines.put(item)
+        return lines
+
+    def test_a_turn_takes_at_most_the_batch_and_leaves_the_rest_queued(self):
+        game = object()
+        lines = self.queued(("line", game, f"{i}\n") for i in range(launcher.OUTPUT_BATCH * 3 + 5))
+        turn = launcher.take_output(lines)
+        # One insert's worth: the whole batch in one item, in order, and the rest left for the next turns.
+        self.assertEqual(len(turn), 1)
+        self.assertEqual(turn[0][:2], ("lines", game))
+        self.assertEqual(turn[0][2], [f"{i}\n" for i in range(launcher.OUTPUT_BATCH)])
+        self.assertEqual(lines.qsize(), launcher.OUTPUT_BATCH * 2 + 5)
+        self.assertEqual(launcher.take_output(lines, limit=3)[0][2],
+                         [f"{launcher.OUTPUT_BATCH + i}\n" for i in range(3)])
+        self.assertEqual(launcher.take_output(self.queued([])), [])
+
+    def test_runs_are_joined_per_process_and_kept_in_order(self):
+        old, new = object(), object()
+        status = {"kind": "current", "behind": 0}
+        lines = self.queued([("line", old, "a\n"), ("line", old, "b\n"), ("exit", old, 0), ("update", None, status),
+                             ("line", old, "late\n"), ("line", new, "c\n"), ("line", new, "d\n")])
+        turn = launcher.take_output(lines)
+        self.assertEqual([(k, p, v) for k, p, v in turn],
+                         [("lines", old, ["a\n", "b\n"]), ("exit", old, 0), ("update", None, status),
+                          ("lines", old, ["late\n"]), ("lines", new, ["c\n", "d\n"])])
+        self.assertTrue(lines.empty())
+
+    # The two tests above are #3192's (1mshy), as written there; those below are this launcher's.
+
+    def test_info_and_rail_items_keep_their_place(self):
+        game = object()
+        lines = self.queued([("line", game, "a\n"), ("info", None, "info"), ("line", game, "b\n"),
+                             ("rail", None, "abc1234"), ("line", game, "c\n"), ("line", game, "d\n")])
+        self.assertEqual(launcher.take_output(lines),
+                         [("lines", game, ["a\n"]), ("info", None, "info"), ("lines", game, ["b\n"]),
+                          ("rail", None, "abc1234"), ("lines", game, ["c\n", "d\n"])])
+
+    def test_a_flood_of_10001_lines_is_one_insert_a_turn(self):
+        game = object()
+        lines = self.queued(("line", game, "x\n") for _ in range(10_001))
+        turns = []
+        while not lines.empty():
+            turns.append(launcher.take_output(lines))
+        self.assertEqual([len(turn) for turn in turns], [1] * 6)   # 5 full batches and the last line
+        self.assertEqual(sum(len(turn[0][2]) for turn in turns), 10_001)
+        self.assertEqual(launcher.OUTPUT_RESUME_MS, 10)
+
+    def test_the_window_pump_goes_through_take_output(self):
+        # The pump lives in run_gui (Tk only): its source must take the queue through take_output, never drain it
+        # line by line, and come back after OUTPUT_RESUME_MS while more is queued.
+        import ast
+        tree = ast.parse((ROOT / "tools" / "leonida_launcher.py").read_text(encoding="utf-8"))
+        pumps = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "pump"]
+        self.assertEqual(len(pumps), 1)
+        calls = {c.func.id if isinstance(c.func, ast.Name) else getattr(c.func, "attr", "")
+                 for c in ast.walk(pumps[0]) if isinstance(c, ast.Call)}
+        self.assertIn("take_output", calls)
+        self.assertNotIn("get_nowait", calls)
+        self.assertIn("OUTPUT_RESUME_MS", {n.id for n in ast.walk(pumps[0]) if isinstance(n, ast.Name)})
+
+
+class EffectiveConsoleTests(unittest.TestCase):
+    """The Play card's commit-limit warning follows the profile the next PLAY runs: the launcher's when it was changed
+    since the last PLAY (-Chosen), else the F1 menu's LEONIDA_MENU_CONSOLE (play-nvidia.ps1)."""
+
+    LOW, RAM = 40 * 1024 ** 3, 32 * 1024 ** 3
+
+    def unchanged(self, **values):
+        s = settings(**values)
+        s["last_switches"] = launcher.json.dumps(launcher.switch_args(s))
+        return s
+
+    def warns(self, s, menu):
+        x = launcher.effective_console(s, menu, windows=True) == "series-x"
+        return launcher.memory_note(x, self.LOW, self.RAM, short=True) is not None
+
+    def test_an_unchanged_launcher_profile_leaves_the_f1_menus(self):
+        s = self.unchanged(series_s=True)
+        self.assertEqual(launcher.effective_console(s, {"LEONIDA_MENU_CONSOLE": "series-x"}, windows=True), "series-x")
+        self.assertTrue(self.warns(s, {"LEONIDA_MENU_CONSOLE": "series-x"}))
+        x = self.unchanged(series_x=True)
+        self.assertEqual(launcher.effective_console(x, {"LEONIDA_MENU_CONSOLE": "series-s"}, windows=True), "series-s")
+        self.assertFalse(self.warns(x, {"LEONIDA_MENU_CONSOLE": "series-s"}))
+
+    def test_a_profile_changed_since_the_last_play_wins(self):
+        s = settings(series_s=True)
+        s["last_switches"] = launcher.json.dumps(launcher.switch_args(settings()))   # Series X at the last PLAY
+        self.assertEqual(launcher.effective_console(s, {"LEONIDA_MENU_CONSOLE": "series-x"}, windows=True), "series-s")
+        self.assertFalse(self.warns(s, {"LEONIDA_MENU_CONSOLE": "series-x"}))
+        x = settings()
+        x["last_switches"] = launcher.json.dumps(launcher.switch_args(settings(series_s=True)))
+        self.assertTrue(self.warns(x, {"LEONIDA_MENU_CONSOLE": "series-s"}))
+        # Another option changed since: the profile still counts as unchanged.
+        other = self.unchanged(series_s=True)
+        other["dlss"] = False
+        self.assertTrue(self.warns(other, {"LEONIDA_MENU_CONSOLE": "series-x"}))
+
+    def test_without_a_menu_console_the_launchers(self):
+        for s in (self.unchanged(series_s=True), settings(series_s=True)):
+            self.assertEqual(launcher.effective_console(s, {}, windows=True), "series-s")
+            self.assertFalse(self.warns(s, {}))
+            self.assertFalse(self.warns(s, {"LEONIDA_MENU_CONSOLE": ""}))   # unset: the command line's
+            self.assertFalse(self.warns(s, {"LEONIDA_MENU_CONSOLE": "xbox"}))
+        self.assertEqual(launcher.effective_console(self.unchanged(), {}, windows=True), "series-x")
+
+    def test_the_first_play_follows_the_menu(self):
+        # No last PLAY: the launcher passes -Chosen none, so play-d3d12.ps1 counts nothing as typed.
+        s = settings(series_s=True)
+        self.assertEqual(launcher.chosen_switches(launcher.switch_args(s), s["last_switches"]), [])
+        self.assertIn("none", launcher.play_command(s, repo="R", windows=True, chosen=[]))
+        self.assertEqual(launcher.effective_console(s, {"LEONIDA_MENU_CONSOLE": "Series-X"}, windows=True),
+                         "series-x")
+
+    def test_linux_reads_no_menu_file(self):
+        s = settings(series_x=False)
+        self.assertEqual(launcher.effective_console(s, {"LEONIDA_MENU_CONSOLE": "series-x"}, windows=False),
+                         "series-s")
+
+
 class NvidiaCacheNoteTests(unittest.TestCase):
     def test_the_note_names_the_setting_and_where_it_is(self):
         note = launcher.NVIDIA_CACHE_NOTE

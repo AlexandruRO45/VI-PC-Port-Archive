@@ -38,8 +38,10 @@ needs its line in every file, which `tests/test_leonida_launcher.py` checks (sam
   - *Play*: the PLAY pill runs `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\play-d3d12.ps1 -Game
     <folder> -Data <folder>` plus the switches chosen in Settings (on Linux `scripts/play-linux.sh
     <folder>/game_scarlett_master.exe`, with `--series-x` if chosen). Under it: the state, the game folder (or where
-    to choose it), a one-line warning while the saved profile is Series X and the commit limit is under 64 GiB
-    (as in Settings, below), the options PLAY passes and what the in-game F1 menu saved (below). The state reads a
+    to choose it), a one-line warning while the profile the next PLAY runs is Series X and the commit limit is under
+    64 GiB (as in Settings, below; that profile is the launcher's when it was changed since the last PLAY, otherwise
+    the F1 menu's `LEONIDA_MENU_CONSOLE` when the menu saved one, as the scripts decide it, below), the options PLAY
+    passes and what the in-game F1 menu saved (below). The state reads a
     few of the script's own messages: Starting, Building the runtime, Preparing shaders, Running (a guess from the text;
     the log is the truth); at the end it says the game closed, closed right after starting (with what to send), or
     stopped with an error code. Only one thing runs at a time: while it runs PLAY becomes Stop, which, after a
@@ -48,7 +50,10 @@ needs its line in every file, which `tests/test_leonida_launcher.py` checks (sam
     follow, a failed fetch); the time of the last check with **Check now**; what is new, one line per new commit on
     the followed branch's first-parent line (a merged pull request is named `#N` and its title), six at most and
     "+ n more"; and **Update Mandy** when there is something to take.
-  - *Output*: the script's output, with **Run in diagnostic mode** and **Copy my info**.
+  - *Output*: the script's output, with **Run in diagnostic mode** and **Copy my info**. The window takes at most
+    2 000 lines a turn, each run of them in one insert, and comes back after 10 ms while more is waiting, so a run
+    that floods the pipe (the runtime's stderr without `-Log`) leaves the window answering (`take_output`, the design
+    of #3192).
 
   The rail shows the same update state at its bottom, with the time of the last check.
 - **Settings**: the page of the launcher mockup OreoFR chose: cards in two columns
@@ -62,7 +67,8 @@ needs its line in every file, which `tests/test_leonida_launcher.py` checks (sam
     expect stutters and frame generation cutting in and out (every frame over 100 ms resets it); it suggests
     Series S or a fixed page file that brings the limit to about 80 GB, and the pointer on it shows the steps
     (`sysdm.cpl` > Advanced > Performance Settings > Advanced > Virtual memory > Custom size) with a size for
-    this PC. It follows the profile control before Save, blocks nothing and changes no switch. The page-file steps
+    this PC. It follows the profile control before Save, blocks nothing and changes no switch; when the F1 menu saved
+    another console, the profile's "F1 menu: Series X" line (below) says so. The page-file steps
     and the measurements are in [d3d12/docs/windows-memory.md](../d3d12/docs/windows-memory.md).
   - *Frame generation*: the mode, DLSS (nothing passed: the runtime's own choice, 2x on RTX 40 and 50 with NVIDIA's
     files; a `-FrameGen` multiplier saved earlier is still passed), FSR (`-FsrFrameGen`) or Off (`-NoFrameGen`);
@@ -138,6 +144,11 @@ saved ("Saved in the F1 menu", read again when the window comes back to the fron
 then uses the launcher's options and the game's defaults. With no file or nothing in it the card says "Nothing saved
 in the F1 menu" rather than hiding the section, so a clear shows its result where it was asked for.
 
+The Play card's commit-limit warning uses the same order for the console (`effective_console`): the launcher's
+profile if it changed since the last PLAY, otherwise the menu's `LEONIDA_MENU_CONSOLE` (`series-x` or `series-s`)
+when the file holds one, otherwise the launcher's. At the first PLAY nothing counts as changed (`-Chosen none`), so
+the menu's console wins there too. It is read again with the menu file (focus, end of a run).
+
 ## Settings file
 
 `%APPDATA%\Leonida\launcher.json` (Linux: `~/.config/leonida/launcher.json`), written when you press Save or close the
@@ -147,7 +158,8 @@ window. Unknown or mistyped keys are ignored.
 
 `python -I tests/test_leonida_saves.py` does the same for the Saves page on fake save trees. `python -I tests/test_leonida_launcher.py` covers the parts without a window: reading and writing the settings, the
 command line each option produces (checked against the switch names in `scripts/play-d3d12.ps1`), the advanced
-options and their quoting, the F1 menu's file (reading it and deleting only that file), the translations (every
+options and their quoting, the F1 menu's file (reading it and deleting only that file), which console the warning
+follows, the output pump's batches (`take_output`: 10 001 lines are one insert a turn), the translations (every
 text of the window in every language), the language choice, the driver number, Copy my info, the mod list, what is
 new upstream (the pull requests' titles) and the Python offer of `Launcher.bat`.
 

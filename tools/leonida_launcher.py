@@ -356,6 +356,25 @@ def menu_note(option: str, values: dict) -> str:
     return t("F1 menu: {value}", value=shown)
 
 
+CONSOLE_SWITCHES = {"SeriesS", "SeriesX"}
+
+
+def effective_console(settings: dict, menu: dict, windows: bool = WINDOWS) -> str:
+    """The profile the next PLAY runs, "series-x" or "series-s", with the start scripts' precedence: the launcher's
+    profile when its switch is among those changed since the last PLAY (chosen_switches: play-d3d12.ps1 -Chosen),
+    otherwise the F1 menu's LEONIDA_MENU_CONSOLE when the menu file (`menu`: read_menu_settings) holds one, otherwise
+    the launcher's. At the first PLAY nothing counts as changed (`-Chosen none`), so the menu's wins there too, as in
+    play-nvidia.ps1 ("What the F1 menu saved"). Linux: play-linux.sh reads no menu file, the launcher's profile."""
+    if not windows:
+        return "series-x" if settings["series_x"] else "series-s"
+    own = "series-s" if settings["series_s"] else "series-x"   # Series X unless -SeriesS (the script's default)
+    if CONSOLE_SWITCHES & set(chosen_switches(switch_args(settings), settings.get("last_switches", ""))):
+        return own
+    saved = str(menu.get("LEONIDA_MENU_CONSOLE", "")).strip().lower()
+    # An empty value leaves the command line's console (play-nvidia.ps1: `if ($v) { $console = $v }`).
+    return saved if saved in ("series-x", "series-s") else own
+
+
 def ps_quote(text: str) -> str:
     """`text` as a single-quoted PowerShell string. Every quote inside is doubled: PowerShell takes the typographic
     single quotes (U+2018 to U+201B) for ' too, so a folder named with one would end the string."""
@@ -900,6 +919,32 @@ def spawn(command: list[str], cwd: str) -> subprocess.Popen:
                             stderr=subprocess.STDOUT, **kwargs)
 
 
+# The window's output pump (Launcher.pump) takes at most OUTPUT_BATCH items of the reader threads' queue a turn, so a
+# run that writes faster than the output box draws (the runtime's stderr with -Log off) cannot hold Tk's thread: clicks
+# and redraws get their turn between two. A turn that leaves more queued comes back after OUTPUT_RESUME_MS, not 100 ms.
+OUTPUT_BATCH = 2000
+OUTPUT_RESUME_MS = 10
+
+
+def take_output(lines: queue.Queue, limit: int = OUTPUT_BATCH) -> list[tuple]:
+    """Up to `limit` items of `lines` ((kind, process, value) from the reader threads), in order and without waiting,
+    with each run of "line" items of one process joined into one ("lines", process, [text, ...]) item: the output box
+    then takes one insert per run rather than one per line, which is what kept the window from its own events."""
+    taken: list[tuple] = []
+    for _ in range(limit):
+        try:
+            kind, process, value = lines.get_nowait()
+        except queue.Empty:
+            break
+        if kind != "line":
+            taken.append((kind, process, value))
+        elif taken and taken[-1][0] == "lines" and taken[-1][1] is process:
+            taken[-1][2].append(value)
+        else:
+            taken.append(("lines", process, [value]))
+    return taken
+
+
 def open_folder(path: str) -> None:
     os.makedirs(path, exist_ok=True)
     if WINDOWS:
@@ -1432,6 +1477,8 @@ def run_gui() -> int:
                 return
             self.menu_shown = values
             self.render_menu_notes(values)
+            # The F1 menu's console can be the one the next PLAY runs: Play's commit-limit line follows it.
+            self.refresh_memory()
             px = self.px
             box = getattr(self, "menu_box", None)
             if box is None:
@@ -1700,14 +1747,16 @@ def run_gui() -> int:
                 pass
 
         def refresh_memory(self):
-            """The commit-limit warnings: Play's line from the saved profile, Settings' note from the Profile control
-            as it is now (so it follows a switch between S and X before Save)."""
+            """The commit-limit warnings: Play's line from the profile the next PLAY runs (effective_console: the saved
+            one, or the F1 menu's when the launcher's has not changed since the last PLAY), Settings' note from the
+            Profile control as it is now (so it follows a switch between S and X before Save; the control's own
+            "F1 menu: Series X" note says when the menu holds another)."""
             limit, phys = self.memory
-            # Windows: Series X unless -SeriesS (the script's default); Linux: --series-x only when chosen.
-            saved_x = not self.settings["series_s"] if WINDOWS else self.settings["series_x"]
+            menu = self.menu_shown if getattr(self, "menu_shown", None) is not None else read_menu_settings(REPO)
+            runs_x = effective_console(self.settings, menu) == "series-x"
             line = getattr(self, "memory_line", None)
             if line is not None:
-                text = memory_note(saved_x, limit, phys, short=True)
+                text = memory_note(runs_x, limit, phys, short=True)
                 line.configure(text=text or "")
                 if text:
                     line.grid()
@@ -1814,30 +1863,34 @@ def run_gui() -> int:
             self.lines.put(("exit", process, code))
 
         def pump(self):
-            try:
-                while True:
-                    kind, process, value = self.lines.get_nowait()
-                    if kind == "update":
-                        self.show_update(value)
-                        continue
-                    if kind == "info":
-                        self.show_info(value)
-                        continue
-                    if kind == "rail":
-                        self.rail_seen = value
-                        self.rail_info.set(value)
-                        continue
-                    if process is not self.process:
-                        continue
-                    if kind == "line":
-                        self.append(value)
-                        if self.kind == "game":
-                            self.set_state(state_for_line(self.state, value))
-                    else:
-                        self.finished(value)
-            except queue.Empty:
-                pass
-            self.root.after(100, self.pump)
+            # At most OUTPUT_BATCH items a turn, each run of lines in one insert (take_output, whose design and names
+            # are those of #3192 by 1mshy, the same fix on main's launcher): a run that floods the pipe (the runtime's
+            # stderr with -Log off, issue #3175) no longer holds the window. take_output keeps info and rail items in
+            # their place like exit and update.
+            for kind, process, value in take_output(self.lines):
+                if kind == "update":
+                    self.show_update(value)
+                    continue
+                if kind == "info":
+                    self.show_info(value)
+                    continue
+                if kind == "rail":
+                    self.rail_seen = value
+                    self.rail_info.set(value)
+                    continue
+                if process is not self.process:
+                    continue
+                if kind == "lines":
+                    self.append("".join(value))
+                    if self.kind == "game":
+                        state = self.state
+                        for line in value:
+                            state = state_for_line(state, line)
+                        if state != self.state:
+                            self.set_state(state)
+                else:
+                    self.finished(value)
+            self.root.after(100 if self.lines.empty() else OUTPUT_RESUME_MS, self.pump)
 
         def finished(self, code):
             quick = time.monotonic() - self.started < 30
