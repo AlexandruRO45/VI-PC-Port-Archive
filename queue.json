@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T03:01:31Z",
+  "generated_at": "2026-12-02T03:04:04Z",
   "counts": {
     "total_open_scanned": 942,
-    "gate_passing_candidates": 522,
-    "needing_tests": 180,
+    "gate_passing_candidates": 520,
+    "needing_tests": 175,
     "ready_to_merge": 63,
-    "llm_cached": 174,
+    "llm_cached": 173,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -141,39 +141,6 @@
         "Test file diff is truncated, so the full batching assertions could not be reviewed",
         "may_use_lds pre-scan heuristic (DS op classification, GDS check) gates batching; a miss could expand XCL_X_SLOT into LDS",
         "Single first_lane(exec) call is shared across the batch; correctness depends on no batched instruction writing EXEC"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2293,
-      "title": "kernelx: physical pages as section slices that can be mapped at many addresses",
-      "url": "https://github.com/xcl-dev/xcl/pull/2293",
-      "author": "adiologydev",
-      "base": "main",
-      "head_sha": "03ceddb0be3d06287ca21ae800dbb0d7f98049e7",
-      "updated_at": "2026-12-01T07:45:54Z",
-      "goal": true,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "Pipodi"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the 7 new sections.rs unit tests on Windows 10 1803+ and confirm a page mapped at two addresses shows one value. Check that placeholder cleanup leaves no leaked address space.",
-      "red_flags": [
-        "Diff is truncated mid-test (\"asse\"), so the test bodies are incomplete in this copy.",
-        "reserve(Some(at)) can leak a placeholder when the address is taken and the returned pointer differs from the requested one.",
-        "Module is unused (dead_code allowed), so runtime risk is low but the unsafe Send/Sync impls and placeholder APIs are untested in-game."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -1108,7 +1075,7 @@
       "author": "mastrr9",
       "base": "main",
       "head_sha": "66d892164d14eb091f175c2763574d02e348fd2e",
-      "updated_at": "2026-12-01T04:12:45Z",
+      "updated_at": "2026-12-02T03:00:54Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -3076,71 +3043,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 3563,
-      "title": "Recompiler: split wave64 halves skip the exchange at local votes and uniform first-lane reads",
-      "url": "https://github.com/xcl-dev/xcl/pull/3563",
-      "author": "Royalflamejlh",
-      "base": "main",
-      "head_sha": "8a02160af1d6152099312b8988ba2ac361dd694e",
-      "updated_at": "2026-12-02T02:11:15Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": false,
-      "test_tier": 3,
-      "areas": [
-        "area:docs-ci",
-        "area:recompiler",
-        "area:shaders"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Compare wave64 compute and mesh shader output with XCL_WAVE64_IDIOMS=0 against the default build, covering programs with execz-guarded lane work and readfirstlane of uniform values. Outputs should match exactly.",
-      "red_flags": [
-        "Diff is truncated, so the uniform first-lane logic and its tests are not reviewable from the provided text",
-        "Header says +693 lines for idioms.rs but the summary says 677 lines",
-        "Site-count reduction was measured on a tree with other unmerged PRs, not on this branch"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3562,
-      "title": "Recompiler: a wave64 compute program folds into one 32-lane wave",
-      "url": "https://github.com/xcl-dev/xcl/pull/3562",
-      "author": "Royalflamejlh",
-      "base": "main",
-      "head_sha": "913af192c7c67e82bfd2daa5d8c50fc48f7e5173",
-      "updated_at": "2026-12-02T02:11:18Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": false,
-      "test_tier": 3,
-      "areas": [
-        "area:docs-ci",
-        "area:recompiler",
-        "area:shaders",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "With XCL_WAVE64_FOLD=1 on an NVIDIA GPU, confirm wave64 compute programs match the split form's output and do not hang at world start; with the flag unset, confirm output and cache keys are unchanged.",
-      "red_flags": [
-        "Folded form's GPU time vs the split form is unmeasured; the cited port measured no clear gain",
-        "Ported from a GPL-3.0-or-later source; the header date and THIRD_PARTY entry need license and provenance review",
-        "Diff is truncated; the 1,157-line rewrite and fold_tests.rs could not be fully reviewed"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 3562,
       "title": "Recompiler: a wave64 compute program folds into one 32-lane wave",
       "url": "https://github.com/xcl-dev/xcl/pull/3562",
@@ -3237,37 +3139,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 3556,
-      "title": "Shaders: under Wine a pipeline loaded from its blob keeps that blob",
-      "url": "https://github.com/xcl-dev/xcl/pull/3556",
-      "author": "Royalflamejlh",
-      "base": "main",
-      "head_sha": "a91ccd9e80029935ecad4a5fe7a96be88f15aafa",
-      "updated_at": "2026-12-02T01:56:41Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:shaders"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Under Wine with VKD3D_CONFIG=pipeline_library_app_cache, confirm a pipeline loaded from its blob keeps the full blob after the offline pass, and that a following pass does not recompile it. Check the Windows path still t",
-      "red_flags": [
-        "Blob parsing hardcodes the VKB\\x05 magic, the 48-byte header, and chunk kind values (<=6, payload kinds <=3) without a visible spec; a vkd3d",
-        "Under-Wine gating is applied via util::under_wine() at the call site, but the new test calls handed_back directly, so the build_with_blob in",
-        "Unwalkable blobs return None and are silently treated as misses, so a format mismatch fails quietly into full recompiles with no logging or "
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 3507,
       "title": "D3D12.X: under Wine the driver blob cache answers a missing name from a listing",
       "url": "https://github.com/xcl-dev/xcl/pull/3507",
@@ -3329,33 +3200,6 @@
         "Diff and description are truncated mid-sentence, so the GPU test body and remaining file changes can't be fully reviewed.",
         "Default-on change to compute LDS layout affects all LDS-using compute programs; out-of-bounds or clamp edge cases need coverage.",
         "Performance figures come from one GPU and one title over a limited window and are not independently verified."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3310,
-      "title": "DirectStorage: requests with swizzle modes 1\u00964 are interleaved on the CPU",
-      "url": "https://github.com/xcl-dev/xcl/pull/3310",
-      "author": "Foniass",
-      "base": "main",
-      "head_sha": "cf735734a83ceef280d408d981d64afad0c1499d",
-      "updated_at": "2026-12-01T22:45:54Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:directstorage"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify swizzle modes 1-4 interleave into 16/32 KiB groups in the documented stream order, that non-multiple destinations return E_DESTINATION_SIZE, and that modes above 4 return E_DECOMPRESSION. Confirm the layouts again",
-      "red_flags": [
-        "Group layouts are derived from mode names only and were not checked against a real title, console output, or reference data.",
-        "execute() slices unpacked[..n] without a length check; a short zlib or BCPack output could panic instead of returning an error."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -3968,34 +3812,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 2672,
-      "title": "Resolve relative smoke launcher path",
-      "url": "https://github.com/xcl-dev/xcl/pull/2672",
-      "author": "luckyteagirl",
-      "base": "main",
-      "head_sha": "da683503aab15e09aef38dc6183b8709e843b3ca",
-      "updated_at": "2026-12-01T08:38:54Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 0,
-      "areas": [
-        "area:docs-ci",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the new relative-path regression script from the repo root and confirm smoke.ps1 with `-Xcl .\\xcl.cmd` after Push-Location launches the fixture launcher and reports the expected frame and PresentX counts.",
-      "red_flags": [
-        "The regression asserts an exact smoke output string, so it will break if the smoke summary format changes.",
-        "The test is Windows-only (.cmd launcher, powershell.exe/pwsh.exe) and may not run in non-Windows CI."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 2669,
       "title": "Read saved coverage reports with JSON encoding detection",
       "url": "https://github.com/xcl-dev/xcl/pull/2669",
@@ -4410,6 +4226,61 @@
       "testing_hint": "Run the local PR checker with --local and with --main-ref upstream/main against a commit that is only on upstream/main, and confirm the default origin/main behavior is unchanged. Then run scripts/test_pr_check.py.",
       "red_flags": [
         "New test shells out to the git binary and needs a writable temp directory and a git on PATH"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2646,
+      "title": "Scripts: let local PR checks use an upstream main ref",
+      "url": "https://github.com/xcl-dev/xcl/pull/2646",
+      "author": "luckyteagirl",
+      "base": "main",
+      "head_sha": "0076516606324eb898d50f29cc7b5f1a06bd4450",
+      "updated_at": "2026-12-01T08:33:34Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:docs-ci",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the local PR checker with --local and with --main-ref upstream/main against a commit that is only on upstream/main, and confirm the default origin/main behavior is unchanged. Then run scripts/test_pr_check.py.",
+      "red_flags": [
+        "New test shells out to the git binary and needs a writable temp directory and a git on PATH"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2645,
+      "title": "Scripts: replace coverage baselines atomically",
+      "url": "https://github.com/xcl-dev/xcl/pull/2645",
+      "author": "luckyteagirl",
+      "base": "main",
+      "head_sha": "5310ccce9ff14d9e0faabb4b2af2b770c27b42ff",
+      "updated_at": "2026-12-01T08:33:18Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:docs-ci",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the coverage gate tests and confirm that a failed baseline replacement leaves the previous file intact and cleans up temp files, and that a retry succeeds. On POSIX, confirm the existing baseline's mode is kept.",
+      "red_flags": [
+        "A new baseline with no existing file inherits NamedTemporaryFile's 0600 mode instead of the umask default, a silent permission change",
+        "The new test calls a run() helper that is not in the visible diff; confirm it is defined in the test module"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5374,40 +5245,13 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 1077,
-      "title": "VFS: protect game folders on network shares from direct writes (#961)",
-      "url": "https://github.com/xcl-dev/xcl/pull/1077",
-      "author": "mahfuzinam0045-spec",
-      "base": "main",
-      "head_sha": "b028903ed838bcc1ac669dc2045fc177939aab06",
-      "updated_at": "2026-12-01T04:46:20Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Confirm that UNC paths inside the game root, data root, or own XCL folders still classify as Game/Data/own targets, and that external UNC paths still pass through. Check a game root given with a trailing backslash.",
-      "red_flags": [
-        "Unit test covers only the game-root branch; data_root_lc and own_roots_lc UNC matches are untested",
-        "Prefix matching depends on game_root_lc having no trailing separator; a root with a trailing backslash may fail to match its children"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 1014,
       "title": "Shaders: xcl disasm prints waitcnt counters, hwreg() and sendmsg()",
       "url": "https://github.com/xcl-dev/xcl/pull/1014",
       "author": "upipibi",
       "base": "main",
       "head_sha": "7cd41d98a519b8b25f0005efdb2094f64ea12ad3",
-      "updated_at": "2026-12-01T04:38:07Z",
+      "updated_at": "2026-12-02T03:02:18Z",
       "goal": false,
       "gpu_targets": [
         "amd"
@@ -5437,7 +5281,7 @@
       "author": "upipibi",
       "base": "main",
       "head_sha": "6d247e569d3b30e15aa602fa0eaa0d64bbb3e4f2",
-      "updated_at": "2026-12-01T04:37:51Z",
+      "updated_at": "2026-12-02T03:02:16Z",
       "goal": false,
       "gpu_targets": [
         "amd"
@@ -5467,7 +5311,7 @@
       "author": "MajorUnfazed",
       "base": "main",
       "head_sha": "15a9aa3395efeafe5614ef65324715c5042de3f9",
-      "updated_at": "2026-12-01T04:29:33Z",
+      "updated_at": "2026-12-02T03:01:53Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
