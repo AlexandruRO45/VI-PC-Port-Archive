@@ -155,6 +155,10 @@ fn reveal(page: usize) {
         return;
     }
     let shown = get().is_some_and(|um| um.reveal(page << 16, K64));
+    finish_reveal(page, entry, shown);
+}
+
+fn finish_reveal(page: usize, entry: u64, shown: bool) {
     unlock(page, if shown { entry | SEEN } else { entry });
     if shown {
         count(SEEN_LATER, 1);
@@ -167,10 +171,59 @@ fn reveal(page: usize) {
     }
 }
 
+/// Try contiguous newly wanted pages in one RADV call. Hold only the page
+/// locks in the run, in increasing address order. End the run rather than
+/// waiting with its locks held when a remap or CPU materialization is busy.
+fn reveal_runs(base: usize, mut bits: u64) {
+    let mut entries = [0; 64];
+    while bits != 0 {
+        let first = bits.trailing_zeros() as usize;
+        let mut bit = first;
+        while bit < 64 && bits & (1 << bit) != 0 {
+            let slot = &TABLE[base + bit];
+            let entry = slot.load(Ordering::Acquire);
+            if entry & (BUSY | BOUND | EAGER | SEEN) != BOUND
+                || slot
+                    .compare_exchange(entry, entry | BUSY, Ordering::AcqRel, Ordering::Acquire)
+                    .is_err()
+            {
+                break;
+            }
+            entries[bit - first] = entry;
+            bits &= !(1 << bit);
+            bit += 1;
+        }
+        if bit == first {
+            reveal(base + first);
+            bits &= !(1 << first);
+            continue;
+        }
+        let n = bit - first;
+        let first = base + first;
+        let shown = get().is_some_and(|um| um.reveal(first << 16, n * K64));
+        if shown {
+            for (i, &entry) in entries[..n].iter().enumerate() {
+                unlock(first + i, entry | SEEN);
+            }
+            count(SEEN_LATER, n as u64);
+            count(NOW_SEEN, n as u64);
+        } else {
+            // A driver refusing a combined range can still take one page.
+            for (i, &entry) in entries[..n].iter().enumerate() {
+                let page = first + i;
+                let shown = n > 1 && get().is_some_and(|um| um.reveal(page << 16, K64));
+                finish_reveal(page, entry, shown);
+            }
+        }
+    }
+}
+
 pub(crate) fn want(at: usize, len: usize) {
     if len == 0 || at >= SPACE.1 {
         return;
     }
+    static BATCH_REVEAL: OnceLock<bool> = OnceLock::new();
+    let batching = *BATCH_REVEAL.get_or_init(|| crate::switch::on("VICTORY_BVH_BATCH_REVEAL"));
     let (first, last) = (at >> 16, (at.saturating_add(len).min(SPACE.1) - 1) >> 16);
     for word in first / 64..=last / 64 {
         let low = if word == first / 64 { first % 64 } else { 0 };
@@ -180,6 +233,10 @@ pub(crate) fn want(at: usize, len: usize) {
             continue;
         }
         let mut new = mask & !WANT[word].fetch_or(mask, Ordering::AcqRel);
+        if batching && new.count_ones() > 1 {
+            reveal_runs(word * 64, new);
+            continue;
+        }
         while new != 0 {
             reveal(word * 64 + new.trailing_zeros() as usize);
             new &= new - 1;

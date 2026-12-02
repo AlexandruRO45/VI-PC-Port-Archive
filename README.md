@@ -89,6 +89,13 @@ for the default passes and `VICTORY_SHADER_OPT=191` to add the experimental
 pass. The shader cache keys include this setting. Compare the same capture
 with warm pipelines and check both the resulting image and GPU frame time.
 
+### Try grouped guest-page reveals
+
+Set `VICTORY_BVH_BATCH_REVEAL=1` to group adjacent eligible guest pages
+into one driver request when making them visible to the GPU. It uses
+single requests if a group is refused or a page is busy. This experiment
+is off by default and needs validation on the target GPUs.
+
 ### Compare an Xbox frame with a Victory recording
 
 The diagnostics build can compare the images in a completed `VICTORY_RECORD`
