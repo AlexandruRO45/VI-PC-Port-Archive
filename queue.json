@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T11:11:15Z",
+  "generated_at": "2026-12-02T11:12:55Z",
   "counts": {
     "total_open_scanned": 967,
     "gate_passing_candidates": 535,
-    "needing_tests": 171,
-    "ready_to_merge": 88,
-    "llm_cached": 170,
+    "needing_tests": 169,
+    "ready_to_merge": 89,
+    "llm_cached": 169,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -355,7 +355,7 @@
       "author": "throny",
       "base": "main",
       "head_sha": "c92837900097f1495fe83b3ccb774eae151dbab8",
-      "updated_at": "2026-12-02T00:37:13Z",
+      "updated_at": "2026-12-02T11:10:31Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -831,7 +831,7 @@
       "author": "emirduran707",
       "base": "main",
       "head_sha": "3755c18e492f3f1e4bf473a6e1cfcddf3480d46d",
-      "updated_at": "2026-12-01T05:16:59Z",
+      "updated_at": "2026-12-02T11:10:33Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -1109,39 +1109,6 @@
         "Diff is truncated mid-statement (views.0.ins) and the file list omits some described files, so the change cannot be fully reviewed",
         "gpu_sparse_vram test now silently skips when the coherent window is not window 3, which can hide coverage loss",
         "Default sparse window count for 16-window layout changes from 3 to 4, reducing coherent and view window capacity"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3646,
-      "title": "Recompiler: speed up DXIL optimization, value numbering, and signature tracing",
-      "url": "https://github.com/xcl-dev/xcl/pull/3646",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "e3defbb0e755c713627ad54a1673b572db225b4c",
-      "updated_at": "2026-12-02T11:01:55Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:recompiler"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "vasanex"
-      ],
-      "disagrees": false,
-      "testing_hint": "Confirm the DXIL translation output is unchanged for the sweep shaders, especially loop-phi signature dependencies and unsigned compare endpoint folds. Run the recompiler unit tests, including split_epilogue_clamps_lds_t",
-      "red_flags": [
-        "compute_deps is rewritten from a fixpoint with cycle handling to a per-pass worklist; loop-phi dependency cycles may now miss inputs",
-        "Unsigned endpoint folding removes 2,040 compares; the emitted-IR change needs validation beyond the byte-identical claim",
-        "The lower_geom test gains a DS_WRITE_B32 to stay live, which masks the folding effect rather than testing it directly"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -1727,42 +1694,6 @@
         "The warm_replay.rs hunk is cut off mid-function (capture_for_test, checkpoint, discard_since), so the receipt logic cannot be fully reviewed",
         "The switch-form test depends on thread-local capture state and fixed temp-dir file names; it may be flaky under parallel test execution.",
         "Legacy VS+GS two-pass classification relies on is_console heuristics; misclassification would either block or wrongly defer valid recipes."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3038,
-      "title": "Recompiler: watertight ray/triangle test for BVH triangle nodes, behind XCL_BVH_WATERTIGHT",
-      "url": "https://github.com/xcl-dev/xcl/pull/3038",
-      "author": "tiagonleal",
-      "base": "main",
-      "head_sha": "5b45711dde12f3877d669bea5200a24c0c2b800e",
-      "updated_at": "2026-12-02T09:42:38Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12",
-        "area:docs-ci",
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "Foniass"
-      ],
-      "disagrees": false,
-      "testing_hint": "With XCL_BVH_WATERTIGHT=1, trace a ray through a shared triangle edge in a bvh_intersect shader and confirm at least one triangle hits. With the switch unset, confirm the emitted HLSL and DXC cache keys match main.",
-      "red_flags": [
-        "Diff is truncated mid-test ('fn t'), so the test coverage claimed in the summary cannot be verified from this text.",
-        "DXIL lowering off-branch byte equality with main is explicitly not covered by a test.",
-        "Ported code from a GPL-3.0-or-later source is added to the codebase; license compatibility needs review."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -2953,7 +2884,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "bc47921593dd57fb16cb30bad78c4a256f7640a7",
-      "updated_at": "2026-12-02T08:59:17Z",
+      "updated_at": "2026-12-02T11:11:18Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -6266,6 +6197,16 @@
       "checked_by": [
         "fromthemoonx",
         "jsalzy"
+      ]
+    },
+    {
+      "number": 3646,
+      "title": "Recompiler: speed up DXIL optimization, value numbering, and signature tracing",
+      "url": "https://github.com/xcl-dev/xcl/pull/3646",
+      "head_sha": "e3defbb0e755c713627ad54a1673b572db225b4c",
+      "checked_by": [
+        "Decodere",
+        "vasanex"
       ]
     },
     {

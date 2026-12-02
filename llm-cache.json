@@ -1981,20 +1981,6 @@
       "test_tier": 3,
       "testing_hint": "Confirm emitted DXIL still passes validation and renders identically across a broad shader set, including compute and graphics. Run the char6 round-trip and compute_omits_rodata_without_s_getpc tests."
     },
-    "3646:e3defbb0e755c713627ad54a1673b572db225b4c": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "compute_deps is rewritten from a fixpoint with cycle handling to a per-pass worklist; loop-phi dependency cycles may now miss inputs",
-        "Unsigned endpoint folding removes 2,040 compares; the emitted-IR change needs validation beyond the byte-identical claim",
-        "The lower_geom test gains a DS_WRITE_B32 to stay live, which masks the folding effect rather than testing it directly"
-      ],
-      "test_tier": 1,
-      "testing_hint": "Confirm the DXIL translation output is unchanged for the sweep shaders, especially loop-phi signature dependencies and unsigned compare endpoint folds. Run the recompiler unit tests, including split_epilogue_clamps_lds_t"
-    },
     "3653:a74a58b9836b304315c7168b562f58d960406da0": {
       "gpu_targets": [
         "nvidia",
