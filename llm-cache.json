@@ -1650,6 +1650,20 @@
       "test_tier": 2,
       "testing_hint": "Run the half/small_float/census unit tests, then a dump with XCL_DUMP_TARGETS set. Check that float targets log the NaN/infinity/range/mean line and non-float targets log nothing extra."
     },
+    "3582:8ea8619ce0e42745341ab62eb719e7e8dd025a16": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Default flipped to on from a single Windows NVIDIA A/B; the AMD Linux/RADV result shows no change and no Windows AMD run exists yet",
+        "With XCL_UMA_DRIVER=mixed, GPU_UPLOAD segments now rank below HIGH heaps by default; effect is explicitly unmeasured",
+        "Unit test covers only the string parse; no test checks that the priority call reaches the default path at runtime"
+      ],
+      "test_tier": 2,
+      "testing_hint": "Confirm residency priority is applied with the variable unset and that 0/off/false/no/empty disable it while unknown values stay on with a warning. Run a Windows + AMD world with and without XCL_RESIDENCY_PRIORITY=0 and "
+    },
     "3584:7de960d31e2c0b101db6d675d124c5c385e19196": {
       "gpu_targets": [
         "nvidia",
