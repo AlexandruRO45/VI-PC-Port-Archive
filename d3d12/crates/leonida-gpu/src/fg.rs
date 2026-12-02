@@ -92,8 +92,16 @@ pub(crate) fn wanted() -> u32 {
 /// slower than it still come late. After the pacing notes of Leandroazc/Azc-Low-End
 /// (`streamline/reflex.rs`, GPL-3.0), whose projects all left the limit at 0.
 fn limit_us() -> u32 {
-    let fps = std::env::var("LEONIDA_FG_LIMIT_FPS").ok().and_then(|v| v.trim().parse::<f64>().ok()).unwrap_or(0.0);
-    limit_us_for(fps)
+    let value = std::env::var("LEONIDA_FG_LIMIT_FPS").ok();
+    let fps = value.as_deref().and_then(|v| v.trim().parse::<f64>().ok());
+    if let Some(v) = value.as_deref()
+        && fps.is_none()
+        && !v.trim().is_empty()
+        && !v.trim().eq_ignore_ascii_case("auto")
+    {
+        tracing::warn!(value = v, "frame generation: LEONIDA_FG_LIMIT_FPS is neither a number nor auto; no frame limit");
+    }
+    limit_us_for(fps.unwrap_or(0.0))
 }
 
 /// [`limit_us`] for `fps` rendered frames a second (0 or less, or not a number: no limit).
@@ -149,6 +157,11 @@ mod follow_rules {
     /// tries overshot by up to 40 % and the limit swung between about 15 and 28 rendered frames a second every
     /// ~20 s (RTX 4070 Laptop, 2026-12-02).
     pub(super) const FAR_FROM_BEST: f64 = 1.15;
+    /// `best` leaves out windows that settle this near the fastest bound (menus and loading screens render at
+    /// the 60 fps clamp), and rises by `BEST_RISE` of the way to a slower settle each time, so that one fast
+    /// stretch does not keep the large tries on for the rest of the session (Kal0s-design's review of #3062).
+    pub(super) const BEST_FLOOR: f64 = 1.2;
+    pub(super) const BEST_RISE: f64 = 0.125;
     pub(super) const PROBE_AFTER: u32 = 3;
     pub(super) const BACKOFF: u32 = 10;
     pub(super) const KEEP: f64 = 0.03;
@@ -238,8 +251,12 @@ impl Follow {
             new = settle;
             (self.at_limit, self.probed, self.climb) = (0, false, 0);
         }
-        if new == settle && (self.best == 0 || settle < self.best) {
-            self.best = settle;
+        if new == settle && f64::from(settle) > f64::from(FASTEST_US) * BEST_FLOOR {
+            if self.best == 0 || settle < self.best {
+                self.best = settle;
+            } else {
+                self.best += ((f64::from(settle - self.best)) * BEST_RISE).round() as u32;
+            }
         }
         let moved = (f64::from(new) - f64::from(self.limit)).abs();
         if self.limit == 0 || moved > f64::from(self.limit) * KEEP {
@@ -276,6 +293,22 @@ mod follow_tests {
         }
         f.next(40_280);
         assert_eq!(f.limit, 38_266);
+    }
+
+    #[test]
+    fn menu_windows_near_the_clamp_do_not_set_the_best_and_it_rises_back() {
+        let mut f = Follow::default();
+        // Menus at about 58 fps: settles near the clamp are left out of `best`.
+        f.next(17_000);
+        assert_eq!(f.best, 0);
+        // The world at 38 ms: the first settle there sets it.
+        f.next(38_000);
+        assert_eq!(f.best, 40_280);
+        // A heavier stretch later: `best` rises an eighth of the way each settle, not at once.
+        let mut g = Follow { limit: 40_280, best: 30_000, ..Follow::default() };
+        g.next(50_000);
+        assert_eq!(g.limit, 53_000);
+        assert_eq!(g.best, 30_000 + 2_875);
     }
 
     #[test]
@@ -1244,6 +1277,12 @@ pub(crate) fn present_start(frame: u64, presented: Option<&ID3D12Resource>) {
         // window unfocused), not as asked: a limit halved for frames that are not made would halve the rate.
         let shown = SHOWN.load(Ordering::Relaxed).max(1);
         let moved = if generating == 0 {
+            // Turned off (the F1 menu): the last followed limit is taken off Reflex, once.
+            if s.follow.limit != 0 {
+                let off = sl::ReflexOptions { mode: sl::ReflexMode::eLowLatency, frameLimitUs: 0, ..Default::default() };
+                let r = fg.sl.reflex_set_options(&off);
+                tracing::info!(result = %r, "frame generation: off, the followed frame limit is taken off Reflex");
+            }
             s.follow = Follow::default();
             None
         } else {
