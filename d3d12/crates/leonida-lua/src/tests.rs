@@ -200,6 +200,7 @@ fn what_is_forbidden_is_gone_and_what_is_safe_is_there() {
         local function chk(name, v) if v ~= nil then gone[#gone + 1] = name end end
         chk("io", io); chk("debug", debug); chk("package", package)
         chk("dofile", dofile); chk("loadfile", loadfile); chk("string.dump", string.dump)
+        chk("string.dump through a string", ("x").dump)
         chk("os.execute", os.execute); chk("os.remove", os.remove); chk("os.rename", os.rename)
         chk("os.exit", os.exit); chk("os.getenv", os.getenv); chk("os.tmpname", os.tmpname)
         chk("os.setlocale", os.setlocale); chk("socket", socket); chk("require_c", package and package.loadlib)
