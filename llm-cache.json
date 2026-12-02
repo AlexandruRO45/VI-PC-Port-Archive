@@ -623,6 +623,20 @@
       "test_tier": 2,
       "testing_hint": "Verify null UAV fallbacks for 1D/2D/3D array and MSAA image UAVs and MSAA/typeless companion SRVs create without debug-layer errors or device removal (0x887A0001) on both vendors' drivers."
     },
+    "2518:749629981cd551596b3a4111510ed508187e2d80": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "ensure_dispatch_heaps now binds the shared view heap even when XCL_HEAP_WINDOWS=0, a behavior change on the non-windows path",
+        "clear_uav_gpu_slot now passes the chosen slot (possibly CPU slot c) into uav_clear_resource, which may change which resource is cleared",
+        "Previously accepted ClearUAV commands with a sampler on the CPU slot are now skipped, which may alter clear counts"
+      ],
+      "test_tier": 2,
+      "testing_hint": "Run the console_list unit tests, including the XCL_HEAP_WINDOWS=0 subprocess test, and confirm the shared CBV/SRV/UAV heap is bound before the compute root signature. Check that ClearUAV skips sampler slots and uses the "
+    },
     "2548:3407d22183bda181f3d90f9122bb0a518d040c07": {
       "gpu_targets": [
         "nvidia",

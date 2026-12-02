@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T14:45:51Z",
+  "generated_at": "2026-12-02T14:49:09Z",
   "counts": {
     "total_open_scanned": 956,
     "gate_passing_candidates": 519,
-    "needing_tests": 154,
+    "needing_tests": 155,
     "ready_to_merge": 83,
-    "llm_cached": 154,
-    "llm_calls_this_run": 0
+    "llm_cached": 155,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -3893,6 +3893,37 @@
         "Diff is truncated; the device_x.rs change and the rest of the new tests are not fully visible for review",
         "New test depends on WARP or a GPU plus DXC and skips otherwise, so it may not run in CI",
         "Timing assertions (700 ms) and a 10 s build wait in the test may be flaky on loaded machines"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2518,
+      "title": "D3D12.X: bind console_list view/sampler heaps before root signature and fix shared ClearUAV handle",
+      "url": "https://github.com/xcl-dev/xcl/pull/2518",
+      "author": "Decodere",
+      "base": "main",
+      "head_sha": "749629981cd551596b3a4111510ed508187e2d80",
+      "updated_at": "2026-12-02T14:39:29Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the console_list unit tests, including the XCL_HEAP_WINDOWS=0 subprocess test, and confirm the shared CBV/SRV/UAV heap is bound before the compute root signature. Check that ClearUAV skips sampler slots and uses the ",
+      "red_flags": [
+        "ensure_dispatch_heaps now binds the shared view heap even when XCL_HEAP_WINDOWS=0, a behavior change on the non-windows path",
+        "clear_uav_gpu_slot now passes the chosen slot (possibly CPU slot c) into uav_clear_resource, which may change which resource is cleared",
+        "Previously accepted ClearUAV commands with a sampler on the CPU slot are now skipped, which may alter clear counts"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
