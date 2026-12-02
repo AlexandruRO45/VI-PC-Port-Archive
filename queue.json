@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T12:49:00Z",
+  "generated_at": "2026-12-02T12:50:38Z",
   "counts": {
     "total_open_scanned": 967,
     "gate_passing_candidates": 536,
     "needing_tests": 164,
     "ready_to_merge": 88,
     "llm_cached": 164,
-    "llm_calls_this_run": 1
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -1212,6 +1212,40 @@
         "Diff is truncated before window_stats.rs body, so the claimed one-load cost when disabled is unverified.",
         "given() is called on hot GPU-view paths before any enabled check; confirm it returns immediately when off.",
         "sparse.rs upload path changed from drain() to iter()+clear(); confirm staged entries are not reused or lost on error paths."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3626,
+      "title": "D3D12.X: sRGB textures with unordered access are typeless on the PC",
+      "url": "https://github.com/xcl-dev/xcl/pull/3626",
+      "author": "CharlyRien",
+      "base": "main",
+      "head_sha": "3e7685b7ad2055b7ab3394da1e270cd1a7d84bfd",
+      "updated_at": "2026-12-02T12:49:12Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "AAsobu"
+      ],
+      "disagrees": false,
+      "testing_hint": "With XCL_SRGB_TYPELESS=1, confirm sRGB single-sampled UAV textures are created TYPELESS with UNORM UAVs while SRVs and RTVs stay sRGB, and that BGRX is unchanged. Compare the hair pass against the unset baseline and chec",
+      "red_flags": [
+        "The live counter that guards table locks on resource release and view creation is described in the summary but does not appear in the diff.",
+        "THIRD_PARTY.md says the mapping was 'code written independently' while the code comments say it follows VIctory's GPL-3.0 resource.rs, so th",
+        "The hair see-through fix is asserted from the retail title but is not covered by any test in the diff; the change alters resource format for"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -3067,7 +3101,7 @@
       "author": "vasanex",
       "base": "main",
       "head_sha": "4ecff80a7c07ac9d95899b99438dc27de730a0c7",
-      "updated_at": "2026-12-02T04:33:10Z",
+      "updated_at": "2026-12-02T12:48:59Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -3232,38 +3266,6 @@
         "Diff is truncated; the window_stats hooks in sparse.rs and bind.rs cannot be fully reviewed.",
         "Changes the staged-upload path from drain to iter plus clear, which alters buffer ownership and needs checking.",
         "Adds stats calls on the hot bind and upload paths; confirm the disabled-path cost is negligible."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3626,
-      "title": "D3D12.X: sRGB textures with unordered access are typeless on the PC",
-      "url": "https://github.com/xcl-dev/xcl/pull/3626",
-      "author": "CharlyRien",
-      "base": "main",
-      "head_sha": "3e7685b7ad2055b7ab3394da1e270cd1a7d84bfd",
-      "updated_at": "2026-12-02T08:27:35Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12",
-        "area:docs-ci"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "With XCL_SRGB_TYPELESS=1, confirm sRGB single-sampled UAV textures are created TYPELESS with UNORM UAVs while SRVs and RTVs stay sRGB, and that BGRX is unchanged. Compare the hair pass against the unset baseline and chec",
-      "red_flags": [
-        "The live counter that guards table locks on resource release and view creation is described in the summary but does not appear in the diff.",
-        "THIRD_PARTY.md says the mapping was 'code written independently' while the code comments say it follows VIctory's GPL-3.0 resource.rs, so th",
-        "The hair see-through fix is asserted from the retail title but is not covered by any test in the diff; the change alters resource format for"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
