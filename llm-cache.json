@@ -2380,6 +2380,20 @@
       "test_tier": 3,
       "testing_hint": "Confirm generated DXIL validates and that graphics and compute shaders render identically before and after, especially default f16 conversion rounding and split compute dispatches."
     },
+    "3655:685008d1e9a55eb744e1a8fe613af74600d2dfef": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Recompiler change to shader lowering and barrier/exchange emission; regressions would affect many compute and mesh workloads",
+        "Diff is truncated and the stacked PR depends on unmerged #3504 and #3563, so the exact final change set cannot be fully reviewed",
+        "Large new emitted helpers (@xcl.spin.wait, @xcl.barrier.arrive) and new idioms module with EXEC-dependent logic need careful verification fo"
+      ],
+      "test_tier": 3,
+      "testing_hint": "Verify split wave64 compute dispatches (both wave64 emulation and native wave32 paths) produce correct results with XCL_WAVE64_IDIOMS=0 and default settings, including workgroup barriers and cross-half LDS exchanges, and"
+    },
     "3656:eafe8ae825202eeaccbb1c8da9757c6a788727c2": {
       "gpu_targets": [
         "nvidia",
