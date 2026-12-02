@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T00:47:23Z",
+  "generated_at": "2026-12-02T00:53:17Z",
   "counts": {
     "total_open_scanned": 936,
     "gate_passing_candidates": 503,
-    "needing_tests": 171,
-    "ready_to_merge": 54,
-    "llm_cached": 171,
+    "needing_tests": 170,
+    "ready_to_merge": 55,
+    "llm_cached": 170,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -2285,38 +2285,6 @@
         "The diff is truncated, so not every changed fixture call site could be verified.",
         "A named adapter that is absent produces a skip, which could hide missing GPU coverage in CI.",
         "The PR relies on the test-only label to skip the smoke pair even though list_x.rs is counted as a runtime file."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2890,
-      "title": "Tests: when the test title does not finish, print why",
-      "url": "https://github.com/xcl-dev/xcl/pull/2890",
-      "author": "Luislariosss",
-      "base": "main",
-      "head_sha": "c6c14a157cc683bd2b8c64d15f83c2eb2f3273b9",
-      "updated_at": "2026-12-01T09:08:38Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:tests"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "BBareth"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the e2e debug-layer title test on a passing run and confirm it still passes. Then force a failure (e.g. a missing or truncated xcl.log) and check that the message shows the exit code, stdout, stderr, and the log tail",
-      "red_flags": [
-        "The new `tail` helper and `TAIL` const are inserted between existing `use` declarations, splitting the import block.",
-        "`unwrap_or_default()` makes a missing xcl.log look the same as an empty one, so the failure message does not say the file is absent."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5638,6 +5606,16 @@
       "checked_by": [
         "BBareth",
         "fromthemoonx"
+      ]
+    },
+    {
+      "number": 2890,
+      "title": "Tests: when the test title does not finish, print why",
+      "url": "https://github.com/xcl-dev/xcl/pull/2890",
+      "head_sha": "c6c14a157cc683bd2b8c64d15f83c2eb2f3273b9",
+      "checked_by": [
+        "BBareth",
+        "vasanex"
       ]
     },
     {

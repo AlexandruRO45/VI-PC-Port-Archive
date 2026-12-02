@@ -1163,19 +1163,6 @@
       "test_tier": 2,
       "testing_hint": "Run the ignored heap probes with XCL_ADAPTER set to a specific adapter and to auto. Confirm the printed adapter name and LUID match the requested device, and that an unavailable adapter skips in permissive mode and fails"
     },
-    "2890:c6c14a157cc683bd2b8c64d15f83c2eb2f3273b9": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "The new `tail` helper and `TAIL` const are inserted between existing `use` declarations, splitting the import block.",
-        "`unwrap_or_default()` makes a missing xcl.log look the same as an empty one, so the failure message does not say the file is absent."
-      ],
-      "test_tier": 2,
-      "testing_hint": "Run the e2e debug-layer title test on a passing run and confirm it still passes. Then force a failure (e.g. a missing or truncated xcl.log) and check that the message shows the exit code, stdout, stderr, and the log tail"
-    },
     "2987:15b74314fd7545504f2cf22ea057ff29f4f804cc": {
       "gpu_targets": [
         "nvidia",
