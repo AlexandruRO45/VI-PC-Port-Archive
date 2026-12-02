@@ -2393,6 +2393,20 @@
       "test_tier": 3,
       "testing_hint": "With XCL_NATIVE_MESH=1, verify 64- and 128-thread mesh shaders render identically to the HLSL fallback, with no hangs on Blackwell ms_6_6. Also check that PS ISG1 / MS OSG1 packing links correctly."
     },
+    "3659:9c33b8cc57491183f5cec44ac34e0e9359caf45f": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated: the test module and the trace_translucent loop's validation cannot be fully reviewed from the shown hunks.",
+        "trace_translucent builds a multi-block PHI/loop CFG by hand; incoming-edge correctness is easy to get wrong and needs execution-level covera",
+        "Opcode numbers and attribute choices (ReadOnly on state queries) are asserted to match DXC 1.9 but are only partly verifiable from the diff."
+      ],
+      "test_tier": 1,
+      "testing_hint": "Confirm the crate builds and the DXIL validator accepts the new RayQuery and acceleration-structure SRV emission in the WARP tests, and that default runtime paths are unchanged since nothing calls the new helpers yet."
+    },
     "3662:a69189b894a5e0127eb543de55c29836367b0e9d": {
       "gpu_targets": [
         "nvidia",
