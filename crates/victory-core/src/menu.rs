@@ -147,6 +147,8 @@ pub fn enabled() -> bool {
 pub struct Menu {
     pub settings: Vec<Setting>,
     values: Vec<Option<String>>,
+    /// `run.<preset>.conf` values, by preset name.
+    presets: Vec<(String, Vec<(String, String)>)>,
     /// Settings the game turned off at this start, and why.
     pub attention: Vec<(String, String)>,
     pub selected: usize,
@@ -170,6 +172,7 @@ impl Menu {
         Menu {
             settings,
             values,
+            presets: Vec::new(),
             attention: Vec::new(),
             selected: 0,
         }
@@ -177,11 +180,76 @@ impl Menu {
 
     /// `defs`: the text of `run.conf.default`; `file`: the menu's own file.
     pub fn load(defs: &Path, file: &Path) -> Menu {
-        let defs = std::fs::read_to_string(defs).unwrap_or_default();
+        let defs_text = std::fs::read_to_string(defs).unwrap_or_default();
         let conf = std::fs::read_to_string(file).unwrap_or_default();
-        let mut menu = Menu::new(parse_defs(&defs), &conf, |n| std::env::var(n).ok());
+        let mut menu = Menu::new(parse_defs(&defs_text), &conf, |n| std::env::var(n).ok());
+        menu.presets = load_presets(defs, &menu.settings);
+        menu.fill_from_preset();
         menu.attention = read_attention(&attention_file(file));
         menu
+    }
+
+    /// Fills rows the menu file and environment leave unset from the selected
+    /// preset, so the menu shows the values that will apply.
+    fn fill_from_preset(&mut self) {
+        let Some(row) = self.preset_row() else { return };
+        let Some(name) = self.values[row].clone() else {
+            return;
+        };
+        let Some((_, values)) = self.presets.iter().find(|(n, _)| *n == name) else {
+            return;
+        };
+        let values = values.clone();
+        for (name, value) in values {
+            let Some(row) = self.settings.iter().position(|s| s.name == name) else {
+                continue;
+            };
+            if self.values[row].is_none() {
+                self.values[row] = Some(value);
+            }
+        }
+    }
+
+    /// Applies the selected preset after its row changed, clearing the rows
+    /// the old preset set first.
+    fn apply_preset_change(&mut self) {
+        let Some(row) = self.preset_row() else { return };
+        self.clear_preset_values();
+        let Some(name) = self.values[row].clone() else {
+            return;
+        };
+        let Some((_, values)) = self.presets.iter().find(|(n, _)| *n == name) else {
+            return;
+        };
+        let values = values.clone();
+        for (name, value) in values {
+            let Some(row) = self.settings.iter().position(|s| s.name == name) else {
+                continue;
+            };
+            self.values[row] = Some(value);
+        }
+    }
+
+    fn preset_row(&self) -> Option<usize> {
+        self.settings
+            .iter()
+            .position(|s| s.name == "VICTORY_PRESET")
+    }
+
+    fn clear_preset_values(&mut self) {
+        let mut names = Vec::new();
+        for (_, values) in &self.presets {
+            for (name, _) in values {
+                if !names.contains(name) {
+                    names.push(name.clone());
+                }
+            }
+        }
+        for (row, setting) in self.settings.iter().enumerate() {
+            if setting.name != "VICTORY_PRESET" && names.contains(&setting.name) {
+                self.values[row] = None;
+            }
+        }
     }
 
     /// Why the game turned `row`'s setting off at this start, if it did.
@@ -219,26 +287,36 @@ impl Menu {
     /// The selected setting to its next (`step` 1) or previous (-1) value;
     /// "not set" sits before the first and after the last.
     pub fn change(&mut self, step: i32) {
-        let Some(setting) = self.settings.get(self.selected) else {
+        let Some((name, choices)) = self
+            .settings
+            .get(self.selected)
+            .map(|s| (s.name.clone(), s.choices.clone()))
+        else {
             // The action row takes no value.
             return;
         };
         let at = match &self.values[self.selected] {
             None => 0,
-            Some(v) => setting
-                .choices
-                .iter()
-                .position(|c| c == v)
-                .map_or(0, |i| i + 1),
+            Some(v) => choices.iter().position(|c| c == v).map_or(0, |i| i + 1),
         };
-        let n = setting.choices.len() as i32 + 1;
+        let n = choices.len() as i32 + 1;
         let next = (at as i32 + step).rem_euclid(n) as usize;
-        self.values[self.selected] = (next > 0).then(|| setting.choices[next - 1].clone());
+        self.values[self.selected] = (next > 0).then(|| choices[next - 1].clone());
+        if name == "VICTORY_PRESET" {
+            self.apply_preset_change();
+        }
     }
 
     pub fn reset(&mut self) {
+        let preset = self
+            .settings
+            .get(self.selected)
+            .is_some_and(|s| s.name == "VICTORY_PRESET");
         if let Some(v) = self.values.get_mut(self.selected) {
             *v = None;
+        }
+        if preset {
+            self.clear_preset_values();
         }
     }
 
@@ -269,6 +347,23 @@ impl Menu {
         }
         std::fs::write(path, self.conf())
     }
+}
+
+/// Reads `run.<preset>.conf` next to `run.conf.default` for each choice of
+/// `VICTORY_PRESET`.
+fn load_presets(defs: &Path, settings: &[Setting]) -> Vec<(String, Vec<(String, String)>)> {
+    let Some(choice) = settings.iter().find(|s| s.name == "VICTORY_PRESET") else {
+        return Vec::new();
+    };
+    let dir = defs.parent().unwrap_or(Path::new("."));
+    choice
+        .choices
+        .iter()
+        .filter_map(|name| {
+            let text = std::fs::read_to_string(dir.join(format!("run.{name}.conf"))).ok()?;
+            Some((name.clone(), parse(settings, &text)))
+        })
+        .collect()
 }
 
 /// `NAME=value` lines of the known settings (anything else is ignored, so a
@@ -354,6 +449,97 @@ mod tests {
                 assert_eq!(menu.conf(), conf);
             }
         }
+    }
+
+    #[test]
+    fn presets_load_from_the_files_next_to_the_defaults() {
+        const PRESETS: &str = "# Preset.\n# choices: potato|low\nVICTORY_PRESET=\n\n# LOD.\nVICTORY_LOD_SCALE=1.0\n\n# Cull.\nVICTORY_SMALL_CULL=1.0\n";
+        let dir = tempfile::tempdir().unwrap();
+        let defs = dir.path().join("run.conf.default");
+        std::fs::write(&defs, PRESETS).unwrap();
+        std::fs::write(
+            dir.path().join("run.potato.conf"),
+            "VICTORY_LOD_SCALE=0.05\nVICTORY_SMALL_CULL=16.0\n",
+        )
+        .unwrap();
+        std::fs::write(dir.path().join("run.low.conf"), "VICTORY_LOD_SCALE=0.1\n").unwrap();
+        let settings = parse_defs(PRESETS);
+        let presets = load_presets(&defs, &settings);
+        assert_eq!(presets.len(), 2);
+        assert_eq!(presets[0].0, "potato");
+        assert_eq!(
+            presets[0].1,
+            [
+                ("VICTORY_LOD_SCALE".to_owned(), "0.05".to_owned()),
+                ("VICTORY_SMALL_CULL".to_owned(), "16.0".to_owned()),
+            ]
+        );
+        assert_eq!(
+            presets[1].1,
+            [("VICTORY_LOD_SCALE".to_owned(), "0.1".to_owned())]
+        );
+    }
+
+    #[test]
+    fn the_real_presets_load_next_to_the_defaults() {
+        let defs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../run.conf.default");
+        let settings = parse_defs(include_str!("../../../run.conf.default"));
+        let presets = load_presets(&defs, &settings);
+        assert_eq!(
+            presets.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(),
+            ["potato", "low", "medium", "high", "ultra"]
+        );
+        assert!(
+            presets
+                .iter()
+                .all(|(_, values)| values.iter().any(|(n, _)| n == "VICTORY_LOD_SCALE"))
+        );
+
+        let mut menu = Menu::new(
+            parse_defs(include_str!("../../../run.conf.default")),
+            "VICTORY_PRESET=potato\n",
+            none,
+        );
+        menu.presets = presets;
+        menu.fill_from_preset();
+        let row = menu
+            .settings
+            .iter()
+            .position(|s| s.name == "VICTORY_LOD_SCALE")
+            .unwrap();
+        assert_eq!(menu.value(row), Some("0.05"));
+    }
+
+    #[test]
+    fn a_preset_fills_and_clears_the_rows_it_owns() {
+        const PRESETS: &str = "# Preset.\n# choices: potato|low\nVICTORY_PRESET=\n\n# LOD.\nVICTORY_LOD_SCALE=1.0\n\n# Cull.\nVICTORY_SMALL_CULL=1.0\n";
+        let mut m = Menu::new(parse_defs(PRESETS), "", none);
+        m.presets = vec![
+            (
+                "potato".into(),
+                vec![
+                    ("VICTORY_LOD_SCALE".into(), "0.05".into()),
+                    ("VICTORY_SMALL_CULL".into(), "16.0".into()),
+                ],
+            ),
+            (
+                "low".into(),
+                vec![("VICTORY_LOD_SCALE".into(), "0.1".into())],
+            ),
+        ];
+        m.selected = 0;
+        m.change(1);
+        assert_eq!(m.value(0), Some("potato"));
+        assert_eq!(m.value(1), Some("0.05"));
+        assert_eq!(m.value(2), Some("16.0"));
+        m.change(1);
+        assert_eq!(m.value(0), Some("low"));
+        assert_eq!(m.value(1), Some("0.1"));
+        assert_eq!(m.value(2), None);
+        m.change(1);
+        assert_eq!(m.value(0), None);
+        assert_eq!(m.value(1), None);
+        assert_eq!(m.value(2), None);
     }
 
     #[test]

@@ -3765,6 +3765,7 @@ impl Host {
     /// writes and the fence signals behind it.
     fn relay_land(&self, items: Vec<Late>) {
         let landing = crate::clock::Instant::now();
+        let landed_at = crate::framegen::direct().then(std::time::Instant::now);
         let mut stage = crate::timeline::span("landing: the flights");
         {
             let flights: Vec<&Flight> = items
@@ -3827,6 +3828,9 @@ impl Host {
         }
         if last > 0 {
             FINISHED.store(last, Ordering::Release);
+            if let Some(at) = landed_at {
+                crate::framegen::landed(last, at);
+            }
             bury(last);
         }
         stage.next("landing: the rest");
@@ -4322,6 +4326,9 @@ impl Host {
         });
         placed_landed(this_submission);
         FINISHED.store(this_submission, Ordering::Release);
+        if crate::framegen::direct() {
+            crate::framegen::landed(this_submission, std::time::Instant::now());
+        }
         bury(this_submission);
         let gpu = prepared.elapsed();
         SUBMISSION_US[0].fetch_add((prepared - started).as_micros() as u64, Ordering::Relaxed);
@@ -7258,6 +7265,8 @@ fn swap_format(format: DXGI_FORMAT) -> Option<DXGI_FORMAT> {
 }
 
 const BUFFERS: u32 = 2;
+// Pacing comes from the present's place in the stream; at 1 the compositor's throttling of a hidden window blocks the sender.
+const DIRECT_SYNC_INTERVAL: u32 = 0;
 
 struct Presenter {
     swap_chain: IDXGISwapChain3,
@@ -7278,6 +7287,14 @@ struct Presenter {
     scaler: Option<crate::pillarbox::Scaler>,
     panel: panel::Panel,
     framegen: Option<crate::framegen::Presentation>,
+    direct: Option<crate::framegen::Presentation>,
+    /// Four views per present list.
+    direct_composer: Option<crate::compose::Composer>,
+    direct_composer_failed: bool,
+    /// Lists copying the real frame to the back buffer, with the submission each last flew in.
+    direct_copies: Vec<(HostList, u64)>,
+    /// The frame whose real image waits for its present.
+    deferred: Option<u64>,
     present_timing: crate::framegen::PresentTiming,
     last_present: Option<std::time::Instant>,
 }
@@ -7410,6 +7427,7 @@ impl Meter {
         {
             self.copy_stats_frames += 1;
         }
+        long_frame();
         let elapsed = self.since.elapsed();
         if elapsed < std::time::Duration::from_secs(1) {
             return;
@@ -7464,6 +7482,7 @@ impl Meter {
             late_line(frames);
             crate::queue::behind_line(frames);
             card_clock_line(frames, ms);
+            crate::framegen::direct_line(frames * ms / 1000.0);
             rec::line(frames);
             #[cfg(feature = "diagnostics")]
             spans::line(frames);
@@ -7865,6 +7884,8 @@ impl Host {
         }
         let state_u32 = state;
         let p = presenter.as_mut()?;
+        // R must be copied out before this frame's list rewrites it or the chain changes.
+        self.flush_deferred(p, crate::framegen::Trigger::Title);
         if planes.is_some() && p.composer.is_none() {
             match crate::compose::Composer::new(self, format) {
                 Ok(c) => p.composer = Some(c),
@@ -7912,12 +7933,19 @@ impl Host {
                     return None;
                 }
             }
+            if let Some(fg) = &mut p.direct {
+                fg.disable(&p.swap_chain);
+            }
             // Presents sent ahead hold back buffers until they have run.
             settle_now(WHY_SYNC);
             // SAFETY: no back buffer is held; every submission was waited for.
             let resized = unsafe {
                 p.swap_chain.ResizeBuffers(
-                    BUFFERS,
+                    if p.direct.is_some() {
+                        crate::framegen::DIRECT_BUFFERS
+                    } else {
+                        BUFFERS
+                    },
                     back_width,
                     back_height,
                     format,
@@ -7991,6 +8019,30 @@ impl Host {
             };
             copy.reset();
             copy.keep(texture);
+            if p.direct.is_some() {
+                if let Some(i) = slot
+                    && format == DXGI_FORMAT_R8G8B8A8_UNORM
+                    && let Some(shown) = self.present_direct(
+                        p,
+                        i,
+                        texture,
+                        state,
+                        planes,
+                        &desc,
+                        [back_width, back_height],
+                        frame_rect_arr,
+                        (width, height),
+                        frame,
+                    )
+                {
+                    return shown;
+                }
+                crate::framegen::direct_plain();
+            }
+            let copy = match slot {
+                Some(i) => &p.ahead[i].0,
+                None => &p.copy,
+            };
             let list = &copy.list;
             let generated = p.framegen.as_mut().is_some_and(|fg| {
                 fg.prepare(
@@ -8252,7 +8304,11 @@ impl Host {
                 list.ResourceBarrier(&post);
             }
             copy.close();
-            let held = p.framegen.as_mut().and_then(|fg| fg.take_held());
+            let held = p
+                .framegen
+                .as_mut()
+                .or(p.direct.as_mut())
+                .and_then(|fg| fg.take_held());
             let flown = match slot {
                 Some(i) => {
                     let flown = self.execute_own(copy);
@@ -8288,43 +8344,9 @@ impl Host {
             let started = (timing || adaptive).then(std::time::Instant::now);
             // The proxy paces generated frames against the display.
             let status = p.swap_chain.Present(u32::from(generated), DXGI_PRESENT(0));
-            if let Some(started) = started {
-                if adaptive && status == windows::Win32::Foundation::S_OK {
-                    if let Some(last) = p.last_present.replace(started) {
-                        crate::um::residency::present_interval(started.duration_since(last));
-                    }
-                } else {
-                    p.last_present = None;
-                }
-                if timing {
-                    let generated_count = p.framegen.as_ref().map_or(0, |fg| fg.generated_count());
-                    p.present_timing.record(
-                        &p.swap_chain,
-                        frame,
-                        started,
-                        status,
-                        generated_count,
-                        generated,
-                    );
-                }
-            }
-            if generated && let Some(fg) = &mut p.framegen {
-                if status.is_ok() {
-                    fg.presented(&p.swap_chain, frame);
-                } else {
-                    tracing::warn!(
-                        ?status,
-                        frame,
-                        "FidelityFX frame generation: present failed; off"
-                    );
-                    fg.present_failed(&p.swap_chain, status.0 as u32);
-                }
-            }
-            showing.next("the frame meter");
-            if status == windows::Win32::Foundation::S_OK {
-                p.panel.frame(p.meter.line_due());
-            }
-            let presented = p.meter.record_present(p.hwnd, status);
+            let kind = if generated { "proxy" } else { "real" };
+            let presented =
+                Self::after_present(p, frame, started, status, generated, kind, &mut showing);
             showing.end();
             if !presented {
                 return None;
@@ -8333,6 +8355,431 @@ impl Host {
             return Some(probe.is_some_and(|b| crate::capture::black(&b)));
             #[cfg(not(feature = "diagnostics"))]
             Some(false)
+        }
+    }
+
+    /// `None` when nothing was generated: the caller then shows the real frame plainly in the same list.
+    #[allow(clippy::too_many_arguments)]
+    fn present_direct(
+        &self,
+        p: &mut Presenter,
+        i: usize,
+        texture: &ID3D12Resource,
+        state: D3D12_RESOURCE_STATES,
+        overlay: Option<(
+            &ID3D12Resource,
+            D3D12_RESOURCE_STATES,
+            DXGI_FORMAT,
+            DXGI_FORMAT,
+        )>,
+        desc: &D3D12_RESOURCE_DESC,
+        display: [u32; 2],
+        rect: [u32; 4],
+        frame_size: (u32, u32),
+        frame: u64,
+    ) -> Option<Option<bool>> {
+        let Presenter {
+            swap_chain,
+            ahead,
+            panel,
+            direct,
+            direct_composer,
+            direct_composer_failed,
+            deferred,
+            present_timing,
+            format,
+            ..
+        } = p;
+        let fg = direct.as_mut()?;
+        let same_size =
+            [desc.Width as u32, desc.Height] == display && rect == [0, 0, display[0], display[1]];
+        let rgba8 = matches!(
+            desc.Format,
+            DXGI_FORMAT_R8G8B8A8_TYPELESS
+                | DXGI_FORMAT_R8G8B8A8_UNORM
+                | DXGI_FORMAT_R8G8B8A8_UNORM_SRGB
+        );
+        let scene_view = crate::compose::view(desc);
+        if !(same_size && rgba8) && scene_view.is_none() {
+            return None;
+        }
+        if *direct_composer_failed {
+            crate::framegen::discard_inputs();
+            return None;
+        }
+        if direct_composer.is_none() {
+            match crate::compose::Composer::new(self, DXGI_FORMAT_R8G8B8A8_UNORM) {
+                Ok(c) => *direct_composer = Some(c),
+                Err(e) => {
+                    tracing::warn!(error = %e, "FidelityFX frame generation (direct): no composer; real frames only");
+                    *direct_composer_failed = true;
+                    fg.disable(swap_chain);
+                    crate::framegen::discard_inputs();
+                    return None;
+                }
+            }
+        }
+        let composer = direct_composer.as_mut()?;
+        let copy = &ahead[i].0;
+        let list = &copy.list;
+        fg.marks_landed(i);
+        fg.mark(self, copy, i, 0);
+        if !fg.prepare(swap_chain, &self.device, copy, display, rect, frame) {
+            return None;
+        }
+        // An early None from here leaves the prepare undispatched: the next prepare resets, and the plain path runs this list.
+        fg.mark(self, copy, i, 1);
+        let crate::framegen::DirectTextures {
+            scene,
+            generated,
+            real,
+        } = fg.direct_textures(self, copy, display, rect)?;
+        // SAFETY: our swap chain.
+        let gen_index = unsafe { swap_chain.GetCurrentBackBufferIndex() };
+        // SAFETY: as above.
+        let Ok(gen_back) = (unsafe { swap_chain.GetBuffer::<ID3D12Resource>(gen_index) }) else {
+            return None;
+        };
+        let slot = |k: usize| i * 4 + k;
+        let (rect_t, full) = (
+            (rect[0], rect[1], rect[2], rect[3]),
+            (0, 0, display[0], display[1]),
+        );
+        let ui = overlay.and_then(|(over, over_state, ..)| {
+            copy.keep(over);
+            fg.ui_plane(
+                self,
+                Some(&mut *composer),
+                slot(1),
+                copy,
+                over,
+                over_state,
+                display,
+                rect,
+                // The interface goes over S, whatever format the title's frame is in.
+                DXGI_FORMAT_R8G8B8A8_UNORM,
+            )
+        });
+        // An interface the generator would have to take apart goes into S.
+        let scene_over = overlay.filter(|_| ui.is_none());
+        let copyable = same_size && rgba8 && scene_over.is_none();
+        let ui = ui.or_else(|| fg.clear_ui(self, copy, display))?;
+        let shader_read = D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE;
+        let pixel_read = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+        // SAFETY: an open list; every texture lives through it.
+        let drawn = unsafe {
+            if copyable {
+                let mut pre = vec![transition(
+                    &scene,
+                    shader_read,
+                    D3D12_RESOURCE_STATE_COPY_DEST,
+                )];
+                let mut post = vec![transition(
+                    &scene,
+                    D3D12_RESOURCE_STATE_COPY_DEST,
+                    shader_read,
+                )];
+                if state != D3D12_RESOURCE_STATE_COPY_SOURCE {
+                    pre.push(transition(texture, state, D3D12_RESOURCE_STATE_COPY_SOURCE));
+                    post.push(transition(texture, D3D12_RESOURCE_STATE_COPY_SOURCE, state));
+                }
+                list.ResourceBarrier(&pre);
+                list.CopyResource(&scene, texture);
+                list.ResourceBarrier(&post);
+                Ok(())
+            } else {
+                let mut pre = vec![transition(
+                    &scene,
+                    shader_read,
+                    D3D12_RESOURCE_STATE_RENDER_TARGET,
+                )];
+                let mut post = vec![transition(
+                    &scene,
+                    D3D12_RESOURCE_STATE_RENDER_TARGET,
+                    shader_read,
+                )];
+                if state != pixel_read {
+                    pre.push(transition(texture, state, pixel_read));
+                    post.push(transition(texture, pixel_read, state));
+                }
+                if let Some((over, over_state, ..)) = scene_over
+                    && over_state != pixel_read
+                {
+                    pre.push(transition(over, over_state, pixel_read));
+                    post.push(transition(over, pixel_read, over_state));
+                }
+                list.ResourceBarrier(&pre);
+                let drawn = match (scene_over, scene_view) {
+                    (Some((over, _, base, over_format)), _) => composer.record(
+                        self,
+                        slot(0),
+                        list,
+                        [(texture, base), (over, over_format)],
+                        &scene,
+                        (display[0], display[1]),
+                        rect_t,
+                    ),
+                    (None, Some(view)) => composer.resample(
+                        self,
+                        slot(0),
+                        list,
+                        (texture, view),
+                        &scene,
+                        (display[0], display[1]),
+                        rect_t,
+                    ),
+                    (None, None) => Err(windows::core::Error::empty()),
+                };
+                list.ResourceBarrier(&post);
+                drawn
+            }
+        };
+        if let Err(e) = drawn {
+            tracing::warn!(error = %e, "FidelityFX frame generation (direct): the frame was not drawn for the generator");
+            ui.finish(copy);
+            return None;
+        }
+        fg.mark(self, copy, i, 2);
+        if !fg.generate_into(swap_chain, copy, &scene, &generated, display, rect) {
+            ui.finish(copy);
+            return None;
+        }
+        fg.mark(self, copy, i, 3);
+        panel.draw(
+            self,
+            copy,
+            ui.texture(),
+            (display[0], display[1]),
+            frame_size,
+            *format,
+        );
+        ui.finish(copy);
+        let rgba = DXGI_FORMAT_R8G8B8A8_UNORM;
+        let present = D3D12_RESOURCE_STATE_PRESENT;
+        let target = D3D12_RESOURCE_STATE_RENDER_TARGET;
+        let real_state = crate::framegen::REAL_STATE;
+        // SAFETY: an open list; every texture lives through it.
+        let composed = unsafe {
+            list.ResourceBarrier(&[
+                transition(&gen_back, present, target),
+                transition(&real, real_state, target),
+            ]);
+            let composed = [(&generated, &gen_back, slot(2)), (&scene, &real, slot(3))]
+                .into_iter()
+                .try_for_each(|(from, to, at)| {
+                    composer.record(
+                        self,
+                        at,
+                        list,
+                        [(from, rgba), (ui.texture(), rgba)],
+                        to,
+                        (display[0], display[1]),
+                        full,
+                    )
+                });
+            list.ResourceBarrier(&[
+                transition(&gen_back, target, present),
+                transition(&real, target, real_state),
+            ]);
+            composed
+        };
+        if let Err(e) = composed {
+            tracing::warn!(error = %e, "FidelityFX frame generation (direct): not composed");
+            return None;
+        }
+        fg.mark(self, copy, i, 4);
+        copy.close();
+        let held = fg.take_held();
+        let flown = self.execute_own(copy);
+        ahead[i].1 = flown;
+        ahead[i].2 = held;
+        #[cfg(feature = "diagnostics")]
+        crate::replay::record::present(texture, state);
+        let mut showing = crate::timeline::span("the host's Present");
+        let started = std::time::Instant::now();
+        // SAFETY: our swap chain; its current buffer holds G+U.
+        let status = unsafe { swap_chain.Present(DIRECT_SYNC_INTERVAL, DXGI_PRESENT(0)) };
+        crate::framegen::direct_presented(true, started.elapsed().as_micros() as u64);
+        if crate::framegen::PresentTiming::enabled() {
+            present_timing.record(
+                swap_chain,
+                frame,
+                started,
+                status,
+                fg.generated_count(),
+                true,
+                "gen",
+            );
+        }
+        if status == windows::Win32::Foundation::S_OK {
+            *deferred = Some(frame);
+            crate::framegen::deferred(flown);
+            showing.end();
+            return Some(Some(false));
+        }
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            tracing::warn!(
+                ?status,
+                frame,
+                "FidelityFX frame generation (direct): a generated frame was not presented; the real one goes at once"
+            );
+        });
+        let failed = status.is_err();
+        if failed {
+            fg.present_failed(swap_chain, status.0 as u32);
+        }
+        crate::framegen::direct_broken();
+        let presented = self.present_real(p, frame, !failed, &mut showing);
+        showing.end();
+        Some(presented.then_some(false))
+    }
+
+    /// Whether the frame meter counted it.
+    fn present_real(
+        &self,
+        p: &mut Presenter,
+        frame: u64,
+        generated: bool,
+        showing: &mut crate::timeline::Span,
+    ) -> bool {
+        if !self.copy_real(p) {
+            static ONCE: std::sync::Once = std::sync::Once::new();
+            ONCE.call_once(|| {
+                tracing::warn!(frame, "FidelityFX frame generation (direct): a real frame not copied to the back buffer; not presented");
+            });
+            return false;
+        }
+        let started = std::time::Instant::now();
+        // SAFETY: our swap chain; its current buffer holds R.
+        let status = unsafe { p.swap_chain.Present(DIRECT_SYNC_INTERVAL, DXGI_PRESENT(0)) };
+        crate::framegen::direct_presented(false, started.elapsed().as_micros() as u64);
+        Self::after_present(p, frame, Some(started), status, generated, "real", showing)
+    }
+
+    // On the host queue right before its Present, so DXGI's current back buffer is the one written.
+    fn copy_real(&self, p: &mut Presenter) -> bool {
+        let Some(real) = p.direct.as_ref().and_then(|fg| fg.real_texture()) else {
+            return false;
+        };
+        let finished = FINISHED.load(Ordering::Acquire);
+        let Some(i) = p
+            .direct_copies
+            .iter()
+            .position(|(_, flown)| *flown <= finished)
+            .or_else(|| {
+                let list = self.new_list().ok()?;
+                list.close();
+                p.direct_copies.push((list, 0));
+                Some(p.direct_copies.len() - 1)
+            })
+        else {
+            return false;
+        };
+        let copy = &p.direct_copies[i].0;
+        copy.reset();
+        // SAFETY: our swap chain, an open list and textures it keeps.
+        unsafe {
+            let index = p.swap_chain.GetCurrentBackBufferIndex();
+            let Ok(back) = p.swap_chain.GetBuffer::<ID3D12Resource>(index) else {
+                copy.close();
+                return false;
+            };
+            copy.keep(&real);
+            copy.keep(&back);
+            let list = &copy.list;
+            list.ResourceBarrier(&[transition(
+                &back,
+                D3D12_RESOURCE_STATE_PRESENT,
+                D3D12_RESOURCE_STATE_COPY_DEST,
+            )]);
+            list.CopyResource(&back, &real);
+            list.ResourceBarrier(&[transition(
+                &back,
+                D3D12_RESOURCE_STATE_COPY_DEST,
+                D3D12_RESOURCE_STATE_PRESENT,
+            )]);
+        }
+        copy.close();
+        p.direct_copies[i].1 = self.execute_own(copy);
+        true
+    }
+
+    /// After every real present, plain or direct; `generated`: frame generation was armed for it.
+    fn after_present(
+        p: &mut Presenter,
+        frame: u64,
+        started: Option<std::time::Instant>,
+        status: windows::core::HRESULT,
+        generated: bool,
+        kind: &'static str,
+        showing: &mut crate::timeline::Span,
+    ) -> bool {
+        if let Some(started) = started {
+            if crate::um::residency::adaptive() && status == windows::Win32::Foundation::S_OK {
+                if let Some(last) = p.last_present.replace(started) {
+                    crate::um::residency::present_interval(started.duration_since(last));
+                }
+            } else {
+                p.last_present = None;
+            }
+            if crate::framegen::PresentTiming::enabled() {
+                let generated_count = p
+                    .framegen
+                    .as_ref()
+                    .or(p.direct.as_ref())
+                    .map_or(0, |fg| fg.generated_count());
+                p.present_timing.record(
+                    &p.swap_chain,
+                    frame,
+                    started,
+                    status,
+                    generated_count,
+                    generated,
+                    kind,
+                );
+            }
+        }
+        if generated && let Some(fg) = p.framegen.as_mut().or(p.direct.as_mut()) {
+            if status.is_ok() {
+                fg.presented(&p.swap_chain, frame);
+            } else {
+                tracing::warn!(
+                    ?status,
+                    frame,
+                    "FidelityFX frame generation: present failed; off"
+                );
+                fg.present_failed(&p.swap_chain, status.0 as u32);
+            }
+        }
+        showing.next("the frame meter");
+        if status == windows::Win32::Foundation::S_OK {
+            p.panel.frame(p.meter.line_due());
+        }
+        p.meter.record_present(p.hwnd, status)
+    }
+
+    fn flush_deferred(&self, p: &mut Presenter, trigger: crate::framegen::Trigger) {
+        let Some(frame) = p.deferred.take() else {
+            return;
+        };
+        let mut showing = crate::timeline::span("the host's deferred Present");
+        self.present_real(p, frame, true, &mut showing);
+        showing.end();
+        crate::framegen::deferred_presented(trigger);
+    }
+
+    /// On the sender between submissions.
+    pub(crate) fn present_deferred(&self, trigger: crate::framegen::Trigger) {
+        // Only the sender presents, so this never waits; try_lock rules out a deadlock regardless.
+        let mut presenter = match self.presenter.try_lock() {
+            Ok(presenter) => presenter,
+            Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return,
+        };
+        match presenter.as_mut() {
+            Some(p) if p.deferred.is_some() => self.flush_deferred(p, trigger),
+            _ => crate::framegen::deferred_presented(crate::framegen::Trigger::Flush),
         }
     }
 
@@ -8363,7 +8810,20 @@ impl Host {
                 SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD,
                 ..Default::default()
             };
-            let proxy = crate::framegen::Presentation::create(&factory, &self.queue, hwnd, &desc);
+            let direct = crate::framegen::Presentation::direct(&self.queue, &desc);
+            let desc = DXGI_SWAP_CHAIN_DESC1 {
+                BufferCount: if direct.is_some() {
+                    crate::framegen::DIRECT_BUFFERS
+                } else {
+                    BUFFERS
+                },
+                ..desc
+            };
+            let proxy = if !crate::framegen::direct() {
+                crate::framegen::Presentation::create(&factory, &self.queue, hwnd, &desc)
+            } else {
+                None
+            };
             let (swap_chain, framegen) = match proxy {
                 Some((swap_chain, fg)) => (swap_chain, Some(fg)),
                 None => (
@@ -8390,6 +8850,11 @@ impl Host {
                 scaler: None,
                 panel: panel::Panel::new(),
                 framegen,
+                direct,
+                direct_composer: None,
+                direct_composer_failed: false,
+                direct_copies: Vec::new(),
+                deferred: None,
                 present_timing: Default::default(),
                 last_present: None,
             })
@@ -9365,6 +9830,45 @@ mod batch {
         assert_eq!(ram_idle_ms(Some(0)), 2_000);
         // Missing falls back to normal
         assert_eq!(ram_idle_ms(None), 10_000);
+    }
+}
+
+/// A frame that took 50 ms or more from the present before it, with what
+/// its own time went to (counters the second's line takes and clears are
+/// read here as they stand: a frame across that take shows less): to find
+/// what the hitches are, by the lines around them.
+fn long_frame() {
+    static LAST: Mutex<Option<(crate::clock::Instant, [u64; 6])>> = Mutex::new(None);
+    static TOLD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let now = crate::clock::Instant::now();
+    let counts = [
+        SUBMISSION_US[0].load(Ordering::Relaxed),
+        SUBMISSION_US[1].load(Ordering::Relaxed),
+        PREPARING[0].load(Ordering::Relaxed),
+        PREPARING[1].load(Ordering::Relaxed),
+        PREPARING[2].load(Ordering::Relaxed),
+        PREPARING[3].load(Ordering::Relaxed),
+    ];
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((at, before)) = last.replace((now, counts)) {
+        let ms = now.duration_since(at).as_secs_f64() * 1000.0;
+        if ms >= 50.0 && TOLD.fetch_add(1, Ordering::Relaxed) < 5000 {
+            let d: Vec<u64> = counts
+                .iter()
+                .zip(before)
+                .map(|(&c, b)| if c >= b { c - b } else { c })
+                .collect();
+            tracing::info!(
+                ms = crate::two(ms),
+                preparing_ms = crate::two(d[0] as f64 / 1000.0),
+                gpu_wait_ms = crate::two(d[1] as f64 / 1000.0),
+                copy_ms = crate::two(d[2] as f64 / 1000.0),
+                copy_mb = crate::two(d[3] as f64 / 1e6),
+                texture_ms = crate::two(d[4] as f64 / 1000.0),
+                texture_mb = crate::two(d[5] as f64 / 1e6),
+                "long frame"
+            );
+        }
     }
 }
 

@@ -44,6 +44,30 @@ for dev in /sys/bus/pci/devices/*; do
 done
 for k in $(env | grep -o '^VICTORY_[A-Z0-9_]*'); do unset "$k"; done
 export VICTORY_BVH_BUILDER=1 VICTORY_BVH_IN_PLACE=1
+# A preset is a base below run.conf, the menu's settings and the command line.
+preset=
+if [ -f "$root/run.conf" ]; then
+  preset=$(sed -n 's/^VICTORY_PRESET=//p' "$root/run.conf" | tail -n 1)
+fi
+if [ -f "$root/local/menu.conf" ]; then
+  value=$(sed -n 's/^VICTORY_PRESET=//p' "$root/local/menu.conf" | tail -n 1)
+  if [ -n "$value" ]; then preset=$value; fi
+fi
+for kv in "$@"; do case "$kv" in VICTORY_PRESET=*) preset=${kv#VICTORY_PRESET=};; esac; done
+case "$preset" in
+  "") ;;
+  potato|low|medium|high|ultra)
+    if [ -f "$root/run.$preset.conf" ]; then
+      set -a
+      source "$root/run.$preset.conf"
+      set +a
+      echo "preset: $preset"
+    else
+      echo "warning: preset '$preset' has no run.$preset.conf" >&2
+    fi
+    ;;
+  *) echo "warning: unknown preset '$preset' (potato, low, medium, high, ultra)" >&2;;
+esac
 mkdir -p "$state/cache" "$state/data" "$state/run" "$state/mesa-cache" "$state/vkd3d-cache"
 export WINEDLLOVERRIDES='mmdevapi=b;d3d12,d3d12core,dxgi=n;d3dcompiler_47=n,b;winemenubuilder.exe=d'
 # Word of a pad plugged in during play comes from udev by a socket, which does
@@ -60,7 +84,6 @@ if [ "${VERBOSE:-0}" != 1 ]; then
 fi
 unset MLFG_UPGRADE FSR_FG_WATERMARK || true
 export RADV_PERFTEST="${RADV_PERFTEST:+$RADV_PERFTEST,}nosam"
-if [ "${MUTE:-0}" = 1 ]; then source "$root/tools/mute.sh"; mute; fi
 # Re-apply user overrides from run.conf (so VICTORY_* settings in run.conf stick),
 # then apply explicit CLI VAR=value arguments on top.
 if [ -f "$root/run.conf" ]; then
@@ -76,6 +99,7 @@ if [ -f "$root/local/menu.conf" ]; then
   done < "$root/local/menu.conf"
 fi
 for kv in "$@"; do case "$kv" in *=*) export "$kv";; esac; done
+if [ "${MUTE:-0}" = 1 ]; then source "$root/tools/mute.sh"; mute; fi
 # lsfg-vk (Lossless Scaling frame generation, a Vulkan layer) only when asked for, by naming the profile
 # (lsfg-vk 2.x: LSFGVK_PROFILE=<profile name>) or the entry (lsfg-vk 1.0: LSFG_PROCESS=<exe name>) in the
 # environment, run.conf or as an argument. victory.exe keeps it off in its pipeline workers (run.rs).

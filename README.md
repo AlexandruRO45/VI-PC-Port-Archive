@@ -56,13 +56,15 @@ Settings go after the mode, or in `run.conf`:
 | `VICTORY_VRAM_BUDGET_MB=8192` | MiB the host's budget-led choices count on instead of the system's budget; unset uses the system's |
 | `VICTORY_FSR_4K=performance` | FSR 4 (quality, balanced or performance) to `VICTORY_OUTPUT`, 4K unless set, after `./setup.sh fsr4` |
 | `VICTORY_FIDELITYFX_FRAMEGEN=1` | AMD frame generation (FSR 3.1) on top of `VICTORY_FSR_4K`. An interface the title presents on a plane of its own stays sharp; otherwise it is interpolated with the scene |
+| `VICTORY_FIDELITYFX_FRAMEGEN_DIRECT=1` | With `VICTORY_FIDELITYFX_FRAMEGEN=1`: frame generation without AMD's proxy swap chain. The frames are generated and presented on VIctory's own queue, the real one about half a frame after the generated one, so the proxy's second queue does not share the card's only graphics queue with the game (RADV). Off by default; the log's `stats: fg_direct` line counts the presents and where the real frames landed |
+| `VICTORY_FIDELITYFX_FRAMEGEN_DEBUG=7` | AMD's frame generation overlays, summed: 1 tear lines, 2 reset indicators, 4 debug view, 16 pacing lines (the proxy only) |
 | `VICTORY_UI_PLANE=3840x2160` | Separate 4K HUD plane, including with host FSR |
 | `VICTORY_FSR_HOST=1` | FSR 4 for the title's own upscaling at its own sizes, any profile (Series S: 720p to 1080p), after `./setup.sh fsr4` |
 | `VICTORY_PRESENT_TIMING=1` | Log time spent in Present, successful render presents, SDK-generated frames and DXGI display timestamps where available |
 | `VICTORY_LATE_FENCE=1` | Opt-in: let a queue wait on a fence that the flights already sent will signal, instead of stalling the sender thread for the GPU to drain |
 | `VICTORY_LIST_RESETS_MOST=256` | A host command list reset this often is let go instead of reused: its allocator keeps the most memory it ever held (0: never; 8 while the PC's shared memory is over 80 % of its budget) |
 | `VICTORY_LOD_SCALE=0.35` | How far detailed models reach: 1.0 (the title's) is 1,000 m, 0.1 is 145 m. 0.05 to 1.0; fewer draws, more pop-in |
-| `VICTORY_SMALL_CULL=2.5` | Small objects go sooner the higher it is (the title's 1.0; 0.25 to 16) |
+| `VICTORY_SMALL_CULL=2.5` | Small objects go sooner the higher it is (the title's 1.0; 0.25 to 128) |
 | `VICTORY_VEHICLE_LOD_BIAS=0.5` | Simpler distant vehicles the higher it is (the title's 0.0; -2 to 4) |
 | `VICTORY_SKIP_BINK=1` | Skip the title's movies that play once (logos, intro); `all` skips the looping menu backgrounds too (they stay dark). Off by default |
 | `VICTORY_SKIP_INTRO=1` | Skip only the intro movie, straight to the menu (the other movies play) |
@@ -72,9 +74,51 @@ Settings go after the mode, or in `run.conf`:
 | `VICTORY_KEEP_GPU_WRITTEN=1` | Preserve individual GPU-written mips through deferred title uploads. Enabled by `VICTORY_PLACED_COPIED=1` unless explicitly set to `0` |
 | `VICTORY_PANEL=full` | Performance panel: `full` (everything), `compact` (graph and a summary line), `fps` (just the frame rate) or `off`. `F3` hides it, `Shift+F3` steps through the modes; the in-game menu changes it at once |
 | `VICTORY_LOG=warn` | How much VIctory logs: `info` (default), `warn`, `error` or `off`; quieter runs format and write less text. Also takes a filter such as `victory_gpu=warn,info`. `VERBOSE=1` turns the Wine, vkd3d-proton and DXVK lines back on |
+| `VICTORY_PRESET=medium` | Settings preset: `potato`, `low`, `medium`, `high` or `ultra` (see [Presets](#presets)); individual settings override it |
 | `VICTORY_MENU=0` | In-game settings menu on `F1` (on by default; `0` turns it off): Up/Down select, Left/Right change, Del clear. It edits the settings in this table, saves them at once to `local/menu.conf` (read after `run.conf`), and they apply at the next start (the menu's "Save and restart game" row restarts for you, "Quit game" closes it). Every setting, with its description and default, is listed in `run.conf.default`: add a switch there and it appears in the menu |
 | `MUTE=1` | No sound |
 | `LSFGVK_PROFILE=<profile>` | [lsfg-vk](https://lsfg-vk.dev) 2.x frame generation with that profile of its `conf.toml` (`LSFG_PROCESS=<entry>` for lsfg-vk 1.0). Off by default |
+
+## Presets
+
+`VICTORY_PRESET=potato|low|medium|high|ultra` applies one of the presets in
+`run.<preset>.conf`. The F1 menu lists the same five. Settings in `run.conf`,
+`local/menu.conf` or after the mode on the command line override the preset:
+
+```bash
+./run.sh play VICTORY_PRESET=medium
+```
+
+Presets do not change `VICTORY_OUTPUT`; choose the output size separately.
+
+| Preset | Target | Ray tracing | FSR 4 | Detail |
+|---|---|---|---|---|
+| `potato` | 8 GB cards, slow CPUs | off | performance | minimum LOD, shadows and volumetrics |
+| `low` | 8–12 GB cards | off | performance | low LOD, shadows and foliage |
+| `medium` | 12–16 GB cards | off | balanced | reduced LOD and shadow distance |
+| `high` | 16 GB cards | off | quality | near-stock LOD without ray tracing, 1024 shadows, 2 cascades |
+| `ultra` | 16 GB+ cards | on | quality | the title's own detail, ray tracing on |
+
+`potato` and `low` trade visible LOD and shadow pop for frame time; `medium`
+is the first profile that keeps tree and foliage detail close to stock.
+
+Example in-world results on an **RX 9070 XT 16 GB, Ryzen 7 7800X3D, 32 GB,
+1920×1080** setup, from 3–5 minute runs. These are rough: the route and sample
+count differed between runs, and “min 5 s” is the worst 5-second window, not a
+per-frame 1% low.
+
+| Preset | Avg FPS | Median | Min 5 s | Look |
+|---|---:|---:|---:|---|
+| `potato` | 45.0 | 45.0 | 15.7 | very visible LOD and shadow pop |
+| `low` | 39.5 | 40.9 | 23.2 | some pop, much less than potato |
+| `medium` | 35.8 | 36.1 | 14.9 | clean tree/foliage detail |
+| `high` | 34.8 | 34.8 | 21.2 | clean, higher detail, no RT |
+| `ultra` | 28.5 | 27.4 | 15.8 | stock detail, ray tracing on |
+
+The preset files are examples as well: copy their lines into `run.conf`, or
+select a preset in F1 and change individual rows afterwards. To compare runs,
+`tools/session-fps.sh [log] [min-draws]` summarises the in-world
+`stats: frame` samples (average, median, min, max and preparation/copy time).
 
 The residency log includes the duration of the last pass and the number of
 pages demoted after a CPU access within two seconds of promotion. Use
