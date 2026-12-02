@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T16:49:20Z",
+  "generated_at": "2026-12-02T16:52:30Z",
   "counts": {
     "total_open_scanned": 958,
-    "gate_passing_candidates": 525,
-    "needing_tests": 168,
+    "gate_passing_candidates": 524,
+    "needing_tests": 167,
     "ready_to_merge": 83,
-    "llm_cached": 168,
+    "llm_cached": 167,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -3159,40 +3159,6 @@
         "README says sparse lists/queues and every DRED-marked title list have names, but no sparse or title-list naming appears in the changed files",
         "SetName result on the texture upload queue is discarded with `let _ =`, so a failure to name it is silent.",
         "The new DRED name line depends on a device-removal path that is hard to reproduce, so the output change is only lightly covered by tests."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3633,
-      "title": "Shaders: keep pipeline libraries across changes and every runtime build",
-      "url": "https://github.com/xcl-dev/xcl/pull/3633",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "ae8b643f17f7ac2090a35f986500d6194936a358",
-      "updated_at": "2026-12-02T16:44:15Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12",
-        "area:docs-ci",
-        "area:recompiler",
-        "area:shaders"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run a prepared title twice and confirm the second run imports prepared and runtime library entries with few or no driver builds. Confirm runtime.plib is flushed on window close and at end_title.",
-      "red_flags": [
-        "Diff is truncated mid-test, so the full test changes and the trait-based driver_compile path cannot be fully reviewed",
-        "runtime.plib is held in RAM and rewritten every 30 s, with about 1-2x commit overhead; the size cap silently resets it on next launch",
-        "flush_runtime runs in end_title before threads stop, but a concurrent store from a title thread may still race the flush"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
