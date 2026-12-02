@@ -670,6 +670,7 @@ namespace Foxhound
             "VICTORY_STALE_TEXTURES", "VICTORY_FLIP_REQUEUE", "VICTORY_TEXTURE_LOOK_MS", "VICTORY_NEUTRAL_ALPHA", "VICTORY_QUERIES",
             "VICTORY_CARD_STEPS_ASIDE",
             "VICTORY_KEEP_SHOWN", "VICTORY_PRESSURE_RELATIVE", "VICTORY_QUEUE_SNAPSHOT", "VICTORY_TEXTURE_STAGE_MS",
+            "VICTORY_STREAM_BOUND", "VICTORY_LOOSE_READ", "VICTORY_TEXTURE_BLOCK_MB", "VICTORY_POOL_PACK", "VICTORY_TEXTURE_ROOM_PERCENT", "VICTORY_PRIORITY_TIERS", "VICTORY_TEXTURE_BURST",
         };
 
         public static bool SeriesS(Store s) { return s.Get("resolution", "1440") == "1080"; }
@@ -865,6 +866,7 @@ namespace Foxhound
                 env["VICTORY_TEXTURE_ROOM_PERCENT"] = "90";
                 env["VICTORY_KEEP_SHOWN"] = "1";
                 env["VICTORY_PRIORITY_TIERS"] = "2,1,0";
+                env["VICTORY_TEXTURE_BURST"] = "1";
             }
             foreach (string raw in s.Get("extra", "").Split('\n'))
             {
