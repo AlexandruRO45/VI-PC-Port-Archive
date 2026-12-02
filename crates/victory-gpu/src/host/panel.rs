@@ -4,10 +4,27 @@
 //! Hotkeys (only while the game window has focus):
 //! - `F3` (tap): hide / show.
 //! - `Shift+F3`: next mode: full, compact, fps (just the frame rate).
-//! - `F3` held + arrow key: move to the corner in that direction (no wrap-around).
+//! - `F3` held + arrow key: move to the corner in that direction (no wrap-around,
+//!   and back there from a place `F4` set).
 //! - `F3` held + `+`/`=` or `-` (main row or keypad): one size step up or down
 //!   (one pixel of character width: about 7-12 %, the same on both axes).
 //! - `F3` held + `0`: back to the default scale (`VICTORY_PANEL_SCALE`, else 1).
+//! - `F4` held + arrow key: move the panel anywhere in the window (a hundredth
+//!   of it per press, repeating while held); the first move leaves the corner
+//!   it was drawn in. It stays inside the window.
+//! - `F4` held + `+`/`-`: the same size steps.
+//! - `F4` held + `0`: back to the default size, in its corner.
+//! - `F4` tapped: edit mode, off by default. The panel is framed and its four
+//!   corners bracketed in cyan, and the cursor over it says what a drag does.
+//! - Dragging the panel bends it like jelly, as KDE's wobbly windows do: a
+//!   cloth over the panel springs after the cursor and settles when the panel
+//!   is let go. It is a little see-through until then.
+//!   `VICTORY_PANEL_WOBBLE=0` (or `off`) keeps it rigid.
+//! - Mouse: a left drag on the panel's body moves it anywhere in the window
+//!   (as `F4`'s arrows do); a drag on any of its four corners resizes it, both
+//!   axes together so the text keeps its shape, and the corner opposite the
+//!   one dragged stands still. This needs no key. `F3` + an arrow takes it
+//!   back to a corner.
 //!
 //! With `VICTORY_MENU=1` (off by default) `F1` opens a settings menu over the
 //! panel's place: Up/Down select, Left/Right change, Delete clears, `F1` or
@@ -16,8 +33,9 @@
 //! the next start. The game still receives the keys while the menu is open.
 //!
 //! Renders real anti-aliased monospace TrueType text (`DejaVu Sans Mono` via GDI
-//! into a 32-bit memory DIB) and alpha-blends it into a corner of the swapchain
-//! backbuffer with an analytical SDF rounded rectangle, hairline border, and
+//! into a 32-bit memory DIB) and alpha-blends it onto the swapchain backbuffer
+//! (in a corner, or anywhere `F4` puts it) with an analytical SDF rounded
+//! rectangle, hairline border, and
 //! smoked-glass translucent backdrop (~76% opacity). Every text slot is
 //! measured: a value that would not fit is drawn tighter instead of cut.
 
@@ -26,7 +44,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicI32, AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{COLORREF, RECT};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
 use windows::Win32::Graphics::Direct3D::{D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST, ID3DBlob};
 use windows::Win32::Graphics::Direct3D12::*;
@@ -36,16 +54,68 @@ use windows::core::{PCSTR, PCWSTR, s, w};
 use windows_sys::Win32::Foundation::FILETIME;
 use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes, GetSystemTimes};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetClientRect, GetCursorPos, HTCLIENT, PostMessageW, WM_MOUSEMOVE, WM_SETCURSOR,
+};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, VK_ADD, VK_DELETE, VK_DOWN, VK_ESCAPE, VK_F1, VK_F3, VK_RETURN, VK_LEFT, VK_NUMPAD0, VK_OEM_MINUS, VK_OEM_PLUS,
-    VK_RIGHT, VK_SHIFT, VK_SUBTRACT, VK_UP,
+    GetAsyncKeyState, VK_ADD, VK_DELETE, VK_DOWN, VK_ESCAPE, VK_F1, VK_F3, VK_F4, VK_LBUTTON, VK_RETURN, VK_LEFT, VK_NUMPAD0, VK_OEM_MINUS,
+    VK_OEM_PLUS, VK_RIGHT, VK_SHIFT, VK_SUBTRACT, VK_UP,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
 use super::{Host, HostList, transition};
-use victory_core::menu;
+use victory_core::{menu, panel_edit};
 
 const EVERY: Duration = Duration::from_millis(250);
+/// How see-through the panel is while a drag holds it.
+const DRAG_FADE: f32 = 0.62;
+/// KWin's wobbly windows: a 4 x 4 grid of points over the panel, each pulled
+/// toward the neighbours it belongs beside and, while a drag holds one, toward
+/// that point's place. Every step, every point is pulled, gains speed from the
+/// pull, and moves by that speed; letting go leaves the cloth to spring itself
+/// flat. `STIFFNESS` is the pull, `DRAG` how much speed survives a step, `MOVE`
+/// how far a step's speed carries a point. KWin's own cloth is 0.16, 0.50 and
+/// 0.25; a softer pull and a slower fade of the swing (0.09, 0.65) take about
+/// twice as long to settle, and bend a little deeper while dragged.
+const WOBBLE_STIFFNESS: f32 = 0.09;
+const WOBBLE_DRAG: f32 = 0.65;
+const WOBBLE_MOVE: f32 = 0.25;
+/// Let go, the cloth is eased home instead of sprung: this much of the pull and
+/// of the memory of its speed, so it glides flat without overshooting.
+const WOBBLE_RELAX_PULL: f32 = 0.50;
+const WOBBLE_RELAX_DRAG: f32 = 0.60;
+/// KWin steps the cloth every 10 ms whatever the frame rate, and in
+/// milliseconds, so its numbers carry over as they are.
+const WOBBLE_STEP: f32 = 10.0;
+/// The most speed and pull a point may have, as KWin caps them.
+const WOBBLE_MAX: f32 = 1000.0;
+/// KWin calls the cloth settled below these sums of pull and speed.
+const WOBBLE_STOP_ACC: f32 = 5.0;
+const WOBBLE_STOP_VEL: f32 = 0.5;
+/// The cloth's points per side, as KWin's own grid.
+const GRID: usize = 4;
+const POINTS: usize = GRID * GRID;
+/// The eight points around a point, as `(across, down)`.
+const NEIGHBOURS: [(i32, i32); 8] = [
+    (-1, -1),
+    (-1, 0),
+    (-1, 1),
+    (0, -1),
+    (0, 1),
+    (1, -1),
+    (1, 0),
+    (1, 1),
+];
+/// Edges of the panel that a resize leaves where they are, so only the edge
+/// dragged bends.
+const FREEZE_TOP: u8 = 1;
+const FREEZE_BOTTOM: u8 = 2;
+const FREEZE_LEFT: u8 = 4;
+const FREEZE_RIGHT: u8 = 8;
+/// The panel's mesh: the cells the vertex shader splits it into, so the cloth
+/// can bend it. These are the shader's `NX` and `NY`.
+const MESH_X: u32 = 16;
+const MESH_Y: u32 = 10;
 const GRAPH_BARS: usize = 110;
 const WINDOW_SAMPLES: usize = 240;
 const HITCH_MS: f64 = 80.0;
@@ -93,6 +163,8 @@ const ADVANCE_MAX: i32 = 48;
 /// Presents a replaced HUD's resources are kept for before release, so no
 /// in-flight command list still reads them.
 const RETIRE_AFTER: u32 = 64;
+/// A held `F4` arrow moves again this soon, like a keyboard's own repeat.
+const MOVE_REPEAT: Duration = Duration::from_millis(40);
 
 const CORNER_RIGHT: u8 = 1;
 const CORNER_BOTTOM: u8 = 2;
@@ -102,18 +174,63 @@ const BG_G: u8 = 16;
 const BG_B: u8 = 22;
 
 const SHADER_SRC: &str = r#"
-#define RS "RootConstants(num32BitConstants=3, b0, visibility=SHADER_VISIBILITY_PIXEL), DescriptorTable(SRV(t0, numDescriptors=1), visibility=SHADER_VISIBILITY_PIXEL), StaticSampler(s0, filter=FILTER_MIN_MAG_MIP_POINT, addressU=TEXTURE_ADDRESS_CLAMP, addressV=TEXTURE_ADDRESS_CLAMP)"
-cbuffer Size : register(b0) { float2 panel_size; float scale; };
+#define RS "RootConstants(num32BitConstants=40, b0, visibility=SHADER_VISIBILITY_ALL), DescriptorTable(SRV(t0, numDescriptors=1), visibility=SHADER_VISIBILITY_PIXEL), StaticSampler(s0, filter=FILTER_MIN_MAG_MIP_POINT, addressU=TEXTURE_ADDRESS_CLAMP, addressV=TEXTURE_ADDRESS_CLAMP)"
+cbuffer Size : register(b0) {
+    float4 panel;   // size in pixels, character scale, fade (1 as built, less while dragged)
+    float4 window;  // the panel's place in the window, and the window's size, in pixels
+    float4 grid[8]; // the cloth's 4 x 4 points in pixels: xy of point 2k, zw of 2k+1
+};
 Texture2D<float4> hud : register(t0);
 SamplerState samp : register(s0);
 
 struct V { float4 pos : SV_Position; float2 uv : TEXCOORD0; };
 
+// The panel is a mesh, not one quad, so the cloth can bend it: 16 x 10 cells.
+#define NX 16
+#define NY 10
+#define GRID 4
+
+// The cloth's point `i`,`j`: two of them are packed into one cbuffer float4.
+float2 woven(uint i, uint j) {
+    uint k = j * GRID + i;
+    float4 pair = grid[k >> 1];
+    return (k & 1) ? pair.zw : pair.xy;
+}
+
 [RootSignature(RS)]
 V vs(uint id : SV_VertexID) {
+    uint cell = id / 6;
+    uint corner = id % 6;
+    float across = (corner == 1 || corner == 2 || corner == 4) ? 1.0 : 0.0;
+    float down = (corner == 2 || corner == 4 || corner == 5) ? 1.0 : 0.0;
+    float2 at = float2(float(cell % NX), float(cell / NX));
+    float2 uv = (at + float2(across, down)) / float2(float(NX), float(NY));
     V v;
-    v.uv = float2((id << 1) & 2, id & 2);
-    v.pos = float4(v.uv * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
+    v.uv = uv;
+    // As KWin's wobbly windows: draw the 4 x 4 cloth as a bicubic Bezier, so
+    // the panel stretches through the points instead of moving as one piece.
+    float4 bx = float4(
+        (1.0 - uv.x) * (1.0 - uv.x) * (1.0 - uv.x),
+        3.0 * (1.0 - uv.x) * (1.0 - uv.x) * uv.x,
+        3.0 * (1.0 - uv.x) * uv.x * uv.x,
+        uv.x * uv.x * uv.x);
+    float4 by = float4(
+        (1.0 - uv.y) * (1.0 - uv.y) * (1.0 - uv.y),
+        3.0 * (1.0 - uv.y) * (1.0 - uv.y) * uv.y,
+        3.0 * (1.0 - uv.y) * uv.y * uv.y,
+        uv.y * uv.y * uv.y);
+    float2 px = float2(0.0, 0.0);
+    [unroll] for (uint j = 0; j < GRID; ++j) {
+        [unroll] for (uint i = 0; i < GRID; ++i) {
+            px += bx[i] * by[j] * woven(i, j);
+        }
+    }
+    // The viewport is the whole window, so the cloth may bend the panel past
+    // the rect it was placed in without the clip volume cutting it off.
+    // y flips: window pixels count down, clip space up.
+    float2 at_window = px + window.xy;
+    v.pos = float4(
+        at_window / window.zw * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
     return v;
 }
 
@@ -124,9 +241,9 @@ float rounded_box_sdf(float2 p, float2 half_size, float radius) {
 
 [RootSignature(RS)]
 float4 ps(V v) : SV_Target {
-    float2 px = v.uv * panel_size;
-    float2 half_size = panel_size * 0.5;
-    float sdf = rounded_box_sdf(px - half_size, half_size - 0.5, 8.0 * scale);
+    float2 px = v.uv * panel.xy;
+    float2 half_size = panel.xy * 0.5;
+    float sdf = rounded_box_sdf(px - half_size, half_size - 0.5, 8.0 * panel.z);
     float mask = 1.0 - smoothstep(-0.75, 0.75, sdf);
     if (mask <= 0.001) discard;
 
@@ -135,12 +252,12 @@ float4 ps(V v) : SV_Target {
 
     float diff = max(abs(col.r - base_bg.r), max(abs(col.g - base_bg.g), abs(col.b - base_bg.b)));
     float fg = saturate(diff * 8.0);
-    float alpha = lerp(0.76, 0.98, fg) * mask;
+    float alpha = lerp(0.76, 0.98, fg) * mask * panel.w;
 
-    float edge = sdf / scale;
+    float edge = sdf / panel.z;
     float border = smoothstep(-1.6, -0.6, edge) * (1.0 - smoothstep(-0.4, 0.6, edge));
     col = lerp(col, float3(0.42, 0.46, 0.56), border * 0.55);
-    alpha = max(alpha, border * 0.55 * mask);
+    alpha = max(alpha, border * 0.55 * mask * panel.w);
 
     return float4(col, alpha);
 }
@@ -188,6 +305,16 @@ fn asked_scale() -> f64 {
     })
 }
 
+/// Whether a drag bends the panel: `VICTORY_PANEL_WOBBLE`, on unless it is
+/// `0`, `off`, `false` or `no`.
+fn wobble_asked() -> bool {
+    static ASKED: OnceLock<bool> = OnceLock::new();
+    *ASKED.get_or_init(|| match std::env::var("VICTORY_PANEL_WOBBLE") {
+        Ok(v) => !matches!(v.trim(), "0" | "off" | "false" | "no"),
+        Err(_) => true,
+    })
+}
+
 /// The resolution-only panel scale in thirds, as before the scale hotkeys:
 /// `VICTORY_PANEL_SCALE` included, never below 1.
 fn base_thirds(height: u32) -> i32 {
@@ -227,6 +354,16 @@ fn last_visible_cell() -> &'static AtomicU8 {
 /// `CORNER_RIGHT | CORNER_BOTTOM` bits; 0 is top-left.
 static CORNER: AtomicU8 = AtomicU8::new(0);
 
+/// `F4` free placement: 1 once the panel is anywhere, 0 while it is in a corner.
+static FREE: AtomicU8 = AtomicU8::new(0);
+/// The free place from the window's top-left, in pixels.
+static FREE_X: AtomicI32 = AtomicI32::new(0);
+static FREE_Y: AtomicI32 = AtomicI32::new(0);
+/// The window, and the place last drawn in it: `F4` steps by a hundredth of
+/// the window and starts from where the panel already was.
+static WINDOW: [AtomicI32; 2] = [AtomicI32::new(1920), AtomicI32::new(1080)];
+static LAST_PLACE: [AtomicI32; 2] = [AtomicI32::new(0), AtomicI32::new(0)];
+
 /// `F3` +/- steps from the default size, one pixel of character width each.
 static SCALE_STEPS: AtomicI32 = AtomicI32::new(0);
 /// The last default character width, to keep the steps within range.
@@ -234,13 +371,35 @@ static BASE_ADVANCE: AtomicI32 = AtomicI32::new(10);
 
 #[derive(Clone, Copy)]
 enum Chord {
+    /// Corner placement, `F3`'s arrows.
     Left,
     Right,
     Up,
     Down,
+    /// Free placement, `F4`'s arrows: in hundredths of the window.
+    MoveLeft,
+    MoveRight,
+    MoveUp,
+    MoveDown,
     Grow,
     Shrink,
     Reset,
+    /// Back to the default size, in a corner (`F4` + `0`).
+    ResetPlace,
+}
+
+impl Chord {
+    /// The step a movement chord takes, in hundredths of the window; (0, 0)
+    /// for the others, which do not repeat while held.
+    fn steps(self) -> (i32, i32) {
+        match self {
+            Chord::MoveLeft => (-1, 0),
+            Chord::MoveRight => (1, 0),
+            Chord::MoveUp => (0, -1),
+            Chord::MoveDown => (0, 1),
+            _ => (0, 0),
+        }
+    }
 }
 
 /// Keys that act while `F3` is held. `+` shares a key with `=` on US-style
@@ -258,6 +417,20 @@ const CHORDS: [(u16, Chord); 10] = [
     (VK_NUMPAD0, Chord::Reset),
 ];
 
+/// Keys that act while `F4` is held: free placement anywhere in the window.
+const F4_CHORDS: [(u16, Chord); 10] = [
+    (VK_LEFT, Chord::MoveLeft),
+    (VK_RIGHT, Chord::MoveRight),
+    (VK_UP, Chord::MoveUp),
+    (VK_DOWN, Chord::MoveDown),
+    (VK_OEM_PLUS, Chord::Grow),
+    (VK_ADD, Chord::Grow),
+    (VK_OEM_MINUS, Chord::Shrink),
+    (VK_SUBTRACT, Chord::Shrink),
+    (b'0' as u16, Chord::ResetPlace),
+    (VK_NUMPAD0, Chord::ResetPlace),
+];
+
 fn key_down(vk: u16) -> bool {
     // SAFETY: plain Windows key-state query.
     unsafe { GetAsyncKeyState(i32::from(vk)) < 0 }
@@ -270,11 +443,548 @@ fn foreground_is_ours() -> bool {
     process == std::process::id()
 }
 
+/// Where the cursor is on the surface the panel is drawn on, in its pixels.
+///
+/// The mouse comes in window-client pixels, and the panel is not always drawn
+/// at those: the swap chain can be the title's frame size, which the window
+/// scales, and a DPI-unaware window gets a scaled cursor. Mapping the client
+/// area onto `space` puts a press on the pixels it is over either way.
+fn cursor_in(hwnd: HWND, space: (u32, u32)) -> Option<(i32, i32)> {
+    let mut at = POINT::default();
+    let mut rect = RECT::default();
+    // SAFETY: plain cursor and window queries; `at` and `rect` are ours.
+    unsafe {
+        GetCursorPos(&mut at).ok()?;
+        if !ScreenToClient(hwnd, &mut at).as_bool() {
+            return None;
+        }
+        GetClientRect(hwnd, &mut rect).ok()?;
+    }
+    let (wide, tall) = (rect.right - rect.left, rect.bottom - rect.top);
+    if wide <= 0 || tall <= 0 {
+        return None;
+    }
+    Some((
+        (i64::from(at.x) * i64::from(space.0) / i64::from(wide)) as i32,
+        (i64::from(at.y) * i64::from(space.1) / i64::from(tall)) as i32,
+    ))
+}
+
+/// Toggles edit mode: the panel is framed in cyan and the cursor over it says
+/// what a drag does. The mouse needs it for nothing; it is how to see that the
+/// panel can be dragged, and where its resize corner is.
+fn toggle_edit() {
+    let editing = !panel_edit::editing();
+    panel_edit::set_editing(editing);
+    panel_edit::set_cursor_shape(0);
+    if editing {
+        show();
+    }
+    tracing::info!(
+        editing,
+        "panel: edit mode (drag it to move, a corner to resize)"
+    );
+}
+
+/// Asks the window's own thread for its cursor: while the panel is edited the
+/// cursor is shown, with the shape [`panel_edit::cursor_shape`] names; after,
+/// it goes back to being the title's. That thread owns the cursor; setting it
+/// from this one does not show.
+fn ask_for_cursor(hwnd: HWND) {
+    let at = LPARAM(((WM_MOUSEMOVE << 16) | HTCLIENT) as isize);
+    // SAFETY: a message to the window this panel is drawn in, which only asks
+    // for the cursor to be set.
+    unsafe {
+        let _ = PostMessageW(Some(hwnd), WM_SETCURSOR, WPARAM(hwnd.0 as usize), at);
+    }
+}
+
+/// A press on the panel being dragged: the body moves it, a corner resizes it.
+#[derive(Clone, Copy)]
+struct Drag {
+    /// Character width in pixels at the press, and the panel's size then.
+    advance: i32,
+    size: (u32, u32),
+    /// The cursor at the press, and the panel's place then.
+    from: (i32, i32),
+    place: (i32, i32),
+    /// The corner held, as `CORNER_RIGHT` and `CORNER_BOTTOM` bits; `None` for
+    /// the body, which moves instead of resizing.
+    resize: Option<u8>,
+}
+
+/// The cloth KWin's wobbly windows makes of a window: a 4 x 4 grid of points
+/// over the panel, each pulled toward its neighbours and its own place, moving
+/// by the speed the pull gives it. A drag holds the point under the cursor at
+/// the panel's place, so the rest of the cloth stretches after it, then eases
+/// flat again when it is let go.
+#[derive(Default)]
+struct Wobble {
+    /// Where each point is, in pixels from the panel's place.
+    pos: [(f32, f32); POINTS],
+    /// How fast each point moves, in pixels a step.
+    vel: [(f32, f32); POINTS],
+    /// The point a drag holds: it is pulled straight to its place, not to its
+    /// neighbours.
+    held: usize,
+    /// Whether the cloth is live: a drag holds it, or it is still springing
+    /// flat after one.
+    live: bool,
+    /// Milliseconds not yet stepped: the cloth moves in 10 ms steps however
+    /// long the frames are.
+    owed: f32,
+    /// Edges a resize holds still, so only the edge dragged bends.
+    frozen: u8,
+    /// Whether the last step left nothing pulling and nothing moving.
+    rest: bool,
+    /// Whether a drag holds the cloth now, rather than it easing home after
+    /// one: a held cloth keeps its full pull, a let-go one is eased.
+    dragged: bool,
+}
+
+impl Wobble {
+    /// Where the cloth's points stand when it is flat: a 4 x 4 grid over a
+    /// panel of `size`.
+    fn flat(size: (u32, u32)) -> [(f32, f32); POINTS] {
+        let wide = size.0.max(1) as f32 / (GRID - 1) as f32;
+        let tall = size.1.max(1) as f32 / (GRID - 1) as f32;
+        let mut out = [(0.0, 0.0); POINTS];
+        for (k, point) in out.iter_mut().enumerate() {
+            *point = ((k % GRID) as f32 * wide, (k / GRID) as f32 * tall);
+        }
+        out
+    }
+
+    /// The points to draw through: the cloth's own while it is live, and the
+    /// flat grid otherwise.
+    fn points(&self, size: (u32, u32)) -> [(f32, f32); POINTS] {
+        if self.live {
+            self.pos
+        } else {
+            Self::flat(size)
+        }
+    }
+
+    /// A press on `at` takes the cloth by the point nearest it; a resize starts
+    /// with every edge pinned, until one goes.
+    fn press(&mut self, place: (i32, i32), size: (u32, u32), at: (i32, i32), resize: bool) {
+        *self = Wobble::default();
+        self.pos = Self::flat(size);
+        let across = (GRID - 1) as f32;
+        let wide = size.0.max(1) as f32;
+        let tall = size.1.max(1) as f32;
+        let i = ((at.0 - place.0) as f32 / wide * across + 0.5).clamp(0.0, across) as usize;
+        let j = ((at.1 - place.1) as f32 / tall * across + 0.5).clamp(0.0, across) as usize;
+        self.held = j * GRID + i;
+        self.live = wobble_asked();
+        self.frozen = if resize {
+            FREEZE_TOP | FREEZE_BOTTOM | FREEZE_LEFT | FREEZE_RIGHT
+        } else {
+            0
+        };
+    }
+
+    /// The place moved by `dx`,`dy` and the panel is `size` now: the cloth stays
+    /// where it was on screen, so it lags the place, and the edges that did not
+    /// move are pinned.
+    fn drive(&mut self, dx: f32, dy: f32, size: (u32, u32), frozen: u8, dt: f32) {
+        self.dragged = true;
+        if !wobble_asked() {
+            self.live = false;
+            return;
+        }
+        if !self.live {
+            return;
+        }
+        for point in &mut self.pos {
+            point.0 -= dx;
+            point.1 -= dy;
+        }
+        self.frozen = frozen;
+        self.advance(size, dt);
+    }
+
+    /// No drag: the cloth eases flat from wherever the drag left it.
+    fn settle(&mut self, size: (u32, u32), dt: f32) {
+        self.dragged = false;
+        if !self.live {
+            return;
+        }
+        if !wobble_asked() {
+            self.live = false;
+            return;
+        }
+        self.advance(size, dt);
+        if self.rest {
+            self.live = false;
+        }
+    }
+
+    /// Runs the steps the frame owes, in KWin's 10 ms slices. A frame that
+    /// stalled cannot owe a hundred of them: eight at most.
+    fn advance(&mut self, size: (u32, u32), dt: f32) {
+        self.owed += dt;
+        let mut steps = 0;
+        self.rest = false;
+        while self.owed >= WOBBLE_STEP && steps < 8 {
+            self.owed -= WOBBLE_STEP;
+            self.step(size);
+            steps += 1;
+        }
+        if self.owed >= WOBBLE_STEP {
+            self.owed = 0.0;
+        }
+    }
+
+    /// One step of KWin's cloth: every point is pulled toward its neighbours
+    /// and its place, gains speed from that pull, and moves by the speed.
+    fn step(&mut self, size: (u32, u32)) {
+        let flat = Self::flat(size);
+        let wide = size.0.max(1) as f32 / (GRID - 1) as f32;
+        let tall = size.1.max(1) as f32 / (GRID - 1) as f32;
+        // A drag pulls the cloth with its full strength; once let go the same
+        // cloth is eased home, pulled softer and keeping less of its speed, so
+        // it settles instead of snapping back.
+        let (stiffness, damping) = if self.dragged {
+            (WOBBLE_STIFFNESS, WOBBLE_DRAG)
+        } else {
+            (
+                WOBBLE_STIFFNESS * WOBBLE_RELAX_PULL,
+                WOBBLE_DRAG * WOBBLE_RELAX_DRAG,
+            )
+        };
+        let mut pull = [(0.0, 0.0); POINTS];
+        for j in 0..GRID {
+            for i in 0..GRID {
+                let at = j * GRID + i;
+                if at == self.held {
+                    // The held point is dragged: pulled straight to its place.
+                    pull[at] = (
+                        (flat[at].0 - self.pos[at].0) * stiffness,
+                        (flat[at].1 - self.pos[at].1) * stiffness,
+                    );
+                    continue;
+                }
+                let (mut sx, mut sy) = (0.0, 0.0);
+                let mut around = 0.0;
+                for (di, dj) in NEIGHBOURS {
+                    let (ni, nj) = (i as i32 + di, j as i32 + dj);
+                    if !(0..GRID as i32).contains(&ni) || !(0..GRID as i32).contains(&nj) {
+                        continue;
+                    }
+                    let nb = nj as usize * GRID + ni as usize;
+                    // A neighbour pulls until it is a cell away, not past it.
+                    sx += self.pos[nb].0 - self.pos[at].0 - di as f32 * wide;
+                    sy += self.pos[nb].1 - self.pos[at].1 - dj as f32 * tall;
+                    around += 1.0;
+                }
+                pull[at] = (sx * stiffness / around, sy * stiffness / around);
+            }
+        }
+        smear(&mut pull);
+        let mut pulling = 0.0;
+        for at in 0..POINTS {
+            let pull = (cap(pull[at].0), cap(pull[at].1));
+            self.vel[at].0 = pull.0 * WOBBLE_STEP + self.vel[at].0 * damping;
+            self.vel[at].1 = pull.1 * WOBBLE_STEP + self.vel[at].1 * damping;
+            pulling += pull.0.abs() + pull.1.abs();
+        }
+        smear(&mut self.vel);
+        let mut moving = 0.0;
+        for at in 0..POINTS {
+            self.vel[at] = (cap(self.vel[at].0), cap(self.vel[at].1));
+            self.pos[at].0 += self.vel[at].0 * WOBBLE_STEP * WOBBLE_MOVE;
+            self.pos[at].1 += self.vel[at].1 * WOBBLE_STEP * WOBBLE_MOVE;
+            moving += self.vel[at].0.abs() + self.vel[at].1.abs();
+        }
+        self.pin(&flat);
+        self.rest = pulling < WOBBLE_STOP_ACC && moving < WOBBLE_STOP_VEL;
+    }
+
+    /// Keeps an edge a resize did not move flat: only the row or column the
+    /// resize moved is left free to bend.
+    fn pin(&mut self, flat: &[(f32, f32); POINTS]) {
+        for j in 0..GRID {
+            for i in 0..GRID {
+                let at = j * GRID + i;
+                if self.frozen & FREEZE_TOP != 0 && j < GRID - 1 {
+                    self.pos[at].1 = flat[at].1;
+                }
+                if self.frozen & FREEZE_BOTTOM != 0 && j > 0 {
+                    self.pos[at].1 = flat[at].1;
+                }
+                if self.frozen & FREEZE_LEFT != 0 && i < GRID - 1 {
+                    self.pos[at].0 = flat[at].0;
+                }
+                if self.frozen & FREEZE_RIGHT != 0 && i > 0 {
+                    self.pos[at].0 = flat[at].0;
+                }
+            }
+        }
+    }
+}
+
+/// KWin's cap on a point's speed and pull, both signs.
+fn cap(v: f32) -> f32 {
+    v.clamp(-WOBBLE_MAX, WOBBLE_MAX)
+}
+
+/// KWin's `heightRingLinearMean`: each point becomes as much of itself as of
+/// all its neighbours together, which takes the spikes out of the cloth.
+fn smear(data: &mut [(f32, f32); POINTS]) {
+    let source = *data;
+    for j in 0..GRID {
+        for i in 0..GRID {
+            let at = j * GRID + i;
+            let (mut sx, mut sy) = (0.0, 0.0);
+            let mut around = 0.0;
+            for (di, dj) in NEIGHBOURS {
+                let (ni, nj) = (i as i32 + di, j as i32 + dj);
+                if !(0..GRID as i32).contains(&ni) || !(0..GRID as i32).contains(&nj) {
+                    continue;
+                }
+                let nb = nj as usize * GRID + ni as usize;
+                sx += source[nb].0;
+                sy += source[nb].1;
+                around += 1.0;
+            }
+            data[at] = (
+                (sx + around * source[at].0) / (2.0 * around),
+                (sy + around * source[at].1) / (2.0 * around),
+            );
+        }
+    }
+}
+
+/// The left mouse button over the panel, between frames. It needs no modifier
+/// or hotkey: a drag is only a drag while the cursor is on the panel.
+struct Mouse {
+    down: bool,
+    drag: Option<Drag>,
+    /// The cursor shape shown last: 0 none of ours, 1 move, 2/3 the
+    /// diagonals' resize.
+    shape: u8,
+    /// The cloth the drag bends the panel with.
+    wobble: Wobble,
+    /// How opaque the panel is: less while it is dragged.
+    fade: f32,
+    /// When the last frame was, for the spring's step.
+    since: Option<Instant>,
+}
+
+impl Default for Mouse {
+    fn default() -> Mouse {
+        Mouse {
+            down: false,
+            drag: None,
+            shape: 0,
+            wobble: Wobble::default(),
+            fade: 1.0,
+            since: None,
+        }
+    }
+}
+
+impl Mouse {
+    /// A drag moved the panel's place by `dx`,`dy` (and, resizing, changed its
+    /// size): the cloth is left behind by that much, and the panel becomes a
+    /// little see-through.
+    fn follow(&mut self, dx: i32, dy: i32, size: (u32, u32), frozen: u8, dt: f32) {
+        self.wobble
+            .drive(dx as f32, dy as f32, size, frozen, dt * 1000.0);
+        self.fade += (DRAG_FADE - self.fade) * (dt * 12.0).min(1.0);
+    }
+
+    /// No drag: the cloth eases flat and the panel comes back to full opacity.
+    fn settle(&mut self, size: (u32, u32), dt: f32) {
+        self.wobble.settle(size, dt * 1000.0);
+        self.fade += (1.0 - self.fade) * (dt * 10.0).min(1.0);
+    }
+
+    /// Follows the left button from the panel's place and size this frame, and
+    /// in edit mode puts the cursor that says what a drag does. Returns
+    /// whether a drag moved the panel; a resize lands in the next frame's
+    /// size, as the size follows the character width.
+    fn poll(
+        &mut self,
+        hwnd: HWND,
+        space: (u32, u32),
+        place: (i32, i32),
+        size: (u32, u32),
+        advance: i32,
+        editing: bool,
+    ) -> bool {
+        let cursor = cursor_in(hwnd, space);
+        let (w, h) = (size.0 as i32, size.1 as i32);
+        let now = Instant::now();
+        let dt = self
+            .since
+            .map_or(1.0 / 60.0, |then| (now - then).as_secs_f32())
+            .clamp(0.001, 0.1);
+        self.since = Some(now);
+        // A corner square of two characters resizes; the body moves. `grip`
+        // draws its bracket to the same size, so the handle seen is the one the
+        // mouse has to reach. The corners also reach a few pixels past the
+        // panel, so the corner itself, not a spot inside it, is what is grabbed.
+        let grip = advance * 2;
+        const SLACK: i32 = 4;
+        let (over, corner) = cursor.map_or((false, None), |at| {
+            let over =
+                at.0 >= place.0 && at.1 >= place.1 && at.0 < place.0 + w && at.1 < place.1 + h;
+            let (right, bottom) =
+                (at.0 >= place.0 + w - grip, at.1 >= place.1 + h - grip);
+            let near = at.0 >= place.0 - SLACK
+                && at.1 >= place.1 - SLACK
+                && at.0 <= place.0 + w + SLACK
+                && at.1 <= place.1 + h + SLACK;
+            let near_left = at.0 < place.0 + grip;
+            let near_top = at.1 < place.1 + grip;
+            let bits = (near && (right || near_left) && (bottom || near_top)).then_some(
+                (if right { CORNER_RIGHT } else { 0 })
+                    | (if bottom { CORNER_BOTTOM } else { 0 }),
+            );
+            (over, bits)
+        });
+        if editing {
+            let want = match corner {
+                // The two diagonals have their own cursor.
+                Some(bits) if bits == 0 || bits == (CORNER_RIGHT | CORNER_BOTTOM) => 2,
+                Some(_) => 3,
+                None if over => 1,
+                None => 0,
+            };
+            if want != self.shape {
+                self.shape = want;
+                panel_edit::set_cursor_shape(want);
+            }
+        } else if self.shape != 0 {
+            self.shape = 0;
+            panel_edit::set_cursor_shape(0);
+        }
+        let down = key_down(VK_LBUTTON) && foreground_is_ours();
+        let pressed = down && !self.down;
+        self.down = down;
+        if !down {
+            self.drag = None;
+            self.settle(size, dt);
+            return false;
+        }
+        let Some(at) = cursor else { return false };
+        if pressed {
+            let held = over || corner.is_some();
+            // The cloth is taken by the point nearest the press.
+            if held {
+                self.wobble.press(place, size, at, corner.is_some());
+            }
+            self.drag = held.then_some(Drag {
+                advance,
+                size,
+                from: at,
+                place,
+                resize: corner,
+            });
+            return false;
+        }
+        let Some(drag) = self.drag else {
+            self.settle(size, dt);
+            return false;
+        };
+        let (dx, dy) = (at.0 - drag.from.0, at.1 - drag.from.1);
+        if let Some(bits) = drag.resize {
+            // The longer side of the drag sets the scale: one character width
+            // more per panel width dragged, both axes together. Dragging away
+            // from the panel grows it, whichever of the four corners is held.
+            let (right, bottom) = (bits & CORNER_RIGHT != 0, bits & CORNER_BOTTOM != 0);
+            let fx = f64::from(if right { dx } else { -dx }) / f64::from(drag.size.0.max(1));
+            let fy = f64::from(if bottom { dy } else { -dy }) / f64::from(drag.size.1.max(1));
+            let factor = 1.0 + if fx.abs() >= fy.abs() { fx } else { fy };
+            let advance = (f64::from(drag.advance) * factor).round() as i32;
+            let advance = advance.clamp(ADVANCE_MIN, ADVANCE_MAX);
+            let base = BASE_ADVANCE.load(Ordering::Relaxed);
+            SCALE_STEPS.store(
+                (advance - base).clamp(ADVANCE_MIN - base, ADVANCE_MAX - base),
+                Ordering::Relaxed,
+            );
+            // The corner opposite the one held stands still: the panel's size
+            // follows the character width, so its place has to follow the size.
+            let scale = f64::from(advance) / f64::from(drag.advance.max(1));
+            let wide = (f64::from(drag.size.0) * scale).round() as i32;
+            let tall = (f64::from(drag.size.1) * scale).round() as i32;
+            let x = if right {
+                drag.place.0
+            } else {
+                drag.place.0 + drag.size.0 as i32 - wide
+            };
+            let y = if bottom {
+                drag.place.1
+            } else {
+                drag.place.1 + drag.size.1 as i32 - tall
+            };
+            // A resize keeps the panel inside the window, the same clamp `draw`
+            // applies; past the edge the cloth would otherwise be driven on
+            // after the panel itself had stopped.
+            let x = x.clamp(0, (space.0 as i32 - wide).max(0));
+            let y = y.clamp(0, (space.1 as i32 - tall).max(0));
+            // A resize moves the place too (the opposite corner is held), so
+            // the cloth trails that; the edges left where they were are pinned.
+            let mut frozen = 0;
+            if y == drag.place.1 {
+                frozen |= FREEZE_TOP;
+            }
+            if y + tall == drag.place.1 + drag.size.1 as i32 {
+                frozen |= FREEZE_BOTTOM;
+            }
+            if x == drag.place.0 {
+                frozen |= FREEZE_LEFT;
+            }
+            if x + wide == drag.place.0 + drag.size.0 as i32 {
+                frozen |= FREEZE_RIGHT;
+            }
+            let now = (wide.max(1) as u32, tall.max(1) as u32);
+            self.follow(x - place.0, y - place.1, now, frozen, dt);
+            FREE_X.store(x, Ordering::Relaxed);
+            FREE_Y.store(y, Ordering::Relaxed);
+            FREE.store(1, Ordering::Relaxed);
+            return false;
+        }
+        // Where the drag wants the panel, kept inside the window just as `draw`
+        // keeps it: the delta is the move the place makes, not the distance the
+        // cursor has pushed past the edge.
+        let to_x = (drag.place.0 + dx).clamp(0, (space.0 as i32 - w).max(0));
+        let to_y = (drag.place.1 + dy).clamp(0, (space.1 as i32 - h).max(0));
+        if to_x == place.0 && to_y == place.1 {
+            // Held against the edge: the panel cannot move, but the cloth still
+            // eases back to flat under the cursor.
+            self.follow(0, 0, size, 0, dt);
+            return false;
+        }
+        self.follow(to_x - place.0, to_y - place.1, size, 0, dt);
+        FREE_X.store(to_x, Ordering::Relaxed);
+        FREE_Y.store(to_y, Ordering::Relaxed);
+        FREE.store(1, Ordering::Relaxed);
+        true
+    }
+}
+
 fn show() {
     if mode_cell().load(Ordering::Relaxed) == MODE_HIDDEN {
         let restore = last_visible_cell().load(Ordering::Relaxed);
         mode_cell().store(restore, Ordering::Relaxed);
     }
+}
+
+/// Steps the free place by a hundredth of the window, starting from where the
+/// panel was last drawn, so its first move leaves the corner without a jump.
+/// `draw` keeps it inside the window.
+fn free_move(dx: i32, dy: i32) {
+    if FREE.load(Ordering::Relaxed) == 0 {
+        FREE_X.store(LAST_PLACE[0].load(Ordering::Relaxed), Ordering::Relaxed);
+        FREE_Y.store(LAST_PLACE[1].load(Ordering::Relaxed), Ordering::Relaxed);
+        FREE.store(1, Ordering::Relaxed);
+    }
+    let step = |i: usize| (WINDOW[i].load(Ordering::Relaxed) / 100).max(2);
+    FREE_X.fetch_add(dx * step(0), Ordering::Relaxed);
+    FREE_Y.fetch_add(dy * step(1), Ordering::Relaxed);
 }
 
 fn apply(chord: Chord) {
@@ -285,14 +995,27 @@ fn apply(chord: Chord) {
         let next = (steps + d).clamp(ADVANCE_MIN - base, ADVANCE_MAX - base);
         SCALE_STEPS.store(next, Ordering::Relaxed);
     };
+    let corner_to = |bits: u8| {
+        CORNER.store(bits, Ordering::Relaxed);
+        // A corner is not a free place.
+        FREE.store(0, Ordering::Relaxed);
+    };
     match chord {
-        Chord::Left => CORNER.store(corner & !CORNER_RIGHT, Ordering::Relaxed),
-        Chord::Right => CORNER.store(corner | CORNER_RIGHT, Ordering::Relaxed),
-        Chord::Up => CORNER.store(corner & !CORNER_BOTTOM, Ordering::Relaxed),
-        Chord::Down => CORNER.store(corner | CORNER_BOTTOM, Ordering::Relaxed),
+        Chord::Left => corner_to(corner & !CORNER_RIGHT),
+        Chord::Right => corner_to(corner | CORNER_RIGHT),
+        Chord::Up => corner_to(corner & !CORNER_BOTTOM),
+        Chord::Down => corner_to(corner | CORNER_BOTTOM),
+        Chord::MoveLeft => free_move(-1, 0),
+        Chord::MoveRight => free_move(1, 0),
+        Chord::MoveUp => free_move(0, -1),
+        Chord::MoveDown => free_move(0, 1),
         Chord::Grow => step(1),
         Chord::Shrink => step(-1),
         Chord::Reset => SCALE_STEPS.store(0, Ordering::Relaxed),
+        Chord::ResetPlace => {
+            SCALE_STEPS.store(0, Ordering::Relaxed);
+            FREE.store(0, Ordering::Relaxed);
+        }
     }
 }
 
@@ -397,13 +1120,20 @@ impl MenuKeys {
     }
 }
 
-/// `F3` state between frames. A plain `F3` tap hides / shows on release, so
-/// that holding it for a chord does not also toggle the panel.
+/// `F3` and `F4` state between frames. A plain `F3` tap hides / shows on
+/// release, so that holding it for a chord does not also toggle the panel.
 #[derive(Default)]
 struct Hotkeys {
     f3: bool,
     chorded: bool,
     held: u16,
+    f4: bool,
+    /// Set while `F4` is held for a chord: it does not also toggle edit mode.
+    f4_chorded: bool,
+    /// The `F4` chords held last frame.
+    f4_held: u16,
+    /// When the held `F4` arrow last moved: they repeat while held.
+    repeat: Option<Instant>,
 }
 
 impl Hotkeys {
@@ -454,6 +1184,49 @@ impl Hotkeys {
             }
         }
         self.f3 = f3;
+
+        // `F4`: free placement. A held arrow repeats like a keyboard's.
+        let f4 = key_down(VK_F4);
+        if f4 && !self.f4 {
+            self.f4_chorded = false;
+        }
+        let mut f4_held = 0u16;
+        for (i, &(vk, _)) in F4_CHORDS.iter().enumerate() {
+            if key_down(vk) {
+                f4_held |= 1 << i;
+            }
+        }
+        let f4_pressed = f4_held & !self.f4_held;
+        self.f4_held = f4_held;
+        if f4 && f4_pressed != 0 {
+            for (i, &(_, chord)) in F4_CHORDS.iter().enumerate() {
+                if f4_pressed & (1 << i) != 0 {
+                    apply(chord);
+                }
+            }
+            show();
+            self.f4_chorded = true;
+            self.repeat = Some(Instant::now());
+        } else if f4 && self.repeat.is_none_or(|at| at.elapsed() >= MOVE_REPEAT) {
+            let mut moved = false;
+            for (i, &(_, chord)) in F4_CHORDS.iter().enumerate() {
+                if f4_held & (1 << i) != 0 && chord.steps() != (0, 0) {
+                    apply(chord);
+                    moved = true;
+                }
+            }
+            if moved {
+                self.repeat = Some(Instant::now());
+            }
+        }
+        if !f4 {
+            self.repeat = None;
+            // A plain tap, no chord: edit mode.
+            if self.f4 && !self.f4_chorded {
+                toggle_edit();
+            }
+        }
+        self.f4 = f4;
     }
 }
 
@@ -820,7 +1593,9 @@ struct Snapshot {
 struct GdiSurface {
     w: u32,
     h: u32,
+    /// The layout's size in units (six per regular character, on both axes).
     wide: i32,
+    tall: i32,
     /// Width in pixels of ten regular-font characters; a unit is a sixth of
     /// a character on both axes.
     ten_chars: i32,
@@ -970,6 +1745,7 @@ impl GdiSurface {
                 w,
                 h,
                 wide: wide as i32,
+                tall: tall as i32,
                 ten_chars,
                 dc,
                 bmp,
@@ -1097,10 +1873,45 @@ impl GdiSurface {
         gw
     }
 
+    /// A bracket in each corner: the four places a drag resizes the panel. An
+    /// arm is two characters long, the size [`Mouse::poll`] gives its corner,
+    /// so the handle drawn is the one the mouse hits. Only in edit mode, where
+    /// the panel is the thing being handled.
+    fn grip(&self) {
+        let (w, h) = (self.wide, self.tall);
+        let arm = self.px(12);
+        let t = (self.px(2)).max(1);
+        let col = COL_CYAN;
+        for (right, bottom) in [(false, false), (true, false), (false, true), (true, true)] {
+            let (x, y) = (
+                if right { w - t - arm } else { t },
+                if bottom { h - t - t } else { t },
+            );
+            self.fill_rect(x, y, x + arm, y + t, col);
+            let (x, y) = (
+                if right { w - t - t } else { t },
+                if bottom { h - t - arm } else { t },
+            );
+            self.fill_rect(x, y, x + t, y + arm, col);
+        }
+    }
+
+    /// A bright frame just inside the panel's edge, clear of its text: edit
+    /// mode is on.
+    fn edit_frame(&self) {
+        let (w, h) = (self.wide, self.tall);
+        let (a, t) = (3, 2);
+        self.fill_rect(a, a, w - a, a + t, COL_CYAN);
+        self.fill_rect(a, h - a - t, w - a, h - a, COL_CYAN);
+        self.fill_rect(a, a, a + t, h - a, COL_CYAN);
+        self.fill_rect(w - a - t, a, w - a, h - a, COL_CYAN);
+    }
+
     fn paint(&self, s: &Snapshot, mode: u8) {
         let gb = |b: u64| b as f64 / (1u64 << 30) as f64;
         let mb = |b: u64| b as f64 / (1u64 << 20) as f64;
         let compact = mode == MODE_COMPACT;
+        let editing = panel_edit::editing();
         self.fill_px(
             RECT {
                 left: 0,
@@ -1114,6 +1925,10 @@ impl GdiSurface {
         if mode == MODE_FPS {
             let head = format!("{:5.1} FPS", s.fps);
             self.text(self.font_head, 9, 6, self.wide - 18, &head, fps_col(s.fps));
+            if editing {
+                self.edit_frame();
+                self.grip();
+            }
             return;
         }
         let head = format!("{:5.1} FPS  {:5.1} ms", s.fps, s.ms);
@@ -1190,6 +2005,10 @@ impl GdiSurface {
             self.text(self.font_reg, 9, 38, self.wide - 18, &strip, COL_TEXT);
             let hw = format!("{} · {}", short_cpu(s.cpu), short_gpu(&s.adapter));
             self.text(self.font_reg, 9, 51, self.wide - 18, &hw, COL_DIM);
+            if editing {
+                self.edit_frame();
+                self.grip();
+            }
             return;
         }
 
@@ -1321,7 +2140,7 @@ impl GdiSurface {
             c1 + 3,
             r(12) + 1,
             col_w,
-            "F3 hide  Shift+F3 compact",
+            "Drag to move  ·  corners resize",
             COL_DIM,
         );
         self.text(
@@ -1329,9 +2148,13 @@ impl GdiSurface {
             c3 + 3,
             r(12) + 1,
             col_w,
-            "F3+Arrows move  F3+ +/-/0 size",
+            "F3 hide  Shift+F3 mode  F4 edit",
             COL_DIM,
         );
+        if editing {
+            self.edit_frame();
+            self.grip();
+        }
 
         // ── Column 2: GPU & VRAM ──
         self.section(c2, r(0), col_w, "GPU");
@@ -1628,8 +2451,9 @@ impl GdiSurface {
 
 fn compile_shader(entry: PCSTR, target: PCSTR) -> windows::core::Result<ID3DBlob> {
     let mut code: Option<ID3DBlob> = None;
+    let mut errors: Option<ID3DBlob> = None;
     // SAFETY: static HLSL source and entry names.
-    unsafe {
+    let status = unsafe {
         D3DCompile(
             SHADER_SRC.as_ptr().cast(),
             SHADER_SRC.len(),
@@ -1641,9 +2465,24 @@ fn compile_shader(entry: PCSTR, target: PCSTR) -> windows::core::Result<ID3DBlob
             0,
             0,
             &mut code,
-            None,
-        )?;
+            Some(&mut errors),
+        )
+    };
+    // A shader that does not compile would just hide the panel: say why.
+    if let Some(blob) = &errors {
+        // SAFETY: the compiler's own message blob, alive while `blob` is.
+        let text = unsafe {
+            String::from_utf8_lossy(std::slice::from_raw_parts(
+                blob.GetBufferPointer().cast::<u8>(),
+                blob.GetBufferSize(),
+            ))
+        };
+        let text = text.trim();
+        if !text.is_empty() {
+            tracing::warn!(message = %text, "panel: shader message");
+        }
     }
+    status?;
     code.ok_or_else(windows::core::Error::empty)
 }
 
@@ -1815,6 +2654,14 @@ impl GpuHud {
     }
 }
 
+/// The window the panel is drawn in: its client size, and its handle, for the
+/// mouse.
+pub(super) struct Window {
+    pub(super) width: u32,
+    pub(super) height: u32,
+    pub(super) hwnd: HWND,
+}
+
 pub(super) struct Panel {
     since: Instant,
     frames: u32,
@@ -1833,10 +2680,14 @@ pub(super) struct Panel {
     gpu: Option<GpuHud>,
     /// Replaced HUDs and the presents since, released after `RETIRE_AFTER`.
     retired: Vec<(GpuHud, u32)>,
-    /// The (format, mode, scale) a HUD failed to build for; not retried.
-    failed: Option<(DXGI_FORMAT, u8, i32)>,
+    /// The (format, mode, scale, edit) a HUD failed to build for; not retried.
+    failed: Option<(DXGI_FORMAT, u8, i32, bool)>,
     keys: Hotkeys,
     menu_keys: MenuKeys,
+    mouse: Mouse,
+    /// Edit mode when the panel was last drawn, to ask for the cursor on a
+    /// change only.
+    editing: bool,
 }
 
 impl Panel {
@@ -1862,6 +2713,8 @@ impl Panel {
             failed: None,
             keys: Hotkeys::default(),
             menu_keys: MenuKeys::default(),
+            mouse: Mouse::default(),
+            editing: false,
         }
     }
 
@@ -2023,10 +2876,11 @@ impl Panel {
         host: &Host,
         list: &HostList,
         back: &ID3D12Resource,
-        (width, height): (u32, u32),
+        window: Window,
         frame: (u32, u32),
         format: DXGI_FORMAT,
     ) {
+        let (width, height, hwnd) = (window.width, window.height, window.hwnd);
         // The title's output, which its render size is a scale of; `width` x
         // `height` is only where the panel goes (the window with black bars).
         self.output_size = [frame.0, frame.1];
@@ -2042,6 +2896,12 @@ impl Panel {
             mode_cell().load(Ordering::Relaxed)
         };
         if mode == MODE_HIDDEN {
+            // A hidden panel is not edited: the title gets the mouse back.
+            if panel_edit::editing() {
+                panel_edit::set_editing(false);
+                self.editing = false;
+                ask_for_cursor(hwnd);
+            }
             return;
         }
         let snapshot = self.snapshot.as_ref();
@@ -2062,14 +2922,32 @@ impl Panel {
         } else {
             advance_for(height)
         };
-        let key = (format, mode, advance);
+        // Edit mode is drawn into the HUD, so it is part of what it is built for.
+        let editing = panel_edit::editing();
+        if editing != self.editing {
+            self.editing = editing;
+            ask_for_cursor(hwnd);
+            // The mouse is mapped from the client area onto the surface the
+            // panel is drawn on; say the two once, so a handle that is still
+            // off can be traced to the numbers.
+            let mut client = RECT::default();
+            // SAFETY: the window this panel is drawn in; `client` is ours.
+            if unsafe { GetClientRect(hwnd, &mut client) }.is_ok() {
+                tracing::info!(
+                    surface = ?(width, height),
+                    client = ?(client.right - client.left, client.bottom - client.top),
+                    "panel: mouse mapped onto the surface the panel is drawn on"
+                );
+            }
+        }
+        let key = (format, mode, advance, editing);
         if self.failed == Some(key) {
             return;
         }
         if self
             .gpu
             .as_ref()
-            .is_none_or(|g| (g.format, g.mode, g.advance) != key)
+            .is_none_or(|g| (g.format, g.mode, g.advance) != (key.0, key.1, key.2))
         {
             if let Some(old) = self.gpu.take() {
                 self.retired.push((old, 0));
@@ -2098,18 +2976,57 @@ impl Panel {
                 margin.min(slack)
             }
         };
-        let (x, y) = if in_menu {
-            // Centred in the window.
-            (
-                (width.saturating_sub(draw_w) / 2) as i32,
-                (height.saturating_sub(draw_h) / 2) as i32,
-            )
-        } else {
-            (
-                place(draw_w, width, corner & CORNER_RIGHT != 0),
-                place(draw_h, height, corner & CORNER_BOTTOM != 0),
-            )
+        let at = |draw_w: u32, draw_h: u32| -> (i32, i32) {
+            if in_menu {
+                // Centred in the window.
+                (
+                    (width.saturating_sub(draw_w) / 2) as i32,
+                    (height.saturating_sub(draw_h) / 2) as i32,
+                )
+            } else if FREE.load(Ordering::Relaxed) != 0 {
+                // Where `F4` or a drag put it, kept inside the window. The
+                // clamped place is written back, so a step over an edge need
+                // not be undone.
+                let settle = |at: &AtomicI32, size: u32, room: u32| {
+                    let v = at
+                        .load(Ordering::Relaxed)
+                        .clamp(0, room.saturating_sub(size) as i32);
+                    at.store(v, Ordering::Relaxed);
+                    v
+                };
+                (
+                    settle(&FREE_X, draw_w, width),
+                    settle(&FREE_Y, draw_h, height),
+                )
+            } else {
+                (
+                    place(draw_w, width, corner & CORNER_RIGHT != 0),
+                    place(draw_h, height, corner & CORNER_BOTTOM != 0),
+                )
+            }
         };
+        let (mut x, mut y) = at(draw_w, draw_h);
+        // A drag moves the panel in the frame it happens; a resize changes the
+        // character width, and the next frame's size with it.
+        if !in_menu
+            && self
+                .mouse
+                .poll(hwnd, (width, height), (x, y), (draw_w, draw_h), advance, editing)
+        {
+            (x, y) = at(draw_w, draw_h);
+        }
+        // The drag bends the cloth and makes the panel a little see-through; in
+        // the menu there is nothing to drag.
+        let shape = (draw_w, draw_h);
+        let (cloth, fade) = if in_menu {
+            (Wobble::flat(shape), 1.0)
+        } else {
+            (self.mouse.wobble.points(shape), self.mouse.fade)
+        };
+        WINDOW[0].store(width as i32, Ordering::Relaxed);
+        WINDOW[1].store(height as i32, Ordering::Relaxed);
+        LAST_PLACE[0].store(x, Ordering::Relaxed);
+        LAST_PLACE[1].store(y, Ordering::Relaxed);
 
         let cmd = &list.list;
         // SAFETY: open command list, live backbuffer in COPY_DEST, live HUD resources.
@@ -2164,32 +3081,44 @@ impl Panel {
             cmd.SetDescriptorHeaps(&[Some(gpu.srv_heap.clone())]);
             cmd.SetGraphicsRootSignature(&gpu.root);
             cmd.SetPipelineState(&gpu.pso);
-            let dims = [
-                draw_w as f32,
-                draw_h as f32,
-                gpu.gdi.ten_chars as f32 / 60.0,
-            ];
-            cmd.SetGraphicsRoot32BitConstants(0, 3, dims.as_ptr().cast(), 0);
+            // The shader's `panel` and `window` float4s, then the cloth's
+            // 4 x 4 points packed two to a float4.
+            let mut dims = [0.0f32; 8 + POINTS * 2];
+            dims[0] = draw_w as f32;
+            dims[1] = draw_h as f32;
+            dims[2] = gpu.gdi.ten_chars as f32 / 60.0;
+            dims[3] = fade;
+            dims[4] = x as f32;
+            dims[5] = y as f32;
+            dims[6] = width as f32;
+            dims[7] = height as f32;
+            for (k, point) in cloth.iter().enumerate() {
+                dims[8 + k * 2] = point.0;
+                dims[9 + k * 2] = point.1;
+            }
+            cmd.SetGraphicsRoot32BitConstants(0, dims.len() as u32, dims.as_ptr().cast(), 0);
             cmd.SetGraphicsRootDescriptorTable(
                 1,
                 gpu.srv_heap.GetGPUDescriptorHandleForHeapStart(),
             );
+            // The whole window, not the panel's rect: the cloth may bend the
+            // panel past it, and the clip volume would cut that off.
             cmd.RSSetViewports(&[D3D12_VIEWPORT {
-                TopLeftX: x as f32,
-                TopLeftY: y as f32,
-                Width: draw_w as f32,
-                Height: draw_h as f32,
+                TopLeftX: 0.0,
+                TopLeftY: 0.0,
+                Width: width as f32,
+                Height: height as f32,
                 MinDepth: 0.0,
                 MaxDepth: 1.0,
             }]);
             cmd.RSSetScissorRects(&[RECT {
-                left: x,
-                top: y,
-                right: x + draw_w as i32,
-                bottom: y + draw_h as i32,
+                left: 0,
+                top: 0,
+                right: width as i32,
+                bottom: height as i32,
             }]);
             cmd.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-            cmd.DrawInstanced(3, 1, 0, 0);
+            cmd.DrawInstanced(6 * MESH_X * MESH_Y, 1, 0, 0);
             cmd.ResourceBarrier(&[transition(
                 back,
                 D3D12_RESOURCE_STATE_RENDER_TARGET,
@@ -2283,6 +3212,65 @@ mod tests {
             commit_left: g(if stress { 3.4 } else { 16.9 }),
             mem_load_pct: if stress { 97 } else { 68 },
             bars_ms: bars,
+        }
+    }
+
+    /// The cloth: a drag leaves the panel bent, the bend stays bounded, and
+    /// letting go brings it flat again.
+    #[test]
+    fn wobble_bends_and_settles() {
+        let size = (660, 216);
+        let mut cloth = Wobble::default();
+        cloth.press((0, 0), size, (100, 60), false);
+        assert!(cloth.live);
+        let mut most = 0.0f32;
+        for _ in 0..20 {
+            cloth.drive(40.0, 0.0, size, 0, 16.0);
+            for (point, still) in cloth.pos.iter().zip(Wobble::flat(size)) {
+                most = most
+                    .max((point.0 - still.0).abs())
+                    .max((point.1 - still.1).abs());
+            }
+        }
+        assert!(most > 2.0 && most < 200.0, "trail {most}");
+        // Let go, it eases home: the cloth must not swing past flat on the way.
+        let centre = |cloth: &Wobble| {
+            cloth
+                .pos
+                .iter()
+                .zip(Wobble::flat(size))
+                .map(|(point, still)| point.0 - still.0)
+                .sum::<f32>()
+                / POINTS as f32
+        };
+        let from = centre(&cloth);
+        let mut past = 0.0f32;
+        for _ in 0..60 {
+            cloth.settle(size, 16.0);
+            past = past.max(centre(&cloth) * -from.signum());
+        }
+        assert!(past < 0.5, "swung {past} past flat");
+        assert!(!cloth.live, "still springing");
+        assert_eq!(cloth.points(size), Wobble::flat(size));
+    }
+
+    /// A resize only bends the edge it moves: the opposite corner's edges stay
+    /// where they were.
+    #[test]
+    fn wobble_pins_a_still_edge() {
+        let mut cloth = Wobble::default();
+        cloth.press((0, 0), (660, 216), (660, 216), true);
+        let size = (700, 230);
+        let frozen = FREEZE_TOP | FREEZE_LEFT;
+        cloth.drive(0.0, 0.0, size, frozen, 16.0);
+        let flat = Wobble::flat(size);
+        for (k, point) in cloth.pos.iter().enumerate() {
+            if k / GRID < GRID - 1 {
+                assert_eq!(point.1, flat[k].1, "point {k} y");
+            }
+            if k % GRID < GRID - 1 {
+                assert_eq!(point.0, flat[k].0, "point {k} x");
+            }
         }
     }
 

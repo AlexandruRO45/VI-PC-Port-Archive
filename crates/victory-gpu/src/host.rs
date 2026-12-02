@@ -8007,7 +8007,11 @@ impl Host {
                 self,
                 copy,
                 panel_target,
-                panel_size,
+                panel::Window {
+                    width: panel_size.0,
+                    height: panel_size.1,
+                    hwnd: p.hwnd,
+                },
                 (width, height),
                 format,
             );

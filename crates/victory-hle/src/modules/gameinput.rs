@@ -129,7 +129,9 @@ static CURSOR_LOCKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicB
 /// cursor should be hidden inside the client area.
 #[cfg(windows)]
 pub(crate) fn cursor_locked() -> bool {
-    CURSOR_LOCKED.load(Ordering::Relaxed)
+    // With the panel in edit mode (`F4`) the cursor is shown and free: it is
+    // how a drag reaches the panel.
+    CURSOR_LOCKED.load(Ordering::Relaxed) && !victory_core::panel_edit::editing()
 }
 
 /// Parses an opt-in boolean environment variable (`1`, `true`, `yes`, `on`,

@@ -49,6 +49,13 @@ pub(super) fn enabled() -> bool {
     })
 }
 
+/// Whether the performance panel is in edit mode (`F4`). The mouse is then the
+/// panel's: the cursor is shown and left to move freely, and its buttons are
+/// not the title's.
+fn panel_edit() -> bool {
+    victory_core::panel_edit::editing()
+}
+
 /// Mouse look sensitivity multiplier (`VICTORY_MOUSE_SENS`, default `1.0`).
 pub(super) fn sensitivity() -> f32 {
     static SCALE: LazyLock<f32> = LazyLock::new(|| {
@@ -315,6 +322,10 @@ pub(in crate::modules) fn install(hwnd: HWND) {
 }
 
 fn mouse_buttons() -> u8 {
+    // Dragging the panel must not also press the title's buttons.
+    if panel_edit() {
+        return 0;
+    }
     // SAFETY: queries of physical mouse button state (LMB, RMB, MMB, X1, X2).
     unsafe {
         u8::from(GetAsyncKeyState(VK_LBUTTON.into()) < 0)
@@ -371,6 +382,11 @@ fn recenter(center: POINT) -> POINT {
 
 fn acquire(hwnd: HWND) {
     if !WANTED.load(Relaxed) {
+        return;
+    }
+    // The panel's edit mode has the mouse: no clip, no recenter, no hidden
+    // cursor. It is taken again on the next move once the panel is done.
+    if panel_edit() {
         return;
     }
     // SAFETY: queries of the foreground and the supplied window.
@@ -465,6 +481,11 @@ fn raw_motion(hwnd: HWND, handle: LPARAM) -> bool {
         || packet.header.dwType != RIM_TYPEMOUSE
     {
         return false;
+    }
+    // The panel is being edited: the cursor is its to move, and the camera
+    // stays still, so no motion is fed and nothing is recentered.
+    if panel_edit() {
+        return true;
     }
     // SAFETY: the header selects the mouse member.
     let mouse = unsafe { packet.data.mouse };
@@ -561,12 +582,15 @@ pub(in crate::modules) fn window_message(
         wm::WM_ACTIVATE if (wp as u16) != wm::WA_INACTIVE as u16 => acquire(hwnd),
         wm::WM_ACTIVATEAPP if wp == 0 => release(hwnd),
         wm::WM_KILLFOCUS | wm::WM_ENTERSIZEMOVE => release(hwnd),
+        // In the panel's edit mode the click is the panel's: swallowed, and it
+        // does not take the cursor back (which would warp it to the center).
+        wm::WM_LBUTTONDOWN | wm::WM_RBUTTONDOWN if panel_edit() => return Some(0),
         wm::WM_LBUTTONDOWN | wm::WM_RBUTTONDOWN => {
             WANTED.store(true, Relaxed);
             acquire(hwnd);
         }
         wm::WM_MOUSEMOVE => {
-            if WANTED.load(Relaxed) && lock(&CAPTURE).window != hwnd as usize {
+            if WANTED.load(Relaxed) && !panel_edit() && lock(&CAPTURE).window != hwnd as usize {
                 acquire(hwnd);
             }
         }
@@ -644,9 +668,20 @@ pub(in crate::modules) fn window_message(
         wm::WM_SETCURSOR
             if (lp as u16) == wm::HTCLIENT as u16 && lock(&CAPTURE).window == hwnd as usize =>
         {
-            // SAFETY: hides the cursor inside our focused client area.
+            // SAFETY: hides the cursor inside our focused client area, or shows
+            // it with the panel's shape while the panel's edit mode has it.
             unsafe {
-                wm::SetCursor(null_mut());
+                if panel_edit() {
+                    let id = match victory_core::panel_edit::cursor_shape() {
+                        1 => wm::IDC_SIZEALL,
+                        2 => wm::IDC_SIZENWSE,
+                        3 => wm::IDC_SIZENESW,
+                        _ => wm::IDC_ARROW,
+                    };
+                    wm::SetCursor(wm::LoadCursorW(null_mut(), id));
+                } else {
+                    wm::SetCursor(null_mut());
+                }
             }
             return Some(1);
         }
@@ -697,7 +732,7 @@ pub(super) fn read(keys: &[KeyState]) -> PadState {
         .motion
         .last_raw
         .is_none_or(|t| now.duration_since(t) > Duration::from_millis(250));
-    if raw_quiet && let Some(clip) = state.clip {
+    if raw_quiet && !panel_edit() && let Some(clip) = state.clip {
         let center = POINT {
             x: (clip.left + clip.right) / 2,
             y: (clip.top + clip.bottom) / 2,
@@ -749,7 +784,7 @@ pub(super) fn read_native() -> NativeMouse {
         .motion
         .last_raw
         .is_none_or(|t| now.duration_since(t) > Duration::from_millis(250));
-    if raw_quiet && let Some(clip) = state.clip {
+    if raw_quiet && !panel_edit() && let Some(clip) = state.clip {
         let center = POINT {
             x: (clip.left + clip.right) / 2,
             y: (clip.top + clip.bottom) / 2,

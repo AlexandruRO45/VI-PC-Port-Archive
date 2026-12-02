@@ -8,11 +8,20 @@
 # Your own values go in run.conf (or on the command line); the menu's go in
 # local/menu.conf.
 
-# Performance panel (F3 hides it, Shift+F3 steps through the modes; changes
-# here apply at once). full: everything; compact: graph and a summary line;
-# fps: just the frame rate.
+# Performance panel (F3 hides it, Shift+F3 steps through the modes; F4 and the
+# arrows move it anywhere, F4 and +/- resize it; a plain F4 tap frames it and
+# hands it the mouse, where a drag on the panel moves it and a drag on any of
+# its four corners resizes it; changes here apply at once).
+# full: everything; compact: graph and a summary line; fps: just the frame rate.
 # choices: full|compact|fps|off
 VICTORY_PANEL=full
+
+# Wobble: dragged, the panel bends like jelly the way KDE's wobbly windows do
+# (the same cloth), springing after the cursor, then easing back when let go,
+# and is
+# a little see-through until then. 0 keeps it rigid (the transparency stays).
+# choices: 1|0
+VICTORY_PANEL_WOBBLE=1
 
 # How much the game logs (stderr and the run log). info: as now; warn: warnings
 # and errors only; error: errors only; off: nothing. Quieter means less work
