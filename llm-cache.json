@@ -1729,6 +1729,20 @@
       "test_tier": 3,
       "testing_hint": "On AMD under Wine, compare XCL_LIVE_RESERVED=1 and =0 for reserved-texture creation during long frames, checking for no page faults or device removal. On NVIDIA, confirm the texture upload path shows no regression."
     },
+    "3556:a91ccd9e80029935ecad4a5fe7a96be88f15aafa": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Blob parsing hardcodes the VKB\\x05 magic, the 48-byte header, and chunk kind values (<=6, payload kinds <=3) without a visible spec; a vkd3d",
+        "Under-Wine gating is applied via util::under_wine() at the call site, but the new test calls handed_back directly, so the build_with_blob in",
+        "Unwalkable blobs return None and are silently treated as misses, so a format mismatch fails quietly into full recompiles with no logging or "
+      ],
+      "test_tier": 3,
+      "testing_hint": "Under Wine with VKD3D_CONFIG=pipeline_library_app_cache, confirm a pipeline loaded from its blob keeps the full blob after the offline pass, and that a following pass does not recompile it. Check the Windows path still t"
+    },
     "3566:94b0d76108c326118783374a8a1fc7e5568a4129": {
       "gpu_targets": [
         "nvidia",
@@ -1873,6 +1887,20 @@
       ],
       "test_tier": 2,
       "testing_hint": "With XCL_UMA_DRIVER=mixed, confirm small textures are re-uploaded after CPU writes with XCL_UNWATCHED_RECHECK=1, and that default behavior is unchanged when the switch is unset. Watch frame time over a 60s run."
+    },
+    "3619:ede473ab207b34a348dce798c66eca5744268ae7": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Correctness depends on the premise that CPU reads of write-combined heaps never see GPU writes; a title that reads such memory would get sta",
+        "Routing a large heap (e.g. 1277 MB) into video memory may exhaust the sparse windows; the fallback path when alloc fails needs checking.",
+        "The VirtualAlloc comment line is overlong and mixes the new setting into an existing explanatory sentence, hurting readability."
+      ],
+      "test_tier": 2,
+      "testing_hint": "Verify `sparse-wc` routes only PAGE_WRITECOMBINE heaps at or above N MB to the sparse windows, and that other heaps stay coherent. Run the memory smoke test with the setting enabled and check for stale CPU readbacks."
     },
     "3620:cf90edf9fd9b3c0b8e822c60fa297d7569d2ebe4": {
       "gpu_targets": [

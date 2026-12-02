@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T01:55:06Z",
+  "generated_at": "2026-12-02T01:58:22Z",
   "counts": {
     "total_open_scanned": 936,
-    "gate_passing_candidates": 506,
-    "needing_tests": 165,
+    "gate_passing_candidates": 508,
+    "needing_tests": 167,
     "ready_to_merge": 63,
-    "llm_cached": 165,
-    "llm_calls_this_run": 1
+    "llm_cached": 167,
+    "llm_calls_this_run": 2
   },
   "items": [
     {
@@ -2633,6 +2633,37 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3619,
+      "title": "kernelx: XCL_COHERENT_HEAPS=sparse-wc puts write-combined GPU heaps in video memory",
+      "url": "https://github.com/xcl-dev/xcl/pull/3619",
+      "author": "Royalflamejlh",
+      "base": "main",
+      "head_sha": "ede473ab207b34a348dce798c66eca5744268ae7",
+      "updated_at": "2026-12-02T01:56:34Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify `sparse-wc` routes only PAGE_WRITECOMBINE heaps at or above N MB to the sparse windows, and that other heaps stay coherent. Run the memory smoke test with the setting enabled and check for stale CPU readbacks.",
+      "red_flags": [
+        "Correctness depends on the premise that CPU reads of write-combined heaps never see GPU writes; a title that reads such memory would get sta",
+        "Routing a large heap (e.g. 1277 MB) into video memory may exhaust the sparse windows; the fallback path when alloc fails needs checking.",
+        "The VirtualAlloc comment line is overlong and mixes the new setting into an existing explanatory sentence, hurting readability."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3610,
       "title": "Tests: the Discord mirror tests pass on Windows",
       "url": "https://github.com/xcl-dev/xcl/pull/3610",
@@ -2844,6 +2875,37 @@
         "Fabricated output on a foreign-owned display contradicts the DXGI adapter-output contract; the PR itself calls it non-contractual.",
         "Hard-coded [usize;19] vtable and raw transmute of vtable slots (e.g. slot 6, 7) are fragile against binding or layout changes.",
         "Diff is truncated mid-line in raw_call_enum_outputs and dxgi_device.rs description is cut off, so the full change cannot be reviewed."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3556,
+      "title": "Shaders: under Wine a pipeline loaded from its blob keeps that blob",
+      "url": "https://github.com/xcl-dev/xcl/pull/3556",
+      "author": "Royalflamejlh",
+      "base": "main",
+      "head_sha": "a91ccd9e80029935ecad4a5fe7a96be88f15aafa",
+      "updated_at": "2026-12-02T01:56:41Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:shaders"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Under Wine with VKD3D_CONFIG=pipeline_library_app_cache, confirm a pipeline loaded from its blob keeps the full blob after the offline pass, and that a following pass does not recompile it. Check the Windows path still t",
+      "red_flags": [
+        "Blob parsing hardcodes the VKB\\x05 magic, the 48-byte header, and chunk kind values (<=6, payload kinds <=3) without a visible spec; a vkd3d",
+        "Under-Wine gating is applied via util::under_wine() at the call site, but the new test calls handed_back directly, so the build_with_blob in",
+        "Unwalkable blobs return None and are silently treated as misses, so a format mismatch fails quietly into full recompiles with no logging or "
       ],
       "triaged_by": "claude-haiku-5-5"
     },
