@@ -143,6 +143,9 @@ enum Command {
         /// (The threads such a process makes them on.)
         #[arg(long, hide = true)]
         threads: Option<usize>,
+        /// The shadow layout the parent already checked.
+        #[arg(long, hide = true, requires = "these")]
+        worker_wide_shadows: Option<bool>,
     },
     /// Prepare, map and bind a title executable; with --execute, run it.
     Run {
@@ -285,8 +288,8 @@ fn main() -> Result<()> {
         }
         Command::Shaders { paths, jobs } => translate::precompile(paths, jobs),
         #[cfg(windows)]
-        Command::Warm { jobs, limit, again, used, these, threads } => {
-            warm::run(jobs, limit, again, used, these, threads)
+        Command::Warm { jobs, limit, again, used, these, threads, worker_wide_shadows } => {
+            warm::run(jobs, limit, again, used, these, threads, worker_wide_shadows)
         }
         Command::Run {
             exe,
