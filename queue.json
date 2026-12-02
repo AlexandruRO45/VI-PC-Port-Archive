@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T23:26:45Z",
+  "generated_at": "2026-12-02T23:28:32Z",
   "counts": {
     "total_open_scanned": 890,
-    "gate_passing_candidates": 458,
-    "needing_tests": 186,
+    "gate_passing_candidates": 457,
+    "needing_tests": 185,
     "ready_to_merge": 14,
-    "llm_cached": 186,
+    "llm_cached": 185,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -2413,7 +2413,7 @@
       "author": "tiagonleal",
       "base": "main",
       "head_sha": "3407d22183bda181f3d90f9122bb0a518d040c07",
-      "updated_at": "2026-12-02T23:25:28Z",
+      "updated_at": "2026-12-02T23:25:29Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -2937,39 +2937,6 @@
         "Entries hold a strong device reference and are never removed, so devices live for the process lifetime and the map grows per device.",
         "The test returns early via skip_test when no GPU or WARP device is available, so it can pass without checking anything.",
         "The test indexes the map with [&key] and panics if the entry is missing, rather than failing with a clear message."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3681,
-      "title": "D3D12.X: bound two-pass indirect scratch and split PSO waits",
-      "url": "https://github.com/xcl-dev/xcl/pull/3681",
-      "author": "jeroenhaentjens",
-      "base": "main",
-      "head_sha": "77a7d2626d20b8a880874829a3aea7e26ca6dc03",
-      "updated_at": "2026-12-02T14:07:27Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12",
-        "area:docs-ci",
-        "area:shaders"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run a cold two-pass mesh ExecuteIndirect recording that previously exhausted scratch, and confirm draw output and command order match the unsliced path. Check that XCL_GFX_PSO_WAIT_MS and its XCL_PSO_WAIT_MS fallback app",
-      "red_flags": [
-        "Changed files list no test files, yet the summary claims new tests for slice sizing, GPU argument rewriting, and wait policy",
-        "Cold MS indirect path now returns false when hint is none, which may silently disable deferral for that case and needs a fallback check",
-        "New `count` binding in execute_indirect_snapshot appears unused in the shown hunk, and the scratch size check replaces the old saturating pa"
       ],
       "triaged_by": "claude-haiku-5-5"
     },

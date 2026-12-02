@@ -2015,20 +2015,6 @@
       "test_tier": 2,
       "testing_hint": "Verify that decoded bytes reach the current CPU view after a GPU view is remapped during decode, and that revoking or changing write protection before or during the write fails the request with no partial delivery. Check"
     },
-    "3681:77a7d2626d20b8a880874829a3aea7e26ca6dc03": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Changed files list no test files, yet the summary claims new tests for slice sizing, GPU argument rewriting, and wait policy",
-        "Cold MS indirect path now returns false when hint is none, which may silently disable deferral for that case and needs a fallback check",
-        "New `count` binding in execute_indirect_snapshot appears unused in the shown hunk, and the scratch size check replaces the old saturating pa"
-      ],
-      "test_tier": 3,
-      "testing_hint": "Run a cold two-pass mesh ExecuteIndirect recording that previously exhausted scratch, and confirm draw output and command order match the unsliced path. Check that XCL_GFX_PSO_WAIT_MS and its XCL_PSO_WAIT_MS fallback app"
-    },
     "3685:01de8f39e9b36fbd82be093d66820f33ab032185": {
       "gpu_targets": [
         "nvidia",
