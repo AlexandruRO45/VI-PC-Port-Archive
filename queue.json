@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T09:02:29Z",
+  "generated_at": "2026-12-02T09:05:55Z",
   "counts": {
     "total_open_scanned": 972,
-    "gate_passing_candidates": 535,
-    "needing_tests": 191,
+    "gate_passing_candidates": 537,
+    "needing_tests": 194,
     "ready_to_merge": 69,
-    "llm_cached": 191,
-    "llm_calls_this_run": 5
+    "llm_cached": 194,
+    "llm_calls_this_run": 3
   },
   "items": [
     {
@@ -2332,13 +2332,44 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 2674,
+      "title": "Ignore whitespace in RDNA2 instruction flags",
+      "url": "https://github.com/xcl-dev/xcl/pull/2674",
+      "author": "luckyteagirl",
+      "base": "main",
+      "head_sha": "72e160e05d343783f97836f627b154aa3e03b12f",
+      "updated_at": "2026-12-02T09:01:30Z",
+      "goal": false,
+      "gpu_targets": [
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 0,
+      "areas": [
+        "area:docs-ci",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Decodere"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run scripts/test_rdna2_instruction_flags.py and confirm padded and compact InstructionFlags XML produce identical generated Rust output with flags: 11 for the synthetic branch instruction.",
+      "red_flags": [
+        "Test asserts an exact generated Rust string, so it will break on unrelated formatting changes to gen_rdna2.py output"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 2669,
       "title": "Read saved coverage reports with JSON encoding detection",
       "url": "https://github.com/xcl-dev/xcl/pull/2669",
       "author": "luckyteagirl",
       "base": "main",
       "head_sha": "06e6c86d168bcf97f8832151fa12bbad06e10a45",
-      "updated_at": "2026-12-01T08:38:38Z",
+      "updated_at": "2026-12-02T09:01:14Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -2362,13 +2393,72 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 2659,
+      "title": "Scripts: read BOM-marked record-writer listings",
+      "url": "https://github.com/xcl-dev/xcl/pull/2659",
+      "author": "luckyteagirl",
+      "base": "main",
+      "head_sha": "c3bf8a7fd23a66424037018c535f73ea79f40bc5",
+      "updated_at": "2026-12-01T08:36:30Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:docs-ci",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Decodere"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the record-writer test and confirm UTF-8, UTF-8 with BOM, and UTF-16 listings each report the same record-write sites, with the same register, length, header, and vtable slot.",
+      "red_flags": [
+        "UTF-16 listings without a BOM are still read as UTF-8 and will silently yield zero sites",
+        "Test diff does not show the assertion body, so it is unclear whether the zero-site case is checked explicitly"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2658,
+      "title": "Scripts: reject GDK vtable slots outside u8",
+      "url": "https://github.com/xcl-dev/xcl/pull/2658",
+      "author": "luckyteagirl",
+      "base": "main",
+      "head_sha": "d489d6fbf200a46ac4f4d629e7bf9a70d1ceea1a",
+      "updated_at": "2026-12-01T08:36:14Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:docs-ci",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Decodere"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run scripts/test_gen_gdk_table.py. Confirm slot 255 generates the table, slot 256 exits nonzero with 'Example: slot 256' on stderr, and the previously generated gdk_table.rs bytes are unchanged.",
+      "red_flags": [
+        "The diff does not show whether gen_gdk_table.py imports sys; the new sys.exit call depends on it."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 2655,
       "title": "Scripts: print unbounded BVH ranges in ASCII",
       "url": "https://github.com/xcl-dev/xcl/pull/2655",
       "author": "luckyteagirl",
       "base": "main",
       "head_sha": "9d4d960e409e127dc8f2ccda8ebfd69172b73311",
-      "updated_at": "2026-12-01T08:35:26Z",
+      "updated_at": "2026-12-02T09:01:27Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -2392,13 +2482,42 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 2653,
+      "title": "Scripts: keep Unicode separators inside coverage JSON lines",
+      "url": "https://github.com/xcl-dev/xcl/pull/2653",
+      "author": "luckyteagirl",
+      "base": "main",
+      "head_sha": "fe5fe6c75a279dad918e3005c04e72a862eb92f7",
+      "updated_at": "2026-12-01T08:34:54Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:docs-ci",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Decodere"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run scripts/test_coverage_gate.py and confirm the new U+0085, U+2028, and U+2029 subtests pass. Also confirm CRLF-terminated JSON output still parses and the last record is selected.",
+      "red_flags": [
+        "Splitting on LF only assumes xcl never separates records with bare CR; no test covers that case."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 2650,
       "title": "Scripts: decode coverage sweeps as UTF-8",
       "url": "https://github.com/xcl-dev/xcl/pull/2650",
       "author": "luckyteagirl",
       "base": "main",
       "head_sha": "cfc5192219307be520587eedb65888e261b6a480",
-      "updated_at": "2026-12-02T09:00:58Z",
+      "updated_at": "2026-12-02T09:01:09Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -2417,6 +2536,95 @@
       "testing_hint": "Confirm the coverage gate decodes XCL output as UTF-8 under a non-UTF-8 locale, and that the new regression fails on the old text=True path and passes with encoding=\"utf-8\".",
       "red_flags": [
         "subprocess.run has no errors= handler, so malformed UTF-8 output from XCL would still raise UnicodeDecodeError"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2646,
+      "title": "Scripts: let local PR checks use an upstream main ref",
+      "url": "https://github.com/xcl-dev/xcl/pull/2646",
+      "author": "luckyteagirl",
+      "base": "main",
+      "head_sha": "0076516606324eb898d50f29cc7b5f1a06bd4450",
+      "updated_at": "2026-12-01T08:33:34Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:docs-ci",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Decodere"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the local PR checker with --local and with --main-ref upstream/main against a commit that is only on upstream/main, and confirm the default origin/main behavior is unchanged. Then run scripts/test_pr_check.py.",
+      "red_flags": [
+        "New test shells out to the git binary and needs a writable temp directory and a git on PATH"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2645,
+      "title": "Scripts: replace coverage baselines atomically",
+      "url": "https://github.com/xcl-dev/xcl/pull/2645",
+      "author": "luckyteagirl",
+      "base": "main",
+      "head_sha": "5310ccce9ff14d9e0faabb4b2af2b770c27b42ff",
+      "updated_at": "2026-12-02T09:01:10Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:docs-ci",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Decodere"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the coverage gate with --update against an existing baseline and confirm the file's contents and POSIX mode are preserved. Then force a replace failure and confirm the old baseline survives and no temp files remain.",
+      "red_flags": [
+        "NamedTemporaryFile creates the staged file with mode 0600, so a first-time baseline write (no existing file) gets 0600 instead of umask-defa",
+        "No test covers creating a new baseline when none exists, so the permission change for that path is untested"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2644,
+      "title": "Scripts: match smoke report headers on their own lines",
+      "url": "https://github.com/xcl-dev/xcl/pull/2644",
+      "author": "luckyteagirl",
+      "base": "main",
+      "head_sha": "61920f94b93ff6cdcf4a1620999a4b6c79757eb2",
+      "updated_at": "2026-12-02T09:01:04Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:docs-ci",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Decodere"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run scripts/test_pr_check.py and confirm a title containing 'xcl-smoke v1' does not split a report, while two real headers in one fence still parse as separate blocks.",
+      "red_flags": [
+        "Header regex now accepts leading whitespace, a behavior change that no test covers.",
+        "Hardcoded 'v1' in the header pattern will conflict with the v2 rebase the description plans for #2010."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -4762,61 +4970,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 2659,
-      "title": "Scripts: read BOM-marked record-writer listings",
-      "url": "https://github.com/xcl-dev/xcl/pull/2659",
-      "author": "luckyteagirl",
-      "base": "main",
-      "head_sha": "c3bf8a7fd23a66424037018c535f73ea79f40bc5",
-      "updated_at": "2026-12-01T08:36:30Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 0,
-      "areas": [
-        "area:docs-ci",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the record-writer test and confirm UTF-8, UTF-8 with BOM, and UTF-16 listings each report the same record-write sites, with the same register, length, header, and vtable slot.",
-      "red_flags": [
-        "UTF-16 listings without a BOM are still read as UTF-8 and will silently yield zero sites",
-        "Test diff does not show the assertion body, so it is unclear whether the zero-site case is checked explicitly"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2658,
-      "title": "Scripts: reject GDK vtable slots outside u8",
-      "url": "https://github.com/xcl-dev/xcl/pull/2658",
-      "author": "luckyteagirl",
-      "base": "main",
-      "head_sha": "d489d6fbf200a46ac4f4d629e7bf9a70d1ceea1a",
-      "updated_at": "2026-12-01T08:36:14Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 0,
-      "areas": [
-        "area:docs-ci",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run scripts/test_gen_gdk_table.py. Confirm slot 255 generates the table, slot 256 exits nonzero with 'Example: slot 256' on stderr, and the previously generated gdk_table.rs bytes are unchanged.",
-      "red_flags": [
-        "The diff does not show whether gen_gdk_table.py imports sys; the new sys.exit call depends on it."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 2654,
       "title": "Scripts: mark untracked crate inputs in smoke reports",
       "url": "https://github.com/xcl-dev/xcl/pull/2654",
@@ -4841,33 +4994,6 @@
       "red_flags": [
         "Test runs the full smoke.ps1 block with a stub xcl and 1-second timeout, so it depends on the log-parsing format and may be brittle",
         "Untracked-files=normal also lists untracked directories in the crates scope; confirm this does not over-report on large trees"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2653,
-      "title": "Scripts: keep Unicode separators inside coverage JSON lines",
-      "url": "https://github.com/xcl-dev/xcl/pull/2653",
-      "author": "luckyteagirl",
-      "base": "main",
-      "head_sha": "fe5fe6c75a279dad918e3005c04e72a862eb92f7",
-      "updated_at": "2026-12-01T08:34:54Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 0,
-      "areas": [
-        "area:docs-ci",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run scripts/test_coverage_gate.py and confirm the new U+0085, U+2028, and U+2029 subtests pass. Also confirm CRLF-terminated JSON output still parses and the last record is selected.",
-      "red_flags": [
-        "Splitting on LF only assumes xcl never separates records with bare CR; no test covers that case."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -4897,33 +5023,6 @@
         "Path equality uses FullName string comparison, which may miss junctions, symlinks, or 8.3 short-name aliases of the same directory",
         "Fixture input renamed from mock.log to xcl.log, changing the baseline the existing test exercises",
         "Get-Item on the log path runs without a preceding existence check, so a missing log fails with a less direct error"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2646,
-      "title": "Scripts: let local PR checks use an upstream main ref",
-      "url": "https://github.com/xcl-dev/xcl/pull/2646",
-      "author": "luckyteagirl",
-      "base": "main",
-      "head_sha": "0076516606324eb898d50f29cc7b5f1a06bd4450",
-      "updated_at": "2026-12-01T08:33:34Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 0,
-      "areas": [
-        "area:docs-ci",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the local PR checker with --local and with --main-ref upstream/main against a commit that is only on upstream/main, and confirm the default origin/main behavior is unchanged. Then run scripts/test_pr_check.py.",
-      "red_flags": [
-        "New test shells out to the git binary and needs a writable temp directory and a git on PATH"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
