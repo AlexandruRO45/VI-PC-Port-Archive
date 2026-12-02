@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T19:00:47Z",
+  "generated_at": "2026-12-02T19:02:18Z",
   "counts": {
     "total_open_scanned": 928,
     "gate_passing_candidates": 491,
     "needing_tests": 206,
     "ready_to_merge": 3,
     "llm_cached": 206,
-    "llm_calls_this_run": 2
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -18,7 +18,7 @@
       "author": "philip-roy-jones",
       "base": "main",
       "head_sha": "ba5a1207830b11a9ae2a79c58a1d84f958ab3c11",
-      "updated_at": "2026-12-02T18:41:51Z",
+      "updated_at": "2026-12-02T19:00:34Z",
       "goal": true,
       "gpu_targets": [
         "nvidia",
