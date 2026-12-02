@@ -16,10 +16,11 @@
 # slot runs again, -Retry times (1). Runs go to <Out>\runs; <Out> gets abba.json (the arms' inputs, then each run as it
 # ends, what was left out and why), comparison.txt and comparison.json.
 #
-# Refused before any run: -Out in a checkout, or one folder with, inside or around -Game, -DataTemplate or a data
-# folder; a -MoreA/-MoreB item the settings line could never show (`d3d12_ab_compare.py settings`); a missing folder
-# or a checkout without scripts\game-gate.ps1. A run into an -Out whose abba.json this runner wrote first deletes what
-# the earlier run wrote there (runs, abba.json, comparison.*); an -Out holding any of those without it is refused.
+# Refused before any run: -Out in a checkout or holding one, or one folder with, inside or around -Game,
+# -DataTemplate or a data folder; a -MoreA/-MoreB item the settings line could never show (`d3d12_ab_compare.py
+# settings`; a value the line hides, such as a folder, counts as shown); a missing folder or a checkout without
+# scripts\game-gate.ps1. A run into an -Out whose abba.json this runner wrote first deletes what the earlier run wrote
+# there (runs, abba.json, comparison.*); an -Out holding any of those without a readable one is refused.
 # Exit code: 0 with a comparison ("no clear difference" is one); 1 without one, either because the runs left do not
 # give one (comparison.txt says why) or on an error (nothing compared).
 # Options: -Pairs (4; 3 at least: the comparison needs 3 runs a side, or 4 pairs for a verdict from the pairs
@@ -60,7 +61,10 @@ $sep = [IO.Path]::DirectorySeparatorChar
 function Test-Within([string]$Inner, [string]$Outer) { ($Inner + $sep).StartsWith($Outer + $sep, $pathCase) }
 # The text files this runner writes: UTF-8 without a byte order mark, LF line ends, one final newline.
 function Write-TextFile([string]$Path, [string]$Content) {
-    [IO.File]::WriteAllText($Path, ((($Content -replace "`r`n", "`n") -replace '\n+\z', '') + "`n"))
+    # Written beside the file and moved over it: a reader, or a run stopped halfway, never finds it cut short.
+    $part = "$Path.$PID.part"
+    [IO.File]::WriteAllText($part, ((($Content -replace "`r`n", "`n") -replace '\n+\z', '') + "`n"))
+    [IO.File]::Move($part, $Path, $true)
 }
 
 foreach ($need in 'Game', 'DataTemplate', 'Out') {
@@ -89,6 +93,8 @@ $Out = Get-FolderPath $Out
 # This runner's own checkout too: in two-build mode it is neither arm's.
 foreach ($checkout in $CheckoutA, $CheckoutB, (Get-FolderPath $repo)) {
     if (Test-Within $Out $checkout) { throw "-Out is inside a checkout: $Out" }
+    # A checkout inside -Out (at <Out>\runs, say) could be deleted by a re-run's clean-up.
+    if (Test-Within $checkout $Out) { throw "a checkout is inside -Out: $checkout" }
 }
 # The folders every gate run reads or writes: the runs' folders would mix with them, and a re-run's clean-up with them.
 $inputs = [ordered]@{ '-Game' = (Get-FolderPath $Game); '-DataTemplate' = (Get-FolderPath $DataTemplate) }
@@ -154,7 +160,8 @@ if (-not $DryRun) {
         $held = @($outputs | Where-Object { Test-Path -LiteralPath $_ } |
             Where-Object { $_ -ne $root -or @(Get-ChildItem -LiteralPath $_ -Force).Count })
         if ($held.Count) {
-            throw "-Out holds runs, abba.json or comparison files that this runner did not write (no abba.json of its own): $Out"
+            $whose = if (Test-Path -LiteralPath $recordFile) { 'no readable abba.json of this runner' } else { 'no abba.json of this runner' }
+            throw "-Out holds runs, abba.json or comparison files that this runner did not write ($whose): $Out"
         }
     }
     foreach ($old in $outputs) {

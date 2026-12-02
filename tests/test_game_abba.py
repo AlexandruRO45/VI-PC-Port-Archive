@@ -49,6 +49,11 @@ exit $(if ($result -eq 'PASS') { 0 } else { 1 })
 FAILING_COMMAND = '@echo off\r\nif /i "%~3"=="{command}" exit /b 3\r\n"{python}" %*\r\n'
 
 
+def unwrapped(err):
+    """PowerShell's error text with the lines it wraps at the console width ("\n     | ") joined again."""
+    return re.sub(r"\s*\n\s*\|\s?", " ", err)
+
+
 def write(path, text):
     with open(path, "w", encoding="utf-8", newline="\n") as f:
         f.write(text)
@@ -81,6 +86,17 @@ class Script(unittest.TestCase):
             self.assertNotIn("'\\'", line)
         self.assertIn("[IO.Path]::DirectorySeparatorChar", text)
 
+    def test_files_are_written_beside_and_moved_over(self):
+        # A file written in place is cut short for a moment (and for good if the run stops then): abba.json is
+        # rewritten after every run. The move is not seen by a test run, so the text says it.
+        with open(SCRIPT, encoding="utf-8") as f:
+            text = f.read()
+        body = text[text.index("function Write-TextFile"):]
+        body = body[:body.index("\n}")]
+        self.assertIn("[IO.File]::WriteAllText($part,", body)
+        self.assertIn("[IO.File]::Move($part, $Path, $true)", body)
+        self.assertNotIn("WriteAllText($Path", body)
+
 
 @unittest.skipUnless(os.name == "nt" and PWSH, "needs Windows and pwsh")
 class DryRun(unittest.TestCase):
@@ -93,7 +109,7 @@ class DryRun(unittest.TestCase):
         r = subprocess.run([PWSH, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", SCRIPT, "-Game", game,
                             "-DataTemplate", template, "-Out", out or os.path.join(self.dir, "out"), "-Python",
                             sys.executable, "-DryRun", *args], capture_output=True, text=True, timeout=120)
-        return r.returncode, r.stdout, r.stderr
+        return r.returncode, r.stdout, unwrapped(r.stderr)
 
     def slots(self, out):
         return [re.match(r"(\d+) (\S+) ([AB]): (.*)$", line).groups() for line in out.splitlines()
@@ -148,16 +164,35 @@ class DryRun(unittest.TestCase):
             ("-Pairs is 3 or more", ("-Data", same, "-MoreB", "LEONIDA_X=1", "-Pairs", "2")),
             ("-Retry is 0 or more", ("-Data", same, "-MoreB", "LEONIDA_X=1", "-Retry", "-1")),
             # What the runtime's settings line can never show, so that no run of the arm could pass its check.
-            ("-MoreB: LEONIDA_X's value has a space", one + ("-MoreB", "LEONIDA_X=a b")),
-            ("-MoreB: leonida_x is not a LEONIDA_ name in capitals", one + ("-MoreB", "leonida_x=1")),
-            ("-MoreB: LEONIDA_X is not NAME=value", one + ("-MoreB", "LEONIDA_X")),
-            ("-MoreA: LEONIDA_X's value is longer than the 120 characters", ("-Data", same, "-MoreA",
-                                                                              "LEONIDA_X=" + "1" * 121)),
+            ("-MoreB: item 1 (LEONIDA_X) has a space in a value the line shows", one + ("-MoreB", "LEONIDA_X=a b")),
+            ("-MoreB: item 1's name is not LEONIDA_", one + ("-MoreB", "leonida_x=1")),
+            ("-MoreB: item 2 is not NAME=value", one + ("-MoreB", "LEONIDA_Y=1;LEONIDA_X")),
+            ("-MoreA: item 1 (LEONIDA_X) is longer than the 120 characters", ("-Data", same, "-MoreA",
+                                                                               "LEONIDA_X=" + "1" * 121)),
         ]
         for message, args in cases:
             code, _out, err = self.run_script(*args)
             self.assertNotEqual(code, 0, args)
             self.assertIn(message, err)
+
+    def test_a_value_the_line_hides_is_an_arm(self):
+        # Per-arm DLL folders: shown as "<hidden, N chars>", which the check takes as shown, however long or spaced.
+        code, out, err = self.run_script("-Data", os.path.join(self.dir, "data"),
+                                         "-MoreA", "LEONIDA_DLSS_DIR=C:\\Program Files\\NVIDIA",
+                                         "-MoreB", "LEONIDA_DLSS_DIR=D:\\" + "dlss\\" * 30, "-Pairs", "3")
+        self.assertEqual(code, 0, err)
+        self.assertIn("mode: one exe, two settings; 9 runs, 3 pairs", out)
+
+    def test_no_checkout_is_inside_the_output(self):
+        # A checkout at <Out>\runs\a would go with a re-run's clean-up.
+        out = os.path.join(self.dir, "out")
+        a, b = os.path.join(out, "runs", "a"), os.path.join(self.dir, "b")
+        os.makedirs(os.path.join(a, "scripts"))
+        os.makedirs(os.path.join(b, "scripts"))
+        code, _out, err = self.run_script("-CheckoutA", a, "-DataA", os.path.join(self.dir, "da"), "-CheckoutB", b,
+                                          "-DataB", os.path.join(self.dir, "db"), out=out)
+        self.assertNotEqual(code, 0)
+        self.assertIn("a checkout is inside -Out", err)
 
     def test_the_output_is_not_in_a_checkout(self):
         for root in (ROOT, ROOT.swapcase()):  # Windows paths ignore case
@@ -292,6 +327,9 @@ class StubGate(unittest.TestCase):
             self.assertNotIn(b"\r", data, name)
             self.assertFalse(data.startswith(b"\xef\xbb\xbf"), name)
             self.assertTrue(data.endswith(b"\n") and not data.endswith(b"\n\n"), name)
+        # Each was written beside itself and moved over: no part is left.
+        parts = [os.path.join(base, n) for base, _dirs, names in os.walk(self.out) for n in names if n.endswith(".part")]
+        self.assertEqual(parts, [])
 
     def test_a_run_into_the_same_out_starts_clean(self):
         # The first run leaves 06-measured-B out; in the second it passes and must count, with nothing kept from the
@@ -323,18 +361,19 @@ class StubGate(unittest.TestCase):
 
     def test_an_out_the_runner_did_not_write_is_refused_and_kept(self):
         # Without an abba.json of its own, what -Out holds is someone else's: nothing is deleted and nothing runs.
-        held = {
-            os.path.join("runs", "other-tool", "keep.txt"): "keep\n",
-            "abba.json": json.dumps({"schema": "another-tool/1"}),
-            "comparison.txt": "keep\n",
-        }
-        for name, text in held.items():
+        held = [
+            (os.path.join("runs", "other-tool", "keep.txt"), "keep\n", "(no abba.json of this runner)"),
+            ("abba.json", json.dumps({"schema": "another-tool/1"}), "(no readable abba.json of this runner)"),
+            ("abba.json", '{"schema": "leonida-abba-run/1", "runs": [', "(no readable abba.json of this runner)"),
+            ("comparison.txt", "keep\n", "(no abba.json of this runner)"),
+        ]
+        for name, text, whose in held:
             shutil.rmtree(self.out, ignore_errors=True)
             os.makedirs(os.path.dirname(os.path.join(self.out, name)), exist_ok=True)
             write(os.path.join(self.out, name), text)
             r, made = self.run_abba("refused")
             self.assertNotEqual(r.returncode, 0, name)
-            self.assertIn("that this runner did not write", r.stderr)
+            self.assertIn(f"that this runner did not write {whose}", unwrapped(r.stderr))
             self.assertEqual(made, [], name)
             with open(os.path.join(self.out, name), encoding="utf-8") as f:
                 self.assertEqual(f.read(), text, name)
@@ -354,7 +393,7 @@ class StubGate(unittest.TestCase):
             finally:
                 os.rename(moved, path)
             self.assertNotEqual(r.returncode, 0, message)
-            self.assertIn(message, r.stderr)
+            self.assertIn(message, unwrapped(r.stderr))
             self.assertEqual(made, [], message)
             self.assertEqual(sorted(os.listdir(os.path.join(self.out, "runs"))), before, message)
             self.assertEqual(self.read_json("comparison.json")["verdict"], "B slower", message)
@@ -389,7 +428,7 @@ class StubGate(unittest.TestCase):
         for slot, count in (("01-warm-up-A", 1), ("02-warm-up-B", 2), ("03-discarded-A", 3)):
             r, made = self.run_abba("stop", {slot: "FAIL"})
             self.assertNotEqual(r.returncode, 0, slot)
-            self.assertIn(f"{slot} failed its gate", r.stderr)
+            self.assertIn(f"{slot} failed its gate", unwrapped(r.stderr))
             self.assertEqual(len(made), count, slot)
             self.assertFalse(os.path.exists(os.path.join(self.out, "comparison.json")), slot)
             # The record says what ran before the stop.
@@ -402,7 +441,7 @@ class StubGate(unittest.TestCase):
             write(wrapper, FAILING_COMMAND.format(command=command, python=sys.executable))
             r, made = self.run_abba("first", python=wrapper)
             self.assertNotEqual(r.returncode, 0, r.stdout)
-            self.assertIn(f"{command} failed", r.stderr)
+            self.assertIn(f"{command} failed", unwrapped(r.stderr))
             self.assertEqual(len(made), count, command)
             self.assertEqual(len(self.read_json("abba.json")["runs"]), count, command)
             for name in ("comparison.json", "comparison.txt"):

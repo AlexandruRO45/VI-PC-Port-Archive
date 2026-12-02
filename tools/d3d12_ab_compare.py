@@ -35,12 +35,14 @@ as shown). A run folder with an ab-excluded.txt (written by the runner) is left 
 why.
 
 `settings` reads an arm's settings the way `check` does, which is the way scripts/game-gate.ps1 reads -More (split
-at ";", name and value trimmed), and says which of them the settings line could never show: an item without "="
-(the gate drops it), a name that is not LEONIDA_ in capitals, digits and "_", or a value that is empty, has a space
-or is longer than the line shows. The runner refuses those before its first run.
+at ";", name and value trimmed, the last value of a name kept), and says which of them the settings line could never
+show: an item without "=" (the gate drops it), a name that is not LEONIDA_ in capitals, digits and "_", an empty
+value, or a value the line shows (one of plain characters, see SOURCES) with a space in it or longer than it shows.
+A value the line hides (a folder, a file) shows as hidden, which counts as shown. The runner refuses those before
+its first run.
 
-Standard library only; reads files, never runs them; prints no log line and no path (`check` and `settings` name the
-LEONIDA_ settings they were given).
+Standard library only; reads files, never runs them; prints no log line and no path (`check` names the LEONIDA_
+settings it was given, `settings` the position of an item and its LEONIDA_ name, never a value or other text).
 """
 
 from __future__ import annotations
@@ -63,10 +65,20 @@ T95 = [12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365, 2.306, 2.262, 2.228, 2.
 WORLD_DRAWS = 1000
 # Written by scripts/game-abba.ps1 in a run folder it leaves out.
 EXCLUDED = "ab-excluded.txt"
-# The runtime's settings line (d3d12/apps/leonida/src/leonida.rs, settings_line) lists LEONIDA_ names only, and cuts
-# a value longer than SHOWN; tools/game_gate.py reads a value up to the first space.
+# The runtime's settings line (d3d12/apps/leonida/src/leonida.rs, settings_line) lists LEONIDA_ names only. A value
+# of plain characters (leonida.rs line 65: ASCII letters and digits and PLAIN) shows as it is, cut when longer than
+# SHOWN; any other shows as "<hidden, N chars>". tools/game_gate.py reads a shown value up to the first space.
 SETTING_NAME = re.compile(r"LEONIDA_[A-Z0-9_]+")
+PLAIN = " ._,:+=*-"
 SHOWN = 120
+# The runtime's own words these rules mirror, and where they are written: tests/test_d3d12_ab_compare.py checks that
+# each is still there, so a changed rule fails the test, not an hour of runs.
+SOURCES = {
+    'k.starts_with("LEONIDA_")': "d3d12/apps/leonida/src/leonida.rs",
+    'v.chars().all(|c| c.is_ascii_alphanumeric() || " ._,:+=*-".contains(c))': "d3d12/apps/leonida/src/leonida.rs",
+    "const SHOWN: usize = 120;": "d3d12/apps/leonida/src/leonida.rs",
+    'format!("<hidden, {n} chars>")': "d3d12/apps/leonida/src/leonida.rs",
+}
 PHASE = re.compile(r"A/B phase (\d+) bits (\d+) on \[[^\]]*\]: (\d+) frames, mean ([\d.]+) ms, median ([\d.]+), "
                    r"p90 ([\d.]+), ([\d.]+) draws a frame")
 COUNTERS = re.compile(r"A/B counters phase (\d+) bits (\d+): (.*)$")
@@ -259,26 +271,38 @@ def phase_effects(phases, keep_jumps=False):
 
 
 def arm_settings(more):
-    """([(name, value)], [why each other item could never show in the settings line]) of an arm's -More text."""
-    items, unshowable = [], []
-    for item in (more or "").split(";"):
+    """([(name, value)], [why an item could never show in the settings line]) of an arm's -More text. A name's last
+    value counts, as the gate keeps it. An item is named by its position and its LEONIDA_ name, never by its text."""
+    last, unshowable = {}, []
+    for position, item in enumerate((more or "").split(";"), 1):
         if not item.strip():
             continue
         if "=" not in item:
-            unshowable.append(f"{item.strip()} is not NAME=value")
+            unshowable.append((position, f"item {position} is not NAME=value"))
             continue
         name, value = (part.strip() for part in item.split("=", 1))
         if not SETTING_NAME.fullmatch(name):
-            unshowable.append(f"{name or 'a setting with no name'} is not a LEONIDA_ name in capitals")
-        elif not value:
-            unshowable.append(f"{name} has no value")
-        elif any(c.isspace() for c in value):
-            unshowable.append(f"{name}'s value has a space")
-        elif len(value) > SHOWN:
-            unshowable.append(f"{name}'s value is longer than the {SHOWN} characters the settings line shows")
+            unshowable.append((position, f"item {position}'s name is not LEONIDA_ in capitals, digits and _"))
+            continue
+        last.pop(name, None)
+        last[name] = (position, value)
+    items = []
+    for name, (position, value) in last.items():
+        where = f"item {position} ({name})"
+        if not value:
+            unshowable.append((position, f"{where} has no value"))
+        elif shows_as_it_is(value) and " " in value:
+            unshowable.append((position, f"{where} has a space in a value the line shows"))
+        elif shows_as_it_is(value) and len(value) > SHOWN:
+            unshowable.append((position, f"{where} is longer than the {SHOWN} characters the line shows"))
         else:
             items.append((name, value))
-    return items, unshowable
+    return items, [why for _position, why in sorted(unshowable)]
+
+
+def shows_as_it_is(value):
+    """Whether the settings line shows `value` itself (cut past SHOWN), not "<hidden, N chars>": leonida.rs line 65."""
+    return all((c.isascii() and c.isalnum()) or c in PLAIN for c in value)
 
 
 def check_run(path, exe=None, more=""):

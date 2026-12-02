@@ -80,18 +80,21 @@ A change of code, or a switch that cannot be turned in play, needs separate runs
   checked. `-Pairs` is 4, and 3 at least: 2 pairs are 2 runs a side, which `abba` can never compare (it needs 3 runs a
   side, or 4 pairs for a verdict from the pairs themselves), so they are refused before any run. At 4 pairs and 300 s
   in the world it is 11 or 12 runs, about an hour.
-- Refused before any run, besides the above: an `-Out` inside a checkout, or the same folder as `-Game`,
-  `-DataTemplate` or a data folder, inside one or holding one; a `-MoreA`/`-MoreB` item the settings line could never
-  show, read the way the gate reads `-More` (split at `;`, name and value trimmed): anything but
-  `LEONIDA_NAME=value` with the name in capitals, digits and `_`, a value with a space, or one longer than the 120
-  characters the line shows (`d3d12_ab_compare.py settings --more=<text>` says which); a missing `-Game`,
-  `-DataTemplate` or data folder.
+- Refused before any run, besides the above: an `-Out` inside a checkout or holding one, or the same folder as
+  `-Game`, `-DataTemplate` or a data folder, inside one or holding one; a `-MoreA`/`-MoreB` item the settings line
+  could never show, read the way the gate reads `-More` (split at `;`, name and value trimmed, a name's last value
+  kept): anything but `LEONIDA_NAME=value` with the name in capitals, digits and `_`, or a value the line shows as
+  it is (ASCII letters, digits and ` ._,:+=*-` only) with a space in it or longer than its 120 characters
+  (`d3d12_ab_compare.py settings --more=<text>` says which item, by its position). A value with any other character,
+  such as a folder (`LEONIDA_DLSS_DIR=C:\Program Files\NVIDIA`), shows as hidden, which counts as shown, so it can
+  be an arm. Also refused: a missing `-Game`, `-DataTemplate` or data folder.
 - `<Out>\abba.json` records the arms' inputs (`more`, `more_a`, `more_b`, `play_args`, `world_seconds`, `max_minutes`,
   `retry`, `pairs`, and this machine's `game`, `data_template`, `checkout_a`, `checkout_b`, `data_a`, `data_b`) and each
   run: its folder, exe, commit and why it was left out. It is written at the start and after each run, so a run that
   stops on an error leaves it as far as it went. A run into an `-Out` whose `abba.json` this runner wrote first deletes
   what the earlier one wrote there (`runs`, `abba.json`, `comparison.txt`, `comparison.json`), and nothing else; an
-  `-Out` holding any of those without such an `abba.json` is refused. The files it writes are LF text. Exit code 0 with
+  `-Out` holding any of those without a readable `abba.json` of the runner is refused. The files it writes are LF
+  text, each written beside itself and moved over it, so none is ever found cut short. Exit code 0 with
   a comparison ("no clear difference" is one); 1 without one: too few runs left or unbalanced pairs (the comparison
   files say why), or an error (a refusal, a failed warm-up, a gate that did not start, a comparator that failed),
   which writes no comparison.

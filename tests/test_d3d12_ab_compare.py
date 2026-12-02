@@ -2,6 +2,7 @@
 import io
 import json
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -157,14 +158,39 @@ class Runs(unittest.TestCase):
         _items, unshowable = ab.arm_settings("leonida_x=1;OTHER=1;LEONIDA_X;LEONIDA_E=;LEONIDA_S=a b;LEONIDA_L="
                                              + "1" * (ab.SHOWN + 1))
         self.assertEqual(unshowable, [
-            "leonida_x is not a LEONIDA_ name in capitals", "OTHER is not a LEONIDA_ name in capitals",
-            "LEONIDA_X is not NAME=value", "LEONIDA_E has no value", "LEONIDA_S's value has a space",
-            f"LEONIDA_L's value is longer than the {ab.SHOWN} characters the settings line shows"])
+            "item 1's name is not LEONIDA_ in capitals, digits and _",
+            "item 2's name is not LEONIDA_ in capitals, digits and _", "item 3 is not NAME=value",
+            "item 4 (LEONIDA_E) has no value", "item 5 (LEONIDA_S) has a space in a value the line shows",
+            f"item 6 (LEONIDA_L) is longer than the {ab.SHOWN} characters the line shows"])
         out = io.StringIO()
         with redirect_stdout(out):
             self.assertEqual(ab.main(["settings", "--more=LEONIDA_X=1;LEONIDA_S=a b"]), 0)
-        self.assertEqual(json.loads(out.getvalue()),
-                         {"settings": [["LEONIDA_X", "1"]], "unshowable": ["LEONIDA_S's value has a space"]})
+        self.assertEqual(json.loads(out.getvalue()), {
+            "settings": [["LEONIDA_X", "1"]], "unshowable": ["item 2 (LEONIDA_S) has a space in a value the line shows"]})
+
+    def test_a_value_the_line_hides_counts_as_shown(self):
+        # leonida.rs hides a value with any character but ASCII letters, digits and " ._,:+=*-": a folder with a space
+        # or a long one shows as "<hidden, N chars>", which `check` takes as shown. A plain value is cut or split.
+        spaced, long = "C:\\Program Files\\NVIDIA", "D:\\" + "dlss\\" * 30
+        items, unshowable = ab.arm_settings(f"LEONIDA_DLSS_DIR={spaced};LEONIDA_LONG_DIR={long};LEONIDA_T=a\tb")
+        self.assertEqual(unshowable, [])
+        self.assertEqual(items, [("LEONIDA_DLSS_DIR", spaced), ("LEONIDA_LONG_DIR", long), ("LEONIDA_T", "a\tb")])
+        self.assertGreater(len(long), ab.SHOWN)
+        d = self.summary_run("hidden", settings={"LEONIDA_DLSS_DIR": f"<hidden, {len(spaced)} chars>"})
+        self.assertEqual(ab.check_run(d, more=f"LEONIDA_DLSS_DIR={spaced}"), (None, "1" * 16))
+
+    def test_the_last_value_of_a_name_counts_as_the_gate_keeps_it(self):
+        self.assertEqual(ab.arm_settings("LEONIDA_X=0;LEONIDA_Y=2;LEONIDA_X=1"), ([("LEONIDA_Y", "2"), ("LEONIDA_X", "1")], []))
+        self.assertEqual(ab.arm_settings("LEONIDA_X=a b;LEONIDA_X=1"), ([("LEONIDA_X", "1")], []))
+        d = self.summary_run("twice", settings={"LEONIDA_X": "1"})
+        self.assertEqual(ab.check_run(d, more="LEONIDA_X=0;LEONIDA_X=1"), (None, "1" * 16))
+
+    def test_an_item_is_named_by_its_position_not_its_text(self):
+        # What an arm gives can hold a folder (a user's name): `settings` never says it back.
+        _items, unshowable = ab.arm_settings("C:\\Users\\someone\\x;someone=1;LEONIDA_X=some one")
+        self.assertEqual(unshowable, ["item 1 is not NAME=value", "item 2's name is not LEONIDA_ in capitals, digits and _",
+                                      "item 3 (LEONIDA_X) has a space in a value the line shows"])
+        self.assertNotIn("some", json.dumps(unshowable))
 
     def test_check_prints_json(self):
         out = io.StringIO()
@@ -241,6 +267,18 @@ class Plan(unittest.TestCase):
 
     def test_one_exe_two_settings_discards_one_run(self):
         self.assertEqual(ab.plan(2, switch=True)["warm_up_and_discarded"], ["warm-up A", "warm-up B", "discarded A"])
+
+
+class Contract(unittest.TestCase):
+    def test_the_runtime_still_writes_settings_by_the_rules_mirrored_here(self):
+        for words, path in ab.SOURCES.items():
+            with open(os.path.join(ROOT, path), encoding="utf-8") as f:
+                # Rust strings continued over lines (a backslash at the end of a line) read as one.
+                text = re.sub(r"\\\r?\n\s*", "", f.read())
+            self.assertIn(words, text, f"{path} no longer says {words!r}: update tools/d3d12_ab_compare.py")
+        # The rules here are the ones quoted: the same plain characters, the same length.
+        self.assertIn(f'c.is_ascii_alphanumeric() || "{ab.PLAIN}".contains(c)', "".join(ab.SOURCES))
+        self.assertIn(f"SHOWN: usize = {ab.SHOWN};", "".join(ab.SOURCES))
 
 
 if __name__ == "__main__":
