@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T23:12:00Z",
+  "generated_at": "2026-12-02T23:14:45Z",
   "counts": {
     "total_open_scanned": 889,
     "gate_passing_candidates": 464,
-    "needing_tests": 194,
-    "ready_to_merge": 12,
-    "llm_cached": 194,
-    "llm_calls_this_run": 2
+    "needing_tests": 192,
+    "ready_to_merge": 14,
+    "llm_cached": 192,
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -457,7 +457,7 @@
       "author": "bmjask",
       "base": "main",
       "head_sha": "7660d1b3f879ebdc9f454c114c93312a6b98849e",
-      "updated_at": "2026-12-02T20:45:17Z",
+      "updated_at": "2026-12-02T23:13:22Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -467,10 +467,11 @@
         "area:directstorage",
         "area:tests"
       ],
-      "safe_checks": 1,
+      "safe_checks": 2,
       "not_yet_checks": 1,
       "checked_by": [
-        "Kalmarv"
+        "Kalmarv",
+        "lucsoft"
       ],
       "disagrees": true,
       "testing_hint": "Verify memory-source and file-source DirectStorage requests up to and above 64 KiB return correct bytes, overlapping source/destination copies keep snapshot semantics, and a failed read leaves the destination unchanged.",
@@ -1249,6 +1250,40 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3721,
+      "title": "D3D12.X: copy prepared ordinary bind constants directly to the arena",
+      "url": "https://github.com/xcl-dev/xcl/pull/3721",
+      "author": "bmjask",
+      "base": "main",
+      "head_sha": "630afdac479e44095356b32d466b7cf32b4d09c5",
+      "updated_at": "2026-12-02T23:13:20Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": false,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:shaders"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "lucsoft"
+      ],
+      "disagrees": false,
+      "testing_hint": "Verify that ordinary draw and dispatch bind constants reach the command-list arena byte-identical to the previous to_le_bytes path, and that the new abi_io_bytes unit test and the pipeline-resolution-bench feature build ",
+      "red_flags": [
+        "pso_async.rs adds manifest_recipe, track_used and on_use fields to bench structs, which the summary does not mention and appear unrelated to",
+        "abi_io_bytes reinterprets a u32 slice as bytes via raw pointer; correctness depends on a little-endian host, enforced only by a compile-time",
+        "Benchmark module is gated behind a feature flag, so the new throughput comparison will not run in default CI"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3719,
       "title": "D3D12.X: a DRED list without a command history reports no operations",
       "url": "https://github.com/xcl-dev/xcl/pull/3719",
@@ -1310,75 +1345,6 @@
         "Unit test substitutes Arc<Entry> for real COM objects, so it does not exercise the actual D3D12 PSO/root-signature lifetime path",
         "Race fix depends on callers never outliving cache entries; the Rewrite and DeferredWork raw-pointer lifetime assumptions are not changed or ",
         "Summary text is truncated mid-sentence, so the stated fix description is incomplete"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3702,
-      "title": "D3D12.X: Hash dirty chunks from the bytes staged for upload",
-      "url": "https://github.com/xcl-dev/xcl/pull/3702",
-      "author": "bmjask",
-      "base": "main",
-      "head_sha": "2fe4985512ffea690ff9b7b657e4b7736a403cce",
-      "updated_at": "2026-12-02T20:45:18Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:memory",
-        "area:recompiler"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "Kalmarv"
-      ],
-      "disagrees": false,
-      "testing_hint": "Verify that full dirty 64-byte chunks upload correctly and that their journal hashes match the uploaded bytes, with partial-chunk edges unchanged. Run a D3D12.X memory smoke test with repeated CPU writes to dirty regions",
-      "red_flags": [
-        "Hash now comes from words loaded for the copy, not a readback; confirm a concurrent CPU write cannot make the journal hash disagree with the",
-        "Adds an unrelated cfg(test) benchmark helper (with_upload_pair) using unwraps, raw pointers, and eprintln; not described in the summary.",
-        "Diff is truncated mid-function (stage_copies), so the unsafe pointer arithmetic and journal slice handling cannot be fully reviewed."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3701,
-      "title": "Textures: Detile volume mips directly into pitched upload memory",
-      "url": "https://github.com/xcl-dev/xcl/pull/3701",
-      "author": "bmjask",
-      "base": "main",
-      "head_sha": "a276a5617b7c102da616ff01dbbb03d6266a00b6",
-      "updated_at": "2026-12-02T20:45:20Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:recompiler"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "Kalmarv"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run pitched_volume_matches_element_addresses_and_preserves_padding, then upload a volume texture with non-256-aligned rows and confirm the GPU result matches the previous linear path and row padding stays untouched.",
-      "red_flags": [
-        "Diff is truncated mid-test (bench_volume_detile_pitched_upload ends at 'le'), so that test may not compile",
-        "texture_upload.rs is listed as changed but no hunk for it appears in the diff",
-        "Windows-only mapped-heap test helper prints to stderr and depends on VirtualQuery; the bench tests are ignored by default"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -2908,38 +2874,6 @@
         "Unit tests only assert the InListReset flag is set inside the closure. They do not reproduce the lock-order cycle or the 3-in-14 freeze.",
         "present_now passes a closure returning true on error, so the `if` condition inverts meaning. This is correct but hard to read and easy to br",
         "The guard now covers all native Resets on XCL's own lists, including readback and uma VRAM reads, widening the late-release path beyond the "
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3721,
-      "title": "D3D12.X: copy prepared ordinary bind constants directly to the arena",
-      "url": "https://github.com/xcl-dev/xcl/pull/3721",
-      "author": "bmjask",
-      "base": "main",
-      "head_sha": "630afdac479e44095356b32d466b7cf32b4d09c5",
-      "updated_at": "2026-12-02T20:43:36Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:shaders"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify that ordinary draw and dispatch bind constants reach the command-list arena byte-identical to the previous to_le_bytes path, and that the new abi_io_bytes unit test and the pipeline-resolution-bench feature build ",
-      "red_flags": [
-        "pso_async.rs adds manifest_recipe, track_used and on_use fields to bench structs, which the summary does not mention and appear unrelated to",
-        "abi_io_bytes reinterprets a u32 slice as bytes via raw pointer; correctness depends on a little-endian host, enforced only by a compile-time",
-        "Benchmark module is gated behind a feature flag, so the new throughput comparison will not run in default CI"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -6339,6 +6273,26 @@
         "brainhay5",
         "saintwolf",
         "tiagonleal"
+      ]
+    },
+    {
+      "number": 3701,
+      "title": "Textures: Detile volume mips directly into pitched upload memory",
+      "url": "https://github.com/xcl-dev/xcl/pull/3701",
+      "head_sha": "a276a5617b7c102da616ff01dbbb03d6266a00b6",
+      "checked_by": [
+        "Kalmarv",
+        "lucsoft"
+      ]
+    },
+    {
+      "number": 3702,
+      "title": "D3D12.X: Hash dirty chunks from the bytes staged for upload",
+      "url": "https://github.com/xcl-dev/xcl/pull/3702",
+      "head_sha": "2fe4985512ffea690ff9b7b657e4b7736a403cce",
+      "checked_by": [
+        "Kalmarv",
+        "lucsoft"
       ]
     }
   ]
