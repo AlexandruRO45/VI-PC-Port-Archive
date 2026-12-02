@@ -255,20 +255,6 @@
       "test_tier": 1,
       "testing_hint": "Run the xcl unit tests, including merged_find_serializes_iteration_and_close, and confirm merged FindNext/FindClose return all entries once and that a second close falls through to the original API."
     },
-    "1448:51f9a05ab846e2a0888295aa58c0b35c2a719ae0": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Stacked on unmerged #1316 with rebased commits; the diff against main is over 800 lines and hard to review in isolation",
-        "Compact table size limit (8192 words) is justified by one driver's observed E_OUTOFMEMORY, so it may not generalize across GPUs",
-        "Description is truncated mid-sentence and the diff is cut off, so the full translate_as and backend changes could not be reviewed"
-      ],
-      "test_tier": 3,
-      "testing_hint": "Verify that compact and normal recompiler outputs render identically on large (20k+ instruction) shaders, and that PSO creation succeeds on both NVIDIA and AMD. Confirm XCL_COMPACT_CS and XCL_COMPACT_NEST change the warm"
-    },
     "1601:0003178b8c8bd642a8916b4687e8698a5afe99cc": {
       "gpu_targets": [
         "nvidia",
@@ -295,20 +281,6 @@
       ],
       "test_tier": 3,
       "testing_hint": "Verify that graphics PSOs created via CreatePipelineState stream descs get DYNAMIC_DEPTH_BIAS on supported adapters, and that CreateDerivedPipelineState and RSSetDepthBias succeed on them. Confirm the GraphicsStream path"
-    },
-    "1692:5d9d3209825e80f8b9f1000e0b9db71d47f4b7c0": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Stacked PR on unmerged commits (#1448, #1316) with multiple rebases and conflict resolutions in build.rs, pso.rs, and shaders.rs; merge stat",
-        "Hardcoded MAX_TABLE_WORDS (8192) is justified by one device's observed driver failure; the limit may not hold across drivers or GPUs.",
-        "XCL_COMPACT_NEST is an env var read once via OnceLock and warns on invalid input; behavior across process lifetimes and warm-settings cachin"
-      ],
-      "test_tier": 3,
-      "testing_hint": "Verify that compact and normal translations of large RDNA2 programs (20k+ instructions) produce matching shader behavior, and that PSO creation succeeds with XCL_COMPACT_NEST unset and at power-of-two values. Confirm war"
     },
     "1764:d767c52379225c99e8dbbd6188410c8a39c93c4a": {
       "gpu_targets": [
@@ -365,34 +337,6 @@
       ],
       "test_tier": 2,
       "testing_hint": "Verify that console RSSetShadingRate (#124/#126) is a no-op without host VRS and forwards sanitized rates and combiners with VRS present, and that state is restored after KickoffX and mid-list splits."
-    },
-    "2018:f141b9d51d721161184bff58ac93567a76296518": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Stacked PR with a truncated diff; the shader.rs and targets.rs changes and the rest of compact.rs are not visible for review",
-        "NEST_MIN_CASES=512 is below the smallest measured program (698 cases), and RADV built ~700-case programs up to 28% slower nested",
-        "Performance and driver-limit figures (RTX 4090/5070 Ti, MAX_TABLE_WORDS) are single-machine measurements that may not generalize"
-      ],
-      "test_tier": 3,
-      "testing_hint": "Verify compact and normal forms produce matching output for large programs, that XCL_COMPACT_NEST=auto nests only at 512+ cases, and that the warm-settings key changes with XCL_COMPACT_CS and XCL_COMPACT_NEST."
-    },
-    "2025:30aaa283a1a60cf0b8ffead18b160c02eb4149fd": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Diff is truncated mid-function in compact.rs (nest_of), so the rest of the change cannot be reviewed.",
-        "README says some ~700-case programs build slower on RADV; the auto nesting threshold may regress those.",
-        "Compact table limit (MAX_TABLE_WORDS=8192) and fallback paths for oversized tables need driver-level validation on both vendors."
-      ],
-      "test_tier": 3,
-      "testing_hint": "Compile large compute programs (20k+ instructions) with XCL_COMPACT_CS and XCL_COMPACT_NEST set to 0, auto, and a power of two; confirm identical output, valid PSO creation, and the warm-settings key change."
     },
     "2038:ba5a1207830b11a9ae2a79c58a1d84f958ab3c11": {
       "gpu_targets": [
@@ -2036,20 +1980,6 @@
       ],
       "test_tier": 2,
       "testing_hint": "Verify that the default 4-window memory layout is unchanged and that XboxBvhBuilder exports are only wrapped when view windows exist. Check that BLAS relocation marks referencing TLASes stale and that index format sizing"
-    },
-    "3698:3b54c454553ab7f4749348564bed91291dc465ca": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Span now also feeds watch::note and gpu_times in production; the new IndirectDispatch kind may change watch ring or timing output.",
-        "Test hard-codes the COM vtable slot 9 and a fake pso value 0x1000, which is fragile.",
-        "Test asserts an exact sequence of span calls, so unrelated profiler changes could break it."
-      ],
-      "test_tier": 2,
-      "testing_hint": "With XCL_GPU_TIMES and XCL_GPU_PROFILE on, confirm a split program's ExecuteIndirect chain gets its own span, and that the chain still runs and closes correctly on both vendors."
     },
     "3700:3620d76522ae28985d4f0d982b3afd16732adbda": {
       "gpu_targets": [

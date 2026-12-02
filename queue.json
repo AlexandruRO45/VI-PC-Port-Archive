@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T15:59:50Z",
+  "generated_at": "2026-12-02T16:01:50Z",
   "counts": {
-    "total_open_scanned": 962,
-    "gate_passing_candidates": 530,
-    "needing_tests": 173,
+    "total_open_scanned": 958,
+    "gate_passing_candidates": 525,
+    "needing_tests": 168,
     "ready_to_merge": 83,
-    "llm_cached": 173,
-    "llm_calls_this_run": 1
+    "llm_cached": 168,
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -178,141 +178,6 @@
         "Installs an inline hook on std::alloc::handle_alloc_error; the hook path and the emergency writers may still allocate, which contradicts the",
         "Diff is truncated mid-test, so the Wine probe, child-process test, and report writer cannot be fully reviewed.",
         "Changes to vram.rs, real.rs, and sparse.rs touch D3D12 heap OOM paths, which needs regression checks beyond the new cap-off path."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1448,
-      "title": "Recompiler: compact cases share code whose branch targets differ",
-      "url": "https://github.com/xcl-dev/xcl/pull/1448",
-      "author": "Pipodi",
-      "base": "main",
-      "head_sha": "51f9a05ab846e2a0888295aa58c0b35c2a719ae0",
-      "updated_at": "2026-12-01T14:21:48Z",
-      "goal": true,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12",
-        "area:recompiler",
-        "area:shaders"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "fromthemoonx"
-      ],
-      "disagrees": false,
-      "testing_hint": "Verify that compact and normal recompiler outputs render identically on large (20k+ instruction) shaders, and that PSO creation succeeds on both NVIDIA and AMD. Confirm XCL_COMPACT_CS and XCL_COMPACT_NEST change the warm",
-      "red_flags": [
-        "Stacked on unmerged #1316 with rebased commits; the diff against main is over 800 lines and hard to review in isolation",
-        "Compact table size limit (8192 words) is justified by one driver's observed E_OUTOFMEMORY, so it may not generalize across GPUs",
-        "Description is truncated mid-sentence and the diff is cut off, so the full translate_as and backend changes could not be reviewed"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2025,
-      "title": "Recompiler: nest the compact dispatch of big programs by default",
-      "url": "https://github.com/xcl-dev/xcl/pull/2025",
-      "author": "Pipodi",
-      "base": "main",
-      "head_sha": "30aaa283a1a60cf0b8ffead18b160c02eb4149fd",
-      "updated_at": "2026-12-02T07:00:27Z",
-      "goal": true,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12",
-        "area:docs-ci",
-        "area:recompiler",
-        "area:shaders"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Compile large compute programs (20k+ instructions) with XCL_COMPACT_CS and XCL_COMPACT_NEST set to 0, auto, and a power of two; confirm identical output, valid PSO creation, and the warm-settings key change.",
-      "red_flags": [
-        "Diff is truncated mid-function in compact.rs (nest_of), so the rest of the change cannot be reviewed.",
-        "README says some ~700-case programs build slower on RADV; the auto nesting threshold may regress those.",
-        "Compact table limit (MAX_TABLE_WORDS=8192) and fallback paths for oversized tables need driver-level validation on both vendors."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2018,
-      "title": "Recompiler: XCL_COMPACT_NEST=auto nests programs of 512 cases or more",
-      "url": "https://github.com/xcl-dev/xcl/pull/2018",
-      "author": "Pipodi",
-      "base": "main",
-      "head_sha": "f141b9d51d721161184bff58ac93567a76296518",
-      "updated_at": "2026-12-01T21:09:37Z",
-      "goal": true,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12",
-        "area:recompiler",
-        "area:shaders"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify compact and normal forms produce matching output for large programs, that XCL_COMPACT_NEST=auto nests only at 512+ cases, and that the warm-settings key changes with XCL_COMPACT_CS and XCL_COMPACT_NEST.",
-      "red_flags": [
-        "Stacked PR with a truncated diff; the shader.rs and targets.rs changes and the rest of compact.rs are not visible for review",
-        "NEST_MIN_CASES=512 is below the smallest measured program (698 cases), and RADV built ~700-case programs up to 28% slower nested",
-        "Performance and driver-limit figures (RTX 4090/5070 Ti, MAX_TABLE_WORDS) are single-machine measurements that may not generalize"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1692,
-      "title": "Recompiler: compact dispatch can switch in two levels (XCL_COMPACT_NEST)",
-      "url": "https://github.com/xcl-dev/xcl/pull/1692",
-      "author": "Pipodi",
-      "base": "main",
-      "head_sha": "5d9d3209825e80f8b9f1000e0b9db71d47f4b7c0",
-      "updated_at": "2026-12-01T21:09:21Z",
-      "goal": true,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12",
-        "area:recompiler",
-        "area:shaders"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify that compact and normal translations of large RDNA2 programs (20k+ instructions) produce matching shader behavior, and that PSO creation succeeds with XCL_COMPACT_NEST unset and at power-of-two values. Confirm war",
-      "red_flags": [
-        "Stacked PR on unmerged commits (#1448, #1316) with multiple rebases and conflict resolutions in build.rs, pso.rs, and shaders.rs; merge stat",
-        "Hardcoded MAX_TABLE_WORDS (8192) is justified by one device's observed driver failure; the limit may not hold across drivers or GPUs.",
-        "XCL_COMPACT_NEST is an env var read once via OnceLock and warns on invalid input; behavior across process lifetimes and warm-settings cachin"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -2708,37 +2573,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 3698,
-      "title": "D3D12.X: GPU profilers time a split program's ExecuteIndirect chain",
-      "url": "https://github.com/xcl-dev/xcl/pull/3698",
-      "author": "tiagonleal",
-      "base": "main",
-      "head_sha": "3b54c454553ab7f4749348564bed91291dc465ca",
-      "updated_at": "2026-12-02T15:27:58Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "With XCL_GPU_TIMES and XCL_GPU_PROFILE on, confirm a split program's ExecuteIndirect chain gets its own span, and that the chain still runs and closes correctly on both vendors.",
-      "red_flags": [
-        "Span now also feeds watch::note and gpu_times in production; the new IndirectDispatch kind may change watch ring or timing output.",
-        "Test hard-codes the COM vtable slot 9 and a fake pso value 0x1000, which is fragile.",
-        "Test asserts an exact sequence of span calls, so unrelated profiler changes could break it."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 3692,
       "title": "Recompiler: sort BVH box hits as the instruction does",
       "url": "https://github.com/xcl-dev/xcl/pull/3692",
@@ -2777,7 +2611,7 @@
       "author": "vasanex",
       "base": "main",
       "head_sha": "1f2fc846902c927a8f995bc88723e980c0e9c3a4",
-      "updated_at": "2026-12-02T14:56:48Z",
+      "updated_at": "2026-12-02T15:59:50Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -4108,7 +3942,7 @@
       "author": "Pipodi",
       "base": "main",
       "head_sha": "273cce7a519056021acd8a031c0ec88217722239",
-      "updated_at": "2026-12-01T20:53:54Z",
+      "updated_at": "2026-12-02T15:59:03Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
