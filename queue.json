@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T11:18:10Z",
+  "generated_at": "2026-12-02T11:20:10Z",
   "counts": {
     "total_open_scanned": 967,
-    "gate_passing_candidates": 535,
-    "needing_tests": 168,
-    "ready_to_merge": 89,
-    "llm_cached": 168,
-    "llm_calls_this_run": 0
+    "gate_passing_candidates": 536,
+    "needing_tests": 169,
+    "ready_to_merge": 90,
+    "llm_cached": 169,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -3690,6 +3690,40 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3486,
+      "title": "Recompiler: flat heap reads outside the windows take the null view",
+      "url": "https://github.com/xcl-dev/xcl/pull/3486",
+      "author": "KDenKC",
+      "base": "main",
+      "head_sha": "87c10e692424c5f212cadb99b88df0fb6b3f5e14",
+      "updated_at": "2026-12-02T11:18:10Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:memory",
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "With XCL_HEAP_FLAT=1, confirm compute and scalar heap reads past num_records or under false EXEC take the MEM_NULL_LOAD view and return zeros, not window 0 data. Check the shared_heap null UAV write order.",
+      "red_flags": [
+        "Stacked on unmerged #3349; the null view is only a buffer once that lands, so this is not standalone-testable on main",
+        "Diff is truncated in the console_heap.rs hunk; the full shared_heap write order cannot be verified from the provided text",
+        "DXC-dependent test returns early via skip_test when DXC is absent, so the scalar flat-read assertion may silently not run"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3350,
       "title": "Recompiler: two-pass mesh groups run in whole console waves",
       "url": "https://github.com/xcl-dev/xcl/pull/3350",
@@ -5321,6 +5355,16 @@
       "checked_by": [
         "BBareth",
         "Decodere"
+      ]
+    },
+    {
+      "number": 431,
+      "title": "TLS: installing an image leaves other threads' blocks to the loader",
+      "url": "https://github.com/xcl-dev/xcl/pull/431",
+      "head_sha": "940f7cb7341c80a4bf493163962d1c0c2a0ee506",
+      "checked_by": [
+        "Decodere",
+        "Foniass"
       ]
     },
     {

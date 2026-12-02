@@ -1456,6 +1456,20 @@
       "test_tier": 2,
       "testing_hint": "Confirm the 1024-submit upload log line appears with counts and MB for each category. Check that textures remapped or written by the CPU still display correctly with XCL_TEXTURE_REMAP_COMPARE both unset and set to 0."
     },
+    "3486:87c10e692424c5f212cadb99b88df0fb6b3f5e14": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Stacked on unmerged #3349; the null view is only a buffer once that lands, so this is not standalone-testable on main",
+        "Diff is truncated in the console_heap.rs hunk; the full shared_heap write order cannot be verified from the provided text",
+        "DXC-dependent test returns early via skip_test when DXC is absent, so the scalar flat-read assertion may silently not run"
+      ],
+      "test_tier": 2,
+      "testing_hint": "With XCL_HEAP_FLAT=1, confirm compute and scalar heap reads past num_records or under false EXEC take the MEM_NULL_LOAD view and return zeros, not window 0 data. Check the shared_heap null UAV write order."
+    },
     "3504:dac937862be3b5083765e05cef5719607e02bdcf": {
       "gpu_targets": [
         "nvidia",
