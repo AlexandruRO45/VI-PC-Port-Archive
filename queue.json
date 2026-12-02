@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T08:59:34Z",
+  "generated_at": "2026-12-02T09:02:29Z",
   "counts": {
     "total_open_scanned": 972,
-    "gate_passing_candidates": 536,
+    "gate_passing_candidates": 535,
     "needing_tests": 191,
-    "ready_to_merge": 70,
-    "llm_cached": 189,
-    "llm_calls_this_run": 0
+    "ready_to_merge": 69,
+    "llm_cached": 191,
+    "llm_calls_this_run": 5
   },
   "items": [
     {
@@ -210,41 +210,6 @@
         "Installs an inline hook on std::alloc::handle_alloc_error; the hook path and the emergency writers may still allocate, which contradicts the",
         "Diff is truncated mid-test, so the Wine probe, child-process test, and report writer cannot be fully reviewed.",
         "Changes to vram.rs, real.rs, and sparse.rs touch D3D12 heap OOM paths, which needs regression checks beyond the new cap-off path."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1448,
-      "title": "Recompiler: compact cases share code whose branch targets differ",
-      "url": "https://github.com/xcl-dev/xcl/pull/1448",
-      "author": "Pipodi",
-      "base": "main",
-      "head_sha": "51f9a05ab846e2a0888295aa58c0b35c2a719ae0",
-      "updated_at": "2026-12-01T14:21:48Z",
-      "goal": true,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12",
-        "area:recompiler",
-        "area:shaders"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "fromthemoonx"
-      ],
-      "disagrees": false,
-      "testing_hint": "Verify that compact and normal recompiler outputs render identically on large (20k+ instruction) shaders, and that PSO creation succeeds on both NVIDIA and AMD. Confirm XCL_COMPACT_CS and XCL_COMPACT_NEST change the warm",
-      "red_flags": [
-        "Stacked on unmerged #1316 with rebased commits; the diff against main is over 800 lines and hard to review in isolation",
-        "Compact table size limit (8192 words) is justified by one driver's observed E_OUTOFMEMORY, so it may not generalize across GPUs",
-        "Description is truncated mid-sentence and the diff is cut off, so the full translate_as and backend changes could not be reviewed"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -1139,40 +1104,6 @@
         "Unit test uses a local map rather than the static CHAINS, so the real build() insertion path is not directly exercised",
         "Test's ReenterOnDrop holds an Arc to its own map, creating a reference cycle that leaks in the test",
         "Assertion inside Drop can panic during drop; failure mode depends on test harness handling"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3611,
-      "title": "D3D12.X: an idle allocator's pool state goes before its last Release",
-      "url": "https://github.com/xcl-dev/xcl/pull/3611",
-      "author": "ArtuArtaza",
-      "base": "main",
-      "head_sha": "73a197aa1813b8b813e9bcd8a1fc786b8715ef14",
-      "updated_at": "2026-12-02T01:00:44Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:memory"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "fromthemoonx"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the new an_idle_allocators_books_go_before_its_last_release unit test and the existing release_probe tests. Then smoke-test command allocator create/release cycles, including address reuse across threads, to confirm ",
-      "red_flags": [
-        "before_last runs when the caller held the last reference, but release() can still return non-zero if another thread AddRefs in between. Book",
-        "The ended flag is a Cell captured by a closure in alloc_release, so the cleanup ordering depends on control flow that is hard to verify by i",
-        "Only a mock-based ordering test covers release_with_probe; no test exercises the real alloc_release path or the concurrent AddRef race."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -2293,6 +2224,203 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 2686,
+      "title": "Ignore rotated runtime reports",
+      "url": "https://github.com/xcl-dev/xcl/pull/2686",
+      "author": "luckyteagirl",
+      "base": "main",
+      "head_sha": "568d085d0aa08f83e961addf9e57e84ebe859a9b",
+      "updated_at": "2026-12-02T08:58:46Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Decodere"
+      ],
+      "disagrees": false,
+      "testing_hint": "Confirm that logs/report.prev.json is ignored by git status after a rotation, and that tracked files and report.json ignore behavior are unchanged.",
+      "red_flags": [],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2680,
+      "title": "Document optional UMA window layouts",
+      "url": "https://github.com/xcl-dev/xcl/pull/2680",
+      "author": "luckyteagirl",
+      "base": "main",
+      "head_sha": "4ed94c966a21a3ac0c5bb932a4f9e49362006338",
+      "updated_at": "2026-12-02T08:58:42Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:docs-ci"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Decodere"
+      ],
+      "disagrees": false,
+      "testing_hint": "Confirm the README Memory row matches actual XCL defaults: four 4 GiB windows, and XCL_UMA_WINDOWS=8/16 only effective with XCL_HEAP_WINDOWS=1. Check the rendered table and links.",
+      "red_flags": [
+        "Documented env var names (XCL_HEAP_WINDOWS, XCL_UMA_WINDOWS) should be verified against the code to confirm they exist and behave as describ"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2679,
+      "title": "Use an effective trace import exclusion example",
+      "url": "https://github.com/xcl-dev/xcl/pull/2679",
+      "author": "luckyteagirl",
+      "base": "main",
+      "head_sha": "5d994c1aad53e6997bd1f77256471f0b871b6db5",
+      "updated_at": "2026-12-02T08:58:38Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:docs-ci"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Decodere"
+      ],
+      "disagrees": false,
+      "testing_hint": "Confirm the README example is valid syntax for XCL_TRACE_IMPORTS. With it set, kernelx.dll VirtualAlloc imports should be omitted from the trace while gameinput imports still appear.",
+      "red_flags": [
+        "Diff does not show that kernelx.dll VirtualAlloc is an actual HLE export, so the example's claimed effect is unverified"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2677,
+      "title": "Clarify Bink skip environment values",
+      "url": "https://github.com/xcl-dev/xcl/pull/2677",
+      "author": "luckyteagirl",
+      "base": "main",
+      "head_sha": "4255b2f0f17813f5233a33c31f63bea4511a5651",
+      "updated_at": "2026-12-02T08:58:38Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:docs-ci"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Decodere"
+      ],
+      "disagrees": false,
+      "testing_hint": "Confirm the README wording for XCL_SKIP_BINK matches the parser's actual behavior for empty, whitespace-padded, and mixed-case values. Docs-only change; no runtime test needed.",
+      "red_flags": [
+        "Docs claim empty and whitespace-padded values are handled a certain way; verify against the parser source since no code is changed here"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2669,
+      "title": "Read saved coverage reports with JSON encoding detection",
+      "url": "https://github.com/xcl-dev/xcl/pull/2669",
+      "author": "luckyteagirl",
+      "base": "main",
+      "head_sha": "06e6c86d168bcf97f8832151fa12bbad06e10a45",
+      "updated_at": "2026-12-01T08:38:38Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:docs-ci",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Decodere"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the new saved-report test and confirm UTF-8, UTF-8 BOM, and UTF-16 BOM sweep files each pass the gate with no regressions against the same baseline.",
+      "red_flags": [
+        "Baseline loading is not changed in the diff; confirm it still uses a text-mode read and cannot hit the same BOM rejection.",
+        "Test imports coverage_gate as a bare module, so it only runs when the working directory or sys.path includes scripts/."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2655,
+      "title": "Scripts: print unbounded BVH ranges in ASCII",
+      "url": "https://github.com/xcl-dev/xcl/pull/2655",
+      "author": "luckyteagirl",
+      "base": "main",
+      "head_sha": "9d4d960e409e127dc8f2ccda8ebfd69172b73311",
+      "updated_at": "2026-12-01T08:35:26Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:docs-ci",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Decodere"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run scripts/test_bvhb_shaders.py under a cp1252 stdout and confirm an unbounded SRV range prints as 'SRVxunbounded@7' while bounded ranges and register class and start register are unchanged.",
+      "red_flags": [
+        "Synthetic RTS0 fixture offsets and sizes are hand-packed and not checked against the parser's version 1/2 layout.",
+        "Only the descriptor-table range print path changed; other non-ASCII output in the script was not audited for CP1252 safety."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2650,
+      "title": "Scripts: decode coverage sweeps as UTF-8",
+      "url": "https://github.com/xcl-dev/xcl/pull/2650",
+      "author": "luckyteagirl",
+      "base": "main",
+      "head_sha": "cfc5192219307be520587eedb65888e261b6a480",
+      "updated_at": "2026-12-02T09:00:58Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:docs-ci",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Decodere"
+      ],
+      "disagrees": false,
+      "testing_hint": "Confirm the coverage gate decodes XCL output as UTF-8 under a non-UTF-8 locale, and that the new regression fails on the old text=True path and passes with encoding=\"utf-8\".",
+      "red_flags": [
+        "subprocess.run has no errors= handler, so malformed UTF-8 output from XCL would still raise UnicodeDecodeError"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 2228,
       "title": "Direct DXIL: translate ds_permute_b32 as the HLSL path does",
       "url": "https://github.com/xcl-dev/xcl/pull/2228",
@@ -2352,6 +2480,35 @@
       "red_flags": [
         "sgpr_uses uses a name prefix match (starts_with S_CMOV), which is broader than the listed opcodes; confirm no other S_CMOV* variant is miscl",
         "mesh_wave test asserts fixed instruction-offset indices (e.g. [12]) that depend on encoding lengths and are fragile to encoder changes"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2125,
+      "title": "Docs: explain the NVIDIA driver-blob workaround under Wine",
+      "url": "https://github.com/xcl-dev/xcl/pull/2125",
+      "author": "mokkamokacaffe",
+      "base": "main",
+      "head_sha": "468faa47a2af45678fc2ea6c18793a8b3b17f434",
+      "updated_at": "2026-12-02T08:58:33Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:docs-ci"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Decodere"
+      ],
+      "disagrees": false,
+      "testing_hint": "Confirm XCL_PSO_DISK_CACHE=0 is a recognized setting that disables cached driver blobs as described, and that the #2003 link resolves. Check the README renders correctly.",
+      "red_flags": [
+        "Workaround is presented as a fix based on one reporter's single RTX 3080 Ti run; no reproduction or validation is linked beyond the issue",
+        "Doc describes a persisting vkCreateComputePipelines failure on RTX 5090 with no mitigation, leaving the affected case unresolved"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -2885,7 +3042,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "4f39cd191811eace5ebd31f3adb8f613b7a9cd9d",
-      "updated_at": "2026-12-02T03:54:36Z",
+      "updated_at": "2026-12-02T08:59:53Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -2917,7 +3074,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "e3defbb0e755c713627ad54a1673b572db225b4c",
-      "updated_at": "2026-12-02T03:22:59Z",
+      "updated_at": "2026-12-02T08:59:35Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -2948,7 +3105,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "bc47921593dd57fb16cb30bad78c4a256f7640a7",
-      "updated_at": "2026-12-02T04:37:12Z",
+      "updated_at": "2026-12-02T08:59:17Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -3237,7 +3394,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "05c33e918be5a8caeb857f135de449e01f67b483",
-      "updated_at": "2026-12-02T08:58:14Z",
+      "updated_at": "2026-12-02T08:58:59Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -4408,36 +4565,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 2674,
-      "title": "Ignore whitespace in RDNA2 instruction flags",
-      "url": "https://github.com/xcl-dev/xcl/pull/2674",
-      "author": "luckyteagirl",
-      "base": "main",
-      "head_sha": "72e160e05d343783f97836f627b154aa3e03b12f",
-      "updated_at": "2026-12-01T08:39:27Z",
-      "goal": false,
-      "gpu_targets": [
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 0,
-      "areas": [
-        "area:docs-ci",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run scripts/test_rdna2_instruction_flags.py and confirm the padded and compact flag inputs produce identical generated Rust output with flags: 11 for S_TEST_BRANCH.",
-      "red_flags": [
-        "Test hardcodes an exact Rust output substring, so it will break on unrelated formatting changes to the generator",
-        "Only the instruction flag parsing is trimmed; other XML text fields read by the generator are not covered by the test"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 2672,
       "title": "Resolve relative smoke launcher path",
       "url": "https://github.com/xcl-dev/xcl/pull/2672",
@@ -4462,34 +4589,6 @@
       "red_flags": [
         "The regression asserts an exact smoke output string, so it will break if the smoke summary format changes.",
         "The test is Windows-only (.cmd launcher, powershell.exe/pwsh.exe) and may not run in non-Windows CI."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2669,
-      "title": "Read saved coverage reports with JSON encoding detection",
-      "url": "https://github.com/xcl-dev/xcl/pull/2669",
-      "author": "luckyteagirl",
-      "base": "main",
-      "head_sha": "06e6c86d168bcf97f8832151fa12bbad06e10a45",
-      "updated_at": "2026-12-01T08:38:38Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 0,
-      "areas": [
-        "area:docs-ci",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the new saved-report test and confirm UTF-8, UTF-8 BOM, and UTF-16 BOM sweep files each pass the gate with no regressions against the same baseline.",
-      "red_flags": [
-        "Baseline loading is not changed in the diff; confirm it still uses a text-mode read and cannot hit the same BOM rejection.",
-        "Test imports coverage_gate as a bare module, so it only runs when the working directory or sys.path includes scripts/."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -4718,34 +4817,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 2655,
-      "title": "Scripts: print unbounded BVH ranges in ASCII",
-      "url": "https://github.com/xcl-dev/xcl/pull/2655",
-      "author": "luckyteagirl",
-      "base": "main",
-      "head_sha": "9d4d960e409e127dc8f2ccda8ebfd69172b73311",
-      "updated_at": "2026-12-01T08:35:26Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 0,
-      "areas": [
-        "area:docs-ci",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run scripts/test_bvhb_shaders.py under a cp1252 stdout and confirm an unbounded SRV range prints as 'SRVxunbounded@7' while bounded ranges and register class and start register are unchanged.",
-      "red_flags": [
-        "Synthetic RTS0 fixture offsets and sizes are hand-packed and not checked against the parser's version 1/2 layout.",
-        "Only the descriptor-table range print path changed; other non-ASCII output in the script was not audited for CP1252 safety."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 2654,
       "title": "Scripts: mark untracked crate inputs in smoke reports",
       "url": "https://github.com/xcl-dev/xcl/pull/2654",
@@ -4830,33 +4901,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 2650,
-      "title": "Scripts: decode coverage sweeps as UTF-8",
-      "url": "https://github.com/xcl-dev/xcl/pull/2650",
-      "author": "luckyteagirl",
-      "base": "main",
-      "head_sha": "cfc5192219307be520587eedb65888e261b6a480",
-      "updated_at": "2026-12-01T08:34:06Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 0,
-      "areas": [
-        "area:docs-ci",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Confirm the coverage gate decodes XCL output as UTF-8 under a non-UTF-8 locale, and that the new regression fails on the old text=True path and passes with encoding=\"utf-8\".",
-      "red_flags": [
-        "subprocess.run has no errors= handler, so malformed UTF-8 output from XCL would still raise UnicodeDecodeError"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 2646,
       "title": "Scripts: let local PR checks use an upstream main ref",
       "url": "https://github.com/xcl-dev/xcl/pull/2646",
@@ -4880,61 +4924,6 @@
       "testing_hint": "Run the local PR checker with --local and with --main-ref upstream/main against a commit that is only on upstream/main, and confirm the default origin/main behavior is unchanged. Then run scripts/test_pr_check.py.",
       "red_flags": [
         "New test shells out to the git binary and needs a writable temp directory and a git on PATH"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2645,
-      "title": "Scripts: replace coverage baselines atomically",
-      "url": "https://github.com/xcl-dev/xcl/pull/2645",
-      "author": "luckyteagirl",
-      "base": "main",
-      "head_sha": "5310ccce9ff14d9e0faabb4b2af2b770c27b42ff",
-      "updated_at": "2026-12-01T08:33:18Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 0,
-      "areas": [
-        "area:docs-ci",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the coverage gate tests and confirm that a failed baseline replacement leaves the previous file intact and cleans up temp files, and that a retry succeeds. On POSIX, confirm the existing baseline's mode is kept.",
-      "red_flags": [
-        "A new baseline with no existing file inherits NamedTemporaryFile's 0600 mode instead of the umask default, a silent permission change",
-        "The new test calls a run() helper that is not in the visible diff; confirm it is defined in the test module"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2644,
-      "title": "Scripts: match smoke report headers on their own lines",
-      "url": "https://github.com/xcl-dev/xcl/pull/2644",
-      "author": "luckyteagirl",
-      "base": "main",
-      "head_sha": "61920f94b93ff6cdcf4a1620999a4b6c79757eb2",
-      "updated_at": "2026-12-01T08:33:02Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 0,
-      "areas": [
-        "area:docs-ci",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run scripts/test_pr_check.py and confirm a title containing 'xcl-smoke v1' no longer ends the block, while two reports in one fence still parse as separate blocks.",
-      "red_flags": [
-        "New test asserts only that no problems are reported; it does not check that the block's fields were parsed."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -6288,16 +6277,6 @@
       "checked_by": [
         "BBareth",
         "coolpersonnn"
-      ]
-    },
-    {
-      "number": 1752,
-      "title": "D3D12.X: a new kind of translation error is logged after the first 40",
-      "url": "https://github.com/xcl-dev/xcl/pull/1752",
-      "head_sha": "cf84f9b37db1a0cd4aa0c4e9a7a4b46fd27d5373",
-      "checked_by": [
-        "fromthemoonx",
-        "vasanex"
       ]
     },
     {

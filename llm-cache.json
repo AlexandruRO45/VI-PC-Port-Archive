@@ -454,6 +454,16 @@
       "test_tier": 1,
       "testing_hint": "Run the partition.rs unit tests, especially the new lane_mask_taint test. Confirm VOP2/VOP3 v_cndmask and carry-op SRC2 decoding (EXEC, M0, null, constants) and WREXEC classification behave as described."
     },
+    "2125:468faa47a2af45678fc2ea6c18793a8b3b17f434": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Workaround is presented as a fix based on one reporter's single RTX 3080 Ti run; no reproduction or validation is linked beyond the issue",
+        "Doc describes a persisting vkCreateComputePipelines failure on RTX 5090 with no mitigation, leaving the affected case unresolved"
+      ],
+      "test_tier": 0,
+      "testing_hint": "Confirm XCL_PSO_DISK_CACHE=0 is a recognized setting that disables cached driver blobs as described, and that the #2003 link resolves. Check the README renders correctly."
+    },
     "2134:5ea738c9377b677733621fa33e85f11f386b962c": {
       "gpu_targets": [
         "amd"
@@ -731,25 +741,6 @@
       "test_tier": 1,
       "testing_hint": "Run the xcl log unit tests and confirm a single injected write or flush failure prints one stderr line and the run continues. Check that later failures stay silent."
     },
-    "2644:61920f94b93ff6cdcf4a1620999a4b6c79757eb2": {
-      "gpu_targets": [],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "New test asserts only that no problems are reported; it does not check that the block's fields were parsed."
-      ],
-      "test_tier": 0,
-      "testing_hint": "Run scripts/test_pr_check.py and confirm a title containing 'xcl-smoke v1' no longer ends the block, while two reports in one fence still parse as separate blocks."
-    },
-    "2645:5310ccce9ff14d9e0faabb4b2af2b770c27b42ff": {
-      "gpu_targets": [],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "A new baseline with no existing file inherits NamedTemporaryFile's 0600 mode instead of the umask default, a silent permission change",
-        "The new test calls a run() helper that is not in the visible diff; confirm it is defined in the test module"
-      ],
-      "test_tier": 0,
-      "testing_hint": "Run the coverage gate tests and confirm that a failed baseline replacement leaves the previous file intact and cleans up temp files, and that a retry succeeds. On POSIX, confirm the existing baseline's mode is kept."
-    },
     "2646:0076516606324eb898d50f29cc7b5f1a06bd4450": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
@@ -908,18 +899,6 @@
       "test_tier": 0,
       "testing_hint": "Run the new relative-path regression script from the repo root and confirm smoke.ps1 with `-Xcl .\\xcl.cmd` after Push-Location launches the fixture launcher and reports the expected frame and PresentX counts."
     },
-    "2674:72e160e05d343783f97836f627b154aa3e03b12f": {
-      "gpu_targets": [
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Test hardcodes an exact Rust output substring, so it will break on unrelated formatting changes to the generator",
-        "Only the instruction flag parsing is trimmed; other XML text fields read by the generator are not covered by the test"
-      ],
-      "test_tier": 0,
-      "testing_hint": "Run scripts/test_rdna2_instruction_flags.py and confirm the padded and compact flag inputs produce identical generated Rust output with flags: 11 for S_TEST_BRANCH."
-    },
     "2676:23c12a4200bfef126cda93c97fd190d9c21df74a": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
@@ -929,6 +908,33 @@
       ],
       "test_tier": 0,
       "testing_hint": "Run scripts/test-test-threads.tests.ps1 and confirm it prints 'test-threads: ok'. Then run test.ps1 with and without --test-threads to check that RUST_TEST_THREADS is restored afterward."
+    },
+    "2677:4255b2f0f17813f5233a33c31f63bea4511a5651": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Docs claim empty and whitespace-padded values are handled a certain way; verify against the parser source since no code is changed here"
+      ],
+      "test_tier": 0,
+      "testing_hint": "Confirm the README wording for XCL_SKIP_BINK matches the parser's actual behavior for empty, whitespace-padded, and mixed-case values. Docs-only change; no runtime test needed."
+    },
+    "2679:5d994c1aad53e6997bd1f77256471f0b871b6db5": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff does not show that kernelx.dll VirtualAlloc is an actual HLE export, so the example's claimed effect is unverified"
+      ],
+      "test_tier": 0,
+      "testing_hint": "Confirm the README example is valid syntax for XCL_TRACE_IMPORTS. With it set, kernelx.dll VirtualAlloc imports should be omitted from the trace while gameinput imports still appear."
+    },
+    "2680:4ed94c966a21a3ac0c5bb932a4f9e49362006338": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Documented env var names (XCL_HEAP_WINDOWS, XCL_UMA_WINDOWS) should be verified against the code to confirm they exist and behave as describ"
+      ],
+      "test_tier": 0,
+      "testing_hint": "Confirm the README Memory row matches actual XCL defaults: four 4 GiB windows, and XCL_UMA_WINDOWS=8/16 only effective with XCL_HEAP_WINDOWS=1. Check the rendered table and links."
     },
     "2681:499738640791d2c65e6822fe04d100271f8547b0": {
       "gpu_targets": [],
@@ -960,6 +966,13 @@
       ],
       "test_tier": 0,
       "testing_hint": "Run scripts/test_tiling_table_spacing.py and confirm generated tiling_tables.rs stays byte-identical across the indented, inline, all-inline, and comment-containing table endings."
+    },
+    "2686:568d085d0aa08f83e961addf9e57e84ebe859a9b": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [],
+      "test_tier": 0,
+      "testing_hint": "Confirm that logs/report.prev.json is ignored by git status after a rotation, and that tracked files and report.json ignore behavior are unchanged."
     },
     "2748:86ca095ac3ee7e5c1f48e80ef68a9277114cf63c": {
       "gpu_targets": [
