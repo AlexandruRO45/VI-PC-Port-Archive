@@ -177,6 +177,9 @@ struct NativeComputeShader {
     std::vector<ComputeConstants> constants;
     // Additional b0 words, after root constants, read from these bound buffer views.
     std::vector<ComputeStrideSource> stride_sources;
+    // After the stride words: {SRV register, field} of the sampled 2D texture whose descriptor dimension field is
+    // read. Field 0 is width - 1, field 1 the most detailed mip of the view.
+    std::vector<std::pair<unsigned, unsigned>> image_fields;
     std::string hlsl, dxil_ir;
     std::vector<ComputeViewBinding> bindings;
     std::vector<ComputeSampler> samplers;

@@ -1759,6 +1759,33 @@ bool replay_pso_recipes(BoundPipeline& bound, Translation& tr, const Pass& pass,
     return precreated || mismatched || failed;
 }
 
+// A pipeline that carries no depth-stencil state declares DSVFormat UNKNOWN (see pipeline_for), but the guest may
+// still have a depth view bound: a console pipeline without depth ignores it. D3D12 compares the bound DSV with
+// the pipeline's DSVFormat at the draw (message 615) and a mismatch is undefined, so a driver may drop the draw.
+// Such a draw is recorded with the same render targets and no depth view, and depth_target_rebind puts the
+// guest's bind back after it. A bind with no render target keeps its depth view: the draw has nothing else.
+// Both binds use the copies list_targets took of the guest's views (copy_bound_views), not the guest's
+// descriptors, which the guest may have overwritten since its bind.
+bool depth_target_unbind(ID3D12GraphicsCommandList* list, const BoundPipeline& bound, const Pass& pass, u64 key)
+{
+    if (!pass.bound_depth || !pass.desktop_depth.ptr || !pass.target_count) return false;
+    // The DSVFormat pipeline_for declares: the view's format when the pipeline uses a depth-stencil state, else UNKNOWN.
+    const DXGI_FORMAT dsv_format = pass_dsv_format(bound, pass);
+    const bool use_depth_stencil = bound.has_depth_stencil && (!bound.depth_from_registers || dsv_format != DXGI_FORMAT_UNKNOWN);
+    if (use_depth_stencil && dsv_format != DXGI_FORMAT_UNKNOWN) return false;
+    list->OMSetRenderTargets(pass.target_count, pass.desktop_targets, FALSE, nullptr);
+    static LONG logged;
+    if (first_calls(logged, 8))
+        log("x2w-draw %016llx: pipeline declares no depth-stencil state; drawn without the bound depth view (format %d)",
+            key, static_cast<int>(pass.dsv_format));
+    return true;
+}
+
+void depth_target_rebind(ID3D12GraphicsCommandList* list, const Pass& pass)
+{
+    list->OMSetRenderTargets(pass.target_count, pass.desktop_targets, FALSE, &pass.desktop_depth);
+}
+
 ID3D12PipelineState* pipeline_for(BoundPipeline& bound, Translation& tr, const Pass& pass, bool indexed_rect)
 {
     const DXGI_FORMAT dsv_format = pass_dsv_format(bound, pass);
@@ -1767,7 +1794,8 @@ ID3D12PipelineState* pipeline_for(BoundPipeline& bound, Translation& tr, const P
     // DSVFormat is declared only when the pass carries a depth-stencil state: the stream PSO's DEPTH_STENCIL
     // subobject, or registers with a bound view. A pass with neither declares UNKNOWN, which is the depth-only
     // indirect case: declaring the bound view's format there is message 1477, "The DSV format is (D16_UNORM)
-    // but the graphics pipeline state does not use ...". Narrowing further on DepthEnable/StencilEnable is not
+    // but the graphics pipeline state does not use ..."; the draw then leaves the bound view off (depth_target_unbind)
+    // when it has render targets. Narrowing further on DepthEnable/StencilEnable is not
     // valid, because the runtime compares the bound DSV with the pipeline's DSVFormat when the draw is issued
     // (message 615), so a state that disables depth must still declare the format. The pipeline cache keys
     // follow the state actually built, so two passes that differ only in an unused DSV format share a pipeline.
@@ -2806,7 +2834,7 @@ struct IndirectBufferView {
     u64 offset = 0, bytes = 0;
     UINT stride = 0;
     bool upload = false;
-    int source = 0;  // 0 aliased or any other backing, 1 a GPU copy this list made (X2W_TRANSLATED_INDIRECT_COPY_RANGES), 2 a snapshot of title memory, 3 zeros for a null descriptor
+    int source = 0;  // 0 aliased or any other backing, 1 a GPU copy this list made (X2W_TRANSLATED_INDIRECT_COPY_RANGES) or a GPU-written backing, 2 a snapshot of title memory, 3 zeros for a null descriptor, 4 a placed material backing refreshed from title memory at submit
     u64 snapshot_address = 0;  // title address for a pending snapshot (source 2 with no resource)
 };
 
@@ -2887,7 +2915,7 @@ bool committed_root_srv(Wrapper* self, u64 address, UINT minimum, ID3D12Resource
     return true;
 }
 
-enum class InputBufferUse { ordinary, mesh_material };
+enum class InputBufferUse { ordinary, mesh_material, mesh86_material };
 
 IndirectBufferView indirect_table_buffer(Wrapper* self, const std::uint32_t* words, bool allow_address_alias = false,
                                          const char** why = nullptr,
@@ -2982,7 +3010,11 @@ IndirectBufferView indirect_table_buffer(Wrapper* self, const std::uint32_t* wor
     if (!bytes && allow_title_snapshot && !words[0] && !words[1] && !words[2] && !words[3])
         return {nullptr, 0, 16, 0, true, 3};
     if (!bytes) return refuse("an input buffer descriptor has zero records");
-    if (use == InputBufferUse::mesh_material) {
+    if (use == InputBufferUse::mesh86_material) {
+        if (bytes > limit) return refuse("material buffer size exceeds the D3D12 raw SRV limit");
+        bytes &= ~u64{3};
+        if (!bytes) return refuse("material buffer range has no whole dwords");
+    } else if (use == InputBufferUse::mesh_material) {
         if (bytes > limit) return refuse("material buffer size exceeds the D3D12 raw SRV limit");
         if (bytes % 4) return refuse("material buffer size is not a whole number of dwords");
     } else if (bytes > limit || bytes % 4) {
@@ -2997,7 +3029,8 @@ IndirectBufferView indirect_table_buffer(Wrapper* self, const std::uint32_t* wor
     Wrapper* device = self->own().list_device;
     // A material SRV token has an explicit resource identity. A committed
     // buffer can have a guest address without participating in the placement index.
-    const auto* owner_info = use == InputBufferUse::mesh_material && owner ? resource_info(owner) : nullptr;
+    const auto* owner_info = (use == InputBufferUse::mesh_material || use == InputBufferUse::mesh86_material) && owner
+        ? resource_info(owner) : nullptr;
     const bool committed_view = owner_info && owner_info->placement == Placement::none && !owner_info->placement_device;
     if (address && !committed_view) {
         if (const auto allocation = list_upload_range(self, address, bytes); allocation.resource) {
@@ -3033,6 +3066,21 @@ IndirectBufferView indirect_table_buffer(Wrapper* self, const std::uint32_t* wor
         if (!placed.alias) {
             if (native && indirect_table_copied_gpu_range(self, native, offset, bytes)) {
                 input_source = 1;  // a GPU copy of this list filled the range: the GPU buffer is the truth
+            } else if (use == InputBufferUse::mesh86_material && native && linear_buffers().written_by_gpu(native)) {
+                input_source = 1;  // a submitted GPU write filled the backing: the desktop bytes are the truth
+            } else if (use == InputBufferUse::mesh86_material && native) {
+                // The placed backing exists but does not alias title memory. Adopt that same resource: the
+                // linear-buffer path refreshes it from the title bytes before the recording executes, copies
+                // only the changed span after the first refresh, and orders the consumer behind its fence. No
+                // second default-heap buffer is allocated.
+                X2wLinearBufferInfo info{};
+                if (SUCCEEDED(linear_buffers().adopt(device_of(device), native, owner->own().title_memory,
+                                                     native->GetDesc().Width, &info)))
+                    input_source = 4;
+                else {
+                    diag_placed_refusal(self, native, offset, bytes, placed_context);
+                    return refuse("a placed material buffer has no coherent desktop backing");
+                }
             } else if (allow_title_snapshot && title_input_snapshot_enabled() && bytes <= (u64{16} << 20)) {
                 // The desktop buffer does not alias title memory. Resolve the title range here and let the
                 // dispatch copy it after its outputs have been validated.
@@ -4254,6 +4302,7 @@ bool draw_translated(Wrapper* self, bool indexed, UINT count, UINT instances, UI
     }
     for (UINT j = 0; j < tr->uavs.size(); ++j) {
         const D3D12_CPU_DESCRIPTOR_HANDLE dest{draw_heap->GetCPUDescriptorHandleForHeapStart().ptr + SIZE_T{first + n + j} * draw_heap_increment};
+        note_linear_gpu_write_resource(self, uav_bindings[j].resource);
         require_state(self, uav_bindings[j].resource, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         if (tr->uavs[j].raw) {
             D3D12_RESOURCE_BARRIER barrier{};
@@ -4316,6 +4365,7 @@ bool draw_translated(Wrapper* self, bool indexed, UINT count, UINT instances, UI
         }
     }
     list->SetPipelineState(pipeline);
+    const bool depth_unbound = depth_target_unbind(list, *bound, pass, tr->key);
     if (fixed_stream) {
         if (fixed_resource) require_state(self, fixed_resource, D3D12_RESOURCE_STATE_GENERIC_READ);
         list->IASetVertexBuffers(0, 1, &fixed_view);
@@ -4380,6 +4430,7 @@ bool draw_translated(Wrapper* self, bool indexed, UINT count, UINT instances, UI
         red_producer_draw_after(self, red_samples);
         drawn = true;
     }
+    if (depth_unbound) depth_target_rebind(list, pass);
     if (scoped_stencil_ref) list->OMSetStencilRef(pass.stencil_reference);
     if (drawn && !indirect) draw_dump_after(self, list, tr->key, count);
     ReleaseSRWLockExclusive(&draw_lock);

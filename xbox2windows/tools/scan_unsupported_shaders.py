@@ -115,6 +115,8 @@ F16_PLAIN = r"(?:-?(?:\d+\.\d+|\d+)|0x[0-9a-f]{1,4}|[vs]\d+)"
 F16_MOD = rf"-?(?:\|{F16_PLAIN}\||abs\({F16_PLAIN}\)|{F16_PLAIN})"
 F16_REG = r"(?:v(?:[0-9]|[1-9][0-9]|1[0-9][0-9]|2[0-4][0-9]|25[0-5])|s(?:[0-9]|[1-9][0-9]|10[0-5]))"
 F16_SDWA_SOURCE = rf"-?(?:\|{F16_REG}\||abs\({F16_REG}\)|{F16_REG})"
+F32_PLAIN = r"(?:[vs]\d+|0x[0-9a-f]{1,8}|\d+(?:\.\d+)?)"
+F32_VOP3_SOURCE = rf"-?(?:\|{F32_PLAIN}\||abs\({F32_PLAIN}\)|{F32_PLAIN})"
 SDWA_SEL_PATTERN = r"(?:BYTE_[0-3]|WORD_[01]|DWORD)"
 PIXEL_SDWA_DST = r"(?:vcc(?:_lo)?|s\d+)"
 SDWA_CMP_SOURCE = rf"(?:sext\({INTEGER_SOURCE}\)|{INTEGER_SOURCE})"
@@ -379,6 +381,21 @@ if PIXEL_VOP3_F16_TERNARY:
         rf"v_(?:{'|'.join(map(re.escape, PIXEL_VOP3_F16_TERNARY))})_f16(?:_e64)?\s+{INT16_VGPR},"
         rf"\s+{F16_ARITH_SOURCE},\s+{F16_ARITH_SOURCE},\s+{F16_ARITH_SOURCE}(?: clamp)?"
     )
+# Packed binary16 normalized conversions: VOP3 only on gfx10, printed without a suffix. Both sources are under
+# the static finite proof of pixel_aot, which this syntactic scan cannot see. The VOP3 RTZ pack takes the two
+# binary32 sources with optional bitwise abs/neg. The SDWA select takes VGPR sources only and refuses sext().
+SUPPORTED_INSTRUCTIONS_REGEX.append(
+    rf"v_cvt_pknorm_(?:i16|u16)_f16(?:_e64)?\s+v\d+,\s+{F16_ARITH_SOURCE},\s+{F16_ARITH_SOURCE}"
+)
+SUPPORTED_INSTRUCTIONS_REGEX.append(
+    rf"v_cvt_pkrtz_f16_f32_e64\s+v\d+,\s+{F32_VOP3_SOURCE},\s+{F32_VOP3_SOURCE}"
+)
+SDWA_VGPR = r"v(?:[0-9]|[1-9][0-9]|1[0-9][0-9]|2[0-4][0-9]|25[0-5])"
+SUPPORTED_INSTRUCTIONS_REGEX.append(
+    rf"v_cndmask_b32_sdwa\s+{SDWA_VGPR},\s+{SDWA_VGPR},\s+{SDWA_VGPR},\s+(?:vcc|vcc_lo)"
+    rf"\s+dst_sel:{SDWA_SEL_PATTERN}\s+dst_unused:(?:UNUSED_PAD|UNUSED_PRESERVE)"
+    rf"\s+src0_sel:{SDWA_SEL_PATTERN}\s+src1_sel:{SDWA_SEL_PATTERN}"
+)
 # 64-bit VOP3 shifts (issue #928): a VGPR-pair destination, a 32-bit amount (VGPR, SGPR, inline integer or
 # literal) and a 64-bit value (VGPR pair, SGPR pair, inline integer or 32-bit hex literal), with at most one SGPR or literal source.
 # This matches syntax only; pixel_aot also checks the pair ranges and that the sources are tracked.

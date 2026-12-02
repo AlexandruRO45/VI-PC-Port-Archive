@@ -46,7 +46,7 @@ def block_a(depth=0x16, stencil=0, front=0, back=0, *, tag=6, blend=DISABLED_BLE
 
 
 def capture(folder, *, ps=COLOR_PS, state_a=None, state_b=b"state-b", t57=None,
-            ms=MS, root=VALID_ROOT):
+            ms=MS, root=VALID_ROOT, desc_fields=()):
     folder.mkdir(parents=True, exist_ok=True)
     state_a = block_a() if state_a is None else state_a
     key = mesh57_key(ms, ps, root)
@@ -57,6 +57,8 @@ def capture(folder, *, ps=COLOR_PS, state_a=None, state_b=b"state-b", t57=None,
     desc = bytearray(0x300)
     for word, length in ((2, len(state_a)), (4, len(state_b)), (6, len(ps)), (14, len(ms))):
         struct.pack_into("<Q", desc, 8 * word, length)
+    for layout, offset, value in desc_fields:
+        struct.pack_into(layout, desc, offset, value)
     variant = key
     for part in (desc, state_a, state_b):
         variant = fnv(part, fnv(struct.pack("<Q", len(part)), variant))
@@ -414,6 +416,46 @@ def check_census(folder):
     assert len(lines) == 4 and any("refused" in line for line in lines), result.stdout
 
 
+def check_earlier_normalization(folder):
+    # An extended descriptor as normalize_mesh57_descriptor leaves it: section pointer +0x38 zero, the other
+    # required record pointers section-relative, both metadata words, the presence word at +0x160 (layout 2;
+    # slots +0x198, +0x1d8, +0x2f8) and +0x2c0 zero. The runtime looks up no other extended shape, so the
+    # writer must refuse each control below.
+    extended = (("<I", 0x11C, 0x04010000), ("<I", 0x27C, 0x04010000), ("<Q", 0x198, 0x60), ("<Q", 0x1D8, 0x70))
+    presence = ("<Q", 0x160, 2 << 32 | 0b1101)
+    raw_pointers = tuple(("<Q", offset, 0x1F142476180 + offset)
+                         for offset in mesh57_profile.SECTION_POINTERS if offset != 0x38)
+    t57 = "targets 1 28 dsv 45 writable 1 samples 1 0\n"
+    current, _ = capture(folder / "current", t57=t57, desc_fields=extended + (presence,))
+    controls = {
+        # The earlier normalization left +0x160 zero.
+        "earlier": extended,
+        # Raw, with a section pointer; its allocation address happens to read as layout 2.
+        "raw": extended + (("<Q", 0x38, 0x10020000), ("<Q", 0x160, 0x230030000)),
+        # Review of 2796f82e: zero section pointer, raw record pointers and raw allocation addresses, the first
+        # of which reads as layout 2. The runtime leaves this record raw.
+        "zero-section-raw": extended + raw_pointers + (("<Q", 0x160, 0x230030000), ("<Q", 0x2C0, 0x240040000)),
+        "reserved-bits": extended + (("<Q", 0x160, 2 << 32 | 1 << 20 | 0b1101),),
+        "allocation-kept": extended + (presence, ("<Q", 0x2C0, 0x240040000)),
+        "pointer-not-relative": extended + (presence, ("<Q", 0x78, 0x1F142476180)),
+        "section-not-zero": extended + (presence, ("<Q", 0x38, 0x40)),
+    }
+    state = complete_review(mesh57_profile_draft.build_draft(current))
+    reviewed = folder / "reviewed.json"
+    reviewed.write_text(json.dumps(state), encoding="utf-8")
+    output = folder / "profiles"
+    output.mkdir()
+    result = run(TOOL, current, reviewed, output)
+    assert result.returncode == 0, result.stderr
+    assert [path.name for path in output.iterdir()] == [current.name[4:-4] + ".mesh57-state"]
+    for name, fields in controls.items():
+        archive, _ = capture(folder / name, t57=t57, desc_fields=fields)
+        result = run(TOOL, archive, reviewed, output)
+        assert result.returncode == 1 and "variant is not looked up" in result.stderr, (name, result.stderr)
+        refused(mesh57_profile_draft.build_draft, "variant is not looked up", archive)
+    assert len(list(output.iterdir())) == 1
+
+
 def main():
     compiler = Path(sys.argv[1]) if len(sys.argv) > 1 else None
     dxc = Path(sys.argv[2]) if len(sys.argv) > 2 else None
@@ -428,6 +470,7 @@ def main():
         check_sidecar_refusals(root / "sidecar")
         check_depth_only(root / "depth")
         check_census(root / "census")
+        check_earlier_normalization(root / "normalization")
     print("slot 57 profile draft, review, depth-only and refusal checks passed")
 
 

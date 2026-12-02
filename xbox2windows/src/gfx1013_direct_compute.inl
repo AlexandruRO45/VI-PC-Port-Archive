@@ -89,6 +89,10 @@ struct DirectCompute {
     unsigned mode_bits = 0xf0;
     std::vector<bool> scc_live;
     std::map<std::pair<unsigned,unsigned>,string> descriptor_strides;
+    // Dimension fields of a 2D texture descriptor in a table slot, read by scalar ops (see image_field_read). The
+    // runtime fills one entry word per field from the bound view: width - 1 and the most detailed mip.
+    struct ImageFieldWords { bool width = false, base = false; string width_word, base_word; };
+    std::map<std::pair<unsigned,unsigned>,ImageFieldWords> image_fields;
     unsigned label_number = 0;
     bool pixel_stage = false;
     bool pixel_heap_enabled = false;
@@ -414,6 +418,8 @@ struct DirectCompute {
     }
     void initialize_constants(const GraphicsConstantLayout *linked = nullptr) {
         unsigned words = static_cast<unsigned>(descriptor_strides.size());
+        for (const auto &entry : image_fields)
+            words += unsigned(entry.second.width) + unsigned(entry.second.base);
         for (const auto &block : analysis.result.constants)
             words += block.count;
         if (words) {
@@ -437,6 +443,10 @@ struct DirectCompute {
             }
             for (auto &entry : descriptor_strides)
                 entry.second = ir.binary("and",word_at(pos++),"16383");
+            for (auto &entry : image_fields) {
+                if (entry.second.width) entry.second.width_word = word_at(pos++);
+                if (entry.second.base) entry.second.base_word = word_at(pos++);
+            }
         }
     }
     // Refuses a GPU-selected heap read that the contract does not cover. raw_buffer, typed_dword and raw_and_typed_dword
@@ -3990,6 +4000,92 @@ struct DirectCompute {
         }
         return scc_live[program.at.at(definition.next)];
     }
+    // The scalar reads of a texture descriptor's dimension fields that the runtime answers from the bound view:
+    // s_bfe_u32 word1 0x2001e (width_lo), s_and_b32 word2 0x3fff (width_hi), s_bfe_u32 word3 0x4000c (base level) and
+    // s_cmp_{eq,lg}_{i32,u32} word1, 0 (null check). Layout: AMD PAL gfx10_sq_ko_reg.h sq_img_rsrc_t (public, MIT).
+    // slot is (root parameter, byte offset of descriptor word 0); the caller decides whether it names an image slot.
+    enum class ImageFieldOp { width_lo, width_hi, base, null_eq, null_lg };
+    struct ImageFieldRead { std::pair<unsigned,unsigned> slot; ImageFieldOp op; };
+    static std::optional<ImageFieldRead> image_field_read(const Inst &i, const State &s) {
+        using T = Symbol::Type;
+        if ((i.enc != Encoding::Sop2 && i.enc != Encoding::Sopc) || (i.enc == Encoding::Sop2 && i.dst > 105))
+            return {};
+        const auto a = source(i, i.src[0], s), b = source(i, i.src[1], s);
+        const auto word = [](const Symbol &v, unsigned w) {
+            return v.type == T::descriptor && v.value != compute_resource_heap && v.offset % 32 == 4 * w;
+        };
+        const auto at = [](const Symbol &v, unsigned w) {
+            return std::make_pair(unsigned(v.value), unsigned(v.offset - 4 * w));
+        };
+        if (i.name == "s_bfe_u32" && b.type == T::constant) {
+            if (word(a, 1) && b.value == 0x2001e) return ImageFieldRead{at(a, 1), ImageFieldOp::width_lo};
+            if (word(a, 3) && b.value == 0x4000c) return ImageFieldRead{at(a, 3), ImageFieldOp::base};
+        }
+        if (i.name == "s_and_b32") {
+            if (word(a, 2) && b.type == T::constant && b.value == 0x3fff)
+                return ImageFieldRead{at(a, 2), ImageFieldOp::width_hi};
+            if (word(b, 2) && a.type == T::constant && a.value == 0x3fff)
+                return ImageFieldRead{at(b, 2), ImageFieldOp::width_hi};
+        }
+        if (i.enc == Encoding::Sopc && i.src[1] == 128 && word(a, 1)) {
+            if (i.name == "s_cmp_eq_i32" || i.name == "s_cmp_eq_u32")
+                return ImageFieldRead{at(a, 1), ImageFieldOp::null_eq};
+            if (i.name == "s_cmp_lg_i32" || i.name == "s_cmp_lg_u32")
+                return ImageFieldRead{at(a, 1), ImageFieldOp::null_lg};
+        }
+        return {};
+    }
+    // Keeps a field read only when its slot is the base of a sampled image op of this program and no image store or
+    // atomic names it. Everything else keeps the numeric-SGPR refusal.
+    void prepare_image_fields() {
+        const auto &p = analysis.program;
+        std::set<std::pair<unsigned,unsigned>> sampled, written;
+        for (size_t n = 0; n < p.code.size(); ++n) {
+            const auto &i = p.code[n];
+            if (!p.reached[n] || i.enc != Encoding::Image) continue;
+            const auto &symbol = p.before[n].at(((i.b >> 16) & 31) * 4);
+            if (symbol.type != Symbol::Type::descriptor || symbol.value == compute_resource_heap) continue;
+            const std::pair<unsigned,unsigned> key{symbol.value, symbol.offset};
+            (i.op == 8 || is_image_atomic(i) ? written : sampled).insert(key);
+        }
+        for (size_t n = 0; n < p.code.size(); ++n) {
+            if (!p.reached[n]) continue;
+            const auto field = image_field_read(p.code[n], p.before[n]);
+            if (!field || !sampled.count(field->slot) || written.count(field->slot)) continue;
+            auto &entry = image_fields[field->slot];
+            if (field->op == ImageFieldOp::width_lo || field->op == ImageFieldOp::width_hi) entry.width = true;
+            if (field->op == ImageFieldOp::base) entry.base = true;
+        }
+        if (image_fields.empty()) return;
+        size_t words = descriptor_strides.size();
+        for (const auto &entry : image_fields)
+            words += size_t(entry.second.width) + size_t(entry.second.base);
+        for (const auto &block : analysis.result.constants) words += block.count;
+        if (words > 32)
+            refuse(p.code.front().pc, "more than 32 entry words with image fields");
+    }
+    // After lowering: names the sampled-texture binding behind each slot, in the order initialize_constants laid out
+    // the words (width, then base, per slot).
+    void bind_image_fields() {
+        auto &r = analysis.result;
+        for (const auto &[slot, entry] : image_fields) {
+            const ComputeViewBinding *found = nullptr;
+            unsigned matches = 0;
+            for (const auto &b : r.bindings)
+                if (b.kind == ComputeViewKind::texture_srv && b.root_parameter == slot.first &&
+                    b.byte_offset == slot.second) {
+                    found = &b;
+                    ++matches;
+                }
+            if (!matches)
+                refuse(analysis.program.code.front().pc, "an image descriptor field has no sampled texture");
+            if (matches > 1)
+                refuse(analysis.program.code.front().pc,
+                       "an image descriptor field names a slot with more than one texture binding");
+            if (entry.width) r.image_fields.emplace_back(found->shader_register, 0u);
+            if (entry.base) r.image_fields.emplace_back(found->shader_register, 1u);
+        }
+    }
     static bool stride_field(const Symbol &symbol) {
         return symbol.type == Symbol::Type::stride || symbol.type == Symbol::Type::byte_stride;
     }
@@ -4155,6 +4251,27 @@ struct DirectCompute {
     }
     void arithmetic(const Inst &i, const State &state, const string *permuted = nullptr, bool compute = false) {
         auto n = i.name;
+        if (compute && !image_fields.empty()) {
+            const auto field = image_field_read(i, state);
+            const auto entry = field ? image_fields.find(field->slot) : image_fields.end();
+            if (entry != image_fields.end()) {
+                string result;
+                switch (field->op) {
+                case ImageFieldOp::width_lo: result = ir.binary("and", entry->second.width_word, "3"); break;
+                case ImageFieldOp::width_hi:
+                    result = ir.binary("and", ir.binary("lshr", entry->second.width_word, "2"), "16383");
+                    break;
+                case ImageFieldOp::base: result = ir.binary("and", entry->second.base_word, "15"); break;
+                // Word 1 holds the 9-bit format at bit 20, nonzero for any texture; the runtime refuses a dispatch
+                // whose texture is not resolved.
+                case ImageFieldOp::null_eq: write(128, "0"); return;
+                case ImageFieldOp::null_lg: write(128, "1"); return;
+                }
+                write(i.dst, result);
+                write(128, ir.value("zext i1 " + cmp("ne", result, "0") + " to i32"));
+                return;
+            }
+        }
         if (compute) {
             if (const auto offset = heap_offset_add(i, state)) {
                 const auto base = i.src[1 - *offset];
@@ -6323,6 +6440,7 @@ struct DirectCompute {
         if (uses_lds)
             ir.globals << "@lds = internal addrspace(3) global [" << lds_words << " x i32] undef, align 4\n";
         prepare_descriptor_strides();
+        prepare_image_fields();
         const auto &p = analysis.program;
         mode_bits = 0xf0;
         bool mode_write = false, conditional = false;
@@ -6481,6 +6599,7 @@ struct DirectCompute {
                     arithmetic(i, p.before[k], nullptr, true);
             }
         }
+        bind_image_fields();
         auto &r = analysis.result;
         for (const auto &binding : r.bindings)
             if (binding.kind != ComputeViewKind::raw_buffer_uav &&

@@ -112,8 +112,86 @@ checks exact pixels with both native buffer descriptors and structured view
 tokens, plus clear-only results for stride mismatches and missing backing.
 
 A local runtime sample created and selected four desktop Mesh PSOs and
-observed their direct dispatch calls. All sampled scene dispatches stopped at
-resource binding. One needed a 128-byte root SRV with no mapped backing. The
-other three needed a large placed buffer view whose desktop backing did not
+observed their direct dispatch calls. At the time of that sample, all scene
+dispatches stopped at resource binding. One needed a 128-byte root SRV with no
+mapped backing. The other three needed a large placed buffer view whose desktop
+backing did not
 alias the guest memory or have a verified GPU producer. Visible scene output
 remains unverified.
+
+## Material placed-buffer backing
+
+A native Mesh86 material SRV on a placed buffer whose desktop backing does not
+alias title memory no longer stops the bind. The material path adopts the
+existing committed desktop resource through the linear-buffer refresh path
+(`linear_buffer_backing.h`): the first submission before a consumer copies the
+title range, later submissions compare 4 KiB blocks and copy contiguous changed
+runs (runs separated by at most one block are merged; more than 1024 runs fall
+back to one span). The consumer queue waits for the refresh fence, and a refresh
+waits for earlier tracked submissions. The placed backing is reused, so adoption
+adds no default-heap VRAM. A submitted copy or bound UAV makes the
+desktop bytes authoritative and stops the refreshes.
+
+The source-built fixture places a 64 KiB buffer at an unaligned title address,
+so slot 133 keeps a committed default backing. Two raw SRVs at offsets 0 and
+`0x8000` are read by one compute dispatch; the readback distinguishes the two
+values. Changing one title word changes only that SRV's value, and the refresh
+copies four bytes; two disjoint changed words copy two four-byte runs. Sentinels
+outside the placed range stay unchanged. The controls refuse an out-of-range
+record, a record over the raw-SRV limit, a UAV view token and a released
+resource. The fixture reports one adopted backing and no linear placement.
+
+```powershell
+ctest --preset release --no-tests=error -R '^startup_mesh86_material_backing_(warp|hardware)$' --output-on-failure
+ctest --preset release --no-tests=error -R '^startup_mesh86_material_backing_mutant_(warp|hardware)$' --output-on-failure
+ctest --preset release --no-tests=error -R '^startup_mesh86_material_backing_provenance_(warp|hardware)$' --output-on-failure
+```
+
+The mutant keeps the bytes visible at adoption; both normal tests must pass and
+both mutant tests must fail (the CTest entries use `WILL_FAIL`).
+
+A GPU write submitted before the first material bind is remembered by
+`note_gpu_write` even when linear-buffer tracking is off; adoption then fails
+closed with the named refusal instead of refreshing the GPU bytes from stale
+title memory. The provenance control seeds a GPU copy while tracking is off,
+resolves the first material view (refused) and verifies the GPU bytes survive.
+A write performed outside the shim, for example through a desktop list that
+bypasses the copy slots, is still not visible. The changed-run comparison runs at each submit
+over the whole resource and the first refresh copies it whole, so a 174 MiB
+resource still costs a 174 MiB compare per submission even when few bytes
+changed. The fixture measures refresh bytes and the reused backing; it does not
+measure frame time or peak VRAM against the DXGI budget on a title scene.
++
+## Presented-frame proof (#3641)
+
+`tests/startup_mesh86_present_check.py` publishes the constants-only pair of
+`tests/startup_indirect_mesh.hlsl`, then records one slot 86 DispatchMesh with
+groups (1,1,1) into a 4x2 RGBA8 target with three attachments. It reads the
+target back before composition, composites the target as plane 0 with the
+window's selection (`composite_steps`) and compositor (`PlaneCompositor`), and
+reads the presented plane back. The same frame without its ExecuteIndirect
+call must leave both frames at the clear colour.
+
+The fixture also records the sampled draw's root SRV shape (a 128-byte window
+with no mapped backing). The published constants-only profile refuses that
+root before any record or submission, so the first refusal is reported apart
+from the colour evidence. The target and presented readbacks live in the
+fixture; the runtime adds no readback, allocation or CPU wait to the normal
+rendering path.
+
+`X2W_MESH86_PRESENT_TRACE=1` (also `X2W_D3D12_TRACE_DIRECT_MESH=1`) adds at
+most 48 rows per stage and prints the record, close and submit stages of one
+recording:
+
+```text
+x2w-mesh86-present record list=... recording=... guest_pso=... pso=... mesh86=... groups=1,1,1 groups_known=1 root=... targets=3 format=28
+```
+
+The close and submit rows repeat the list pointer and recording ID. The record
+row reads the group counts from the title's argument record. Without the
+switch the runtime takes one cached environment check per recorded mesh draw
+and prints nothing.
+
+```powershell
+ctest --preset release --no-tests=error -j1 -R '^startup_mesh86_present_(warp|hardware)$' --output-on-failure
+```

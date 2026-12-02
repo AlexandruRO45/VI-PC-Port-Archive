@@ -504,6 +504,16 @@ float mad32(float a, float b, float c) {
     precise float sum = product + ftz32(c);
     return ftz32(sum);
 }
+// v_mullit_f32 is "multiply for lighting" (AMD RDNA 2 ISA, VOP3 opcode 336): D = S0 * S1, not S0 * S1 + S2.
+// S1 = -FLT_MAX, -Inf or NaN, or S2 <= +0 or NaN returns -FLT_MAX; a zero S0 or S1 returns +0. The compare on S2
+// is on the encoding, so -0 gates and a positive denormal passes. The product is one binary32 RNE multiply.
+float mullit32(float a, float b, float c) {
+    uint ua = asuint(a), ub = asuint(b), uc = asuint(c);
+    bool lowest = (uc - 1u) >= 0x7f800000u
+        || ub == 0xff7fffffu || ub == 0xff800000u || (ub & 0x7fffffffu) > 0x7f800000u;
+    precise float product = ((ua & 0x7fffffffu) == 0u || (ub & 0x7fffffffu) == 0u) ? 0.0f : a * b;
+    return lowest ? asfloat(0xff7fffffu) : product;
+}
 // v_frexp_mant_f32: normalized significand in (-1, -0.5] U [0.5, 1), preserving +/-0, +/-Inf and NaN.
 float frexp_mant32(float value) {
     uint bits = asuint(value);
@@ -626,6 +636,15 @@ float export16(float value) {
     uint h = narrow16(value);
     if (abs(widen16(h)) > abs(value)) h--;
     return widen16(h);
+}
+// v_cvt_pkrtz_f16_f32: IEEE binary32 to the binary16 encoding, round toward zero. narrow16 rounds to
+// nearest even in integer arithmetic; when that result exceeds the input in magnitude, step it back
+// toward zero. Finite overflow gives the largest finite binary16, infinities stay infinities, and a
+// NaN follows narrow16 (sign kept, quiet bit set, top payload bits kept).
+uint pack16_rtz(float value) {
+    uint h = narrow16(value);
+    if (abs(widen16(h)) > abs(value)) h--;
+    return h & 0xffffu;
 }
 """
 
@@ -833,14 +852,16 @@ ALU = {
     "mac_legacy": (3, "((({0} == 0 || {1} == 0) ? 0.0f : {0} * {1}) + {2})"),
     "fma": (3, "mad({0}, {1}, {2})"), "fmac": (3, "mad({0}, {1}, {2})"),
     "mad": (3, "mad32({0}, {1}, {2})"), "mac": (3, "mad32({0}, {1}, {2})"),
+    # Multiply for lighting: S2 gates the product and is never an addend (see mullit32).
+    "mullit": (3, "mullit32({0}, {1}, {2})"),
     # Each result is one of the operands, so finite inputs need no rounding.
     "min3": (3, "minmax_zero32(minmax_zero32({0}, {1}, false), {2}, false)"),
     "max3": (3, "minmax_zero32(minmax_zero32({0}, {1}, true), {2}, true)"),
     "med3": (3, "med3_32({0}, {1}, {2})"),
 }
-# LLVM 15 sets HasExtDPP = 0 for v_mac_legacy_f32, and fma, mad, mad_legacy, min3, max3 and med3 are VOP3-only, so
-# none of them has a DPP form (llvm-mc for gfx1013: "dpp variant of this instruction is not supported").
-DPP_ALU = {k: v for k, v in ALU.items() if k not in ("fma", "mac_legacy", "mad", "mad_legacy", "min3", "max3", "med3")}
+# LLVM 15 sets HasExtDPP = 0 for v_mac_legacy_f32, and fma, mad, mad_legacy, mullit, min3, max3 and med3 are
+# VOP3-only, so none of them has a DPP form (llvm-mc for gfx1013: "dpp variant of this instruction is not supported").
+DPP_ALU = {k: v for k, v in ALU.items() if k not in ("fma", "mac_legacy", "mad", "mad_legacy", "mullit", "min3", "max3", "med3")}
 # N-prefixed predicates include unordered operands. Keep NLG's NaN case explicit in DXIL.
 COMPARE = {
     "f": "false", "tru": "true",
@@ -940,6 +961,8 @@ MUL24_HELPERS = {
 }
 # Two-source integer operations that exist in the VOP3 encoding only on gfx10.
 INTEGER_VOP3_ONLY = ("cvt_pk_u16_u32", "cvt_pk_i16_i32", "bfm_b32", "bcnt_u32_b32", "pack_b32_f16")
+# Binary32 ALU operations with no VOP2/e32 encoding. LLVM 15 prints their VOP3 form without a suffix.
+FLOAT_VOP3_ONLY = ("mullit",)
 SAD_HELPERS = {"sad_u8": ("sad4_u8",), "sad_hi_u8": ("sad4_u8",), "sad_u16": ("sad2_u16",), "msad_u8": ("sad4_u8",)}
 LANE_MASK = r"(vcc(?:_lo)?|s\d+|s\[\d+:\d+\])"
 
@@ -3574,6 +3597,28 @@ def fp_operand(token, scalar, vector, pending, sample_dest, *,
     raise ValueError(f"Unsupported arithmetic operand {token}")
 
 
+def pkrtz_source_bits(token, scalar, vector, pending, sample_dest):
+    """The raw binary32 word of a v_cvt_pkrtz_f16_f32 source after bitwise abs/neg modifiers.
+
+    The VOP3 source modifiers act on the encoding, so abs clears bit 31 and neg flips it; float abs() and
+    unary minus can canonicalize a NaN payload or sign on a desktop compiler. Plain registers and literals
+    follow fp_operand, but no float operation is emitted before pack16_rtz reads the word.
+    """
+    negate = token.startswith("-")
+    if negate:
+        token = token[1:]
+    absolute = False
+    if token.startswith("abs(") and token.endswith(")"):
+        absolute, token = True, token[4:-1]
+    elif len(token) >= 2 and token.startswith("|") and token.endswith("|"):
+        absolute, token = True, token[1:-1]
+    bits = f"asuint({fp_operand(token, scalar, vector, pending, sample_dest)})"
+    if absolute:
+        bits = f"({bits} & 0x7fffffffu)"
+    if negate:
+        bits = f"({bits} ^ 0x80000000u)"
+    return bits
+
 
 SDWA_NEG_DECIMAL = re.compile(r"^neg\((-?\d+\.\d+)\)$")
 
@@ -4948,6 +4993,17 @@ S_CALL = re.compile(r"s_call_b64 (s\[\d+:\d+\]), (-?0x[0-9a-f]+|-?\d+)")
 S_BRANCH = re.compile(r"s_(?:branch|cbranch_\w+) (-?0x[0-9a-f]+|-?\d+)")
 S_CALL_CONTROL = ("s_branch", "s_cbranch", "s_call", "s_swappc", "s_getpc", "s_subvector", "s_rfe")
 
+# gfx10 SOPK opcodes 27 and 28. The pair is a wave64 subvector loop: begin stores one half of EXEC in
+# the named SGPR and masks off the other half; end restores and starts the second pass. In wave32 the
+# upper half of EXEC is ignored, so a pair with a nonempty entry mask runs the body once and leaves the
+# named SGPR at zero. Both cases are lowered only as an explicit marker pair, after the checks below.
+S_SUBVECTOR = re.compile(r"(s_subvector_loop_begin|s_subvector_loop_end) (s\d+), (-?0x[0-9a-f]+|-?\d+)")
+SUBVECTOR_BODY_SCALAR = re.compile(
+    r"(?:s_nop|s_version|s_waitcnt(?:_\w+)?|s_inst_prefetch|s_setprio|s_sleep|s_clause|s_delay_alu)(?:\s|$)")
+SUBVECTOR_BODY_CONTROL = re.compile(
+    r"v_(?:cmp|cmpx|readlane|writelane|readfirstlane|mbcnt|permlane|div_scale|div_fmas|rcp_iflag)")
+SUBVECTOR_BODY_WAVE_STATE = re.compile(r"\b(?:exec|exec_lo|exec_hi|vcc|vcc_lo|vcc_hi)\b|_(?:co|co_ci)(?:_|$)|_dpp\b")
+
 
 def names_sgpr(line, pair):
     """True when line names an SGPR of pair (as a number list) alone or inside a range."""
@@ -4956,6 +5012,107 @@ def names_sgpr(line, pair):
         if low <= pair[-1] and pair[0] <= high:
             return True
     return False
+
+
+def plan_subvector_loops(instructions, *, wave_size, entry_sgprs=()):
+    """Validate the s_subvector_loop_begin/end pairs and return their plans by instruction index.
+
+    The ISA (RDNA 2, 30 November 2020, sections 4.2.1 and 12.2, SOPK opcodes 27 and 28) defines the
+    pair on EXEC and the named SGPR. This first slice lowers it only when the result is the same as
+    running the body once under the entry mask: the wave size must be declared, the pair must be at
+    top level, the named SGPR must be dead outside the pair, and the body must be a straight-line
+    per-lane region with no memory or wave-wide state. In wave32 that is the exact single-pass result;
+    in wave64 the two passes touch disjoint lanes and the same per-lane body, so one full-mask pass
+    has the same register effects. A body that changes EXEC/VCC/SCC, crosses lanes, or has scalar or
+    memory side effects is refused rather than guessed.
+    """
+    texts = [e[1] if isinstance(e, tuple) and len(e) == 2 else e for e in instructions]
+    markers = [i for i, text in enumerate(texts) if isinstance(text, str) and text.startswith("s_subvector_loop_")]
+    if not markers:
+        return {}
+    if wave_size not in (32, 64):
+        raise ValueError("s_subvector_loop_* requires a declared guest wave size")
+    if not all(isinstance(e, tuple) and len(e) == 2 and type(e[0]) is int and isinstance(e[1], str)
+               for e in instructions):
+        raise ValueError("s_subvector_loop_* requires (offset, text) instruction pairs")
+    offsets = [e[0] for e in instructions]
+    previous = -1
+    for offset in offsets:
+        if offset <= previous or offset % 4:
+            raise ValueError("Instruction offsets must be strictly increasing and DWORD aligned")
+        previous = offset
+    parsed = {}
+    for i in markers:
+        text = texts[i]
+        m = S_SUBVECTOR.fullmatch(text)
+        if m is None:
+            raise ValueError(f"Invalid s_subvector_loop operands: {text}")
+        op, reg, immediate = m.groups()
+        sgpr_name(reg)
+        value = int(immediate, 0)
+        # LLVM prints the signed SOPK simm16 field either signed or as an unsigned 16-bit
+        # decimal/hex word (for example 65533 for -3). Accept that field spelling and
+        # sign-extend it before comparing the target boundaries.
+        if not -0x8000 <= value <= 0xffff:
+            raise ValueError(f"{op} displacement out of range: {text}")
+        if value > 0x7fff:
+            value -= 0x10000
+        parsed[i] = (op, reg, int(reg[1:]), value)
+    pairs, begin = [], None
+    for i in markers:
+        op = parsed[i][0]
+        if op == "s_subvector_loop_begin":
+            if begin is not None:
+                raise ValueError("Nested s_subvector_loop_begin")
+            begin = i
+        else:
+            if begin is None:
+                raise ValueError("s_subvector_loop_end without s_subvector_loop_begin")
+            pairs.append((begin, i))
+            begin = None
+    if begin is not None:
+        raise ValueError("s_subvector_loop_begin without s_subvector_loop_end")
+    plans = {}
+    for b, e in pairs:
+        _, reg_b, n_b, imm_b = parsed[b]
+        _, reg_e, n_e, imm_e = parsed[e]
+        if reg_b != reg_e:
+            raise ValueError("The s_subvector_loop pair names different SGPRs")
+        if n_b in entry_sgprs:
+            raise ValueError(f"The s_subvector_loop scratch register is an entry SGPR: {reg_b}")
+        if offsets[b] + 4 + 4 * imm_b != offsets[e] + 4:
+            raise ValueError("s_subvector_loop_begin target is not the instruction after its end")
+        if offsets[e] + 4 + 4 * imm_e != offsets[b] + 4:
+            raise ValueError("s_subvector_loop_end target is not the instruction after its begin")
+        if e <= b + 1:
+            raise ValueError("The subvector loop body is empty")
+        for j in range(b + 1, e):
+            text = texts[j]
+            if text.startswith("s_subvector_loop_"):
+                raise ValueError("Nested s_subvector_loop_begin")
+            if SUBVECTOR_BODY_SCALAR.match(text):
+                continue
+            if not text.startswith("v_"):
+                raise ValueError(f"Instruction cannot run in a subvector loop body: {text}")
+            if SUBVECTOR_BODY_WAVE_STATE.search(text) or SUBVECTOR_BODY_CONTROL.match(text):
+                raise ValueError(f"Subvector loop body changes wave state: {text}")
+        for j, text in enumerate(texts):
+            if j in (b, e):
+                continue
+            if names_sgpr(text, [n_b]):
+                raise ValueError(f"The s_subvector_loop scratch register is live outside the pair: {text}")
+            if text.startswith(("s_call", "s_swappc", "s_setpc", "s_getpc", "s_rfe")):
+                raise ValueError(f"Call or indirect branch in a subvector loop program is not modeled: {text}")
+            if (m := S_BRANCH.fullmatch(text)) is not None:
+                target = offsets[j] + 4 + 4 * int(m[1], 0)
+                if (j < b and target >= offsets[b]) or (j > e and target <= offsets[e] + 4):
+                    raise ValueError(f"Branch crosses the subvector loop: {text}")
+        for j, text in enumerate(texts):
+            if j < b and (text.startswith("exp ") or text == "s_endpgm"):
+                raise ValueError("The s_subvector_loop pair must precede the color export and s_endpgm")
+        plans[b] = {"role": "begin", "end": e, "scratch": n_b}
+        plans[e] = {"role": "end", "begin": b, "scratch": n_b}
+    return plans
 
 
 def inline_calls(instructions):
@@ -5222,10 +5379,14 @@ def lower(instructions, texture_sgpr, interp_sgpr, sampler, constant_descriptor=
     interpolated = False
     region = None
     call_pair = None  # SGPR numbers of the opaque s_call_b64 return address, once the call was lowered
+    subvector_at = {}  # instruction index -> validated s_subvector_loop marker plan
     seen_skip = False
     has_scratch = False
     scratch_written = set()
-    instructions = inline_calls(tuple(instructions))
+    instructions = tuple(instructions)
+    subvector_at = plan_subvector_loops(
+        instructions, wave_size=wave_size, entry_sgprs=(texture_sgpr, interp_sgpr))
+    instructions = inline_calls(instructions)
     if any(isinstance(element, tuple) for element in instructions):
         offset_index = {}
         previous_offset = -1
@@ -5374,6 +5535,17 @@ def lower(instructions, texture_sgpr, interp_sgpr, sampler, constant_descriptor=
             if line.startswith("s_code_end "):
                 raise ValueError(f"Malformed s_code_end operand: {line}")
             raise ValueError("Instruction follows program end")
+        if i in subvector_at:
+            # The pair is a control marker, not a scalar ALU result. It is accepted only at the top
+            # level with the entry mask, where the body runs once in wave32 and the two half-mask
+            # passes in wave64 have the same per-lane effect as one entry-mask pass.
+            if region is not None:
+                raise ValueError(f"Instruction cannot run in a masked region: {line}")
+            if mask != "entry":
+                raise ValueError(f"Instruction cannot run with a non-entry execution mask: {line}")
+            if exported:
+                raise ValueError(f"Instruction cannot follow the color export: {line}")
+            continue
         if ds_needs_wait:
             if line != "s_waitcnt lgkmcnt(0)":
                 raise ValueError("ds_swizzle_b32 requires an immediate s_waitcnt lgkmcnt(0)")
@@ -7189,8 +7361,10 @@ def lower(instructions, texture_sgpr, interp_sgpr, sampler, constant_descriptor=
             arg = int_operand(src, scalar, vector, pending, sample_dest, signed=False)
             lines.append(f"    uint salu{i} = WaveReadLaneFirst({arg});")
             scalar[dst] = ("uint", f"salu{i}")
-        elif m := match(rf"v_({'|'.join(ALU)})_f32(?:_e32|_e64)? (v\d+), (.+?)( clamp)?"):
-            op, dst, operands, clamp = m.groups()
+        elif m := match(rf"v_({'|'.join(ALU)})_f32(?:(_e32|_e64))? (v\d+), (.+?)( clamp)?"):
+            op, enc, dst, operands, clamp = m.groups()
+            if op in FLOAT_VOP3_ONLY and enc == "_e32":
+                raise ValueError(f"VOP3-only operation does not support e32 encoding: v_{op}")
             tokens = operands.split(", ")
             if op in ("fmac", "mac", "mac_legacy"):
                 tokens.append(dst)
@@ -8394,6 +8568,48 @@ def lower(instructions, texture_sgpr, interp_sgpr, sampler, constant_descriptor=
             values = [fp_operand(t, scalar, vector, pending, sample_dest) for t in (chosen, unset)]
             vector[dst] = f"alu{i}"
             lines.append(f"    precise float alu{i} = {condition[1]} ? {values[0]} : {values[1]};")
+        elif m := match(r"v_cndmask_b32_sdwa (v\d+), ([^,]+), ([^,]+), ([^,\s]+) "
+                        r"dst_sel:(BYTE_[0-3]|WORD_[01]|DWORD) "
+                        r"dst_unused:(UNUSED_PAD|UNUSED_SEXT|UNUSED_PRESERVE) "
+                        r"src0_sel:(BYTE_[0-3]|WORD_[01]|DWORD) "
+                        r"src1_sel:(BYTE_[0-3]|WORD_[01]|DWORD)"):
+            # VOP2 SDWA select: D = VCC ? src1 : src0, with each source's selected field read as a
+            # zero-extended uint. The SDWA encoding has no src2: the fourth operand is the implicit
+            # VCC use, so only a comparison tracked in vcc/vcc_lo may select. This lot deliberately
+            # refuses sext(), SGPR/literal sources, UNUSED_SEXT and every modifier or extra field.
+            dst, src0, src1, source, dst_sel, unused, sel0, sel1 = m.groups()
+            if mask != "entry":
+                raise ValueError("Invalid select operation")
+            if source not in ("vcc", "vcc_lo"):
+                raise ValueError(f"SDWA select mask must be vcc or vcc_lo: {source}")
+            regs = lane_mask(source)
+            condition = scalar.get(regs[0])
+            if (pending.intersection(regs) or not isinstance(condition, tuple)
+                    or condition[0] != "condition"
+                    or [scalar.get(r) for r in regs] != [(*condition[:2], j, len(regs)) for j in range(len(regs))]):
+                raise ValueError("Select mask is not a tracked comparison")
+            if not 0 <= int(dst[1:]) <= 255:
+                raise ValueError("Invalid select operation")
+            if dst in sample_dest:
+                raise ValueError("Write overlaps an outstanding sample")
+            if unused == "UNUSED_SEXT":
+                raise ValueError("UNUSED_SEXT is not lowered")
+            for token in (src0, src1):
+                if token.startswith("sext("):
+                    raise ValueError(f"sext() is not lowered for SDWA select sources: {token}")
+                if not re.fullmatch(r"v\d+", token):
+                    raise ValueError(f"SDWA select source is not a VGPR: {token}")
+                if not 0 <= int(token[1:]) <= 255:
+                    raise ValueError(f"SDWA select source VGPR out of range: {token}")
+                if token in sample_dest:
+                    raise ValueError("Read overlaps an outstanding sample")
+            # src1 is chosen when the tracked VCC bit is set; src0 otherwise. Do not use the
+            # argument order of the assembly as if it were the condition order.
+            unset = sdwa_source(int_operand(src0, scalar, vector, pending, sample_dest, signed=False), sel0, False)
+            chosen = sdwa_source(int_operand(src1, scalar, vector, pending, sample_dest, signed=False), sel1, False)
+            placed = sdwa_dest(f"({condition[1]} ? {chosen} : {unset})", dst_sel, unused, vector.get(dst))
+            vector[dst] = f"alu{i}"
+            lines.append(f"    precise float alu{i} = asfloat({placed});")
         elif m := match(r"v_cvt_f32_f16(?:_e32|_e64)? (v\d+), (-?)(?:\|([vs]\d+|0x[0-9a-f]{1,8}|\d+)\||abs\(([vs]\d+|0x[0-9a-f]{1,8}|\d+)\)|([vs]\d+|0x[0-9a-f]{1,8}|\d+))( clamp)?"):
             dst, negate, bars, call, plain, clamp = m.groups()
             if mask != "entry":
@@ -9734,6 +9950,33 @@ def lower(instructions, texture_sgpr, interp_sgpr, sampler, constant_descriptor=
             lines.append(f"    uint hf{i}_0 = ({word}) & 0xffffu;")
             lines.append(f"    precise float alu{i} = asfloat({helper}(hf{i}_0));")
             vector[dst] = ("low16", f"alu{i}")
+        elif m := match(r"v_cvt_pknorm_(i16|u16)_f16(?:_e64)? (v\d+), ([^,\s]+), ([^,\s]+)"):
+            # Packed binary16 to normalized integer (AMD RDNA 2 ISA VOP3 opcodes 876 and 877). gfx10 encodes this
+            # form in VOP3 only and LLVM 15 prints it without an encoding suffix; src0 fills D[15:0] and src1
+            # D[31:16]. Each source's low half must be statically proven finite, as for v_cvt_norm_*_f16, and the
+            # conversion reuses the exact integer RNE model of cvt_norm_i16_f16/cvt_norm_u16_f16: the signed form
+            # maps +-1 to +-32767 and clamps |x| > 1, while the unsigned form maps negatives and NaNs to 0 and
+            # clamps above 1 to 65535. clamp, omod, op_sel and source modifiers do not match the anchored operands.
+            kind, dst, src0, src1 = m.groups()
+            if mask != "entry":
+                raise ValueError("Invalid binary16 packed conversion operation")
+            if half_denorm != HALF_DENORM_PRESERVE:
+                raise ValueError("binary16 denormal mode unknown at entry")
+            if not 0 <= int(dst[1:]) <= 255:
+                raise ValueError(f"Register out of range: {dst}")
+            if dst in sample_dest:
+                raise ValueError("Write overlaps an outstanding sample")
+            w0, b0 = half16_arith_source(src0, scalar, vector, pending, sample_dest, known_ssa_bits, known_half)
+            w1, b1 = half16_arith_source(src1, scalar, vector, pending, sample_dest, known_ssa_bits, known_half)
+            r0 = f16_cvt_norm_result(kind == "i16", b0)
+            r1 = f16_cvt_norm_result(kind == "i16", b1)
+            helper = f"cvt_norm_{kind}_f16"
+            helpers.add(helper)
+            lines.append(f"    uint hf{i}_0 = ({w0}) & 0xffffu;")
+            lines.append(f"    uint hf{i}_1 = ({w1}) & 0xffffu;")
+            lines.append(f"    precise float alu{i} = asfloat({helper}(hf{i}_0) | ({helper}(hf{i}_1) << 16));")
+            vector[dst] = f"alu{i}"
+            known_ssa_bits[f"alu{i}"] = (r0 & 0xffff) | ((r1 & 0xffff) << 16)
         elif m := match(r"v_cvt_off_f32_i4(?:_e32|_e64)? (v\d+), ([vs]\d+|0x[0-9a-f]{1,8}|\d+)( clamp)?"):
             # Bits 3:0 of the source as a signed nibble in units of 1/16, so 0x7 gives 0.4375
             # and 0x8 gives -0.5. The source is read as bits, so float modifiers do not apply.
@@ -9839,6 +10082,24 @@ def lower(instructions, texture_sgpr, interp_sgpr, sampler, constant_descriptor=
             helpers.add(helper)
             vector[dst] = f"alu{i}"
             lines.append(f"    precise float alu{i} = asfloat({helper}({bits}));")
+        elif m := match(r"v_cvt_pkrtz_f16_f32_e64 (v\d+), ([^,\s]+), ([^,\s]+)"):
+            # VOP3 compressed-export pack (AMD RDNA 2 ISA VOP3 opcode 860). Two binary32 values are converted to
+            # binary16 with round toward zero and packed as D[15:0] = src0 and D[31:16] = src1. The sources accept
+            # the same bitwise abs/neg modifiers as the e32 and DPP forms; clamp and omod never match the anchored
+            # operands. pack16_rtz starts from the integer RNE conversion and steps it back toward zero when the
+            # rounded magnitude exceeds the input, so finite overflow gives the largest finite binary16, an
+            # infinity stays an infinity and a NaN follows the quieted narrow16 encoding. The destination is a
+            # fully defined numeric word, not the export-only (lo, hi) float pair of the e32 spelling.
+            dst, src0, src1 = m.groups()
+            if mask != "entry" or not 0 <= int(dst[1:]) <= 255:
+                raise ValueError("Invalid pack operation")
+            if dst in sample_dest:
+                raise ValueError("Write overlaps an outstanding sample")
+            lo = pkrtz_source_bits(src0, scalar, vector, pending, sample_dest)
+            hi = pkrtz_source_bits(src1, scalar, vector, pending, sample_dest)
+            lines.append(f"    precise float alu{i} = asfloat(pack16_rtz(asfloat({lo})) | "
+                         f"(pack16_rtz(asfloat({hi})) << 16));")
+            vector[dst] = f"alu{i}"
         elif m := match(r"v_cvt_pkrtz_f16_f32_e32 (v\d+), (v\d+), (v\d+)"):
             dst, lo, hi = m.groups()
             if dst in sample_dest:

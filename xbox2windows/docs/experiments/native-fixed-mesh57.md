@@ -144,6 +144,52 @@ of the two shader record blocks and retains their relative offsets.
 descriptors, a changed metadata byte, a changed relative offset, and an
 unrecognized extended layout whose section fields remain unchanged.
 
+The layout is recognized by its zero and length fields, the two `0x04010000`
+metadata words and ten record pointers within 2 GiB of the section pointer at
++0x38. The optional record pointers at +0x198, +0x1b8, +0x1d8 and +0x2f8 are
+made relative when present. The allocation addresses at +0x160 and +0x2c0 are
+dropped whether or not they are equal. The 32-bit values at +0x188, +0x1a8,
++0x1c8 and +0x2e8 keep only their distance from the first of them. The earlier
+check that the low words at +0x110 and +0x288, and +0x270 and +0x120, sit 0x10
+apart depended on allocation placement: the same pipeline passed it in one run
+and failed it in the next. On 199 captured pipelines whose descriptors were
+raw in two runs with the same scripted input, the stored descriptor differed
+in every pair before this rule and matched in every pair with it. Pairs where
+one run had already normalized the descriptor could not be compared.
+
+A slot holding a relocated value can normalize to zero: an optional pointer
+equal to the section base, or the first second-base value. An absent slot
+keeps its value, usually zero. So +0x160 holds a presence word in place of
+the cleared allocation address: layout version 2 in bits 32..39, bit `i` for
+the `i`th optional pointer and bit `4 + i` for the `i`th second-base value.
+
+Profiles and creation archives made before the presence word, or from a raw
+extended descriptor, have a different variant name, and the runtime looks up
+only the current one: their creations report `profile_absent`. An archive stores the normalized
+descriptor, not the raw one, so it cannot be normalized again. Capture the
+pipeline again with `X2W_MESH57_CAPTURE_STATE=1` on a build that has the
+presence word, then run `tools/startup/mesh57_profile.py` on the new archive
+with the same reviewed JSON. The tool accepts an extended descriptor only in
+the exact normalized shape: +0x38 zero, the other required record pointers
+within 2 GiB as signed section-relative values, +0x160 equal to layout 2 plus
+presence bits 0..7 and nothing else, and +0x2C0 zero. A raw allocation address
+whose bits happen to read as layout 2 is therefore refused.
+`tests/mesh57_profile_draft_check.py` covers each condition with its own
+control (earlier normalization, raw, zero section with raw pointers, reserved
+bits, kept allocation word, absolute record pointer, nonzero section) and the
+accepted current archive. The
+`native_mesh57_outcomes_{warp,hardware}` tests check the runtime lookup with
+a cache that holds only the earlier profile for one extended record: no open,
+`profile_absent`. A second record whose profile uses the current
+normalization loads.
+
+Not covered: extended descriptors (both metadata words) whose section pointer
+at +0x38 is zero. Their other record pointers, +0x110 and +0x270 included, are
+full process addresses, so the helper keeps them raw and their variant can
+change between runs; the writer refuses them. In one 180 s capture this was 82
+of 349 extended archives. Choosing a base for that layout needs the same
+descriptors from two runs and is left to a follow-up.
+
 The source-built `native_fixed_mesh57_constant_{warp,hardware}` tests exercise
 one reviewed MS root-constant block with a deferred guest root. The version 3
 sidecar stores the physical SGPR, guest root index and DWORD count after the

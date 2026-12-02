@@ -15,17 +15,19 @@ struct X2wLinearBufferInfo {
     std::uint32_t stale;            // copied: 1 while the backing holds an older upload than the title's bytes
     std::uint64_t heap_generation;  // shared: generation of the opened heap
     void* backing;                  // the desktop ID3D12Resource
-    std::uint64_t refreshes;        // copied: submissions that copied bytes into the backing
+    std::uint64_t refreshes;        // copied: changed spans copied into the backing (a submission may have several)
     std::uint64_t bytes_copied;     // copied: bytes copied from title memory into the backing
     std::uint64_t last_staging;     // copied: id of the staging buffer of the last refresh (0: none)
     std::uint64_t last_fence;       // copied: internal fence value of the last refresh (0: none)
     std::uint64_t refresh_failures; // copied: submissions that ran without this buffer's refresh
     std::int32_t last_refresh_hr;   // copied: HRESULT of the last failed refresh; S_OK if none
     std::uint32_t gpu_written;      // copied: 1 once a submitted copy wrote it; it is no longer refreshed
+    std::uint32_t adopted;          // copied: 1 when a placed material view adopted this existing backing
 };
 
 struct X2wLinearBufferTotals {
     std::uint64_t placements, shared, copied, kept_default;
+    std::uint64_t adopted;          // existing placed backings refreshed for material views
     std::uint64_t feature_queries, heap_opens, heap_open_failures, heap_cache_hits, place_failures;
     std::uint64_t submissions, refreshes, bytes_copied, staging_created, staging_reused, unreadable;
     std::uint64_t refresh_failures;

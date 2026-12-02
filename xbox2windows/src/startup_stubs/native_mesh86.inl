@@ -295,6 +295,26 @@ D3D12_SHADER_RESOURCE_VIEW_DESC mesh86_null_texture(D3D12_SRV_DIMENSION dimensio
     return view;
 }
 
+// The 32-byte table record of one material texture, checked before anything is bound or uploaded. An all-zero
+// record is a typed null. The frontend declares every table texture with a float result (Texture2D<float4> with
+// textureLoad.f32 or a sample), so an integer view would bind an SRV the shader cannot read.
+const char* mesh86_table_texture(const UINT (&words)[8], D3D12_SRV_DIMENSION dimension, bool compare,
+                                 Mesh86Texture& texture)
+{
+    if (std::all_of(std::begin(words), std::end(words), [](UINT word) { return !word; })) {
+        texture.view = mesh86_null_texture(dimension, compare);
+        return nullptr;
+    }
+    if (!mesh86_texture(words, texture) || texture.view.ViewDimension != dimension)
+        return "native Mesh86 material texture does not resolve to the expected SRV";
+    // The stencil plane of a depth-stencil texture is an integer view too.
+    const auto format = texture.view.Format;
+    if (integer_uav_format(format) || format == DXGI_FORMAT_X24_TYPELESS_G8_UINT ||
+        format == DXGI_FORMAT_X32_TYPELESS_G8X24_UINT)
+        return "native Mesh86 material texture has an integer format";
+    return nullptr;
+}
+
 x2w_upload::Allocation mesh86_upload(Wrapper* list, UINT64 bytes)
 {
     auto* data = list_allocate_upload(list, bytes, D3D12_RAW_UAV_SRV_BYTE_ALIGNMENT);
@@ -352,7 +372,7 @@ IndirectBufferView mesh86_material_buffer(Wrapper* self, const Pass& pass, const
     constexpr u64 raw_limit = u64{4} << D3D12_REQ_BUFFER_RESOURCE_TEXEL_COUNT_2_TO_EXP;
     return indirect_table_buffer(self, words, false, &reason, raw_limit,
                                  D3D12_RAW_UAV_SRV_BYTE_ALIGNMENT, true, view.requires_identity_dst_sel,
-                                 nullptr, nullptr, nullptr, InputBufferUse::mesh_material);
+                                 nullptr, nullptr, nullptr, InputBufferUse::mesh86_material);
 }
 } // namespace
 
@@ -444,10 +464,10 @@ const char* bind_native_mesh86(Wrapper* self, Pass& pass, ID3D12GraphicsCommandL
                 Mesh86Texture texture;
                 const auto dim = source.image_dimension == 0 ? D3D12_SRV_DIMENSION_TEXTURE1D :
                     source.image_dimension == 1 ? D3D12_SRV_DIMENSION_TEXTURE2D : D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
-                if (std::all_of(std::begin(words), std::end(words), [](UINT word) { return !word; }))
-                    texture.view = mesh86_null_texture(dim, source.kind == Kind::comparison_texture_srv);
-                else if (!mesh86_texture(words, texture) || texture.view.ViewDimension != dim || !image(texture))
-                    return "native Mesh86 material texture does not resolve to the expected SRV";
+                if (const char* reason = mesh86_table_texture(words, dim, source.kind == Kind::comparison_texture_srv,
+                                                              texture))
+                    return reason;
+                if (!image(texture)) return "native Mesh86 material texture does not resolve to the expected SRV";
                 descriptors[slot] = {texture.resource, texture.view};
             } else if (source.kind == Kind::typed_buffer_srv) {
                 UINT words[8];

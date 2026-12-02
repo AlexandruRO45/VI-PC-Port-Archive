@@ -38,6 +38,8 @@ def check(directory, consumer, backend, pixel_depth):
                                       "pixels_rtv_as_depth", "pixels_dsv_as_target", "pixels_bounds")
     )
     out_stencil = [directory / f"pixels_stencil_{name}" for name in ("equal", "unequal", "zero", "ff")]
+    out_no_depth, out_no_depth_then_test = directory / "pixels_no_depth", directory / "pixels_no_depth_then_test"
+    out_overwritten = directory / "pixels_overwritten_slots"
     vs_front.write_bytes(vertex(0x3e800000))  # z = 0.25f
     vs_back.write_bytes(vertex(0x3f400000))   # z = 0.75f
     ps_green.write_bytes(pixel(True) if pixel_depth is None else green_with_depth(pixel_depth))
@@ -57,7 +59,8 @@ def check(directory, consumer, backend, pixel_depth):
 
     run = subprocess.run(base_args + [str(out_pos), str(out_neg), str(out_depthonly), str(out_readonly),
                                       str(out_rtv_depth), str(out_dsv_target), str(out_bounds),
-                                      *map(str, out_stencil)],
+                                      *map(str, out_stencil), str(out_no_depth), str(out_no_depth_then_test),
+                                      str(out_overwritten)],
                          env=env, capture_output=True, text=True)
     print(run.stdout, end="")
     for line in run.stderr.splitlines():
@@ -90,6 +93,18 @@ def check(directory, consumer, backend, pixel_depth):
     for name, path, expected in zip(("equal 0x5A", "unequal", "zero", "0xFF"), out_stencil,
                                     (expected_pos, clear * 32, expected_pos, expected_pos)):
         assert path.read_bytes() == expected, f"stencil ref {name}: {path.read_bytes().hex()}"
+    # A pipeline without depth state, drawn while a depth view is bound, declares no DSV format and is drawn without
+    # the view (the debug-layer assertion above covers message 615): its red triangle overwrites the green one.
+    assert "drawn without the bound depth view" in run.stderr, run.stderr
+    assert out_no_depth.read_bytes() == expected_neg, f"no depth state: {out_no_depth.read_bytes().hex()}"
+    # The view is bound again for the next draws: the depth test after it gives the same result as the first case.
+    assert out_no_depth_then_test.read_bytes() == expected_depth_test, (
+        f"depth test after a draw without depth state: {out_no_depth_then_test.read_bytes().hex()}")
+    # The guest wrote a decoy target and a decoy depth view (cleared to 0) into its slots right after the bind: the
+    # draws still use the bound views. A draw into the decoy target leaves the clear colour; a depth test against the
+    # decoy depth fails everywhere and leaves the red triangle (distinct from the result when green is nearer).
+    assert out_overwritten.read_bytes() == expected_depth_test, (
+        f"slots overwritten after the bind: {out_overwritten.read_bytes().hex()}")
     if pixel_depth is not None:
         winner = "red" if red_wins else "green"
         print(f"{backend}: exported green depth {pixel_depth} yielded {winner} in all 16 covered pixels")

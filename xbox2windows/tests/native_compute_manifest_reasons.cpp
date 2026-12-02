@@ -197,6 +197,33 @@ int main() {
              }
          }},
         {"stride words from a view that is not one raw vector SRV", [](auto &p) { p.stride_sources = {{0, false}}; }},
+        {"image field words from a view that is not one 2D texture SRV", [](auto &p) { p.image_fields = {{0, 0}}; }},
+        {"image field words from a view that is not one 2D texture SRV", [](auto &p) {  // 1D
+             p.bindings[0].kind = K::texture_srv;
+             p.bindings[0].image_dimension = 0;
+             p.image_fields = {{0, 1}};
+         }},
+        {"image field words from a view that is not one 2D texture SRV", [](auto &p) {  // 2D array dimension
+             p.bindings[0].kind = K::texture_srv;
+             p.bindings[0].image_dimension = 5;
+             p.image_fields = {{0, 0}};
+         }},
+        {"image field words from a view that is not one 2D texture SRV", [](auto &p) {  // no such SRV
+             p.bindings[0].kind = K::texture_srv;
+             p.bindings[0].image_dimension = 1;
+             p.image_fields = {{1, 0}};
+         }},
+        {"image field words from a view that is not one 2D texture SRV", [](auto &p) {  // unknown field
+             p.bindings[0].kind = K::texture_srv;
+             p.bindings[0].image_dimension = 1;
+             p.image_fields = {{0, 2}};
+         }},
+        {"more than 32 user data words", [](auto &p) {
+             p.constants.assign(3, {0, 0, 8});
+             p.bindings[0].kind = K::texture_srv;
+             p.bindings[0].image_dimension = 1;
+             p.image_fields.assign(9, {0, 0});
+         }},
     };
     for (const auto &c : cases) {
         auto program = base();
@@ -280,6 +307,24 @@ int main() {
         wanted.replace(wanted.find("uav 0 table 1 32\n"), std::strlen("uav 0 table 1 32\n"), line);
         const bool ok = manifest && *manifest == wanted && reason == "unset";
         std::printf("%s publishes %s", ok ? "ok  " : "FAIL", line);
+        if (!ok)
+            std::printf(" | got: %s\n", manifest ? manifest->c_str() : reason.c_str());
+        failures += !ok;
+    }
+    // Image field words follow the root constants: `udsrc N imgwidth S` and `udsrc N imgbase S`, S the SRV index.
+    {
+        auto program = base();
+        program.bindings[0].kind = K::texture_srv;
+        program.bindings[0].image_dimension = 1;
+        program.image_fields = {{0, 0}, {0, 1}};
+        reason = "unset";
+        const auto manifest = format_compute_runtime_manifest(program, &reason);
+        const std::string wanted = "x2w-manifest 2\nstage cs\ngroup 8 4 1\nud 4\nudsrc 0 rootconst 0 0\n"
+                                   "udsrc 1 rootconst 0 1\nudsrc 2 imgwidth 0\nudsrc 3 imgbase 0\n"
+                                   "srv 0 tex2d table 1 64\nuav 0 table 1 32\nnative " +
+                                   std::to_string(native_compute_output_revision) + "\n";
+        const bool ok = manifest && *manifest == wanted && reason == "unset";
+        std::printf("%s publishes udsrc imgwidth and imgbase\n", ok ? "ok  " : "FAIL");
         if (!ok)
             std::printf(" | got: %s\n", manifest ? manifest->c_str() : reason.c_str());
         failures += !ok;
@@ -392,6 +437,6 @@ int main() {
             std::printf(" | got: %s\n", manifest ? manifest->c_str() : reason.c_str());
         failures += !ok;
     }
-    std::printf("%d of %zu manifest reasons wrong\n", failures, std::size(cases) + std::size(published) + 9);
+    std::printf("%d of %zu manifest reasons wrong\n", failures, std::size(cases) + std::size(published) + 10);
     return failures ? 1 : 0;
 }

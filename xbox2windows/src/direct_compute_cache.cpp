@@ -98,12 +98,12 @@ constexpr auto cache_fields(T &value) {
     if constexpr (std::is_same_v<Type, NativeComputeShader>) {
         auto &[pixel_heap_spans, mesh_heap_reads, mesh_texture_heap_slot_map, pixel_texture_heap_slot_map,
                pixel_quad_coverage_branch, pixel_descriptor_word_tables, pixel_descriptor_records, mesh_heap_tokens,
-               inputs, outputs, constants, stride_sources, hlsl, dxil_ir, bindings, samplers, sampler_heap,
-               instruction_count, group, vertex_fetch, pixel_writes] = value;
+               inputs, outputs, constants, stride_sources, image_fields, hlsl, dxil_ir, bindings, samplers,
+               sampler_heap, instruction_count, group, vertex_fetch, pixel_writes] = value;
         return std::tie(pixel_heap_spans, mesh_heap_reads, mesh_texture_heap_slot_map, pixel_texture_heap_slot_map,
                         pixel_quad_coverage_branch, pixel_descriptor_word_tables, pixel_descriptor_records, mesh_heap_tokens,
-                        inputs, outputs, constants, stride_sources, hlsl, dxil_ir, bindings, samplers, sampler_heap,
-                        instruction_count, group, vertex_fetch, pixel_writes);
+                        inputs, outputs, constants, stride_sources, image_fields, hlsl, dxil_ir, bindings, samplers,
+                        sampler_heap, instruction_count, group, vertex_fetch, pixel_writes);
     } else if constexpr (std::is_same_v<Type, ComputeViewBinding>) {
         auto &[kind, root, offset, reg, bytes, count, position, dimension, table, identity, dynamic_scalar] = value;
         return std::tie(kind, root, offset, reg, bytes, count, position, dimension, table, identity, dynamic_scalar);
@@ -132,7 +132,7 @@ constexpr auto cache_fields(T &value) {
         return std::tie(value.first, value.second);
     }
 }
-static_assert(std::tuple_size_v<decltype(cache_fields(std::declval<NativeComputeShader &>()))> == 21,
+static_assert(std::tuple_size_v<decltype(cache_fields(std::declval<NativeComputeShader &>()))> == 22,
               "Update the frontend cache visitor, round-trip fixture, and revision for new shader fields");
 
 struct ShaderWriter {
@@ -264,6 +264,9 @@ void validate_shader(const NativeComputeShader &shader) {
         shader.group[2] > 64 || shader.stride_sources.size() > 32 ||
         std::any_of(shader.stride_sources.begin(), shader.stride_sources.end(),
                     [](const ComputeStrideSource &source) { return source.shader_register > 31; }) ||
+        shader.image_fields.size() > 32 ||
+        std::any_of(shader.image_fields.begin(), shader.image_fields.end(),
+                    [](const auto &field) { return field.first > 31 || field.second > 1; }) ||
         std::any_of(shader.pixel_writes.begin(), shader.pixel_writes.end(), [](unsigned mask) { return mask > 15; }))
         throw std::runtime_error("invalid frontend cache count");
     for (const auto &b : shader.bindings) {
@@ -1215,7 +1218,7 @@ std::optional<std::string> format_compute_runtime_manifest(const NativeComputeSh
             return refuse("more than 8 root constants in one root parameter");
         ud_count += block.count;
     }
-    ud_count += static_cast<unsigned>(program.stride_sources.size());
+    ud_count += static_cast<unsigned>(program.stride_sources.size() + program.image_fields.size());
     if (ud_count > 32)
         return refuse("more than 32 user data words");
 
@@ -1400,6 +1403,12 @@ std::optional<std::string> format_compute_runtime_manifest(const NativeComputeSh
             return refuse(source.writable ? "stride words from a view that is not one raw buffer UAV"
                                           : "stride words from a view that is not one raw vector SRV");
         out << "udsrc " << ud_index++ << (source.writable ? " uav_stride " : " stride ") << reg << '\n';
+    }
+    for (const auto &[srv, field] : program.image_fields) {
+        if (srv >= srv_count || sorted[srv].kind != ComputeViewKind::texture_srv || sorted[srv].array_count != 1 ||
+            sorted[srv].image_dimension != 1 || field > 1)
+            return refuse("image field words from a view that is not one 2D texture SRV");
+        out << "udsrc " << ud_index++ << (field ? " imgbase " : " imgwidth ") << srv << '\n';
     }
     out << srv_lines.str() << uav_lines.str() << sampler_lines.str();
     if (sampler_heap_bytes)

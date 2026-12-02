@@ -1802,6 +1802,238 @@ def check_scall_binary(directory, assembler, objcopy, library):
     expect_value_error(translate, swappc, "The s_call_b64 callee is not straight-line")
 
 
+# Subvector loops (issue #1786). The ISA pair saves half of EXEC in the named SGPR and runs a body
+# once per nonempty half; in wave32 the upper half is ignored and a nonempty entry mask runs the body
+# once. With a dead scratch SGPR and a per-lane body that changes no wave state, both profiles have the
+# same result as the body written once under the entry mask. The fixtures use s60, which the base
+# program leaves unused.
+SUBVECTOR_BEFORE = ("v_mov_b32_e32 v13, s45", "v_mov_b32_e32 v14, s46")
+SUBVECTOR_BODY = ("v_mul_f32_e32 v13, 0.5, v13", "v_add_f32_e32 v14, v13, v14")
+SUBVECTOR_AFTER = ("v_mul_f32_e32 v15, 0.5, v14",)
+SUBVECTOR_BEGIN = "s_subvector_loop_begin s60, {imm}"
+SUBVECTOR_END = "s_subvector_loop_end s60, {imm}"
+
+
+def subvector(body=SUBVECTOR_BODY, before=SUBVECTOR_BEFORE, after=SUBVECTOR_AFTER, *,
+              scratch="s60", begin=SUBVECTOR_BEGIN, end=SUBVECTOR_END, begin_scratch=None,
+              end_scratch=None, begin_imm=None, end_imm=None):
+    """The loop program as (offset, text) pairs, with displacements onto its own boundaries."""
+    begin_scratch = scratch if begin_scratch is None else begin_scratch
+    end_scratch = scratch if end_scratch is None else end_scratch
+    text = uncompressed_export([*before, begin.format(imm=0), *body, end.format(imm=0), *after])
+    pairs = offset_pairs(text)
+    b = next(j for j, (_, line) in enumerate(pairs) if line.startswith("s_subvector_loop_begin"))
+    e = next(j for j, (_, line) in enumerate(pairs) if line.startswith("s_subvector_loop_end"))
+    if begin_imm is None:
+        begin_imm = (pairs[e][0] + 4 - (pairs[b][0] + 4)) // 4
+    if end_imm is None:
+        end_imm = (pairs[b][0] + 4 - (pairs[e][0] + 4)) // 4
+    # LLVM prints the SOPK simm16 field as an unsigned 16-bit word when the target is
+    # behind the instruction (65533 for -3). Emit that spelling so the LLVM round trip
+    # compares equal; the translator sign-extends it before checking the target.
+    begin_imm &= 0xffff
+    end_imm &= 0xffff
+    pairs[b] = (pairs[b][0], begin.format(imm=begin_imm).replace("s60", begin_scratch, 1))
+    pairs[e] = (pairs[e][0], end.format(imm=end_imm).replace("s60", end_scratch, 1))
+    return pairs
+
+
+def subvector_inline(body=SUBVECTOR_BODY, before=SUBVECTOR_BEFORE, after=SUBVECTOR_AFTER):
+    """The same body written at the loop site, without the marker pair."""
+    return offset_pairs(uncompressed_export([*before, *body, *after]))
+
+
+def subvector_asm():
+    """subvector() as assembler text: the two displacements name labels."""
+    program = [line for _, line in subvector()]
+    b = next(j for j, line in enumerate(program) if line.startswith("s_subvector_loop_begin"))
+    e = next(j for j, line in enumerate(program) if line.startswith("s_subvector_loop_end"))
+    program[b] = "s_subvector_loop_begin s60, .Lsubvector_skip"
+    program[e] = "s_subvector_loop_end s60, .Lsubvector_loop"
+    program.insert(e + 1, ".Lsubvector_skip:")
+    program.insert(b + 1, ".Lsubvector_loop:")
+    return program
+
+
+def subvector_pixels(runs):
+    """v13 and v14 start at 0.25 and 0.75; the loop body runs `runs` times before v15 is read."""
+    v13, v14 = single(0.25), single(0.75)
+    for _ in range(runs):
+        v13 = single(0.5 * v13)
+        v14 = single(v13 + v14)
+    v15 = single(0.5 * v14)
+    return [(single(r / 255), v13, v14, v15) for g in MASKED_RAMP for r in MASKED_RAMP]
+
+
+def translate_subvector_w32(program):
+    return lower(program, 20, 24, [1, 2, 3, 4], constant_descriptor=64, wave_size=32)
+
+
+def translate_subvector_w64(program):
+    return lower(program, 20, 24, [1, 2, 3, 4], constant_descriptor=64, wave_size=64, cpu="gfx1030")
+
+
+def check_subvector_loop_controls():
+    """Issue #1786: the two gfx10 SOPK subvector-loop forms as validated marker pairs."""
+    marked = subvector()
+    inline = subvector_inline()
+    # A valid pair translates exactly like the body at the loop site, up to temporary numbering.
+    assert scall_names(translate_subvector_w32(marked)) == scall_names(translate(inline))
+    assert scall_names(translate_subvector_w64(marked)) == scall_names(translate(inline))
+    assert scall_names(lower(marked, 20, 24, [1, 2, 3, 4], constant_descriptor=64,
+                             wave_size=64, cpu="gfx1030")) == scall_names(translate(inline))
+    # The marker pair adds no emitted scalar or vector state.
+    assert "s_subvector_loop" not in translate_subvector_w32(marked)
+    # A body that is dropped or doubled is a different image.
+    for other in (subvector_inline(body=()), subvector_inline(body=(*SUBVECTOR_BODY, *SUBVECTOR_BODY)),
+                  subvector_inline(body=(SUBVECTOR_BODY[0],))):
+        assert scall_names(translate_subvector_w32(marked)) != scall_names(translate(other))
+    # The guest width must be declared; the isolation form preserves offsets.
+    expect_value_error(lambda p: lower(p, 20, 24, [1, 2, 3, 4], constant_descriptor=64), marked,
+                       "s_subvector_loop_* requires a declared guest wave size")
+    expect_value_error(lambda _: lower([line for _, line in marked], 20, 24, [1, 2, 3, 4],
+                                       constant_descriptor=64, wave_size=32), None,
+                       "s_subvector_loop_* requires (offset, text) instruction pairs")
+    # Pairing and placement.
+    expect_value_error(translate_subvector_w32, subvector(body=()), "The subvector loop body is empty")
+    no_begin = [pair for pair in marked if not pair[1].startswith("s_subvector_loop_begin")]
+    no_end = [pair for pair in marked if not pair[1].startswith("s_subvector_loop_end")]
+    expect_value_error(translate_subvector_w32, no_begin, "s_subvector_loop_end without s_subvector_loop_begin")
+    expect_value_error(translate_subvector_w32, no_end, "s_subvector_loop_begin without s_subvector_loop_end")
+    nested = subvector(body=("s_subvector_loop_begin s62, 0", *SUBVECTOR_BODY,
+                             "s_subvector_loop_end s62, 0"))
+    expect_value_error(translate_subvector_w32, nested, "Nested s_subvector_loop_begin")
+    expect_value_error(translate_subvector_w32, subvector(begin_scratch="s60", end_scratch="s62"),
+                       "The s_subvector_loop pair names different SGPRs")
+    expect_value_error(translate_subvector_w32, subvector(begin_imm=0),
+                       "s_subvector_loop_begin target is not the instruction after its end")
+    expect_value_error(translate_subvector_w32, subvector(end_imm=0),
+                       "s_subvector_loop_end target is not the instruction after its begin")
+    # Operand spellings and ranges. The pair is a SOPK SDST, not a 64-bit pair or a special register.
+    for line, message in (("s_subvector_loop_begin exec, 4", "Invalid s_subvector_loop operands"),
+                          ("s_subvector_loop_begin s[60:61], 4", "Invalid s_subvector_loop operands"),
+                          ("s_subvector_loop_begin s106, 4", "Scalar register out of range"),
+                          ("s_subvector_loop_begin s60, 0x10000", "displacement out of range"),
+                          ("s_subvector_loop_begin s60", "Invalid s_subvector_loop operands"),
+                          ("s_subvector_loop_begin s60, 4, 0", "Invalid s_subvector_loop operands")):
+        expect_value_error(translate_subvector_w32, subvector(begin=line), message)
+    expect_value_error(translate_subvector_w32, subvector(scratch="s20"),
+                       "The s_subvector_loop scratch register is an entry SGPR")
+    expect_value_error(translate_subvector_w32, subvector(after=(*SUBVECTOR_AFTER, "s_mov_b32 s61, s60")),
+                       "The s_subvector_loop scratch register is live outside the pair")
+    # A body with scalar, memory, wave-state or cross-lane effects is not the per-lane marker shape.
+    for extra, message in (("s_mov_b32 s61, 1", "Instruction cannot run in a subvector loop body"),
+                           ("s_load_dword s61, s[20:21], 0", "Instruction cannot run in a subvector loop body"),
+                           ("s_branch 0", "Instruction cannot run in a subvector loop body"),
+                           ("exp mrt0 v16, v16, v16, v16 done vm", "Instruction cannot run in a subvector loop body"),
+                           ("v_cmp_lt_f32_e32 vcc_lo, v12, s44", "Subvector loop body changes wave state"),
+                           ("v_cmpx_lt_f32_e32 s61, v12", "Subvector loop body changes wave state"),
+                           ("v_add_co_u32 v20, s61, v20, v21", "Subvector loop body changes wave state"),
+                           ("v_mov_b32_dpp v13, v12 quad_perm:[0,0,0,0] row_mask:0xf bank_mask:0xf",
+                            "Subvector loop body changes wave state"),
+                           ("v_readlane_b32 s61, v12, s44", "Subvector loop body changes wave state")):
+        expect_value_error(translate_subvector_w32, subvector(body=(*SUBVECTOR_BODY, extra)), message)
+    # A branch across or back into the loop is a crossed exit and is refused.
+    crossed = [line for _, line in marked]
+    b = next(j for j, line in enumerate(crossed) if line.startswith("s_subvector_loop_begin"))
+    e = next(j for j, line in enumerate(crossed) if line.startswith("s_subvector_loop_end"))
+    crossed[b:b] = ["s_cmp_eq_u32 s47, 0", "s_cbranch_scc1 0"]
+    e += 2
+    pairs = offset_pairs(crossed)
+    pairs = retarget(pairs, "s_cbranch_scc1", e + 1)
+    expect_value_error(translate_subvector_w32, pairs, "Branch crosses the subvector loop")
+    # A call or indirect branch anywhere in a program with a pair is outside this slice.
+    expect_value_error(translate_subvector_w32, subvector(before=("s_call_b64 s[30:31], 0", *SUBVECTOR_BEFORE)),
+                       "Call or indirect branch in a subvector loop program is not modeled")
+    # The pair must be at top level, before the export and outside a masked region.
+    after_export = [line for _, line in marked]
+    b = next(j for j, line in enumerate(after_export) if line.startswith("s_subvector_loop_begin"))
+    e = next(j for j, line in enumerate(after_export) if line.startswith("s_subvector_loop_end"))
+    begin_line, end_line = after_export[b], after_export[e]
+    del after_export[e]
+    del after_export[b]
+    export = next(j for j, line in enumerate(after_export) if line.startswith("exp "))
+    after_export[export + 1:export + 1] = [begin_line, *SUBVECTOR_BODY, end_line]
+    moved = offset_pairs(after_export)
+    b = next(j for j, (_, line) in enumerate(moved) if line.startswith("s_subvector_loop_begin"))
+    e = next(j for j, (_, line) in enumerate(moved) if line.startswith("s_subvector_loop_end"))
+    moved[b] = (moved[b][0], f"s_subvector_loop_begin s60, {(moved[e][0] + 4 - (moved[b][0] + 4)) // 4}")
+    moved[e] = (moved[e][0], f"s_subvector_loop_end s60, {(moved[b][0] + 4 - (moved[e][0] + 4)) // 4}")
+    expect_value_error(translate_subvector_w32, moved,
+                       "The s_subvector_loop pair must precede the color export and s_endpgm")
+    masked = [line for _, line in marked]
+    b = next(j for j, line in enumerate(masked) if line.startswith("s_subvector_loop_begin"))
+    e = next(j for j, line in enumerate(masked) if line.startswith("s_subvector_loop_end"))
+    masked[b:b] = ["s_mov_b64 s[50:51], exec", "v_cmp_lt_f32_e64 vcc_lo, v12, s44",
+                   "s_and_saveexec_b64 s[50:51], vcc"]
+    e += 3
+    masked[e + 1:e + 1] = ["s_mov_b64 exec, s[50:51]"]
+    expect_value_error(translate_subvector_w32, offset_pairs(masked),
+                       "Instruction cannot run in a masked region")
+
+
+def check_subvector_loop_draw(directory, compiler, renderer, backend):
+    """Draw the marker pair and the body without it: both must match, and wrong bodies must not."""
+    source = directory / "subvector.hlsl"
+    shader = directory / "subvector.cso"
+    constants = bytearray(256)
+    struct.pack_into("<4f", constants, 12, 0.0, 0.25, 0.75, 0.0)
+
+    def case(name, runs, outcome):
+        path = directory / f"subvector-{name}.case"
+        write_case(path, constants, subvector_pixels(runs))
+        return path, outcome
+
+    for name, program, translate_fixture in (("pair-w32", subvector(), translate_subvector_w32),
+                                             ("pair-w64", subvector(), translate_subvector_w64),
+                                             ("inline", subvector_inline(), translate)):
+        source.write_text(translate_fixture(program), encoding="ascii")
+        compile_shader(compiler, source, shader)
+        run_pixel_batch(renderer, backend, shader, [
+            case(f"{name}-pass", 1, "pass"),
+            case(f"{name}-skipped", 0, "mismatch"),
+            case(f"{name}-twice", 2, "mismatch")])
+    for label, program in (("empty", subvector_inline(body=())),
+                           ("body-twice", subvector_inline(body=(*SUBVECTOR_BODY, *SUBVECTOR_BODY))),
+                           ("body-half", subvector_inline(body=(SUBVECTOR_BODY[0],)))):
+        source.write_text(translate(program), encoding="ascii")
+        compile_shader(compiler, source, shader)
+        run_pixel_batch(renderer, backend, shader, [case(label, 1, "mismatch")])
+
+
+def check_subvector_loop_binary(directory, assembler, objcopy, library):
+    """Assemble both gfx10 lines for gfx1013 and gfx1030, pin their words and decode them back."""
+    source, obj, binary = directory / "subvector.s", directory / "subvector.o", directory / "subvector.bin"
+
+    def assembled(cpu, features):
+        source.write_text("\n".join(subvector_asm()) + "\n", encoding="ascii")
+        subprocess.run([assembler, "-triple=amdgcn--amdpal", f"-mcpu={cpu}", f"-mattr={features}",
+                        "-filetype=obj", source, "-o", obj], check=True)
+        subprocess.run([objcopy, "-O", "binary", "--only-section=.text", obj, binary], check=True)
+        return binary.read_bytes()
+
+    for cpu, features in (("gfx1013", "+wavefrontsize32,-wavefrontsize64"),
+                          ("gfx1030", "+wavefrontsize64,-wavefrontsize32")):
+        native = assembled(cpu, features)
+        decoded = disassemble(native, library, offsets=True, cpu=cpu.encode(), features=features.encode())
+        assert decoded == subvector(), (cpu, decoded, subvector())
+        k = next(j for j, (_, line) in enumerate(decoded) if line.startswith("s_subvector_loop_begin"))
+        e = next(j for j, (_, line) in enumerate(decoded) if line.startswith("s_subvector_loop_end"))
+        begin_word, = struct.unpack_from("<I", native, decoded[k][0])
+        end_word, = struct.unpack_from("<I", native, decoded[e][0])
+        # gfx10 SOPK opcodes 27 and 28: 0xbd/0xbe in bits 31:24, s60 in bits 22:16.
+        assert begin_word == 0xbdbc0003, hex(begin_word)
+        assert end_word == 0xbe3cfffd, hex(end_word)
+        assert lower_fixture_for_cpu(decoded, cpu) == lower_fixture_for_cpu(subvector(), cpu)
+
+
+def lower_fixture_for_cpu(program, cpu):
+    """Translate a gfx1013 wave32 or gfx1030 wave64 subvector fixture."""
+    if cpu == "gfx1030":
+        return translate_subvector_w64(program)
+    return translate_subvector_w32(program)
+
+
 # v_cmpx regions (issue #932): `s_mov_b64 s[a:b], exec` saves the entry mask, a VOPC e32 v_cmpx intersects EXEC
 # with its comparison, and `s_mov_b64 exec, s[a:b]` (or `s_or_b64 exec, exec, s[a:b]`) closes the region.
 CMPX_SAVE = "s_mov_b64 s[60:61], exec"
@@ -4255,6 +4487,188 @@ def check_mad_literal_draw(directory, compiler, renderer, backend):
     write_case(pass_case, constants, tuple(map(half_rtz, expected)))
     cases.append((pass_case, "pass"))
     run_pixel_batch(renderer, backend, shader, cases)
+
+
+# v_mullit_f32 is "multiply for lighting": D = S0 * S1, never S0 * S1 + S2. The AMD RDNA 2 ISA (VOP3
+# opcode 336) gives D = S0 * S1 with "0.0 * x = 0.0" and special INF/NaN/overflow rules. The AMD RDNA 3
+# pseudocode, RPCSX's rdna.glsl and the gfx1030/gfx1036 hardware measurements behind AnyPS5 and xcl add
+# the gate: S1 = -FLT_MAX, -Inf or NaN, or S2 <= +0 or NaN gives -FLT_MAX; otherwise a zero S0 or S1
+# gives +0. S2 is a gate, not an addend. The four channels read S1 and S2 independently, then apply a
+# source negation or absolute value, so a lowering that drops the gate, reads the wrong source or applies
+# a modifier after the gate changes a channel.
+MULLIT_BODY = [
+    "v_mov_b32_e32 v18, s45",
+    "v_mov_b32_e32 v19, s46",
+    "v_mullit_f32 v12, s44, v18, v19",
+    "v_mullit_f32 v13, s44, v18, s47",
+    "v_mullit_f32 v14, -s44, |v18|, v19",
+    "v_mullit_f32 v15, s44, v18, -s47",
+]
+MULLIT_WORDS = (
+    (0x40000000, 0x40400000, 0x3f800000, 0x3f800000),  # 2 * 3, c = +1
+    (0xc0000000, 0x40400000, 0x3f800000, 0x40000000),  # -2 * 3
+    (0x40000000, 0x40400000, 0x00000000, 0x7f800000),  # +0 gates; +inf passes
+    (0x40000000, 0x40400000, 0x80000000, 0x7f800000),  # -0 gates
+    (0x40000000, 0x40400000, 0xbf800000, 0x3f800000),  # negative c gates
+    (0x40000000, 0x40400000, 0x7fc00000, 0x7f800000),  # NaN c gates
+    (0x40000000, 0xff7fffff, 0x3f800000, 0x3f800000),  # S1 = -FLT_MAX gates
+    (0x40000000, 0xff800000, 0x3f800000, 0x3f800000),  # S1 = -inf gates
+    (0x40000000, 0x7fc00000, 0x3f800000, 0x3f800000),  # S1 = qNaN gates
+    (0x40000000, 0xffc00000, 0x3f800000, 0x3f800000),  # S1 = -qNaN gates
+    (0x00000000, 0x7f800000, 0x3f800000, 0x3f800000),  # 0 * +inf = +0, not NaN
+    (0x00000000, 0xbf800000, 0x3f800000, 0x40000000),  # +0 * -1 = +0
+    (0x80000000, 0x40400000, 0x3f800000, 0x40000000),  # -0 * 3 = +0
+    (0x7f7fffff, 0x40800000, 0x3f800000, 0x3f800000),  # overflow to +inf
+    (0x00400000, 0x40000000, 0x3f800000, 0x3f800000),  # denormal input, normal result
+    (0x00400000, 0x3f000000, 0x3f800000, 0x3f800000),  # denormal input and result
+    (0x3f800800, 0x3f800800, 0x3f000000, 0x3f800000),  # (1+2^-12)^2 = 0x3f801000, not mad(c=0.5)
+    (0x3f800800, 0x3f7ff000, 0x3f800000, 0x3f800000),  # (1+2^-12)(1-2^-12) = 0x3f7fffff, not mad(c=1)
+    (0x40000000, 0x40400000, 0x3f800000, 0x00000001),  # positive denormal S2 passes
+    (0x40000000, 0xbf800000, 0x7f800000, 0x3f800000),  # +inf S2 passes
+    (0x40000000, 0xc0400000, 0x3f800000, 0x3f800000),  # absolute value of -3
+)
+
+
+def mullit_word(a_word, b_word, c_word):
+    """The lighting multiply on raw binary32 words; Python keeps subnormals, signed zeros and NaN bits."""
+    if (((c_word - 1) & 0xffffffff) >= 0x7f800000
+            or b_word in (0xff7fffff, 0xff800000) or (b_word & 0x7fffffff) > 0x7f800000):
+        return 0xff7fffff
+    if (a_word & 0x7fffffff) == 0 or (b_word & 0x7fffffff) == 0:
+        return 0
+    product = struct.unpack("<f", struct.pack("<I", a_word))[0] * struct.unpack("<f", struct.pack("<I", b_word))[0]
+    if abs(product) > 3.4028234663852886e38:
+        return 0x7f800000 if product > 0 else 0xff800000
+    return struct.unpack("<I", struct.pack("<f", single(product)))[0]
+
+
+def mullit_channels(row):
+    a, b, c1, c2 = row
+    return (mullit_word(a, b, c1), mullit_word(a, b, c2),
+            mullit_word(a ^ 0x80000000, b & 0x7fffffff, c1), mullit_word(a, b, c2 ^ 0x80000000))
+
+
+def check_mullit_controls():
+    """Static checks for the lighting multiply, run by check_controls()."""
+    program = uncompressed_export(["v_mullit_f32 v12, s44, s45, s46"])
+    hlsl = translate(program)
+    body = hlsl.split("float4 main", 1)[1]
+    assert body.count("mullit32(") == 1 and "mad32(" not in body, body
+    assert "float mullit32(float a, float b, float c)" in hlsl
+    assert translate(uncompressed_export(["v_mullit_f32_e64 v12, s44, s45, s46"])) == hlsl
+    modified = translate(uncompressed_export(["v_mullit_f32 v12, -s44, |s45|, -s46"]))
+    assert "mullit32((-params[0].w), abs(params[1].x), (-params[1].y));" in modified, modified
+    assert "saturate(mullit32(" in translate(uncompressed_export(["v_mullit_f32 v12, s44, s45, s46 clamp"]))
+    assert "mullit32(2.0f, 3.0f, 1.0f)" in translate(uncompressed_export(["v_mullit_f32 v12, 2.0, 3.0, 1.0"]))
+    expect_value_error(translate, uncompressed_export(["v_mullit_f32_e32 v12, s44, s45, s46"]),
+                       "VOP3-only operation does not support e32 encoding: v_mullit")
+    for line in ("v_mullit_f32 v12, s44, s45",
+                 "v_mullit_f32 v12, s44, s45, s46, s47",
+                 "v_mullit_f32 v12, s44, s45, s46 mul:2",
+                 "v_mullit_f32_dpp v12, v18, v19, v20 quad_perm:[0,1,2,3] row_mask:0xf bank_mask:0xf",
+                 "v_mullit_f32_sdwa v12, v18, v19, v20 dst_sel:DWORD dst_unused:UNUSED_PAD "
+                 "src0_sel:DWORD src1_sel:DWORD"):
+        must_reject(translate, uncompressed_export([line]))
+    assert "mullit" in ALU and "mullit" not in pixel_aot.DPP_ALU and "mullit" not in pixel_aot.SDWA_ALU
+    assert mullit_word(0x40000000, 0x40400000, 0x3f800000) == 0x40c00000
+    assert mullit_word(0x40000000, 0x40400000, 0x00000000) == 0xff7fffff
+    assert mullit_word(0x00000000, 0x7f800000, 0x3f800000) == 0
+    assert mullit_word(0x40000000, 0xff800000, 0x3f800000) == 0xff7fffff
+    assert mullit_channels(MULLIT_WORDS[16]) == (0x3f801000, 0x3f801000, 0xbf801000, 0xff7fffff)
+    assert mullit_channels(MULLIT_WORDS[17]) == (0x3f7fffff, 0x3f7fffff, 0xbf7fffff, 0xff7fffff)
+
+
+def check_mullit_draw(directory, compiler, renderer, backend):
+    """Draw the lighting multiply through the exact-word render target, then compile significant mutations."""
+    source = directory / "mullit.hlsl"
+    shader = directory / "mullit.cso"
+    hlsl = translate_int(uncompressed_export(MULLIT_BODY))
+    source.write_text(hlsl, encoding="ascii")
+    compile_shader(compiler, source, shader)
+    cases = []
+
+    def add_case(name, row, channels, status):
+        constants = bytearray(256)
+        struct.pack_into("<4I", constants, 12, *row)
+        path = directory / f"mullit-{name}.case"
+        write_case(path, bytes(constants), tuple(as_float(word) for word in channels), integer_rt=True)
+        cases.append((path, status))
+
+    for index, row in enumerate(MULLIT_WORDS):
+        add_case(f"row-{index}", row, mullit_channels(row), "pass")
+    first = mullit_channels(MULLIT_WORDS[0])
+    for name, channel, value in (("mad", 0, 0x40e00000), ("neg", 3, 0x40c00000),
+                                 ("swap", 0, 0x40000000), ("swap-s2", 1, 0x40000000)):
+        wrong = list(first)
+        wrong[channel] = value
+        assert wrong[channel] != first[channel]
+        add_case(f"wrong-{name}", MULLIT_WORDS[0], wrong, "mismatch")
+    # The absolute-value channel is only discriminating with a negative S1; use the last row.
+    absolute = list(mullit_channels(MULLIT_WORDS[20]))
+    absolute[2] = 0x40c00000
+    add_case("wrong-abs-negative", MULLIT_WORDS[20], absolute, "mismatch")
+    gate = list(mullit_channels(MULLIT_WORDS[2]))
+    gate[0] = 0x40c00000
+    add_case("wrong-gate", MULLIT_WORDS[2], gate, "mismatch")
+    zero = list(mullit_channels(MULLIT_WORDS[10]))
+    zero[0] = 0x3f800000
+    add_case("wrong-zero", MULLIT_WORDS[10], zero, "mismatch")
+    try:
+        run_pixel_batch(renderer, backend, shader, cases)
+    except subprocess.CalledProcessError as error:
+        if error.returncode == 77:
+            return 77
+        raise
+
+    def expect_mismatch(text, case, label):
+        source.write_text(text, encoding="ascii")
+        compile_shader(compiler, source, shader)
+        result = subprocess.run([renderer, backend, "--check-pixel-case", shader, case],
+                                capture_output=True, text=True)
+        if result.returncode != 1 or "pixel_mismatch" not in result.stderr:
+            raise AssertionError(f"{label} escaped detection\n{result.stdout}\n{result.stderr}")
+
+    mad_body = [line.replace("v_mullit_f32", "v_mad_f32") for line in MULLIT_BODY]
+    assert mad_body != MULLIT_BODY
+    expect_mismatch(translate_int(uncompressed_export(mad_body)), cases[0][0], "v_mad_f32 substitution")
+    swapped = list(MULLIT_BODY)
+    swapped[2] = "v_mullit_f32 v12, s44, v19, v18"
+    assert swapped != MULLIT_BODY
+    expect_mismatch(translate_int(uncompressed_export(swapped)), cases[0][0], "S1/S2 swap")
+    mul_body = [
+        "v_mov_b32_e32 v18, s45",
+        "v_mul_f32 v12, s44, v18",
+        "v_mul_f32 v13, s44, v18",
+        "v_mul_f32 v14, -s44, |v18|",
+        "v_mul_f32 v15, s44, v18",
+    ]
+    expect_mismatch(translate_int(uncompressed_export(mul_body)), cases[2][0], "dropped S2 gate")
+    for old, new, case, label in (
+            ("return lowest ? asfloat(0xff7fffffu) : product;", "return product;", 2, "dropped gate helper"),
+            ("? 0.0f : a * b", "? a * b : a * b", 10, "dropped zero rule"),
+            ("(uc - 1u) >= 0x7f800000u", "uc >= 0x7f800000u", 2, "zero gate on the encoding"),
+            ("ub == 0xff7fffffu || ", "", 6, "-FLT_MAX gate")):
+        assert old in hlsl, old
+        expect_mismatch(hlsl.replace(old, new, 1), cases[case][0], label)
+
+    # S0 = qNaN propagates a NaN unless a zero factor selects +0; the renderer checks the NaN class only.
+    nan_body = [
+        "v_mullit_f32 v12, s44, s45, s46",
+        "v_mov_b32_e32 v13, 1.0",
+        "v_mov_b32_e32 v14, 2.0",
+        "v_mov_b32_e32 v15, 3.0",
+    ]
+    source.write_text(translate(uncompressed_export(nan_body)), encoding="ascii")
+    compile_shader(compiler, source, shader)
+    constants = bytearray(256)
+    struct.pack_into("<3I", constants, 12, 0x7fc00000, 0x40000000, 0x3f800000)
+    nan_case = write_case(directory / "mullit-nan.case", bytes(constants), (math.nan, 1.0, 2.0, 3.0),
+                          nan_mask=0b0001)
+    zero_constants = bytearray(256)
+    struct.pack_into("<3I", zero_constants, 12, 0x7fc00000, 0x00000000, 0x3f800000)
+    zero_case = write_case(directory / "mullit-nan-zero.case", bytes(zero_constants), (0.0, 1.0, 2.0, 3.0))
+    run_pixel_batch(renderer, backend, shader, [(nan_case, "pass"), (zero_case, "pass")])
+    return 0
 
 
 def check_predicate_draws(directory, compiler, renderer, backend):
@@ -12698,6 +13112,462 @@ def check_f16_cvt_norm_draw(directory, compiler, renderer, backend):
     return 0
 
 
+# Packed binary16 pknorm/pkrtz conversions and the SDWA dword select. The pknorm sources are static inline
+# binary16 values under the finite-proof contract; pkrtz and cndmask read the constant-buffer words so the
+# draw can vary ties, overflow, NaN, signed zero and every source/destination subword selection per row.
+F16_PACKS_PROGRAMS = {
+    "pknorm": [
+        # Signed and unsigned boundaries: -1.0 gives -32767 / 0, +1.0 gives 32767 / 65535.
+        "v_cvt_pknorm_i16_f16 v12, -1.0, 1.0",
+        "v_cvt_pknorm_u16_f16 v13, -1.0, 1.0",
+        # Exact +-0.5 ties round to even (16384 and -16384 as signed).
+        "v_cvt_pknorm_i16_f16 v14, 0.5, -0.5",
+        # Inexact 0.50048828125 and the largest positive subnormal (u16 32799 and 4).
+        "v_cvt_pknorm_u16_f16 v15, 0x3801, 0x03ff",
+    ],
+    "pkrtz": [
+        "v_cvt_pkrtz_f16_f32_e64 v12, s44, s45",
+        "v_cvt_pkrtz_f16_f32_e64 v13, s46, s47",
+        "v_cvt_pkrtz_f16_f32_e64 v14, -s44, |s45|",
+        "v_cvt_pkrtz_f16_f32_e64 v15, -|s46|, s44",
+    ],
+}
+F16_PACKS_ROWS = {
+    # RTZ tie (1+3*2^-11 is 0x3c01 toward zero but 0x3c02 nearest even), exact values, overflow, infinities,
+    # signed zero, a NaN, and a positive binary32 half way below the smallest binary16 subnormal.
+    "pkrtz": (
+        (0x3f803000, 0xbf803000, 0x3f801000, 0x477fe000),
+        (0x7f800000, 0xff800000, 0xffc02000, 0x7fc02000),
+        (0x477ff000, 0xc7800000, 0x33000001, 0x80000000),
+    ),
+}
+F16_PACKS_SEL = {"BYTE_0": (0, 8), "BYTE_1": (8, 8), "BYTE_2": (16, 8), "BYTE_3": (24, 8),
+                 "WORD_0": (0, 16), "WORD_1": (16, 16), "DWORD": (0, 32)}
+
+# The exact VOP2 SDWA select. Sources are VGPRs; the fourth operand is the implicit VCC use.
+SDWA_CNDMASK_PREFIX = [
+    "v_mov_b32_e32 v18, s44",
+    "v_mov_b32_e32 v19, s45",
+    "v_mov_b32_e32 v20, s46",
+    "v_mov_b32_e32 v21, s47",
+    "v_cmp_lt_u32_e32 vcc_lo, v18, v19",
+]
+SDWA_CNDMASK_PROGRAMS = {
+    "plain": [
+        "v_cndmask_b32_e32 v12, v18, v19, vcc_lo",
+        "v_cndmask_b32_sdwa v13, v18, v19, vcc_lo dst_sel:DWORD dst_unused:UNUSED_PAD "
+        "src0_sel:DWORD src1_sel:DWORD",
+        "v_cndmask_b32_sdwa v14, v18, v19, vcc_lo dst_sel:DWORD dst_unused:UNUSED_PAD "
+        "src0_sel:BYTE_0 src1_sel:BYTE_0",
+        "v_cndmask_b32_e32 v15, v18, v19, vcc_lo",
+    ],
+    "dword": [
+        "v_cndmask_b32_sdwa v12, v18, v19, vcc_lo dst_sel:DWORD dst_unused:UNUSED_PAD "
+        "src0_sel:BYTE_0 src1_sel:BYTE_1",
+        "v_cndmask_b32_sdwa v13, v18, v19, vcc_lo dst_sel:DWORD dst_unused:UNUSED_PAD "
+        "src0_sel:BYTE_2 src1_sel:BYTE_3",
+        "v_cndmask_b32_sdwa v14, v20, v21, vcc_lo dst_sel:DWORD dst_unused:UNUSED_PAD "
+        "src0_sel:WORD_0 src1_sel:WORD_1",
+        "v_cndmask_b32_sdwa v15, v20, v21, vcc_lo dst_sel:DWORD dst_unused:UNUSED_PAD "
+        "src0_sel:DWORD src1_sel:DWORD",
+    ],
+    "bytes": [
+        "v_mov_b32_e32 v12, 0x89abcdef",
+        "v_mov_b32_e32 v13, 0x01234567",
+        "v_mov_b32_e32 v14, 0x76543210",
+        "v_mov_b32_e32 v15, 0xfedcba98",
+        "v_cndmask_b32_sdwa v12, v20, v21, vcc_lo dst_sel:BYTE_0 dst_unused:UNUSED_PAD "
+        "src0_sel:DWORD src1_sel:DWORD",
+        "v_cndmask_b32_sdwa v13, v20, v21, vcc_lo dst_sel:BYTE_1 dst_unused:UNUSED_PAD "
+        "src0_sel:BYTE_0 src1_sel:BYTE_1",
+        "v_cndmask_b32_sdwa v14, v20, v21, vcc_lo dst_sel:BYTE_2 dst_unused:UNUSED_PAD "
+        "src0_sel:WORD_0 src1_sel:WORD_1",
+        "v_cndmask_b32_sdwa v15, v20, v21, vcc_lo dst_sel:BYTE_3 dst_unused:UNUSED_PAD "
+        "src0_sel:BYTE_2 src1_sel:BYTE_3",
+    ],
+    "words": [
+        "v_mov_b32_e32 v12, 0x89abcdef",
+        "v_mov_b32_e32 v13, 0x01234567",
+        "v_mov_b32_e32 v14, 0x76543210",
+        "v_mov_b32_e32 v15, 0xfedcba98",
+        "v_cndmask_b32_sdwa v12, v18, v19, vcc_lo dst_sel:WORD_0 dst_unused:UNUSED_PAD "
+        "src0_sel:WORD_1 src1_sel:WORD_0",
+        "v_cndmask_b32_sdwa v13, v18, v19, vcc_lo dst_sel:WORD_1 dst_unused:UNUSED_PAD "
+        "src0_sel:BYTE_0 src1_sel:BYTE_1",
+        "v_cndmask_b32_sdwa v14, v20, v21, vcc_lo dst_sel:WORD_0 dst_unused:UNUSED_PRESERVE "
+        "src0_sel:DWORD src1_sel:BYTE_2",
+        "v_cndmask_b32_sdwa v15, v20, v21, vcc_lo dst_sel:WORD_1 dst_unused:UNUSED_PRESERVE "
+        "src0_sel:WORD_0 src1_sel:DWORD",
+    ],
+}
+SDWA_CNDMASK_ROWS = (
+    (0x81234500, 0x7fabcdef, 0xdeadbeef, 0x01020304),
+    (0x000000ff, 0xff000000, 0x89abcdef, 0x7f800000),
+    (0xffffffff, 0x80000000, 0x00000000, 0x80ff7f01),
+)
+SDWA_CNDMASK_OLD = (0x89abcdef, 0x01234567, 0x76543210, 0xfedcba98)
+
+
+def sdwa_cndmask_program(name):
+    return SDWA_CNDMASK_PREFIX + SDWA_CNDMASK_PROGRAMS[name]
+
+
+def sdwa_cndmask_place(value, sel, unused, old):
+    offset, width = pixel_aot.SDWA_SEL[sel]
+    if width == 32:
+        return value & 0xffffffff
+    field = ((value & ((1 << width) - 1)) << offset) & 0xffffffff
+    if unused == "UNUSED_PAD":
+        return field
+    keep = ~(((1 << width) - 1) << offset) & 0xffffffff
+    return (old & keep) | field
+
+
+def sdwa_cndmask_expected(name, row):
+    a, b, c, d = row
+    condition = a < b
+    choose = lambda s0, s1, w0, w1: sdwa_choice_field(w1 if condition else w0, s1 if condition else s0)
+    if name == "plain":
+        chosen = b if condition else a
+        return (chosen, chosen, chosen & 0xff, chosen)
+    if name == "dword":
+        return (
+            choose("BYTE_0", "BYTE_1", a, b),
+            choose("BYTE_2", "BYTE_3", a, b),
+            choose("WORD_0", "WORD_1", c, d),
+            choose("DWORD", "DWORD", c, d),
+        )
+    if name == "bytes":
+        return (
+            sdwa_cndmask_place(choose("DWORD", "DWORD", c, d), "BYTE_0", "UNUSED_PAD", SDWA_CNDMASK_OLD[0]),
+            sdwa_cndmask_place(choose("BYTE_0", "BYTE_1", c, d), "BYTE_1", "UNUSED_PAD", SDWA_CNDMASK_OLD[1]),
+            sdwa_cndmask_place(choose("WORD_0", "WORD_1", c, d), "BYTE_2", "UNUSED_PAD", SDWA_CNDMASK_OLD[2]),
+            sdwa_cndmask_place(choose("BYTE_2", "BYTE_3", c, d), "BYTE_3", "UNUSED_PAD", SDWA_CNDMASK_OLD[3]),
+        )
+    if name == "words":
+        return (
+            sdwa_cndmask_place(choose("WORD_1", "WORD_0", a, b), "WORD_0", "UNUSED_PAD", SDWA_CNDMASK_OLD[0]),
+            sdwa_cndmask_place(choose("BYTE_0", "BYTE_1", a, b), "WORD_1", "UNUSED_PAD", SDWA_CNDMASK_OLD[1]),
+            sdwa_cndmask_place(choose("DWORD", "BYTE_2", c, d), "WORD_0", "UNUSED_PRESERVE", SDWA_CNDMASK_OLD[2]),
+            sdwa_cndmask_place(choose("WORD_0", "DWORD", c, d), "WORD_1", "UNUSED_PRESERVE", SDWA_CNDMASK_OLD[3]),
+        )
+    raise AssertionError(name)
+
+
+def sdwa_choice_field(word, sel):
+    offset, width = F16_PACKS_SEL[sel]
+    return (word >> offset) & ((1 << width) - 1)
+
+
+def check_sdwa_cndmask_controls():
+    """Static lowering and refusals for the exact VOP2 SDWA select."""
+    for name in SDWA_CNDMASK_PROGRAMS:
+        translate_int(uncompressed_export(sdwa_cndmask_program(name)))
+    assert "v_cndmask_b32_sdwa" in ACCEPTED
+    fields = "dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:DWORD src1_sel:DWORD"
+    prefix = SDWA_CNDMASK_PREFIX
+    for bad, message, use_prefix in (
+        (f"v_cndmask_b32_sdwa v24, sext(v18), v19, vcc_lo {fields}",
+         "sext() is not lowered for SDWA select sources", True),
+        (f"v_cndmask_b32_sdwa v24, s44, v19, vcc_lo {fields}",
+         "SDWA select source is not a VGPR", True),
+        (f"v_cndmask_b32_sdwa v24, v18, 0x1, vcc_lo {fields}",
+         "SDWA select source is not a VGPR", True),
+        (f"v_cndmask_b32_sdwa v24, v18, v19, s52 {fields}",
+         "SDWA select mask must be vcc or vcc_lo", True),
+        (f"v_cndmask_b32_sdwa v24, v18, v19, vcc_lo dst_sel:DWORD dst_unused:UNUSED_SEXT "
+         "src0_sel:DWORD src1_sel:DWORD", "UNUSED_SEXT is not lowered", True),
+        ("v_cndmask_b32_sdwa v24, v18, v19, vcc_lo dst_sel:WORD_0 dst_unused:UNUSED_PRESERVE "
+         "src0_sel:DWORD src1_sel:DWORD", "UNUSED_PRESERVE needs a tracked numeric destination", True),
+        (f"v_cndmask_b32_sdwa v24, v18, v19, vcc_lo clamp {fields}", "Unsupported instruction", True),
+        (f"v_cndmask_b32_sdwa v24, -v18, v19, vcc_lo {fields}",
+         "SDWA select source is not a VGPR", True),
+        (f"v_cndmask_b32_sdwa v24, v18, |v19|, vcc_lo {fields}",
+         "SDWA select source is not a VGPR", True),
+        ("v_cndmask_b32_sdwa v24, v18, v19, vcc_lo dst_sel:BYTE_4 dst_unused:UNUSED_PAD "
+         "src0_sel:DWORD src1_sel:DWORD", "Unsupported instruction", True),
+        ("v_cndmask_b32_sdwa v24, v18, v19, vcc_lo dst_sel:DWORD dst_unused:UNUSED_PAD "
+         "src0_sel:DWORD", "Unsupported instruction", True),
+        (f"v_cndmask_b32_sdwa v24, v256, v19, vcc_lo {fields}", "VGPR out of range", True),
+        ("v_cndmask_b32_sdwa v24, v18, v19, vcc_lo dst_sel:DWORD dst_unused:UNUSED_PAD "
+         "src0_sel:DWORD src1_sel:DWORD src2_sel:DWORD", "Unsupported instruction", True),
+        (f"v_cndmask_b32_sdwa v24, v18, v19, vcc_lo {fields}", "Select mask is not a tracked comparison",
+         False),
+    ):
+        program = (prefix if use_prefix else prefix[:4]) + [bad]
+        expect_value_error(translate_int, uncompressed_export(program), message)
+    # The alias vcc is the same tracked mask; the draw uses vcc_lo.
+    translate_int(uncompressed_export(prefix + [
+        "v_cndmask_b32_sdwa v12, v18, v19, vcc dst_sel:DWORD dst_unused:UNUSED_PAD "
+        "src0_sel:DWORD src1_sel:DWORD"]))
+    # Writes and reads that overlap an outstanding sample are refused before emission.
+    base = uncompressed_export([])
+    vm_wait = base.index("s_waitcnt vmcnt(0)")
+    cnd = prefix + ["v_cndmask_b32_sdwa v12, v18, v19, vcc_lo " + fields]
+    expect_value_error(translate_int, base[:vm_wait] + cnd + base[vm_wait:],
+                       "Write overlaps an outstanding sample")
+    cnd = prefix + ["v_cndmask_b32_sdwa v24, v12, v19, vcc_lo " + fields]
+    expect_value_error(translate_int, base[:vm_wait] + cnd + base[vm_wait:],
+                       "Read overlaps an outstanding sample")
+    masked = base.index("s_wqm_b64 exec, exec")
+    expect_value_error(translate_int, base[:masked] + [
+        "s_mov_b32 s44, 0", "s_mov_b32 s45, 1", "v_mov_b32_e32 v18, s44",
+        "v_mov_b32_e32 v19, s45", "v_cmp_lt_u32_e32 vcc_lo, v18, v19"] +
+        [base[masked], "v_cndmask_b32_sdwa v24, v18, v19, vcc_lo " + fields] + base[masked + 1:],
+        "Invalid select operation")
+
+
+SDWA_CNDMASK_MUTATIONS = {
+    "plain": (
+        ("v_cndmask_b32_sdwa v13, v18, v19", "v_cndmask_b32_sdwa v13, v19, v18"),
+        ("v_cmp_lt_u32_e32 vcc_lo", "v_cmp_gt_u32_e32 vcc_lo"),
+    ),
+    "dword": (
+        ("v12, v18, v19", "v12, v19, v18"),
+        ("src0_sel:BYTE_2 src1_sel:BYTE_3", "src0_sel:BYTE_3 src1_sel:BYTE_2"),
+        ("src0_sel:WORD_0 src1_sel:WORD_1", "src0_sel:WORD_1 src1_sel:WORD_0"),
+    ),
+    "bytes": (
+        ("v12, v20, v21, vcc_lo dst_sel:BYTE_0", "v12, v20, v21, vcc_lo dst_sel:BYTE_1"),
+        ("src1_sel:BYTE_1", "src1_sel:BYTE_2"),
+        ("v14, v20, v21, vcc_lo dst_sel:BYTE_2 dst_unused:UNUSED_PAD",
+         "v14, v20, v21, vcc_lo dst_sel:BYTE_2 dst_unused:UNUSED_PRESERVE"),
+    ),
+    "words": (
+        ("v13, v18, v19, vcc_lo dst_sel:WORD_1", "v13, v18, v19, vcc_lo dst_sel:WORD_0"),
+        ("v14, v20, v21, vcc_lo dst_sel:WORD_0 dst_unused:UNUSED_PRESERVE",
+         "v14, v20, v21, vcc_lo dst_sel:WORD_0 dst_unused:UNUSED_PAD"),
+        ("v15, v20, v21, vcc_lo", "v15, v21, v20, vcc_lo"),
+    ),
+}
+
+
+def f32_fraction_ref(bits):
+    """Exact value of a finite binary32 encoding as a Fraction."""
+    sign = -1 if bits & 0x80000000 else 1
+    exponent, mantissa = (bits >> 23) & 0xff, bits & 0x7fffff
+    if exponent == 0:
+        return sign * Fraction(mantissa, 1 << 149)
+    return sign * Fraction((1 << 23) | mantissa, 1 << 23) * (Fraction(2) ** (exponent - 127))
+
+
+def f32_to_f16_rtz_ref(bits):
+    """Independent reference for v_cvt_pkrtz_f16_f32: binary32 to binary16 toward zero.
+
+    Finite values take the largest binary16 grid point not above the magnitude; the sign is kept, so a value
+    below 2^-24 becomes a signed zero and overflow becomes the largest finite half. Infinities stay infinities.
+    NaNs follow the same quieted payload convention as narrow16(), the reference of dpp_f16_narrow16_ref.
+    """
+    bits &= 0xffffffff
+    if ((bits >> 23) & 0xff) == 0xff:
+        return dpp_f16_narrow16_ref(bits)
+    sign = (bits >> 16) & 0x8000
+    magnitude = abs(f32_fraction_ref(bits))
+    return sign | (bisect.bisect_right(F16_GRID_VALUES, magnitude) - 1)
+
+
+def pack16_rtz_ref(lo_bits, hi_bits):
+    return f32_to_f16_rtz_ref(lo_bits) | (f32_to_f16_rtz_ref(hi_bits) << 16)
+
+
+def pkrtz_expected(words):
+    """Four packed words of F16_PACKS_PROGRAMS["pkrtz"], including the abs/neg modifiers."""
+    a, b, c, d = words
+    return (
+        pack16_rtz_ref(a, b),
+        pack16_rtz_ref(c, d),
+        pack16_rtz_ref(a ^ 0x80000000, b & 0x7fffffff),
+        pack16_rtz_ref((c & 0x7fffffff) ^ 0x80000000, a),
+    )
+
+
+def pknorm_expected():
+    return (
+        f16_cvt_norm_reference(True, 0xbc00) | (f16_cvt_norm_reference(True, 0x3c00) << 16),
+        f16_cvt_norm_reference(False, 0xbc00) | (f16_cvt_norm_reference(False, 0x3c00) << 16),
+        f16_cvt_norm_reference(True, 0x3800) | (f16_cvt_norm_reference(True, 0xb800) << 16),
+        f16_cvt_norm_reference(False, 0x3801) | (f16_cvt_norm_reference(False, 0x03ff) << 16),
+    )
+
+
+def check_f16_packs_controls():
+    """Static lowering, reference and refusal controls for the four new forms."""
+    pknorm = translate_f16(uncompressed_export(F16_PACKS_PROGRAMS["pknorm"]))
+    assert pknorm.count("asfloat(cvt_norm_i16_f16(") == 2, pknorm
+    assert pknorm.count("asfloat(cvt_norm_u16_f16(") == 2, pknorm
+    for statement in (
+        "    uint hf20_0 = (48128u) & 0xffffu;",
+        "    uint hf20_1 = (15360u) & 0xffffu;",
+        "    precise float alu20 = asfloat(cvt_norm_i16_f16(hf20_0) | (cvt_norm_i16_f16(hf20_1) << 16));",
+        "    precise float alu21 = asfloat(cvt_norm_u16_f16(hf21_0) | (cvt_norm_u16_f16(hf21_1) << 16));",
+        "    precise float alu22 = asfloat(cvt_norm_i16_f16(hf22_0) | (cvt_norm_i16_f16(hf22_1) << 16));",
+        "    precise float alu23 = asfloat(cvt_norm_u16_f16(hf23_0) | (cvt_norm_u16_f16(hf23_1) << 16));",
+    ):
+        assert statement in pknorm, statement
+    assert pknorm_expected() == (0x7fff8001, 0xffff0000, 0xc0004000, 0x0004801f), pknorm_expected()
+    pkrtz = translate(uncompressed_export(F16_PACKS_PROGRAMS["pkrtz"]))
+    assert "pack16_rtz(" in pkrtz
+    for name in SDWA_CNDMASK_PROGRAMS:
+        translate_int(uncompressed_export(sdwa_cndmask_program(name)))
+    assert {"v_cvt_pknorm_i16_f16", "v_cvt_pknorm_u16_f16",
+            "v_cvt_pkrtz_f16_f32_e64", "v_cndmask_b32_sdwa"} <= ACCEPTED
+    # RTZ is one step below nearest even on the tie, becomes the largest finite half on overflow, keeps
+    # infinities and signed zeros, quiets a NaN, and flushes a value below the smallest half subnormal.
+    assert dpp_f16_narrow16_ref(0x3f803000) == 0x3c02
+    assert f32_to_f16_rtz_ref(0x3f803000) == 0x3c01
+    assert f32_to_f16_rtz_ref(0x477ff000) == 0x7bff
+    assert f32_to_f16_rtz_ref(0x47800000) == 0x7bff
+    assert f32_to_f16_rtz_ref(0xc7800000) == 0xfbff
+    assert f32_to_f16_rtz_ref(0x7f800000) == 0x7c00
+    assert f32_to_f16_rtz_ref(0xff800000) == 0xfc00
+    assert f32_to_f16_rtz_ref(0x80000000) == 0x8000
+    assert f32_to_f16_rtz_ref(0x00000000) == 0x0000
+    assert f32_to_f16_rtz_ref(0x7fc02000) == 0x7e01
+    assert f32_to_f16_rtz_ref(0xffc02000) == 0xfe01
+    assert f32_to_f16_rtz_ref(0x33000001) == 0x0000
+    # Every mutation changes the lowered source; the draw below checks that they also change the output.
+    assert translate_f16(uncompressed_export([line.replace("v_cvt_pknorm_i16_f16 v12", "v_cvt_pknorm_u16_f16 v12")
+                                             for line in F16_PACKS_PROGRAMS["pknorm"]])) != pknorm
+    assert translate(uncompressed_export([line.replace("v_cvt_pkrtz_f16_f32_e64 v14, -s44", "v_cvt_pkrtz_f16_f32_e64 v14, s44")
+                                         for line in F16_PACKS_PROGRAMS["pkrtz"]])) != pkrtz
+    # pknorm: VOP3 only, finite static proofs, no clamp/omod/op_sel or float modifiers, in-range destination.
+    src = ["v_mov_b32_e32 v20, 0x3800"]
+    for bad, message in (
+        ("v_cvt_pknorm_i16_f16_e32 v24, v20, v20", "Unsupported instruction"),
+        ("v_cvt_pknorm_i16_f16 v24, v20, v20 clamp", "Unsupported instruction"),
+        ("v_cvt_pknorm_i16_f16 v24, v20, v20 mul:2", "Unsupported instruction"),
+        ("v_cvt_pknorm_i16_f16 v24, v20, v20 op_sel:[0,1]", "Unsupported instruction"),
+        ("v_cvt_pknorm_i16_f16 v24, -v20, v20", "Unsupported binary16 source modifier -v20"),
+        ("v_cvt_pknorm_u16_f16 v24, v20, -v20", "Unsupported binary16 source modifier -v20"),
+        ("v_cvt_pknorm_i16_f16 v24, s44, v20", "binary16 operand lacks a finite proof: s44"),
+        ("v_cvt_pknorm_u16_f16 v24, v20, 3.0", "Unsupported binary16 operand 3.0"),
+        ("v_cvt_pknorm_i16_f16 v256, v20, v20", "Register out of range: v256"),
+        ("v_cvt_pknorm_i16_f16 v24, v20", "Unsupported instruction"),
+    ):
+        expect_value_error(translate_f16, uncompressed_export([*src, bad]), message)
+    expect_value_error(translate_f16, uncompressed_export(["v_mov_b32_e32 v20, 0x7c00",
+                                                          "v_cvt_pknorm_i16_f16 v24, v20, v20"]),
+                       "binary16 operand is not finite: v20")
+    expect_value_error(translate_f16, uncompressed_export(["v_mov_b32_e32 v20, 0x7e00",
+                                                          "v_cvt_pknorm_u16_f16 v24, 0.5, v20"]),
+                       "binary16 operand is not finite: v20")
+    # pkrtz: no clamp/omod, in-range destination, and the usual entry-mask/sample guards.
+    for bad in ("v_cvt_pkrtz_f16_f32_e64 v24, s44, s45 clamp", "v_cvt_pkrtz_f16_f32_e64 v24, s44, s45 mul:2",
+                "v_cvt_pkrtz_f16_f32_e64 v24, s44", "v_cvt_pkrtz_f16_f32_e64 v256, s44, s45"):
+        expect_value_error(translate, uncompressed_export([bad]),
+                           "Invalid pack operation" if "v256" in bad else "Unsupported instruction")
+    expect_value_error(translate, uncompressed_export(["v_cvt_pkrtz_f16_f32_e64 v24, sext(s44), s45"]),
+                       "Unsupported arithmetic operand sext(s44)")
+    check_sdwa_cndmask_controls()
+    # Scheduling: pending scalar load, outstanding sample and a non-entry EXEC mask are refused.
+    base = uncompressed_export([])
+    load = next(i for i, line in enumerate(base) if line.startswith("s_buffer_load_dwordx4"))
+    expect_value_error(translate, base[:load + 1] + ["v_cvt_pkrtz_f16_f32_e64 v24, s44, s45"] + base[load + 1:],
+                       "Constant read before load completion")
+    sample = next(i for i, line in enumerate(base) if line.startswith("image_sample"))
+    expect_value_error(translate_f16, base[:sample + 1] + ["v_cvt_pknorm_i16_f16 v12, 0.5, 1.0"] + base[sample + 1:],
+                       "Write overlaps an outstanding sample")
+    expect_value_error(translate, base[:sample + 1] + ["v_cvt_pkrtz_f16_f32_e64 v12, s44, s45"] + base[sample + 1:],
+                       "Write overlaps an outstanding sample")
+    masked = base.index("s_wqm_b64 exec, exec") + 1
+    expect_value_error(translate_f16, base[:masked] +
+                       ["v_cvt_pknorm_u16_f16 v24, 0.5, 1.0"] + base[masked:],
+                       "Invalid binary16 packed conversion operation")
+    expect_value_error(translate, base[:masked] +
+                       ["v_cvt_pkrtz_f16_f32_e64 v24, s44, s45"] + base[masked:], "Invalid pack operation")
+
+
+def check_f16_packs_cndmask_draw(directory, compiler, renderer, backend):
+    check_f16_packs_controls()
+    # 1. pknorm: signed and unsigned boundaries, exact ties and inexact values, all statically proven.
+    pknorm_prog = uncompressed_export(F16_PACKS_PROGRAMS["pknorm"])
+    pknorm_src = directory / "f16_packs_pknorm.hlsl"
+    pknorm_cso = directory / "f16_packs_pknorm.cso"
+    pknorm_case = directory / "f16_packs_pknorm.case"
+    pknorm_case.write_bytes(bytes(256) + struct.pack("<4I", *pknorm_expected()) * 64 + b"\x01")
+    pknorm_src.write_text(translate_f16(pknorm_prog), encoding="ascii")
+    compile_shader(compiler, pknorm_src, pknorm_cso)
+    run_pixel_batch(renderer, backend, pknorm_cso, [(pknorm_case, "pass")])
+    # -Od keeps the integer cvt_norm arithmetic in DXIL instead of folding the static halves.
+    compile_shader(compiler, pknorm_src, pknorm_cso, mode="ftz", unoptimized=True)
+    run_pixel_batch(renderer, backend, pknorm_cso, [(pknorm_case, "pass")])
+    for old, new in (
+        ("v_cvt_pknorm_i16_f16 v12, -1.0, 1.0", "v_cvt_pknorm_u16_f16 v12, -1.0, 1.0"),
+        ("v_cvt_pknorm_i16_f16 v14, 0.5, -0.5", "v_cvt_pknorm_i16_f16 v14, -0.5, 0.5"),
+    ):
+        mutated = [line.replace(old, new) for line in pknorm_prog]
+        assert mutated != pknorm_prog, old
+        pknorm_src.write_text(translate_f16(mutated), encoding="ascii")
+        compile_shader(compiler, pknorm_src, pknorm_cso)
+        statuses, _ = run_pixel_batch_statuses(renderer, backend, pknorm_cso, [pknorm_case])
+        print(f"f16_packs pknorm mutation {old!r} -> {new!r}: statuses {statuses}")
+        if "mismatch" not in statuses:
+            raise AssertionError(f"f16_packs pknorm mutation {old!r} -> {new!r} escaped detection")
+    # 2. pkrtz: three runtime rows for RTZ ties, overflow, infinities, NaN and signed zero.
+    pkrtz_prog = uncompressed_export(F16_PACKS_PROGRAMS["pkrtz"])
+    pkrtz_src = directory / "f16_packs_pkrtz.hlsl"
+    pkrtz_cso = directory / "f16_packs_pkrtz.cso"
+    pkrtz_src.write_text(translate_int(pkrtz_prog), encoding="ascii")
+    compile_shader(compiler, pkrtz_src, pkrtz_cso)
+    pkrtz_cases = []
+    for index, row in enumerate(F16_PACKS_ROWS["pkrtz"]):
+        constants = bytearray(256)
+        struct.pack_into("<4I", constants, 12, *row)
+        case = directory / f"f16_packs_pkrtz_{index}.case"
+        case.write_bytes(bytes(constants) + struct.pack("<4I", *pkrtz_expected(row)) * 64 + b"\x01")
+        pkrtz_cases.append((case, "pass"))
+    run_pixel_batch(renderer, backend, pkrtz_cso, pkrtz_cases)
+    pkrtz_paths = [path for path, _ in pkrtz_cases]
+    # Nearest-even instead of RTZ must differ on the first row's tie; the other mutations exercise abs/neg
+    # and the half order.
+    for old, new in (
+        ("v_cvt_pkrtz_f16_f32_e64 v12, s44, s45", "v_cvt_pkrtz_f16_f32_e64 v12, s45, s44"),
+        ("v_cvt_pkrtz_f16_f32_e64 v14, -s44, |s45|", "v_cvt_pkrtz_f16_f32_e64 v14, s44, |s45|"),
+    ):
+        mutated = [line.replace(old, new) for line in pkrtz_prog]
+        assert mutated != pkrtz_prog, old
+        pkrtz_src.write_text(translate_int(mutated), encoding="ascii")
+        compile_shader(compiler, pkrtz_src, pkrtz_cso)
+        statuses, _ = run_pixel_batch_statuses(renderer, backend, pkrtz_cso, pkrtz_paths)
+        print(f"f16_packs pkrtz mutation {old!r} -> {new!r}: statuses {statuses}")
+        if "mismatch" not in statuses:
+            raise AssertionError(f"f16_packs pkrtz mutation {old!r} -> {new!r} escaped detection")
+    rtz_hlsl = translate_int(pkrtz_prog).replace("pack16_rtz(asfloat(", "narrow16(asfloat(")
+    pkrtz_src.write_text(rtz_hlsl, encoding="ascii")
+    compile_shader(compiler, pkrtz_src, pkrtz_cso)
+    statuses, _ = run_pixel_batch_statuses(renderer, backend, pkrtz_cso, pkrtz_paths)
+    print(f"f16_packs pkrtz RTZ->RNE mutation: statuses {statuses}")
+    if "mismatch" not in statuses:
+        raise AssertionError("f16_packs pkrtz RTZ->RNE mutation escaped detection")
+    # 3. cndmask: every source/destination selector, PAD/PRESERVE, and a plain-select tie.
+    for name, _ in SDWA_CNDMASK_PROGRAMS.items():
+        cndmask_prog = uncompressed_export(sdwa_cndmask_program(name))
+        cndmask_src = directory / f"f16_packs_cndmask_{name}.hlsl"
+        cndmask_cso = directory / f"f16_packs_cndmask_{name}.cso"
+        cndmask_src.write_text(translate_int(cndmask_prog), encoding="ascii")
+        compile_shader(compiler, cndmask_src, cndmask_cso)
+        cndmask_cases = []
+        for index, row in enumerate(SDWA_CNDMASK_ROWS):
+            constants = bytearray(256)
+            struct.pack_into("<4I", constants, 12, *row)
+            case = directory / f"f16_packs_cndmask_{name}_{index}.case"
+            case.write_bytes(bytes(constants) +
+                             struct.pack("<4I", *sdwa_cndmask_expected(name, row)) * 64 + b"\x01")
+            cndmask_cases.append((case, "pass"))
+        run_pixel_batch(renderer, backend, cndmask_cso, cndmask_cases)
+        cndmask_paths = [path for path, _ in cndmask_cases]
+        for old, new in SDWA_CNDMASK_MUTATIONS[name]:
+            mutated = [line.replace(old, new) for line in cndmask_prog]
+            assert mutated != cndmask_prog, (name, old)
+            cndmask_src.write_text(translate_int(mutated), encoding="ascii")
+            compile_shader(compiler, cndmask_src, cndmask_cso)
+            statuses, _ = run_pixel_batch_statuses(renderer, backend, cndmask_cso, cndmask_paths)
+            print(f"f16_packs cndmask {name} mutation {old!r} -> {new!r}: statuses {statuses}")
+            if "mismatch" not in statuses:
+                raise AssertionError(f"f16_packs cndmask {name} mutation {old!r} -> {new!r} escaped detection")
+    return 0
+
+
 # SDWA binary32 conversion, frexp_exp, and packed-RTZ fixtures covering 13 SDWA forms:
 # f32->int32 (cvt_{i32,u32,flr_i32,rpi_i32}_f32_sdwa, frexp_exp_i32_f32_sdwa),
 # int->f32 (cvt_f32_{i32,u32,ubyte0..3}_sdwa, cvt_off_f32_i4_sdwa), and v_cvt_pkrtz_f16_f32_sdwa.
@@ -15441,12 +16311,11 @@ def check_pack_int16_lowering():
     for op in PACK_OPS:
         expect_value_error(translate_int, uncompressed_export(["v_mov_b32_e32 v18, s45", f"{op}_e32 v12, s44, v18"]),
                            "does not support e32 encoding")
-    # The float packs stay unsupported: no public source found here states their rounding and bounds.
+    # The binary32 float packs stay unsupported: no public source found here states their rounding and bounds.
+    # Their binary16 pknorm neighbours are lowered by check_f16_packs_*.
     for neighbour in (
         "v_cvt_pknorm_i16_f32 v12, s44, v18",
         "v_cvt_pknorm_u16_f32 v12, s44, v18",
-        "v_cvt_pknorm_i16_f16 v12, s44, v18",
-        "v_cvt_pknorm_u16_f16 v12, s44, v18",
         "v_cvt_pk_u8_f32 v12, s44, v18, v18",
     ):
         must_reject(translate_int, uncompressed_export(["v_mov_b32_e32 v18, s45", neighbour]))
@@ -22682,6 +23551,7 @@ def _check_controls_inline(directory):
     must_reject(translate, with_constants(["v_madmk_f32_e64 v12, s44, 0x3e800000, v13"]))
     must_reject(translate, with_constants(["v_madak_f32_dpp v12, v13, v14, 0x3e800000 quad_perm:[0,1,2,3] row_mask:0xf bank_mask:0xf"]))
     must_reject(translate, with_constants(["v_madmk_f32_sdwa v12, v13, 0x3e800000, v14 dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:DWORD src1_sel:DWORD"]))
+    check_mullit_controls()
 
     # 3-operand vector float math: v_div_fmas_f32 and rejection of unverified v_fma_f16 / v_div_scale_f32
     for opcode in ("v_fma_f16", "v_fma_f16_e64"):
@@ -23718,6 +24588,7 @@ _CONTROL_SUBCHECKS = (
     "check_scc_skip_controls",
     "check_scc_diamond_controls",
     "check_scall_controls",
+    "check_subvector_loop_controls",
     "check_cmpx_controls",
     "check_shift64_controls",
     "check_region_body_controls",
@@ -23766,6 +24637,7 @@ _CONTROL_SUBCHECKS = (
     "check_pack_int16_lowering",
     "check_sat_pack_u8_lowering",
     "check_pack_b32_lowering",
+    "check_f16_packs_controls",
     "check_sad_lowering",
     "check_scalar_controls",
     "check_three_way_templates",
@@ -24359,6 +25231,7 @@ def check_binary(directory, assembler, objcopy, library):
     fixtures.append((lod_zero_sample(), translate))
     fixtures.append((with_constants(LITERAL_FMA_BODY), translate))
     fixtures.append((with_constants(MAD_LITERAL_BODY), translate))
+    fixtures.append((uncompressed_export(MULLIT_BODY), translate_int))
     fixtures.append((unpack_bytes(), translate))
     fixtures.append((reciprocal_iflag(), translate))
     fixtures.append((offset_nibbles(), translate))
@@ -24504,6 +25377,10 @@ def check_binary(directory, assembler, objcopy, library):
                          region_scalar_alu_program(opener=opener, skip=True)))
     fixtures.append((uncompressed_export(flat_scratch_ops_group1()), translate_int))
     fixtures.append((uncompressed_export(flat_scratch_ops_group2()), translate_int))
+    fixtures.append((subvector_asm(), translate_subvector_w32, "gfx1013",
+                     "+wavefrontsize32,-wavefrontsize64", subvector()))
+    fixtures.append((subvector_asm(), translate_subvector_w64, "gfx1030",
+                     "+wavefrontsize64,-wavefrontsize32", subvector()))
     for index, entry in enumerate(fixtures):
         instructions, lower_fixture = entry[:2]
         cpu = entry[2] if len(entry) > 2 else "gfx1013"
@@ -24536,6 +25413,7 @@ def check_binary(directory, assembler, objcopy, library):
     check_cvt_f32_f64_binary(directory, assembler, objcopy, library)
     check_cli_partial_export(directory, assembler, objcopy, library)
     check_scall_binary(directory, assembler, objcopy, library)
+    check_subvector_loop_binary(directory, assembler, objcopy, library)
 
 
 def check_wave32_mask_binary(directory, assembler, objcopy, library):
@@ -32842,13 +33720,15 @@ def main():
                     "draw-mac-legacy", "draw-carry-out", "draw-carry-in", "draw-mad64", "draw-cvt-f64-int", "draw-cvt-f64-f32", "draw-cvt-int-f64", "draw-cvt-f32-f64", "draw-f64-minmax-ldexp", "draw-pack-int16", "draw-pack-b32",
                     "draw-mac-legacy", "draw-carry-out", "draw-carry-in", "draw-mad64", "draw-cvt-f64-int", "draw-cvt-f64-f32", "draw-cvt-int-f64", "draw-cvt-f32-f64", "draw-f64-round", "draw-f64-arith", "draw-f64-fma", "draw-pack-int16", "draw-pack-b32",
                     "draw-sad",
+                    "draw-mac-legacy", "draw-carry-out", "draw-carry-in", "draw-mad64", "draw-cvt-f64-int", "draw-cvt-f64-f32", "draw-cvt-int-f64", "draw-cvt-f32-f64", "draw-pack-int16", "draw-pack-b32",
+                    "draw-sad", "draw-mullit",
                     "draw-int16-vop3", "draw-int16-ternary", "draw-compressed-export", "draw-uncompressed-export",
                     "draw-uncompressed-integer-export",
-                    "draw-title-loads", "draw-ds-swizzle", "draw-exec-regions", "draw-saveexec-family", "draw-cmpx-regions", "draw-cmpx-e64", "draw-cmpx-sdwa", "draw-scc-skip", "draw-s-call",
+                    "draw-title-loads", "draw-ds-swizzle", "draw-exec-regions", "draw-saveexec-family", "draw-cmpx-regions", "draw-cmpx-e64", "draw-cmpx-sdwa", "draw-scc-skip", "draw-s-call", "draw-subvector-loops",
                     "draw-region-body", "draw-region-waits", "draw-region-scalar-alu", "draw-region-scalar-load", "draw-div-fmas",
                     "draw-cmp64", "draw-cmp-f64", "draw-shift64",
                     "draw-f16-arith", "draw-f16-round", "draw-f16-rcp-sqrt", "draw-f16-dpp-unary", "draw-f16-dpp-unary-rest", "draw-f16-rsq-exp", "draw-f16-log-trig", "draw-f16-minmax3", "draw-f16-fmac-ldexp", "draw-f16-cvt-int16", "draw-f16-to-int16", "draw-flat-scratch", "draw-smem-pointers", "draw-sopk-hwreg", "draw-sopp-round-mode", "draw-sopp-terminals",
-                    "draw-interp-mov", "draw-dpp-cvt", "draw-dpp-movrel", "draw-plain-movrel", "draw-swaprel", "draw-sdwa-movrel", "draw-smovrel", "draw-dpp-f16", "draw-sdwa-f16", "draw-f16-sdwa-unary", "draw-sdwa-int-extra", "draw-f16-exact-extra", "draw-f16-cvt-norm", "draw-sdwa-cvt", "draw-dpp-extra", "draw-pk-fmac"):
+                    "draw-interp-mov", "draw-dpp-cvt", "draw-dpp-movrel", "draw-plain-movrel", "draw-swaprel", "draw-sdwa-movrel", "draw-smovrel", "draw-dpp-f16", "draw-sdwa-f16", "draw-f16-sdwa-unary", "draw-sdwa-int-extra", "draw-f16-exact-extra", "draw-f16-cvt-norm", "draw-sdwa-cvt", "draw-dpp-extra", "draw-pk-fmac", "draw-f16-packs-cndmask"):
             try:
                 draw = {"draw-blend-scalar": check_blend_and_scalar_draws,
                         "draw-dpp-cvt": check_dpp_cvt_draw,
@@ -32884,6 +33764,7 @@ def main():
                         "draw-pack-int16": check_pack_int16_draws,
                         "draw-pack-b32": check_pack_b32_draw,
                         "draw-sad": check_sad_draws,
+                        "draw-mullit": check_mullit_draw,
                         "draw-int16-vop3": check_int16_vop3_draw,
                         "draw-int16-ternary": check_int16_ternary_draw,
                         "draw-f16-arith": check_f16_arith_draw,
@@ -32906,6 +33787,7 @@ def main():
                         "draw-saveexec-family": check_saveexec_family_draw,
                         "draw-scc-skip": check_scc_skip_draw,
                         "draw-s-call": check_scall_draw,
+                        "draw-subvector-loops": check_subvector_loop_draw,
                         "draw-cmpx-regions": check_cmpx_draw,
                         "draw-cmpx-e64": check_cmpx_e64_draw,
                         "draw-cmpx-sdwa": check_cmpx_sdwa_draw,
@@ -32929,6 +33811,7 @@ def main():
                         "draw-sdwa-int-extra": check_sdwa_int_extra_draw,
                         "draw-f16-exact-extra": check_f16_exact_extra_draw,
                         "draw-f16-cvt-norm": check_f16_cvt_norm_draw,
+                        "draw-f16-packs-cndmask": check_f16_packs_cndmask_draw,
                         "draw-interp-mov": check_interp_mov_draw,
                         "draw-sdwa-cvt": check_sdwa_cvt_draw}[mode]
                 return draw(directory, *args)
@@ -32996,6 +33879,9 @@ def main():
             return check_e64_spelling_draws(directory, *args)
         if mode == "draw-vop1-nops":
             return check_vop1_nop_draws(directory, *args)
+        if mode == "subvector-controls":
+            check_subvector_loop_controls()
+            return 0
         if mode == "draw-e64":
             # The controls already run in the binary and draw modes; this mode only draws.
             return check_e64_render(directory, *args)

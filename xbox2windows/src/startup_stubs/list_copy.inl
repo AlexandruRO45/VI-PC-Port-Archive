@@ -170,8 +170,7 @@ void mark_gpu_written(Wrapper* self, const CopyEndpoint& destination)
 // Until then the write is pending on the recording: Reset or a failed Close drops it with the texture writes.
 void note_linear_gpu_write(Wrapper* self, const CopyEndpoint& destination)
 {
-    if (!destination.wrapper || !destination.wrapper->own().title_memory ||
-        x2w_startup::linear_buffer_mode() == x2w_startup::LinearBufferMode::off)
+    if (!destination.wrapper || !destination.wrapper->own().title_memory)
         return;
     if (x2w_startup::linear_detail::mutant("gpuw-at-record")) {
         // Mutant: the backing changes at recording, so a discarded recording still stops its refreshes.
@@ -181,6 +180,31 @@ void note_linear_gpu_write(Wrapper* self, const CopyEndpoint& destination)
     AcquireSRWLockExclusive(&pending_writes_lock);
     auto& writes = pending_linear_writes()[self];
     if (std::find(writes.begin(), writes.end(), destination.resource) == writes.end()) writes.push_back(destination.resource);
+    ReleaseSRWLockExclusive(&pending_writes_lock);
+}
+
+// A translated draw or dispatch binds `resource` as a UAV. Keep the write pending on the recording,
+// like a recorded copy: only a submitted recording makes the desktop bytes authoritative, and a
+// discarded recording leaves the adopted backing refreshed from title memory.
+void note_linear_gpu_write_resource(Wrapper* self, ID3D12Resource* resource)
+{
+    if (!resource) return;
+    if (x2w_startup::linear_detail::mutant("gpuw-at-record")) {
+        linear_buffers().note_gpu_write(resource);
+        return;
+    }
+    AcquireSRWLockExclusive(&pending_writes_lock);
+    auto& writes = pending_linear_writes()[self];
+    if (std::find(writes.begin(), writes.end(), resource) == writes.end()) {
+        try {
+            writes.push_back(resource);
+        } catch (const std::bad_alloc&) {
+            // The refresh cannot know about this write: stop refreshing the resource now.
+            ReleaseSRWLockExclusive(&pending_writes_lock);
+            linear_buffers().note_gpu_write(resource);
+            return;
+        }
+    }
     ReleaseSRWLockExclusive(&pending_writes_lock);
 }
 

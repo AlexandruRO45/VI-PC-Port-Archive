@@ -60,6 +60,31 @@ TARGET_TUPLE = re.compile(
     r"targets ([0-8])((?: [0-9]+){0,8}) dsv ([0-9]+) writable ([01]) samples ([0-9]+) ([0-9]+)")
 
 
+# Record pointers normalize_mesh57_descriptor (mesh57_profile.h) requires within 2 GiB of the section
+# pointer at +0x38 and stores relative to it.
+SECTION_POINTERS = (0x38, 0x78, 0x120, 0x128, 0x168, 0x178, 0x280, 0x288, 0x2C8, 0x2D8)
+PRESENCE_LAYOUT_2 = 2 << 32
+
+
+def is_extended(desc):
+    return struct.unpack_from("<I", desc, 0x11C)[0] == 0x04010000 == struct.unpack_from("<I", desc, 0x27C)[0]
+
+
+def normalized_extended(desc):
+    """Whether an extended descriptor has the exact shape the runtime's normalization leaves.
+
+    The runtime names a profile by the variant of the normalized descriptor. Only that shape is stable: the
+    section pointer is zero, the other required record pointers are section-relative (signed, within 2 GiB),
+    +0x160 holds layout 2 with presence bits 0..7 and nothing else, and the allocation word +0x2C0 is zero.
+    A raw descriptor keeps process addresses; the earlier normalization left +0x160 zero. The archive holds
+    no raw bytes to normalize again.
+    """
+    relative = all(abs(struct.unpack_from("<q", desc, offset)[0]) <= 0x7FFFFFFF for offset in SECTION_POINTERS)
+    presence, allocation = (struct.unpack_from("<Q", desc, offset)[0] for offset in (0x160, 0x2C0))
+    return (struct.unpack_from("<Q", desc, 0x38)[0] == 0 and relative and
+            presence & ~0xFF == PRESENCE_LAYOUT_2 and allocation == 0)
+
+
 def read_creation(archive, request=None):
     data = archive.read_bytes()
     if len(data) < 20:
@@ -79,6 +104,10 @@ def read_creation(archive, request=None):
     if (any(fields[i] for i in (0, 1, 3, 5, 9, 10, 13)) or
             (fields[2], fields[4], fields[6], fields[14]) != (len(a), len(b), len(ps), len(ms))):
         raise ValueError("normalized mesh descriptor disagrees with request and state lengths")
+    if is_extended(desc) and not normalized_extended(desc):
+        raise ValueError("extended mesh descriptor is raw or from an earlier normalization, so its variant is not "
+                         "looked up; capture it again with X2W_MESH57_CAPTURE_STATE=1 on a build with the presence "
+                         "word (a descriptor that stays raw is a layout normalize_mesh57_descriptor does not know)")
     variant = key
     for part in (desc, a, b):
         variant = fnv(part, fnv(struct.pack("<Q", len(part)), variant))

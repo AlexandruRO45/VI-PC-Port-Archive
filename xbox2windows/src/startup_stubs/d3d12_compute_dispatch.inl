@@ -32,7 +32,9 @@ struct ComputeTranslation {
     // constant (parameter and word) that indexes its 32-byte record in the list's view heap, or, with word_param
     // set, the table buffer (word_param, word_byte) whose word at byte at + root constant (a, b) * times (a < 0:
     // at alone) is the index. An entry value that is not a root constant names input or output a by its source.
-    enum Source { root_constant, input_stride, input_word3, output_word3, output_stride, output_records };
+    // input_image_width is width - 1 and input_image_base the most detailed mip of the input texture's view.
+    enum Source { root_constant, input_stride, input_word3, input_image_width, input_image_base, output_word3, output_stride,
+                  output_records };
     struct Slot {
         int a, b;
         bool texture, heap;
@@ -381,8 +383,9 @@ const char* load_compute_translation(ComputeTranslation& tr, ID3D12Device* devic
         const auto whole = [&] { return used == static_cast<int>(line.size()); };
         // The manifest names of the Source values after root_constant, in their order.
         const auto source = [&] {
-            static const char* const names[] = {"stride", "descword3", "uav_descword3", "uav_stride", "uav_numrecords"};
-            for (int s = 0; s < 5; ++s)
+            static const char* const names[] = {"stride", "descword3", "imgwidth", "imgbase", "uav_descword3", "uav_stride",
+                                                "uav_numrecords"};
+            for (int s = 0; s < 7; ++s)
                 if (!std::strcmp(name, names[s])) return static_cast<ComputeTranslation::Source>(s + 1);
             return ComputeTranslation::root_constant;
         };
@@ -517,9 +520,13 @@ const char* load_compute_translation(ComputeTranslation& tr, ID3D12Device* devic
         return "root signature exceeds 64 DWORDs";
     for (const ComputeTranslation::Slot& ud : tr.uds) {
         const auto& slots = ud.source >= ComputeTranslation::output_word3 ? tr.uavs : tr.srvs;
+        const bool image_field = ud.source == ComputeTranslation::input_image_width ||
+                                 ud.source == ComputeTranslation::input_image_base;
         if (ud.source != ComputeTranslation::root_constant &&
-            (ud.a < 0 || static_cast<std::size_t>(ud.a) >= slots.size() || slots[ud.a].texture || slots[ud.a].root))
-            return "an entry value names a descriptor that is not a buffer input or output";
+            (ud.a < 0 || static_cast<std::size_t>(ud.a) >= slots.size() || slots[ud.a].root ||
+             (image_field ? !slots[ud.a].texture : slots[ud.a].texture)))
+            return image_field ? "an image field entry value names a view that is not a texture input"
+                               : "an entry value names a descriptor that is not a buffer input or output";
     }
     x2w_startup::ComPtr<ID3DBlob> code;
     if (!cache_path(path, L"", tr.key, L".cs.cso") || FAILED(D3DReadFileToBlob(path, &code))) return "no compiled program";
@@ -613,6 +620,18 @@ bool translate_compute_natively(ComputeTranslation& tr, ID3D12Device* device)
             slot.source = source.writable ? ComputeTranslation::output_stride : ComputeTranslation::input_stride;
             tr.uds.push_back(slot);
         }
+        for (const auto& [srv, field] : program.image_fields) {
+            const bool present = std::any_of(program.bindings.begin(), program.bindings.end(), [srv = srv](const auto& view) {
+                return view.kind == x2w::ComputeViewKind::texture_srv && view.shader_register == srv &&
+                       view.image_dimension == 1 && view.array_count == 1;
+            });
+            if (!present) throw std::runtime_error("image field source is not a bound texture SRV");
+            ComputeTranslation::Slot slot{};
+            slot.a = static_cast<int>(srv);
+            slot.source = field ? ComputeTranslation::input_image_base : ComputeTranslation::input_image_width;
+            tr.uds.push_back(slot);
+        }
+        if (tr.uds.size() > 32) throw std::runtime_error("more than 32 entry values");
         // Directly indexed sampler heap (#3076): one heap_sampler binding records the span in bytes
         // the program reads (whole 16-byte title entries below the fallback entry 2047) and is not a
         // view register. Extract it before sorting and checking SRV/UAV registers.
@@ -1178,6 +1197,7 @@ const char* record_translated_dispatch(Wrapper* self, const TranslatedDispatch& 
         // An indexed atomic UAV: the {stride, count} root constants bound at parameter 2 + its UAV index.
         UINT atomic_stride = 0, atomic_count = 0;
         bool atomic = false;
+        DXGI_FORMAT title_format = DXGI_FORMAT_UNKNOWN;  // an input texture: the view's format as the title recorded it
         int input_source = 0;
         u64 snapshot_address = 0, input_entry = 0;
     };
@@ -1314,6 +1334,7 @@ const char* record_translated_dispatch(Wrapper* self, const TranslatedDispatch& 
                 D3D12_SHADER_RESOURCE_VIEW_DESC desc{};
                 const bool described = record.desc_bytes >= ViewRecord::srv_desc_bytes;
                 if (described) std::memcpy(&desc, record.desc, ViewRecord::srv_desc_bytes);
+                const DXGI_FORMAT title_format = desc.Format ? desc.Format : resource.Format;
                 if (desc.Format) desc.Format = desktop_format(desc.Format);
                 words[3] = static_cast<std::uint32_t>(desc.Format ? desc.Format : resource.Format) | static_cast<std::uint32_t>(desc.ViewDimension) << 16;
                 if (!known || record.slot != 18) reason = "an input texture entry is not the token of a shader resource view";
@@ -1358,6 +1379,7 @@ const char* record_translated_dispatch(Wrapper* self, const TranslatedDispatch& 
                 views[i] = {texture, 0, 0, true, true, described};
                 views[i].desc.srv = desc;
                 views[i].wrapper = wrapper;
+                views[i].title_format = title_format;
                 continue;
             }
             D3D12_UNORDERED_ACCESS_VIEW_DESC desc{};
@@ -1711,9 +1733,25 @@ const char* record_translated_dispatch(Wrapper* self, const TranslatedDispatch& 
             }
             values[i] = word[3];
             break;
+        case ComputeTranslation::input_image_width:
+        case ComputeTranslation::input_image_base: {
+            // The descriptor holds the image extent of mip 0 in texels and the view's first mip (AMD PAL, public).
+            // 96-bit and block-compressed formats program another extent, and a padded view cannot be seen here.
+            const auto fmt = static_cast<UINT>(view.title_format);
+            if (!view.texture || !view.resource || tr->srvs[ud.a].srv_dimension != D3D12_SRV_DIMENSION_TEXTURE2D)
+                reason = "an image field source is not an input texture";
+            else if ((fmt >= 5 && fmt <= 8) || (fmt >= 70 && fmt <= 84) || (fmt >= 94 && fmt <= 99))
+                reason = "an image field source has a format whose descriptor extent is not its width";
+            else if (ud.source == ComputeTranslation::input_image_width)
+                values[i] = static_cast<std::uint32_t>(view.resource->GetDesc().Width - 1);
+            else
+                values[i] = view.described ? view.desc.srv.Texture2D.MostDetailedMip : 0;
+            break;
+        }
         case ComputeTranslation::output_word3: values[i] = view.words[3]; break;
         case ComputeTranslation::output_stride: values[i] = view.words[1] >> 16; break;  // unmasked: the program checks the swizzle bits
         case ComputeTranslation::output_records: values[i] = view.words[2]; break;
+        default: reason = "an entry value source is unknown"; break;
         }
     }
     // A texture the title filled in memory is brought up to date first. An upload recorded before a later one
@@ -1778,6 +1816,7 @@ const char* record_translated_dispatch(Wrapper* self, const TranslatedDispatch& 
             buffer_view(dest, view.resource, view.offset, static_cast<std::size_t>(view.bytes));
             continue;
         }
+        note_linear_gpu_write_resource(self, view.resource);
         require_state(self, view.resource, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         if (view.texture || view.described) {
             device_of(the_device)->CreateUnorderedAccessView(view.resource, nullptr,

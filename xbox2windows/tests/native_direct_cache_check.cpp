@@ -31,6 +31,7 @@ int main() {
         shader.outputs = {{"SV_Target", 2, ~0u, 1, 3, 5, 7, 16, 1}};
         shader.constants = {{4, 28, 8}};
         shader.stride_sources = {{3, false}, {9, true}};
+        shader.image_fields = {{4, 0}, {6, 1}};
         shader.hlsl = "fixture HLSL\n";
         shader.dxil_ir = "fixture DXIL IR\n";
         shader.bindings = {{ComputeViewKind::cube_sample_srv, 3, 80, 5, 32, 4, 2, 3,

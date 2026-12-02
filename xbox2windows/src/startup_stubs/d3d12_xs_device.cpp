@@ -266,6 +266,8 @@ struct alignas(16) WrapperOwn {
     volatile LONG64 output_trace_recording;
     u64 direct_mesh_trace_recording;
     bool direct_mesh_trace_submitted;
+    u64 mesh86_trace_recording;   // X2W_MESH86_PRESENT_TRACE: one id per recording that recorded a slot 86 mesh draw
+    bool mesh86_trace_submitted;  // whether that recording reached a queue submission
     bool list_ready;  // CommandList (render mode): closed with recorded work, not yet submitted
     bool compute_pipeline;   // PipelineState: a desktop compute pipeline
     bool builder_pipeline;   // PipelineState: slot 62 created it for XboxBvhBuilder.dll (X2W_COMPUTE_BUILDER_GATE)
@@ -1470,6 +1472,13 @@ x2w_startup::LinearBuffers& linear_buffers()
     static x2w_startup::LinearBuffers buffers;
     return buffers;
 }
+
+// Linear-buffer refresh and queue ordering run when the opt-in placements are on, or once a placed
+// material backing has adopted its existing desktop resource (which happens without the switch).
+bool linear_tracking()
+{
+    return linear_buffers().ever_active();
+}
 // The wrappers and their desktop objects stay alive for the process (experiment scope). The one exception is
 // X2W_D3D12_RELEASE_RETIRED=1: the desktop object of a resource of the retire class is freed once nothing refers to it.
 // The wrapper stays.
@@ -1515,8 +1524,8 @@ ULONG __stdcall release(Wrapper* self)
             drop_mesh_lease_owner(self);
             retire_placement(self);
             if (self->own().retire_when_idle) retire_note_title_release(self);
-            if (x2w_startup::linear_buffer_mode() != x2w_startup::LinearBufferMode::off)
-                linear_buffers().retire(static_cast<ID3D12Resource*>(self->own().real));
+            // Idempotent: an adopted placed material backing also has to stop reading title memory.
+            linear_buffers().retire(static_cast<ID3D12Resource*>(self->own().real));
         }
         if (self->own().kind == list_kind && self->own().real) {
             if (indirect_cross_list_copy()) indirect_copy_tracker().reset(self);
@@ -1836,6 +1845,7 @@ void end_open_queries(Wrapper* self, ID3D12GraphicsCommandList* list);
 void reset_list_dynamic_state(Wrapper* self);
 void discard_list_gpu_writes(Wrapper* self);
 void commit_list_gpu_writes(Wrapper* self);
+void note_linear_gpu_write_resource(Wrapper* self, ID3D12Resource* resource);
 void discard_address_uploads(ID3D12CommandList* list);
 void use_as_target(Wrapper* self, ID3D12Resource* resource);
 bool is_container(const void* p);
@@ -2338,8 +2348,7 @@ extern "C" __declspec(dllexport) void x2w_d3d12_render_target_stats(unsigned* bi
 extern "C" __declspec(dllexport) bool x2w_d3d12_linear_buffer_info(void* resource, X2wLinearBufferInfo* info)
 {
     Wrapper* w = as_wrapper(resource);
-    if (!info || !w || w->own().kind != resource_kind || !w->own().real ||
-        x2w_startup::linear_buffer_mode() == x2w_startup::LinearBufferMode::off)
+    if (!info || !w || w->own().kind != resource_kind || !w->own().real)
         return false;
     return linear_buffers().info(static_cast<ID3D12Resource*>(w->own().real), info);
 }
@@ -2347,7 +2356,7 @@ extern "C" __declspec(dllexport) void x2w_d3d12_linear_buffer_totals(X2wLinearBu
 {
     if (!totals) return;
     *totals = X2wLinearBufferTotals{};
-    if (x2w_startup::linear_buffer_mode() != x2w_startup::LinearBufferMode::off) linear_buffers().totals(totals);
+    linear_buffers().totals(totals);
 }
 // Fixtures: the next refresh that reaches `point` (0 before staging, 1 after the title bytes are staged,
 // 2 after its copy was executed, before it is published), or for point 3 the next title Wait (queue slot 17)
@@ -2468,6 +2477,10 @@ HRESULT __stdcall list_reset(Wrapper* self, void* allocator)
                     self, state.direct_mesh_trace_recording);
             state.direct_mesh_trace_recording = 0;
             state.direct_mesh_trace_submitted = false;
+            if (state.mesh86_trace_recording && !state.mesh86_trace_submitted)
+                log("x2w-mesh86-present reset list=%p recording=%llu submitted=0", self, state.mesh86_trace_recording);
+            state.mesh86_trace_recording = 0;
+            state.mesh86_trace_submitted = false;
             state.list_ready = false;
             state.list_open = true;
         }
@@ -2528,6 +2541,9 @@ HRESULT __stdcall list_close(Wrapper* self)
     if (state.direct_mesh_trace_recording)
         log("x2w-mesh-direct close list=%p recording=%llu hr=0x%08lx",
             self, state.direct_mesh_trace_recording, static_cast<unsigned long>(hr));
+    if (state.mesh86_trace_recording)
+        log("x2w-mesh86-present close list=%p recording=%llu hr=0x%08lx",
+            self, state.mesh86_trace_recording, static_cast<unsigned long>(hr));
     ReleaseSRWLockExclusive(&allocator_lock);
     InterlockedIncrement(&render_closes);
     if (FAILED(hr)) {
@@ -3550,6 +3566,14 @@ struct Pass {
     ID3D12Resource* trace_depth = nullptr;
     ID3D12Resource* bound_targets[8]{};  // the last accepted bind: targets [0, target_count) and the depth texture
     ID3D12Resource* bound_depth = nullptr;
+    // Copies of that bind's views, so a translated draw can bind the same targets without the depth view and then
+    // bind the depth view again. D3D12 reads the guest's descriptors when OMSetRenderTargets is called, and the guest
+    // may overwrite or free them right after, so the draw binds these copies instead (copy_bound_views). The two
+    // CPU-only heaps (8 render target views, 1 depth view) are created once per list, kept across Close and Reset,
+    // and rewritten by each bind. desktop_depth is null when the last bind has no copy.
+    x2w_startup::ComPtr<ID3D12DescriptorHeap> target_copies, depth_copy;
+    D3D12_CPU_DESCRIPTOR_HANDLE desktop_targets[8]{};
+    D3D12_CPU_DESCRIPTOR_HANDLE desktop_depth{};
     bool heap_set = false;
     x2w_startup::SamplerSource title_samplers;
     u64 sampler_heap_wrapper = 0;
@@ -3902,7 +3926,12 @@ void release_targets(Wrapper* self)
     Pass& pass = pass_of(self);
     for (const auto& known : pass.states)
         transition(static_cast<ID3D12GraphicsCommandList*>(self->own().real), known.first, known.second, D3D12_RESOURCE_STATE_COMMON);
+    // The view copies hold no reference to a target; they stay with the list so a new recording reuses them.
+    auto target_copies = std::move(pass.target_copies);
+    auto depth_copy = std::move(pass.depth_copy);
     pass = Pass{};
+    pass.target_copies = std::move(target_copies);
+    pass.depth_copy = std::move(depth_copy);
 }
 
 // A dropped recording (Reset, or its list destroyed) names no resource any more. The raw pointers the pass keeps for
@@ -4578,6 +4607,26 @@ bool root_srv_at_draw()
 }
 LONG root_srv_copies_skipped, root_srv_copies_made;
 
+// X2W_MESH86_PRESENT_TRACE=1 or X2W_D3D12_TRACE_DIRECT_MESH=1: bounded (48 rows per stage) correlation of a
+// recording that holds a slot 86 DrawMesh, reported at record, Close, reset and queue submission so one draw's
+// PSO, group counts and recording ID can be matched across the four. Off by default: no allocation, readback,
+// list bookkeeping or GPU wait is added to the normal path.
+bool mesh86_present_trace()
+{
+    static const bool on = x2w_local::env_on("X2W_MESH86_PRESENT_TRACE") || x2w_local::env_on("X2W_D3D12_TRACE_DIRECT_MESH");
+    return on;
+}
+LONG64 mesh86_trace_recordings;
+
+// The correlation id of this recording. Call under allocator_lock.
+u64 mesh86_trace_id(Wrapper* list)
+{
+    auto& state = list->own();
+    if (!state.mesh86_trace_recording)
+        state.mesh86_trace_recording = static_cast<u64>(InterlockedIncrement64(&mesh86_trace_recordings));
+    return state.mesh86_trace_recording;
+}
+
 void __stdcall list_execute_indirect(Wrapper* self, void* signature, UINT count, void* argument, u64 offset,
                                      void* count_buffer, u64 count_offset)
 {
@@ -5012,6 +5061,23 @@ void __stdcall list_execute_indirect(Wrapper* self, void* signature, UINT count,
     dred_marker(list, mesh ? "mesh" : indexed ? "ei-drawidx" : graphics ? "ei-draw" : "ei-cs", dred_pipeline_key(pass.pipeline));
     list->ExecuteIndirect(static_cast<ID3D12CommandSignature*>(sig->own().real), count, draw_arguments, draw_offset, counts,
                           counts ? count_offset : 0);
+    // X2W_MESH86_PRESENT_TRACE: the record half of the slot 86 mesh correlation. The argument record is read
+    // only under the opt-in and only when its title bytes are readable; a refused read reports groups_known=0.
+    if (mesh && pass.pipeline && pass.pipeline->own().mesh86_key && mesh86_present_trace()) {
+        UINT groups[3]{};
+        const void* record = reinterpret_cast<const void*>(base + offset);
+        const bool known = x2w_local::readable(record, sizeof(groups)) &&
+            copy_title_bytes(groups, record, sizeof(groups));
+        static LONG rows;
+        if (first_calls(rows, 48)) {
+            x2w_startup::ExclusiveNoteLock note(allocator_lock);
+            log("x2w-mesh86-present record list=%p recording=%llu guest_pso=%p pso=%p mesh86=%016llx "
+                "groups=%u,%u,%u groups_known=%d root=%p targets=%u format=%u",
+                self, mesh86_trace_id(self), pass.pipeline, pass.pipeline->own().real, pass.pipeline->own().mesh86_key,
+                groups[0], groups[1], groups[2], known ? 1 : 0, pass.graphics_root, pass.target_count,
+                pass.target_count ? pass.target_formats[0] : 0);
+        }
+    }
     if (trace_compute_outputs())
         trace_compute_output_use(self, OutputUse::indirect_recorded, "indirect-recorded", argument, 0, offset, span,
                                  known_pipeline_key(refusal_pipeline));
@@ -5335,6 +5401,40 @@ void __stdcall list_discard(Wrapper* self, u64 title_resource, const D3D12_DISCA
     static LONG logged;
     if (first_calls(logged, 4)) log("x2w-render DiscardResource resource=%p rects=%u", static_cast<void*>(resource), region ? safe.NumRects : 0);
 }
+// Copies the views of a bind into the list's own descriptors (Pass::target_copies, Pass::depth_copy), read later by
+// depth_target_unbind and depth_target_rebind. The heaps are created on the list's first such bind and then only
+// rewritten: the extra binds of a draw read the copies before the next guest bind replaces them. Without the heaps
+// desktop_depth stays null and the draw keeps the guest's bind.
+void copy_bound_views(Pass& pass, UINT count, const D3D12_CPU_DESCRIPTOR_HANDLE* targets, D3D12_CPU_DESCRIPTOR_HANDLE depth)
+{
+    ID3D12Device* device = the_device ? device_of(the_device) : nullptr;
+    if (!device || count > 8) return;
+    if (!pass.target_copies || !pass.depth_copy) {
+        const D3D12_DESCRIPTOR_HEAP_DESC target_desc{D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 8, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0};
+        const D3D12_DESCRIPTOR_HEAP_DESC depth_desc{D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 1, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0};
+        const HRESULT target_hr = device->CreateDescriptorHeap(&target_desc, IID_PPV_ARGS(pass.target_copies.ReleaseAndGetAddressOf()));
+        const HRESULT depth_hr = SUCCEEDED(target_hr)
+            ? device->CreateDescriptorHeap(&depth_desc, IID_PPV_ARGS(pass.depth_copy.ReleaseAndGetAddressOf())) : target_hr;
+        if (FAILED(depth_hr)) {
+            pass.target_copies.Reset();
+            pass.depth_copy.Reset();
+            static LONG failures;
+            if (first_calls(failures, 4))
+                log("x2w-d3d12 OMSetRenderTargets: view copy heaps failed 0x%08lx; draws keep the bound depth view",
+                    static_cast<unsigned long>(depth_hr));
+            return;
+        }
+    }
+    const SIZE_T step = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+    const D3D12_CPU_DESCRIPTOR_HANDLE base = pass.target_copies->GetCPUDescriptorHandleForHeapStart();
+    for (UINT i = 0; i < count; ++i) {
+        pass.desktop_targets[i].ptr = base.ptr + i * step;
+        device->CopyDescriptorsSimple(1, pass.desktop_targets[i], targets[i], D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+    }
+    pass.desktop_depth = pass.depth_copy->GetCPUDescriptorHandleForHeapStart();
+    device->CopyDescriptorsSimple(1, pass.desktop_depth, depth, D3D12_DESCRIPTOR_HEAP_TYPE_DSV);
+}
+
 // List slot 50 (desktop 46 + 4), OMSetRenderTargets(count, handles, single range, depth).
 // With single_range the title passes the first handle only and the rest follow it at the title's own
 // descriptor stride (also for one target). A descriptor of the wrong kind, a handle that holds no view, a
@@ -5353,6 +5453,7 @@ void __stdcall list_targets(Wrapper* self, UINT count, const D3D12_CPU_DESCRIPTO
     std::fill_n(pass.bound_targets, 8, nullptr);
     pass.bound_depth = nullptr;
     pass.dsv_format = DXGI_FORMAT_UNKNOWN;
+    pass.desktop_depth = {};
     if (!list) return;
     static LONG refused, unresolved_logged;
     if (count > 8) {
@@ -5448,6 +5549,8 @@ void __stdcall list_targets(Wrapper* self, UINT count, const D3D12_CPU_DESCRIPTO
     std::copy_n(targets, 8, pass.bound_targets);
     pass.bound_depth = dsv_target;
     pass.dsv_format = dsv_format;
+    // Only a bind with render targets and a depth view can be drawn without the view (depth_target_unbind).
+    if (count && dsv_ptr) copy_bound_views(pass, count, desktop, desktop_dsv);
     const auto single_sample = [](ID3D12Resource* resource) {
         const auto samples = resource->GetDesc().SampleDesc;
         return samples.Count == 1 && !samples.Quality;
@@ -5707,6 +5810,23 @@ extern "C" __declspec(dllexport) int x2w_mesh86_committed_root_probe(void* list,
 }
 
 #ifdef X2W_NATIVE_SHADERS
+// Fixture export (startup_indirect_draw_indexed mesh86-table-texture-probe): run the slot 86 binder's check of one
+// 32-byte material texture table record for a 2D table load. Returns 1 when the record would be bound, 0 when the
+// draw would be refused; *reason then holds the binder's refusal.
+extern "C" __declspec(dllexport) int x2w_mesh86_table_texture_probe(const unsigned* words, const char** reason)
+{
+    if (reason) *reason = nullptr;
+    if (!words) return 0;
+    UINT record[8];
+    std::memcpy(record, words, sizeof(record));
+    Mesh86Texture texture;
+    const char* refusal = mesh86_table_texture(record, D3D12_SRV_DIMENSION_TEXTURE2D, false, texture);
+    if (reason) *reason = refusal;
+    return refusal ? 0 : 1;
+}
+#endif
+
+#ifdef X2W_NATIVE_SHADERS
 // Xbox list slot 129 (vtable offset 0x408): DispatchMesh(x, y, z).
 void __stdcall list_dispatch_mesh(Wrapper* self, UINT x, UINT y, UINT z)
 {
@@ -5756,8 +5876,9 @@ void __stdcall list_dispatch_mesh(Wrapper* self, UINT x, UINT y, UINT z)
 }
 #endif
 
-// X2W_D3D12_LINEAR_BUFFERS: the copied linear buffers are refreshed from title memory on the internal
-// refresh queue, and queue waits for those refreshes, just before the title's lists. A refresh that
+// X2W_D3D12_LINEAR_BUFFERS, or an adopted placed material backing: the copied buffers are refreshed
+// from title memory on the internal refresh queue, and queue waits for those refreshes, just before
+// the title's lists. A refresh that
 // fails leaves that buffer stale (logged, counted); the lists run either way. False: a refresh had no
 // safe completion order and the submission is refused (logged, counted): nothing was enqueued, and the
 // caller drops the title's lists without executing them or committing their bookkeeping. The title's
@@ -5765,20 +5886,21 @@ void __stdcall list_dispatch_mesh(Wrapper* self, UINT x, UINT y, UINT z)
 // waits on it.
 bool linear_refresh(ID3D12CommandQueue* queue)
 {
-    return x2w_startup::linear_buffer_mode() == x2w_startup::LinearBufferMode::off || linear_buffers().before_submit(queue);
+    return !linear_tracking() || linear_buffers().before_submit(queue);
 }
 // After the title's lists on queue: a later refresh's copy waits for this submission (the producer wait).
 void linear_submitted(ID3D12CommandQueue* queue)
 {
-    if (x2w_startup::linear_buffer_mode() != x2w_startup::LinearBufferMode::off) linear_buffers().after_submit(queue);
+    if (linear_tracking()) linear_buffers().after_submit(queue);
 }
 // The queue's order lock (linear_buffer_backing.h), so its title waits and user fence values are recorded in
 // the order the desktop queue receives them: held by a submission from its ExecuteCommandLists through
 // linear_submitted, and by queue slot 17 from the desktop Wait through note_title_wait. Taken before
-// draw_lock and allocator_lock and with no other lock held; nothing while the switch is off.
+// draw_lock and allocator_lock and with no other lock held; nothing until the switch or an adoption
+// enables tracking.
 x2w_startup::LinearBuffers::QueueOrder linear_queue_order(ID3D12CommandQueue* queue, bool title_wait)
 {
-    if (x2w_startup::linear_buffer_mode() == x2w_startup::LinearBufferMode::off) return {};
+    if (!linear_tracking()) return {};
     return linear_buffers().queue_order(queue, title_wait);
 }
 
@@ -5838,6 +5960,11 @@ void __stdcall queue_execute(Wrapper* self, UINT count, void* const* lists)
                     log("x2w-mesh-direct submitted list=%p recording=%llu queue=%p",
                         w, state.direct_mesh_trace_recording, self);
                     state.direct_mesh_trace_submitted = true;
+                }
+                if (state.mesh86_trace_recording && !state.mesh86_trace_submitted) {
+                    log("x2w-mesh86-present submit list=%p recording=%llu queue=%p",
+                        w, state.mesh86_trace_recording, self);
+                    state.mesh86_trace_submitted = true;
                 }
             }
             if (trace_compute_outputs()) {
@@ -6019,8 +6146,7 @@ u64 __stdcall queue_wait(Wrapper* self, u64 rdx, u64 r8, u64 r9)
     {
         const auto order = linear_queue_order(queue, true);
         hr = queue->Wait(static_cast<ID3D12Fence*>(fence->own().real), r8);
-        if (SUCCEEDED(hr) && x2w_startup::linear_buffer_mode() != x2w_startup::LinearBufferMode::off)
-            linear_buffers().note_title_wait(queue, static_cast<ID3D12Fence*>(fence->own().real), r8);
+        if (SUCCEEDED(hr)) linear_buffers().note_title_wait(queue, static_cast<ID3D12Fence*>(fence->own().real), r8);
     }
     static LONG calls;
     if (first_calls(calls, 2))
@@ -9536,5 +9662,35 @@ HRESULT x2w_d3d12_permissive_create_device(IUnknown* adapter, const void* parame
     x2w_startup::attach_device(device, out);
     if (!*out) return E_OUTOFMEMORY;
     if (debug) device->QueryInterface(IID_PPV_ARGS(&info_queue));
+    return S_OK;
+}
+
+// Fixture-only entry point: resolve one eight-word material table record through the production
+// Mesh86 material path (indirect_table_buffer with InputBufferUse::mesh86_material), on an open
+// recording. The fixture can then submit a read of the returned backing through the queue wrapper,
+// which exercises the refresh and its fences without needing a captured guest shader.
+extern "C" __declspec(dllexport) HRESULT x2w_d3d12_mesh86_material_resolve(
+    void* guest_list, const UINT* words, ID3D12Resource** out_resource, UINT64* out_offset, UINT64* out_bytes,
+    int* out_source, const char** out_reason)
+{
+    if (!out_resource || !out_offset || !out_bytes || !out_source || !out_reason) return E_POINTER;
+    *out_resource = nullptr;
+    *out_offset = *out_bytes = 0;
+    *out_source = 0;
+    *out_reason = nullptr;
+    Wrapper* self = as_wrapper(guest_list);
+    if (!self || self->own().kind != list_kind || !self->own().list_open || !render_mode()) return E_UNEXPECTED;
+    const char* why = nullptr;
+    const auto view = indirect_table_buffer(self, words, false, &why, u64{4} << D3D12_REQ_BUFFER_RESOURCE_TEXEL_COUNT_2_TO_EXP,
+                                           D3D12_RAW_UAV_SRV_BYTE_ALIGNMENT, true, false, nullptr, nullptr, nullptr,
+                                           InputBufferUse::mesh86_material);
+    *out_resource = view.resource;
+    *out_offset = view.offset;
+    *out_bytes = view.bytes;
+    *out_source = view.source;
+    if (!view.resource) {
+        *out_reason = why ? why : "a material buffer has no desktop resource";
+        return E_FAIL;
+    }
     return S_OK;
 }

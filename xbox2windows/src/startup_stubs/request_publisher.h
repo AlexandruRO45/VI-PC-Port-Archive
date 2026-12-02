@@ -169,18 +169,18 @@ public:
         return done;
     }
 
-    // Process-termination drain (DLL_PROCESS_DETACH with lpReserved != nullptr, after ExitProcess has already
-    // terminated every other thread in the process so no producer or consumer can mutate or free nodes). Uses the
-    // locked path when lock_ is free; if a terminated thread left lock_ held, walks the immutable node list
+    // Process-termination drain (DLL_PROCESS_DETACH with lpReserved != nullptr, after ExitProcess has told every other
+    // thread in the process to end). First waits, within timeout_ms, for the writer thread to have ended, so no
+    // producer or consumer can mutate or free nodes; returns 0 if it has not. Uses the locked path when lock_ is free; if a terminated thread left lock_ held, walks the immutable node list
     // atomically without taking lock_, mutating stats_/seen_, or freeing nodes.
     std::size_t drain_at_process_exit(DWORD timeout_ms, Write write = nullptr)
     {
-        const HANDLE thread = thread_.load(std::memory_order_acquire);
-        if (thread && thread_alive(thread)) {
-            flush(timeout_ms);
-            return 0;
-        }
         const ULONGLONG deadline = GetTickCount64() + timeout_ms;
+        const HANDLE thread = thread_.load(std::memory_order_acquire);
+        // ExitProcess ends the other threads asynchronously: the writer's handle can still read as alive here, and a
+        // writer that has not run yet ends only once it is scheduled. An ended writer never wakes a flush, so wait for
+        // the thread itself to end, then write what it left queued.
+        if (thread && WaitForSingleObject(thread, timeout_ms) != WAIT_OBJECT_0) return 0;
         const Write target = write ? write : write_;
         std::size_t done = 0;
         if (TryAcquireSRWLockExclusive(&lock_)) {

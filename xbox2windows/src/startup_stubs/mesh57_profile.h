@@ -3,10 +3,17 @@
 #include <d3d12.h>
 #include <cstdint>
 #include <cstring>
+#include <iterator>
 #include <vector>
 
 namespace x2w_startup
 {
+// Normalized extended descriptors keep, in the cleared allocation word at +0x160, this layout
+// version in bits 32..39 and which optional slots held a relocated value: bits 0..3 for
+// +0x198/+0x1b8/+0x1d8/+0x2f8, bits 4..7 for +0x188/+0x1a8/+0x1c8/+0x2e8. Without it a pointer
+// equal to its base and an absent one both normalize to zero. The earlier normalization left the
+// word zero; tools/startup/mesh57_profile.py refuses archives written with it.
+constexpr std::uint64_t mesh57_extended_normalization = std::uint64_t{2} << 32;
 inline std::vector<unsigned char> normalize_mesh57_descriptor(std::vector<unsigned char> desc)
 {
     if (desc.size() < 15 * sizeof(std::uint64_t))
@@ -16,7 +23,10 @@ inline std::vector<unsigned char> normalize_mesh57_descriptor(std::vector<unsign
 
     // Extended fixed descriptors carry two shader-record blocks. Keep the distances
     // between their internal pointers, while removing the process relocation. The
-    // repeated allocation address at +0x160/+0x2c0 varies independently.
+    // allocation addresses at +0x160/+0x2c0 vary independently (equal or not) and are
+    // dropped; +0x160 then holds the presence word above. The 32-bit values at +0x188/+0x1a8/+0x1c8/+0x2e8 (0x10 before a record
+    // pointer) move together around a second base; keep only their spacing. Measured on
+    // 199 captured pipelines from two runs: every moving field is one of these.
     if (desc.size() != 0x300)
         return desc;
     const auto word = [&](std::size_t offset) {
@@ -33,32 +43,50 @@ inline std::vector<unsigned char> normalize_mesh57_descriptor(std::vector<unsign
         return value >= 0x10000 && value < 0x800000000000ull;
     };
     const auto section = address(0x38);
-    const auto allocation = address(0x160);
     if (address(0x48) || address(0x50) || !address(0x30) || !address(0x70) ||
-        word(0x11c) != 0x04010000 || word(0x27c) != 0x04010000 ||
-        !is_pointer(section) || !is_pointer(allocation) || allocation != address(0x2c0) ||
-        word(0x110) + 0x10u != word(0x288) || word(0x270) + 0x10u != word(0x120))
+        word(0x11c) != 0x04010000 || word(0x27c) != 0x04010000 || !is_pointer(section))
         return desc;
+    const auto near_section = [&](std::uint64_t value) {
+        return is_pointer(value) && (value >= section ? value - section : section - value) <= INT32_MAX;
+    };
 
     constexpr std::size_t section_pointers[]{
-        0x38, 0x78, 0x120, 0x128, 0x168, 0x178, 0x198, 0x1d8,
-        0x280, 0x288, 0x2c8, 0x2d8, 0x2f8
+        0x38, 0x78, 0x120, 0x128, 0x168, 0x178, 0x280, 0x288, 0x2c8, 0x2d8
     };
-    for (const auto offset : section_pointers) {
-        const auto value = address(offset);
-        if (!is_pointer(value) || (value >= section ? value - section : section - value) > INT32_MAX)
+    // Present in most captured records; a slot that holds no pointer keeps its value.
+    constexpr std::size_t optional_pointers[]{0x198, 0x1b8, 0x1d8, 0x2f8};
+    constexpr std::size_t second_base[]{0x188, 0x1a8, 0x1c8, 0x2e8};
+    for (const auto offset : section_pointers)
+        if (!near_section(address(offset)))
             return desc;
-    }
-    for (const auto offset : section_pointers) {
-        const auto relative = address(offset) - section;
+    const auto relocate = [&](std::size_t offset, std::uint64_t base) {
+        const auto relative = address(offset) - base;
         std::memcpy(desc.data() + offset, &relative, sizeof(relative));
+    };
+    std::uint64_t present = mesh57_extended_normalization;
+    for (std::size_t i = 0; i < std::size(optional_pointers); ++i)
+        if (near_section(address(optional_pointers[i]))) {
+            relocate(optional_pointers[i], section);
+            present |= std::uint64_t{1} << i;
+        }
+    std::uint64_t gpu_base = 0;
+    for (std::size_t i = 0; i < std::size(second_base); ++i) {
+        const auto value = address(second_base[i]);
+        if (value < 0x10000 || value >> 32)
+            continue;
+        if (!gpu_base)
+            gpu_base = value;
+        relocate(second_base[i], gpu_base);
+        present |= std::uint64_t{0x10} << i;
     }
+    for (const auto offset : section_pointers)
+        relocate(offset, section);
     for (const auto offset : {0x110, 0x270}) {
         const auto relative = word(offset) - static_cast<std::uint32_t>(section);
         std::memcpy(desc.data() + offset, &relative, sizeof(relative));
     }
-    for (const auto offset : {0x160, 0x2c0})
-        std::memset(desc.data() + offset, 0, sizeof(allocation));
+    std::memcpy(desc.data() + 0x160, &present, sizeof(present));
+    std::memset(desc.data() + 0x2c0, 0, sizeof(std::uint64_t));
     return desc;
 }
 // A reviewed fixed-state/entry record. The header is followed by the exact normalized fixed

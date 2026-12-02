@@ -60,6 +60,13 @@ struct DepthStream1 {
     DsvFormatSubobject dsv_format;
 };
 
+// No DEPTH_STENCIL and no DEPTH_STENCIL_FORMAT subobject: the pipeline has no depth state at all.
+struct NoDepthStream {
+    StageSubobject ps;
+    RootSubobject root;
+    StageSubobject vs;
+};
+
 using Word = std::uint64_t;
 template<class T> Word ptr_arg(T* p) { return reinterpret_cast<Word>(p); }
 
@@ -101,7 +108,21 @@ void* create_stream_pso(void* device, ID3D12RootSignature* root, const std::vect
     return pso;
 }
 
-int clear_depth_desktop(ID3D12Device* desktop, ID3D12Resource* depth_tex)
+void* create_no_depth_pso(void* device, ID3D12RootSignature* root, const std::vector<char>& vs, const std::vector<char>& ps)
+{
+    using CreateStream = HRESULT (WINAPI*)(void*, const D3D12_PIPELINE_STATE_STREAM_DESC*, REFIID, void**);
+    auto create = reinterpret_cast<CreateStream>((*static_cast<void***>(device))[86]);
+    NoDepthStream stream{
+        {D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PS, {ps.data(), ps.size()}},
+        {D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_ROOT_SIGNATURE, root},
+        {D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_VS, {vs.data(), vs.size()}},
+    };
+    const D3D12_PIPELINE_STATE_STREAM_DESC desc{sizeof(stream), &stream};
+    void* pso = nullptr;
+    return SUCCEEDED(create(device, &desc, __uuidof(ID3D12PipelineState), &pso)) ? pso : nullptr;
+}
+
+int clear_depth_desktop(ID3D12Device* desktop, ID3D12Resource* depth_tex, float depth = 1.0f)
 {
     D3D12_DESCRIPTOR_HEAP_DESC heap_desc{D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 1};
     ComPtr<ID3D12DescriptorHeap> heap;
@@ -124,7 +145,7 @@ int clear_depth_desktop(ID3D12Device* desktop, ID3D12Resource* depth_tex)
     b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
     b.Transition = {depth_tex, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_DEPTH_WRITE};
     list->ResourceBarrier(1, &b);
-    list->ClearDepthStencilView(handle, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr);
+    list->ClearDepthStencilView(handle, D3D12_CLEAR_FLAG_DEPTH, depth, 0, 0, nullptr);
     b.Transition.StateBefore = D3D12_RESOURCE_STATE_DEPTH_WRITE;
     b.Transition.StateAfter = D3D12_RESOURCE_STATE_COMMON;
     list->ResourceBarrier(1, &b);
@@ -195,7 +216,7 @@ int execute_guest_list(void* queue, void* list, void* fence, UINT64 fence_value)
 
 int main(int argc, char** argv)
 {
-    if (argc != 8 && argc != 19) return 2;
+    if (argc != 8 && argc != 22) return 2;
     std::vector<char> vs_front, vs_back, ps_green, ps_red, ps_empty;
     if (!read_bytes(argv[1], vs_front) || !read_bytes(argv[2], vs_back) ||
         !read_bytes(argv[3], ps_green) || !read_bytes(argv[4], ps_red) || !read_bytes(argv[7], ps_empty)) return 3;
@@ -255,8 +276,10 @@ int main(int argc, char** argv)
                                                   D3D12_COMPARISON_FUNC_EQUAL};
     void* pso_front_stencil = create_stream_pso(guest, root, vs_front, ps_green, ds_stencil, false, FALSE,
                                                 DXGI_FORMAT_D24_UNORM_S8_UINT);
+    // No depth state at all, drawn while a depth view is bound: the console ignores the view for this pipeline.
+    void* pso_back_no_depth = create_no_depth_pso(guest, root, vs_back, ps_red);
     if (!pso_front_bounds || !pso_front_less || !pso_back_less || !pso_front_off || !pso_back_off || !pso_front_depth_only ||
-        !pso_front_stencil) return 9;
+        !pso_front_stencil || !pso_back_no_depth) return 9;
     if (argc == 8) return 0;
 
     ComPtr<ID3D12Device> desktop;
@@ -283,6 +306,16 @@ int main(int argc, char** argv)
     dsv_clear.DepthStencil = {1.0f, 0};
     if (FAILED(desktop->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &dsv_tex_desc,
             D3D12_RESOURCE_STATE_COMMON, &dsv_clear, IID_PPV_ARGS(&depth_tex)))) return 21;
+    // Written into the guest's view slots right after a bind (Bind::overwritten). The decoy depth is cleared to 0,
+    // where every triangle fails the LESS test, so a draw through it leaves the colour of the previous draw.
+    ComPtr<ID3D12Resource> decoy_target, decoy_depth;
+    D3D12_CLEAR_VALUE decoy_depth_clear{};
+    decoy_depth_clear.Format = DXGI_FORMAT_D32_FLOAT;
+    decoy_depth_clear.DepthStencil = {0.0f, 0};
+    if (FAILED(desktop->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &rtv_tex_desc,
+            D3D12_RESOURCE_STATE_COMMON, &rtv_clear, IID_PPV_ARGS(&decoy_target))) ||
+        FAILED(desktop->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &dsv_tex_desc,
+            D3D12_RESOURCE_STATE_COMMON, &decoy_depth_clear, IID_PPV_ARGS(&decoy_depth)))) return 21;
 
     const D3D12_RESOURCE_DESC stencil_tex_desc{D3D12_RESOURCE_DIMENSION_TEXTURE2D, 0, width, height, 1, 1,
         DXGI_FORMAT_D24_UNORM_S8_UINT, {1, 0}, D3D12_TEXTURE_LAYOUT_UNKNOWN, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL};
@@ -319,10 +352,15 @@ int main(int argc, char** argv)
     const D3D12_VIEWPORT viewport{0, 0, static_cast<float>(width), static_cast<float>(height), 0, 1};
     const D3D12_RECT rect{0, 0, 4, static_cast<LONG>(height)};
 
-    enum class Bind { normal, depth_only, read_only_depth, rtv_as_depth, dsv_as_target };
-    auto run_case = [&](UINT64 fence_val, const char* out_path, Bind bind, void* first_pso, void* second_pso) -> int {
+    enum class Bind { normal, depth_only, read_only_depth, rtv_as_depth, dsv_as_target, overwritten };
+    auto run_case = [&](UINT64 fence_val, const char* out_path, Bind bind, void* first_pso, void* second_pso,
+                        void* third_pso = nullptr) -> int {
         const bool depth_only = bind == Bind::depth_only;
+        const bool overwritten = bind == Bind::overwritten;
         if (const int rc = clear_depth_desktop(desktop.Get(), depth_tex.Get())) return rc;
+        if (overwritten) {
+            if (const int rc = clear_depth_desktop(desktop.Get(), decoy_depth.Get(), 0.0f)) return rc;
+        }
         if (FAILED(static_cast<HRESULT>(invoke(state.allocator, 8)))) return 24;
         if (FAILED(static_cast<HRESULT>(invoke(state.list, 139, ptr_arg(state.allocator))))) return 25;
         invoke(state.list, 52, rtv.ptr, ptr_arg(clear_color));
@@ -340,6 +378,12 @@ int main(int argc, char** argv)
         } else {
             invoke(state.list, 50, 1, ptr_arg(&rtv), FALSE, ptr_arg(&dsv));
         }
+        if (overwritten) {
+            // OMSetRenderTargets reads the views when it is called, so the guest may write both slots right after.
+            // The draws must still use the bound target and depth view, not the decoys now in the slots.
+            invoke(guest, 20, ptr_arg(decoy_target.Get()), ptr_arg(&rtv_view), rtv.ptr);
+            invoke(guest, 21, ptr_arg(decoy_depth.Get()), ptr_arg(&dsv_view), dsv.ptr);
+        }
         invoke(state.list, 25, ptr_arg(first_pso));
         invoke(state.list, 12, 3, 1);
         if (depth_only) {
@@ -347,7 +391,15 @@ int main(int argc, char** argv)
         }
         invoke(state.list, 25, ptr_arg(second_pso));
         invoke(state.list, 12, 3, 1);
+        if (third_pso) {
+            invoke(state.list, 25, ptr_arg(third_pso));
+            invoke(state.list, 12, 3, 1);
+        }
         if (const int rc = execute_guest_list(state.queue, state.list, state.fence, fence_val)) return rc;
+        if (overwritten) {
+            invoke(guest, 20, ptr_arg(state.attachments[0].texture.Get()), ptr_arg(&rtv_view), rtv.ptr);
+            invoke(guest, 21, ptr_arg(depth_tex.Get()), ptr_arg(&dsv_view), dsv.ptr);
+        }
         return read_stream_target(desktop.Get(), state, out_path);
     };
 
@@ -391,5 +443,13 @@ int main(int argc, char** argv)
     if (const int rc = run_stencil_case(9, argv[16], 0x5A, 0x5B, false)) return rc;  // unequal: not drawn
     if (const int rc = run_stencil_case(10, argv[17], 0x00, 0x00, false)) return rc; // zero: drawn
     if (const int rc = run_stencil_case(11, argv[18], 0xFF, 0xFF, false)) return rc; // 0xFF: drawn
+    // A pipeline without depth state, drawn with the depth view bound: it must overwrite the green triangle.
+    if (const int rc = run_case(12, argv[19], Bind::normal, pso_front_off, pso_back_no_depth)) return rc;
+    // The same draw first, then the depth test of the bound view: the near green triangle must still occlude the
+    // far red one, so the depth view is bound again after the draw that went without it.
+    if (const int rc = run_case(13, argv[20], Bind::normal, pso_back_no_depth, pso_front_less, pso_back_less)) return rc;
+    // The same draws with both slots overwritten after the bind: the target must show the result of case 13, not
+    // the clear colour (draws into the decoy target) or the red triangle alone (depth tests against the decoy depth).
+    if (const int rc = run_case(14, argv[21], Bind::overwritten, pso_back_no_depth, pso_front_less, pso_back_less)) return rc;
     return 0;
 }

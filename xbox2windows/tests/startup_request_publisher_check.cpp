@@ -44,6 +44,7 @@ namespace x2w_startup {
 
 struct RequestPublisherTestAccess {
     static SRWLOCK* lock_of(RequestPublisher& publisher) { return &publisher.lock_; }
+    static HANDLE thread_of(RequestPublisher& publisher) { return publisher.thread_.load(std::memory_order_acquire); }
     static void mark_front_written(RequestPublisher& publisher)
     {
         auto* node = publisher.head_.load(std::memory_order_acquire)->next.load(std::memory_order_acquire);
@@ -377,6 +378,41 @@ void drain_when_lock_held()
         CloseHandle(holder);
         CloseHandle(hold.acquired);
         CloseHandle(hold.release);
+    }
+
+    // Case 5: ExitProcess ends the other threads asynchronously, so at DLL_PROCESS_DETACH the writer's handle can still
+    // read as alive (it is ended only once it is scheduled). A writer ended that way never wakes a flush, so the
+    // process-exit drain must wait for the thread to end and then write the queue itself, well within its timeout.
+    // Here the writer is held inside its first write (lock_ released) and ended 100 ms after the drain starts.
+    {
+        Writer writer;
+        writer.gate = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        RequestPublisher publisher(Writer::write, &writer, 1 << 20);
+        expect(one_part(publisher, 0x41, 4) && one_part(publisher, 0x42, 4),
+               "two requests queued on a writer held inside its first write");
+        const HANDLE thread = RequestPublisherTestAccess::thread_of(publisher);
+        expect(thread != nullptr && WaitForSingleObject(thread, 0) == WAIT_TIMEOUT, "the writer thread is alive");
+        struct EndLater {
+            HANDLE thread;
+            static DWORD WINAPI run(void* param)
+            {
+                Sleep(100);
+                TerminateThread(static_cast<EndLater*>(param)->thread, 0);
+                return 0;
+            }
+        } end{thread};
+        HANDLE ender = CreateThread(nullptr, 0, EndLater::run, &end, 0, nullptr);
+        expect(ender != nullptr, "helper thread started to end the writer");
+        const ULONGLONG t0 = GetTickCount64();
+        const std::size_t drained = publisher.drain_at_process_exit(1000, Writer::exit_write);
+        const ULONGLONG drain_ms = GetTickCount64() - t0;
+        WaitForSingleObject(ender, 5000);
+        CloseHandle(ender);
+        const std::vector<std::string> want{"exit 41:.a:4", "exit 42:.a:4"};
+        expect(drained == 2, "process-exit drain writes both requests once the ended writer's handle signals");
+        expect(writer.snapshot() == want, "process-exit drain wrote both requests with the exit writer, in order");
+        expect(drain_ms < 900, "process-exit drain does not wait out its timeout for an ended writer");
+        CloseHandle(writer.gate);
     }
 }
 

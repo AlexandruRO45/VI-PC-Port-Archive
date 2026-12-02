@@ -2061,6 +2061,14 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
                 if (full_exec) uniform_values.insert(word);
                 else if (whole_wave_execution() && !branch) active_uniform[word]={lane_active,word};
             }
+        } else if (i.enc==Encoding::Image && i.op==0 && !(i.b>>31) && (full_exec || exec_skip) &&
+                   ((i.b>>16)&31)*4+8<=106 && state[((i.b>>16)&31)*4].type==Symbol::Type::descriptor) {
+            // A load through a descriptor-table texture (#3703): the shared lowering checks the opcode and the
+            // eight descriptor words and binds the table record as a texture SRV of the encoded dimension, which
+            // the slot 86 runtime resolves from the table. It writes one VGPR per DMASK channel.
+            alu.image_io(i,state);
+            if (!full_exec)
+                for (unsigned mask=(i.a>>8)&15, j=0; mask; mask&=mask-1, ++j) partial_writes.insert(256+i.dst+j);
         } else if (i.enc==Encoding::Image && i.op==0 && layout.texture_heap_slot_map &&
                    vector_exec) {
             const auto base=((i.b>>16)&31)*4;
@@ -2083,6 +2091,57 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
                 {{"%dx.types.Handle",handle},{"i32","0"},{"i32",x},{"i32","undef"},{"i32","undef"},
                  {"i32","undef"},{"i32","undef"},{"i32","undef"}},"nounwind readonly");
             for (unsigned j=0;j<4;++j) {
+                const auto value=ir.value("extractvalue %dx.types.ResRet.f32 "+load+", "+to_string(j));
+                const auto dst=256+i.dst+j;
+                alu.write(dst,ir.value("bitcast float "+value+" to i32"));
+                if (!full_exec) partial_writes.insert(dst);
+            }
+        } else if (i.enc==Encoding::Image && i.op==0 && !layout.texture_heap_slot_map &&
+                   (full_exec || exec_skip)) {
+            // A full V# fetched from the resource heap drives one 1D UNORM load
+            // of three channels at a VGPR coordinate. The runtime descriptor
+            // heap slot holds the guest texture descriptor, so this needs no
+            // slot map; the eight-dword fetch above recorded the slot.
+            const unsigned dim=(i.a>>3)&7, mask=(i.a>>8)&15;
+            const auto base=((i.b>>16)&31)*4;
+            const auto sym=state[base];
+            if (dim!=0 || mask!=7 || !(i.a&0x1000) || (i.a&0x3c040) || (i.b&0xffe00000u) ||
+                (i.b&0x3c000000u) || base+8>106 || i.dst>252 ||
+                sym.type!=Symbol::Type::indexed_descriptor || sym.value!=compute_resource_heap ||
+                sym.offset ||
+                (!heap_fetches.count(sym.definition) && !heap_descriptor_slots.count(sym.definition)))
+                refuse(pc,"unsupported mesh image load or descriptor");
+            for (unsigned j=1;j<8;++j) {
+                auto expected=sym;
+                expected.offset=4*j;
+                if (!(expected==state[base+j])) refuse(pc,"overwritten mesh texture descriptor");
+            }
+            string slot;
+            const auto fetch=heap_fetches.find(sym.definition);
+            if (fetch!=heap_fetches.end()) {
+                const auto &guard=fetch->second;
+                const auto &read=guard.selector;
+                const auto entry=std::find_if(root_values.begin(),root_values.end(),[&](const auto &x) {
+                    return x.second.selector.root_parameter==read.root_parameter &&
+                           x.second.selector.dword==read.dword &&
+                           !x.second.selector.shift && x.second.selector.mask==~0u;
+                });
+                if (entry==root_values.end()) refuse(pc,"missing mesh heap selector");
+                emitter.result.mesh_heap_reads.push_back(read);
+                slot=ir.binary("and",entry->first,to_string(read.mask));
+            } else {
+                const auto stored=heap_descriptor_slots.find(sym.definition);
+                if (stored==heap_descriptor_slots.end())
+                    refuse(pc,"mesh image load lacks a heap descriptor fetch");
+                slot=stored->second;
+            }
+            ir.features|=0x40000000;
+            const auto handle=ir.heap_handle(slot,1,1033);
+            const auto x=alu.read(256+(i.b&255));
+            const auto load=ir.invoke("%dx.types.ResRet.f32","textureLoad.f32",66,
+                {{"%dx.types.Handle",handle},{"i32","0"},{"i32",x},{"i32","undef"},{"i32","undef"},
+                 {"i32","undef"},{"i32","undef"},{"i32","undef"}},"nounwind readonly");
+            for (unsigned j=0;j<3;++j) {
                 const auto value=ir.value("extractvalue %dx.types.ResRet.f32 "+load+", "+to_string(j));
                 const auto dst=256+i.dst+j;
                 alu.write(dst,ir.value("bitcast float "+value+" to i32"));

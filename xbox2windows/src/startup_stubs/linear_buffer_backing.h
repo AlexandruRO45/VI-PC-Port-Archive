@@ -35,6 +35,17 @@
 // record. Only the bytes that differ from the last upload are copied, through an upload staging
 // buffer.
 //
+// Adoption. A placed buffer that already has a committed default backing (slot 133's placement when
+// the title memory cannot be aliased) can be adopted for a read-only material view instead of being
+// refused. The existing backing is reused, so adoption adds no default-heap VRAM; its first refresh
+// copies the title range because nothing is known about the backing's bytes yet, and later
+// submissions copy only the changed runs. Adoption is only for a range validated against the
+// resource, whose backing has no recorded GPU write, and which the caller binds as an SRV. A recorded
+// GPU write (copy or bound UAV) makes the desktop backing authoritative: refreshes stop, as
+// they do for a copied placement. The caller still owns placement, retention and range validation;
+// this file owns the refresh and its fences. A GPU write already submitted before the first adoption
+// is not seen; the caller may only adopt a range whose earlier GPU use was read-only.
+//
 // Every refresh runs on one internal COPY queue per device, which never waits on a title fence. A
 // refresh's copy (staging -> backing) is executed there and signals an internal fence value; the
 // buffer remembers the value of its last refresh. Every submission through a queue wrapper, on any
@@ -179,6 +190,7 @@
 #include <mutex>
 #include <new>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "startup_stubs/linear_buffer_report.h"
@@ -423,6 +435,109 @@ public:
         }
     }
 
+    // A placed material view resolved a buffer whose desktop backing does not alias title memory and
+    // whose range has no recorded GPU producer. Adopt that existing backing for refresh at submit:
+    // no new default-heap resource is created, and the first refresh establishes the authoritative
+    // copy from the title bytes. S_FALSE: this resource is shared/aliased, so no refresh is needed.
+    // Failure: the caller refuses the material view.
+    HRESULT adopt(ID3D12Device* device, ID3D12Resource* resource, const void* title, UINT64 bytes,
+                  X2wLinearBufferInfo* report)
+    {
+        if (report) *report = X2wLinearBufferInfo{};
+        if (!device || !resource || !title || !bytes) return E_INVALIDARG;
+        const auto desc = resource->GetDesc();
+        if (desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER || bytes > desc.Width) return E_INVALIDARG;
+        std::lock_guard lock(mutex_);
+        // A submitted GPU write on a backing that was not tracked yet makes its desktop bytes
+        // authoritative; refreshing it from title memory would overwrite them. Fail closed.
+        if (untracked_gpu_write_overflow_ || untracked_gpu_writes_.count(resource)) {
+            if (report) {
+                report->path = kept_default_path;
+                report->refusal_hr = E_INVALIDARG;
+                report->backing = resource;
+            }
+            return E_INVALIDARG;
+        }
+        if (const auto found = records_.find(resource); found != records_.end()) {
+            if (found->second.info.path == shared_path) {
+                if (report) *report = found->second.info;
+                return S_FALSE;
+            }
+            if (const Copied* copy = found->second.copy.get()) {
+                if (copy->gpu_written) return E_INVALIDARG;
+                if (!found->second.info.adopted) {
+                    found->second.info.adopted = 1;
+                    ++totals_.adopted;
+                }
+                adopted_.store(true);
+                if (report) *report = found->second.info;
+                return S_OK;
+            }
+        }
+        if (x2w_local::probe_readable(reinterpret_cast<std::uintptr_t>(title), static_cast<std::size_t>(bytes)) < bytes)
+            return E_INVALIDARG;  // a partial title range cannot establish a coherent whole backing
+        const HRESULT internal = linear_detail::submit_fence_forced_off() ? E_NOT_VALID_STATE : internal_ready(device);
+        if (FAILED(internal)) {
+            if (report) {
+                report->path = kept_default_path;
+                report->refusal_hr = internal;
+                report->backing = resource;
+            }
+            return internal;
+        }
+        Record record{};
+        record.info.use = gpu_read;
+        record.info.path = copied_path;
+        record.info.refusal_hr = S_OK;
+        record.info.feature_hr = S_FALSE;
+        record.info.share_hr = S_FALSE;
+        record.info.backing = resource;
+        record.info.adopted = 1;
+        try {
+            record.copy = std::make_shared<Copied>();
+            record.copy->title = static_cast<const unsigned char*>(title);
+            record.copy->bytes = bytes;
+            if (linear_detail::mutant("skip-refresh")) {
+                // Negative control: the bytes at adoption are all every submission gets.
+                record.copy->bound.resize(static_cast<std::size_t>(bytes));
+                if (!x2w_local::guarded_memcpy(record.copy->bound.data(), title, static_cast<std::size_t>(bytes), false))
+                    return E_INVALIDARG;
+            }
+            records_.insert_or_assign(resource, std::move(record));
+        } catch (const std::bad_alloc&) {
+            return E_OUTOFMEMORY;
+        }
+        ++totals_.adopted;
+        adopted_.store(true);
+        if (x2w_local::first_calls(adopt_logged_, 8))
+            x2w_local::logf("x2w-d3d12 linear buffer %p: adopted its existing placed backing for material refresh, "
+                            "%llu bytes", static_cast<void*>(resource), static_cast<unsigned long long>(bytes));
+        if (report) *report = records_.at(resource).info;
+        return S_OK;
+    }
+
+    // A queue submission (or a title wait) can name an adopted or copied backing. Once true, queue
+    // submissions and slot 17 waits take the per-queue order lock for the process lifetime, so a
+    // wait recorded after the first adoption is still ordered with submissions.
+    bool ever_active() const { return adopted_.load() || linear_buffer_mode() != LinearBufferMode::off; }
+
+    // This resource has an adopted or copied backing that a later GPU write must stop refreshing.
+    bool watching(ID3D12Resource* resource)
+    {
+        std::lock_guard lock(mutex_);
+        const auto found = records_.find(resource);
+        return found != records_.end() && found->second.copy && found->second.copy->live &&
+               !found->second.copy->gpu_written;
+    }
+
+    // The desktop backing holds bytes a submitted GPU command wrote; title memory is stale from then on.
+    bool written_by_gpu(ID3D12Resource* resource)
+    {
+        std::lock_guard lock(mutex_);
+        const auto found = records_.find(resource);
+        return found != records_.end() && found->second.copy && found->second.copy->gpu_written;
+    }
+
     // A submitted recording writes the backing of `resource` (list_copy.inl, after its ExecuteCommandLists):
     // if it is a copied buffer, it keeps the GPU's bytes from now on and is no longer refreshed from the
     // title memory.
@@ -431,7 +546,21 @@ public:
         if (linear_detail::mutant("refresh-gpu-written")) return;
         std::lock_guard lock(mutex_);
         const auto found = records_.find(resource);
-        if (found == records_.end() || !found->second.copy || found->second.copy->gpu_written) return;
+        if (found == records_.end() || !found->second.copy) {
+            // The backing is not tracked yet. Remember the submitted write so a later adoption
+            // refuses instead of refreshing the GPU's bytes from stale title memory.
+            if (untracked_gpu_writes_.size() >= (1u << 16)) {
+                untracked_gpu_write_overflow_ = true;
+            } else {
+                try {
+                    untracked_gpu_writes_.insert(resource);
+                } catch (const std::bad_alloc&) {
+                    untracked_gpu_write_overflow_ = true;
+                }
+            }
+            return;
+        }
+        if (found->second.copy->gpu_written) return;
         found->second.copy->gpu_written = true;
         ++totals_.gpu_written;
         if (x2w_local::first_calls(gpu_write_logged_, 8))
@@ -444,6 +573,7 @@ public:
     {
         std::lock_guard lock(mutex_);
         records_.erase(resource);
+        untracked_gpu_writes_.erase(resource);
     }
 
     // The title released the resource: its memory is not read again. The desktop backing stays (as
@@ -451,6 +581,7 @@ public:
     void retire(ID3D12Resource* resource)
     {
         std::lock_guard lock(mutex_);
+        untracked_gpu_writes_.erase(resource);
         const auto found = records_.find(resource);
         if (found == records_.end() || !found->second.copy) return;
         found->second.copy->live = false;
@@ -501,20 +632,42 @@ public:
                     ++totals_.unreadable;
                     continue;
                 }
-                std::size_t first = 0, last = bytes;
-                if (copy->uploaded.size() == bytes) {
-                    if (std::memcmp(copy->uploaded.data(), source, bytes) == 0) {
-                        copy->stale = false;
-                        continue;
-                    }
-                    while (first < bytes && copy->uploaded[first] == source[first]) ++first;
-                    while (last > first && copy->uploaded[last - 1] == source[last - 1]) --last;
-                    first &= ~std::size_t{3};
-                    last = (std::min)(bytes, (last + 3) & ~std::size_t{3});
-                }
+                // The first refresh copies the whole range: the backing's bytes are not known. After that,
+                // compare 4 KiB blocks and copy contiguous changed runs. Runs with a gap of at most one
+                // block are merged, so a scattered set of changed pages costs one copy per region rather
+                // than one copy from the first to the last changed byte. More than 1024 runs fall back to
+                // one span; every work item has its own staging buffer, so this bounds the pool.
+                const std::size_t work_before = work.size();
                 try {
-                    work.push_back({resource, copy, source, first, last - first});
+                    std::vector<std::pair<UINT64, UINT64>> runs;
+                    if (copy->uploaded.size() == bytes) {
+                        constexpr UINT64 block = 4096;
+                        for (UINT64 at = 0; at < bytes; at += block) {
+                            const UINT64 size = (std::min)(block, bytes - at);
+                            const unsigned char* old_bytes = copy->uploaded.data() + at;
+                            const unsigned char* new_bytes = source + at;
+                            if (std::memcmp(old_bytes, new_bytes, static_cast<std::size_t>(size)) == 0) continue;
+                            UINT64 first = 0, last = size;
+                            while (first < size && old_bytes[first] == new_bytes[first]) ++first;
+                            while (last > first && old_bytes[last - 1] == new_bytes[last - 1]) --last;
+                            first = at + (first & ~UINT64{3});
+                            last = (std::min)(bytes, at + ((last + 3) & ~UINT64{3}));
+                            if (!runs.empty() && first - runs.back().second <= block) runs.back().second = last;
+                            else runs.push_back({first, last});
+                        }
+                        if (runs.empty()) {
+                            copy->stale = false;
+                            continue;
+                        }
+                        if (runs.size() > 1024) runs = {{runs.front().first, runs.back().second}};
+                    } else {
+                        runs.push_back({0, bytes});
+                    }
+                    for (const auto& [offset, end] : runs) {
+                        work.push_back({resource, copy, source, offset, end - offset});
+                    }
                 } catch (const std::bad_alloc&) {
+                    work.resize(work_before);
                     refresh_failed(resource, *copy, E_OUTOFMEMORY);
                 }
             }
@@ -680,6 +833,7 @@ public:
             out->gpu_written = copy->gpu_written ? 1 : 0;
             out->refresh_failures = copy->refresh_failures;
             out->last_refresh_hr = copy->last_refresh_hr;
+            out->adopted = found->second.info.adopted;
         }
         return true;
     }
@@ -744,7 +898,8 @@ private:
         UINT64 generation, bytes;
         x2w_budget::Ticket* budget;  // the heap's budget ticket (X2W_D3D12_BUDGET), counted while a buffer uses it
     };
-    // 256 staging buffers; X2W_TEST_LINEAR_STAGING_LIMIT=<n> (fixtures) lowers it, to make the pool fill.
+    // 2048 staging buffers (one per changed run); X2W_TEST_LINEAR_STAGING_LIMIT=<n> (fixtures) lowers it,
+    // to make the pool fill.
     static std::size_t staging_limit()
     {
         static const std::size_t limit = [] {
@@ -753,7 +908,7 @@ private:
             const DWORD n = GetEnvironmentVariableA("X2W_TEST_LINEAR_STAGING_LIMIT", value, sizeof(value));
             SetLastError(saved);
             const unsigned long parsed = n && n < sizeof(value) ? std::strtoul(value, nullptr, 10) : 0;
-            return parsed ? static_cast<std::size_t>(parsed) : std::size_t{256};
+            return parsed ? static_cast<std::size_t>(parsed) : std::size_t{2048};
         }();
         return limit;
     }
@@ -1235,6 +1390,9 @@ private:
 
     std::mutex mutex_;
     std::unordered_map<ID3D12Resource*, Record> records_;
+    // Submitted GPU writes on a resource without a tracked backing: a later adoption must fail closed.
+    std::unordered_set<ID3D12Resource*> untracked_gpu_writes_;
+    bool untracked_gpu_write_overflow_ = false;
     std::mutex internal_mutex_;  // the internal queue's ExecuteCommandLists and Signal, in value order
     ID3D12Device* internal_device_ = nullptr;
     ID3D12CommandQueue* internal_queue_ = nullptr;
@@ -1255,10 +1413,12 @@ private:
     std::atomic<bool> pauses_armed_{false};
     ID3D12Device* feature_device_ = nullptr;
     HRESULT feature_hr_ = S_FALSE;
+    std::atomic<bool> adopted_{false};  // a placed material backing adopted its existing desktop resource
     UINT64 generation_ = 0, staging_ids_ = 0, staging_requests_ = 0;
     std::size_t creating_ = 0;  // staging buffers being created outside the lock
     X2wLinearBufferTotals totals_{};
     volatile LONG unreadable_logged_ = 0, wait_logged_ = 0, refresh_logged_ = 0, gpu_write_logged_ = 0, unsafe_logged_ = 0;
+    volatile LONG adopt_logged_ = 0;
 };
 
 }  // namespace x2w_startup

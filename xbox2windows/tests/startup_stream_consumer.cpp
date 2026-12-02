@@ -464,7 +464,7 @@ static int dispatch_slot67(IDXGIAdapter* adapter, void* device, const std::strin
     if (mode == "dispatch-records32" || mode == "dispatch-root-srv-records32" || native_totals ||
         typed_output_offset || input_offset || shared_uav || mode == "dispatch-srv-token-typed" ||
         mode == "dispatch-records32-input-null" ||
-        mode.rfind("dispatch-cube", 0) == 0 ||
+        mode.rfind("dispatch-cube", 0) == 0 || mode.rfind("dispatch-texdim-fields", 0) == 0 ||
         (records32 && std::strcmp(records32, "1") == 0)) {  // output at byte 32, none at byte 16
         std::memset(reinterpret_cast<void*>(cpu + sizeof(descriptors[0])), 0, sizeof(descriptors[1]));
         std::memcpy(reinterpret_cast<void*>(cpu + 32), descriptors[1], sizeof(descriptors[1]));
@@ -636,7 +636,44 @@ static int dispatch_slot67(IDXGIAdapter* adapter, void* device, const std::strin
         // Byte 16 is not a descriptor of the heap: the token's words are copied there, as a title copies descriptors.
         if (mode == "dispatch-output-texture-token") std::memcpy(reinterpret_cast<void*>(cpu + 16), reinterpret_cast<const void*>(cpu + 64), 16);
     }
-    if (mode.rfind("dispatch-texdim-", 0) == 0) {
+    if (mode.rfind("dispatch-texdim-fields", 0) == 0) {
+        // dispatch-texdim-fields[-undescribed]: records of 32 bytes (the output at byte 32, as dispatch-records32); the sampled
+        // input is a committed R32_FLOAT 2D texture of 8x4 texels with three mips (8x4, 4x2, 2x1), each uploaded by its own
+        // copy, texel (x, y) of mip m holding 100 m + x + y width_m. Its SRV at table byte 64 is a TEXTURE2D view of mip 1 with
+        // MipLevels 2, so the view's texel (1, 1) is 100 + 1 + 1 * 4 = 105. -undescribed creates the view without a description
+        // (the view then starts at mip 0, where texel (1, 1) is 9).
+        const std::string control = mode.substr(22);
+        if (!control.empty() && control != "-undescribed") return 2;
+        constexpr DXGI_FORMAT format = DXGI_FORMAT_R32_FLOAT;
+        constexpr UINT mips = 3, pitch = D3D12_TEXTURE_DATA_PITCH_ALIGNMENT, mip_bytes = pitch * 4;
+        const D3D12_RESOURCE_DESC texture_desc{D3D12_RESOURCE_DIMENSION_TEXTURE2D, 0, 8, 4, 1, mips, format, {1, 0}};
+        const D3D12_RESOURCE_DESC upload_desc{D3D12_RESOURCE_DIMENSION_BUFFER, 0, 8192, 1, 1, 1, DXGI_FORMAT_UNKNOWN, {1, 0},
+            D3D12_TEXTURE_LAYOUT_ROW_MAJOR};
+        void* const texture = make_committed(device, D3D12_HEAP_TYPE_DEFAULT, texture_desc, D3D12_RESOURCE_STATE_COMMON);
+        void* const upload = make_committed(device, D3D12_HEAP_TYPE_UPLOAD, upload_desc, D3D12_RESOURCE_STATE_GENERIC_READ);
+        void* texel = nullptr;
+        if (!texture || !upload || FAILED(static_cast<HRESULT>(invoke(upload, 8, 0, 0, word(&texel)))) || !texel) return 80;
+        std::memset(texel, 0, 8192);
+        for (UINT mip = 0; mip < mips; ++mip)
+            for (UINT y = 0; y < (4u >> mip > 1 ? 4u >> mip : 1u); ++y)
+                for (UINT x = 0; x < (8u >> mip); ++x) {
+                    const float value = static_cast<float>(100 * mip + x + y * (8u >> mip));
+                    std::memcpy(static_cast<char*>(texel) + mip * mip_bytes + y * pitch + x * 4, &value, sizeof(value));
+                }
+        invoke(upload, 9, 0, 0);
+        for (UINT mip = 0; mip < mips; ++mip) {
+            D3D12_TEXTURE_COPY_LOCATION image{static_cast<ID3D12Resource*>(texture), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
+            image.SubresourceIndex = mip;
+            D3D12_TEXTURE_COPY_LOCATION source{static_cast<ID3D12Resource*>(upload), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT};
+            source.PlacedFootprint = {UINT64{mip} * mip_bytes, {format, 8u >> mip, 4u >> mip > 1 ? 4u >> mip : 1u, 1, pitch}};
+            invoke(list, 16, word(&image), 0, 0, 0, word(&source), 0);
+        }
+        D3D12_SHADER_RESOURCE_VIEW_DESC view{format, D3D12_SRV_DIMENSION_TEXTURE2D, D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING};
+        view.Texture2D.MostDetailedMip = 1;
+        view.Texture2D.MipLevels = 2;
+        invoke(device, 18, word(texture), control == "-undescribed" ? 0 : word(&view), cpu + 64);
+    }
+    if (mode.rfind("dispatch-texdim-", 0) == 0 && mode.rfind("dispatch-texdim-fields", 0) != 0) {
         // dispatch-texdim-<1d|2da|3d>[-mismatch|-undescribed|-clamped]: the sampled input is a described R32_FLOAT texture
         // of that dimension in the SRV at table byte 64, texel (x + y * 4 + slice * 16) holding 0.25 * (index + 1):
         // 1d is 8 texels wide, 2da is 4x4 with six slices (the view starts at slice 1 and spans four), 3d is 4x4x4.

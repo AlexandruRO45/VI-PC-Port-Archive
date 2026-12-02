@@ -4707,6 +4707,56 @@ class TestRdna2Scanner(unittest.TestCase):
             lower(b32_shader, 20, 24, [1, 2, 3, 4], wave_profile="wave32")
         self.assertIsNotNone(lower(b32_shader, 20, 24, [1, 2, 3, 4], wave_size=32))
 
+    def test_f16_packs_cndmask_scanner_translator_agreement(self):
+        """Scanner support and pixel_aot acceptance agree on the four binary16 pack and SDWA select forms."""
+        from pixel_aot import lower
+        from pixel_aot_check import uncompressed_export
+
+        def translator_accepts(lines):
+            try:
+                lower(uncompressed_export(lines), 20, 24, [1, 2, 3, 4], constant_descriptor=64,
+                      integer_export=True, half_denorm="preserve")
+                return True
+            except ValueError:
+                return False
+
+        cnd = ["v_mov_b32_e32 v18, s44", "v_mov_b32_e32 v19, s45",
+               "v_cmp_lt_u32_e32 vcc_lo, v18, v19"]
+        accepted = (
+            ("v_cvt_pknorm_i16_f16 v12, 1.0, 0.5", []),
+            ("v_cvt_pknorm_u16_f16 v12, v20, 0x03ff", ["v_mov_b32_e32 v20, 0x3801"]),
+            ("v_cvt_pkrtz_f16_f32_e64 v12, s44, s45", []),
+            ("v_cvt_pkrtz_f16_f32_e64 v12, -s44, |v18|", ["v_mov_b32_e32 v18, s45"]),
+            ("v_cndmask_b32_sdwa v12, v18, v19, vcc_lo dst_sel:BYTE_1 dst_unused:UNUSED_PAD "
+             "src0_sel:BYTE_0 src1_sel:WORD_1", cnd),
+        )
+        for line, prefix in accepted:
+            self.assertTrue(is_instruction_supported(line), line)
+            self.assertTrue(translator_accepts([*prefix, line]), line)
+        refused = (
+            ("v_cvt_pknorm_i16_f16_e32 v12, 1.0, 0.5", []),
+            ("v_cvt_pknorm_i16_f16 v12, 1.0, 0.5 clamp", []),
+            ("v_cvt_pkrtz_f16_f32_e64 v12, s44, s45 clamp", []),
+            ("v_cvt_pkrtz_f16_f32_e64 v12, s44, s45 mul:2", []),
+            ("v_cndmask_b32_sdwa v12, v18, v19, vcc_lo dst_sel:DWORD dst_unused:UNUSED_SEXT "
+             "src0_sel:DWORD src1_sel:DWORD", cnd),
+            ("v_cndmask_b32_sdwa v12, sext(v18), v19, vcc_lo dst_sel:DWORD dst_unused:UNUSED_PAD "
+             "src0_sel:DWORD src1_sel:DWORD", cnd),
+            ("v_cndmask_b32_sdwa v12, s44, v19, vcc_lo dst_sel:DWORD dst_unused:UNUSED_PAD "
+             "src0_sel:DWORD src1_sel:DWORD", cnd),
+            ("v_cndmask_b32_sdwa v12, v18, v19, s52 dst_sel:DWORD dst_unused:UNUSED_PAD "
+             "src0_sel:DWORD src1_sel:DWORD", cnd),
+        )
+        for line, prefix in refused:
+            self.assertFalse(is_instruction_supported(line), line)
+            self.assertFalse(translator_accepts([*prefix, line]), line)
+        # The scanner checks syntax only; a runtime binary16 source still lacks pixel_aot's finite proof.
+        self.assertTrue(is_instruction_supported("v_cvt_pknorm_i16_f16 v12, s44, s45"))
+        self.assertFalse(translator_accepts(["v_cvt_pknorm_i16_f16 v12, s44, s45"]))
+        for opcode in ("v_cvt_pknorm_i16_f16", "v_cvt_pknorm_u16_f16",
+                       "v_cvt_pkrtz_f16_f32_e64", "v_cndmask_b32_sdwa"):
+            self.assertTrue(is_opcode_recognized(opcode), opcode)
+
     def test_pixel_cb_read_trace_follows_translator_scalar_alu_and_waits(self):
         """The constant-buffer trace continues over the scalar ALU, wait and scratch-register lines pixel_aot lowers."""
         from pixel_aot import lower

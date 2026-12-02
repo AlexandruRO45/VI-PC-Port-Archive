@@ -1228,6 +1228,24 @@ rebuilds stale native outputs and leaves Python publications in place. The stand
 absent manifest on subsequent dispatches on the ManifestRetry schedule (1 s, doubling up to 32 s), so a running process can
 pick up a rebuilt output (by the code path; no test covers the reload). Compute request keys stay at `29cs`, and revision-28 archives are still read.
 
+A compute program may read the width, base mip and emptiness of a 2D texture descriptor from a table
+slot that it also samples with an image op: `s_bfe_u32` word 1 `0x2001e` (width low bits), `s_and_b32` word 2
+`0x3fff` (width high bits), `s_bfe_u32` word 3 `0x4000c` (base level) and `s_cmp_eq/lg_i32/u32` word 1 against
+inline 0. The bit positions follow the public AMD PAL `sq_img_rsrc_t` (gfx10 member for words 1 and 2, common
+member for the base level). The translator replaces these reads with entry words (`udsrc <n> imgwidth <srv>` holds
+width - 1, `udsrc <n> imgbase <srv>` the base mip, after the stride words) and the null check with a constant,
+since the dispatch runs only with a resolved input texture. At Dispatch the stand-in fills the words from the
+bound view: the resource's mip-0 width, and the described view's MostDetailedMip (0 for a view without
+description). Only a 2D `texture_srv` is accepted (`image field words from a view that is not one 2D texture SRV`
+otherwise). 96-bit and block-compressed formats are refused (`an image field source has a format whose
+descriptor extent is not its width`). The runtime cannot see a padded view that PAL would program and assumes the
+unpadded mip-0 extent. A read is replaced only when its word sits at the expected offset of a 32-byte aligned
+descriptor record. Any other read of an image descriptor word keeps its refusal, and `NativeComputePipeline`
+does not bind these words. Check with `ctest --preset dev -R startup_compute_dispatch_image_fields`
+([`tests/startup_compute_dispatch_image_fields_check.py`](../tests/startup_compute_dispatch_image_fields_check.py)).
+On WARP the translated module cannot run (wave32), so that test substitutes an HLSL program for the published
+`.cs.cso` and covers the manifest, the reader and the fill there; the translation itself runs on hardware.
+
 Check with `ctest --preset dev -R '^startup_compute_dispatch_native_(warp|hardware)$' -V`
 ([`tests/startup_compute_dispatch_native_check.py`](../tests/startup_compute_dispatch_native_check.py);
 [route, controls and results](experiments/startup-compute-native-dispatch.md)).

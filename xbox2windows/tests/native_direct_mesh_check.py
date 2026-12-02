@@ -1065,6 +1065,31 @@ def main():
         for marker in ('cbufferLoadLegacy','rawBufferLoad','phi i32','storeVertexOutput'):
             assert marker in text, marker
 
+        # A load through a descriptor-table texture (#3703): s_load_dwordx8 s[24:31], s[16:17], 0 reads the eight
+        # descriptor words; image_load v1, v[1:2], s[24:31] dmask:0x2 dim:2D unorm reads one channel at (v1, v2).
+        texture_load = [0xbe910380, 0xf40c0608, 0xfa000000, 0xbf8cc07f]  # s_mov_b32 s17, 0; load; s_waitcnt
+        def table_texture(image=(0xf0001208, 0x00060101), extra=(), skip=False, after=()):
+            body = [*extra, *image]
+            if skip:  # v3 = 0 for every lane; then under v_cmpx_eq_u32 1, v0 and an EXECZ skip; then full EXEC
+                body = [0x7e060280, 0x7da40081, 0xbf880000 | len(body), *body, 0xbefe04c1, *after]
+            return texture_load + program[:7] + body + program[7:]
+        texture_2d = r'%dx\.types\.ResourceProperties \{ i32 2, i32 1033 \}'  # Texture2D<4 x f32>
+        texture_read = r'@dx\.op\.textureLoad\.f32\(i32 66, %dx\.types\.Handle %[\w.]+, i32 0, i32 %[\w.]+, i32 %[\w.]+, i32 undef'
+        skip_into_v3 = (0xf0001208, 0x00060301)  # the same load into v3
+        for name, words_in in (('table-texture-load', table_texture()),
+                               ('table-texture-load-xy', table_texture(image=(0xf0001308, 0x00060101))),
+                               ('table-texture-load-skip', table_texture(image=skip_into_v3, skip=True))):
+            text = run(name, words_in)
+            assert re.search(texture_2d, text) and re.search(texture_read, text), text
+        # Under the skip only some lanes overwrite v3, so its value once full EXEC returns is not one value for
+        # every lane and reading it is refused (without marking the load's write as partial, it would be accepted).
+        run('table-texture-load-skip-read-after',
+            table_texture(image=skip_into_v3, skip=True, after=[0x7e020303]),  # v_mov_b32 v1, v3
+            'graphics register undefined on an incoming path: 259')
+        run('table-texture-load-d16', table_texture(image=(0xf0001208, 0x80060101)), 'unsupported image dimension or D16')
+        run('table-texture-load-overwritten', table_texture(extra=[0xbe990380]),  # s_mov_b32 s25, 0
+            'non-contiguous resource descriptor')
+
         # s20 = root0[0]; v_cmp_gt_u32_e64 vcc, s20, 6.
         copy_root = [0xbe940315]
         compare_root = [0xd4c4006a, 0x00010c14]
@@ -1350,6 +1375,11 @@ def main():
         texture_numeric = [0x9394ff21, 0x4000c, 0x7e020214]  # v1 = field from word 1
         texture_export = program.copy()
         texture_export[7] = 0x7e02030a  # pass the red float to POS0.x
+        texture_gpu = [
+            0xbe9e0317, 0xbe9f0380,
+            0x8f148515,
+            0xf40c080f, 0x28000000,
+        ]
         # The eight words stay symbolic: without a contract a descriptor word
         # has no numeric value, for word 1 and word 5 alike.
         run('mesh-descriptor-word-1', texture_fetch + texture_numeric + texture_export,
@@ -1357,21 +1387,29 @@ def main():
         run('mesh-descriptor-word-5',
             texture_fetch + [0x9394ff25, 0x4000c, 0x7e020214] + texture_export,
             'unbound numeric SGPR s37')
+        # A 1D UNORM three-channel image uses the full V# consumer, with a root
+        # or GPU-selected fetch, without the slot map. Four channels stay out.
+        texture_load3 = [0xf0001700, 0x00080a01]  # image_load 1D v[10:13] at v1, dmask 0x7
+        text = run('mesh-image-full-descriptor-root',
+                   texture_fetch + texture_zero + texture_load3 + texture_export)
+        assert 'createHandleFromHeap' in text and 'textureLoad.f32' in text, text
+        text = run('mesh-image-full-descriptor-gpu',
+                   texture_gpu + texture_zero + texture_load3 + texture_export)
+        assert 'createHandleFromHeap' in text and 'textureLoad.f32' in text, text
+        run('mesh-image-four-channel-without-map',
+            texture_fetch + texture_zero + texture_load + texture_export,
+            'unsupported mesh image load or descriptor')
         # An image consumer needs the slot map even with a zero coordinate, so
         # the descriptor-word read cannot refuse before the image does.
         run('mesh-texture-heap-without-map',
             texture_fetch + texture_zero + texture_load + texture_export,
-            'unsupported mesh instruction or EXEC state: image_load')
+            'unsupported mesh image load or descriptor')
         # The unmasked selector reaches the GPU-selected branch through the
-        # proven 32-byte shift; it still needs the remapped view.
-        texture_gpu = [
-            0xbe9e0317, 0xbe9f0380,
-            0x8f148515,
-            0xf40c080f, 0x28000000,
-        ]
+        # proven 32-byte shift; its four-channel load stays outside the full-V#
+        # consumer and still needs the remapped view.
         run('mesh-texture-heap-gpu-without-map',
             texture_gpu + texture_zero + texture_load + texture_export,
-            'unsupported mesh instruction or EXEC state: image_load')
+            'unsupported mesh image load or descriptor')
         with layout.open('a') as meta:
             meta.write('\ntexture_heap_slot_map')
         texture_mapped = texture_fetch + texture_numeric + texture_load
@@ -1391,6 +1429,40 @@ def main():
         run('mesh-texture-heap-overwritten',
             texture_mapped[:7] + [0xbea70380] + texture_mapped[7:] + texture_export,
             'overwritten mesh texture heap descriptor')
+        # A full V# fetched from the resource heap drives a 1D UNORM load of
+        # three channels without the slot map: createHandleFromHeap selects the
+        # guest descriptor and textureLoad reads it at the VGPR coordinate.
+        saved_layout = layout.read_text()
+        layout.write_text('mesh1 128 3 1 2 128 64\nconstants 21 0 1\nresource_heap 23\nvalidate_uint_heap_reads')
+        full_image = [
+            0xbe9e0317, 0xbe9f0380,  # heap base and zero high word
+            0x8715ff15, 31,          # mask the root selector
+            0x8f158515,              # s21 = s21 << 5
+            0xf40c080f, 0x2a000000,  # s_load_dwordx8 s[32:39], s[30:31], s21
+            0x7e160280,              # v11 = 0
+            0xf0001700, 0x0008130b,  # image_load v[19:21], v11, s[32:39] dmask:0x7 1D unorm
+        ]
+        image_export = program.copy()
+        image_export[5] = 0x7e020313  # v_mov_b32 v1, v19
+        image_export[6] = 0x7e040314  # v_mov_b32 v2, v20
+        text = run('mesh-image-full-descriptor', full_image + image_export)
+        assert 'createHandleFromHeap' in text, text
+        loaded = re.search(r'(?P<load>%[\w.]+) = call %dx\.types\.ResRet\.f32 @dx\.op\.textureLoad\.f32'
+                           r'\(i32 66, %dx\.types\.Handle %[\w.]+, i32 0, i32 (?:%[\w.]+|-?\d+)', text)
+        assert loaded, text
+        first = re.search(rf'(?P<value>%[\w.]+) = extractvalue %dx\.types\.ResRet\.f32 '
+                          rf'{re.escape(loaded["load"])}, 0\n\s*'
+                          rf'(?P<bits>%[\w.]+) = bitcast float (?P=value) to i32\n', text)
+        assert first, text
+        assert_position_x(text, rf'bitcast float {re.escape(first["value"])} to i32')
+        for channel in (1, 2):
+            assert re.search(rf'= extractvalue %dx\.types\.ResRet\.f32 '
+                             rf'{re.escape(loaded["load"])}, {channel}\n', text), text
+        unsupported_dim = full_image.copy()
+        unsupported_dim[-2] = 0xf0001708  # dim 2D stays refused
+        run('mesh-image-unsupported-dimension', unsupported_dim + image_export,
+            'unsupported mesh image load or descriptor')
+        layout.write_text(saved_layout)
         half_frontend = [0xcc210014, 242 | (242 << 9) | (242 << 18)]  # v_fma_mixlo_f16 v20, 1, 1, 1
         half_pack = [0xd711001a, 276 | (276 << 9)]  # pack the defined low half of v20 twice
         text = run('mesh-pack-from-defined-half',half_frontend+half_pack+program)
@@ -1435,7 +1507,7 @@ def main():
             'formatted mesh load lacks an R32_UINT resource heap contract')
         run('gpu-heap-descriptor-x8-image',
             selected_x8 + [0x7e020280, 0xf0001f00, 0x00080a01] + texture_export,
-            'unsupported mesh instruction or EXEC state: image_load')
+            'unsupported mesh image load or descriptor')
         run('gpu-heap-descriptor-word-1',
             selected_x8 + [0x9394ff21, 0x4000c, 0x7e020214] + exported,
             'unbound numeric SGPR s33')
