@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T22:03:40Z",
+  "generated_at": "2026-12-02T22:06:44Z",
   "counts": {
     "total_open_scanned": 887,
     "gate_passing_candidates": 465,
@@ -1518,6 +1518,39 @@
       "red_flags": [
         "Diff is truncated: the body of gpu_bvh_box_sort_key_and_exchange_order is cut off, so its assertions cannot be reviewed.",
         "Sort key and exchange order come from a third-party GPL-3.0 project's hardware measurements, not independent verification on this repo's tes"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3646,
+      "title": "Recompiler: speed up DXIL value numbering, CFG walks, and hoisting",
+      "url": "https://github.com/xcl-dev/xcl/pull/3646",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "7204890cdcfeeae509b53962da1df5c7a5320091",
+      "updated_at": "2026-12-02T18:23:51Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Lum7nt"
+      ],
+      "disagrees": false,
+      "testing_hint": "Confirm the new unit tests pass and that emitted DXIL is byte-identical to the baseline across a shader corpus, including shaders with CFG switches and shared branch targets. Also check VGPR allocation for shaders withou",
+      "red_flags": [
+        "Lw::new_with_slot sets max_vgpr to 0 when no V_MOVREL/V_SWAPREL is present; verify no downstream sizing or allocation depends on it.",
+        "block_layout DFS rewritten to mark on entry with a shared edge buffer; the claimed order preservation needs byte-level verification beyond t",
+        "Diff is truncated, so the hoist_entry_readnone and CseTable changes cannot be fully reviewed; the CSE table relies on instruction stability "
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -3377,37 +3410,6 @@
       "red_flags": [
         "The new test calls replace_entry directly and does not exercise dispatch_chain::build, so the real insertion path is untested.",
         "ReenterOnDrop uses assert! inside Drop; a failed assert during unwinding can abort, and try_lock returns Err on a poisoned mutex, which woul"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3646,
-      "title": "Recompiler: speed up DXIL value numbering, CFG walks, and hoisting",
-      "url": "https://github.com/xcl-dev/xcl/pull/3646",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "7204890cdcfeeae509b53962da1df5c7a5320091",
-      "updated_at": "2026-12-02T18:23:51Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:recompiler"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Confirm the new unit tests pass and that emitted DXIL is byte-identical to the baseline across a shader corpus, including shaders with CFG switches and shared branch targets. Also check VGPR allocation for shaders withou",
-      "red_flags": [
-        "Lw::new_with_slot sets max_vgpr to 0 when no V_MOVREL/V_SWAPREL is present; verify no downstream sizing or allocation depends on it.",
-        "block_layout DFS rewritten to mark on entry with a shared edge buffer; the claimed order preservation needs byte-level verification beyond t",
-        "Diff is truncated, so the hoist_entry_readnone and CseTable changes cannot be fully reviewed; the CSE table relies on instruction stability "
       ],
       "triaged_by": "claude-haiku-5-5"
     },
