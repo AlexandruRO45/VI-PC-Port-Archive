@@ -27,7 +27,8 @@ dakisback2 ecc49d5b and 72f8316a), GPL-3.0, and fitted to this tree:
   console lanes) is not lifted. The structure is bound as root SRV `t230..t241`.
 - the light stand-in (`LEONIDA_AMBIENT`) stands aside and the passes left out without structures run, as with the
   title's builder. Frame generation runs with it, as with `-RayTracing`, except on the Series X profile with under
-  12 GB of video memory, where the play script leaves it off (`play-nvidia.ps1`).
+  20 GB of video memory, where the play script leaves it off (`play-nvidia.ps1`: a 16 GB card passed its budget
+  after about 5 minutes there, a 24 GB one peaked at 18.6 GB).
 - the log has, per ray-tracing program, "ray queries lifted N of M ..., fell back: <reason>", and every 5 s
   "ray queries: lifted shaders N, partly N, fell back N (software)" and "hardware RT: BLAS live ...".
 

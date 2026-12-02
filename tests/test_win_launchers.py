@@ -147,7 +147,7 @@ $options = @{
     @unittest.skipUnless(POWERSHELL, "requires PowerShell")
     def test_nvidia_frame_generation_with_ray_tracing(self) -> None:
         """Frame generation with hardware ray tracing: kept (and LEONIDA_FG_WITH_RT=1 set for the runtime's guard)
-        except on the Series X profile under 12 GB of video memory; -More LEONIDA_FG_WITH_RT=1 keeps it there too,
+        except on the Series X profile under 20 GB of video memory; -More LEONIDA_FG_WITH_RT=1 keeps it there too,
         and LEONIDA_FG_WITH_RT=0 leaves it off anywhere. The card's memory is a stubbed registry value."""
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -198,6 +198,7 @@ function Show-Case([string]$name, [uint64]$memory, [hashtable]$extra) {
 Show-Case 'S-8' 8GB @{}
 Show-Case 'X-8' 8GB @{ SeriesX = $true }
 Show-Case 'X-16' 16GB @{ SeriesX = $true }
+Show-Case 'X-24' 24GB @{ SeriesX = $true }
 Show-Case 'X-8-unlocked' 8GB @{ SeriesX = $true; More = @{ LEONIDA_FG_WITH_RT = '1' } }
 Show-Case 'S-8-off' 8GB @{ More = @{ LEONIDA_FG_WITH_RT = '0' } }
 Show-Case 'X-unknown' 0 @{ SeriesX = $true }
@@ -213,9 +214,10 @@ Show-Case 'X-unknown' 0 @{ SeriesX = $true }
             cases = dict(line.split(" ", 2)[1:] for line in result.stdout.splitlines() if line.startswith("CASE "))
             self.assertEqual(cases, {
                 "S-8": "fg=2 with_rt=1",            # Series S: kept, the runtime's guard told
-                "X-8": "fg= with_rt=",              # Series X under 12 GB: left off
-                "X-16": "fg=2 with_rt=1",           # Series X with 12 GB or more: kept
-                "X-8-unlocked": "fg=2 with_rt=1",   # -More LEONIDA_FG_WITH_RT=1 keeps it under 12 GB
+                "X-8": "fg= with_rt=",              # Series X under 20 GB: left off
+                "X-16": "fg= with_rt=",             # 16 GB too (it passed its budget after about 5 minutes)
+                "X-24": "fg=2 with_rt=1",           # Series X with 20 GB or more: kept
+                "X-8-unlocked": "fg=2 with_rt=1",   # -More LEONIDA_FG_WITH_RT=1 keeps it under 20 GB
                 "S-8-off": "fg= with_rt=0",         # LEONIDA_FG_WITH_RT=0 leaves it off
                 "X-unknown": "fg=2 with_rt=1",      # memory unknown (0): not held back
             }, result.stdout + result.stderr)
