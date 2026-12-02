@@ -60,6 +60,19 @@
       "test_tier": 2,
       "testing_hint": "Run the suite and confirm used-pipelines.txt is unchanged after test runs, then confirm a title run still reads and writes it. Check that used-shaders.txt behaves the same."
     },
+    "1142:e8a57f936861fac7d2c08e904365e6e7618dba45": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "The final hardware test (tiled_texture_pool_allows_both_texture_classes) is truncated mid-line in the diff, so its assertions cannot be revi",
+        "Fallback triggers only on E_INVALIDARG; other rejections of DENY_BUFFERS return an error with no retry."
+      ],
+      "test_tier": 2,
+      "testing_hint": "Confirm tiled texture pool heap creation succeeds with DENY_BUFFERS and falls back to NONE only on E_INVALIDARG, with later pools reusing the remembered flag. Check pool slot reuse and eviction are unchanged."
+    },
     "1165:c2bdbf51f2e62df1ab2e0fbfacdf4a0336f5ee0b": {
       "gpu_targets": [
         "nvidia",
@@ -1970,20 +1983,6 @@
       ],
       "test_tier": 3,
       "testing_hint": "With XCL_SHADER_MEM_STATS=1, confirm placement_<n>.tsv appears per window line and at exit, with plausible GPU access counts and suggestions. Also confirm runs with the switch off are unchanged."
-    },
-    "3643:a28f48f69852da151cfe4a0a7f07e9d0ea1593e1": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Collapse of nested waterfall loops is a fixpoint transform with many refusal conditions; a missed side-effect or live-out check could silent",
-        "mask_exchange::plan is now cfg(test)-only while plan_with_rfl is used in production; verify the split-wave64 EXEC demand change for readfirs",
-        "Diff is truncated; the full waterfall.rs collapse logic and its refusal checks could not be fully reviewed."
-      ],
-      "test_tier": 3,
-      "testing_hint": "Verify collapsed 1-dword bindless and 4-dword S# waterfalls produce correct per-lane texture/buffer results for wave32 and wave64, including nested outer/inner pairs, and that loops with stores/atomics or live-out tempor"
     },
     "3644:f454c28121602832e1587253077915733eedc261": {
       "gpu_targets": [
