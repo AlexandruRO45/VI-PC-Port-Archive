@@ -925,6 +925,26 @@ fn graph(ui: &mut egui::Ui, stats: &Stats, height: f32, guides: bool) {
     }
 }
 
+/// Allocator settings and the lane scheduling mode shown in the HUD and log.
+pub(crate) fn performance_settings() -> (&'static str, &'static str, &'static str) {
+    static MEMORY: std::sync::OnceLock<(String, String)> = std::sync::OnceLock::new();
+    let (sections, watched) = MEMORY.get_or_init(|| {
+        let value = |name, default| {
+            std::env::var(name).ok().and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(default)
+        };
+        let sections = match value("VICTORY_SECTION_MB", 64) {
+            0 => "Off".to_owned(),
+            mib => format!("{mib} MiB"),
+        };
+        let watched = match value("VICTORY_ALLOC_WATCHED_KB", 0) {
+            0 => "Off".to_owned(),
+            kib => format!("From {kib} KiB"),
+        };
+        (sections, watched)
+    });
+    (sections, crate::cores::lane_priority_mode(), watched)
+}
+
 /// The compact HUD in the upper left corner (matching the Night minimap glass).
 pub(crate) fn hud(ctx: &egui::Context, stats: &Stats) {
     egui::Area::new(egui::Id::new("victory hud"))
@@ -1032,6 +1052,11 @@ pub(crate) fn hud(ctx: &egui::Context, stats: &Stats) {
                     if stats.pipelines_making > 0 {
                         row(ui, "Pipelines", format!("{} compiling", stats.pipelines_making), AMBER);
                     }
+                    ui.separator();
+                    let (sections, priority, watched) = performance_settings();
+                    row(ui, "Memory sections", sections.to_owned(), DIM);
+                    row(ui, "Lane priority", priority.to_owned(), DIM);
+                    row(ui, "Write watch", watched.to_owned(), DIM);
                 });
         });
 }

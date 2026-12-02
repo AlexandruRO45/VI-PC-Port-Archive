@@ -377,6 +377,9 @@ fn watched_from() -> usize {
 /// The blocks [`XMemAllocDefault`] took from virtual memory ([`watched_from`]).
 static WATCHED_BLOCKS: std::sync::Mutex<std::collections::BTreeSet<usize>> =
     std::sync::Mutex::new(std::collections::BTreeSet::new());
+static WATCHED_ALLOCATIONS: AtomicU64 = AtomicU64::new(0);
+static WATCHED_BYTES: AtomicU64 = AtomicU64::new(0);
+static WATCHED_FALLBACKS: AtomicU64 = AtomicU64::new(0);
 
 /// The system allocator behind [`XMemAlloc`].
 pub extern "system" fn XMemAllocDefault(size: usize, attributes: u64) -> *mut c_void {
@@ -400,7 +403,24 @@ pub extern "system" fn XMemAllocDefault(size: usize, attributes: u64) -> *mut c_
         let at = XMemVirtualAlloc(std::ptr::null_mut(), size, MEM_RESERVE | MEM_COMMIT | pages, GRAPHICS, PAGE_READWRITE);
         if !at.is_null() {
             WATCHED_BLOCKS.lock().unwrap_or_else(|e| e.into_inner()).insert(at as usize);
+            if tracing::enabled!(target: "victory_gpu::perf", tracing::Level::INFO) {
+                WATCHED_BYTES.fetch_add(size as u64, Ordering::Relaxed);
+                let allocations = WATCHED_ALLOCATIONS.fetch_add(1, Ordering::Relaxed) + 1;
+                if allocations.is_power_of_two() {
+                    tracing::info!(
+                        target: "victory_gpu::perf",
+                        allocations,
+                        requested_bytes = WATCHED_BYTES.load(Ordering::Relaxed),
+                        threshold_kib = from >> 10,
+                        "Write-watch allocations since launch"
+                    );
+                }
+            }
             return at;
+        }
+        let fallbacks = WATCHED_FALLBACKS.fetch_add(1, Ordering::Relaxed) + 1;
+        if fallbacks.is_power_of_two() {
+            tracing::warn!(fallbacks, size, "Write-watch allocation failed; using the host heap");
         }
     }
     // shortcut: the host heap's addresses lie above 2^40, unlike the
@@ -465,6 +485,7 @@ const PAGE: usize = 64 << 10;
 struct Section {
     handle: HANDLE,
     pages: usize,
+    backing: Option<std::fs::File>,
     /// A view of the whole section, kept ([`Section::window`]); 0 if the
     /// host gave none.
     window: std::sync::OnceLock<usize>,
@@ -473,6 +494,16 @@ struct Section {
 }
 
 impl Section {
+    fn new(handle: HANDLE, pages: usize, backing: Option<std::fs::File>) -> Self {
+        Self {
+            handle,
+            pages,
+            backing,
+            window: std::sync::OnceLock::new(),
+            committed: (0..pages.div_ceil(64)).map(|_| AtomicU64::new(0)).collect(),
+        }
+    }
+
     /// Where bytes of `n` pages from page `index` on can be written,
     /// whether or not the pages are mapped anywhere, committed.
     ///
@@ -509,7 +540,7 @@ impl Section {
             if run == 0 {
                 continue; // another worker committed it meanwhile
             }
-            if !commit(base + page * PAGE, run * PAGE) {
+            if self.backing.is_none() && !commit(base + page * PAGE, run * PAGE) {
                 return None;
             }
             for p in page..page + run {
@@ -534,7 +565,7 @@ impl Section {
                 word.load(Ordering::Acquire) & bit != 0
             })
         };
-        if lean() && done() {
+        if self.backing.is_some() || lean() && done() {
             return true;
         }
         if !counted(Call::Commit, || commit(base, len)) {
@@ -795,11 +826,81 @@ fn section_lengths(n: usize, whole: bool, most: usize) -> Vec<usize> {
 /// (`commit`): the title asks for 6.1 GiB at once, which a busy host often
 /// cannot commit (error 1450). `None` (with the host's last error): not all of
 /// them could be made, and none is left.
-fn make_sections(size: usize) -> Option<Vec<(HANDLE, usize)>> {
+fn file_physical_directory() -> Option<&'static std::path::Path> {
+    static DIR: LazyLock<Option<std::path::PathBuf>> = LazyLock::new(|| {
+        if on_wine()
+            || !std::env::var_os("VICTORY_FILE_PHYSICAL").is_some_and(|v| v == "1")
+            || std::env::var_os("VICTORY_PORT_CONSTANTS").is_some_and(|v| v == "1")
+            || std::env::var_os("VICTORY_INPLACE").is_some_and(|v| !v.is_empty() && v != "0")
+        {
+            return None;
+        }
+        let result = (|| -> Result<_, Box<dyn std::error::Error>> {
+            if let Some(dir) = std::env::var_os("VICTORY_FILE_PHYSICAL_DIR") {
+                let dir = std::path::PathBuf::from(dir);
+                victory_core::policy::ensure_outside_repo(&dir)?;
+                std::fs::create_dir_all(&dir)?;
+                Ok(dir)
+            } else {
+                Ok(victory_core::config::Config::load()?.cache_subdir("physical")?)
+            }
+        })();
+        match result {
+            Ok(dir) => Some(dir),
+            Err(error) => {
+                tracing::warn!(%error, "File-backed physical memory unavailable; using pagefile-backed sections");
+                None
+            }
+        }
+    });
+    DIR.as_deref()
+}
+
+fn file_physical_mapping(dir: &std::path::Path, bytes: u64) -> std::io::Result<(HANDLE, std::fs::File)> {
+    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+    use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_DELETE_ON_CLOSE, FILE_SHARE_DELETE};
+
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    let path = dir.join(format!("physical-{}-{id}.bin", std::process::id()));
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .custom_flags(FILE_FLAG_DELETE_ON_CLOSE)
+        .share_mode(FILE_SHARE_DELETE)
+        .open(path)?;
+    file.set_len(bytes)?;
+    // SAFETY: the live file is retained until its mapping is closed.
+    let handle = unsafe {
+        CreateFileMappingW(file.as_raw_handle() as HANDLE, std::ptr::null(), PAGE_READWRITE,
+            (bytes >> 32) as u32, bytes as u32, std::ptr::null())
+    };
+    if handle.is_null() {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok((handle, file))
+}
+
+fn make_sections(size: usize) -> Option<Vec<Section>> {
     let n = size / PAGE;
-    let mut made: Vec<(HANDLE, usize)> = Vec::new();
-    for pages in section_lengths(n, on_wine() || n <= ONE_SECTION, section_pages_most()) {
+    let lengths = section_lengths(n, on_wine() || n <= ONE_SECTION, section_pages_most());
+    let mut file_dir = (lengths.len() > 1).then(file_physical_directory).flatten();
+    let mut made = Vec::new();
+    for pages in lengths {
         let bytes = (pages * PAGE) as u64;
+        if let Some(dir) = file_dir {
+            match file_physical_mapping(dir, bytes) {
+                Ok((handle, file)) => {
+                    made.push(Section::new(handle, pages, Some(file)));
+                    continue;
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "File-backed section failed; using pagefile-backed sections for the rest of the allocation");
+                    file_dir = None;
+                }
+            }
+        }
         // SAFETY: plain section creation.
         let handle = unsafe {
             CreateFileMappingW(
@@ -817,15 +918,12 @@ fn make_sections(size: usize) -> Option<Vec<(HANDLE, usize)>> {
         };
         if handle.is_null() {
             let error = std::io::Error::last_os_error();
-            for (handle, _) in made {
-                // SAFETY: made above, nothing else has it.
-                unsafe { CloseHandle(handle) };
-            }
+            drop(made);
             // SAFETY: a plain call; closing may have changed the last error.
             unsafe { windows_sys::Win32::Foundation::SetLastError(error.raw_os_error().unwrap_or(0) as u32) };
             return None;
         }
-        made.push((handle, pages));
+        made.push(Section::new(handle, pages, None));
     }
     Some(made)
 }
@@ -853,8 +951,10 @@ pub extern "system" fn XMemAllocatePhysicalPages(
     };
     if sections.len() > 1 {
         tracing::info!(
+            target: "victory_gpu::perf",
             mb = size / MIB,
             sections = sections.len(),
+            file_backed = sections.iter().filter(|section| section.backing.is_some()).count(),
             "title pages in several sections, so that none has too many views (VICTORY_SECTION_MB)"
         );
     }
@@ -864,16 +964,11 @@ pub extern "system" fn XMemAllocatePhysicalPages(
         sections = sections.len(),
         "XMemAllocatePhysicalPages"
     );
-    let sections = sections.into_iter().map(|(handle, pages)| {
+    let sections = sections.into_iter().map(|section| {
         // For the GPU side's in-place census: only a committed section can be
         // opened as a host heap.
-        victory_gpu::title_memory_section(handle as usize, (pages * PAGE) as u64, on_wine());
-        Arc::new(Section {
-            handle,
-            pages,
-            window: std::sync::OnceLock::new(),
-            committed: (0..pages.div_ceil(64)).map(|_| std::sync::atomic::AtomicU64::new(0)).collect(),
-        })
+        victory_gpu::title_memory_section(section.handle as usize, (section.pages * PAGE) as u64, on_wine());
+        Arc::new(section)
     });
     let sections: Vec<Arc<Section>> = sections.collect();
     let mut table = page_table_mut();
@@ -944,7 +1039,7 @@ impl View {
             return None;
         }
         let view = View { at, len };
-        if !commit(at.Value as usize, len) {
+        if slice.section.backing.is_none() && !commit(at.Value as usize, len) {
             tracing::warn!(error = %std::io::Error::last_os_error(), n, "physical pages not committed for a write");
             return None;
         }

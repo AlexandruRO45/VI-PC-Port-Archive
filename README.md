@@ -373,6 +373,21 @@ trace (`VICTORY_AMBIENT`, `VICTORY_REFLECT_STANDIN`):
 | Menu settings | `%LOCALAPPDATA%\revictory\overlay.txt` |
 | Shader and pipeline caches | `cache_dir` in `victory.toml` (default `%LOCALAPPDATA%\revictory\cache`) |
 
+**RX 9070 XT and diagnostics.** `Play-9070XT.ps1 -FourK -Hud -PerfLog -Exe <game executable>`
+uses the Series X profile with the constants port disabled. Omit `-Hud` for a
+hidden HUD at startup. F3 toggles it. With `-PerfLog`, the run log includes
+two-second `PERF` and `LOAD` samples, including peak texture-queue lateness
+since the previous sample. Sampling continues while the HUD is hidden.
+
+The following experimental switches can be passed through `scripts\play.ps1 -More`
+one at a time for comparisons. They are off by default.
+
+| Switch | What to compare |
+|---|---|
+| `VICTORY_ALLOC_WATCHED_KB=1024` | Use write-watched virtual memory for eligible allocations of 1 MiB or more. Compare buffer refresh cost and submit time. |
+| `VICTORY_BCPACK_FAST_BC7=1` | On a CPU with AVX2 and BMI2, use packed BC7 reconstruction. Compare DirectStorage request timings with `victory_hle::modules::dstorage=info` in `VICTORY_LOG`. |
+| `VICTORY_FILE_PHYSICAL=1` | Use temporary file-backed sections for eligible split allocations on Windows. Compare system commit, disk activity, and long frame times. On the tested RX 9070 XT setup, this produced a green startup movie. Keep it off for normal play. |
+
 **Something is wrong:**
 
 1. Try `-Safe`.

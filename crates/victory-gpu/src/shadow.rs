@@ -2239,6 +2239,7 @@ pub(crate) fn kinds_line(frames: f64) {
     let mb = |v: f64| v / (1 << 20) as f64;
     let ms = |v: f64| v / 1000.0;
     tracing::info!(
+        target: "victory_gpu::perf",
         "copies by kind per frame (threads' sum): in the card's memory {:.1} MB {:.2} ms, title buffers in the PC's memory {:.1} MB \
          {:.2} ms, windows outside buffers {:.1} MB {:.2} ms; of the last two {:.1} MB {:.2} ms could be in place (never written by \
          shaders, not view memory: VICTORY_INPLACE={}); title memory in place written by shaders, noted at landing: {:.1} MB in {:.1} \

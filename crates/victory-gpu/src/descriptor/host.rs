@@ -2457,6 +2457,7 @@ impl TextureQueue {
     /// per shard on every texture pass piece.
     fn due_and_census(&self, frame: u64, collect_due: bool, due: &mut Due) -> [u64; 5] {
         let mut c = [self.slots.len() as u64, 0, 0, 0, 0];
+        let mut overdue = 0;
         for (&index, w) in &self.slots {
             if w.mapped > 0 {
                 c[3] += 1;
@@ -2469,10 +2470,14 @@ impl TextureQueue {
             if w.due <= frame {
                 c[1] += 1;
                 c[4] = c[4].max(frame.saturating_sub(w.written));
+                overdue = overdue.max(frame.saturating_sub(w.due.max(w.written)));
                 if collect_due {
                     due[usize::from(w.looks == 0 && w.mapped == 0)].push((w.written, index, w.write));
                 }
             }
+        }
+        if overdue > 0 {
+            TEXTURE_OVERDUE_PEAK.fetch_max(overdue, std::sync::atomic::Ordering::Relaxed);
         }
         c
     }
@@ -2572,6 +2577,10 @@ pub(crate) fn is_texture_view(view: &View) -> bool {
 /// Buffer views left null because the host would refuse them
 /// ([`buffer_view_ok`]), since the start.
 pub(crate) static REFUSED_VIEWS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Most frames a texture spent past its due time since the last performance sample.
+pub(crate) static TEXTURE_OVERDUE_PEAK: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
 
 /// Whether the host device is gone, and why (the first time it is asked
 /// after that): for passes that make many views, to name the one that did

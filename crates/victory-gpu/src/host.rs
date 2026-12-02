@@ -11458,6 +11458,7 @@ impl Meter {
                 }
                 #[cfg(feature = "diagnostics")]
                 tracing::info!(
+                    target: "victory_gpu::perf",
                     "write-watch askings of a millisecond or more: {:.1} a frame, {:.1} ms a frame; the longest asking {:.1} ms",
                     slow[0] as f64 / frames,
                     slow[1] as f64 / 1e3 / frames,

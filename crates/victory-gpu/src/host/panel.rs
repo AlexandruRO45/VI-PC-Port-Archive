@@ -474,7 +474,12 @@ impl Panel {
         if line {
             self.line_frames = 0;
         }
-        if !overlay::hud_shown() && !overlay::menu_open() && self.startup.is_none() && rec_mark().is_none() {
+        if !perf_logging()
+            && !overlay::hud_shown()
+            && !overlay::menu_open()
+            && self.startup.is_none()
+            && rec_mark().is_none()
+        {
             self.frames = 0;
             return;
         }
@@ -595,10 +600,19 @@ impl Panel {
         // The same numbers in the log, for comparing runs: one line every two
         // seconds. Textures are the queue (slots, due, waiting for memory,
         // partly uploaded, oldest due) and the uploads since the start.
-        if crate::switch::on("VICTORY_PANEL_LOG")
-            && now.duration_since(self.last_log) >= Duration::from_secs(2)
-        {
+        if perf_logging() && now.duration_since(self.last_log) >= Duration::from_secs(2) {
             self.last_log = now;
+            static SETTINGS_LOGGED: std::sync::Once = std::sync::Once::new();
+            SETTINGS_LOGGED.call_once(|| {
+                let (sections, priority, watched) = ui::performance_settings();
+                tracing::info!(
+                    target: "victory_gpu::perf",
+                    memory_sections = sections,
+                    lane_priority = priority,
+                    write_watch = watched,
+                    "Performance settings"
+                );
+            });
             let s = &self.stats;
             let (vram_used, vram_budget) = s.vram_local.unwrap_or((0, 0));
             let q = s.texture_queue;
@@ -667,7 +681,7 @@ impl Panel {
                  paths=lib:{}/{:.1}/{:.0} relib:{}/{:.1}/{:.0} driver:{}/{:.1}/{:.0} fresh:{}/{:.1}/{:.0} \
                  shader_hits={} shader_misses={} dropped={} translator_calls={:.0} translator_ms={:.1} lists={:.1} \
                  abandoned={:.1} late_lists={:.1} late_ms={:.1} latest_ms={:.1} texture_queue={}/{}/{}/{}/{} \
-                 uploads={} upscaler={}",
+                 peak_texture_overdue_frames={} uploads={} upscaler={}",
                 s.pipelines_making,
                 made,
                 loaded,
@@ -699,6 +713,7 @@ impl Panel {
                 q[2],
                 q[3],
                 q[4],
+                crate::descriptor::host::TEXTURE_OVERDUE_PEAK.swap(0, std::sync::atomic::Ordering::Relaxed),
                 uploads,
                 crate::overlay::upscaler().unwrap_or_else(|| "native".to_owned()),
             );
@@ -971,6 +986,11 @@ impl Panel {
             }
         }
     }
+}
+
+fn perf_logging() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| crate::switch::on("VICTORY_PANEL_LOG"))
 }
 
 /// How busy a core was between two reads of its (idle, kernel + user)

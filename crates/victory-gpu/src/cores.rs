@@ -227,6 +227,16 @@ fn priority_of(part: Part, raised: bool) -> i32 {
 /// Threads that asked: a handle of each, and what it is to the frame.
 static ASKED: std::sync::Mutex<Vec<(usize, Part)>> = std::sync::Mutex::new(Vec::new());
 
+static LANE_MODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+pub(crate) fn lane_priority_mode() -> &'static str {
+    match LANE_MODE.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => "Priority only",
+        2 => "Priority + CPU affinity",
+        _ => "Off",
+    }
+}
+
 /// What the threads of the process, and those that asked, are told now
 /// ([`lane_core`], which may have changed).
 pub(crate) fn settle() {
@@ -253,6 +263,8 @@ pub(crate) fn settle() {
         None => fast.clone(),
     };
     let raised = lane_priority();
+    let mode = if !raised { 0 } else if fast.is_empty() && one.is_none() { 1 } else { 2 };
+    LANE_MODE.store(mode, std::sync::atomic::Ordering::Relaxed);
     for &(thread, part) in ASKED.lock().unwrap_or_else(|e| e.into_inner()).iter() {
         let sets = match &one {
             Some((own, _)) if part == Part::Lane => own,
