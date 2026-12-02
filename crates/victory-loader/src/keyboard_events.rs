@@ -808,7 +808,7 @@ unsafe fn translate(me: &Relay, e: &Event) {
             (Vec::new(), Vec::new())
         } else {
             return;
-        };
+        }
     };
     let base = IMAGE.load(Ordering::Relaxed);
     // SAFETY (both): the title's action array and its objects, read only.
