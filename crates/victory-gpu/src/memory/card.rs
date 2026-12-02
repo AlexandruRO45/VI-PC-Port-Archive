@@ -1,7 +1,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use windows::Win32::Graphics::Direct3D12::*;
-use windows::core::s;
+use windows::core::{Interface, s};
 
 const PAGE: usize = 65536;
 pub(super) const LIMIT: usize = 64;
@@ -23,6 +23,15 @@ void main(uint tid:SV_DispatchThreadID){
    if(mask==0xffffffffu)page.Store(at,v);else page.Store(at,(page.Load(at)&~mask)|(v&mask));
  }
 }
+[RootSignature(RS)]
+[numthreads(64,1,1)]
+void write_fresh(uint tid:SV_DispatchThreadID){
+ uint at=first+4*tid;
+ if(at>=end)return;
+ uint v=source.Load(at);
+ page.Store(65536+at,v);
+ page.Store(at,v);
+}
 "#;
 
 struct Kernel(ID3D12RootSignature, ID3D12PipelineState);
@@ -35,21 +44,46 @@ fn kernel() -> Option<&'static Kernel> {
         let bytes = crate::host::compile(SOURCE, s!("main"), s!("cs_5_1")).ok()?;
         unsafe {
             let root = h.device.CreateRootSignature(0, &bytes).ok()?;
-            let ps = h
-                .device
-                .CreateComputePipelineState(&D3D12_COMPUTE_PIPELINE_STATE_DESC {
-                    pRootSignature: std::mem::transmute_copy(&root),
-                    CS: D3D12_SHADER_BYTECODE {
-                        pShaderBytecode: bytes.as_ptr().cast(),
-                        BytecodeLength: bytes.len(),
-                    },
-                    ..Default::default()
-                })
-                .ok()?;
+            let ps = pipeline(&h.device, &root, &bytes)?;
             Some(Kernel(root, ps))
         }
     })
     .as_ref()
+}
+
+fn pipeline(
+    device: &ID3D12Device,
+    root: &ID3D12RootSignature,
+    bytes: &[u8],
+) -> Option<ID3D12PipelineState> {
+    // SAFETY: the live root and shader bytecode outlive pipeline creation.
+    unsafe {
+        device
+            .CreateComputePipelineState(&D3D12_COMPUTE_PIPELINE_STATE_DESC {
+                pRootSignature: std::mem::transmute_copy(root),
+                CS: D3D12_SHADER_BYTECODE {
+                    pShaderBytecode: bytes.as_ptr().cast(),
+                    BytecodeLength: bytes.len(),
+                },
+                ..Default::default()
+            })
+            .ok()
+    }
+}
+
+fn fresh_pipeline(k: &Kernel) -> Option<&'static ID3D12PipelineState> {
+    static FRESH: OnceLock<Option<Kernel>> = OnceLock::new();
+    FRESH
+        .get_or_init(|| {
+            if !crate::switch::on("VICTORY_BVH_FRESH_KERNEL") {
+                return None;
+            }
+            let h = crate::host::host()?;
+            let bytes = crate::host::compile(SOURCE, s!("write_fresh"), s!("cs_5_1")).ok()?;
+            Some(Kernel(k.0.clone(), pipeline(&h.device, &k.0, &bytes)?))
+        })
+        .as_ref()
+        .map(|k| &k.1)
 }
 
 pub(super) fn page() -> Option<ID3D12Resource> {
@@ -111,9 +145,19 @@ pub(crate) fn record(host: &crate::host::HostList, list: &ID3D12GraphicsCommandL
     };
     unsafe {
         list.SetComputeRootSignature(&k.0);
-        list.SetPipelineState(&k.1);
+        let fresh = fresh_pipeline(k);
+        let mut bound = std::ptr::null_mut();
         for j in jobs {
             list.ResourceBarrier(&[crate::indirect::uav_barrier()]);
+            // Fresh, full dwords overwrite both halves of the destination.
+            // The specialized kernel needs no previous-buffer loads or masks.
+            let pipeline = fresh
+                .filter(|_| j.args[2] != 0 && (j.args[0] | j.args[1]) & 3 == 0)
+                .unwrap_or(&k.1);
+            if bound != pipeline.as_raw() {
+                list.SetPipelineState(pipeline);
+                bound = pipeline.as_raw();
+            }
             list.SetComputeRootShaderResourceView(0, j.src.GetGPUVirtualAddress() + j.offset);
             list.SetComputeRootUnorderedAccessView(1, j.dst.GetGPUVirtualAddress());
             list.SetComputeRoot32BitConstants(2, 3, j.args.as_ptr().cast(), 0);

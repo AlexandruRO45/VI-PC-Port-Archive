@@ -89,6 +89,13 @@ for the default passes and `VICTORY_SHADER_OPT=191` to add the experimental
 pass. The shader cache keys include this setting. Compare the same capture
 with warm pipelines and check both the resulting image and GPU frame time.
 
+### Try the write-only BVH arena kernel
+
+Set `VICTORY_BVH_FRESH_KERNEL=1` to select the write-only arena update
+kernel for whole fresh dwords. Partial and incremental updates use the
+original kernel. This experiment is off by default and needs validation
+on the target GPUs.
+
 ### Compare an Xbox frame with a Victory recording
 
 The diagnostics build can compare the images in a completed `VICTORY_RECORD`
