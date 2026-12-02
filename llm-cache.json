@@ -1735,6 +1735,20 @@
       "test_tier": 3,
       "testing_hint": "With XCL_PIXEL_HISTORY and XCL_MESH_RECORDS set, confirm mesh record lines appear for matching draws. With both unset, confirm no extra readback and unchanged draw output."
     },
+    "3643:9c903a2e76bf840145d55f784f97c182076a7906": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated, so the waterfall.rs collapse logic and the full mask_exchange changes could not be reviewed.",
+        "Changes the mask-exchange and EXEC demand analysis for V_READFIRSTLANE_B32, which could alter cross-half synchronization.",
+        "Summary contains a truncated sentence ('Preserves pre-collaps') and the change touches shared lowering paths for all image sampling."
+      ],
+      "test_tier": 3,
+      "testing_hint": "Verify shaders with bindless 1-dword and 4-dword S# waterfall loops (wave32 and wave64, nested outer/inner, mimg_gather4_lod) render correctly with per-lane descriptor selection and no hangs or divergence."
+    },
     "3644:f454c28121602832e1587253077915733eedc261": {
       "gpu_targets": [
         "nvidia",
