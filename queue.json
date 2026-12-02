@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T20:14:13Z",
+  "generated_at": "2026-12-02T20:15:53Z",
   "counts": {
     "total_open_scanned": 895,
-    "gate_passing_candidates": 481,
-    "needing_tests": 209,
+    "gate_passing_candidates": 482,
+    "needing_tests": 210,
     "ready_to_merge": 3,
-    "llm_cached": 209,
-    "llm_calls_this_run": 2
+    "llm_cached": 210,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -2817,6 +2817,38 @@
         "WM_EXITSIZEMOVE no longer re-holds the cursor after a move loop when the window has focus; the old handler did, and the new test asserts Non",
         "The new test covers only the cursor_hold and attach_activation helpers, not attach's GetForegroundWindow path.",
         "WM_ACTIVATE with WA_ACTIVE now holds without the foreground check the other arms keep, a behavior change not called out in the summary."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3721,
+      "title": "D3D12.X: copy prepared ordinary bind constants directly to the arena",
+      "url": "https://github.com/xcl-dev/xcl/pull/3721",
+      "author": "bmjask",
+      "base": "main",
+      "head_sha": "630afdac479e44095356b32d466b7cf32b4d09c5",
+      "updated_at": "2026-12-02T20:13:12Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:shaders"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify that ordinary draw and dispatch bind constants reach the command-list arena byte-identical to the previous to_le_bytes path, and that the new abi_io_bytes unit test and the pipeline-resolution-bench feature build ",
+      "red_flags": [
+        "pso_async.rs adds manifest_recipe, track_used and on_use fields to bench structs, which the summary does not mention and appear unrelated to",
+        "abi_io_bytes reinterprets a u32 slice as bytes via raw pointer; correctness depends on a little-endian host, enforced only by a compile-time",
+        "Benchmark module is gated behind a feature flag, so the new throughput comparison will not run in default CI"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
