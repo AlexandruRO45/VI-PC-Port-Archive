@@ -1968,6 +1968,20 @@
       "test_tier": 2,
       "testing_hint": "Verify `sparse-wc` routes only PAGE_WRITECOMBINE heaps at or above N MB to the sparse windows, and that other heaps stay coherent. Run the memory smoke test with the setting enabled and check for stale CPU readbacks."
     },
+    "3620:2d72aa60e5076152e42d95f617667098533a7f5f": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Any non-OOM CreateHeap error permanently disables L0 spill for the process, so a transient failure could silently turn the feature off.",
+        "Diff is truncated; the texture-pool fallback path and remaining call sites cannot be fully verified.",
+        "Sparse L0 heap keeps DENY_NON_RT_DS flags while texture L0 heap denies buffers instead; the flag policy differs between the two paths and sh"
+      ],
+      "test_tier": 2,
+      "testing_hint": "With XCL_L0_VRAM_MARGIN_MB unset, heap creation should match prior behavior. With it set near budget on a non-UMA GPU, confirm pools spill to L0, logs show the spill messages, and render targets stay resident."
+    },
     "3621:cdb365bd6bc70ca0b55b6dcec6828aa22d0fb2ae": {
       "gpu_targets": [
         "amd"

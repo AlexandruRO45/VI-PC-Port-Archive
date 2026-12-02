@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T02:40:17Z",
+  "generated_at": "2026-12-02T02:41:53Z",
   "counts": {
     "total_open_scanned": 941,
-    "gate_passing_candidates": 513,
-    "needing_tests": 171,
+    "gate_passing_candidates": 514,
+    "needing_tests": 172,
     "ready_to_merge": 63,
-    "llm_cached": 171,
-    "llm_calls_this_run": 0
+    "llm_cached": 172,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -2634,6 +2634,38 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3620,
+      "title": "D3D12.X: opt-in XCL_L0_VRAM_MARGIN_MB spills sparse and sampled texture pools to L0",
+      "url": "https://github.com/xcl-dev/xcl/pull/3620",
+      "author": "saintwolf",
+      "base": "main",
+      "head_sha": "2d72aa60e5076152e42d95f617667098533a7f5f",
+      "updated_at": "2026-12-02T02:29:55Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:memory"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "With XCL_L0_VRAM_MARGIN_MB unset, heap creation should match prior behavior. With it set near budget on a non-UMA GPU, confirm pools spill to L0, logs show the spill messages, and render targets stay resident.",
+      "red_flags": [
+        "Any non-OOM CreateHeap error permanently disables L0 spill for the process, so a transient failure could silently turn the feature off.",
+        "Diff is truncated; the texture-pool fallback path and remaining call sites cannot be fully verified.",
+        "Sparse L0 heap keeps DENY_NON_RT_DS flags while texture L0 heap denies buffers instead; the flag policy differs between the two paths and sh"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3619,
       "title": "kernelx: XCL_COHERENT_HEAPS=sparse-wc puts write-combined GPU heaps in video memory",
       "url": "https://github.com/xcl-dev/xcl/pull/3619",
@@ -3077,7 +3109,7 @@
       "author": "Foniass",
       "base": "main",
       "head_sha": "efc10d4316ed25a92c755e2fa158e570cc467e20",
-      "updated_at": "2026-12-02T02:38:55Z",
+      "updated_at": "2026-12-02T02:39:07Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
