@@ -749,6 +749,12 @@ namespace Foxhound
         public static string ProfileState = "not-loaded";
         public static bool ProfileLoaded { get { return ProfileState.StartsWith("loaded "); } }
         public const string NeedsProfile = "needs the title profile";
+        public static string ResolutionProblem(Store s)
+        {
+            if (s.Get("resolution", "1440") == "1080x" && !ProfileLoaded)
+                return "Series X at 1080p requires a matching title profile. Use Load title profile or choose another resolution.";
+            return null;
+        }
 
         public static Dictionary<string, string> Environment_(Store s, Card card)
         {
@@ -2317,6 +2323,12 @@ namespace Foxhound
             if (exe.Length == 0 || !File.Exists(exe)) { PickGame(); exe = store.Get("game_exe", ""); if (exe.Length == 0 || !File.Exists(exe)) return; }
             // (A start at once, from a shortcut: the profile's state before the switches are made of it.)
             if (!profileKnown) ShowProfile(AskVictory("title-profile status \"" + exe + "\""));
+            string resolutionProblem = Settings.ResolutionProblem(store);
+            if (resolutionProblem != null)
+            {
+                status.Text = resolutionProblem;
+                return;
+            }
             string memory = MemoryCheck.Warning();
             if (memory != null && MessageBox.Show(this, memory, "Foxhound", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
             string away = D3d12Check.Away(here);
