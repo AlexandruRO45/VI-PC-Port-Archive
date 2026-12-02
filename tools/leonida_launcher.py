@@ -253,6 +253,109 @@ def extra_variables(settings: dict, extra: dict | None = None) -> dict:
     return values
 
 
+# ---------------------------------------------------------------- what the F1 menu saved
+
+MENU_FILE = "leonida-settings.txt"
+# A line d3d12/scripts/play-nvidia.ps1 takes (Read-SettingsFile; PowerShell's -match ignores case): NAME=value, the
+# value trimmed. Anything else (the # header, blank lines) is skipped.
+MENU_LINE = re.compile(r"^\s*(LEONIDA_[A-Z0-9_]+)\s*=(.*)$", re.IGNORECASE)
+# The names the F1 menu gives its settings (ITEMS in d3d12/crates/leonida-gpu/src/host/menu.rs), as the launcher
+# writes them; a variable not listed here is shown by its own name.
+MENU_LABELS = {
+    "LEONIDA_UPSCALE": "Upscaler",
+    "LEONIDA_RENDER_SCALE": "Render scale (DLSS mode)",
+    "LEONIDA_RENDER_SCALE_MIN": "Lowest scale (dynamic resolution)",
+    "LEONIDA_FRAME_GEN": "Frame generation",
+    "LEONIDA_FSR_FRAMEGEN": "FSR 3 frame generation",
+    "LEONIDA_ASPECT": "Window shape",
+    "LEONIDA_PRESENT_SCALE": "Picture in another shape",
+    "LEONIDA_FULLSCREEN": "Fullscreen (no border)",
+    "LEONIDA_FPS_LINE": "FPS at the top",
+    "LEONIDA_FPS_CAP": "Frame rate cap",
+    "LEONIDA_BVH_BUILDER": "Ray tracing (real lighting)",
+    "LEONIDA_HW_RT": "Hardware ray tracing (trial)",
+    "LEONIDA_DLSS_PRESET": "DLSS model",
+    "LEONIDA_DLSS_SHARPNESS": "DLSS sharpness",
+    "LEONIDA_MENU_SMOOTH_MOTION": "Smooth Motion",
+    "LEONIDA_MENU_CONSOLE": "Console",
+    "LEONIDA_ADAPTER": "Graphics card",
+    "LEONIDA_PANEL": "Stats panel (F3)",
+    "LEONIDA_D3D12_DRED": "Crash breadcrumbs",
+}
+# The menu's settings whose 1 and 0 are on and off.
+MENU_ON_OFF = {"LEONIDA_FSR_FRAMEGEN", "LEONIDA_FULLSCREEN", "LEONIDA_FPS_LINE", "LEONIDA_BVH_BUILDER",
+               "LEONIDA_HW_RT", "LEONIDA_MENU_SMOOTH_MOTION", "LEONIDA_PANEL"}
+MENU_NAMED_VALUES = {"dlss": "DLSS", "series-s": "Series S", "series-x": "Series X"}
+# The Settings controls whose choice a variable of the menu file also makes (play-nvidia.ps1's $switchSettings).
+MENU_FOR_OPTION = {"fg_mode": ("LEONIDA_FRAME_GEN", "LEONIDA_FSR_FRAMEGEN"), "dlss": ("LEONIDA_UPSCALE",),
+                   "rt": ("LEONIDA_BVH_BUILDER", "LEONIDA_HW_RT"), "profile": ("LEONIDA_MENU_CONSOLE",),
+                   "smooth_motion": ("LEONIDA_MENU_SMOOTH_MOTION",)}
+
+
+def menu_file(repo: str = REPO) -> str:
+    """The file the in-game F1 menu saves its choices to: d3d12/leonida-settings.txt of the repository."""
+    return os.path.join(repo, "d3d12", MENU_FILE)
+
+
+def read_menu_settings(repo: str = REPO) -> dict:
+    """What the F1 menu saved, as play-nvidia.ps1 reads it: NAME -> value in the file's order, the last line of a name
+    winning, "" for a value left empty (unset: the script removes that setting). {} without a file that reads."""
+    values: dict = {}
+    try:
+        with open(menu_file(repo), encoding="utf-8-sig", errors="replace") as f:
+            for line in f:
+                match = MENU_LINE.match(line.rstrip("\r\n"))
+                if match:
+                    values[match.group(1).upper()] = match.group(2).strip()
+    except OSError:
+        return {}
+    return values
+
+
+def clear_menu_settings(repo: str = REPO) -> bool:
+    """Deletes the F1 menu's file, and only that file, when it is a regular file (not a link or a folder). True when
+    it was deleted."""
+    path = menu_file(repo)
+    if os.path.islink(path) or not os.path.isfile(path):
+        return False
+    os.remove(path)
+    return True
+
+
+def menu_label(name: str) -> str:
+    return t(MENU_LABELS[name]) if name in MENU_LABELS else name
+
+
+def menu_value(name: str, value: str) -> str:
+    """A saved value as the launcher shows it: unset, On/Off, 2x, DLSS ...; otherwise the value itself."""
+    if value == "":
+        return t("unset")
+    if name in MENU_ON_OFF and value in ("0", "1"):
+        return t("On") if value == "1" else t("Off")
+    if name == "LEONIDA_FRAME_GEN" and value.isdigit():
+        return value + "x"
+    if name == "LEONIDA_FPS_CAP" and value == "0":
+        return t("No limit")
+    return MENU_NAMED_VALUES.get(value, value)
+
+
+def menu_lines(values: dict) -> list[str]:
+    """Each saved setting as "label: value"."""
+    return [t("{name}: {value}", name=menu_label(k), value=menu_value(k, v)) for k, v in values.items()]
+
+
+def menu_note(option: str, values: dict) -> str:
+    """The note beside a Settings control when the F1 menu file holds a value for the same setting; "" otherwise."""
+    names = [n for n in MENU_FOR_OPTION.get(option, ()) if n in values]
+    if not names:
+        return ""
+    if len(MENU_FOR_OPTION[option]) == 1:
+        shown = menu_value(names[0], values[names[0]])
+    else:
+        shown = ", ".join(t("{name}: {value}", name=menu_label(n), value=menu_value(n, values[n])) for n in names)
+    return t("F1 menu: {value}", value=shown)
+
+
 def ps_quote(text: str) -> str:
     """`text` as a single-quoted PowerShell string. Every quote inside is doubled: PowerShell takes the typographic
     single quotes (U+2018 to U+201B) for ' too, so a folder named with one would end the string."""
@@ -964,6 +1067,9 @@ def run_gui() -> int:
             root.columnconfigure(1, weight=1)
             root.rowconfigure(0, weight=1)
             self.build_all("Play")
+            # The F1 menu saves while the game runs: what the Play card shows of it is read again when the window
+            # comes back to the front (and when a run ends, in finished()).
+            root.bind("<FocusIn>", lambda _e: self.render_menu_settings(), add="+")
             self.read_rail()
             self.pump()
             # At every start, whatever an older launcher saved: players with the old "Check for updates at start"
@@ -992,6 +1098,7 @@ def run_gui() -> int:
             self.vars: dict = {}
             self.choices: dict = {}   # a drop-down's shown text -> its value, by setting
             self.controls: dict = {}  # the Settings control of a setting, for apply_rules
+            self.menu_notes: dict = {}  # the "F1 menu: <value>" label under a control, by setting
             self.nav_buttons: dict = {}
             self.current = ""
             self.style()
@@ -1175,9 +1282,17 @@ def run_gui() -> int:
             self.options_var = tk.StringVar()
             options = tk.Label(play, textvariable=self.options_var, bg=PANEL, fg=MUTED, font=("Consolas", 8),
                                anchor="w", justify="left", wraplength=px(420))
-            options.grid(row=play.next_row, column=0, columnspan=2, sticky="ew", padx=px(16), pady=(px(8), px(16)))
+            options.grid(row=play.next_row, column=0, columnspan=2, sticky="ew", padx=px(16), pady=(px(8), px(12)))
             options.bind("<Configure>", lambda e: e.widget.configure(wraplength=max(px(160), e.width - 4)))
             play.next_row += 1
+            # What the in-game F1 menu saved (d3d12/leonida-settings.txt), which the script applies at every start
+            # over the options above unless one of them was changed since the last PLAY.
+            self.menu_box = tk.Frame(play, bg=PANEL)
+            self.menu_box.grid(row=play.next_row, column=0, columnspan=2, sticky="ew", padx=px(16), pady=(0, px(16)))
+            self.menu_box.columnconfigure(0, weight=1)
+            play.next_row += 1
+            self.menu_shown = None
+            self.render_menu_settings()
             self.draw_button()
 
             news = self.card(page, 1, 1, t("Updates"))
@@ -1206,6 +1321,85 @@ def run_gui() -> int:
             self.log.grid(row=0, column=0, sticky="nsew")
             scroll.grid(row=0, column=1, sticky="ns")
             self.refresh_hint()
+
+        def render_menu_settings(self, force=False):
+            """The Play card's "Saved in the F1 menu" section and the F1 notes of Settings, from the menu file as it
+            is now. Built again only when what the file says changed (the window's focus calls this often)."""
+            values = read_menu_settings(REPO)
+            if values == self.menu_shown and not force:
+                return
+            self.menu_shown = values
+            self.render_menu_notes(values)
+            px = self.px
+            box = getattr(self, "menu_box", None)
+            if box is None:
+                return
+            for child in box.winfo_children():
+                child.destroy()
+            tk.Frame(box, bg=ROW_LINE, height=1).grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, px(10)))
+            tk.Label(box, text=t("Saved in the F1 menu"), bg=PANEL, fg=TEXT, font=("Segoe UI Semibold", 9),
+                     anchor="w", padx=0).grid(row=1, column=0, sticky="w")
+            if not values:
+                tk.Label(box, text=t("Nothing saved in the F1 menu"), bg=PANEL, fg=MUTED, font=("Segoe UI", 8),
+                         anchor="w", padx=0).grid(row=2, column=0, columnspan=2, sticky="w", pady=(px(2), 0))
+                return
+            self.quiet_button(box, t("Clear F1 settings"), self.clear_menu).grid(row=1, column=1, sticky="e")
+            lines = menu_lines(values)
+            shown = 5 if len(lines) > 6 else 6
+            row = 2
+            for text in lines[:shown]:
+                tk.Label(box, text=text, bg=PANEL, fg=TEXT, font=("Segoe UI", 9), anchor="w", padx=0).grid(
+                    row=row, column=0, columnspan=2, sticky="w", pady=(px(4) if row == 2 else 0, 0))
+                row += 1
+            if len(lines) > shown:
+                more = tk.Label(box, text=t("+ {n} more", n=len(lines) - shown), bg=PANEL, fg=FAINT,
+                                font=("Segoe UI", 8), anchor="w", padx=0)
+                more.grid(row=row, column=0, columnspan=2, sticky="w")
+                Tip([more], "\n".join(lines), self.k)
+                row += 1
+            note = tk.Label(box, text=t("These apply at every start unless you change the same option here before "
+                                        "PLAY"), bg=PANEL, fg=MUTED, font=("Segoe UI", 8), anchor="w",
+                            justify="left", wraplength=px(400), padx=0)
+            note.grid(row=row, column=0, columnspan=2, sticky="ew", pady=(px(6), 0))
+            note.bind("<Configure>", lambda e: e.widget.configure(wraplength=max(px(160), e.width - 4)))
+
+        def quiet_button(self, parent, text, command):
+            """A secondary action that stays out of the way: muted text in a thin frame, brighter under the pointer
+            (the widget's own Enter/Leave, recolouring only)."""
+            px = self.px
+            label = tk.Label(parent, text=text, bg=PANEL, fg=MUTED, font=("Segoe UI", 8), padx=px(10), pady=px(3),
+                             cursor="hand2", highlightthickness=1, highlightbackground=LINE, highlightcolor=EDGE,
+                             takefocus=1)
+            label.bind("<Button-1>", lambda _e: command())
+            label.bind("<Return>", lambda _e: command())
+            label.bind("<space>", lambda _e: command())
+            label.bind("<Enter>", lambda _e: label.configure(fg=TEXT, highlightbackground=EDGE))
+            label.bind("<Leave>", lambda _e: label.configure(fg=MUTED, highlightbackground=LINE))
+            return label
+
+        def clear_menu(self):
+            if self.process is not None and self.kind == "game":
+                messagebox.showinfo(t("Clear F1 settings"), t("Close the game first: it writes this file."))
+                return
+            if not messagebox.askyesno(t("Clear F1 settings"), t(
+                    "Delete what the F1 menu saved ({file})? The next start uses the launcher's options and the "
+                    "game's defaults.", file=os.path.join("d3d12", MENU_FILE))):
+                return
+            try:
+                clear_menu_settings(REPO)
+            except OSError as exc:
+                messagebox.showwarning(t("Clear F1 settings"), t("Could not delete it: {error}", error=exc))
+            self.render_menu_settings()
+
+        def render_menu_notes(self, values):
+            """The muted "F1 menu: <value>" under a Settings control whose setting the menu file also holds."""
+            for key, label in getattr(self, "menu_notes", {}).items():
+                text = menu_note(key, values)
+                label.configure(text=text)
+                if text:
+                    label.pack(fill="x")
+                else:
+                    label.pack_forget()
 
         def render_updates(self):
             """The Updates card and the rail's state, from update_seen, checking and last_check (they outlive a
@@ -1541,6 +1735,7 @@ def run_gui() -> int:
             self.button_hover = False
             self.draw_button()
             self.refresh_hint()
+            self.render_menu_settings()
 
         # ---- what to send when asking for help
         def copy_info(self):
@@ -1693,6 +1888,7 @@ def run_gui() -> int:
                 widgets.append(note)
             control = make(card)
             control.grid(row=row, column=1, sticky="e", padx=(0, px(16)), pady=px(6))
+            control.text_frame = text
             if tip:
                 Tip(widgets + [control], tip, self.k)
             return control
@@ -1701,6 +1897,7 @@ def run_gui() -> int:
             var = tk.BooleanVar(value=self.settings[key])
             self.vars[key] = var
             self.controls[key] = self.option(card, label, small, lambda parent: Toggle(parent, var, self.k), tip)
+            self.menu_note_for(key)
             return self.controls[key]
 
         def segmented(self, card, key, value, label, options, small=None, tip=None):
@@ -1708,6 +1905,7 @@ def run_gui() -> int:
             self.vars[key] = var
             self.controls[key] = self.option(card, label, small, lambda parent: Segmented(parent, var, options,
                                                                                            self.k), tip)
+            self.menu_note_for(key)
             return self.controls[key]
 
         def select(self, card, key, value, label, options, small=None, tip=None, width=12):
@@ -1719,7 +1917,14 @@ def run_gui() -> int:
             self.controls[key] = self.option(card, label, small, lambda parent: ttk.Combobox(
                 parent, textvariable=var, state="readonly", width=width, values=[text for _v, text in options]),
                 tip)
+            self.menu_note_for(key)
             return self.controls[key]
+
+        def menu_note_for(self, key):
+            """Room under the control's name for render_menu_notes, when the F1 menu has the same setting."""
+            if key in MENU_FOR_OPTION:
+                self.menu_notes[key] = tk.Label(self.controls[key].text_frame, text="", bg=PANEL, fg=MUTED,
+                                                font=("Segoe UI", 8), anchor="w", justify="left", padx=0)
 
         def folder(self, card, key, label, tip):
             var = tk.StringVar(value=self.settings[key])
@@ -1785,11 +1990,12 @@ def run_gui() -> int:
                               "frames shown to it; No limit leaves them free."))
             self.toggle(frames, "smooth_motion", "Smooth Motion", "RTX 40 / 50",
                         t("NVIDIA's driver doubles the frames shown (RTX 40 and 50). A trial."))
-            # Shown with hardware ray tracing: the scripts leave frame generation off with it (LEONIDA_FG_WITH_RT=1 in
-            # the advanced options starts it anyway).
+            # Shown with hardware ray tracing: the scripts leave frame generation off with it; LEONIDA_FG_WITH_RT=1 in
+            # the advanced options starts it anyway, and the note then says so (apply_rules).
             self.fg_note = tk.Label(frames, text=t("Off with ray tracing for now"), bg=PANEL, fg=WARN, anchor="w",
-                                    justify="left", font=("Segoe UI", 8), padx=0)
-            self.fg_note.grid(row=frames.next_row, column=0, columnspan=2, sticky="w", padx=px(16))
+                                    justify="left", font=("Segoe UI", 8), wraplength=px(300), padx=0)
+            self.fg_note.grid(row=frames.next_row, column=0, columnspan=2, sticky="ew", padx=px(16))
+            self.fg_note.bind("<Configure>", lambda e: e.widget.configure(wraplength=max(px(160), e.width - 4)))
             frames.next_row += 1
             self.card_end(frames)
 
@@ -1861,6 +2067,8 @@ def run_gui() -> int:
                                                       padx=px(16), pady=(0, px(12)))
             diag.next_row += 1
             self.vars["advanced"].trace_add("write", lambda *_: self.check_advanced())
+            # LEONIDA_FG_WITH_RT=1 there lifts the greying of frame generation under ray tracing, as it is typed.
+            self.vars["advanced"].trace_add("write", lambda *_: self.apply_rules())
 
             # Not in the mockup, but the launcher needs them: where the game, its data and the mods are.
             game = self.card(inner, 4, 0, t("Game folders"), wide=True)
@@ -1900,6 +2108,7 @@ def run_gui() -> int:
             self.check_game()
             self.check_advanced()
             self.apply_rules()
+            self.render_menu_notes(self.menu_shown or {})
 
         def set_enabled(self, key, flag):
             control = self.controls.get(key)
@@ -1913,7 +2122,8 @@ def run_gui() -> int:
         def apply_rules(self):
             """Greys what the other choices make pointless, from the controls' values: only the controls change, never
             a value, so turning the other choice back brings the earlier one back.
-            - hardware ray tracing: frame generation's mode and limit (the scripts leave it off with ray tracing);
+            - hardware ray tracing: frame generation's mode and limit (the scripts leave it off with ray tracing),
+              unless the advanced options unlock it (LEONIDA_FG_WITH_RT=1: the scripts start it anyway);
             - DLSS off: the DLSS mode; DLSS with a mode: the resolution (switch_args leaves it out);
             - frame generation off: its limit;
             - every pipeline precompiled: shader preparation stays on (it needs it)."""
@@ -1921,16 +2131,21 @@ def run_gui() -> int:
             if "rt" not in v or "precompile_all" not in v:
                 return
             hw = v["rt"].get() == "hw"
+            unlocked = "advanced" in v and parse_advanced(v["advanced"].get())[0].get("LEONIDA_FG_WITH_RT") == "1"
+            fg_blocked = hw and not unlocked
             fg_off = v["fg_mode"].get() == "off"
             dlss_on = bool(v["dlss"].get())
             mode = self.choices.get("dlss_mode", {}).get(v["dlss_mode"].get(), "")
-            self.set_enabled("fg_mode", not hw)
-            self.set_enabled("fg_limit", not hw and not fg_off)
+            self.set_enabled("fg_mode", not fg_blocked)
+            self.set_enabled("fg_limit", not fg_blocked and not fg_off)
             self.set_enabled("dlss_mode", dlss_on)
             self.set_enabled("resolution", not (dlss_on and mode))
             self.set_enabled("precompile", not v["precompile_all"].get())
             if getattr(self, "fg_note", None) is not None:
                 if hw:
+                    self.fg_note.configure(
+                        text=t("Frame generation with ray tracing: unlocked in Advanced (LEONIDA_FG_WITH_RT=1)")
+                        if unlocked else t("Off with ray tracing for now"), fg=MUTED if unlocked else WARN)
                     self.fg_note.grid()
                 else:
                     self.fg_note.grid_remove()

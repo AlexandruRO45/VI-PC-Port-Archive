@@ -355,10 +355,78 @@ class AdvancedOptionTests(unittest.TestCase):
         self.assertEqual((kept["language"], kept["dred"], kept["advanced"]), ("fr", True, "LEONIDA_A=1"))
 
 
+class MenuSettingsTests(unittest.TestCase):
+    """What the in-game F1 menu saved (d3d12/leonida-settings.txt), read as play-nvidia.ps1 reads it."""
+
+    def write(self, repo, raw):
+        os.makedirs(os.path.join(repo, "d3d12"), exist_ok=True)
+        with open(os.path.join(repo, "d3d12", launcher.MENU_FILE), "wb") as f:
+            f.write(raw)
+
+    def test_comments_crlf_empty_values_and_duplicates(self):
+        with tempfile.TemporaryDirectory() as repo:
+            self.write(repo, b"# Saved by the F1 menu; play.ps1 applies these after its own settings.\r\n"
+                             b"\r\n"
+                             b"LEONIDA_FRAME_GEN=2\r\n"
+                             b"  # LEONIDA_HW_RT=1\r\n"
+                             b"LEONIDA_UPSCALE = dlss \r\n"
+                             b"LEONIDA_FPS_CAP=60\r\n"
+                             b"LEONIDA_ASPECT=\r\n"
+                             b"not a setting\r\n"
+                             b"LEONIDA_FPS_CAP=120\r\n"
+                             b"LEONIDA_RELAY=1")
+            got = launcher.read_menu_settings(repo)
+        self.assertEqual(got, {"LEONIDA_FRAME_GEN": "2", "LEONIDA_UPSCALE": "dlss", "LEONIDA_FPS_CAP": "120",
+                               "LEONIDA_ASPECT": "", "LEONIDA_RELAY": "1"})
+        self.assertEqual(list(got), ["LEONIDA_FRAME_GEN", "LEONIDA_UPSCALE", "LEONIDA_FPS_CAP", "LEONIDA_ASPECT",
+                                     "LEONIDA_RELAY"])
+
+    def test_a_missing_file_or_folder_reads_as_nothing(self):
+        with tempfile.TemporaryDirectory() as repo:
+            self.assertEqual(launcher.read_menu_settings(repo), {})
+            os.makedirs(os.path.join(repo, "d3d12", launcher.MENU_FILE))   # a folder of that name
+            self.assertEqual(launcher.read_menu_settings(repo), {})
+            self.assertFalse(launcher.clear_menu_settings(repo))
+            self.assertTrue(os.path.isdir(os.path.join(repo, "d3d12", launcher.MENU_FILE)))
+
+    def test_lines_and_notes(self):
+        values = {"LEONIDA_FRAME_GEN": "2", "LEONIDA_UPSCALE": "dlss", "LEONIDA_FPS_CAP": "60",
+                  "LEONIDA_BVH_BUILDER": "1", "LEONIDA_ASPECT": "", "LEONIDA_RELAY": "1"}
+        self.assertEqual(launcher.menu_lines(values),
+                         ["Frame generation: 2x", "Upscaler: DLSS", "Frame rate cap: 60",
+                          "Ray tracing (real lighting): On", "Window shape: unset", "LEONIDA_RELAY: 1"])
+        self.assertEqual(launcher.menu_note("fg_mode", values), "F1 menu: Frame generation: 2x")
+        self.assertEqual(launcher.menu_note("dlss", values), "F1 menu: DLSS")
+        self.assertEqual(launcher.menu_note("rt", values), "F1 menu: Ray tracing (real lighting): On")
+        self.assertEqual(launcher.menu_note("profile", values), "")
+        self.assertEqual(launcher.menu_note("profile", {"LEONIDA_MENU_CONSOLE": "series-s"}), "F1 menu: Series S")
+        self.assertEqual(launcher.menu_note("resolution", values), "")
+        # Every variable named here is one of the menu's (ITEMS in menu.rs).
+        items = (ROOT / "d3d12" / "crates" / "leonida-gpu" / "src" / "host" / "menu.rs").read_text(encoding="utf-8")
+        for names in launcher.MENU_FOR_OPTION.values():
+            for name in names:
+                self.assertIn(f'var: "{name}"', items)
+        for name in launcher.MENU_LABELS:
+            self.assertIn(f'var: "{name}"', items)
+
+    def test_clear_deletes_only_that_file(self):
+        with tempfile.TemporaryDirectory() as repo:
+            self.write(repo, b"LEONIDA_FRAME_GEN=2\r\n")
+            beside = [os.path.join(repo, "d3d12", n) for n in ("leonida-settings.txt.tmp", "other.txt")]
+            beside.append(os.path.join(repo, launcher.MENU_FILE))
+            for path in beside:
+                Path(path).write_text("keep", encoding="utf-8")
+            self.assertTrue(launcher.clear_menu_settings(repo))
+            self.assertFalse(os.path.exists(launcher.menu_file(repo)))
+            self.assertTrue(all(os.path.isfile(p) for p in beside))
+            self.assertFalse(launcher.clear_menu_settings(repo))   # nothing left to delete
+            self.assertEqual(launcher.read_menu_settings(repo), {})
+
+
 class LanguageTests(unittest.TestCase):
     def texts(self):
         """Every text the window translates: the literal first argument of each t() call, and the texts passed to
-        t() by name (the cache note, About, the states)."""
+        t() by name (the cache note, About, the states, the F1 menu's setting names)."""
         import ast
         tree = ast.parse((ROOT / "tools" / "leonida_launcher.py").read_text(encoding="utf-8"))
         found, named = set(), {}
@@ -371,6 +439,7 @@ class LanguageTests(unittest.TestCase):
                 named[node.targets[0].id] = node.value
         found |= {ast.literal_eval(named["NVIDIA_CACHE_NOTE"]), ast.literal_eval(named["ABOUT"])}
         found |= set(ast.literal_eval(named["STATE_TEXTS"]))
+        found |= set(ast.literal_eval(named["MENU_LABELS"]).values())
         return found
 
     def test_every_language_translates_every_text(self):

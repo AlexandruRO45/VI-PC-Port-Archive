@@ -38,11 +38,11 @@ needs its line in every file, which `tests/test_leonida_launcher.py` checks (sam
   - *Play*: the PLAY pill runs `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\play-d3d12.ps1 -Game
     <folder> -Data <folder>` plus the switches chosen in Settings (on Linux `scripts/play-linux.sh
     <folder>/game_scarlett_master.exe`, with `--series-x` if chosen). Under it: the state, the game folder (or where
-    to choose it) and the options PLAY passes. The state reads a few of the script's own messages: Starting,
-    Building the runtime, Preparing shaders, Running (a guess from the text; the log is the truth); at the end it says
-    the game closed, closed right after starting (with what to send), or stopped with an error code. Only one thing
-    runs at a time: while it runs PLAY becomes Stop, which, after a confirmation, ends the process and everything it
-    started (`taskkill /T /F`; on Linux the process group).
+    to choose it), the options PLAY passes and what the in-game F1 menu saved (below). The state reads a few of
+    the script's own messages: Starting, Building the runtime, Preparing shaders, Running (a guess from the text;
+    the log is the truth); at the end it says the game closed, closed right after starting (with what to send), or
+    stopped with an error code. Only one thing runs at a time: while it runs PLAY becomes Stop, which, after a
+    confirmation, ends the process and everything it started (`taskkill /T /F`; on Linux the process group).
   - *Updates*: up to date, how many updates there are, or why it cannot tell (a zip copy, no git, no branch to
     follow, a failed fetch); the time of the last check with **Check now**; what is new, one line per new commit on
     the followed branch's first-parent line (a merged pull request is named `#N` and its title), six at most and
@@ -78,9 +78,12 @@ needs its line in every file, which `tests/test_leonida_launcher.py` checks (sam
   `-Capture` is in the diagnostics card.
   A control another choice makes pointless is greyed (its value is kept, and comes back when that choice is undone):
   frame generation's mode and limit with hardware ray tracing (the scripts leave frame generation off with it; a note
-  says so), the DLSS mode with DLSS off, the resolution with a DLSS mode, the frame limit with frame generation off,
-  and shader preparation, kept on, while every pipeline is precompiled.
+  says so; with `LEONIDA_FG_WITH_RT=1` in the advanced options they start it anyway, so nothing is greyed and the note
+  says it is unlocked), the DLSS mode with DLSS off, the resolution with a DLSS mode, the frame limit with frame
+  generation off, and shader preparation, kept on, while every pipeline is precompiled.
   On Linux only the game folder and Series X are used.
+  Under frame generation, DLSS, ray tracing, the profile and Smooth Motion a muted line "F1 menu: <value>" says that
+  the F1 menu's file holds a value for the same setting.
 - **Run in diagnostic mode** (Play, Settings and Tools): PLAY with `-Log` and `LEONIDA_D3D12_DRED=1`; when the game
   ends the logs folder opens, for the newest file to go with a report.
 - **Copy my info** (the same three places): puts on the clipboard what a report needs and shows it first: the
@@ -109,6 +112,24 @@ needs its line in every file, which `tests/test_leonida_launcher.py` checks (sam
   (`%LOCALAPPDATA%\Leonida\logs`) and the screenshots folder. The two scripts are Windows only.
 - **About**: what the port is, that it runs your own copy, the credits (see `d3d12/README.md`) and the licence.
 
+## The launcher and the F1 menu: which one wins
+
+The in-game F1 menu saves its choices in `d3d12\leonida-settings.txt` (`LEONIDA_*=value` lines;
+`d3d12/scripts/play-nvidia.ps1` reads it at every start), and the launcher keeps its own options in `launcher.json`
+and passes them as switches at every PLAY. For one setting, the newest choice wins:
+
+- an option you **changed in the launcher since the last PLAY** is passed as chosen (`-Chosen`): it wins over the F1
+  menu's value for the same setting, and the script drops that value from the menu file;
+- an option you **did not change** is passed again but does not count as chosen: the F1 menu's saved value, if there
+  is one, wins;
+- the **advanced options**, the frame limit and crash tracing (`-More`) always win at a normal start.
+
+So the launcher can show one value while the game starts with the F1 menu's. The Play card lists what the F1 menu
+saved ("Saved in the F1 menu", read again when the window comes back to the front and when a run ends), and
+**Clear F1 settings** deletes that file, after a confirmation and only while the game is not running: the next start
+then uses the launcher's options and the game's defaults. With no file or nothing in it the card says "Nothing saved
+in the F1 menu" rather than hiding the section, so a clear shows its result where it was asked for.
+
 ## Settings file
 
 `%APPDATA%\Leonida\launcher.json` (Linux: `~/.config/leonida/launcher.json`), written when you press Save or close the
@@ -118,9 +139,9 @@ window. Unknown or mistyped keys are ignored.
 
 `python -I tests/test_leonida_saves.py` does the same for the Saves page on fake save trees. `python -I tests/test_leonida_launcher.py` covers the parts without a window: reading and writing the settings, the
 command line each option produces (checked against the switch names in `scripts/play-d3d12.ps1`), the advanced
-options and their quoting, the translations (every text of the window in every language), the language choice, the
-driver number, Copy my info, the mod list, what is new upstream (the pull requests' titles) and the Python offer of
-`Launcher.bat`.
+options and their quoting, the F1 menu's file (reading it and deleting only that file), the translations (every
+text of the window in every language), the language choice, the driver number, Copy my info, the mod list, what is
+new upstream (the pull requests' titles) and the Python offer of `Launcher.bat`.
 
 ## Saves: what the bytes are, and what is not edited
 
