@@ -9,6 +9,7 @@ import tempfile
 import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
@@ -266,6 +267,41 @@ class Python(unittest.TestCase):
         self.assertEqual(r["rows"]["red_to_green"], ["tests/test_bar.py::test_bar.T.test_two",
                                                      "tests/test_bar.py::test_bar.T.test_two_in_a_child"])
         self.assertEqual([(m["file"], m["result"]) for m in r["mutations"]], [("tools/bar.py", "caught")])
+
+
+def link_dir(test, link, target):
+    """A directory junction on Windows (no privilege needed), a symbolic link elsewhere; removed at the end of `test`
+    before its temporary folder, so that the folder's cleanup does not go through it."""
+    if os.name == "nt":
+        subprocess.run(["cmd", "/c", "mklink", "/J", link, target], check=True, capture_output=True)
+        test.addCleanup(os.rmdir, link)
+    else:
+        os.symlink(target, link, target_is_directory=True)
+        test.addCleanup(os.unlink, link)
+
+
+class DropBytecode(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="red-green-test-", ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        self.tree, self.outside = os.path.join(tmp.name, "tree"), os.path.join(tmp.name, "outside")
+        for folder in (os.path.join(self.tree, "tools", "__pycache__"), os.path.join(self.outside, "__pycache__")):
+            os.makedirs(folder)
+            with open(os.path.join(folder, "x.pyc"), "wb") as f:
+                f.write(b"x")
+
+    def check(self):
+        rg.drop_bytecode(Path(self.tree))
+        self.assertFalse(os.path.exists(os.path.join(self.tree, "tools", "__pycache__")))
+        self.assertTrue(os.path.isfile(os.path.join(self.outside, "__pycache__", "x.pyc")))
+
+    def test_a_link_out_of_the_tree_is_not_followed(self):
+        link_dir(self, os.path.join(self.tree, "tools", "link"), self.outside)
+        self.check()
+
+    def test_a_link_named_pycache_is_left_alone(self):
+        link_dir(self, os.path.join(self.tree, "__pycache__"), os.path.join(self.outside, "__pycache__"))
+        self.check()
 
 
 class Mutation(unittest.TestCase):

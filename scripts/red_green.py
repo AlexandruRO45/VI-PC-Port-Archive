@@ -35,6 +35,7 @@ import os
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -365,8 +366,17 @@ def drop_bytecode(tree: Path) -> None:
     """Removes every `__pycache__` folder of the work tree. Python runs a .pyc instead of its source when the source
     time and size it records still match (an undone change of the same size within the same second) or when it is an
     unchecked-hash one, and `git clean` keeps them (they are ignored). An option of the run's own Python, such as
-    `-X pycache_prefix`, would not reach the processes its tests start."""
-    for folder in [p for p in tree.rglob("__pycache__") if p.is_dir()]:
+    `-X pycache_prefix`, would not reach the processes its tests start. Links (symbolic links, and junctions, which
+    `is_symlink()` does not see) are neither followed nor removed: what they point at is not the tree's."""
+    folders, todo = [], [tree]
+    while todo:
+        with os.scandir(todo.pop()) as entries:
+            for e in entries:
+                link = e.is_symlink() or bool(getattr(e.stat(follow_symlinks=False), "st_file_attributes", 0)
+                                              & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+                if not link and e.is_dir(follow_symlinks=False):
+                    (folders if e.name == "__pycache__" else todo).append(e.path)
+    for folder in folders:
         shutil.rmtree(folder)
 
 
