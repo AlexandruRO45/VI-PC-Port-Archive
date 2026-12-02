@@ -1,4 +1,4 @@
-//! The Lua state and what a mod can reach in it.
+//! A mod's Lua state and what the mod can reach in it.
 //!
 //! Each mod has a Lua state of its own, with an environment made from a
 //! short list of what is safe: the base functions, the `coroutine`,
@@ -12,9 +12,9 @@
 //!
 //! Each mod's library tables are copies, so one mod changing `string.rep`
 //! changes nothing for another. A time budget and a memory limit stop a mod
-//! that loops or allocates without end, and the limit is the mod's own: a mod
-//! that holds memory does not starve the others; `pcall` and the like cannot swallow
-//! the budget's error.
+//! that loops or allocates without end. The limit is the mod's own, so a mod
+//! that holds memory does not starve the others; `pcall` and the like cannot
+//! swallow the budget's error.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -47,8 +47,8 @@ impl Default for Budget {
     }
 }
 
-/// The states' guard (one call runs at a time): the moment the running call must end by, and whether it
-/// went past it.
+/// The states' guard (one call runs at a time): the moment the running call
+/// must end by, and whether it went past it.
 #[derive(Clone)]
 pub struct Guard {
     deadline: Rc<Cell<Instant>>,

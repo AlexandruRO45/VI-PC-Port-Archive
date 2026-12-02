@@ -154,7 +154,7 @@ pub enum Status {
 }
 
 impl Runtime {
-    pub fn new(platform: Rc<dyn Platform>, config: Config) -> mlua::Result<Runtime> {
+    pub fn new(platform: Rc<dyn Platform>, config: Config) -> Runtime {
         let guard = Guard::default();
         let shared = Rc::new(RefCell::new(Shared {
             platform: platform.clone(),
@@ -170,7 +170,7 @@ impl Runtime {
             started: Instant::now(),
             guard: guard.clone(),
         }));
-        Ok(Runtime {
+        Runtime {
             states: Vec::new(),
             guard,
             shared,
@@ -181,7 +181,7 @@ impl Runtime {
             keys_down: [false; 256],
             menu_was_open: false,
             drew: false,
-        })
+        }
     }
 
     /// The mods and how each stands.
