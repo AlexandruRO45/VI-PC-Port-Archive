@@ -1919,6 +1919,20 @@
       "test_tier": 2,
       "testing_hint": "Verify that DXIL output still passes DXC validation and that shaders created via D3D12 load and run on both vendors. Check the char6 round-trip and fixed-width overflow error paths in the bitstream tests."
     },
+    "3646:5f7f461fbd2eb0428dff962c0417a37c47ca3b1e": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "max_vgpr now drops to 0 when no V_MOVREL/V_SWAPREL is present; confirm nothing else consumes it and output is unchanged",
+        "Block layout DFS was rewritten (mark-on-enter, single edge buffer); layout order equivalence is asserted only by one small unit test",
+        "Diff is truncated before the hoisting and split.rs changes, so those parts could not be reviewed"
+      ],
+      "test_tier": 1,
+      "testing_hint": "Confirm emitted DXIL is byte-identical to the base revision across the recompiler shader corpus, and run the new block_layout and CSE unit tests. Check that max_vgpr is unchanged for shaders without relative vector index"
+    },
     "3648:0e5223e618ee902090440bba046f114dd15a7a13": {
       "gpu_targets": [
         "nvidia",
