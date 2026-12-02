@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T08:34:58Z",
+  "generated_at": "2026-12-02T08:36:38Z",
   "counts": {
     "total_open_scanned": 969,
     "gate_passing_candidates": 536,
-    "needing_tests": 197,
-    "ready_to_merge": 66,
+    "needing_tests": 196,
+    "ready_to_merge": 67,
     "llm_cached": 196,
-    "llm_calls_this_run": 0
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -141,39 +141,6 @@
         "Test file diff is truncated, so the full batching assertions could not be reviewed",
         "may_use_lds pre-scan heuristic (DS op classification, GDS check) gates batching; a miss could expand XCL_X_SLOT into LDS",
         "Single first_lane(exec) call is shared across the batch; correctness depends on no batched instruction writing EXEC"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2293,
-      "title": "kernelx: physical pages as section slices that can be mapped at many addresses",
-      "url": "https://github.com/xcl-dev/xcl/pull/2293",
-      "author": "adiologydev",
-      "base": "main",
-      "head_sha": "03ceddb0be3d06287ca21ae800dbb0d7f98049e7",
-      "updated_at": "2026-12-02T08:29:36Z",
-      "goal": true,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "Pipodi"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the 7 new sections.rs unit tests on Windows 10 1803+ and confirm a page mapped at two addresses shows one value. Check that placeholder cleanup leaves no leaked address space.",
-      "red_flags": [
-        "Diff is truncated mid-test (\"asse\"), so the test bodies are incomplete in this copy.",
-        "reserve(Some(at)) can leak a placeholder when the address is taken and the returned pointer differs from the requested one.",
-        "Module is unused (dead_code allowed), so runtime risk is low but the unsafe Send/Sync impls and placeholder APIs are untested in-game."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -751,6 +718,41 @@
       "red_flags": [
         "XApuGetResultCount's return value and total out-parameter semantics changed; verify no existing caller relies on the old meaning",
         "The wrap test writes internal counters directly through the lock, so it depends on the private XApuResults layout"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1601,
+      "title": "D3D12.X: guard disk_stores removal on ShaderCacheSession SetDeleteOnDestroy",
+      "url": "https://github.com/xcl-dev/xcl/pull/1601",
+      "author": "b3IKK",
+      "base": "main",
+      "head_sha": "0003178b8c8bd642a8916b4687e8698a5afe99cc",
+      "updated_at": "2026-12-02T08:33:34Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:shaders"
+      ],
+      "safe_checks": 3,
+      "not_yet_checks": 1,
+      "checked_by": [
+        "Pipodi",
+        "brainhay5",
+        "thehollowedone"
+      ],
+      "disagrees": true,
+      "testing_hint": "Run the new stale_delete_on_destroy unit test and confirm it passes. Also verify that releasing a single delete-on-destroy session still removes its own disk store entry.",
+      "red_flags": [
+        "Test mutates the global disk_stores map and uses a fixed identifier, so it may interfere with other tests under parallel execution.",
+        "Test relies on unsafe raw COM pointer handling and manual drops; cleanup on assertion failure is not guaranteed."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -1821,39 +1823,6 @@
         "Diff is truncated; the readback and error-count assertions in the new test cannot be fully verified from the visible text.",
         "Test runs only on WARP and silently returns via skip_test when the debug layer, SM 6.6, or GPU-based validation is unavailable, which can hi",
         "Reordering null_window_views after fill_nulls changes descriptor initialization order; hardware paths using the window views are not exercis"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3315,
-      "title": "D3D12.X: apply buffer_delta on console_list copies and guard null/sampler records",
-      "url": "https://github.com/xcl-dev/xcl/pull/3315",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "d9b869edd6ae7e8fe12839bc74dfbb740098f6be",
-      "updated_at": "2026-12-01T23:14:39Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "Foniass"
-      ],
-      "disagrees": false,
-      "testing_hint": "Verify console-list buffer and texture copies on shifted UMA buffers land at the correct offsets, and that null-pointer recordings are skipped without crashing. Then run the D3D12.X smoke test.",
-      "red_flags": [
-        "Diff ends mid-test (gpu_console_list_copies_apply_buffer_delta is cut off), so the test may not compile",
-        "Doc comment for close() now sits above clear_uav_slot_usable, leaving close() undocumented",
-        "pc_copy_location uses ptr::read to reinterpret raw u64 words as D3D12_TEXTURE_COPY_LOCATION, relying on an unverified layout"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -6490,6 +6459,16 @@
       "checked_by": [
         "BBareth",
         "saintwolf"
+      ]
+    },
+    {
+      "number": 2293,
+      "title": "kernelx: physical pages as section slices that can be mapped at many addresses",
+      "url": "https://github.com/xcl-dev/xcl/pull/2293",
+      "head_sha": "03ceddb0be3d06287ca21ae800dbb0d7f98049e7",
+      "checked_by": [
+        "Decodere",
+        "Pipodi"
       ]
     },
     {

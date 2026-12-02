@@ -282,6 +282,19 @@
       "test_tier": 1,
       "testing_hint": "Run the xcl unit tests, especially decodes_the_console_only_instructions, and confirm CLWB and RDPID still decode for valid encodings while the conflicting-prefix #UD cases return None."
     },
+    "1601:0003178b8c8bd642a8916b4687e8698a5afe99cc": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Test mutates the global disk_stores map and uses a fixed identifier, so it may interfere with other tests under parallel execution.",
+        "Test relies on unsafe raw COM pointer handling and manual drops; cleanup on assertion failure is not guaranteed."
+      ],
+      "test_tier": 2,
+      "testing_hint": "Run the new stale_delete_on_destroy unit test and confirm it passes. Also verify that releasing a single delete-on-destroy session still removes its own disk store entry."
+    },
     "1661:0d670ae7c14ad1595848f669a70c1c43a2bbe131": {
       "gpu_targets": [
         "nvidia",
@@ -510,20 +523,6 @@
       ],
       "test_tier": 1,
       "testing_hint": "Confirm the direct DXIL and HLSL ds_permute_b32 paths return identical lane results in wave32, native wave64 and split wave64. Confirm a wave64 VS/PS with split is refused and translates without split."
-    },
-    "2293:03ceddb0be3d06287ca21ae800dbb0d7f98049e7": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Diff is truncated mid-test (\"asse\"), so the test bodies are incomplete in this copy.",
-        "reserve(Some(at)) can leak a placeholder when the address is taken and the returned pointer differs from the requested one.",
-        "Module is unused (dead_code allowed), so runtime risk is low but the unsafe Send/Sync impls and placeholder APIs are untested in-game."
-      ],
-      "test_tier": 1,
-      "testing_hint": "Run the 7 new sections.rs unit tests on Windows 10 1803+ and confirm a page mapped at two addresses shows one value. Check that placeholder cleanup leaves no leaked address space."
     },
     "2302:b1d353e4464987c0bc7f4f0eda36f8d1da0ee393": {
       "gpu_targets": [
