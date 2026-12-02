@@ -51,7 +51,11 @@ source_of() {
       git -C "$dir" remote add origin "$url"
   fi
   if [ "$(cat "$dir/.git/um-stamp" 2>/dev/null)" = "$stamp" ]; then return; fi
-  if [ -f "$dir/.git/um-patch" ] && [ "$(patched "$dir" | sha256sum)" != "$(sha256sum < "$dir/.git/um-patch")" ]; then
+  local saved_patch
+  if [ -f "$dir/.git/um-patch" ]; then saved_patch=$(sha256sum < "$dir/.git/um-patch"); fi
+  if [ -f "$dir/.git/um-patch" ] &&
+     [ "$(patched "$dir" | sha256sum)" != "$saved_patch" ] &&
+     [ "$(patched "$dir" --abbrev=7 | sha256sum)" != "$saved_patch" ]; then
     echo "deps/$name has changes the patch does not: keep them with tools/patch.sh $name"
     exit 1
   fi
@@ -147,6 +151,13 @@ step_vkd3d() {
   fi
   echo "building vkd3d"
   logged vkd3d meson compile -C "$b"
+  # A prefix made earlier runs the DLLs it was given: hand it the new ones.
+  if [ -d "$sys" ]; then install_vkd3d; fi
+}
+
+install_vkd3d() {
+  x86_64-w64-mingw32-strip -o "$sys/d3d12.dll" "$deps/vkd3d/build/libs/d3d12/d3d12.dll"
+  x86_64-w64-mingw32-strip -o "$sys/d3d12core.dll" "$deps/vkd3d/build/libs/d3d12core/d3d12core.dll"
 }
 
 step_wine() {
@@ -194,8 +205,7 @@ step_prefix() {
     "$WINESERVER_BIN" -w
   fi
   mkdir -p "$sys"
-  x86_64-w64-mingw32-strip -o "$sys/d3d12.dll" "$deps/vkd3d/build/libs/d3d12/d3d12.dll"
-  x86_64-w64-mingw32-strip -o "$sys/d3d12core.dll" "$deps/vkd3d/build/libs/d3d12core/d3d12core.dll"
+  install_vkd3d
   install -m 644 "$deps/dxgi.dll" "$deps/d3dcompiler_47.dll" "$sys/"
   if [ -d "$deps/fsr4/system32" ]; then install -m 644 "$deps/fsr4/system32"/*.dll "$sys/"; fi
 }

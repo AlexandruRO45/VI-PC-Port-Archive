@@ -1334,7 +1334,7 @@ impl GdiSurface {
             c1 + 3,
             r(12) + 1,
             col_w,
-            "F3 hide  Shift+F3 compact",
+            "F3 hide Shift+F3 compact F1 Config",
             COL_DIM,
         );
         self.text(

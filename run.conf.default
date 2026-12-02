@@ -22,6 +22,11 @@ VICTORY_PANEL=full
 # choices: info|warn|error|off
 VICTORY_LOG=info
 
+# Settings preset: potato, low, medium, high or ultra. Rows below override it;
+# changing the preset resets the preset's rows. See run.<preset>.conf.
+# choices: potato|low|medium|high|ultra
+VICTORY_PRESET=
+
 # Console profile.
 # choices: series-x|series-s
 CONSOLE=series-x
@@ -37,22 +42,8 @@ VICTORY_FULLSCREEN=
 # choices: 1280x720|1664x936|1920x1080|2560x1440|3840x2160
 VICTORY_FULLSCREEN_RES=
 
-# With full screen: black bars on a screen that is not 16:9 (ultrawide); uses
-# a little more VRAM.
+# With VICTORY_FULLSCREEN=1, black bars on non-16:9 screens.
 VICTORY_PILLARBOX=
-
-# How far detailed models reach: 1.0 (the title's) is 1000 m, 0.1 is 145 m.
-# Lower: fewer draws, more pop-in. Unset: the title's own.
-# choices: 1.0|0.5|0.35|0.25|0.1
-VICTORY_LOD_SCALE=
-
-# Small objects go sooner the higher it is (the title's own: 1.0).
-# choices: 1.0|2.5|3.5|8|16
-VICTORY_SMALL_CULL=
-
-# Simpler distant vehicles the higher it is (the title's own: 0).
-# choices: -2|0.5|1.5|4
-VICTORY_VEHICLE_LOD_BIAS=
 
 # Guard pixel quad reads from lanes that did not run the block; 2: also the
 # pixel swizzle quad reads.
@@ -88,7 +79,8 @@ VICTORY_PAGE_ADAPTIVE=
 # Drain occupied texture blocks under VRAM pressure.
 VICTORY_POOL_MOVE=
 
-# 0: the CPU reads title memory on the card itself (about 100 MB/s).
+# How title memory on the card is read: 0 by the CPU itself, 1 by the card's
+# copies; unset, by copies only where the CPU reads it under 1000 MB/s.
 VICTORY_CARD_PULL=
 
 # Also move to the card pages it was only shown, never read hot.
@@ -105,6 +97,10 @@ VICTORY_FSR_4K=
 # AMD frame generation on top of FSR 4.
 VICTORY_FIDELITYFX_FRAMEGEN=
 
+# With frame generation: without AMD's proxy swap chain, on VIctory's own
+# queue; the real frame is shown half a frame after the generated one.
+VICTORY_FIDELITYFX_FRAMEGEN_DIRECT=
+
 # Separate 4K HUD plane, including with host FSR.
 # choices: 3840x2160
 VICTORY_UI_PLANE=
@@ -115,9 +111,77 @@ VICTORY_FSR_HOST=
 # Log time spent in Present and DXGI display timestamps.
 VICTORY_PRESENT_TIMING=
 
+# How far detailed models reach (0.05 to 1.0; lower: fewer draws, more pop-in).
+# choices: 0.05|0.1|0.15|0.25|0.35|0.5|0.75|1.0
+VICTORY_LOD_SCALE=1.0
+
+# Small object culling threshold (0.25 to 128; higher: small objects go sooner).
+# choices: 1.0|2.0|2.5|3.5|5.0|8.0|12.0|16.0
+VICTORY_SMALL_CULL=1.0
+
+# Simpler distant vehicles (-2 to 4; higher: simpler sooner).
+# choices: -1.0|0.0|0.5|1.5|2.5|4.0
+VICTORY_VEHICLE_LOD_BIAS=0.0
+
+# RAGE 9 engine detail. All optional; unset keeps the title's own setting.
+# Shadow map resolution (lower: softer shadows, fewer bytes).
+# choices: 512|768|1024|1280|1536|2048
+VICTORY_LOW_SHADOWS=
+
+# Active shadow cascades (1 to 3; fewer: less shadow work).
+# choices: 1|2|3
+VICTORY_SHADOW_CASCADES=
+
+# Shorten the extended and 4-cascade shadow distances.
+# choices: low
+VICTORY_SHADOW_DIST=
+
+# Grass shadows off.
+# choices: 0
+VICTORY_GRASS_SHADOWS=
+
+# Alpha-tinted and particle shadows off.
+# choices: 0
+VICTORY_SHADOW_EXTRAS=
+
+# Force the 128px, 7-mip volumetric/reflection map.
+# choices: 1
+VICTORY_LOW_VOLUMETRIC=
+
+# Volumetric raymarch and lighting quality (0: low, 3: ultra).
+# choices: 0|1|2|3
+VICTORY_VOLUMETRIC_QUALITY=
+
+# Tree LOD quality (0: low, 3: ultra).
+# choices: 0|1|2|3
+VICTORY_TREE_QUALITY=
+
+# Tree tessellation off.
+# choices: 0
+VICTORY_TREE_TESS=
+
+# Foliage distance tier (0: low).
+# choices: 0
+VICTORY_FOLIAGE_TIER=
+
+# Tessellation and deepsurface quality forced to low.
+# choices: 1
+VICTORY_TESS_LOW=
+
+# Subsystem iteration-count tier (0: low).
+# choices: 0
+VICTORY_ITER_TIER=
+
+# Scale the squared world LOD0/LOD1/LOD2 distances (0.05 to 1.0).
+# choices: 0.05|0.1|0.25|0.35|0.45|0.6|0.8|1.0
+VICTORY_WORLD_DIST_SCALE=
+
 # Skip the title's one-time movies; all: the looping menu backgrounds too.
 # choices: 1|all
 VICTORY_SKIP_BINK=
+
+# Skip only the intro movie, straight to the menu (the other movies play).
+VICTORY_SKIP_INTRO=
 
 # 0: open the game without preparing pipelines first (made at first use).
 VICTORY_WARM=
