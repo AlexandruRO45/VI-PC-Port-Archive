@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T14:11:29Z",
+  "generated_at": "2026-12-02T14:15:55Z",
   "counts": {
     "total_open_scanned": 957,
     "gate_passing_candidates": 520,
     "needing_tests": 150,
-    "ready_to_merge": 82,
-    "llm_cached": 150,
-    "llm_calls_this_run": 1
+    "ready_to_merge": 83,
+    "llm_cached": 149,
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -392,7 +392,7 @@
       "author": "CharlyRien",
       "base": "main",
       "head_sha": "0b4283d147b7bd5f93a9cc3d83433cdcdef9762f",
-      "updated_at": "2026-12-02T11:44:38Z",
+      "updated_at": "2026-12-02T14:12:09Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -429,7 +429,7 @@
       "author": "ArtuArtaza",
       "base": "main",
       "head_sha": "12713ec6a4f0f87320f7ee7206d64796ec69421f",
-      "updated_at": "2026-12-01T10:04:56Z",
+      "updated_at": "2026-12-02T14:12:41Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -1181,7 +1181,7 @@
       "author": "BBareth",
       "base": "main",
       "head_sha": "c3a91393d380d1f6b1741b6f740a02e1b2a53f36",
-      "updated_at": "2026-12-02T13:14:26Z",
+      "updated_at": "2026-12-02T14:11:28Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -1214,7 +1214,7 @@
       "author": "BBareth",
       "base": "main",
       "head_sha": "3c29d4bcb7baea22aae59b5893e8aa03b00d276f",
-      "updated_at": "2026-12-02T12:44:55Z",
+      "updated_at": "2026-12-02T14:11:32Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -1244,7 +1244,7 @@
       "author": "Chrysana",
       "base": "main",
       "head_sha": "ae8050f16375a210d3a3f12f56293d039cfe54bc",
-      "updated_at": "2026-12-02T12:42:30Z",
+      "updated_at": "2026-12-02T14:11:36Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -1279,7 +1279,7 @@
       "author": "KDenKC",
       "base": "main",
       "head_sha": "87c10e692424c5f212cadb99b88df0fb6b3f5e14",
-      "updated_at": "2026-12-02T11:49:50Z",
+      "updated_at": "2026-12-02T14:12:49Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -1315,7 +1315,7 @@
       "author": "Foniass",
       "base": "main",
       "head_sha": "2b0ef63e5286e1b3f519940456cc096d36ff636c",
-      "updated_at": "2026-12-02T08:15:20Z",
+      "updated_at": "2026-12-02T14:12:57Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -1348,7 +1348,7 @@
       "author": "Foniass",
       "base": "main",
       "head_sha": "70ed9c603b013e6726461378c6c1123e00db61f8",
-      "updated_at": "2026-12-02T13:42:42Z",
+      "updated_at": "2026-12-02T14:13:17Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -1376,47 +1376,13 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 3473,
-      "title": "Recompiler: compact literal indices are read from one table word on AMD",
-      "url": "https://github.com/xcl-dev/xcl/pull/3473",
-      "author": "Foniass",
-      "base": "main",
-      "head_sha": "4afd8a55bd63e82cee8ac1d33a1941d78d50e456",
-      "updated_at": "2026-12-02T14:07:36Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "BBareth"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the compact-form literal test at 200 and 300 copies on both AMD and NVIDIA, and confirm compact and plain results match. Also confirm the one-word read test passes and fails without the fix.",
-      "red_flags": [
-        "The AMD driver miscompile diagnosis is unverified; the fix is a workaround that changes shared DXIL emission for all GPUs.",
-        "The new test asserts an exact count of disassembly lines matching a text pattern, which is brittle to disassembler output changes.",
-        "The PR description is truncated mid-sentence in the test file summary."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 3438,
       "title": "Docs: no code or docs from leaked or NDA-only SDKs",
       "url": "https://github.com/xcl-dev/xcl/pull/3438",
       "author": "rafaelfalcao11",
       "base": "main",
       "head_sha": "7e19b3e1ba8c06abd55c1c88e96cfe28034766ae",
-      "updated_at": "2026-12-02T13:42:43Z",
+      "updated_at": "2026-12-02T14:13:41Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -3100,7 +3066,7 @@
       "author": "LANgmas",
       "base": "main",
       "head_sha": "66acb9c27d9065811fa2a7942083e8ffa5d5010f",
-      "updated_at": "2026-12-01T20:33:46Z",
+      "updated_at": "2026-12-02T14:11:04Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -3131,7 +3097,7 @@
       "author": "Royalflamejlh",
       "base": "main",
       "head_sha": "716036beaf18cc42a9ac48431fe3d93620fbab10",
-      "updated_at": "2026-12-02T09:14:38Z",
+      "updated_at": "2026-12-02T14:12:34Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -4501,6 +4467,36 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 1097,
+      "title": "xcl run: report process memory under Wine",
+      "url": "https://github.com/xcl-dev/xcl/pull/1097",
+      "author": "Filip722",
+      "base": "main",
+      "head_sha": "6a57fd78574a967fc827a0ea0280cb616350f0ad",
+      "updated_at": "2026-12-02T10:42:14Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci",
+        "area:memory"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Under Wine on Linux, confirm the activity log and smoke summary show nonzero process commit that grows with the title. On native Windows and CrossOver, confirm the commit value is unchanged. Run the new commit_bytes unit",
+      "red_flags": [
+        "Linux detection calls transmute on a wine_get_host_version GetProcAddress result without validating its signature or ABI",
+        "The fallback depends on Wine's PagefileUsage semantics (anonymous resident plus swap), which are not verified in this change",
+        "The 0-on-private heuristic is only exercised by unit tests on the pure function, not by a Wine runtime check"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 1077,
       "title": "VFS: protect game folders on network shares from direct writes (#961)",
       "url": "https://github.com/xcl-dev/xcl/pull/1077",
@@ -5344,6 +5340,16 @@
       "checked_by": [
         "AAsobu",
         "Foniass"
+      ]
+    },
+    {
+      "number": 3473,
+      "title": "Recompiler: compact literal indices are read from one table word on AMD",
+      "url": "https://github.com/xcl-dev/xcl/pull/3473",
+      "head_sha": "4afd8a55bd63e82cee8ac1d33a1941d78d50e456",
+      "checked_by": [
+        "BBareth",
+        "fromthemoonx"
       ]
     },
     {

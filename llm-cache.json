@@ -1334,20 +1334,6 @@
       "test_tier": 0,
       "testing_hint": "Docs-only change. Spot-check that the cited numbers match their source comments in #156, #187 and #214, and that the ratios (switch \u00f7 one window, DXIL size ratios) recompute from the tables."
     },
-    "3473:4afd8a55bd63e82cee8ac1d33a1941d78d50e456": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "The AMD driver miscompile diagnosis is unverified; the fix is a workaround that changes shared DXIL emission for all GPUs.",
-        "The new test asserts an exact count of disassembly lines matching a text pattern, which is brittle to disassembler output changes.",
-        "The PR description is truncated mid-sentence in the test file summary."
-      ],
-      "test_tier": 1,
-      "testing_hint": "Run the compact-form literal test at 200 and 300 copies on both AMD and NVIDIA, and confirm compact and plain results match. Also confirm the one-word read test passes and fails without the fix."
-    },
     "3475:70ed9c603b013e6726461378c6c1123e00db61f8": {
       "gpu_targets": [
         "nvidia",
