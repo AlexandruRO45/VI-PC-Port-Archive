@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T19:07:54Z",
+  "generated_at": "2026-12-02T19:09:35Z",
   "counts": {
     "total_open_scanned": 928,
     "gate_passing_candidates": 491,
-    "needing_tests": 206,
+    "needing_tests": 205,
     "ready_to_merge": 3,
-    "llm_cached": 206,
-    "llm_calls_this_run": 1
+    "llm_cached": 205,
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -1346,35 +1346,6 @@
       "testing_hint": "Run the xcl pe unit tests, confirming the new high-section import test passes and existing import parsing tests are unchanged. Check that a hint/name RVA of 0xFFFFFFFE is rejected rather than read from the DOS header.",
       "red_flags": [
         "Both checked_add failure and cstr_at failure map to BadRva(hn), which hides the specific cause in error reporting"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1212,
-      "title": "PE loader: bound the TLS callback array walk to the image",
-      "url": "https://github.com/xcl-dev/xcl/pull/1212",
-      "author": "Longno242",
-      "base": "main",
-      "head_sha": "54ae876d011117193aaf4046a50315439df78ea5",
-      "updated_at": "2026-12-02T19:03:13Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 1,
-      "checked_by": [
-        "saintwolf"
-      ],
-      "disagrees": true,
-      "testing_hint": "Run the loader unit tests, including the new out-of-image TLS callback case, and confirm a normal TLS callback array still loads with its callbacks registered in order.",
-      "red_flags": [
-        "Behavior change: images with an unterminated or over-256-entry callback array now fail to load instead of loading",
-        "New test hardcodes PE header and TLS directory offsets (0x58, 0x70, 0x200) and a fixed temp filename that could collide under parallel runs"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
