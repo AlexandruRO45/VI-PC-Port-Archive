@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T13:59:06Z",
+  "generated_at": "2026-12-02T14:00:56Z",
   "counts": {
     "total_open_scanned": 957,
-    "gate_passing_candidates": 520,
-    "needing_tests": 149,
+    "gate_passing_candidates": 519,
+    "needing_tests": 148,
     "ready_to_merge": 82,
-    "llm_cached": 149,
+    "llm_cached": 148,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -2709,37 +2709,6 @@
       "red_flags": [
         "WM_EXITSIZEMOVE no longer re-holds the cursor (cursor_hold returns None); the old code re-held it when focused, and the test asserts the new",
         "The attach path's GetForegroundWindow call is untested; the new test only covers the attach_activation mapping and cursor_hold."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3691,
-      "title": "D3D12.X: a texture placed over a GPU-owned one leaves it its tiles",
-      "url": "https://github.com/xcl-dev/xcl/pull/3691",
-      "author": "vasanex",
-      "base": "main",
-      "head_sha": "15771602068cc11b099ca32f512bf82b6fe6819a",
-      "updated_at": "2026-12-02T13:45:44Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify a GPU-owned render or UAV texture keeps its tiles when a sampled texture of another format and size is placed over its range, and that sampled-over-sampled placement still unmaps the older texture.",
-      "red_flags": [
-        "The unmap guard now requires cpu_backed; confirm every non-GPU placed texture sets cpu_backed, or some sampled textures will stop being unma",
-        "The shadowed-sibling path gets the same cpu_backed guard, so stale tiles may remain on shadowed entries; the test checks only the written te",
-        "The new test depends on xg-computed sizes (64/128/256 sides) and the size-inequality assert; a sizing change in xg could break it for reason"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
