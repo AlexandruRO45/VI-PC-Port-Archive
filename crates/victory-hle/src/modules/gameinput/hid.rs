@@ -236,6 +236,25 @@ pub(super) fn rumble(kind: Kind, bt: bool, left: u8, right: u8, seq: u8) -> Vec<
     data
 }
 
+/// Keep the HID device already assigned to this host slot. Otherwise take the
+/// first unassigned device. Store the slot on the device so removing a reader
+/// from the list cannot transfer its slot to the next device.
+#[cfg(any(windows, test))]
+fn claim_slot<'a>(owners: impl Iterator<Item = &'a mut Option<usize>>, slot: usize) -> Option<usize> {
+    let mut first_free = None;
+    for (index, owner) in owners.enumerate() {
+        if *owner == Some(slot) {
+            return Some(index);
+        }
+        if owner.is_none() && first_free.is_none() {
+            first_free = Some((index, owner));
+        }
+    }
+    let (index, owner) = first_free?;
+    *owner = Some(slot);
+    Some(index)
+}
+
 /// The pads' device side: enumeration, one reader thread per pad, rumble.
 #[cfg(windows)]
 pub(super) mod devices {
@@ -256,7 +275,7 @@ pub(super) mod devices {
     };
     use windows_sys::Win32::System::IO::CancelIoEx;
 
-    use super::{Kind, PadState, bluetooth_path, kind, parse, rumble};
+    use super::{Kind, PadState, bluetooth_path, claim_slot, kind, parse, rumble};
 
     /// How often to look for pads plugged in or taken out.
     const ENUM_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
@@ -268,6 +287,7 @@ pub(super) mod devices {
     /// writes to. The thread owns the reading loop; the handle stays open
     /// until the thread has been cancelled and joined.
     struct Pad {
+        slot: Option<usize>,
         kind: Kind,
         bt: bool,
         path: String,
@@ -303,7 +323,8 @@ pub(super) mod devices {
         /// take the slots XInput leaves free, in enumeration order.
         pub(in crate::modules::gameinput) fn pad(&mut self, slot: usize) -> Option<PadState> {
             self.enumerate();
-            let pad = self.pads.get(slot)?;
+            let index = claim_slot(self.pads.iter_mut().map(|pad| &mut pad.slot), slot)?;
+            let pad = &self.pads[index];
             let state = pad.state.lock().unwrap_or_else(|e| e.into_inner());
             let (state, at) = state.as_ref()?;
             if at.elapsed().as_millis() > STALE_MS {
@@ -312,10 +333,19 @@ pub(super) mod devices {
             Some(*state)
         }
 
+        /// An XInput device has taken this slot; the HID device can move to a free one.
+        pub(in crate::modules::gameinput) fn release_slot(&mut self, slot: usize) {
+            if let Some(pad) = self.pads.iter_mut().find(|pad| pad.slot == Some(slot)) {
+                pad.slot = None;
+            }
+        }
+
         /// Motor speeds (0 to 255 each) to the pad in `slot`.
         pub(in crate::modules::gameinput) fn rumble(&mut self, slot: usize, left: u8, right: u8) {
-            self.enumerate();
-            let Some(pad) = self.pads.get_mut(slot) else { return };
+            let Some(pad) = self.pads.iter_mut().find(|pad| pad.slot == Some(slot)) else { return };
+            if !pad.alive.load(Ordering::Relaxed) {
+                return;
+            }
             let data = rumble(pad.kind, pad.bt, left, right, pad.seq);
             pad.seq = (pad.seq + 1) & 0xF;
             // SAFETY: our handle and a report of the pad's own size.
@@ -461,13 +491,33 @@ pub(super) mod devices {
                 }
             }
         };
-        Some(Pad { kind, bt, path: path.to_string(), handle: handle as usize, state, alive, reader: Some(reader), seq: 0 })
+        Some(Pad { slot: None, kind, bt, path: path.to_string(), handle: handle as usize, state, alive, reader: Some(reader), seq: 0 })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hid_pads_keep_their_host_slots_when_the_device_list_changes() {
+        let mut owners = vec![None, None];
+        // XInput owns slot 0. Both Sony devices must still be found.
+        assert_eq!(claim_slot(owners.iter_mut(), 1), Some(0));
+        assert_eq!(claim_slot(owners.iter_mut(), 2), Some(1));
+        assert_eq!(claim_slot(owners.iter_mut(), 3), None);
+        // XInput takes slot 1. Slot 2 still belongs to the second pad, even
+        // though the first pad is free. Reassign the displaced pad to slot 3.
+        owners[0] = None;
+        assert_eq!(claim_slot(owners.iter_mut(), 2), Some(1));
+        assert_eq!(claim_slot(owners.iter_mut(), 3), Some(0));
+        // Unplug the first device and plug in a new one. The survivor keeps
+        // its slot even though its index in the HID device list changed.
+        owners.remove(0);
+        owners.push(None);
+        assert_eq!(claim_slot(owners.iter_mut(), 3), Some(1));
+        assert_eq!(owners, [Some(2), Some(3)]);
+    }
 
     /// The CRC-32 of the standard check string.
     #[test]

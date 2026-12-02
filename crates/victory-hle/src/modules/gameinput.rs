@@ -1366,13 +1366,12 @@ mod host {
 
     #[derive(Default)]
     pub(super) struct Host {
+        /// Slots last reported empty by XInput and the deadline to probe them again.
         empty_until: [Option<Instant>; PADS],
         /// The mouse's velocity (counts a second) and when it was last read.
         mouse: (f32, f32, Option<Instant>),
         /// Sony pads on raw HID, in the slots XInput leaves free.
         hid: hid::devices::Pads,
-        /// Which slots a HID pad answered last, so rumble reaches it.
-        hid_slot: [bool; PADS],
     }
 
     impl Host {
@@ -1384,7 +1383,6 @@ mod host {
                 return None;
             }
             let mut pad = self.hid.pad(slot)?;
-            self.hid_slot[slot] = true;
             if slot == 0 {
                 for vk in scripted() {
                     if let Some(&(_, button)) = super::FALLBACK_BUTTONS.iter().find(|(key, _)| *key == vk) {
@@ -1407,8 +1405,9 @@ mod host {
                 self.empty_until[slot] = Some(Instant::now() + EMPTY_SLOT_RECHECK);
                 return self.hid_pad(slot);
             }
-            self.empty_until[slot] = None;
-            self.hid_slot[slot] = false;
+            if self.empty_until[slot].take().is_some() {
+                self.hid.release_slot(slot);
+            }
             #[allow(unused_mut)]
             let mut pad = convert(&state.Gamepad);
             // The scripted keys (`VICTORY_KEYS`) also press the first
@@ -1477,7 +1476,7 @@ mod host {
         }
 
         fn rumble(&mut self, slot: usize, low: u16, high: u16) {
-            if self.hid_slot[slot] {
+            if self.empty_until[slot].is_some() {
                 self.hid.rumble(slot, (low >> 8) as u8, (high >> 8) as u8);
                 return;
             }
