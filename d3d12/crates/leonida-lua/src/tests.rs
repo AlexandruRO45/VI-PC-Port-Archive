@@ -918,9 +918,12 @@ fn a_link_out_of_the_mods_folder_is_not_a_module_and_not_a_script() {
         "{log:?}"
     );
 
-    // The same for the script the manifest names.
-    let dir = folder(&[("b", JSON, "leonida.log('ran')")]);
+    // The same for the script the manifest names. The mod is made by hand: the script the manifest
+    // names is the link, so there is no file of that name to write first.
+    let dir = tempfile::tempdir().unwrap();
     let at = dir.path().join("b");
+    std::fs::create_dir_all(&at).unwrap();
+    std::fs::write(at.join("mod.json"), JSON).unwrap();
     let script = dir.path().join("script.lua");
     std::fs::write(&script, "leonida.log('ran')").unwrap();
     if !link(&script, &at.join("main.lua")) {
@@ -929,10 +932,72 @@ fn a_link_out_of_the_mods_folder_is_not_a_module_and_not_a_script() {
     let fake = Fake::new();
     let mut rt = Runtime::new(fake.clone(), Config::default()).unwrap();
     rt.load_dir(dir.path());
-    assert_eq!(fake.of("b"), Vec::<String>::new());
+    let log = fake.of("b");
+    assert!(
+        log.len() == 1 && log[0].contains("`main.lua` leads out of the mod's folder"),
+        "{log:?}"
+    );
     assert_eq!(
         status(&rt, "b"),
         crate::runtime::Status::Failed("`main.lua` leads out of the mod's folder".to_owned())
+    );
+}
+
+#[test]
+fn a_directory_link_out_of_the_mods_folder_is_not_a_module_and_not_a_script() {
+    // A directory link that leads out of the mod's folder (a symlink to a folder on Unix, a junction on
+    // Windows): the module under it is read and run by the old code. A junction needs no rights on
+    // Windows, where a file symlink does, so this case runs there too.
+    let dir = folder(&[(
+        "a",
+        JSON,
+        r#"
+        leonida.log("req", pcall(require, "lib.helper"))
+    "#,
+    )]);
+    let at = dir.path().join("a");
+    let outside = dir.path().join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(
+        outside.join("helper.lua"),
+        "return {answer = function() return 42 end}",
+    )
+    .unwrap();
+    if !dir_link(&outside, &at.join("lib")) {
+        // No rights to make a link here: nothing to check.
+        return;
+    }
+    let fake = Fake::new();
+    let mut rt = Runtime::new(fake.clone(), Config::default()).unwrap();
+    rt.load_dir(dir.path());
+    let log = fake.of("a");
+    assert!(
+        log[0].starts_with("req false ") && log[0].contains("leads out of the mod's folder"),
+        "{log:?}"
+    );
+
+    // The same for the script the manifest names.
+    let dir = tempfile::tempdir().unwrap();
+    let at = dir.path().join("b");
+    std::fs::create_dir_all(&at).unwrap();
+    std::fs::write(at.join("mod.json"), r#"{"script": "lib/main.lua"}"#).unwrap();
+    let outside = dir.path().join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("main.lua"), "leonida.log('ran')").unwrap();
+    if !dir_link(&outside, &at.join("lib")) {
+        return;
+    }
+    let fake = Fake::new();
+    let mut rt = Runtime::new(fake.clone(), Config::default()).unwrap();
+    rt.load_dir(dir.path());
+    let log = fake.of("b");
+    assert!(
+        log.len() == 1 && log[0].contains("`lib/main.lua` leads out of the mod's folder"),
+        "{log:?}"
+    );
+    assert_eq!(
+        status(&rt, "b"),
+        crate::runtime::Status::Failed("`lib/main.lua` leads out of the mod's folder".to_owned())
     );
 }
 
@@ -945,6 +1010,31 @@ fn link(target: &std::path::Path, link: &std::path::Path) -> bool {
     #[cfg(windows)]
     {
         std::os::windows::fs::symlink_file(target, link).is_ok()
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (target, link);
+        false
+    }
+}
+
+/// A link from `link` to the folder `target`, when this machine allows one. On Windows a junction
+/// (`mklink /J`), which needs no rights; on Unix a symlink to the folder.
+fn dir_link(target: &std::path::Path, link: &std::path::Path) -> bool {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(target, link).is_ok()
+    }
+    #[cfg(windows)]
+    {
+        std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .stdout(std::process::Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
     }
     #[cfg(not(any(unix, windows)))]
     {
