@@ -1,4 +1,4 @@
-//! The mods' runtime: the Lua state, the mods loaded into it, and the
+//! The mods' runtime: the mods, each in a Lua state of its own, and the
 //! passes that call their handlers. It runs on one thread and knows the host
 //! only through [`Platform`], so the tests drive it without a title.
 
@@ -130,7 +130,8 @@ pub struct Config {
 }
 
 pub struct Runtime {
-    lua: Lua,
+    /// Each loaded mod's state, kept for its handlers and callbacks.
+    states: Vec<Lua>,
     guard: Guard,
     shared: Rc<RefCell<Shared>>,
     config: Config,
@@ -154,7 +155,7 @@ pub enum Status {
 
 impl Runtime {
     pub fn new(platform: Rc<dyn Platform>, config: Config) -> mlua::Result<Runtime> {
-        let (lua, guard) = sandbox::new_lua()?;
+        let guard = Guard::default();
         let shared = Rc::new(RefCell::new(Shared {
             platform: platform.clone(),
             mods: Vec::new(),
@@ -170,7 +171,7 @@ impl Runtime {
             guard: guard.clone(),
         }));
         Ok(Runtime {
-            lua,
+            states: Vec::new(),
             guard,
             shared,
             config,
@@ -263,10 +264,12 @@ impl Runtime {
             ));
         }
         let code = std::fs::read(&path).map_err(|e| format!("cannot read {script}: {e}"))?;
-        let env = api::build_env(&self.lua, &self.guard, &self.shared, idx, folder)
+        let lua =
+            sandbox::new_lua(&self.guard).map_err(|e| format!("cannot set the mod up: {e}"))?;
+        self.states.push(lua.clone());
+        let env = api::build_env(&lua, &self.guard, &self.shared, idx, folder)
             .map_err(|e| format!("cannot set the mod up: {e}"))?;
-        let function = self
-            .lua
+        let function = lua
             .load(code)
             .set_name(format!(
                 "={}/{}",

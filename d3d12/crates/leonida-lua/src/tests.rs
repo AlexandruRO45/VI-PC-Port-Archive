@@ -262,6 +262,20 @@ fn a_mod_cannot_change_what_another_mod_sees() {
 }
 
 #[test]
+fn a_mod_that_holds_memory_does_not_starve_another() {
+    // A holds nearly the whole limit; B's ordinary allocation still succeeds,
+    // and B's count is its own memory, not A's.
+    let a = "Held = {} for i = 1, 120 do Held[i] = string.rep('a', 1 << 20) end";
+    let b = r#"
+        local ok, s = pcall(string.rep, "b", 40 << 20)
+        leonida.log(ok, ok and #s, collectgarbage("count") < 64 * 1024)
+    "#;
+    let (_d, fake, _rt) = rig(&[("a", a), ("b", b)]);
+    assert_eq!(fake.of("b"), ["true 41943040 true"]);
+    assert_eq!(status(&_rt, "a"), Status::Running);
+}
+
+#[test]
 fn frame_key_and_menu_events_reach_the_handlers_in_order() {
     let a = r#"
         local frames = 0
