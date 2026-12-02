@@ -1,16 +1,48 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T11:36:31Z",
+  "generated_at": "2026-12-02T11:42:03Z",
   "counts": {
     "total_open_scanned": 968,
-    "gate_passing_candidates": 536,
+    "gate_passing_candidates": 537,
     "needing_tests": 170,
-    "ready_to_merge": 88,
-    "llm_cached": 170,
-    "llm_calls_this_run": 4
+    "ready_to_merge": 89,
+    "llm_cached": 169,
+    "llm_calls_this_run": 0
   },
   "items": [
+    {
+      "number": 2349,
+      "title": "Recompiler: split native wave32 compute groups beyond [32, 1, 1]",
+      "url": "https://github.com/xcl-dev/xcl/pull/2349",
+      "author": "saintwolf",
+      "base": "main",
+      "head_sha": "04f0bb6ff085f84a939388b739612f3eb2b8746f",
+      "updated_at": "2026-12-02T10:21:13Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 1,
+      "checked_by": [
+        "fromthemoonx"
+      ],
+      "disagrees": true,
+      "testing_hint": "Verify that native wave32 compute dispatches with shapes such as [8,4,1], [4,4,2] and [128,1,1] produce output identical to the unsplit path. Confirm 1-D multi-wave shaders with wave or quad intrinsics still execute whol",
+      "red_flags": [
+        "Diff is truncated; the Feature::WaveOps recomputation and remaining split.rs changes could not be reviewed.",
+        "Barrier removal on multi-wave 2D/3D groups without xcl_lds sharing needs a race check.",
+        "Unchecked cs.threads[1] * cs.threads[2] multiplication in kernel.rs can overflow before the checked total is used."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
     {
       "number": 2349,
       "title": "Recompiler: split native wave32 compute groups beyond [32, 1, 1]",
@@ -1147,6 +1179,39 @@
         "Diff is truncated mid-statement (views.0.ins) and the file list omits some described files, so the change cannot be fully reviewed",
         "gpu_sparse_vram test now silently skips when the coherent window is not window 3, which can hide coverage loss",
         "Default sparse window count for 16-window layout changes from 3 to 4, reducing coherent and view window capacity"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3644,
+      "title": "Recompiler: round v_fma_mixlo / mixhi f16 results to nearest-even",
+      "url": "https://github.com/xcl-dev/xcl/pull/3644",
+      "author": "bobosneefdev",
+      "base": "main",
+      "head_sha": "f454c28121602832e1587253077915733eedc261",
+      "updated_at": "2026-12-02T11:33:30Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Decodere"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run fma_mix_f16_results_default_to_round_to_nearest_even on a wave32-capable GPU with DXC present, and confirm it actually executes rather than skipping. Check 3075.0 gives 0x6A02, 65520.0 gives +inf, and the other half ",
+      "red_flags": [
+        "Test returns early via skip_test when wave32 or DXC is missing, so it can pass without exercising the GPU path.",
+        "Change depends on #842 ordering; if #842 lands first the code change overlaps and only the test remains new."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -2979,37 +3044,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 3644,
-      "title": "Recompiler: round v_fma_mixlo / mixhi f16 results to nearest-even",
-      "url": "https://github.com/xcl-dev/xcl/pull/3644",
-      "author": "bobosneefdev",
-      "base": "main",
-      "head_sha": "f454c28121602832e1587253077915733eedc261",
-      "updated_at": "2026-12-02T11:33:30Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run fma_mix_f16_results_default_to_round_to_nearest_even on a wave32-capable GPU with DXC present, and confirm it actually executes rather than skipping. Check 3075.0 gives 0x6A02, 65520.0 gives +inf, and the other half ",
-      "red_flags": [
-        "Test returns early via skip_test when wave32 or DXC is missing, so it can pass without exercising the GPU path.",
-        "Change depends on #842 ordering; if #842 lands first the code change overlaps and only the test remains new."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 3642,
       "title": "D3D12.X: XCL_SHADER_MEM_STATS writes a placement table per allocation",
       "url": "https://github.com/xcl-dev/xcl/pull/3642",
@@ -3660,38 +3694,6 @@
         "Folded form's GPU time vs the split form is unmeasured; the cited port measured no clear gain",
         "Ported from a GPL-3.0-or-later source; the header date and THIRD_PARTY entry need license and provenance review",
         "Diff is truncated; the 1,157-line rewrite and fold_tests.rs could not be fully reviewed"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3561,
-      "title": "Recompiler: a lane loop form for small split wave64 compute programs",
-      "url": "https://github.com/xcl-dev/xcl/pull/3561",
-      "author": "Royalflamejlh",
-      "base": "main",
-      "head_sha": "c15bcb17228dbdd787a81d8e71b5b40cbccca4f7",
-      "updated_at": "2026-12-02T02:24:39Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": false,
-      "test_tier": 3,
-      "areas": [
-        "area:docs-ci",
-        "area:recompiler",
-        "area:shaders"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "With XCL_WAVE64_LANE_LOOP=1, confirm small split wave64 compute programs dispatch without a GPU hang and match split-form output. Unset, behaviour should be unchanged.",
-      "red_flags": [
-        "Diff is truncated mid-doc-comment in lane_loop.rs; the full file and the lane-read and atomic refusal paths cannot be fully reviewed.",
-        "Stated as never run in a title; a 64-pass loop per instruction with 64-dword VGPR arrays may carry large performance and register-pressure c",
-        "Refusal list in the summary (image atomics, computed-value lane reads) is not visible in the shown checks, which cover only s_barrier, v_mov"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -6175,6 +6177,16 @@
       "checked_by": [
         "Decodere",
         "throny"
+      ]
+    },
+    {
+      "number": 3566,
+      "title": "D3D12.X: cover tile mappings whose Signal failed",
+      "url": "https://github.com/xcl-dev/xcl/pull/3566",
+      "head_sha": "94b0d76108c326118783374a8a1fc7e5568a4129",
+      "checked_by": [
+        "Decodere",
+        "Foniass"
       ]
     },
     {
