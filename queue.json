@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T01:43:19Z",
+  "generated_at": "2026-12-02T01:55:06Z",
   "counts": {
     "total_open_scanned": 936,
-    "gate_passing_candidates": 505,
-    "needing_tests": 164,
+    "gate_passing_candidates": 506,
+    "needing_tests": 165,
     "ready_to_merge": 63,
-    "llm_cached": 164,
-    "llm_calls_this_run": 2
+    "llm_cached": 165,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -2597,6 +2597,38 @@
         "Diff is truncated, so the full test body and its completion are unverified",
         "New test re-execs the test binary per case and depends on OnceLock and env vars, which may be fragile or slow in CI",
         "collapse_enabled() duplicates the env parsing and only changes visibility; the stated cache-key fix is not verified by the visible diff"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3620,
+      "title": "D3D12.X: opt-in XCL_L0_VRAM_MARGIN_MB spills sparse and sampled texture pools to L0",
+      "url": "https://github.com/xcl-dev/xcl/pull/3620",
+      "author": "saintwolf",
+      "base": "main",
+      "head_sha": "cf90edf9fd9b3c0b8e822c60fa297d7569d2ebe4",
+      "updated_at": "2026-12-02T01:53:15Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:memory"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "With XCL_L0_VRAM_MARGIN_MB unset, behavior should match main. With it set on a non-UMA 12 GiB GPU, confirm L0 spill logs appear only near budget, no new eviction or OOM regressions, and a 60s smoke run is stable.",
+      "red_flags": [
+        "Sparse path tries L0 after a default-heap OOM whenever margin is set, which can spill beyond the stated 'only within margin' policy.",
+        "Non-OOM L0 heap errors permanently disable L0 via a static flag with no retry or reset; the diff is truncated before the full texture-pool e",
+        "Spill decision is cached via try_lock with a 250 ms window; under contention it can return stale state and mis-route heap placement."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
