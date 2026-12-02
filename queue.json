@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T02:51:51Z",
+  "generated_at": "2026-12-02T02:59:47Z",
   "counts": {
-    "total_open_scanned": 941,
-    "gate_passing_candidates": 516,
-    "needing_tests": 174,
+    "total_open_scanned": 942,
+    "gate_passing_candidates": 519,
+    "needing_tests": 177,
     "ready_to_merge": 63,
     "llm_cached": 174,
-    "llm_calls_this_run": 1
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -849,6 +849,41 @@
       "red_flags": [
         "XApuGetResultCount's return value and total out-parameter semantics changed; verify no existing caller relies on the old meaning",
         "The wrap test writes internal counters directly through the lock, so it depends on the private XApuResults layout"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1601,
+      "title": "D3D12.X: guard disk_stores removal on ShaderCacheSession SetDeleteOnDestroy",
+      "url": "https://github.com/xcl-dev/xcl/pull/1601",
+      "author": "b3IKK",
+      "base": "main",
+      "head_sha": "0003178b8c8bd642a8916b4687e8698a5afe99cc",
+      "updated_at": "2026-12-01T06:14:22Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:shaders"
+      ],
+      "safe_checks": 3,
+      "not_yet_checks": 1,
+      "checked_by": [
+        "Pipodi",
+        "brainhay5",
+        "thehollowedone"
+      ],
+      "disagrees": true,
+      "testing_hint": "Run the new stale_delete_on_destroy_does_not_evict_newer_disk_store test and confirm the shader cache entry written by s3 remains findable after stale s2 is dropped. Also confirm the owning session still clears its disk_",
+      "red_flags": [
+        "No test covers the positive path where the current Arc is the owner and the entry should still be removed.",
+        "Test relies on unsafe raw COM pointer handling and shared global disk_stores state, so it may interfere with other tests run in parallel."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -2121,6 +2156,39 @@
         "Diff is truncated mid-function in fault_dump::log(); the reentrancy lock and the report-writing path cannot be reviewed from this text",
         "Per-register dumps read arbitrary process memory from inside an exception filter; a crash inside the filter is possible and needs a recursio",
         "Tests are described only through the pure reader-closure functions; no test for the ReadProcessMemory path or the fault-in-filter case is sh"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3016,
+      "title": "Tests: list_x GPU fixtures use the XCL_ADAPTER adapter",
+      "url": "https://github.com/xcl-dev/xcl/pull/3016",
+      "author": "KDenKC",
+      "base": "main",
+      "head_sha": "4a9158b8914b0f3e7cc0845c276b7f4c20b41a7d",
+      "updated_at": "2026-12-01T16:34:40Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 0,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "fromthemoonx"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the list_x tests with XCL_ADAPTER set to each present adapter and confirm the printed 'list_x fixture adapter' line matches it. Confirm a named but absent adapter skips rather than fails.",
+      "red_flags": [
+        "The diff is truncated, so not every changed fixture call site could be verified.",
+        "A named adapter that is absent produces a skip, which could hide missing GPU coverage in CI.",
+        "The PR relies on the test-only label to skip the smoke pair even though list_x.rs is counted as a runtime file."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -4338,6 +4406,38 @@
       "red_flags": [
         "retire_overlapping now takes the STREAM_RECHECK lock after releasing TEXTURES; lock ordering against other STREAM_RECHECK users is not evide",
         "Several changed lines (e.g. the retire_range destructuring and the test's address tuple) appear to exceed standard rustfmt width"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2566,
+      "title": "Diagnostics: label translated pipelines in PIX captures",
+      "url": "https://github.com/xcl-dev/xcl/pull/2566",
+      "author": "mokkamokacaffe",
+      "base": "main",
+      "head_sha": "7f108b8d0378be39cfa6b546d87c5fe465743056",
+      "updated_at": "2026-12-01T08:23:08Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "With XCL_PIX=1, confirm a PIX capture shows 'xcl <stage> <hash>' markers matching XCL shader dumps, and that XCL_DRED fault attribution and breadcrumb indices are unchanged.",
+      "red_flags": [
+        "XCL_PIX=1 alone now enables the DRED label tracking path, coupling the two diagnostics and changing DRED state under PIX-only runs",
+        "Marker-text test only checks the local helper with a hardcoded string; the real label path and PIX capture visibility are untested",
+        "Unexplained extra text.clone() and rewrapped doc comment in dred.rs; the new marker path is not validated against NVIDIA/AMD marker recordin"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
