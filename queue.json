@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T18:13:52Z",
+  "generated_at": "2026-12-02T18:16:09Z",
   "counts": {
     "total_open_scanned": 958,
-    "gate_passing_candidates": 525,
+    "gate_passing_candidates": 523,
     "needing_tests": 155,
-    "ready_to_merge": 85,
+    "ready_to_merge": 83,
     "llm_cached": 155,
-    "llm_calls_this_run": 0
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -79,6 +79,37 @@
         "Installs an inline hook on std::alloc::handle_alloc_error; the hook path and the emergency writers may still allocate, which contradicts the",
         "Diff is truncated mid-test, so the Wine probe, child-process test, and report writer cannot be fully reviewed.",
         "Changes to vram.rs, real.rs, and sparse.rs touch D3D12 heap OOM paths, which needs regression checks beyond the new cap-off path."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1062,
+      "title": "xcl run: name a title's deliberate write of a tag to address 0 in the crash line",
+      "url": "https://github.com/xcl-dev/xcl/pull/1062",
+      "author": "papasmurph0",
+      "base": "main",
+      "head_sha": "0117b92df882ded62dda4060a4f0444499ee4c2d",
+      "updated_at": "2026-12-02T18:14:12Z",
+      "goal": true,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 2,
+      "not_yet_checks": 1,
+      "checked_by": [
+        "Blelle",
+        "Pipodi"
+      ],
+      "disagrees": true,
+      "testing_hint": "Run the new unit test, then trigger an unhandled write to address 0 with and without the `C7 04 25 00 00 00 00 imm32` pattern. Only the matching case should gain the suffix.",
+      "red_flags": [
+        "The new deliberate_null_write doc comment sits between code_at's doc comment and its fn, so code_at is now undocumented and its doc describe",
+        "Any `mov dword ptr [0], imm32` is labeled 'the title's own deliberate crash', which can misattribute ordinary null writes that share the enc",
+        "The readability guard relies on code_bytes_at(addr, 11), whose definition is not in this diff, so its return semantics are unverified."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -352,6 +383,39 @@
         "New test checks Windows page state via VirtualQuery and retries up to 8 times, so it may be timing- or heap-dependent and flaky.",
         "Compute build key now derives from shader_set_key over slices, which may change persisted cache keys and invalidate existing entries.",
         "Diff is truncated; the full own_graphics and compute paths and their test coverage could not be fully reviewed."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3482,
+      "title": "D3D12.X: compare the pages a mapping changed under a texture before upload",
+      "url": "https://github.com/xcl-dev/xcl/pull/3482",
+      "author": "Foniass",
+      "base": "main",
+      "head_sha": "2b0ef63e5286e1b3f519940456cc096d36ff636c",
+      "updated_at": "2026-12-02T18:12:05Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 1,
+      "checked_by": [
+        "fromthemoonx"
+      ],
+      "disagrees": true,
+      "testing_hint": "Verify that textures read through remapped pages show current bytes, including after a GPU copy-back and a page remapped with old bytes. Compare upload counts with XCL_TEXTURE_REMAP_COMPARE=0 and the default.",
+      "red_flags": [
+        "Cost of re-uploading whole textures after a GPU copy-back is explicitly unmeasured",
+        "HotBlocks/new_blocks refactor is outside the stated texture-remap scope and is not covered by the description",
+        "Diff is truncated in refresh_parts, so the call-site logic for recheck cannot be fully verified"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -1141,39 +1205,6 @@
         "Stacked on unmerged #3349; the null view is only a buffer once that lands, so this is not standalone-testable on main",
         "Diff is truncated in the console_heap.rs hunk; the full shared_heap write order cannot be verified from the provided text",
         "DXC-dependent test returns early via skip_test when DXC is absent, so the scalar flat-read assertion may silently not run"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3482,
-      "title": "D3D12.X: compare the pages a mapping changed under a texture before upload",
-      "url": "https://github.com/xcl-dev/xcl/pull/3482",
-      "author": "Foniass",
-      "base": "main",
-      "head_sha": "2b0ef63e5286e1b3f519940456cc096d36ff636c",
-      "updated_at": "2026-12-02T14:12:57Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "fromthemoonx"
-      ],
-      "disagrees": false,
-      "testing_hint": "Verify that textures read through remapped pages show current bytes, including after a GPU copy-back and a page remapped with old bytes. Compare upload counts with XCL_TEXTURE_REMAP_COMPARE=0 and the default.",
-      "red_flags": [
-        "Cost of re-uploading whole textures after a GPU copy-back is explicitly unmeasured",
-        "HotBlocks/new_blocks refactor is outside the stated texture-remap scope and is not covered by the description",
-        "Diff is truncated in refresh_parts, so the call-site logic for recheck cannot be fully verified"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -2914,44 +2945,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 3630,
-      "title": "D3D12.X: XCL_SHADER_MEM_STATS counts shader accesses through the windows",
-      "url": "https://github.com/xcl-dev/xcl/pull/3630",
-      "author": "Royalflamejlh",
-      "base": "main",
-      "head_sha": "2ef753d95fab97e16c86671de8c9b95c3cab80f4",
-      "updated_at": "2026-12-02T16:47:00Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12",
-        "area:directstorage",
-        "area:docs-ci",
-        "area:hle",
-        "area:memory",
-        "area:recompiler",
-        "area:shaders",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "With XCL_SHADER_MEM_STATS=1, XCL_HEAP_WINDOWS=1 and XCL_WINDOW_STATS set, confirm window lines show GPU reads/writes and the outside line lists out-of-window pages. With the flag off, confirm no extra output and unchange",
-      "red_flags": [
-        "Fault-slot scheme is said to follow an external GPL-3.0 project; attribution and license compatibility need review before merge",
-        "Changes every translated shader's key and codegen, forcing full re-translation and longer compiles; cache invalidation needs verification",
-        "Diff is truncated and the description is cut off mid-sentence, so the full lowering and crash-report changes could not be fully reviewed"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 3629,
       "title": "Memory: crash reports list XCL's own last writes to the registers' pages",
       "url": "https://github.com/xcl-dev/xcl/pull/3629",
@@ -3344,7 +3337,7 @@
       "author": "afpruivo",
       "base": "main",
       "head_sha": "b948e19d306034983834dcb4fdaab3e885af8118",
-      "updated_at": "2026-12-02T16:58:15Z",
+      "updated_at": "2026-12-02T17:24:17Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -4946,16 +4939,6 @@
       ]
     },
     {
-      "number": 1062,
-      "title": "xcl run: name a title's deliberate write of a tag to address 0 in the crash line",
-      "url": "https://github.com/xcl-dev/xcl/pull/1062",
-      "head_sha": "0117b92df882ded62dda4060a4f0444499ee4c2d",
-      "checked_by": [
-        "Blelle",
-        "Pipodi"
-      ]
-    },
-    {
       "number": 1201,
       "title": "XGameRuntime: XAsyncGetResultSize writes 0 while the operation is pending",
       "url": "https://github.com/xcl-dev/xcl/pull/1201",
@@ -4983,16 +4966,6 @@
       "checked_by": [
         "coolpersonnn",
         "saintwolf"
-      ]
-    },
-    {
-      "number": 1249,
-      "title": "XAudio2: use saturating_mul for avg_bytes in pcm16_for_rate",
-      "url": "https://github.com/xcl-dev/xcl/pull/1249",
-      "head_sha": "456c32dec710ae1bc53f511e4ef50cc5ed8f8778",
-      "checked_by": [
-        "BBareth",
-        "Decodere"
       ]
     },
     {
