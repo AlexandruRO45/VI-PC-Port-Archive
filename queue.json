@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T20:40:42Z",
+  "generated_at": "2026-12-02T20:44:15Z",
   "counts": {
     "total_open_scanned": 894,
-    "gate_passing_candidates": 482,
-    "needing_tests": 213,
+    "gate_passing_candidates": 483,
+    "needing_tests": 215,
     "ready_to_merge": 3,
-    "llm_cached": 213,
-    "llm_calls_this_run": 1
+    "llm_cached": 215,
+    "llm_calls_this_run": 2
   },
   "items": [
     {
@@ -610,6 +610,37 @@
         "New unit test hand-inserts fence marks and signals the fence on the CPU, so it does not exercise real GPU completion ordering.",
         "note_copy_scratch_budget logs only once per process, so later budget exhaustion events are silent in logs.",
         "Smoke run is claimed on one GPU model only; no coverage is stated for other vendors or drivers."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3703,
+      "title": "DirectStorage: Reuse queue worker scratch for DirectStorage memory inputs",
+      "url": "https://github.com/xcl-dev/xcl/pull/3703",
+      "author": "bmjask",
+      "base": "main",
+      "head_sha": "7660d1b3f879ebdc9f454c114c93312a6b98849e",
+      "updated_at": "2026-12-02T20:42:32Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:directstorage",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 1,
+      "checked_by": [
+        "Kalmarv"
+      ],
+      "disagrees": true,
+      "testing_hint": "Verify memory-source and file-source DirectStorage requests up to and above 64 KiB return correct bytes, overlapping source/destination copies keep snapshot semantics, and a failed read leaves the destination unchanged.",
+      "red_flags": [
+        "Memory-source requests now route through the reusable scratch buffer, a behavior change beyond the file-input path it was meant for",
+        "Committed an ignored timing benchmark that prints via eprintln and uses unwrap; it adds maintenance noise to the unit test module",
+        "The parallel_tests.rs diff is truncated, so the full test change and its scratch-pointer stability assertions cannot be fully reviewed"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -1470,6 +1501,75 @@
       "red_flags": [
         "Index field follows the opcode table M0[9:0] rather than the spec's printed M0[7:0] in table 25; the discrepancy is noted but not resolved.",
         "Behavior change for an RDNA2-specific instruction that no known compiler emits, so real-workload impact is likely minimal and the test cover"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3702,
+      "title": "D3D12.X: Hash dirty chunks from the bytes staged for upload",
+      "url": "https://github.com/xcl-dev/xcl/pull/3702",
+      "author": "bmjask",
+      "base": "main",
+      "head_sha": "2fe4985512ffea690ff9b7b657e4b7736a403cce",
+      "updated_at": "2026-12-02T20:42:49Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:memory",
+        "area:recompiler"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Kalmarv"
+      ],
+      "disagrees": false,
+      "testing_hint": "Verify that full dirty 64-byte chunks upload correctly and that their journal hashes match the uploaded bytes, with partial-chunk edges unchanged. Run a D3D12.X memory smoke test with repeated CPU writes to dirty regions",
+      "red_flags": [
+        "Hash now comes from words loaded for the copy, not a readback; confirm a concurrent CPU write cannot make the journal hash disagree with the",
+        "Adds an unrelated cfg(test) benchmark helper (with_upload_pair) using unwraps, raw pointers, and eprintln; not described in the summary.",
+        "Diff is truncated mid-function (stage_copies), so the unsafe pointer arithmetic and journal slice handling cannot be fully reviewed."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3701,
+      "title": "Textures: Detile volume mips directly into pitched upload memory",
+      "url": "https://github.com/xcl-dev/xcl/pull/3701",
+      "author": "bmjask",
+      "base": "main",
+      "head_sha": "a276a5617b7c102da616ff01dbbb03d6266a00b6",
+      "updated_at": "2026-12-02T20:42:45Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:recompiler"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Kalmarv"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run pitched_volume_matches_element_addresses_and_preserves_padding, then upload a volume texture with non-256-aligned rows and confirm the GPU result matches the previous linear path and row padding stays untouched.",
+      "red_flags": [
+        "Diff is truncated mid-test (bench_volume_detile_pitched_upload ends at 'le'), so that test may not compile",
+        "texture_upload.rs is listed as changed but no hunk for it appears in the diff",
+        "Windows-only mapped-heap test helper prints to stderr and depends on VirtualQuery; the bench tests are ignored by default"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -2821,6 +2921,37 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3728,
+      "title": "Direct DXIL: MIMG operand layout fixes (A16 bias VGPR, S# FORCE_UNORMALIZED)",
+      "url": "https://github.com/xcl-dev/xcl/pull/3728",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "262c8445799a0c44de3112c3f904dde7086bc7ad",
+      "updated_at": "2026-12-02T20:42:38Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify sampled and gathered image reads with A16 bias and unnormalized (FORCE_UNORMALIZED) samplers, including image_sample_d gradients, on both static and heap samplers. Confirm the new mimg_layout_tests pass and emitte",
+      "red_flags": [
+        "Diff is truncated before the mimg_layout_tests body, so the 5 unit tests cannot be reviewed.",
+        "Dynamic heap samplers now emit a runtime branch with GetDimensions on every sampled read, which may add cost to hot shader paths.",
+        "Gradient scaling is applied in two places (the static-sampler path and the dynamic guarded path); confirm they do not double-scale."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3725,
       "title": "D3D12.X: streamed textures read through their pages are rechecked there",
       "url": "https://github.com/xcl-dev/xcl/pull/3725",
@@ -3072,71 +3203,6 @@
         "Diff is truncated; the hw_rt_table state machine and ray_query codegen could not be fully reviewed",
         "Shared heap layout change (+9 fixed descriptors) affects all dynamic slice offsets even when the feature is off",
         "Stacked PR with a commit-range note; confirm only the intended commit lands"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3702,
-      "title": "D3D12.X: Hash dirty chunks from the bytes staged for upload",
-      "url": "https://github.com/xcl-dev/xcl/pull/3702",
-      "author": "bmjask",
-      "base": "main",
-      "head_sha": "2fe4985512ffea690ff9b7b657e4b7736a403cce",
-      "updated_at": "2026-12-02T20:35:26Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:memory",
-        "area:recompiler"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify that full dirty 64-byte chunks upload correctly and that their journal hashes match the uploaded bytes, with partial-chunk edges unchanged. Run a D3D12.X memory smoke test with repeated CPU writes to dirty regions",
-      "red_flags": [
-        "Hash now comes from words loaded for the copy, not a readback; confirm a concurrent CPU write cannot make the journal hash disagree with the",
-        "Adds an unrelated cfg(test) benchmark helper (with_upload_pair) using unwraps, raw pointers, and eprintln; not described in the summary.",
-        "Diff is truncated mid-function (stage_copies), so the unsafe pointer arithmetic and journal slice handling cannot be fully reviewed."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3701,
-      "title": "Textures: Detile volume mips directly into pitched upload memory",
-      "url": "https://github.com/xcl-dev/xcl/pull/3701",
-      "author": "bmjask",
-      "base": "main",
-      "head_sha": "a276a5617b7c102da616ff01dbbb03d6266a00b6",
-      "updated_at": "2026-12-02T20:35:22Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:recompiler"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run pitched_volume_matches_element_addresses_and_preserves_padding, then upload a volume texture with non-256-aligned rows and confirm the GPU result matches the previous linear path and row padding stays untouched.",
-      "red_flags": [
-        "Diff is truncated mid-test (bench_volume_detile_pitched_upload ends at 'le'), so that test may not compile",
-        "texture_upload.rs is listed as changed but no hunk for it appears in the diff",
-        "Windows-only mapped-heap test helper prints to stderr and depends on VirtualQuery; the bench tests are ignored by default"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
