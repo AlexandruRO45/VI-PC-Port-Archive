@@ -3555,6 +3555,10 @@ struct Deferred {
     /// Scratch memory [`HostList::fill_scratch`] fills since the list last
     /// wrote title memory (source, bytes): its host address.
     filled: std::collections::HashMap<(usize, usize), u64, std::hash::BuildHasherDefault<AddressHash>>,
+    /// Most-recent-hit cache for [`HostList::fill_scratch`]: avoids the
+    /// HashMap lookup for the few sources most fills repeat.
+    fill_cache: [((usize, usize), u64); 4],
+    fill_cache_len: u8,
     /// Textures whose contents the list brings up to date.
     textures: std::collections::HashSet<usize, std::hash::BuildHasherDefault<AddressHash>>,
     /// Bottom-of-pipe writes, done once the list has run: address, what,
@@ -9370,13 +9374,40 @@ impl HostList {
     /// until the list next writes title memory.
     pub(crate) fn fill_scratch(&self, src: *const u8, len: u64) -> Option<u64> {
         let key = (src as usize, len as usize);
-        let known = self.deferred().filled.get(&key).copied();
-        if known.is_some() {
-            return known;
+        let mut d = self.deferred();
+        let n = d.fill_cache_len as usize;
+        for i in 0..n {
+            if d.fill_cache[i].0 == key {
+                return Some(d.fill_cache[i].1);
+            }
         }
+        let known = d.filled.get(&key).copied();
+        if let Some(v) = known {
+            if n < 4 {
+                d.fill_cache[n] = (key, v);
+                d.fill_cache_len = (n + 1) as u8;
+            } else {
+                d.fill_cache[0] = d.fill_cache[1];
+                d.fill_cache[1] = d.fill_cache[2];
+                d.fill_cache[2] = d.fill_cache[3];
+                d.fill_cache[3] = (key, v);
+            }
+            return Some(v);
+        }
+        drop(d);
         let (gpu, to) = self.scratch(len)?;
         self.defer_fill(to, src, len as usize);
-        self.deferred().filled.insert(key, gpu);
+        let mut d = self.deferred();
+        d.filled.insert(key, gpu);
+        if n < 4 {
+            d.fill_cache[n] = (key, gpu);
+            d.fill_cache_len = (n + 1) as u8;
+        } else {
+            d.fill_cache[0] = d.fill_cache[1];
+            d.fill_cache[1] = d.fill_cache[2];
+            d.fill_cache[2] = d.fill_cache[3];
+            d.fill_cache[3] = (key, gpu);
+        }
         Some(gpu)
     }
 
@@ -10703,6 +10734,13 @@ fn wide_fills() -> bool {
     *ON.get_or_init(|| std::env::var_os("VICTORY_WIDE_FILLS").is_none_or(|v| v != "0") && wide_refresh())
 }
 
+/// Whether adjacent fills are merged before they run
+/// (`VICTORY_MERGE_FILLS=0`: each fill runs as given).
+fn merge_fills() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_MERGE_FILLS").is_some_and(|v| v != "0"))
+}
+
 /// Whether a submission's textures are brought up to date on several
 /// threads (`VICTORY_WIDE_TEXTURES=0`: one after the other, where the lists
 /// name them, as before).
@@ -11149,6 +11187,22 @@ impl Batch {
             return;
         }
         let started = std::time::Instant::now();
+        if merge_fills() && self.fills.len() > 1 {
+            self.fills.sort_unstable_by_key(|&(dst, _, _)| dst);
+            let mut merged: Vec<(usize, usize, usize)> = Vec::with_capacity(self.fills.len());
+            let (mut cd, mut cs, mut cl) = self.fills[0];
+            for &(dst, src, len) in &self.fills[1..] {
+                if dst == cd + cl && src == cs + cl {
+                    cl += len;
+                } else {
+                    merged.push((cd, cs, cl));
+                    (cd, cs, cl) = (dst, src, len);
+                }
+            }
+            merged.push((cd, cs, cl));
+            self.fills.clear();
+            std::mem::swap(&mut self.fills, &mut merged);
+        }
         if self.fills.len() < FEW {
             for (dst, src, len) in self.fills.drain(..) {
                 copy_mapped(dst as *mut u8, src as *const u8, len, false);
