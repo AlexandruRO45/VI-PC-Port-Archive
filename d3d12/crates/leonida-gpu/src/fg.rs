@@ -139,7 +139,11 @@ fn limit_follows() -> bool {
 mod follow_rules {
     pub(super) const HEADROOM: f64 = 1.06;
     pub(super) const AT_LIMIT: f64 = 1.03;
-    pub(super) const PROBE: f64 = 0.95;
+    /// The first faster try: 5 % shorter. Each try that held doubles the next one, up to `PROBE_MOST`, and it
+    /// comes one window later instead of `PROBE_AFTER`: a limit left low by a load's dip climbs back in seconds
+    /// (from 10 to 26 rendered frames a second in 8 windows) instead of more than a minute (RTX 5070, #3062).
+    pub(super) const PROBE_STEP: f64 = 0.05;
+    pub(super) const PROBE_MOST: f64 = 0.4;
     pub(super) const PROBE_AFTER: u32 = 3;
     pub(super) const BACKOFF: u32 = 10;
     pub(super) const KEEP: f64 = 0.03;
@@ -162,6 +166,10 @@ struct Follow {
     hold: u32,
     /// The last change tried the limit faster.
     probed: bool,
+    /// Faster tries in a row that held: the next one is `PROBE_STEP` doubled that many times.
+    climb: u32,
+    /// Frames shown per rendered one when the limit was last given to Reflex.
+    sent_shown: u32,
     last: Option<std::time::Instant>,
     from: Option<std::time::Instant>,
     gaps: Vec<u32>,
@@ -197,12 +205,19 @@ impl Follow {
             new = settle;
             (self.at_limit, self.probed) = (0, false);
         } else if f64::from(median) <= f64::from(self.limit) * AT_LIMIT {
-            // The frames kept up with the limit (a faster try that held stays).
+            // The frames kept up with the limit (a faster try that held stays, and the next one is larger and
+            // sooner).
+            let held = self.probed;
+            if held {
+                self.climb += 1;
+            }
             self.probed = false;
             self.at_limit += 1;
             self.hold = self.hold.saturating_sub(1);
-            if self.at_limit >= PROBE_AFTER && self.hold == 0 {
-                new = clamp(f64::from(self.limit) * PROBE);
+            let after = if held { 1 } else { PROBE_AFTER };
+            if self.at_limit >= after && self.hold == 0 {
+                let step = (PROBE_STEP * f64::from(1u32 << self.climb.min(8))).min(PROBE_MOST);
+                new = clamp(f64::from(self.limit) * (1.0 - step));
                 (self.at_limit, self.probed) = (0, true);
             }
         } else {
@@ -211,7 +226,7 @@ impl Follow {
                 self.hold = BACKOFF;
             }
             new = settle;
-            (self.at_limit, self.probed) = (0, false);
+            (self.at_limit, self.probed, self.climb) = (0, false, 0);
         }
         let moved = (f64::from(new) - f64::from(self.limit)).abs();
         if self.limit == 0 || moved > f64::from(self.limit) * KEEP {
@@ -241,8 +256,28 @@ mod follow_tests {
         }
         f.next(42_400);
         assert_eq!(f.limit, 40_280);
+        // It held: the next try comes one window later and is twice as large (10 %).
         f.next(40_280);
+        assert_eq!(f.limit, 36_252);
+    }
+
+    #[test]
+    fn a_limit_left_low_by_a_load_climbs_back_in_a_few_windows() {
+        // A load's dip left the limit at the slowest; the machine now renders 38 ms apart.
+        let mut f = Follow { limit: SLOWEST_US, ..Follow::default() };
+        let mut windows = 0;
+        while f.limit > 45_000 && windows < 40 {
+            // Frames come at the limit while it is slower than the machine, else at 38 ms.
+            let median = f.limit.max(38_000);
+            f.next(median);
+            windows += 1;
+        }
+        assert!(windows <= 10, "{windows} windows to climb back");
+        // The next try overshoots the machine; the frames come later and the limit settles a little under them.
+        f.next(38_000);
+        f.next(38_000);
         assert_eq!(f.limit, 40_280);
+        assert_eq!(f.hold, BACKOFF);
     }
 
     #[test]
@@ -1187,10 +1222,19 @@ pub(crate) fn present_start(frame: u64, presented: Option<&ID3D12Resource>) {
     // The followed limit: Reflex counts the frames shown, the rendered ones and the made ones.
     if limit_follows() && reflex_on() {
         let generating = s.set.unwrap_or(0);
-        if generating == 0 {
+        // The frames shown per rendered one as Streamline last said (1 while it does not generate, as with the
+        // window unfocused), not as asked: a limit halved for frames that are not made would halve the rate.
+        let shown = SHOWN.load(Ordering::Relaxed).max(1);
+        let moved = if generating == 0 {
             s.follow = Follow::default();
-        } else if let Some(rendered_us) = s.follow.present(std::time::Instant::now()) {
-            let shown = generating + 1;
+            None
+        } else {
+            s.follow.present(std::time::Instant::now())
+        };
+        // Given again when the frames shown per rendered one changed since (focus back, say).
+        let again = (moved.is_none() && s.follow.limit != 0 && s.follow.sent_shown != shown).then_some(s.follow.limit);
+        if let Some(rendered_us) = moved.or(again) {
+            s.follow.sent_shown = shown;
             let reflex = sl::ReflexOptions {
                 mode: sl::ReflexMode::eLowLatency,
                 frameLimitUs: rendered_us / shown,
