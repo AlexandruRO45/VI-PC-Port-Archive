@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T00:36:15Z",
+  "generated_at": "2026-12-02T00:37:43Z",
   "counts": {
     "total_open_scanned": 936,
     "gate_passing_candidates": 503,
-    "needing_tests": 171,
+    "needing_tests": 172,
     "ready_to_merge": 53,
-    "llm_cached": 171,
-    "llm_calls_this_run": 0
+    "llm_cached": 172,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -507,6 +507,40 @@
         "Stacked PR on unmerged commits (#1448, #1316) with multiple rebases and conflict resolutions in build.rs, pso.rs, and shaders.rs; merge stat",
         "Hardcoded MAX_TABLE_WORDS (8192) is justified by one device's observed driver failure; the limit may not hold across drivers or GPUs.",
         "XCL_COMPACT_NEST is an env var read once via OnceLock and warns on invalid input; behavior across process lifetimes and warm-settings cachin"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3617,
+      "title": "D3D12.X: keep re-checking small textures in the unwatched upload range",
+      "url": "https://github.com/xcl-dev/xcl/pull/3617",
+      "author": "throny",
+      "base": "main",
+      "head_sha": "c92837900097f1495fe83b3ccb774eae151dbab8",
+      "updated_at": "2026-12-02T00:18:15Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 1,
+      "checked_by": [
+        "vasanex"
+      ],
+      "disagrees": true,
+      "testing_hint": "With XCL_UMA_DRIVER=mixed, confirm small textures are re-uploaded after CPU writes with XCL_UNWATCHED_RECHECK=1, and that default behavior is unchanged when the switch is unset. Watch frame time over a 60s run.",
+      "red_flags": [
+        "Root cause unconfirmed: the six re-uploaded textures are not shown to be the glyph atlas.",
+        "Whole-texture hashing of up to 4 MiB per entry, 8 MiB and 64 checks per frame, may add CPU and GPU readback cost.",
+        "Diff is truncated; the gpu_written handling in the recheck path has a comment saying it does not sustain checks, so its behavior is unclear."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
