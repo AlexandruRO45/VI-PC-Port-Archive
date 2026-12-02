@@ -1941,6 +1941,19 @@
       "test_tier": 2,
       "testing_hint": "Run the texture upload and title texture GPU tests together repeatedly, including the placed-texture test beside the unaligned-level test. Confirm no reclaim or poisoned-lock failures appear."
     },
+    "3637:52bbcc38f2fd74ac0c9a37928698064efeaf7195": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "A 60000 ms cap lets PresentX hold the presenter lock for up to a minute, which can stall queue release; check for hangs at the cap.",
+        "The timeout counter is a process-wide static, so counts are shared across presenters and are not per-device."
+      ],
+      "test_tier": 2,
+      "testing_hint": "Force a PresentX copy wait to time out and confirm the warning appears with a count that follows the first-eight-then-doubling pattern. Set XCL_PRESENT_WAIT_MS to a few values and confirm the logged limit and the 60000 m"
+    },
     "3638:7dc44b4f5015a82559e0d571d2e790a5e2d8cc47": {
       "gpu_targets": [
         "nvidia",
