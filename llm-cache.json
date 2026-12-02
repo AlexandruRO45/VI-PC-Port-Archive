@@ -2178,6 +2178,20 @@
       "test_tier": 3,
       "testing_hint": "With XCL_SHADER_MEM_STATS=1 and XCL_HEAP_WINDOWS=1, confirm placement_<n>.tsv is written per window and at exit, and that a rejected VirtualFree keeps its row. Confirm output is unchanged with the flag off."
     },
+    "3643:e56629641c05c6f372864d72f36c8afdd1914a35": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff spans 8 recompiler files and is truncated; the lower_image and lower_valu changes are not fully visible for review",
+        "New non-uniform SGPR tracking in uniform_reads_with_rfl adds subtle dataflow logic with limited test coverage shown",
+        "Waterfall collapse is disabled for Entry::Kernel, a behavior change that needs confirmation it does not regress kernel-path shaders"
+      ],
+      "test_tier": 3,
+      "testing_hint": "Verify shaders with 1-dword and 4-dword bindless waterfall loops (single and nested, wave32 and wave64, WREXEC and SAVEEXEC forms) render identically to the pre-change output, and that Entry::Kernel register dumps remain"
+    },
     "3644:f454c28121602832e1587253077915733eedc261": {
       "gpu_targets": [
         "nvidia",
