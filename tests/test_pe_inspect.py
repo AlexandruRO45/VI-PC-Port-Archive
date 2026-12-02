@@ -1387,6 +1387,16 @@ class TestExportForwarders(unittest.TestCase):
     def inspect_buf(self, buf: bytes) -> dict:
         return pe_inspect._inspect_exports(pe_inspect.PeImage(buf))
 
+    def test_export_rva_at_the_end_of_the_export_directory_is_not_a_forwarder(self):
+        """The directory is [begin, end): an RVA equal to the end is past it, as in runtime/src/pe_loader.cpp."""
+        end = 0x1800  # the export directory of with_exports() is [0x1700, 0x1800)
+        data = with_exports([end], {0: "AtTheEnd"}, base=1)
+        exp = self.inspect_buf(data)
+        self.assertEqual(exp["forwarders"], {})
+        self.assertEqual(exp["exports"], ["AtTheEnd"])
+        last = with_exports([end - 1], {0: "LastByte"}, base=1)
+        self.assertIn("LastByte", self.inspect_buf(last)["forwarders"])
+
     def test_case1_normal_exports_and_unused_slots(self):
         """Case 1: Normal code exports + unused zero-RVA slot skipped (forwarders empty, invalid_export_count 0)."""
         data = with_exports([0x1000, 0, 0x1010], {0: "Alpha", 2: "Beta"}, base=1)
