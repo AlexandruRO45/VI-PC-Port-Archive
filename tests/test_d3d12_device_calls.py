@@ -354,6 +354,7 @@ class DeviceCallsTest(unittest.TestCase):
             ("movups [rsp+0x40],xmm0", b"\x0f\x11\x44\x24\x40", False),
             ("movups [rsp+0x38],xmm0: bytes 0x38-0x47", b"\x0f\x11\x44\x24\x38", False),
             ("vmovdqu [rsp+0x30],ymm0: bytes 0x30-0x4f", b"\xc5\xfe\x7f\x44\x24\x30", False),
+            ("vmovups [rsp+0x20],zmm0 (EVEX, disp32): bytes 0x20-0x5f", b"\x62\xf1\x7c\x48\x11\x84\x24\x20\x00\x00\x00", False),
             ("mov dword [rsp+0x44],0: the slot's upper half", b"\xc7\x44\x24\x44\x00\x00\x00\x00", False),
             ("movups [rsp+0x48],xmm0: the next slot", b"\x0f\x11\x44\x24\x48", True),
             ("mov [rsp+0x38],rdx: the slot before", b"\x48\x89\x54\x24\x38", True),

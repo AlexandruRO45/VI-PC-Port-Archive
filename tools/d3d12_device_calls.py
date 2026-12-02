@@ -66,11 +66,11 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 # SSE/AVX stores to memory (op as tools/gdk_runtime_calls.py numbers them) and the bytes they write. The decoder keeps
-# neither the prefix nor VEX.L, so each takes its widest legacy form (movups over movss, 16 bytes) and 32 bytes
-# under VEX/EVEX: a slot is better forgotten than kept after a store that may have replaced it.
+# neither the prefix, VEX.L nor EVEX.L'L, so each takes its widest legacy form (movups over movss, 16 bytes) and 64 bytes
+# under VEX/EVEX (a ZMM store): a slot is better forgotten than kept after a store that may have replaced it.
 _LEGACY_STORES = {0x11: 16, 0x29: 16, 0x2B: 16, 0x7F: 16, 0xE7: 16, 0x13: 8, 0x17: 8, 0xD6: 8, 0xC3: 8}
 VECTOR_STORES = {**{0x100 | b: n for b, n in _LEGACY_STORES.items()},
-                 **{0x1100 | b: 32 for b in _LEGACY_STORES if b != 0xC3}}
+                 **{0x1100 | b: 64 for b in _LEGACY_STORES if b != 0xC3}}
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 from file_mode import published_mode  # noqa: E402
