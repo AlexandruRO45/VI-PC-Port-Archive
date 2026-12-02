@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T05:37:27Z",
+  "generated_at": "2026-12-02T05:40:45Z",
   "counts": {
     "total_open_scanned": 966,
     "gate_passing_candidates": 542,
     "needing_tests": 201,
     "ready_to_merge": 63,
     "llm_cached": 201,
-    "llm_calls_this_run": 1
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -1242,6 +1242,39 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3594,
+      "title": "D3D12.X: under Wine read a few resident pages of the title's in one read",
+      "url": "https://github.com/xcl-dev/xcl/pull/3594",
+      "author": "Royalflamejlh",
+      "base": "main",
+      "head_sha": "26f4331469fb1a1709e77607612f5d6176e59dca",
+      "updated_at": "2026-12-02T05:39:17Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:shaders"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "throny"
+      ],
+      "disagrees": false,
+      "testing_hint": "Verify that Wine-path reads of up to 16 resident pages return the correct bytes, and that a range containing a guard page still falls back to region reads with the guard left intact. Confirm the new test passes on Window",
+      "red_flags": [
+        "The working-set check and the ReadProcessMemory call are separate steps, so a page's protection could change between them (e.g. by another t",
+        "The fast path is gated on a 16-page constant shared with pages_readable; changing one silently changes the other."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3591,
       "title": "Recompiler: pixel shaders run through execz skips with EXEC 0 on NVIDIA",
       "url": "https://github.com/xcl-dev/xcl/pull/3591",
@@ -1307,6 +1340,39 @@
         "The diff is truncated mid-file (ends at 'diff --git a/cr'), so the vram.rs changes (signal_now, mark, before_execute, recycle_ready) cannot ",
         "Failure-path behavior (forced Signal failure, UNMARKED recycling) is hard to exercise in normal runs and is not described as covered by test",
         "upload_all now returns a PreparationOutcome and calls before_execute after lazy-level preparation, which changes queue wait ordering on the "
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3556,
+      "title": "Shaders: under Wine a pipeline loaded from its blob keeps that blob",
+      "url": "https://github.com/xcl-dev/xcl/pull/3556",
+      "author": "Royalflamejlh",
+      "base": "main",
+      "head_sha": "a91ccd9e80029935ecad4a5fe7a96be88f15aafa",
+      "updated_at": "2026-12-02T05:39:18Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:shaders"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "throny"
+      ],
+      "disagrees": false,
+      "testing_hint": "Under Wine with VKD3D_CONFIG=pipeline_library_app_cache, confirm a pipeline loaded from its blob keeps the full blob after the offline pass, and that a following pass does not recompile it. Check the Windows path still t",
+      "red_flags": [
+        "Blob parsing hardcodes the VKB\\x05 magic, the 48-byte header, and chunk kind values (<=6, payload kinds <=3) without a visible spec; a vkd3d",
+        "Under-Wine gating is applied via util::under_wine() at the call site, but the new test calls handed_back directly, so the build_with_blob in",
+        "Unwalkable blobs return None and are silently treated as misses, so a format mismatch fails quietly into full recompiles with no logging or "
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -3596,37 +3662,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 3594,
-      "title": "D3D12.X: under Wine read a few resident pages of the title's in one read",
-      "url": "https://github.com/xcl-dev/xcl/pull/3594",
-      "author": "Royalflamejlh",
-      "base": "main",
-      "head_sha": "26f4331469fb1a1709e77607612f5d6176e59dca",
-      "updated_at": "2026-12-02T05:26:40Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:shaders"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify that Wine-path reads of up to 16 resident pages return the correct bytes, and that a range containing a guard page still falls back to region reads with the guard left intact. Confirm the new test passes on Window",
-      "red_flags": [
-        "The working-set check and the ReadProcessMemory call are separate steps, so a page's protection could change between them (e.g. by another t",
-        "The fast path is gated on a 16-page constant shared with pages_readable; changing one silently changes the other."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 3588,
       "title": "PE loader: patch a CLWB with one atomic jump under the rewrite lock",
       "url": "https://github.com/xcl-dev/xcl/pull/3588",
@@ -3875,37 +3910,6 @@
         "Diff is truncated mid-doc-comment in lane_loop.rs; the full file and the lane-read and atomic refusal paths cannot be fully reviewed.",
         "Stated as never run in a title; a 64-pass loop per instruction with 64-dword VGPR arrays may carry large performance and register-pressure c",
         "Refusal list in the summary (image atomics, computed-value lane reads) is not visible in the shown checks, which cover only s_barrier, v_mov"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3556,
-      "title": "Shaders: under Wine a pipeline loaded from its blob keeps that blob",
-      "url": "https://github.com/xcl-dev/xcl/pull/3556",
-      "author": "Royalflamejlh",
-      "base": "main",
-      "head_sha": "a91ccd9e80029935ecad4a5fe7a96be88f15aafa",
-      "updated_at": "2026-12-02T05:26:30Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:shaders"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Under Wine with VKD3D_CONFIG=pipeline_library_app_cache, confirm a pipeline loaded from its blob keeps the full blob after the offline pass, and that a following pass does not recompile it. Check the Windows path still t",
-      "red_flags": [
-        "Blob parsing hardcodes the VKB\\x05 magic, the 48-byte header, and chunk kind values (<=6, payload kinds <=3) without a visible spec; a vkd3d",
-        "Under-Wine gating is applied via util::under_wine() at the call site, but the new test calls handed_back directly, so the build_with_blob in",
-        "Unwalkable blobs return None and are silently treated as misses, so a format mismatch fails quietly into full recompiles with no logging or "
       ],
       "triaged_by": "claude-haiku-5-5"
     },
