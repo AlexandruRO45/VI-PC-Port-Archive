@@ -1845,20 +1845,6 @@
       "test_tier": 2,
       "testing_hint": "Run with XCL_HEAP_WINDOWS=1 XCL_UMA_WINDOWS=16 and confirm batched BVH builds and rehydrates complete with no zeroed geometry or lost scratch. On the default 4-window layout, confirm behavior and VRAM use are unchanged."
     },
-    "3680:84fba57feeff5d39f1fec6c1aa06647851d624a3": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "The synchronous path now uses a kernel write for non-sparse destinations where it previously used a plain copy, which may change performance",
-        "Parallel retirement no longer calls in_sparse_memory or writable directly; confirm the shared deliver_virtual check covers the same cases.",
-        "The diff is truncated, so the full test set and the #[cfg(test)] hook wiring could not be fully reviewed."
-      ],
-      "test_tier": 2,
-      "testing_hint": "Verify DirectStorage requests whose GPU view is remapped during decode deliver to the current CPU view, and that a destination made read-only or decommitted before or during the write returns an error. Check sparse desti"
-    },
     "3681:77a7d2626d20b8a880874829a3aea7e26ca6dc03": {
       "gpu_targets": [
         "nvidia",
