@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T16:11:01Z",
+  "generated_at": "2026-12-02T16:12:28Z",
   "counts": {
     "total_open_scanned": 958,
     "gate_passing_candidates": 524,
@@ -188,7 +188,7 @@
       "author": "throny",
       "base": "main",
       "head_sha": "c92837900097f1495fe83b3ccb774eae151dbab8",
-      "updated_at": "2026-12-02T11:12:28Z",
+      "updated_at": "2026-12-02T16:10:34Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -837,6 +837,39 @@
         "Summary says nothing calls the module yet, but bvh_builder.rs adds live export hooks gated on view windows, which changes runtime behavior.",
         "Stated ~970 lines conflicts with the 1126-line bvh_builder.rs in the changed files; diff is truncated, so the full scope is unverified.",
         "Typeless-to-UINT index canonicalization and XCL_RAYTRACING gating are claimed but not visible in the shown diff; index_elem_bytes only compu"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3691,
+      "title": "D3D12.X: a texture placed over a GPU-owned one leaves it its tiles",
+      "url": "https://github.com/xcl-dev/xcl/pull/3691",
+      "author": "vasanex",
+      "base": "main",
+      "head_sha": "1f2fc846902c927a8f995bc88723e980c0e9c3a4",
+      "updated_at": "2026-12-02T16:00:07Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Pipodi"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the new title_textures test and the existing Table insert/alias tests. Smoke-test a title that places a sampled texture of another format over a render-target or UAV texture, and confirm the GPU-written contents pers",
+      "red_flags": [
+        "GPU-owned placed entries are no longer unmapped on supersede, so tiles may stay allocated longer; check for VRAM growth over long sessions.",
+        "The new test builds Entry with many positional fields, so it is brittle to struct changes.",
+        "The doc comment says CPU-backed, but the condition also skips placed entries that are not CPU-backed for other reasons; confirm that is inte"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -2605,37 +2638,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 3691,
-      "title": "D3D12.X: a texture placed over a GPU-owned one leaves it its tiles",
-      "url": "https://github.com/xcl-dev/xcl/pull/3691",
-      "author": "vasanex",
-      "base": "main",
-      "head_sha": "1f2fc846902c927a8f995bc88723e980c0e9c3a4",
-      "updated_at": "2026-12-02T16:00:07Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the new title_textures test and the existing Table insert/alias tests. Smoke-test a title that places a sampled texture of another format over a render-target or UAV texture, and confirm the GPU-written contents pers",
-      "red_flags": [
-        "GPU-owned placed entries are no longer unmapped on supersede, so tiles may stay allocated longer; check for VRAM growth over long sessions.",
-        "The new test builds Entry with many positional fields, so it is brittle to struct changes.",
-        "The doc comment says CPU-backed, but the condition also skips placed entries that are not CPU-backed for other reasons; confirm that is inte"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 3688,
       "title": "D3D12.X: use a valid empty BVH for unaddressable SRVs",
       "url": "https://github.com/xcl-dev/xcl/pull/3688",
@@ -2708,7 +2710,7 @@
       "author": "jeroenhaentjens",
       "base": "main",
       "head_sha": "84fba57feeff5d39f1fec6c1aa06647851d624a3",
-      "updated_at": "2026-12-02T16:07:42Z",
+      "updated_at": "2026-12-02T16:09:58Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
