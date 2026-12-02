@@ -1741,32 +1741,6 @@
       "test_tier": 2,
       "testing_hint": "Run the two GPU download tests (BC3 2048x2048 12 mips, RGBA8 128x128 8 mips) and confirm every mip, including the 2x2 and 1x1 tails, compares byte-equal and no 'driver footprint differs' error is logged. Check that uncom"
     },
-    "3561:4a6534767e570ce694174901a4148f0bc2d83eb7": {
-      "gpu_targets": [
-        "nvidia"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Diff for lane_loop.rs is truncated mid-function and the refusal list in the description is cut off, so the full code cannot be reviewed.",
-        "Changes dispatch shape: numthreads becomes ceil(N/64) and each instruction runs 64 lane passes, so performance and correctness need verifica",
-        "Author states the form has not run in any title from this branch; only unit tests back it."
-      ],
-      "test_tier": 1,
-      "testing_hint": "With XCL_WAVE64_LANE_LOOP unset, output must match main. With =1 on a 32-lane NVIDIA GPU, small split wave64 compute programs should translate, validate, and give results matching the split form."
-    },
-    "3562:8f236eca43059a0f546c64a3de7d927f02ba811a": {
-      "gpu_targets": [
-        "nvidia"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Folded form's GPU time is unmeasured and prior measurement of a similar port showed no clear gain, so the opt-in may not justify the 1,157-l",
-        "Provenance is inconsistent: THIRD_PARTY cites docs/wave64-folded.md, the changed docs file is docs/wave64-on-wave32.md, and the file header ",
-        "fold_tests.rs is listed as changed but its contents are not visible in the diff, so test coverage of the rewrite cannot be confirmed."
-      ],
-      "test_tier": 3,
-      "testing_hint": "With XCL_WAVE64_FOLD unset, output and DXIL cache keys should match main. With it set on a 32-lane GPU, wave64 compute dispatches should produce the same results as the split form and avoid the Xid 109 hang, then GPU tim"
-    },
     "3569:66acb9c27d9065811fa2a7942083e8ffa5d5010f": {
       "gpu_targets": [
         "nvidia",

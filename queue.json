@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T20:49:36Z",
+  "generated_at": "2026-12-02T20:51:10Z",
   "counts": {
-    "total_open_scanned": 891,
-    "gate_passing_candidates": 470,
-    "needing_tests": 206,
+    "total_open_scanned": 889,
+    "gate_passing_candidates": 466,
+    "needing_tests": 204,
     "ready_to_merge": 3,
-    "llm_cached": 206,
+    "llm_cached": 204,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -4162,71 +4162,6 @@
         "Fabricated output on a foreign-owned display contradicts the DXGI adapter-output contract; the PR itself calls it non-contractual.",
         "Hard-coded [usize;19] vtable and raw transmute of vtable slots (e.g. slot 6, 7) are fragile against binding or layout changes.",
         "Diff is truncated mid-line in raw_call_enum_outputs and dxgi_device.rs description is cut off, so the full change cannot be reviewed."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3562,
-      "title": "Recompiler: a wave64 compute program folds into one 32-lane wave",
-      "url": "https://github.com/xcl-dev/xcl/pull/3562",
-      "author": "Royalflamejlh",
-      "base": "main",
-      "head_sha": "8f236eca43059a0f546c64a3de7d927f02ba811a",
-      "updated_at": "2026-12-02T15:22:36Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:docs-ci",
-        "area:recompiler",
-        "area:shaders",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "With XCL_WAVE64_FOLD unset, output and DXIL cache keys should match main. With it set on a 32-lane GPU, wave64 compute dispatches should produce the same results as the split form and avoid the Xid 109 hang, then GPU tim",
-      "red_flags": [
-        "Folded form's GPU time is unmeasured and prior measurement of a similar port showed no clear gain, so the opt-in may not justify the 1,157-l",
-        "Provenance is inconsistent: THIRD_PARTY cites docs/wave64-folded.md, the changed docs file is docs/wave64-on-wave32.md, and the file header ",
-        "fold_tests.rs is listed as changed but its contents are not visible in the diff, so test coverage of the rewrite cannot be confirmed."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3561,
-      "title": "Recompiler: a lane loop form for small split wave64 compute programs",
-      "url": "https://github.com/xcl-dev/xcl/pull/3561",
-      "author": "Royalflamejlh",
-      "base": "main",
-      "head_sha": "4a6534767e570ce694174901a4148f0bc2d83eb7",
-      "updated_at": "2026-12-02T15:22:34Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:docs-ci",
-        "area:recompiler",
-        "area:shaders"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "With XCL_WAVE64_LANE_LOOP unset, output must match main. With =1 on a 32-lane NVIDIA GPU, small split wave64 compute programs should translate, validate, and give results matching the split form.",
-      "red_flags": [
-        "Diff for lane_loop.rs is truncated mid-function and the refusal list in the description is cut off, so the full code cannot be reviewed.",
-        "Changes dispatch shape: numthreads becomes ceil(N/64) and each instruction runs 64 lane passes, so performance and correctness need verifica",
-        "Author states the form has not run in any title from this branch; only unit tests back it."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
