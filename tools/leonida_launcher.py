@@ -20,7 +20,6 @@ from __future__ import annotations
 
 import importlib.util
 import json
-import math
 import os
 import queue
 import re
@@ -1126,7 +1125,7 @@ def run_gui() -> int:
             page = self.pages["Play"]
             page.columnconfigure(0, weight=1)
             page.rowconfigure(1, weight=1)
-            self.hero = tk.Canvas(page, height=px(300), bg=NAV, highlightthickness=0)
+            self.hero = tk.Canvas(page, height=px(300), bg=BG, highlightthickness=0)
             self.hero.grid(row=0, column=0, sticky="ew")
             self.hero.bind("<Configure>", lambda _e: self.draw_hero())
             # PLAY (Stop while something runs) is drawn on the banner itself: a rounded pill in the violet-to-pink
@@ -1212,7 +1211,7 @@ def run_gui() -> int:
                 canvas.create_image(width // 2, height // 2, image=self.hero_image, tags="art")
                 canvas.create_rectangle(0, 0, width, height, fill=NAV, stipple="gray50", outline="", tags="art")
             else:
-                self.draw_art(canvas, width, height)
+                canvas.create_rectangle(0, 0, width, height, fill=BG, outline="", tags="art")
             canvas.create_text(self.px(40), self.px(56), text="MANDY", fill=TEXT, anchor="w",
                                font=("Segoe UI", 44, "bold"), tags="art")
             canvas.create_text(self.px(42), self.px(112), text=t("Runs your own copy of GTA VI. Unofficial."),
@@ -1250,42 +1249,6 @@ def run_gui() -> int:
                 canvas.create_line(x0 + i, y0 + dy, x0 + i, y0 + h - dy, fill=colour, tags="button")
             canvas.create_text(x0 + w // 2, y0 + h // 2, text=text, fill=ON_ACCENT,
                                font=("Segoe UI", 17, "bold"), tags="button")
-
-        def draw_art(self, canvas, width, height):
-            """The generated hero (after #3064): blue at the top, violet, then a pink glow, with
-            palm fronds in shadow. Drawn in bands, so it is cheap and needs no image file."""
-            k = self.k
-            stops = ((0.0, (0x0a, 0x1a, 0x6e)), (0.45, (0x5b, 0x2a, 0x9e)), (1.0, (0xc2, 0x2a, 0x86)))
-            for y in range(0, height, 3):
-                f = y / max(1, height - 1)
-                colour = "#000000"
-                for (t0, c0), (t1, c1) in zip(stops, stops[1:]):
-                    if t0 <= f <= t1:
-                        u = (f - t0) / (t1 - t0)
-                        colour = "#%02x%02x%02x" % tuple(int(a + (b - a) * u) for a, b in zip(c0, c1))
-                        break
-                canvas.create_rectangle(0, y, width, y + 3, fill=colour, outline="", tags="art")
-            # A soft pink glow low on the right, like the light behind the portrait.
-            cx = width - int(300 * k)
-            for r, shade in ((260, "#9a2a86"), (190, "#b8308f"), (120, "#d63a99")):
-                r = int(r * k)
-                canvas.create_oval(cx - r // 2, height - r // 2, cx + r // 2, height + r // 2, fill=shade,
-                                   outline="", stipple="gray25", tags="art")
-            # Palm fronds in shadow: a curved stem with a leaflet either side of each point.
-            # One frond, from the top right corner: the left side stays clear for the title and PLAY.
-            for x0, y0, angle, length in ((width + 10 * k, -20 * k, 2.35, 420 * k),):
-                points = [(x0 + math.cos(angle + 0.25 * f * f) * length * f,
-                           y0 + math.sin(angle + 0.25 * f * f) * length * f) for f in (i / 14 for i in range(15))]
-                for i in range(1, 15):
-                    (x, y), f = points[i], i / 14
-                    direction = angle + 0.25 * f * f
-                    size = length * 0.28 * (1 - 0.55 * f)
-                    for side in (-1, 1):
-                        tip = (x + math.cos(direction + side * 1.05) * size, y + math.sin(direction + side * 1.05) * size)
-                        base = (x + math.cos(direction) * size * 0.35, y + math.sin(direction) * size * 0.35)
-                        canvas.create_polygon(x, y, *tip, *base, fill="#1b1156", outline="", tags="art")
-                canvas.create_line(*[c for pt in points for c in pt], fill="#1b1156", width=max(2, int(3 * k)),
-                                   tags="art")
 
         def refresh_hint(self):
             if self.process is not None:
