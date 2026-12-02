@@ -1526,20 +1526,6 @@
       "test_tier": 3,
       "testing_hint": "Run the new gradient comparison tests on the GPU runner and confirm each draw selects the expected mip, including infinite and NaN gradient cases. Confirm draw_on_multi and the shared-queue path still pass."
     },
-    "3516:868dd97145253113e0a903058df1bb3846f64890": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Vendor-gated limit depends on main_vendor(), which is None until the device is made; plan built earlier may silently use the wrong default",
-        "Diff is truncated in kernel.rs; cache tag wiring and the rest of the change cannot be fully verified",
-        "Root cause of the compact-form hang is unresolved; this only avoids the form for large tables, and the test asserts a plan-size threshold ra"
-      ],
-      "test_tier": 3,
-      "testing_hint": "On an NVIDIA adapter, confirm the 16,121-word program takes the plain form and the world loads past the first frame; on AMD, confirm the compact limit stays at 32,768 and XCL_COMPACT_TABLE_WORDS changes the cache identit"
-    },
     "3517:0b4283d147b7bd5f93a9cc3d83433cdcdef9762f": {
       "gpu_targets": [
         "nvidia",

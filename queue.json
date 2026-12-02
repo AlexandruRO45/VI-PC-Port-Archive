@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T11:46:53Z",
+  "generated_at": "2026-12-02T11:50:22Z",
   "counts": {
     "total_open_scanned": 968,
-    "gate_passing_candidates": 537,
-    "needing_tests": 169,
+    "gate_passing_candidates": 536,
+    "needing_tests": 168,
     "ready_to_merge": 89,
-    "llm_cached": 169,
+    "llm_cached": 168,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -451,43 +451,6 @@
         "Diff is truncated mid-sentence in the runtime_sparse_windows description, so the full change cannot be verified",
         "New test returns via skip_test when the coherent window is not 3, which can hide a regression as a skip",
         "Comment says 3.5 GB reservation while the summary cites 3.39 GB; XCL_SPARSE_WINDOWS=8 on small layouts may leave no room for coherent or vie"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3516,
-      "title": "Recompiler: programs whose compact table needs more than 12,288 words take the plain form again",
-      "url": "https://github.com/xcl-dev/xcl/pull/3516",
-      "author": "KDenKC",
-      "base": "main",
-      "head_sha": "868dd97145253113e0a903058df1bb3846f64890",
-      "updated_at": "2026-12-02T11:34:29Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12",
-        "area:docs-ci",
-        "area:recompiler",
-        "area:shaders",
-        "area:tests"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 1,
-      "checked_by": [
-        "cj-tomlin"
-      ],
-      "disagrees": true,
-      "testing_hint": "On an NVIDIA adapter, confirm the 16,121-word program takes the plain form and the world loads past the first frame; on AMD, confirm the compact limit stays at 32,768 and XCL_COMPACT_TABLE_WORDS changes the cache identit",
-      "red_flags": [
-        "Vendor-gated limit depends on main_vendor(), which is None until the device is made; plan built earlier may silently use the wrong default",
-        "Diff is truncated in kernel.rs; cache tag wiring and the rest of the change cannot be fully verified",
-        "Root cause of the compact-form hang is unresolved; this only avoids the form for large tables, and the test asserts a plan-size threshold ra"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -1408,6 +1371,42 @@
         "Uses undocumented NtQuerySystemInformation class 144 via raw-dylib linking and reads its struct by pointer cast.",
         "Job-limit detection can't see limits on outer jobs of nested jobs, so growth may be counted wrongly there.",
         "Summary text is truncated mid-measurement, so the claimed 1.7 GB reading and its context can't be verified from the PR."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3486,
+      "title": "Recompiler: flat heap reads outside the windows take the null view",
+      "url": "https://github.com/xcl-dev/xcl/pull/3486",
+      "author": "KDenKC",
+      "base": "main",
+      "head_sha": "87c10e692424c5f212cadb99b88df0fb6b3f5e14",
+      "updated_at": "2026-12-02T11:23:41Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:memory",
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Pipodi"
+      ],
+      "disagrees": false,
+      "testing_hint": "With XCL_HEAP_FLAT=1, confirm compute and scalar heap reads past num_records or under false EXEC take the MEM_NULL_LOAD view and return zeros, not window 0 data. Check the shared_heap null UAV write order.",
+      "red_flags": [
+        "Stacked on unmerged #3349; the null view is only a buffer once that lands, so this is not standalone-testable on main",
+        "Diff is truncated in the console_heap.rs hunk; the full shared_heap write order cannot be verified from the provided text",
+        "DXC-dependent test returns early via skip_test when DXC is absent, so the scalar flat-read assertion may silently not run"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -3692,40 +3691,6 @@
         "Stale positive entries: names deleted by another process stay in the set until the next relist, so load tries to open a missing file.",
         "Names map grows with every folder seen and is never bounded or cleared.",
         "Test writes to a shared temp dir and cleans up only on success; a failed assert leaves the directory behind."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3486,
-      "title": "Recompiler: flat heap reads outside the windows take the null view",
-      "url": "https://github.com/xcl-dev/xcl/pull/3486",
-      "author": "KDenKC",
-      "base": "main",
-      "head_sha": "87c10e692424c5f212cadb99b88df0fb6b3f5e14",
-      "updated_at": "2026-12-02T11:23:41Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:memory",
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "With XCL_HEAP_FLAT=1, confirm compute and scalar heap reads past num_records or under false EXEC take the MEM_NULL_LOAD view and return zeros, not window 0 data. Check the shared_heap null UAV write order.",
-      "red_flags": [
-        "Stacked on unmerged #3349; the null view is only a buffer once that lands, so this is not standalone-testable on main",
-        "Diff is truncated in the console_heap.rs hunk; the full shared_heap write order cannot be verified from the provided text",
-        "DXC-dependent test returns early via skip_test when DXC is absent, so the scalar flat-read assertion may silently not run"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
