@@ -23,6 +23,8 @@ export const GPUS = [
   ['RTX 3050', 'NVIDIA', 8, 32], ['GTX 1660 Super', 'NVIDIA', 6, 30], ['GTX 1660 Ti', 'NVIDIA', 6, 30],
   ['GTX 1070', 'NVIDIA', 8, 29], ['GTX 1660', 'NVIDIA', 6, 27], ['GTX 1060 6GB', 'NVIDIA', 6, 21],
   ['GTX 1650', 'NVIDIA', 4, 17], ['GTX 750 Ti', 'NVIDIA', 2, 8], ['GT 1030', 'NVIDIA', 2, 6],
+  // Added 2026-12-02 from the owner's list of testers' PCs
+  ['GTX 1060 3GB', 'NVIDIA', 3, 19], ['GTX 1050 Ti', 'NVIDIA', 4, 14], ['GTX 1050', 'NVIDIA', 2, 12], ['GT 710', 'NVIDIA', 2, 2],
   // NVIDIA workstation
   ['RTX PRO 6000', 'NVIDIA', 96, 270], ['Quadro RTX 4000', 'NVIDIA', 8, 45],
   // RTX PRO 4500 Blackwell (added 2026-11-30, owner's list): the RTX 5080's chip at 200 W, so about an RTX 5070 Ti
@@ -35,6 +37,8 @@ export const GPUS = [
   ['RTX 3070 Laptop', 'NVIDIA', 8, 54], ['RTX 4060 Laptop', 'NVIDIA', 8, 52], ['RTX 5050 Laptop', 'NVIDIA', 8, 46],
   ['RTX 2000 Ada Laptop', 'NVIDIA', 8, 44], ['RTX 3060 Laptop', 'NVIDIA', 6, 42], ['RTX 4050 Laptop', 'NVIDIA', 6, 41],
   ['RTX 3050 Laptop', 'NVIDIA', 4, 25], ['RTX 2050 Laptop', 'NVIDIA', 4, 18],
+  // Added 2026-12-02 from the owner's list
+  ['RTX 2070 Laptop', 'NVIDIA', 8, 38], ['GTX 960M', 'NVIDIA', 2, 9],
   // AMD
   ['RX 7900 XTX', 'AMD', 24, 155], ['RX 9070 XT', 'AMD', 16, 140], ['RX 7900 XT', 'AMD', 20, 132],
   ['RX 9070', 'AMD', 16, 125], ['RX 7900 GRE', 'AMD', 16, 112], ['RX 6950 XT', 'AMD', 16, 110],
@@ -45,6 +49,9 @@ export const GPUS = [
   ['RX 6650 XT', 'AMD', 8, 56], ['RX 6600 XT', 'AMD', 8, 53], ['RX 5700 XT', 'AMD', 8, 50],
   ['RX 6600', 'AMD', 8, 46], ['RX 5700', 'AMD', 8, 45], ['RX 5600 XT', 'AMD', 6, 40],
   ['RX 6500 XT', 'AMD', 4, 22], ['RX 580', 'AMD', 8, 20], ['RX 9070 GRE', 'AMD', 12, 112],
+  // Added 2026-12-02 from the owner's list. The Radeon AI PRO R9700 is a workstation card: the RX 9070 XT's full chip
+  // with 32 GB, clocked a little lower. The plain RX 6500 is a cut-down, lower-clocked RX 6500 XT.
+  ['Radeon AI PRO R9700', 'AMD', 32, 135], ['RX 6500', 'AMD', 4, 18],
   // Built into the Ryzen AI Max+ 395; its video memory is a share of system RAM (32 GB is a common setting)
   ['Radeon 8060S', 'AMD', 32, 58],
   // Intel
@@ -87,6 +94,18 @@ export const CPUS = [
   ['Core i7-7700K', 44],
   // A 24-core server chip: many cores, but gaming runs on a few at 3.9 GHz with server-class latency
   ['Xeon Platinum 8268', 45],
+  // Added 2026-12-02 from the owner's list of testers' PCs. The plain, F and KF versions game like the K chip of the
+  // same number; the 7900X3D and 9900X3D have the extra cache on only one of their two core groups.
+  ['Ryzen 9 9900X3D', 128], ['Ryzen 9 7900X3D', 115], ['Ryzen 7 8700G', 86], ['Ryzen 5 3600X', 60],
+  ['Core i9-14900KS', 114], ['Core i7-14700', 104], ['Core i5-13600', 92], ['Core i7-12700KF', 90], ['Core i7-12700', 87],
+  ['Core i7-12700F', 87], ['Core i5-12600KF', 86], ['Core Ultra 5 225F', 84], ['Core i5-12400', 75], ['Core i5-11600K', 67],
+  ['Core i7-10700KF', 66], ['Core i5-11400', 62], ['Core i5-8600K', 49], ['Core i3-9100F', 38], ['Core i7-4790K', 36],
+  // Laptops (the 7445HS has 2 full Zen 4 cores and 4 compact ones; the AI 7 350 has 4 full Zen 5 cores and 4 compact)
+  ['Ryzen 9 7940HX', 96], ['Ryzen AI 7 350', 78], ['Ryzen 7 5800H', 65], ['Ryzen 5 7535HS', 63], ['Ryzen 7 7445HS', 62],
+  ['Ryzen 7 5800HS', 62], ['Ryzen 5 5600H', 60], ['Core i9-13900HX', 95], ['Core i7-13650HX', 85], ['Core i7-12700H', 70],
+  ['Core Ultra 7 155H', 68], ['Core i9-11900H', 62], ['Core i5-11300H', 50], ['Core i7-9750H', 46], ['Core i7-4720HQ', 26],
+  // 14-core server chips from 2014-16: plenty of cores, but only 3.3-3.6 GHz on Haswell/Broadwell cores
+  ['Xeon E5-2697 v3', 32], ['Xeon E5-2680 v4', 32],
 ].map(([name, index]) => ({ name, index }));
 
 const norm = (s) => String(s || '').toLowerCase().replace(/nvidia|geforce|amd|radeon|intel\(r\)|intel|\(tm\)|\(r\)|graphics|processor|\d+-core|cpu|@.*$/g, ' ').replace(/[^a-z0-9]+/g, ' ').trim();
@@ -97,13 +116,16 @@ export const findGpu = (name) => GPU_BY.get(norm(name)) || null;
 export const findCpu = (name) => CPU_BY.get(norm(name)) || null;
 
 // Best guess at a listed card from free text (a dxdiag "Card name" line, say). Picks the longest listed
-// name contained in the text, so "RTX 4070 Ti Super" beats "RTX 4070". Null when nothing matches.
+// name contained in the text, so "RTX 4070 Ti Super" beats "RTX 4070". A memory size in a listed name ("GTX 1060 3GB")
+// counts when the text has it too; otherwise an exact name ("RTX 3080") beats a sized one ("RTX 3080 12GB"), and
+// then the first listed size wins. Null when nothing matches.
 function guess(list, text) {
   const t = ` ${norm(text)} `;
-  let best = null;
+  let best = null, bestLen = 0;
   for (const item of list) {
-    const n = norm(item.name).replace(/ \d+gb$/, '');
-    if (t.includes(` ${n} `) && (!best || n.length > norm(best.name).length)) best = item;
+    const full = norm(item.name), n = full.replace(/ \d+gb$/, '');
+    const len = t.includes(` ${full} `) ? full.length + 0.5 : t.includes(` ${n} `) ? n.length : 0;
+    if (len > bestLen) { best = item; bestLen = len; }
   }
   return best;
 }
