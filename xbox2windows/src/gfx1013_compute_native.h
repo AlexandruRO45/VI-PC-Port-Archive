@@ -156,6 +156,11 @@ struct ComputeStrideSource {
     bool writable;
 };
 
+struct TranslationOptions {
+    bool mesh_partial_zero = false;
+};
+// First-use process snapshot shared by the frontend cache and lowering.
+const TranslationOptions &translation_options();
 struct NativeComputeShader {
     std::vector<PixelHeapSpan> pixel_heap_spans;
     std::vector<MeshHeapRead> mesh_heap_reads;
@@ -179,6 +184,7 @@ struct NativeComputeShader {
     bool vertex_fetch = false;
     std::array<unsigned, 8> pixel_writes{};
 };
+bool operator==(const NativeComputeShader &left, const NativeComputeShader &right);
 // The view class a GPU-selected descriptor heap slot is read as. none: the slot and its view type are not known, so a
 // heap read is refused. raw_buffer: the capture says the selected slot is a raw buffer SRV. other: the capture names a
 // view type that is not translated (refused when the shader reads the heap).

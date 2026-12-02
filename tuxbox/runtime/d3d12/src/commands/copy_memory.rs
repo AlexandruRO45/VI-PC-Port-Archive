@@ -464,7 +464,7 @@ pub(super) unsafe extern "system" fn copy_memory(list: &List, destination: u64, 
     if bytes == 0 {
         return;
     }
-    state.active.has_commands = true;
+    state.note_other_work();
     let result = (|| -> Result<()> {
         super::memory_wait::trace_write("CopyMemoryToMemoryX", destination, bytes, 0);
         let owner = parent(&list.parent);

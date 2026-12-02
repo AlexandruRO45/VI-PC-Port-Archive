@@ -53,3 +53,24 @@ fn a_reachable_shader_descriptor_reports_its_guest_bytes_and_access_mode() {
     drop(live);
     assert!(visit(&shaders).is_empty());
 }
+
+#[test]
+fn constant_buffer_table_rebinds_are_resolved_on_each_submission() {
+    use crate::device::{placement::DescriptorMap, views::DescriptorBacking};
+    let descriptors = DescriptorMap::default();
+    let cbv = |address| DescriptorBacking::ConstantBuffer {
+        _address: None,
+        access: Some(BufferUse::new(address, 256, false)),
+    };
+    descriptors.store(8, Some(cbv(0x1000)));
+    descriptors.store(16, Some(cbv(0x2000)));
+
+    let mut phase = ShaderBuffers::default();
+    phase.cbv_tables.push(8..16);
+    let mut batch = ShaderBuffers::default();
+    batch.extend(&phase);
+    let current = || batch.resolved(&descriptors, [&[], &[], &[]]).uses;
+    assert!(current() == BTreeSet::from([BufferUse::new(0x1000, 256, false)]));
+    descriptors.store(8, Some(cbv(0x3000)));
+    assert!(current() == BTreeSet::from([BufferUse::new(0x3000, 256, false)]));
+}

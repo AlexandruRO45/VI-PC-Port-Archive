@@ -15,6 +15,7 @@ if(WIN32)
                 gfx1013_isa_tables.inl gfx1013_isa.cpp gfx1013_isa.h gfx1013_compute_alu.inl gfx1013_direct_compute.inl gfx1013_compute_ir.cpp gfx1013_compute_ir.h
                 gfx1013_compute_mtbuf.inl gfx1013_direct_graphics.inl gfx1013_direct_mesh.inl gfx1013_pixel_waterfall.inl gfx1013_rect_geometry.cpp guest_shader_container.cpp guest_shader_container.h
                 dxil_module.h mesh_pixel_heap.h direct_compute_cache.cpp direct_compute_cache.h
+                native_graphics_bindings.h native_compute_output.h shader_dxil_compiler.h
                 shader_compute_request.cpp shader_compute_request.h shader_translation_error.h startup_stubs/inflate.h)
             set(native_shader_file "${CMAKE_CURRENT_SOURCE_DIR}/src/${source}")
             set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${native_shader_file}")
@@ -4024,6 +4025,9 @@ if(EXISTS "${INTAKE_PYTHON}")
     # s_and_b64 on numeric SGPR pairs sets SCC from all 64 bits (or is refused); a real lane mask keeps its lowering.
     add_test(NAME startup_gfx2hlsl_salu64_scc_witness COMMAND "${INTAKE_PYTHON}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/startup_gfx2hlsl_salu64_scc_witness_check.py")
+    # An immediate write to a later word of a loaded image descriptor is refused or changes the image binding.
+    add_test(NAME startup_gfx2hlsl_image_desc_word_witness COMMAND "${INTAKE_PYTHON}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/startup_gfx2hlsl_image_desc_word_witness_check.py")
     # v_pack_b32_f16 with op_sel and the neg/abs source modifiers, evaluated against a bit reference.
     add_test(NAME startup_gfx2hlsl_pack_b32_f16 COMMAND "${INTAKE_PYTHON}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/startup_gfx2hlsl_pack_b32_f16_check.py")

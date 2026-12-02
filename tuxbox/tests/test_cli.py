@@ -41,3 +41,11 @@ class ProjectScarlettLaunch(unittest.TestCase):
     def test_other_titles_choose(self):
         self.assertFalse(self.launch("Lanes.exe", backend="proton"))
         self.assertTrue(self.launch("Lanes.exe", backend="proton", offline=True))
+
+
+class VerifyOptions(unittest.TestCase):
+    def test_windows_dxc_is_passed_to_verifier(self):
+        with patch("sys.argv", ["tuxbox.py", "verify", "--output", "out.json", "--windows-dxc", "compiler"]), \
+                patch("tuxbox.Host"), patch("tuxbox.verify", return_value=0) as verify:
+            self.assertEqual(tuxbox.main(), 0)
+        self.assertEqual(verify.call_args.kwargs["windows_dxc"], Path("compiler").resolve())

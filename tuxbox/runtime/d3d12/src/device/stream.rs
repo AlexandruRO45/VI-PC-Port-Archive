@@ -248,6 +248,8 @@ pub(super) unsafe fn create(
             // `storage`.
             19 => unsafe { payload.cast::<D3D12_CACHED_PIPELINE_STATE>().write(Default::default()) },
             21 => depth = payload.cast(),
+            // SAFETY: tag 22 starts with the aligned ViewInstanceCount in D3D12_VIEW_INSTANCING_DESC.
+            22 => pipeline.multiple_raster_views = unsafe { payload.cast::<u32>().read() > 1 },
             STENCIL_X => {
                 // SAFETY: `depth` is null or the DEPTH_STENCIL1 record inside `storage`, only read here.
                 let depth = unsafe { depth.as_ref() }.ok_or(E_NOTIMPL)?;
@@ -264,6 +266,7 @@ pub(super) unsafe fn create(
         at += bytes;
     }
 
+    let guest_compute = original[5].map(|(shader, _)| shader);
     // Decided from the title's own stages, before any of them is replaced.
     pipeline.image_writes = original
         .iter()
@@ -582,6 +585,8 @@ pub(super) unsafe fn create(
             // SAFETY: the length was checked above, and the bound compute stage (guest bytecode or a
             // translation in `stages`) stays readable for this call.
             let code = unsafe { slice::from_raw_parts(cs.pShaderBytecode.cast::<u8>(), cs.BytecodeLength) };
+            pipeline.reads_image_before_buffer_store =
+                guest_compute.is_some_and(|guest| shader_cache::ordered_buffer_store(guest, code));
             if let Some(refusal) = compute::unsupported_wave_size(device, code) {
                 let guest_cs = original[5].map_or(code, |(guest, _)| guest);
                 crate::diagnostics::compute_wave_failure(guest_cs, &refusal.detail);
@@ -770,6 +775,7 @@ pub(super) unsafe fn create(
                 input_layout_offset,
                 &fields,
                 geometry_record,
+                pipeline.reads_image_before_buffer_store,
             )
         }
     } else {
@@ -1108,6 +1114,7 @@ unsafe fn null_pipeline(
     if result.is_ok() {
         // A stand-in is not the program whose accesses were corroborated.
         state.reflected = None;
+        state.reads_image_before_buffer_store = false;
         if crate::diagnostics::display::enabled() {
             let stages = ["VS", "PS", "DS", "HS", "GS", "CS", "AS", "MS"]
                 .iter()

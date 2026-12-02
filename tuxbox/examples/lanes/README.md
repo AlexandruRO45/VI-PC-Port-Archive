@@ -45,7 +45,7 @@ Scenarios that run console shaders, such as `wave64-shader`, `mixed-lane` and th
 | Scenario | What it checks |
 | --- | --- |
 | `labels` | `Write32BitValueBottomOfPipeX` and `Write64BitValueBottomOfPipeX`, with and without a flush |
-| `queue-page-mappings` | Direct and DMA queues copy, clear and rebind pages of a live buffer. A recorded list reads the replacement mapping on replay. A swizzled texture reads and writes through the replacement physical page while its original CPU mapping and the texture padding retain their contents. On tier 2 and above, a texture placed during a gated remap sees the old page on an independent queue and the new page after release. A shader buffer and texture exchange writes across a fence, at a named aliasing barrier in one list, and across two lists in one submission. Replaying the closed list checks the updated pixels and physical page padding. Cleared pages read as zero and discard writes. |
+| `queue-page-mappings` | Direct and DMA queues copy, clear and rebind pages of a live buffer. A recorded list reads the replacement mapping on replay. A swizzled texture reads and writes through the replacement physical page while its original CPU mapping and the texture padding retain their contents. On tier 2 and above, a texture placed during a gated remap sees the old page on an independent queue and the new page after release. A shader buffer and texture exchange writes across a fence, at a named aliasing barrier in one list, and across two lists in one submission. Replaying the closed list checks the updated pixels and physical page padding. A one-thread dispatch reads a texel and overwrites it through a raw buffer. Replaying it with a different input checks that the next dispatch sees fresh bytes. The same shader dispatched with two groups must be rejected. A single triangle fetches vertices from its render target and must paint exactly one scissored pixel. Two draw instances must leave the page untouched. Cleared pages read as zero and discard writes. |
 | `cross-queue` | The compute queue waits for a direct-queue label, writes a 64-bit payload and signals a reply. The direct queue waits for the reply and copies the payload for CPU readback. |
 | `cross-queue-late` | The compute queue waits for a label whose write the direct queue has recorded and submits six seconds later. The compute queue must not run before that write. |
 | `compute-frame` | `ExecuteCommandListsX` on a compute queue |
@@ -114,8 +114,10 @@ Scenarios that run console shaders, such as `wave64-shader`, `mixed-lane` and th
 | `mesh-heap-stride` | A mesh program reads its vertices from a structured buffer in the resource heap by vertex number, through the index map and the stride table of the mesh root ([raster tables](#raster-tables)); not part of `all` |
 
 ```sh
-python tuxbox.py verify --only lanes-selftest --output build/lanes-selftest.json
+python tuxbox.py verify --only lanes-selftest --windows-dxc DXC/bin/x64 --output build/lanes-selftest.json
 ```
+
+The `queue-page-mappings` dispatch check uses Microsoft's x64 `dxcompiler.dll` and `dxil.dll`. Both `verify` and `check` accept their directory through `--windows-dxc`. Without that option, the verifier stages any copies in `build/lanes` and Windows looks up any remaining DLLs through its normal search path.
 
 To run one scenario, or all of them in one process:
 

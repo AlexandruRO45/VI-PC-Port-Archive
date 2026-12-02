@@ -2593,6 +2593,7 @@ class Stage:
             self.f16_plain = {}       # pixel: attr index -> channels read as binary16 halves of a plain export
             self.uses_pos = False
             self.masks = set()        # scalar registers currently holding lane masks
+            self.desc_overwritten = set()  # SGPRs where set_s replaced a loaded descriptor word (image_descriptor)
             self.fetched = False      # vertex: the entry call into the fetch routine was translated as loads
             self.defined_uniform_s = set()
             self.bad_sgprs = set()
@@ -3087,6 +3088,10 @@ class Stage:
             self.record_scalar_uniformity(n, uniform)
         getattr(self, 'masks', set()).discard(n)  # unit probes build a Stage without __init__
         getattr(self, 'mask_high', set()).discard(n)
+        old = self.sym.get(n)
+        if old and old[0] == 'desc':
+            # A loaded descriptor word replaced by other data: image_descriptor() refuses the T# it belonged to.
+            self.__dict__.setdefault('desc_overwritten', set()).add(n)
         getattr(self, 'float_const_s', {}).pop(n, None)
         if isinstance(self.align4_s, set):
             if sym is not None and sym[0] == 'const':
@@ -3144,6 +3149,56 @@ class Stage:
         if not r or r[0] != 's':
             return None
         return next((n for n in range(r[1], min(r[2], 105) + 1) if descriptor_select(self.sym.get(n))), None)
+
+    def image_descriptor(self, tok):
+        """descriptor() for an image T# operand, refusing one whose words no longer hold the loaded descriptor.
+
+        The binding is named by the first word only, and no lowering here builds a view from edited words (only the
+        compute fixed_table_image path checks all eight words itself). So every word of the operand that held a loaded
+        descriptor word must still hold the original one: same source, same byte position (a T# loaded in two
+        halves by two s_load_dwordx4 keeps its positions), same load tag. Refused: a word that set_s or the
+        descriptor ALU path replaced (desc_overwritten: an immediate or run-time s_mov_b32, a word of another
+        descriptor through s_and_b32, a pointer copy), a word edited in place by scalar ALU ('modified', which
+        pipe.modified does not carry to the image binding), and descnum or pointer data. A register that never held
+        a descriptor word and carries no such symbol (an entry value, a probe's sampler constant) is left as before."""
+        key = self.descriptor(tok)
+        r = reg_range(tok)
+        first = self.sym.get(r[1]) if r and r[0] == 's' else None
+        if first and first[0] == 'ptr':
+            # descriptor() names a pointer operand by the pointer alone. Refused when the pointer replaced a loaded
+            # descriptor word, or another word still holds or replaced one: the operand mixes the two, and binding
+            # the pointer's table would drop the loaded words. A pointer operand with neither is left as before.
+            replaced = getattr(self, 'desc_overwritten', ())
+            for n in range(r[1], min(r[2], 105) + 1):
+                word = self.sym.get(n)
+                if n in replaced or (n > r[1] and word and word[0] == 'desc'):
+                    raise Unsupported('image descriptor %s mixes a pointer in word 0 with loaded descriptor words' % tok)
+            return key
+        if not first or first[0] != 'desc':
+            return key
+        if 'modified' in first[4:]:
+            raise Unsupported('image descriptor %s: word 0 was modified by scalar ALU after the load' % tok)
+
+        def position(sym):
+            return None if sym[2] is None else sym[2] + 4 * sym[3]
+
+        overwritten = getattr(self, 'desc_overwritten', ())
+        for i in range(1, min(r[2], 105) - r[1] + 1):
+            n = r[1] + i
+            word = self.sym.get(n)
+            want = desc_word(first, first[3] + i)
+            if not (word and word[0] == 'desc'):
+                if n in overwritten or (word and word[0] in ('descnum', 'ptr', 'ptrhi')):
+                    raise Unsupported('image descriptor %s: s%d (word %d) was rewritten after the load' % (tok, n, i))
+                continue
+            if 'modified' in word[4:]:
+                raise Unsupported('image descriptor %s: s%d (word %d) was modified by scalar ALU after the load'
+                                  % (tok, n, i))
+            if not (word[1] == first[1] and word[4:] == first[4:] and
+                    (word[2] is None) == (first[2] is None) and
+                    (position(word) == position(want) if first[2] is not None else word[3] == want[3])):
+                raise Unsupported('image descriptor %s: s%d no longer holds word %d of the loaded descriptor' % (tok, n, i))
+        return key
 
     def joined_word(self, tok):
         """In compute, the first SGPR after the first word of operand tok that holds a value joined at a branch
@@ -6181,6 +6236,11 @@ class Stage:
                 for reg in range(dst[1], dst[2] + 1):
                     getattr(self, 'masks', set()).discard(reg)
                     getattr(self, 'mask_high', set()).discard(reg)
+                    # The symbol written below replaces a loaded descriptor word as set_s would: image_descriptor()
+                    # refuses the T# it belonged to (a copy of the same word is still checked word by word).
+                    old = self.sym.get(reg)
+                    if old and old[0] == 'desc':
+                        self.__dict__.setdefault('desc_overwritten', set()).add(reg)
             if self.pointer_add(base, dname, srcs, syms):
                 return None
             if (base == 's_add_u32' and not mods and len(srcs) == 2 and dst and dst[0] == 's'
@@ -8496,7 +8556,7 @@ class Stage:
                                  'mask and wave-uniform control flow')
             if hasattr(self, 'derivative_sites'):
                 self.derivative_sites.append((self.pc, 'image_get_lod'))
-        desc_key = self.descriptor(ops[2])
+        desc_key = self.image_descriptor(ops[2])
         tex = self.pipe.resource(desc_key, kinds[dim])
         if how in ('load', 'load_mip'):
             # image_load_mip addresses x, y, [slice or z] and then the mip, so a 2D array is four registers
@@ -8694,7 +8754,7 @@ class Stage:
             pixel_aot.comparison_sampler_state(tuple(words), level_zero=how == 'c_lz', allow_border=True)
         except ValueError as error:
             raise Unsupported('%s sampler: %s' % (base, error))
-        tex = self.pipe.resource(self.descriptor(ops[2]), 'tex2da' if array else 'tex2d')
+        tex = self.pipe.resource(self.image_descriptor(ops[2]), 'tex2da' if array else 'tex2d')
         smp = self.pipe.sampler(tuple(words), comparison=True)
         # Texture2DArray takes the slice as the third location component, like Sample and Load on the same type.
         location = ('float3(%s, %s, %s)' % (self.f(cs[1]), self.f(cs[2]), self.f(cs[3])) if array
@@ -8991,7 +9051,7 @@ class Stage:
                 raise Unsupported('compute image_store requires full-width VGPR coordinates')
             key = self.fixed_table_image(ops[2], name)
         else:
-            key = self.descriptor(ops[2])
+            key = self.image_descriptor(ops[2])
         image = self.pipe.uav(key, kind)
         index_type = 'uint' if address == 1 else 'uint%d' % address
         index = '%s(%s)' % (index_type, ', '.join(self.u(c) for c in cs))
@@ -9041,7 +9101,7 @@ class Stage:
             check_gather_sampler(profiled, 1, comparison=False)
         except ValueError as error:
             raise Unsupported('%s sampler: %s' % (name, error)) from error
-        key = self.fixed_table_image(ops[2], name) if self.kind == 'cs' else self.descriptor(ops[2])
+        key = self.fixed_table_image(ops[2], name) if self.kind == 'cs' else self.image_descriptor(ops[2])
         tex = self.pipe.resource(key, 'tex2d')
         return dst, addr, words, channels[masks[0]], tex
 
@@ -9106,7 +9166,7 @@ class Stage:
             check_gather_sampler(words, 1, comparison=True)
         except ValueError as error:
             raise Unsupported('%s sampler: %s' % (name, error)) from error
-        tex = self.pipe.resource(self.descriptor(ops[2]), 'tex2d')
+        tex = self.pipe.resource(self.image_descriptor(ops[2]), 'tex2d')
         smp = self.pipe.sampler(tuple(words), comparison=True)
         reference, u, v = (self.f('v%d' % i) for i in range(addr[1], addr[2] + 1))
         # The gather is read before any destination register is written, so an alias between the address

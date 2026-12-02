@@ -42,6 +42,7 @@ mod deferred;
 pub(crate) mod depth;
 mod descriptor_copy;
 pub(crate) mod descriptor_paging;
+mod dxc;
 mod dxgi;
 pub(crate) mod fallback;
 mod features;

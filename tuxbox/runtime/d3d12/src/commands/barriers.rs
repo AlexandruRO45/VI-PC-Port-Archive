@@ -38,6 +38,7 @@ pub(super) unsafe extern "system" fn transition(list: &List, count: u32, barrier
         barrier.Type == D3D12_RESOURCE_BARRIER_TYPE_TRANSITION && barrier.Flags != D3D12_RESOURCE_BARRIER_FLAG_NONE
     });
     let mut alias_switch = false;
+    let mut copied_depth = false;
     let cmd = state.native().clone();
     let indirect = core::cell::Cell::new(state.active.indirect);
     let result = translate_batch(
@@ -158,6 +159,7 @@ pub(super) unsafe extern "system" fn transition(list: &List, count: u32, barrier
                     // both lie in one allocation.
                     let index = unsafe { ptr::from_ref(barrier).offset_from(barriers) }.cast_unsigned();
                     handoffs.push((index, &resource.native, pair));
+                    copied_depth = true;
                 }
                 host.resource = ptr::null_mut();
             } else if let Some(placed) = resource.state.placed() {
@@ -220,6 +222,9 @@ pub(super) unsafe extern "system" fn transition(list: &List, count: u32, barrier
         },
     );
     state.active.indirect = indirect.get();
+    if copied_depth {
+        state.phase_command = placement::PhaseCommand::Other;
+    }
     if let Err(error) = result {
         state.error = error;
     } else if alias_switch

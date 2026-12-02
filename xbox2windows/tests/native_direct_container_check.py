@@ -107,6 +107,27 @@ def vertex(fetch=False, constants=None, program=None, extra=(), varying=False, t
     body.extend(code)
     return pack(body, (((b"ISG1", signature(b"POSITION")),) if fetch else ()) + extra)
 
+
+def mesh(program, clip_control, outputs, attributes=()):
+    record = 112
+    io = record + 84
+    body = bytearray(io + 0x450)
+    struct.pack_into("<Q", body, 0, 6)
+    for offset in (8, 16, 24, 32, 40, 48, 96):
+        struct.pack_into("<Q", body, offset, 0xDEADBEEFDEADBEEF)
+    struct.pack_into("<Q", body, 72, record)
+    struct.pack_into("<I", body, io + 0x194, clip_control)
+    struct.pack_into("<I", body, io + 0x188, len(attributes))
+    for index, attribute in enumerate(attributes):
+        offset = io + 0xc8 + 6*index
+        body[offset:offset + 6] = bytes(attribute)
+    struct.pack_into("<HHH", body, io + 0x448, 128, 3, 1)
+    body[io + 0x44f] = 2
+    code = words(*program)
+    struct.pack_into("<QQ", body, record, len(body), len(code))
+    return pack(body + code, ((b"OSG1", signature_rows(outputs)),))
+
+
 def patched_pixel(where=1, prefix=None, table=False, input_address=0, input_signature=(), constants=None,
                   export=(0xf800180f, 0), root_inputs=(), wave32=False, tail=(), attributes=(), uses=()):
     record = 112
@@ -268,7 +289,34 @@ def check_scc_writer_mutant():
     print("scc writer mutant: each new case is live once its overwrite entry is removed")
 
 
+def check_cache_options(exe, sdk):
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = pathlib.Path(tmp)
+        cache = folder / "cache"
+        vs, ps = folder / "vertex", folder / "pixel"
+        vs.write_bytes(vertex())
+        ps.write_bytes(patched_pixel())
+        vs_out, ps_out = folder / "vertex.cso", folder / "pixel.cso"
+        cmd = [exe, sdk, cache, "gfx1013-container-pair", vs, vs_out, ps, ps_out]
+        expected_dxil = None
+        for value, hit in (("0", 0), ("1", 0), ("1", 1), ("0", 1)):
+            env = dict(os.environ, X2W_MESH57_PARTIAL_ZERO=value)
+            result = subprocess.run(cmd, check=True, capture_output=True, text=True, env=env)
+            assert f"graphics_pair frontend_cache_hit={hit}" in result.stdout, result.stdout
+            dxil = (vs_out.read_bytes(), ps_out.read_bytes())
+            if expected_dxil is None:
+                expected_dxil = dxil
+            assert dxil == expected_dxil, f"DXIL changed with option {value}, hit={hit}"
+        entries = list(cache.glob("*.pairir"))
+        assert len(entries) == 2, entries
+        # The fixture has no partial register writes. Both keys must store the same frontend payload.
+        assert entries[0].read_bytes()[128:] == entries[1].read_bytes()[128:]
+
+
 def main():
+    if len(sys.argv) == 4 and sys.argv[1] == "--cache-options":
+        check_cache_options(*sys.argv[2:])
+        return
     check_scc_writer_mutant()
     if len(sys.argv) == 4 and sys.argv[1] in ("--sampler-pso", "--graphics-sampler-pso"):
         sdk, probe = sys.argv[2:]
@@ -626,6 +674,42 @@ def main():
         clip=[0x7e0002f2,0xf80000cf,0,0xf80008d7,0,end]
         check("clip-cull","gfx1013-container-vs",vertex(program=clip,extra=((b"OSG1",clip_sig),)))
         check("clip-unmapped","gfx1013-container-vs",vertex(program=clip),"unmapped position export")
+        from native_direct_mesh_check import triangle
+        base = triangle()
+        pos = (b"SV_Position", 1, 3, 0, 15)
+        clip_row = (b"SV_ClipDistance", 2, 3, 1, 6)
+        cull_row = (b"SV_CullDistance", 3, 3, 2, 4)
+        ccdist0 = 1 << 22
+        ms = "gfx1013-container-ms"
+        for label, channels, clip_bits, cull_bits, sources, rows, stores in (
+                ("sparse-clip", 5, 5, 0, 0x80048003, [clip_row], [(1, 0, 0), (1, 1, 1)]),
+                ("cull", 8, 0, 8, 0x04808080, [cull_row], [(1, 0, 1)]),
+                # Channel 0 is cull; channels 1/3 are clip. Channel 2 is disabled and its VGPR is undefined.
+                ("mixed", 11, 10, 1, 0x03800404, [cull_row, clip_row], [(1, 0, 1), (2, 0, 1), (2, 1, 0)])):
+            code = base[:11] + [0xf80000cf, base[12], 0xf80008d0 | channels, sources] + base[13:]
+            name = "mesh-pos1-" + label
+            check(name, ms, mesh(code, ccdist0 | clip_bits | (cull_bits << 8), [pos, *rows]))
+            text = subprocess.check_output([pathlib.Path(sdk)/"dxc.exe", "-dumpbin", folder/(name + ".cso")], text=True)
+            for element, (semantic, system, *_) in enumerate(rows, 1):
+                assert f'!{{i32 {element}, !"{semantic.decode()}", i8 9, i8 {system + 4},' in text, text
+            found = re.findall(r'(?P<value>%[\w.]+) = bitcast i32 (\d+) to float\s+'
+                               r'call void @dx\.op\.storeVertexOutput\.f32\(i32 171, i32 ([1-9]), i32 0,'
+                               r' i8 (\d), float (?P=value),', text)
+            assert [(int(row), int(col), int(bits)) for _, bits, row, col in found] == [
+                (row, col, 0x3f800000 if value else 0) for row, col, value in stores
+            ], text
+        sparse = base[:11] + [0xf80000cf, base[12], 0xf80008d5, 0x80048003] + base[13:]
+        for label, control, rows, error in (
+                ("mask", ccdist0 | 3, [clip_row], "unmapped mesh export target 13"),
+                ("misc", ccdist0 | (1 << 21) | 5, [clip_row], "unmapped mesh export target 13"),
+                ("second-vector", ccdist0 | (1 << 23) | 0x15, [clip_row], "unmapped mesh export target 13"),
+                ("overlap", ccdist0 | 0x105, [clip_row, cull_row], "unmapped mesh export target 13"),
+                ("wrong-kind", ccdist0 | 5, [cull_row], "mesh POS1 distance signature does not match clip/cull control"),
+                ("wrong-width", ccdist0 | 5, [(*clip_row[:-1], 1)], "mesh POS1 distance signature does not match clip/cull control"),
+                ("non-float", ccdist0 | 5, [(b"SV_ClipDistance", 2, 1, 1, 6)], "invalid mesh POS1 distance signature"),
+                ("misc-signature", ccdist0 | 5, [clip_row, (b"SV_ViewportArrayIndex", 5, 1, 2, 1)],
+                 "ambiguous mesh POS1 signature")):
+            check("mesh-pos1-" + label, ms, mesh(sparse, control, [pos, *rows]), error)
         diamond = [0xbf008180, 0xbf850002, 0x7e0002f2, 0xbf820001, 0x7e0002f4]
         check("pixel-branch", "gfx1013-container-ps", patched_pixel(len(diamond), diamond))
         # Carry the position input through an SCC-controlled two-iteration loop.

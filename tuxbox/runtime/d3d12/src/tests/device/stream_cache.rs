@@ -2,6 +2,7 @@ use super::*;
 
 fn key(tag: u8) -> SharedStreamKey {
     SharedStreamKey::new(StreamPsoKey {
+        ordered_buffer_store: false,
         host_ptr: 0x5eed,
         root_ptr: 0,
         root_fnv: 0,

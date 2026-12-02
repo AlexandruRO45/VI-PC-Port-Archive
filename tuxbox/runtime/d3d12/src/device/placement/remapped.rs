@@ -213,10 +213,7 @@ pub(super) fn conflicts_in_batch(
     if !reads.iter().chain(writes).any(|texture| is_mapped(texture)) {
         return Ok(Overlap::Independent);
     }
-    let mut buffers = roots.clone();
-    for ranges in heaps {
-        device.state.imported_views.visit(ranges, |record| record.shader_uses(&mut buffers));
-    }
+    let buffers = roots.resolved(&device.state.imported_views, heaps);
     if writes.is_empty() && !buffers.can_write() {
         return Ok(Overlap::Independent);
     }

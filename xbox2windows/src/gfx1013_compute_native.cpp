@@ -20,6 +20,18 @@
 #include <stdexcept>
 #include <string_view>
 
+const x2w::TranslationOptions &x2w::translation_options() {
+    static const TranslationOptions options = [] {
+#if defined(_MSC_VER)
+        // C4996: keep the existing read-only CRT environment lookup without allocating a copy.
+        #pragma warning(suppress: 4996)
+#endif
+        const char *value = std::getenv("X2W_MESH57_PARTIAL_ZERO");
+        return TranslationOptions{value && value[0] == '1'};
+    }();
+    return options;
+}
+
 namespace {
 using namespace x2w;
 using std::string;

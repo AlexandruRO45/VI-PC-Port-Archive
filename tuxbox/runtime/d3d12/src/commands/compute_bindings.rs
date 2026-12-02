@@ -86,6 +86,12 @@ impl SceneCheck {
     }
 }
 
+pub(super) enum PipelineOrder {
+    SingleRasterView,
+    ImageBeforeBufferStore,
+    Unknown,
+}
+
 // Not boxed: a pipeline is set on every compute bind, and boxing would allocate
 // there, while only one of these exists per command list.
 #[allow(clippy::large_enum_variant)]
@@ -97,6 +103,7 @@ pub(super) enum Pipeline {
         Option<Arc<ComputeTable>>,
         Option<Arc<ComputeTable>>,
         Option<[u32; 3]>,
+        PipelineOrder,
         Option<ID3D12RootSignature>,
         Option<Arc<[(u32, u32)]>>,
         Option<Arc<GroupBase>>,
@@ -151,6 +158,13 @@ impl From<Resolved<'_>> for Pipeline {
             state.reflected.clone(),
             state.raster_table.clone(),
             state.compute_threads,
+            if state.reads_image_before_buffer_store {
+                PipelineOrder::ImageBeforeBufferStore
+            } else if !state.multiple_raster_views && state.compute_threads.is_none() {
+                PipelineOrder::SingleRasterView
+            } else {
+                PipelineOrder::Unknown
+            },
             state.sampler_root.clone(),
             state.image_writes.clone(),
             state.group_base.clone(),
@@ -386,6 +400,13 @@ impl Bindings {
         }
     }
 
+    pub(super) fn reads_image_before_buffer_store(&self) -> bool {
+        matches!(
+            &self.pipeline,
+            Some(Pipeline::Regular(_, None, _, _, Some([1, 1, 1]), PipelineOrder::ImageBeforeBufferStore, ..))
+        )
+    }
+
     pub(super) fn compute_threads(&self) -> Option<[u32; 3]> {
         match self.pipeline.as_ref() {
             Some(Pipeline::Regular(_, _, _, _, threads, ..)) => *threads,
@@ -458,6 +479,25 @@ impl Bindings {
             .collect()
     }
 
+    fn note_cbv_tables(
+        heap: &super::descriptors::ResourceHeap,
+        layout: Option<&RootSource>,
+        mut base: impl FnMut(u32) -> Option<D3D12_GPU_DESCRIPTOR_HANDLE>,
+        cbvs: &mut Vec<std::ops::Range<usize>>,
+    ) {
+        if let Some(ranges) = layout.and_then(|root| root.cbv_tables.as_deref()) {
+            for (slot, offsets) in ranges {
+                let Some(range) = base(*slot).and_then(|base| heap.table(base.ptr, offsets)) else {
+                    super::descriptors::include_range(cbvs, heap.cpu.clone());
+                    return;
+                };
+                super::descriptors::include_range(cbvs, range);
+            }
+        } else {
+            super::descriptors::include_range(cbvs, heap.cpu.clone());
+        }
+    }
+
     pub(super) fn with_reflected_table<const COMPUTE: bool>(
         &self,
         table: &ComputeTable,
@@ -468,6 +508,7 @@ impl Bindings {
         heap: Option<&super::descriptors::ResourceHeap>,
         reads: &mut Vec<std::ops::Range<usize>>,
         heap_reads: &mut Vec<std::ops::Range<usize>>,
+        cbvs: &mut Vec<std::ops::Range<usize>>,
         fed: &mut Vec<std::ops::Range<usize>>,
         heap_writes: &mut Option<super::heap_writes::HeapWrites>,
         resources: &crate::device::MediaResources,
@@ -502,6 +543,7 @@ impl Bindings {
             });
         }
         let heap = heap.ok_or(E_INVALIDARG)?;
+        Self::note_cbv_tables(heap, Some(&table.layout), |slot| bases.get(slot as usize).copied().flatten(), cbvs);
         // A program that picks views from the whole heap can write any
         // writable texture in it, unless every image store it has goes
         // through a known table descriptor. Then the rest of the heap is only
@@ -908,16 +950,20 @@ impl Bindings {
         &self,
         heap: &super::descriptors::ResourceHeap,
         sampled: &mut Vec<std::ops::Range<usize>>,
+        cbvs: &mut Vec<std::ops::Range<usize>>,
     ) -> Option<()> {
-        let layout = if COMPUTE { self.layout.as_ref() } else { self.graphics_layout.as_ref() }?;
-        for (slot, range) in layout.placed_tables.as_ref()?.iter() {
-            let base = if COMPUTE {
-                let Argument::Table(base) = self.compute_args.get(slot)? else { return None };
-                base
+        let layout = if COMPUTE { self.layout.as_ref() } else { self.graphics_layout.as_ref() };
+        let base = |slot| {
+            if COMPUTE {
+                let Argument::Table(bound) = self.compute_args.get(&slot)? else { return None };
+                bound.native
             } else {
-                self.graphics_tables.get(slot)?
-            };
-            super::descriptors::include_range(sampled, heap.table(base.native?.ptr, range)?);
+                self.graphics_tables.get(&slot)?.native
+            }
+        };
+        Self::note_cbv_tables(heap, layout, base, cbvs);
+        for (slot, range) in layout?.placed_tables.as_ref()?.iter() {
+            super::descriptors::include_range(sampled, heap.table(base(*slot)?.ptr, range)?);
         }
         Some(())
     }

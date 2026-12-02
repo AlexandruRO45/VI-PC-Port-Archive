@@ -57,6 +57,8 @@ class CheckCommandTests(unittest.TestCase):
         options = ["--proton", "/proton", "--prefix", "/prefix", "--adapter", "10de:2705"]
         code, commands, report = self.run_checks(host_options=options, windows_dxc="/dxc")
         self.assertEqual(code, 0)
+        verify = next(c for c in commands if "verify" in c)
+        self.assertEqual(verify[verify.index("--windows-dxc") + 1], "/dxc")
         controls = next(c for c in commands if "tools/check_d3d12_regressions.py" in c)
         for case in CASES:
             # A case that measures the host is not a check of the change.

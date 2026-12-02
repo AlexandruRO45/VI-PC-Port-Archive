@@ -4,6 +4,9 @@
 //! so the provider must assume it writes every writable texture there unless
 //! the program has no instruction that writes an image at all.
 
+mod single_invocation;
+pub use single_invocation::reads_image_before_buffer_store;
+
 use crate::rdna2::{self, Enc};
 use crate::{Dxbc, fssm, xdat};
 use std::collections::{BTreeMap, BTreeSet};

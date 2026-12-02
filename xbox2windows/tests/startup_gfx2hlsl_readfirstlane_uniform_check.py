@@ -383,7 +383,10 @@ for label, instructions, read, kind, known in (
          ('v_mov_b32_e32 v9, v0',) + IMG_COORDS +
          ('image_load v[7:8], v[2:3], s[16:23] dmask:0x3 dim:SQ_RSRC_IMG_2D',), 9, 'cs', True)):
     got = run(*instructions, 'v_readfirstlane_b32 s9, v%d' % read, kind=kind, exec_known=known)
-    check(f'{label} refused', got == REFUSAL, repr(got))
+    # A rewritten or ALU-modified descriptor word now refuses the image access itself (image_descriptor), before
+    # the uniformity proof of the read is reached.
+    rewritten = 'descriptor' in label and isinstance(got, str) and got.startswith('image descriptor s[16:23]: ')
+    check(f'{label} refused', got == REFUSAL or rewritten, repr(got))
 
 original_img = G.UNIFORM_IMAGE_LOADS
 G.UNIFORM_IMAGE_LOADS = frozenset()

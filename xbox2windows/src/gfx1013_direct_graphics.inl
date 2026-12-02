@@ -195,8 +195,12 @@ struct GraphicsStage {
             unsigned component = s.component == 1 ? 5 : s.component == 2 ? 4 : s.component == 3 ? 9 : 0;
             if (!component)
                 refuse(pc, "unknown signature component");
-            return row(input, s.name, s.index, system(s.name), component, s.row, s.mask,
-                       !input && component != 9 ? 1 : interpolation);
+            // A DXIL signature row has one interpolation mode, and integers are
+            // constant, so a float packed beside an integer output is constant too.
+            const bool flat = !input && std::any_of(signature.begin(), signature.end(), [&](const auto &o) {
+                return o.row == s.row && !o.system && o.component != 3;
+            });
+            return row(input, s.name, s.index, system(s.name), component, s.row, s.mask, flat ? 1 : interpolation);
         }
         refuse(pc, "missing generic graphics signature row");
     }
@@ -545,6 +549,11 @@ struct GraphicsMaskRegions {
     std::set<unsigned> scalar_mask_selects;
     std::map<unsigned,unsigned> then_fallthroughs;
     std::set<unsigned> scalar_tail_merges;
+    // One invocation's bit of a 64-bit lane mask combined from compare
+    // bits: '~' inverts a, '&', '|' and '-' (a & ~b) combine a and b.
+    // Operands name the bit registers (1024 + defining pc).
+    struct MaskOp { char kind; unsigned a, b; };
+    std::map<unsigned, MaskOp> mask_ops;
     static unsigned scalar_width(const Inst &i) {
         if (i.enc == Encoding::Smem) return memory_count(i);
         if (i.enc == Encoding::Vopc) return 2;
@@ -777,6 +786,75 @@ struct GraphicsMaskRegions {
             expired[code[end].pc].insert(128);
         }
     }
+    // The pixel SAVEEXEC source may be a lane-mask expression: an "if not"
+    // (s_xor_b64 -1 or s_not_b64) of a compare, or AND, OR and ANDN2 of two
+    // such masks. Each operand's reaching definition must be a full 64-bit
+    // write by a plain v_cmp_* or by another accepted operation. Only the
+    // inline -1 sign-extends to all 64 lanes. The bits stand for the guest
+    // pairs only under one EXEC, so straight_mask_chain checks the run.
+    struct MaskChain {
+        std::map<unsigned, MaskOp> ops;
+        std::set<unsigned> compares;
+        size_t first;
+    };
+    static bool lane_compare(const Inst &op) {
+        return op.enc==Encoding::Vopc && op.name.substr(0,6)=="v_cmp_" && op.name.find("class")==Name::npos &&
+            !op.subword && !op.scale && !op.clamp && !op.dpp_control && !op.dpp8_selectors;
+    }
+    static bool writes_pair(const Inst &op, unsigned reg) {
+        const unsigned width=scalar_width(op);
+        const auto carry=carry_destination(op);
+        return (width && op.dst<reg+2 && reg<op.dst+width) || (carry && *carry<reg+2 && reg<*carry+2) ||
+            op.name.rfind("v_div_scale",0)==0; // VOP3B writes an SGPR pair not modelled above.
+    }
+    static std::optional<unsigned> mask_source(const Program &p, const std::multimap<unsigned,unsigned> &entries,
+                                               size_t at, unsigned reg, MaskChain &chain, unsigned depth) {
+        if (depth>8 || (reg!=106 && (reg>104 || (reg&1)))) return std::nullopt;
+        const auto &code=p.code;
+        size_t j=at;
+        for (;;) {
+            if (!j) return std::nullopt;
+            const auto &op=code[--j];
+            if (writes_pair(op,reg)) break;
+            if (op.branch() || entries.count(op.pc)) return std::nullopt;
+        }
+        const auto &def=code[j];
+        if (j<chain.first) chain.first=j;
+        if (lane_compare(def) && def.dst==reg) {
+            // VCC keeps its own value. The generic compare also records its bit.
+            if (reg!=106) chain.compares.insert(def.pc);
+            return 1024+def.pc;
+        }
+        if (reg==106 || def.dst!=reg || scalar_width(def)!=2 || carry_destination(def)) return std::nullopt;
+        MaskOp op{};
+        if (def.name=="s_not_b64" || (def.name=="s_xor_b64" && (def.src[0]==193)!=(def.src[1]==193))) {
+            const unsigned source=def.name=="s_not_b64" || def.src[1]==193 ? def.src[0] : def.src[1];
+            const auto a=mask_source(p,entries,j,source,chain,depth+1);
+            if (!a) return std::nullopt;
+            op={'~',*a,0};
+        } else if (def.name=="s_and_b64" || def.name=="s_or_b64" || def.name=="s_andn2_b64") {
+            const auto a=mask_source(p,entries,j,def.src[0],chain,depth+1);
+            const auto b=a ? mask_source(p,entries,j,def.src[1],chain,depth+1) : std::nullopt;
+            if (!b) return std::nullopt;
+            // s_andn2_b64 is S0 & ~S1. The operand order is kept.
+            op={def.name=="s_and_b64" ? '&' : def.name=="s_or_b64" ? '|' : '-',*a,*b};
+        } else {
+            return std::nullopt;
+        }
+        chain.ops[def.pc]=op;
+        return 1024+def.pc;
+    }
+    // From the earliest definition to the SAVEEXEC: one block, the same EXEC.
+    static bool straight_mask_chain(const Program &p, const std::multimap<unsigned,unsigned> &entries,
+                                    size_t first, size_t save) {
+        for (size_t j=first;j<save;++j) {
+            const auto &op=p.code[j];
+            if ((j>first && entries.count(op.pc)) || op.branch() || writes_pair(op,126) ||
+                op.name.find("exec")!=Name::npos || op.name.find("pc_b64")!=Name::npos || op.name=="s_endpgm")
+                return false;
+        }
+        return true;
+    }
     // A forward EXECZ shortcut over read-only work can become a lane-local
     // arm when its scalar outputs are unavailable after the restore. This
     // also keeps helper lanes in the original quad at reconvergence. A CMPX
@@ -808,24 +886,11 @@ struct GraphicsMaskRegions {
                 const unsigned width=scalar_width(op);
                 return width && op.dst<reg+2 && reg<op.dst+width;
             };
-            const Inst *compare=nullptr, *intersection=nullptr;
+            MaskChain chain{{},{},k};
+            std::optional<unsigned> chain_bit;
             if (saved && mask.src[0]!=106) {
-                if (!k || entries.count(mask.pc) || mask.src[0]>104 || (mask.src[0]&1)) continue;
-                const auto &previous=code[k-1];
-                if (previous.name!="s_and_b64" || previous.dst!=mask.src[0] ||
-                    previous.src[0]!=106 || previous.src[1]!=mask.src[0]) continue;
-                intersection=&previous;
-                for (size_t j=k-1;j && !entries.count(code[j].pc);) {
-                    const auto &op=code[--j];
-                    if (op.enc==Encoding::Vopc && op.dst==mask.src[0] && op.name.substr(0,6)=="v_cmp_" &&
-                        !op.scale && !op.clamp && !op.subword && op.name.find("class")==Name::npos) {
-                        compare=&op;
-                        break;
-                    }
-                    if (op.branch() || clobbers(op,126) || clobbers(op,mask.src[0]) ||
-                        carry_destination(op) || op.name.find("exec")!=Name::npos) break;
-                }
-                if (!compare) continue;
+                if (entries.count(mask.pc) || !(chain_bit=mask_source(p,entries,k,mask.src[0],chain,0)) ||
+                    !straight_mask_chain(p,entries,chain.first,k)) continue;
             }
             unsigned record_anchor=UINT_MAX;
             if (cmpx) {
@@ -895,10 +960,10 @@ struct GraphicsMaskRegions {
             }
             if (!closed || inner!=UINT_MAX || (else_skip && inner_begin)) continue;
             if (record_anchor!=UINT_MAX) vertex_anchors.insert(record_anchor);
-            if (compare) {
-                vertex_mask_compares.insert(compare->pc);
-                mask_inputs.emplace(intersection->pc,1024+compare->pc);
-                mask_inputs.emplace(mask.pc,1024+intersection->pc);
+            if (chain_bit) {
+                vertex_mask_compares.insert(chain.compares.begin(),chain.compares.end());
+                mask_ops.insert(chain.ops.begin(),chain.ops.end());
+                mask_inputs.emplace(mask.pc,*chain_bit);
             }
             if (inner_begin) {
                 saves.insert(inner_begin);
@@ -1824,7 +1889,7 @@ NativeComputeShader lower_graphics(GuestShaderStage &stage, unsigned first_srv =
     emitter.srv = first_srv;
     emitter.uav = first_uav;
     emitter.first_sampler = first_sampler;
-    DirectCompute alu{emitter};
+    DirectCompute alu{emitter, translation_options()};
     const bool pixel = stage.stage == GpuStage::ps;
     alu.graphics_interface = &stage;
     alu.pixel_stage = pixel;
@@ -2393,6 +2458,19 @@ NativeComputeShader lower_graphics(GuestShaderStage &stage, unsigned first_srv =
             alu.write(i.dst,{}); alu.write(i.dst+1,{});
             return;
         }
+        if (auto op=regions.mask_ops.find(pc);op!=regions.mask_ops.end()) {
+            // Only this invocation's bit is known. The numeric pair and SCC
+            // depend on the whole guest wave and stay unavailable.
+            const auto a=alu.read(op->second.a);
+            const auto &kind=op->second.kind;
+            const auto bit=kind=='~' ? alu.ir.binary("xor",a,"1") :
+                kind=='|' ? alu.ir.binary("or",a,alu.read(op->second.b)) :
+                alu.ir.binary("and",a,kind=='&' ? alu.read(op->second.b) :
+                              alu.ir.binary("xor",alu.read(op->second.b),"1"));
+            alu.write(1024+pc,bit);
+            alu.write(i.dst,{}); alu.write(i.dst+1,{}); alu.write(128,{});
+            return;
+        }
         if (auto it = regions.branch_saves.find(pc); it != regions.branch_saves.end()) {
             if (!alu.graphics_predicate.empty())
                 refuse(pc,"vertex EXEC branch requires an active enclosing invocation");
@@ -2761,6 +2839,7 @@ NativeComputeShader lower_graphics(GuestShaderStage &stage, unsigned first_srv =
             auto bit = alu.ir.value("zext i1 " + pred + " to i32");
             if (i.dst == 106) {
                 alu.write(106,bit);
+                alu.write(1024+pc,bit); // A SAVEEXEC mask expression may name this compare.
                 if (quad_coverage_branch && i.name=="v_cmp_ne_u32" && !i.subword && !i.abs && !i.neg &&
                     i.src[0]>=256 && i.src[1]>=256 && alu.graphics_predicate.empty()) {
                     const auto left=alu.read(i.src[0]), right=alu.read(i.src[1]);

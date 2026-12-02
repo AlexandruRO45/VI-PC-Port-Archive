@@ -294,7 +294,7 @@ pub unsafe extern "system" fn rehydrate(
         plan.build.DestAccelerationStructureData = native;
         plan.build.ScratchAccelerationStructureData = if plan.scratch == 0 { 0 } else { scratch_at };
         scratch_at += plan.scratch;
-        state.active.has_commands = true;
+        state.note_other_work();
         state.record_unknown_write();
         let late = !plan.late.is_empty();
         let label = crate::diagnostics::gpu_trace::enabled().then(|| {

@@ -100,7 +100,9 @@ fn texture_spans_resolve_append_and_keep_bindless_conservative() {
         static_samplers: vec![],
     };
     assert_eq!(root.placed_texture_tables(), Some(vec![(1, 6..9), (1, 16..17)]));
+    assert_eq!(root.constant_buffer_tables(), Some(vec![(1, 4..6)]));
     root.flags = 0x400;
+    assert_eq!(root.constant_buffer_tables(), None);
     assert_eq!(root.placed_texture_tables(), None);
     root.flags = 0;
     root.params.push(table(vec![range(0, u32::MAX, 0)]));

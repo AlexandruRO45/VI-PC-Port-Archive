@@ -20,6 +20,9 @@
 #include <memory>
 #include <mutex>
 #include <thread>
+#include <tuple>
+#include <type_traits>
+#include <utility>
 #include <d3d12.h>
 #include <wrl/client.h>
 
@@ -87,121 +90,225 @@ struct Reader {
     }
 };
 
-Bytes encode(const NativeComputeShader &program) {
-    Bytes out;
-    word(out, program.instruction_count);
-    for (unsigned n : program.group)
-        word(out, n);
-    word(out, static_cast<uint32_t>(program.bindings.size()));
-    for (const auto &b : program.bindings) {
-        word(out, static_cast<uint32_t>(b.kind));
-        for (unsigned n : {b.root_parameter, b.byte_offset, b.shader_register, b.required_bytes, b.array_count,
-                           b.array_position, b.image_dimension, unsigned(b.scalar_table), unsigned(b.requires_identity_dst_sel)})
-            word(out, n);
+// Structured bindings force a schema update whenever a cached aggregate gains
+// a member. Update this visitor, the round-trip fixture, and the cache revision.
+template<class T>
+constexpr auto cache_fields(T &value) {
+    using Type = std::remove_cv_t<T>;
+    if constexpr (std::is_same_v<Type, NativeComputeShader>) {
+        auto &[pixel_heap_spans, mesh_heap_reads, mesh_texture_heap_slot_map, pixel_texture_heap_slot_map,
+               pixel_quad_coverage_branch, pixel_descriptor_word_tables, pixel_descriptor_records, mesh_heap_tokens,
+               inputs, outputs, constants, stride_sources, hlsl, dxil_ir, bindings, samplers, sampler_heap,
+               instruction_count, group, vertex_fetch, pixel_writes] = value;
+        return std::tie(pixel_heap_spans, mesh_heap_reads, mesh_texture_heap_slot_map, pixel_texture_heap_slot_map,
+                        pixel_quad_coverage_branch, pixel_descriptor_word_tables, pixel_descriptor_records, mesh_heap_tokens,
+                        inputs, outputs, constants, stride_sources, hlsl, dxil_ir, bindings, samplers, sampler_heap,
+                        instruction_count, group, vertex_fetch, pixel_writes);
+    } else if constexpr (std::is_same_v<Type, ComputeViewBinding>) {
+        auto &[kind, root, offset, reg, bytes, count, position, dimension, table, identity] = value;
+        return std::tie(kind, root, offset, reg, bytes, count, position, dimension, table, identity);
+    } else if constexpr (std::is_same_v<Type, ComputeConstants>) {
+        auto &[root, sgpr, count] = value;
+        return std::tie(root, sgpr, count);
+    } else if constexpr (std::is_same_v<Type, ComputeSampler>) {
+        auto &[words, lod, comparison] = value;
+        return std::tie(words, lod, comparison);
+    } else if constexpr (std::is_same_v<Type, GraphicsLinkage>) {
+        auto &[name, index, row, first, width, component, used, kind, interpolation] = value;
+        return std::tie(name, index, row, first, width, component, used, kind, interpolation);
+    } else if constexpr (std::is_same_v<Type, PixelHeapSpan>) {
+        auto &[first, last, dimension, host_first] = value;
+        return std::tie(first, last, dimension, host_first);
+    } else if constexpr (std::is_same_v<Type, MeshHeapRead>) {
+        auto &[root, dword, mask, shift, base] = value;
+        return std::tie(root, dword, mask, shift, base);
+    } else if constexpr (std::is_same_v<Type, MeshHeapTokens>) {
+        auto &[token, kinds, miss, reads] = value;
+        return std::tie(token, kinds, miss, reads);
+    } else if constexpr (std::is_same_v<Type, ComputeStrideSource>) {
+        auto &[reg, writable] = value;
+        return std::tie(reg, writable);
+    } else if constexpr (std::is_same_v<Type, std::pair<unsigned, unsigned>>) {
+        return std::tie(value.first, value.second);
     }
-    word(out, static_cast<uint32_t>(program.constants.size()));
-    for (const auto &c : program.constants)
-        for (unsigned n : {c.root_parameter, c.first_sgpr, c.count})
-            word(out, n);
-    word(out, program.sampler_heap);
-    word(out, static_cast<unsigned>(program.stride_sources.size()));
-    for (const auto& source : program.stride_sources) {
-        word(out, source.shader_register);
-        word(out, source.writable);
-    }
-    word(out, static_cast<uint32_t>(program.samplers.size()));
-    for (const auto &s : program.samplers) {
-        for (auto n : s.words)
-            word(out, n);
-        word(out, s.explicit_lod);
-        word(out, s.comparison);
-    }
-    for (const auto *signature : {&program.inputs, &program.outputs}) {
-        word(out, static_cast<unsigned>(signature->size()));
-        for (const auto &row : *signature) {
-            word(out, static_cast<unsigned>(row.name.size()));
-            out += row.name;
-            for (auto field :
-                 {row.index, row.row, row.first, row.width, row.component, row.used, row.kind, row.interpolation})
-                word(out, field);
-        }
-    }
-    word(out, program.vertex_fetch);
-    for (auto mask : program.pixel_writes)
-        word(out, mask);
-    out += program.dxil_ir;
-    return out;
 }
-NativeComputeShader decode(std::string_view bytes) {
-    Reader in{bytes};
-    NativeComputeShader shader{};
-    shader.instruction_count = in.count(1 << 18);
-    shader.group = {in.count(1024), in.count(1024), in.count(64)};
-    unsigned n = in.count(1000000);
-    shader.bindings.reserve(n);
-    for (unsigned j = 0; j < n; ++j) {
-        auto kind = static_cast<ComputeViewKind>(in.count(static_cast<unsigned>(ComputeViewKind::root_buffer_uav)));
-        ComputeViewBinding b{kind, in.word(), in.word(), in.word(), in.word(), in.word(), in.word(), in.count(7)};
-        b.scalar_table = static_cast<ComputeViewBinding::ScalarTable>(in.count(unsigned(ComputeViewBinding::ScalarTable::srv)));
-        b.requires_identity_dst_sel = in.count(1) != 0;
-        const bool sampler_heap = kind == ComputeViewKind::heap_sampler;
-        if (!b.array_count || b.array_position >= b.array_count ||
+static_assert(std::tuple_size_v<decltype(cache_fields(std::declval<NativeComputeShader &>()))> == 21,
+              "Update the frontend cache visitor, round-trip fixture, and revision for new shader fields");
+
+struct ShaderWriter {
+    Bytes out;
+
+    void operator()(const Bytes &text) {
+        word(out, static_cast<uint32_t>(text.size()));
+        out += text;
+    }
+    template<class T>
+    void operator()(const T &value) {
+        if constexpr (std::is_same_v<T, unsigned> || std::is_same_v<T, bool> || std::is_enum_v<T>)
+            word(out, static_cast<uint32_t>(value));
+        else
+            std::apply([&](const auto &...fields) { ((*this)(fields), ...); }, cache_fields(value));
+    }
+    template<class T, size_t N>
+    void operator()(const std::array<T, N> &array) {
+        for (const auto &value : array) (*this)(value);
+    }
+    template<class T>
+    void operator()(const std::vector<T> &vector) {
+        word(out, static_cast<uint32_t>(vector.size()));
+        for (const auto &value : vector) (*this)(value);
+    }
+    template<class T>
+    void operator()(const std::optional<T> &value) {
+        (*this)(value.has_value());
+        if (value) (*this)(*value);
+    }
+};
+
+template<class T> constexpr unsigned cached_vector_limit = 1u << 18;
+template<> constexpr unsigned cached_vector_limit<ComputeViewBinding> = 1000000;
+template<> constexpr unsigned cached_vector_limit<ComputeConstants> = 32;
+template<> constexpr unsigned cached_vector_limit<ComputeSampler> = 2048;
+template<> constexpr unsigned cached_vector_limit<GraphicsLinkage> = 128;
+template<> constexpr unsigned cached_vector_limit<ComputeStrideSource> = 32;
+// The pixel descriptor tables name root parameters.
+template<> constexpr unsigned cached_vector_limit<unsigned> = 64;
+
+struct ShaderReader {
+    Reader in;
+
+    void operator()(Bytes &text) { text = in.take(in.word()); }
+    void operator()(unsigned &value) { value = in.word(); }
+    void operator()(bool &value) { value = in.count(1) != 0; }
+    void operator()(ComputeViewKind &kind) {
+        kind = static_cast<ComputeViewKind>(in.count(static_cast<unsigned>(ComputeViewKind::root_buffer_uav)));
+    }
+    void operator()(ComputeViewBinding::ScalarTable &table) {
+        using Table = ComputeViewBinding::ScalarTable;
+        table = static_cast<Table>(in.count(static_cast<unsigned>(Table::srv)));
+    }
+    void operator()(GraphicsLinkage &row) {
+        std::apply([&](Bytes &name, auto &...fields) {
+            name = in.take(in.count(4096));
+            ((*this)(fields), ...);
+        }, cache_fields(row));
+    }
+    template<class T>
+    void operator()(T &value) {
+        std::apply([&](auto &...fields) { ((*this)(fields), ...); }, cache_fields(value));
+    }
+    template<class T, size_t N>
+    void operator()(std::array<T, N> &array) {
+        for (auto &value : array) (*this)(value);
+    }
+    template<class T>
+    void operator()(std::vector<T> &vector) {
+        const auto count = in.count(cached_vector_limit<T>);
+        if (count > in.remaining.size() / sizeof(uint32_t))
+            throw std::runtime_error("short frontend cache vector");
+        vector.resize(count);
+        for (auto &value : vector) (*this)(value);
+    }
+    template<class T>
+    void operator()(std::optional<T> &value) {
+        if (in.count(1)) (*this)(value.emplace());
+    }
+};
+
+struct ShaderEqual {
+    template<class T>
+    bool operator()(const T &left, const T &right) const {
+        if constexpr (std::is_arithmetic_v<T> || std::is_enum_v<T> || std::is_same_v<T, Bytes>)
+            return left == right;
+        else
+            return compare(cache_fields(left), cache_fields(right));
+    }
+    template<class T, size_t N>
+    bool operator()(const std::array<T, N> &left, const std::array<T, N> &right) const {
+        return left == right;
+    }
+    template<class T>
+    bool operator()(const std::vector<T> &left, const std::vector<T> &right) const {
+        return std::equal(left.begin(), left.end(), right.begin(), right.end(), *this);
+    }
+    template<class T>
+    bool operator()(const std::optional<T> &left, const std::optional<T> &right) const {
+        return left.has_value() == right.has_value() && (!left || (*this)(*left, *right));
+    }
+
+private:
+    template<class Tuple, size_t... I>
+    bool compare(const Tuple &left, const Tuple &right, std::index_sequence<I...>) const {
+        return ((*this)(std::get<I>(left), std::get<I>(right)) && ...);
+    }
+    template<class... T>
+    bool compare(const std::tuple<T...> &left, const std::tuple<T...> &right) const {
+        return compare(left, right, std::index_sequence_for<T...>{});
+    }
+};
+
+void validate_signature(const std::vector<GraphicsLinkage> &signature, bool output) {
+    for (const auto &row : signature) {
+        const bool unpacked = row.row == UINT_MAX && (output ||
+            (row.name == "SV_Barycentrics" && row.kind == 28 && row.component == 9 &&
+             row.width == 3 && !row.first && row.index < 2 && row.interpolation >= 2));
+        if (row.row >= 32 && !unpacked)
+            throw std::runtime_error("invalid cached signature register");
+        if (row.name.empty() || row.first > 3 || !row.width || row.width > 4 ||
+            row.first + row.width > 4 || row.used >= (1u << row.width) || row.kind > 31 || row.interpolation > 7)
+            throw std::runtime_error("invalid cached signature");
+    }
+}
+void validate_shader(const NativeComputeShader &shader) {
+    if (shader.instruction_count > (1u << 18) || shader.group[0] > 1024 || shader.group[1] > 1024 ||
+        shader.group[2] > 64 || shader.stride_sources.size() > 32 ||
+        std::any_of(shader.stride_sources.begin(), shader.stride_sources.end(),
+                    [](const ComputeStrideSource &source) { return source.shader_register > 31; }) ||
+        std::any_of(shader.pixel_writes.begin(), shader.pixel_writes.end(), [](unsigned mask) { return mask > 15; }))
+        throw std::runtime_error("invalid frontend cache count");
+    for (const auto &b : shader.bindings) {
+        const bool sampler_heap = b.kind == ComputeViewKind::heap_sampler;
+        if (!b.array_count || b.array_position >= b.array_count || b.image_dimension > 7 ||
             (sampler_heap ? b.root_parameter != compute_sampler_heap
                           : b.root_parameter >= 16 && b.root_parameter != compute_resource_heap))
             throw std::runtime_error("invalid cached binding");
-        shader.bindings.push_back(b);
     }
-    n = in.count(32);
-    for (unsigned j = 0; j < n; ++j) {
-        ComputeConstants c{in.count(15), in.count(105), in.count(32)};
-        if (!c.count || c.count > 106 - c.first_sgpr)
+    for (const auto &c : shader.constants)
+        if (c.root_parameter > 15 || c.first_sgpr > 105 || !c.count || c.count > 32 || c.count > 106 - c.first_sgpr)
             throw std::runtime_error("invalid cached constants");
-        shader.constants.push_back(c);
-    }
-    shader.sampler_heap = in.count(1) != 0;
-    n = in.count(32);
-    for (unsigned j = 0; j < n; ++j)
-        shader.stride_sources.push_back({in.count(31), in.count(1) != 0});
-    n = in.count(2048);
-    for (unsigned j = 0; j < n; ++j) {
-        ComputeSampler sampler{};
-        for (auto &w : sampler.words)
-            w = in.word();
-        sampler.explicit_lod = in.count(1) != 0;
-        sampler.comparison = in.count(1) != 0;
-        shader.samplers.push_back(sampler);
-    }
-    for (auto *signature : {&shader.inputs, &shader.outputs}) {
-        unsigned count = in.count(128);
-        for (unsigned j = 0; j < count; ++j) {
-            GraphicsLinkage row{};
-            row.name = in.take(in.count(4096));
-            row.index = in.word();
-            row.row = in.word();
-            row.first = in.count(3);
-            row.width = in.count(4);
-            row.component = in.word();
-            row.used = in.count(15);
-            row.kind = in.count(31);
-            row.interpolation = in.count(7);
-            const bool unpacked = row.row == UINT_MAX && (signature == &shader.outputs ||
-                (row.name == "SV_Barycentrics" && row.kind == 28 && row.component == 9 &&
-                 row.width == 3 && !row.first && row.index < 2 && row.interpolation >= 2));
-            if (row.row >= 32 && !unpacked)
-                throw std::runtime_error("invalid cached signature register");
-            if (row.name.empty() || !row.width || row.first + row.width > 4 || row.used >= (1u << row.width))
-                throw std::runtime_error("invalid cached signature");
-            signature->push_back(std::move(row));
-        }
-    }
-    shader.vertex_fetch = in.count(1) != 0;
-    for (auto &mask : shader.pixel_writes)
-        mask = in.count(15);
-    if (in.remaining.empty())
+    validate_signature(shader.inputs, false);
+    validate_signature(shader.outputs, true);
+    if (shader.dxil_ir.empty())
         throw std::runtime_error("missing cached DXIL IR");
-    shader.dxil_ir = in.remaining;
+}
+} // namespace
+
+bool operator==(const NativeComputeShader &left, const NativeComputeShader &right) {
+    return ShaderEqual{}(left, right);
+}
+
+namespace native_frontend_cache {
+Bytes encode(const NativeComputeShader &program) {
+    ShaderWriter writer;
+    writer(program);
+    return std::move(writer.out);
+}
+
+NativeComputeShader decode(std::string_view bytes) {
+    ShaderReader reader{{bytes}};
+    NativeComputeShader shader{};
+    reader(shader);
+    if (!reader.in.remaining.empty())
+        throw std::runtime_error("trailing frontend cache data");
+    validate_shader(shader);
     return shader;
 }
+} // namespace native_frontend_cache
+
+namespace {
+using native_frontend_cache::decode;
+using native_frontend_cache::encode;
+
 bool lookup(const fs::path &path, const Bytes &key, Bytes &payload) {
     HANDLE handle = CreateFileW(path.c_str(), GENERIC_READ,
                                 FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
@@ -361,8 +468,14 @@ size_t index_graphics_interfaces(const fs::path &source, const fs::path &cache, 
     return count;
 }
 namespace {
+// Frontend-3 stores the complete translated shader in both loose entries and packs.
+Bytes frontend_identity(std::string_view profile) {
+    Bytes identity = X2W_NATIVE_SHADER_REVISION "/frontend-3/";
+    identity += profile;
+    return identity;
+}
 Bytes slot67_digest(const ComputeRequest &request, unsigned entry) {
-    Bytes identity = X2W_NATIVE_SHADER_REVISION "/slot67/cs_6_6";
+    Bytes identity = frontend_identity("slot67/cs_6_6");
     word(identity, entry);
     for (const auto *part : {&request.code, &request.data, &request.root, &request.description, &request.sa, &request.sb})
         identity += shader_digest(*part);
@@ -382,7 +495,7 @@ NativeComputeShader cached_compute_ir(const fs::path &cache, const Bytes &key, b
     return program;
 }
 Bytes pack_version(unsigned entry) {
-    Bytes version = X2W_NATIVE_SHADER_REVISION "/slot67/cs_6_6/prepared-2";
+    Bytes version = frontend_identity("slot67/cs_6_6/prepared-2");
     word(version, entry);
     return shader_digest(version);
 }
@@ -406,7 +519,7 @@ NativeComputeShader prepare_direct_compute(const fs::path &input, unsigned entry
                                  [&] { return translate_compute(request, entry, true); });
     }
     auto packed = read_compute_container(input);
-    Bytes identity = X2W_NATIVE_SHADER_REVISION "/container/cs_6_6";
+    Bytes identity = frontend_identity("container/cs_6_6");
     word(identity, 0);
     if (heap_view != HeapViewContract::none)
         identity += heap_view == HeapViewContract::raw_buffer            ? "/heap-view/raw_buffer"
@@ -724,7 +837,8 @@ DirectGraphicsPair prepare_direct_graphics(std::string_view a, std::string_view 
     std::array<Bytes, 2> companions;
     const std::array<std::string_view, 2> raw{a, b};
     const std::array<Bytes, 2> digests{shader_digest(a), shader_digest(b)};
-    Bytes identity = Bytes(X2W_NATIVE_SHADER_REVISION) + "/linked/vs_ps_6_6/";
+    Bytes identity = frontend_identity("linked/vs_ps_6_6/");
+    word(identity, translation_options().mesh_partial_zero);
     if (!cache.empty() && a.substr(0,4) != "DXBC" && b.substr(0,4) != "DXBC") {
         for (size_t i = 0; i < raw.size(); ++i) {
             auto file = cache / "interfaces" / (digests[i] + ".cdxil");
@@ -748,7 +862,7 @@ DirectGraphicsPair prepare_direct_graphics(std::string_view a, std::string_view 
     const bool reflected = !companions[0].empty();
     if (reflected != !companions[1].empty()) throw UnsupportedComputeShader("incomplete raw graphics interface pair");
     if (reflected && root.empty()) throw UnsupportedComputeShader("missing captured root for reflected graphics");
-    // The base pair keeps its key. A variant adds its target types, so formats of one type share an entry.
+    // A variant adds its target types, so formats of one type share an entry.
     const Bytes typed = rtv_formats.empty() ? Bytes{}
         : shader_digest(std::string_view(reinterpret_cast<const char *>(targets.data()), targets.size()));
     const auto key = shader_digest(identity + shader_digest(root) + shader_digest(input_layout) + shader_digest(pixel_entry) + typed);

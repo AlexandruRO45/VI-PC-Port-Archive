@@ -10525,6 +10525,13 @@ parent mask and preserves the VGPR values of lanes that skipped the inner
 write. The `native_direct_mesh` fixtures check the masked DXIL values and reject
 escaping branches, overlapping saved registers and unproven masks.
 
+The same lane merge handles straight-line `s_and_saveexec_b64` arms without an
+initial EXECZ, from full EXEC or inside a lane skip. The matcher requires a
+saved-mask restore or inverse, and the else arm must restore the saved mask
+or join at the enclosing skip's full EXEC restore. Literal VOP2
+`v_fmamk_f32` and `v_fmaak_f32` read both register operands and place the
+literal in the multiplier or addend of DXIL FMad, respectively.
+
 The guarded-allocation path stages masked primitive exports until the group
 reconverges. A primitive whose index is out of range or whose vertex position
 was skipped is emitted with three equal indices. The
@@ -10532,6 +10539,12 @@ was skipped is emitted with three equal indices. The
 A full POS1 clip vector can also have an immediately repeated PARAM export.
 The direct mesh frontend emits the clip semantic once when both exports name
 the same channels and registers and the reflection rows agree.
+Reflected POS1 also supports a single CCDIST0 vector with sparse clip or
+cull channels, including disjoint mixed masks. The export mask must equal
+the union of the enabled distance bits, with one float signature component
+per enabled bit of each kind. Raw slot 57 lacks a clip/cull layout contract.
+The `native_direct_mesh` and `native_direct_container` tests validate the
+generated DXIL and exercise mask, signature and control-flow refusals.
 
 The offline `gfx1013-container-ms-texture-heap` profile accepts a proven
 32-byte-aligned eight-DWORD resource descriptor load used by a full RGBA

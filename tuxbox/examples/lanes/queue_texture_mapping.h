@@ -1,3 +1,6 @@
+#include "queue_alias_dispatch.h"
+#include "queue_alias_draw.h"
+
 ComPtr<ID3D12PipelineState> compute_pipeline(ID3D12Device* device, ComPtr<ID3D12RootSignature>& root,
                                             D3D12_SHADER_BYTECODE bytecode);
 
@@ -198,6 +201,9 @@ void queue_texture_mapping(ID3D12Device* device, UINT* destination, UINT* source
         forward.signal();
         forward.finish("order buffer and texture across two lists in one submission");
         verify_read(readback.Get(), drawn, pixel[0]);
+
+        queue_alias_dispatch(device, texture.Get(), output.Get(), source);
+        queue_alias_draw(device, address, output.Get(), source);
     } else {
         // Tier 1 can publish a remap after the previous texture use retires.
         remap();

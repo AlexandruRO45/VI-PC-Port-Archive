@@ -92,6 +92,7 @@ struct Recording {
     single_scope: bool,
     written_ranges: memory_wait::WrittenRanges,
     buffer_copies: BufferCopies,
+    phase_command: placement::PhaseCommand,
     shader_buffers: device::shader_buffers::ShaderBuffers,
     /// Fence label writes and waits, for explaining a stalled wait.
     labels: Vec<memory_wait::Label>,
@@ -301,6 +302,7 @@ unsafe extern "system" fn reset(list: &List, allocator: *mut c_void, initial: *m
         state.single_scope = false;
         state.written_ranges.clear();
         state.buffer_copies = BufferCopies::default();
+        state.phase_command = Default::default();
         state.shader_buffers = Default::default();
         state.scene_commands.clear();
         state.bindings = compute_bindings::Bindings::new(initial);
@@ -937,6 +939,7 @@ pub(crate) unsafe fn wrap_command_list(
             single_scope: false,
             written_ranges: memory_wait::WrittenRanges::default(),
             buffer_copies: BufferCopies::default(),
+            phase_command: Default::default(),
             shader_buffers: Default::default(),
             labels: Vec::new(),
             label_writes: None,

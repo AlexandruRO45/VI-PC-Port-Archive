@@ -21,6 +21,7 @@ pub(super) type SharedStreamKey = Arc<StreamPsoKey>;
 #[derive(Eq, Hash, PartialEq)]
 pub(super) struct StreamPsoKey {
     host_ptr: usize,
+    ordered_buffer_store: bool,
     root_ptr: usize,
     root_fnv: u64,
     root_len: usize,
@@ -333,6 +334,7 @@ pub(super) unsafe fn build_stream_pso_key(
     input_layout_offset: Option<usize>,
     fields: &[Option<*mut D3D12_SHADER_BYTECODE>; 8],
     geometry_record: *mut D3D12_SHADER_BYTECODE,
+    ordered_buffer_store: bool,
 ) -> Option<SharedStreamKey> {
     if *STREAM_CACHE_LIMIT == 0 {
         return None;
@@ -422,6 +424,7 @@ pub(super) unsafe fn build_stream_pso_key(
 
     Some(SharedStreamKey::new(StreamPsoKey {
         host_ptr: host.as_raw() as usize,
+        ordered_buffer_store,
         root_ptr,
         root_fnv,
         root_len,

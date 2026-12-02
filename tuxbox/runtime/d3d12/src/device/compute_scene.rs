@@ -178,6 +178,7 @@ pub(crate) struct RootSource {
     pub(crate) paged_tables: Option<Arc<[Option<u32>]>>,
     inline_ranges: Arc<[Vec<Range<u32>>]>,
     pub(crate) placed_tables: Option<Arc<[(u32, Range<u32>)]>>,
+    pub(crate) cbv_tables: Option<Arc<[(u32, Range<u32>)]>>,
 }
 
 impl RootSource {
@@ -192,6 +193,7 @@ impl RootSource {
         use tuxbox_dxbc::rootsig::RootParamKind;
         let root = tuxbox_dxbc::rootsig::parse_rts0(&bytes[payload.clone()]).ok();
         let placed_tables = root.as_ref().and_then(|root| root.placed_texture_tables());
+        let cbv_tables = root.as_ref().and_then(|root| root.constant_buffer_tables());
         let direct_resources = root
             .as_ref()
             .is_some_and(|root| root.flags & D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED.0 as u32 != 0);
@@ -243,6 +245,7 @@ impl RootSource {
             paged_tables,
             inline_ranges,
             placed_tables: placed_tables.map(Arc::from),
+            cbv_tables: cbv_tables.map(Arc::from),
             bytes: Arc::from(bytes),
             payload,
         }

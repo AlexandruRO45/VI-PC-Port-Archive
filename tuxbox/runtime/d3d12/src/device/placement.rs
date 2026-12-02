@@ -6,7 +6,7 @@ mod descriptors;
 mod digest;
 pub(crate) mod gpu_writes;
 mod handoffs;
-pub(crate) use handoffs::{Handoff, Phase};
+pub(crate) use handoffs::{Handoff, Phase, PhaseCommand};
 mod guarded_copy;
 mod guarded_digest;
 mod guest_read;

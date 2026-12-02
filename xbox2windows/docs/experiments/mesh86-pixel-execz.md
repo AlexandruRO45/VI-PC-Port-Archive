@@ -14,6 +14,19 @@ enters the arm independently or a write that clobbers the saved EXEC keeps the
 original refusal. The fixture also checks a read-only arm following a scalar
 loop.
 
+The `s_and_saveexec_b64` that opens such an arm, with or without an ELSE
+arm, may take its mask from a lane-mask expression. The expression can be
+an "if not" (`s_xor_b64` with the inline constant -1, or `s_not_b64`) of
+VCC or of a compare pair, or `s_and_b64`, `s_or_b64` or `s_andn2_b64` of two
+such masks, also chained. Each operand must reach back to a plain `v_cmp_*`
+in the same straight-line run as the SAVEEXEC, with no branch, branch target
+or EXEC write in that run. Each pixel branches on its own bit of the
+expression. The numeric pairs are unavailable after the operation.
+`tests/native_pixel_saveexec_masks_check.py` draws each shape and checks the
+refusals: XOR with 1 or with a 32-bit literal, an odd pair or VCC_HI, an
+unproven or overwritten pair, a class compare, and control flow or an EXEC
+write inside the run.
+
 The offline profile reports the binding requirements it uses:
 
 - A raw buffer SRV at `t1, space1` maps texture heap slots to two physical

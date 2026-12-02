@@ -54,8 +54,7 @@ static int same(const fs::path &input, const fs::path &a_file, const fs::path &b
         NativeComputeShader pa, pb;
         std::string da, db;
         const auto ra = a.lookup(r, 0, pa, da), rb = b.lookup(r, 0, pb, db);
-        check(ra == rb && da == db && pa.dxil_ir == pb.dxil_ir && pa.group == pb.group &&
-              pa.instruction_count == pb.instruction_count &&
+        check(ra == rb && da == db && pa == pb &&
               format_compute_runtime_manifest(pa) == format_compute_runtime_manifest(pb), "lookup results differ");
         found += ra != ComputePackResult::miss;
     }
@@ -69,7 +68,7 @@ static int old_layout(const fs::path &file, const fs::path &out) {
     std::ifstream in(file, std::ios::binary);
     std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     check(bytes.size() > 128 + 72 && bytes.compare(128, 4, std::string("\1\0\0\0", 4)) == 0, "not a single-part pack");
-    std::string version = X2W_NATIVE_SHADER_REVISION "/slot67/cs_6_6/prepared-1";
+    std::string version = X2W_NATIVE_SHADER_REVISION "/frontend-3/slot67/cs_6_6/prepared-1";
     version.append(4, '\0');
     const auto payload = bytes.substr(132, 4) + bytes.substr(128 + 72);
     std::ofstream o(out, std::ios::binary);
@@ -119,8 +118,7 @@ int main(int argc, char **argv) {
             std::string identity, manifest_digest;
             if (hit == ComputePackResult::prepared) {
                 auto manifest = format_compute_runtime_manifest(cold);
-                check(warm.dxil_ir == cold.dxil_ir && warm.group == cold.group &&
-                      warm.instruction_count == cold.instruction_count && format_compute_runtime_manifest(warm) == manifest,
+                check(warm == cold && format_compute_runtime_manifest(warm) == manifest,
                       "IR, layout or manifest differs");
                 status = "prepared";
                 identity = shader_digest(cold.dxil_ir);

@@ -1,5 +1,5 @@
 //! Buffer VA ranges that shaders can reach while a translated image is in use.
-use super::heap::ImportedHeap;
+use super::{heap::ImportedHeap, placement::DescriptorMap, views::DescriptorBacking};
 use crate::commands::page_mapping::BufferMapping;
 use std::collections::BTreeSet;
 use std::ops::Range;
@@ -59,17 +59,37 @@ impl BufferUse {
 #[derive(Default, Clone)]
 pub(crate) struct ShaderBuffers {
     pub(crate) uses: BTreeSet<BufferUse>,
+    /// Shader-visible table CBVs need their current descriptors on every replay.
+    pub(crate) cbv_tables: Vec<Range<usize>>,
     /// Local ray shader records can supply addresses from GPU memory.
     pub(crate) indirect: bool,
 }
 
 impl ShaderBuffers {
+    pub(in crate::device) fn resolved(
+        &self,
+        views: &DescriptorMap<DescriptorBacking>,
+        heaps: [&[Range<usize>]; 3],
+    ) -> Self {
+        let mut buffers = Self { uses: self.uses.clone(), indirect: self.indirect, ..Default::default() };
+        views.visit(&self.cbv_tables, |record| {
+            if let DescriptorBacking::ConstantBuffer { access, .. } = record {
+                buffers.uses.extend(access.iter().copied());
+            }
+        });
+        for ranges in heaps {
+            views.visit(ranges, |record| record.shader_uses(&mut buffers));
+        }
+        buffers
+    }
+
     pub(in crate::device) fn can_write(&self) -> bool {
         self.indirect || self.uses.iter().any(|u| u.write)
     }
 
     pub(crate) fn extend(&mut self, other: &Self) {
         self.uses.extend(&other.uses);
+        self.cbv_tables.extend_from_slice(&other.cbv_tables);
         self.indirect |= other.indirect;
     }
 }

@@ -265,6 +265,8 @@ def run_checks(*, gpu=True, host_options=(), baseline=None, windows_dxc=None, ru
                    f"{'yes' if plan[1] else 'no'}; D3D12 regression controls {'yes' if plan[2] else 'no'}.")
     if gpu and (plan is None or any(plan)):
         options = list(host_options)
+        if windows_dxc is not None:
+            options += ["--windows-dxc", str(windows_dxc)]
         if plan is not None:
             options += [word for suite in plan[0] for word in ("--only", suite)]
         steps += gpu_steps(sys.executable, output, options) if plan is None or plan[0] else [

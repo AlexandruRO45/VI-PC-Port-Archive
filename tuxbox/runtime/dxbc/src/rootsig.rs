@@ -171,6 +171,17 @@ impl RootSig {
     /// Never: each `expect` converts a value the function has already bounded.
     #[must_use]
     pub fn placed_texture_tables(&self) -> Option<Vec<(u32, std::ops::Range<u32>)>> {
+        self.finite_tables(|kind| kind <= 1)
+    }
+
+    /// Finite descriptor ranges that can read constant buffers, or the whole heap
+    /// when a shader can index it directly or a table is unbounded.
+    #[must_use]
+    pub fn constant_buffer_tables(&self) -> Option<Vec<(u32, std::ops::Range<u32>)>> {
+        self.finite_tables(|kind| kind == 2)
+    }
+
+    fn finite_tables(&self, include: impl Fn(u32) -> bool) -> Option<Vec<(u32, std::ops::Range<u32>)>> {
         const RESOURCE_HEAP_DIRECTLY_INDEXED: u32 = 0x400;
         if self.flags & RESOURCE_HEAP_DIRECTLY_INDEXED != 0 {
             return None;
@@ -188,7 +199,7 @@ impl RootSig {
                 let start = if range.offset_in_table == u32::MAX { next } else { range.offset_in_table };
                 next = start.checked_add(range.num)?;
                 match range.range_type {
-                    0 | 1 if start < next => {
+                    kind @ 0..=3 if start < next && include(kind) => {
                         tables.push((u32::try_from(index).expect("a root parameter index"), start..next))
                     }
                     0..=3 => {} // SRV, UAV, CBV, sampler.

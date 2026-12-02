@@ -173,6 +173,31 @@ pub(super) fn console_code(data: &[u8]) -> bool {
     matches!(shader_code(data), Some((_, ShaderCode::Xbox)))
 }
 
+/// The guest and the actual host program must both be single-invocation programs
+/// whose texture loads finish before their raw stores. A cache key or the
+/// original console instruction stream alone does not describe the host program.
+pub(super) fn ordered_buffer_store(guest: &[u8], host: &[u8]) -> bool {
+    if tuxbox_dxbc::shader_compute_threads(host) != Some([1; 3])
+        || shader_code(host) != Some((Stage::Compute, ShaderCode::Portable))
+        || !tuxbox_dxbc::mesh_table::shader_resources(host).is_some_and(|rows| {
+            matches!(&rows[..], [[3, ..], [7, ..]] | [[7, ..], [3, ..]]) && rows.iter().all(|row| row[2] == row[3])
+        })
+        || (!std::ptr::eq(guest, host)
+            && guest != host
+            && (shader_code(guest) != Some((Stage::Compute, ShaderCode::Xbox))
+                || !tuxbox_dxbc::image_writes::reads_image_before_buffer_store(guest)))
+    {
+        return false;
+    }
+    let Ok(container) = tuxbox_dxbc::Dxbc::parse(host) else { return false };
+    if container.total_size as usize != host.len()
+        || container.chunks.iter().any(|c| matches!(&c.fourcc, b"SHDR" | b"SHEX" | b"ACCC"))
+    {
+        return false;
+    }
+    container.chunk(b"DXIL").is_some_and(|c| super::dxc::ordered_buffer_store(&host[c.offset..c.offset + c.size]))
+}
+
 pub(super) fn portable_pixel(data: &[u8]) -> bool {
     matches!(shader_code(data), Some((Stage::Pixel, ShaderCode::Portable)))
 }

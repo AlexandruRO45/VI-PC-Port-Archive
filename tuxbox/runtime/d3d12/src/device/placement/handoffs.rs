@@ -1,6 +1,26 @@
 //! Copies at ordered switches between an Xbox buffer and a native texture.
 use super::*;
 
+/// The only GPU operation in a phase, when its internal ordering is known.
+#[derive(Default, Clone)]
+pub(crate) enum PhaseCommand {
+    #[default]
+    Empty,
+    SingleDraw(crate::device::shader_buffers::ShaderBuffers),
+    SingleDispatch,
+    Other,
+}
+
+impl PhaseCommand {
+    pub(crate) fn record(&self, candidate: impl FnOnce() -> Self) -> Self {
+        if matches!(self, Self::Empty) { candidate() } else { Self::Other }
+    }
+
+    pub(crate) fn certified(&self) -> bool {
+        matches!(self, Self::SingleDraw(_) | Self::SingleDispatch)
+    }
+}
+
 #[derive(Default, Clone)]
 pub(crate) struct Phase {
     pub(crate) reads: Vec<Arc<Texture>>,
@@ -11,6 +31,7 @@ pub(crate) struct Phase {
     pub(crate) bitmaps: Vec<crate::commands::heap_writes::Use>,
     pub(crate) buffers: crate::device::shader_buffers::ShaderBuffers,
     pub(crate) copies: crate::commands::BufferCopies,
+    pub(crate) command: PhaseCommand,
 }
 
 pub(crate) struct Handoff {
@@ -30,6 +51,25 @@ pub(super) fn lists(copies: &[queue_copies::QueuedCopies]) -> Vec<Handoff> {
         .collect()
 }
 
+/// A gather before the command or a scatter after it is sufficient only
+/// when every overlapping read observes the bytes from before the write.
+fn ordered_inside(
+    command: &PhaseCommand,
+    overlap: remapped::Overlap,
+    has_image_writes: bool,
+    only_vertex_inputs_overlap: impl FnOnce(&crate::device::shader_buffers::ShaderBuffers) -> Result<bool>,
+) -> Result<bool> {
+    match overlap {
+        remapped::Overlap::Independent => Ok(true),
+        remapped::Overlap::FixedOrMirroredBuffer => Ok(false),
+        remapped::Overlap::QueueBacked => match command {
+            PhaseCommand::SingleDispatch => Ok(!has_image_writes),
+            PhaseCommand::SingleDraw(non_ia) if has_image_writes => only_vertex_inputs_overlap(non_ia),
+            PhaseCommand::SingleDraw(_) | PhaseCommand::Other | PhaseCommand::Empty => Ok(false),
+        },
+    }
+}
+
 impl Phase {
     fn resolve(
         &self,
@@ -39,23 +79,45 @@ impl Phase {
     ) -> Result<queue_use::Batch> {
         let (mut reads, mut writes) = (self.reads.clone(), self.writes.clone());
         let views = &device.state.placements.views;
+        // A recent read-residency sample cannot establish that the pixel shader
+        // never sees the render target. Count all reachable views for the proof.
+        let narrow = if self.command.certified() { None } else { narrow };
         views.gather(&self.heaps, &self.read_heaps, &self.fed_heaps, narrow, &mut reads, &mut writes);
         let ranges: Vec<_> =
             self.bitmaps.iter().flat_map(|used| used.heaps.iter().map(|heap| heap.range.clone())).collect();
         let mut candidates = Vec::new();
         views.writable(&ranges, &mut candidates);
+        let shader_writes_image = writes.len() != self.writes.len() || !candidates.is_empty();
         writes.extend(candidates.into_iter().map(|(_, texture)| texture));
-        if self.copies.conflicts(|| !reads.is_empty(), || !writes.is_empty())
-            || remapped::conflicts_in_batch(
+        let unsupported = || windows::core::Error::from_hresult(E_NOTIMPL);
+        if self.copies.conflicts(|| !reads.is_empty(), || !writes.is_empty()) {
+            return Err(unsupported());
+        }
+        let overlap = |buffers: &crate::device::shader_buffers::ShaderBuffers| {
+            remapped::conflicts_in_batch(
                 device,
                 &reads,
                 &writes,
-                &self.buffers,
+                buffers,
                 [&self.heaps, &self.read_heaps, &self.fed_heaps],
                 stable_gate,
-            )? != remapped::Overlap::Independent
-        {
-            return Err(windows::core::Error::from_hresult(E_NOTIMPL));
+            )
+        };
+        if !ordered_inside(&self.command, overlap(&self.buffers)?, !writes.is_empty(), |non_ia| {
+            let Some(target) = self.writes.first() else { return Ok(false) };
+            if shader_writes_image
+                || self.writes.iter().any(|t| t.native.as_raw() != target.native.as_raw())
+                || reads.iter().any(|t| t.native.as_raw() == target.native.as_raw())
+            {
+                return Ok(false);
+            }
+            // Removing *only* the IA access must eliminate every conflict,
+            // including aliases through shader descriptors bound to the same VA.
+            let mut shader = non_ia.clone();
+            shader.cbv_tables.clone_from(&self.buffers.cbv_tables);
+            Ok(overlap(&shader)? == remapped::Overlap::Independent)
+        })? {
+            return Err(unsupported());
         }
         Ok(queue_use::Batch::new(&reads, &writes))
     }
@@ -82,7 +144,7 @@ pub(super) fn plan(
         return Ok(Vec::new());
     }
     let unsupported = || windows::core::Error::from_hresult(E_NOTIMPL);
-    if phases.len() < 2
+    if phases.is_empty()
         || copies.untracked
         || overlap == remapped::Overlap::FixedOrMirroredBuffer
         || reads.iter().chain(writes).any(|t| t.queue_backing().is_none())
@@ -105,7 +167,8 @@ pub(super) fn plan(
     if all_reads != image_ids(&aggregate.reads) || all_writes != image_ids(&aggregate.writes) {
         return Err(unsupported());
     }
-    Ok(batches)
+    // A sole phase uses the ordinary whole-submission gather and scatter.
+    Ok(if batches.len() == 1 { Vec::new() } else { batches })
 }
 
 #[cfg(test)]

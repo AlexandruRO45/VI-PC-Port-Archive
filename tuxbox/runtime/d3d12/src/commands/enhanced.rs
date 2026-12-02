@@ -34,9 +34,10 @@ unsafe fn record(
     list: &List,
     native: &ID3D12GraphicsCommandList7,
     groups: &[D3D12_BARRIER_GROUP],
-) -> Result<bool, HRESULT> {
+) -> Result<(bool, bool), HRESULT> {
     let owner = parent(&list.parent);
     let mut split = false;
+    let mut copied_depth = false;
     let is_split = |before, after| before == D3D12_BARRIER_SYNC_SPLIT || after == D3D12_BARRIER_SYNC_SPLIT;
     for group in groups {
         let count = group.NumBarriers as usize;
@@ -126,6 +127,7 @@ unsafe fn record(
                         if depth::enhanced_handoff(native, &resource.native, pair, item)
                             .map_err(|error| error.code())?
                         {
+                            copied_depth = true;
                             continue;
                         }
                     }
@@ -156,7 +158,7 @@ unsafe fn record(
             _ => return Err(E_NOTIMPL),
         }
     }
-    Ok(split)
+    Ok((split, copied_depth))
 }
 
 /// # Safety
@@ -181,8 +183,11 @@ pub(super) unsafe extern "system" fn barrier(list: &List, count: u32, groups: *c
     // SAFETY: each group points at `NumBarriers` barriers of its type (the proxy contract), as `record`
     // requires.
     match unsafe { record(list, &native, groups) } {
-        Ok(split) => {
+        Ok((split, copied_depth)) => {
             state.single_scope |= split;
+            if copied_depth {
+                state.phase_command = placement::PhaseCommand::Other;
+            }
             // SAFETY: record checked each group's count and pointer.
             unsafe { state.active.indirect.groups(groups) };
         }

@@ -22,6 +22,7 @@ pub(crate) struct PipelineData {
     reserved: usize,
     packets: [u8; 32],
     pub(crate) stencil_slot: Option<u32>,
+    pub(crate) multiple_raster_views: bool,
     pub(crate) draw_trace: Option<std::sync::Arc<crate::diagnostics::RasterDraw>>,
     pub(crate) scene_root: Option<SceneRoot>,
     pub(crate) reflected: Option<std::sync::Arc<ComputeTable>>,
@@ -32,6 +33,8 @@ pub(crate) struct PipelineData {
     /// A graphics pipeline using a shader named in `TUXBOX_SKIP_SHADERS`:
     /// its draws are not recorded (see `fallback::skipped_stage`).
     pub(crate) skip_draws: bool,
+    /// The compiled shader reads images before storing to raw buffers in one invocation.
+    pub(crate) reads_image_before_buffer_store: bool,
     pub(crate) compute_threads: Option<[u32; 3]>,
     /// The guest root with the literal samplers the program needs and the root
     /// leaves out; set around each dispatch (see `compute_table::sampler_root`).
@@ -577,7 +580,8 @@ unsafe fn create_pipeline_x_inner(
     let signature = core::mem::ManuallyDrop::into_inner(host.pRootSignature.clone());
     // The bindings of the compiled pipeline. A stand-in keeps them for its
     // compile to take over (see `late_pipeline`).
-    let compiled = |scene_root, reflected, sampler_root, group_base| PipelineData {
+    let compiled = |scene_root, reflected, sampler_root, group_base, executable: &[u8]| PipelineData {
+        reads_image_before_buffer_store: super::shader_cache::ordered_buffer_store(bytes, executable),
         scene_root,
         reflected,
         compute_threads,
@@ -631,6 +635,7 @@ unsafe fn create_pipeline_x_inner(
             desc.Flags.0,
         );
     }
+    let mut executable = code;
     let mut native = if translation.is_some() && !crate::compile_gate::is_large(code.len()) {
         static WAIT: std::sync::Once = std::sync::Once::new();
         crate::diagnostics::log_once(&WAIT, || "translated compute pipelines wait for the driver compile".to_string());
@@ -650,7 +655,7 @@ unsafe fn create_pipeline_x_inner(
                 // SAFETY: each path drops `host`'s cloned root signature exactly once, and this one returns
                 // right after.
                 unsafe { ManuallyDrop::drop(&mut host.pRootSignature) };
-                let data = compiled(scene_root, reflected, sampler_root, group_base);
+                let data = compiled(scene_root, reflected, sampler_root, group_base, executable);
                 let late = Some(Box::new(super::late_pipeline::Late { slot: slot.clone(), data }));
                 // SAFETY: `out` was checked by `check_output` above (the proxy contract), as `null_compute`
                 // requires.
@@ -663,6 +668,7 @@ unsafe fn create_pipeline_x_inner(
         // Structural checks cannot validate DXIL instructions or root bindings.
         // Let the adapter handle the original guest shader if it rejects the cache.
         group_base = None;
+        executable = bytes;
         native = match compile(bytes, &original_label) {
             crate::big_stack::PipelineWait::Ready(result) => result,
             crate::big_stack::PipelineWait::Deferred => {
@@ -670,7 +676,7 @@ unsafe fn create_pipeline_x_inner(
                 // SAFETY: each path drops `host`'s cloned root signature exactly once, and this one returns
                 // right after.
                 unsafe { ManuallyDrop::drop(&mut host.pRootSignature) };
-                let data = compiled(scene_root, reflected, sampler_root, group_base);
+                let data = compiled(scene_root, reflected, sampler_root, group_base, executable);
                 let late = Some(Box::new(super::late_pipeline::Late { slot: slot.clone(), data }));
                 // SAFETY: `out` was checked by `check_output` above (the proxy contract), as `null_compute`
                 // requires.
@@ -702,7 +708,15 @@ unsafe fn create_pipeline_x_inner(
     }
     // SAFETY: `PIPELINE` is the table for pipeline proxies with this state, and `out` was checked above (the
     // proxy contract).
-    unsafe { wrap_pageable(native, &PIPELINE, this, compiled(scene_root, reflected, sampler_root, group_base), out) }
+    unsafe {
+        wrap_pageable(
+            native,
+            &PIPELINE,
+            this,
+            compiled(scene_root, reflected, sampler_root, group_base, executable),
+            out,
+        )
+    }
 }
 
 /// Compile one compute pipeline from copies the helper thread owns.

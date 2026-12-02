@@ -242,10 +242,9 @@ pub(super) unsafe extern "system" fn compute_shader_limits<const OPTIONAL: bool>
 /// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn dispatch(list: &List, x: u32, y: u32, z: u32) {
     let mut state = recording(list);
-    if !state.can_record() {
-        return;
+    if state.can_record_command(|s| dispatch_command(s, [x, y, z])) {
+        record_dispatch(list, &mut state, x, y, z);
     }
-    record_dispatch(list, &mut state, x, y, z);
 }
 
 /// # Safety
@@ -296,6 +295,18 @@ pub(super) unsafe extern "system" fn dispatch_flagged(list: &List, x: u32, y: u3
         });
     }
     record_dispatch(list, &mut state, gx, gy, gz);
+}
+
+fn dispatch_command(state: &super::Recording, groups: [u32; 3]) -> super::placement::PhaseCommand {
+    if groups == [1; 3]
+        && state.predication.is_none()
+        && state.bindings.null_usage.is_none()
+        && state.bindings.reads_image_before_buffer_store()
+    {
+        super::placement::PhaseCommand::SingleDispatch
+    } else {
+        super::placement::PhaseCommand::Other
+    }
 }
 
 fn record_dispatch(list: &List, state: &mut super::Recording, x: u32, y: u32, z: u32) {

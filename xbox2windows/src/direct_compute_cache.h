@@ -5,6 +5,11 @@
 
 // The result includes the emitted DXIL module and its exact desktop/guest binding layout.
 namespace x2w {
+namespace native_frontend_cache {
+std::string encode(const NativeComputeShader &program);
+NativeComputeShader decode(std::string_view bytes);
+}
+
 enum class ComputePackResult { miss, prepared, unsupported };
 struct ComputePackCounts {
     size_t prepared{}, unsupported{}, internal{};

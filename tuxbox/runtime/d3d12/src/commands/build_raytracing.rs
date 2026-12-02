@@ -520,7 +520,7 @@ unsafe fn record_builds(
     if !state.prepare_state() || count == 0 {
         return;
     }
-    state.active.has_commands = true;
+    state.note_other_work();
     let Some(host) = state.raytracing().cloned() else {
         state.error = E_NOTIMPL;
         return;

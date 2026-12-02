@@ -308,7 +308,8 @@ unsafe fn execute_locked(queue: &Queue, count: u32, lists: *const *mut c_void, f
                 use std::fmt::Write;
                 let _ = write!(batch.borrow_mut(), " {:#x}", ptr::from_ref(list).addr());
             }
-            let keep_phases = tracks_textures && (guest.len() > 1 || !state.alias_segments.is_empty());
+            let keep_phases = tracks_textures
+                && (guest.len() > 1 || !state.alias_segments.is_empty() || state.phase_command.certified());
             let first = list_index.checked_add(uses.prefixes.len()).ok_or(E_OUTOFMEMORY)?;
             splits.try_reserve(state.segments.len()).map_err(|_| E_OUTOFMEMORY)?;
             for (wait, segment) in state.segments.iter().enumerate() {

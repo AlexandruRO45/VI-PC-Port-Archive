@@ -398,6 +398,12 @@ def build_target(tools, target, dxc, d3d12_reference=None):
                         "-Vn", "reclaim_dxil", str(src / "reclaim.hlsl")], cwd=objects, check=True)
         subprocess.run([dxc, "-T", "cs_6_0", "-E", "main", "-O3", "-Fh", "gpu_indirect_shader.h",
                         "-Vn", "gpu_indirect_dxil", str(src / "gpu_indirect.hlsl")], cwd=objects, check=True)
+        subprocess.run([dxc, "-T", "cs_6_0", "-E", "main", "-O3", "-Fh", "alias_pixel_shader.h",
+                        "-Vn", "alias_pixel_dxil", str(src / "alias_pixel.hlsl")], cwd=objects, check=True)
+        for profile, entry, name in (("vs_6_0", "VSFromBuffer", "triangle_input_vs"),
+                                     ("ps_6_0", "PSMain", "triangle_ps")):
+            subprocess.run([dxc, "-T", profile, "-E", entry, "-O3", "-Fh", f"{name}.h", "-Vn", name,
+                            str(ROOT / "runtime/d3d12/triangle.hlsl")], cwd=objects, check=True)
         # -Od: the optimizer takes minutes and gigabytes on this many branches.
         subprocess.run([sys.executable, str(src / "branch_chain_fixture.py"), "branch_chain.hlsl", "branch_chain.h"],
                        cwd=objects, check=True)

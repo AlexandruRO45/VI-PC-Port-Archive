@@ -169,9 +169,9 @@ def main():
                            "see CONTRIBUTING.md for the GPU checks a change needs")
     gate.add_argument("--baseline", type=Path, metavar="RESULTS",
                       help="compare the Lanes benchmark with an earlier check's results")
-    gate.add_argument("--windows-dxc", type=Path, metavar="DIR",
-                      help="directory holding Microsoft's x64 dxcompiler.dll and dxil.dll, "
-                           "for the Linux D3D12 regression controls")
+    for cmd in (check, gate):
+        cmd.add_argument("--windows-dxc", type=Path, metavar="DIR",
+                         help="directory holding Microsoft's x64 dxcompiler.dll and dxil.dll for GPU checks")
     gate.add_argument("--adapter", help="select a hardware graphics adapter by PCI vendor:device")
     gate.add_argument("--changed", nargs="?", const="origin/main", metavar="BASE",
                       help="run only the GPU checks CONTRIBUTING's table asks for the files changed since BASE "
@@ -262,7 +262,8 @@ def main():
             run.error(f"{misplaced} must come before the game path; after it, it would be passed to the game")
         return launch_game(args)
     host = Host(args.backend, args.proton, args.prefix)
-    return verify(host, args.output, args.adapter, args.only, args.benchmark_samples)
+    dxc = args.windows_dxc.expanduser().resolve() if args.windows_dxc else None
+    return verify(host, args.output, args.adapter, args.only, args.benchmark_samples, windows_dxc=dxc)
 
 
 if __name__ == "__main__":

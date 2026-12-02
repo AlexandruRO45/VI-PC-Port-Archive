@@ -1093,7 +1093,27 @@ def stale_build(suite):
     return None
 
 
-def verify(host, output, adapter, selected=None, samples=1):
+def stage_lanes_compiler(gate, folder, windows_dxc):
+    """The queue-mapping shader proof uses the Windows DXC runtime at execution."""
+    if gate != "lanes-selftest-queue-page-mappings":
+        return {}
+    source = windows_dxc if windows_dxc is not None else BUILD / "lanes"
+    hashes = {}
+    for name in ("dxcompiler.dll", "dxil.dll"):
+        try:
+            dll = source / name
+            if windows_dxc is None and not dll.is_file():
+                continue
+            destination = folder / name
+            shutil.copy2(dll, destination)
+            hashes[f"windows-dxc/{name}"] = digest(destination)
+        except OSError as error:
+            # Evidence can be shared publicly; any local SDK path stays private.
+            raise ValueError(f"Could not stage Windows DXC {name}: {error.strerror}") from error
+    return hashes
+
+
+def verify(host, output, adapter, selected=None, samples=1, *, windows_dxc=None):
     if adapter and not re.fullmatch(r"[0-9a-fA-F]{4}:[0-9a-fA-F]{4}", adapter):
         raise ValueError("Adapter must be a PCI vendor:device pair in hexadecimal")
     if not selected:
@@ -1168,6 +1188,7 @@ def verify(host, output, adapter, selected=None, samples=1):
                                 raise ValueError(f"Missing static guest imports from {provider.name}: {missing}")
                     for dependency in dependencies:
                         stage(dependency, folder)
+                    builds.update(stage_lanes_compiler(name, folder, windows_dxc))
                     if config:
                         stage(config, folder)
                         # Lanes lays out textures with XG in its self-test.

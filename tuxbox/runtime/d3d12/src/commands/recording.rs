@@ -364,6 +364,7 @@ impl Recording {
             bitmaps: heap_writes::HeapWrites::submitted(&self.heap_writes).into_iter().collect(),
             buffers: self.shader_buffers.clone(),
             copies: self.buffer_copies,
+            command: self.phase_command.clone(),
         }
     }
 
@@ -392,6 +393,7 @@ impl Recording {
         self.fed_heaps.clear();
         self.shader_buffers = Default::default();
         self.buffer_copies = Default::default();
+        self.phase_command = Default::default();
         // Each portion that records writes needs its own bitmap: a second
         // clear cannot wipe the first portion's evidence during replay.
         self.heap_writes = None;
@@ -667,6 +669,7 @@ impl Recording {
                 self.resource_heap.as_ref(),
                 &mut self.sampled_heaps,
                 &mut self.read_heaps,
+                &mut self.shader_buffers.cbv_tables,
                 &mut self.fed_heaps,
                 &mut self.heap_writes,
                 &self.resources,
@@ -857,6 +860,7 @@ impl Recording {
                 self.resource_heap.as_ref(),
                 &mut self.sampled_heaps,
                 &mut self.read_heaps,
+                &mut self.shader_buffers.cbv_tables,
                 &mut self.fed_heaps,
                 &mut self.heap_writes,
                 &self.resources,
@@ -894,7 +898,10 @@ impl Recording {
 
     pub(super) fn sample_tables<const COMPUTE: bool>(&mut self) {
         if let Some(heap) = &self.resource_heap
-            && self.bindings.sample_tables::<COMPUTE>(heap, &mut self.sampled_heaps).is_none()
+            && self
+                .bindings
+                .sample_tables::<COMPUTE>(heap, &mut self.sampled_heaps, &mut self.shader_buffers.cbv_tables)
+                .is_none()
         {
             // A program that indexes the heap can reach any view in it, but its
             // image stores, when they all trace to table slots, write only the
@@ -931,7 +938,21 @@ impl Recording {
         if !self.ensure_open() {
             return false;
         }
+        self.note_other_work();
+        true
+    }
+
+    pub(super) fn note_other_work(&mut self) {
         self.active.has_commands = true;
+        self.phase_command = placement::PhaseCommand::Other;
+    }
+
+    pub(super) fn can_record_command(&mut self, candidate: impl FnOnce(&Self) -> placement::PhaseCommand) -> bool {
+        if !self.ensure_open() {
+            return false;
+        }
+        self.active.has_commands = true;
+        self.phase_command = self.phase_command.record(|| candidate(self));
         true
     }
 

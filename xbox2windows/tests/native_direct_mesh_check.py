@@ -499,6 +499,46 @@ def main():
         for marker in ('MeshOutputTopology=triangle','setMeshOutputCounts(i32 168, i32 3, i32 1)',
                        'storeVertexOutput.f32','emitIndices','flattenedThreadIdInGroup'):
             assert marker in text, marker
+        # Both literal FMAs read v1 and v2, with K = 2.5 in a trailing DWORD.
+        # The v1 result replaces the original POS0.x while v2 still feeds POS0.y.
+        literal = 0x40200000
+        for name, opcode, order in (('v-fmamk-f32', 0x58020501, 'xky'), ('v-fmaak-f32', 0x5a020501, 'xyk')):
+            text = run(name, program[:11] + [opcode, literal] + program[11:])
+            value = r'%[\w.]+'
+            source = (rf'(?P<{{0}}cast>{value}) = uitofp i32 {value} to float\s+'
+                      rf'(?P<{{0}}bits>{value}) = bitcast float (?P={{0}}cast) to i32')
+            bits = {'x': r'(?P=xbits)', 'y': r'(?P=ybits)', 'k': str(literal)}
+            casts = ''.join(rf'(?P<{arg}>{value}) = bitcast i32 {bits[arg]} to float\s+' for arg in order)
+            args = ', '.join(f'float (?P={arg})' for arg in order)
+            assert re.search(
+                source.format('x') + r'.*?' + source.format('y') + r'.*?' + casts +
+                rf'(?P<fma>{value}) = call float @dx\.op\.tertiary\.f32\(i32 46, {args}\)[^\n]*\n\s*'
+                rf'(?P<bits>{value}) = bitcast float (?P=fma) to i32.*?'
+                rf'(?P<out>{value}) = bitcast i32 (?P=bits) to float\s+'
+                r'call void @dx\.op\.storeVertexOutput\.f32\(i32 171, i32 0, i32 0, i8 0, float (?P=out),',
+                text, re.S,
+            ), text
+            run(name + '-undefined-src0', program[:11] + [(opcode & ~511) | 286, literal] + program[11:],
+                'unproven mesh entry register 286')
+            # v20 is written only in its low half. VOP2 vsrc1 must read all 32 bits.
+            half = [0xcc210014, 242 | (242 << 9) | (242 << 18)]
+            run(name + '-partial-src1', program[:11] + half + [(opcode & ~(255 << 9)) | (20 << 9), literal] + program[11:],
+                'graphics register read includes undefined bits: 276')
+            # With both sources uniform, readfirstlane reuses the uniform FMA without a broadcast barrier.
+            # With a varying vsrc1, full EXEC must emit the groupshared broadcast and a lane skip must refuse.
+            readfirstlane = [0x7e240501, 0x7e020212]  # s18 = readfirstlane(v1); v1 = s18
+            uniform_src0 = (opcode & ~511) | 242  # inline float 1.0
+            uniform_text = run(name + '-uniform',
+                               program[:11] + [0x7e0402f4, uniform_src0, literal, *readfirstlane] + program[11:])
+            assert '@meshReadFirstLane' not in uniform_text and 'dx.op.barrier' not in uniform_text, uniform_text
+            varying_text = run(name + '-varying-src1',
+                               program[:11] + [uniform_src0, literal, *readfirstlane] + program[11:])
+            assert_readfirstlane_broadcast(varying_text, 64)
+            skip_body = [uniform_src0, literal, *readfirstlane]
+            run(name + '-varying-src1-in-skip',
+                program[:11] + [0x7da40081, 0xbf880000 | len(skip_body), *skip_body, 0xbefe04c1] + program[11:],
+                'unsupported mesh instruction or EXEC state: v_readfirstlane_b32')
+        run('raw-pos1-unverified', program[:13] + [0xf80000d1, 3] + program[13:], 'unmapped mesh export target 13')
         # VOP3 0x16a, destination v1, sources v0 and a literal.
         mul_hi = [0xd56a0001, 0x0001ff00, 0x80010001]
         text = run('v-mul-hi-u32', program[:5] + program[6:7] + mul_hi + program[7:])
@@ -755,7 +795,7 @@ def main():
         assert text.index('call void @dx.op.storeVertexOutput') < text.index('call void @dx.op.emitIndices')
         assert len(re.findall(r'= and i32 %[\w.]+, 511\b', text)) == 3, text
         assert not re.search(r'= and i32 %[\w.]+, 1023\b', text), text
-        from native_direct_container_check import pack, signature_rows, words as isa_words
+        from native_direct_container_check import mesh, pack, signature_rows, words as isa_words
         record = 112
         io = record + 84
         body = bytearray(io + 0x450)
@@ -789,20 +829,16 @@ def main():
 
         check_offen_raw_loads(run_offen, program)
 
-        struct.pack_into('<I', body, io + 0x188, 1)
-        body[io + 0xc8:io + 0xce] = bytes((7, 1, 0, 0, 0, 0))
-        outputs = signature_rows([(b'SV_Position', 1, 3, 0, 15), (b'SV_ClipDistance', 2, 3, 1, 15)])
+        outputs = [(b'SV_Position', 1, 3, 0, 15), (b'SV_ClipDistance', 2, 3, 1, 15)]
         for name, control, alias, error in (
             ('exact', 0x40000f, program[12], None),
             ('wrong-mask', 0x400007, program[12], 'unmapped mesh export target 13'),
             ('wrong-alias', 0x40000f, 0, 'unsupported packed vertex export'),
         ):
-            code = isa_words(*program[:11], 0xf80000cf, program[12], 0xf80008df, program[12],
-                             0xf800020f, alias, *program[13:])
-            struct.pack_into('<QQ', body, record, len(body), len(code))
-            struct.pack_into('<I', body, io + 0x194, control)
+            code = program[:11] + [0xf80000cf, program[12], 0xf80008df, program[12],
+                                   0xf800020f, alias] + program[13:]
             guest = root / 'clip.dxbc'
-            guest.write_bytes(pack(body + code, ((b'OSG1', outputs),)))
+            guest.write_bytes(mesh(code, control, outputs, [(7, 1, 0, 0, 0, 0)]))
             out = root / f'clip-{name}.cso'
             result = subprocess.run([compiler, sdk, root/'cache', 'gfx1013-container-ms', guest, out],
                                     capture_output=True, text=True)
@@ -814,16 +850,11 @@ def main():
                 assert 'SV_ClipDistance' in text and 'storeVertexOutput.f32(i32 171, i32 1' in text, text
         # An odd-width FP16 row leaves its last high half unused. The next row
         # starts at the next whole DWORD and consumes both halves of each source.
-        struct.pack_into('<I', body, io + 0x194, 0)
-        body[io + 0xc8:io + 0xce] = bytes((6, 1, 0, 1, 0, 3))
-        code = isa_words(*program[:11], 0xf80000cf, program[12],
-                         0xf800020f, program[12], *program[13:])
-        struct.pack_into('<QQ', body, record, len(body), len(code))
+        code = program[:11] + [0xf80000cf, program[12], 0xf800020f, program[12]] + program[13:]
         for name, component in (('packed', 6), ('packed-missing-half-row', 3)):
-            outputs = signature_rows([(b'SV_Position', 1, 3, 0, 15),
-                                      (b'TEXCOORD', 0, 6, 1, 7), (b'COLOR', 0, component, 2, 15)])
+            outputs = [(b'SV_Position', 1, 3, 0, 15), (b'TEXCOORD', 0, 6, 1, 7), (b'COLOR', 0, component, 2, 15)]
             guest = root / f'{name}.dxbc'
-            guest.write_bytes(pack(body + code, ((b'OSG1', outputs),)))
+            guest.write_bytes(mesh(code, 0, outputs, [(6, 1, 0, 1, 0, 3)]))
             out = root / f'{name}.cso'
             result = subprocess.run([compiler, sdk, root/'cache', 'gfx1013-container-ms', guest, out],
                                     capture_output=True, text=True)
@@ -835,6 +866,23 @@ def main():
                 text = subprocess.check_output([sdk/'dxc.exe', '-dumpbin', out], text=True)
                 assert text.count('call float @dx.op.legacyF16ToF32') == 7, text
                 assert 'TEXCOORD' in text and 'COLOR' in text, text
+        # A DXIL row has one interpolation mode. A float packed beside an
+        # integer is constant; a float beside another float stays linear.
+        body[io + 0xc8:io + 0xce] = bytes((6, 1, 0, 0, 0, 0))
+        code = isa_words(*program[:11], 0xf80000cf, program[12],
+                         0xf8000203, program[12], *program[13:])
+        struct.pack_into('<QQ', body, record, len(body), len(code))
+        for name, component, mode in (('integer-row', 1, 1), ('float-row', 3, 2)):
+            outputs = signature_rows([(b'SV_Position', 1, 3, 0, 15),
+                                      (b'COLOR', 0, component, 1, 1), (b'TEXCOORD', 0, 3, 1, 2)])
+            guest = root / f'{name}.dxbc'
+            guest.write_bytes(pack(body + code, ((b'OSG1', outputs),)))
+            out = root / f'{name}.cso'
+            result = subprocess.run([compiler, sdk, root/'cache', 'gfx1013-container-ms', guest, out],
+                                    capture_output=True, text=True)
+            assert result.returncode == 0, result.stderr
+            text = subprocess.check_output([sdk/'dxc.exe', '-dumpbin', out], text=True)
+            assert re.search(rf'!"TEXCOORD", i8 9, i8 0, ![0-9]+, i8 {mode},', text), text
         # A VALU write changes only active lanes; other lanes keep their earlier value.
         nested_or_widen = [
             0x7d880080, 0x7da40480, 0xbe96047e,  # Clear VCC, narrow to lanes 0 and 1, save EXEC.
@@ -1685,6 +1733,45 @@ def main():
             return saveexec_head + [0xbf880000 | len(then_v1), *then_v1, *gap, restore]
         kept = (r'(?P<then>%[\w.]+) = select i1 %[\w.]+, i32 2, i32 (?P<old>%[\w.]+)\n.*?'
                 r'= phi i32 \[ (?P=then), %mesh_then_end\d+ \], \[ (?P=old), %mesh_else_end\d+ \]')
+        for inside_skip in (False, True):
+            suffix = '-in-skip' if inside_skip else '-standalone'
+
+            def straight(name, arm, expected=None):
+                body = saveexec_head + arm
+                if inside_skip:
+                    return saveexec_skip(name + suffix, body, expected)
+                return run(name + suffix, program[:7] + body + program[7:], expected)
+
+            for name, restore in (('mov', 0xbefe0416), ('or', 0x88fe167e)):  # s_or_b64 exec, exec, s[22:23]
+                text = straight('saveexec-straight-if-' + name, then_v1 + [restore])
+                assert re.search(kept, text, re.S) and re.search(take, text), text
+            for name, inverse, skip in (('andn2', 0x8afe7e16, []), ('xor', 0x89fe167e, [0xbf880001])):
+                text = straight('saveexec-straight-pair-' + name, then_v1 + [inverse] + skip + else_v1 + [0xbefe0416])
+                tag = re.search(take, text)
+                assert tag, text
+                then_end, else_end = f'%mesh_then_end{tag[1]}', f'%mesh_else_end{tag[1]}'
+                pair = rf'phi i32 \[ (?P<left>2|%[\w.]+), {then_end} \], \[ (?P<right>3|%[\w.]+), {else_end} \]'
+                joined = re.search(pair, text)
+                assert joined, text
+                for arm_value, constant in ((joined['left'], '2'), (joined['right'], '3')):
+                    assert arm_value == constant or re.search(rf'{re.escape(arm_value)} = select i1 [^\n]+, i32 {constant},', text), text
+                assert_position_x(text, re.escape(joined[0]) if not inside_skip else r'phi i32')
+            for name, arm, reason in (
+                    ('missing-restore', then_v1, 'then arm lacks a saved-mask restore or inverse'),
+                    ('clobber', [0xbe960380, *then_v1, 0xbefe0416], 'then arm overwrites the saved EXEC'),
+                    ('export', [0xf80008cf, program[12], 0xbefe0416], 'then arm has a wave or memory side effect'),
+                    ('barrier', [0xbf8a0000, *then_v1, 0xbefe0416], 'then arm has a wave or memory side effect'),
+                    ('exec-write', [0xbefe04c1, *then_v1, 0xbefe0416], 'then arm depends on EXEC'),
+                    ('branch', [0xbf820002, *then_v1, 0xbefe0416], 'then arm is not straight-line'),
+                    ('else-scalar', [*then_v1, 0x8afe7e16, 0xbe9e0381, 0xbefe0416], 'else arm is not vector-only')):
+                straight('saveexec-straight-' + name, arm, reason)
+        text = saveexec_skip('saveexec-straight-skip-end', saveexec_head + then_v1 + [0x8afe7e16] + else_v1)
+        assert re.search(take, text) and re.search(arms, text), text
+        run('saveexec-straight-pair-missing-restore', program[:7] + saveexec_head + then_v1 +
+            [0x8afe7e16] + else_v1 + program[7:], 'else arm does not end at a full EXEC restore')
+        # A scheduled wait before a standalone EXECZ uses the existing skip path.
+        run('saveexec-before-execz-wait', program[:7] + saveexec_head +
+            [0xbf8c3f70, 0xbf880001, *then_v1, 0xbefe0416] + program[7:])
         for name, gap in (('saveexec-if', []), ('saveexec-if-gap', [0xbf8c3f70, 0xbf800000])):  # s_waitcnt; s_nop
             text = saveexec_skip(name, saveexec_if(gap))
             assert re.search(kept, text, re.S) and re.search(take, text), text

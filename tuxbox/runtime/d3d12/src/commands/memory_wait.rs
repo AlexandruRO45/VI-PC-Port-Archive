@@ -404,6 +404,7 @@ pub(super) unsafe extern "system" fn wait_value64(
             return Ok(());
         }
         let list_type = state.list_type.0;
+        state.phase_command = placement::PhaseCommand::Other;
         let mid_list = state.active.has_commands;
         trace_wait(address, comparison, target, word.value(), list_type, mid_list);
         if mid_list {

@@ -207,6 +207,56 @@ pub(super) unsafe extern "system" fn targets(
     };
 }
 
+fn single_primitive(topology: Option<D3D_PRIMITIVE_TOPOLOGY>, vertices: u32, instances: u32) -> bool {
+    use windows::Win32::Graphics::Direct3D::*;
+    instances == 1
+        && matches!(
+            (topology, vertices),
+            (Some(D3D_PRIMITIVE_TOPOLOGY_POINTLIST), 1)
+                | (Some(D3D_PRIMITIVE_TOPOLOGY_LINELIST | D3D_PRIMITIVE_TOPOLOGY_LINESTRIP), 2)
+                | (Some(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST | D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP), 3)
+        )
+}
+
+fn draw_command(
+    state: &super::Recording,
+    vertices: u32,
+    instances: u32,
+    indexed: bool,
+) -> super::placement::PhaseCommand {
+    use super::placement::PhaseCommand;
+    if !single_primitive(state.graphics_state.topology, vertices, instances)
+        || state.bound_placed_targets.is_empty()
+        || !(state.graphics_state.vertex_buffers.iter().any(Option::is_some)
+            || indexed && state.graphics_state.index_buffer.is_some())
+        || state.graphics_state.stream_output.iter().any(Option::is_some)
+        || state.dsv_bound
+        || state.predication.is_some()
+        || state.bindings.skip_draws
+        || state.bindings.null_usage.is_some()
+        || state.bindings.draw_trace.is_some()
+        || !matches!(
+            state.bindings.pipeline,
+            Some(super::compute_bindings::Pipeline::Regular(
+                _,
+                _,
+                _,
+                _,
+                _,
+                super::compute_bindings::PipelineOrder::SingleRasterView,
+                ..
+            ))
+        )
+    {
+        return PhaseCommand::Other;
+    }
+    // IA must assemble this one primitive before it can write color. A root
+    // buffer can name those same bytes during shading: keep those uses separate.
+    let mut shader = Default::default();
+    state.bindings.shader_buffers::<false>(&mut shader);
+    PhaseCommand::SingleDraw(shader)
+}
+
 /// # Safety
 ///
 /// The proxy contract (`proxy` module docs).
@@ -218,7 +268,7 @@ pub(super) unsafe extern "system" fn draw(
     start_instance: u32,
 ) {
     let mut state = recording(list);
-    if state.can_record() {
+    if state.can_record_command(|s| draw_command(s, vertices, instances, false)) {
         // SAFETY: `native` is the list's open native list, and the draw takes values only.
         state.draw(list, vertices != 0 && instances != 0, |native| unsafe {
             native.DrawInstanced(vertices, instances, start_vertex, start_instance);
@@ -447,7 +497,7 @@ pub(super) unsafe extern "system" fn draw_indexed(
     first_instance: u32,
 ) {
     let mut state = recording(list);
-    if state.can_record() {
+    if state.can_record_command(|s| draw_command(s, indices, instances, true)) {
         // SAFETY: `native` is the list's open native list, and the draw takes values only.
         state.draw(list, indices != 0 && instances != 0, |native| unsafe {
             native.DrawIndexedInstanced(indices, instances, first, base_vertex, first_instance);

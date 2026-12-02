@@ -23,3 +23,15 @@ fn masks_past_the_counted_ones_share_a_count() {
     assert!(ignored_mask(&mut masks, 1 << 41).is_some_and(|line| line.contains("2 other quad masks")));
     assert_eq!(masks.len(), COUNTED_MASKS + 1);
 }
+
+#[test]
+fn only_a_single_assembled_primitive_orders_all_its_inputs_before_color() {
+    use windows::Win32::Graphics::Direct3D::*;
+    assert!(single_primitive(Some(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST), 3, 1));
+    assert!(single_primitive(Some(D3D_PRIMITIVE_TOPOLOGY_POINTLIST), 1, 1));
+    assert!(single_primitive(Some(D3D_PRIMITIVE_TOPOLOGY_LINESTRIP), 2, 1));
+    assert!(!single_primitive(Some(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP), 4, 1));
+    assert!(!single_primitive(Some(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST), 3, 2));
+    assert!(!single_primitive(Some(D3D_PRIMITIVE_TOPOLOGY_3_CONTROL_POINT_PATCHLIST), 3, 1));
+    assert!(!single_primitive(None, 1, 1));
+}

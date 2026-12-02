@@ -16,6 +16,7 @@ extern "C" {
 #include <future>
 #include <iterator>
 #include <vector>
+#include "alias_pixel_shader.h"
 #include "course_shader.h"
 #include "gpu_indirect_shader.h"
 #include "branch_chain.h"

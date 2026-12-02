@@ -1,14 +1,5 @@
 // Lower the shared decoded CFG to DXIL operations. A scalar register holds one
 // 32-bit word per wave. Ordinary vector writes retain their old value on inactive lanes.
-inline bool mesh_partial_zero()
-{
-#if defined(_MSC_VER)
-    // C4996: keep the existing read-only CRT environment lookup without allocating a copy.
-    #pragma warning(suppress: 4996)
-#endif
-    const char* value=std::getenv("X2W_MESH57_PARTIAL_ZERO");
-    return value && value[0]=='1';
-}
 struct DirectCompute {
     // The nine inline float constants as binary16, which an f16 operand reads instead of the f32 pattern.
     static constexpr Word inline_half_words[]{0x3800, 0xb800, 0x3c00, 0xbc00, 0x4000,
@@ -71,6 +62,7 @@ struct DirectCompute {
             refuse(i.pc, "lane read/write needs full waves");
     }
     Emit &analysis;
+    const TranslationOptions options{};
     const GuestShaderStage *graphics_interface = nullptr;
     DxilModule ir;
     std::set<unsigned> allocated;
@@ -185,7 +177,7 @@ struct DirectCompute {
     string read(unsigned r) {
         if (compute_state && compute_state->has_spill(r))
             refuse(compute_pc, "symbolic VGPR lane read of " + reg(r));
-        if (graphics_input && !graphics_half_writes && mesh_partial_zero()) {
+        if (graphics_input && !graphics_half_writes && options.mesh_partial_zero) {
             const auto found = graphics_registers.find(r);
             if (found == graphics_registers.end() || found->second.empty()) {
                 const auto partial = partial_values.find(r);
@@ -195,7 +187,7 @@ struct DirectCompute {
         return read_storage(r);
     }
     string read_export(unsigned r) {
-        if (graphics_half_writes || !mesh_partial_zero()) return read_storage(r);
+        if (graphics_half_writes || !options.mesh_partial_zero) return read_storage(r);
         const auto found = graphics_registers.find(r);
         if (found != graphics_registers.end() && !found->second.empty()) return found->second;
         const auto partial = partial_values.find(r);

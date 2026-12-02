@@ -12,6 +12,42 @@ from project_tuxbox.verify import (
     screen_capture_problem, splash_skip_reason, stale_build, verify, xauthority_entry)
 
 
+class LanesCompilerTests(unittest.TestCase):
+    def test_explicit_compiler_is_staged_only_for_queue_mappings_with_private_paths_omitted(self):
+        from project_tuxbox.verify import stage_lanes_compiler
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            compiler, guest = root / "private-sdk", root / "guest"
+            compiler.mkdir()
+            guest.mkdir()
+            names = ("dxcompiler.dll", "dxil.dll")
+            for name in names:
+                (compiler / name).write_bytes(name.encode())
+            self.assertEqual(stage_lanes_compiler("lanes-selftest-labels", guest, compiler), {})
+            self.assertEqual(list(guest.iterdir()), [])
+            hashes = stage_lanes_compiler("lanes-selftest-queue-page-mappings", guest, compiler)
+            self.assertEqual(set(hashes), {f"windows-dxc/{name}" for name in names})
+            for name in names:
+                self.assertEqual((guest / name).read_bytes(), name.encode())
+
+    def test_implicit_app_local_and_system_lookup_and_missing_explicit_dll(self):
+        from project_tuxbox.verify import stage_lanes_compiler
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            guest, app = root / "guest", root / "lanes"
+            guest.mkdir()
+            app.mkdir()
+            gate = "lanes-selftest-queue-page-mappings"
+            with mock.patch("project_tuxbox.verify.BUILD", root):
+                self.assertEqual(stage_lanes_compiler(gate, guest, None), {})
+                (app / "dxcompiler.dll").write_bytes(b"compiler")
+                self.assertEqual(set(stage_lanes_compiler(gate, guest, None)), {"windows-dxc/dxcompiler.dll"})
+                self.assertEqual((guest / "dxcompiler.dll").read_bytes(), b"compiler")
+                with self.assertRaisesRegex(ValueError, "dxil.dll") as error:
+                    stage_lanes_compiler(gate, guest, app)
+                self.assertNotIn(directory, str(error.exception))
+
+
 class SplashSkipTests(unittest.TestCase):
     def test_only_software_presentation_skips_the_splash(self):
         self.assertIsNone(splash_skip_reason({}))
