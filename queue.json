@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T21:27:49Z",
+  "generated_at": "2026-12-02T21:30:18Z",
   "counts": {
     "total_open_scanned": 887,
     "gate_passing_candidates": 464,
     "needing_tests": 204,
     "ready_to_merge": 3,
     "llm_cached": 204,
-    "llm_calls_this_run": 1
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -1410,6 +1410,39 @@
       "red_flags": [
         "Index field follows the opcode table M0[9:0] rather than the spec's printed M0[7:0] in table 25; the discrepancy is noted but not resolved.",
         "Behavior change for an RDNA2-specific instruction that no known compiler emits, so real-workload impact is likely minimal and the test cover"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3711,
+      "title": "D3D12.X: keep first scale_indirect_pipeline entry alive across races",
+      "url": "https://github.com/xcl-dev/xcl/pull/3711",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "69391983bf2d922061cec249ac7363a95604359c",
+      "updated_at": "2026-12-02T21:28:55Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "fromthemoonx"
+      ],
+      "disagrees": false,
+      "testing_hint": "Verify that concurrent first-frame two-pass ExecuteIndirect(DispatchMesh) submits on a cold cache no longer crash in SetPipelineState, and that the new cache race unit test passes.",
+      "red_flags": [
+        "Unit test substitutes Arc<Entry> for real COM objects, so it does not exercise the actual D3D12 PSO/root-signature lifetime path",
+        "Race fix depends on callers never outliving cache entries; the Rewrite and DeferredWork raw-pointer lifetime assumptions are not changed or ",
+        "Summary text is truncated mid-sentence, so the stated fix description is incomplete"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -3067,37 +3100,6 @@
       "red_flags": [
         "from_raw_parts trusts BreadcrumbCount from the GPU-written DRED node; a bad count could read out of bounds",
         "The history slice is built twice in the same closure (ops and history vec), duplicating the null check and read"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3711,
-      "title": "D3D12.X: keep first scale_indirect_pipeline entry alive across races",
-      "url": "https://github.com/xcl-dev/xcl/pull/3711",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "69391983bf2d922061cec249ac7363a95604359c",
-      "updated_at": "2026-12-02T21:21:09Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify that concurrent first-frame two-pass ExecuteIndirect(DispatchMesh) submits on a cold cache no longer crash in SetPipelineState, and that the new cache race unit test passes.",
-      "red_flags": [
-        "Unit test substitutes Arc<Entry> for real COM objects, so it does not exercise the actual D3D12 PSO/root-signature lifetime path",
-        "Race fix depends on callers never outliving cache entries; the Rewrite and DeferredWork raw-pointer lifetime assumptions are not changed or ",
-        "Summary text is truncated mid-sentence, so the stated fix description is incomplete"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
