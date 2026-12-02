@@ -100,3 +100,7 @@ VICTORY_KEEP_GPU_WRITTEN=
 
 # No sound.
 MUTE=
+
+# Experimental periodic combined-pad reports, including unchanged held inputs.
+# Requires VICTORY_ONE_PAD=1; 0 (default) disables, 8 reports each poll.
+VICTORY_PAD_REPORT_MS=
