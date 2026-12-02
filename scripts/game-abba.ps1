@@ -9,17 +9,23 @@
 #
 # The order comes from `d3d12_ab_compare.py plan`: warm-up runs of each arm, discarded runs, then -Pairs pairs in
 # ABBA order. A warm-up or discarded run whose gate fails stops everything at once: the measured runs would fail the
-# same way. Each measured run is checked with `d3d12_ab_compare.py check`: its gate passed, its summary.json reads,
-# the pipeline cache was warm before the measured window, its exe is the one its arm started with, and its arm's own
-# -MoreA/-MoreB settings show in the runtime's settings line when the runtime writes one. A run that fails a check gets
-# an ab-excluded.txt (the comparison leaves it out) and its slot runs again, -Retry times (1). Runs go to <Out>\runs;
-# <Out> gets abba.json (the arms' inputs, what ran, what was left out and why), comparison.txt and comparison.json. A
-# run into an -Out used before first deletes what the earlier one wrote there (runs, abba.json, comparison.*).
+# same way. Each measured run is checked with `d3d12_ab_compare.py check`: it counts for the comparison (its gate
+# passed, its summary.json reads, it has a frame rate), the pipeline cache was warm before the measured window, its
+# exe is the one its arm started with, and its arm's own -MoreA/-MoreB settings show in the runtime's settings line
+# when the runtime writes one. A run that fails a check gets an ab-excluded.txt (the comparison leaves it out) and its
+# slot runs again, -Retry times (1). Runs go to <Out>\runs; <Out> gets abba.json (the arms' inputs, then each run as it
+# ends, what was left out and why), comparison.txt and comparison.json.
+#
+# Refused before any run: -Out in a checkout, or one folder with, inside or around -Game, -DataTemplate or a data
+# folder; a -MoreA/-MoreB item the settings line could never show (`d3d12_ab_compare.py settings`); a missing folder
+# or a checkout without scripts\game-gate.ps1. A run into an -Out whose abba.json this runner wrote first deletes what
+# the earlier run wrote there (runs, abba.json, comparison.*); an -Out holding any of those without it is refused.
 # Exit code: 0 with a comparison ("no clear difference" is one); 1 without one, either because the runs left do not
 # give one (comparison.txt says why) or on an error (nothing compared).
 # Options: -Pairs (4; 3 at least: the comparison needs 3 runs a side, or 4 pairs for a verdict from the pairs
-# themselves), -WorldSeconds (300), -MaxMinutes (45), -More (both arms), -PlayArgs, -Python, -DryRun (prints the plan
-# and every gate command, starts nothing). Two arms at 4 pairs and 300 s are 11 or 12 runs: about an hour.
+# themselves), -WorldSeconds (300), -MaxMinutes (45), -More (both arms), -PlayArgs, -Retry (1, 0 or more), -Python,
+# -DryRun (prints the plan and every gate command, checks no folder, starts and deletes nothing). Two arms at 4 pairs
+# and 300 s are 11 or 12 runs: about an hour.
 param(
     [string]$Game = '',
     [string]$DataTemplate = '',
@@ -45,10 +51,17 @@ $repo = Split-Path -Parent $PSScriptRoot
 $compare = Join-Path $repo 'tools\d3d12_ab_compare.py'
 if (-not $Python) { $Python = (Get-Command python -ErrorAction Stop).Source }
 $pwsh = (Get-Process -Id $PID).Path
+$schema = 'leonida-abba-run/1'
 # One spelling per folder: its full path without an ending separator, compared without case on Windows.
 function Get-FolderPath([string]$Path) { [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($Path)) }
 $pathCase = if ($IsWindows) { [StringComparison]::OrdinalIgnoreCase } else { [StringComparison]::Ordinal }
 $sep = [IO.Path]::DirectorySeparatorChar
+# Whether the folder $Inner is the folder $Outer or inside it.
+function Test-Within([string]$Inner, [string]$Outer) { ($Inner + $sep).StartsWith($Outer + $sep, $pathCase) }
+# The text files this runner writes: UTF-8 without a byte order mark, LF line ends, one final newline.
+function Write-TextFile([string]$Path, [string]$Content) {
+    [IO.File]::WriteAllText($Path, ((($Content -replace "`r`n", "`n") -replace '\n+\z', '') + "`n"))
+}
 
 foreach ($need in 'Game', 'DataTemplate', 'Out') {
     if (-not (Get-Variable $need -ValueOnly)) { throw "-$need is needed" }
@@ -71,10 +84,33 @@ if ($builds) {
 }
 # Refused before any run: 2 pairs are 2 runs a side, which never give a comparison, and only after an hour of runs.
 if ($Pairs -lt 3) { throw '-Pairs is 3 or more: the comparison needs 3 runs a side (with fewer than 4 pairs it fits each side and a linear trend), and 4 pairs give a verdict from the pairs themselves' }
+if ($Retry -lt 0) { throw '-Retry is 0 or more: how many times a measured run left out runs again' }
 $Out = Get-FolderPath $Out
 # This runner's own checkout too: in two-build mode it is neither arm's.
 foreach ($checkout in $CheckoutA, $CheckoutB, (Get-FolderPath $repo)) {
-    if (($Out + $sep).StartsWith($checkout + $sep, $pathCase)) { throw "-Out is inside a checkout: $Out" }
+    if (Test-Within $Out $checkout) { throw "-Out is inside a checkout: $Out" }
+}
+# The folders every gate run reads or writes: the runs' folders would mix with them, and a re-run's clean-up with them.
+$inputs = [ordered]@{ '-Game' = (Get-FolderPath $Game); '-DataTemplate' = (Get-FolderPath $DataTemplate) }
+if ($builds) {
+    $inputs['-DataA'] = Get-FolderPath $DataA
+    $inputs['-DataB'] = Get-FolderPath $DataB
+} else {
+    $inputs['-Data'] = Get-FolderPath $Data
+}
+foreach ($name in $inputs.Keys) {
+    if ((Test-Within $Out $inputs[$name]) -or (Test-Within $inputs[$name] $Out)) {
+        throw "-Out and $name are one folder, or one is inside the other: $Out"
+    }
+}
+# Each arm's own settings are looked for in its runs' settings line, read the way the gate reads -More: an item that
+# line could never show would leave every run of the arm out, an hour later.
+foreach ($arm in 'A', 'B') {
+    $armMore = if ($arm -eq 'A') { $MoreA } else { $MoreB }
+    $said = & $Python -I $compare settings "--more=$armMore" | Out-String
+    if ($LASTEXITCODE) { throw "d3d12_ab_compare.py settings failed (exit $LASTEXITCODE)" }
+    $unshowable = @(($said | ConvertFrom-Json).unshowable)
+    if ($unshowable.Count) { throw "-More${arm}: $($unshowable -join '; '): the runtime's settings line could never show it" }
 }
 $root = Join-Path $Out 'runs'
 
@@ -87,17 +123,47 @@ $slots = @($order.warm_up_and_discarded | ForEach-Object { [pscustomobject]@{ Ki
     @($order.measured | ForEach-Object { [pscustomobject]@{ Kind = 'measured'; Arm = $_ } })
 "mode: $(if ($builds) { 'two builds' } else { 'one exe, two settings' }); $($slots.Count) runs, $Pairs pairs"
 
+# What ran with what, written at the start and after each run, so that an error leaves it too. The paths are this
+# machine's: the record is a local file, like the runs' own run.json.
+$record = [ordered]@{ schema = $schema; builds = $builds; pairs = $Pairs; world_seconds = $WorldSeconds;
+    max_minutes = $MaxMinutes; retry = $Retry; more = $More; more_a = $MoreA; more_b = $MoreB; play_args = $PlayArgs;
+    game = $inputs['-Game']; data_template = $inputs['-DataTemplate']; checkout_a = $CheckoutA; checkout_b = $CheckoutB;
+    data_a = (Get-FolderPath $DataA); data_b = (Get-FolderPath $DataB); runs = @() }
+function Save-Record { Write-TextFile (Join-Path $Out 'abba.json') ($record | ConvertTo-Json -Depth 5) }
+
 if (-not $DryRun) {
-    # The run folders' names repeat from one run to the next: a folder kept from an earlier run into this -Out would
-    # keep its ab-excluded.txt (a good run left out) and its data copy, and its comparison would pass for this one's.
-    foreach ($old in $root, (Join-Path $Out 'abba.json'), (Join-Path $Out 'comparison.txt'), (Join-Path $Out 'comparison.json')) {
+    # Everything a gate run needs is checked before anything is deleted.
+    foreach ($name in $inputs.Keys) {
+        if (-not (Test-Path -LiteralPath $inputs[$name] -PathType Container)) { throw "$name is not a folder: $($inputs[$name])" }
+    }
+    foreach ($checkout in $CheckoutA, $CheckoutB) {
+        if (-not (Test-Path -LiteralPath (Join-Path $checkout 'scripts\game-gate.ps1') -PathType Leaf)) {
+            throw "no scripts\game-gate.ps1 in $checkout`: each arm runs its own checkout's gate"
+        }
+    }
+    # The run folders' names repeat from one run to the next: a folder kept from an earlier run would keep its
+    # ab-excluded.txt (a good run left out) and its data copy, and an old comparison would pass for this one's. So
+    # what an earlier run wrote is deleted, but only when its abba.json says this runner wrote it.
+    $recordFile = Join-Path $Out 'abba.json'
+    $outputs = @($root, $recordFile, (Join-Path $Out 'comparison.txt'), (Join-Path $Out 'comparison.json'))
+    $ours = $false
+    if (Test-Path -LiteralPath $recordFile -PathType Leaf) {
+        try { $ours = (Get-Content -LiteralPath $recordFile -Raw | ConvertFrom-Json).schema -eq $schema } catch { $ours = $false }
+    }
+    if (-not $ours) {
+        $held = @($outputs | Where-Object { Test-Path -LiteralPath $_ } |
+            Where-Object { $_ -ne $root -or @(Get-ChildItem -LiteralPath $_ -Force).Count })
+        if ($held.Count) {
+            throw "-Out holds runs, abba.json or comparison files that this runner did not write (no abba.json of its own): $Out"
+        }
+    }
+    foreach ($old in $outputs) {
         if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old -Recurse -Force }
     }
+    New-Item -ItemType Directory -Force $Out | Out-Null
+    Save-Record
 }
 
-# The arms' inputs, so that the record alone says how to run them again (each run's folder has its run.json too).
-$record = [ordered]@{ schema = 'leonida-abba-run/1'; builds = $builds; pairs = $Pairs; world_seconds = $WorldSeconds;
-    max_minutes = $MaxMinutes; retry = $Retry; more = $More; more_a = $MoreA; more_b = $MoreB; play_args = $PlayArgs; runs = @() }
 $exes = @{}
 $measured = @()
 $index = 0
@@ -113,7 +179,10 @@ foreach ($slot in $slots) {
         $dir = Join-Path $root $label
         $gateArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $gate, 'run', '-Game', $Game, '-Data', $armData,
             '-DataTemplate', $DataTemplate, '-Name', $label, '-RunRoot', $root, '-RunDir', $dir, '-WorldSeconds', $WorldSeconds,
-            '-MaxMinutes', $MaxMinutes, '-More', $settings, '-PlayArgs', $PlayArgs, '-Python', $Python)
+            '-MaxMinutes', $MaxMinutes, '-Python', $Python)
+        # PowerShell 7.0 to 7.2 drop an empty argument to a program: the gate would read the next name as its value.
+        if ($settings) { $gateArgs += @('-More', $settings) }
+        if ($PlayArgs) { $gateArgs += @('-PlayArgs', $PlayArgs) }
         if ($DryRun) {
             "$index $($slot.Kind) $($slot.Arm): $gate run -Name $label -Data $armData -More '$settings'"
             if ($slot.Kind -eq 'measured') { $measured += "$($slot.Arm):$dir" }
@@ -128,22 +197,21 @@ foreach ($slot in $slots) {
         $exe = $meta.exe_sha16
         if (-not $exes.ContainsKey($slot.Arm)) { $exes[$slot.Arm] = $exe }
         $entry = [ordered]@{ position = $index; kind = $slot.Kind; arm = $slot.Arm; folder = $label; exe = $exe; commit = $meta.commit; left_out = $null }
+        $record.runs += $entry
+        Save-Record
         if ($slot.Kind -ne 'measured') {
-            $record.runs += $entry
             # A warm-up or discarded run is not compared, but a gate that fails here (0 PASS, 1 FAIL, 2 ERROR) would
             # fail the measured runs after it too: stop now rather than an hour later with too few runs.
             if ($gateExit) { throw "$label failed its gate (exit $gateExit, its summary.json says why): stopped before the measured runs" }
             break
         }
-        $checkArgs = @('-I', $compare, 'check', $dir, '--exe', $exes[$slot.Arm])
-        foreach ($item in ($own -split ';' | ForEach-Object { $_.Trim() } | Where-Object { $_ })) { $checkArgs += @('--setting', $item) }
-        $checkText = & $Python @checkArgs | Out-String
+        $checkText = & $Python -I $compare check $dir "--exe=$($exes[$slot.Arm])" "--more=$own" | Out-String
         if ($LASTEXITCODE) { throw "d3d12_ab_compare.py check failed on $label (exit $LASTEXITCODE)" }
         $why = ($checkText | ConvertFrom-Json).excluded
         $entry.left_out = $why
-        $record.runs += $entry
+        Save-Record
         if ($why) {
-            Set-Content (Join-Path $dir 'ab-excluded.txt') $why -Encoding utf8
+            Write-TextFile (Join-Path $dir 'ab-excluded.txt') $why
             "  left out: $why"
             if ($attempt -lt $Retry) { continue }
         }
@@ -156,15 +224,13 @@ if ($DryRun) {
     "then: $Python -I $compare abba $($measured -join ' ')"
     exit 0
 }
-New-Item -ItemType Directory -Force $Out | Out-Null
-$record | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $Out 'abba.json') -Encoding utf8
 # Each output is used only once its command has succeeded: no empty comparison passes for one.
 $json = & $Python -I $compare abba @measured --json | Out-String
 if ($LASTEXITCODE) { throw "d3d12_ab_compare.py abba failed (exit $LASTEXITCODE): no comparison" }
 $text = & $Python -I $compare abba @measured | Out-String
 if ($LASTEXITCODE) { throw "d3d12_ab_compare.py abba failed (exit $LASTEXITCODE): no comparison" }
-Set-Content (Join-Path $Out 'comparison.json') $json -Encoding utf8
-Set-Content (Join-Path $Out 'comparison.txt') $text -Encoding utf8
+Write-TextFile (Join-Path $Out 'comparison.json') $json
+Write-TextFile (Join-Path $Out 'comparison.txt') $text
 $text
 # Too few runs left, or unbalanced pairs: the files say why, and the exit code says there is no comparison.
 if ($null -eq ($json | ConvertFrom-Json).result) { exit 1 }

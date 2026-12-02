@@ -83,7 +83,9 @@ class Pairs(unittest.TestCase):
 
 class Runs(unittest.TestCase):
     def setUp(self):
-        self.dir = tempfile.mkdtemp(prefix="ab-test-")
+        tmp = tempfile.TemporaryDirectory(prefix="ab-test-")
+        self.addCleanup(tmp.cleanup)
+        self.dir = tmp.name
 
     def gate(self, name, fps, result="PASS"):
         d = os.path.join(self.dir, name)
@@ -106,18 +108,18 @@ class Runs(unittest.TestCase):
         self.assertAlmostEqual(ab.run_value(self.gate("ok", 25.0))[0], 40.0)
         self.assertEqual(ab.run_value(self.gate("bad", 25.0, "FAIL"))[2], "gate FAIL")
 
-    def summary_run(self, name, result="PASS", warm=80.0, exe="1" * 16, settings=None):
+    def summary_run(self, name, result="PASS", warm=80.0, exe="1" * 16, settings=None, fps=25.0):
         """A gate run folder with its world at 80 s."""
         d = os.path.join(self.dir, name)
         os.makedirs(d)
         with open(os.path.join(d, "summary.json"), "w", encoding="utf-8") as f:
             json.dump({"run": {"exe_sha16": exe}, "verdict": {"result": result}, "settings": settings or {},
-                       "times": {"world_at_s": 80.0, "warm_at_s": warm}, "fps": {"median": 25.0}}, f)
+                       "times": {"world_at_s": 80.0, "warm_at_s": warm}, "fps": {"median": fps}}, f)
         return d
 
     def test_check_keeps_a_good_run_and_gives_its_exe(self):
         d = self.summary_run("ok", settings={"LEONIDA_X": "1", "LEONIDA_P": "<hidden, 9 chars>"})
-        self.assertEqual(ab.check_run(d, exe="1" * 16, settings=("LEONIDA_X=1", "LEONIDA_P=F:\\x")), (None, "1" * 16))
+        self.assertEqual(ab.check_run(d, exe="1" * 16, more="LEONIDA_X=1;LEONIDA_P=F:\\x"), (None, "1" * 16))
 
     def test_check_leaves_out_what_does_not_measure_the_arm(self):
         why = {
@@ -126,14 +128,43 @@ class Runs(unittest.TestCase):
             "pipelines were made in the measured window": ab.check_run(self.summary_run("late", warm=150.0)),
             "another exe than its arm's first run": ab.check_run(self.summary_run("exe", exe="2" * 16), exe="1" * 16),
             "LEONIDA_X shows another value": ab.check_run(self.summary_run("off", settings={"LEONIDA_X": "0"}),
-                                                          settings=("LEONIDA_X=1",)),
+                                                          more="LEONIDA_X=1"),
             "LEONIDA_X is not in the settings line": ab.check_run(self.summary_run("gone", settings={"LEONIDA_Y": "1"}),
-                                                                  settings=("LEONIDA_X=1",)),
+                                                                  more="LEONIDA_X=1"),
         }
         for expected, (got, _exe) in why.items():
             self.assertEqual(got, expected)
         # A runtime without the settings line: nothing to check the setting against.
-        self.assertIsNone(ab.check_run(self.summary_run("old"), settings=("LEONIDA_X=1",))[0])
+        self.assertIsNone(ab.check_run(self.summary_run("old"), more="LEONIDA_X=1")[0])
+
+    def test_check_leaves_out_what_abba_leaves_out(self):
+        # One definition of a run that counts: a PASS with no frame rate is left out by `abba`, so by `check` too,
+        # and the runner runs its slot again.
+        d = self.summary_run("no-rate", fps=None)
+        self.assertEqual(ab.run_value(d)[2], "no frame rate")
+        self.assertEqual(ab.check_run(d, exe="1" * 16), ("no frame rate", "1" * 16))
+
+    def test_check_reads_the_arms_settings_as_the_gate_does(self):
+        # scripts/game-gate.ps1 splits -More at ";", drops items without "=" and trims names and values.
+        d = self.summary_run("trim", settings={"LEONIDA_X": "1", "LEONIDA_Y": "2"})
+        self.assertEqual(ab.check_run(d, more=" LEONIDA_X = 1 ;; LEONIDA_Y=2 ; "), (None, "1" * 16))
+        self.assertEqual(ab.check_run(d, more="LEONIDA_X=1;LEONIDA_Y= 3"), ("LEONIDA_Y shows another value", "1" * 16))
+
+    def test_settings_the_line_could_never_show_are_named(self):
+        items, unshowable = ab.arm_settings(" LEONIDA_X = 1 ;LEONIDA_LONG=" + "1" * ab.SHOWN + ";;")
+        self.assertEqual(items, [("LEONIDA_X", "1"), ("LEONIDA_LONG", "1" * ab.SHOWN)])
+        self.assertEqual(unshowable, [])
+        _items, unshowable = ab.arm_settings("leonida_x=1;OTHER=1;LEONIDA_X;LEONIDA_E=;LEONIDA_S=a b;LEONIDA_L="
+                                             + "1" * (ab.SHOWN + 1))
+        self.assertEqual(unshowable, [
+            "leonida_x is not a LEONIDA_ name in capitals", "OTHER is not a LEONIDA_ name in capitals",
+            "LEONIDA_X is not NAME=value", "LEONIDA_E has no value", "LEONIDA_S's value has a space",
+            f"LEONIDA_L's value is longer than the {ab.SHOWN} characters the settings line shows"])
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(ab.main(["settings", "--more=LEONIDA_X=1;LEONIDA_S=a b"]), 0)
+        self.assertEqual(json.loads(out.getvalue()),
+                         {"settings": [["LEONIDA_X", "1"]], "unshowable": ["LEONIDA_S's value has a space"]})
 
     def test_check_prints_json(self):
         out = io.StringIO()
@@ -177,7 +208,9 @@ class Runs(unittest.TestCase):
 
 class Phases(unittest.TestCase):
     def test_a_switch_effect_and_its_counters_per_pair_of_blocks(self):
-        path = os.path.join(tempfile.mkdtemp(prefix="ab-phases-"), "run.log")
+        tmp = tempfile.TemporaryDirectory(prefix="ab-phases-")
+        self.addCleanup(tmp.cleanup)
+        path = os.path.join(tmp.name, "run.log")
         with open(path, "w", encoding="utf-8") as f:
             for n in range(12):
                 on = n % 2

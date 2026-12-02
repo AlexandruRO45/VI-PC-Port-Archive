@@ -13,28 +13,33 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPT = os.path.join(ROOT, "scripts", "game-abba.ps1")
 PWSH = shutil.which("pwsh")
 
-# Stands in for scripts\game-gate.ps1 in a made-up checkout: the same parameters, no game. It notes each call, copies
-# "data" (a file named by the test's tag), and writes run.json and summary.json in the shapes of tools/game_gate.py
-# (the fields tools/d3d12_ab_compare.py reads): A at 50 fps, B at 40. stub.json, next to it, says how a run named
-# there ends: FAIL (a failed verdict, exit 1) or cut (summary.json cut short, exit 1); any other run passes.
+# Stands in for scripts\game-gate.ps1 in a made-up checkout: the same parameters, no game. It notes each call (the
+# parameters it was given among them), copies "data" (a file named by the test's tag), and writes run.json and
+# summary.json in the shapes of tools/game_gate.py (the fields tools/d3d12_ab_compare.py reads): A at 50 fps, B at
+# 40, settings as the gate reads -More. stub.json, next to it, says how a run named there ends: FAIL (a failed
+# verdict, exit 1), cut (summary.json cut short, exit 1), otherexe (another exe), othersettings (LEONIDA_X shows
+# another value) or nofps (a PASS without a frame rate); any other run passes.
 STUB_GATE = r"""param([Parameter(Position = 0)][string]$Verb, [string]$Game, [string]$Data, [string]$DataTemplate,
     [string]$Name, [string]$RunRoot, [string]$RunDir, [int]$WorldSeconds, [int]$MaxMinutes, [string]$More,
     [string]$PlayArgs, [string]$Python)
 $ErrorActionPreference = 'Stop'
 $stub = Get-Content (Join-Path $PSScriptRoot 'stub.json') -Raw | ConvertFrom-Json -AsHashtable
-Add-Content (Join-Path $PSScriptRoot 'calls.txt') "$Name|$More|$PlayArgs"
+$bound = ($PSBoundParameters.Keys | Sort-Object) -join ','
+Add-Content (Join-Path $PSScriptRoot 'calls.txt') "$Name|$More|$PlayArgs|$bound"
 New-Item -ItemType Directory -Force (Join-Path $RunDir 'data') | Out-Null
 Set-Content (Join-Path $RunDir 'data' "$($stub.tag).txt") 'saves'
 $how = if ($stub.runs.ContainsKey($Name)) { $stub.runs[$Name] } else { 'PASS' }
-[ordered]@{ name = $Name; commit = 'abc1234'; exe_sha16 = '1' * 16; play_args = $PlayArgs } |
+$exe = if ($how -eq 'otherexe') { '2' * 16 } else { '1' * 16 }
+[ordered]@{ name = $Name; commit = 'abc1234'; exe_sha16 = $exe; play_args = $PlayArgs } |
     ConvertTo-Json | Set-Content (Join-Path $RunDir 'run.json')
 $summary = Join-Path $RunDir 'summary.json'
 if ($how -eq 'cut') { Set-Content $summary '{"run": {"exe_sha16": ' -NoNewline; exit 1 }
 $settings = [ordered]@{}
 foreach ($s in ($More -split ';' | Where-Object { $_ -match '=' })) { $k, $v = $s -split '=', 2; $settings[$k.Trim()] = $v.Trim() }
-$fps = if ($Name -match '-B(-retry\d+)?$') { 40.0 } else { 50.0 }
+if ($how -eq 'othersettings') { $settings['LEONIDA_X'] = 'other' }
+$fps = if ($how -eq 'nofps') { $null } elseif ($Name -match '-B(-retry\d+)?$') { 40.0 } else { 50.0 }
 $result = if ($how -eq 'FAIL') { 'FAIL' } else { 'PASS' }
-[ordered]@{ run = @{ exe_sha16 = '1' * 16 }; verdict = @{ result = $result }; settings = $settings
+[ordered]@{ run = @{ exe_sha16 = $exe }; verdict = @{ result = $result }; settings = $settings
     times = @{ world_at_s = 80.0; warm_at_s = 90.0 }; fps = @{ median = $fps; draws_median = 4000 } } |
     ConvertTo-Json -Depth 4 | Set-Content $summary
 exit $(if ($result -eq 'PASS') { 0 } else { 1 })
@@ -84,10 +89,10 @@ class DryRun(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.dir = self.tmp.name
 
-    def run_script(self, *args):
-        r = subprocess.run([PWSH, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", SCRIPT, "-Game", "G",
-                            "-DataTemplate", "T", "-Out", os.path.join(self.dir, "out"), "-Python", sys.executable,
-                            "-DryRun", *args], capture_output=True, text=True, timeout=120)
+    def run_script(self, *args, out=None, game="G", template="T"):
+        r = subprocess.run([PWSH, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", SCRIPT, "-Game", game,
+                            "-DataTemplate", template, "-Out", out or os.path.join(self.dir, "out"), "-Python",
+                            sys.executable, "-DryRun", *args], capture_output=True, text=True, timeout=120)
         return r.returncode, r.stdout, r.stderr
 
     def slots(self, out):
@@ -130,15 +135,24 @@ class DryRun(unittest.TestCase):
         a, b = os.path.join(self.dir, "a"), os.path.join(self.dir, "b")
         os.makedirs(a)
         os.makedirs(b)
+        one = ("-Data", same, "-MoreA", "LEONIDA_X=0")
         cases = [
             ("share their caches", ("-CheckoutA", a, "-CheckoutB", b, "-DataA", same, "-DataB", same)),
-            # One folder spelled with an ending separator is still one folder.
+            # One folder spelled with an ending separator, or in another case (Windows), is still one folder.
             ("share their caches", ("-CheckoutA", a, "-CheckoutB", b, "-DataA", same, "-DataB", same + os.sep)),
+            ("share their caches", ("-CheckoutA", a, "-CheckoutB", b, "-DataA", same, "-DataB", same.swapcase())),
             ("need -DataA and -DataB", ("-CheckoutA", a, "-CheckoutB", b)),
             ("the arms would be the same", ("-Data", same)),
             ("-Pairs is 3 or more", ("-Data", same, "-MoreB", "LEONIDA_X=1", "-Pairs", "1")),
             # 2 pairs are 2 runs a side: no comparison could come of them, so nothing runs.
             ("-Pairs is 3 or more", ("-Data", same, "-MoreB", "LEONIDA_X=1", "-Pairs", "2")),
+            ("-Retry is 0 or more", ("-Data", same, "-MoreB", "LEONIDA_X=1", "-Retry", "-1")),
+            # What the runtime's settings line can never show, so that no run of the arm could pass its check.
+            ("-MoreB: LEONIDA_X's value has a space", one + ("-MoreB", "LEONIDA_X=a b")),
+            ("-MoreB: leonida_x is not a LEONIDA_ name in capitals", one + ("-MoreB", "leonida_x=1")),
+            ("-MoreB: LEONIDA_X is not NAME=value", one + ("-MoreB", "LEONIDA_X")),
+            ("-MoreA: LEONIDA_X's value is longer than the 120 characters", ("-Data", same, "-MoreA",
+                                                                              "LEONIDA_X=" + "1" * 121)),
         ]
         for message, args in cases:
             code, _out, err = self.run_script(*args)
@@ -146,25 +160,49 @@ class DryRun(unittest.TestCase):
             self.assertIn(message, err)
 
     def test_the_output_is_not_in_a_checkout(self):
-        r = subprocess.run([PWSH, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", SCRIPT, "-Game", "G",
-                            "-DataTemplate", "T", "-Out", os.path.join(ROOT, "abba-out"), "-Data", "D",
-                            "-MoreB", "LEONIDA_X=1", "-Python", sys.executable, "-DryRun"],
-                           capture_output=True, text=True, timeout=120)
-        self.assertNotEqual(r.returncode, 0)
-        self.assertIn("-Out is inside a checkout", r.stderr)
+        for root in (ROOT, ROOT.swapcase()):  # Windows paths ignore case
+            code, out, err = self.run_script("-Data", "D", "-MoreB", "LEONIDA_X=1", out=os.path.join(root, "abba-out"))
+            self.assertNotEqual(code, 0, out)
+            self.assertIn("-Out is inside a checkout", err)
 
     def test_two_builds_keep_the_output_out_of_the_runners_checkout_too(self):
         # Neither arm's checkout is this one, where the runner lives: its tree is no place for runs either.
         a, b = os.path.join(self.dir, "a"), os.path.join(self.dir, "b")
         os.makedirs(os.path.join(a, "scripts"))
         os.makedirs(os.path.join(b, "scripts"))
-        r = subprocess.run([PWSH, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", SCRIPT, "-Game", "G",
-                            "-DataTemplate", "T", "-Out", os.path.join(ROOT, "abba-out"), "-CheckoutA", a,
-                            "-DataA", os.path.join(self.dir, "da"), "-CheckoutB", b, "-DataB",
-                            os.path.join(self.dir, "db"), "-Pairs", "3", "-Python", sys.executable, "-DryRun"],
-                           capture_output=True, text=True, timeout=120)
-        self.assertNotEqual(r.returncode, 0, r.stdout)
-        self.assertIn("-Out is inside a checkout", r.stderr)
+        code, out, err = self.run_script("-CheckoutA", a, "-DataA", os.path.join(self.dir, "da"), "-CheckoutB", b,
+                                         "-DataB", os.path.join(self.dir, "db"), "-Pairs", "3",
+                                         out=os.path.join(ROOT, "abba-out"))
+        self.assertNotEqual(code, 0, out)
+        self.assertIn("-Out is inside a checkout", err)
+
+    def test_the_output_is_apart_from_the_game_the_template_and_the_data(self):
+        # A re-run deletes what the runner wrote in -Out: -Out is none of those folders, in none, and holds none.
+        out = os.path.join(self.dir, "out")
+        for flag, key in (("-Game", "game"), ("-DataTemplate", "template"), ("-Data", "data")):
+            for relation in ("the same", "inside", "around"):
+                folders = {k: os.path.join(self.dir, k) for k in ("game", "template", "data")}
+                where = out
+                if relation == "the same":
+                    where = folders[key]
+                elif relation == "inside":
+                    where = os.path.join(folders[key], "out")
+                else:
+                    folders[key] = os.path.join(out, key)
+                code, _out, err = self.run_script("-Data", folders["data"], "-MoreB", "LEONIDA_X=1", out=where,
+                                                  game=folders["game"], template=folders["template"])
+                self.assertNotEqual(code, 0, (flag, relation))
+                self.assertIn(f"-Out and {flag} are one folder", err)
+        # In another case (Windows), and a build's own data folder.
+        data = os.path.join(self.dir, "data")
+        code, _out, err = self.run_script("-Data", data, "-MoreB", "LEONIDA_X=1", out=data.swapcase())
+        self.assertIn("-Out and -Data are one folder", err)
+        a, b = os.path.join(self.dir, "a"), os.path.join(self.dir, "b")
+        os.makedirs(a)
+        os.makedirs(b)
+        code, _out, err = self.run_script("-CheckoutA", a, "-DataA", os.path.join(self.dir, "da"), "-CheckoutB", b,
+                                          "-DataB", os.path.join(out, "db"), out=out)
+        self.assertIn("-Out and -DataB are one folder", err)
 
 
 @unittest.skipUnless(os.name == "nt" and PWSH, "needs Windows and pwsh")
@@ -177,28 +215,39 @@ class StubGate(unittest.TestCase):
         self.dir = self.tmp.name
         self.checkout = os.path.join(self.dir, "checkout")
         os.makedirs(os.path.join(self.checkout, "scripts"))
-        write(os.path.join(self.checkout, "scripts", "game-gate.ps1"), STUB_GATE)
+        self.gate = os.path.join(self.checkout, "scripts", "game-gate.ps1")
+        write(self.gate, STUB_GATE)
+        self.folders = {k: os.path.join(self.dir, k) for k in ("game", "template", "data")}
+        for folder in self.folders.values():
+            os.makedirs(folder)
         self.out = os.path.join(self.dir, "out")
 
-    def run_abba(self, tag, ends=None, python=sys.executable):
+    def run_abba(self, tag, ends=None, python=sys.executable, opts=None):
+        """(the runner's result, the stand-in gate's calls as dicts); opts change or (None) drop an argument."""
         write(os.path.join(self.checkout, "scripts", "stub.json"), json.dumps({"tag": tag, "runs": ends or {}}))
         calls = os.path.join(self.checkout, "scripts", "calls.txt")
         if os.path.exists(calls):
             os.remove(calls)
-        r = subprocess.run([PWSH, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", SCRIPT, "-Game", self.dir,
-                            "-DataTemplate", self.dir, "-Out", self.out, "-Data", os.path.join(self.dir, "data"),
-                            "-CheckoutA", self.checkout, "-CheckoutB", self.checkout, "-More", "LEONIDA_Y=2",
-                            "-MoreA", "LEONIDA_X=0", "-MoreB", "LEONIDA_X=1", "-PlayArgs", "-SeriesS -NoFrameGen",
-                            "-Pairs", "3", "-MaxMinutes", "30", "-Python", python],
-                           capture_output=True, text=True, timeout=600)
+        args = {"-Game": self.folders["game"], "-DataTemplate": self.folders["template"], "-Out": self.out,
+                "-Data": self.folders["data"], "-CheckoutA": self.checkout, "-CheckoutB": self.checkout,
+                "-More": "LEONIDA_Y=2", "-MoreA": "LEONIDA_X=0", "-MoreB": "LEONIDA_X=1",
+                "-PlayArgs": "-SeriesS -NoFrameGen", "-Pairs": "3", "-MaxMinutes": "30", "-Python": python}
+        args.update(opts or {})
+        command = [PWSH, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", SCRIPT]
+        for name, value in args.items():
+            if value is not None:
+                command += [name, value]
+        r = subprocess.run(command, capture_output=True, text=True, timeout=600)
         made = []
         if os.path.exists(calls):
             with open(calls, encoding="utf-8") as f:
-                made = [line.split("|") for line in f.read().splitlines() if line]
+                for line in f.read().splitlines():
+                    name, more, play, bound = line.split("|")
+                    made.append({"name": name, "more": more, "play": play, "bound": bound.split(",")})
         return r, made
 
     def read_json(self, name):
-        with open(os.path.join(self.out, name), encoding="utf-8-sig") as f:
+        with open(os.path.join(self.out, name), encoding="utf-8") as f:
             return json.load(f)
 
     def assert_compared(self, r):
@@ -206,35 +255,43 @@ class StubGate(unittest.TestCase):
         c = self.read_json("comparison.json")
         self.assertEqual([(run["arm"], run["left_out"]) for run in c["runs"]], [(arm, None) for arm in "ABBAAB"])
         self.assertEqual(c["verdict"], "B slower")  # 25 ms a frame against 20
-        with open(os.path.join(self.out, "comparison.txt"), encoding="utf-8-sig") as f:
+        with open(os.path.join(self.out, "comparison.txt"), encoding="utf-8") as f:
             self.assertIn("verdict: B slower", f.read())
+
+    def left_out(self):
+        return [(run["folder"], run["left_out"]) for run in self.read_json("abba.json")["runs"] if run["left_out"]]
 
     def test_a_failed_run_is_left_out_and_its_slot_runs_again(self):
         r, made = self.run_abba("first", {"06-measured-B": "FAIL"})
         self.assert_compared(r)
-        self.assertEqual([name for name, _more, _play in made],
+        self.assertEqual([call["name"] for call in made],
                          ["01-warm-up-A", "02-warm-up-B", "03-discarded-A", "04-measured-A", "05-measured-B",
                           "06-measured-B", "06-measured-B-retry1", "07-measured-A", "08-measured-A", "09-measured-B"])
-        for name, more, play in made:
-            self.assertEqual(more, "LEONIDA_Y=2;LEONIDA_X=" + ("1" if re.search(r"-B(-retry\d+)?$", name) else "0"))
-            self.assertEqual(play, "-SeriesS -NoFrameGen")
-        with open(os.path.join(self.out, "runs", "06-measured-B", "ab-excluded.txt"), encoding="utf-8-sig") as f:
-            self.assertEqual(f.read().strip(), "gate FAIL")
+        for call in made:
+            self.assertEqual(call["more"], "LEONIDA_Y=2;LEONIDA_X=" + ("1" if re.search(r"-B(-retry\d+)?$", call["name"]) else "0"))
+            self.assertEqual(call["play"], "-SeriesS -NoFrameGen")
+        with open(os.path.join(self.out, "runs", "06-measured-B", "ab-excluded.txt"), encoding="utf-8") as f:
+            self.assertEqual(f.read(), "gate FAIL\n")
+        self.assertEqual(self.left_out(), [("06-measured-B", "gate FAIL")])
+        # The record holds the arms' inputs, enough to run them again.
         record = self.read_json("abba.json")
-        self.assertEqual([(run["folder"], run["left_out"]) for run in record["runs"] if run["left_out"]],
-                         [("06-measured-B", "gate FAIL")])
         self.assertEqual(len(record["runs"]), 10)
-
-    def test_the_record_holds_the_arms_inputs(self):
-        r, _made = self.run_abba("first")
-        self.assert_compared(r)
-        record = self.read_json("abba.json")
-        self.assertEqual({k: record[k] for k in ("more", "more_a", "more_b", "play_args", "world_seconds",
+        self.assertEqual({k: record[k] for k in ("schema", "more", "more_a", "more_b", "play_args", "world_seconds",
                                                  "max_minutes", "retry", "pairs", "builds")},
-                         {"more": "LEONIDA_Y=2", "more_a": "LEONIDA_X=0", "more_b": "LEONIDA_X=1",
-                          "play_args": "-SeriesS -NoFrameGen", "world_seconds": 300, "max_minutes": 30, "retry": 1,
-                          "pairs": 3, "builds": False})
+                         {"schema": "leonida-abba-run/1", "more": "LEONIDA_Y=2", "more_a": "LEONIDA_X=0",
+                          "more_b": "LEONIDA_X=1", "play_args": "-SeriesS -NoFrameGen", "world_seconds": 300,
+                          "max_minutes": 30, "retry": 1, "pairs": 3, "builds": False})
+        paths = {"game": self.folders["game"], "data_template": self.folders["template"], "checkout_a": self.checkout,
+                 "checkout_b": self.checkout, "data_a": self.folders["data"], "data_b": self.folders["data"]}
+        self.assertEqual({k: os.path.normcase(record[k]) for k in paths}, {k: os.path.normcase(v) for k, v in paths.items()})
         self.assertEqual({(run["exe"], run["commit"]) for run in record["runs"]}, {("1" * 16, "abc1234")})
+        # What the runner writes is LF text with one final newline (CONTRIBUTING).
+        for name in ("abba.json", "comparison.txt", "comparison.json", os.path.join("runs", "06-measured-B", "ab-excluded.txt")):
+            with open(os.path.join(self.out, name), "rb") as f:
+                data = f.read()
+            self.assertNotIn(b"\r", data, name)
+            self.assertFalse(data.startswith(b"\xef\xbb\xbf"), name)
+            self.assertTrue(data.endswith(b"\n") and not data.endswith(b"\n\n"), name)
 
     def test_a_run_into_the_same_out_starts_clean(self):
         # The first run leaves 06-measured-B out; in the second it passes and must count, with nothing kept from the
@@ -245,20 +302,88 @@ class StubGate(unittest.TestCase):
         self.assert_compared(r)
         self.assertEqual(len(made), 9)
         runs = os.path.join(self.out, "runs")
-        self.assertEqual(sorted(os.listdir(runs)), sorted(name for name, _more, _play in made))
+        self.assertEqual(sorted(os.listdir(runs)), sorted(call["name"] for call in made))
         self.assertFalse(os.path.exists(os.path.join(runs, "06-measured-B", "ab-excluded.txt")))
         for name in os.listdir(runs):
             self.assertEqual(os.listdir(os.path.join(runs, name, "data")), ["second.txt"], name)
-        self.assertFalse([run for run in self.read_json("abba.json")["runs"] if run["left_out"]])
+        self.assertEqual(self.left_out(), [])
+
+    def test_a_re_run_deletes_only_what_the_runner_wrote(self):
+        # Another file in -Out stays; the earlier comparison goes even when the new run stops before its own; the
+        # record of the new run is there as far as it went.
+        r, _made = self.run_abba("first")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        write(os.path.join(self.out, "notes.txt"), "mine\n")
+        r, made = self.run_abba("second", {"01-warm-up-A": "FAIL"})
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(len(made), 1)
+        self.assertEqual(sorted(os.listdir(self.out)), ["abba.json", "notes.txt", "runs"])
+        self.assertEqual(os.listdir(os.path.join(self.out, "runs")), ["01-warm-up-A"])
+        self.assertEqual([run["folder"] for run in self.read_json("abba.json")["runs"]], ["01-warm-up-A"])
+
+    def test_an_out_the_runner_did_not_write_is_refused_and_kept(self):
+        # Without an abba.json of its own, what -Out holds is someone else's: nothing is deleted and nothing runs.
+        held = {
+            os.path.join("runs", "other-tool", "keep.txt"): "keep\n",
+            "abba.json": json.dumps({"schema": "another-tool/1"}),
+            "comparison.txt": "keep\n",
+        }
+        for name, text in held.items():
+            shutil.rmtree(self.out, ignore_errors=True)
+            os.makedirs(os.path.dirname(os.path.join(self.out, name)), exist_ok=True)
+            write(os.path.join(self.out, name), text)
+            r, made = self.run_abba("refused")
+            self.assertNotEqual(r.returncode, 0, name)
+            self.assertIn("that this runner did not write", r.stderr)
+            self.assertEqual(made, [], name)
+            with open(os.path.join(self.out, name), encoding="utf-8") as f:
+                self.assertEqual(f.read(), text, name)
+
+    def test_nothing_is_deleted_before_every_folder_and_gate_is_there(self):
+        r, _made = self.run_abba("first")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        before = sorted(os.listdir(os.path.join(self.out, "runs")))
+        moved = self.gate + ".away"
+        cases = [("no scripts\\game-gate.ps1 in", self.gate)] + [
+            (f"{flag} is not a folder", self.folders[key])
+            for flag, key in (("-Game", "game"), ("-DataTemplate", "template"), ("-Data", "data"))]
+        for message, path in cases:
+            os.rename(path, moved)
+            try:
+                r, made = self.run_abba("refused")
+            finally:
+                os.rename(moved, path)
+            self.assertNotEqual(r.returncode, 0, message)
+            self.assertIn(message, r.stderr)
+            self.assertEqual(made, [], message)
+            self.assertEqual(sorted(os.listdir(os.path.join(self.out, "runs"))), before, message)
+            self.assertEqual(self.read_json("comparison.json")["verdict"], "B slower", message)
 
     def test_a_cut_summary_is_left_out_and_its_slot_runs_again(self):
         # A gate stopped while writing summary.json: the comparator cannot read it, so the run is left out and retried.
         r, made = self.run_abba("cut", {"04-measured-A": "cut"})
         self.assert_compared(r)
-        self.assertIn("04-measured-A-retry1", [name for name, _more, _play in made])
-        record = self.read_json("abba.json")
-        self.assertEqual([(run["folder"], run["left_out"]) for run in record["runs"] if run["left_out"]],
-                         [("04-measured-A", "unreadable summary")])
+        self.assertIn("04-measured-A-retry1", [call["name"] for call in made])
+        self.assertEqual(self.left_out(), [("04-measured-A", "unreadable summary")])
+
+    def test_runs_that_measure_something_else_are_left_out_and_run_again(self):
+        # Another exe than the arm's first run's, the arm's setting showing another value, a PASS without a frame rate.
+        r, made = self.run_abba("other", {"04-measured-A": "otherexe", "05-measured-B": "othersettings",
+                                          "07-measured-A": "nofps"})
+        self.assert_compared(r)
+        self.assertEqual(self.left_out(), [("04-measured-A", "another exe than its arm's first run"),
+                                           ("05-measured-B", "LEONIDA_X shows another value"),
+                                           ("07-measured-A", "no frame rate")])
+        self.assertEqual(len(made), 12)
+
+    def test_empty_settings_and_play_arguments_are_not_passed_to_the_gate(self):
+        # PowerShell 7.0 to 7.2 drop an empty argument to a program: the gate would take the next name for its value.
+        r, made = self.run_abba("empty", opts={"-More": None, "-MoreA": None, "-PlayArgs": None})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(len(made), 9)
+        for call in made:
+            self.assertNotIn("PlayArgs", call["bound"], call["name"])
+            self.assertEqual("More" in call["bound"], call["name"].endswith("-B"), call["name"])
 
     def test_a_failed_warm_up_or_discarded_run_stops_at_once(self):
         for slot, count in (("01-warm-up-A", 1), ("02-warm-up-B", 2), ("03-discarded-A", 3)):
@@ -267,6 +392,8 @@ class StubGate(unittest.TestCase):
             self.assertIn(f"{slot} failed its gate", r.stderr)
             self.assertEqual(len(made), count, slot)
             self.assertFalse(os.path.exists(os.path.join(self.out, "comparison.json")), slot)
+            # The record says what ran before the stop.
+            self.assertEqual([run["folder"] for run in self.read_json("abba.json")["runs"]][-1], slot)
 
     def test_a_failed_comparator_is_not_read_and_exits_non_zero(self):
         # `check` failing on the first measured run stops there; `abba` failing at the end writes no comparison.
@@ -277,17 +404,21 @@ class StubGate(unittest.TestCase):
             self.assertNotEqual(r.returncode, 0, r.stdout)
             self.assertIn(f"{command} failed", r.stderr)
             self.assertEqual(len(made), count, command)
-            self.assertEqual(os.path.exists(os.path.join(self.out, "abba.json")), command == "abba")
+            self.assertEqual(len(self.read_json("abba.json")["runs"]), count, command)
             for name in ("comparison.json", "comparison.txt"):
                 self.assertFalse(os.path.exists(os.path.join(self.out, name)), name)
 
     def test_too_few_runs_left_exits_non_zero_with_the_reason(self):
-        # Every B run fails, first try and retry alike: no comparison is possible, and comparison.txt says so.
+        # Every B run fails, first try and retry alike: no comparison is possible, and comparison.txt says so. Each
+        # slot keeps its place, left out, so the order stays A B B A A B.
         ends = {f"{i:02d}-measured-B{retry}": "FAIL" for i in (5, 6, 9) for retry in ("", "-retry1")}
         r, _made = self.run_abba("few", ends)
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-        self.assertEqual(self.read_json("comparison.json")["verdict"], "not enough runs")
-        with open(os.path.join(self.out, "comparison.txt"), encoding="utf-8-sig") as f:
+        c = self.read_json("comparison.json")
+        self.assertEqual(c["verdict"], "not enough runs")
+        self.assertEqual([(run["arm"], run["left_out"]) for run in c["runs"]],
+                         [(arm, "excluded: gate FAIL" if arm == "B" else None) for arm in "ABBAAB"])
+        with open(os.path.join(self.out, "comparison.txt"), encoding="utf-8") as f:
             self.assertIn("verdict: not enough runs", f.read())
 
 

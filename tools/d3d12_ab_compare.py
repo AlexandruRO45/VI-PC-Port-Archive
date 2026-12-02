@@ -3,7 +3,8 @@
     python -I tools/d3d12_ab_compare.py abba A:<run> B:<run> B:<run> A:<run> ... [--json]
     python -I tools/d3d12_ab_compare.py phases <log> [--keep-draw-jumps] [--json]
     python -I tools/d3d12_ab_compare.py plan --pairs 4 [--switch] [--json]
-    python -I tools/d3d12_ab_compare.py check <run> [--exe <sha16>] [--setting NAME=VALUE ...]
+    python -I tools/d3d12_ab_compare.py check <run> [--exe=<sha16>] [--more=<arm's settings>]
+    python -I tools/d3d12_ab_compare.py settings --more=<arm's settings>
 
 `abba` compares separate runs given in the order they were run (docs/measuring_fps.md, section 3). A run is a
 folder of the game gate (its summary.json: the median of the presents' frame times in the world, and a run
@@ -26,13 +27,20 @@ pair whose draws a frame differ by more than a tenth is a change of scene, not o
 
 `plan` prints a balanced order: warm-up runs, a discarded run of the first measured side, then ABBA pairs.
 
-`check` tells scripts/game-abba.ps1 whether a gate run counts, as JSON: its gate passed, the pipeline cache was
-warm before the measured window (60 s in the world), the exe is its arm's (--exe), and each --setting shows in the
-runtime's settings line when the run has one (a value it hid counts as shown). A summary.json that cannot be read
-(cut short, not JSON) leaves the run out, in `check` and in `abba`. A run folder with an ab-excluded.txt (written by
-the runner) is left out of `abba`, its first line being why.
+`check` tells scripts/game-abba.ps1 whether a gate run counts, as JSON: it counts for `abba` (its gate passed, its
+summary.json reads, it has a frame rate), the pipeline cache was warm before the measured window (tools/game_gate.py
+AFTER_WORLD_S in the world), the exe is its arm's (--exe), and each of the arm's settings (--more, the text the arm
+gave scripts/game-gate.ps1's -More) shows in the runtime's settings line when the run has one (a value it hid counts
+as shown). A run folder with an ab-excluded.txt (written by the runner) is left out of `abba`, its first line being
+why.
 
-Standard library only; reads files, never runs them; prints no log line, path or argument text.
+`settings` reads an arm's settings the way `check` does, which is the way scripts/game-gate.ps1 reads -More (split
+at ";", name and value trimmed), and says which of them the settings line could never show: an item without "="
+(the gate drops it), a name that is not LEONIDA_ in capitals, digits and "_", or a value that is empty, has a space
+or is longer than the line shows. The runner refuses those before its first run.
+
+Standard library only; reads files, never runs them; prints no log line and no path (`check` and `settings` name the
+LEONIDA_ settings they were given).
 """
 
 from __future__ import annotations
@@ -47,15 +55,18 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import d3d12_run_fps  # noqa: E402  (the frame line reader)
+from game_gate import AFTER_WORLD_S  # noqa: E402  (where the gate's measured window starts in the world)
 
 # Two-sided 95 % Student t, by degrees of freedom.
 T95 = [12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365, 2.306, 2.262, 2.228, 2.201, 2.179, 2.160, 2.145, 2.131,
        2.120, 2.110, 2.101, 2.093, 2.086, 2.080, 2.074, 2.069, 2.064, 2.060, 2.056, 2.052, 2.048, 2.045, 2.042]
 WORLD_DRAWS = 1000
-# The gate's measured window starts 60 s into the world (tools/game_gate.py AFTER_WORLD_S).
-AFTER_WORLD_S = 60.0
 # Written by scripts/game-abba.ps1 in a run folder it leaves out.
 EXCLUDED = "ab-excluded.txt"
+# The runtime's settings line (d3d12/apps/leonida/src/leonida.rs, settings_line) lists LEONIDA_ names only, and cuts
+# a value longer than SHOWN; tools/game_gate.py reads a value up to the first space.
+SETTING_NAME = re.compile(r"LEONIDA_[A-Z0-9_]+")
+SHOWN = 120
 PHASE = re.compile(r"A/B phase (\d+) bits (\d+) on \[[^\]]*\]: (\d+) frames, mean ([\d.]+) ms, median ([\d.]+), "
                    r"p90 ([\d.]+), ([\d.]+) draws a frame")
 COUNTERS = re.compile(r"A/B counters phase (\d+) bits (\d+): (.*)$")
@@ -247,18 +258,37 @@ def phase_effects(phases, keep_jumps=False):
     return {"switches": out}
 
 
-def check_run(path, exe=None, settings=()):
-    """(why a gate run is left out or None, its exe hash), for scripts/game-abba.ps1."""
-    summary = os.path.join(path, "summary.json")
-    if not os.path.exists(summary):
-        return "no summary", None
-    s = read_summary(summary)
-    if s is None:
-        return "unreadable summary", None
+def arm_settings(more):
+    """([(name, value)], [why each other item could never show in the settings line]) of an arm's -More text."""
+    items, unshowable = [], []
+    for item in (more or "").split(";"):
+        if not item.strip():
+            continue
+        if "=" not in item:
+            unshowable.append(f"{item.strip()} is not NAME=value")
+            continue
+        name, value = (part.strip() for part in item.split("=", 1))
+        if not SETTING_NAME.fullmatch(name):
+            unshowable.append(f"{name or 'a setting with no name'} is not a LEONIDA_ name in capitals")
+        elif not value:
+            unshowable.append(f"{name} has no value")
+        elif any(c.isspace() for c in value):
+            unshowable.append(f"{name}'s value has a space")
+        elif len(value) > SHOWN:
+            unshowable.append(f"{name}'s value is longer than the {SHOWN} characters the settings line shows")
+        else:
+            items.append((name, value))
+    return items, unshowable
+
+
+def check_run(path, exe=None, more=""):
+    """(why a gate run is left out or None, its exe hash), for scripts/game-abba.ps1: what leaves a run out of
+    `abba` (run_value), then what makes it measure something else than its arm."""
+    s = read_summary(os.path.join(path, "summary.json")) or {}
     run_exe = (s.get("run") or {}).get("exe_sha16")
-    result = (s.get("verdict") or {}).get("result")
-    if result != "PASS":
-        return f"gate {result or 'unknown'}", run_exe
+    why = run_value(path)[2]
+    if why:
+        return why, run_exe
     times = s.get("times") or {}
     world, warm = times.get("world_at_s"), times.get("warm_at_s")
     if warm is None:
@@ -268,8 +298,7 @@ def check_run(path, exe=None, settings=()):
     if exe and run_exe != exe:
         return "another exe than its arm's first run", run_exe
     shown = s.get("settings") or {}
-    for item in settings if shown else ():
-        name, _, value = item.partition("=")
+    for name, value in arm_settings(more)[0] if shown else ():
         got = shown.get(name)
         if got is None:
             return f"{name} is not in the settings line", run_exe
@@ -336,13 +365,19 @@ def main(argv=None):
     p = sub.add_parser("check")
     p.add_argument("run")
     p.add_argument("--exe")
-    p.add_argument("--setting", action="append", default=[])
+    p.add_argument("--more", default="")
+    p = sub.add_parser("settings")
+    p.add_argument("--more", default="")
     args = parser.parse_args(argv)
+    if args.command == "settings":
+        items, unshowable = arm_settings(args.more)
+        print(json.dumps({"settings": [list(item) for item in items], "unshowable": unshowable}))
+        return 0
     if args.command == "check":
         if not os.path.isdir(args.run):
             print("the run given is not a folder", file=sys.stderr)
             return 2
-        why, run_exe = check_run(args.run, args.exe, args.setting)
+        why, run_exe = check_run(args.run, args.exe, args.more)
         print(json.dumps({"excluded": why, "exe": run_exe}))
         return 0
     if args.command == "abba":
