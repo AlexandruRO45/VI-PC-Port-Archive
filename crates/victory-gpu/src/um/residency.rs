@@ -13,6 +13,12 @@ const PROBATION: u8 = 10;
 const WARM: u8 = 2;
 const RESERVE: u64 = 768 << 20;
 const LOW: u64 = 384 << 20;
+/// Yield cold pages before the texture governor (`host::vram_keep` at 80% of
+/// DXGI budget) starts evicting textures. `um.usage()` reports adapter VRAM
+/// (`total`, slightly above DXGI budget), so 78% of `total` sits right at
+/// 80% of budget and 75% brings it cleanly below the eviction line.
+const TEXTURE_HIGH_PCT: u64 = 78;
+const TEXTURE_TARGET_PCT: u64 = 75;
 const RUN: usize = 16;
 /// Default of [`wave`]: a pass every second tick (400 ms). Every fifth
 /// (one a second) left hot pages waiting up to a second for their move.
@@ -558,15 +564,21 @@ fn tick(ticks: u64, budget: &mut usize) {
     // leaves out) and the CPU never touched; they go up after the warm ones.
     let mut seen: Vec<Move> = Vec::new();
     let pressed = free < LOW || live > room;
+    let texture_pressed = cold_yield_pages(total, used, 0) != 0;
     let pass = ticks.is_multiple_of(wave());
-    let want_seen = pass && !pressed && moves() && seen_moves();
+    let want_seen = pass && !pressed && !texture_pressed && moves() && seen_moves();
     let mut retires = RETIRES;
+    let mode = mode();
     for (id, paged) in &pools {
         let combined = paged.combined.load(Ordering::Relaxed);
-        let settled = BUSY_TICKS
+        if stays(mode, combined) {
+            continue;
+        }
+        let busy_age = BUSY_TICKS
             .load(Ordering::Relaxed)
-            .saturating_sub(paged.opened)
-            >= NEVER;
+            .saturating_sub(paged.opened);
+        let settled = busy_age >= NEVER;
+        let cold_never = settled || (texture_pressed && busy_age >= u64::from(COLD));
         for index in 0..paged.pages() {
             let flags = paged.flags[index].load(Ordering::Relaxed);
             let age = paged.age[index].load(Ordering::Relaxed);
@@ -579,7 +591,7 @@ fn tick(ticks: u64, budget: &mut usize) {
                 // (In a write-combined pool only our reads say TOUCHED.)
                 if flags & TOUCHED != 0 || (!combined && touched_by_processor(paged, index)) {
                     reached.push(m);
-                } else if age >= COLD && age != u8::MAX || age == u8::MAX && settled {
+                } else if age >= COLD && age != u8::MAX || age == u8::MAX && cold_never {
                     cold.push(m);
                 } else if pressed {
                     on_card.push(m);
@@ -699,8 +711,18 @@ fn tick(ticks: u64, budget: &mut usize) {
         }
         COUNTS[HELD_BACK].store(up.len().saturating_sub(most) as u64, Ordering::Relaxed);
         let warm = planned(up, most, true, UP, &mut remaining) as usize;
+        if texture_pressed && !cold.is_empty() && remaining != 0 {
+            let want = cold_yield_pages(
+                total,
+                used.saturating_add(warm as u64 * K64 as u64),
+                freed,
+            );
+            if want != 0 {
+                planned(std::mem::take(&mut cold), want, false, DOWN_COLD, &mut remaining);
+            }
+        }
         let left = most.saturating_sub(warm);
-        if !seen.is_empty() && left != 0 && remaining != 0 {
+        if !seen.is_empty() && left != 0 && remaining != 0 && !texture_pressed {
             planned(seen, left, true, UP_SEEN, &mut remaining);
         }
     }
@@ -801,6 +823,19 @@ fn returned(paged: &Paged, index: usize, now_ms: u64, touched: bool) {
     }
 }
 
+fn cold_yield_pages(total: u64, used: u64, freed: u64) -> usize {
+    if total == 0 {
+        return 0;
+    }
+    let high = total / 100 * TEXTURE_HIGH_PCT;
+    let effective = used.saturating_sub(freed);
+    if effective < high {
+        return 0;
+    }
+    let target = total / 100 * TEXTURE_TARGET_PCT;
+    effective.saturating_sub(target).div_ceil(K64 as u64) as usize
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -812,6 +847,34 @@ mod tests {
         assert_eq!(next_budget(256, 512, 500, 33_000), 288);
         assert_eq!(next_budget(512, 512, 500, 33_000), 512);
         assert_eq!(next_budget(256, 512, 500, 0), 256);
+    }
+
+    #[test]
+    fn only_write_combined_pools_move_when_asked() {
+        use std::ffi::OsStr;
+        assert_eq!(moves_of(None), Moves::All);
+        assert_eq!(moves_of(Some(OsStr::new("1"))), Moves::All);
+        assert_eq!(moves_of(Some(OsStr::new("0"))), Moves::None);
+        assert_eq!(moves_of(Some(OsStr::new("wc"))), Moves::Combined);
+        assert_eq!(moves_of(Some(OsStr::new("WC"))), Moves::Combined);
+        // The plain pool stays only in that mode; a write-combined one never.
+        assert!(stays(Moves::Combined, false));
+        assert!(!stays(Moves::Combined, true));
+        assert!(!stays(Moves::All, false));
+        assert!(!stays(Moves::All, true));
+    }
+
+    #[test]
+    fn cold_pages_yield_before_the_texture_eviction_line() {
+        let gib = 1u64 << 30;
+        let total = 100 * gib;
+        // Under 78 % of adapter VRAM: nothing yields early.
+        assert_eq!(cold_yield_pages(total, 77 * gib, 0), 0);
+        // At 88 %: asks to shed down to 75 % (13 GiB in 64 KiB pages).
+        assert_eq!(cold_yield_pages(total, 88 * gib, 0), (13 * gib / K64 as u64) as usize);
+        // Freed bytes already on the way down count toward the target.
+        assert_eq!(cold_yield_pages(total, 88 * gib, 11 * gib), 0);
+        assert_eq!(cold_yield_pages(0, 88 * gib, 0), 0);
     }
 }
 
@@ -832,9 +895,45 @@ fn seen_untouched(paged: &Paged, index: usize) -> bool {
     any_seen
 }
 
+/// Which pools' pages move between the PC's memory and the card
+/// (`VICTORY_PAGES`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Moves {
+    /// `0`: none, each pool stays where it starts.
+    None,
+    /// `wc`: those of the pools the title maps write-combined, which it
+    /// writes and does not read. A pool it reads and writes as plain memory
+    /// stays in the PC's, whole, as with `0`: no page of it goes up to come
+    /// down again at the processor's next touch, and none is taken from the
+    /// processor to watch.
+    Combined,
+    /// Unset or anything else: every paged pool's.
+    All,
+}
+
+fn moves_of(asked: Option<&std::ffi::OsStr>) -> Moves {
+    match asked.and_then(|v| v.to_str()) {
+        Some("0") => Moves::None,
+        Some(v) if v.eq_ignore_ascii_case("wc") => Moves::Combined,
+        _ => Moves::All,
+    }
+}
+
+pub(super) fn mode() -> Moves {
+    static ON: OnceLock<Moves> = OnceLock::new();
+    *ON.get_or_init(|| moves_of(std::env::var_os("VICTORY_PAGES").as_deref()))
+}
+
 fn moves() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_PAGES").is_none_or(|v| v != "0"))
+    mode() != Moves::None
+}
+
+/// Whether the pass leaves this pool where it is: with `VICTORY_PAGES=wc`,
+/// every pool the title has not mapped write-combined. Such a pool starts in
+/// the PC's memory (`Um::paged_memory`) and only a pass takes pages up, so
+/// none of its pages is on the card and none is watched.
+fn stays(mode: Moves, combined: bool) -> bool {
+    mode == Moves::Combined && !combined
 }
 
 /// Whether pages the card was shown and the title never touched go up as
@@ -897,8 +996,13 @@ pub(super) fn line() -> Option<String> {
             );
         }
     }
+    let only = if mode() == Moves::Combined {
+        " (VICTORY_PAGES=wc: pages move in write-combined pools only)"
+    } else {
+        ""
+    };
     Some(format!(
-        "page residency: {} MB of {} MB of paged title memory on the card, card room for the title {} MB, {} MB of the card free; since the start {} pages moved up ({} of them seen by the card, never touched by the CPU), {} down cold, {} down for room, {} down when the processor touched them ({} within two seconds of promotion), {} taken from the processor to watch, {} touched while watched or up, {} not moved by the driver, {:.1} s moving; last pass {} us; {} pages wait for room; pools (MB on the card/read by the card lately/touched by the processor/all):{text}",
+        "page residency{only}: {} MB of {} MB of paged title memory on the card, card room for the title {} MB, {} MB of the card free; since the start {} pages moved up ({} of them seen by the card, never touched by the CPU), {} down cold, {} down for room, {} down when the processor touched them ({} within two seconds of promotion), {} taken from the processor to watch, {} touched while watched or up, {} not moved by the driver, {:.1} s moving; last pass {} us; {} pages wait for room; pools (MB on the card/read by the card lately/touched by the processor/all):{text}",
         card * K64 >> 20,
         pages * K64 >> 20,
         get().and_then(|um| um.vram).map_or(0, |v| v.1 >> 20),
