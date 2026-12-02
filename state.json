@@ -1,9 +1,6 @@
 {
- "closed": {
-  "2675": "2026-12-02T22:17:26Z",
-  "3652": "2026-12-02T22:17:21Z"
- },
- "closed_etag": "\"bf00223bded79685ee2df5ad321b917581e6e4292bf8331fa68fbce426f98e3e\"",
+ "closed": {},
+ "closed_etag": "\"a6c04248d825de200179ab753bb8ab2adc1c689a18223179fa533235a060bc9b\"",
  "posts": {
   "1013/amd-prs": {
    "hash": "5993246db95410f2",
@@ -893,6 +890,18 @@
    "missing_runs": 0,
    "posted_at": "2026-11-30T20:58:20Z"
   },
+  "3470/amd-prs": {
+   "hash": "15b24948f84dfca9",
+   "id": "1577811433943605302",
+   "missing_runs": 0,
+   "posted_at": "2026-12-02T22:19:20Z"
+  },
+  "3470/nvidia-prs": {
+   "hash": "f66e01fed4c91a07",
+   "id": "1577811433616310443",
+   "missing_runs": 0,
+   "posted_at": "2026-12-02T22:19:20Z"
+  },
   "3472/amd-prs": {
    "hash": "1270906085c3111e",
    "id": "1577754268306514077",
@@ -1140,7 +1149,7 @@
    "posted_at": "2026-12-02T13:33:11Z"
   },
   "3636/amd-prs": {
-   "hash": "f84ee130f5d0fe38",
+   "hash": "40761ccc2e6cbb5a",
    "id": "1577546156429414412",
    "missing_runs": 0,
    "posted_at": "2026-12-02T04:45:13Z"
@@ -1252,6 +1261,12 @@
    "id": "1577764917761540191",
    "missing_runs": 0,
    "posted_at": "2026-12-02T19:14:29Z"
+  },
+  "3652/ready-to-merge": {
+   "hash": "d71b06b4c085150c",
+   "id": "1577811435113685114",
+   "missing_runs": 0,
+   "posted_at": "2026-12-02T22:19:20Z"
   },
   "3653/nvidia-prs": {
    "hash": "ef72789a33d42d05",
@@ -1376,13 +1391,13 @@
   "3705/amd-prs": {
    "hash": "311f08c663879fc9",
    "id": "1577720103271800833",
-   "missing_runs": 0,
+   "missing_runs": 1,
    "posted_at": "2026-12-02T16:16:25Z"
   },
   "3707/nvidia-prs": {
    "hash": "7dbd5b3023754e0c",
    "id": "1577788031270789235",
-   "missing_runs": 0,
+   "missing_runs": 1,
    "posted_at": "2026-12-02T20:46:20Z"
   },
   "3711/amd-prs": {
@@ -1492,6 +1507,12 @@
    "id": "1577753589365874900",
    "missing_runs": 0,
    "posted_at": "2026-12-02T18:29:29Z"
+  },
+  "706/amd-prs": {
+   "hash": "b1f9a306db725db1",
+   "id": "1577811432609812503",
+   "missing_runs": 0,
+   "posted_at": "2026-12-02T22:19:19Z"
   },
   "750/amd-prs": {
    "hash": "96a0465a85757d14",
