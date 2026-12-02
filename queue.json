@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T17:17:47Z",
+  "generated_at": "2026-12-02T17:21:14Z",
   "counts": {
     "total_open_scanned": 958,
-    "gate_passing_candidates": 524,
+    "gate_passing_candidates": 525,
     "needing_tests": 166,
-    "ready_to_merge": 83,
+    "ready_to_merge": 84,
     "llm_cached": 166,
-    "llm_calls_this_run": 0
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -119,7 +119,7 @@
       "author": "fixgep",
       "base": "main",
       "head_sha": "c760cbb52c49096ab8f0e868e64d03961946dd4d",
-      "updated_at": "2026-12-02T17:13:01Z",
+      "updated_at": "2026-12-02T17:18:34Z",
       "goal": true,
       "gpu_targets": [
         "nvidia",
@@ -881,7 +881,7 @@
       "author": "jeroenhaentjens",
       "base": "main",
       "head_sha": "84fba57feeff5d39f1fec6c1aa06647851d624a3",
-      "updated_at": "2026-12-02T16:17:20Z",
+      "updated_at": "2026-12-02T17:19:43Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -972,39 +972,6 @@
         "Unsigned compare endpoint folds (x <u 0, x <=u MAX, etc.) change emitted DXIL and need semantic checks at widths 1 through 32.",
         "Optimizer iteration stop rule changed in both directions, so some shaders may stop early or run extra passes; verify convergence and output ",
         "compute_deps is rewritten as a worklist with pass-indexed seen arrays and unchecked const_u64().unwrap() calls; missed dependencies in loop/"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3644,
-      "title": "Recompiler: round v_fma_mixlo / mixhi f16 results to nearest-even",
-      "url": "https://github.com/xcl-dev/xcl/pull/3644",
-      "author": "bobosneefdev",
-      "base": "main",
-      "head_sha": "f454c28121602832e1587253077915733eedc261",
-      "updated_at": "2026-12-02T17:11:45Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "Decodere"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run fma_mix_f16_results_default_to_round_to_nearest_even on a wave32-capable GPU with DXC present, and confirm it actually executes rather than skipping. Check 3075.0 gives 0x6A02, 65520.0 gives +inf, and the other half ",
-      "red_flags": [
-        "Test returns early via skip_test when wave32 or DXC is missing, so it can pass without exercising the GPU path.",
-        "Change depends on #842 ordering; if #842 lands first the code change overlaps and only the test remains new."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -3592,6 +3559,37 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3527,
+      "title": "D3D12.X: a new texture leaves the undefined layout from its creation state",
+      "url": "https://github.com/xcl-dev/xcl/pull/3527",
+      "author": "afpruivo",
+      "base": "main",
+      "head_sha": "b948e19d306034983834dcb4fdaab3e885af8118",
+      "updated_at": "2026-12-02T16:58:15Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify render targets and depth buffers created in COMMON transition correctly on first barrier from undefined layout, with no D3D12 debug layer errors 538/527. Check barrier-group and legacy ResourceBarrier paths and te",
+      "red_flags": [
+        "Diff is truncated; the full transitions() retain/refuse logic and note_discards call cannot be fully reviewed",
+        "note_created calls ID3D12Resource::from_raw_borrowed and GetDesc on every texture creation, adding unsafe work on a hot path",
+        "Record is removed only in forget(); the old COUNTS-gated fast path is gone, so the per-barrier cost and locking now apply always"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3507,
       "title": "D3D12.X: under Wine the driver blob cache answers a missing name from a listing",
       "url": "https://github.com/xcl-dev/xcl/pull/3507",
@@ -6031,6 +6029,16 @@
       "checked_by": [
         "fromthemoonx",
         "jsalzy"
+      ]
+    },
+    {
+      "number": 3644,
+      "title": "Recompiler: round v_fma_mixlo / mixhi f16 results to nearest-even",
+      "url": "https://github.com/xcl-dev/xcl/pull/3644",
+      "head_sha": "f454c28121602832e1587253077915733eedc261",
+      "checked_by": [
+        "Decodere",
+        "fromthemoonx"
       ]
     },
     {
