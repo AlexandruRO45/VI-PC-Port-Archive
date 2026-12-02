@@ -97,6 +97,15 @@ pub(crate) static SLOTS_AFTER_LET_GO: AtomicU64 = AtomicU64::new(0);
 /// Textures whose host copy was let go at least once.
 pub(crate) static TEXTURES_LET_GO: AtomicU64 = AtomicU64::new(0);
 
+/// Copies of only their first page's levels (slice 2b) that the textures
+/// whose host copy is let go now could keep: how many, and their bytes on
+/// the card. At most: such a copy would also go after ten minutes unused.
+pub(crate) static SMALL_AWAY: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
+/// Since the start: host copies let go whose texture could keep such a
+/// copy, and those whose texture could not (not placed, one level, layers).
+pub(crate) static SMALL_LET_GO: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
 /// The card's room for title memory at the last paging pass.
 pub(crate) static ROOM_NOW: AtomicU64 = AtomicU64::new(0);
 
@@ -159,7 +168,7 @@ fn since(last: &AtomicU64, now: u64) -> u64 {
 /// copies lost for it since the last line. MB, or counts; `-1`: the texture
 /// side has not looked lately.
 pub(crate) fn line() {
-    static LAST: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
+    static LAST: [AtomicU64; 9] = [const { AtomicU64::new(0) }; 9];
     let mb = |bytes: u64| bytes >> 20;
     let [budget, used, ..] = crate::host::host()
         .and_then(|h| h.video_memory())
@@ -188,9 +197,20 @@ pub(crate) fn line() {
         SLOTS_AFTER_LET_GO.load(Relaxed),
         crate::draw::HEAP_TEXTURES_AWAY.load(Relaxed),
         crate::draw::HEAP_TEXTURES_FULL.load(Relaxed),
+        SMALL_LET_GO[0].load(Relaxed),
+        SMALL_LET_GO[1].load(Relaxed),
     ];
-    let [let_go, let_go_bytes, remade, remade_bytes, slots, streamed_out, refused] =
-        std::array::from_fn(|i| since(&LAST[i], now[i]));
+    let [
+        let_go,
+        let_go_bytes,
+        remade,
+        remade_bytes,
+        slots,
+        streamed_out,
+        refused,
+        small_eligible,
+        small_ineligible,
+    ] = std::array::from_fn(|i| since(&LAST[i], now[i]));
     let textures_let_go = TEXTURES_LET_GO.load(Relaxed);
     tracing::info!(
         target: "stats",
@@ -221,9 +241,10 @@ pub(crate) fn line() {
         remade_soon_mb = mb(remade_bytes),
         slots_after_let_go = slots,
         textures_let_go,
-        // Each one's smallest levels lie in its first 64 KiB page: what
-        // keeping them all instead of letting go would cost at most.
-        first_pages_mb = textures_let_go / 16,
+        small_eligible,
+        small_ineligible,
+        small_away = SMALL_AWAY[0].load(Relaxed),
+        small_away_mb = mb(SMALL_AWAY[1].load(Relaxed)),
         streamed_out,
         refused_passes = refused,
         "vram"
