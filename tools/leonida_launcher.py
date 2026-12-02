@@ -6,7 +6,7 @@ scripts/play-d3d12.ps1), Mods (the enabled switches of mods/*/mod.json), Tools (
 runtime, open folders) and About. Settings are kept in a JSON file under the user's config folder
 (%APPDATA%\\Leonida\\launcher.json, ~/.config/leonida/launcher.json).
 
-Standard library only (Tkinter for the window). Its look is the launcher mockup's: indigo, violet and pink, , drawn by the
+Standard library only (Tkinter for the window). Its look is the launcher mockup's: indigo, violet and pink, drawn by the
 window itself. No picture files, no artwork of the game, no company logos;
 the hero picture is the newest screenshot the user has made, read at run time, else a generated gradient.
 
