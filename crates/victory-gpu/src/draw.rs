@@ -5254,7 +5254,10 @@ impl State {
             self.batch = None;
         }
         let (id, offset) = (args.source(), args.offset(arguments));
+        // Its clamp runs where it was opened: after a shader that can write
+        // buffers, a record placed in it would be read as it was before.
         if let Some(b) = &mut self.batch
+            && b.wrote == 0
             && let Some(at) = b.table.place(id, offset, kind)
         {
             return Some((b.scratch.clone(), at));
