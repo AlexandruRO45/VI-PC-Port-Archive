@@ -126,16 +126,15 @@
       "test_tier": 2,
       "testing_hint": "Verify that VirtualAlloc with MEM_GRAPHICS and near-usize::MAX sizes returns null without aborting, and that normal-sized graphics reservations and commits still succeed in both sparse VRAM and UMA paths."
     },
-    "1203:c97bd9f98c2f136301658f5532709b5e313339f2": {
+    "1205:c3aa9bdf81c584411922271b58a6db7e8786de37": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
       "red_flags": [
-        "The test module diff is truncated mid-function (import_address_table_straddling_image_end_is_error ends at an open line), so it may not comp",
-        "A TLS AddressOfIndex that fails va_to_rva now returns BadRva(0), discarding the original address in the error.",
-        "Delay-load IAT and INT slots are not passed through ensure_data_write_rva, only the HMODULE slot is checked."
+        "Identity-mismatch E_INVALIDARG return does not write *used = 0, so the failure-path coverage is incomplete",
+        "FLAG_CONSUMED and other early-return failure paths are not covered by the new unit test"
       ],
       "test_tier": 1,
-      "testing_hint": "Run the xcl pe unit tests and confirm IAT, delay-load HMODULE, and TLS index writes that start in the headers or straddle SizeOfImage are rejected, while valid imports and TLS directories still parse."
+      "testing_hint": "Confirm XAsyncGetResult writes *used = 0 on the pending, negative-status, and finished-failure paths, and that the 0xDEAD sentinel test passes. Also check that no success path changes."
     },
     "1208:959e7a829f2108ebf93c10e5f924f476df4c5549": {
       "gpu_targets": [],
@@ -147,15 +146,6 @@
       ],
       "test_tier": 1,
       "testing_hint": "Confirm a DLL with a malformed delay-import directory fails to load with a 'delay-import table' error and is not left registered, across repeated attempts. Also confirm normal imports still load."
-    },
-    "1216:b0a128c7503de9c7f2283e6e315a9ead9045f7a1": {
-      "gpu_targets": [],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Both checked_add failure and cstr_at failure map to BadRva(hn), which hides the specific cause in error reporting"
-      ],
-      "test_tier": 1,
-      "testing_hint": "Run the xcl pe unit tests, confirming the new high-section import test passes and existing import parsing tests are unchanged. Check that a hint/name RVA of 0xFFFFFFFE is rejected rather than read from the DOS header."
     },
     "1218:8200da864e6576b8a63d6b33effc2ec441666ff7": {
       "gpu_targets": [],
@@ -1974,76 +1964,6 @@
       "test_tier": 3,
       "testing_hint": "With XCL_SRGB_TYPELESS=1, check that sRGB UAV-written hair keeps its volume and that SRVs/RTVs still sample and render with sRGB conversion. Confirm BGRX sRGB textures lose the UAV flag as before, and that the unset defa"
     },
-    "3627:4b7c148bc2b8c66a896e24b4cf91efe8bac092fa": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Diff is truncated, so window_stats.rs (the bulk of the change) could not be reviewed for correctness.",
-        "sparse.rs upload path changes drain(..) to iter() with a later clear(); verify staged data is not reused or lost when submit_dirty_batch fai",
-        "want_view now calls window_stats::given() on the out-of-view path; confirm it is fully gated so the off-by-default cost claim holds."
-      ],
-      "test_tier": 2,
-      "testing_hint": "Run a D3D12 title with XCL_WINDOW_STATS=1 and check that per-window lines and out-of-window path lines appear every second with plausible counts. Confirm that a run without the variable logs nothing extra and shows no sl"
-    },
-    "3628:67ac04a23a28dc35c24bee96d696dedc9d295b22": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "sparse.rs changes drain(..) to iter() plus clear() after submit, so staged entries are now retained on failure and the upload path behaviour",
-        "want_view now calls window_stats::given for every non-view address; confirm this costs nothing when XCL_WINDOW_STATS is off",
-        "Crash-path code uses try_lock on kernelx and uma state; the diff is truncated, so the lock and unsafe handling could not be fully checked"
-      ],
-      "test_tier": 2,
-      "testing_hint": "Force an unhandled exception with a register pointing into a memory window that has no page events, and confirm the crash log gives its region, page and counters. Run a short smoke with XCL_WINDOW_STATS set and check upl"
-    },
-    "3629:f95a41f5226a3432a7c926ebffcbb3ef60597f71": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Lock-free 16,384-slot ring relies on a slot-claim protocol; concurrent writers and readers need review for torn entries.",
-        "Write logging is always on with no switch, adding work to hot paths such as write_now_in and want_view.",
-        "Diff is truncated, so the full set of record() call sites and the dstorage and file_reads changes could not be verified."
-      ],
-      "test_tier": 2,
-      "testing_hint": "Force an unhandled exception with a register pointing into title memory and confirm the crash log lists recent XCL writes to that 64 KiB page, newest first. Run a 60s smoke test with and without XCL_WINDOW_STATS to check"
-    },
-    "3630:2ef753d95fab97e16c86671de8c9b95c3cab80f4": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Diff is truncated before lower_mem.rs and later files, so the count_access and window_at changes cannot be fully reviewed.",
-        "Description says the fault slot scheme follows a GPL-3.0 project's GPU memory tracker; check license compatibility before merging.",
-        "Flag changes every translation and cache key, forcing full shader recompilation and longer driver compile times for all pipelines."
-      ],
-      "test_tier": 3,
-      "testing_hint": "With XCL_SHADER_MEM_STATS=1 and heap windows on, confirm XCL_WINDOW_STATS lines show GPU reads/writes per window and outside-window pages. With it off, confirm no stats are emitted and translation output is unchanged."
-    },
-    "3631:757086799551c770b5952ffcbe69ca8b47b072bf": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Enabling the switch re-translates every pipeline and adds a 16 MB buffer plus an atomic exchange per counted store, which may affect timing ",
-        "The crash filter now calls writers_of and register_lines during exception handling; a fault or lock in that path could hide the original cra",
-        "The diff is truncated, so the lower.rs, lower_window.rs and shader_mem.rs changes could not be fully reviewed."
-      ],
-      "test_tier": 3,
-      "testing_hint": "With XCL_SHADER_MEM_STATS=1, XCL_HEAP_WINDOWS=1 and XCL_WINDOW_STATS set, confirm programs still compile and run, the per-line writer lists appear, and output matches a run without the switch."
-    },
     "3633:7b4b8ad0bbba760199c7e9a2957834161630a74d": {
       "gpu_targets": [
         "nvidia",
@@ -2057,19 +1977,6 @@
       ],
       "test_tier": 3,
       "testing_hint": "Change a translator byte, setting, corpus, or layout and confirm only missing pipeline names rebuild while prepared libraries load. Check the shutdown flush and the Pipelines log line."
-    },
-    "3634:2aa8ac0cde25ce5124b49f5eba6899ebc6e05d94": {
-      "gpu_targets": [
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Diff is truncated; the new wave_form.rs module and the tests.rs changes could not be reviewed.",
-        "Each translated entry now gets a sidecar .form file written through the cache I/O path, so stale or orphaned .form files may persist when en",
-        "Form labels for split programs depend on device wave range; a mismatch between translation-time and load-time reporting is possible on a war"
-      ],
-      "test_tier": 3,
-      "testing_hint": "Run a cold then warm launch with a shared translated cache and confirm each compute program's form is logged on both runs. Entries from before this change should report 'form unknown', and builds with and without the cha"
     },
     "3635:6c6c73b0d847c91dfb66fbf3a23c902012a86931": {
       "gpu_targets": [
@@ -2152,20 +2059,6 @@
       ],
       "test_tier": 3,
       "testing_hint": "With XCL_PIXEL_HISTORY and XCL_MESH_RECORDS set, confirm mesh record lines appear for matching draws. With both unset, confirm no extra readback and unchanged draw output."
-    },
-    "3642:f0fdb029d23ca8d16d90a0b20b0209ce7fcad756": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Changes every DXIL translation when enabled, adding a 16 MB buffer and an atomic exchange per counted store, so shader compile time and runt",
-        "Stacked on five unmerged PRs and depends on #3627, #3630 and #3631; cannot be verified in isolation",
-        "Description is truncated mid-sentence and the diff is cut off, so the full change set could not be reviewed"
-      ],
-      "test_tier": 3,
-      "testing_hint": "With XCL_SHADER_MEM_STATS=1 and XCL_HEAP_WINDOWS=1, confirm placement_<n>.tsv is written per window and at exit, and that a rejected VirtualFree keeps its row. Confirm output is unchanged with the flag off."
     },
     "3643:e56629641c05c6f372864d72f36c8afdd1914a35": {
       "gpu_targets": [
