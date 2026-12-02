@@ -66,6 +66,11 @@ class Fake:
         self.log.append(f"{stamp(t + 0.3)}  INFO leonida_hle::modules::lifecycle: title suspended; ending the title")
         self.event(t + 0.5, "game_exited", exit_code=exit_code)
 
+    def state(self):
+        """What the supervisor reads during the run (`game_gate.py state`)."""
+        self.summarize()
+        return game_gate.state(game_gate.Run(self.dir))
+
     def summarize(self):
         self.log.sort(key=lambda l: l[:27])
         files = {"run.json": json.dumps(self.meta), "leonida.log": "\n".join(self.log) + "\n",
@@ -235,6 +240,64 @@ class Measures(unittest.TestCase):
         self.assertEqual(m["vram_over_budget_s"], 185.0)
         self.assertEqual(m["shared_in_use_max_mb"], 563)
 
+    def memory_run(self, limits, rows):
+        """A run in the world with memory lines every 5 s from 70 s: rows of (private, video in use, PC left)."""
+        f = Fake()
+        f.meta["memory_stop"] = limits
+        f.event(1, "game", pid=1)
+        f.frames(10, 70, 60.0, 13)
+        f.frames(70, 70 + 5 * len(rows), 30.0, 4000)
+        for i, (private, used, left) in enumerate(rows):
+            f.memory(70 + 5 * i, private, used, budget=8000, left=left)
+        return f
+
+    def test_the_memory_stop_asks_for_a_stop_past_each_limit(self):
+        limits = {"private_max_mb": 30000, "commit_left_min_mb": 200, "over_budget_s": 60}
+        calm = [(24000, 7000, 3000)] * 10
+        cases = {
+            "private bytes 31000 MB, over 30000 MB": calm + [(31000, 7000, 3000)],
+            "the PC had under 200 MB left to commit for 25 s": calm + [(24000, 7000, 150)] * 6,
+            # Exactly 20 s under the floor (five lines 5 s apart) is enough: the floor's boundary, as 60 s is the
+            # video memory's.
+            "the PC had under 200 MB left to commit for 20 s": calm + [(24000, 7000, 150)] * 5,
+            "video memory over its budget for 60 s": calm + [(24000, 9000, 3000)] * 13,
+        }
+        for why, rows in cases.items():
+            self.assertEqual(self.memory_run(limits, rows).state()["memory_stop"], why)
+        # Under each limit, at the private limit itself, or not for long enough: no stop.
+        for rows in (calm, calm + [(30000, 7000, 3000)], calm + [(24000, 7000, 150)] * 4,
+                     calm + [(24000, 9000, 3000)] * 12):
+            self.assertIsNone(self.memory_run(limits, rows).state()["memory_stop"])
+        # 0 turns a limit off, and a run.json without limits (an older gate) never stops for memory.
+        off = {"private_max_mb": 0, "commit_left_min_mb": 0, "over_budget_s": 0}
+        self.assertIsNone(self.memory_run(off, cases["private bytes 31000 MB, over 30000 MB"]).state()["memory_stop"])
+        self.assertIsNone(self.memory_run(None, cases["private bytes 31000 MB, over 30000 MB"]).state()["memory_stop"])
+        # A negative limit is off too, not a stop at the first line (`-StopOverBudgetSeconds -1` stopped every run).
+        for name in limits:
+            self.assertIsNone(self.memory_run(dict(limits, **{name: -1}), calm).state()["memory_stop"], name)
+
+    def test_a_run_stopped_for_memory_fails_with_its_reason(self):
+        limits = {"private_max_mb": 30000, "commit_left_min_mb": 200, "over_budget_s": 60}
+        f = self.memory_run(limits, [(24000, 7000, 3000)] * 10 + [(31000, 7000, 3000)])
+        f.event(121, "stop_requested", reason="memory", why="private bytes 31000 MB, over 30000 MB")
+        f.log.append(f"{stamp(121.3)}  INFO leonida_hle::modules::lifecycle: title suspended; ending the title")
+        f.event(121.5, "game_exited", exit_code=0)
+        s = f.summarize()
+        self.assertEqual(s["verdict"]["result"], "FAIL")
+        self.assertEqual(s["verdict"]["reasons"], ["memory_stop"])
+        self.assertEqual(s["stop"]["reason"], "memory")
+        self.assertEqual(s["stop"]["memory_why"], "private bytes 31000 MB, over 30000 MB")
+        self.assertEqual(s["memory"]["stop_limits"], limits)
+        # Stopped before the world (seen in a real run with a low cap): the memory stop is the one reason.
+        f = Fake()
+        f.meta["memory_stop"] = limits
+        f.event(1, "game", pid=1)
+        f.frames(10, 80, 60.0, 13)
+        f.memory(75, 31000, 4000)
+        f.event(80, "stop_requested", reason="memory", why="private bytes 31000 MB, over 30000 MB")
+        f.event(83, "game_exited", exit_code=0)
+        self.assertEqual(f.summarize()["verdict"]["reasons"], ["memory_stop"])
+
     def test_a_build_without_memory_lines_gives_no_memory_peaks(self):
         m = passing().summarize()["memory"]
         self.assertIsNone(m["source"])
@@ -316,6 +379,67 @@ class Script(unittest.TestCase):
         # Under Windows PowerShell 5.1 it failed in about 2 s without saying why: it now says so before running.
         with open(os.path.join(ROOT, "scripts", "game-gate.ps1"), encoding="utf-8") as f:
             self.assertEqual(f.readline().strip(), "#Requires -Version 7.0")
+
+    def test_the_memory_stop_limits_reach_the_run_and_its_detached_start(self):
+        with open(os.path.join(ROOT, "scripts", "game-gate.ps1"), encoding="utf-8") as f:
+            text = f.read()
+        for name in ("StopPrivateMB", "StopCommitLeftMB", "StopOverBudgetSeconds"):
+            self.assertIn(f"[int]${name} = ", text)
+            # `start` rebuilds the command line of the detached `run`: a limit left out would be lost there.
+            self.assertIn(f"'-{name}'; ${name}", text)
+        self.assertIn("memory_stop      = [ordered]@{", text)
+        # The private default follows the PC's memory too, not only its commit limit (a large page file).
+        self.assertIn("TotalPhysicalMemory", text)
+        self.assertIn("[math]::Min($commitLimitMB * 0.9, $physicalMB * 1.25)", text)
+
+    # What one poll of the supervisor reads (`game_gate.py state`, a STOP file, the minutes since the start) and the
+    # reason it stops the run for, with -WorldSeconds 300 and -MaxMinutes 45.
+    POLLS = [
+        # The world time reached in the same poll as a memory limit: a measurement, not a memory stop.
+        ({"relaunched": False, "world_s": 300.0, "memory_stop": "private bytes 31000 MB, over 30000 MB"}, False, 20,
+         "target"),
+        ({"relaunched": False, "world_s": 295.0, "memory_stop": "private bytes 31000 MB, over 30000 MB"}, False, 20,
+         "memory"),
+        ({"relaunched": True, "world_s": 300.0, "memory_stop": "private bytes 31000 MB, over 30000 MB"}, False, 20,
+         "relaunched"),
+        ({"relaunched": False, "world_s": 100.0, "memory_stop": "video memory over its budget for 60 s"}, True, 20,
+         "memory"),
+        ({"relaunched": False, "world_s": 100.0, "memory_stop": None}, True, 20, "stop_file"),
+        # A memory limit at the time limit: the memory stop names the real reason.
+        ({"relaunched": False, "world_s": 100.0, "memory_stop": "private bytes 31000 MB, over 30000 MB"}, False, 45,
+         "memory"),
+        ({"relaunched": False, "world_s": 0.0, "memory_stop": None}, False, 45, "timeout"),
+        ({"relaunched": False, "world_s": 100.0, "memory_stop": None}, False, 20, "none"),
+    ]
+
+    def test_a_poll_stops_for_the_target_before_the_memory_stop(self):
+        # The supervisor's own function is taken out of the script and put to PowerShell 7 with each poll above.
+        with open(os.path.join(ROOT, "scripts", "game-gate.ps1"), encoding="utf-8") as f:
+            text = f.read()
+        self.assertIn("$stopReason = Get-StopReason -Poll $state ", text)
+        self.assertIn("-TargetSeconds $WorldSeconds -LimitMinutes $MaxMinutes", text)
+        self.assertEqual(text.count("$stopReason = "), 2)  # set to $null before the loop, then only from the function
+        # The memory stop's sentence goes into the stop_requested event (`stop.memory_why`).
+        self.assertIn("if ($stopReason -eq 'memory') { $memoryWhy = $state.memory_stop }", text)
+        pwsh = shutil.which("pwsh")
+        if not pwsh:
+            self.skipTest("no PowerShell 7 here")
+        script = ("$ErrorActionPreference = 'Stop'; "
+                  "$language = 'System.Management.Automation.Language'; "
+                  "$ast = ($language + '.Parser' -as [type])::ParseFile($env:GATE_SCRIPT, [ref]$null, [ref]$null); "
+                  "$fn = $ast.Find({ $args[0].GetType().Name -eq 'FunctionDefinitionAst' -and "
+                  "$args[0].Name -eq 'Get-StopReason' }, $true); "
+                  "if (-not $fn) { throw 'the gate has no Get-StopReason' }; "
+                  ". ([scriptblock]::Create($fn.Extent.Text)); "
+                  "foreach ($p in ($env:GATE_POLLS | ConvertFrom-Json)) "
+                  "{ $r = Get-StopReason -Poll $p[0] -StopFile $p[1] -Minutes $p[2] -TargetSeconds 300 "
+                  "-LimitMinutes 45; if ($r) { $r } else { 'none' } }")
+        env = dict(os.environ, GATE_SCRIPT=os.path.join(ROOT, "scripts", "game-gate.ps1"),
+                   GATE_POLLS=json.dumps([p[:3] for p in self.POLLS]))
+        done = subprocess.run([pwsh, "-NoProfile", "-NonInteractive", "-Command", script], capture_output=True,
+                              text=True, timeout=120, env=env)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(done.stdout.split(), [p[3] for p in self.POLLS])
 
     def test_no_variable_takes_a_parameters_name_in_another_case(self):
         # PowerShell names ignore case: a `$game` process held in the `[string]$Game` parameter became its name,
