@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T21:12:24Z",
+  "generated_at": "2026-12-02T21:17:26Z",
   "counts": {
     "total_open_scanned": 887,
-    "gate_passing_candidates": 462,
-    "needing_tests": 202,
+    "gate_passing_candidates": 464,
+    "needing_tests": 204,
     "ready_to_merge": 3,
-    "llm_cached": 202,
-    "llm_calls_this_run": 1
+    "llm_cached": 204,
+    "llm_calls_this_run": 2
   },
   "items": [
     {
@@ -2889,6 +2889,37 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3729,
+      "title": "D3D12.X: resource-creation fallbacks accept console descriptions (desc, flags, clear values, heap props)",
+      "url": "https://github.com/xcl-dev/xcl/pull/3729",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "e751b21215c8adf623372915e2a389a96de4ebad",
+      "updated_at": "2026-12-02T21:14:48Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify resource creation for buffer, depth, render-target, and UAV descriptors with mixed console flags, and confirm no E_INVALIDARG from clear values or initial states. Run the D3D12.X smoke test.",
+      "red_flags": [
+        "Diff ends mid-statement at '// console-only', so the change appears truncated and may not compile.",
+        "pc_clear_for_desc is now #[cfg(test)] but its production-era doc comment remains; confirm no non-test caller still needs it.",
+        "pc_clear_for_resource_desc now returns null for buffers and for textures without RT/DS, which changes clear-value behavior on existing paths"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3728,
       "title": "Direct DXIL: MIMG operand layout fixes (A16 bias VGPR, S# FORCE_UNORMALIZED)",
       "url": "https://github.com/xcl-dev/xcl/pull/3728",
@@ -3337,6 +3368,42 @@
         "Diff is truncated, so the hook bodies, GetProcAddress ordinal handling, and range-sizing logic could not be fully reviewed",
         "Asking every batch range whole may commit substantially more GPU view memory on the 16-window layout; no bound or budget is shown",
         "PR text cites a bisect to a different PR and stacked-PR context despite claiming to be standalone; line counts also differ between the heade"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3653,
+      "title": "Memory: cover overflow MEM_GRAPHICS reservations in trailing view windows",
+      "url": "https://github.com/xcl-dev/xcl/pull/3653",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "5c963d8fe94168b1e5ff1855ce09978300c6c9b5",
+      "updated_at": "2026-12-02T21:15:51Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": false,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci",
+        "area:hle",
+        "area:memory",
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "With XCL_UMA_WINDOWS=16, confirm trailing windows are write-watched view windows and overflow MEM_GRAPHICS buffers read back non-zero. Run with the default and XCL_SPARSE_WINDOWS=3, and check the sparse test runs rather ",
+      "red_flags": [
+        "Diff is truncated mid-expression (`views.0.ins`), so the reserve_runtime and view-tracking logic cannot be fully verified from this excerpt.",
+        "New recomp test returns early via skip_test when the coherent window is not 3, which can silently drop coverage on default 16-window runs.",
+        "Shared XCL_MIRROR_MB budget (default 4096 MiB) may be contended by large whole-range asks against multi-GiB overflow reservations, as the PR"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
