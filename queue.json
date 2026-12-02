@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T13:44:15Z",
+  "generated_at": "2026-12-02T13:46:02Z",
   "counts": {
     "total_open_scanned": 962,
-    "gate_passing_candidates": 532,
-    "needing_tests": 152,
+    "gate_passing_candidates": 523,
+    "needing_tests": 149,
     "ready_to_merge": 82,
-    "llm_cached": 152,
-    "llm_calls_this_run": 1
+    "llm_cached": 149,
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -1112,41 +1112,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 3627,
-      "title": "D3D12.X: XCL_WINDOW_STATS logs each memory window's traffic",
-      "url": "https://github.com/xcl-dev/xcl/pull/3627",
-      "author": "Royalflamejlh",
-      "base": "main",
-      "head_sha": "4e2d2887b4dedab58b3bdf6f5c8b1224980133f0",
-      "updated_at": "2026-12-02T11:26:19Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:docs-ci",
-        "area:memory"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "Decodere"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run with XCL_WINDOW_STATS unset and set to 1 for a 60s smoke. Confirm per-window and outside-window lines appear when set, none when unset, and frame timing is unchanged.",
-      "red_flags": [
-        "Diff is truncated before window_stats.rs body, so the claimed one-load cost when disabled is unverified.",
-        "given() is called on hot GPU-view paths before any enabled check; confirm it returns immediately when off.",
-        "sparse.rs upload path changed from drain() to iter()+clear(); confirm staged entries are not reused or lost on error paths."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 3626,
       "title": "D3D12.X: sRGB textures with unordered access are typeless on the PC",
       "url": "https://github.com/xcl-dev/xcl/pull/3626",
@@ -1416,7 +1381,7 @@
       "author": "Foniass",
       "base": "main",
       "head_sha": "70ed9c603b013e6726461378c6c1123e00db61f8",
-      "updated_at": "2026-12-02T13:42:27Z",
+      "updated_at": "2026-12-02T13:42:42Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -1484,7 +1449,7 @@
       "author": "rafaelfalcao11",
       "base": "main",
       "head_sha": "7e19b3e1ba8c06abd55c1c88e96cfe28034766ae",
-      "updated_at": "2026-12-02T13:42:32Z",
+      "updated_at": "2026-12-02T13:42:43Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -2969,75 +2934,6 @@
         "README says sparse lists/queues and every DRED-marked title list have names, but no sparse or title-list naming appears in the changed files",
         "SetName result on the texture upload queue is discarded with `let _ =`, so a failure to name it is silent.",
         "The new DRED name line depends on a device-removal path that is hard to reproduce, so the output change is only lightly covered by tests."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3629,
-      "title": "Memory: crash reports list XCL's own last writes to the registers' pages",
-      "url": "https://github.com/xcl-dev/xcl/pull/3629",
-      "author": "Royalflamejlh",
-      "base": "main",
-      "head_sha": "53f2c1fd9129212a1c49378a96a7f0e4fe98abad",
-      "updated_at": "2026-12-02T04:10:36Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:directstorage",
-        "area:docs-ci",
-        "area:hle",
-        "area:memory"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Trigger an unhandled exception with a register pointing into title memory and confirm the log lists recent XCL writes to that 64 KiB page, newest first. Also check XCL_WINDOW_STATS output and a 60s smoke run for slowdown",
-      "red_flags": [
-        "Lock-free 16,384-entry ring with overwrite-while-written logic; slot consistency under concurrent writers needs careful review and stress te",
-        "record() is always on and sits on hot write paths (page maps, copies, GPU-view writes), so per-write cost needs measurement.",
-        "want_view now calls window_stats::given on every address outside views even when stats are disabled; confirm it returns immediately."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3628,
-      "title": "xcl run: the crash report places every register in the title's memory",
-      "url": "https://github.com/xcl-dev/xcl/pull/3628",
-      "author": "Royalflamejlh",
-      "base": "main",
-      "head_sha": "bc55ba1fed22c0a59a645472f6267c6153a9494c",
-      "updated_at": "2026-12-02T04:04:53Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:docs-ci",
-        "area:hle",
-        "area:memory"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Force an unhandled exception with registers pointing into a sparse window, a view, and a graphics reservation; confirm one line per 64 KiB page with region and counters. Also check that uploads and writebacks run unchang",
-      "red_flags": [
-        "Diff is truncated; the window_stats hooks in sparse.rs and bind.rs cannot be fully reviewed.",
-        "Changes the staged-upload path from drain to iter plus clear, which alters buffer ownership and needs checking.",
-        "Adds stats calls on the hot bind and upload paths; confirm the disabled-path cost is negligible."
       ],
       "triaged_by": "claude-haiku-5-5"
     },

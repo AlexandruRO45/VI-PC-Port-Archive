@@ -1616,48 +1616,6 @@
       "test_tier": 3,
       "testing_hint": "With XCL_SRGB_TYPELESS=1, confirm sRGB single-sampled UAV textures are created TYPELESS with UNORM UAVs while SRVs and RTVs stay sRGB, and that BGRX is unchanged. Compare the hair pass against the unset baseline and chec"
     },
-    "3627:4e2d2887b4dedab58b3bdf6f5c8b1224980133f0": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Diff is truncated before window_stats.rs body, so the claimed one-load cost when disabled is unverified.",
-        "given() is called on hot GPU-view paths before any enabled check; confirm it returns immediately when off.",
-        "sparse.rs upload path changed from drain() to iter()+clear(); confirm staged entries are not reused or lost on error paths."
-      ],
-      "test_tier": 2,
-      "testing_hint": "Run with XCL_WINDOW_STATS unset and set to 1 for a 60s smoke. Confirm per-window and outside-window lines appear when set, none when unset, and frame timing is unchanged."
-    },
-    "3628:bc55ba1fed22c0a59a645472f6267c6153a9494c": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Diff is truncated; the window_stats hooks in sparse.rs and bind.rs cannot be fully reviewed.",
-        "Changes the staged-upload path from drain to iter plus clear, which alters buffer ownership and needs checking.",
-        "Adds stats calls on the hot bind and upload paths; confirm the disabled-path cost is negligible."
-      ],
-      "test_tier": 2,
-      "testing_hint": "Force an unhandled exception with registers pointing into a sparse window, a view, and a graphics reservation; confirm one line per 64 KiB page with region and counters. Also check that uploads and writebacks run unchang"
-    },
-    "3629:53f2c1fd9129212a1c49378a96a7f0e4fe98abad": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Lock-free 16,384-entry ring with overwrite-while-written logic; slot consistency under concurrent writers needs careful review and stress te",
-        "record() is always on and sits on hot write paths (page maps, copies, GPU-view writes), so per-write cost needs measurement.",
-        "want_view now calls window_stats::given on every address outside views even when stats are disabled; confirm it returns immediately."
-      ],
-      "test_tier": 2,
-      "testing_hint": "Trigger an unhandled exception with a register pointing into title memory and confirm the log lists recent XCL writes to that 64 KiB page, newest first. Also check XCL_WINDOW_STATS output and a 60s smoke run for slowdown"
-    },
     "3635:6c6c73b0d847c91dfb66fbf3a23c902012a86931": {
       "gpu_targets": [
         "nvidia",
