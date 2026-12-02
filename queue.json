@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T10:21:49Z",
+  "generated_at": "2026-12-02T10:23:33Z",
   "counts": {
     "total_open_scanned": 966,
     "gate_passing_candidates": 532,
-    "needing_tests": 184,
-    "ready_to_merge": 77,
-    "llm_cached": 184,
+    "needing_tests": 183,
+    "ready_to_merge": 78,
+    "llm_cached": 183,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -18,7 +18,7 @@
       "author": "saintwolf",
       "base": "main",
       "head_sha": "04f0bb6ff085f84a939388b739612f3eb2b8746f",
-      "updated_at": "2026-12-01T20:24:49Z",
+      "updated_at": "2026-12-02T10:21:13Z",
       "goal": true,
       "gpu_targets": [
         "nvidia"
@@ -3063,35 +3063,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 1202,
-      "title": "XGameRuntime: avoid signed overflow in XUserCompare",
-      "url": "https://github.com/xcl-dev/xcl/pull/1202",
-      "author": "b3IKK",
-      "base": "main",
-      "head_sha": "859e6ae0aaa7ceec963f8c0f7d50978558c52ce4",
-      "updated_at": "2026-12-02T10:17:13Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "BBareth"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the unit tests in xgameruntime, including xuser_compare_does_not_overflow_pointer_difference, and confirm XUserCompare returns -1/0/1 for handles on both sides of the isize::MAX boundary.",
-      "red_flags": [
-        "Comparison changes from signed to unsigned ordering; confirm no caller relies on the old ordering for handles above isize::MAX.",
-        "The 0xc0000409 abort-before-fix claim is not reproduced in the PR and should be checked on a debug build."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 974,
       "title": "kbm: the window takes the cursor when it has the focus at attach",
       "url": "https://github.com/xcl-dev/xcl/pull/974",
@@ -5920,6 +5891,16 @@
       "checked_by": [
         "BBareth",
         "cj-tomlin"
+      ]
+    },
+    {
+      "number": 1202,
+      "title": "XGameRuntime: avoid signed overflow in XUserCompare",
+      "url": "https://github.com/xcl-dev/xcl/pull/1202",
+      "head_sha": "859e6ae0aaa7ceec963f8c0f7d50978558c52ce4",
+      "checked_by": [
+        "BBareth",
+        "Decodere"
       ]
     },
     {

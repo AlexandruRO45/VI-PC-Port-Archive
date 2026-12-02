@@ -97,16 +97,6 @@
       "test_tier": 2,
       "testing_hint": "Verify that VirtualAlloc with MEM_GRAPHICS and near-usize::MAX sizes returns null without aborting, and that normal-sized graphics reservations and commits still succeed in both sparse VRAM and UMA paths."
     },
-    "1202:859e6ae0aaa7ceec963f8c0f7d50978558c52ce4": {
-      "gpu_targets": [],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Comparison changes from signed to unsigned ordering; confirm no caller relies on the old ordering for handles above isize::MAX.",
-        "The 0xc0000409 abort-before-fix claim is not reproduced in the PR and should be checked on a debug build."
-      ],
-      "test_tier": 1,
-      "testing_hint": "Run the unit tests in xgameruntime, including xuser_compare_does_not_overflow_pointer_difference, and confirm XUserCompare returns -1/0/1 for handles on both sides of the isize::MAX boundary."
-    },
     "1203:c97bd9f98c2f136301658f5532709b5e313339f2": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
