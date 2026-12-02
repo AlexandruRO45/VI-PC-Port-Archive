@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T10:30:34Z",
+  "generated_at": "2026-12-02T10:32:04Z",
   "counts": {
-    "total_open_scanned": 966,
-    "gate_passing_candidates": 533,
-    "needing_tests": 182,
-    "ready_to_merge": 80,
-    "llm_cached": 182,
-    "llm_calls_this_run": 0
+    "total_open_scanned": 967,
+    "gate_passing_candidates": 534,
+    "needing_tests": 181,
+    "ready_to_merge": 81,
+    "llm_cached": 181,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -2955,35 +2955,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 1397,
-      "title": "PE loader: saturate TlsDir::total_len and bound rva_to_offset in Layout::File",
-      "url": "https://github.com/xcl-dev/xcl/pull/1397",
-      "author": "b3IKK",
-      "base": "main",
-      "head_sha": "1e920a01147c135577d1e6dae3b185f5d72de5c6",
-      "updated_at": "2026-12-02T10:27:35Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "BBareth"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the xcl pe.rs unit tests and confirm TlsDir::total_len saturates at u64::MAX and Layout::File rva_to_offset returns None at and past data.len(), including the header and section boundaries.",
-      "red_flags": [
-        "Test rva_to_offset_in_file_layout_rejects_offsets_past_eof depends on a system kernel32.dll being present and having a suitable section, so ",
-        "Test truncates data then reuses offsets from a parse of the untruncated image, so the boundary assertions rely on the section layout of that"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 1242,
       "title": "XGameRuntime: avoid leaking Mount handles in mount_with_ui_async",
       "url": "https://github.com/xcl-dev/xcl/pull/1242",
@@ -3073,31 +3044,33 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 316,
-      "title": "VFS: fix Unicode case-folding slicing and verbatim root normalisation",
-      "url": "https://github.com/xcl-dev/xcl/pull/316",
-      "author": "Michael-Glaser",
+      "number": 3685,
+      "title": "D3D12.X: keep an argument-ordering buffer per device",
+      "url": "https://github.com/xcl-dev/xcl/pull/3685",
+      "author": "KDenKC",
       "base": "main",
-      "head_sha": "a9ce85eaf70e082b55b3b0180755e39c5a79418c",
-      "updated_at": "2026-12-01T03:07:34Z",
+      "head_sha": "01de8f39e9b36fbd82be093d66820f33ab032185",
+      "updated_at": "2026-12-02T10:30:15Z",
       "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
       "areas": [
-        "area:hle"
+        "area:d3d12"
       ],
-      "safe_checks": 1,
+      "safe_checks": 0,
       "not_yet_checks": 0,
-      "checked_by": [
-        "BBareth"
-      ],
+      "checked_by": [],
       "disagrees": false,
-      "testing_hint": "Run the vfs unit tests, especially classify_handles_unicode_case_folding_and_verbatim_roots. Confirm roots and inputs differing only in Unicode case (\u00df/\u1e9e, \u0130, K) classify as Game with correct rel, and that sibling prefixe",
+      "testing_hint": "Run argument_order_buffers_are_kept_per_device on a machine with a GPU and WARP. Confirm each device gets its own ExecuteIndirect ordering buffer and the first device's buffer is unchanged after the second device asks.",
       "red_flags": [
-        "Per-component to_lowercase uses full Unicode lowercasing (e.g. \u0130 expands to two code points), which may not match NTFS simple case-folding; ",
-        "Case-insensitive matching splits root_lc on '\\' without handling empty components, so roots with repeated separators may behave unexpectedly"
+        "Map entries are never removed, so each cached device stays alive for the process lifetime; confirm this is acceptable.",
+        "The test's early returns via skip_test can hide a missing WARP or GPU path, so a passing run may not exercise the check.",
+        "The test's CreateCommandList and CreateCommandAllocator calls use unwrap, so driver failures panic instead of reporting a clear error."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5941,6 +5914,16 @@
       "checked_by": [
         "coolpersonnn",
         "saintwolf"
+      ]
+    },
+    {
+      "number": 1397,
+      "title": "PE loader: saturate TlsDir::total_len and bound rva_to_offset in Layout::File",
+      "url": "https://github.com/xcl-dev/xcl/pull/1397",
+      "head_sha": "1e920a01147c135577d1e6dae3b185f5d72de5c6",
+      "checked_by": [
+        "BBareth",
+        "Decodere"
       ]
     },
     {
