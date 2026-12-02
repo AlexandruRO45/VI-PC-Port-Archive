@@ -862,7 +862,8 @@ namespace Foxhound
                 env["VICTORY_LOOSE_READ"] = "1";
                 env["VICTORY_TEXTURE_BLOCK_MB"] = "16";
                 env["VICTORY_POOL_PACK"] = "1";
-                env["VICTORY_TEXTURE_ROOM_PERCENT"] = "85";
+                env["VICTORY_TEXTURE_ROOM_PERCENT"] = "90";
+                env["VICTORY_KEEP_SHOWN"] = "1";
                 env["VICTORY_PRIORITY_TIERS"] = "2,1,0";
             }
             foreach (string raw in s.Get("extra", "").Split('\n'))
