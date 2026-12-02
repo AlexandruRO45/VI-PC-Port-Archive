@@ -2184,6 +2184,20 @@
       "test_tier": 2,
       "testing_hint": "Force a PresentX copy wait timeout (e.g. XCL_PRESENT_WAIT_MS=1) and confirm xcl.log shows the numbered warning. Without the variable, confirm the default 2000 ms wait is unchanged."
     },
+    "3641:5b78630f9f7d3036c3b9392571c9d4eb81fb3410": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "The pixel_history.rs diff is cut off, so the record copy and decoding code could not be reviewed.",
+        "The README hunk is about 25 lines, but the PR says the README change is three lines.",
+        "Pixel-history hooks sit on every draw and dispatch path, and XCL_SKIP_PS can drop draws; the off-by-default cost and skip behaviour need che"
+      ],
+      "test_tier": 3,
+      "testing_hint": "With XCL_PIXEL_HISTORY and XCL_MESH_RECORDS set, confirm mesh record lines appear for matching draws. With both unset, confirm no extra readback and unchanged draw output."
+    },
     "3642:5653fd690ba50154b354a9551da29da13683fb89": {
       "gpu_targets": [
         "nvidia",
