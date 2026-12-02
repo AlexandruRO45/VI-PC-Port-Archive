@@ -597,6 +597,20 @@ function ensureWarnings(env) {
   return warningsReady;
 }
 
+// Words and phrases the bot removes from the Fluxer server, added by staff with !banword or !censor (owner's ask,
+// 2026-12-02). warn = 1 counts as a warning, 0 only removes the message. A leading or trailing * lets the word
+// sit inside a longer one ("cheat*" also catches "cheater"); without it only the whole word is caught. The bot
+// does the matching (fluxer/bot.mjs, wordPattern); this only stores the list. Made on first use.
+const BANNED_MAX = 500;
+let bannedReady = null;
+function ensureBannedWords(env) {
+  bannedReady ||= env.LAB_DB.prepare(`CREATE TABLE IF NOT EXISTS banned_words (word TEXT PRIMARY KEY, warn INTEGER NOT NULL DEFAULT 1,
+    by TEXT, at INTEGER NOT NULL)`).run().catch((e) => { bannedReady = null; throw e; });
+  return bannedReady;
+}
+// Lower case, accents and full-width letters folded, spaces squeezed, so "Cáfe" and "café " are one entry.
+const bannedKey = (s) => String(s ?? '').normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().replace(/\s+/g, ' ').trim();
+
 // The flags table came after the first schema run, so the API makes it on first use, once per isolate.
 let flagsReady = null;
 function ensureFlags(env) {
@@ -1029,6 +1043,32 @@ async function adminAction(req, env) {
     }
     const list = await env.LAB_DB.prepare('SELECT reason, by, at FROM warnings WHERE user_id = ? AND at >= ? ORDER BY at DESC LIMIT 50').bind(uid, since).all();
     return json({ ok: true, count: (list.results || []).length, days: WARN_DAYS, warnings: list.results || [] });
+  }
+  // Banned words: { action: bannedwords } → the list; { action: banword, word, warn, by } adds or updates one;
+  // { action: unbanword, word } removes it. Every answer carries the whole list, so the bot can use it at once.
+  if (b.action === 'bannedwords' || b.action === 'banword' || b.action === 'unbanword') {
+    await ensureBannedWords(env);
+    let changed = 0;
+    if (b.action !== 'bannedwords') {
+      const word = bannedKey(b.word);
+      const core = word.replace(/^\*|\*$/g, '');
+      if (!core || /\*/.test(core)) return fail(400, 'Give one word or phrase. A * goes only at its start or end.');
+      if (b.action === 'unbanword') {
+        // "slur" also finds "slur*" and "*slur*", so staff don't need to remember how it was added.
+        const r = await env.LAB_DB.prepare('DELETE FROM banned_words WHERE word IN (?, ?, ?, ?)').bind(core, `${core}*`, `*${core}`, `*${core}*`).run();
+        changed = r.meta?.changes || 0;
+        if (!changed) return fail(404, 'That word isn\'t on the list.');
+      } else {
+        if ((core.match(/[\p{L}\p{N}]/gu) || []).length < 2) return fail(400, 'A banned word needs at least 2 letters or digits.');
+        if (word.length > 60) return fail(400, 'Keep it under 60 characters.');
+        const n = await env.LAB_DB.prepare('SELECT COUNT(*) AS n FROM banned_words').first();
+        if ((n?.n || 0) >= BANNED_MAX) return fail(400, `The list is full (${BANNED_MAX} words). Remove some first.`);
+        await env.LAB_DB.prepare('INSERT OR REPLACE INTO banned_words (word, warn, by, at) VALUES (?, ?, ?, ?)').bind(word, b.warn === false || b.warn === 0 ? 0 : 1, String(b.by || 'staff').slice(0, 40), now).run();
+        changed = 1;
+      }
+    }
+    const list = await env.LAB_DB.prepare('SELECT word, warn, by, at FROM banned_words ORDER BY word').all();
+    return json({ ok: true, changed, words: (list.results || []).map((w) => ({ word: w.word, warn: Boolean(w.warn), by: w.by, at: w.at })) });
   }
   if (b.action === 'verify') {
     await env.LAB_DB.prepare('UPDATE reports SET evidence = 3 WHERE id = ?').bind(Number(b.report)).run();

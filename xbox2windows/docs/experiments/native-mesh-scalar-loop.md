@@ -19,6 +19,9 @@ header a carried register becomes a plain number. A register the body writes onl
 there. A register the body never writes keeps its entry value. The exits use the existing forward-join merge. The
 trip count comes from guest data, as on the GPU.
 
+The scan for back edges stops at the first word without a known opcode, so such a word cannot refuse a stage whose
+forward pass never reaches it (`trailing-data` and `scalar-loop-trailing-data`).
+
 A value that only an exit sees can lack a value before the loop. It then stays unbound at that exit, and a read after
 the loop refuses with `unbound numeric SGPR sN`.
 

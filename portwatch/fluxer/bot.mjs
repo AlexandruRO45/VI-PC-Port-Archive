@@ -13,8 +13,10 @@
 //    Lab database, and every third in 30 days mutes (1 h, 24 h, a week). Links of any other kind are for
 //    Trusted Testers and up: below that they're removed with an explanation but no warning.
 //  - Every two minutes, asks the Lab API to send queued role changes (levels → roles).
+//  - Banned words staff add with !banword (removed + a warning) or !censor (removed only), !unbanword and
+//    !bannedwords: kept in the Lab database, read every 2 minutes.
 //  - Staff commands: !open, !hold, !reject, !retire, !untrust, !trust, !grant, !verify, !warn, !warnings,
-//    !clearwarns, !mute, !unmute.
+//    !clearwarns, !mute, !unmute, !banword, !censor, !unbanword, !bannedwords.
 //
 // Optional settings: FLUXER_API (default https://fluxer.com/api/v1, the "api_public" address in
 // https://fluxer.com/.well-known/fluxer), LAB_API (default
@@ -166,6 +168,44 @@ const REQUESTS = [
 // Removed without a warning: someone asking about it shouldn't be punished. Set warn: true to change that.
 const CENSORED = [{ re: /c[\W_]*y[\W_]*b[\W_]*[e3][\W_]*r[\W_]*l[\W_]*[e3][\W_]*[e3][\W_]*k/i, warn: false }];
 
+// Banned words staff add in the server (owner's ask, 2026-12-02): !banword removes with a warning, !censor without
+// one, !unbanword takes it off. The list lives in the Lab database and is read every 2 minutes.
+// Each entry is caught as a whole word through case, accents, full-width and look-alike Cyrillic or Greek letters,
+// digits for letters (4→a, 3→e, 1→i, 0→o, 5→s, 7→t, 8→b, 9→g), up to 3 symbols or spaces between letters, and
+// stretched letters ("fuuuck"). A * at the start or end also catches it inside a longer word ("cheat*" → "cheater").
+// Chinese, Japanese and other scripts written without spaces are caught anywhere.
+// The message and the word are folded the same way, so a word typed with digits or Cyrillic still matches.
+const LOOKALIKE = { а: 'a', в: 'b', е: 'e', ё: 'e', к: 'k', м: 'm', н: 'h', о: 'o', р: 'p', с: 'c', т: 't', у: 'y', х: 'x', і: 'i', ј: 'j', ѕ: 's', α: 'a', β: 'b', ε: 'e', ι: 'i', κ: 'k', ν: 'v', ο: 'o', ρ: 'p', τ: 't', υ: 'u', χ: 'x', 4: 'a', 3: 'e', 1: 'i', 0: 'o', 5: 's', 7: 't', 8: 'b', 9: 'g' };
+const fold = (s) => String(s ?? '').normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().replace(/[0-9Ͱ-ӿ]/g, (c) => LOOKALIKE[c] || c);
+// A run of 3 or more of the same letter counts as 2, in messages and in words alike.
+const squeeze = (s) => s.replace(/(.)\1{2,}/gsu, '$1$1');
+const SPACED = /[\p{Script=Latin}\p{Script=Cyrillic}\p{Script=Greek}\p{N}]/u; // scripts that put spaces between words
+const GAP = '[^\\p{L}\\p{N}]{0,3}';
+// The word's letters in runs: a single letter matches 1 or 2 of it, a double needs 2 (so "ass" never catches "as"),
+// with GAP allowed between any two. Neighbouring runs are different letters and a message never has more than 2 of
+// one letter in a row, so the pattern can't backtrack its way into a slow match.
+function wordPattern(entry) {
+  const word = fold(entry).trim();
+  const letters = squeeze([...word.replace(/^\*|\*$/g, '')].filter((c) => /[\p{L}\p{N}]/u.test(c)).join(''));
+  if ([...letters].length < 2) return null;
+  const body = (letters.match(/(.)\1*/gsu) || []).map((run) => (run.length > 1 ? `${run[0]}${GAP}${run[0]}+` : `${run}+`)).join(GAP); // letters need no escaping
+  const before = !word.startsWith('*') && SPACED.test(letters[0]) ? '(?<![\\p{L}\\p{N}])' : '';
+  const after = !word.endsWith('*') && SPACED.test([...letters].at(-1)) ? '(?![\\p{L}\\p{N}])' : '';
+  return new RegExp(`${before}${body}${after}`, 'u');
+}
+let bannedWords = []; // { word, warn, re }
+function setBanned(words) {
+  if (!Array.isArray(words)) return;
+  const old = new Map(bannedWords.map((w) => [w.word, w.re])); // patterns already built are kept between reloads
+  bannedWords = words.map((w) => ({ word: w.word, warn: w.warn !== false, re: old.get(w.word) || wordPattern(w.word) })).filter((w) => w.re);
+}
+// The last list read stays in use if the Lab can't be reached.
+async function loadBanned() {
+  if (!env.LAB_ADMIN_TOKEN) return;
+  try { setBanned((await lab('/admin/action', { method: 'POST', body: JSON.stringify({ action: 'bannedwords' }) })).words); } catch (e) { log('banned words not loaded', e.message); }
+}
+const bannedHit = (text) => { const t = squeeze(fold(text)); return bannedWords.find((w) => w.re.test(t)) || null; };
+
 // What's wrong with a message, or null. `warn` marks the ones that count as a warning: everything except
 // a plain link from someone below Trusted Tester, which is removed with an explanation but no warning,
 // since new testers can't know the rule yet.
@@ -184,6 +224,8 @@ function verdict(msg, member) {
   if (SHORTENERS.test(text)) return bad('Link shorteners aren\'t allowed: post the real link.');
   const censored = CENSORED.find((c) => c.re.test(text));
   if (censored) return { reason: 'That name isn\'t allowed in this server.', warn: censored.warn };
+  const word = bannedHit(text);
+  if (word) return { reason: 'That word isn\'t allowed in this server.', warn: word.warn, detail: `banned word \`${word.word}\`` };
   if (REQUESTS.some((re) => re.test(text))) return bad('Asking for builds, executables or game files isn\'t allowed. PortWatch never shares them, and copies are a common way to spread malware: build it yourself from the original GitHub repository.');
   if (!trusted && (text.match(URLS) || []).some((l) => !OWN_LINKS.test(l))) {
     return { reason: 'Links unlock at Trusted Tester (test 3 builds and earn 50 points; screenshots and logs earn extra). Until then, links to PortWatch and to messages in this server are fine.', warn: false };
@@ -219,7 +261,7 @@ const warnText = ({ count, muted }) => (muted
   : ` That's warning ${count} in 30 days. Every third warning mutes you: an hour, then 24 hours, then a week.`);
 
 const removed = new Set(); // message ids already removed, so an edit event for one isn't punished twice
-async function enforce(msg, { reason, warn: counts }) {
+async function enforce(msg, { reason, warn: counts, detail }) {
   if (removed.has(msg.id)) return;
   removed.add(msg.id);
   if (removed.size > 2000) removed.clear();
@@ -227,7 +269,7 @@ async function enforce(msg, { reason, warn: counts }) {
   const uid = msg.author.id;
   const w = counts ? await warn(uid, reason) : null;
   await dm(uid, `Your message in the PortWatch Lab was removed. ${reason}${w ? warnText(w) : ''}`);
-  if (env.LAB_MODLOG_CHANNEL) await send(env.LAB_MODLOG_CHANNEL, `🧹 Removed a message from <@${uid}> in <#${msg.channel_id}>: ${reason}${w ? ` (warning ${w.count}${w.muted ? `, muted ${w.muted}` : ''})` : ' (no warning)'}`);
+  if (env.LAB_MODLOG_CHANNEL) await send(env.LAB_MODLOG_CHANNEL, `🧹 Removed a message from <@${uid}> in <#${msg.channel_id}>: ${reason}${detail ? ` (${detail})` : ''}${w ? ` (warning ${w.count}${w.muted ? `, muted ${w.muted}` : ''})` : ' (no warning)'}`);
 }
 
 // ---------- commands ----------
@@ -299,6 +341,36 @@ async function command(msg, member) {
     case '!labunban': return act({ action: 'unban', user: user(args[0]) }, 'Lab ban lifted. Their reports still don\'t count until `!trust <@user>`.');
     case '!delreport': return act({ action: 'deletereport', report: Number(args[0]) }, `Report ${args[0]} removed and its points taken back.`);
     case '!clearwarns': return act({ action: 'clearwarns', user: user(args[0]) }, 'Their warnings are cleared.');
+    // Banned words. The command message is deleted so the word isn't left in the channel; the word itself goes to
+    // the staff member by DM and to the mod log, never into the reply.
+    case '!banword': case '!censor': case '!unbanword': {
+      const c = cmd.toLowerCase();
+      const word = args.join(' ').replace(/`/g, '').trim();
+      if (!word) return reply(c === '!unbanword' ? 'Usage: `!unbanword <word or phrase>`' : 'Usage: `!banword <word or phrase>` removes it and warns, `!censor <word or phrase>` only removes it. Add * at the start or end to also catch it inside longer words: `!banword cheat*`.');
+      if (msg.guild_id) await rest(`/channels/${msg.channel_id}/messages/${msg.id}`, { method: 'DELETE' }).catch(() => {});
+      try {
+        const r = await lab('/admin/action', { method: 'POST', body: JSON.stringify({ action: c === '!unbanword' ? 'unbanword' : 'banword', word, warn: c === '!banword', by: msg.author.id }) });
+        setBanned(r.words);
+        const what = c === '!unbanword' ? 'is no longer banned' : c === '!banword' ? 'is banned: messages with it are removed and count as a warning' : 'is censored: messages with it are removed, without a warning';
+        await dm(msg.author.id, `\`${word}\` ${what}. ${r.words.length} on the list (\`!bannedwords\` for all of them).`);
+        if (env.LAB_MODLOG_CHANNEL) await send(env.LAB_MODLOG_CHANNEL, `🚫 <@${msg.author.id}>: \`${word}\` ${what}.`);
+        return reply(`Done (your message was removed so the word isn't left here; it's in your DMs). ${r.words.length} banned word${r.words.length === 1 ? '' : 's'} now.`);
+      } catch (e) { return reply(`Failed: ${e.message}`); }
+    }
+    case '!bannedwords': {
+      try {
+        const r = await lab('/admin/action', { method: 'POST', body: JSON.stringify({ action: 'bannedwords' }) });
+        setBanned(r.words);
+        if (!r.words.length) return reply('No banned words yet. Add one with `!banword <word>` (warns) or `!censor <word>` (no warning).');
+        const lines = [`**Banned words** (${r.words.length}; ⚠️ = also a warning):`, ...r.words.map((w) => `• \`${w.word}\`${w.warn ? ' ⚠️' : ''}`)];
+        // Sent by DM in pieces under Fluxer's message size, so the list itself never sits in a channel.
+        for (let i = 0, part = []; i <= lines.length; i++) {
+          if (i === lines.length || [...part, lines[i]].join('\n').length > 1900) { await dm(msg.author.id, part.join('\n')); part = []; }
+          if (i < lines.length) part.push(lines[i]);
+        }
+        return reply(`Sent you the list (${r.words.length}) by DM.`);
+      } catch (e) { return reply(`Failed: ${e.message}`); }
+    }
     case '!mute': {
       const uid = user(args[0]);
       const hours = Math.min(24 * 28, Math.max(0.1, Number(args[1]) || 1));
@@ -313,7 +385,7 @@ async function command(msg, member) {
       try { await mute(uid, null); } catch (e) { return reply(`Failed: ${e.message}`); }
       return reply('Unmuted.');
     }
-    case '!staffhelp': return reply('`!open <id> <owner/repo or -> <name>` · `!hold <id>` · `!reject <id>` · `!retire <id>` · `!untrust <@user>` · `!trust <@user>` · `!grant <@user> <tester|trusted|veteran|lead|none>` · `!verify <reportId>` · `!delreport <reportId>`\nModeration: `!labban <@user> [reason]` · `!labunban <@user>` (the Lab site; a Fluxer ban also bans there) · `!warn <@user> <reason>` · `!warnings <@user>` · `!clearwarns <@user>` · `!mute <@user> [hours] [reason]` · `!unmute <@user>`. Every third warning in 30 days mutes automatically: 1 h, then 24 h, then a week.');
+    case '!staffhelp': return reply('`!open <id> <owner/repo or -> <name>` · `!hold <id>` · `!reject <id>` · `!retire <id>` · `!untrust <@user>` · `!trust <@user>` · `!grant <@user> <tester|trusted|veteran|lead|none>` · `!verify <reportId>` · `!delreport <reportId>`\nModeration: `!labban <@user> [reason]` · `!labunban <@user>` (the Lab site; a Fluxer ban also bans there) · `!warn <@user> <reason>` · `!warnings <@user>` · `!clearwarns <@user>` · `!mute <@user> [hours] [reason]` · `!unmute <@user>`\nBanned words: `!banword <word>` (removed + a warning) · `!censor <word>` (removed, no warning) · `!unbanword <word>` · `!bannedwords` (sent by DM). Whole words only; `word*` or `*word` also catches longer words. Every third warning in 30 days mutes automatically: 1 h, then 24 h, then a week.');
   }
 }
 
@@ -538,8 +610,12 @@ setInterval(refreshBoard, BOARD_EVERY);
 // Role changes queued by the Lab API (levels → roles), sent a few at a time.
 setInterval(() => { if (env.LAB_ADMIN_TOKEN) lab('/admin/roles', { method: 'POST', body: '{}' }).then((r) => r.done && log('roles synced', r.done)).catch((e) => log('role sync failed', e.message)); }, 120_000);
 
+// Banned words, at start and every 2 minutes (changes staff make through this bot apply at once).
+loadBanned();
+setInterval(loadBanned, 120_000);
+
 // A failed start retries with backoff instead of quitting: the host only restarts a crashed bot 10 times.
 connect().catch((e) => { log('could not connect', e.cause?.code || e.message); reconnectLater(); });
 
 // For tests.
-export { verdict };
+export { verdict, wordPattern, setBanned };

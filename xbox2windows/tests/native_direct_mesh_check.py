@@ -171,6 +171,12 @@ def _vop3(op, dst, src0, src1, src2):
             (src0 & 0x1FF) | ((src1 & 0x1FF) << 9) | ((src2 & 0x1FF) << 18)]
 
 
+def _vop3b(op, dst, sdst, src0, src1, src2=0):
+    """VOP3B: the scalar destination is word0[14:8]. VCC is 106."""
+    return [0xD4000000 | ((op & 0x3FF) << 16) | ((sdst & 0x7F) << 8) | (dst & 0xFF),
+            (src0 & 0x1FF) | ((src1 & 0x1FF) << 9) | ((src2 & 0x1FF) << 18)]
+
+
 def _vopc(opcode, src0, vsrc1):
     return (62 << 25) | ((opcode & 0xFF) << 17) | ((vsrc1 & 0xFF) << 9) | (src0 & 0x1FF)
 
@@ -1014,6 +1020,29 @@ def main():
         run('v-and-or-b32-unproven', program[:5] + [
             *_sop1_literal(3, 20, 0x0000FFFF), *_vop3(0x371, 1, 256, 20, 24)] + program[6:],
             '+0x1c: unbound numeric SGPR s24')
+        # VOP3B v_sub_co_u32 v3, vcc, 0, 1 writes the wrapped difference and the
+        # borrow lane bit to VCC. v_cndmask_b32 v1, 4, 9, vcc reads that bit.
+        sub_co = program[:5] + program[6:7] + [
+            *_vop3b(0x310, 3, 106, 128, 129),
+            *_vop3(0x101, 1, 132, 137, 106),
+        ] + program[7:]
+        text = run('v-sub-co-u32-vcc-cndmask', sub_co)
+        borrowed = re.search(
+            r'(?P<diff>%[\w.]+) = sub i32 0, 1\n'
+            r'\s*(?P<borrow>%[\w.]+) = icmp ult i32 0, 1\n'
+            r'\s*(?P<bit>%[\w.]+) = zext i1 (?P=borrow) to i32\n'
+            r'.*?(?P<take>%[\w.]+) = icmp ne i32 (?P=bit), 0\n'
+            r'\s*(?P<pick>%[\w.]+) = select i1 (?P=take), i32 9, i32 4\n',
+            text, re.S)
+        assert borrowed, text
+        assert_position_x(text, r'select i1 ' + re.escape(borrowed['take']) + r', i32 9, i32 4')
+        # v_subrev_co_u32 v1, vcc, 3, 8 subtracts the sources in reverse: 8 - 3.
+        text = run('v-subrev-co-u32-swapped', program[:5] + program[6:7] + [
+            *_vop3b(0x319, 1, 106, 131, 136)] + program[7:])
+        assert re.search(r'%[\w.]+ = sub i32 8, 3\n', text), text
+        assert 'sub i32 3, 8' not in text
+        assert re.search(r'%[\w.]+ = icmp ult i32 8, 3\n', text), text
+        assert_position_x(text, r'sub i32 8, 3\b')
         # v_cvt_f16_f32 narrows with the shared nearest-even integer conversion
         # and keeps the destination's high half; POS0.x exports the whole word.
         for name, source, bits in (
@@ -2368,6 +2397,10 @@ def main():
             if scc_exit: w[exit_at//4] = sopp(5, exit_at, found)
             return w + controlled
         text = run('scalar-loop', scalar_loop())
+        # The back-edge scan stops at a word without a known opcode (zero words here, after s_endpgm)
+        # instead of refusing a stage whose forward pass never reaches it.
+        run('trailing-data', [0xbe940387, *controlled, 0, 0])  # s_mov_b32 s20, 7
+        run('scalar-loop-trailing-data', scalar_loop() + [0, 0])
         # s20 is carried through a local slot; the bound s21 is read in place. The body defines SCC before
         # reading it, so SCC needs no slot.
         assert re.search(r'%mesh_loop4_s20 = alloca i32', text) and re.search(r'load i32, i32\* %mesh_loop4_s20', text)

@@ -1101,8 +1101,11 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
     // back edge and loaded in the header.
     std::map<unsigned,std::vector<unsigned>> back_edges;
     for (unsigned at=0;at<code.size();) {
-        const auto op=gfx1013::instruction(code,at);
-        if (!op.size) break;
+        // A word without a known opcode ends the scan. The forward pass refuses it if it gets there,
+        // and refuses any back edge the scan did not record.
+        gfx1013::Instruction op{};
+        try { op=gfx1013::probe_instruction(code,at); } catch (const UnsupportedComputeShader &) { break; }
+        if (op.name.empty() || !op.size) break;
         const auto w=word(code,at);
         const unsigned sopp=(w>>16)&127;
         if ((w&0xff800000u)==0xbf800000u && (sopp==2 || (sopp>=4 && sopp<=9))) {
@@ -2897,6 +2900,7 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
                     i.name.substr(0,15)=="v_cvt_f32_ubyte" || i.name=="v_min_u32" || i.name=="v_max_f32" ||
                     i.name=="v_min_f32" || i.name=="v_bfi_b32" ||
                     i.name=="v_mad_u32_u24" || i.name=="v_add3_u32" || i.name=="v_bfe_u32" || i.name=="v_mov_b32" || i.name=="v_add_nc_u32" || i.name=="v_sub_nc_u32" || i.name=="v_subrev_nc_u32" || i.name=="v_add_co_ci_u32" || i.name=="v_lshlrev_b32" ||
+                    i.name=="v_sub_co_u32" || i.name=="v_subrev_co_u32" ||
                     i.name=="v_lshrrev_b32" || i.name=="v_or_b32" || i.name=="v_or3_b32" || i.name=="v_and_or_b32" ||
                     i.name=="v_and_b32" ||
                     i.name=="v_xor_b32" || i.name=="v_lshl_add_u32" || i.name=="v_cvt_f32_u32" || i.name=="v_cvt_f32_i32" ||

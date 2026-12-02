@@ -80,6 +80,10 @@ CREATE TABLE IF NOT EXISTS warnings (id INTEGER PRIMARY KEY AUTOINCREMENT, user_
 -- sign-in, and they're marked untrusted. Also created by the API on first use.
 CREATE TABLE IF NOT EXISTS bans (user_id TEXT PRIMARY KEY, reason TEXT, by TEXT, at INTEGER NOT NULL);
 
+-- Words and phrases the bot removes from the server (!banword warns, !censor only removes; !unbanword). A * at the
+-- start or end also catches the word inside longer ones. Since 2026-12-02; the API also creates this table on first use.
+CREATE TABLE IF NOT EXISTS banned_words (word TEXT PRIMARY KEY, warn INTEGER NOT NULL DEFAULT 1, by TEXT, at INTEGER NOT NULL);
+
 -- Role changes waiting to be sent to Fluxer (its API allows about 2 a second).
 CREATE TABLE IF NOT EXISTS role_queue (user_id TEXT PRIMARY KEY, level INTEGER NOT NULL, at INTEGER NOT NULL);
 

@@ -2049,6 +2049,11 @@ foreach(backend IN ITEMS warp hardware)
     set_tests_properties(startup_mesh_xmem_writer_${backend} PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77
         ENVIRONMENT "X2W_MESH86_FIXTURE_XMEM=$<TARGET_FILE:xmem_shim>")
 endforeach()
+add_executable(mesh57_integer_alu_check tests/mesh57_integer_alu_check.cpp src/gfx1013_isa.cpp)
+target_include_directories(mesh57_integer_alu_check PRIVATE src)
+target_compile_features(mesh57_integer_alu_check PRIVATE cxx_std_17)
+add_test(NAME mesh57_integer_alu COMMAND mesh57_integer_alu_check "${CMAKE_SOURCE_DIR}")
+
 get_filename_component(DXC_BIN_DIR "${DXC_EXECUTABLE}" DIRECTORY)
 file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/x2w-dxc-dir.txt" CONTENT "${DXC_BIN_DIR}\n")
 
