@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T11:50:22Z",
+  "generated_at": "2026-12-02T11:52:16Z",
   "counts": {
     "total_open_scanned": 968,
     "gate_passing_candidates": 536,
-    "needing_tests": 168,
+    "needing_tests": 167,
     "ready_to_merge": 89,
-    "llm_cached": 168,
+    "llm_cached": 167,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -1381,7 +1381,7 @@
       "author": "KDenKC",
       "base": "main",
       "head_sha": "87c10e692424c5f212cadb99b88df0fb6b3f5e14",
-      "updated_at": "2026-12-02T11:23:41Z",
+      "updated_at": "2026-12-02T11:49:50Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -2944,38 +2944,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 3645,
-      "title": "Recompiler: compact DXIL bitcode tables, types, and interned constants",
-      "url": "https://github.com/xcl-dev/xcl/pull/3645",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "bc47921593dd57fb16cb30bad78c4a256f7640a7",
-      "updated_at": "2026-12-02T11:11:18Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Confirm emitted DXIL still passes validation and renders identically across a broad shader set, including compute and graphics. Run the char6 round-trip and compute_omits_rodata_without_s_getpc tests.",
-      "red_flags": [
-        "Tightened function operand VBR widths and fixed-width fields may overflow on large operand values; no bounds checks are visible in the diff.",
-        "encode_char6(...).expect() panics on non-Char6 symbol or metadata names; the diff does not show a fallback path.",
-        "Diff is truncated; the dx_ops overload cache and small_words interning need review for stale or wrong overload reuse."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 3642,
       "title": "D3D12.X: XCL_SHADER_MEM_STATS writes a placement table per allocation",
       "url": "https://github.com/xcl-dev/xcl/pull/3642",
@@ -3603,7 +3571,7 @@
       "author": "Royalflamejlh",
       "base": "main",
       "head_sha": "913af192c7c67e82bfd2daa5d8c50fc48f7e5173",
-      "updated_at": "2026-12-02T02:11:18Z",
+      "updated_at": "2026-12-02T11:49:27Z",
       "goal": false,
       "gpu_targets": [
         "nvidia"

@@ -1953,20 +1953,6 @@
       "test_tier": 1,
       "testing_hint": "Run fma_mix_f16_results_default_to_round_to_nearest_even on a wave32-capable GPU with DXC present, and confirm it actually executes rather than skipping. Check 3075.0 gives 0x6A02, 65520.0 gives +inf, and the other half "
     },
-    "3645:bc47921593dd57fb16cb30bad78c4a256f7640a7": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Tightened function operand VBR widths and fixed-width fields may overflow on large operand values; no bounds checks are visible in the diff.",
-        "encode_char6(...).expect() panics on non-Char6 symbol or metadata names; the diff does not show a fallback path.",
-        "Diff is truncated; the dx_ops overload cache and small_words interning need review for stale or wrong overload reuse."
-      ],
-      "test_tier": 3,
-      "testing_hint": "Confirm emitted DXIL still passes validation and renders identically across a broad shader set, including compute and graphics. Run the char6 round-trip and compute_omits_rodata_without_s_getpc tests."
-    },
     "3653:a74a58b9836b304315c7168b562f58d960406da0": {
       "gpu_targets": [
         "nvidia",
