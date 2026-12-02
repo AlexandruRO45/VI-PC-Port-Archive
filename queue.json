@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T15:11:18Z",
+  "generated_at": "2026-12-02T15:13:05Z",
   "counts": {
     "total_open_scanned": 956,
-    "gate_passing_candidates": 516,
-    "needing_tests": 157,
+    "gate_passing_candidates": 517,
+    "needing_tests": 158,
     "ready_to_merge": 83,
-    "llm_cached": 157,
+    "llm_cached": 158,
     "llm_calls_this_run": 1
   },
   "items": [
@@ -2734,6 +2734,42 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3653,
+      "title": "Memory: cover overflow MEM_GRAPHICS reservations in trailing view windows",
+      "url": "https://github.com/xcl-dev/xcl/pull/3653",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "1de2334d6a257c081ed952f3169a2e874d326a04",
+      "updated_at": "2026-12-02T15:00:18Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci",
+        "area:hle",
+        "area:memory",
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "On a 16-window UMA run, confirm overflow MEM_GRAPHICS and GPU-visible reservations in windows 12+ are readable by shaders, and that XCL_SPARSE_WINDOWS=3 and the default 4 both lay out as documented.",
+      "red_flags": [
+        "Diff is truncated mid-hunk at the views.0.ins line, so the trailing view-window bookkeeping cannot be fully reviewed.",
+        "The recomp test now returns early via skip_test when the coherent window is not 3, which can silently reduce coverage.",
+        "Overflow reservations draw from the shared XCL_MIRROR_MB pool (default 4096 MiB) that also backs the 24 GiB GPU view; large asks may starve "
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3652,
       "title": "Recompiler: signal Partner::Spin exit bit (0x4000_0000) in @xcl.spin.wait",
       "url": "https://github.com/xcl-dev/xcl/pull/3652",
@@ -3442,7 +3478,7 @@
       "author": "Saksukella",
       "base": "main",
       "head_sha": "ae474ad1d7b2736fcea85bce04db3369e29c8c10",
-      "updated_at": "2026-12-01T09:46:45Z",
+      "updated_at": "2026-12-02T15:11:06Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
