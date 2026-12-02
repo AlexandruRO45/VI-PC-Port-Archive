@@ -1793,6 +1793,20 @@
       "test_tier": 1,
       "testing_hint": "Run fma_mix_f16_results_default_to_round_to_nearest_even on a wave32-capable GPU with DXC present, and confirm it actually executes rather than skipping. Check 3075.0 gives 0x6A02, 65520.0 gives +inf, and the other half "
     },
+    "3645:0cd5086ff84f915f13672342715461e3bbf36e8a": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "module.rs and the interning cache changes are cut off mid-diff, so the full type-pruning and constant-grouping logic cannot be reviewed",
+        "core_tests.rs adds V_MOV_B32 and GLOBAL_STORE_DWORD to the rodata tests, which may change what those tests exercise",
+        "emit_abbrev casts values to u8 before Char6 encoding, so non-ASCII input would be silently truncated rather than rejected"
+      ],
+      "test_tier": 3,
+      "testing_hint": "Verify DXC validation and bitreader round-trips pass for entry and helper-body modules, including Char6 names, fitted operand widths, and pruned types. Confirm rendering of existing shaders is unchanged."
+    },
     "3646:4dc1389b58fac2e1e07bdbb440168089c139f4f6": {
       "gpu_targets": [
         "nvidia",
