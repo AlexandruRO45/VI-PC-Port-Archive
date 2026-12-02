@@ -1665,6 +1665,20 @@
       "test_tier": 3,
       "testing_hint": "With XCL_SHADER_MEM_STATS=1, XCL_HEAP_WINDOWS=1 and XCL_WINDOW_STATS set, confirm programs still compile and run, the per-line writer lists appear, and output matches a run without the switch."
     },
+    "3633:ae8b643f17f7ac2090a35f986500d6194936a358": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated mid-test, so the full test changes and the trait-based driver_compile path cannot be fully reviewed",
+        "runtime.plib is held in RAM and rewritten every 30 s, with about 1-2x commit overhead; the size cap silently resets it on next launch",
+        "flush_runtime runs in end_title before threads stop, but a concurrent store from a title thread may still race the flush"
+      ],
+      "test_tier": 3,
+      "testing_hint": "Run a prepared title twice and confirm the second run imports prepared and runtime library entries with few or no driver builds. Confirm runtime.plib is flushed on window close and at end_title."
+    },
     "3635:6c6c73b0d847c91dfb66fbf3a23c902012a86931": {
       "gpu_targets": [
         "nvidia",
