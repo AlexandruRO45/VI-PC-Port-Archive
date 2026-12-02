@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T17:58:26Z",
+  "generated_at": "2026-12-02T18:09:28Z",
   "counts": {
     "total_open_scanned": 958,
     "gate_passing_candidates": 525,
-    "needing_tests": 159,
-    "ready_to_merge": 84,
-    "llm_cached": 159,
+    "needing_tests": 155,
+    "ready_to_merge": 85,
+    "llm_cached": 155,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -145,6 +145,72 @@
         "Axis clamp uses min(2) with additional rates, but D3D12_AXIS_SHADING_RATE encodes 4X as 3, so 4X can become invalid value 2.",
         "Test expects 4x4 to encode as 0xA, which conflicts with the D3D12 axis encoding (1X=0, 2X=1, 4X=3).",
         "VRS probe failure is not cached, so vrs() re-queries CheckFeatureSupport on every call on unsupported hosts."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3691,
+      "title": "D3D12.X: a texture placed over a GPU-owned one leaves it its tiles",
+      "url": "https://github.com/xcl-dev/xcl/pull/3691",
+      "author": "vasanex",
+      "base": "main",
+      "head_sha": "1f2fc846902c927a8f995bc88723e980c0e9c3a4",
+      "updated_at": "2026-12-02T18:05:58Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 1,
+      "checked_by": [
+        "Pipodi"
+      ],
+      "disagrees": true,
+      "testing_hint": "Run the new title_textures test and the existing Table insert/alias tests. Smoke-test a title that places a sampled texture of another format over a render-target or UAV texture, and confirm the GPU-written contents pers",
+      "red_flags": [
+        "GPU-owned placed entries are no longer unmapped on supersede, so tiles may stay allocated longer; check for VRAM growth over long sessions.",
+        "The new test builds Entry with many positional fields, so it is brittle to struct changes.",
+        "The doc comment says CPU-backed, but the condition also skips placed entries that are not CPU-backed for other reasons; confirm that is inte"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3646,
+      "title": "Recompiler: speed up DXIL optimization, value numbering, and signature tracing",
+      "url": "https://github.com/xcl-dev/xcl/pull/3646",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "4dc1389b58fac2e1e07bdbb440168089c139f4f6",
+      "updated_at": "2026-12-02T18:01:36Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 1,
+      "checked_by": [
+        "vasanex"
+      ],
+      "disagrees": true,
+      "testing_hint": "Compile and render a broad shader set (graphics and compute, including loops, phis, and geometry/primitive outputs) and confirm output matches main. Check that input-to-output signature dependencies are unchanged.",
+      "red_flags": [
+        "Unsigned compare endpoint folds (x <u 0, x <=u MAX, etc.) change emitted DXIL and need semantic checks at widths 1 through 32.",
+        "Optimizer iteration stop rule changed in both directions, so some shaders may stop early or run extra passes; verify convergence and output ",
+        "compute_deps is rewritten as a worklist with pass-indexed seen arrays and unchecked const_u64().unwrap() calls; missed dependencies in loop/"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -296,7 +362,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "8a21a4be2f31f37bc37401f8e3cb17ec7fa438d6",
-      "updated_at": "2026-12-02T17:52:12Z",
+      "updated_at": "2026-12-02T17:57:50Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -364,7 +430,7 @@
       "author": "ChalanaGimhanaX",
       "base": "main",
       "head_sha": "ba93ea4418e3b8440fc563ad3b270e4f328cd166",
-      "updated_at": "2026-12-02T08:45:26Z",
+      "updated_at": "2026-12-02T18:00:38Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -377,7 +443,7 @@
         "area:d3d12"
       ],
       "safe_checks": 1,
-      "not_yet_checks": 2,
+      "not_yet_checks": 3,
       "checked_by": [
         "Kalmarv"
       ],
@@ -682,7 +748,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "3d8246e1e756bf1d9bfedeedffc415bd7c246664",
-      "updated_at": "2026-12-01T07:50:08Z",
+      "updated_at": "2026-12-02T18:03:22Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -696,7 +762,7 @@
         "area:tests"
       ],
       "safe_checks": 2,
-      "not_yet_checks": 1,
+      "not_yet_checks": 2,
       "checked_by": [
         "Foniass",
         "throny"
@@ -717,7 +783,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "227a60a977b9ab43b1bb77875ec547a5403d3972",
-      "updated_at": "2026-12-01T07:55:44Z",
+      "updated_at": "2026-12-02T18:05:35Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -731,7 +797,7 @@
         "area:tests"
       ],
       "safe_checks": 1,
-      "not_yet_checks": 2,
+      "not_yet_checks": 3,
       "checked_by": [
         "throny"
       ],
@@ -813,13 +879,46 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 3691,
-      "title": "D3D12.X: a texture placed over a GPU-owned one leaves it its tiles",
-      "url": "https://github.com/xcl-dev/xcl/pull/3691",
-      "author": "vasanex",
+      "number": 3659,
+      "title": "Recompiler: emit DXR 1.1 RayQuery and acceleration-structure SRVs",
+      "url": "https://github.com/xcl-dev/xcl/pull/3659",
+      "author": "Kalmarv",
       "base": "main",
-      "head_sha": "1f2fc846902c927a8f995bc88723e980c0e9c3a4",
-      "updated_at": "2026-12-02T16:13:55Z",
+      "head_sha": "5bfb227466149a342e2b1a4e10cfdc4f8aef495a",
+      "updated_at": "2026-12-02T18:02:59Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Foniass"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the xcl DXIL unit and WARP tests for ray_query; confirm the validator accepts RayQuery at SM 6.5+ and accel-struct SRVs at 6.6+, and that default runtime output is unchanged.",
+      "red_flags": [
+        "Diff is truncated, so trace_translucent's block and phi logic and the WARP tests cannot be fully reviewed from this view.",
+        "State ops use FnAttrs::ReadOnly; the claim that they are never CSE'd or hoisted across Proceed depends on Proceed's memory effect being mode",
+        "Header shows +941 lines while the description says 951; accel_struct also requires being called before other entry-block code, a fragile ord"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3653,
+      "title": "Memory: cover overflow MEM_GRAPHICS reservations in trailing view windows",
+      "url": "https://github.com/xcl-dev/xcl/pull/3653",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "1de2334d6a257c081ed952f3169a2e874d326a04",
+      "updated_at": "2026-12-02T18:03:33Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -829,86 +928,24 @@
       "needs_amd": true,
       "test_tier": 2,
       "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "Pipodi"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the new title_textures test and the existing Table insert/alias tests. Smoke-test a title that places a sampled texture of another format over a render-target or UAV texture, and confirm the GPU-written contents pers",
-      "red_flags": [
-        "GPU-owned placed entries are no longer unmapped on supersede, so tiles may stay allocated longer; check for VRAM growth over long sessions.",
-        "The new test builds Entry with many positional fields, so it is brittle to struct changes.",
-        "The doc comment says CPU-backed, but the condition also skips placed entries that are not CPU-backed for other reasons; confirm that is inte"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3652,
-      "title": "Recompiler: signal Partner::Spin exit bit (0x4000_0000) in @xcl.spin.wait",
-      "url": "https://github.com/xcl-dev/xcl/pull/3652",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "4b77d6a701e41eb56aaf9391a49755c6c21e4ffb",
-      "updated_at": "2026-12-02T15:15:28Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
+        "area:d3d12",
+        "area:docs-ci",
+        "area:hle",
+        "area:memory",
         "area:recompiler",
         "area:tests"
       ],
       "safe_checks": 1,
       "not_yet_checks": 0,
       "checked_by": [
-        "vasanex"
+        "Foniass"
       ],
       "disagrees": false,
-      "testing_hint": "On a wave32 GPU, confirm a split compute dispatch with one half exiting early releases its partner within the 2 ms bound, and that convergent exchanges still rendezvous correctly with the 1<<20 poll cap unchanged.",
+      "testing_hint": "On a 16-window UMA run, confirm overflow MEM_GRAPHICS and GPU-visible reservations in windows 12+ are readable by shaders, and that XCL_SPARSE_WINDOWS=3 and the default 4 both lay out as documented.",
       "red_flags": [
-        "New GPU timing assertion (<2 ms median over 256 groups) may be flaky across adapters and drivers",
-        "Bit-30 exit signaling is guarded only by spin_entered; the divergent-lane interaction under Independent Thread Scheduling needs careful revi",
-        "Test count expectation changed from total-2 to total-3, coupling the test to the exact number of emitted atomics"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3646,
-      "title": "Recompiler: speed up DXIL optimization, value numbering, and signature tracing",
-      "url": "https://github.com/xcl-dev/xcl/pull/3646",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "4dc1389b58fac2e1e07bdbb440168089c139f4f6",
-      "updated_at": "2026-12-02T15:28:57Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:recompiler"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "vasanex"
-      ],
-      "disagrees": false,
-      "testing_hint": "Compile and render a broad shader set (graphics and compute, including loops, phis, and geometry/primitive outputs) and confirm output matches main. Check that input-to-output signature dependencies are unchanged.",
-      "red_flags": [
-        "Unsigned compare endpoint folds (x <u 0, x <=u MAX, etc.) change emitted DXIL and need semantic checks at widths 1 through 32.",
-        "Optimizer iteration stop rule changed in both directions, so some shaders may stop early or run extra passes; verify convergence and output ",
-        "compute_deps is rewritten as a worklist with pass-indexed seen arrays and unchecked const_u64().unwrap() calls; missed dependencies in loop/"
+        "Diff is truncated mid-hunk at the views.0.ins line, so the trailing view-window bookkeeping cannot be fully reviewed.",
+        "The recomp test now returns early via skip_test when the coherent window is not 3, which can silently reduce coverage.",
+        "Overflow reservations draw from the shared XCL_MIRROR_MB pool (default 4096 MiB) that also backs the 24 GiB GPU view; large asks may starve "
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -2670,167 +2707,6 @@
         "Diff is truncated, so the hook bodies, GetProcAddress ordinal handling, and range-sizing logic could not be fully reviewed",
         "Asking every batch range whole may commit substantially more GPU view memory on the 16-window layout; no bound or budget is shown",
         "PR text cites a bisect to a different PR and stacked-PR context despite claiming to be standalone; line counts also differ between the heade"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3659,
-      "title": "Recompiler: emit DXR 1.1 RayQuery and acceleration-structure SRVs",
-      "url": "https://github.com/xcl-dev/xcl/pull/3659",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "5bfb227466149a342e2b1a4e10cfdc4f8aef495a",
-      "updated_at": "2026-12-02T16:00:54Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:recompiler"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the xcl DXIL unit and WARP tests for ray_query; confirm the validator accepts RayQuery at SM 6.5+ and accel-struct SRVs at 6.6+, and that default runtime output is unchanged.",
-      "red_flags": [
-        "Diff is truncated, so trace_translucent's block and phi logic and the WARP tests cannot be fully reviewed from this view.",
-        "State ops use FnAttrs::ReadOnly; the claim that they are never CSE'd or hoisted across Proceed depends on Proceed's memory effect being mode",
-        "Header shows +941 lines while the description says 951; accel_struct also requires being called before other entry-block code, a fragile ord"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3653,
-      "title": "Memory: cover overflow MEM_GRAPHICS reservations in trailing view windows",
-      "url": "https://github.com/xcl-dev/xcl/pull/3653",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "1de2334d6a257c081ed952f3169a2e874d326a04",
-      "updated_at": "2026-12-02T17:19:54Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:docs-ci",
-        "area:hle",
-        "area:memory",
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "On a 16-window UMA run, confirm overflow MEM_GRAPHICS and GPU-visible reservations in windows 12+ are readable by shaders, and that XCL_SPARSE_WINDOWS=3 and the default 4 both lay out as documented.",
-      "red_flags": [
-        "Diff is truncated mid-hunk at the views.0.ins line, so the trailing view-window bookkeeping cannot be fully reviewed.",
-        "The recomp test now returns early via skip_test when the coherent window is not 3, which can silently reduce coverage.",
-        "Overflow reservations draw from the shared XCL_MIRROR_MB pool (default 4096 MiB) that also backs the 24 GiB GPU view; large asks may starve "
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3651,
-      "title": "D3D12.X: GPU compute detiling for swizzled 2D textures",
-      "url": "https://github.com/xcl-dev/xcl/pull/3651",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "5d0b81e4a90c1c354af3a890767a5ea359feb98e",
-      "updated_at": "2026-12-02T14:57:02Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify GPU-detiled output is byte-identical to CPU detiling for R8, R16, RG8, RGBA8, BC1, and BC7, including partial-width rows and mip tails, with XCL_GPU_DETILE_DIRECT both 0 and 1.",
-      "red_flags": [
-        "XCL_GPU_DETILE_DIRECT=1 reads live UMA memory at GPU execution time; CPU overwrites before upload completion can race and yield stale or tor",
-        "gpu_detile_tables returns &'static slices borrowed from &self; confirm the backing tables are truly static or the signature is unsound.",
-        "Diff and description are truncated mid-file, so the dispatch and submit() integration cannot be fully reviewed."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3645,
-      "title": "Recompiler: compact DXIL bitcode tables, types, and interned constants",
-      "url": "https://github.com/xcl-dev/xcl/pull/3645",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "0cd5086ff84f915f13672342715461e3bbf36e8a",
-      "updated_at": "2026-12-02T15:07:42Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify DXC validation and bitreader round-trips pass for entry and helper-body modules, including Char6 names, fitted operand widths, and pruned types. Confirm rendering of existing shaders is unchanged.",
-      "red_flags": [
-        "module.rs and the interning cache changes are cut off mid-diff, so the full type-pruning and constant-grouping logic cannot be reviewed",
-        "core_tests.rs adds V_MOV_B32 and GLOBAL_STORE_DWORD to the rodata tests, which may change what those tests exercise",
-        "emit_abbrev casts values to u8 before Char6 encoding, so non-ASCII input would be silently truncated rather than rejected"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3643,
-      "title": "Recompiler: collapse 1-dword bindless waterfall loops",
-      "url": "https://github.com/xcl-dev/xcl/pull/3643",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "9c903a2e76bf840145d55f784f97c182076a7906",
-      "updated_at": "2026-12-02T14:47:40Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:recompiler"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify shaders with bindless 1-dword and 4-dword S# waterfall loops (wave32 and wave64, nested outer/inner, mimg_gather4_lod) render correctly with per-lane descriptor selection and no hangs or divergence.",
-      "red_flags": [
-        "Diff is truncated, so the waterfall.rs collapse logic and the full mask_exchange changes could not be reviewed.",
-        "Changes the mask-exchange and EXEC demand analysis for V_READFIRSTLANE_B32, which could alter cross-half synchronization.",
-        "Summary contains a truncated sentence ('Preserves pre-collaps') and the change touches shared lowering paths for all image sampling."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5837,6 +5713,16 @@
       "title": "Recompiler: simplify direct DXIL binary16, D16, and buffer store lowering",
       "url": "https://github.com/xcl-dev/xcl/pull/3650",
       "head_sha": "4f39cd191811eace5ebd31f3adb8f613b7a9cd9d",
+      "checked_by": [
+        "Foniass",
+        "vasanex"
+      ]
+    },
+    {
+      "number": 3652,
+      "title": "Recompiler: signal Partner::Spin exit bit (0x4000_0000) in @xcl.spin.wait",
+      "url": "https://github.com/xcl-dev/xcl/pull/3652",
+      "head_sha": "4b77d6a701e41eb56aaf9391a49755c6c21e4ffb",
       "checked_by": [
         "Foniass",
         "vasanex"
