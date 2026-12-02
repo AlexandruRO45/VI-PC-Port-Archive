@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T14:24:49Z",
+  "generated_at": "2026-12-02T14:26:33Z",
   "counts": {
     "total_open_scanned": 957,
     "gate_passing_candidates": 518,
@@ -223,7 +223,7 @@
       "author": "saintwolf",
       "base": "main",
       "head_sha": "790f252f225525578f3c2a5c274ca774491fd26c",
-      "updated_at": "2026-12-02T14:16:18Z",
+      "updated_at": "2026-12-02T14:24:52Z",
       "goal": true,
       "gpu_targets": [
         "nvidia"
