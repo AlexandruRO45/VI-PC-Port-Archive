@@ -1306,20 +1306,6 @@
       "test_tier": 2,
       "testing_hint": "Verify console-list buffer and texture copies on shifted UMA buffers land at the correct offsets, and that null-pointer recordings are skipped without crashing. Then run the D3D12.X smoke test."
     },
-    "3317:8afcf47863b6b20faf4694b57569cf0070fe3a6f": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "scale_indirect_pipeline is no longer unsafe, and its unsafe COM and ManuallyDrop calls are now wrapped internally",
-        "The cache entry clones the device, extending its lifetime and changing release ordering on the device path",
-        "The GPU test skips when no device or DXC is available, so the first-wins path may go unexercised in CI"
-      ],
-      "test_tier": 3,
-      "testing_hint": "Confirm the first published scaling pipeline pair is the one returned to all callers, including a late caller whose build fails. Run the new cache unit tests, then an ExecuteIndirect two-pass workload."
-    },
     "3350:590f06dbf169e3fd43a4bb606d8a6417bdde7c3f": {
       "gpu_targets": [
         "amd"
@@ -1952,19 +1938,6 @@
       ],
       "test_tier": 3,
       "testing_hint": "With XCL_SHADER_MEM_STATS=1, confirm placement_<n>.tsv appears per window line and at exit, with plausible GPU access counts and suggestions. Also confirm runs with the switch off are unchanged."
-    },
-    "3644:f454c28121602832e1587253077915733eedc261": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "The GPU test returns early with a skip when wave32 or DXC is unavailable, so it may not run in CI.",
-        "Only the default rounding mode is exercised; explicit MODE[3:2] settings for the mix forms are not covered by this test."
-      ],
-      "test_tier": 3,
-      "testing_hint": "Run fma_mix_f16_results_default_to_round_to_nearest_even on a wave32 GPU with DXC. Confirm both mixlo/mixhi forms match between direct DXIL and HLSL, that 3075.0 gives 0x6A02, and that 65520.0 gives +inf."
     },
     "3645:bc47921593dd57fb16cb30bad78c4a256f7640a7": {
       "gpu_targets": [

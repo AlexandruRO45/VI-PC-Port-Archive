@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T11:30:27Z",
+  "generated_at": "2026-12-02T11:34:45Z",
   "counts": {
     "total_open_scanned": 968,
-    "gate_passing_candidates": 535,
-    "needing_tests": 168,
+    "gate_passing_candidates": 533,
+    "needing_tests": 166,
     "ready_to_merge": 89,
-    "llm_cached": 168,
+    "llm_cached": 166,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -2875,37 +2875,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 3644,
-      "title": "Recompiler: round v_fma_mixlo / mixhi f16 results to nearest-even",
-      "url": "https://github.com/xcl-dev/xcl/pull/3644",
-      "author": "bobosneefdev",
-      "base": "main",
-      "head_sha": "f454c28121602832e1587253077915733eedc261",
-      "updated_at": "2026-12-02T03:21:27Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run fma_mix_f16_results_default_to_round_to_nearest_even on a wave32 GPU with DXC. Confirm both mixlo/mixhi forms match between direct DXIL and HLSL, that 3075.0 gives 0x6A02, and that 65520.0 gives +inf.",
-      "red_flags": [
-        "The GPU test returns early with a skip when wave32 or DXC is unavailable, so it may not run in CI.",
-        "Only the default rounding mode is exercised; explicit MODE[3:2] settings for the mix forms are not covered by this test."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 3642,
       "title": "D3D12.X: XCL_SHADER_MEM_STATS writes a placement table per allocation",
       "url": "https://github.com/xcl-dev/xcl/pull/3642",
@@ -3718,37 +3687,6 @@
         "The diff is truncated inside gpu/recomp/emit.rs, so the HLSL whole-wave launch path cannot be reviewed.",
         "Changes the mesh entry EXEC and group-index stride for all mesh programs, not only the widened case; needs runtime validation on existing me",
         "Overlaps with #3327 on the HLSL mesh entry; the integration resolution is described but not shown in this diff."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3317,
-      "title": "D3D12.X: keep the first indirect scaling pipeline per device",
-      "url": "https://github.com/xcl-dev/xcl/pull/3317",
-      "author": "KDenKC",
-      "base": "main",
-      "head_sha": "8afcf47863b6b20faf4694b57569cf0070fe3a6f",
-      "updated_at": "2026-12-02T10:18:35Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Confirm the first published scaling pipeline pair is the one returned to all callers, including a late caller whose build fails. Run the new cache unit tests, then an ExecuteIndirect two-pass workload.",
-      "red_flags": [
-        "scale_indirect_pipeline is no longer unsafe, and its unsafe COM and ManuallyDrop calls are now wrapped internally",
-        "The cache entry clones the device, extending its lifetime and changing release ordering on the device path",
-        "The GPU test skips when no device or DXC is available, so the first-wins path may go unexercised in CI"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
