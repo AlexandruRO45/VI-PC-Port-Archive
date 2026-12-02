@@ -1047,6 +1047,52 @@ fn a_directory_link_out_of_the_mods_folder_is_not_a_module_and_not_a_script() {
     );
 }
 
+#[test]
+fn a_link_to_nothing_is_not_written_through() {
+    // A link inside the mod's folder whose target is missing: the old check walked past it to the
+    // folder that holds it, and `write_file` then made the target, out of the mod's folder. A file
+    // link needs rights on Windows; a junction (to a missing folder) needs none, so that case runs
+    // there too.
+    let dir = folder(&[(
+        "a",
+        JSON,
+        r#"
+        leonida.log("file", leonida.write_file("out.txt", "x"))
+        leonida.log("dir", leonida.write_file("lib/x.txt", "x"))
+    "#,
+    )]);
+    let at = dir.path().join("a");
+    let outside = dir.path().join("outside.txt");
+    let made_file = link(&outside, &at.join("out.txt"));
+    let gone = dir.path().join("gone");
+    let made_dir = dir_link(&gone, &at.join("lib"));
+    if !made_file && !made_dir {
+        // No rights to make a link here: nothing to check.
+        return;
+    }
+    let fake = Fake::new();
+    let mut rt = Runtime::new(fake.clone(), Config::default()).unwrap();
+    rt.load_dir(dir.path());
+    let log = fake.of("a");
+    for (i, (made, key, name)) in [
+        (made_file, "file", "out.txt"),
+        (made_dir, "dir", "lib/x.txt"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if made {
+            assert!(
+                log[i].starts_with(&format!(
+                    "{key} false `{name}` cannot be resolved inside the mod's folder"
+                )),
+                "{log:?}"
+            );
+        }
+    }
+    assert!(!outside.exists() && !gone.exists());
+}
+
 /// A link from `link` to `target`, when this machine allows one.
 fn link(target: &std::path::Path, link: &std::path::Path) -> bool {
     #[cfg(unix)]
