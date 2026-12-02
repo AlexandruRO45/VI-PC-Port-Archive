@@ -1,4 +1,8 @@
-# The Leonida Launcher
+# The Mandy Launcher
+
+The Python launcher took the Mandy name and look of #3064 (the palette read off `assets/mandy.png`, that picture
+at the top of the rail, a generated gradient hero with palm fronds); the folders it reads and writes keep the
+Leonida names (`%APPDATA%\Leonida`, `%LOCALAPPDATA%\Leonida`), so no setting, cache or save moves.
 
 A desktop window for the port, in the usual shape of a game launcher: a narrow navigation column on the left, a hero
 area with a big PLAY button, a status line and pages. It is Leonida's own design: no other company's name, logo, font
@@ -44,7 +48,8 @@ needs its line in every file, which `tests/test_leonida_launcher.py` checks (sam
     out with a DLSS mode) and `-Quality`.
   - *Frame generation*: Off (`-NoFrameGen`), Auto (nothing passed: the runtime's own choice, 2x on RTX 40 and 50
     with NVIDIA's files) or `-FrameGen 2` to `6`; `-SmoothMotion`.
-  - *Ray tracing*: Off, Software (`-RayTracing`) or Hardware (`-HardwareRT`, a trial).
+  - *Ray tracing*: hardware ray tracing only (`-HardwareRT`, a trial). Software ray tracing (`-RayTracing`) is no
+    longer offered; a software choice saved by an older launcher is dropped at the next Save or PLAY.
   - *Shaders*: shader preparation (off is `-NoPrecompile`) and precompiling every pipeline (`-PrecompileAll`,
     which needs the preparation on and turns it on), with the note on NVIDIA's shader cache size.
   - *General*: the language and the update check.

@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Leonida Launcher: a desktop window to start the port, set its options and look after it.
+"""Mandy Launcher (formerly Leonida): a desktop window to start the port, set its options and look after it.
 
 Pages: Play (the PLAY button, the launcher's output and the state), Settings (game and data folders, the switches of
 scripts/play-d3d12.ps1), Mods (the enabled switches of mods/*/mod.json), Tools (fetch NVIDIA's DLSS files, rebuild the
 runtime, open folders) and About. Settings are kept in a JSON file under the user's config folder
 (%APPDATA%\\Leonida\\launcher.json, ~/.config/leonida/launcher.json).
 
-Standard library only (Tkinter for the window). It is Leonida's own design: no artwork of the game, no company logos;
+Standard library only (Tkinter for the window). Its look follows the project's own art (assets/mandy.png, as in
+#3064): a blue to violet to pink gradient. No artwork of the game, no company logos;
 the hero picture is the newest screenshot the user has made, read at run time, else a generated gradient.
 
     python -I tools/leonida_launcher.py           (Windows: Launcher.bat)
@@ -19,6 +20,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import math
 import os
 import queue
 import re
@@ -345,7 +347,7 @@ def update_note(status: dict) -> str:
     """The line the launcher shows for an update status ("" when there is nothing to say)."""
     kind = status.get("kind")
     if kind == "behind":
-        return t("Update available: {n} new commit(s): the Update button, or Tools > Update Leonida.",
+        return t("Update available: {n} new commit(s): the Update button, or Tools > Update Mandy.",
                  n=status["behind"])
     if kind == "zip":
         return t("This copy was downloaded as a zip: to update from the launcher, use a git clone (docs/launcher.md).")
@@ -577,9 +579,9 @@ def leonida_version(repo: str = REPO, git=_git) -> str:
 
 def info_text(settings: dict, version: str, cards: list[tuple[str, str]], python: str, tk_version: str,
               system: str) -> str:
-    """What "Copy my info" puts on the clipboard, to paste when asking for help: the Leonida commit, the cards and
+    """What "Copy my info" puts on the clipboard, to paste when asking for help: the Mandy commit, the cards and
     drivers, Python, Windows and the options PLAY passes. No folder names: they can carry the user's name."""
-    lines = ["Leonida launcher info", f"Leonida: {version}"]
+    lines = ["Mandy launcher info", f"Mandy: {version}"]
     for name, driver in cards or [("unknown", "")]:
         shown = driver
         if "nvidia" in name.lower() and nvidia_driver(driver):
@@ -700,23 +702,37 @@ def open_folder(path: str) -> None:
         subprocess.Popen(["xdg-open", path])
 
 
+def load_picture(tk, path: str, size: int):
+    """A square PNG scaled down to about `size` pixels (Tk 8.6 reads PNG), or None if it cannot be read."""
+    try:
+        image = tk.PhotoImage(file=path)
+        factor = max(1, image.width() // max(1, size))
+        return image.subsample(factor, factor) if factor > 1 else image
+    except (tk.TclError, OSError):
+        return None
+
+
 # ---------------------------------------------------------------- the window
 
-BG = "#15122b"
-PANEL = "#1f1a3d"
-PANEL2 = "#262049"
-NAV = "#100d22"
-LINE = "#352d63"
-ROW_LINE = "#29234b"
-TEXT = "#ece9ff"
-MUTED = "#a59fcf"
-ACCENT = "#8b5cf6"        # violet
-ACCENT_DARK = "#6d3fd8"
-PINK = "#ec4899"
+# The palette is read off assets/mandy.png and the logo's gradient: indigo shadows, a violet middle, a pink glow.
+BG = "#0e0a1f"
+PANEL = "#181234"
+PANEL2 = "#221a45"
+NAV = "#090618"
+LINE = "#2d2358"
+ROW_LINE = "#211a42"
+TEXT = "#f4effd"
+MUTED = "#a196c9"
+ACCENT = "#ef3d9b"        # pink: PLAY, Save, the chosen page
+ACCENT_DARK = "#a8286f"
+ACCENT_HOVER = "#fa5776"
+VIOLET = "#8b54ca"
+BLUE = "#0a6ed7"
+PINK = ACCENT
 ON_ACCENT = "#ffffff"
 OK = "#34d399"
 WARN = "#fbbf24"
-TIP_BG = "#2c2433"
+TIP_BG = "#231a2c"
 TIP_LINE = "#6b5a2e"
 TIP_TEXT = "#fde68a"
 DANGER = "#f87171"
@@ -729,7 +745,7 @@ def blend(a: str, b: str, f: float) -> str:
     return "#%02x%02x%02x" % tuple(int(p + (q - p) * f) for p, q in zip(x, y))
 
 
-ABOUT = """Leonida is a compatibility runtime that runs your own copy of the Xbox Series build of GTA VI on a PC: a \
+ABOUT = """Mandy (formerly Leonida) is a compatibility runtime that runs your own copy of the Xbox Series build of GTA VI on a PC: a \
 loader that maps the game's executable and a Direct3D 12 layer that draws its frames on your graphics card. It is an \
 unofficial, independent project. It is not made, endorsed or supported by the game's publisher, and it contains none of \
 the game: you build it from a copy you own, and nothing goes online."""
@@ -791,11 +807,11 @@ def run_gui() -> int:
             w, h = self.w, self.h
             r = h // 2
             if on:
-                self.create_oval(0, 0, h - 1, h - 1, fill=ACCENT, outline="")
+                self.create_oval(0, 0, h - 1, h - 1, fill=VIOLET, outline="")
                 self.create_oval(w - h, 0, w - 1, h - 1, fill=PINK, outline="")
                 steps = max(1, w - h)
                 for i in range(steps):
-                    colour = blend(ACCENT, PINK, i / steps)
+                    colour = blend(VIOLET, PINK, i / steps)
                     self.create_line(r + i, 0, r + i, h, fill=colour)
             else:
                 self.create_oval(0, 0, h - 1, h - 1, fill="#3a335f", outline="")
@@ -827,7 +843,7 @@ def run_gui() -> int:
             current = self.var.get()
             for value, label in self.labels.items():
                 chosen = value == current
-                label.configure(bg=ACCENT if chosen else PANEL, fg=ON_ACCENT if chosen else MUTED)
+                label.configure(bg=VIOLET if chosen else PANEL, fg=ON_ACCENT if chosen else MUTED)
 
     class Launcher:
         PAGES = ("Play", "Settings", "Mods", "Saves", "Tools", "About")
@@ -922,7 +938,7 @@ def run_gui() -> int:
             s.map("TButton", background=[("active", LINE), ("disabled", NAV)], foreground=[("disabled", MUTED)])
             s.configure("Accent.TButton", background=ACCENT, foreground=ON_ACCENT, bordercolor=ACCENT,
                         font=("Segoe UI", 10, "bold"))
-            s.map("Accent.TButton", background=[("active", PINK), ("disabled", LINE)])
+            s.map("Accent.TButton", background=[("active", ACCENT_HOVER), ("disabled", LINE)])
             s.configure("TEntry", insertcolor=TEXT, padding=px(5))
             s.configure("TCombobox", arrowcolor=TEXT, padding=px(4), fieldbackground=PANEL2, background=PANEL2)
             s.map("TCombobox", fieldbackground=[("readonly", PANEL2)], foreground=[("readonly", TEXT)],
@@ -930,7 +946,7 @@ def run_gui() -> int:
                   background=[("readonly", PANEL2)])
             self.root.option_add("*TCombobox*Listbox.background", PANEL2)
             self.root.option_add("*TCombobox*Listbox.foreground", TEXT)
-            self.root.option_add("*TCombobox*Listbox.selectBackground", ACCENT)
+            self.root.option_add("*TCombobox*Listbox.selectBackground", VIOLET)
             self.root.option_add("*TCombobox*Listbox.selectForeground", ON_ACCENT)
             s.configure("Treeview", background=PANEL, fieldbackground=PANEL, foreground=TEXT, rowheight=px(28),
                         borderwidth=0)
@@ -938,12 +954,14 @@ def run_gui() -> int:
             s.map("Treeview", background=[("selected", ACCENT_DARK)])
             s.configure("Play.TButton", background=ACCENT, foreground=ON_ACCENT, bordercolor=ACCENT,
                         font=("Segoe UI", 18, "bold"), padding=(px(52), px(14)))
-            s.map("Play.TButton", background=[("active", PINK), ("disabled", LINE)],
+            s.map("Play.TButton", background=[("active", ACCENT_HOVER), ("disabled", LINE)],
                   foreground=[("disabled", MUTED)])
             s.configure("Stop.TButton", background=DANGER, foreground="white", font=("Segoe UI", 12, "bold"),
                         padding=(px(24), px(10)))
             s.map("Stop.TButton", background=[("active", "#fb9a9a")])
-            s.configure("Vertical.TScrollbar", background=PANEL, arrowcolor=MUTED)
+            s.configure("Vertical.TScrollbar", background=PANEL, troughcolor=NAV, arrowcolor=MUTED, bordercolor=NAV,
+                        lightcolor=PANEL, darkcolor=PANEL)
+            s.map("Vertical.TScrollbar", background=[("active", LINE)])
 
         def build_nav(self):
             px = self.px
@@ -951,8 +969,12 @@ def run_gui() -> int:
             nav.grid(row=0, column=0, sticky="ns")
             nav.grid_propagate(False)
             nav.pack_propagate(False)
-            tk.Label(nav, text="MANDY", bg=NAV, fg=ACCENT, font=("Segoe UI", 18, "bold"),
-                     anchor="w").pack(fill="x", padx=px(20), pady=(px(22), 0))
+            self.nav_art = load_picture(tk, os.path.join(REPO, "assets", "mandy.png"), px(112))
+            if self.nav_art is not None:
+                tk.Label(nav, image=self.nav_art, bg=NAV, borderwidth=0).pack(anchor="w", padx=px(20),
+                                                                              pady=(px(22), px(10)))
+            tk.Label(nav, text="MANDY", bg=NAV, fg=ACCENT, font=("Segoe UI", 18, "bold"), anchor="w").pack(
+                fill="x", padx=px(20), pady=(0 if self.nav_art is not None else px(22), 0))
             tk.Label(nav, text=t("Launcher"), bg=NAV, fg=MUTED, font=("Segoe UI", 9),
                      anchor="w").pack(fill="x", padx=px(20), pady=(0, px(20)))
             names = {"Play": t("Play"), "Settings": t("Settings"), "Mods": t("Mods"), "Saves": t("Saves"),
@@ -1122,16 +1144,48 @@ def run_gui() -> int:
                 canvas.create_image(width // 2, height // 2, image=self.hero_image, tags="art")
                 canvas.create_rectangle(0, 0, width, height, fill=NAV, stipple="gray50", outline="", tags="art")
             else:
-                top, bottom = (0x3b, 0x1f, 0x6e), (0x15, 0x12, 0x2b)
-                for y in range(0, height, 3):
-                    f = y / height
-                    colour = "#%02x%02x%02x" % tuple(int(a + (b - a) * f) for a, b in zip(top, bottom))
-                    canvas.create_rectangle(0, y, width, y + 3, fill=colour, outline="", tags="art")
-            canvas.create_text(self.px(40), self.px(56), text="GTA VI", fill=TEXT, anchor="w",
+                self.draw_art(canvas, width, height)
+            canvas.create_text(self.px(40), self.px(56), text="MANDY", fill=TEXT, anchor="w",
                                font=("Segoe UI", 44, "bold"), tags="art")
-            canvas.create_text(self.px(42), self.px(112), text=t("on Leonida, an unofficial compatibility runtime"),
-                               fill=MUTED, anchor="w", font=("Segoe UI", 12), tags="art")
+            canvas.create_text(self.px(42), self.px(112), text=t("Runs your own copy of GTA VI. Unofficial."),
+                               fill=TEXT, anchor="w", font=("Segoe UI", 12), tags="art")
             canvas.tag_lower("art")
+
+        def draw_art(self, canvas, width, height):
+            """The generated hero of #3064, after assets/mandy.png: blue at the top, violet, then a pink glow, with
+            palm fronds in shadow. Drawn in bands, so it is cheap and needs no image file."""
+            k = self.k
+            stops = ((0.0, (0x0a, 0x1a, 0x6e)), (0.45, (0x5b, 0x2a, 0x9e)), (1.0, (0xc2, 0x2a, 0x86)))
+            for y in range(0, height, 3):
+                f = y / max(1, height - 1)
+                colour = "#000000"
+                for (t0, c0), (t1, c1) in zip(stops, stops[1:]):
+                    if t0 <= f <= t1:
+                        u = (f - t0) / (t1 - t0)
+                        colour = "#%02x%02x%02x" % tuple(int(a + (b - a) * u) for a, b in zip(c0, c1))
+                        break
+                canvas.create_rectangle(0, y, width, y + 3, fill=colour, outline="", tags="art")
+            # A soft pink glow low on the right, like the light behind the portrait.
+            cx = width - int(300 * k)
+            for r, shade in ((260, "#9a2a86"), (190, "#b8308f"), (120, "#d63a99")):
+                r = int(r * k)
+                canvas.create_oval(cx - r // 2, height - r // 2, cx + r // 2, height + r // 2, fill=shade,
+                                   outline="", stipple="gray25", tags="art")
+            # Palm fronds in shadow: a curved stem with a leaflet either side of each point.
+            for x0, y0, angle, length in ((width + 10 * k, -20 * k, 2.35, 420 * k), (-10 * k, height + 30 * k, -0.6,
+                                                                                      330 * k)):
+                points = [(x0 + math.cos(angle + 0.25 * f * f) * length * f,
+                           y0 + math.sin(angle + 0.25 * f * f) * length * f) for f in (i / 14 for i in range(15))]
+                for i in range(1, 15):
+                    (x, y), f = points[i], i / 14
+                    direction = angle + 0.25 * f * f
+                    size = length * 0.28 * (1 - 0.55 * f)
+                    for side in (-1, 1):
+                        tip = (x + math.cos(direction + side * 1.05) * size, y + math.sin(direction + side * 1.05) * size)
+                        base = (x + math.cos(direction) * size * 0.35, y + math.sin(direction) * size * 0.35)
+                        canvas.create_polygon(x, y, *tip, *base, fill="#1b1156", outline="", tags="art")
+                canvas.create_line(*[c for pt in points for c in pt], fill="#1b1156", width=max(2, int(3 * k)),
+                                   tags="art")
 
         def refresh_hint(self):
             if self.process is not None:
@@ -1193,7 +1247,7 @@ def run_gui() -> int:
 
         def run(self, command, kind, what, state):
             if self.process is not None:
-                messagebox.showinfo("Leonida", t("Something is already running. Stop it first."))
+                messagebox.showinfo("Mandy", t("Something is already running. Stop it first."))
                 return
             self.log.configure(state="normal")
             self.log.delete("1.0", "end")
@@ -1286,7 +1340,7 @@ def run_gui() -> int:
                                      f"{platform.python_version()} ({platform.architecture()[0]})", tk_version,
                                      f"{platform.system()} {platform.release()} ({platform.version()})")
                 except Exception as exc:
-                    text = f"Leonida launcher info\n(could not be read: {exc})\n"
+                    text = f"Mandy launcher info\n(could not be read: {exc})\n"
                 self.lines.put(("info", None, text))
             self.set_status_note(t("Reading the graphics card ..."))
             threading.Thread(target=work, daemon=True).start()
@@ -1322,7 +1376,7 @@ def run_gui() -> int:
             self.update_var.set("" if behind else update_note(status))
 
         def update(self):
-            if not messagebox.askokcancel(t("Update Leonida"), t(
+            if not messagebox.askokcancel(t("Update Mandy"), t(
                     "This runs git pull in the launcher's folder, then rebuilds the runtime if it changed (a few "
                     "minutes).\n\nContinue?")):
                 return
@@ -1338,7 +1392,7 @@ def run_gui() -> int:
 
         def close(self):
             if self.process is not None:
-                if not messagebox.askyesno("Leonida", t("{what} is still running. Stop it and close the launcher?",
+                if not messagebox.askyesno("Mandy", t("{what} is still running. Stop it and close the launcher?",
                                                         what=self.what)):
                     return
                 stop_tree(self.process)
@@ -1508,9 +1562,10 @@ def run_gui() -> int:
             self.card_end(frames)
 
             rays = self.card(inner, 3, 0, t("Ray tracing"), "\u2726", t("Off by default. Slower."))
-            rt_value = "hw" if s["hardware_rt"] else ("sw" if s["ray_tracing"] else "off")
-            self.segmented(rays, "rt", rt_value, t("Ray tracing"), t("Hardware: a trial, needs a card that has it."),
-                           [("off", t("Off")), ("sw", t("Software")), ("hw", t("Hardware"))])
+            # Only hardware ray tracing (a trial): the software path is no longer offered, and a software choice
+            # saved by an older launcher is dropped at the next Save or PLAY.
+            self.toggle(rays, "hardware_rt", t("Hardware ray tracing (trial)"),
+                        t("On the card's ray-tracing cores (-HardwareRT). Needs a card that has them."))
             self.card_end(rays)
 
             shaders = self.card(inner, 3, 1, t("Shaders"), "\u2699",
@@ -1614,11 +1669,10 @@ def run_gui() -> int:
                 elif key == "frame_gen":
                     self.settings["frame_gen"] = int(value) if value.isdigit() else 0
                     self.settings["no_frame_gen"] = value == "off"
-                elif key == "rt":
-                    self.settings["ray_tracing"] = value == "sw"
-                    self.settings["hardware_rt"] = value == "hw"
                 else:
                     self.settings[key] = value.strip() if isinstance(value, str) else value
+            if "hardware_rt" in self.vars:
+                self.settings["ray_tracing"] = False
             self.settings = normalise(self.settings)
 
         def save(self):
@@ -1926,13 +1980,13 @@ def run_gui() -> int:
             inner.grid(row=0, column=0, sticky="nsew")
             ttk.Label(inner, text=t("Tools"), font=("Segoe UI", 20, "bold")).grid(row=0, column=0, columnspan=2,
                                                                                    sticky="w", pady=(0, px(10)))
-            items = ((t("Update Leonida"), t("git pull, then a rebuild if the runtime changed."), self.update),
+            items = ((t("Update Mandy"), t("git pull, then a rebuild if the runtime changed."), self.update),
                      (t("Fetch NVIDIA DLSS files"), t("Downloads about 70 MB from NVIDIA's GitHub, once."),
                       self.fetch_dlss),
                      (t("Rebuild the runtime"), t("d3d12\\scripts\\build-nvidia.ps1 (a few minutes)."), self.rebuild),
                      (t("Run in diagnostic mode"), t("PLAY with a log file and crash tracing, then the logs folder."),
                       self.play_diagnostic),
-                     (t("Copy my info"), t("Your card, driver, Leonida version and options, to paste in a report."),
+                     (t("Copy my info"), t("Your card, driver, Mandy version and options, to paste in a report."),
                       self.copy_info),
                      (t("Open the logs folder"), t("The files -Log and the diagnostic mode write."),
                       lambda: self.open(logs_dir())),
@@ -1966,7 +2020,7 @@ def run_gui() -> int:
             try:
                 open_folder(path)
             except OSError as exc:
-                messagebox.showerror("Leonida", t("Could not open {path}: {error}", path=path, error=exc))
+                messagebox.showerror("Mandy", t("Could not open {path}: {error}", path=path, error=exc))
 
         def open_screenshots(self):
             shots = [d for d in screenshot_dirs() if os.path.isdir(d)]
@@ -1995,7 +2049,7 @@ def run_gui() -> int:
         text = traceback.format_exc()
         print(text, file=sys.stderr)
         try:
-            messagebox.showerror("Leonida Launcher", "The launcher could not open its window:\n\n" + text[-1500:])
+            messagebox.showerror("Mandy Launcher", "The launcher could not open its window:\n\n" + text[-1500:])
         except tk.TclError:
             pass
         return 1

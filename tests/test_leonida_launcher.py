@@ -408,7 +408,7 @@ class HelpInfoTests(unittest.TestCase):
         text = launcher.info_text(s, "abc1234 2026-12-02", [("NVIDIA GeForce RTX 4070", "32.0.16.2147"),
                                                             ("Intel(R) Arc(TM) B580", "32.0.101.6979")],
                                   "3.12.10 (64bit)", "8.6", "Windows 11")
-        self.assertIn("Leonida: abc1234 2026-12-02", text)
+        self.assertIn("Mandy: abc1234 2026-12-02", text)
         self.assertIn("GPU: NVIDIA GeForce RTX 4070, driver 621.47 (32.0.16.2147)", text)
         self.assertIn("GPU: Intel(R) Arc(TM) B580, driver 32.0.101.6979", text)
         self.assertIn("-FrameGen 2", text)
