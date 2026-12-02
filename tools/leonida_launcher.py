@@ -1130,8 +1130,10 @@ def run_gui() -> int:
             # pointer.
             self.button_hover = False
             self.play_canvas.tag_bind("button", "<Button-1>", lambda _e: self.stop() if self.process else self.play())
-            self.play_canvas.tag_bind("button", "<Enter>", lambda _e: self.hover_button(True))
-            self.play_canvas.tag_bind("button", "<Leave>", lambda _e: self.hover_button(False))
+            # The widget's own Enter/Leave, not its items': the pill's items are made again when PLAY turns into
+            # Stop, and items made under the pointer send Leave/Enter again; hovering only recolours them in place.
+            self.play_canvas.bind("<Enter>", lambda _e: self.hover_button(True))
+            self.play_canvas.bind("<Leave>", lambda _e: self.hover_button(False))
             self.status_var = tk.StringVar(value=t(self.state))
             tk.Label(play, textvariable=self.status_var, bg=PANEL, fg=TEXT, font=("Segoe UI", 10, "bold"),
                      anchor="w", justify="left", wraplength=px(420)).grid(row=play.next_row, column=0, columnspan=2,
@@ -1305,9 +1307,22 @@ def run_gui() -> int:
             self.root.after(30000, self.tick_updates)
 
         def hover_button(self, inside):
+            if inside == self.button_hover:
+                return
             self.button_hover = inside
             self.play_canvas.configure(cursor="hand2" if inside else "")
-            self.draw_button()
+            self.colour_button()
+
+        def colour_button(self):
+            """The pill's colours for the state and the pointer, set on the lines draw_button made."""
+            running = self.process is not None
+            left, right = (DANGER, "#dc2626") if running else (VIOLET, PINK)
+            if self.button_hover:
+                left, right = blend(left, "#ffffff", 0.15), blend(right, "#ffffff", 0.15)
+            lines = getattr(self, "button_lines", [])
+            last = max(1, len(lines) - 1)
+            for i, item in enumerate(lines):
+                self.play_canvas.itemconfigure(item, fill=blend(left, right, i / last))
 
         def draw_button(self):
             """The pill: one vertical line a pixel wide per column, cut to the rounded ends, so the gradient keeps
@@ -1316,12 +1331,10 @@ def run_gui() -> int:
             canvas.delete("button")
             running = self.process is not None
             text = ("\u25a0  " + t("Stop")) if running else ("\u25b6  " + t("PLAY"))
-            left, right = (DANGER, "#dc2626") if running else (VIOLET, PINK)
-            if self.button_hover:
-                left, right = blend(left, "#ffffff", 0.15), blend(right, "#ffffff", 0.15)
             w, h = px(250), px(60)
             x0, y0 = 0, px(2)
             r = h / 2
+            lines = []
             for i in range(w):
                 cx = i + 0.5
                 if cx < r:
@@ -1330,10 +1343,11 @@ def run_gui() -> int:
                     dy = r - (r * r - (cx - (w - r)) ** 2) ** 0.5
                 else:
                     dy = 0
-                colour = blend(left, right, i / max(1, w - 1))
-                canvas.create_line(x0 + i, y0 + dy, x0 + i, y0 + h - dy, fill=colour, tags="button")
+                lines.append(canvas.create_line(x0 + i, y0 + dy, x0 + i, y0 + h - dy, tags="button"))
+            self.button_lines = lines
             canvas.create_text(x0 + w // 2, y0 + h // 2, text=text, fill=ON_ACCENT,
                                font=("Segoe UI", 16, "bold"), tags="button")
+            self.colour_button()
 
         def refresh_options(self):
             try:
