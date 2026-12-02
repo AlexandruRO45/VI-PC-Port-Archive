@@ -1755,20 +1755,6 @@
       "test_tier": 3,
       "testing_hint": "On a 32 GB and a 16 GB host, confirm eager translate-ahead pauses at the warm cap and that build-ahead stops when available RAM drops below XCL_PSO_AHEAD_MIN_PHYS_MB. Check that setting it to 0 restores the previous beha"
     },
-    "3617:7783f9b608196d6b74f4cdec850e725054e8fd1c": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Whole-texture reads in GPU_UPLOAD memory need a GPU copy and wait each, up to 64 per frame, which risks frame-time stalls.",
-        "The glyph-atlas root cause is unconfirmed; the fix is validated by one run only.",
-        "Diff is truncated; the scheduling and budget logic in title_textures.rs could not be fully reviewed."
-      ],
-      "test_tier": 2,
-      "testing_hint": "Run with XCL_UMA_DRIVER=mixed, with and without XCL_UNWATCHED_RECHECK=1. Confirm control-hint glyph text is complete with the switch on, and that presents/s stays near baseline. Confirm default-off behavior is unchanged."
-    },
     "3621:ac528d092ae0368dd4a56ddcd6044f6f2bd3d233": {
       "gpu_targets": [
         "amd"

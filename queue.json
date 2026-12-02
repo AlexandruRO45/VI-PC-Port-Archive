@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T22:21:23Z",
+  "generated_at": "2026-12-02T22:22:41Z",
   "counts": {
     "total_open_scanned": 885,
     "gate_passing_candidates": 462,
-    "needing_tests": 192,
+    "needing_tests": 191,
     "ready_to_merge": 12,
-    "llm_cached": 192,
+    "llm_cached": 191,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -3632,38 +3632,6 @@
         "Diff is truncated mid-function (pc_uav_linear_format / device_format_supports_uav), so the full change cannot be reviewed.",
         "The summary describes a live counter that keeps table locks off resource release and view creation, but no such code appears in the shown di",
         "THIRD_PARTY.md says the mapping was 'code written independently', yet device_x.rs states it follows VIctory's resource.rs under GPL-3.0; the"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3617,
-      "title": "D3D12.X: keep re-checking small textures in the unwatched upload range",
-      "url": "https://github.com/xcl-dev/xcl/pull/3617",
-      "author": "throny",
-      "base": "main",
-      "head_sha": "7783f9b608196d6b74f4cdec850e725054e8fd1c",
-      "updated_at": "2026-12-02T22:10:01Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:docs-ci"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run with XCL_UMA_DRIVER=mixed, with and without XCL_UNWATCHED_RECHECK=1. Confirm control-hint glyph text is complete with the switch on, and that presents/s stays near baseline. Confirm default-off behavior is unchanged.",
-      "red_flags": [
-        "Whole-texture reads in GPU_UPLOAD memory need a GPU copy and wait each, up to 64 per frame, which risks frame-time stalls.",
-        "The glyph-atlas root cause is unconfirmed; the fix is validated by one run only.",
-        "Diff is truncated; the scheduling and budget logic in title_textures.rs could not be fully reviewed."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
