@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T03:17:32Z",
+  "generated_at": "2026-12-02T03:20:02Z",
   "counts": {
     "total_open_scanned": 947,
     "gate_passing_candidates": 523,
     "needing_tests": 181,
     "ready_to_merge": 63,
-    "llm_cached": 180,
+    "llm_cached": 181,
     "llm_calls_this_run": 1
   },
   "items": [
@@ -1733,34 +1733,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 3456,
-      "title": "Docs: keep the original author when carrying someone's commits",
-      "url": "https://github.com/xcl-dev/xcl/pull/3456",
-      "author": "rafaelfalcao11",
-      "base": "main",
-      "head_sha": "bc5f7dac73dcd4366e575bbe21995d89578b9c0b",
-      "updated_at": "2026-12-01T19:22:57Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 0,
-      "areas": [
-        "area:docs-ci"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "fromthemoonx"
-      ],
-      "disagrees": false,
-      "testing_hint": "Confirm the new bullets render under the Commits sections of both files and that the AGENTS.md and CONTRIBUTING.md wording matches the rule in #3174. No build or runtime tests apply.",
-      "red_flags": [
-        "AGENTS.md says to link the originating PR, while CONTRIBUTING.md says to name it; the two files should use the same wording."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 3438,
       "title": "Docs: no code or docs from leaked or NDA-only SDKs",
       "url": "https://github.com/xcl-dev/xcl/pull/3438",
@@ -2724,6 +2696,36 @@
       "red_flags": [
         "Warning counter is a process-wide static, not per-Presenter, so counts span presenter instances",
         "XCL_PRESENT_WAIT_MS accepts large values that can block PresentX on the calling thread for that long"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3636,
+      "title": "Tests: the texture upload GPU test waits for tests that count video memory",
+      "url": "https://github.com/xcl-dev/xcl/pull/3636",
+      "author": "vasanex",
+      "base": "main",
+      "head_sha": "ab6c087cacef53e08b1642a89077590178abe1b9",
+      "updated_at": "2026-12-02T03:08:06Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the texture upload GPU test alongside the placed-texture and stream_recheck_* tests repeatedly, confirming no intermittent VRAM-reclaim failures and no poisoned-lock cascade.",
+      "red_flags": [
+        "Test-only change inside a runtime source file; the diff does not touch production code paths",
+        "Inline comment is terse and does not clearly state why the queue must hold the lock"
       ],
       "triaged_by": "claude-haiku-5-5"
     },

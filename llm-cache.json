@@ -2076,6 +2076,19 @@
       "test_tier": 2,
       "testing_hint": "With XCL_DRED=1, force a device removal while a texture upload list is unfinished. Verify each unfinished list gets a follow-up 'named ... its queue ...' line, that XCL's upload queue shows its name, and that unnamed lis"
     },
+    "3636:ab6c087cacef53e08b1642a89077590178abe1b9": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Test-only change inside a runtime source file; the diff does not touch production code paths",
+        "Inline comment is terse and does not clearly state why the queue must hold the lock"
+      ],
+      "test_tier": 2,
+      "testing_hint": "Run the texture upload GPU test alongside the placed-texture and stream_recheck_* tests repeatedly, confirming no intermittent VRAM-reclaim failures and no poisoned-lock cascade."
+    },
     "3637:c6ca11965fb133634c7a291ebc1880b8ec2aeb7b": {
       "gpu_targets": [
         "nvidia",
