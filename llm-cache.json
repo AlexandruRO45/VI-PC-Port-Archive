@@ -2159,6 +2159,19 @@
       "test_tier": 2,
       "testing_hint": "Force a device removal with XCL_DRED=1 and check that an unfinished list with a debug name or a named queue gets the extra 'that list is named' line, and that unnamed lists produce no extra line. Confirm the texture uplo"
     },
+    "3636:4ecff80a7c07ac9d95899b99438dc27de730a0c7": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Serializes tests on VRAM_TEST_LOCK without fixing the reclaim timing; the underlying queue wait behavior is unchanged",
+        "TEST_LOCK still uses unwrap() in the edited tests, so a panic there can still poison and cascade failures"
+      ],
+      "test_tier": 2,
+      "testing_hint": "Run the texture upload and title texture GPU tests together repeatedly, including the placed-texture test beside the unaligned-level test. Confirm no reclaim or poisoned-lock failures appear."
+    },
     "3637:c6ca11965fb133634c7a291ebc1880b8ec2aeb7b": {
       "gpu_targets": [
         "nvidia",
