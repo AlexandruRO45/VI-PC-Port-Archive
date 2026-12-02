@@ -2365,20 +2365,6 @@
       "test_tier": 2,
       "testing_hint": "Run the dred_tests unit tests, then trigger a device-removal DRED report with a non-null history and one with a null history. Confirm the null case logs no operations and does not crash, and the non-null case shows the w"
     },
-    "3720:383ff24c28b7627013c32ff5035537e162ce985f": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Adds an extra aliasing barrier to every UAV-all barrier for all titles, with no measured cost on AMD or other GPUs.",
-        "The ordering claim rests on a 40-of-40 observation on one NVIDIA GPU; the non-fresh GPU test depends on timing and may be flaky.",
-        "emit_uav_barrier_pc now sends two barriers in one call, and the aliasing barrier is emitted even when no memory-window buffers are involved."
-      ],
-      "test_tier": 2,
-      "testing_hint": "Confirm every UAV barrier for all resources is now followed by one NULL/NULL aliasing barrier, without duplicates when the title already sends one. Run the new GPU test a_title_uav_barrier_orders_buffers_over_the_same_me"
-    },
     "3721:630afdac479e44095356b32d466b7cf32b4d09c5": {
       "gpu_targets": [
         "nvidia",
