@@ -294,7 +294,8 @@ impl Choices {
         if self.gpu_opt {
             put(GPU_OPT);
         }
-        let fsr_on = self.fsr != 0 && !self.series_s;
+        // FSR on both consoles: Series S's own FSR is served by the PC build (`run.rs`).
+        let fsr_on = self.fsr != 0;
         if self.framegen && fsr_on {
             put(FRAMEGEN);
         }
@@ -314,7 +315,7 @@ impl Choices {
             set(DRED, if self.fast { "faults" } else { "light" });
         }
         // (Named always, so what the menu saved for a next start does not
-        // go before what is chosen here. FSR 4K is Series X only.)
+        // go before what is chosen here.)
         set("VICTORY_FSR_4K", if fsr_on { PROFILES[self.fsr].0 } else { "0" });
         set("VICTORY_FSR_VERSION", if self.fsr4 { "4" } else { "3" });
         if !(self.framegen && fsr_on) {
@@ -448,9 +449,10 @@ mod tests {
         assert!(!s.contains_key("VICTORY_SKIP_BINK"));
         let skipped = Choices { skip_intro: true, ..Choices::default() }.settings(false);
         assert_eq!(skipped["VICTORY_SKIP_BINK"], "intro");
-        // Series S mode forces FSR 4K and frame generation off (FSR 4K is Series X only).
+        // Series S keeps FSR and frame generation (the PC build serves its own FSR).
         let ss = Choices { series_s: true, fsr: 1, framegen: true, ..Choices::default() }.settings(false);
-        assert_eq!((ss["VICTORY_FSR_4K"].as_str(), ss["VICTORY_FSR_FRAMEGEN"].as_str()), ("0", "0"));
+        assert_ne!(ss["VICTORY_FSR_4K"].as_str(), "0");
+        assert_ne!(ss.get("VICTORY_FSR_FRAMEGEN").map(String::as_str), Some("0"));
         // Frame generation needs the upscaler.
         let s = Choices { framegen: true, ..Choices::default() }.settings(true);
         assert_eq!((s["VICTORY_FSR_4K"].as_str(), s["VICTORY_FSR_FRAMEGEN"].as_str()), ("0", "0"));

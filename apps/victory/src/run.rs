@@ -51,12 +51,12 @@ fn use_fsr(
     cfg: &victory_core::Config,
     from_menu: bool,
 ) -> Result<std::path::PathBuf> {
-    anyhow::ensure!(
-        matches!(console, Console::SeriesX),
-        "FSR 4K requires Series X mode"
-    );
+    // Series X: the stock 4K frontend, its renderer switched to FSR. Series S already renders
+    // through FSR (the console's, to 1080p): the PC build serves it, at the preset's scale of the
+    // 1080p output (quality is the console's own 1280x720).
+    let series_x = matches!(console, Console::SeriesX);
     let dir = cfg.fidelityfx_dir.as_deref().context(
-        "FSR 4K requires amd_fidelityfx_upscaler_dx12.dll. Set VICTORY_FIDELITYFX_DIR or [paths].fidelityfx_dir to its folder.",
+        "FSR requires amd_fidelityfx_upscaler_dx12.dll. Set VICTORY_FIDELITYFX_DIR or [paths].fidelityfx_dir to its folder.",
     )?;
     if from_menu
         && std::env::var_os("VICTORY_FSR_VERSION").is_none()
@@ -66,7 +66,11 @@ fn use_fsr(
         // No title code has run yet.
         unsafe { std::env::set_var("VICTORY_FSR_VERSION", version.trim()) };
     }
-    fsr_4k::prepare_fsr_4k(prepared, preset)?;
+    if series_x {
+        fsr_4k::prepare_fsr_4k(prepared, preset)?;
+    } else {
+        fsr_4k::prepare_fsr_series_s(prepared, preset)?;
+    }
     // Select the provider before the first lookup builds the import registry.
     victory_hle::modules::fidelityfx::use_host_dir(dir)
         .map_err(anyhow::Error::msg)
@@ -79,6 +83,9 @@ fn use_fsr(
     }
     // SAFETY: Windows supports setting the environment across threads.
     // No title code has run or queried DXGI yet.
+    if !series_x {
+        return cfg.cache_subdir(&format!("images/fsr-{}-series-s", preset.name()));
+    }
     unsafe { std::env::set_var("VICTORY_DISPLAY_MODE", "3840x2160") };
     cfg.cache_subdir(&format!("images/fsr-{}-4k-sdr", preset.name()))
 }
