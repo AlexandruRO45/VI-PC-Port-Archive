@@ -741,7 +741,7 @@ PINK = "#ec4899"
 ON_ACCENT = "#ffffff"
 OK = "#4cc38a"
 WARN = "#d9a441"
-DANGER = "#e5484d"
+DANGER = "#ec5a5f"
 TIP_BG = PANEL2
 TIP_LINE = LINE
 TIP_TEXT = MUTED
@@ -1025,8 +1025,8 @@ def run_gui() -> int:
             s.configure("TFrame", background=BG)
             s.configure("TLabel", background=BG, foreground=TEXT)
             s.configure("Muted.TLabel", foreground=MUTED)
-            s.configure("TButton", background=PANEL2, foreground=TEXT, padding=(px(12), px(4)), borderwidth=1,
-                        bordercolor=LINE, font=("Segoe UI", 10))
+            s.configure("TButton", background=PANEL2, foreground=TEXT, padding=(px(14), px(6)), borderwidth=1,
+                        bordercolor=LINE, font=("Segoe UI", 10), width=0)
             s.map("TButton", background=[("active", RAISED), ("disabled", NAV)], bordercolor=[("active", EDGE)],
                   foreground=[("disabled", FAINT)])
             s.configure("TEntry", insertcolor=TEXT, padding=px(5))
@@ -1039,10 +1039,14 @@ def run_gui() -> int:
             self.root.option_add("*TCombobox*Listbox.foreground", TEXT)
             self.root.option_add("*TCombobox*Listbox.selectBackground", RAISED)
             self.root.option_add("*TCombobox*Listbox.selectForeground", TEXT)
-            s.configure("Treeview", background=PANEL, fieldbackground=PANEL, foreground=TEXT, rowheight=px(28),
+            s.configure("Treeview", background=PANEL, fieldbackground=PANEL, foreground=TEXT, rowheight=px(32),
                         borderwidth=0)
-            s.configure("Treeview.Heading", background=NAV, foreground=MUTED, relief="flat")
-            s.map("Treeview", background=[("selected", RAISED)])
+            s.configure("Treeview.Heading", background=NAV, foreground=MUTED, relief="flat", font=("Segoe UI", 9),
+                        padding=(px(8), px(6)))
+            s.map("Treeview.Heading", background=[("active", NAV)], foreground=[("active", TEXT)])
+            s.configure("Treeview.Item", padding=(px(8), 0))
+            s.configure("Treeview.Cell", padding=(px(8), 0))
+            s.map("Treeview", background=[("selected", RAISED)], foreground=[("selected", TEXT)])
             s.configure("Vertical.TScrollbar", background=PANEL, troughcolor=NAV, arrowcolor=MUTED, bordercolor=NAV,
                         lightcolor=PANEL, darkcolor=PANEL)
             s.map("Vertical.TScrollbar", background=[("active", LINE)])
@@ -1061,11 +1065,11 @@ def run_gui() -> int:
                      "Tools": t("Tools"), "About": t("About")}
             for name in self.PAGES:
                 row = tk.Frame(nav, bg=NAV, cursor="hand2")
-                row.pack(fill="x")
+                row.pack(fill="x", pady=(0, px(2)))
                 mark = tk.Frame(row, bg=NAV, width=px(3))
                 mark.pack(side="left", fill="y")
                 label = tk.Label(row, text=names[name], bg=NAV, fg=MUTED, font=("Segoe UI", 10), anchor="w",
-                                 padx=px(13), pady=px(8), cursor="hand2")
+                                 padx=px(13), pady=px(6), cursor="hand2")
                 label.pack(side="left", fill="x", expand=True)
                 for widget in (row, label):
                     widget.bind("<Button-1>", lambda _e, n=name: self.show(n))
@@ -1081,15 +1085,15 @@ def run_gui() -> int:
             self.rail_dot.pack(side="left", anchor="n")
             self.rail_state = tk.StringVar(value="")
             tk.Label(state, textvariable=self.rail_state, bg=NAV, fg=TEXT, font=("Segoe UI", 8), anchor="w",
-                     justify="left", wraplength=px(128)).pack(side="left", padx=(px(4), 0))
+                     justify="left", wraplength=px(120)).pack(side="left", padx=(px(4), 0))
             self.rail_checked = tk.StringVar(value="")
             tk.Label(foot, textvariable=self.rail_checked, bg=NAV, fg=MUTED, font=("Segoe UI", 8),
                      anchor="w").pack(fill="x", pady=(0, px(4)))
             self.rail_info = tk.StringVar(value=self.rail_seen)
             tk.Label(foot, textvariable=self.rail_info, bg=NAV, fg=FAINT, font=("Segoe UI", 8), anchor="w",
-                     justify="left", wraplength=px(148)).pack(fill="x")
+                     justify="left", wraplength=px(136)).pack(fill="x")
             tk.Label(foot, text=t("Unofficial \u00b7 Runs your own copy"), bg=NAV, fg=FAINT, font=("Segoe UI", 8),
-                     anchor="w", wraplength=px(148), justify="left").pack(fill="x", pady=(px(8), 0))
+                     anchor="w", wraplength=px(136), justify="left").pack(fill="x", pady=(px(8), 0))
 
         def read_rail(self):
             """The commit and the card for the rail, read off the window's thread (the card takes a second)."""
@@ -2004,20 +2008,20 @@ def run_gui() -> int:
             ttk.Label(inner, text=t("Mods"), font=("Segoe UI Semibold", 20)).grid(row=0, column=0, sticky="w")
             self.mods_note = tk.StringVar()
             ttk.Label(inner, textvariable=self.mods_note, style="Muted.TLabel").grid(row=1, column=0, sticky="w",
-                                                                                      pady=(px(2), px(10)))
+                                                                                      pady=(px(4), px(16)))
             self.tree = ttk.Treeview(inner, columns=("on", "folder", "name", "swaps"), show="headings",
                                      selectmode="browse")
-            for column, title, width in (("on", t("Enabled"), 80), ("folder", t("Folder"), 200),
-                                         ("name", t("Name"), 300), ("swaps", t("Swaps"), 70)):
-                self.tree.heading(column, text=title)
+            for column, title, width in (("on", t("Enabled"), 88), ("folder", t("Folder"), 200),
+                                         ("name", t("Name"), 300), ("swaps", t("Swaps"), 120)):
+                self.tree.heading(column, text=title, anchor="w")
                 self.tree.column(column, width=px(width), anchor="w")
             self.tree.grid(row=2, column=0, sticky="nsew")
             self.tree.bind("<Double-1>", lambda _e: self.toggle_mod())
             row = ttk.Frame(inner)
-            row.grid(row=3, column=0, sticky="w", pady=(px(12), 0))
-            ttk.Button(row, text=t("Enable / disable"), command=self.toggle_mod).pack(side="left")
-            ttk.Button(row, text=t("Refresh"), command=self.refresh_mods).pack(side="left", padx=px(8))
-            ttk.Button(row, text=t("Open the mod manager"), command=self.open_mod_manager).pack(side="left")
+            row.grid(row=3, column=0, sticky="w", pady=(px(16), 0))
+            for text, command in ((t("Enable / disable"), self.toggle_mod), (t("Refresh"), self.refresh_mods),
+                                  (t("Open the mod manager"), self.open_mod_manager)):
+                ttk.Button(row, text=text, command=command).pack(side="left", padx=(0, px(8)))
             self.mod_paths: dict = {}
 
         def refresh_mods(self):
@@ -2070,19 +2074,19 @@ def run_gui() -> int:
             ttk.Label(inner, text=t("Saves"), font=("Segoe UI Semibold", 20)).grid(row=0, column=0, sticky="w")
             self.saves_note = tk.StringVar()
             ttk.Label(inner, textvariable=self.saves_note, style="Muted.TLabel", wraplength=px(800)).grid(
-                row=1, column=0, sticky="w", pady=(px(2), px(10)))
+                row=1, column=0, sticky="w", pady=(px(4), px(16)))
             self.stree = ttk.Treeview(inner, columns=("size", "modified", "version"), selectmode="browse")
-            self.stree.heading("#0", text=t("Container / blob"))
+            self.stree.heading("#0", text=t("Container / blob"), anchor="w")
             self.stree.column("#0", width=px(330))
             for column, title, width in (("size", t("Size"), 90), ("modified", t("Modified"), 160),
                                          ("version", t("Version"), 70)):
-                self.stree.heading(column, text=title)
+                self.stree.heading(column, text=title, anchor="w")
                 self.stree.column(column, width=px(width), anchor="w")
             self.stree.grid(row=2, column=0, sticky="nsew")
             self.stree.bind("<<TreeviewSelect>>", lambda _e: self.describe_selection())
             self.save_info = tk.StringVar()
             ttk.Label(inner, textvariable=self.save_info, style="Muted.TLabel", wraplength=px(800)).grid(
-                row=3, column=0, sticky="w", pady=(px(8), 0))
+                row=3, column=0, sticky="w", pady=(px(12), 0))
             rows = (((t("Back up all"), self.save_backup_all), (t("Back up selected"), self.save_backup_one),
                      (t("Restore ..."), self.save_restore), (t("Duplicate ..."), self.save_duplicate),
                      (t("Delete"), self.save_delete)),
@@ -2091,9 +2095,9 @@ def run_gui() -> int:
                      (t("Refresh"), self.refresh_saves)))
             for number, buttons in enumerate(rows):
                 row = ttk.Frame(inner)
-                row.grid(row=4 + number, column=0, sticky="w", pady=(px(10) if number == 0 else px(6), 0))
+                row.grid(row=4 + number, column=0, sticky="w", pady=(px(12) if number == 0 else px(8), 0))
                 for text, command in buttons:
-                    ttk.Button(row, text=text, command=command).pack(side="left", padx=(0, px(6)))
+                    ttk.Button(row, text=text, command=command).pack(side="left", padx=(0, px(8)))
             self.save_items: dict = {}
 
         def saves_paths(self):
@@ -2262,10 +2266,13 @@ def run_gui() -> int:
             window.title(t("{name} / {blob} (read only)", name=got[0].name, blob=got[1].name))
             window.configure(bg=BG)
             window.geometry(f"{self.px(820)}x{self.px(560)}")
-            ttk.Label(window, text=self.saves.explain(self.saves.describe(data)), wraplength=self.px(780)).pack(
-                anchor="w", padx=self.px(12), pady=self.px(8))
-            box = tk.Text(window, bg=NAV, fg=TEXT, relief="flat", font=("Consolas" if WINDOWS else "monospace", 9))
-            box.pack(fill="both", expand=True, padx=self.px(12), pady=(0, self.px(12)))
+            ttk.Label(window, text=self.saves.explain(self.saves.describe(data)), wraplength=self.px(780),
+                      style="Muted.TLabel", justify="left").pack(anchor="w", padx=self.px(16),
+                                                                 pady=(self.px(16), self.px(12)))
+            box = tk.Text(window, bg=FIELD, fg=TEXT, relief="flat", highlightthickness=1, highlightbackground=LINE,
+                          highlightcolor=LINE, padx=self.px(12), pady=self.px(8), selectbackground=RAISED,
+                          inactiveselectbackground=RAISED, font=("Consolas" if WINDOWS else "monospace", 9))
+            box.pack(fill="both", expand=True, padx=self.px(16), pady=(0, self.px(16)))
             box.insert("end", self.saves.hexdump(data) + "\n\nStrings:\n" + "\n".join(self.saves.strings(data)))
             box.configure(state="disabled")
 
@@ -2279,23 +2286,23 @@ def run_gui() -> int:
             inner = ttk.Frame(page, padding=(px(28), px(22)))
             inner.grid(row=0, column=0, sticky="nsew")
             ttk.Label(inner, text=t("Tools"), font=("Segoe UI Semibold", 20)).grid(row=0, column=0, columnspan=2,
-                                                                                   sticky="w", pady=(0, px(10)))
-            items = ((t("Update Mandy"), t("git pull, then a rebuild if the runtime changed."), self.update),
-                     (t("Fetch NVIDIA DLSS files"), t("Downloads about 70 MB from NVIDIA's GitHub, once."),
+                                                                                   sticky="w", pady=(0, px(16)))
+            items = ((t("Update Mandy"), t("git pull, then a rebuild if the runtime changed"), self.update),
+                     (t("Fetch NVIDIA DLSS files"), t("Downloads about 70 MB from NVIDIA's GitHub, once"),
                       self.fetch_dlss),
-                     (t("Rebuild the runtime"), t("d3d12\\scripts\\build-nvidia.ps1 (a few minutes)."), self.rebuild),
-                     (t("Run in diagnostic mode"), t("PLAY with a log file and crash tracing, then the logs folder."),
+                     (t("Rebuild the runtime"), t("d3d12\\scripts\\build-nvidia.ps1 (a few minutes)"), self.rebuild),
+                     (t("Run in diagnostic mode"), t("PLAY with a log file and crash tracing, then the logs folder"),
                       self.play_diagnostic),
-                     (t("Copy my info"), t("Your card, driver, Mandy version and options, to paste in a report."),
+                     (t("Copy my info"), t("Your card, driver, Mandy version and options, to paste in a report"),
                       self.copy_info),
-                     (t("Open the logs folder"), t("The files -Log and the diagnostic mode write."),
+                     (t("Open the logs folder"), t("The files -Log and the diagnostic mode write"),
                       lambda: self.open(logs_dir())),
-                     (t("Open the screenshots folder"), t("The F4 menu's screenshots, else the F9 captures."),
+                     (t("Open the screenshots folder"), t("The F4 menu's screenshots, else the F9 captures"),
                       self.open_screenshots))
             for row, (title, note, command) in enumerate(items, start=1):
-                ttk.Button(inner, text=title, command=command, width=30).grid(row=row, column=0, sticky="w",
-                                                                              pady=px(6))
-                ttk.Label(inner, text=note, style="Muted.TLabel").grid(row=row, column=1, sticky="w", padx=px(14))
+                ttk.Button(inner, text=title, command=command).grid(row=row, column=0, sticky="ew", pady=(0, px(8)))
+                ttk.Label(inner, text=note, style="Muted.TLabel").grid(row=row, column=1, sticky="w", padx=(px(16), 0),
+                                                                       pady=(0, px(8)))
 
         def fetch_dlss(self):
             if not messagebox.askokcancel(t("Fetch NVIDIA DLSS files"), t(
@@ -2333,9 +2340,25 @@ def run_gui() -> int:
             inner = ttk.Frame(page, padding=(px(28), px(22)))
             inner.grid(row=0, column=0, sticky="nsew")
             ttk.Label(inner, text=t("About"), font=("Segoe UI Semibold", 20)).pack(anchor="w")
-            ttk.Label(inner, text=t(ABOUT), wraplength=px(760), justify="left").pack(anchor="w", pady=(px(14), 0))
-            ttk.Label(inner, text=CREDITS, wraplength=px(760), justify="left",
-                      style="Muted.TLabel").pack(anchor="w", pady=(px(14), 0))
+            ttk.Label(inner, text=t(ABOUT), wraplength=px(700), justify="left").pack(anchor="w", pady=(px(16), 0))
+            # The credits as secondary text; each "  - " line is a list item whose wrapped lines keep its indent.
+            credits = ttk.Frame(inner)
+            credits.pack(anchor="w", pady=(px(16), 0))
+            row, gap = 0, False
+            for line in CREDITS.split("\n"):
+                if not line:
+                    gap = True
+                    continue
+                top = px(12) if gap else 0
+                if line.startswith("  - "):
+                    ttk.Label(credits, text="–", style="Muted.TLabel").grid(row=row, column=0, sticky="nw",
+                                                                                padx=(px(8), px(8)), pady=(top, 0))
+                    ttk.Label(credits, text=line[4:], wraplength=px(670), justify="left",
+                              style="Muted.TLabel").grid(row=row, column=1, sticky="w", pady=(top, 0))
+                else:
+                    ttk.Label(credits, text=line, wraplength=px(700), justify="left", style="Muted.TLabel").grid(
+                        row=row, column=0, columnspan=2, sticky="w", pady=(top, 0))
+                row, gap = row + 1, False
 
     enable_dpi_awareness()
     settings = load_settings()
