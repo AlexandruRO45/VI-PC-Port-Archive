@@ -58,7 +58,9 @@ class Fake:
         self.log.append(f"{stamp(t)}  INFO leonida_gpu::census: memory, what waits to be let go: {waiting} objects let "
                         f"go that wait for the submissions that may use them (LEONIDA_BURY_LAG), {reaper} retired "
                         f"objects, landed host lists and lists' fronts handed to the thread that lets them go and not "
-                        f"let go yet (LEONIDA_REAPER=0: let go by the submitting thread)")
+                        f"let go yet (LEONIDA_REAPER=0: let go by the submitting thread); 0 let go by the thread done "
+                        f"with them instead, since the start, the reaper thread's line holding LEONIDA_REAPER_LIMIT=0 or "
+                        f"more (0: no bound)")
         self.log.append(f"{stamp(t)}  INFO leonida_gpu::host: video memory as the system counts it, with the memory "
                         f"line: the card's own: budget {budget} MB, in use {used} MB, 100 MB could still be reserved, "
                         f"0 MB reserved; the PC's shared with the card: budget 16000 MB, in use {shared} MB, 0 MB could "
@@ -329,7 +331,8 @@ class Measures(unittest.TestCase):
         self.assertEqual(rows[-1]["vram_in_use_mb"], "7000")
 
     def test_a_build_without_memory_lines_gives_no_memory_peaks(self):
-        m = passing().summarize()["memory"]
+        f = passing()
+        m = f.summarize()["memory"]
         self.assertIsNone(m["source"])
         self.assertEqual(m["lines"], 0)
         self.assertIsNone(m["private_max_mb"])
@@ -337,6 +340,23 @@ class Measures(unittest.TestCase):
         self.assertIsNone(m["series"])
         self.assertIsNone(m["reaper_queue_max"])
         self.assertIsNone(m["private_mb_per_min_in_world"])
+        # And `summary` writes no series file: not even a header alone.
+        with contextlib.redirect_stdout(io.StringIO()):
+            game_gate.main(["game_gate.py", "summary", f.dir])
+        self.assertFalse(os.path.exists(os.path.join(f.dir, "memory.csv")))
+
+    def test_a_folder_summarized_again_without_memory_lines_keeps_no_old_series(self):
+        # A memory.csv from an earlier summary, and a log that has no memory lines now: the old rows must not sit
+        # beside `series: null`.
+        f = passing()
+        f.summarize()
+        with open(os.path.join(f.dir, "memory.csv"), "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(",".join(game_gate.SERIES_COLUMNS) + "\n70.0,1000,500,15000,4000,8000,7000,500,0,0\n")
+        with contextlib.redirect_stdout(io.StringIO()):
+            game_gate.main(["game_gate.py", "summary", f.dir])
+        with open(os.path.join(f.dir, "summary.json"), encoding="utf-8") as fh:
+            self.assertIsNone(json.load(fh)["memory"]["series"])
+        self.assertFalse(os.path.exists(os.path.join(f.dir, "memory.csv")))
 
     def test_without_present_lines_the_frame_lines_give_the_rate(self):
         f = Fake()

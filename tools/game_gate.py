@@ -417,11 +417,15 @@ def memory_rows(run):
 
 
 def write_series(run, folder):
-    """Writes memory.csv beside summary.json when the run has memory lines; returns its name or None."""
+    """Writes memory.csv beside summary.json when the run has memory lines; returns its name or None. Without them
+    it removes a memory.csv already there (a folder summarized again), so no old rows sit beside `series: null`."""
+    path = os.path.join(folder, SERIES)
     rows = memory_rows(run)
     if not rows:
+        if os.path.exists(path):
+            os.remove(path)
         return None
-    with open(os.path.join(folder, SERIES), "w", encoding="utf-8", newline="") as f:
+    with open(path, "w", encoding="utf-8", newline="") as f:
         out = csv.DictWriter(f, fieldnames=SERIES_COLUMNS, lineterminator="\n")
         out.writeheader()
         out.writerows(rows)
