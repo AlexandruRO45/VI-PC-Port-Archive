@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T05:28:37Z",
+  "generated_at": "2026-12-02T05:37:27Z",
   "counts": {
     "total_open_scanned": 966,
-    "gate_passing_candidates": 541,
-    "needing_tests": 200,
+    "gate_passing_candidates": 542,
+    "needing_tests": 201,
     "ready_to_merge": 63,
-    "llm_cached": 200,
-    "llm_calls_this_run": 0
+    "llm_cached": 201,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -2640,6 +2640,42 @@
       "red_flags": [
         "Per-component to_lowercase uses full Unicode lowercasing (e.g. \u0130 expands to two code points), which may not match NTFS simple case-folding; ",
         "Case-insensitive matching splits root_lc on '\\' without handling empty components, so roots with repeated separators may behave unexpectedly"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3662,
+      "title": "D3D12.X: hook XboxBvhBuilder builds and ask for every range whole in GPU views",
+      "url": "https://github.com/xcl-dev/xcl/pull/3662",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "a69189b894a5e0127eb543de55c29836367b0e9d",
+      "updated_at": "2026-12-02T05:25:23Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci",
+        "area:hle",
+        "area:memory",
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the 16-window layout (XCL_HEAP_WINDOWS=1 XCL_UMA_WINDOWS=16) and confirm BVH builds produce non-empty acceleration structures, with the default 4-window layout unchanged. Also check that XCL_SPARSE_WINDOWS parses and",
+      "red_flags": [
+        "Diff is truncated mid-statement in uma.rs (views.0.ins...), so the reserve_runtime change cannot be fully verified.",
+        "Default 16-window sparse count changes from 3 to 4, altering VA layout for all 16-window users, not only the BVH path.",
+        "New test returns early via skip_test when the coherent window is not 3, which can silently hide regressions."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
