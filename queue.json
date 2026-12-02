@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T10:23:33Z",
+  "generated_at": "2026-12-02T10:25:07Z",
   "counts": {
     "total_open_scanned": 966,
-    "gate_passing_candidates": 532,
+    "gate_passing_candidates": 533,
     "needing_tests": 183,
-    "ready_to_merge": 78,
+    "ready_to_merge": 79,
     "llm_cached": 183,
-    "llm_calls_this_run": 0
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -2974,35 +2974,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 1249,
-      "title": "XAudio2: use saturating_mul for avg_bytes in pcm16_for_rate",
-      "url": "https://github.com/xcl-dev/xcl/pull/1249",
-      "author": "b3IKK",
-      "base": "main",
-      "head_sha": "456c32dec710ae1bc53f511e4ef50cc5ed8f8778",
-      "updated_at": "2026-12-02T10:19:59Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "BBareth"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the xcl unit tests, including pcm16_for_rate_saturates_avg_bytes_on_overflow, in both debug and release builds. Confirm normal 2ch/48kHz still yields avg_bytes 192000 and oversized rates clamp to u32::MAX without pan",
-      "red_flags": [
-        "Saturated avg_bytes no longer equals rate * block_align, so the WAVEFORMATEX is internally inconsistent for oversized rates.",
-        "The rate field is passed through unvalidated; only the avg_bytes multiplication is guarded, so other arithmetic on the CreateSourceVoice pat"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 1242,
       "title": "XGameRuntime: avoid leaking Mount handles in mount_with_ui_async",
       "url": "https://github.com/xcl-dev/xcl/pull/1242",
@@ -4857,6 +4828,37 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 2550,
+      "title": "D3D12.X: a skipped ExecuteIndirect inside an occlusion query leaves it visible",
+      "url": "https://github.com/xcl-dev/xcl/pull/2550",
+      "author": "tiagonleal",
+      "base": "main",
+      "head_sha": "22d48190f24f1c560b2c16263678b8fe5405858e",
+      "updated_at": "2026-12-02T10:17:53Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:shaders"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify that an occlusion query around a skipped ExecuteIndirect with a Draw, DrawIndexed or DispatchMesh argument resolves as visible, while Dispatch, DispatchRays and root-only signatures still resolve as hidden. Run th",
+      "red_flags": [
+        "The new unit test is truncated after the pending-pipeline checks and has no closing braces or assertions for the two-pass mesh case.",
+        "A signature built with dispatches=true starts with NO_SAMPLES set, so any draw-capable one must call with_draws(true) or it is treated as no"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 2549,
       "title": "D3D12.X: a reused spare keeps the allocator of deferred work still on the GPU",
       "url": "https://github.com/xcl-dev/xcl/pull/2549",
@@ -5921,6 +5923,16 @@
       "checked_by": [
         "coolpersonnn",
         "saintwolf"
+      ]
+    },
+    {
+      "number": 1249,
+      "title": "XAudio2: use saturating_mul for avg_bytes in pcm16_for_rate",
+      "url": "https://github.com/xcl-dev/xcl/pull/1249",
+      "head_sha": "456c32dec710ae1bc53f511e4ef50cc5ed8f8778",
+      "checked_by": [
+        "BBareth",
+        "Decodere"
       ]
     },
     {
