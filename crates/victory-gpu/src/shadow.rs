@@ -5993,6 +5993,32 @@ impl Shadow {
     /// nothing, and knows it without asking anything
     /// (`crate::watch::nothing_new`). `false` if it would have to ask.
     pub(crate) fn nothing_new(&self, address: usize, len: usize) -> bool {
+        // Lock-free fast path: the summary of writes says nothing changed,
+        // so the journal's lock is not taken at all. The checks before the
+        // summary match the early returns of `nothing_new_in`; they are
+        // cheap atomics and the duplication saves the lock acquisition on
+        // the hot path where most copies are unchanged.
+        if !self.place.is_some() {
+            let (start, end) = (self.start as usize, (self.start + self.len) as usize);
+            let (from, to) = (address.max(start), (address + len).min(end));
+            if from < to
+                && matches!(self.watched.load(Ordering::Relaxed), 1 | GUARDED)
+                && !(self.has_pending.load(Ordering::Acquire)
+                    && self.pending.lock().unwrap_or_else(|e| e.into_inner())
+                        .iter().any(|&(a, e)| a < to && e > from))
+            {
+                let min_taken = self.min_taken.load(Ordering::Acquire);
+                if min_taken != 0 && crate::watch::summary_nothing_new(from, to, min_taken) {
+                    #[cfg(feature = "diagnostics")]
+                    {
+                        use crate::copystat::{C, add};
+                        add(C::Checked, (to - from) as u64);
+                        add(C::Unchanged, (to - from) as u64);
+                    }
+                    return true;
+                }
+            }
+        }
         self.nothing_new_in(&crate::watch::read_journal(), address, len)
     }
 
@@ -6036,6 +6062,12 @@ impl Shadow {
         }
         let copied = self.copied.lock().unwrap_or_else(|e| e.into_inner());
         let same = crate::watch::nothing_new_in(j, from, to, start / PAGE, &copied.pages, Self::ranged_in(&copied.ranged, from, to), copied.unfilled == 0);
+        if same && copied.unfilled == 0 && copied.pages.len() > 64 {
+            let min = copied.pages.iter().copied().min().unwrap_or(0);
+            if min != 0 {
+                self.min_taken.store(min, Ordering::Release);
+            }
+        }
         #[cfg(feature = "diagnostics")]
         if same {
             use crate::copystat::{C, add};

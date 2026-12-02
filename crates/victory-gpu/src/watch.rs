@@ -60,6 +60,7 @@ impl Journal {
     fn note(&mut self, page: usize, parts: u16, now: u64) -> u64 {
         let before = self.written.insert(page, now).unwrap_or(0);
         self.written_fast.insert(page, now);
+        SUMMARY[summary_index(page)].fetch_max(now, std::sync::atomic::Ordering::Release);
         if parts == WHOLE || !parts_on() {
             self.parts.remove(&page);
             return before;
@@ -243,6 +244,43 @@ static JOURNAL: RwLock<Journal> = RwLock::new(Journal {
     ahead_asked: 0,
     kept: false,
 });
+
+/// Lock-free approximate summary of which pages were written at which asking.
+/// Each bucket stores the highest asking number at which any page hashing to
+/// that bucket was noted. A range check that finds no bucket above a threshold
+/// can skip the journal's lock: the asking's writes are all older.
+///
+/// False positives (a bucket above the threshold because of a different page)
+/// fall through to the journal. False negatives cannot happen: every note
+/// updates the bucket.
+const SUMMARY_BITS: u32 = 14;
+const SUMMARY_LEN: usize = 1 << SUMMARY_BITS;
+static SUMMARY: [std::sync::atomic::AtomicU64; SUMMARY_LEN] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; SUMMARY_LEN];
+
+fn summary_index(page: usize) -> usize {
+    // Fibonacci hashing (Knuth): the golden-ratio constant spreads
+    // consecutive page numbers across buckets.
+    page.wrapping_mul(0x9E3779B97F4A7C15_usize) >> (usize::BITS - SUMMARY_BITS)
+}
+
+/// Lock-free check: returns true when no page of `[start, end)` (byte
+/// addresses) was written after asking `since`, knowing it without the
+/// journal. The pages must be published (their blocks' guard or write-watch
+/// stands since the asking). False negatives cannot happen; false positives
+/// from hash collisions fall through to the journal.
+pub(crate) fn summary_nothing_new(start: usize, end: usize, since: u64) -> bool {
+    if !published(start, end) {
+        return false;
+    }
+    let (first, last) = (start / PAGE, end.div_ceil(PAGE));
+    for page in first..last {
+        if SUMMARY[summary_index(page)].load(std::sync::atomic::Ordering::Acquire) > since {
+            return false;
+        }
+    }
+    true
+}
 
 static KEPT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -7119,5 +7157,47 @@ mod ask_holds {
         assert!(j.any_written_after(10, 20, 7));
         assert!(j.any_written_after(10, 20, 5));
         assert!(!j.any_written_after(20, 30, 1));
+    }
+
+    #[test]
+    fn summary_tracks_max_asking_per_bucket() {
+        let _one = crate::watch::test_books::one_at_a_time();
+        use std::sync::atomic::Ordering::Acquire;
+        let page_a = 1_000_000;
+        let page_b = page_a + 1;
+        let bucket_a = super::summary_index(page_a);
+        let bucket_b = super::summary_index(page_b);
+        let before_a = super::SUMMARY[bucket_a].load(Acquire);
+        let before_b = super::SUMMARY[bucket_b].load(Acquire);
+
+        let mut j = super::Journal {
+            written: Default::default(),
+            written_fast: Default::default(),
+            parts: Default::default(),
+            ahead: Vec::new(),
+            ahead_asked: 0,
+            kept: false,
+        };
+        j.note(page_a, super::WHOLE, 42);
+        assert!(
+            super::SUMMARY[bucket_a].load(Acquire) >= 42,
+            "note must update the summary bucket"
+        );
+        j.note(page_a, super::WHOLE, 100);
+        assert!(
+            super::SUMMARY[bucket_a].load(Acquire) >= 100,
+            "a later asking raises the bucket"
+        );
+        // A different page's bucket is unchanged (unless it hashes to the same one).
+        if bucket_a != bucket_b {
+            assert_eq!(
+                super::SUMMARY[bucket_b].load(Acquire),
+                before_b,
+                "an unrelated bucket must not change"
+            );
+        }
+        // Restore: other tests may share the static; write back the old max
+        // so a later run of this test with a lower asking still passes.
+        super::SUMMARY[bucket_a].fetch_max(before_a, std::sync::atomic::Ordering::Release);
     }
 }
