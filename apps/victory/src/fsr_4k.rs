@@ -90,12 +90,53 @@ pub(super) fn prepare_fsr_4k(image: &mut PreparedImage, preset: FsrPreset) -> Re
         *field::<8>(image, 0x007e_9421)? == [0xb8, 6, 0, 0, 0, 0x0f, 0x45, 0xc1],
         "Unexpected Series X temporal renderer selection"
     );
+    render_size(image, preset)?;
+    // The original selector has already run its capability check. An
+    // explicit FSR session uses renderer 7 every time it queries this.
+    *field::<8>(image, 0x007e_9421)? = [0xb8, 7, 0, 0, 0, 0x90, 0x90, 0x90];
+    tracing::info!(
+        renderer = 7,
+        preset = preset.name(),
+        quality = preset.mode(),
+        expected_render = ?preset.render_size(),
+        output = ?[3840, 2160],
+        "Selected Series X FSR with the stock 4K frontend"
+    );
+    Ok(())
+}
+
+/// Series S: the title renders through FSR already (its console FSR, 1280x720 to 1920x1080, FFX's
+/// quality ratio); the PC FidelityFX build serves those calls (`run.rs`). Quality leaves the title
+/// as it is; the other presets record their SDK mode and scale in the same render-size selection
+/// as Series X's. Ported from EpicCrash05/victory-amd-6700xt 752a683.
+pub(super) fn prepare_fsr_series_s(image: &mut PreparedImage, preset: FsrPreset) -> Result<()> {
+    ensure!(
+        image.original_hash.to_hex().as_str() == RETAIL_BUILD,
+        "FSR modes are unavailable for this retail game build"
+    );
+    if preset != FsrPreset::Quality {
+        render_size(image, preset)?;
+    }
+    let render = [1920.0, 1080.0].map(|size| (size * preset.render_scale()) as u32);
+    tracing::info!(
+        preset = preset.name(),
+        quality = preset.mode(),
+        expected_render = ?render,
+        output = ?[1920, 1080],
+        "Selected Series S FSR: the PC FidelityFX serves the title's own"
+    );
+    Ok(())
+}
+
+/// The render-size selection: records the SDK mode and takes the scaled-scene branch, at the
+/// preset's scale of the output.
+fn render_size(image: &mut PreparedImage, preset: FsrPreset) -> Result<()> {
     ensure!(
         *field::<14>(image, 0x028e_f69a)?
             == [
                 0x0f, 0xb6, 0xc0, 0x41, 0x89, 0x86, 0x90, 0, 0, 0, 0x84, 0xc0, 0x75, 0x0a
             ],
-        "Unexpected Series X FSR render size selection"
+        "Unexpected FSR render size selection"
     );
     const NATIVE_LOAD: u32 = 0x028e_f6a8;
     const QUALITY_LOAD: u32 = 0x028e_f6b2;
@@ -105,12 +146,9 @@ pub(super) fn prepare_fsr_4k(image: &mut PreparedImage, preset: FsrPreset) -> Re
                 == [0xc5, 0xfa, 0x10, 0x05, 0x28, 0x78, 0x6d, 0x03, 0xeb, 0x08]
                 && *field::<8>(image, QUALITY_LOAD)?
                     == [0xc5, 0xfa, 0x10, 0x05, 0xa2, 0xe2, 0x86, 0x03],
-            "Unexpected Series X FSR scale instructions"
+            "Unexpected FSR scale instructions"
         );
     }
-    // The original selector has already run its capability check. An
-    // explicit FSR session uses renderer 7 every time it queries this.
-    *field::<8>(image, 0x007e_9421)? = [0xb8, 7, 0, 0, 0, 0x90, 0x90, 0x90];
     // Record the SDK mode and jump to the scaled-scene branch.
     *field::<14>(image, 0x028e_f69a)? = [
         0xb8,
@@ -137,14 +175,6 @@ pub(super) fn prepare_fsr_4k(image: &mut PreparedImage, preset: FsrPreset) -> Re
         let displacement = local_scale as i32 - (QUALITY_LOAD as i32 + 8);
         *field::<4>(image, QUALITY_LOAD + 4)? = displacement.to_le_bytes();
     }
-    tracing::info!(
-        renderer = 7,
-        preset = preset.name(),
-        quality = preset.mode(),
-        expected_render = ?preset.render_size(),
-        output = ?[3840, 2160],
-        "Selected Series X FSR with the stock 4K frontend"
-    );
     Ok(())
 }
 

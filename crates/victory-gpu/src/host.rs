@@ -11937,7 +11937,10 @@ impl Host {
                 let at = boxed.map(|(_, at)| at);
                 let (x, y) = at.unwrap_or((0, 0));
                 let (w, h) = if boxed.is_some() { (width, height) } else { buffer_size };
-                let hudless = fg.hudless(self, copy, (width, height), at, buffer_size, format);
+                // Two planes composed: the base plane is the picture without
+                // the title's UI (back in `state` after the composite).
+                let base = composed.then_some((texture, state));
+                let hudless = fg.hudless(self, copy, (width, height), at, buffer_size, format, base);
                 fg.before_present(frame, (x, y, w, h), hudless, || settle_now(WHY_SYNC))
             });
             match p.framegen.as_mut() {

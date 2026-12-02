@@ -379,9 +379,9 @@ fn switch_of(what: What, c: &mut Choices) -> Option<&mut bool> {
 /// (except `Play`, which acts as `CANCEL` while a build/warm progress job runs).
 fn usable(what: What, c: &Choices, has_progress: bool) -> bool {
     match what {
-        What::Fsr => !c.series_s,
-        What::FsrVersion | What::Framegen => !c.series_s && c.fsr != 0,
-        What::FramegenVersion => !c.series_s && c.fsr != 0 && c.framegen,
+        What::Fsr => true,
+        What::FsrVersion | What::Framegen => c.fsr != 0,
+        What::FramegenVersion => c.fsr != 0 && c.framegen,
         What::Threads => c.fast,
         What::Play => !BUSY.load(Ordering::Acquire) || has_progress,
         What::Shaders | What::Warm | What::WarmAll => !BUSY.load(Ordering::Acquire),
@@ -425,7 +425,7 @@ fn cache_summary(health: CacheHealth) -> (String, u32) {
 fn short_profile_summary(c: &Choices) -> String {
     let mut parts: Vec<String> = Vec::new();
     parts.push(if c.series_s { "SERIES S".into() } else { "SERIES X".into() });
-    let fsr_on = c.fsr != 0 && !c.series_s;
+    let fsr_on = c.fsr != 0;
     if !fsr_on {
         parts.push("NATIVE UPSCALER".into());
     } else {
@@ -807,21 +807,13 @@ fn draw_inspector(c: &Canvas, s: &State, active_idx: Option<usize>) {
     let mut meta: Vec<(&str, String, u32)> = Vec::new();
     match wgt.what {
         What::Fsr | What::FsrVersion | What::Framegen => {
-            if s.choices.series_s {
-                meta.push(("REQUIRES", "Xbox Series X mode".into(), AMBER));
-            } else {
-                meta.push(("IN-GAME SYNC", "Shared with F1 menu".into(), ROSE));
-            }
+            meta.push(("IN-GAME SYNC", "Shared with F1 menu".into(), ROSE));
         }
         What::Cap => {
             meta.push(("IN-GAME SYNC", "Shared with F1 menu".into(), ROSE));
         }
         What::FramegenVersion => {
-            if s.choices.series_s {
-                meta.push(("REQUIRES", "Xbox Series X mode".into(), AMBER));
-            } else {
-                meta.push(("REQUIRES", "FSR + Frame generation".into(), SUBTEXT));
-            }
+            meta.push(("REQUIRES", "FSR + Frame generation".into(), SUBTEXT));
         }
         What::Fast | What::Stream | What::Soft | What::GpuOpt | What::Safe | What::Defaults => {
             let mode = if s.choices.safe() { ("SAFE MODE", AMBER) } else { ("FAST MODE", TEAL) };
