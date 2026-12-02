@@ -1123,20 +1123,6 @@
       "test_tier": 1,
       "testing_hint": "Run a DirectStorage zlib/BCPack request twice with XCL_DSTORAGE_CACHE set and confirm identical output, a hit on the second run, and E_FILE_HANDLE on a closed file. Corrupt one stored entry and confirm it is decoded agai"
     },
-    "2881:2c50cc71bcaacd0e08b154b3f5ed965b329407d9": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "view_heap_capacity previously panicked on device creation failure; it now skips, which weakens the probe's failure signal",
-        "Strict-mode failure path is not exercised by this diff and depends on skip_test honoring strict mode",
-        "Relies on Selector implementing PartialEq and Display and on adapter::candidates/no_match/name signatures; not shown in the diff"
-      ],
-      "test_tier": 2,
-      "testing_hint": "Run the ignored heap probes with XCL_ADAPTER set to a specific adapter and confirm the printed name and LUID match that adapter. Also check that an unavailable selector skips in permissive mode and fails in strict mode."
-    },
     "2987:15b74314fd7545504f2cf22ea057ff29f4f804cc": {
       "gpu_targets": [
         "nvidia",

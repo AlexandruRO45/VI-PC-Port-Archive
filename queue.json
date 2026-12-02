@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T01:15:32Z",
+  "generated_at": "2026-12-02T01:19:16Z",
   "counts": {
     "total_open_scanned": 936,
     "gate_passing_candidates": 503,
-    "needing_tests": 168,
-    "ready_to_merge": 57,
-    "llm_cached": 168,
-    "llm_calls_this_run": 2
+    "needing_tests": 167,
+    "ready_to_merge": 58,
+    "llm_cached": 167,
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -2222,39 +2222,6 @@
         "The diff is truncated, so not every changed fixture call site could be verified.",
         "A named adapter that is absent produces a skip, which could hide missing GPU coverage in CI.",
         "The PR relies on the test-only label to skip the smoke pair even though list_x.rs is counted as a runtime file."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2881,
-      "title": "Tests: select the requested adapter for heap probes",
-      "url": "https://github.com/xcl-dev/xcl/pull/2881",
-      "author": "andrewDoing",
-      "base": "main",
-      "head_sha": "2c50cc71bcaacd0e08b154b3f5ed965b329407d9",
-      "updated_at": "2026-12-02T01:09:28Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:tests"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "fromthemoonx"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the ignored heap probes with XCL_ADAPTER set to a specific adapter and confirm the printed name and LUID match that adapter. Also check that an unavailable selector skips in permissive mode and fails in strict mode.",
-      "red_flags": [
-        "view_heap_capacity previously panicked on device creation failure; it now skips, which weakens the probe's failure signal",
-        "Strict-mode failure path is not exercised by this diff and depends on skip_test honoring strict mode",
-        "Relies on Selector implementing PartialEq and Display and on adapter::candidates/no_match/name signatures; not shown in the diff"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5563,6 +5530,16 @@
       "checked_by": [
         "BBareth",
         "fromthemoonx"
+      ]
+    },
+    {
+      "number": 2881,
+      "title": "Tests: select the requested adapter for heap probes",
+      "url": "https://github.com/xcl-dev/xcl/pull/2881",
+      "head_sha": "2c50cc71bcaacd0e08b154b3f5ed965b329407d9",
+      "checked_by": [
+        "fromthemoonx",
+        "vasanex"
       ]
     },
     {
