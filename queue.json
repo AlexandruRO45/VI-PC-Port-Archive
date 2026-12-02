@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T00:39:00Z",
+  "generated_at": "2026-12-02T00:47:23Z",
   "counts": {
     "total_open_scanned": 936,
     "gate_passing_candidates": 503,
-    "needing_tests": 172,
-    "ready_to_merge": 53,
-    "llm_cached": 172,
+    "needing_tests": 171,
+    "ready_to_merge": 54,
+    "llm_cached": 171,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -1265,39 +1265,6 @@
         "Lod_min references {tw1}, which is not defined in the shown block; it appears to be an unbound variable that will fail to compile or read th",
         "The S# word indices (w[1], w[2]) and the T# MIN_LOD bit ranges are hardcoded and rely on the layout described in comments; a mismatch would ",
         "The test diff is cut off mid-function (the helper ends at a doc comment), so the new test coverage cannot be fully verified from the provide"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3614,
-      "title": "D3D12.X: spill overflow two-pass UAV buffers to L0 system memory",
-      "url": "https://github.com/xcl-dev/xcl/pull/3614",
-      "author": "saintwolf",
-      "base": "main",
-      "head_sha": "4179a5a59e50520bab7f0be8b608a0e8625a2db1",
-      "updated_at": "2026-12-02T00:18:18Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "jsalzy"
-      ],
-      "disagrees": false,
-      "testing_hint": "Saturate the local two-pass cap on a non-UMA card and confirm draws spill to L0 without skipping. Confirm XCL_TWO_PASS_L0_MB=0 restores the original FENCE_WAIT_LIMIT and shrink path.",
-      "red_flags": [
-        "FREE_L0_RES is hardcoded to 256 MiB and the put path re-clamps to 256 MiB, which conflicts with the 512 MiB default cap.",
-        "L0_UNSUPPORTED is a process-wide flag set on any non-OOM error, so one adapter refusal disables spillover for all devices. It also matches H",
-        "The diff is truncated before take_free and the acquire paths, so the fence-wait and shrink fallback cannot be fully verified."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5852,6 +5819,16 @@
       "checked_by": [
         "Foniass",
         "fromthemoonx"
+      ]
+    },
+    {
+      "number": 3614,
+      "title": "D3D12.X: spill overflow two-pass UAV buffers to L0 system memory",
+      "url": "https://github.com/xcl-dev/xcl/pull/3614",
+      "head_sha": "4179a5a59e50520bab7f0be8b608a0e8625a2db1",
+      "checked_by": [
+        "jsalzy",
+        "vasanex"
       ]
     },
     {

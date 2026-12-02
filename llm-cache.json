@@ -1954,20 +1954,6 @@
       "test_tier": 2,
       "testing_hint": "Run the new unit test a_system_memory_heap_with_all_tiles_free_is_given_back, then a 60s smoke with XCL_SPARSE_SYSMEM=1 and with it unset, checking that sys_pool_bytes drops after tiles free and that output matches the d"
     },
-    "3614:4179a5a59e50520bab7f0be8b608a0e8625a2db1": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "FREE_L0_RES is hardcoded to 256 MiB and the put path re-clamps to 256 MiB, which conflicts with the 512 MiB default cap.",
-        "L0_UNSUPPORTED is a process-wide flag set on any non-OOM error, so one adapter refusal disables spillover for all devices. It also matches H",
-        "The diff is truncated before take_free and the acquire paths, so the fence-wait and shrink fallback cannot be fully verified."
-      ],
-      "test_tier": 2,
-      "testing_hint": "Saturate the local two-pass cap on a non-UMA card and confirm draws spill to L0 without skipping. Confirm XCL_TWO_PASS_L0_MB=0 restores the original FENCE_WAIT_LIMIT and shrink path."
-    },
     "3617:c92837900097f1495fe83b3ccb774eae151dbab8": {
       "gpu_targets": [
         "nvidia",
