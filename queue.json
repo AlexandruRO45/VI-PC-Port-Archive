@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T23:16:08Z",
+  "generated_at": "2026-12-02T23:17:30Z",
   "counts": {
-    "total_open_scanned": 889,
-    "gate_passing_candidates": 464,
-    "needing_tests": 192,
+    "total_open_scanned": 890,
+    "gate_passing_candidates": 463,
+    "needing_tests": 191,
     "ready_to_merge": 14,
-    "llm_cached": 192,
+    "llm_cached": 191,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -3898,39 +3898,6 @@
         "Ports GPL-3.0-or-later code from a fork; confirm license compatibility and attribution before merge.",
         "Stacked PR with three conflict resolutions against main; the diff is truncated, so the full change cannot be fully reviewed here.",
         "Commit 44b3dcd0 description is cut off mid-sentence, leaving the zero-read behavior for undeclared halves underspecified."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3582,
-      "title": "D3D12.X: XCL's own heaps get their residency priority by default",
-      "url": "https://github.com/xcl-dev/xcl/pull/3582",
-      "author": "throny",
-      "base": "main",
-      "head_sha": "8ea8619ce0e42745341ab62eb719e7e8dd025a16",
-      "updated_at": "2026-12-02T21:57:28Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:docs-ci",
-        "area:memory"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Confirm residency priority is applied with the variable unset and that 0/off/false/no/empty disable it while unknown values stay on with a warning. Run a Windows + AMD world with and without XCL_RESIDENCY_PRIORITY=0 and ",
-      "red_flags": [
-        "Default flipped to on from a single Windows NVIDIA A/B; the AMD Linux/RADV result shows no change and no Windows AMD run exists yet",
-        "With XCL_UMA_DRIVER=mixed, GPU_UPLOAD segments now rank below HIGH heaps by default; effect is explicitly unmeasured",
-        "Unit test covers only the string parse; no test checks that the priority call reaches the default path at runtime"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
