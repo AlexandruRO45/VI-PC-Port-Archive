@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T01:09:06Z",
+  "generated_at": "2026-12-02T01:11:07Z",
   "counts": {
     "total_open_scanned": 936,
-    "gate_passing_candidates": 503,
-    "needing_tests": 168,
+    "gate_passing_candidates": 501,
+    "needing_tests": 166,
     "ready_to_merge": 57,
-    "llm_cached": 168,
+    "llm_cached": 166,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -1638,39 +1638,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 3476,
-      "title": "D3D12.X: mapped ranges asked again at the same generation need no lock",
-      "url": "https://github.com/xcl-dev/xcl/pull/3476",
-      "author": "Foniass",
-      "base": "main",
-      "head_sha": "b47d0eb8178579d635d54187438ce853d79b7f1a",
-      "updated_at": "2026-12-01T17:54:26Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:memory"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "fromthemoonx"
-      ],
-      "disagrees": false,
-      "testing_hint": "Verify that mapped_ranges returns the same ranges as a fresh computation after tile map/unmap and init. Run the new unit test and check the XCL_LOOK_STATS=2 'mapped ranges asked' counts.",
-      "red_flags": [
-        "Lock-free answers skip forget_released, so buffers awaiting release may be deferred longer; the summary sentence describing this is truncate",
-        "New test relies on 500ms/50ms timing windows and mutates global MAPPED_GEN and LAST_MAPPED_RANGES, so it may be flaky when run in parallel w"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 3473,
       "title": "Recompiler: compact literal indices are read from one table word on AMD",
       "url": "https://github.com/xcl-dev/xcl/pull/3473",
@@ -1765,7 +1732,7 @@
       "author": "tiagonleal",
       "base": "main",
       "head_sha": "f4f2bff7e828e486f45ec2eb4823a342d3b2ac08",
-      "updated_at": "2026-12-01T09:55:03Z",
+      "updated_at": "2026-12-02T01:09:22Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -2221,39 +2188,6 @@
         "The diff is truncated, so not every changed fixture call site could be verified.",
         "A named adapter that is absent produces a skip, which could hide missing GPU coverage in CI.",
         "The PR relies on the test-only label to skip the smoke pair even though list_x.rs is counted as a runtime file."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2881,
-      "title": "Tests: select the requested adapter for heap probes",
-      "url": "https://github.com/xcl-dev/xcl/pull/2881",
-      "author": "andrewDoing",
-      "base": "main",
-      "head_sha": "2c50cc71bcaacd0e08b154b3f5ed965b329407d9",
-      "updated_at": "2026-12-01T16:39:56Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:tests"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "fromthemoonx"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the ignored heap probes with XCL_ADAPTER set to a specific adapter and to auto. Confirm the printed adapter name and LUID match the requested device, and that an unavailable adapter skips in permissive mode and fails",
-      "red_flags": [
-        "view_heap_capacity previously panicked when device creation failed; it now skips in permissive mode, which can hide a real failure",
-        "Import line is over-long and the adapter/factory handling in probe_device is dense and unformatted",
-        "Probes are opt-in and ignored by default, so CI coverage of the new selection path is unlikely without a manual run"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
