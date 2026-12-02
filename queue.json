@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T06:06:03Z",
+  "generated_at": "2026-12-02T06:16:58Z",
   "counts": {
     "total_open_scanned": 978,
     "gate_passing_candidates": 544,
@@ -1542,6 +1542,40 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3528,
+      "title": "D3D12.X: use whole form once ready for split ExecuteIndirect",
+      "url": "https://github.com/xcl-dev/xcl/pull/3528",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "8b9d8dfe4c7a0a6d56ff94d7f2d9b25988f8dff3",
+      "updated_at": "2026-12-02T05:44:18Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:recompiler"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "vasanex"
+      ],
+      "disagrees": false,
+      "testing_hint": "Confirm split compute PSOs issue a single whole-form ExecuteIndirect once the background build is ready, and that cold builds still use the split chain. Check the frame-rate regression is gone in a world load.",
+      "red_flags": [
+        "Diff is truncated, so the rest of the new test and the PR-description rebase notes could not be fully reviewed.",
+        "Removes the tail-signature whole-form recording from the split path, changing behavior when the whole build finishes mid-chain.",
+        "Relies on Indirect and WholeBuild types supporting assert_eq and Option<Result> matching; trait derives are not visible in the shown hunks."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3522,
       "title": "D3D12.X: a ray-tracing build's scratch gets window tiles of its own",
       "url": "https://github.com/xcl-dev/xcl/pull/3522",
@@ -2783,7 +2817,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "eafe8ae825202eeaccbb1c8da9757c6a788727c2",
-      "updated_at": "2026-12-02T04:09:01Z",
+      "updated_at": "2026-12-02T06:11:57Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -3941,38 +3975,6 @@
         "Diff is truncated mid-doc-comment in lane_loop.rs; the full file and the lane-read and atomic refusal paths cannot be fully reviewed.",
         "Stated as never run in a title; a 64-pass loop per instruction with 64-dword VGPR arrays may carry large performance and register-pressure c",
         "Refusal list in the summary (image atomics, computed-value lane reads) is not visible in the shown checks, which cover only s_barrier, v_mov"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3528,
-      "title": "D3D12.X: use whole form once ready for split ExecuteIndirect",
-      "url": "https://github.com/xcl-dev/xcl/pull/3528",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "8b9d8dfe4c7a0a6d56ff94d7f2d9b25988f8dff3",
-      "updated_at": "2026-12-02T05:44:18Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12",
-        "area:recompiler"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Confirm split compute PSOs issue a single whole-form ExecuteIndirect once the background build is ready, and that cold builds still use the split chain. Check the frame-rate regression is gone in a world load.",
-      "red_flags": [
-        "Diff is truncated, so the rest of the new test and the PR-description rebase notes could not be fully reviewed.",
-        "Removes the tail-signature whole-form recording from the split path, changing behavior when the whole build finishes mid-chain.",
-        "Relies on Indirect and WholeBuild types supporting assert_eq and Option<Result> matching; trait derives are not visible in the shown hunks."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
