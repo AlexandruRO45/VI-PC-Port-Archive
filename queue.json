@@ -1,48 +1,16 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T11:42:03Z",
+  "generated_at": "2026-12-02T11:43:35Z",
   "counts": {
     "total_open_scanned": 968,
     "gate_passing_candidates": 537,
-    "needing_tests": 170,
+    "needing_tests": 169,
     "ready_to_merge": 89,
     "llm_cached": 169,
-    "llm_calls_this_run": 0
+    "llm_calls_this_run": 1
   },
   "items": [
-    {
-      "number": 2349,
-      "title": "Recompiler: split native wave32 compute groups beyond [32, 1, 1]",
-      "url": "https://github.com/xcl-dev/xcl/pull/2349",
-      "author": "saintwolf",
-      "base": "main",
-      "head_sha": "04f0bb6ff085f84a939388b739612f3eb2b8746f",
-      "updated_at": "2026-12-02T10:21:13Z",
-      "goal": true,
-      "gpu_targets": [
-        "nvidia"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:recompiler"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 1,
-      "checked_by": [
-        "fromthemoonx"
-      ],
-      "disagrees": true,
-      "testing_hint": "Verify that native wave32 compute dispatches with shapes such as [8,4,1], [4,4,2] and [128,1,1] produce output identical to the unsplit path. Confirm 1-D multi-wave shaders with wave or quad intrinsics still execute whol",
-      "red_flags": [
-        "Diff is truncated; the Feature::WaveOps recomputation and remaining split.rs changes could not be reviewed.",
-        "Barrier removal on multi-wave 2D/3D groups without xcl_lds sharing needs a race check.",
-        "Unchecked cs.threads[1] * cs.threads[2] multiplication in kernel.rs can overflow before the checked total is used."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
     {
       "number": 2349,
       "title": "Recompiler: split native wave32 compute groups beyond [32, 1, 1]",
@@ -1189,7 +1157,7 @@
       "author": "bobosneefdev",
       "base": "main",
       "head_sha": "f454c28121602832e1587253077915733eedc261",
-      "updated_at": "2026-12-02T11:33:30Z",
+      "updated_at": "2026-12-02T11:41:33Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -1440,41 +1408,6 @@
         "Uses undocumented NtQuerySystemInformation class 144 via raw-dylib linking and reads its struct by pointer cast.",
         "Job-limit detection can't see limits on outer jobs of nested jobs, so growth may be counted wrongly there.",
         "Summary text is truncated mid-measurement, so the claimed 1.7 GB reading and its context can't be verified from the PR."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3522,
-      "title": "D3D12.X: a ray-tracing build's scratch gets window tiles of its own",
-      "url": "https://github.com/xcl-dev/xcl/pull/3522",
-      "author": "Lakanya",
-      "base": "main",
-      "head_sha": "5abd576bc772444ad8d3a2365143fb6db6142831",
-      "updated_at": "2026-12-02T11:14:28Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12",
-        "area:hle",
-        "area:memory"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "AAsobu"
-      ],
-      "disagrees": false,
-      "testing_hint": "With XCL_SPARSE_LAZY=1, confirm BVH builds and compactions produce non-zero, correct acceleration-structure data and that ray queries hit geometry. Confirm output is unchanged with the switch off.",
-      "red_flags": [
-        "Diff is truncated, so the full sparse.rs tile ownership, yield and remap logic cannot be fully reviewed",
-        "Global Mutex-protected size map and raw function-pointer calls into the builder with a null stream need thread-safety and lifetime review",
-        "Scratch and update-scratch sizing heuristics (max of two sizes when unknown) could over-allocate VRAM or mis-size writes"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -3694,6 +3627,39 @@
         "Folded form's GPU time vs the split form is unmeasured; the cited port measured no clear gain",
         "Ported from a GPL-3.0-or-later source; the header date and THIRD_PARTY entry need license and provenance review",
         "Diff is truncated; the 1,157-line rewrite and fold_tests.rs could not be fully reviewed"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3561,
+      "title": "Recompiler: a lane loop form for small split wave64 compute programs",
+      "url": "https://github.com/xcl-dev/xcl/pull/3561",
+      "author": "Royalflamejlh",
+      "base": "main",
+      "head_sha": "c15bcb17228dbdd787a81d8e71b5b40cbccca4f7",
+      "updated_at": "2026-12-02T11:40:43Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:docs-ci",
+        "area:recompiler",
+        "area:shaders"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "With XCL_WAVE64_LANE_LOOP unset, output should be unchanged. With =1 on a 32-lane GPU, a small split wave64 compute program should dispatch and match split-form results, and refusals should log and fall back.",
+      "red_flags": [
+        "Diff is truncated mid-sentence, so the full lane_loop.rs and lower.rs changes cannot be reviewed",
+        "Description says lane_loop.rs is about 430 lines, but the file header reports 633 lines",
+        "Author states the form has not run in a title from this branch; each translation also spawns a 256 MB-stack thread"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
