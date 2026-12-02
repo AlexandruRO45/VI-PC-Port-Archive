@@ -12753,21 +12753,80 @@ impl Host {
         overlay: Option<(&ID3D12Resource, u32)>,
         frame: u64,
     ) -> Option<bool> {
+        self.present_placed(
+            texture,
+            state,
+            overlay,
+            [crate::compose::Placement::WHOLE; 2],
+            frame,
+            crate::compose::FrameUi::capture(false),
+        )
+    }
+
+    pub(crate) fn present_placed(
+        &self,
+        texture: &ID3D12Resource,
+        state: u32,
+        overlay: Option<(&ID3D12Resource, u32)>,
+        mut placement: [crate::compose::Placement; 2],
+        frame: u64,
+        ui: crate::compose::FrameUi,
+    ) -> Option<bool> {
         // The one before, if out on its own thread, has returned: the swap
         // chain's back buffer index is the one after it.
         present_aside::wait();
         // SAFETY: a live resource.
         let desc = unsafe { texture.GetDesc() };
+        use windows::core::Interface;
+        let overlay = overlay.filter(|(over, _)| over.as_raw() != texture.as_raw());
+        let mut overlay_aligned = false;
+        let mut wide_overlay = false;
         let planes = overlay.and_then(|(over, over_state)| {
             // SAFETY: a live overlay resource.
             let over_desc = unsafe { over.GetDesc() };
+            let base_fmt = crate::compose::view(&desc)?;
+            let over_fmt = crate::compose::view(&over_desc)?;
+            if crate::compose::center_series_x_ui() {
+                let (width, height) = crate::world_marker::canvas_size();
+                wide_overlay = width > 3840
+                    && (over_desc.Width, over_desc.Height) == (width as u64, height as u32)
+                    && placement[1].is_whole(over_desc.Width, over_desc.Height);
+                let original = placement[1];
+                let output = (desc.Width, desc.Height);
+                placement[1] = if wide_overlay && ui.centers_wide_overlay() {
+                    original.center_startup_ui(output)
+                } else {
+                    original.center_legacy_ui((over_desc.Width, over_desc.Height), output)
+                };
+            }
+            overlay_aligned = (over_desc.Width, over_desc.Height) == (desc.Width, desc.Height)
+                && placement[1].is_whole(over_desc.Width, over_desc.Height);
             Some((
                 over,
                 D3D12_RESOURCE_STATES(over_state as i32),
-                crate::compose::view(&desc)?,
-                crate::compose::view(&over_desc)?,
+                base_fmt,
+                over_fmt,
             ))
         });
+        let markers = if crate::world_marker::enabled() {
+            planes.and_then(|(over, ..)| crate::world_marker::layer(over))
+        } else {
+            None
+        };
+        let edges = wide_overlay && std::env::var_os("VICTORY_HUD_POSITION").is_some_and(|v| v == "edges");
+        let hud_layout = crate::compose::HudLayout::for_present(
+            wide_overlay,
+            ui,
+            edges,
+            (desc.Width, desc.Height),
+        );
+        let overlay_transformed = !overlay_aligned || hud_layout.uses_split() || markers.is_some();
+        let over_read = if hud_layout.uses_split() {
+            D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE
+                | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
+        } else {
+            D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE
+        };
         // The title's 16:9 output is scaled to the monitor by DXGI. On a
         // differently shaped fullscreen display that would stretch it, so
         // compose into a monitor-sized buffer with black bars instead.
@@ -12930,6 +12989,7 @@ impl Host {
             copy.keep(texture);
             let list = &copy.list;
             let composed = if let Some((over, over_state, base_fmt, over_fmt)) = composite {
+                let distinct_overlay = over.as_raw() != texture.as_raw();
                 copy.keep(over);
                 if let Some(composer) = p.composer.as_mut() {
                     let mut pre = Vec::with_capacity(3);
@@ -12940,12 +13000,14 @@ impl Host {
                             D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
                         ));
                     }
-                    if !std::ptr::eq(over, texture)
-                        && over_state != D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE
-                    {
+                    if distinct_overlay && over_state != over_read {
+                        pre.push(transition(over, over_state, over_read));
+                    }
+                    if let Some(markers) = &markers {
+                        copy.keep(markers);
                         pre.push(transition(
-                            over,
-                            over_state,
+                            markers,
+                            D3D12_RESOURCE_STATE_RENDER_TARGET,
                             D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
                         ));
                     }
@@ -12960,7 +13022,10 @@ impl Host {
                         self,
                         compose_slot,
                         list,
-                        [(texture, base_fmt), (over, over_fmt)],
+                        (texture, base_fmt, placement[0]),
+                        distinct_overlay.then_some((over, over_fmt, placement[1])),
+                        markers.as_ref(),
+                        hud_layout,
                         &back,
                         (width, height),
                         fit,
@@ -12994,13 +13059,14 @@ impl Host {
                             state,
                         ));
                     }
-                    if !std::ptr::eq(over, texture)
-                        && over_state != D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE
-                    {
+                    if distinct_overlay && over_state != over_read {
+                        post.push(transition(over, over_read, over_state));
+                    }
+                    if let Some(markers) = &markers {
                         post.push(transition(
-                            over,
+                            markers,
                             D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
-                            over_state,
+                            D3D12_RESOURCE_STATE_RENDER_TARGET,
                         ));
                     }
                     post.push(transition(
@@ -13100,6 +13166,7 @@ impl Host {
             }
             // FSR 3 frame generation: this frame's prepare dispatch, last in
             // the list before the Present (its own descriptor heaps).
+            let base_aligned = !composed || placement[0].is_whole(desc.Width, desc.Height);
             crate::streamline::fsr::before_present(
                 &self.device,
                 &p.swap_chain,
@@ -13107,7 +13174,7 @@ impl Host {
                 [width, height],
                 format,
                 (texture, state_u32),
-                composed && overlay.is_some(),
+                crate::streamline::HudlessSource::for_present(composed && overlay.is_some(), base_aligned),
             );
             copy.close();
             let flown = match slot {
@@ -13146,6 +13213,8 @@ impl Host {
                     crate::streamline::Planes {
                         base: (texture, state_u32),
                         overlay: overlay.filter(|_| composed),
+                        overlay_transformed,
+                        base_aligned,
                         size: [width, height],
                         source_size: [source_size.0, source_size.1],
                         picture: letterbox.then(|| crate::compose::fit_rect(fit, (width, height))),

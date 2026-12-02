@@ -563,6 +563,10 @@ namespace Foxhound
                     Array.ConvertAll(Resolutions, r => r.Value),
                     Array.ConvertAll(Resolutions, r => r.Label),
                     "Series S uses less memory and outputs 1080p. Series X offers 1440p, ultrawide and stock 4K. The 32:9 modes need a matching title profile for output and any larger scene buffers."),
+                new Opt("ultrawide_hud", "Ultrawide HUD", false, "off",
+                    new string[] { "off", "centered", "edges" },
+                    new string[] { "Off", "Centered", "Screen edges" },
+                    "Select an ultrawide resolution and load a matching profile with HUD support. Centered and Screen edges also adjust the map and its markers."),
                 new Opt("dlss", "DLSS", false, "balanced",
                     new string[] { "off", "dlaa", "quality", "balanced", "performance", "ultraperformance" },
                     new string[] { "Off (the program's own upscaling)", "DLAA (scene at full size)", "Quality (scene at 67%)", "Balanced (scene at 58%)", "Performance (scene at 50%)", "Ultra Performance (scene at 33%)" },
@@ -682,6 +686,7 @@ namespace Foxhound
         // shadow rays are translated by it, and the shader cache keys on it. Nor is VICTORY_HW_RT: its ray
         // queries are to be translated in. So a change of the "Ray tracing" row goes through the shaders again.)
         public static readonly string[] NotOfShaders = {
+            "VICTORY_ULTRAWIDE_HUD", "VICTORY_HUD_POSITION",
             "VICTORY_DLSS", "VICTORY_DLSS_MODE", "VICTORY_DLSS_PRESET", "VICTORY_FRAMEGEN", "VICTORY_STREAMLINE_DIR", "VICTORY_FIDELITYFX_DIR", "VICTORY_VRAM_BUDGET_MB",
             "VICTORY_FRAME_INTERVAL_MS", "VICTORY_RECORD", "VICTORY_LOG", "VICTORY_GAME_DIR", "VICTORY_LEVELS_ON_DEMAND", "VICTORY_RIPE_BLOCKS",
             "VICTORY_AMBIENT", "VICTORY_AMBIENT_AIR", "VICTORY_AMBIENT_SPECULAR", "VICTORY_AMBIENT_FLOOR", "VICTORY_AMBIENT_SPECULAR_LAYERS", "VICTORY_DISPLAY", "VICTORY_LAUNCHER_KEYS", "VICTORY_CONTROLS_FILE",
@@ -788,6 +793,12 @@ namespace Foxhound
             if (ultrawide != null && (ProfileLoaded || superwide))
             {
                 env["VICTORY_NATIVE_ULTRAWIDE"] = ultrawide;
+                string hud = s.Get("ultrawide_hud", "off");
+                if (hud == "centered" || hud == "edges")
+                {
+                    env["VICTORY_ULTRAWIDE_HUD"] = "1";
+                    env["VICTORY_HUD_POSITION"] = hud;
+                }
             }
             else if (res == "1200" && ProfileLoaded) env["VICTORY_NATIVE_OUTPUT"] = "1920x1200";
             else if (res == "1440" && ProfileLoaded) env["VICTORY_NATIVE_1440P"] = "1";
@@ -1351,6 +1362,7 @@ namespace Foxhound
             bool profile = Settings.ProfileLoaded;
             bool dlss = Settings.DlssUsable(store, card) && profile;
             boxes["dlss"].Enabled = dlss;
+            boxes["ultrawide_hud"].Enabled = profile && Settings.NativeUltrawideOutput(store) != null;
             boxes["fsr"].Enabled = profile;
             boxes["fps"].Enabled = profile;
             // (Lossless Scaling needs no DLSS: the choice stays open on every card.)

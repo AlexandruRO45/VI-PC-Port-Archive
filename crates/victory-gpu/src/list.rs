@@ -1532,6 +1532,7 @@ extern "system" fn clear_rtv(
             }
             list.list.ClearRenderTargetView(rtv, color, rects);
         }
+        crate::world_marker::clear(host, list, texture, rects);
     }
     #[cfg(not(windows))]
     let _ = (this, handle, color, count, rects);

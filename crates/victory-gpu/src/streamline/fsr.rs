@@ -629,12 +629,7 @@ unsafe extern "C" fn generate(params: *mut Header, user: *mut c_void) -> u32 {
 /// vectors, and the frame's configuration (frame generation on or off), for
 /// the back buffer of `size` and `format`.
 ///
-/// `base` is the texture presented and its state; `two_planes`: the interface
-/// is a plane of its own composed over it (Series S), so `base` is the colour
-/// without the interface. Otherwise (Series X) that is the copy taken in front
-/// of the title's interface composite. FidelityFX tells the interface (and our
-/// panel and menu, drawn after) from the scene by it and does not move it with
-/// the scene.
+/// FidelityFX compares the base or interface-free copy against the back buffer.
 pub(crate) fn before_present(
     device: &ID3D12Device,
     swap_chain: &IDXGISwapChain3,
@@ -642,19 +637,19 @@ pub(crate) fn before_present(
     size: [u32; 2],
     format: DXGI_FORMAT,
     base: (&ID3D12Resource, u32),
-    two_planes: bool,
+    hudless_source: super::HudlessSource,
 ) {
     if !SWAP_CHAIN.load(Acquire) {
         return;
     }
     let Some(ffx) = FFX.get() else { return };
     // (Taken at every present: the copies of a texture not presented go.)
-    let hudless: Option<(ID3D12Resource, u32)> = if two_planes {
-        Some((base.0.clone(), base.1))
-    } else if super::hudless_wanted() {
-        super::hudless_for(base.0).map(|copy| (copy, D3D12_RESOURCE_STATE_COPY_DEST.0 as u32))
-    } else {
-        None
+    let hudless = match hudless_source {
+        super::HudlessSource::Base => Some((base.0.clone(), base.1)),
+        super::HudlessSource::BeforeInterface if super::hudless_wanted() => {
+            super::hudless_for(base.0).map(|copy| (copy, D3D12_RESOURCE_STATE_COPY_DEST.0 as u32))
+        }
+        _ => None,
     };
     // Of the back buffer's size only (FidelityFX compares the two pixel by pixel).
     let hudless = hudless.filter(|(t, _)| {
@@ -818,7 +813,7 @@ pub(crate) fn before_present(
         GENERATED_ALL.fetch_add(1, Relaxed);
         if hudless.is_some() {
             HUDLESS_GIVEN.fetch_add(1, Relaxed);
-            once!(info, two_planes, "FSR 3 frame generation: first frame with the colour without the interface");
+            once!(info, two_planes = hudless_source == super::HudlessSource::Base, "FSR 3 frame generation: first frame with the colour without the interface");
         }
     } else {
         PRESENTS_OFF.fetch_add(1, Relaxed);

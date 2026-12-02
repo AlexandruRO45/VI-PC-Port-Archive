@@ -714,6 +714,7 @@ dependencies = [
 name = "victory-hle"
 version = "0.8.3"
 dependencies = [
+ "anyhow",
  "blake3",
  "opus-pure",
  "tempfile",
@@ -723,6 +724,7 @@ dependencies = [
  "victory-gpu",
  "victory-loader",
  "victory-pe",
+ "victory-profile",
  "windows",
  "windows-core",
  "windows-sys",

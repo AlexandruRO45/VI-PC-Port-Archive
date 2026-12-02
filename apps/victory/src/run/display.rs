@@ -16,6 +16,7 @@ pub(super) const HEIGHT: u32 = 1440;
 pub(super) const ULTRAWIDE_WIDTH: u32 = 3440;
 // The unscaled 3440x1440 scene exceeded the stock budget (upstream PR #422).
 const WIDE_SCENE_SCALE: f32 = 0.7;
+const LEGACY_UI: (u32, u32) = (3840, 2160);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Output {
@@ -78,6 +79,11 @@ impl Output {
         }
     }
 
+    pub(super) fn hud_layout(self, enabled: bool) -> Option<(u32, u32)> {
+        let (width, height) = self.size();
+        let layout_width = (width * LEGACY_UI.1 + height / 2) / height;
+        (enabled && self.is_wide()).then_some((layout_width, LEGACY_UI.1))
+    }
 }
 
 fn surface_bytes((width, height): (u32, u32)) -> Result<u64> {
@@ -95,8 +101,11 @@ fn surface_bytes((width, height): (u32, u32)) -> Result<u64> {
     Ok(texture.size.next_multiple_of(64 * 1024))
 }
 
-pub(super) fn scanout_bytes(output: (u32, u32)) -> Result<u32> {
-    Ok(u32::try_from((surface_bytes(output)? * 2).next_multiple_of(2 << 20))?)
+pub(super) fn scanout_bytes(output: (u32, u32), ui: Option<(u32, u32)>) -> Result<u32> {
+    let layout = ui.map(surface_bytes).transpose()?.unwrap_or(0);
+    Ok(u32::try_from(
+        ((surface_bytes(output)? + layout) * 2).next_multiple_of(2 << 20),
+    )?)
 }
 
 pub(super) fn wide_shadow_scene((width, height): (u32, u32)) -> Result<bool> {
@@ -121,6 +130,11 @@ pub(super) fn requested_output() -> Option<Output> {
         })
         .or_else(|| enabled("VICTORY_RENDER_1080P").then_some(Output::Scaled1080))
         .or_else(|| enabled("VICTORY_NATIVE_1440P").then_some(Output::Standard))
+}
+
+#[cfg(windows)]
+pub(super) fn hud_requested() -> bool {
+    enabled("VICTORY_ULTRAWIDE_HUD")
 }
 
 #[cfg(windows)]
@@ -186,6 +200,7 @@ pub(super) struct PlannedOutput {
     array: Option<(u32, u32)>,
     pub scene: (u32, u32),
     pub wide_shadow: bool,
+    pub hud: Option<((u32, u32), victory_hle::ultrawide::Plan)>,
     pub upscaler: Option<victory_hle::streamline::Mode>,
 }
 
@@ -203,6 +218,7 @@ impl PlannedOutput {
 #[cfg(windows)]
 pub(super) fn plan_output(
     preset: Output,
+    hud: bool,
     route: Option<victory_hle::streamline::Mode>,
     profile: &victory_profile::Profile,
     image: &victory_loader::PreparedImage,
@@ -211,6 +227,7 @@ pub(super) fn plan_output(
     use anyhow::Context;
     use victory_profile::Values;
 
+    let hud = preset.hud_layout(hud);
     let (width, height) = preset.size();
     let (scene, scale) = if let Some(upscaler) = route {
         let [w, h] = upscaler.render_size([width, height]);
@@ -232,10 +249,10 @@ pub(super) fn plan_output(
     let output = Values::default()
         .u32("output_width", width)
         .u32("output_height", height)
-        .u32("scanout_bytes", scanout_bytes(preset.size())?);
+        .u32("scanout_bytes", scanout_bytes(preset.size(), hud)?);
     let scale = scale_values(scale);
     let mut groups = vec![("native_output", &output), ("scene_scale", &scale)];
-    if profile.has_group("native_viewport") {
+    if hud.is_none() && profile.has_group("native_viewport") {
         groups.push(("native_viewport", &output));
     }
 
@@ -279,12 +296,28 @@ pub(super) fn plan_output(
         None
     };
 
+    let hud_values = hud.map(|(width, height)| {
+        Values::default()
+            .u32("output_width", preset.size().0)
+            .u32("output_height", preset.size().1)
+            .u32("ui_width", width)
+            .u32("ui_height", height)
+    });
+    if let Some(values) = &hud_values {
+        groups.push(("wide_hud", values));
+    }
     let runs = victory_loader::patch_groups::plan_prepared(profile, &groups, image)?;
+    let hud = hud
+        .map(|layout| {
+            victory_hle::ultrawide::Plan::from_profile(profile, image).map(|plan| (layout, plan))
+        })
+        .transpose()?;
     Ok(PlannedOutput {
         runs,
         array,
         scene,
         wide_shadow,
+        hud,
         upscaler: route,
     })
 }
@@ -292,6 +325,7 @@ pub(super) fn plan_output(
 #[cfg(windows)]
 pub(super) fn plan_with_fallback(
     preset: Output,
+    hud: bool,
     route: Option<victory_hle::streamline::Mode>,
     profile: &victory_profile::Profile,
     image: &victory_loader::PreparedImage,
@@ -303,14 +337,14 @@ pub(super) fn plan_with_fallback(
         } else {
             preset
         };
-        match plan_output(routed, Some(mode), profile, image, execute) {
+        match plan_output(routed, hud, Some(mode), profile, image, execute) {
             Ok(plan) => return Ok(plan),
             Err(error) => {
                 println!("upscaling      the FidelityFX path was not patched in: {error:#}")
             }
         }
     }
-    plan_output(preset, None, profile, image, execute)
+    plan_output(preset, hud, None, profile, image, execute)
 }
 
 #[cfg(windows)]
@@ -366,10 +400,23 @@ mod tests {
             Output::Superwide1440,
         ] {
             let (width, height) = preset.size();
-            let bytes = scanout_bytes(preset.size()).unwrap();
+            let bytes = scanout_bytes(preset.size(), None).unwrap();
             assert_eq!(bytes % (2 << 20), 0);
             assert!(u64::from(bytes) >= 2 * u64::from(width) * u64::from(height) * 4);
         }
+    }
+
+    #[test]
+    fn wide_hud_is_opt_in_and_reserves_both_surface_pairs() {
+        let wide = Output::Superwide1440;
+        assert_eq!(wide.hud_layout(false), None);
+        assert_eq!(Output::Standard.hud_layout(true), None);
+        assert_eq!(Output::Ultrawide.hud_layout(true), Some((5160, 2160)));
+        assert_eq!(wide.hud_layout(true), Some((7680, 2160)));
+        let bytes = scanout_bytes(wide.size(), wide.hud_layout(true)).unwrap();
+        let surfaces =
+            2 * (surface_bytes(wide.size()).unwrap() + surface_bytes((7680, 2160)).unwrap());
+        assert_eq!(u64::from(bytes), surfaces.next_multiple_of(2 << 20));
     }
 
     #[test]
@@ -411,7 +458,7 @@ mod tests {
             &text, std::path::Path::new("."), image.original_hash.as_bytes(),
         ).unwrap();
         let mode = Mode::Balanced;
-        assert!(plan_with_fallback(Output::Standard, Some(mode), &profile, &image, false).is_err());
+        assert!(plan_with_fallback(Output::Standard, false, Some(mode), &profile, &image, false).is_err());
         apply_stock_upscaler(mode, Some(&profile), &mut image).unwrap();
         assert_eq!(image.bytes[file], mode.ffx_mode());
         assert_eq!(&image.bytes[file + 1..file + 5], &mode.scale().to_le_bytes());
@@ -464,7 +511,7 @@ mod tests {
             (Output::Superwide1440, None, true, true),
         ] {
             let profile = if pool { &wide_budget } else { &stock_budget };
-            let plan = plan_output(output, mode, profile, &image, false).unwrap();
+            let plan = plan_output(output, false, mode, profile, &image, false).unwrap();
             let writes = |i: u32| plan.runs.iter().any(|(at, _)| *at == u64::from(rva + i));
             assert_eq!(plan.array, pool.then_some((image.info.size_of_image, 4096)), "{output:?}, {mode:?}");
             assert_eq!(writes(3), pool, "{output:?}, {mode:?}");
@@ -516,6 +563,7 @@ mod tests {
         .unwrap();
         let rejected = plan_with_fallback(
             Output::Superwide1440,
+            false,
             Some(Mode::Balanced),
             &profile,
             &image,

@@ -1782,12 +1782,39 @@ fn hudless_for(shown: &ID3D12Resource) -> Option<ID3D12Resource> {
     first.map(|c| c.texture)
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum HudlessSource {
+    Base,
+    BeforeInterface,
+    None,
+}
+
+impl HudlessSource {
+    pub(crate) fn for_present(two_planes: bool, base_aligned: bool) -> Self {
+        match (two_planes, base_aligned) {
+            (true, true) => Self::Base,
+            (false, true) => Self::BeforeInterface,
+            (_, false) => Self::None,
+        }
+    }
+}
+
+#[test]
+fn frame_generation_uses_only_aligned_planes() {
+    assert_eq!(HudlessSource::for_present(true, true), HudlessSource::Base);
+    assert_eq!(HudlessSource::for_present(false, true), HudlessSource::BeforeInterface);
+    assert_eq!(HudlessSource::for_present(true, false), HudlessSource::None);
+    assert_eq!(HudlessSource::for_present(false, false), HudlessSource::None);
+}
+
 /// The planes a present shows (Series S: the scene and the interface over
 /// it), the host states they are in, the back buffer's size, and the source
 /// texture dimensions (which differ when the presenter adds bars).
 pub(crate) struct Planes<'a> {
     pub base: (&'a ID3D12Resource, u32),
     pub overlay: Option<(&'a ID3D12Resource, u32)>,
+    pub overlay_transformed: bool,
+    pub base_aligned: bool,
     pub size: [u32; 2],
     pub source_size: [u32; 2],
     /// With black bars: where the picture lies in the back buffer (top,
@@ -1819,7 +1846,12 @@ pub(crate) fn present_begins(frame: u64, planes: Planes<'_>) -> Option<Presentin
     }
     // Where the interface is no plane of its own (Series X): the copy of
     // this texture taken in front of the title's interface composite.
-    let hudless = if planes.overlay.is_none() && hudless_wanted() { hudless_for(planes.base.0) } else { None };
+    let hudless_source = HudlessSource::for_present(planes.overlay.is_some(), planes.base_aligned);
+    let hudless = if hudless_source == HudlessSource::BeforeInterface && hudless_wanted() {
+        hudless_for(planes.base.0)
+    } else {
+        None
+    };
     let (sl, functions) = (SL.get()?, FUNCTIONS.get()?);
     let (set_options, marker) = (functions.dlssg_set_options?, functions.pcl_set_marker?);
     let began = std::time::Instant::now();
@@ -1888,10 +1920,12 @@ pub(crate) fn present_begins(frame: u64, planes: Planes<'_>) -> Option<Presentin
                 "frame generation with black bars: the picture is scaled into them, so the interface-free and interface planes are not tagged"
             );
         }
-        if !planes_fit {
+        if !planes_fit || hudless_source == HudlessSource::None {
         } else if let Some((over, over_state)) = planes.overlay {
             resources.push((abi::Resource::texture(planes.base.0.as_raw(), planes.base.1), abi::BUFFER_HUDLESS_COLOR, planes.source_size));
-            resources.push((abi::Resource::texture(over.as_raw(), over_state), abi::BUFFER_UI_COLOR_AND_ALPHA, planes.source_size));
+            if !planes.overlay_transformed {
+                resources.push((abi::Resource::texture(over.as_raw(), over_state), abi::BUFFER_UI_COLOR_AND_ALPHA, planes.source_size));
+            }
         } else if let Some(copy) = &hudless {
             // One plane with the interface drawn into it: the copy taken in
             // front of the interface composite (ours, always a copy's

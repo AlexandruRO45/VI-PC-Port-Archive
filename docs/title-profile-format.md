@@ -102,20 +102,32 @@ Other roles: `scene_input` (pipelines made at creation), `rt_resolve` and `probe
 
 A role the engine does not know is left out with a line, not an error.
 
-## Widescreen output
+## Widescreen output and HUD
 
-The launcher offers 3440x1440, 3840x1080 and 5120x1440. Set `VICTORY_NATIVE_ULTRAWIDE` to one of those sizes to select it from the command line. The value `1` still selects 3440x1440.
+The launcher offers 3440x1440, 3840x1080 and 5120x1440. Set `VICTORY_NATIVE_ULTRAWIDE` to one of those sizes to select it from the command line. The value `1` still selects 3440x1440. With an ultrawide output selected, `VICTORY_ULTRAWIDE_HUD=1` enables the wide interface. Set `VICTORY_HUD_POSITION=centered` or `edges` to choose its placement.
 
 | Patch group | When it is used |
 |---|---|
-| `native_output` and `scene_scale` | Every native output. |
-| `native_viewport` | Optional additional settings viewport patch for native output. |
+| `native_output` and `scene_scale` | Every native output. With the wide HUD enabled, `scanout_bytes` includes both pairs of display and interface surfaces. |
+| `native_viewport` | Optional additional settings viewport patch for native output with the wide HUD off. |
 | `wide_scene_pool` | The effective scene has more pixels than 2560x1440. The profile supplies checked pool size and relocation patches. |
 | `wide_target_heap` | 5120x1440 output with an effective scene above that pixel count. The profile supplies checked heap size and total budget patches. |
+| `wide_hud` | Wide HUD enabled. The profile supplies checked layout and map patches. The engine provides `ui_width`, `ui_height`, `output_width` and `output_height`. |
+| `wide_hud_hooks` | Wide HUD enabled. Exactly one stock check for each interface call site, each five bytes with `replace = ".. .. .. .. .."`. |
 
-For the wide scene pool, `wide_scene_array_rva` must equal the original image size and `wide_scene_array_bytes` must be positive and at most 1 MiB. The loader reserves a writable, zero-filled section at that RVA. Supply `wide_scene_commit_bytes` for the pool alone and `wide_target_commit_bytes` when the target heap also applies. Each gives the minimum available Windows commit in bytes. The engine compares the scene after upscaler scaling. At 3440x1440 without an upscaler, the scene is 2408x1008.
+For the wide scene pool, `wide_scene_array_rva` must equal the original image size and `wide_scene_array_bytes` must be positive and at most 1 MiB. The loader reserves a writable, zero-filled section at that RVA. Supply `wide_scene_commit_bytes` for the pool alone and `wide_target_commit_bytes` when the target heap also applies. Each gives the minimum available Windows commit in bytes. The engine compares the scene after upscaler scaling. At 3440x1440 without an upscaler, the scene is 2408x1008 with either HUD setting.
 
 A scene wider than 4096 pixels requires the wide directional-shadow tile layout. List every affected compute shader by digest in `[[shader]]` records for `wide_shadow_tiles.writer`, `wide_shadow_tiles.scalar_reader` and `wide_shadow_tiles.vector_reader`. Each role needs at least one shader. Supply matching, non-overlapping `[[code_patch]]` records under the role `wide_shadow_tiles` for all listed digests. The launcher checks coverage before selecting the layout, and translation refuses a listed shader if its expected bytes do not match. The shader cache keys this layout separately.
+
+The wide HUD consumes named `[[place]]` records. These records are specific to the executable checked by the profile.
+
+- The call locations are `hud.map_cursor_call`, `hud.map_snap_call`, `hud.map_ray.destination`, `hud.map_ray.pin`, `hud.map_ray.interior`, `hud.map_ray.region` and `hud.loading_viewport_call`.
+- The image locations are `hud.frontend`, `hud.user_pause`, `hud.menu_pause`, `hud.pause_phase`, `hud.movie_ready`, `hud.modal_manager`, `hud.local_player`, `hud.manager` and `hud.component_function`.
+- The interface fields are `hud.quick_select_id`, `hud.pause_menu_id`, `hud.shop_menu_id`, `hud.modal_state`, `hud.entries`, `hud.count`, `hud.entry_stride`, `hud.entry_component`, `hud.component_function_slot`, `hud.component_state`, `hud.component_flags`, `hud.component_transition`, `hud.movie_mode`, `hud.movie_surface`, `hud.movie_left` and `hud.movie_width`.
+
+Use shader hashes for `ui.occluded_marker` and for the role pairs `ui.prompt.marker`, `ui.prompt.glyphs`, `ui.prompt.shape`, `ui.anchor.caption` and `ui.anchor.outline` with `.vs` and `.ps` suffixes. `ui.anchor.icon.vs` is a vertex-only role. The dialog roles are `ui.dialog.band`, `ui.dialog.panel` and `ui.dialog.shape`. The pause roles are `ui.pause.panel` and `ui.pause.shape`.
+
+The prompt, anchor, dialog and pause bindings use `.slot` and `.bytes` on their respective unsuffixed names. Marker, caption and outline also use `.depth`. Dialog band and both pause roles use `.indices`. The layout fields `ui.transform.base`, `ui.transform.x` and `ui.transform.y` are byte offsets. `ui.prompt.button_x`, `ui.prompt.button_y` and `ui.backplate.horizontal_scale` hold the IEEE 754 bit patterns for their respective floats.
 
 ## Refusals
 

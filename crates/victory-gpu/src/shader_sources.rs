@@ -35,6 +35,164 @@ float4 ps(V v) : SV_Target {
 }
 "#;
 
+pub(crate) const COMPOSE_WIDE: &str = r#"
+#define RS "RootConstants(num32BitConstants=19, b0), DescriptorTable(SRV(t0, numDescriptors=4), UAV(u0)), StaticSampler(s0, filter=FILTER_MIN_MAG_MIP_LINEAR, addressU=TEXTURE_ADDRESS_CLAMP, addressV=TEXTURE_ADDRESS_CLAMP)"
+Texture2D<float4> scene : register(t0);
+Texture2D<float4> over : register(t1);
+Texture2D<float4> markers : register(t2);
+Buffer<uint> splits : register(t3);
+RWBuffer<uint> found_splits : register(u0);
+SamplerState smooth_ : register(s0);
+cbuffer Planes : register(b0) {
+    float4 scene_source; float4 scene_place;
+    float4 over_source; float4 over_place;
+    uint layers;
+    float2 picture_span;
+};
+struct V { float4 at : SV_Position; float2 uv : TEXCOORD0; };
+[RootSignature(RS)]
+V vs(uint id : SV_VertexID) {
+    V v;
+    v.uv = float2((id << 1) & 2, id & 2);
+    v.at = float4(v.uv * float2(2, -2) + float2(-1, 1), 0, 1);
+    return v;
+}
+// A plane at screen position `uv`: its source rectangle stretched over its
+// place, nothing (zero) outside that place.
+float4 plane(Texture2D<float4> t, float4 source, float4 place, float2 uv) {
+    float2 f = (uv - place.xy) / (place.zw - place.xy);
+    if (any(f < 0) || any(f > 1)) return 0;
+    float2 sample_uv = lerp(source.xy, source.zw, f);
+    if (any(source.xy != 0) || any(source.zw != 1)) {
+        // The sampler clamps at the texture edge. When a crop is enlarged,
+        // clamp at its outer texel centres so the filter stays inside it.
+        uint width, height;
+        t.GetDimensions(width, height);
+        float2 half_texel = 0.5 / float2(width, height);
+        sample_uv = clamp(sample_uv, source.xy + half_texel, source.zw - half_texel);
+    }
+    return t.SampleLevel(smooth_, sample_uv, 0);
+}
+groupshared uint covered[16];
+groupshared bool preserve_panel;
+groupshared float4 background;
+
+void inspect_edges(uint width, uint height) {
+    background = 0;
+    preserve_panel = false;
+    if ((layers & 8) == 0 || height < 5)
+        return;
+
+    float4 corner = over.Load(int3(0, 0, 0));
+    bool uniform_fade = corner.a > 0 && corner.a < 1;
+    bool left_panel = true;
+    bool right_panel = true;
+    [unroll]
+    for (uint band = 0; band < 5; ++band) {
+        uint y = (height - 1) * (2 * band + 1) / 10;
+        float4 left = over.Load(int3(0, y, 0));
+        float4 right = over.Load(int3(width - 1, y, 0));
+        uniform_fade = uniform_fade && all(left == corner) && all(right == corner);
+        left_panel = left_panel && left.a != 0;
+        right_panel = right_panel && right.a != 0;
+    }
+    if (uniform_fade)
+        background = corner;
+    else
+        preserve_panel = left_panel || right_panel;
+}
+
+bool clear_column_pixel(uint x, uint y) {
+    float4 pixel = over.Load(int3(x, y, 0));
+    return background.a == 0 ? pixel.a == 0 : all(pixel == background);
+}
+
+uint seam(uint i, uint width) {
+    const float candidates[8] = { 0.25, 0.28, 0.22, 0.31, 0.19, 0.35, 0.15, 0.10 };
+    float span = (layers & 8) != 0 ? over_place.z - over_place.x : 1.0;
+    uint x = clamp((uint)round(candidates[i % 8] * span * width), 1u, width - 1);
+    return i < 8 ? x : width - x;
+}
+
+// Adjacent background columns protect bilinear samples on both sides of a cut.
+[RootSignature(RS)]
+[numthreads(16, 8, 1)]
+void find_splits(uint3 id : SV_GroupThreadID, uint index : SV_GroupIndex) {
+    uint width, height;
+    over.GetDimensions(width, height);
+    if (width < 4) {
+        if (index == 0) { found_splits[0] = 0; found_splits[1] = width; found_splits[2] = 0; }
+        return;
+    }
+    uint x = seam(id.x, width);
+    if (id.y == 0) covered[id.x] = 0;
+    if (index == 0) inspect_edges(width, height);
+    GroupMemoryBarrierWithGroupSync();
+    if (index == 0) found_splits[2] = background.a != 0 ? 1 : 0;
+    if (preserve_panel) {
+        if (index == 0) { found_splits[0] = 0; found_splits[1] = width; }
+        return;
+    }
+    for (uint y = id.y; y < height; y += 8) {
+        if (!clear_column_pixel(x - 1, y) || !clear_column_pixel(x, y)) {
+            InterlockedOr(covered[id.x], 1);
+            break;
+        }
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (index < 2) {
+        uint cut = index == 0 ? 0 : width;
+        for (uint i = index * 8; i < (index + 1) * 8; ++i) {
+            if (covered[i] == 0) { cut = seam(i, width); break; }
+        }
+        found_splits[index] = cut;
+    }
+}
+
+float4 center_hud(float2 uv) {
+    uint width, height;
+    over.GetDimensions(width, height);
+    uint2 split = uint2(splits[0], splits[1]);
+    if (split.x == 0 && split.y == width)
+        return over.SampleLevel(smooth_, uv, 0);
+
+    float2 cut = float2(split) / width;
+    float4 fade = splits[2] != 0 ? over.Load(int3(0, 0, 0)) : 0;
+    float fade_transmission = 1 - fade.a;
+    float4 hud = fade;
+    if (uv.x >= cut.x && uv.x <= cut.y)
+        hud = over.SampleLevel(smooth_, uv, 0);
+    float left = uv.x - over_place.x;
+    if (left >= 0 && left < cut.x) {
+        float4 group = over.SampleLevel(smooth_, float2(left, uv.y), 0);
+        // Both samples already contain the fade. Blend only the underlying HUD contribution.
+        hud = group + (hud - fade) * ((1 - saturate(group.a)) / fade_transmission);
+    }
+    float right = uv.x + 1 - over_place.z;
+    if (right > cut.y && right <= 1) {
+        float4 group = over.SampleLevel(smooth_, float2(right, uv.y), 0);
+        hud = group + (hud - fade) * ((1 - saturate(group.a)) / fade_transmission);
+    }
+    return hud;
+}
+
+[RootSignature(RS)]
+float4 ps(V v) : SV_Target {
+    float2 offset = (1 - picture_span) * 0.5;
+    if (any(v.uv < offset) || any(v.uv > offset + picture_span)) return float4(0, 0, 0, 1);
+    float2 uv = (v.uv - offset) / picture_span;
+    float4 s = plane(scene, scene_source, scene_place, uv);
+    if ((layers & 2) != 0) {
+        float4 m = markers.SampleLevel(smooth_, uv, 0);
+        s.rgb = m.rgb + s.rgb * (1 - saturate(m.a));
+    }
+    float4 o = 0;
+    if ((layers & 8) != 0) o = center_hud(uv);
+    else if ((layers & 1) != 0) o = plane(over, over_source, over_place, uv);
+    return float4(saturate(o.rgb + s.rgb * (1 - saturate(o.a))), 1);
+}
+"#;
+
 /// Moved unchanged from `ambient.rs` (used there under its old name).
 pub(crate) const AMBIENT: &str = r#"
 #define RS "RootConstants(num32BitConstants=16, b0), DescriptorTable(SRV(t0)), DescriptorTable(UAV(u0)), UAV(u1), UAV(u2), UAV(u3), UAV(u4)"
@@ -1096,6 +1254,9 @@ pub(crate) fn forms() -> Vec<(String, &'static str, &'static str)> {
     let mut out = vec![
         (COMPOSE.to_owned(), "vs", "vs_5_1"),
         (COMPOSE.to_owned(), "ps", "ps_5_1"),
+        (COMPOSE_WIDE.to_owned(), "vs", "vs_5_1"),
+        (COMPOSE_WIDE.to_owned(), "ps", "ps_5_1"),
+        (COMPOSE_WIDE.to_owned(), "find_splits", "cs_5_1"),
         (HWRT_CLAMP.to_owned(), "clamp", "cs_5_1"),
         (STRETCH.to_owned(), "stretch", "cs_5_1"),
         (AWAKE_COUNT.to_owned(), "main", "cs_5_1"),

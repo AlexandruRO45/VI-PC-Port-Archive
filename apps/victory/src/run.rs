@@ -114,7 +114,7 @@ pub(crate) fn prepare_shader_profile(given: Option<&Path>) -> Result<()> {
     let asked = victory_hle::streamline::Asked::from_env().map_err(anyhow::Error::msg)?;
     let (_, route) = display::requested_upscaler(&asked);
     let plan = display::plan_with_fallback(
-        display::Output::Superwide1440, route, profile, &image, false,
+        display::Output::Superwide1440, display::hud_requested(), route, profile, &image, false,
     )?;
     plan.apply(&mut image)?;
     victory_shader::emit::set_wide_shadow_tiles(plan.wide_shadow);
@@ -184,8 +184,10 @@ pub fn run(
 
     let profile = victory_profile::get();
     let preset = display::requested_output();
-    let explicit = preset.is_some_and(display::Output::is_superwide);
+    let hud = preset.is_some_and(|output| output.is_wide()) && display::hud_requested();
+    let explicit = hud || preset.is_some_and(display::Output::is_superwide);
     let mut wide_shadow = false;
+    let mut active_hud = None;
     let cache_dir = |prepared: &victory_loader::PreparedImage| {
         let key = blake3::hash(&prepared.bytes);
         cfg.cache_subdir(&format!("images/{key}"))
@@ -194,7 +196,7 @@ pub fn run(
         let plan = (|| {
             let profile = profile.context("native output needs a matching title profile")?;
             anyhow::ensure!(matches!(console, Console::SeriesX), "native output needs the Series X profile");
-            let plan = display::plan_with_fallback(preset, upscaler, profile, &prepared, execute)?;
+            let plan = display::plan_with_fallback(preset, hud, upscaler, profile, &prepared, execute)?;
             plan.apply(&mut prepared)?;
             Ok::<_, anyhow::Error>(plan)
         })();
@@ -219,6 +221,7 @@ pub fn run(
                     std::env::set_var("VICTORY_NATIVE_1440P", "1");
                 }
                 wide_shadow = plan.wide_shadow;
+                active_hud = plan.hud.map(|(layout, plan)| (preset.size(), layout, plan));
                 victory_hle::set_native_wide_output(preset.is_wide());
                 Some(cache_dir(&prepared)?)
             }
@@ -250,6 +253,11 @@ pub fn run(
     victory_shader::emit::set_wide_shadow_tiles(wide_shadow);
     victory_hle::modules::d3d12x::use_shader_cache(cfg.cache_subdir("shaders")?);
     let image = victory_loader::load(&prepared, &images)?;
+    if let Some((output, layout, plan)) = active_hud {
+        // SAFETY: this is the checked image and its title threads have yet to start.
+        unsafe { plan.install(&image, output, layout) }.context("installing the widescreen interface")?;
+        println!("display        wide HUD calls checked and installed");
+    }
     // The program is mapped from the copy `load` wrote: the file's bytes
     // and their patched copy are not read again, and were held for the
     // whole run (two blocks of 114.7 MB each for the title, in

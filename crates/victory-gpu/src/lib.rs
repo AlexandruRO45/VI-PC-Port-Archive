@@ -25,7 +25,11 @@ mod capture;
 #[cfg(windows)]
 mod compose;
 #[cfg(windows)]
-pub use compose::set_native_wide_output;
+mod world_marker;
+#[cfg(windows)]
+pub use compose::{HudState, set_gameplay_hud_probe, set_loading_ui_probe, set_native_wide_output};
+#[cfg(windows)]
+pub use world_marker::{set_world_marker_output, validate_wide_hud_profile};
 pub(crate) mod shader_sources;
 #[cfg(windows)]
 pub(crate) mod shaders;

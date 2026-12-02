@@ -162,7 +162,7 @@ Together they took short drives at the Recommended settings on the tested PC fro
 
 ## Widescreen displays
 
-Series X offers 3440x1440, 3840x1080 and 5120x1440. A matching title profile provides the widescreen patches. The scene size after upscaler scaling determines whether the extra memory patches apply. [Widescreen profile entries](docs/title-profile-format.md#widescreen-output)
+Series X offers 3440x1440, 3840x1080 and 5120x1440. A matching title profile provides the widescreen patches. The scene size after upscaler scaling determines whether the extra memory patches apply. On a wide preset, **Ultrawide HUD** can keep the HUD centered or move its outer groups to the screen edges. Both options adjust the map and its markers and require the HUD entries in the title profile. [Widescreen profile entries](docs/title-profile-format.md#widescreen-output-and-hud)
 
 ## Title profiles
 
