@@ -766,20 +766,6 @@
       "test_tier": 2,
       "testing_hint": "Confirm Reset and CreateCommandList return promptly while a compute pipeline is still building, and that the following dispatch defers to submit. Run the new no-wait test and the KickoffX re-bind regression test."
     },
-    "2549:72843a1d4d9f2194cee4a1ab41d397e84ba13554": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Both new tests skip without a GPU, so they may pass without exercising the path on CI",
-        "Tests check raw COM refcounts via vtable calls, which is fragile against unrelated reference changes",
-        "Commit text is truncated mid-word ('releas'), so the release behavior is only partly documented"
-      ],
-      "test_tier": 2,
-      "testing_hint": "Verify a split that reuses a spare keeps its deferred-segment allocator alive while the GPU runs it (Wait64 then deferred dispatch), and releases it once the GPU is done. Run the two new list_x tests."
-    },
     "2550:22d48190f24f1c560b2c16263678b8fe5405858e": {
       "gpu_targets": [
         "nvidia",
@@ -2494,6 +2480,20 @@
       ],
       "test_tier": 3,
       "testing_hint": "With the flag off, confirm default pipeline translation and cache keys are unchanged. With XCL_HW_RT_TRAVERSE=1, verify recognized traversal loops lower to valid DXIL RayQuery and that ray-traced output matches the softw"
+    },
+    "3711:69391983bf2d922061cec249ac7363a95604359c": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Unit test substitutes Arc<Entry> for real COM objects, so it does not exercise the actual D3D12 PSO/root-signature lifetime path",
+        "Race fix depends on callers never outliving cache entries; the Rewrite and DeferredWork raw-pointer lifetime assumptions are not changed or ",
+        "Summary text is truncated mid-sentence, so the stated fix description is incomplete"
+      ],
+      "test_tier": 3,
+      "testing_hint": "Verify that concurrent first-frame two-pass ExecuteIndirect(DispatchMesh) submits on a cold cache no longer crash in SetPipelineState, and that the new cache race unit test passes."
     },
     "700:95aab05e915c17e3076b7fa329a3f1e4c9cf1721": {
       "gpu_targets": [],
