@@ -53,7 +53,8 @@ needs its line in every file, which `tests/test_leonida_launcher.py` checks (sam
   with switches, segmented choices and lists, a short line under some options and the longer text when the pointer
   rests on one; saved with **Save** (PLAY saves too):
   - *Picture*: the profile (Series S is `-SeriesS`; Series X is the script's default), DLSS (off is `-NoDlss`), the
-    resolution (`-Resolution`, Default = none) and `-Quality`. A DLSS mode saved earlier is still passed.
+    DLSS mode (`-Dlss quality|balanced|performance|ultra`, Auto = none; on Series X DLSS makes the picture only with
+    one), the resolution (`-Resolution`, Default = none, left out with a DLSS mode) and `-Quality`.
   - *Frame generation*: the mode, DLSS (nothing passed: the runtime's own choice, 2x on RTX 40 and 50 with NVIDIA's
     files; a `-FrameGen` multiplier saved earlier is still passed), FSR (`-FsrFrameGen`) or Off (`-NoFrameGen`);
     the frame limit, Auto (nothing passed: the runtime's followed limit), 30, 40, 60 or No limit
@@ -73,7 +74,7 @@ needs its line in every file, which `tests/test_leonida_launcher.py` checks (sam
   - *Game folders* (not in the mockup, under its cards): the game folder (a picker, and a check that
     `game_scarlett_master.exe` is in it), the data folder (empty = the script's default) and the mods folder.
 
-  The DLSS mode has no control any more; a value saved earlier is still passed. `-Capture` is in the diagnostics card.
+  `-Capture` is in the diagnostics card.
   On Linux only the game folder and Series X are used.
 - **Run in diagnostic mode** (Play, Settings and Tools): PLAY with `-Log` and `LEONIDA_D3D12_DRED=1`; when the game
   ends the logs folder opens, for the newest file to go with a report.

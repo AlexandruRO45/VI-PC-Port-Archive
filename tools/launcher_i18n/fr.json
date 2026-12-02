@@ -199,5 +199,11 @@
   "Update check failed": "Vérification échouée",
   "Checked {time}": "Vérifié à {time}",
   "Capture": "Capture",
-  "F9 saves a frame (-Capture).": "F9 enregistre une image (-Capture)."
+  "F9 saves a frame (-Capture).": "F9 enregistre une image (-Capture).",
+  "DLSS mode": "Mode DLSS",
+  "Balanced": "Équilibré",
+  "Performance": "Performance",
+  "Ultra performance": "Ultra performance",
+  "Series X: pick one for DLSS": "Series X : à choisir pour DLSS",
+  "Auto: Series S uses DLSS by itself, Series X uses the game's own upscaler. A mode makes DLSS draw the picture from that share of the lines, on Series X too (-Dlss).": "Auto : la Series S utilise DLSS d'elle-même, la Series X l'upscaler du jeu. Un mode fait dessiner l'image par DLSS à partir de cette part des lignes, en Series X aussi (-Dlss)."
 }

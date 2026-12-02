@@ -1697,6 +1697,13 @@ def run_gui() -> int:
                                  "1080 by DLSS."))
             self.toggle(picture, "dlss", "DLSS", t("Off stretches the picture"),
                         t("NVIDIA's upscaler (its files come from Tools). Off: the picture is stretched instead."))
+            # The DLSS mode (-Dlss): on the Series X profile DLSS makes the picture only with one; Auto passes none.
+            self.select(picture, "dlss_mode", s["dlss_mode"], t("DLSS mode"),
+                        [("", t("Auto")), ("quality", t("Quality")), ("balanced", t("Balanced")),
+                         ("performance", t("Performance")), ("ultra", t("Ultra performance"))],
+                        small=t("Series X: pick one for DLSS"), width=16,
+                        tip=t("Auto: Series S uses DLSS by itself, Series X uses the game's own upscaler. A mode makes "
+                              "DLSS draw the picture from that share of the lines, on Series X too (-Dlss)."))
             self.select(picture, "resolution", s["resolution"], t("Resolution"),
                         [("", t("Default"))] + [(r, r) for r in RESOLUTIONS if r],
                         tip=t("Lines the game renders. Left out with a DLSS mode."))
