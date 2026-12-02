@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T14:26:33Z",
+  "generated_at": "2026-12-02T14:28:22Z",
   "counts": {
     "total_open_scanned": 957,
-    "gate_passing_candidates": 518,
-    "needing_tests": 150,
+    "gate_passing_candidates": 519,
+    "needing_tests": 152,
     "ready_to_merge": 81,
-    "llm_cached": 150,
-    "llm_calls_this_run": 0
+    "llm_cached": 152,
+    "llm_calls_this_run": 2
   },
   "items": [
     {
@@ -3462,6 +3462,64 @@
         "forget_resource locks RES and scans the whole map on every final release, even when diagnostics are off",
         "RES visibility changed to pub(super) so a test in real.rs can reach it; the map is shared global state",
         "Call ordering in res_release relative to #2436's park_recyclable and late_release::hold was resolved by hand in a rebase"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2888,
+      "title": "Scripts: compare two reproducible cold/warm performance runs",
+      "url": "https://github.com/xcl-dev/xcl/pull/2888",
+      "author": "KOLESNiii",
+      "base": "main",
+      "head_sha": "213da8b675b11e0e5efbf6847b41eb7a6690dc57",
+      "updated_at": "2026-12-02T14:18:07Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:docs-ci",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run scripts/perf-compare.tests.ps1 and confirm refusal when startup_timeout_seconds differs and when XCL_DIRECT_DXIL differs only by case (all vs ALL). Check that perf-run.ps1 records the new startup timeout.",
+      "red_flags": [
+        "Diff is truncated before the job-object P/Invoke code, so the process-tree kill logic cannot be reviewed from this diff.",
+        "Scope exceeds the stated commits: perf-run.ps1 changes (ErrorActionPreference handling, environment recording, job object) and README edits ",
+        "Recording every XCL_* variable replaces the explicit allowlist, so the manifest may capture unintended or sensitive environment values."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2887,
+      "title": "Scripts: reproducible XCL-cold and XCL-warm performance runs",
+      "url": "https://github.com/xcl-dev/xcl/pull/2887",
+      "author": "KOLESNiii",
+      "base": "main",
+      "head_sha": "83e00bd56e1ee2bfd6b7bb26d165e178039585b6",
+      "updated_at": "2026-12-02T14:18:24Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:docs-ci",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run scripts/perf-run.tests.ps1, then confirm a dirty worktree or non-empty OutDir is refused and that the output holds only the two run folders and manifest.json. Check a trailing-backslash game path launches correctly.",
+      "red_flags": [
+        "Job object Terminate() runs unconditionally after WaitForExit, so descendants are killed even on normal exit; confirm logs are complete befo",
+        "Diff is truncated; the manifest, cache-cleanup, and remaining hunks could not be reviewed.",
+        "Toggling $ErrorActionPreference inside Run-Git and the build block needs a check that Stop is restored on every path."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
