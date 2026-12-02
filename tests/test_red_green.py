@@ -328,6 +328,24 @@ class Mutation(unittest.TestCase):
         status = subprocess.run(["git", "status", "--porcelain"], cwd=tree, capture_output=True, text=True).stdout
         self.assertEqual(status, "")
 
+    def test_a_hunk_that_only_deletes_a_test_is_not_mutated(self):
+        # The pull request also deletes an obsolete test: a hunk of test code only, like the one that renames the
+        # other test. Neither is mutated; only the fix is.
+        spare_test = "\n    #[test]\n    fn spare_is_five() {\n        assert_eq!(super::spare(), 5);\n    }\n"
+        base = ("pub fn value() -> u32 {\n    1\n}\n\npub fn spare() -> u32 {\n    5\n}\n"
+                + LIB[LIB.index("\n#[cfg(test)]"):LIB.rindex("}")]
+                + "".join(f"    // padding line {i}\n" for i in range(10)) + spare_test + "}\n")
+        repo = Repo(self)
+        repo.commit("base", {"d3d12/crates/foo/Cargo.toml": '[package]\nname = "foo"\n',
+                             "d3d12/crates/foo/src/lib.rs": base})
+        repo.git("switch", "-q", "-c", "pr")
+        repo.commit("fix", {"d3d12/crates/foo/src/lib.rs": base.replace("    1\n", "    2\n").replace(spare_test, "")
+                            .replace("fn value_is_one() {\n        assert_eq!(super::value(), 1);",
+                                     "fn value_is_two() {\n        assert_eq!(super::value(), 2);")})
+        code, r, _ = repo.run("--mutate")
+        self.assertEqual((code, r["verdict"]), (0, "red then green"), r)
+        self.assertEqual([(m["line"], m["result"]) for m in r["mutations"]], [(2, "caught")])
+
     def test_a_python_fix_undone_is_caught(self):
         repo = Repo(self)
         repo.commit("base", {"tools/bar.py": "def two():\n    return 1\n"})

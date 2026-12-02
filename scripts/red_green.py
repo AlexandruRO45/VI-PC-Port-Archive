@@ -269,17 +269,24 @@ def hunks(diff: str) -> list[tuple[int, int, int, int]]:
     return out
 
 
+def test_hunk_flags(old: bytes, new: bytes, diff: str) -> list[bool]:
+    """For each hunk of `diff` (a Rust file's, made with -U0), in order, whether it changes only test code: each line
+    it removes or adds is in a `#[cfg(test)]` item, blank or a comment, and one at least is in such an item. The red
+    side takes these hunks, and a mutation leaves them alone."""
+    old_lines, new_lines = lines_of(old), lines_of(new)
+    old_tests, new_tests = test_lines(old), test_lines(new)
+    flags = []
+    for a, b, c, d in hunks(diff):
+        lines = [(i in old_tests, old_lines[i]) for i in range(a - 1, a - 1 + b)] + \
+                [(i in new_tests, new_lines[i]) for i in range(c - 1, c - 1 + d)]
+        flags.append(bool(lines) and all(t or neutral(line) for t, line in lines) and any(t for t, _ in lines))
+    return flags
+
+
 def test_hunks(old: bytes, new: bytes, diff: str) -> bytes | None:
     """`old` with only the hunks of `diff` (made with -U0) that change test code; None when there is none."""
     old_lines, new_lines = lines_of(old), lines_of(new)
-    old_tests, new_tests = test_lines(old), test_lines(new)
-    keep = []
-    for a, b, c, d in hunks(diff):
-        removed = range(a - 1, a - 1 + b)
-        added = range(c - 1, c - 1 + d)
-        lines = [(i in old_tests, old_lines[i]) for i in removed] + [(i in new_tests, new_lines[i]) for i in added]
-        if lines and all(t or neutral(line) for t, line in lines) and any(t for t, _ in lines):
-            keep.append((a, b, c, d))
+    keep = [h for h, test in zip(hunks(diff), test_hunk_flags(old, new, diff)) if test]
     if not keep:
         return None
     out = list(old_lines)
@@ -674,33 +681,25 @@ def code_hunks(repo: Path, merge_base: str, head: str) -> list[tuple[str, int, s
     a hunk of its own (a hunk does not apply where `main` moved the lines since)."""
     out = []
     for path in code_files(repo, merge_base, head, "M"):
-        lines = git(repo, "diff", "-U0", "--no-color", "--no-ext-diff", merge_base, head, "--", path).split("\n")
+        diff = git(repo, "diff", "-U0", "--no-color", "--no-ext-diff", merge_base, head, "--", path)
+        lines = diff.split("\n")
         first = next((i for i, line in enumerate(lines) if line.startswith("@@")), None)
         if first is None:
             continue
         header = "\n".join(lines[:first])
-        hunks: list[list[str]] = []
+        blocks: list[list[str]] = []
         for line in lines[first:]:
             if line.startswith("@@"):
-                hunks.append([line])
+                blocks.append([line])
             else:
-                hunks[-1].append(line)
-        tests_new = test_lines(blob(repo, head, path) or b"") if path.endswith(".rs") else set()
-        for hunk in hunks:
-            m = HUNK.match(hunk[0])
-            if not m:
-                continue
-            at, added = int(m.group(3)) - 1, []   # 0-based line of the pull request's side
-            for line in hunk[1:]:
-                if line.startswith("+"):
-                    added.append(at)
-                    at += 1
-                elif line.startswith(" "):
-                    at += 1
-            # A hunk that only adds test code is the tests' own, not the fix.
-            if added and all(i in tests_new for i in added):
-                continue
-            out.append((path, int(m.group(3)), header + "\n" + "\n".join(hunk).rstrip("\n") + "\n"))
+                blocks[-1].append(line)
+        # A hunk of test code only is the tests' own, not the fix: the same rule as the red side's.
+        tests_only = (test_hunk_flags(blob(repo, merge_base, path) or b"", blob(repo, head, path) or b"", diff)
+                      if path.endswith(".rs") else [False] * len(blocks))
+        for block, test in zip(blocks, tests_only):
+            m = HUNK.match(block[0])
+            if m and not test:
+                out.append((path, int(m.group(3)), header + "\n" + "\n".join(block).rstrip("\n") + "\n"))
     return out
 
 
