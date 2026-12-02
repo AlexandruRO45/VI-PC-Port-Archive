@@ -266,13 +266,10 @@
   "No comment in the code.": "Pas de commentaire dans le code.",
   "Not a list of recommended settings.": "Ce n’est pas une liste de réglages conseillés.",
   "Nothing matches.": "Aucun résultat.",
-  "Only set": "Seulement les définies",
-  "Only the launcher's": "Seulement celles du lanceur",
   "Open findings.md": "Ouvrir findings.md",
   "Passed through -More, which wins over the F1 menu's file at a normal start.": "Passé par -More, qui l’emporte sur le fichier du menu F1 à un démarrage normal.",
   "Reset all": "Tout effacer",
   "Search": "Rechercher",
-  "The ones the NVIDIA launcher script (play-nvidia.ps1) sets itself, perhaps only with some option: the column L of switches.md.": "Celles que le script de lancement NVIDIA (play-nvidia.ps1) définit lui-même, parfois seulement avec une option : la colonne L de switches.md.",
   "These values cannot be passed: a double quote or ; would break the command line. Change them first: {names}": "Ces valeurs ne peuvent pas être passées : un guillemet double ou un ; casserait la ligne de commande. Modifie-les d’abord : {names}",
   "d3d12/docs/switches.md is not in this copy, so there is no list to show. The Advanced field in Settings still takes NAME=value pairs.": "d3d12/docs/switches.md n’est pas dans cette copie : il n’y a pas de liste à afficher. Le champ Avancé des Réglages accepte toujours des paires NOM=valeur.",
   "default": "par défaut",
@@ -282,5 +279,9 @@
   "{n} set": "{n} définie(s)",
   "{shown} of {total} shown": "{shown} sur {total} affichées",
   "Type only the value: the name is already on the row. Empty = not set (the runtime's default).": "Tape seulement la valeur : le nom est déjà sur la ligne. Vide = non défini (la valeur par défaut du runtime).",
-  "value": "valeur"
+  "value": "valeur",
+  "Only what I set": "Seulement les miennes",
+  "Only those the play script sets": "Seulement celles du script de lancement",
+  "Variables the play script (play-nvidia.ps1) already sets by itself, sometimes only with some option (the L column of switches.md). A value typed here replaces the script's.": "Les variables que le script de lancement (play-nvidia.ps1) règle déjà lui-même, parfois seulement avec une option (la colonne L de switches.md). Une valeur tapée ici remplace celle du script.",
+  "Only the variables you set here, that is the ones in the Advanced field and passed to the game.": "Seulement les variables que vous avez réglées ici, c'est-à-dire celles du champ Avancé, passées au jeu."
 }

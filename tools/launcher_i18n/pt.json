@@ -266,13 +266,10 @@
   "No comment in the code.": "Sem comentário no código.",
   "Not a list of recommended settings.": "Não é uma lista de configurações recomendadas.",
   "Nothing matches.": "Nada corresponde.",
-  "Only set": "Só as definidas",
-  "Only the launcher's": "Só as do inicializador",
   "Open findings.md": "Abrir findings.md",
   "Passed through -More, which wins over the F1 menu's file at a normal start.": "Passado por -More, que vence o arquivo do menu F1 num início normal.",
   "Reset all": "Limpar tudo",
   "Search": "Buscar",
-  "The ones the NVIDIA launcher script (play-nvidia.ps1) sets itself, perhaps only with some option: the column L of switches.md.": "As que o script de inicialização da NVIDIA (play-nvidia.ps1) define sozinho, às vezes só com alguma opção: a coluna L de switches.md.",
   "These values cannot be passed: a double quote or ; would break the command line. Change them first: {names}": "Esses valores não podem ser passados: aspas duplas ou ; quebrariam a linha de comando. Mude-os primeiro: {names}",
   "d3d12/docs/switches.md is not in this copy, so there is no list to show. The Advanced field in Settings still takes NAME=value pairs.": "d3d12/docs/switches.md não está nesta cópia: não há lista para mostrar. O campo Avançado das Configurações continua aceitando pares NOME=valor.",
   "default": "padrão",
@@ -282,5 +279,9 @@
   "{n} set": "{n} definida(s)",
   "{shown} of {total} shown": "{shown} de {total} exibidas",
   "Type only the value: the name is already on the row. Empty = not set (the runtime's default).": "Digite só o valor: o nome já está na linha. Vazio = não definido (o padrão do runtime).",
-  "value": "valor"
+  "value": "valor",
+  "Only what I set": "Só as minhas",
+  "Only those the play script sets": "Só as que o script de início define",
+  "Variables the play script (play-nvidia.ps1) already sets by itself, sometimes only with some option (the L column of switches.md). A value typed here replaces the script's.": "As variáveis que o script de início (play-nvidia.ps1) já define sozinho, às vezes só com alguma opção (a coluna L do switches.md). Um valor digitado aqui substitui o do script.",
+  "Only the variables you set here, that is the ones in the Advanced field and passed to the game.": "Só as variáveis que você definiu aqui, ou seja, as do campo Avançado, passadas ao jogo."
 }

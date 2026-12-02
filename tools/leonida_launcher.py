@@ -1511,10 +1511,13 @@ def run_gui() -> int:
             self.section_box.pack(side="left", padx=(0, px(16)))
             self.only_set = tk.BooleanVar(value=False)
             self.only_launcher = tk.BooleanVar(value=False)
-            for var, text, tip in ((self.only_set, t("Only set"), None),
-                                   (self.only_launcher, t("Only the launcher's"),
-                                    t("The ones the NVIDIA launcher script (play-nvidia.ps1) sets itself, perhaps only "
-                                      "with some option: the column L of switches.md."))):
+            for var, text, tip in ((self.only_set, t("Only what I set"),
+                                    t("Only the variables you set here, that is the ones in the Advanced field and "
+                                      "passed to the game.")),
+                                   (self.only_launcher, t("Only those the play script sets"),
+                                    t("Variables the play script (play-nvidia.ps1) already sets by itself, sometimes "
+                                      "only with some option (the L column of switches.md). A value typed here "
+                                      "replaces the script's."))):
                 toggle = Toggle(bar, var, self.k, bg=BG)
                 toggle.pack(side="left")
                 label = tk.Label(bar, text=text, bg=BG, fg=TEXT, font=("Segoe UI", 9), padx=0, cursor="hand2")

@@ -110,8 +110,8 @@ needs its line in every file, which `tests/test_leonida_launcher.py` checks (sam
     whether `LEONIDA_AB` can turn it, the NVIDIA launcher script sets it or findings.md names it, the code's comment
     (two lines; the pointer on it shows all of it) and the value: a switch for the kinds "off unless set and not
     `0`" (on writes `1`) and "on, `0` turns it off" (off writes `0`), a text otherwise. Names and comments come from
-    the code and stay in English. A search over names and comments, a section filter, **Only set** and **Only the
-    launcher's** narrow the list; only the rows on screen exist, so filtering the 682 names takes a few milliseconds.
+    the code and stay in English. A search over names and comments, a section filter, **Only what I set** and **Only
+    those the play script sets** narrow the list; only the rows on screen exist, so filtering the 682 names takes a few milliseconds.
     It edits the same field, nothing else: **Apply** or **Close** writes the changed names into it (a value set adds
     or updates its pair, a value cleared removes it), so the field's checks and the frame generation + ray tracing
     unlock run as if it had been typed; pairs the list does not know and parts that are not pairs are kept as they
