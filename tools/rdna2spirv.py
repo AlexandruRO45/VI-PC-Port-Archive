@@ -509,6 +509,22 @@ class Unsupported(Exception):
     pass
 
 
+def modifier_bits(mod):
+    """The bits of a bracketed modifier (``op_sel:[...]``, ``op_sel_hi:[...]``, ``neg_lo:[...]``): one per
+    source, then the destination bit.
+
+    A value that is not a bit is a modifier the translator cannot read (a listing the disassembler printed
+    differently, or a hand-written one with a typo in it): refuse the listing by name instead of failing on
+    it, the way the listing with no operands at all is refused."""
+    try:
+        body = mod.split("[", 1)[1]
+        if not body.endswith("]"):
+            raise ValueError(body)
+        return [int(x) for x in body.rstrip("]").split(",")]
+    except (IndexError, ValueError):
+        raise Unsupported(f"modifier {mod}") from None
+
+
 class Gen:
     def __init__(self, stage, hoist_reg_ptrs=False, cache_active=False):
         self.stage = stage
@@ -999,7 +1015,7 @@ class Gen:
         sel = next((m for m in mods if m.startswith("op_sel:")), None)
         if sel is None:
             return [0] * nsrc, 0
-        bits = [int(x) for x in sel.split("[")[1].rstrip("]").split(",")] + [0] * (nsrc + 1)
+        bits = modifier_bits(sel) + [0] * (nsrc + 1)
         return bits[:nsrc], bits[nsrc]
 
     def u16_half(self, u, hi=0):
@@ -1161,8 +1177,8 @@ class Gen:
         sel = next((m for m in mods if m.startswith("op_sel:")), "op_sel:[0,0,0]")
         selhi = next((m for m in mods if m.startswith("op_sel_hi:")), "op_sel_hi:[0,0,0]")
         # A hand-written list shorter than the three operands (op_sel_hi:[0,0]) is padded with 0, as llvm-mc prints it.
-        sb = ([int(x) for x in sel.split("[")[1].rstrip("]").split(",")] + [0, 0, 0])[:3]
-        hb = ([int(x) for x in selhi.split("[")[1].rstrip("]").split(",")] + [0, 0, 0])[:3]
+        sb = (modifier_bits(sel) + [0, 0, 0])[:3]
+        hb = (modifier_bits(selhi) + [0, 0, 0])[:3]
         # An f32 operand reads as a zero of its sign when it is denormal: the game's MODE flushes f32 denormals
         # (denorm_mode_32 = 0), measured on gfx1036 for 0x00000001, 0x807fffff and the integer inline constants 1 and
         # 64 used as f32 operands (@Sanonymous01, SHADER-298). The f16 operands widen to normal f32 values.
@@ -2674,7 +2690,10 @@ class Gen:
                     or_m |= bit
         elif m:
             kind = m.group(1)
-            args = [int(x) for x in m.group(2).split(",")[1:]] if m.group(2) else []
+            try:
+                args = [int(x) for x in m.group(2).split(",")[1:]] if m.group(2) else []
+            except ValueError:
+                raise Unsupported("swizzle modifier") from None
         else:
             # Raw 16-bit DS_SWIZZLE_B32 offset (RDNA2 ISA): llvm-mc prints numeric offset:N when QDMode bits 13:8
             # are non-zero (e.g. 0x81e4 -> offset:33252) and omits offset: when it is 0. Measured across all 65,536
@@ -8346,6 +8365,9 @@ class Gen:
         under sext()) before the op and its neg/abs, and a VGPR result is placed at dst_sel with dst_unused
         deciding the other bits (PAD = zero, SEXT = sign-extend, PRESERVE = keep the old bits). VOPC has no
         dst_sel; v_cmpx (GFX10) has no written destination operand."""
+        for a in ins["args"]:
+            if a is not None and a["k"] == "raw":
+                raise Unsupported(f"{ins['op']}: operand not understood: {a['t']}")
         self.cur_ins = ins
         self.cur_masks = self.lane_masks.get(id(ins), {})
         self.write_all_lanes = id(ins) in self.mask_writes
@@ -9076,7 +9098,7 @@ class Gen:
             # retain their full dword; u16_half/i16_half lowers this without OpBitField{S,U}Extract at offset 16.
             def bits(name, default):
                 m = next((m for m in mods if m.startswith(name + ":")), None)
-                return [int(v) for v in m.split("[")[1].rstrip("]").split(",")] if m else default
+                return modifier_bits(m) if m else default
             ns = 3 if "_mad_" in op else 2
             sel, selhi = bits("op_sel", [0] * ns), bits("op_sel_hi", [1] * ns)
             if (len(sel) != ns or len(selhi) != ns
@@ -9148,7 +9170,7 @@ class Gen:
             else:
                 def bits(name, default):
                     m = next((m for m in mods if m.startswith(name + ":")), None)
-                    return [int(v) for v in m.split("[")[1].rstrip("]").split(",")] if m else default
+                    return modifier_bits(m) if m else default
                 other = [m for m in mods if m != "clamp" and not m.startswith(("op_sel:", "op_sel_hi:"))]
                 if (other or ins["op"].endswith(("_dpp", "_sdwa")) or any(s.get("neg") or s.get("abs") for s in a) or
                         bits("op_sel", [0, 0, 0]) != [0, 0, 0] or bits("op_sel_hi", [1, 1, 1]) != [1, 1, 1]):
@@ -9224,7 +9246,7 @@ class Gen:
             if op == "v_dot2_f32_f16":
                 def bits(name, default):
                     m = next((m for m in mods if m.startswith(name + ":")), None)
-                    return [int(v) for v in m.split("[")[1].rstrip("]").split(",")] if m else default
+                    return modifier_bits(m) if m else default
                 other = [m for m in mods if m != "clamp" and not m.startswith(("op_sel:", "op_sel_hi:", "neg_lo:", "neg_hi:"))]
                 if other:
                     raise Unsupported(op + " modifiers")
@@ -9294,13 +9316,7 @@ class Gen:
                 m = next((m for m in mods if m.startswith(name + ":")), None)
                 if m is None:
                     return default
-                try:
-                    body = m.split("[", 1)[1]
-                    if not body.endswith("]"):
-                        raise Unsupported(op + " modifiers")
-                    return [int(v) for v in body[:-1].split(",")]
-                except (IndexError, ValueError):
-                    raise Unsupported(op + " modifiers") from None
+                return modifier_bits(m)
             if "clamp" in mods:
                 raise Unsupported(op + " clamp")
             if (any(not m.startswith(("op_sel:", "op_sel_hi:", "neg_lo:", "neg_hi:")) for m in mods)
@@ -9425,7 +9441,7 @@ class Gen:
             # bit 15, neg flips it, and -|v0| sets bit 15 across all edge floats and NaNs; under IEEE 0 sNaN payloads are
             # kept, under IEEE 1 they are quieted (SHADER-190). The translator moves the bits, which is exact under IEEE 0.
             sel = next((m for m in mods if m.startswith("op_sel:")), "op_sel:[0,0,0]")
-            sb = [int(x) for x in sel.split("[")[1].rstrip("]").split(",")]
+            sb = modifier_bits(sel)
             halves = []
             for i, src in enumerate(a[1:3]):
                 u = self.src_h(src)
@@ -10561,7 +10577,7 @@ class Gen:
             enc = ins.get("enc")
             e64 = ins["op"].endswith("_e64") or (bool(enc) and len(enc) >= 16 and (int(enc[6:8], 16) >> 2) == 0x35)
             sel = next((m for m in mods if m.startswith("op_sel:")), "op_sel:[0,0,0]")
-            sb = [int(x) for x in sel.split("[")[1].rstrip("]").split(",")] + [0, 0, 0]
+            sb = modifier_bits(sel) + [0, 0, 0]
             if not e64 and sb[:3] != [0, 0, 0]:
                 raise Unsupported(op + " op_sel")
             r = self.tmp()
@@ -10781,7 +10797,7 @@ class Gen:
                 if not m:
                     return default
                 # a list shorter than the operands (neg_lo:[1,0] on v_pk_fma_f16) is padded with 0, as llvm-mc prints it
-                return ([int(v) for v in m.split("[")[1].rstrip("]").split(",")] + [0] * len(default))[:len(default)]
+                return (modifier_bits(m) + [0] * len(default))[:len(default)]
             ns = 3 if op == "v_pk_fma_f16" else 2
             sel, selhi = bits("op_sel", [0] * ns), bits("op_sel_hi", [1] * ns)
             nlo, nhi = bits("neg_lo", [0] * ns), bits("neg_hi", [0] * ns)
@@ -13013,10 +13029,7 @@ class Gen:
                 m_sel = opsel_mods[0]
                 if not (m_sel.startswith("op_sel:[") and m_sel.endswith("]")):
                     raise Unsupported(op + " op_sel")
-                try:
-                    raw_bits = [int(x) for x in m_sel[len("op_sel:["):-1].split(",")]
-                except ValueError:
-                    raise Unsupported(op + " op_sel") from None
+                raw_bits = modifier_bits(m_sel)
                 if not raw_bits or len(raw_bits) > 3 or any(b not in (0, 1) for b in raw_bits):
                     raise Unsupported(op + " op_sel")
             sel, dhi = self.opsel_bits(mods, 2)
@@ -13883,7 +13896,7 @@ class Gen:
             # A set bit is refused; an all-zero field is the plain instruction.
             def bits(name, default):
                 m = next((m for m in mods if m.startswith(name + ":")), None)
-                return [int(v) for v in m.split("[")[1].rstrip("]").split(",")] if m else default
+                return modifier_bits(m) if m else default
             is_vop3p = op == "v_dot4_i32_i8"
             has_opsel = any(m.startswith("op_sel") for m in mods)
             has_clamp = "clamp" in mods
