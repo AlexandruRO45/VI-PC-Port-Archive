@@ -13140,6 +13140,8 @@ impl Host {
             // A first start's frames that lack the pipelines being made: the
             // last whole picture stays (`crate::pipeline::hold_present`).
             if !crate::pipeline::hold_present() {
+                let picture = letterbox.then(|| crate::compose::fit_rect(fit, (width, height)));
+                crate::display::presented(p.hwnd.0 as usize, (width, height), picture);
                 // Frame generation: the frame's markers, constants and tags.
                 let presenting = crate::streamline::present_begins(
                     frame,
@@ -13148,7 +13150,7 @@ impl Host {
                         overlay: overlay.filter(|_| composed),
                         size: [width, height],
                         source_size: [source_size.0, source_size.1],
-                        picture: letterbox.then(|| crate::compose::fit_rect(fit, (width, height))),
+                        picture,
                     },
                 );
                 if present_aside::refused_tearing() {

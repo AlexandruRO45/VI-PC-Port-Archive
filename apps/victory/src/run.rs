@@ -194,6 +194,15 @@ pub fn run(
         || named.is_some()
         || std::env::var("VICTORY_NATIVE_1440P").as_deref() == Ok("1");
     let native = native_asked && with_groups(&["native_output", "scene_scale"]).is_some();
+    let reported = std::env::var("VICTORY_DISPLAY_MODE")
+        .ok()
+        .and_then(|v| victory_hle::display::parse_mode(&v));
+    // With an explicit mode, falling back to stock output could turn a
+    // request for a virtual 4K display into an actual 4K allocation.
+    anyhow::ensure!(
+        !native_asked || reported.is_none() || native,
+        "an explicit native output and display mode need a title profile with native_output and scene_scale"
+    );
     if native_asked && !native {
         println!("display        a 1440p-tall output needs a title profile with it (docs/title-profile-format.md): the program's own output");
     }
@@ -214,11 +223,13 @@ pub fn run(
     let no_route = "the upscaler route needs a title profile with it (docs/title-profile-format.md)";
     let images = if let (true, Some(p)) = (native, profile) {
         anyhow::ensure!(matches!(console, Console::SeriesX), "1440p output needs the Series X profile");
-        let (width, height) = match named {
+        let scanout = match named {
             Some(size) => size,
             None if ultrawide => (display::ULTRAWIDE_WIDTH, display::HEIGHT),
             None => (display::WIDTH, display::HEIGHT),
         };
+        let display = victory_hle::display::NativeOutput::new(scanout, reported);
+        let (width, height) = display.scanout;
         let wide_or_named = ultrawide || named.is_some();
         if upscaler.is_some() && render_1080p && !wide_or_named {
             println!("display        VICTORY_RENDER_1080P is left out: VICTORY_DLSS_MODE sets the scene's size");
@@ -270,6 +281,10 @@ pub fn run(
                         Some(cfg.cache_subdir(&sub)?)
                     }
                     Err(e) => {
+                        if display.split() {
+                            return Err(refused(e)
+                                .context("could not apply native output for the virtual display"));
+                        }
                         println!("display        the 1440p-tall output was not patched in, the program's own output instead: {:#}", refused(e));
                         None
                     }
@@ -278,13 +293,7 @@ pub fn run(
         };
         match images {
             Some(images) => {
-                // SAFETY: nothing else runs yet; the title and the display
-                // mode list read these later.
-                unsafe {
-                    std::env::set_var("VICTORY_DISPLAY_MODE", format!("{width}x{height}"));
-                    std::env::set_var("VICTORY_OUTPUT_SIZE", format!("{width}x{height}"));
-                    std::env::set_var("VICTORY_NATIVE_1440P", "1");
-                }
+                victory_hle::display::set_native(display);
                 images
             }
             None => cfg.cache_subdir("images")?,

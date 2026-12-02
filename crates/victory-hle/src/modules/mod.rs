@@ -69,6 +69,8 @@ pub(crate) fn all() -> Vec<HleModule> {
     #[cfg(windows)]
     all.push(lifecycle::module());
     #[cfg(windows)]
+    all.push(lifecycle::coordinates());
+    #[cfg(windows)]
     all.push(net::module());
     all.push(rpcrt4::module());
     #[cfg(windows)]

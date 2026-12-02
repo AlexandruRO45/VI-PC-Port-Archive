@@ -5990,9 +5990,7 @@ impl State {
         crate::pipeline::host_pipeline(self.pipeline as This).is_some_and(|p| p.rects)
     }
 
-    /// With a native 1440p-tall output (`VICTORY_NATIVE_1440P=1`, set by the
-    /// runner when it patches the image for it, and `VICTORY_OUTPUT_SIZE=WxH`
-    /// naming the output size): the frontend's last triangle is drawn in
+    /// With a native 1440p-tall output, the frontend's last triangle is drawn in
     /// output pixels, but some screens project it against the legacy
     /// 3840x2160 canvas; for that draw the viewport is the canvas, so that
     /// the projection lands on the output target. The scissor and target
@@ -6000,7 +5998,14 @@ impl State {
     /// (`State::native_frontend_viewport`, GPL-3.0-or-later).
     fn native_frontend_viewport(&self) -> Option<D3D12_VIEWPORT> {
         static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        if !*ENABLED.get_or_init(|| std::env::var("VICTORY_NATIVE_1440P").as_deref() == Ok("1"))
+        // With a separate stock UI canvas the title already projects in that
+        // space. Expanding its final viewport again crops the right/bottom.
+        if !*ENABLED.get_or_init(|| {
+            crate::display::native().map_or_else(
+                || std::env::var("VICTORY_NATIVE_1440P").as_deref() == Ok("1"),
+                |m| !m.split() || m.reported != crate::display::UHD,
+            )
+        })
             || self.depth != 0
         {
             return None;
@@ -6044,11 +6049,16 @@ impl State {
         Some(D3D12_VIEWPORT { Width: 3840.0, Height: 2160.0, ..*viewport })
     }
 
-    /// The output size the runner asked for (`VICTORY_OUTPUT_SIZE=WxH`, set
-    /// beside the 1440p and ultrawide patches), read once; else 2560x1440.
+    /// The scanout configured by the runner. Standalone users of the GPU
+    /// crate can still supply `VICTORY_OUTPUT_SIZE=WxH`.
     fn output_size() -> (u32, u32) {
         static SIZE: std::sync::OnceLock<(u32, u32)> = std::sync::OnceLock::new();
-        *SIZE.get_or_init(|| Self::output_size_of(std::env::var("VICTORY_OUTPUT_SIZE").ok().as_deref()))
+        *SIZE.get_or_init(|| {
+            crate::display::native().map_or_else(
+                || Self::output_size_of(std::env::var("VICTORY_OUTPUT_SIZE").ok().as_deref()),
+                |m| m.scanout,
+            )
+        })
     }
 
     /// Parses `VICTORY_OUTPUT_SIZE=WxH` (fallback 2560x1440 when unset or

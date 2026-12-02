@@ -100,6 +100,7 @@ mod tests {
 
     #[test]
     fn only_known_outputs_are_named() {
+        assert_eq!(named_output("1920x1080"), None);
         assert_eq!(named_output("1920x1200"), Some(WIDE_1610));
         assert_eq!(named_output(" 1920 x 1200 "), Some(WIDE_1610));
         assert_eq!(named_output("3840x2400"), None);
@@ -113,5 +114,28 @@ mod tests {
             assert_eq!(bytes % (2 << 20), 0);
             assert!(u64::from(bytes) >= 2 * u64::from(width) * u64::from(height) * 4);
         }
+    }
+
+    #[test]
+    fn virtual_4k_does_not_size_the_scene_or_scanout() {
+        let mode = victory_hle::display::NativeOutput::new(
+            (WIDTH, HEIGHT),
+            Some(victory_hle::display::UHD),
+        );
+        assert_eq!(mode.reported, (3840, 2160));
+        let (w, h) = mode.scanout;
+        assert_eq!(scene_for(w, h, true), (1920, 1080, 0.75));
+        assert_eq!(
+            scanout_bytes(w, h).unwrap(),
+            scanout_bytes(WIDTH, HEIGHT).unwrap()
+        );
+        assert!(
+            scanout_bytes(w, h).unwrap() < scanout_bytes(mode.reported.0, mode.reported.1).unwrap()
+        );
+        #[cfg(windows)]
+        assert_eq!(
+            victory_hle::streamline::Mode::Performance.render_size([w, h]),
+            [1280, 720]
+        );
     }
 }

@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
-use windows_sys::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows_sys::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
 use windows_sys::Win32::UI::WindowsAndMessaging::{self as wm, HMENU};
 use windows_sys::core::{PCSTR, PCWSTR, w};
@@ -302,6 +302,15 @@ unsafe fn apply_display(hwnd: HWND, fill: bool, front: bool) {
         let (aw, ah) = (m.right - m.left, m.bottom - m.top);
         let (w, h) = if fill {
             (aw, ah)
+        } else if let Some(mode) = victory_gpu::display::native().filter(|m| m.split()) {
+            // The initially fitted window may still include a title bar.
+            // Centre the actual picture when switching to a frameless window.
+            fit_with_limit(
+                &m,
+                mode.scanout.0 as i32,
+                mode.scanout.1 as i32,
+                window_limit(),
+            )
         } else {
             let mut c: RECT = std::mem::zeroed();
             wm::GetClientRect(hwnd, &mut c);
@@ -386,7 +395,6 @@ fn raw_mouse(lparam: LPARAM) {
 /// click lands on another program); let go when it is not.
 fn keep_cursor(hwnd: HWND, active: bool) {
     use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
-    use windows_sys::Win32::Foundation::POINT;
     // SAFETY: plain calls on our window; out structures of their sizes.
     unsafe {
         if !active || !crate::modules::gameinput::controls().mouse {
@@ -394,13 +402,100 @@ fn keep_cursor(hwnd: HWND, active: bool) {
             return;
         }
         let mut c: RECT = std::mem::zeroed();
-        wm::GetClientRect(hwnd, &mut c);
+        if wm::GetClientRect(hwnd, &mut c) == 0 {
+            return;
+        }
+        if let Some(v) = victory_gpu::display::client_viewport(hwnd as usize, (c.right, c.bottom)) {
+            (c.left, c.top) = v.to_client(0, 0);
+            let (x, y) = v.to_client(v.logical.0 as i32 - 1, v.logical.1 as i32 - 1);
+            (c.right, c.bottom) = (x + 1, y + 1);
+        }
         let (mut from, mut to) = (POINT { x: c.left, y: c.top }, POINT { x: c.right, y: c.bottom });
-        ClientToScreen(hwnd, &mut from);
-        ClientToScreen(hwnd, &mut to);
+        if ClientToScreen(hwnd, &mut from) == 0 || ClientToScreen(hwnd, &mut to) == 0 { return; }
         let r = RECT { left: from.x, top: from.y, right: to.x, bottom: to.y };
         wm::ClipCursor(&r);
     }
+}
+
+/// The presenting HWND alone has a virtual client canvas. Keep desktop,
+/// non-client, wheel and raw-input coordinates in their Win32 spaces.
+fn viewport(hwnd: HWND) -> Option<victory_gpu::display::ClientViewport> {
+    victory_gpu::display::native().filter(|m| m.split())?;
+    let mut r = RECT::default();
+    // SAFETY: the system fills our rectangle on success.
+    if unsafe { wm::GetClientRect(hwnd, &mut r) } == 0 {
+        return None;
+    }
+    victory_gpu::display::client_viewport(hwnd as usize, (r.right, r.bottom))
+}
+
+pub extern "system" fn GetClientRect(hwnd: HWND, rect: *mut RECT) -> i32 {
+    // SAFETY: the title's arguments are forwarded to user32.
+    let ok = unsafe { wm::GetClientRect(hwnd, rect) };
+    if ok != 0 {
+        // SAFETY: user32 has just filled the caller's rectangle.
+        let r = unsafe { &mut *rect };
+        if let Some(viewport) =
+            victory_gpu::display::client_viewport(hwnd as usize, (r.right, r.bottom))
+        {
+            (r.right, r.bottom) = (viewport.logical.0 as i32, viewport.logical.1 as i32);
+        }
+    }
+    ok
+}
+
+pub extern "system" fn ScreenToClient(hwnd: HWND, point: *mut POINT) -> i32 {
+    // SAFETY: forward the title's arguments; success gives a client point.
+    let ok = unsafe { windows_sys::Win32::Graphics::Gdi::ScreenToClient(hwnd, point) };
+    if ok != 0
+        && let Some(viewport) = viewport(hwnd)
+    {
+        // SAFETY: the call above filled this point.
+        let p = unsafe { &mut *point };
+        (p.x, p.y) = viewport.to_title(p.x, p.y);
+    }
+    ok
+}
+
+pub extern "system" fn ClientToScreen(hwnd: HWND, point: *mut POINT) -> i32 {
+    use windows_sys::Win32::Graphics::Gdi;
+    // SAFETY: for a virtual client the caller supplies an in/out POINT.
+    if !point.is_null()
+        && let Some(viewport) = viewport(hwnd)
+    {
+        let p = unsafe { *point };
+        let (x, y) = viewport.to_client(p.x, p.y);
+        let mut screen = POINT { x, y };
+        // SAFETY: our temporary receives the screen point on success.
+        let ok = unsafe { Gdi::ClientToScreen(hwnd, &mut screen) };
+        if ok != 0 {
+            // SAFETY: caller's writable point, as above.
+            unsafe { point.write(screen) };
+        }
+        return ok;
+    }
+    // SAFETY: forward the caller's arguments.
+    unsafe { Gdi::ClientToScreen(hwnd, point) }
+}
+
+fn title_lparam(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LPARAM {
+    // WM_MOUSEWHEEL and WM_MOUSEHWHEEL carry desktop coordinates.
+    let mouse = matches!(message, wm::WM_MOUSEMOVE..=wm::WM_MBUTTONDBLCLK
+        | wm::WM_XBUTTONDOWN..=wm::WM_XBUTTONDBLCLK | wm::WM_MOUSEHOVER);
+    let resize = message == wm::WM_SIZE && wparam != wm::SIZE_MINIMIZED as usize;
+    if !(mouse || resize) {
+        return lparam;
+    }
+    let Some(v) = viewport(hwnd) else {
+        return lparam;
+    };
+    let (x, y) = if resize {
+        (v.logical.0 as i32, v.logical.1 as i32)
+    } else {
+        v.to_title(lparam as i16 as i32, (lparam >> 16) as i16 as i32)
+    };
+    let word = |p: i32| u32::from(p.clamp(i16::MIN.into(), i16::MAX.into()) as i16 as u16);
+    (word(x) | (word(y) << 16)) as LPARAM
 }
 
 extern "system" fn window_proc(
@@ -455,10 +550,17 @@ extern "system" fn window_proc(
     unsafe {
         let title = wm::GetPropW(hwnd, TITLE_PROC);
         if message == wm::WM_NCDESTROY {
+            victory_gpu::display::window_destroyed(hwnd as usize);
             wm::RemovePropW(hwnd, TITLE_PROC);
         }
         let title = std::mem::transmute::<*mut c_void, wm::WNDPROC>(title);
-        wm::CallWindowProcW(title, hwnd, message, wparam, lparam)
+        wm::CallWindowProcW(
+            title,
+            hwnd,
+            message,
+            wparam,
+            title_lparam(hwnd, message, wparam, lparam),
+        )
     }
 }
 
@@ -625,6 +727,18 @@ fn end() {
     victory_gpu::pipeline::save_pipeline_cache();
     // SAFETY: ends this process, as the console ends a suspended title.
     unsafe { TerminateProcess(GetCurrentProcess(), 0) };
+}
+
+pub(crate) fn coordinates() -> HleModule {
+    HleModule {
+        name: "window coordinates",
+        dlls: &["ext-ms-win-rtcore-ntuser-*"],
+        exports: vec![
+            hle_export!(GetClientRect),
+            hle_export!(ScreenToClient),
+            hle_export!(ClientToScreen),
+        ],
+    }
 }
 
 pub(crate) fn module() -> HleModule {

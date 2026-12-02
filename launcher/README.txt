@@ -72,6 +72,9 @@ stick press, arrow keys = d-pad.
 Settings
 --------
 Resolution       1080p class = Series S profile (lightest);
+                 1080p display, Series X = 1440p scanout on a 1080p screen,
+                 4K logical UI canvas. Requires the title profile. With no
+                 upscaler, the scene is 1920x1080.
                  1440p, 3440x1440 or 4K = Series X profile.
 DLSS             Off / DLAA / Quality / Balanced / Performance. NVIDIA RTX,
                  needs the Streamline folder.

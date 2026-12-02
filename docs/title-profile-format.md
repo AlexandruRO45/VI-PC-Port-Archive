@@ -68,7 +68,7 @@ A patch's `replace` is a template. Each value is written little-endian, and only
 |---|---|---|
 | `rate` | u32 | the frame rate the program is given (`VICTORY_FRAME_INTERVAL_MS`, `VICTORY_TITLE_FPS`); 0 for no limit |
 | `sim_rate` | u32 | the rate its shortest timer step is made of: `rate`, or 1000 for no limit |
-| `output_width`, `output_height` | u32 | the display mode of a native output |
+| `output_width`, `output_height` | u32 | dimensions of the native scanout. The DXGI television mode can be selected independently with `VICTORY_DISPLAY_MODE`. |
 | `scanout_bytes` | u32 | the scanout reservation for that mode (two tiled RGBA8 surfaces, rounded to 2 MiB) |
 | `scene_scale` | f32 | the scene's scale of the output |
 | `upscaler_mode` | u8 | the FidelityFX quality mode (0 native AA to 4 ultra performance) |
@@ -77,6 +77,19 @@ A patch's `replace` is a template. Each value is written little-endian, and only
 The engine applies these groups when asked: `native_output` and `scene_scale` for a native output (`VICTORY_NATIVE_1440P`, `VICTORY_NATIVE_ULTRAWIDE`, `VICTORY_RENDER_1080P`), `upscaler_path` for the upscaler route (DLSS, FSR in its place, `VICTORY_FSR_PATH`), and `frame_rate` for a frame rate. A group is applied all or nothing: every site's stock bytes are checked first, and nothing is written if one differs or if the group asks for a value the run has not given. A template value the engine does not know refuses that group (not the profile); a width other than the value's own refuses the profile. Without a profile, or without the group, the program keeps its own output, upscaling and frame rate, and the run says so once.
 
 A group writes every one of its sites each time it is applied, whatever the values. For some values a site's result can equal what the program already holds there, or a site can redirect a load to a literal holding the same value the stock constant holds. The engine does not skip such sites, because a rule that skips sites for particular values would be logic about one program. The program behaves the same, but its image is not byte for byte what code that skipped those writes made. Profiles are checked against such code by behaviour, not by bytes alone, where this applies.
+
+### Series X on a 1080p display
+
+| Selection | Title-visible mode | Scanout | Scene without an external upscaler |
+|---|---|---|---|
+| Series S (existing 1080p class) | Existing console mode | Title-selected planes | Title-selected |
+| Series X on a 1080p display (`-Res 1080`) | 3840x2160 | 2560x1440 | 1920x1080 |
+| Series X 1440p | 2560x1440 | 2560x1440 | 2560x1440 |
+| Series X 4K | 3840x2160 | Stock title output | Stock title scene |
+
+On the 1080p preset DXGI stretches the existing scanout to the window. Fullscreen fills the monitor. Borderless fits the picture within the monitor and the requested window limit. For a 1440p monitor an explicit `VICTORY_DISPLAY_MODE=3840x2160` also works with the existing Series X 1440p setting. The upscaler uses the scanout size in either case. For example, Performance requests a 1280x720 scene for a 2560x1440 scanout. An explicit split needs the profile's native output groups to apply successfully.
+
+The presenter shares its picture rectangle with the title window. Absolute client mouse messages and screen/client point conversions use this rectangle, including any fullscreen bars. Relative mouse counts still drive the emulated stick. DXGI mode reporting can influence a title's own layout and resource choices. HUD placement and waypoint selection need checking in each title.
 
 ## Roles
 
