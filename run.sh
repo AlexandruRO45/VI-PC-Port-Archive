@@ -142,7 +142,13 @@ case "$mode" in
   play) args=(run "$(win "$GAME/game_scarlett_master.exe")" --execute --console "${CONSOLE:-series-x}");;
 esac
 rm -f "$root/local/restart"
-systemd-run --user --scope --collect -q --unit "um-$mode-$$" -p "MemoryMax=${cap}M" -p MemorySwapMax=2G -- \
+# While the game runs the PC neither sleeps nor counts as idle (a pad alone
+# does not count as use). systemd's own lock: any desktop, and none.
+inhibit=()
+if systemd-inhibit --what=sleep:idle true 2>/dev/null; then
+  inhibit=(systemd-inhibit --what=sleep:idle --who=VIctory "--why=game running ($mode)")
+fi
+"${inhibit[@]}" systemd-run --user --scope --collect -q --unit "um-$mode-$$" -p "MemoryMax=${cap}M" -p MemorySwapMax=2G -- \
   unshare -rnm --propagation private "$root/tools/play-wine.sh" "$exe" "${args[@]}"
 code=$?
 next=
