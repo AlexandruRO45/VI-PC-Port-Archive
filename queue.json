@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T10:35:49Z",
+  "generated_at": "2026-12-02T10:37:27Z",
   "counts": {
     "total_open_scanned": 967,
     "gate_passing_candidates": 534,
-    "needing_tests": 182,
-    "ready_to_merge": 81,
-    "llm_cached": 182,
+    "needing_tests": 180,
+    "ready_to_merge": 82,
+    "llm_cached": 180,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -3044,35 +3044,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 316,
-      "title": "VFS: fix Unicode case-folding slicing and verbatim root normalisation",
-      "url": "https://github.com/xcl-dev/xcl/pull/316",
-      "author": "Michael-Glaser",
-      "base": "main",
-      "head_sha": "a9ce85eaf70e082b55b3b0180755e39c5a79418c",
-      "updated_at": "2026-12-02T10:31:07Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "BBareth"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the xcl VFS unit tests, especially classify_handles_unicode_case_folding_and_verbatim_roots. Confirm relative paths keep original casing, sibling prefixes like gro\u00df2 are rejected, and verbatim/UNC roots resolve corre",
-      "red_flags": [
-        "Unicode case-folding and verbatim-root behavior is covered only by unit tests with mocked path resolution; the real full() path is not exerc",
-        "strip_verbatim now also strips the \\??\\ prefix case-insensitively; confirm no existing caller depended on the old UNC mapping."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 3685,
       "title": "D3D12.X: keep an argument-ordering buffer per device",
       "url": "https://github.com/xcl-dev/xcl/pull/3685",
@@ -3136,37 +3107,6 @@
         "Diff is truncated mid-statement in uma.rs (views.0.ins...), so the reserve_runtime change cannot be fully verified.",
         "Default 16-window sparse count changes from 3 to 4, altering VA layout for all 16-window users, not only the BVH path.",
         "New test returns early via skip_test when the coherent window is not 3, which can silently hide regressions."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3659,
-      "title": "Recompiler: emit DXR 1.1 RayQuery and acceleration-structure SRVs",
-      "url": "https://github.com/xcl-dev/xcl/pull/3659",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "9c33b8cc57491183f5cec44ac34e0e9359caf45f",
-      "updated_at": "2026-12-02T09:08:07Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:recompiler"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Confirm the crate builds and the DXIL validator accepts the new RayQuery and acceleration-structure SRV emission in the WARP tests, and that default runtime paths are unchanged since nothing calls the new helpers yet.",
-      "red_flags": [
-        "Diff is truncated: the test module and the trace_translucent loop's validation cannot be fully reviewed from the shown hunks.",
-        "trace_translucent builds a multi-block PHI/loop CFG by hand; incoming-edge correctness is easy to get wrong and needs execution-level covera",
-        "Opcode numbers and attribute choices (ReadOnly on state queries) are asserted to match DXC 1.9 but are only partly verifiable from the diff."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5773,6 +5713,16 @@
       "checked_by": [
         "BBareth",
         "coolpersonnn"
+      ]
+    },
+    {
+      "number": 316,
+      "title": "VFS: fix Unicode case-folding slicing and verbatim root normalisation",
+      "url": "https://github.com/xcl-dev/xcl/pull/316",
+      "head_sha": "a9ce85eaf70e082b55b3b0180755e39c5a79418c",
+      "checked_by": [
+        "BBareth",
+        "Decodere"
       ]
     },
     {
