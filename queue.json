@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T10:13:09Z",
+  "generated_at": "2026-12-02T10:14:52Z",
   "counts": {
     "total_open_scanned": 970,
-    "gate_passing_candidates": 536,
-    "needing_tests": 187,
+    "gate_passing_candidates": 534,
+    "needing_tests": 185,
     "ready_to_merge": 75,
-    "llm_cached": 187,
+    "llm_cached": 185,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -1075,6 +1075,44 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3653,
+      "title": "Memory: cover overflow MEM_GRAPHICS reservations in trailing view windows",
+      "url": "https://github.com/xcl-dev/xcl/pull/3653",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "a74a58b9836b304315c7168b562f58d960406da0",
+      "updated_at": "2026-12-02T10:13:17Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci",
+        "area:hle",
+        "area:memory",
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Foniass"
+      ],
+      "disagrees": false,
+      "testing_hint": "With XCL_UMA_WINDOWS=16, confirm trailing windows are write-watched, overflow MEM_GRAPHICS buffers read back correctly in shaders, and 24 GiB CPU views are rejected. Smoke-test XCL_SPARSE_WINDOWS=3 and 4.",
+      "red_flags": [
+        "Diff is truncated mid-statement (views.0.ins) and the file list omits some described files, so the change cannot be fully reviewed",
+        "gpu_sparse_vram test now silently skips when the coherent window is not window 3, which can hide coverage loss",
+        "Default sparse window count for 16-window layout changes from 3 to 4, reducing coherent and view window capacity"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3610,
       "title": "Tests: the Discord mirror tests pass on Windows",
       "url": "https://github.com/xcl-dev/xcl/pull/3610",
@@ -1890,37 +1928,6 @@
         "Diff is truncated mid-test ('fn t'), so the test coverage claimed in the summary cannot be verified from this text.",
         "DXIL lowering off-branch byte equality with main is explicitly not covered by a test.",
         "Ported code from a GPL-3.0-or-later source is added to the codebase; license compatibility needs review."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3027,
-      "title": "xcl run: dump the memory around an unhandled exception's pointers (XCL_FAULT_DUMP)",
-      "url": "https://github.com/xcl-dev/xcl/pull/3027",
-      "author": "tiagonleal",
-      "base": "main",
-      "head_sha": "dd6ea9199a0568ea9e5be9afeb7495e272183fda",
-      "updated_at": "2026-12-01T12:15:50Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:docs-ci",
-        "area:hle"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "Foniass"
-      ],
-      "disagrees": false,
-      "testing_hint": "With XCL_FAULT_DUMP=1, force an unhandled access violation and confirm the per-register 32-byte word dumps appear after the page lines, capped at 2 faults. Confirm nothing is logged when the variable is unset.",
-      "red_flags": [
-        "Diff is truncated mid-function in fault_dump::log(); the reentrancy lock and the report-writing path cannot be reviewed from this text",
-        "Per-register dumps read arbitrary process memory from inside an exception filter; a crash inside the filter is possible and needs a recursio",
-        "Tests are described only through the pure reader-closure functions; no test for the ReadProcessMemory path or the fault-in-filter case is sh"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -3336,42 +3343,6 @@
         "Stacked on unmerged #3645 and will be rebased later, so the base diff is not yet stable.",
         "Default f16 conversion now uses a helper with an added rounding step, a behavioral change in shader output.",
         "Summary says 15 files but the changed-file list has 17, and the diff is truncated."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3653,
-      "title": "Memory: cover overflow MEM_GRAPHICS reservations in trailing view windows",
-      "url": "https://github.com/xcl-dev/xcl/pull/3653",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "a74a58b9836b304315c7168b562f58d960406da0",
-      "updated_at": "2026-12-02T09:07:48Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:docs-ci",
-        "area:hle",
-        "area:memory",
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "With XCL_UMA_WINDOWS=16, confirm trailing windows are write-watched, overflow MEM_GRAPHICS buffers read back correctly in shaders, and 24 GiB CPU views are rejected. Smoke-test XCL_SPARSE_WINDOWS=3 and 4.",
-      "red_flags": [
-        "Diff is truncated mid-statement (views.0.ins) and the file list omits some described files, so the change cannot be fully reviewed",
-        "gpu_sparse_vram test now silently skips when the coherent window is not window 3, which can hide coverage loss",
-        "Default sparse window count for 16-window layout changes from 3 to 4, reducing coherent and view window capacity"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -4941,38 +4912,6 @@
         "Diff is truncated at compile_here, so the whole-program compile path and linked-shader changes are not fully reviewable",
         "Multi-step directory rename, stale-bundle and index-file publish logic is race-prone and needs concurrent-writer testing",
         "Debug dir forces whole-program compilation, changing shader compile behavior when enabled"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2550,
-      "title": "D3D12.X: a skipped ExecuteIndirect inside an occlusion query leaves it visible",
-      "url": "https://github.com/xcl-dev/xcl/pull/2550",
-      "author": "tiagonleal",
-      "base": "main",
-      "head_sha": "f169911a9e5d53faebca1b5b56958bfc5c49a5b0",
-      "updated_at": "2026-12-01T14:18:39Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12",
-        "area:shaders"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify that an occlusion query around a skipped ExecuteIndirect (pending pipeline, two-pass, root-changing) reads as visible, while a Dispatch-signature ExecuteIndirect does not. Run the new unit test and a rendering smo",
-      "red_flags": [
-        "The diff is truncated mid-file in pso_async.rs, so that change cannot be reviewed.",
-        "graphics_bound changes is_pending to is_stand_in, which alters which pending pipelines count as dropped draws.",
-        "The test hardcodes raw vtable slot indices and uses forget/forget_pso_for_test cleanup helpers, which are brittle."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -6651,6 +6590,7 @@
       "url": "https://github.com/xcl-dev/xcl/pull/3648",
       "head_sha": "0e5223e618ee902090440bba046f114dd15a7a13",
       "checked_by": [
+        "Decodere",
         "Foniass",
         "vasanex"
       ]
