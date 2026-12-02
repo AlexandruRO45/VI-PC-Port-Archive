@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T02:21:46Z",
+  "generated_at": "2026-12-02T02:26:17Z",
   "counts": {
     "total_open_scanned": 940,
-    "gate_passing_candidates": 512,
-    "needing_tests": 170,
+    "gate_passing_candidates": 513,
+    "needing_tests": 171,
     "ready_to_merge": 63,
-    "llm_cached": 170,
-    "llm_calls_this_run": 2
+    "llm_cached": 171,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -2972,6 +2972,38 @@
         "Folded form's GPU time vs the split form is unmeasured; the cited port measured no clear gain",
         "Ported from a GPL-3.0-or-later source; the header date and THIRD_PARTY entry need license and provenance review",
         "Diff is truncated; the 1,157-line rewrite and fold_tests.rs could not be fully reviewed"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3561,
+      "title": "Recompiler: a lane loop form for small split wave64 compute programs",
+      "url": "https://github.com/xcl-dev/xcl/pull/3561",
+      "author": "Royalflamejlh",
+      "base": "main",
+      "head_sha": "c15bcb17228dbdd787a81d8e71b5b40cbccca4f7",
+      "updated_at": "2026-12-02T02:24:39Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": false,
+      "test_tier": 3,
+      "areas": [
+        "area:docs-ci",
+        "area:recompiler",
+        "area:shaders"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "With XCL_WAVE64_LANE_LOOP=1, confirm small split wave64 compute programs dispatch without a GPU hang and match split-form output. Unset, behaviour should be unchanged.",
+      "red_flags": [
+        "Diff is truncated mid-doc-comment in lane_loop.rs; the full file and the lane-read and atomic refusal paths cannot be fully reviewed.",
+        "Stated as never run in a title; a 64-pass loop per instruction with 64-dword VGPR arrays may carry large performance and register-pressure c",
+        "Refusal list in the summary (image atomics, computed-value lane reads) is not visible in the shown checks, which cover only s_barrier, v_mov"
       ],
       "triaged_by": "claude-haiku-5-5"
     },

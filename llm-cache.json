@@ -1757,6 +1757,19 @@
       "test_tier": 3,
       "testing_hint": "Under Wine with VKD3D_CONFIG=pipeline_library_app_cache, confirm a pipeline loaded from its blob keeps the full blob after the offline pass, and that a following pass does not recompile it. Check the Windows path still t"
     },
+    "3561:c15bcb17228dbdd787a81d8e71b5b40cbccca4f7": {
+      "gpu_targets": [
+        "nvidia"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated mid-doc-comment in lane_loop.rs; the full file and the lane-read and atomic refusal paths cannot be fully reviewed.",
+        "Stated as never run in a title; a 64-pass loop per instruction with 64-dword VGPR arrays may carry large performance and register-pressure c",
+        "Refusal list in the summary (image atomics, computed-value lane reads) is not visible in the shown checks, which cover only s_barrier, v_mov"
+      ],
+      "test_tier": 3,
+      "testing_hint": "With XCL_WAVE64_LANE_LOOP=1, confirm small split wave64 compute programs dispatch without a GPU hang and match split-form output. Unset, behaviour should be unchanged."
+    },
     "3562:913af192c7c67e82bfd2daa5d8c50fc48f7e5173": {
       "gpu_targets": [
         "nvidia"
