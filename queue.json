@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T20:07:38Z",
+  "generated_at": "2026-12-02T20:09:14Z",
   "counts": {
     "total_open_scanned": 893,
     "gate_passing_candidates": 481,
     "needing_tests": 209,
     "ready_to_merge": 3,
     "llm_cached": 209,
-    "llm_calls_this_run": 2
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -1542,6 +1542,40 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3692,
+      "title": "Recompiler: sort BVH box hits as the instruction does",
+      "url": "https://github.com/xcl-dev/xcl/pull/3692",
+      "author": "BBareth",
+      "base": "main",
+      "head_sha": "deb903fd3f3d87286a4d7e00fc523e70b40d4dd7",
+      "updated_at": "2026-12-02T20:07:21Z",
+      "goal": false,
+      "gpu_targets": [
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci",
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "fromthemoonx"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run box_sort_key_and_exchange_order and gpu_bvh_box_sort_key_and_exchange_order, then confirm the HLSL and DXIL box-sort paths return the same child order when the ray origin is inside several boxes.",
+      "red_flags": [
+        "Diff is truncated: the body of gpu_bvh_box_sort_key_and_exchange_order is cut off, so its assertions cannot be reviewed.",
+        "Sort key and exchange order come from a third-party GPL-3.0 project's hardware measurements, not independent verification on this repo's tes"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3653,
       "title": "Memory: cover overflow MEM_GRAPHICS reservations in trailing view windows",
       "url": "https://github.com/xcl-dev/xcl/pull/3653",
@@ -3071,38 +3105,6 @@
         "begin() also calls watch::note and gpu_times::before_op, so the new span changes watch and timing state even when profiling is off",
         "No guard ensures end() runs if any fallible step between begin and end returns early; the span could be left open",
         "Test depends on a DXC compile and a D3D12 device and skips without them, so CI coverage of the new span may be absent"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3692,
-      "title": "Recompiler: sort BVH box hits as the instruction does",
-      "url": "https://github.com/xcl-dev/xcl/pull/3692",
-      "author": "BBareth",
-      "base": "main",
-      "head_sha": "deb903fd3f3d87286a4d7e00fc523e70b40d4dd7",
-      "updated_at": "2026-12-02T20:00:20Z",
-      "goal": false,
-      "gpu_targets": [
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:d3d12",
-        "area:docs-ci",
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run box_sort_key_and_exchange_order and gpu_bvh_box_sort_key_and_exchange_order, then confirm the HLSL and DXIL box-sort paths return the same child order when the ray origin is inside several boxes.",
-      "red_flags": [
-        "Diff is truncated: the body of gpu_bvh_box_sort_key_and_exchange_order is cut off, so its assertions cannot be reviewed.",
-        "Sort key and exchange order come from a third-party GPL-3.0 project's hardware measurements, not independent verification on this repo's tes"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
