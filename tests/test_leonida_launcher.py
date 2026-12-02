@@ -481,6 +481,106 @@ class AdvancedOptionTests(unittest.TestCase):
         self.assertEqual((kept["language"], kept["dred"], kept["advanced"]), ("fr", True, "LEONIDA_A=1"))
 
 
+class NewControlsTests(unittest.TestCase):
+    """The frame generation multiplier, the window shape with how the picture fills it, and the graphics card: the
+    lists Settings offers and the switches they give (scripts/play-d3d12.ps1, d3d12/scripts/play-nvidia.ps1)."""
+
+    def test_the_multiplier_goes_with_dlss_frame_generation_only(self):
+        # Mode DLSS (neither flag) with a multiplier: -FrameGen n; FSR and Off drop it (-NoFrameGen wins over both).
+        for n in (2, 3, 4, 5, 6):
+            self.assertEqual(launcher.switch_args(settings(frame_gen=n)), ["-FrameGen", str(n)])
+        self.assertEqual(launcher.switch_args(settings(frame_gen=3, fsr_frame_gen=True)), ["-FsrFrameGen"])
+        self.assertEqual(launcher.switch_args(settings(frame_gen=3, no_frame_gen=True)), ["-NoFrameGen"])
+        self.assertEqual(launcher.switch_args(settings(frame_gen=3, no_frame_gen=True, fsr_frame_gen=True)),
+                         ["-NoFrameGen"])
+        self.assertEqual(launcher.switch_args(settings(frame_gen=0)), [])   # Auto: the script's own choice
+
+    def test_the_multiplier_list_is_what_the_scripts_take(self):
+        options = launcher.frame_gen_options()
+        self.assertEqual([v for v, _ in options], ["0", "2", "3", "4", "5", "6"])
+        self.assertEqual(dict(options)["2"], "2x")
+        self.assertTrue(all("RTX 50" in label for v, label in options if v in "3456"))
+        wrapper = (ROOT / "scripts" / "play-d3d12.ps1").read_text(encoding="utf-8")
+        self.assertIn("[ValidateSet(0, 2, 3, 4, 5, 6)][int]$FrameGen", wrapper)
+        nvidia = (ROOT / "d3d12" / "scripts" / "play-nvidia.ps1").read_text(encoding="utf-8")
+        self.assertIn("[ValidateRange(2, 6)][int]$FrameGen", nvidia)
+
+    def test_an_old_file_with_frame_gen_2_shows_2x(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "launcher.json")
+            Path(path).write_text('{"game_dir": "D:/g", "frame_gen": 2}', encoding="utf-8")
+            loaded = launcher.load_settings(path)
+        self.assertEqual(loaded["frame_gen"], 2)
+        self.assertEqual(dict(launcher.frame_gen_options())[str(loaded["frame_gen"])], "2x")
+        self.assertEqual(launcher.switch_args(loaded), ["-FrameGen", "2"])
+
+    def test_window_shape_and_how_the_picture_fills_it(self):
+        self.assertEqual(launcher.switch_args(settings(aspect="21:9")), ["-Aspect", "21:9"])
+        self.assertEqual(launcher.switch_args(settings(aspect="auto", present_scale="stretch")),
+                         ["-Aspect", "auto", "-PresentScale", "stretch"])
+        self.assertEqual(launcher.switch_args(settings(present_scale="stretch")), [])   # only with -Aspect
+        # Every shape offered is one the script's pattern takes; a saved shape of another kind stays a choice.
+        nvidia = (ROOT / "d3d12" / "scripts" / "play-nvidia.ps1").read_text(encoding="utf-8")
+        self.assertIn("[ValidatePattern('" + launcher.ASPECT.pattern + "')][string]$Aspect", nvidia)
+        values = [v for v, _ in launcher.aspect_options("")]
+        self.assertEqual(values, ["", "auto", "21:9", "32:9", "16:10"])
+        self.assertTrue(all(launcher.ASPECT.match(v) for v in values if v))
+        self.assertEqual(launcher.aspect_options("2.39")[-1], ("2.39", "2.39"))
+        self.assertEqual(len(launcher.aspect_options("21:9")), 5)
+
+    def test_the_card_list_from_the_registry(self):
+        entries = [
+            {"DriverDesc": "Intel(R) Arc(TM) Graphics", "MatchingDeviceId": r"PCI\VEN_8086&DEV_7D55"},
+            {"DriverDesc": "NVIDIA GeForce RTX 4070 Laptop GPU", "MatchingDeviceId": r"pci\ven_10de&dev_2820"},
+            {"DriverDesc": "nvidia geforce rtx 4070 laptop gpu", "MatchingDeviceId": r"pci\ven_10de&dev_2820"},
+            {"DriverDesc": "Microsoft Basic Render Driver"},
+            {"DriverDesc": "Microsoft Basic Display Adapter", "MatchingDeviceId": r"PCI\CC_0300"},
+            {"DriverDesc": "Parsec Virtual Display Adapter", "MatchingDeviceId": r"Root\Parsec\VDA"},
+            {"DriverDesc": "  ", "MatchingDeviceId": r"PCI\VEN_1002"},
+            {"MatchingDeviceId": r"PCI\VEN_1002"},
+            {"DriverDesc": 7},
+            "not a dict",
+            {"DriverDesc": "AMD Radeon RX 7800 XT"},
+        ]
+        self.assertEqual(launcher.display_adapters(lambda: entries),
+                         ["Intel(R) Arc(TM) Graphics", "NVIDIA GeForce RTX 4070 Laptop GPU", "AMD Radeon RX 7800 XT"])
+
+        def broken():
+            raise OSError("no registry")
+        self.assertEqual(launcher.display_adapters(broken), [])
+        self.assertEqual(launcher.display_adapters(lambda: []), [])
+        self.assertEqual(launcher.read_display_class(windows=False), [])
+
+    def test_a_card_is_stored_as_text_the_script_and_adapter_take(self):
+        self.assertEqual(launcher.adapter_value("NVIDIA GeForce RTX 5070"), "NVIDIA GeForce RTX 5070")
+        self.assertEqual(launcher.adapter_value("Intel(R) Arc(TM) Graphics"), "Intel(R) Arc(TM) Graphics")
+        # Characters ADAPTER refuses: the longest part it takes, which the card's name still contains (the runtime
+        # looks for the text in each card's name).
+        odd = "Radeon® RX 7800 XT Graphics"
+        self.assertEqual(launcher.adapter_value(odd), "RX 7800 XT Graphics")
+        long = "A" * 70
+        self.assertEqual(launcher.adapter_value(long), "A" * 64)
+        for name in (odd, long, "NVIDIA GeForce RTX 5070", '"quoted"; calc'):
+            value = launcher.adapter_value(name)
+            self.assertTrue(launcher.ADAPTER.match(value), name)
+            self.assertIn(value.lower(), name.lower())
+        self.assertEqual(launcher.adapter_value("®™"), "")
+        options = launcher.adapter_options(["NVIDIA GeForce RTX 5070", "®™"], "")
+        self.assertEqual(options, [("", "Default"), ("NVIDIA GeForce RTX 5070", "NVIDIA GeForce RTX 5070")])
+        # A saved value no card gives (an index, a card taken out) is kept as a choice.
+        self.assertEqual(launcher.adapter_options([], "#1"), [("", "Default"), ("#1", "#1")])
+        self.assertEqual(launcher.switch_args(settings(adapter="NVIDIA GeForce RTX 5070")),
+                         ["-Adapter", "NVIDIA GeForce RTX 5070"])
+
+    def test_the_default_command_is_unchanged(self):
+        fresh = launcher.normalise({"game_dir": "D:/Games/GTA"})
+        self.assertEqual((fresh["frame_gen"], fresh["aspect"], fresh["present_scale"], fresh["adapter"]),
+                         (0, "", "", ""))
+        command = launcher.play_command(fresh, repo="R", windows=True)
+        self.assertEqual(command, ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+                                   os.path.join("R", "scripts", "play-d3d12.ps1"), "-Game", "D:/Games/GTA"])
+
+
 class MenuSettingsTests(unittest.TestCase):
     """What the in-game F1 menu saved (d3d12/leonida-settings.txt), read as play-nvidia.ps1 reads it."""
 

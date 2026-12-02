@@ -240,5 +240,18 @@
   "Fewer stretched or jumping bodies (the relay's first stage, no steps on the card); slower. Not a picture-quality setting.": "Menos cuerpos estirados o que saltan (primera etapa del relé, sin pasos en la tarjeta); más lento. No es un ajuste de calidad de imagen.",
   "This PC: {ram} GB of RAM, {limit} GB of memory with the page file. The Series X profile alone needs about 59 GB, whatever the DLSS and ray tracing settings: expect stutters and frame generation cutting in and out. Use Series S, or a fixed page file that brings it to about {target} GB.": "Este PC: {ram} GB de RAM, {limit} GB de memoria con el archivo de paginación. El perfil Series X necesita por sí solo unos 59 GB, sean cuales sean DLSS y el trazado de rayos: habrá tirones y la generación de fotogramas se cortará a ratos. Usa Series S, o un archivo de paginación fijo que lleve ese total a unos {target} GB.",
   "Series X needs about 59 GB of memory (RAM + page file), this PC has {limit} GB: expect stutters": "Series X necesita unos 59 GB de memoria (RAM + archivo de paginación), este PC tiene {limit} GB: habrá tirones",
-  "Steady bodies": "Cuerpos estables"
+  "Steady bodies": "Cuerpos estables",
+  "3x and more: RTX 50": "3x o más: RTX 50",
+  "Default (16:9)": "Predeterminada (16:9)",
+  "Fit": "Ajustada",
+  "Fit: the 16:9 picture centred, black bars beside it. Stretch: it fills the window (-PresentScale). Only with a window shape.": "Ajustada: la imagen 16:9 centrada, con barras negras a los lados. Estirada: llena la ventana (-PresentScale). Solo con una forma de ventana.",
+  "Frames shown per frame rendered, with DLSS (-FrameGen). Auto: the script's own choice, 2x on RTX 40 and 50 with NVIDIA's files. 3x to 6x need an RTX 50: an RTX 40 makes 2x. On Series X a number also brings DLSS in (Quality unless a DLSS mode is chosen).": "Fotogramas mostrados por fotograma renderizado, con DLSS (-FrameGen). Auto: lo que elige el script, 2x en RTX 40 y 50 con los archivos de NVIDIA. De 3x a 6x hace falta una RTX 50: una RTX 40 hace 2x. En Series X, un número también activa DLSS (Calidad salvo que se elija un modo DLSS).",
+  "Multiplier": "Multiplicador",
+  "On a PC with more than one": "En un PC con más de una",
+  "Picture in the window": "Imagen en la ventana",
+  "Stretch": "Estirada",
+  "The card the game runs on (-Adapter). Default: Windows' own choice.": "La tarjeta en la que corre el juego (-Adapter). Predeterminada: la que elige Windows.",
+  "The shape of the game's window (-Aspect): your screen's, or 21:9 and 32:9 for ultrawide monitors. The game still draws 16:9 inside it.": "La forma de la ventana del juego (-Aspect): la de tu pantalla, o 21:9 y 32:9 para monitores ultrapanorámicos. El juego sigue dibujando 16:9 dentro.",
+  "With a window shape": "Con una forma de ventana",
+  "Your screen's": "La de tu pantalla"
 }

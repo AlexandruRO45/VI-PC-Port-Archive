@@ -61,7 +61,11 @@ needs its line in every file, which `tests/test_leonida_launcher.py` checks (sam
   rests on one; saved with **Save** (PLAY saves too):
   - *Picture*: the profile (Series S is `-SeriesS`; Series X is the script's default), DLSS (off is `-NoDlss`), the
     DLSS mode (`-Dlss quality|balanced|performance|ultra`, Auto = none; on Series X DLSS makes the picture only with
-    one), the resolution (`-Resolution`, Default = none, left out with a DLSS mode) and `-Quality`.
+    one), the resolution (`-Resolution`, Default = none, left out with a DLSS mode), the window shape (`-Aspect`:
+    Default = none, which is 16:9; your screen's = `auto`, 21:9, 32:9 or 16:10; a shape saved otherwise, `W:H` or a
+    decimal, is kept as a choice of its own; the game still draws 16:9 inside it), how the picture fills that window
+    (`-PresentScale`: Fit, the script's default with `-Aspect`, passes nothing, or Stretch; greyed while the shape is
+    Default, since the script only takes it with `-Aspect`) and `-Quality`.
     With Series X chosen and Windows' commit limit (RAM + page file, `GlobalMemoryStatusEx`) under 64 GiB, a
     warning-coloured line under the profile gives the PC's RAM and limit: the profile commits about 59 GB, so
     expect stutters and frame generation cutting in and out (every frame over 100 ms resets it); it suggests
@@ -70,22 +74,34 @@ needs its line in every file, which `tests/test_leonida_launcher.py` checks (sam
     this PC. It follows the profile control before Save, blocks nothing and changes no switch; when the F1 menu saved
     another console, the profile's "F1 menu: Series X" line (below) says so. The page-file steps
     and the measurements are in [d3d12/docs/windows-memory.md](../d3d12/docs/windows-memory.md).
-  - *Frame generation*: the mode, DLSS (nothing passed: the runtime's own choice, 2x on RTX 40 and 50 with NVIDIA's
-    files; a `-FrameGen` multiplier saved earlier is still passed), FSR (`-FsrFrameGen`) or Off (`-NoFrameGen`);
-    the frame limit, Auto (nothing passed: the runtime's followed limit), 30, 40, 60 or No limit
-    (`LEONIDA_FG_LIMIT_FPS` through `-More`); `-SmoothMotion`.
+  - *Frame generation*: the mode, DLSS, FSR (`-FsrFrameGen`) or Off (`-NoFrameGen`); the multiplier of DLSS's,
+    Auto (nothing passed: the script's own choice, 2x on RTX 40 and 50 with NVIDIA's files) or 2x to 6x
+    (`-FrameGen n`, the range `play-nvidia.ps1` takes), passed with the DLSS mode only (Off wins over FSR, FSR over
+    the multiplier). 3x and up are marked RTX 50: the scripts pass any of them whatever the card, and the runtime
+    makes no more than the card does (`fg.rs` asks Streamline for its most), so an RTX 40 makes 2x and logs that it
+    was asked for more; a card without DLSS frame generation starts none. On Series X a multiplier also brings DLSS
+    in (`-Dlss quality` unless a mode is chosen), where Auto leaves the title's own path. A multiplier saved by the
+    older launcher shows as chosen and can be set back to Auto. Then the frame limit, Auto (nothing passed: the
+    runtime's followed limit), 30, 40, 60 or No limit (`LEONIDA_FG_LIMIT_FPS` through `-More`); `-SmoothMotion`.
   - *Ray tracing*: Off or Hardware (`-HardwareRT`, a trial). Software ray tracing (`-RayTracing`) is no longer
     offered; a software choice saved by an older launcher is dropped at the next Save or PLAY.
   - *Shaders*: shader preparation (off is `-NoPrecompile`) and full pipeline precompilation; fresh settings enable
     both, and turning the full one off with the preparation on passes `-PrecompileUsed`. Turning the full one on
     turns the preparation on. With the note on NVIDIA's shader cache size.
-  - *General, diagnostics & advanced*: the language, `-Log`, crash tracing (`LEONIDA_D3D12_DRED=1`), the update
-    check, and **Advanced options**: `LEONIDA_*` variables as `NAME=value` separated by `;`, for when someone asks
+  - *General, diagnostics & advanced*: the language, the graphics card (`-Adapter`: Default = none, Windows' own
+    choice; otherwise a card of this PC by its name, which the runtime looks for in each card's name, any case),
+    `-Log`, crash tracing (`LEONIDA_D3D12_DRED=1`), the update check, and **Advanced options**: `LEONIDA_*` variables as `NAME=value` separated by `;`, for when someone asks
     you to try one (they win over the frame limit above). A part that is not such a pair is shown in red and not
     passed. With variables to pass, PLAY starts the script with
     `powershell -Command "& '...\play-d3d12.ps1' ... -More @{NAME='value'}"`, since `-File` cannot hand over a
     hashtable (`play-nvidia.ps1` clears inherited `LEONIDA_*` variables, so `-More` is the way in); every argument
     is single-quoted, a quote doubled.
+    The graphics card list is read from the registry, `DriverDesc` under
+    `HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}\00NN` (`winreg`, about 10 ms
+    the first time and under 1 ms after), each name once, without Windows' software adapters (Microsoft Basic Render
+    Driver and the like) and drivers that are not on the PCI bus (virtual displays). A driver left by a card taken out
+    of the PC can still be listed; chosen, the runtime logs that it names no card and uses Windows' default. Off
+    Windows, or when nothing reads, the list has Default only; a saved value no card gives (`#1`) is kept as a choice.
   - *Game folders* (not in the mockup, under its cards): the game folder (a picker, and a check that
     `game_scarlett_master.exe` is in it), the data folder (empty = the script's default) and the mods folder.
 
@@ -93,8 +109,10 @@ needs its line in every file, which `tests/test_leonida_launcher.py` checks (sam
   A control another choice makes pointless is greyed (its value is kept, and comes back when that choice is undone):
   frame generation's mode and limit with hardware ray tracing (the scripts leave frame generation off with it; a note
   says so; with `LEONIDA_FG_WITH_RT=1` in the advanced options they start it anyway, so nothing is greyed and the note
-  says it is unlocked), the DLSS mode with DLSS off, the resolution with a DLSS mode, the frame limit with frame
-  generation off, and shader preparation, kept on, while every pipeline is precompiled.
+  says it is unlocked), the frame generation multiplier with FSR or Off and, as the mode, with hardware ray tracing
+  unless unlocked, the DLSS mode with DLSS off, the resolution with a DLSS mode, the frame limit with frame
+  generation off, how the picture fills the window while the shape is Default, and shader preparation, kept on,
+  while every pipeline is precompiled.
   On Linux only the game folder and Series X are used.
   Under frame generation, DLSS, ray tracing, the profile and Smooth Motion a muted line "F1 menu: <value>" says that
   the F1 menu's file holds a value for the same setting.

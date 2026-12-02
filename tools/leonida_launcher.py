@@ -45,6 +45,9 @@ FRAME_GEN = (0, 2, 3, 4, 5, 6)
 PRESENT_SCALES = ("", "fit", "stretch")
 ASPECT = re.compile(r"^(auto|\d+(\.\d+)?([:x/]\d+(\.\d+)?)?)$")   # the script's own pattern for -Aspect
 ADAPTER = re.compile(r"^[\w #.()+-]{0,64}$")                         # part of a card's name, or #<index>
+# The window shapes Settings offers (-Aspect); "" is the script's default, 16:9. A shape saved otherwise (W:H, a
+# decimal) is kept and shown as it is.
+ASPECTS = ("", "auto", "21:9", "32:9", "16:10")
 DEFAULTS: dict = {
     "game_dir": "",
     "data_dir": "",
@@ -687,6 +690,115 @@ def graphics_cards(windows: bool = WINDOWS) -> list[tuple[str, str]]:
         if name:
             cards.append((name.strip(), version.strip()))
     return cards
+
+
+# Windows' display adapter class: one numbered subkey (0000, 0001 ...) per graphics driver installed, its card's name in
+# DriverDesc. Read from the registry (winreg): about 10 ms the first time, under 1 ms after, so on the window's thread.
+DISPLAY_CLASS = r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}"
+
+
+def read_display_class(windows: bool = WINDOWS) -> list[dict]:
+    """Each numbered subkey of the display adapter class as {"DriverDesc": ..., "MatchingDeviceId": ...} (the values
+    it has); [] off Windows or when the key does not read."""
+    if not windows:
+        return []
+    try:
+        import winreg
+    except ImportError:
+        return []
+    entries = []
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, DISPLAY_CLASS) as root:
+            for index in range(1000):
+                try:
+                    name = winreg.EnumKey(root, index)
+                except OSError:
+                    break
+                if not name.isdigit():   # Configuration, Properties
+                    continue
+                entry = {}
+                try:
+                    with winreg.OpenKey(root, name) as key:
+                        for value in ("DriverDesc", "MatchingDeviceId"):
+                            try:
+                                entry[value] = winreg.QueryValueEx(key, value)[0]
+                            except OSError:
+                                pass
+                except OSError:
+                    continue
+                entries.append(entry)
+    except OSError:
+        return []
+    return entries
+
+
+def display_adapters(read=read_display_class) -> list[str]:
+    """The names of this PC's graphics cards for the Graphics card list, in the registry's order: each name once (any
+    case), and without Windows' software adapters (Microsoft Basic Render Driver, Basic Display Adapter, Remote
+    Display Adapter, Hyper-V Video) or drivers that are not on the PCI bus (virtual displays). [] when nothing reads."""
+    try:
+        entries = read()
+    except Exception:
+        return []
+    names, seen = [], set()
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        name = entry.get("DriverDesc")
+        device = entry.get("MatchingDeviceId")
+        if not isinstance(name, str) or not name.strip():
+            continue
+        name = name.strip()
+        if name.lower().startswith("microsoft "):
+            continue
+        if isinstance(device, str) and device and not device.lower().startswith("pci\\"):
+            continue
+        if name.lower() not in seen:
+            seen.add(name.lower())
+            names.append(name)
+    return names
+
+
+def adapter_value(name: str) -> str:
+    """What -Adapter gets for the card `name`: the name itself, which play-nvidia.ps1 hands the runtime as
+    LEONIDA_ADAPTER and the runtime looks for in each card's name (any case, host.rs chosen_adapter). A name ADAPTER
+    does not take (longer than 64, or other characters such as ®) gives its longest part ADAPTER takes, which the
+    name still contains. "" when nothing of it fits."""
+    name = name.strip()
+    if ADAPTER.match(name):
+        return name
+    parts = sorted((p.strip() for p in re.findall(r"[\w #.()+-]+", name)), key=len, reverse=True)
+    best = parts[0][:64].strip() if parts else ""
+    return best if ADAPTER.match(best) else ""
+
+
+def frame_gen_options() -> list[tuple[str, str]]:
+    """The frame generation multiplier list as (value, label): Auto (0, nothing passed: the script's own choice), then
+    2x to 6x (-FrameGen n). 3x and up are marked RTX 50: the runtime makes no more than the card does (fg.rs asks
+    Streamline for its most), which is 2x on an RTX 40."""
+    return [("0", t("Auto"))] + [(str(n), f"{n}x" if n == 2 else f"{n}x (RTX 50)") for n in FRAME_GEN if n]
+
+
+def aspect_options(saved: str) -> list[tuple[str, str]]:
+    """The window shape list as (value, label): Default (nothing passed, 16:9), the screen's (auto) and the usual
+    shapes, then the saved shape when it is another one (W:H, a decimal: ASPECT takes them), kept as it is."""
+    options = [("", t("Default (16:9)")), ("auto", t("Your screen's"))] + [(a, a) for a in ASPECTS if a and a != "auto"]
+    if saved and saved not in ASPECTS:
+        options.append((saved, saved))
+    return options
+
+
+def adapter_options(names: list[str], saved: str) -> list[tuple[str, str]]:
+    """The Graphics card list as (value, label): Default first (empty: the script's own choice, Windows' default card),
+    then each card by its name, then the saved value when no card gives it (an older choice, #1, a card taken out)."""
+    options = [("", t("Default"))]
+    for name in names:
+        value = adapter_value(name)
+        if value and value not in dict(options):
+            options.append((value, name))
+    if saved and saved not in dict(options):
+        options.append((saved, saved))
+    return options
 
 
 def leonida_version(repo: str = REPO, git=_git) -> str:
@@ -2167,6 +2279,16 @@ def run_gui() -> int:
             self.select(picture, "resolution", s["resolution"], t("Resolution"),
                         [("", t("Default"))] + [(r, r) for r in RESOLUTIONS if r],
                         tip=t("Lines the game renders. Left out with a DLSS mode."))
+            # -Aspect and -PresentScale (play-nvidia.ps1: the window's shape; the game still draws 16:9).
+            self.select(picture, "aspect", s["aspect"], t("Window shape"), aspect_options(s["aspect"]), width=16,
+                        tip=t("The shape of the game's window (-Aspect): your screen's, or 21:9 and 32:9 for "
+                              "ultrawide monitors. The game still draws 16:9 inside it."))
+            # Fit is the script's own with -Aspect: nothing is passed for it, unless "fit" was saved as such.
+            fit = "fit" if s["present_scale"] == "fit" else ""
+            self.select(picture, "present_scale", s["present_scale"], t("Picture in the window"),
+                        [(fit, t("Fit")), ("stretch", t("Stretch"))], small=t("With a window shape"), width=10,
+                        tip=t("Fit: the 16:9 picture centred, black bars beside it. Stretch: it fills the window "
+                              "(-PresentScale). Only with a window shape."))
             self.toggle(picture, "quality", t("Steady bodies"), t("Fewer stretched bodies, slower"),
                         t("Fewer stretched or jumping bodies (the relay's first stage, no steps on the card); slower. "
                           "Not a picture-quality setting."))
@@ -2177,6 +2299,14 @@ def run_gui() -> int:
             self.segmented(frames, "fg_mode", mode, t("Mode"), [("dlss", "DLSS"), ("fsr", "FSR"), ("off", t("Off"))],
                            tip=t("DLSS: NVIDIA's frame generation, on by itself on RTX 40 and 50 with NVIDIA's files. "
                                  "FSR: AMD's, for other cards. Off: only the frames the game renders."))
+            # -FrameGen n (play-nvidia.ps1 takes 2 to 6). The runtime asks the card for its most and makes no more
+            # (fg.rs): an RTX 40 makes 2x whatever is asked, 3x and up are RTX 50's.
+            self.select(frames, "frame_gen", str(s["frame_gen"]), t("Multiplier"), frame_gen_options(),
+                        small=t("3x and more: RTX 50"), width=12,
+                        tip=t("Frames shown per frame rendered, with DLSS (-FrameGen). Auto: the script's own "
+                              "choice, 2x on RTX 40 and 50 with NVIDIA's files. 3x to 6x need an RTX 50: an RTX 40 "
+                              "makes 2x. On Series X a number also brings DLSS in (Quality unless a DLSS mode is "
+                              "chosen)."))
             self.select(frames, "fg_limit", s["fg_limit"], t("Frame limit"),
                         [("", t("Auto")), ("30", "30"), ("40", "40"), ("60", "60"), ("0", t("No limit"))],
                         small=t("Auto follows your PC"), width=10,
@@ -2226,7 +2356,7 @@ def run_gui() -> int:
             self.vars["precompile_all"].trace_add("write", precompile_all_changed)
             self.vars["precompile"].trace_add(
                 "write", lambda *_: self.vars["precompile"].get() or self.vars["precompile_all"].set(False))
-            for key in ("rt", "dlss", "dlss_mode", "fg_mode", "precompile_all", "precompile"):
+            for key in ("rt", "dlss", "dlss_mode", "fg_mode", "precompile_all", "precompile", "aspect"):
                 self.vars[key].trace_add("write", lambda *_: self.apply_rules())
 
             diag = self.card(inner, 3, 0, t("General, diagnostics & advanced"),
@@ -2235,6 +2365,10 @@ def run_gui() -> int:
             self.select(diag, "language", s["language"], t("Language"),
                         [("", t("Auto ({language})", language=detected))] + list(LANGUAGE_NAMES.items()),
                         tip=t("The launcher's language. Automatic follows Windows."), width=18)
+            # -Adapter (play-nvidia.ps1, LEONIDA_ADAPTER): the cards Windows has drivers for, by name.
+            self.select(diag, "adapter", s["adapter"], t("Graphics card"),
+                        adapter_options(display_adapters(), s["adapter"]), small=t("On a PC with more than one"),
+                        width=30, tip=t("The card the game runs on (-Adapter). Default: Windows' own choice."))
             self.toggle(diag, "log", t("Log to a file"), tip=t("Writes the game's output to the logs folder (-Log)."))
             self.toggle(diag, "dred", t("Crash tracing (DRED)"), t("Names what the GPU was doing when it stopped"),
                         t("When the graphics card stops the game, the log says what it was doing."))
@@ -2319,7 +2453,9 @@ def run_gui() -> int:
             - hardware ray tracing: frame generation's mode and limit (the scripts leave it off with ray tracing),
               unless the advanced options unlock it (LEONIDA_FG_WITH_RT=1: the scripts start it anyway);
             - DLSS off: the DLSS mode; DLSS with a mode: the resolution (switch_args leaves it out);
-            - frame generation off: its limit;
+            - frame generation off: its limit; frame generation off or FSR: the multiplier (switch_args passes
+              -FrameGen with DLSS's only), which hardware ray tracing greys as the mode;
+            - the default window shape: how the picture fills the window (-PresentScale goes with -Aspect only);
             - every pipeline precompiled: shader preparation stays on (it needs it)."""
             v = self.vars
             if "rt" not in v or "precompile_all" not in v:
@@ -2332,6 +2468,9 @@ def run_gui() -> int:
             mode = self.choices.get("dlss_mode", {}).get(v["dlss_mode"].get(), "")
             self.set_enabled("fg_mode", not fg_blocked)
             self.set_enabled("fg_limit", not fg_blocked and not fg_off)
+            self.set_enabled("frame_gen", not fg_blocked and v["fg_mode"].get() == "dlss")
+            if "aspect" in v:
+                self.set_enabled("present_scale", self.choices.get("aspect", {}).get(v["aspect"].get(), "") != "")
             self.set_enabled("dlss_mode", dlss_on)
             self.set_enabled("resolution", not (dlss_on and mode))
             self.set_enabled("precompile", not v["precompile_all"].get())
@@ -2379,6 +2518,8 @@ def run_gui() -> int:
                 elif key == "fg_mode":
                     self.settings["no_frame_gen"] = value == "off"
                     self.settings["fsr_frame_gen"] = value == "fsr"
+                elif key == "frame_gen":
+                    self.settings["frame_gen"] = int(value) if value.isdigit() else 0
                 elif key == "rt":
                     # Software ray tracing is no longer offered: a choice saved by an older launcher is dropped.
                     self.settings["hardware_rt"] = value == "hw"

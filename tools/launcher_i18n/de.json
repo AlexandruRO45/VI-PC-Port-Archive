@@ -240,5 +240,18 @@
   "Fewer stretched or jumping bodies (the relay's first stage, no steps on the card); slower. Not a picture-quality setting.": "Weniger gestreckte oder springende Körper (erste Stufe des Relays, keine Schritte auf der Karte); langsamer. Keine Einstellung der Bildqualität.",
   "This PC: {ram} GB of RAM, {limit} GB of memory with the page file. The Series X profile alone needs about 59 GB, whatever the DLSS and ray tracing settings: expect stutters and frame generation cutting in and out. Use Series S, or a fixed page file that brings it to about {target} GB.": "Dieser PC: {ram} GB RAM, {limit} GB Speicher mit der Auslagerungsdatei. Das Series-X-Profil allein braucht etwa 59 GB, unabhängig von DLSS und Raytracing: rechne mit Rucklern und einer Frame-Generierung, die immer wieder aussetzt. Nimm Series S oder eine feste Auslagerungsdatei, die die Summe auf etwa {target} GB bringt.",
   "Series X needs about 59 GB of memory (RAM + page file), this PC has {limit} GB: expect stutters": "Series X braucht etwa 59 GB Speicher (RAM + Auslagerungsdatei), dieser PC hat {limit} GB: rechne mit Rucklern",
-  "Steady bodies": "Stabile Körper"
+  "Steady bodies": "Stabile Körper",
+  "3x and more: RTX 50": "Ab 3x: RTX 50",
+  "Default (16:9)": "Standard (16:9)",
+  "Fit": "Einpassen",
+  "Fit: the 16:9 picture centred, black bars beside it. Stretch: it fills the window (-PresentScale). Only with a window shape.": "Einpassen: das 16:9-Bild mittig, mit schwarzen Balken daneben. Strecken: es füllt das Fenster (-PresentScale). Nur mit einem Fensterformat.",
+  "Frames shown per frame rendered, with DLSS (-FrameGen). Auto: the script's own choice, 2x on RTX 40 and 50 with NVIDIA's files. 3x to 6x need an RTX 50: an RTX 40 makes 2x. On Series X a number also brings DLSS in (Quality unless a DLSS mode is chosen).": "Angezeigte Bilder pro gerendertem Bild, mit DLSS (-FrameGen). Auto: die Wahl des Skripts, 2x auf RTX 40 und 50 mit NVIDIAs Dateien. 3x bis 6x brauchen eine RTX 50: Eine RTX 40 macht 2x. Auf Series X schaltet eine Zahl auch DLSS ein (Qualität, außer ein DLSS-Modus ist gewählt).",
+  "Multiplier": "Faktor",
+  "On a PC with more than one": "Bei einem PC mit mehreren",
+  "Picture in the window": "Bild im Fenster",
+  "Stretch": "Strecken",
+  "The card the game runs on (-Adapter). Default: Windows' own choice.": "Die Karte, auf der das Spiel läuft (-Adapter). Standard: die Wahl von Windows.",
+  "The shape of the game's window (-Aspect): your screen's, or 21:9 and 32:9 for ultrawide monitors. The game still draws 16:9 inside it.": "Das Format des Spielfensters (-Aspect): das deines Bildschirms oder 21:9 und 32:9 für Ultrawide-Monitore. Das Spiel zeichnet darin weiterhin 16:9.",
+  "With a window shape": "Mit einem Fensterformat",
+  "Your screen's": "Wie der Bildschirm"
 }
